@@ -113,12 +113,12 @@ func TestEnsureBuiltinsCreatesAndRestoresThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := h.Store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		var deletes []pq.Mutation
 		for _, row := range rows {
-			deletes = append(deletes, pq.DeleteMutation(pq.EventMeta{GlobalSeq: seq, EventTime: 1}, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, row.NodeAccessPolicyID))
+			deletes = append(deletes, pq.DeleteMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: 1}, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, row.NodeAccessPolicyID))
 		}
-		return pq.NewUpdate(deletes...), nil
+		return q.Apply(ctx, u, deletes...)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -132,10 +132,10 @@ func TestEnsureBuiltinsCreatesAndRestoresThem(t *testing.T) {
 	everything := builtinNodeAccessPolicy(t, h, apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_DEFAULT)
 	builtinNodeAccessPolicy(t, h, apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_SYSTEM)
 
-	if err := h.Store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := h.Store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		drifted := *everything
 		drifted.Name, drifted.Disabled = "renamed", true
-		return pq.NewUpdate(pq.NodeAccessPolicyMutation(pq.EventMeta{GlobalSeq: seq, EventTime: 2, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}, drifted.ID, drifted)), nil
+		return q.Apply(ctx, u, pq.NodeAccessPolicyMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: 2, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}, drifted.ID, drifted))
 	}); err != nil {
 		t.Fatal(err)
 	}

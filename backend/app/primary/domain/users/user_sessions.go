@@ -94,12 +94,12 @@ func sessionMutations(ctx context.Context, q *pq.Queries, seq int64, rec UserSes
 // user activates the user in the same commit.
 func InsertUserSession(store *state.Service, rec UserSession) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
-		ms, _, err := sessionMutations(ctx, q, seq, rec)
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		ms, _, err := sessionMutations(ctx, q, u.Seq, rec)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(ms...), nil
+		return q.Apply(ctx, u, ms...)
 	})
 }
 
@@ -111,33 +111,33 @@ func InsertUserSession(store *state.Service, rec UserSession) error {
 func RedeemLink(store *state.Service, linkSessionID string, tokenHash []byte, open UserSession, now time.Time) (UserSession, error) {
 	ctx := context.Background()
 	var opened UserSession
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		row, err := q.GetUserSession(ctx, linkSessionID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrLinkInvalid
+			return ErrLinkInvalid
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		link := userSessionFromRow(row)
 		if link.Kind != apigen.UserSessionKind_USER_SESSION_KIND_LINK || link.UserID == 0 ||
 			!link.RevokedAt.IsZero() || !link.RedeemedAt.IsZero() || !now.Before(link.ExpiresAt) ||
 			subtle.ConstantTimeCompare(link.TokenHash, tokenHash) != 1 {
-			return nil, ErrLinkInvalid
+			return ErrLinkInvalid
 		}
 		row.RedeemedAt = now.Unix()
 		open.UserID = link.UserID
 		open.Author = int64(link.UserID)
 		open.OpenedBy = link.EntityID
 		open.Kind = apigen.UserSessionKind_USER_SESSION_KIND_FULL
-		ms, _, err := sessionMutations(ctx, q, seq, open)
+		ms, _, err := sessionMutations(ctx, q, u.Seq, open)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		redeemMeta := pq.EventMeta{GlobalSeq: seq, EventTime: now.UnixMilli(), Author: int64(link.UserID), EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
+		redeemMeta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now.UnixMilli(), Author: int64(link.UserID), EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
 		ms = append([]pq.Mutation{pq.UserSessionMutation(redeemMeta, row.ID, row.Entity())}, ms...)
 		opened = open
-		return pq.NewUpdate(ms...), nil
+		return q.Apply(ctx, u, ms...)
 	})
 	return opened, err
 }
@@ -172,21 +172,21 @@ func ListUserSessions(q *pq.Queries, userID uint64) ([]UserSession, error) {
 func RevokeUserSession(store *state.Service, id string, userID uint64, at time.Time) (bool, error) {
 	ctx := context.Background()
 	var revoked bool
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		row, err := q.GetUserSession(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !CanRevoke(userSessionFromRow(row), userID) || row.RevokedAt != 0 {
-			return nil, nil
+			return nil
 		}
 		row.RevokedAt = at.Unix()
 		revoked = true
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: at.UnixMilli(), Author: int64(userID), EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
-		return pq.NewUpdate(pq.UserSessionMutation(meta, row.ID, row.Entity())), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: at.UnixMilli(), Author: int64(userID), EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
+		return q.Apply(ctx, u, pq.UserSessionMutation(meta, row.ID, row.Entity()))
 	})
 	return revoked, err
 }

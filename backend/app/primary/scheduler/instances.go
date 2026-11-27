@@ -77,26 +77,26 @@ func EnsureRunInstance(store *state.Service, deploymentID uint64, deploymentVers
 		InstanceOrdinal: instanceOrdinal,
 		State:           initial,
 	}
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		events, err := q.ListNonFinalScheduledInstancesForDeployment(ctx, deploymentID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, event := range events {
 			current := event.Value
 			if current.Deployment.Version == deploymentVersion && current.NodeID == nodeID && current.InstanceOrdinal == instanceOrdinal && current.State.WantsRunning() {
 				existing = &current
-				return nil, nil
+				return nil
 			}
 		}
 		cfg, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		inst.SpaceID = cfg.Deployment.SpaceID
 		inst.ID = erru.Must(q.NextScheduledInstanceID(ctx))
-		event := pq.NewScheduledInstanceEvent(seq, inst, initial, now)
-		return pq.NewUpdate(pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event)), nil
+		event := pq.NewScheduledInstanceEvent(u.Seq, inst, initial, now)
+		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
 	}); err != nil {
 		panic(fmt.Sprintf("EnsureRunInstance: %v", err))
 	}

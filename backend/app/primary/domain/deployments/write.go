@@ -47,16 +47,16 @@ func (s *Service) Create(ctx apigen.Context, dep *apigen.Deployment) (*apigen.De
 	var record *apigen.DeploymentRecord
 	err := s.Store.Commit(ctx, func(q *pq.Queries) error {
 		return preLockValidateDeploymentCreate(q, s.Secrets, s.GitVersions, ctx, newDep)
-	}, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	}, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if err := inLockValidateDeploymentCreate(ctx, q, s.reservations(), newDep); err != nil {
-			return nil, err
+			return err
 		}
 		id, err := q.NextDeploymentID(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		record = pq.DeploymentCreateRecord(ctx, id, seq, time.Now(), &newDep.Deployment)
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		record = pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), &newDep.Deployment)
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	})
 	return record, err
 }
@@ -98,19 +98,19 @@ func (s *Service) Update(ctx apigen.Context, existing *apigen.DeploymentRecord, 
 	var record *apigen.DeploymentRecord
 	err = s.Store.Commit(ctx, func(q *pq.Queries) error {
 		return preLockValidateDeploymentUpdate(q, s.Secrets, s.GitVersions, ctx, existing, req, updated)
-	}, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	}, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if err := inLockValidateDeploymentUpdate(ctx, q, s.reservations(), updated, req.ExpectedSeq); err != nil {
-			return nil, err
+			return err
 		}
-		record, err = q.DeploymentUpdateRecord(ctx, req.DeploymentID, seq, time.Now(), &updated.Deployment)
+		record, err = q.DeploymentUpdateRecord(ctx, req.DeploymentID, u.Seq, time.Now(), &updated.Deployment)
 		if errors.Is(err, pq.ErrDeploymentUnchanged) {
 			record, err = q.GetLatestDeployment(ctx, req.DeploymentID)
-			return nil, err
+			return err
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	})
 	return record, err
 }
@@ -118,15 +118,15 @@ func (s *Service) Update(ctx apigen.Context, existing *apigen.DeploymentRecord, 
 // Delete removes the deployment as long as it has no mutation newer than
 // expectedSeq; zero skips the check.
 func (s *Service) Delete(ctx apigen.Context, deploymentID uint64, expectedSeq int64) error {
-	return s.Store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return s.Store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if err := inLockValidateDeploymentDelete(ctx, q, s.Cluster, s.PrimaryNodeID, deploymentID, expectedSeq); err != nil {
-			return nil, err
+			return err
 		}
-		record, err := q.DeploymentDeleteRecord(ctx, deploymentID, seq, time.Now())
+		record, err := q.DeploymentDeleteRecord(ctx, deploymentID, u.Seq, time.Now())
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	})
 }
 

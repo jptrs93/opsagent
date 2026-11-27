@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"embed"
 
-	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
 
@@ -24,9 +23,6 @@ type DBTX interface {
 
 type Queries struct {
 	db DBTX
-	// applied counts, per update, the mutations a transaction has already
-	// materialised, so an update grown by a trigger is reduced once.
-	applied map[*apigen.CoreWriteUpdate]int
 }
 
 type conn struct {
@@ -62,7 +58,7 @@ func (q *Queries) Tx(ctx context.Context, fn func(*Queries) error) error {
 		return err
 	}
 	defer tx.Rollback()
-	transaction := &Queries{db: &conn{DBTX: tx}, applied: map[*apigen.CoreWriteUpdate]int{}}
+	transaction := &Queries{db: &conn{DBTX: tx}}
 	if err := fn(transaction); err != nil {
 		return err
 	}

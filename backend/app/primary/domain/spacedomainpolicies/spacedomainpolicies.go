@@ -76,21 +76,21 @@ func view(seq, now, createdTime, author int64, id uint64, policy apigen.SpaceDom
 func Create(store *state.Service, author int64, policy *apigen.SpaceDomainPolicy) (*pq.SpaceDomainPolicyEvent, error) {
 	ctx := context.Background()
 	var created *pq.SpaceDomainPolicyEvent
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		current, err := Values(ctx, q)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := validateWrite(ctx, q, current, 0, policy); err != nil {
-			return nil, err
+			return err
 		}
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		now := time.Now().UnixMilli()
-		created = view(seq, now, now, author, id, *policy)
-		return pq.NewUpdate(created.Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE)), nil
+		created = view(u.Seq, now, now, author, id, *policy)
+		return q.Apply(ctx, u, created.Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
 	})
 	if err != nil {
 		return nil, err
@@ -103,23 +103,23 @@ func Create(store *state.Service, author int64, policy *apigen.SpaceDomainPolicy
 func Update(store *state.Service, id uint64, expectedSeq int64, author int64, policy *apigen.SpaceDomainPolicy) (*pq.SpaceDomainPolicyEvent, error) {
 	ctx := context.Background()
 	var updated *pq.SpaceDomainPolicyEvent
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		prev, err := livePrevious(ctx, q, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if expectedSeq != 0 && prev.Seq > expectedSeq {
-			return nil, VersionConflictErr
+			return VersionConflictErr
 		}
 		current, err := Values(ctx, q)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := validateWrite(ctx, q, current, id, policy); err != nil {
-			return nil, err
+			return err
 		}
-		updated = view(seq, time.Now().UnixMilli(), prev.CreatedTime, author, id, *policy)
-		return pq.NewUpdate(updated.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+		updated = view(u.Seq, time.Now().UnixMilli(), prev.CreatedTime, author, id, *policy)
+		return q.Apply(ctx, u, updated.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE))
 	})
 	if err != nil {
 		return nil, err
@@ -129,19 +129,19 @@ func Update(store *state.Service, id uint64, expectedSeq int64, author int64, po
 
 func Delete(store *state.Service, id uint64, author int64) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if _, err := livePrevious(ctx, q, id); err != nil {
-			return nil, err
+			return err
 		}
 		current, err := Values(ctx, q)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := requireRoutesAllowed(ctx, q, without(current, id)); err != nil {
-			return nil, err
+			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: author}
-		return pq.NewUpdate(pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, id)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: author}
+		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, id))
 	})
 }
 
@@ -149,17 +149,17 @@ func Delete(store *state.Service, id uint64, author int64) error {
 // ever carried one by that name, so an operator's deletion sticks.
 func SeedDefault(store *state.Service) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		seen, err := q.SpaceDomainPolicyNameEverLogged(ctx, domainpolicy.DefaultName)
 		if err != nil || seen {
-			return nil, err
+			return err
 		}
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		now := time.Now().UnixMilli()
-		return pq.NewUpdate(view(seq, now, now, 0, id, domainpolicy.Default()).Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE)), nil
+		return q.Apply(ctx, u, view(u.Seq, now, now, 0, id, domainpolicy.Default()).Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
 	})
 }
 

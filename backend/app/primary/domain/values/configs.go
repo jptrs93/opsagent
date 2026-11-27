@@ -89,9 +89,9 @@ func currentConfig(ctx context.Context, q *pq.Queries, configID uint64) (pq.Conf
 	return pq.ConfigVersionJoined{Config: c, Version: v}, nil
 }
 
-func configWrite(meta pq.EventMeta, id uint64, createdTime int64, valueVersion uint32, c apigen.Config) (*pq.ConfigEvent, *state.WriteUpdate) {
+func configWrite(meta pq.EventMeta, id uint64, createdTime int64, valueVersion uint32, c apigen.Config) (*pq.ConfigEvent, pq.Mutation) {
 	event := &pq.ConfigEvent{ConfigID: id, Seq: meta.GlobalSeq, Author: meta.Author, CreatedTime: createdTime, EventTime: meta.EventTime, ValueVersion: valueVersion, Value: c}
-	return event, pq.NewUpdate(pq.ConfigMutation(meta, id, c))
+	return event, pq.ConfigMutation(meta, id, c)
 }
 
 func CreateConfig(store *state.Service, key string, spaceID, directoryID uint64, author int64, value string) (*pq.ConfigEvent, error) {
@@ -102,22 +102,22 @@ func CreateConfig(store *state.Service, key string, spaceID, directoryID uint64,
 	space := nodes.NormalizedUserSpaceID(spaceID)
 	now := nowMillis()
 	var created *pq.ConfigEvent
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		dirID, err := ResolveDirectory(ctx, q, space, directoryID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := requireNameFree(ctx, q, space, dirID, key, 0, 0); err != nil {
-			return nil, err
+			return err
 		}
 		id, err := q.NextEntityID(ctx, configType)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		var update *state.WriteUpdate
-		created, update = configWrite(WriteMeta(seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, now, 1,
+		var m pq.Mutation
+		created, m = configWrite(WriteMeta(u.Seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, now, 1,
 			apigen.Config{Fs: apigen.ConfigFs{Key: key, DirectoryID: DirectoryRef(dirID)}, SpaceID: space, Value: value})
-		return update, nil
+		return q.Apply(ctx, u, m)
 	}); err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ func CreateConfig(store *state.Service, key string, spaceID, directoryID uint64,
 func AppendConfigVersion(store *state.Service, configID uint64, value string, author int64, updateDeployments bool, expected []apigen.DeploymentExpectedSeq) (*pq.ConfigEvent, []uint64, error) {
 	ctx := context.Background()
 	var written *pq.ConfigEvent
-	insert := func(q *pq.Queries, seq, now int64) (uint32, *state.WriteUpdate, error) {
+	insert := func(q *pq.Queries, seq, now int64) (uint32, []pq.Mutation, error) {
 		cur, err := currentConfig(ctx, q, configID)
 		if err != nil {
 			return 0, nil, err
@@ -139,9 +139,9 @@ func AppendConfigVersion(store *state.Service, configID uint64, value string, au
 		next := pq.ConfigEntity(cur.Config, cur.Version)
 		next.Value = value
 		version := cur.Version.ValueVersion + 1
-		var update *state.WriteUpdate
-		written, update = configWrite(WriteMeta(seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.Config.ID, cur.Config.CreatedTime, version, next)
-		return version, update, nil
+		var m pq.Mutation
+		written, m = configWrite(WriteMeta(seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.Config.ID, cur.Config.CreatedTime, version, next)
+		return version, []pq.Mutation{m}, nil
 	}
 	updatedDeployments, err := SetVersionedValueWithDeploymentUpdates(store, ConfigReference, configID, updateDeployments, expected, author, insert, nil)
 	if err != nil {
@@ -156,24 +156,24 @@ func RenameConfig(store *state.Service, configID uint64, newKey string) (*pq.Con
 	}
 	ctx := logu.AddTag(context.Background(), "Values")
 	var current *pq.ConfigEvent
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		cur, err := currentConfig(ctx, q, configID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		current = pq.ConfigEventOf(cur)
 		if cur.Config.Key == newKey {
-			return nil, nil
+			return nil
 		}
 		if err := requireNameFree(ctx, q, cur.Config.SpaceID, cur.Config.DirectoryID, newKey, configType, cur.Config.ID); err != nil {
-			return nil, err
+			return err
 		}
 		next := pq.ConfigEntity(cur.Config, cur.Version)
 		next.Fs.Key = newKey
 		slog.InfoContext(ctx, fmt.Sprintf("renamed config %d from %s to %s", configID, cur.Config.Key, newKey))
-		var update *state.WriteUpdate
-		current, update = configWrite(WriteMeta(seq, nowMillis(), 0, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.Config.ID, cur.Config.CreatedTime, cur.Version.ValueVersion, next)
-		return update, nil
+		var m pq.Mutation
+		current, m = configWrite(WriteMeta(u.Seq, nowMillis(), 0, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.Config.ID, cur.Config.CreatedTime, cur.Version.ValueVersion, next)
+		return q.Apply(ctx, u, m)
 	}); err != nil {
 		return nil, err
 	}
@@ -182,81 +182,81 @@ func RenameConfig(store *state.Service, configID uint64, newKey string) (*pq.Con
 
 func MoveConfigDirectory(store *state.Service, configID, newDirectoryID uint64) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		cur, err := currentConfig(ctx, q, configID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if cur.Config.DirectoryID == newDirectoryID {
-			return nil, nil
+			return nil
 		}
 		if newDirectoryID != 0 {
 			dir, err := GetDirectory(ctx, q, newDirectoryID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if dir.SpaceID != cur.Config.SpaceID {
-				return nil, ErrSpaceMoveUnsupported
+				return ErrSpaceMoveUnsupported
 			}
 		}
 		if err := requireNameFree(ctx, q, cur.Config.SpaceID, newDirectoryID, cur.Config.Key, configType, cur.Config.ID); err != nil {
-			return nil, err
+			return err
 		}
 		next := pq.ConfigEntity(cur.Config, cur.Version)
 		next.Fs.DirectoryID = DirectoryRef(newDirectoryID)
-		return pq.NewUpdate(pq.ConfigMutation(WriteMeta(seq, nowMillis(), 0, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.Config.ID, next)), nil
+		return q.Apply(ctx, u, pq.ConfigMutation(WriteMeta(u.Seq, nowMillis(), 0, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.Config.ID, next))
 	})
 }
 
 func MoveConfigSpace(store *state.Service, configID, newSpaceID, newDirectoryID uint64, author int64, inlockValidate func(*pq.Queries) error) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if inlockValidate != nil {
 			if err := inlockValidate(q); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		cur, err := currentConfig(ctx, q, configID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		spaceID := nodes.NormalizedUserSpaceID(newSpaceID)
 		if spaceID == cur.Config.SpaceID && newDirectoryID == cur.Config.DirectoryID {
-			return nil, nil
+			return nil
 		}
 		if newDirectoryID != 0 {
 			dir, err := GetDirectory(ctx, q, newDirectoryID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if dir.SpaceID != spaceID {
-				return nil, ErrDirectoryNotFound
+				return ErrDirectoryNotFound
 			}
 		}
 		if err := requireNameFree(ctx, q, spaceID, newDirectoryID, cur.Config.Key, configType, cur.Config.ID); err != nil {
-			return nil, err
+			return err
 		}
 		next := pq.ConfigEntity(cur.Config, cur.Version)
 		next.Fs.DirectoryID, next.SpaceID = DirectoryRef(newDirectoryID), spaceID
-		return pq.NewUpdate(pq.ConfigMutation(WriteMeta(seq, nowMillis(), author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.Config.ID, next)), nil
+		return q.Apply(ctx, u, pq.ConfigMutation(WriteMeta(u.Seq, nowMillis(), author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.Config.ID, next))
 	})
 }
 
 func DeleteConfig(store *state.Service, configID uint64, inlockValidate func(*pq.Queries) error) (*pq.ConfigEvent, error) {
 	ctx := context.Background()
 	var deleted *pq.ConfigEvent
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if inlockValidate != nil {
 			if err := inlockValidate(q); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		cur, err := currentConfig(ctx, q, configID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		deleted = pq.ConfigEventOf(cur)
-		return pq.NewUpdate(pq.DeleteMutation(WriteMeta(seq, nowMillis(), 0, apigen.AuthzVerb_AUTHZ_VERB_DELETE), configType, cur.Config.ID)), nil
+		return q.Apply(ctx, u, pq.DeleteMutation(WriteMeta(u.Seq, nowMillis(), 0, apigen.AuthzVerb_AUTHZ_VERB_DELETE), configType, cur.Config.ID))
 	})
 	if err != nil {
 		return nil, err

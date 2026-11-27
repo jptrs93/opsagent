@@ -30,8 +30,8 @@ func DirectoryMeta(q *pq.Queries, directoryID uint64) (*apigen.ValueDirectory, b
 	return row, true
 }
 
-func directoryUpdate(seq int64, author int64, verb apigen.AuthzVerb, d *apigen.ValueDirectory) *state.WriteUpdate {
-	return pq.NewUpdate(pq.ValueDirectoryMutation(WriteMeta(seq, nowMillis(), author, verb), d))
+func directoryMutation(seq int64, author int64, verb apigen.AuthzVerb, d *apigen.ValueDirectory) pq.Mutation {
+	return pq.ValueDirectoryMutation(WriteMeta(seq, nowMillis(), author, verb), d)
 }
 
 func CreateDirectory(store *state.Service, spaceID, parentID uint64, name string, author int64) (*apigen.ValueDirectory, error) {
@@ -41,25 +41,25 @@ func CreateDirectory(store *state.Service, spaceID, parentID uint64, name string
 	ctx := context.Background()
 	space := nodes.NormalizedUserSpaceID(spaceID)
 	var d *apigen.ValueDirectory
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if parentID != 0 {
 			p, err := GetDirectory(ctx, q, parentID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if p.SpaceID != space {
-				return nil, ErrDirectoryNotFound
+				return ErrDirectoryNotFound
 			}
 		}
 		if err := requireNameFree(ctx, q, space, parentID, name, 0, 0); err != nil {
-			return nil, err
+			return err
 		}
 		id, err := q.NextEntityID(ctx, directoryType)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		d = &apigen.ValueDirectory{ID: id, SpaceID: space, Key: name, ParentID: DirectoryRef(parentID)}
-		return directoryUpdate(seq, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE, d), nil
+		return q.Apply(ctx, u, directoryMutation(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE, d))
 	})
 	if err != nil {
 		return nil, err
@@ -73,20 +73,20 @@ func RenameDirectory(store *state.Service, directoryID uint64, newName string, a
 	}
 	ctx := context.Background()
 	var d *apigen.ValueDirectory
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		var err error
 		d, err = GetDirectory(ctx, q, directoryID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if d.Key == newName {
-			return nil, nil
+			return nil
 		}
 		if err := requireNameFree(ctx, q, d.SpaceID, DirectoryID(d.ParentID), newName, directoryType, d.ID); err != nil {
-			return nil, err
+			return err
 		}
 		d.Key = newName
-		return directoryUpdate(seq, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, d), nil
+		return q.Apply(ctx, u, directoryMutation(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, d))
 	})
 	if err != nil {
 		return nil, err
@@ -108,33 +108,33 @@ func MoveDirectorySpace(store *state.Service, directoryID, newSpaceID uint64) er
 func MoveDirectory(store *state.Service, directoryID, newParentID uint64, author int64) (*apigen.ValueDirectory, error) {
 	ctx := context.Background()
 	var d *apigen.ValueDirectory
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		var err error
 		d, err = GetDirectory(ctx, q, directoryID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if DirectoryID(d.ParentID) == newParentID {
-			return nil, nil
+			return nil
 		}
 		for cur := newParentID; cur != 0; {
 			if cur == d.ID {
-				return nil, ErrDirectoryCycle
+				return ErrDirectoryCycle
 			}
 			p, err := GetDirectory(ctx, q, cur)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if p.SpaceID != d.SpaceID {
-				return nil, ErrSpaceMoveUnsupported
+				return ErrSpaceMoveUnsupported
 			}
 			cur = DirectoryID(p.ParentID)
 		}
 		if err := requireNameFree(ctx, q, d.SpaceID, newParentID, d.Key, directoryType, d.ID); err != nil {
-			return nil, err
+			return err
 		}
 		d.ParentID = DirectoryRef(newParentID)
-		return directoryUpdate(seq, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, d), nil
+		return q.Apply(ctx, u, directoryMutation(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, d))
 	})
 	if err != nil {
 		return nil, err
@@ -144,18 +144,18 @@ func MoveDirectory(store *state.Service, directoryID, newParentID uint64, author
 
 func DeleteDirectory(store *state.Service, directoryID uint64, author int64) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		d, err := GetDirectory(ctx, q, directoryID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		children, err := q.CountValueKeysUnder(ctx, d.ID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if children > 0 {
-			return nil, ErrDirectoryNotEmpty
+			return ErrDirectoryNotEmpty
 		}
-		return pq.NewUpdate(pq.DeleteMutation(WriteMeta(seq, nowMillis(), author, apigen.AuthzVerb_AUTHZ_VERB_DELETE), directoryType, d.ID)), nil
+		return q.Apply(ctx, u, pq.DeleteMutation(WriteMeta(u.Seq, nowMillis(), author, apigen.AuthzVerb_AUTHZ_VERB_DELETE), directoryType, d.ID))
 	})
 }

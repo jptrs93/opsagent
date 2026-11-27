@@ -335,12 +335,12 @@ func TestKeyslotsAreNodeKeyedEvents(t *testing.T) {
 		int64(apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT), recoverySlot).Scan(&types); err != nil || types != "1,2" {
 		t.Fatalf("recovery slot write kinds = %q, %v; want 1,2", types, err)
 	}
-	if err := store.Commit(t.Context(), nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
-		deletes, err := q.NodeSecretKeyslotDeletes(t.Context(), pq.EventMeta{GlobalSeq: seq, EventTime: 1}, primary.ID)
+	if err := store.Commit(t.Context(), nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		deletes, err := q.NodeSecretKeyslotDeletes(t.Context(), pq.EventMeta{GlobalSeq: u.Seq, EventTime: 1}, primary.ID)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(deletes...), nil
+		return q.Apply(t.Context(), u, deletes...)
 	}); err != nil {
 		t.Fatal(err)
 	}

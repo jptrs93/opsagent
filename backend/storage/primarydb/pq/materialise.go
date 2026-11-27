@@ -24,7 +24,7 @@ type rowEnvelope struct {
 }
 
 // reducedTypes are the entity types whose tables the reducer owns. Writers
-// of these types return mutations only; Commit materialises them.
+// of these types pass mutations to Apply, which materialises them.
 var reducedTypes = []apigen.CoreEntityType{
 	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT,
 	apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE,
@@ -81,24 +81,9 @@ ON CONFLICT (entity_type) DO UPDATE SET next = MAX(next, excluded.next)`, int64(
 	return err
 }
 
-// ReduceUpdate materialises the mutations of an update the tables have not
-// seen yet, in order, then applies retention to the deployments they touched.
-// Within one transaction an update is reduced incrementally: Commit reduces
-// the writer's mutations before the triggers run and each trigger's
-// mutations after it, so every reader inside the commit sees the rows the
-// mutations before it describe.
-func (q *Queries) ReduceUpdate(ctx context.Context, u *apigen.CoreWriteUpdate) error {
-	return q.reduceUpdate(ctx, u, nil)
-}
-
-func (q *Queries) reduceUpdate(ctx context.Context, u *apigen.CoreWriteUpdate, logged map[int]loggedDeploymentFacts) error {
-	start := 0
-	if q.applied != nil {
-		start = q.applied[u]
-	}
-	if start >= len(u.Mutations) {
-		return nil
-	}
+// reduceUpdate materialises the mutations of an update from start on, in
+// order, then applies retention to the deployments they touched.
+func (q *Queries) reduceUpdate(ctx context.Context, u *apigen.CoreWriteUpdate, start int, logged map[int]loggedDeploymentFacts) error {
 	affected := map[uint64]struct{}{}
 	for i := start; i < len(u.Mutations); i++ {
 		m := &u.Mutations[i]
@@ -112,9 +97,6 @@ func (q *Queries) reduceUpdate(ctx context.Context, u *apigen.CoreWriteUpdate, l
 		if err := q.reduce(ctx, env, m); err != nil {
 			return err
 		}
-	}
-	if q.applied != nil {
-		q.applied[u] = len(u.Mutations)
 	}
 	for i := start; i < len(u.Mutations); i++ {
 		m := &u.Mutations[i]
@@ -132,11 +114,13 @@ func (q *Queries) reduceUpdate(ctx context.Context, u *apigen.CoreWriteUpdate, l
 	return nil
 }
 
-// Apply appends mutations to an update inside a commit and materialises
-// them at once, for a trigger whose later reads depend on them.
+// Apply appends mutations to the update of a commit and materialises them
+// at once. It is the only way a mutate function or a trigger adds to the
+// update, so every reader after it sees the rows those mutations describe.
 func (q *Queries) Apply(ctx context.Context, u *apigen.CoreWriteUpdate, ms ...Mutation) error {
-	AppendMutations(u, ms...)
-	return q.ReduceUpdate(ctx, u)
+	start := len(u.Mutations)
+	appendMutations(u, ms...)
+	return q.reduceUpdate(ctx, u, start, nil)
 }
 
 func (q *Queries) affectedDeployment(ctx context.Context, m *apigen.CoreMutation, affected map[uint64]struct{}) error {
@@ -330,7 +314,7 @@ func (q *Queries) RebuildFromLog(ctx context.Context) error {
 			return err
 		}
 		for _, e := range events {
-			if err := q.reduceUpdate(ctx, e.update, e.logged); err != nil {
+			if err := q.reduceUpdate(ctx, e.update, 0, e.logged); err != nil {
 				return err
 			}
 		}

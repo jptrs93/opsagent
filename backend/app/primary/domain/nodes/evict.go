@@ -45,32 +45,32 @@ func isPrimaryRow(row pq.CurrentNode) bool {
 
 func SetNodeDraining(ctx apigen.Context, store *state.Service, identifier string, draining bool) (*pq.NodeEvent, error) {
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		current, err := q.GetNodeRowByIdentifier(ctx, identifier)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !isMemberStatus(current.Event.Value.Status) {
-			return nil, ErrNodeNotMember
+			return ErrNodeNotMember
 		}
 		if isPrimaryRow(current) {
-			return nil, ErrNodeIsPrimary
+			return ErrNodeIsPrimary
 		}
 		target := apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL
 		if draining {
 			target = apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_DRAINING
 		} else if current.Event.Value.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_DRAINING {
 			row = current
-			return nil, nil
+			return nil
 		}
 		var changed bool
-		row, changed = appendNodeVersion(seq, time.Now().UnixMilli(), current, ctx.AttributionUserID(), func(spec *nodeEventSpec) {
+		row, changed = appendNodeVersion(u.Seq, time.Now().UnixMilli(), current, ctx.AttributionUserID(), func(spec *nodeEventSpec) {
 			spec.Status = target
 		})
 		if !changed {
-			return nil, nil
+			return nil
 		}
-		return pq.NewUpdate(pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event)), nil
+		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
 	})
 	if err != nil {
 		return nil, err
@@ -82,26 +82,26 @@ func SetNodeDraining(ctx apigen.Context, store *state.Service, identifier string
 // expectedSeq; zero skips the check.
 func EvictNode(ctx apigen.Context, store *state.Service, identifier string, expectedSeq int64, force bool) (*pq.NodeEvent, error) {
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		current, err := q.GetNodeRowByIdentifier(ctx, identifier)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !isMemberStatus(current.Event.Value.Status) {
-			return nil, ErrNodeNotMember
+			return ErrNodeNotMember
 		}
 		if isPrimaryRow(current) {
-			return nil, ErrNodeIsPrimary
+			return ErrNodeIsPrimary
 		}
 		if expectedSeq != 0 && current.Event.Seq > expectedSeq {
-			return nil, ErrNodeVersionChanged
+			return ErrNodeVersionChanged
 		}
 		nodeID := current.Event.NodeID
 		now := time.Now()
-		update := &state.WriteUpdate{}
+		var ms []pq.Mutation
 		active, err := q.ListActiveDeployments(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		pinned := 0
 		for _, cfg := range active {
@@ -113,66 +113,66 @@ func EvictNode(ctx apigen.Context, store *state.Service, identifier string, expe
 			}
 		}
 		if pinned > 0 && !force {
-			return nil, &ErrNodeHasDeployments{Count: pinned}
+			return &ErrNodeHasDeployments{Count: pinned}
 		}
 		for _, cfg := range active {
 			if cfg.Deployment.PlacementNodeID() != nodeID || !internaldeploy.IsInternalConfig(cfg) {
 				continue
 			}
-			record, err := q.DeploymentDeleteRecord(ctx, cfg.Deployment.ID, seq, now)
+			record, err := q.DeploymentDeleteRecord(ctx, cfg.Deployment.ID, u.Seq, now)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			pq.AppendMutations(update, pq.DeploymentMutation(record))
+			ms = append(ms, pq.DeploymentMutation(record))
 		}
 		instances, err := q.ListNonFinalScheduledInstances(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, event := range instances {
 			inst := event.Value
 			if inst.NodeID != nodeID {
 				continue
 			}
-			finalized := pq.ScheduledInstanceTransition(seq, event, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED, now)
-			pq.AppendMutations(update, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, finalized))
+			finalized := pq.ScheduledInstanceTransition(u.Seq, event, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED, now)
+			ms = append(ms, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, finalized))
 			previous, err := q.GetLatestScheduledInstanceStatus(ctx, inst.ID)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
 			if err != nil {
-				return nil, err
+				return err
 			}
 			tombstone := &apigen.ScheduledInstanceStatus{ScheduledInstanceID: inst.ID, UpdatedAt: previous.UpdatedAt}
 			tombstone.BumpUpdatedAt()
-			pq.AppendMutations(update, pq.ScheduledInstanceStatusMutation(seq, now.UnixMilli(), tombstone))
+			ms = append(ms, pq.ScheduledInstanceStatusMutation(u.Seq, now.UnixMilli(), tombstone))
 		}
 		previousStatus, err := q.GetLatestNodeStatus(ctx, nodeID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
+			return err
 		}
 		statusTombstone := &apigen.NodeStatus{NodeID: nodeID}
 		if previousStatus != nil {
 			statusTombstone.UpdatedAt = previousStatus.UpdatedAt
 		}
 		statusTombstone.BumpUpdatedAt()
-		pq.AppendMutations(update, pq.NodeStatusMutation(seq, now.UnixMilli(), statusTombstone))
-		keyslots, err := q.NodeSecretKeyslotDeletes(ctx, pq.EventMeta{GlobalSeq: seq, EventTime: now.UnixMilli(), Author: ctx.AttributionUserID()}, nodeID)
+		ms = append(ms, pq.NodeStatusMutation(u.Seq, now.UnixMilli(), statusTombstone))
+		keyslots, err := q.NodeSecretKeyslotDeletes(ctx, pq.EventMeta{GlobalSeq: u.Seq, EventTime: now.UnixMilli(), Author: ctx.AttributionUserID()}, nodeID)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		pq.AppendMutations(update, keyslots...)
-		chunks, err := q.NodeChunkReleases(ctx, pq.EventMeta{GlobalSeq: seq, EventTime: now.UnixMilli(), Author: ctx.AttributionUserID()}, nodeID)
+		ms = append(ms, keyslots...)
+		chunks, err := q.NodeChunkReleases(ctx, pq.EventMeta{GlobalSeq: u.Seq, EventTime: now.UnixMilli(), Author: ctx.AttributionUserID()}, nodeID)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		pq.AppendMutations(update, chunks...)
-		row, _ = appendNodeVersion(seq, now.UnixMilli(), current, ctx.AttributionUserID(), func(spec *nodeEventSpec) {
+		ms = append(ms, chunks...)
+		row, _ = appendNodeVersion(u.Seq, now.UnixMilli(), current, ctx.AttributionUserID(), func(spec *nodeEventSpec) {
 			spec.Status = apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED
 			spec.EnrollmentRequestedAt = 0
 		})
-		pq.AppendMutations(update, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
-		return update, nil
+		ms = append(ms, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
+		return q.Apply(ctx, u, ms...)
 	})
 	if err != nil {
 		return nil, err

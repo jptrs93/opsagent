@@ -19,42 +19,42 @@ import (
 
 func createDeployment(s *state.Service, ctx apigen.Context, def *apigen.Deployment, inlockValidate func(*pq.Queries) error) (*apigen.DeploymentRecord, error) {
 	var record *apigen.DeploymentRecord
-	err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if inlockValidate != nil {
 			if err := inlockValidate(q); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		id, err := q.NextDeploymentID(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		record = pq.DeploymentCreateRecord(ctx, id, seq, time.Now(), def)
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		record = pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), def)
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	})
 	return record, err
 }
 
 func updateDeployment(s *state.Service, ctx apigen.Context, deploymentID uint64, mutate func(def *apigen.Deployment, existing *apigen.DeploymentRecord) error) *apigen.DeploymentRecord {
 	var record *apigen.DeploymentRecord
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		existing, err := q.GetLatestDeployment(ctx, deploymentID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		def := existing.Deployment
 		if err := mutate(&def, existing); err != nil {
-			return nil, err
+			return err
 		}
-		record, err = q.DeploymentUpdateRecord(ctx, deploymentID, seq, time.Now(), &def)
+		record, err = q.DeploymentUpdateRecord(ctx, deploymentID, u.Seq, time.Now(), &def)
 		if errors.Is(err, pq.ErrDeploymentUnchanged) {
 			record = existing
-			return nil, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	}))
 	return record
 }
@@ -136,13 +136,13 @@ func MoveDeploymentSpace(s *state.Service, ctx apigen.Context, deploymentID, spa
 
 func DeleteDeployment(s *state.Service, ctx apigen.Context, deploymentID uint64) *apigen.DeploymentRecord {
 	var record *apigen.DeploymentRecord
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		var err error
-		record, err = q.DeploymentDeleteRecord(ctx, deploymentID, seq, time.Now())
+		record, err = q.DeploymentDeleteRecord(ctx, deploymentID, u.Seq, time.Now())
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	}))
 	return record
 }
@@ -156,31 +156,31 @@ func CreateScheduledInstance(s *state.Service, deploymentID uint64, deploymentVe
 		InstanceOrdinal: instanceOrdinal,
 		State:           target,
 	}
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		cfg, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		inst.SpaceID = cfg.Deployment.SpaceID
 		inst.ID = erru.Must(q.NextScheduledInstanceID(ctx))
-		event := pq.NewScheduledInstanceEvent(seq, inst, target, now)
-		return pq.NewUpdate(pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event)), nil
+		event := pq.NewScheduledInstanceEvent(u.Seq, inst, target, now)
+		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
 	}))
 	return inst
 }
 
 func SetScheduledInstanceState(s *state.Service, instanceID uint64, target apigen.ScheduledInstanceTarget) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		current, err := q.GetScheduledInstance(ctx, instanceID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if current.Value.State == target {
-			return nil, nil
+			return nil
 		}
-		event := pq.ScheduledInstanceTransition(seq, current, target, time.Now())
-		return pq.NewUpdate(pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event)), nil
+		event := pq.ScheduledInstanceTransition(u.Seq, current, target, time.Now())
+		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event))
 	}))
 }
 

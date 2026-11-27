@@ -32,11 +32,11 @@ func TestMergedCommitConditionallyStoresSequence(t *testing.T) {
 	if erru.Must(s.q.GetGlobalSeq(ctx)) != before+1 {
 		t.Fatal("observed-only write did not consume sequence")
 	}
-	err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
-		if seq != before+2 {
-			t.Errorf("candidate = %d, want %d", seq, before+2)
+	err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+		if u.Seq != before+2 {
+			t.Errorf("candidate = %d, want %d", u.Seq, before+2)
 		}
-		return nil, nil
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -70,13 +70,13 @@ func TestMergedReadThenWriteConcurrentWithSessionCommits(t *testing.T) {
 		defer wg.Done()
 		<-start
 		for i := 0; i < writes; i++ {
-			err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+			err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 				runtime.Gosched()
 				status, err := q.NodeConnectionStatus(ctx, node.Identifier, true, time.Now())
 				if err != nil {
-					return nil, err
+					return err
 				}
-				return pq.NewUpdate(pq.NodeStatusMutation(seq, time.Now().UnixMilli(), status)), nil
+				return q.Apply(ctx, u, pq.NodeStatusMutation(u.Seq, time.Now().UnixMilli(), status))
 			})
 			if err != nil {
 				failures <- err
@@ -89,13 +89,13 @@ func TestMergedReadThenWriteConcurrentWithSessionCommits(t *testing.T) {
 		<-start
 		for i := 0; i < writes; i++ {
 			id := fmt.Sprintf("session-%d", i)
-			err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+			err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 				entityID, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION)
 				if err != nil {
-					return nil, err
+					return err
 				}
-				meta := pq.EventMeta{GlobalSeq: seq, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-				return pq.NewUpdate(pq.AgentSessionMutation(meta, entityID, &apigen.AgentSession{SessionID: id, UserID: 1, Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING})), nil
+				meta := pq.EventMeta{GlobalSeq: u.Seq, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+				return q.Apply(ctx, u, pq.AgentSessionMutation(meta, entityID, &apigen.AgentSession{SessionID: id, UserID: 1, Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING}))
 			})
 			if err != nil {
 				failures <- err

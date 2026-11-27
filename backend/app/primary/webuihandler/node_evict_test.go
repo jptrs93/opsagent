@@ -66,9 +66,9 @@ func TestEvictEndpointRefusesPinnedDeploymentsThenForces(t *testing.T) {
 	if _, err := h.nodesEvict(ctx, &apigen.NodeEvictRequest{Identifier: node.Identifier, ExpectedSeq: node.Seq - 1, Force: true}); !errors.Is(err, NodeVersionChangedErr) {
 		t.Fatalf("evict with stale seq: got %v, want NodeVersionChangedErr", err)
 	}
-	if err := h.Store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
-		return pq.NewUpdate(pq.SecretKeyslotMutation(pq.EventMeta{GlobalSeq: seq, EventTime: 1, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE},
-			apigen.SecretKeyslot{SmkVersion: 1, WrappedSmk: []byte{1}, Nonce: []byte{2}, Wrapping: apigen.KeyslotWrapping{Value: apigen.KeyslotWrappingValueOneof{MachineKey: &apigen.MachineKey{NodeID: node.ID}}}})), nil
+	if err := h.Store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		return q.Apply(ctx, u, pq.SecretKeyslotMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: 1, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE},
+			apigen.SecretKeyslot{SmkVersion: 1, WrappedSmk: []byte{1}, Nonce: []byte{2}, Wrapping: apigen.KeyslotWrapping{Value: apigen.KeyslotWrappingValueOneof{MachineKey: &apigen.MachineKey{NodeID: node.ID}}}}))
 	}); err != nil {
 		t.Fatal(err)
 	}

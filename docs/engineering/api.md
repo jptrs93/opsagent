@@ -56,7 +56,7 @@ tag.
 - Web UI auth is enforced by `webuihandler.Handler.VerifyAuth`; cluster peer identity comes from mTLS, while enrollment uses its dedicated request verifier.
 - Static SPA assets are served from embedded `backend/web/dist`; unknown paths fall back to `index.html`.
 - The frontend is built via `//go:generate` in `backend/main.go` before embedding.
-- Write handlers go through `state.Service.Commit(ctx, preLockValidate, mutate)` (see [Commit](#commit)): every check-then-write sequence (deployments, secrets, configs, assets, cluster settings) re-reads its dependencies and performs its row writes on the transaction-bound `pq.Queries` inside `mutate`, and returns the `CoreWriteUpdate` the store publishes. Domain logic lives in `app/primary/domain/<name>` packages (`deployments`, `scheduledinstances`, `nodes`, `networkpolicies`, `assets`, `secrets`, `values`, `authz`, `users`, `agentsessions`, `systemconfig`); handlers call those functions or `pq.Queries` directly. Deployment endpoints validate in two layers: pure shape rules before the commit, and a per-operation validator inside `mutate` (`inLockValidateDeploymentCreate` / `Update` / `Delete` in `domain/deployments/validate_layers.go`). Authz and network I/O (nix source verification) run before the commit; the `expected_seq` check closes the gap. Lock order: the asset operation lock (where asset file operations are involved) precedes `Mu`; subsystem locks (secrets manager, config service) nest strictly inside `Mu`.
+- Write handlers go through `state.Service.Commit(ctx, preLockValidate, mutate)` (see [Commit](#commit)): every check-then-write sequence (deployments, secrets, configs, assets, cluster settings) re-reads its dependencies and performs its row writes on the transaction-bound `pq.Queries` inside `mutate`, adding its mutations through `q.Apply` to the `CoreWriteUpdate` the store publishes. Domain logic lives in `app/primary/domain/<name>` packages (`deployments`, `scheduledinstances`, `nodes`, `networkpolicies`, `assets`, `secrets`, `values`, `authz`, `users`, `agentsessions`, `systemconfig`); handlers call those functions or `pq.Queries` directly. Deployment endpoints validate in two layers: pure shape rules before the commit, and a per-operation validator inside `mutate` (`inLockValidateDeploymentCreate` / `Update` / `Delete` in `domain/deployments/validate_layers.go`). Authz and network I/O (nix source verification) run before the commit; the `expected_seq` check closes the gap. Lock order: the asset operation lock (where asset file operations are involved) precedes `Mu`; subsystem locks (secrets manager, config service) nest strictly inside `Mu`.
 
 ## Client flow (JavaScript)
 
@@ -256,32 +256,37 @@ Every primary writer, authored or observed, calls
 advisory fast-fail check on the root `pq.Queries` before the lock; it returns
 only an error and nothing depends on it for correctness. The store then takes
 the write mutex, opens a transaction that reserves the SQLite writer before
-reading, reads `global_seq`, and calls `mutate(q, seq)` with the transaction
-queries and the candidate `global_seq + 1`. `mutate` re-reads and checks
+reading, reads `global_seq`, and calls `mutate(q, u)` (a `state.Mutate`) with
+the transaction queries and the commit's `*state.WriteUpdate` (an
+`apigen.CoreWriteUpdate`), empty and stamped with the candidate
+`global_seq + 1` as `u.Seq`. `mutate` re-reads and checks
 everything the write depends on (entity and facet counters, never the global
 sequence of the last change), reads the clock once and threads that `now`
-through every insert so all rows of the commit share one `event_time`, builds
-its rows in memory under the candidate sequence, and returns the
-`*state.WriteUpdate` (an `apigen.CoreWriteUpdate`) that describes exactly
-those rows. The update is built from the values the callback built, never by
-reading back:
+through every insert so all rows of the commit share one `event_time`, and
+builds its rows in memory under the candidate sequence:
 one `pq.Mutation` per row through the per-entity converters
-(`pq.DeploymentMutation`, `pq.NodeMutation`, `pq.SecretMutation`, ...),
-assembled with `pq.NewUpdate` and `pq.AppendMutations`, which take `time` and
-`actor` from the first mutation. `mutate` returns mutations only and `Commit`
-materialises them through `pq.ReduceUpdate` (see The write log);
+(`pq.DeploymentMutation`, `pq.NodeMutation`, `pq.SecretMutation`, ...), built
+from the values the callback built, never by reading back.
+
+`q.Apply(ctx, u, mutations...)` is the only way to add to the update. It
+appends the mutations, takes the update's `time` and `actor` from the first
+mutation of the commit, and materialises exactly those mutations at once
+(see The write log). A mutating function, `mutate` or a trigger, returns with
+everything it added already in the tables, and `Commit` materialises nothing
+itself. A function chooses when it applies: once at its end, so its own reads
+see the state before the write (`EvictNode` and the other writers that build
+several mutations collect a `[]pq.Mutation` and apply it once), or as it goes,
+when its later reads depend on the write (the scheduler's `publish`). A
+mutation that is never applied is neither logged nor materialised, so the log
+and the tables cannot disagree. `pq.NewUpdate` builds an update without
+materialising it, for a receipt outside a commit.
 `statetest.AssertUpdateMatchesRows` checks in tests that the rows agree with
 `WriteEventsInRange(seq-1, seq)`. Caller-injected checks
 are `func(*pq.Queries) error` parameters on the domain functions invoked
-inside `mutate`. `Commit` materialises the writer's mutations
-(`q.ReduceUpdate`) before the registered `UpdateTrigger`s run (the scheduler
-registers one), so a trigger reads the rows the writer's mutations describe;
-a trigger extends the same update and either appends with
-`pq.AppendMutations` and lets `Commit` reduce the tail after it returns, or
-calls `q.Apply(ctx, update, mutations...)` to append and materialise at once
-when its own later reads depend on the write (the scheduler's `publish`).
-The transaction's `Queries` counts the mutations it has reduced per update,
-so a grown update is reduced once. If the final update has any mutation the
+inside `mutate`. After `mutate` returns, `Commit` runs the registered
+`UpdateTrigger`s (the scheduler registers one) on the same update, so a
+trigger reads the rows the writer's mutations describe and extends the update
+through `q.Apply`. If the final update has any mutation the
 store appends the update to the write log (`write_events` and
 `write_event_mutations`, see below), persists the sequence, commits, and
 publishes that one update to every subscriber; an empty update commits
@@ -424,8 +429,8 @@ id, grant)`, `pq.AuthzGlobalRuleMutation(meta, rule)`,
 `pq.DeleteMutation(meta, type, id)`, ...), allocate ids through
 `pq.NextEntityID` (`entity_ids (entity_type, next)`, which the reducer also
 moves forward so an id is never reused; builtin template ids 1 and 2 are
-fixed and seeded first), and `Commit` runs `ReduceUpdate` before appending
-the log row. Shape for the values: an identity row per live entity
+fixed and seeded first), and `q.Apply` materialises them before `Commit`
+appends the log row. Shape for the values: an identity row per live entity
 (`secrets`, `configs`, `assets` with `space_id`, `directory_id`, `key`,
 the newest `value_version`, the envelope `seq`, `event_time`,
 `author` of the last write, and `created_time`, the time of the create,
@@ -553,8 +558,8 @@ scheduling changes bump `version` alone.
 `node_id`, `instance_ordinal`, `space_id`, `state`, `created_time`,
 envelope) with the
 `(deployment_id, instance_ordinal, id)` index. Retention runs inside
-`ReduceUpdate` after the mutations of an update are reduced, once per
-deployment the update touched (`retainDeployment`): a finalized instance
+`q.Apply` after the mutations of that call are reduced, once per
+deployment they touched (`retainDeployment`): a finalized instance
 goes when its deployment has no current row, when a non-final instance
 exists at its ordinal, or when a newer final exists at its ordinal; a pruned
 instance takes its status row with it; then every version of the

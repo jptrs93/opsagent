@@ -37,15 +37,15 @@ func InvalidateNodeRuntimeState(store *state.Service, nodeID uint64) (int64, err
 	}
 	ctx := context.Background()
 	var invalidated int64
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if _, err := q.GetNodeRowByID(ctx, nodeID); err != nil {
-			return nil, err
+			return err
 		}
 		now := time.Now().UnixMilli()
-		update := &state.WriteUpdate{}
+		var ms []pq.Mutation
 		instances, err := q.ListRetainedScheduledInstances(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, event := range instances {
 			inst := event.Value
@@ -54,7 +54,7 @@ func InvalidateNodeRuntimeState(store *state.Service, nodeID uint64) (int64, err
 			}
 			cfg, err := q.GetDeploymentVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if internaldeploy.IsSelfConfig(cfg) {
 				continue
@@ -64,24 +64,24 @@ func InvalidateNodeRuntimeState(store *state.Service, nodeID uint64) (int64, err
 				continue
 			}
 			if err != nil {
-				return nil, err
+				return err
 			}
 			tombstone := &apigen.ScheduledInstanceStatus{ScheduledInstanceID: inst.ID, UpdatedAt: previous.UpdatedAt}
 			tombstone.BumpUpdatedAt()
-			pq.AppendMutations(update, pq.ScheduledInstanceStatusMutation(seq, now, tombstone))
+			ms = append(ms, pq.ScheduledInstanceStatusMutation(u.Seq, now, tombstone))
 			invalidated++
 		}
 		previous, err := q.GetLatestNodeStatus(ctx, nodeID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
+			return err
 		}
 		tombstone := &apigen.NodeStatus{NodeID: nodeID}
 		if previous != nil {
 			tombstone.UpdatedAt = previous.UpdatedAt
 		}
 		tombstone.BumpUpdatedAt()
-		pq.AppendMutations(update, pq.NodeStatusMutation(seq, now, tombstone))
-		return update, nil
+		ms = append(ms, pq.NodeStatusMutation(u.Seq, now, tombstone))
+		return q.Apply(ctx, u, ms...)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("invalidate runtime state for node %d: %w", nodeID, err)
@@ -105,15 +105,15 @@ func spaceMeta(seq, now int64, author int64) pq.EventMeta {
 func CreateSpace(store *state.Service, name string, author int64) (*apigen.Space, error) {
 	ctx := context.Background()
 	var space *apigen.Space
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SPACE)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		meta := spaceMeta(seq, time.Now().UnixMilli(), author)
+		meta := spaceMeta(u.Seq, time.Now().UnixMilli(), author)
 		meta.EventType = apigen.AuthzVerb_AUTHZ_VERB_CREATE
 		space = &apigen.Space{ID: id, Name: name}
-		return pq.NewUpdate(pq.SpaceMutation(meta, *space)), nil
+		return q.Apply(ctx, u, pq.SpaceMutation(meta, *space))
 	})
 	return space, err
 }
@@ -121,12 +121,12 @@ func CreateSpace(store *state.Service, name string, author int64) (*apigen.Space
 func UpdateSpace(store *state.Service, id uint64, name string, author int64) (*apigen.Space, error) {
 	ctx := context.Background()
 	var space *apigen.Space
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if _, err := q.GetSpace(ctx, id); err != nil {
-			return nil, err
+			return err
 		}
 		space = &apigen.Space{ID: id, Name: name}
-		return pq.NewUpdate(pq.SpaceMutation(spaceMeta(seq, time.Now().UnixMilli(), author), *space)), nil
+		return q.Apply(ctx, u, pq.SpaceMutation(spaceMeta(u.Seq, time.Now().UnixMilli(), author), *space))
 	})
 	return space, err
 }
@@ -158,15 +158,15 @@ func (e *SpaceInUseError) Error() string {
 
 func DeleteSpace(store *state.Service, id uint64, author int64) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if _, err := q.GetSpace(ctx, id); err != nil {
-			return nil, err
+			return err
 		}
 		if err := requireSpaceUnused(ctx, q, id); err != nil {
-			return nil, err
+			return err
 		}
-		meta := spaceMeta(seq, time.Now().UnixMilli(), author)
-		return pq.NewUpdate(pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SPACE, id)), nil
+		meta := spaceMeta(u.Seq, time.Now().UnixMilli(), author)
+		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SPACE, id))
 	})
 }
 

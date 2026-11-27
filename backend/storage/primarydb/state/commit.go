@@ -9,6 +9,8 @@ import (
 
 type WriteUpdate = apigen.CoreWriteUpdate
 
+type Mutate func(q *pq.Queries, u *WriteUpdate) error
+
 type UpdateTrigger func(ctx context.Context, q *pq.Queries, update *WriteUpdate) error
 
 func (s *Service) RegisterUpdateTrigger(trigger UpdateTrigger) {
@@ -17,7 +19,7 @@ func (s *Service) RegisterUpdateTrigger(trigger UpdateTrigger) {
 	s.updateTriggers = append(s.updateTriggers, trigger)
 }
 
-func (s *Service) Commit(ctx context.Context, preLockValidate func(*pq.Queries) error, mutate func(*pq.Queries, int64) (*WriteUpdate, error)) error {
+func (s *Service) Commit(ctx context.Context, preLockValidate func(*pq.Queries) error, mutate Mutate) error {
 	if preLockValidate != nil {
 		if err := preLockValidate(s.q); err != nil {
 			return err
@@ -32,22 +34,12 @@ func (s *Service) Commit(ctx context.Context, preLockValidate func(*pq.Queries) 
 			return err
 		}
 		seq := previous + 1
-		update, err = mutate(q, seq)
-		if err != nil {
-			return err
-		}
-		if update == nil {
-			update = &WriteUpdate{}
-		}
-		update.Seq = seq
-		if err := q.ReduceUpdate(ctx, update); err != nil {
+		update = &WriteUpdate{Seq: seq}
+		if err := mutate(q, update); err != nil {
 			return err
 		}
 		for _, trigger := range s.updateTriggers {
 			if err := trigger(ctx, q, update); err != nil {
-				return err
-			}
-			if err := q.ReduceUpdate(ctx, update); err != nil {
 				return err
 			}
 		}

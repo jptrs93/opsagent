@@ -38,15 +38,15 @@ func createNetworkPolicyForTest(s *state.Service, policy *apigen.NetworkPolicy, 
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
 	var event *pq.NetworkPolicyEvent
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		value := *policy
-		event = &pq.NetworkPolicyEvent{Seq: seq, EventTime: now, CreatedTime: now, Author: author, NetworkPolicyID: id, Value: value}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return pq.NewUpdate(pq.NetworkPolicyMutation(meta, id, value)), nil
+		event = &pq.NetworkPolicyEvent{Seq: u.Seq, EventTime: now, CreatedTime: now, Author: author, NetworkPolicyID: id, Value: value}
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		return q.Apply(ctx, u, pq.NetworkPolicyMutation(meta, id, value))
 	}))
 	return event
 }

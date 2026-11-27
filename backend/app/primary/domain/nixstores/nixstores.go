@@ -57,21 +57,21 @@ func (s *Service) RequestReset(ctx context.Context, repo string, now time.Time, 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := s.store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: now.UnixMilli(), Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
+	err := s.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now.UnixMilli(), Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
 		var id uint64
 		switch previous, err := q.GetNixStoreReset(ctx, repo); {
 		case errors.Is(err, sql.ErrNoRows):
 			meta.EventType = apigen.AuthzVerb_AUTHZ_VERB_CREATE
 			if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET); err != nil {
-				return nil, err
+				return err
 			}
 		case err != nil:
-			return nil, err
+			return err
 		default:
 			id = previous.ID
 		}
-		return pq.NewUpdate(pq.NixStoreResetMutation(meta, id, &apigen.NixStoreReset{Repo: repo})), nil
+		return q.Apply(ctx, u, pq.NixStoreResetMutation(meta, id, &apigen.NixStoreReset{Repo: repo}))
 	})
 	if err != nil {
 		return err

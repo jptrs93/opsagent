@@ -15,7 +15,7 @@ func commitForTest(t *testing.T, q *Queries, seq, now, actor int64, ms ...apigen
 	ctx := context.Background()
 	u := &apigen.CoreWriteUpdate{Seq: seq, Time: now, Actor: actor, Mutations: ms}
 	if err := q.Tx(ctx, func(tx *Queries) error {
-		if err := tx.ReduceUpdate(ctx, u); err != nil {
+		if err := tx.reduceUpdate(ctx, u, 0, nil); err != nil {
 			return err
 		}
 		if err := tx.InsertWriteEvent(ctx, u); err != nil {

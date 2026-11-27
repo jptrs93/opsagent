@@ -29,31 +29,31 @@ func chunkForTest(kind apigen.CoreEntityType, node, deployment uint64, day uint3
 func createChunkForTest(t testing.TB, s *Service, r pq.ChunkRow) pq.ChunkRow {
 	t.Helper()
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		id, err := q.NextEntityID(ctx, r.Kind)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		r.ID = id
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return pq.NewUpdate(pq.ChunkMutation(meta, r)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		return q.Apply(ctx, u, pq.ChunkMutation(meta, r))
 	}))
 	return r
 }
 
 func updateChunkForTest(t testing.TB, s *Service, r pq.ChunkRow, eventTime int64) {
 	t.Helper()
-	erru.Must(0, s.Commit(context.Background(), nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: eventTime, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
-		return pq.NewUpdate(pq.ChunkMutation(meta, r)), nil
+	erru.Must(0, s.Commit(context.Background(), nil, func(q *pq.Queries, u *WriteUpdate) error {
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: eventTime, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
+		return q.Apply(context.Background(), u, pq.ChunkMutation(meta, r))
 	}))
 }
 
 func deleteChunkForTest(t testing.TB, s *Service, r pq.ChunkRow) {
 	t.Helper()
-	erru.Must(0, s.Commit(context.Background(), nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli()}
-		return pq.NewUpdate(pq.DeleteMutation(meta, r.Kind, r.ID)), nil
+	erru.Must(0, s.Commit(context.Background(), nil, func(q *pq.Queries, u *WriteUpdate) error {
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
+		return q.Apply(context.Background(), u, pq.DeleteMutation(meta, r.Kind, r.ID))
 	}))
 }
 
@@ -172,10 +172,10 @@ func TestTwoChunkRecordsCannotNameOneFile(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range pq.ChunkKinds {
 		createChunkForTest(t, s, chunkForTest(kind, 1, 7, 20_000, 1))
-		err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+		err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 			r := chunkForTest(kind, 1, 7, 20_000, 1)
 			r.ID = erru.Must(q.NextEntityID(ctx, kind))
-			return pq.NewUpdate(pq.ChunkMutation(pq.EventMeta{GlobalSeq: seq, EventTime: 1, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}, r)), nil
+			return q.Apply(ctx, u, pq.ChunkMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: 1, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}, r))
 		})
 		if err == nil {
 			t.Fatalf("%v: a second record for the same node, day and file was accepted", kind)

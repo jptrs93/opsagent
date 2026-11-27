@@ -39,10 +39,9 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	s.store.RegisterUpdateTrigger(func(ctx context.Context, q *pq.Queries, update *state.WriteUpdate) error {
 		return s.reconcile(ctx, q, update, nil)
 	})
-	return s.store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
-		s.bootSeq, s.bootTime = seq-1, s.now()
-		update := &state.WriteUpdate{Seq: seq}
-		err := s.reconcile(ctx, q, update, func() ([]uint64, error) {
+	return s.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		s.bootSeq, s.bootTime = u.Seq-1, s.now()
+		return s.reconcile(ctx, q, u, func() ([]uint64, error) {
 			rows, err := q.ListActiveDeployments(ctx)
 			if err != nil {
 				return nil, err
@@ -66,15 +65,12 @@ func (s *Scheduler) Start(ctx context.Context) error {
 			}
 			return ids, nil
 		})
-		return update, err
 	})
 }
 
 func (s *Scheduler) Sweep(ctx context.Context) error {
-	return s.store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
-		update := &state.WriteUpdate{Seq: seq}
-		err := s.reconcile(ctx, q, update, func() ([]uint64, error) { return q.ListDrainingDeploymentIDs(ctx) })
-		return update, err
+	return s.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		return s.reconcile(ctx, q, u, func() ([]uint64, error) { return q.ListDrainingDeploymentIDs(ctx) })
 	})
 }
 

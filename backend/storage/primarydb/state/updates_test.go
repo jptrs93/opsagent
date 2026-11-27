@@ -102,24 +102,24 @@ func TestScheduledSubscriberDeliversAnInstancePrunedByItsFinalizingCommit(t *tes
 	_, updates, unsubscribe := s.MustFetchScheduledSnapshotAndSubscribe(nil)
 	defer unsubscribe()
 	var created uint64
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		current, err := q.GetScheduledInstance(ctx, old.ID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		cfg, err := q.GetDeploymentVersion(ctx, next.Deployment.ID, next.Meta.Version)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		created, err = q.NextScheduledInstanceID(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		inst := &apigen.ScheduledInstance{ID: created, Deployment: apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Meta.Version}, NodeID: node.ID, SpaceID: cfg.Deployment.SpaceID}
-		return pq.NewUpdate(
-			pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, pq.ScheduledInstanceTransition(seq, current, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED, time.Now())),
-			pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, pq.NewScheduledInstanceEvent(seq, inst, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, time.Now())),
-		), nil
+		return q.Apply(ctx, u,
+			pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, pq.ScheduledInstanceTransition(u.Seq, current, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED, time.Now())),
+			pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, pq.NewScheduledInstanceEvent(u.Seq, inst, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, time.Now())),
+		)
 	}))
 	if _, err := s.q.GetScheduledInstance(ctx, old.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("finalized instance row survived its replacement: %v", err)

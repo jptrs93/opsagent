@@ -18,8 +18,8 @@ func TestNodeObservationHistorySurvivesRestartAndClockRegression(t *testing.T) {
 	s := state.Open(path)
 	node := testNode(s, "primary")
 	future := time.Now().Add(24 * time.Hour).UnixNano()
-	if err := s.Commit(context.Background(), nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
-		return pq.NewUpdate(pq.NodeStatusMutation(seq, time.Now().UnixMilli(), &apigen.NodeStatus{NodeID: node.ID, UpdatedAt: apigen.TimeOf(time.Unix(0, future)), IsConnected: true})), nil
+	if err := s.Commit(context.Background(), nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		return q.Apply(context.Background(), u, pq.NodeStatusMutation(u.Seq, time.Now().UnixMilli(), &apigen.NodeStatus{NodeID: node.ID, UpdatedAt: apigen.TimeOf(time.Unix(0, future)), IsConnected: true}))
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -232,7 +232,7 @@ are acceptable while each type has one of the two shapes.
 ### Retention
 
 Some rows leave the live state without a delete event. The rules are in
-`api.md` (`retainDeployment`, run inside `ReduceUpdate`).
+`api.md` (`retainDeployment`, run inside `q.Apply`).
 
 | Rule | Statement | Character |
 |---|---|---|
