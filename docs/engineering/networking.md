@@ -343,8 +343,11 @@ transaction because policies are netmap render inputs. Writes require update
 access on the destination's space (destination consent); naming a cross-space
 source requires view access on that space; rules whose source and destination
 resolve to the same space are rejected as redundant with the same-space
-default. The `DENY` action exists in the schema and API but is rejected on
-writes until enforced, and its evaluation order is fixed in the plan document.
+default. The action enum defines `ALLOW` only, and a write with any other
+action is rejected (`networkpolicies.ValidateShape`). A deny action is not
+implemented. Adding one is acceptable; what it means for a node that verifies
+its map is recorded in
+[the trust note](../future-work/user-signed-mutations-and-two-key-secrets.md#deny-rules-and-omission).
 The FE presents policies globally on the Network tab of the Policies page (the edit surface, which
 also flags dangling rules referencing deleted entities) and as a derived
 read-only view on the deployment inspector.

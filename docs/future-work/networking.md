@@ -177,6 +177,12 @@ Override policies shipped as
 global first-class entities (space or deployment peers) rather than the
 deployment-config `allowedFrom` list sketched below; the design intent stands.
 
+A deny action is not implemented. Adding one is acceptable (agreed on
+2026-11-26). With allow rules only, a rule withheld from a node's map can only
+remove connectivity. A deny rule removes that property for a node that
+verifies its map; see
+[Deny rules and omission](user-signed-mutations-and-two-key-secrets.md#deny-rules-and-omission).
+
 OpenDeploy has one cluster logical workload network. Each space has a derived `/64` logical subprefix, but isolation is enforced by policy rather than separate VRFs, tunnel fabrics, or independently generated ULA networks.
 
 Default stance:

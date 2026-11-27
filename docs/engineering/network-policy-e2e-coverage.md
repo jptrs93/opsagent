@@ -151,14 +151,14 @@ consent the model is built on.
 
 The *denial* half is not expressible through the UI: the policy form offers
 only peers the session can see, so a space admin cannot name a destination it
-lacks access to. That rejection, DENY-action rejection, and peer-existence
+lacks access to. That rejection, the rejection of an unspecified action, and peer-existence
 validation stay unit-level in `webuihandler/network_policies_test.go` —
 request bodies are binary protobuf, so driving them from Playwright would mean
 hand-encoding requests.
 
 ## Not covered
 
-- **DENY enforcement** — rejected on writes; nothing to observe end-to-end.
+- **Deny rules** — the action enum defines `ALLOW` only; nothing to observe end-to-end.
 - **Mixed-version policy behaviour** — the "older" release the harness installs
   is built from the same tree, so it decodes `policy_rules` like any other
   agent. A true old-agent test needs a pinned real release and belongs with the
