@@ -1,6 +1,11 @@
 package ctrd
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/opencontainers/runtime-spec/specs-go"
+)
 
 func TestVersionAtLeast(t *testing.T) {
 	cases := []struct {
@@ -22,5 +27,18 @@ func TestVersionAtLeast(t *testing.T) {
 		if got := versionAtLeast(tc.version, 2, 3); got != tc.want {
 			t.Errorf("versionAtLeast(%q, 2, 3) = %v, want %v", tc.version, got, tc.want)
 		}
+	}
+}
+
+func TestProcessUserReadsTheResolvedIDs(t *testing.T) {
+	uid, gid, err := processUser(&oci.Spec{Process: &specs.Process{User: specs.User{UID: 1000, GID: 2000, Username: "ignored"}}})
+	if err != nil || uid != 1000 || gid != 2000 {
+		t.Fatalf("processUser = %d:%d, %v, want 1000:2000", uid, gid, err)
+	}
+	if _, _, err := processUser(&oci.Spec{}); err == nil {
+		t.Fatal("a spec with no process must be an error, not root")
+	}
+	if _, _, err := processUser(nil); err == nil {
+		t.Fatal("a missing spec must be an error, not root")
 	}
 }

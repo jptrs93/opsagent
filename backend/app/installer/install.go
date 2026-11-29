@@ -282,7 +282,7 @@ func runUpgrade(version, arch string, st *staged, opts installOptions) error {
 	if err := ensureLogDirs(); err != nil {
 		return err
 	}
-	if err := ensureDir(assetCacheDir, 0o755); err != nil {
+	if err := ensureDir(assetCacheDir, 0o700); err != nil {
 		return err
 	}
 	if opts.role == "primary" && !dryRun {
@@ -344,7 +344,7 @@ func runFreshInstall(version, arch string, st *staged, opts installOptions) erro
 	if err := ensureDir(dataDir, 0o750); err != nil {
 		return err
 	}
-	if err := ensureDir(assetCacheDir, 0o755); err != nil {
+	if err := ensureDir(assetCacheDir, 0o700); err != nil {
 		return err
 	}
 	if opts.restore != nil {
@@ -353,8 +353,6 @@ func runFreshInstall(version, arch string, st *staged, opts installOptions) erro
 			return err
 		}
 	}
-	// Sibling dirs outside the private data dir. Release artifacts are
-	// world-readable (0755); logs stay private to root (0750).
 	if err := ensureDir(releasesDir, 0o755); err != nil {
 		return err
 	}

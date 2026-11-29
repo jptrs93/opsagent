@@ -457,6 +457,9 @@ func (c *config) run() error {
 	if err := c.kernelChecks(); err != nil {
 		return err
 	}
+	if err := c.volumeOwnerChecks(); err != nil {
+		return err
+	}
 	if err := c.archiveChecks(); err != nil {
 		return err
 	}
@@ -2741,6 +2744,7 @@ func (c *config) runPlaywrightFlows() error {
 		"OPD_BACKUP_RESTORE_STATE":        "/work/test-results/backup-restore.env",
 		"OPD_NETPOLICY_STATE":             "/work/test-results/netpolicy.env",
 		"OPD_ARCHIVE_STATE":               "/work/test-results/archive.env",
+		"OPD_VOLUME_OWNER_STATE":          "/work/test-results/volume-owner.env",
 		"OPD_POSTGRES_IMAGE":              c.PostgresImage,
 		"OPD_DECLARATIVE_POSTGRES_IMAGE":  c.DeclarativePostgresImage,
 		"OPD_MINIO_IMAGE":                 c.MinioImage,

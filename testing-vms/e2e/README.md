@@ -140,6 +140,27 @@ files. It does this in two places:
   `test-results/archive-checks/`. The worker covers the cluster endpoints and
   an upload from a node that holds no bucket credentials.
 
+## Volume owner and data roots
+
+`non-root-container-user` (`cases/bootstrap-enroll-nixdocker.js`) edits the
+crasher deployment on worker-1 twice through the code editor. With
+`user = "nosuchuser"`, a name the image does not have, the instance must show
+as crashed with the note that the agent could not start the container. With
+`user = "1000:1000"` it must run again. The case then writes
+`test-results/volume-owner.env`.
+
+After the kernel checks, the `volume owner checks` step (`volumecheck.go`)
+runs as root on the nodes and writes its output to
+`test-results/volume-owner-checks/`:
+
+- On every node the volume, asset and Nix store roots are `0700`,
+  owned by root, and an unprivileged user cannot list them.
+- On worker-1 the crasher process runs as `1000:1000`, `/data` inside the
+  container and the volume directory on the node are owned by `1000:1000`, a
+  host user with uid 1000 cannot reach the directory by path, and the same
+  uid can create a file in it through an open handle, which is how a
+  container reaches a mount.
+
 Log chunks are not covered here: a log file is sealed 30 minutes after its
 day ends and its day is a catalog column, so a copied file does not age it.
 The unit tests in `lib/log/logmanager` and `lib/chunkarchive` cover them.

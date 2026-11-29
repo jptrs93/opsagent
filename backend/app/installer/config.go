@@ -11,8 +11,10 @@ const (
 	legacyUser  = "opendeploy"
 	legacyGroup = "opendeploy"
 
-	// DataDir stays 0750 (db, TLS keys, logs private); siblings that a
-	// container user must reach are 0755 and live outside it.
+	// DataDir stays 0750 (db, TLS keys, logs private). The sibling roots for
+	// assets and volumes are 0700: a container reaches a bind mount through its
+	// own mount namespace, never through these directories. Releases stay 0755:
+	// they hold public binaries and the release preparer keeps them traversable.
 	dataDir       = "/var/lib/opendeploy"
 	binPath       = "/var/lib/opendeploy/bin/opendeploy"
 	releasesDir   = "/var/lib/opendeploy-releases"

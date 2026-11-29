@@ -74,3 +74,29 @@ func TestEnsureStaticDirsSkipsDataplane(t *testing.T) {
 		t.Fatalf("dataplane created runtime directories: %v", err)
 	}
 }
+
+func TestEnsureStaticDirsKeepsWorkloadRootsPrivate(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "opendeploy")
+	if err := os.MkdirAll(dataDir+"-volumes", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dataDir+"-volumes", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var cfg StaticConfiguration
+	ensureStaticDirs(CommandSecondary, &cfg, dataDir)
+
+	for name, path := range map[string]string{
+		"volumes":    cfg.VolumesDir,
+		"assets":     cfg.AssetCacheDir,
+		"nix stores": cfg.NixStoresDir,
+	} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("%s root: %v", name, err)
+		}
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Errorf("%s root mode = %o, want 700", name, got)
+		}
+	}
+}

@@ -102,7 +102,7 @@ self-deployment. Public create/update validation rejects it.
 
 | Variant | Fields | Description |
 |---|---|---|
-| `runtime` | `user`, `envVars`, `overrideCommand`, `overrideWorkingDir`, `defaultVolume`, `crossDeploymentMounts`, `mounts`, `assetMounts`, `devShmSizeKb`, `fileDescriptorLimit` | Runs the selected source as a container via containerd with OpenDeploy-supervised crash/backoff. Networking is controlled by `spec.networking`. `envVars` maps a name to an `EnvVar` whose `value` oneof is `literal {value}`, `secret {secret: SecretRef{secretId, version}}`, `config {config: ConfigRef{configId, version}}`, `asset {key, asset: AssetRef{assetId, version}}`, or `address {deploymentId, spaceId}`. A deployment may reference secrets only from its own space or the global space; creates, updates, and space moves reject other pins with `secret_reference_outside_space`, and the editor's HCL references are fully qualified as `secret("space", "folder/name"[, version])`, `config(...)`, and `asset("space", "folder/key"[, version])`, where the space must be one of those two (the server enforces own-or-global locality for secret, config, and asset pins). `defaultVolume` controls the per-deployment data volume. `crossDeploymentMounts` references another same-node deployment by ID; `mounts` is the raw host-path escape hatch (`HostMount {hostPath, containerPath, permission}`). Mount permissions are explicit `READ_WRITE`, `READ_ONLY`, or, where supported, `READ_EXECUTE`. `upgradeStrategy` (`RECREATE` or `ROLLOVER`, never unspecified) and `readinessSignal` (`{timeoutSeconds}`, or empty for the default wait; required by ROLLOVER) are fields on `ContainerSpec`. Linux only. |
+| `runtime` | `user`, `envVars`, `overrideCommand`, `overrideWorkingDir`, `defaultVolume`, `crossDeploymentMounts`, `mounts`, `assetMounts`, `devShmSizeKb`, `fileDescriptorLimit` | Runs the selected source as a container via containerd with OpenDeploy-supervised crash/backoff. Networking is controlled by `spec.networking`. `envVars` maps a name to an `EnvVar` whose `value` oneof is `literal {value}`, `secret {secret: SecretRef{secretId, version}}`, `config {config: ConfigRef{configId, version}}`, `asset {key, asset: AssetRef{assetId, version}}`, or `address {deploymentId, spaceId}`. A deployment may reference secrets only from its own space or the global space; creates, updates, and space moves reject other pins with `secret_reference_outside_space`, and the editor's HCL references are fully qualified as `secret("space", "folder/name"[, version])`, `config(...)`, and `asset("space", "folder/key"[, version])`, where the space must be one of those two (the server enforces own-or-global locality for secret, config, and asset pins). `defaultVolume` controls the per-deployment data volume. `crossDeploymentMounts` references another same-node deployment by ID; `mounts` is the raw host-path escape hatch (`HostMount {hostPath, containerPath, permission}`). Mount permissions are explicit `READ_WRITE`, `READ_ONLY`, or, where supported, `READ_EXECUTE`. `user` is a numeric `uid[:gid]` or a name from the image's `/etc/passwd`, and empty means the image's own `USER`; it never refers to an account on the node. The default volume and the issued TLS files are owned by the uid and gid the container resolves it to. `upgradeStrategy` (`RECREATE` or `ROLLOVER`, never unspecified) and `readinessSignal` (`{timeoutSeconds}`, or empty for the default wait; required by ROLLOVER) are fields on `ContainerSpec`. Linux only. |
 
 `issuedTlsMount` (HCL `mount(issued_tls({ extra_names = [...] }), path)`)
 places a certificate issued by the cluster's workload CA at `path`. The
@@ -301,14 +301,15 @@ Driven by the runner. Tracks the running container task with `running_pid`,
 
 A status that ends a run says how it ended. `exit_code` is the container's
 exit code when the runner saw it exit. `crash_reason` is set on a `CRASHED`
-status when the agent ended the container itself:
+status when the agent ended the container itself or could not start it:
 
-| `crash_reason` | The agent ended the container because |
+| `crash_reason` | The agent ended the container, or gave up on the start, because |
 |---|---|
 | `NETWORK_RECOVERY_FAILED` | its network could not be recovered after an agent restart |
 | `NETWORK_PUBLISH_FAILED` | it started but its address could not be published |
 | `READINESS_LISTENER_FAILED` | the readiness listener of a rollover candidate failed, or could not be resumed after an agent restart |
 | `READINESS_TIMED_OUT` | a rollover candidate did not report ready before the readiness timeout |
+| `START_FAILED` | the container could not be created or started, for example because `user` names a user the image does not have. The start is retried with the backoff |
 
 A container that exits on its own has no `crash_reason`. When the agent ends
 a container and waits for it, the status carries both: the reason, and the

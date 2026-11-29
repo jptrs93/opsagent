@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"os/user"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -74,8 +73,7 @@ type containerRunner struct {
 	configVersion     uint32
 	deploymentVersion uint32
 	latestVersion     uint32
-	dataVolumeHost    string // host dir to create+chown for the default data volume ("" = disabled)
-	dataVolumeUser    string // user the data volume should be owned by
+	dataVolumeHost    string // host dir of the default data volume ("" = disabled)
 	readiness         *readinessConfig
 	startupMode       containerStartupMode
 	networking        apigen.NetworkingConfig
@@ -271,7 +269,6 @@ func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store 
 	if cfg.FileDescriptorLimit.Present {
 		r.fileDescLimit = int64(cfg.FileDescriptorLimit.Value)
 	}
-	r.dataVolumeUser = cfg.User
 	return r
 }
 
@@ -529,17 +526,6 @@ func (r *containerRunner) run() {
 			}
 			continue
 		}
-		r.ensureDataVolume()
-		if err := r.ensureIssuedTLS(); err != nil {
-			slog.ErrorContext(r.ctx, "materializing issued TLS failed", "err", err)
-			r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_CRASHED, 0)
-			crashCount++
-			if !r.sleepBackoff(crashCount) {
-				r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_STOPPED, 0)
-				return
-			}
-			continue
-		}
 		runNumber := r.status.NumberOfRestarts + 1
 		r.containerID = containerID(r.containerFamily, runNumber)
 		r.removeStaleContainers()
@@ -608,6 +594,8 @@ func (r *containerRunner) run() {
 			LogDeployment: int32(r.deploymentID),
 			LogNode:       int32(r.nodeID),
 			LogOrdinal:    containerInstanceOrdinal,
+
+			BeforeStart: r.prepareMountSources,
 		}
 		if cn != nil {
 			spec.NetnsPath = cn.NetnsPath
@@ -619,8 +607,8 @@ func (r *containerRunner) run() {
 			}
 			r.cleanupContainerNet(cn)
 			slog.ErrorContext(r.ctx, fmt.Sprintf("starting container failed image=%q", spec.Image), "err", err)
-			r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_CRASHED, 0)
 			if errors.Is(err, ctrd.ErrImageUnavailable) {
+				r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_CRASHED, 0)
 				r.notifyArtifactMissing()
 				if readinessActive {
 					// The operator repairs the artifact and builds a fresh
@@ -629,6 +617,7 @@ func (r *containerRunner) run() {
 				}
 				return
 			}
+			r.crashed(apigen.CrashReason_CRASH_REASON_START_FAILED)
 			crashCount++
 			if !r.sleepBackoff(crashCount) {
 				r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_STOPPED, 0)
@@ -1237,23 +1226,27 @@ func computeContainerBackoff(crashCount int) time.Duration {
 	return delay
 }
 
-// ensureDataVolume creates and chowns the default data-volume host directory so
-// the in-container user can write to it. Best effort: a failure is logged but
-// does not block the spawn (the bind mount still works for a root container).
-func (r *containerRunner) ensureDataVolume() {
-	if r.dataVolumeHost == "" {
-		return
+func (r *containerRunner) prepareMountSources(uid, gid uint32) error {
+	if err := r.ensureDataVolume(uid, gid); err != nil {
+		return err
 	}
-	if err := os.MkdirAll(r.dataVolumeHost, 0o755); err != nil {
-		slog.WarnContext(r.ctx, fmt.Sprintf("creating data volume dir %s failed", r.dataVolumeHost), "err", err)
-		return
-	}
-	if err := chownToUser(r.dataVolumeHost, r.dataVolumeUser); err != nil {
-		slog.WarnContext(r.ctx, fmt.Sprintf("chowning data volume dir %s to user %s failed (non-root container users may be unable to write)", r.dataVolumeHost, r.dataVolumeUser), "err", err)
-	}
+	return r.ensureIssuedTLS(uid, gid)
 }
 
-func (r *containerRunner) ensureIssuedTLS() error {
+func (r *containerRunner) ensureDataVolume(uid, gid uint32) error {
+	if r.dataVolumeHost == "" {
+		return nil
+	}
+	if err := os.MkdirAll(r.dataVolumeHost, 0o755); err != nil {
+		return fmt.Errorf("creating data volume dir %s: %w", r.dataVolumeHost, err)
+	}
+	if err := os.Chown(r.dataVolumeHost, int(uid), int(gid)); err != nil {
+		return fmt.Errorf("giving data volume dir %s to %d:%d: %w", r.dataVolumeHost, uid, gid, err)
+	}
+	return nil
+}
+
+func (r *containerRunner) ensureIssuedTLS(uid, gid uint32) error {
 	if r.issuedTLSMount == nil {
 		return nil
 	}
@@ -1297,15 +1290,15 @@ func (r *containerRunner) ensureIssuedTLS() error {
 		if err := os.Chmod(tmp, f.mode); err != nil {
 			return fmt.Errorf("chmod %s: %w", tmp, err)
 		}
-		if err := chownToUser(tmp, r.user); err != nil {
-			slog.WarnContext(r.ctx, fmt.Sprintf("chowning issued TLS file %s to user %s failed (non-root container users may be unable to read)", tmp, r.user), "err", err)
+		if err := os.Chown(tmp, int(uid), int(gid)); err != nil {
+			return fmt.Errorf("giving issued TLS file %s to %d:%d: %w", tmp, uid, gid, err)
 		}
 		if err := os.Rename(tmp, path); err != nil {
 			return fmt.Errorf("replacing %s: %w", path, err)
 		}
 	}
-	if err := chownToUser(dir, r.user); err != nil {
-		slog.WarnContext(r.ctx, fmt.Sprintf("chowning issued TLS dir %s to user %s failed (non-root container users may be unable to read)", dir, r.user), "err", err)
+	if err := os.Chown(dir, int(uid), int(gid)); err != nil {
+		return fmt.Errorf("giving issued TLS dir %s to %d:%d: %w", dir, uid, gid, err)
 	}
 	return nil
 }
@@ -1638,7 +1631,7 @@ func (r *containerRunner) writeStatus() {
 // containerMounts builds the container's bind mounts: the default per-deployment
 // data volume (unless disabled) followed by any configured mounts. It also
 // returns the default volume's host path (empty when disabled) so the runner can
-// create + chown it at spawn time.
+// create it and set its owner before the container starts.
 func containerMounts(dep *apigen.DeploymentRecord) ([]ctrd.Mount, string) {
 	cfg := dep.Deployment.Spec.Container().Runtime
 	var mounts []ctrd.Mount
@@ -1698,8 +1691,7 @@ func containerMounts(dep *apigen.DeploymentRecord) ([]ctrd.Mount, string) {
 }
 
 // defaultVolumeHostDir is the host directory bind-mounted as the
-// container's default data volume. A sibling of the data dir (world-traversable,
-// 0755), like release artifacts, so the in-container user can reach it.
+// container's default data volume.
 func defaultVolumeHostDir(deploymentID uint64) string {
 	return filepath.Join(ainit.StaticConfig.VolumesDir, strconv.FormatUint(deploymentID, 10), "default")
 }
@@ -1709,34 +1701,4 @@ func defaultVolumeDest(override string) string {
 		return override
 	}
 	return "/data"
-}
-
-// chownToUser chowns path to the host uid/gid for usr. usr may be "", "root", a
-// numeric "uid[:gid]", or a name resolvable on the host. Names that exist only
-// inside the image cannot be resolved host-side and return an error (handled
-// best-effort by the caller).
-func chownToUser(path, usr string) error {
-	uid, gid := 0, 0
-	if usr != "" && usr != "root" {
-		name, gname := usr, ""
-		if i := strings.IndexByte(usr, ':'); i >= 0 {
-			name, gname = usr[:i], usr[i+1:]
-		}
-		if n, err := strconv.Atoi(name); err == nil {
-			uid, gid = n, n
-		} else if u, err := user.Lookup(name); err == nil {
-			uid, _ = strconv.Atoi(u.Uid)
-			gid, _ = strconv.Atoi(u.Gid)
-		} else {
-			return err
-		}
-		if gname != "" {
-			if n, err := strconv.Atoi(gname); err == nil {
-				gid = n
-			} else if g, err := user.LookupGroup(gname); err == nil {
-				gid, _ = strconv.Atoi(g.Gid)
-			}
-		}
-	}
-	return os.Chown(path, uid, gid)
 }

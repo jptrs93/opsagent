@@ -4,6 +4,83 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.635 (released 2026-11-29)
+
+### What changed
+
+- **A volume belongs to the user its container runs as.** Before a container
+  starts, the agent gives the default volume directory and the issued TLS
+  files to the uid and gid of the container's process, as containerd
+  resolved them. That covers a numeric `user`, a `user` name found in the
+  image's `/etc/passwd`, and an image that sets its own `USER`. Until now the
+  agent read only `user` from the deployment, looked a name up among the
+  accounts of the node, and gave the volume to root when `user` was empty.
+- **No account on a node is used.** A `user` name means a user inside the
+  image and nothing else.
+- **The volume, asset and Nix store roots are closed to local users.**
+  `/var/lib/opendeploy-volumes`, `/var/lib/opendeploy-assets` and
+  `/var/lib/opendeploy-nix` change from mode `0755` to `0700` when the agent
+  starts. Containers are not affected, running ones included: a container
+  reaches its mounts through its own mount namespace and never through these
+  directories. `/var/lib/opendeploy-releases` stays `0755`; it holds only the
+  public release binaries.
+- **A container that cannot be started says so.** The instance shows as
+  crashed with "The agent could not start this container", and its history
+  line carries `reason="start failed"`. `crash_reason` gains the value
+  `START_FAILED` (5). Until now such an instance showed as crashed with no
+  note and empty logs. The start is still retried.
+- **A volume whose owner cannot be set stops the start.** Until now the agent
+  logged a warning and started the container anyway.
+
+### Before upgrading
+
+- Check every deployment whose `user` is a name and not a number. The name
+  must exist in the image. If an account of the same name exists on the node
+  with a different uid, the volume directory moves from the node account's
+  uid to the image's uid at the next start. Files already in the volume keep
+  their owner.
+- A deployment with a numeric `user` and no group, such as `"1000"`: the
+  group of its volume directory changes from the uid's number to the group
+  the image's `/etc/passwd` gives that uid, or to 0 when the image has no
+  entry. Write `"1000:1000"` to keep the group.
+- A deployment with no `user` whose image sets `USER`: its volume directory
+  moves from root to the image's user at the next start, and the workload can
+  now write there.
+- Anything on a node that reads the three roots without root stops working,
+  for example a monitoring or backup job under its own account. Run it as
+  root.
+- A node still on the old `User=opendeploy` unit must be moved to the root
+  unit first, as the v0.0.620 entry describes.
+
+### Rollout
+
+- The usual order holds: secondaries first, primary last.
+- The modes of the three roots change when a node's agent restarts on this
+  release. No container is restarted.
+- A volume's owner is set when its container next starts, not at the
+  upgrade. The change covers the volume directory alone and not the files
+  in it.
+- A primary still on v0.0.634 accepts the new crash reason from an upgraded
+  secondary, and its Web UI shows it as "The agent stopped this container.
+  This version of the Web UI does not know why." until the primary follows.
+- A rollback is safe. An agent on v0.0.634 sets the three roots back to
+  `0755` when it starts and applies its own owner rule at the next start of
+  each container.
+
+### After upgrading
+
+- On each node, the three roots are private:
+
+  ```sh
+  sudo stat -c '%a %U %n' /var/lib/opendeploy-volumes /var/lib/opendeploy-assets /var/lib/opendeploy-nix
+  ```
+
+  Each line starts with `700 root`.
+- An instance that shows "The agent could not start this container" has the
+  error in the logs of the `opendeploy` deployment on its node, on the line
+  "starting container failed". The usual cause is a `user` name the image
+  does not have: use a number.
+
 ## v0.0.634 (released 2026-11-29)
 
 ### What changed

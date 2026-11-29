@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
@@ -791,5 +792,72 @@ func TestWaitTaskExitStopsOnContextCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("waitTaskExit did not return after cancel")
+	}
+}
+
+func otherOwnerForTest(t *testing.T, path string) (uid, gid uint32) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		return 4242, 4343
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := info.Sys().(*syscall.Stat_t).Gid
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range groups {
+		if uint32(g) != current {
+			return uint32(os.Getuid()), uint32(g)
+		}
+	}
+	return uint32(os.Getuid()), current
+}
+
+func TestPrepareMountSourcesGivesTheVolumeToTheContainerUser(t *testing.T) {
+	root := t.TempDir()
+	r := &containerRunner{ctx: context.Background(), dataVolumeHost: filepath.Join(root, "7", "default")}
+	uid, gid := otherOwnerForTest(t, root)
+
+	if err := r.prepareMountSources(uid, gid); err != nil {
+		t.Fatalf("prepareMountSources: %v", err)
+	}
+	info, err := os.Stat(r.dataVolumeHost)
+	if err != nil {
+		t.Fatalf("volume dir: %v", err)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	if st.Uid != uid || st.Gid != gid {
+		t.Fatalf("volume owner = %d:%d, want %d:%d", st.Uid, st.Gid, uid, gid)
+	}
+
+	if err := os.WriteFile(filepath.Join(r.dataVolumeHost, "kept"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.prepareMountSources(uid, gid); err != nil {
+		t.Fatalf("second prepareMountSources: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(r.dataVolumeHost, "kept")); err != nil {
+		t.Fatalf("a restart must keep the volume's content: %v", err)
+	}
+}
+
+func TestPrepareMountSourcesFailsWhenTheOwnerCannotBeSet(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can give a directory to any owner")
+	}
+	r := &containerRunner{ctx: context.Background(), dataVolumeHost: filepath.Join(t.TempDir(), "7", "default")}
+	if err := r.prepareMountSources(0, 0); err == nil {
+		t.Fatal("a volume that could not be given to the container user must stop the start")
+	}
+}
+
+func TestPrepareMountSourcesWithoutVolumeOrIssuedTLSDoesNothing(t *testing.T) {
+	r := &containerRunner{ctx: context.Background()}
+	if err := r.prepareMountSources(1000, 1000); err != nil {
+		t.Fatalf("prepareMountSources: %v", err)
 	}
 }

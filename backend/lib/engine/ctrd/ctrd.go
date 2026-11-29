@@ -78,6 +78,8 @@ type ContainerSpec struct {
 	Resources *Resources
 	// DefaultSeccomp applies containerd's default seccomp profile.
 	DefaultSeccomp bool
+
+	BeforeStart func(uid, gid uint32) error
 }
 
 // ImageStream is an OCI/Docker image tar stream to import into containerd.
