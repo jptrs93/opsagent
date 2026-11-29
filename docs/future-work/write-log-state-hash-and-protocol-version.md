@@ -27,17 +27,21 @@ not an accepted plan.
 | Two shapes of entity: latest-only and versioned | [Live state and versions](#live-state-and-versions) | Describes the current model |
 | Retention as derived rules, not explicit removal mutations | [Derived rules or explicit removals](#derived-rules-or-explicit-removals) | Preferred in the discussion |
 | A protocol version recorded in the log of each cluster | [Protocol version](#protocol-version) | Preferred in the discussion |
-| Proofs for a holder of partial state, added on 2026-11-27 | [Proofs for partial state](#proofs-for-partial-state) | Discussed; no choice made |
-| One ordered state tree keyed by source, with scopes as prefixes, added on 2026-11-27 | [State tree keyed by source](#state-tree-keyed-by-source) | Preferred in the discussion |
+| A live-state root and a projection root as two values, added on 2026-11-27 | [Two roots](node-projection-tree.md#two-roots) | Agreed |
+| Proofs for a holder of partial state, added on 2026-11-27 | [Proofs for partial state](#proofs-for-partial-state) | The projection tree was chosen |
+| One ordered state tree keyed by source, with scopes as prefixes, added on 2026-11-27 | [State tree keyed by source](#state-tree-keyed-by-source) | Replaced by the projection tree |
+| A state tree of entities for each stream, as the form of the live-state root and as what a user receives, added on 2026-11-28 | [entity-state-trees.md](entity-state-trees.md) | Proposed |
 
 The costs in this note are estimates. Nothing was measured. The statements
 about other systems are from memory and were not checked.
 
-The stream that carries a snapshot and the events after it, and the rule that
-states which signatures make a write accepted, are recorded in
+The stream that carries a snapshot and the events after it, and the control
+stream that states who may write, are recorded in
 [primary-replication-and-acceptance-rule.md](primary-replication-and-acceptance-rule.md).
 The shape of a write, the streams of a tenant, and the files on disk are
 recorded in [event-log-storage.md](event-log-storage.md).
+The tree that a worker's view is proved against is recorded in
+[node-projection-tree.md](node-projection-tree.md).
 
 ## Problem
 
@@ -68,6 +72,20 @@ The receiver verifies in three steps.
 2. It compares the result with the state hash at N.
 3. It applies the events after N and checks the chain.
 
+### When a state hash is needed
+
+The state hash of this note is the live-state root: a hash of the state of the
+data model, derived from the log by the rules of the fold.
+
+- A holder of the full history replays it and checks the signed chain heads.
+  It needs no state hash.
+- A state hash is needed when a stream is pruned, and when a holder starts
+  from a snapshot.
+- Pruning of the node-reported and session streams is deferred. The state
+  hash is deferred with it.
+- A worker's view is proved against a second value, the projection root (see
+  [Two roots](node-projection-tree.md#two-roots)).
+
 ### Forms
 
 | Form | Update cost per changed entity | Partial snapshots |
@@ -75,9 +93,9 @@ The receiver verifies in three steps.
 | A Merkle tree over the entities, sorted by key | A number of hashes logarithmic in the entity count | Yes, with inclusion proofs and range proofs |
 | An incremental set hash, which adds and removes element hashes | Constant | No. Only a full snapshot can be checked |
 
-A worker node receives a scoped view of the state. The Merkle form lets a node
-check that its subset is in the state and that no key in its range was left
-out.
+A worker node receives a scoped view of the state. That view is proved against
+the projection root and not against the state hash, so partial snapshots of
+the live state are no longer a reason to choose the Merkle form.
 
 ### Who vouches
 
@@ -98,27 +116,37 @@ for a similar purpose.
 
 A worker holds only its own entities. It cannot follow a tenant's chain, and a
 hash chain gives no short proof that one old event is under a signed head.
-Four ways to prove acceptance to such a holder were discussed. None is
-decided. A worker trusts the acceptor it is connected to until one is built.
+Four ways to prove acceptance to such a holder were discussed first. A fifth,
+the projection tree, was chosen later on 2026-11-27 and is recorded in
+[node-projection-tree.md](node-projection-tree.md). A worker trusts the leader
+it is connected to, checked against the control stream, until it is built.
 
 | Option | Description | Limit |
 |---|---|---|
-| A digest of the entities a block changed | The acceptors' signature for a tenant block covers a list of hashes, one for each changed entity. A worker receives its entity and the other hashes | It proves that a version was accepted once, not that it is current. The proof is kept while the version is live |
-| An acceptance certificate for each entity | The acceptors sign each entity version that leaves in a projection, after the block is committed. The certificate travels beside the entity | The same, and a certificate of a deleted version stays valid |
+| A digest of the entities a block changed | The leader's signature for a tenant block covers a list of hashes, one for each changed entity. A worker receives its entity and the other hashes | It proves that a version was accepted once, not that it is current. The proof is kept while the version is live |
+| An acceptance certificate for each entity | The leader signs each entity version that leaves in a projection, after the block is written. The certificate travels beside the entity | The same, and a certificate of a deleted version stays valid |
 | A hash of each node's projection | The leader renders the projections a write affects and puts a list of node and content hash in the tenant block. The sequence of that event is the derived sequence of the projection | The render is in the write path, and a change that reaches every node renders every projection |
-| A state tree keyed by source | See [State tree keyed by source](#state-tree-keyed-by-source) | It needs a general ordered Merkle map |
+| A state tree keyed by source | See [State tree keyed by source](#state-tree-keyed-by-source) | It needs a general ordered Merkle map, and the base entities do not divide along the scopes |
+| A projection tree | One tree of the items a worker uses, keyed by what each is about. A worker receives it pruned. See [node-projection-tree.md](node-projection-tree.md) | It proves what the leader told workers, and not that the transformation is correct |
 
 A node that rejects a version older than one it has accepted covers a rollback
 on that node. It does not cover a fresh node, a deletion without a kept
 tombstone, or an omitted entity.
 
-A hash of each node's projection is the simplest of these and suits a cluster
-of up to a few thousand nodes. Its list is explicit in the block that
-followers store and sign, the state keeps one row for each node, and history
-keeps only the digest. A verifier of the chain treats that digest as opaque,
-so the render logic is not part of the protocol version.
+A hash of each node's projection was the simplest of the first four and suits
+a cluster of up to a few thousand nodes. Its list is explicit in the block
+that the leader signs and the standby stores, the state keeps one row for each
+node, and history keeps only the digest. It was set aside for the projection
+tree, which keeps the render of each node out of the write path.
 
 ### State tree keyed by source
+
+This section is kept as a record. The projection tree replaced it on
+2026-11-27. Scopes as key prefixes, one commitment for each source, and
+distributor nodes carry over. Base entities as the leaves do not: a
+`Deployment` holds the workload spec beside the name and ingress that a peer
+needs, and a scheduled instance was needed under two keys. The reasons are in
+[Two roots](node-projection-tree.md#two-roots).
 
 The state hash is one ordered Merkle tree whose keys follow the hierarchy of
 the sources of state. A scope is a key prefix. The commitment is made once for
@@ -193,6 +221,9 @@ The committed state holds the base state only.
   payload schema can change without changing the definition.
 - Derived facts stay out: `EntityMeta`, the node projection, and the network
   map. Committing them would fix their render logic into the hash.
+- The node projection has a root of its own, signed beside the chain heads
+  and outside the committed state (see
+  [Two roots](node-projection-tree.md#two-roots)).
 
 ### Derived data
 
@@ -204,6 +235,9 @@ The committed state holds the base state only.
 
 The first treatment is "sign facts at their source" in
 [Network map](user-signed-mutations-and-two-key-secrets.md#network-map).
+
+The projection root is the second treatment. A standby that runs the same
+transformation and compares the root adds the third.
 
 ## Live state and versions
 
@@ -368,11 +402,12 @@ first start.
 
 ## Open questions
 
-- Is the state hash a Merkle tree or a set hash? This depends on whether a
-  node verifies a scoped snapshot. The discussion leans to the ordered tree in
-  [State tree keyed by source](#state-tree-keyed-by-source).
-- How does a node work out which prefixes it is owed, from its assignments
-  and the policy ranges it was given?
+- Is the state hash a Merkle tree or a set hash? A node's scoped view is
+  proved against the projection root, so the choice depends only on whether a
+  partial snapshot of the live state is ever verified.
+- How does a node check the paths it is owed against the rules? It checks
+  what it received against the scope leaf of its own branch (see
+  [Scope](node-projection-tree.md#scope)).
 - Is the state hash written on every event or at checkpoints?
 - Who signs a checkpoint: existing nodes, a witness, or the enrolling user
   only?

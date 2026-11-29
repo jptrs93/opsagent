@@ -29,8 +29,8 @@ A follow-up on 2026-11-25 and 2026-11-26 added five topics.
 The state hash of the write log, the verification of a snapshot, and the
 protocol version that names the rules of the fold are recorded in
 [write-log-state-hash-and-protocol-version.md](write-log-state-hash-and-protocol-version.md).
-Several primaries, failover, and the rule that states which signatures make a
-write accepted are recorded in
+Several primaries, failover, the elector, and the control stream that states
+who may write are recorded in
 [primary-replication-and-acceptance-rule.md](primary-replication-and-acceptance-rule.md).
 The shape of a write and its storage are recorded in
 [event-log-storage.md](event-log-storage.md).
@@ -248,8 +248,8 @@ The primary half is an online gate.
 - Every decryption is an event the primary can log.
 - Revocation takes effect for every version the identity has not yet fetched.
 
-With several primaries, each writer node holds the primary's key and unseals
-only what accepted state permits. See
+With several primaries, the leader and its standby hold the primary's key and
+unseal only what accepted state permits. See
 [Secrets](primary-replication-and-acceptance-rule.md#secrets).
 
 ### Node fetch scope
@@ -558,8 +558,11 @@ The cost is one signature and 64 bytes per commit. The signature gives no
 protection against a compromised primary on its own, because that primary
 signs whatever it accepts.
 
-With more than one primary the single signature becomes an acceptance rule
-held in the log, for example "2 of A, B, C". See
+With more than one primary the signature is that of the leader of an epoch,
+and a control stream in the log, signed by an elector or the cluster admin,
+names the leader of each epoch. Two signed heads at one sequence are then
+evidence of a fork only within one epoch: a change of leader voids the blocks
+of the old leader after its fork point. See
 [Acceptance rule](primary-replication-and-acceptance-rule.md#acceptance-rule).
 
 ## Node verification
@@ -680,9 +683,12 @@ drops the traffic. The remaining attacks are omission and staleness. They
 affect availability, with one exception described in
 [Deny rules and omission](#deny-rules-and-omission).
 
-How a worker is given a proof of these facts, and a state tree in which each
-scope is a key prefix, are in
-[Proofs for partial state](write-log-state-hash-and-protocol-version.md#proofs-for-partial-state).
+How a worker is given a proof of these facts is in
+[node-projection-tree.md](node-projection-tree.md): a tree in which each scope
+is a path, a signed root, and a pruned copy for each node. A node receives
+every rule under the spaces in its scope and checks the list of those paths
+against a hash in its own branch, so a rule withheld from a path it takes is
+detected.
 
 The checks have two requirements that are not met today.
 
@@ -744,6 +750,11 @@ primary's word. Without the checks in [Network map](#network-map), the routes,
 peers, policy rules, and names in the net map are the primary's word too, and
 the primary can misroute traffic between signed deployments on signed nodes.
 In both cases it cannot introduce a workload or a node of its own.
+
+With a leader and a standby, the elector that names the leader is trusted for
+rollback. Its key can void the last writes by naming a node that is behind. It
+cannot author content. See
+[Elector](primary-replication-and-acceptance-rule.md#elector).
 
 ### Enrolment
 

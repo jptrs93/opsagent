@@ -2,31 +2,67 @@
 
 This note records a discussion about the storage that replaces SQLite and
 Litestream as the source of truth: the shape of a write, the block log that
-Raft works on, the streams of a tenant, and the compaction of blocks into
-permanent files.
+the leader of a shard writes and sends to its standby, the streams of a
+tenant, the compaction of blocks into permanent files, and the path of a write
+from `Commit` to the log and the state store.
 
 This note extends the write contract in
 [../engineering/api.md](../engineering/api.md). The rules of the log and its
 state hash are in
 [write-log-state-hash-and-protocol-version.md](write-log-state-hash-and-protocol-version.md).
-Replication and the acceptance rule are in
+Replication, the elector, and the control stream are in
 [primary-replication-and-acceptance-rule.md](primary-replication-and-acceptance-rule.md).
+The projection tree that a write edits, and whose root the leader signs, is in
+[node-projection-tree.md](node-projection-tree.md).
 
 ## Status
 
 Nothing in this note is implemented. No decision has been made to build it.
 The note records a discussion held on 2026-11-26 and 2026-11-27. Most of it is
-discussion and not an accepted plan.
+discussion and not an accepted plan. The end state of the state store was
+added on 2026-11-28. The block number, the sequence of each stream and the
+stream blocks were added on 2026-11-29. It was written when the writer nodes
+were to run Raft, and was revised on 2026-11-27 for a leader and a standby
+(see
+[Shard and elector](primary-replication-and-acceptance-rule.md#shard-and-elector)).
 
 | Topic | Section | Standing |
 |---|---|---|
 | An append-only log is the source of truth; the state store is derived and rebuilt at will | [State store](#state-store) | Agreed |
-| A write block is the unit Raft works on; a tenant sees only its own events | [Model](#model) | Preferred in the discussion |
-| Old blocks are never rebuilt; a block number is local to the host | [Blocks and tenants](#blocks-and-tenants) | Agreed |
+| A write block is the unit the leader writes, signs, and sends to the standby; a tenant sees only its own tenant blocks | [Model](#model) | Preferred in the discussion |
+| A write block has no number and no chain of its own; a tenant block is identified by its tenant and its block number | [Blocks and tenants](#blocks-and-tenants) | Agreed |
+| A tenant block has a number, `block_seq`, which is the tenant's one order. It replaces the sequence of each write | [Numbers](#numbers) | Agreed 2026-11-29 |
+| Each stream of a tenant has its own `write_seq`, which numbers its writes | [Numbers](#numbers) | Agreed 2026-11-29 |
+| The writes of a tenant block are arranged in a block for each stream | [Stream blocks](#stream-blocks) | Agreed 2026-11-29 |
+| A write event holds the mutations of one stream. A mutation function that writes several streams produces an event for each, in one block | [Streams and writes](#streams-and-writes) | Agreed 2026-11-29 |
+| Core's fold and laws read only core. A reaction of the primary, such as the scheduler, reads the current state of any stream and writes core as the primary, never as the user whose write came before | [Streams and writes](#streams-and-writes) | Agreed 2026-11-29 |
+| The scheduler runs as a step before the cut. Until then each mutation function applies its own reconcile | [The scheduler](#the-scheduler) | Agreed 2026-11-29 as the target and the interim |
+| The design is stated for one tenant, as a sequence of tenant blocks. The outer block is a practicality of the managed service | [Blocks and tenants](#blocks-and-tenants) | Direction from the user 2026-11-29 |
+| A tenant block is complete inside an outer block, which is a header that lists the tenant blocks and then the blocks | [Blocks and tenants](#blocks-and-tenants) | Agreed 2026-11-29 |
+| A tenant block holds its seal: the leader's statement of the position of every stream, and the signature | [Model](#model) | Proposed 2026-11-29 |
+| The id of a tenant is the hash of its first control entry. It is in the outer header to place a block, and it is under the signature without being a field of the block | [Tenant identity](#tenant-identity) | Proposed 2026-11-29 |
+| An event holds no `request_id`. An update or a delete names the write it replaces, inside what the author signs, and each request is safe to repeat by its own rule | [Idempotency](#idempotency) | Agreed 2026-11-29. `replaces` as the form is proposed |
+| `Block` is the name in code for a tenant block, and a mutation function is passed the block being prepared | [The block a mutation function writes to](#the-block-a-mutation-function-writes-to) | Direction from the user 2026-11-29 |
+| One writer for every stream, with the streams prepared in one thread | [Streams and writes](#streams-and-writes) | Agreed 2026-11-29 |
+| The marker, the compaction boundary, and the position of the standby refer to a tenant and a number | [Blocks and tenants](#blocks-and-tenants) | Agreed in outline; the details are proposals |
+| Old blocks are never rebuilt | [Blocks and tenants](#blocks-and-tenants) | Agreed |
 | Streams, with a chain and a retention rule for each | [Streams](#streams) | Agreed |
 | Statuses stay in the tenant's one order of writes | [Streams](#streams) | Agreed |
+| A control stream signed by the elector or the admin | [Streams](#streams) | Plan |
 | No permanent root log | [No permanent root](#no-permanent-root) | Agreed |
 | Chunk files for blocks, and compaction into files per tenant and stream | [Storage](#storage) | Preferred in the discussion |
+| No separate write-ahead log; the last chunk is scanned from its start | [Torn writes and storage faults](#torn-writes-and-storage-faults) | Agreed |
+| SQLite is removed as the state store. Structures in memory, each made to check a law of the data model, replace the tables | [State store](#state-store) | Agreed as the end state 2026-11-28; the structures and the time are open |
+| One SQLite file for a shard as the state store, while SQLite is still used | [State store](#state-store) | Agreed for the interim |
+| A tenant column in that file, and not tables for each tenant, while SQLite is still used | [State store](#state-store) | Agreed for the interim |
+| The leader signs once for each tenant block. The signature covers the chain head of each stream and the node state root | [Model](#model) | Agreed; one signature confirmed 2026-11-29 |
+| The head of each stream in the seal holds the state root of that stream, and the head of core also holds the node state root | [Model](#model) | Agreed 2026-11-29 as the target. It replaces "a state root is added when a stream is pruned" |
+| A node that takes over from a snapshot and the last seal, with the log before it pruned for good | [A start from a snapshot](#a-start-from-a-snapshot) | Raised 2026-11-29. The conditions are an analysis and are not confirmed |
+| A block is built in memory and applied in one state store transaction, which commits after the sync returns | [Write path](#write-path) | Agreed |
+| A mutation that returns an error has touched nothing, and an error after the first touch stops the process | [Mutation contract](#mutation-contract) | Agreed as the pattern |
+| Checks under the lock reduced to the staged state | [Validation against staged state](#validation-against-staged-state) | A stated direction; not for now |
+| What cuts a block | [What cuts a block](#what-cuts-a-block) | Open |
+| The order at a cut; the process stops on a sync error | [Order at a cut](#order-at-a-cut) | Agreed |
 | One code path for a self-hosted cluster and the managed service | [Tenancy](#tenancy) | Proposed |
 
 The sizes and timings in this note are estimates. Nothing was measured. The
@@ -36,65 +72,371 @@ statements about other systems are from memory or from a web search on
 ## Model
 
 ```text
-type WriteBlock              // the Raft entry; local to the host
-  block_no: u64
-  tenants:  []TenantBlock    // ordered by tenant_id
+type Block                   // one block of a tenant, complete with its seal
+  block_seq: u64             // the tenant's one order
+  epoch:     u64             // the control entry the leader writes under
+  core:      ?StreamBlock    // absent when the block writes nothing to the stream
+  reported:  ?StreamBlock
+  sessions:  ?StreamBlock
+  seal:      BlockSeal
 
-type TenantBlock
-  tenant_id: u64
-  events:    []WriteEvent    // ordered by seq
+type StreamBlock             // the unit of a stream's chain
+  events: []WriteEvent       // each takes the next write_seq of the stream
 
-type WriteEvent
-  seq:        u64            // per tenant, shared by all its streams
+type WriteEvent              // the mutations of one author to one stream
   time:       u64
   actor:      u64
-  request_id: bytes          // idempotency key
-  mutations:  []Mutation
+  mutations:  []Mutation     // all of one stream
 
 Mutation =
   Create { entity_type: u32, entity_id: u64, payload: bytes, author_sig?: bytes }
-  Update { entity_type: u32, entity_id: u64, payload: bytes, author_sig?: bytes }
-  Delete { entity_type: u32, entity_id: u64, author_sig?: bytes }
+  Update { entity_type: u32, entity_id: u64, replaces?: u64, payload: bytes, author_sig?: bytes }
+  Delete { entity_type: u32, entity_id: u64, replaces?: u64, author_sig?: bytes }
+  // replaces: the write_seq of the write it replaces; required in core
   Append { entity_type: u32, payload: bytes }
 
-type AcceptanceProof         // stored beside a TenantBlock, not inside it
-  tenant_id, term, seq       // seq of the last event of the block
-  stream_heads: [](stream, hash)
-  state_root:   hash         // when the state tree exists
-  signatures:   [](signer, sig)
+type BlockSeal               // the leader's statement of where the tenant is after the block
+  core:      CoreHead        // (write_seq, hash, state_root, node_state_root)
+  reported:  StreamHead      // (write_seq, hash, state_root); every stream, written by the block or not
+  sessions:  StreamHead
+  signature: bytes           // the leader's, over the tenant id, epoch, block_seq and the fields above
+
+type ControlEntry            // the control stream; never written by the leader
+  epoch:     u64             // the sequence of the control stream
+  prev:      hash            // the entry before; the hash of the first entry is the tenant id
+  leader:    u64
+  standby:   u64
+  fork_block: u64            // the leader continues from here
+  fork_head: { core, reported, sessions: hash }   // the head of each stream at fork_block
+  signature: bytes           // the elector's or the admin's
 ```
 
-- A list holds the tenants of a block, not a map. A map has no defined order,
-  and the bytes of a block are deterministic.
+- The full definition of a block is in
+  `datamodel/block_log_proposed/block.dm`.
+- `Block` is the name in code for the block of one tenant. This note calls it
+  a tenant block where it must be told from an outer block.
+- A block is complete. It holds its events and its seal, and it can be checked
+  with the block before it and the control stream.
+- A block does not name its tenant (see [Tenant identity](#tenant-identity)).
+- Each stream is a field of the block and of the seal. The streams are fixed
+  by the protocol, and a new one is a new field under a new protocol version.
+  A list of streams with a tag for each was the first form. It needed rules
+  for order and for one entry a stream, and it could not give a stream a
+  field of its own, such as a state root in its head.
+- The seal lists every stream of the tenant. A stream the block did not write
+  has the head it had before. The seal is the position of the tenant, and it
+  binds the order of the blocks without a chain of blocks.
+- A `WriteEvent` never crosses streams. A wrapper that held one write across
+  streams was considered and dropped. The block groups the events of an
+  operation.
 - `Append` is a row that is only added, such as a status history row. It has
   no entity id to update.
-- `request_id` lets a retried write be applied once. A client that times out
-  during a change of leader does not know whether its write was accepted.
+- An event holds no request id. `replaces` is the `write_seq` of the write an
+  update or a delete replaces, and a repeat is refused because that write is
+  no longer the current one (see
+  [Idempotency](#idempotency)).
 - The signatures are described in
   [Proof](primary-replication-and-acceptance-rule.md#proof).
+- The leader signs each tenant block separately, with one signature in its
+  seal. It covers the tenant id, the epoch, the block number, the head of
+  each stream of the tenant, and the node state root (see
+  [Two roots](node-projection-tree.md#two-roots)).
+- A head holds two kinds of hash. The hash of a head is over the log of the
+  stream: every event, in order. It is checked by a holder of the events,
+  such as the standby. A root is over state: it is checked by a holder of a
+  part of the state and the hashes beside it, such as a worker, without the
+  log.
+- `node_state_root` is the root of the node projection tree. Other notes
+  call it the projection root. It is in the head of core. The projection tree is derived
+  from core entities alone: the fold in `lib/projection` reads deployments,
+  instances, nodes, network policies and the system config. A status sets a
+  watermark that is sent beside the tree and is not hashed. A block that does
+  not write core leaves the head of core as it was.
+- The state root of a stream is a field of that stream's head. It is the root
+  of the stream's state tree (see
+  [Entity state trees](entity-state-trees.md)). Agreed on 2026-11-29: the
+  model is of the target, and the state trees for users are the direction.
+- A block that does not write a stream leaves the head of that stream as it
+  was.
+- An earlier form stored the signature beside the block as a `BlockSignature`.
+  A seal inside the block signs the rest of the block, so it is not inside
+  what it signs.
+- The author's signature is a field of the mutation. It covers the change:
+  the entity document the author wrote and `replaces`. For a delete it covers
+  the entity and `replaces`.
+
+### Tenant identity
+
+Proposed on 2026-11-29 and not confirmed.
+
+| Option | Statement | Standing |
+|---|---|---|
+| A number given by the managed service | It needs one party that hands out numbers, and a self-hosted cluster has none. Two clusters can hold the same number | Set aside |
+| A random id | It needs no such party. Nothing ties it to who may sign for the tenant | Possible |
+| The hash of the first control entry | It needs no such party, and it commits to the key that signed that entry. A holder of the id can check the control stream from its start | Proposed |
+
+- The first control entry is signed by the cluster admin. It holds a random
+  value, so two tenants made with one key differ.
+- A tenant keeps its id when it moves to another shard or to a self-hosted
+  cluster.
+- The id is not a field of a block. It is an input of the signed value and
+  of nothing else. The first form also made it an input of every stream hash,
+  which added nothing.
+- The reason is that one leader key signs for every tenant of its shard. A
+  holder of the log is protected without the id: a block of another tenant
+  does not continue its chains. A reader that holds a seal and no log is not:
+  a worker that takes a snapshot frame, a user with a part of a state tree,
+  and a node that starts from a snapshot check a signature and a root, and a
+  seal of another tenant at the same epoch number passes both.
+- The id in the signed value costs no bytes. The reader knows its tenant and
+  supplies the id when it checks.
+- With a leader key for each tenant the id would not be needed at all. A
+  self-hosted cluster is in that position: its leader signs for one tenant.
+  A key for each tenant was not explored.
+- The id is in the header of an outer block, to place each block. That copy
+  is not signed. A wrong one sends a block to a tenant whose checks it fails.
+- The state store can key its rows by a short number that is local to the
+  process, with a table from that number to the id. The first form of this
+  note had `tenant_id: u64` as the id itself.
 
 ### Blocks and tenants
 
-- A block is the unit Raft agrees on. It holds the writes of several tenants.
-- A tenant sees its sequence of write events. It does not see blocks.
-- `block_no` is local to the host and has no meaning to a tenant's chain. A
-  chain is copied to another host, or to a self-hosted cluster, by wrapping
-  its events in new blocks. Digests and signatures sit on events and tenant
-  blocks, so nothing in the chain changes.
-- Old blocks are not rebuilt from permanent storage. Which tenants shared a
-  block depends on timing in one host, one tenant's files cannot rebuild a
-  block, and pruning removes part of it. Raft needs recent blocks and the
-  state as of a block, not old blocks.
-- `block_no` is stored on each compacted event as information. It gives the
-  mapping from a block to a tenant sequence that a snapshot needs.
+Direction from the user on 2026-11-29: the design is stated for one tenant, as
+if the sequence of tenant blocks were all there is. The outer block and
+several tenants in one process are a practicality of the managed service. This
+section is where that practicality is recorded. A self-hosted cluster is one
+tenant, and its outer block holds one tenant block.
 
-One write for one tenant in each Raft entry was also discussed. The library
-batches entries and one sync covers a batch, so the throughput is the same.
-Blocks are preferred because one block is one sync and one signing step.
+An outer block is a header and the tenant blocks. The header lists, for each
+block, the id of its tenant, its block number and its length. Each tenant
+block is whole, with its seal. The definition is in
+`datamodel/block_log_proposed/outer_block.dm`. Earlier text calls the outer
+block a write block.
+
+- A block is the unit the leader writes with one sync and sends to the
+  standby. It holds the writes of several tenants. The leader signs each
+  tenant block in it separately.
+- A block is atomic in three places. On disk it is one write and one sync
+  under one checksum. On the connection the standby stores it whole. In the
+  state store it is one transaction.
+- A block has no number and no hash chain of its own. Grouping tenants into a
+  block is a concern of the write and of replication. Nothing outside the
+  block log and the connection between the leader and the standby refers to a
+  block.
+- A tenant block is identified by its tenant and its block number.
+  The identity of a write
+  block is the list of those pairs. It is implied by the content and is not a
+  field.
+- The tenant blocks of a block are independent. Each has its own writes,
+  extends the stream heads of its tenant only, and carries its own signature
+  entry. Each is valid or void by the rule for its tenant, and is compacted
+  into the files of its tenant.
+- The epoch is a field of a tenant block. A control stream belongs to a
+  tenant, and a tenant that moved from another shard has a different count of
+  control entries.
+- A tenant sees its own tenant blocks. It does not see write blocks.
+- A chain is copied to another shard, or to a self-hosted cluster, by wrapping
+  its tenant blocks in new write blocks. Digests and signatures sit on stream
+  blocks and tenant blocks, so nothing in the chain changes.
+- Old write blocks are not rebuilt from permanent storage. Which tenants
+  shared a write block depends on timing in one host, one tenant's files
+  cannot rebuild it, and pruning removes part of it.
+- The tenant blocks are kept. Their boundaries are part of the history of a
+  tenant (see [Numbers](#numbers)).
+
+A block for each write of each tenant was also discussed. Blocks that hold
+several tenants are preferred because one block is one sync.
+
+A number for each write block, shared by the leader and the standby, was the
+first design. It was set aside because tenants never share a transaction, so
+no order across tenants needs a record. Each use of the number refers to a
+tenant and a number of that tenant instead.
+
+| Use | Refers to |
+|---|---|
+| Applied marker | The row of each tenant: its last block number and its stream heads (see [State store](#state-store)) |
+| Replay after a crash | A tenant block is applied when its block number is past the row of its tenant |
+| Void blocks on a leader that was replaced | A tenant block past the fork point of its tenant, under an older epoch, is void. A worker applies the same rule |
+| Boundary of a compacted file | The `write_seq` of the stream |
+| Position of the standby | The block number it holds for each tenant |
+| Binding a record to its place | A tenant block continues the block number of its tenant, and its signed stream heads follow from the heads before it |
+
+- The compacted files of a tenant are a function of its chain alone. A tenant
+  that moves to another shard, or to a self-hosted cluster, has identical
+  files.
+- Recovery is for one tenant. A mismatch in the state of one tenant is
+  repaired by deleting and replaying the rows of that tenant.
+- No single number gives a position in the log. The standby sends a block
+  number for each tenant when it connects, about 16 bytes for each. During a
+  connection it acknowledges by a counter local to the connection.
+- The standby holds whole blocks, so the blocks that a replaced leader has
+  beyond the standby are whole blocks. The tenant blocks of one block are
+  void together, although the rule is checked for each tenant.
 
 A tenant's next write is validated against state that includes its previous
-write. Writes are therefore serial per tenant, as under the `Commit` lock.
-Tenants proceed in parallel.
+write. With one state store file and one open transaction, the writes of a
+shard are serial (see [Commit and the block](#commit-and-the-block)).
+Validation before the lock and reads run in parallel. More shards carry more
+writes.
+
+### Numbers
+
+Agreed on 2026-11-29. A tenant has two kinds of number.
+
+| Number | Counts | Used for |
+|---|---|---|
+| `block_seq` | The tenant blocks of the tenant | The one order of the tenant: the applied marker, the standby's position, the fork point, the stamp of a frame, the merge of stream files |
+| `write_seq` | The writes of one stream of the tenant | The identity of a write, the boundary of a compacted file, the point a stream is pruned to |
+
+The first design numbered each write with a `seq` of the tenant. It is
+replaced, because the state of a tenant moves in tenant blocks.
+
+- The trees are hashed once at the cut, and the leader signs a tenant block.
+- The state store commits a block in one transaction.
+- Workers and browsers are sent the state after a block.
+- A reader never sees the state between two writes of a block. A number for
+  that state names something no holder can observe or check.
+
+| Use of the old `seq` | With the numbers |
+|---|---|
+| The `expected_seq` token of a write | A number of the block that last wrote the entity. A writer can only have read state at a block boundary |
+| The stamp of a frame, `node_changed_seq`, the barrier | The block number. One frame is sent for a block and not for each write |
+| A reference to one write | The stream and the `write_seq` |
+| A retry | The write names the write it replaces, by `write_seq` (see [Idempotency](#idempotency)) |
+
+- The order of the writes of a stream within a block still matters. A write
+  is validated against the writes before it, and the list of a stream block
+  is that order. The order of two writes of different streams within a block
+  is not recorded (see [Stream blocks](#stream-blocks)).
+- The boundaries of the tenant blocks are permanent. The first design kept
+  the writes and not the blocks they arrived in.
+- `block_seq` belongs to a tenant. A write block still has no number.
+- `write_seq` has no gaps within a stream. A stream that is pruned starts at a
+  known number.
+
+The write metadata of an entity holds both, as the user set out on
+2026-11-29: the `block_seq` of the tenant block that wrote it and the
+`write_seq` of the write in the entity's stream. The first places the entity
+in the order of the tenant's state. The second names the write. A pair held as
+`[2]u64` was raised as a saving in storage. Two named fields are recommended
+here: as varints they are no larger, and each is a column of its own in a
+columnar store.
+
+`block_seq` and `write_seq` are the user's names. A first form of this section
+had the number of a stream count its blocks, with a write named by a block and
+an index.
+
+### Stream blocks
+
+Agreed on 2026-11-29. The events of a tenant block are arranged in one block
+for each stream it writes.
+
+- It is the unit a stream's chain hashes.
+- It does not state a `write_seq`. Its first event takes the number after the
+  head of the stream in the seal of the block before, and each event takes
+  the next. The seal of its own block states the last. A `first_write_seq`
+  field was in the first form and was redundant with the seal.
+- It is what compaction writes for each stream, so compaction copies it.
+- It is what a prune removes.
+- It is the block a stream would write alone if the streams were written
+  apart.
+- Folding the mutations of a block needs no order across streams. A stream is
+  a function of the entity type, so two streams never write the same entity.
+- Within a block the streams have no order between them. Agreed on
+  2026-11-29. The events of one stream are ordered by their list, and blocks
+  are ordered by `block_seq`.
+- An event had an `index`, its place among the events of the block across
+  streams. It is removed.
+- Nothing that builds state read it. The fold needs no order across streams,
+  and core is replayed and checked without another stream.
+- It made the bytes of a stream block, and so the hash of the stream, depend
+  on what the other streams wrote in the block.
+- What is given up: a law of the node-reported or session stream that reads
+  core cannot be checked again exactly when core changed the same entity in
+  the same block. A status for an instance that the block also created is
+  one case. A verifier checks such an event against core before the block or
+  after it.
+- The leader chooses the order of a block. An index was the leader's own
+  statement of it, so it did not bind the leader to anything.
+
+### Streams and writes
+
+Agreed on 2026-11-29.
+
+| Rule | Statement |
+|---|---|
+| A stream | A class of entity types with one retention rule and its own chain |
+| A write event | The mutations of one author to one stream. It has a time and a `write_seq` |
+| An operation | One mutation function. It produces an event for each stream and each author it writes for. All of them are in one tenant block, so the operation is atomic |
+| Core is closed | The fold of core and the laws of core read only core. Core is replayed, and a core write is checked as a transition, without another stream |
+| Other streams read core | The fold and the laws of the node-reported and session streams may read core |
+| A reaction of the primary | A component that reads the current state of any stream, the staged state of the open block included, and writes core. Its write is an event of its own, authored by the primary |
+
+Core is closed for what replay and verification read. It is not closed for
+what decides a write: the scheduler reads statuses.
+
+The mutation functions that write more than one stream today:
+
+| Operation | Core | Other stream |
+|---|---|---|
+| A status report | The instances the scheduler's `reconcile` changes | The status, in node-reported |
+| The first full session of a pending user | `User.activated_at` | The session, in sessions |
+| An enrolment request | The node row | The node status, in node-reported |
+| The eviction of a node | The deployments, the finalised instances, the keyslots, the node | The removal of the instance and node statuses and the release of the chunk records, in node-reported |
+
+Each becomes two events or more in one block.
+
+Three arrangements of the writer were compared.
+
+| Arrangement | Statement | Standing |
+|---|---|---|
+| One writer | One thread writes blocks that hold the events of every stream | Chosen |
+| A writer for each stream | Each stream is a chain of its own. The position of a tenant is a tuple of the `write_seq` of each stream | Not planned |
+
+- A writer for each stream gives little more throughput. A block is one sync
+  for every stream in either case, and the limit is one mutation function at
+  a time. The volume is in status reports.
+- Compaction does not favour either. It is for one tenant and one stream
+  already.
+- The streams are prepared in one thread, and a write sees the staged changes
+  of every stream.
+- A rule that a write of one stream reads the others as they were at the last
+  block was recorded first and is set aside. It delayed the scheduler by a
+  block and left core dependent on statuses.
+
+### The scheduler
+
+The scheduler is a reaction of the primary.
+
+- Some status writes produce a state that needs a scheduler action. Which do
+  is a fixed rule.
+- The scheduler's write is an event of core, authored by the primary. It is
+  not linked to the status write that preceded it. The cause is implied by
+  the rule and by the block the two share.
+- The same holds when a user's write, such as a change to a deployment,
+  produces the state the scheduler acts on. The user is the author of that
+  write and not of the scheduler's. Today the commit carries the user as the
+  actor of every row.
+- The scheduler reads the current status of an instance and never its
+  history. A prune removes history and leaves the current state, so a status
+  the scheduler needs is never pruned.
+
+| | Statement | Standing |
+|---|---|---|
+| Target | A write marks what the scheduler must look at. One scheduler step runs over the marked set before the cut | Agreed as the end state |
+| Interim | Each mutation function applies the reconcile that applies to it, as `reconcile` does today | Agreed |
+| A reaction in the block after | Allowed by the rules. Nothing forces it | Not planned |
+
+- A step before the cut runs one reconcile for a deployment in a block, and
+  not one for each status write.
+- A step before the cut still works if the streams are prepared apart: it
+  runs after their events are joined.
+- Whether a mutation function or a step applies the scheduler is an
+  implementation choice. The log is the same: a status event and an event of
+  core by the primary in one block.
+
+See [Scheduler work in the mutation](node-projection-tree.md#scheduler-work-in-the-mutation)
+for what the scheduler costs today.
 
 ### Streams
 
@@ -107,53 +449,273 @@ version. It is not a field.
 | Core | Deployments, instances, nodes, spaces, policies, users, secrets, configs, assets | Kept |
 | Node-reported | Statuses, log and metrics chunk records | Snapshot and prune |
 | Sessions | Personal and agent session tokens | Prune on expiry |
+| Control | Control entries: the leader, the standby, and the fork point | Kept |
 
-- `seq` is one counter per tenant, shared by its streams. It is the tenant's
-  counter and not the Raft index, which every tenant of a host shares.
-- Each stream of a tenant has its own hash chain. The hash after an event
-  covers the previous hash of that stream, the tenant, the sequence, the time,
-  the actor, and the mutations of that event that belong to the stream.
-- A write can touch several streams. It stays one event, and compaction
-  splits its mutations by stream.
-- A stream is pruned only as a prefix. A checkpoint records the sequence it
-  was pruned to and the state hash at that point.
+- `block_seq` is one counter per tenant, shared by its streams. `write_seq` is a
+  counter per tenant and stream. A write block has no counter (see
+  [Numbers](#numbers)).
+- Each stream of a tenant has its own hash chain. The hash after a stream
+  block covers the previous hash of that stream, the block number, and the
+  events of the stream block. The previous hash fixes the
+  place of the stream block, so its `write_seq` is not an input.
+- A write event belongs to one stream (see
+  [Streams and writes](#streams-and-writes)).
+- The chains of a tenant's streams are not combined into one head. The
+  leader's signature covers every head at one block.
+- The hash of the block before is not a separate field. The previous hash of
+  a stream is the first input of the next hash of that stream.
+- A stream is pruned only as a prefix. A checkpoint records the `write_seq` it
+  was pruned to and the state root of the stream at that point.
+- A holder of the full history of a stream replays it and needs no state
+  root. A state root is needed when a stream is pruned, when a holder starts
+  from a snapshot, and when a user checks a part of the state. The head of
+  each stream holds one (see [Model](#model)). Pruning of the node-reported
+  and session streams is deferred.
+
+### A start from a snapshot
+
+Raised on 2026-11-29. What follows is an analysis and is not confirmed.
+
+A node can take over a tenant from a snapshot and the last block, with the
+log before that block removed for good. It needs:
+
+| Input | Checked against |
+|---|---|
+| The state of each stream at one block | The state root in the head of that stream |
+| The block number, the epoch and the seal of that block | The leader's signature. The events of the block are not needed: the signed value covers the seal and not the events |
+| The control stream, from its first entry | The id of the tenant, and the signature of the elector or the admin on each entry |
+
+The node then rebuilds the projection tree from the core state and compares
+its root with the node state root. It continues each chain from the hash in
+the head.
+
+The conditions:
+
+| Condition | Statement | Today |
+|---|---|---|
+| The state root covers everything the fold and the laws read | A block is then a function of the state and the block. No law may read history | The id counters (`entity_ids`) are state and are in no tree. An id of a deleted entity is otherwise given again |
+| Nothing a later write depends on is only in the log | What stops the replay of a write must be state or must expire | An update or a delete names the write it replaces, and that write is state. The rule for a signed create is open (see [Idempotency](#idempotency)) |
+| The control stream is never pruned | The id of the tenant is the hash of its first entry | Agreed already |
+| The control entry binds the state the node starts from | `fork_head` names the hash of each stream, which is over the log. It does not bind a state root. A leader that signed two seals with one log and two states is not caught | Open. A candidate is that the entry names the hash of the seal |
+| The snapshot is whole | Every leaf, with history that is behind a handle | Open: a node could start with hashes alone for history |
+
+What changes is what the node has checked. With the log it can check every
+transition. With a snapshot it checks that the leader of the epoch signed this
+state, and trusts that leader for how the state was reached. A worker is in
+that position today for its part of the projection tree. The design that
+reduces trust in the primary has nodes hold the authority chain in full (see
+[User-signed mutations](user-signed-mutations-and-two-key-secrets.md)), so
+that chain is kept whole or kept as state.
+
+What is lost is the record. Core keeps every version of a deployment in its
+tree. The past states of an entity with no versions, an entity that was
+deleted, and who deleted it are gone. For the node-reported and session
+streams that loss is the purpose of the prune.
+- The control stream is the exception to both. Its entries are signed by the
+  elector or the cluster admin and not by the leader, it has its own counter,
+  the epoch, and an entry is placed in the tenant's order by its fork point
+  (see
+  [Control stream](primary-replication-and-acceptance-rule.md#control-stream)).
 - Statuses stay in the tenant's order of writes. They are ordered against
-  desired state by sequence, and a write can change core and status
-  atomically. A signed stream per worker outside this order remains a later
+  desired state by block number, and an operation can change core
+  and status atomically, as two events of one block. A signed stream per worker outside this order remains a later
   option (see
   [Aggregates with other rules](primary-replication-and-acceptance-rule.md#aggregates-with-other-rules)).
 
 ### No permanent root
 
-No permanent file lists every sequence. The order of a tenant's writes is
-composed by merging its stream files on `seq`.
+No permanent file lists every block. The order of a tenant's writes is
+composed by merging its stream files on `block_seq`.
 
-- After a prune, a sequence that belonged only to the pruned stream appears in
-  no file. A replay skips it.
-- A gap is told from lost data by the chain of each stream. A missing record
-  breaks the chain of its stream, and the chain ends at the head that the
-  acceptance proof signs.
-- The time and the actor are repeated in each stream's part of a write.
+- After a prune, a block that wrote only the pruned stream appears in no
+  file. A replay skips it.
+- A gap is told from lost data by the chain of each stream and by its
+  `write_seq`. A missing record breaks the chain of its stream, and the chain
+  ends at the head that the acceptance proof signs.
+- Each event holds its own time and actor.
 
 A permanent root log with one record per write and a digest of each stream's
 part was discussed and set aside. Its record is about 40 to 45 bytes, most of
 it a digest that does not compress. At 100 writes a second that is over
 100 GB a year, kept after the content is pruned.
 
+### Idempotency
+
+Agreed on 2026-11-29: `WriteEvent` holds no `request_id`, and each request is
+safe to repeat by its own rule. The form of the rule in the block, the
+`replaces` field, is proposed and not confirmed.
+
+| Rule | Statement |
+|---|---|
+| An update or a delete names the write it replaces | `replaces` is the `write_seq` of the write that produced the entity the author saw. The write is refused when that is no longer the current write of the entity |
+| It is required | In core, for every author, the primary included. The `expected_seq` of today is optional, and 0 skips the check |
+| It is inside what the author signs | The signature covers `replaces` with the entity document. A signed update or delete cannot be applied twice or applied later |
+| A create is unique by a name | A deployment, a user, a value, an asset, a directory, a policy, a grant template. A repeat is refused |
+| A request that sets a state needs nothing | A rename, a move, a revoke, a status report, the chunk sync |
+
+- `replaces` is one of the write facts of an entity. It is in the
+  `authorship` of `WriteMetadata` in a state tree, so that a holder of the
+  leaf checks the author's signature without the log (see
+  [The write facts of an entity](entity-state-trees.md#the-write-facts-of-an-entity)).
+- Each entity then names the write before it. The writes of an entity are a
+  chain.
+- A version number inside every entity was the other form: an update is valid
+  when it states the current version plus one, and the signature covers the
+  entity alone. It adds a field to every entity type. It is not chosen and
+  not ruled out.
+- The node-reported and session streams do not need `replaces`. A status is a
+  report of current state and carries the node's own clock.
+- A caller that lost the reply reads the entity. The write facts tell it
+  whether its write is the one in force: the author, and the signature once
+  mutations are signed. No reply is stored.
+
+The trace behind the decision. `request_id` existed in no code. The 80 calls
+of `Commit` under `app/primary` were read on 2026-11-29 for what a repeated
+request does.
+
+| Class | Operations | A repeat today |
+|---|---|---|
+| A change that states the version it replaces | Updates and deletes of a deployment, a network policy, a domain policy and a node access policy. Drain, evict and the acceptance of an enrolment. A value set that rolls deployments | Refused as a conflict. `expected_seq` is optional on each of them |
+| A create under a unique name | A deployment, a user, a grant template, a secret, a config, an asset, a directory, a policy | Refused: the name exists |
+| A change that sets a state | A rename, a move, a delete, a revoke, the upload of the same content to an asset, a status report, a node's observed meta, the chunk sync, a chunk marked archived, an enrolment request | The same state |
+| A write of the primary | The scheduler, the seeds and built-ins | No client and no retry |
+| A create with no name | A grant, a global rule, a user session, an agent session, an enrol or recovery link | A second row. A second grant is redundant. A second session or link is unused and expires |
+| A new version with no stated version | A secret or config set without deployments, a generated secret, the cluster settings | A second version. For a generated secret it has another value, and the last one is current |
+| A counter | The restart of a deployment sent with `expected_seq` 0. The reset of a nix store, which was not read in full | Applied twice |
+
+The changes to requests that follow. None is built.
+
+| Request | Change |
+|---|---|
+| Every update and delete of a core entity | The write it replaces is required |
+| A secret or config set, the cluster settings | The same: the set names the version it replaces |
+| A grant, a global rule | A create equal in content to a live one is refused |
+| The restart of a deployment | Covered by the required token. The request can also name the generation it moves to |
+| The reset of a nix store | To be read, then the same treatment |
+| A session, a link, a recovery code | Left as it is. The reply holds a secret. The reply was lost, so the client needs a new one, and a stored reply would be a stored secret |
+
+What is left open is the replay of a signed create. It has no earlier write
+to name.
+
+| Mechanism | Where it is used | Standing here |
+|---|---|---|
+| The write names the version of what it replaces | Kubernetes and etcd (`resourceVersion`, a name as the id), Sui owned objects, Bitcoin outputs | Chosen, as `replaces` |
+| A counter for each identity or session | Ethereum, Stellar and NEAR account nonces; Raft client sessions; the Kafka idempotent producer; TigerBeetle client sessions | Not chosen. A user writes from several tabs and agent sessions at once, each write must take the next number, and a gap blocks the writes behind it |
+| A random id and an expiry, with the ids kept until they expire | Solana (a recent blockhash, about 60 to 90 seconds), Aptos orderless transactions (60 seconds), Cosmos unordered transactions (10 minutes by default), FoundationDB automatic idempotency | The candidate for a signed create. The state is bounded by the window, and it is part of the state a snapshot start is checked against |
+| A random key and the stored reply | Stripe-style APIs, the IETF `Idempotency-Key` draft | What `request_id` was. Removed |
+
+- The other candidate for a signed create is an id chosen by the client, with
+  a rule that an id is never used twice.
+- The chains that began with a counter for each account have added a form
+  without order: Aptos and the Cosmos SDK in 2025. Solana had none from the
+  start.
+- The statements about other systems are from a web search on 2026-11-29 for
+  Aptos, Cosmos, Solana, FoundationDB and the IETF draft, and from memory for
+  the rest.
+
 ## Storage
 
 ### Block log
 
-The block log is the storage Raft works on. It holds recent blocks, including
-blocks that are not yet committed.
+The block log holds recent blocks. On the leader these include blocks the
+standby has not yet received.
 
-- Blocks are appended to chunk files, named by the block they start after. A
-  size or a count decides the rollover.
-- One sync covers a block, for every tenant and stream in it. It is the only
-  synchronous write.
-- A follower can have an uncommitted suffix replaced after a change of leader.
-  Only the block log is ever truncated.
-- A chunk is finalised when Raft no longer needs it.
+- Blocks are appended to chunk files. A chunk is named by a counter that is
+  local to the node. The leader and the standby do not need the same chunk
+  files.
+- A chunk holds about a day of writes. A size cap as well is proposed, so that
+  the scan at start stays short on a busy shard.
+- A block is one write call and one sync, for every tenant and stream in it.
+  It is the only synchronous write.
+- The leader sends a block to the standby after its own sync returns. The log
+  of the standby is then a prefix of what the leader has written durably.
+- A new chunk is created and its directory synced before the first block goes
+  into it. A chunk that was rolled is not appended to again. The first version
+  does not preallocate or reuse files.
+- A leader that was replaced removes the blocks that hold a void tenant block
+  and keeps them aside. They are whole blocks at the tail. Only the block log
+  is ever truncated.
+- A chunk is finalised once the standby has reported the blocks in it. A chunk
+  is deleted once every tenant block in it is in a compacted file.
+- The scan at start builds an index in memory from a tenant to the place of
+  its recent blocks.
+
+### Record layout
+
+Raised by the user on 2026-11-29: the frame is around each tenant block, and
+the version is at the level of a tenant block. The details are proposed and
+not confirmed. The note fixed before only that a record is a header, a payload
+and two checksums (see
+[Torn writes and storage faults](#torn-writes-and-storage-faults)).
+
+```text
+record                               one tenant block
+  version      u16                   the protocol version of the tenant at this block
+  length       u32                   of the payload
+  header_crc   u32                   over version and length
+  payload      length bytes          the encoded Block
+  payload_crc  u32                   over the payload
+
+the log of a tenant                  record*
+
+outer block                          one write call, one sync; the managed service
+  outer header                       in a frame of the same form
+    entries: [](tenant, block_seq)   the records that follow, in order
+  record*                            one for each entry, unchanged
+```
+
+- A record is the unit that is stored, sent to the standby, moved to another
+  shard and copied by compaction. Its bytes do not change on the way, and
+  each holder checks the same checksum.
+- The log of a tenant is a sequence of records. The design of the format is
+  stated for one tenant.
+- The framing fields are fixed width and are not in the encoding of the data
+  model, so the version and the length are read before anything is decoded.
+- The checksums do not repeat the seal. A stream hash is checked with the
+  head before it. A checksum is checked alone, which is what the scan at
+  start needs.
+- A record names no file, offset or number. Its place is bound by what it
+  holds: the block continues the `block_seq` and the chains of its tenant.
+- Damage to one record is damage to one tenant.
+
+The version:
+
+- One number is proposed. It names the encoding of a block and the rules the
+  block was built under, which is the protocol version of
+  [the write-log note](write-log-state-hash-and-protocol-version.md).
+- It is for each tenant block because tenants of one shard upgrade apart, and
+  a record moves between files and shards. A version in a file header cannot
+  describe a file of several tenants.
+- It is in the frame so that a reader stops on a version it does not know
+  before it decodes.
+- A version is activated by position: the first block that carries the new
+  number.
+- It is proposed as an input of the signed value, as the tenant id is. The
+  frame is outside the signature, and the leader should be bound to the
+  rules it states.
+- A node that starts from a snapshot reads the version from the record of the
+  last block.
+
+The outer block:
+
+- It is a header and the records. The header has its own frame and checksum.
+  No checksum covers the whole.
+- An outer block is whole when its header and every record it lists are
+  valid. A torn outer block is truncated at its header, with the records of
+  it that are whole. None of them was acknowledged, and the state store holds
+  one transaction for the outer block.
+- The header is needed for that rule. Pages of one write call can reach the
+  disk out of order, so a bad record followed by a good one inside the last
+  write call is a torn write and not damage. The header marks where the call
+  began and how many records it held.
+- An entry holds the tenant and the block number, to place a record without
+  decoding it. Both are checked against the record: the block number against
+  the block, and the tenant against the signature.
+- Whether a self-hosted cluster writes an outer header with one entry or
+  records alone is open. Records alone need no header: each write call holds
+  one record.
+- The checksum function, a magic number for a record or a file, and the
+  format of a compacted file are open.
 
 ### Compaction
 
@@ -161,51 +723,160 @@ A separate process compacts finalised chunks into permanent files for each
 tenant and stream.
 
 - The compacted format is free to regroup, index, and compress. It must
-  reproduce the sequence of write events of each chain exactly. The signed
-  bytes of a payload are never re-encoded.
-- Compaction is deterministic. Its boundaries are set by block number and not
-  by time, so the files are identical on every replica. Replicas compare file
-  hashes, and one upload to a bucket serves all of them.
+  reproduce the stream blocks of each chain exactly, with their boundaries.
+  The signed bytes of a payload are never re-encoded.
+- Compaction is deterministic. The boundary of a file is a function of the
+  stream blocks of its tenant alone, such as a count of `write_seq` or a total
+  of bytes. Time and the write block a tenant block arrived in have no part
+  in it. The files
+  are identical on every replica. Replicas compare file hashes, and one upload
+  to a bucket serves all of them.
 - A compacted file is the unit for checksums, compression, archiving, and
-  pruning. It carries the sequence range and the entity types it holds, so a
-  scan for one type skips files.
+  pruning. It carries the `write_seq` range, the block range and the entity
+  types it holds, so a scan for one type skips files.
+- The end of the compacted files of a tenant is the point it is compacted to.
+  No separate record holds it.
 - An index by entity is a derived structure. It is not part of the format.
 - Sealed files are compressed with zstd. A columnar layout is not used for the
   source of truth, because it re-encodes payloads and makes ordered replay and
   point reads worse.
 
-A new node, or a follower that is too far behind for the block log, receives
-the compacted files up to block X and the blocks after X. Raft is told only
-that the node holds everything up to X. The cut at X is a prefix of
-append-only files, so nothing is frozen or copied.
+A spare, or a standby that is too far behind for the block log, receives the
+compacted files of each tenant and the chunks that follow. It applies a tenant
+block only when its block number is past what it holds for that tenant, so
+the cut needs no alignment and nothing is frozen or copied.
 
 ### Torn writes and storage faults
 
 An append-only log needs no separate write-ahead log. A torn write cannot
-damage data that was already written.
+damage data that was already written. The block log is in effect the
+write-ahead log of the state store.
+
+A record is a header, a payload, and a checksum of the payload. The header
+holds the length of the payload and a checksum of the header.
 
 | Rule | Statement |
 |---|---|
-| Each record has a length and a checksum | On start the last chunk is scanned and truncated at the first record that fails. A write is acknowledged after the sync returns, so a torn record was never acknowledged |
+| Each record has a length and a checksum | On start the last chunk is scanned from its beginning and truncated at the first record that fails. A write is acknowledged after the sync returns, so a torn record was never acknowledged |
 | The header and the payload are checked separately | A damaged length is found before that many bytes are read |
-| A torn tail is told from damage | A bad record that is followed by good ones, or that is below the committed block, is disk damage. It is repaired from a peer or the backup, and it is never truncated |
-| A record is bound to its place | The checksum covers the block number and the previous hash, so bytes left in a reused file do not pass as a record |
-| A failed sync is fatal | The process stops and recovers from the log. A retry can lose the data without an error |
+| A torn tail is told from damage | A bad record that is followed by good ones is disk damage. So is a log that ends before the block number the state store holds for a tenant, when no control entry voids the difference. Damage is repaired from the standby or the backup, or the node stays down. It is never truncated |
+| A record is bound to its place | A tenant block continues the block number of its tenant, and its signed stream heads follow from the heads before it. Bytes left from another place do not pass |
+| A failed sync is fatal | The process stops and start decides. The bytes can be partly or fully on disk, and a second sync can report success without writing them |
+| The last block is written again at start | After a restart of the process alone, the page cache can show bytes that never reached the disk. The last block is written again and synced before it is treated as accepted |
 | The directory is synced | After a file is created or renamed |
-| A compacted file is checked by its hash | A damaged file is fetched again |
+| A compacted file is checked by its hash | It is written under a temporary name, synced, and renamed, so it exists whole or not at all. A damaged file is fetched again |
+
+Start runs these steps.
+
+1. Scan the last chunk from its beginning.
+2. Stop at the first record that fails. If no valid record follows it,
+   truncate there and sync.
+3. Write the last good block again and sync.
+4. Apply each tenant block whose block number is past the row of its tenant
+   in the state store.
+
+A scan backwards from the head, and an offset in the marker to start the scan
+from, were discussed and set aside. The bytes at the end are the ones that
+cannot be trusted after a torn write, and a scan of a day of writes is cheap.
+
+An in-process retry after a failed sync was discussed: write the block again
+and sync again. It is set aside for the first iteration. It is a second
+recovery path that runs only when a disk misbehaves, and start has to handle a
+crash during a sync in any case. The behaviour after a failed sync differs
+between filesystems and was not verified.
 
 ### State store
 
 The state store is derived from the log and can be dropped and rebuilt.
-SQLite remains the state store for now. Litestream is not needed, because the
-backup is the stream of events.
+Litestream is not needed, because the backup is the stream of events.
+
+Agreed on 2026-11-28: SQLite is not the state store in the end state. The
+tables are dropped completely. The state is held in materialised data
+structures in memory, each made to check efficiently that one law or
+constraint of the data model is not violated. The projection tree is already
+a structure held in memory beside the tables.
+
+- SQLite remains the state store until those structures exist. Everything in
+  this section that names a SQLite file, a tenant column, a table or a row is
+  agreed for that interim and for no longer.
+- What does not depend on SQLite stays: the append to the block log is the
+  commit point, state is applied when a block is committed, and the state can
+  be dropped and rebuilt from the log.
+- The structures, the order in which the tables go, and the time are not
+  decided.
+
+Not discussed, and open:
+
+- A start is then a load of a state snapshot and a replay of the log after
+  it. The snapshot needs a format. A snapshot is checked against a state root
+  (see [Streams](#streams)).
+- Everything that is read from the tables today is held in memory or read
+  from elsewhere: the version history, the status history rows, the chunk
+  records, and the snapshot that opens a browser's event stream. Bodies behind
+  handles are one way to keep what is seldom read on disk (see
+  [Bodies behind handles](node-projection-tree.md#bodies-behind-handles)).
+- What takes the place of the applied marker, the row of each tenant.
+
+The interim, while SQLite is used:
 
 - The append to the block log is the commit point.
 - State is applied when a block is committed. A read or a validation sees no
   lag.
-- The state store records the sequence it has applied in the same transaction
-  as the change. After a crash the tail is replayed from that marker.
 - There is no transaction across the log and the state store.
+- A shard has one SQLite file for all its tenants. A file for each tenant was
+  set aside, because each file is a separate sync.
+- The file runs in WAL mode with `synchronous=NORMAL`. SQLite then syncs at a
+  checkpoint and not at each commit. After a power loss the file is consistent
+  and can lack its last commits. With `synchronous=OFF` a power loss can
+  corrupt the file, and the marker in it cannot be trusted. This is SQLite's
+  documented behaviour and was not tested here.
+
+The tenants share tables through a tenant column. Tables for each tenant were
+set aside.
+
+- SQLite loads the whole schema on every connection. About 30 tables for each
+  of 10,000 tenants is several hundred thousand entries to parse and hold.
+- A new tenant would be a schema change, which makes every connection prepare
+  its statements again.
+- A table name cannot be a bound parameter, so each query would be a string
+  for each tenant.
+
+With the column:
+
+- `tenant_id` leads every primary key and every index. The rows of a tenant
+  are contiguous.
+- The tenant is bound inside `*pq.Queries`. A `Queries` value serves one
+  tenant and adds the id to every statement, so domain code has no tenant
+  argument.
+- Id counters are for each tenant.
+- A self-hosted cluster uses one fixed tenant id and the same schema.
+- An existing cluster converts by a rebuild from its log.
+- A test scans every statement in `pq` for the column, and the suites run with
+  a second tenant that holds different data.
+
+The applied marker is the row of each tenant.
+
+- A tenants table holds, for each tenant, its last block number, its epoch,
+  and the `write_seq` and the head hash of each of its streams.
+- The row is written in the same transaction as the rows of the block. It
+  replaces the `global_seq` table.
+- At start a tenant block is applied when its block number is past the row. The
+  apply step folds the logged mutations. It does not run `mutate` or the
+  triggers. The standby uses the same step.
+- A single row with a block number, an epoch, and a hash was agreed first. It
+  was replaced when the block lost its number. The hash was kept as a guard
+  against a log and a state file that do not belong together, and the stream
+  heads of the row now serve that purpose.
+
+The state store can be ahead of the log in one case. SQLite cannot undo a
+committed transaction, so a leader that was replaced holds void blocks in its
+tables after it has removed them from its log.
+
+- A row that is past the fork point of its tenant, or whose heads differ from
+  the log at that block, means the rows of that tenant are deleted and
+  replayed.
+- A periodic copy of the file, to shorten a rebuild of the whole store, is
+  proposed.
 
 ### Replay
 
@@ -216,28 +887,183 @@ backup is the stream of events.
 
 A full rebuild folds in memory and writes the state in bulk at the end.
 
+## Write path
+
+`*pq.Queries` remains the seam between domain code and the state. Domain code
+calls its methods and `q.Apply`. What is behind it can change from SQLite to
+other structures without a change to a call site.
+
+### Commit and the block
+
+- `Commit` keeps its signature. It returns once the block that holds the write
+  is durable and published.
+- A block is one transaction in the state store. A write whose `mutate`
+  returns an error has touched nothing (see
+  [Mutation contract](#mutation-contract)), and the write is left out of the
+  block. No savepoint is needed for a write.
+- A write edits the projection tree of its tenant in memory as it writes the
+  tables (see [Commit](node-projection-tree.md#commit)).
+- The bytes of a block are built in memory. Before the append the log has
+  nothing to roll back. A block that is abandoned is a rollback of the
+  transaction.
+- A reader on another connection sees the state before the open block.
+- A write is validated against state that includes the earlier writes of the
+  same block. A block is atomic, so a write never survives without the writes
+  it was built on.
+- Validation before the lock runs against committed state, with the cheapest
+  checks first.
+- One transaction is open on one connection, so one `mutate` runs at a time
+  in a shard. At half a millisecond for each, a shard carries about 2,000
+  writes a second. The figure is a guess.
+
+### The block a mutation function writes to
+
+Direction from the user on 2026-11-29. The details are proposed.
+
+- A mutation function is passed the `Block` of its tenant while the block is
+  being prepared.
+- The block gathers the write events of the functions that run before the
+  cut. It holds them by stream, in the stream blocks it will be written as.
+- A mutation is placed by its entity type. The stream of a mutation is a
+  fixed function of that type, so a mutation function does not name a stream.
+- The mutations a function writes to one stream as one author form one event.
+  A function that writes two streams, or that also applies a reaction of the
+  primary, leaves two events or more.
+- Nothing in the log groups the events of one function. They are in one
+  block, and a function that returns an error leaves none (see
+  [Mutation contract](#mutation-contract)).
+- A cut falls between two mutation functions and never inside one.
+- The earlier statement that `Commit` keeps its signature, with `q.Apply` as
+  the one call of domain code, is open again. `q` can hold the block, so that
+  `q.Apply` stays the call. The signature is left for later work.
+
+### Mutation contract
+
+A mutation is the `mutate` function of a commit or an update trigger.
+
+| Rule | Statement |
+|---|---|
+| An error means no touch | A `mutate` that returns an error has not written a table, staged a change, or edited the projection tree |
+| Validation is first | Every check runs before the first `q.Apply` |
+| Constraints are a backstop | A UNIQUE or CHECK constraint in the schema is never the check that rejects a request |
+| No error after a touch | An error after the first touch of a commit stops the process. This includes every error from a trigger, because a trigger runs after `mutate` |
+| Cancellation ends at the first touch | `q.Apply` checks the caller's context before its first touch. The commit is not cancelled after it |
+
+- The pattern is agreed for the current code and for the store that replaces
+  SQLite.
+- Most `mutate` functions have this shape today. They validate and end with
+  `q.Apply`.
+- `Commit` has no check that detects a violation. Tests cover the contract
+  (see [Tests](node-projection-tree.md#tests)).
+- The scheduler's trigger returns storage errors and "scheduler did not
+  stabilize deployment". Either stops the process.
+- State held in memory, such as the projection tree, can then be edited by a
+  mutation with no undo record. A process that stops rebuilds it at start.
+
+### Validation against staged state
+
+This is a stated direction and not planned work.
+
+- Validation before the lock runs against the committed state at a block S.
+- A check under the lock then reads only the staged state of the open block.
+  A value that must be unique, and that passed the check before the lock,
+  needs a lookup in the staged state alone.
+- The staged state needs a formal definition first.
+- Blocks can commit between the read at S and the lock. The check under the
+  lock therefore also covers the writes committed after S. A window in memory
+  of the keys that recent blocks touched, indexed by block number, would serve
+  that. A write whose S has left the window validates again in full. This
+  point was raised in the discussion and is a proposal.
+
+### What cuts a block
+
+No choice is made. Three triggers were listed first.
+
+- A time after the block was begun, such as 10 ms.
+- A write that could conflict with a write already in the block, such as a
+  second update to one deployment. It cuts the block and is rejected.
+- A count of writes.
+
+A pending block would be started only by a write that passed validation, so a
+block holds at least one valid write.
+
+A second proposal followed.
+
+- A block is cut when the previous sync returns, or at a size cap. A write to
+  an idle log forms a block at once, and a batch grows with load. A fixed time
+  adds that time to a lone write.
+- No conflict rule. A second write to one deployment is valid or not against
+  state that includes the first, and `expected_seq` catches a conflict between
+  users. A rule on overlap would reject two status reports for one instance.
+- Validation before the lock is advisory, because state can change before the
+  lock. A block with no writes is not written.
+
+### Order at a cut
+
+0. Run the scheduler step over what the block marked. This is the target.
+   Until it is built the mutation functions have already applied their
+   reconcile (see [The scheduler](#the-scheduler)).
+1. Hash the projection tree of each tenant in the block and sign each tenant
+   block.
+2. Append the block and sync.
+3. Commit the state store transaction, with the rows of the tenants.
+4. Send the block to the standby. In the withheld mode, wait for its reply.
+5. Publish to workers and release the callers.
+
+A write marks what it changed in the projection tree. The hashes are computed
+once at the cut.
+
+The state store commits before the standby replies, because the block is
+accepted locally once the sync returns.
+
+| Failure | Standing of the block | Action |
+|---|---|---|
+| Before the append | It does not exist | Roll back the transaction, fail the callers, continue |
+| During the append or the sync | Unknown | Stop the process |
+| After the sync returned | Accepted | Never roll back. Stop the process and replay at start |
+
+- A block that is abandoned before the append has already edited the
+  projection trees of its tenants. Rolling back the transaction does not undo
+  those edits. Whether the trees are rebuilt or the process stops is open.
+- The standby cannot hold a block whose sync failed on the leader, because
+  the leader sends after the sync.
+- A caller of a block that was in the second row gets an unknown outcome, and
+  not a failure. The caller reads the entity, or sends the request again and
+  is refused if the first attempt was applied (see
+  [Idempotency](#idempotency)).
+- At start a complete block is kept. A failed sync whose bytes reached the
+  disk looks the same as a sync that returned before a crash, and that block
+  can have been sent on.
+- A failed commit of the state store, such as a full disk, leaves the log
+  right and the tables behind. The log is never truncated to match the tables.
+- A failed sync usually means a failing disk. The elector will often promote
+  the standby while the node is down, and the control entry then decides which
+  blocks stand.
+
 ## Tenancy
 
 | Layer | Self-hosted | Managed | Shared code |
 |---|---|---|---|
 | Tenant runtime: fold, state, handlers, compacted files | One instance | One for each tenant | Yes |
-| Host: Raft group, block log, transport, apply | One tenant with a fixed id | Many tenants | Yes |
+| Host: block log, replication to the standby, apply | One tenant with a fixed id | Many tenants | Yes |
 | Tenant management: provisioning, moving a tenant, routing, quotas, billing | Absent | Present | No |
 
-- The consensus and storage path is the code with the most risk. One
+- The replication and storage path is the code with the most risk. One
   implementation is tested by both kinds of deployment.
 - The tenant runtime does not know that other tenants exist. The host hands it
-  only its own committed writes.
+  only its own committed writes, and a `Queries` value that is bound to its
+  tenant.
 - Tenant management is a separate binary that links the same packages.
-- The shared layers differ in two places: the form of the acceptance rule, and
-  who holds the override.
+- The shared layers differ in who signs the control stream. A self-hosted
+  cluster with no elector has only the admin's signature.
 
 ## Implementation
 
-Go has what the design needs: `etcd-io/raft`, SHA-256 and Ed25519 in the
+Go has what the design needs: SHA-256 and Ed25519 in the
 standard library, a full sync through `os.File.Sync`, `klauspost/compress` for
-zstd, and `testing/synctest` for tests with a simulated clock. The work is in
-correctness and not in the language.
+zstd, and `testing/synctest` for tests with a simulated clock. A replicated
+elector can embed `etcd-io/raft`. The work is in correctness and not in the
+language.
 
 ### Testing
 
@@ -262,24 +1088,47 @@ and a request number that makes a retried request apply once.
 
 | Option | Reason |
 |---|---|
-| A sequence counter for each stream | A single order orders streams against each other without a reference from one to another |
+| A sequence counter for each stream and no counter of the tenant | A single order orders streams against each other without a reference from one to another. Both counters are kept (see [Numbers](#numbers)) |
+| A number for each write of a tenant | The state moves in tenant blocks (see [Numbers](#numbers)) |
 | A permanent root log | See [No permanent root](#no-permanent-root) |
-| One stream for each commit | A write that spans streams is one event, and compaction splits it |
+| One stream for each operation | An operation that spans streams produces an event in each, in one block |
 | Segment files for each stream written at commit | A block that touches several files needs several syncs that are not atomic together |
 | A paged single file for the log | An append-only log in a paged file needs its own allocator. Paged storage suits the state store |
 | A columnar source of truth | See [Compaction](#compaction) |
+| A number and a hash chain for the write block | See [Blocks and tenants](#blocks-and-tenants) |
+| A SQLite file for each tenant | Each file is a separate sync |
+| Tables for each tenant in one SQLite file | See [State store](#state-store) |
+| An in-process retry after a failed sync | See [Torn writes and storage faults](#torn-writes-and-storage-faults) |
+| A savepoint for each write of a block | See [Mutation contract](#mutation-contract) |
+| One head that combines the chains of a tenant's streams | The signature covers every head at one block, and a stream is pruned without the others |
 
 ## Open questions
 
 - Is the log of a tenant one file or a directory of files? One file for each
   tenant was a stated preference.
-- What decides the rollover of a chunk and the boundary of a compacted file?
+- What cuts a block (see [What cuts a block](#what-cuts-a-block))?
+- What is the size cap of a chunk, and which function of a tenant's stream blocks
+  sets the boundary of a compacted file?
 - Which entity types use `Append`?
-- How long is the block log kept after compaction, for a follower that is
+- How long is the block log kept after compaction, for a standby that is
   slightly behind?
-- Does a block hold one event in a self-hosted cluster, or are status writes
+- What finalises a chunk while a shard has no standby? A manual promotion of
+  a copy that is further behind can void blocks that were already compacted.
+- Does a block hold one write in a self-hosted cluster, or are status writes
   batched there too?
-- What replaces SQLite as the state store, and when?
+- What replaces SQLite as the state store, and when? Answered in part on
+  2026-11-28: structures in memory made for the laws of the data model. The
+  structures and the time are open (see [State store](#state-store)).
+- What abandons a block before the append, and is the projection tree then
+  rebuilt or does the process stop?
+- How does the author's signature name the key that made it, and what
+  prevents the replay of a signed create (see [Idempotency](#idempotency))?
+- Where does a signature on a request, as opposed to an entity, go?
+- Is the `Block` passed to a mutation function beside `q`, or does `q` hold
+  it (see
+  [The block a mutation function writes to](#the-block-a-mutation-function-writes-to))?
+- Does a scheduler step before the cut run for every tenant block, or only
+  for one that marked something?
 
 ## Sources
 
