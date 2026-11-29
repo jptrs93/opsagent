@@ -15,7 +15,7 @@
 
 <p>You can think of what OpenDeploy does in two parts.</p>
 
-<p>The first part is a state management and distribution system. A global declarative state describes the current and target state of the cluster: the nodes that exist, which workloads should be running where, their environments and configuration, networking, and so on. Participants in the cluster, nodes and users, receive a projection of this global state, a partial view of what is relevant to them. The system tracks which data projects to which participants and how often each piece changes, so that a change fans out only to the participants it affects.</p>
+<p>The first part is a state management and distribution system. A global state describes the current and target state of the cluster: the nodes that exist, which workloads should be running where, their environments and configuration, networking, and so on. Participants in the cluster, nodes and users, receive a projection of this global state, a partial view of what is relevant to them. The system tracks which data projects to which participants, so that a change fans out only to the participants it affects.</p>
 
 <p>The second part is the reconciliation of the target state by each node. A node fulfils the target state described by its projection, and the end features OpenDeploy offers, running containers, networking, and configuration, are the result. Each node does this independently and locally, and anything that needs coordination between nodes is orchestrated through the cluster state.</p>
 
