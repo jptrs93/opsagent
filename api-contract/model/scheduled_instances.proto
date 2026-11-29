@@ -17,15 +17,16 @@ enum RunningStatus {
   RUNNING_STATUS_CRASHED = 5;
 }
 
-// CrashReason is set on a CRASHED status the agent caused by ending the
-// container itself. A container that exited on its own has none: its
-// exit_code says how it ended.
+// CrashReason is set on a CRASHED status the agent caused, by ending the
+// container itself or by failing to start it. A container that exited on its
+// own has none: its exit_code says how it ended.
 enum CrashReason {
   CRASH_REASON_UNSPECIFIED = 0;
   CRASH_REASON_NETWORK_RECOVERY_FAILED = 1;
   CRASH_REASON_NETWORK_PUBLISH_FAILED = 2;
   CRASH_REASON_READINESS_LISTENER_FAILED = 3;
   CRASH_REASON_READINESS_TIMED_OUT = 4;
+  CRASH_REASON_START_FAILED = 5;
 }
 
 // PreparationStatus is the rollup across both preparation stages and gates

@@ -108,7 +108,7 @@ ipv6() -> ListenAddress
 <table>
   <thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
-    <tr><td class="mono">user</td><td>string</td><td>the image's user</td><td>The uid or user name the process runs as. Mounted files are owned by this user where OpenDeploy writes them.</td></tr>
+    <tr><td class="mono">user</td><td>string</td><td>the image's user</td><td>The user the process runs as: a numeric <code class="inl">uid</code> or <code class="inl">uid:gid</code>, or a name from the image's own <code class="inl">/etc/passwd</code>. It never refers to an account on the node. The default volume and the issued TLS files are owned by this user. A name the image does not have stops the container from starting, and the instance shows as crashed with the note that the agent could not start it.</td></tr>
     <tr><td class="mono">command</td><td>list of strings</td><td>the image's entrypoint</td><td>Replaces the entrypoint and arguments. Empty strings are dropped.</td></tr>
     <tr><td class="mono">working_dir</td><td>string</td><td>the image's working directory</td><td>Replaces the working directory.</td></tr>
   </tbody>

@@ -3,6 +3,7 @@ package ctrd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -232,6 +233,13 @@ func (c *Client) RunTask(ctx context.Context, spec ContainerSpec) (*Task, error)
 		return nil, fmt.Errorf("creating container: %w", err)
 	}
 
+	if spec.BeforeStart != nil {
+		if err := beforeStart(ctx, container, spec.BeforeStart); err != nil {
+			_ = container.Delete(ctx, containerd.WithSnapshotCleanup)
+			return nil, err
+		}
+	}
+
 	ioCreator, err := newLogConsumer(spec, c.logScheme())
 	if err != nil {
 		_ = container.Delete(ctx, containerd.WithSnapshotCleanup)
@@ -339,6 +347,25 @@ func buildSpecOpts(spec ContainerSpec, img containerd.Image) []oci.SpecOpts {
 		specOpts = append(specOpts, oci.WithMounts(mounts))
 	}
 	return specOpts
+}
+
+func beforeStart(ctx context.Context, container containerd.Container, fn func(uid, gid uint32) error) error {
+	s, err := container.Spec(ctx)
+	if err != nil {
+		return fmt.Errorf("reading container spec: %w", err)
+	}
+	uid, gid, err := processUser(s)
+	if err != nil {
+		return err
+	}
+	return fn(uid, gid)
+}
+
+func processUser(s *oci.Spec) (uid, gid uint32, err error) {
+	if s == nil || s.Process == nil {
+		return 0, 0, errors.New("container spec has no process")
+	}
+	return s.Process.User.UID, s.Process.User.GID, nil
 }
 
 // RunBuild runs a one-shot container to completion: its stdout and stderr

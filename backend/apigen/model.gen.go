@@ -74,9 +74,9 @@ const (
 	RunningStatus_RUNNING_STATUS_CRASHED       RunningStatus = 5
 )
 
-// CrashReason is set on a CRASHED status the agent caused by ending the
-// container itself. A container that exited on its own has none: its
-// exit_code says how it ended.
+// CrashReason is set on a CRASHED status the agent caused, by ending the
+// container itself or by failing to start it. A container that exited on its
+// own has none: its exit_code says how it ended.
 type CrashReason int32
 
 const (
@@ -85,6 +85,7 @@ const (
 	CrashReason_CRASH_REASON_NETWORK_PUBLISH_FAILED    CrashReason = 2
 	CrashReason_CRASH_REASON_READINESS_LISTENER_FAILED CrashReason = 3
 	CrashReason_CRASH_REASON_READINESS_TIMED_OUT       CrashReason = 4
+	CrashReason_CRASH_REASON_START_FAILED              CrashReason = 5
 )
 
 // PreparationStatus is the rollup across both preparation stages and gates

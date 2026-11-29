@@ -31,6 +31,7 @@ import {
   createAsset,
   createConfig,
   createNixDockerCrasherDeployment,
+  runContainerAsNonRootUser,
   createNixDockerDeployment,
   createPostgresClientDeployment,
   createPostgresDeployment,
@@ -487,6 +488,15 @@ export const orderedCases = [
     requires: ['worker-enrolled'],
     async run(ctx) {
       await createNixDockerCrasherDeployment(ctx.page);
+    },
+  },
+  {
+    id: 'non-root-container-user',
+    title: 'run a container as a non-root user',
+    description: 'A user name the image does not have is reported as a failed start; a numeric user starts, and the orchestrator checks the volume owner on the node afterwards.',
+    requires: ['crashing-nix-docker-deployment'],
+    async run(ctx) {
+      await runContainerAsNonRootUser(ctx.page);
     },
   },
   {

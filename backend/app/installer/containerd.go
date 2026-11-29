@@ -45,12 +45,10 @@ func applyRuntime(deps []runtimebin.Staged) error {
 		changed = changed || ch
 	}
 
-	// State dirs: containerd root private (0700); volumes dir world-traversable
-	// so the in-container user can reach its bind mount.
 	if err := ensureDir(containerdRoot, 0o700); err != nil {
 		return err
 	}
-	if err := ensureDir(volumesDir, 0o755); err != nil {
+	if err := ensureDir(volumesDir, 0o700); err != nil {
 		return err
 	}
 
