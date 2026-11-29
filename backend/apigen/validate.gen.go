@@ -7204,6 +7204,164 @@ func (m *ClusterNetMapRoute) validate(seen map[any]bool) error {
 	return nil
 }
 
+func (m *ProjectionRoute) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ProjectionRoute) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *ProjectionPath) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ProjectionPath) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *ProjectionScope) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ProjectionScope) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	for i, item := range m.Paths {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("paths[%d]", i))
+		}
+	}
+	return nil
+}
+
+func (m *ProjectionNode) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ProjectionNode) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	for i, item := range m.Children {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("children[%d]", i))
+		}
+	}
+	return nil
+}
+
+func (m *ProjectionChange) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ProjectionChange) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		value := &m.Path
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "path")
+			}
+		}
+		_ = value
+	}
+	{
+		v, present := m.Node.Value, m.Node.Present
+		var value *ProjectionNode
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "node")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *ProjectionWatermark) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ProjectionWatermark) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		v, present := m.UpdatedAt.Value, m.UpdatedAt.Present
+		var value *time.Time
+		if present {
+			value = &v
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *ProjectionFrame) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ProjectionFrame) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		v, present := m.Tree.Value, m.Tree.Present
+		var value *ProjectionNode
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "tree")
+			}
+		}
+		_ = value
+	}
+	for i, item := range m.Changes {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("changes[%d]", i))
+		}
+	}
+	for i, item := range m.StatusWatermarks {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("status_watermarks[%d]", i))
+		}
+	}
+	return nil
+}
+
 func (m *NetMapStatus) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *NetMapStatus) validate(seen map[any]bool) error {
 	if m == nil {
@@ -9333,25 +9491,6 @@ func (m *NodeProjection) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
-	for i, item := range m.Instances {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("instances[%d]", i))
-		}
-	}
-	{
-		v, present := m.NetMap.Value, m.NetMap.Present
-		var value *ClusterNetMap
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "net_map")
-			}
-		}
-		_ = value
-	}
 	{
 		v, present := m.Acme.Value, m.Acme.Present
 		var value *AcmeState
@@ -9366,14 +9505,14 @@ func (m *NodeProjection) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		v, present := m.Deployments.Value, m.Deployments.Present
-		var value *NodeDeployments
+		v, present := m.Tree.Value, m.Tree.Present
+		var value *ProjectionFrame
 		if present {
 			value = &v
 		}
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "deployments")
+				return wrapValidationError(err, "tree")
 			}
 		}
 		_ = value

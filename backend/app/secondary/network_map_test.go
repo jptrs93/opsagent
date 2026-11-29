@@ -59,7 +59,7 @@ func TestAcceptClusterNetMapSessionSemantics(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("cached map: ok=%v err=%v", ok, err)
 	}
-	if cached.DerivedFromSeq != 2 || cached.Nodes[1].UnderlayAddress != "192.0.2.9" {
+	if cached.NodeChangedSeq != 2 || cached.Nodes[1].UnderlayAddress != "192.0.2.9" {
 		t.Fatalf("cached map = %+v", cached)
 	}
 }
@@ -75,7 +75,7 @@ func TestRejectedInitialClusterNetMapReportsError(t *testing.T) {
 	invalid := testClusterNetMap(t, prefix, 1)
 	invalid.TargetNodeID = 2
 	sess := &primarySessionState{netMapSnapshotPending: true}
-	dispatchFromPrimary(context.Background(), out, store, newLogStreamTracker(), sess, &apigen.MsgToSecondary{NodeUpdate: apigen.Some(apigen.NodeProjection{Seq: 1, NetMap: apigen.Some(*invalid)})}, 1, nil, nil, nil, nil)
+	applyProjectionFrame(context.Background(), out, store, 1, projectionFrame{seq: 1, netMap: invalid}, sess, nil, nil, nil, nil)
 	status := (<-out.ch).NetMapStatus
 	if !status.Present || status.Value.ReconciliationError == "" || status.Value.PersistedSeq != 0 {
 		t.Fatalf("rejection status = %+v", status)
@@ -89,7 +89,7 @@ func TestValidateClusterNetMapRejectsInvalidTopology(t *testing.T) {
 	prefix := network.GeneratePrefix()
 	tests := map[string]func(*apigen.ClusterNetMap){
 		"wrong target":   func(m *apigen.ClusterNetMap) { m.TargetNodeID = 2 },
-		"negative stamp": func(m *apigen.ClusterNetMap) { m.DerivedFromSeq = -1 },
+		"negative stamp": func(m *apigen.ClusterNetMap) { m.NodeChangedSeq = -1 },
 		"missing target": func(m *apigen.ClusterNetMap) { m.Nodes = m.Nodes[1:] },
 		"duplicate node": func(m *apigen.ClusterNetMap) { m.Nodes = append(m.Nodes, m.Nodes[0]) },
 		"mixed family":   func(m *apigen.ClusterNetMap) { m.Nodes[1].UnderlayAddress = "2001:db8::2" },
@@ -200,7 +200,7 @@ func testClusterNetMap(t *testing.T, prefix network.Prefix, seq int64) *apigen.C
 		t.Fatal(err)
 	}
 	return &apigen.ClusterNetMap{
-		DerivedFromSeq: seq,
+		NodeChangedSeq: seq,
 		TargetNodeID:   1,
 		UlaPrefix:      prefix.Bytes(),
 		Nodes: []apigen.ClusterNetMapNode{

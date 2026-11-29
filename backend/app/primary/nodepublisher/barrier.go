@@ -6,7 +6,7 @@ package nodepublisher
 // draining placement, above all — waits for the write sequence that encodes it
 // to be applied everywhere rather than guessing at a propagation delay.
 
-// RecordApplied notes how far one node has applied, as the derived_from_seq
+// RecordApplied notes how far one node has applied, as the node_changed_seq
 // stamp of the newest map it reports cleanly applied. Secondaries report this
 // unprompted after accepting each map, and the primary's in-process applier
 // records after reconciling its own targeted map, so the barrier advances on
@@ -36,15 +36,15 @@ func (p *Publisher) ForgetNode(nodeID uint64) {
 }
 
 // DecisionInForce reports whether the routing implied by the sequenced write
-// at seq has been rendered and applied by every node whose map it changed.
+// at seq has been published and applied by every node whose routes it changed.
 //
-// Two conditions compose it. First, a render must have seen state@seq: until
-// then the maps may predate the decision entirely. Second, every reporting
-// node whose map is stamped at or after seq must have applied that stamp. A
-// node whose map kept an older stamp was not changed by the decision, and a
-// render at seq that changed no map satisfies the wait immediately — that is
-// what makes a same-node rollover need no propagation wait, with no special
-// case.
+// Two conditions compose it. First, the publisher must have handled the
+// commit at seq: until then the numbers it holds may predate the decision
+// entirely. Second, every reporting node whose routes changed at or after seq
+// must have applied a map stamped at or after that change. A node whose
+// routes last changed before seq was not changed by the decision, and a write
+// at seq that changed no route satisfies the wait immediately — that is what
+// makes a same-node rollover need no propagation wait, with no special case.
 //
 // Nodes that have never reported are not counted. A node only reports after
 // accepting a map, so one that has never reported holds no routes at all and
@@ -54,10 +54,10 @@ func (p *Publisher) ForgetNode(nodeID uint64) {
 func (p *Publisher) DecisionInForce(seq int64) bool {
 	p.mu.Lock()
 	rendered := p.appliedSeq >= seq
-	stamps := make(map[uint64]int64, len(p.maps))
-	for nodeID, entry := range p.maps {
-		if entry.current.DerivedFromSeq >= seq {
-			stamps[nodeID] = entry.current.DerivedFromSeq
+	changed := make(map[uint64]int64)
+	for nodeID, at := range p.nodeRouteChangedSeq {
+		if at >= seq {
+			changed[nodeID] = at
 		}
 	}
 	p.mu.Unlock()
@@ -66,8 +66,8 @@ func (p *Publisher) DecisionInForce(seq int64) bool {
 	}
 	p.ackMu.Lock()
 	defer p.ackMu.Unlock()
-	for nodeID, stamp := range stamps {
-		if applied, ok := p.applied[nodeID]; ok && applied < stamp {
+	for nodeID, at := range changed {
+		if applied, ok := p.applied[nodeID]; ok && applied < at {
 			return false
 		}
 	}

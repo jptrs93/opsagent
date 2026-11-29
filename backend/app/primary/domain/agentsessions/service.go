@@ -50,16 +50,16 @@ func eventMeta(seq int64, author int64, eventType apigen.AuthzVerb) pq.EventMeta
 
 func (s *Service) InsertAgentSession(rec Record, author int64) error {
 	ctx := context.Background()
-	return s.store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return s.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		doc := ToProto(rec)
 		if doc.Token.Present {
 			doc.Token.Value.Hash = apigen.Some(rec.TokenHash)
 		}
-		return pq.NewUpdate(pq.AgentSessionMutation(eventMeta(seq, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, doc)), nil
+		return q.Apply(ctx, u, pq.AgentSessionMutation(eventMeta(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, doc))
 	})
 }
 
@@ -107,19 +107,19 @@ func (s *Service) ListPendingAgentSessionsForUser(userID uint64) ([]Record, erro
 func (s *Service) appendTransition(id string, author int64, change func(row *pq.AgentSession) bool) (bool, error) {
 	ctx := context.Background()
 	var changed bool
-	err := s.store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := s.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		row, err := q.GetAgentSession(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !change(&row) {
-			return nil, nil
+			return nil
 		}
 		changed = true
-		return pq.NewUpdate(pq.AgentSessionMutation(eventMeta(seq, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), row.ID, row.Entity())), nil
+		return q.Apply(ctx, u, pq.AgentSessionMutation(eventMeta(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), row.ID, row.Entity()))
 	})
 	return changed, err
 }

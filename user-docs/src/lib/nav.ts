@@ -32,6 +32,7 @@ export const groups: Group[] = [
   ] },
   { title: 'Concepts & Design', documents: [
     { slug: 'design/introduction', title: 'Design introduction', sections: [['overview', 'Overview'], ['state', 'Cluster state'], ['reconciliation', 'Node reconciliation']] },
+    { slug: 'design/cluster-state', title: 'Cluster state', sections: [['blocks', 'Blocks'], ['disk-layout', 'Disk layout']] },
     { slug: 'design/networking', title: 'Networking', sections: [
       ['goals', 'Overview'], ['addressing', 'Addressing'], ['discovery', 'Service discovery and load balancing'],
       ['dns', 'DNS'], ['routing', 'Routing and transport'],

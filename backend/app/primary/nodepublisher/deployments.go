@@ -1,65 +1,38 @@
 package nodepublisher
 
 import (
-	"slices"
+	"fmt"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/projection"
 )
 
 type nodeWatcher struct {
-	nodeID uint64
-	fn     func(*apigen.NodeProjection)
+	nodeID   uint64
+	follower *projection.Follower
+	fn       func(*projection.Derived)
 }
 
-func (c *cache) liveDeploymentsOn(nodeID uint64) apigen.NodeDeployments {
-	out := apigen.NodeDeployments{LiveIds: []uint64{}}
-	for id, record := range c.current {
-		if record.Deployment.PlacementNodeID() == nodeID {
-			out.LiveIds = append(out.LiveIds, id)
-		}
-	}
-	slices.Sort(out.LiveIds)
-	return out
-}
-
-func placementChange(into map[uint64]struct{}, prev, next *apigen.DeploymentRecord) {
-	var from, to uint64
-	if prev != nil {
-		from = prev.Deployment.PlacementNodeID()
-	}
-	if next != nil {
-		to = next.Deployment.PlacementNodeID()
-	}
-	if from == to {
-		return
-	}
-	into[from] = struct{}{}
-	into[to] = struct{}{}
-}
-
-func (p *Publisher) liveDeploymentsLocked(nodeIDs map[uint64]struct{}) map[uint64]*apigen.NodeDeployments {
-	out := make(map[uint64]*apigen.NodeDeployments, len(nodeIDs))
-	for nodeID := range nodeIDs {
-		if _, member := p.cache.nodes[nodeID]; !member {
-			continue
-		}
-		live := p.cache.liveDeploymentsOn(nodeID)
-		out[nodeID] = &live
-	}
-	return out
-}
-
-// WatchNode calls fn with the node's projection and then with every update
-// for it. fn runs inside the publisher lock, so it must not block or call the
-// publisher.
-func (p *Publisher) WatchNode(nodeID uint64, fn func(*apigen.NodeProjection)) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	snapshot, err := p.snapshotLocked(nodeID)
+func (w *nodeWatcher) apply(frame *apigen.ProjectionFrame) {
+	derived, err := w.follower.Apply(frame)
 	if err != nil {
-		return err
+		panic(fmt.Sprintf("following the projection of node %d: %v", w.nodeID, err))
 	}
-	fn(&snapshot)
-	p.watchers = append(p.watchers, nodeWatcher{nodeID: nodeID, fn: fn})
-	return nil
+	w.fn(derived)
+}
+
+// WatchNode calls fn with what the node's projection holds and then with what
+// every frame for the node changes. fn runs inside the publisher lock, so it
+// must not block or call the publisher.
+func (p *Publisher) WatchNode(nodeID uint64, fn func(*projection.Derived)) (err error) {
+	p.view(func() {
+		var snapshot apigen.NodeProjection
+		if snapshot, err = p.snapshotLocked(nodeID); err != nil {
+			return
+		}
+		w := &nodeWatcher{nodeID: nodeID, follower: projection.NewFollower(nodeID), fn: fn}
+		w.apply(&snapshot.Tree.Value)
+		p.watchers = append(p.watchers, w)
+	})
+	return err
 }

@@ -57,7 +57,7 @@ module deployment {
     targetNode: NodeId,
     nodes: NodeId -> UnderlayAddress,
     routes: Set[Route],
-    derivedFromSeq: Seq,
+    nodeChangedSeq: Seq,
   }
 
   type Endpoint = {

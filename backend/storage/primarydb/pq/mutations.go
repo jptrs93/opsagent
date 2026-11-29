@@ -8,7 +8,7 @@ import (
 // envelope, the entity it belongs to, and the entity payload. Producers build
 // it for the write they made; openings build it from the materialised rows.
 // RowID only orders mutations that share a seq. The meta the stream carries
-// is stamped by the reducer inside Commit, or by StampMeta on a receipt.
+// is stamped by the reducer inside Apply, or by StampMeta on a receipt.
 type Mutation struct {
 	EventMeta
 	RowID  int64
@@ -28,15 +28,15 @@ func (m Mutation) Wire() apigen.CoreMutation {
 	}
 }
 
-// NewUpdate builds the event a mutate function returns from the rows it
-// wrote. The event's clock and actor are the first mutation's.
+// NewUpdate builds an event from mutations without materialising them. The
+// event's clock and actor are the first mutation's.
 func NewUpdate(ms ...Mutation) *apigen.CoreWriteUpdate {
 	u := &apigen.CoreWriteUpdate{}
-	AppendMutations(u, ms...)
+	appendMutations(u, ms...)
 	return u
 }
 
-func AppendMutations(u *apigen.CoreWriteUpdate, ms ...Mutation) {
+func appendMutations(u *apigen.CoreWriteUpdate, ms ...Mutation) {
 	for _, m := range ms {
 		if len(u.Mutations) == 0 {
 			u.Time, u.Actor = m.EventTime, m.Author

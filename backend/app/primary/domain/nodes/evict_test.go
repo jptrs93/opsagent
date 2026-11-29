@@ -70,10 +70,10 @@ func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing
 	webInst := statetest.CreateScheduledInstance(store, web.Deployment.ID, web.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
 	netproxy := statetest.MustCreateDeploymentForNode(store, ctx, internaldeploy.SpaceID, internaldeploy.NetproxyName, node.ID, internaldeploy.NetproxySpec())
 	statetest.CreateScheduledInstance(store, netproxy.Deployment.ID, netproxy.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		st := &apigen.ScheduledInstanceStatus{ScheduledInstanceID: webInst.ID, Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})}
 		st.BumpUpdatedAt()
-		return pq.NewUpdate(pq.ScheduledInstanceStatusMutation(seq, time.Now().UnixMilli(), st)), nil
+		return q.Apply(ctx, u, pq.ScheduledInstanceStatusMutation(u.Seq, time.Now().UnixMilli(), st))
 	}); err != nil {
 		t.Fatalf("seed instance status: %v", err)
 	}
@@ -218,8 +218,8 @@ func TestEvictNodeReleasesItsChunkRecords(t *testing.T) {
 	ctx := apigen.Context{Ctx: context.Background()}
 	kind := apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK
 	var archived, unarchived, other pq.ChunkRow
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
 		row := func(nodeID uint64, day uint32, archive pq.ChunkArchive) pq.ChunkRow {
 			id, err := q.NextEntityID(ctx, kind)
 			if err != nil {
@@ -229,7 +229,7 @@ func TestEvictNodeReleasesItsChunkRecords(t *testing.T) {
 				Sha256: make([]byte, 32), Local: true, Archive: archive}
 		}
 		archived, unarchived, other = row(node.ID, 20_000, pq.ChunkArchiveS3), row(node.ID, 20_001, pq.ChunkArchiveNone), row(primary.ID, 20_000, pq.ChunkArchiveNone)
-		return pq.NewUpdate(pq.ChunkMutation(meta, archived), pq.ChunkMutation(meta, unarchived), pq.ChunkMutation(meta, other)), nil
+		return q.Apply(ctx, u, pq.ChunkMutation(meta, archived), pq.ChunkMutation(meta, unarchived), pq.ChunkMutation(meta, other))
 	}); err != nil {
 		t.Fatalf("seed chunk records: %v", err)
 	}

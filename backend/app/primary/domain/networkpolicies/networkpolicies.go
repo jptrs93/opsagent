@@ -95,14 +95,14 @@ func mutation(e *pq.NetworkPolicyEvent, verb apigen.AuthzVerb) pq.Mutation {
 func Create(store *state.Service, author int64, policy *apigen.NetworkPolicy) (*pq.NetworkPolicyEvent, error) {
 	ctx := context.Background()
 	var created *pq.NetworkPolicyEvent
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		now := time.Now().UnixMilli()
-		created = view(seq, now, now, author, id, *policy)
-		return pq.NewUpdate(mutation(created, apigen.AuthzVerb_AUTHZ_VERB_CREATE)), nil
+		created = view(u.Seq, now, now, author, id, *policy)
+		return q.Apply(ctx, u, mutation(created, apigen.AuthzVerb_AUTHZ_VERB_CREATE))
 	})
 	if err != nil {
 		return nil, err
@@ -115,16 +115,16 @@ func Create(store *state.Service, author int64, policy *apigen.NetworkPolicy) (*
 func Update(store *state.Service, id uint64, expectedSeq int64, author int64, policy *apigen.NetworkPolicy) (*pq.NetworkPolicyEvent, error) {
 	ctx := context.Background()
 	var updated *pq.NetworkPolicyEvent
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		prev, err := livePrevious(ctx, q, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if expectedSeq != 0 && prev.Seq > expectedSeq {
-			return nil, VersionConflictErr
+			return VersionConflictErr
 		}
-		updated = view(seq, time.Now().UnixMilli(), prev.CreatedTime, author, id, *policy)
-		return pq.NewUpdate(mutation(updated, apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+		updated = view(u.Seq, time.Now().UnixMilli(), prev.CreatedTime, author, id, *policy)
+		return q.Apply(ctx, u, mutation(updated, apigen.AuthzVerb_AUTHZ_VERB_UPDATE))
 	})
 	if err != nil {
 		return nil, err
@@ -134,12 +134,12 @@ func Update(store *state.Service, id uint64, expectedSeq int64, author int64, po
 
 func Delete(store *state.Service, id uint64, author int64) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if _, err := livePrevious(ctx, q, id); err != nil {
-			return nil, err
+			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: author}
-		return pq.NewUpdate(pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, id)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: author}
+		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, id))
 	})
 }
 

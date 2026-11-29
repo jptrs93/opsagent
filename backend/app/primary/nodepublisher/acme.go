@@ -9,43 +9,14 @@ import (
 )
 
 func (p *Publisher) SetAcme(state *apigen.AcmeState) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.acme = state
-	if p.closed {
-		return
-	}
-	changed := p.refreshAcmeLocked(nil)
-	p.enqueueLocked(outputs{seq: p.appliedSeq, acme: changed})
-}
-
-func ingressHostnames(record *apigen.DeploymentRecord, into map[string]struct{}) {
-	for _, route := range record.Deployment.Spec.Networking.Ingress {
-		if route.Hostname != "" {
-			into[route.Hostname] = struct{}{}
+	p.view(func() {
+		p.acme = state
+		if p.closed {
+			return
 		}
-	}
-}
-
-func (p *Publisher) hostnamesByNodeLocked() map[uint64]map[string]struct{} {
-	out := make(map[uint64]map[string]struct{}, len(p.cache.nodes))
-	names := func(nodeID uint64) map[string]struct{} {
-		set := out[nodeID]
-		if set == nil {
-			set = make(map[string]struct{})
-			out[nodeID] = set
-		}
-		return set
-	}
-	for _, inst := range p.cache.instances {
-		ingressHostnames(p.cache.versions[versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}].record, names(inst.NodeID))
-	}
-	for nodeID, deployments := range p.plan.published {
-		for _, deploymentID := range deployments {
-			ingressHostnames(p.cache.current[deploymentID], names(nodeID))
-		}
-	}
-	return out
+		changed := p.refreshAcmeLocked(nil)
+		p.enqueueLocked(outputs{seq: p.appliedSeq, acme: changed})
+	})
 }
 
 func acmeSubset(global *apigen.AcmeState, hostnames map[string]struct{}) apigen.AcmeState {
@@ -67,12 +38,11 @@ func acmeSubset(global *apigen.AcmeState, hostnames map[string]struct{}) apigen.
 }
 
 func (p *Publisher) refreshAcmeLocked(nodeIDs []uint64) map[uint64]*apigen.AcmeState {
+	fold := p.store.Projection()
 	if nodeIDs == nil {
-		for nodeID := range p.cache.nodes {
-			nodeIDs = append(nodeIDs, nodeID)
-		}
+		nodeIDs = fold.Members()
 		for nodeID := range p.acmeByNode {
-			if _, ok := p.cache.nodes[nodeID]; !ok {
+			if !fold.IsMember(nodeID) {
 				delete(p.acmeByNode, nodeID)
 			}
 		}
@@ -81,7 +51,7 @@ func (p *Publisher) refreshAcmeLocked(nodeIDs []uint64) map[uint64]*apigen.AcmeS
 	if len(nodeIDs) == 0 {
 		return changed
 	}
-	hostnames := p.hostnamesByNodeLocked()
+	hostnames := fold.Hostnames()
 	for _, nodeID := range nodeIDs {
 		subset := acmeSubset(p.acme, hostnames[nodeID])
 		sum := sha256.Sum256(subset.Encode())

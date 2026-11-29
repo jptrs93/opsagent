@@ -60,18 +60,18 @@ func EnsurePrimaryNode(store *state.Service, name, identifier string, underlay n
 		panic(fmt.Sprintf("ensure primary node: %v", err))
 	}
 	var row pq.CurrentNode
-	err = store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err = store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		now := time.Now().UnixMilli()
 		var txErr error
-		row, txErr = q.NewNode(ctx, seq, now, apigen.Node{
+		row, txErr = q.NewNode(ctx, u.Seq, now, apigen.Node{
 			Status:   apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
 			Operator: apigen.NodeOperator{Name: name, EnrolledTime: millisToMaybe(now), Roles: []apigen.NodeRole{NodeRolePrimary}},
 			Reported: apigen.NodeReported{Identifier: identifier, UnderlayAddress: apigen.AddrOf(underlay), WgPublicKey: wgPublicKey, HostAddresses: []apigen.IpAddress{}},
 		})
 		if txErr != nil {
-			return nil, txErr
+			return txErr
 		}
-		return pq.NewUpdate(pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event)), nil
+		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event))
 	})
 	if err != nil {
 		panic(fmt.Sprintf("ensure primary node: %v", err))
@@ -145,17 +145,17 @@ func appendNodeVersion(seq, now int64, current pq.CurrentNode, author int64, mut
 func mustAppendNodeVersion(store *state.Service, id uint64, what string, mutate func(*nodeEventSpec)) *Node {
 	ctx := context.Background()
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		current, err := q.GetNodeRowByID(ctx, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		var applied bool
-		row, applied = appendNodeVersion(seq, time.Now().UnixMilli(), current, 0, mutate)
+		row, applied = appendNodeVersion(u.Seq, time.Now().UnixMilli(), current, 0, mutate)
 		if !applied {
-			return nil, nil
+			return nil
 		}
-		return pq.NewUpdate(pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event)), nil
+		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
 	})
 	if err != nil {
 		panic(fmt.Sprintf("%s: %v", what, err))
@@ -219,13 +219,13 @@ func ListNodes(q *pq.Queries) []*Node {
 
 func SetNodeStatusByIdentifier(store *state.Service, identifier string, connected bool, connectedAt time.Time) {
 	ctx := context.Background()
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		now := time.Now().UnixMilli()
 		status, err := q.NodeConnectionStatus(ctx, identifier, connected, time.UnixMilli(connectedAt.UnixMilli()))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.NodeStatusMutation(seq, now, status)), nil
+		return q.Apply(ctx, u, pq.NodeStatusMutation(u.Seq, now, status))
 	})
 	if err == nil {
 		return
@@ -269,24 +269,24 @@ func PrimaryNodeID(q *pq.Queries) (uint64, error) {
 func RenameNode(store *state.Service, identifier, name string) (*pq.NodeEvent, error) {
 	ctx := context.Background()
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		current, err := q.GetNodeRowByIdentifier(ctx, identifier)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		taken, err := q.CountNodesWithName(ctx, name, current.Event.NodeID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if taken > 0 {
-			return nil, ErrDuplicateNodeName
+			return ErrDuplicateNodeName
 		}
 		var applied bool
-		row, applied = appendNodeVersion(seq, time.Now().UnixMilli(), current, 0, func(spec *nodeEventSpec) { spec.Name = name })
+		row, applied = appendNodeVersion(u.Seq, time.Now().UnixMilli(), current, 0, func(spec *nodeEventSpec) { spec.Name = name })
 		if !applied {
-			return nil, nil
+			return nil
 		}
-		return pq.NewUpdate(pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event)), nil
+		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
 	})
 	if err != nil {
 		return nil, err
@@ -295,16 +295,16 @@ func RenameNode(store *state.Service, identifier, name string) (*pq.NodeEvent, e
 }
 func UpdateNodeObservedMeta(store *state.Service, identifier, remoteAddress, opendeployVersion, runtimeVersions string) {
 	ctx := context.Background()
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		id, err := q.GetNodeIDByIdentifier(ctx, identifier)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		previous, err := q.GetLatestNodeStatus(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			previous = &apigen.NodeStatus{NodeID: id}
 		} else if err != nil {
-			return nil, err
+			return err
 		}
 		status := *previous
 		if remoteAddress != "" {
@@ -317,10 +317,10 @@ func UpdateNodeObservedMeta(store *state.Service, identifier, remoteAddress, ope
 			status.RuntimeVersions = runtimeVersions
 		}
 		if status.RemoteAddress == previous.RemoteAddress && status.OpendeployVersion == previous.OpendeployVersion && status.RuntimeVersions == previous.RuntimeVersions {
-			return nil, nil
+			return nil
 		}
 		status.BumpUpdatedAt()
-		return pq.NewUpdate(pq.NodeStatusMutation(seq, time.Now().UnixMilli(), &status)), nil
+		return q.Apply(ctx, u, pq.NodeStatusMutation(u.Seq, time.Now().UnixMilli(), &status))
 	}); err != nil {
 		panic(err)
 	}

@@ -51,42 +51,42 @@ func EnsureSystem(store *state.Service, nodeID uint64, opendeployVersion string)
 		panic("EnsureSystem requires an explicit OpenDeploy version")
 	}
 	ctx := apigen.Context{Ctx: logu.AddTag(context.Background(), "Store")}
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		records, err := q.ListActiveDeployments(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, cfg := range records {
 			if !storage.DeploymentKeyMatches(cfg.Deployment, nodeID, internaldeploy.SpaceID, internaldeploy.SelfName) {
 				continue
 			}
 			if internaldeploy.IsSelfSpec(&cfg.Deployment.Spec) {
-				return nil, nil
+				return nil
 			}
 			slog.WarnContext(ctx, "repairing system deployment spec", "dep", cfg.Deployment.ID, "node", nodeID)
 			spec := internaldeploy.SelfSpec()
 			if err := spec.SetWorkloadVersion(cfg.WorkloadVersion()); err != nil {
-				return nil, err
+				return err
 			}
 			def := cfg.Deployment
 			def.Spec = *spec
 			def.Scheduling.Running = true
-			record, err := q.DeploymentUpdateRecord(ctx, cfg.Deployment.ID, seq, time.Now(), &def)
+			record, err := q.DeploymentUpdateRecord(ctx, cfg.Deployment.ID, u.Seq, time.Now(), &def)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+			return q.Apply(ctx, u, pq.DeploymentMutation(record))
 		}
 		spec := internaldeploy.SelfSpec()
 		if err := spec.SetWorkloadVersion(opendeployVersion); err != nil {
-			return nil, err
+			return err
 		}
 		id, err := q.NextDeploymentID(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		record := pq.DeploymentCreateRecord(ctx, id, seq, time.Now(), &apigen.Deployment{Scheduling: apigen.DedicatedScheduling(true, nodeID), SpaceID: internaldeploy.SpaceID, Name: internaldeploy.SelfName, Spec: *spec})
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		record := pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), &apigen.Deployment{Scheduling: apigen.DedicatedScheduling(true, nodeID), SpaceID: internaldeploy.SpaceID, Name: internaldeploy.SelfName, Spec: *spec})
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	}); err != nil {
 		panic(err)
 	}
@@ -102,10 +102,10 @@ func EnsureNetproxy(store *state.Service, nodeID uint64, initialVersion string) 
 	}
 	ctx := apigen.Context{Ctx: logu.AddTag(context.Background(), "Store")}
 	var record *apigen.DeploymentRecord
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		records, err := q.ListActiveDeployments(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		spec := internaldeploy.NetproxySpec()
 		for _, cfg := range records {
@@ -114,29 +114,29 @@ func EnsureNetproxy(store *state.Service, nodeID uint64, initialVersion string) 
 			}
 			record = cfg
 			if err := spec.SetWorkloadVersion(cfg.WorkloadVersion()); err != nil {
-				return nil, err
+				return err
 			}
 			if pq.DeploymentSpecsEqual(&cfg.Deployment.Spec, spec) {
-				return nil, nil
+				return nil
 			}
 			slog.WarnContext(ctx, "repairing netproxy deployment spec", "dep", cfg.Deployment.ID, "node", nodeID)
 			def := cfg.Deployment
 			def.Spec = *spec
-			record, err = q.DeploymentUpdateRecord(ctx, cfg.Deployment.ID, seq, time.Now(), &def)
+			record, err = q.DeploymentUpdateRecord(ctx, cfg.Deployment.ID, u.Seq, time.Now(), &def)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+			return q.Apply(ctx, u, pq.DeploymentMutation(record))
 		}
 		if err := spec.SetWorkloadVersion(desiredVersion); err != nil {
-			return nil, err
+			return err
 		}
 		id, err := q.NextDeploymentID(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		record = pq.DeploymentCreateRecord(ctx, id, seq, time.Now(), &apigen.Deployment{Scheduling: apigen.DedicatedScheduling(true, nodeID), SpaceID: internaldeploy.SpaceID, Name: internaldeploy.NetproxyName, Spec: *spec})
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		record = pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), &apigen.Deployment{Scheduling: apigen.DedicatedScheduling(true, nodeID), SpaceID: internaldeploy.SpaceID, Name: internaldeploy.NetproxyName, Spec: *spec})
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	})
 	return erru.Must(record, err)
 }

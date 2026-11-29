@@ -167,7 +167,7 @@ Container runner behavior:
 
 A node removes `{dataDir}-volumes/{deploymentID}` once the deployment is deleted. Stopping a deployment keeps its volumes: a stopped deployment restarts on the data it left.
 
-The node cannot tell a stopped deployment from a deleted one by its instances, because both have none. The node projection therefore carries `deployments.live_ids`: every deployment placed on the node that is not deleted, running or stopped. The primary sends the list in every snapshot and again when a deployment placed on the node is created or deleted. A secondary takes it from the projection. The primary's own node takes it from the publisher through `Publisher.WatchNode`, which runs inside the publisher lock.
+The node cannot tell a stopped deployment from a deleted one by its instances, because both have none. The node projection therefore carries the node's live deployments, the `live` leaf of its branch of the projection tree: every deployment placed on the node that is not deleted, running or stopped. A node holds the leaf from every snapshot and receives it again when a deployment placed on the node is created or deleted. A secondary reads it from the tree. The primary's own node follows the same frames through `Publisher.WatchNode`, which runs inside the publisher lock.
 
 `runner.VolumeSweeper` (`runner/volume_sweep.go`) runs on every node. A sweep runs when the list changes, when a projection changes the node's instances, and every 5 minutes. It lists the volume root, and for each directory whose name is a deployment id:
 

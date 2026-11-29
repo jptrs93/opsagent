@@ -146,22 +146,22 @@ type assetWrite struct {
 // commitAssetWrite commits the mutation build returns; build receives the
 // commit time in unix milliseconds and returns nil to write nothing.
 func commitAssetWrite(store *state.Service, ctx context.Context, inlockValidate func(*pq.Queries) error, build func(q *pq.Queries, now int64) (*assetWrite, error)) error {
-	return store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		now := time.Now().UnixMilli()
 		w, err := build(q, now)
 		if err != nil || w == nil {
-			return nil, err
+			return err
 		}
 		if inlockValidate != nil {
 			if err := inlockValidate(q); err != nil {
-				return nil, err
+				return err
 			}
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: w.author, EventType: w.verb}
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: w.author, EventType: w.verb}
 		if w.verb == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
-			return pq.NewUpdate(pq.DeleteMutation(meta, assetType, w.id)), nil
+			return q.Apply(ctx, u, pq.DeleteMutation(meta, assetType, w.id))
 		}
-		return pq.NewUpdate(pq.AssetMutation(meta, w.id, w.asset)), nil
+		return q.Apply(ctx, u, pq.AssetMutation(meta, w.id, w.asset))
 	})
 }
 

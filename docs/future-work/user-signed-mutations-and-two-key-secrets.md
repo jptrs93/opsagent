@@ -16,6 +16,25 @@ The note records a design discussion held on 2026-11-23, including the
 conclusions reached, the positions that were corrected, and the questions left
 open.
 
+A follow-up on 2026-11-25 and 2026-11-26 added five topics.
+
+| Topic | Section | Standing |
+|---|---|---|
+| A proof that every recipient of a space key wrap receives the same key | [Consistency of space key wraps](#consistency-of-space-key-wraps) | Proposed |
+| A signature over the resulting document when the request is a patch | [Patch requests and result signatures](#patch-requests-and-result-signatures) | Proposed |
+| A signature by the primary on each commit | [Acceptance signature](#acceptance-signature) | Proposed |
+| What a node can check in its network map | [Network map](#network-map) | Proposed |
+| Deny rules when a node verifies its inputs | [Deny rules and omission](#deny-rules-and-omission) | Agreed |
+
+The state hash of the write log, the verification of a snapshot, and the
+protocol version that names the rules of the fold are recorded in
+[write-log-state-hash-and-protocol-version.md](write-log-state-hash-and-protocol-version.md).
+Several primaries, failover, the elector, and the control stream that states
+who may write are recorded in
+[primary-replication-and-acceptance-rule.md](primary-replication-and-acceptance-rule.md).
+The shape of a write and its storage are recorded in
+[event-log-storage.md](event-log-storage.md).
+
 The recommended first steps are listed in [Recommended order](#recommended-order).
 
 ## Problem
@@ -229,6 +248,10 @@ The primary half is an online gate.
 - Every decryption is an event the primary can log.
 - Revocation takes effect for every version the identity has not yet fetched.
 
+With several primaries, the leader and its standby hold the primary's key and
+unseal only what accepted state permits. See
+[Secrets](primary-replication-and-acceptance-rule.md#secrets).
+
 ### Node fetch scope
 
 The primary already limits a node to the secret references that its scheduled
@@ -352,6 +375,72 @@ node that may run such a deployment therefore holds the global space key.
   (`docs/product/deployments.md`). They are primary-trusted records, not
   signed grants.
 
+### Consistency of space key wraps
+
+A secret write holds one encryption. The value is encrypted under the DEK, and
+the DEK is wrapped to the space public key. The primary's layer is nested over
+that wrap. A writer therefore cannot give two readers different content,
+provided that every member holds the same space private key.
+
+The space private key is the item that is encrypted once per recipient. This
+happens when a member is added, when a node is approved, and when a new epoch
+is made. The primary cannot open a wrap, so it cannot check one.
+
+A member that writes the wraps can attack in two ways.
+
+| Attack | Result |
+|---|---|
+| A wrong key is wrapped to one recipient | An online node finds it at its next unwrap. The recovery key and an offline node find it at recovery or at failover |
+| Different valid keys are wrapped to different recipients | Some readers cannot decrypt. A writer that knows both keys can also build one ciphertext that opens to a different value under each key, because AES-GCM and ChaCha20-Poly1305 do not commit to the key. Users reveal one value and nodes run another, under one signed ciphertext hash |
+
+The attacker already holds the space key. The attacks affect availability and
+audit. They do not affect confidentiality.
+
+#### Wrap with an equality proof
+
+The wrap is built so that equality across recipients can be proved.
+
+1. The member picks a random group element `M` and encrypts the space private
+   key once under a key derived from `M`. Every recipient shares this one
+   ciphertext.
+2. The member encrypts `M` to each recipient with ElGamal, using one random
+   value for all recipients, and attaches a Chaum-Pedersen proof that every
+   recipient ciphertext holds the same `M`.
+3. The primary and every node verify the proof before they accept the record.
+4. Each recipient checks on unwrap that the private key matches the space
+   public key in the signed epoch record. The epoch is used for new secret
+   versions after a recipient other than the author has confirmed it. An
+   eligible node is online and confirms without a user.
+
+Every recipient provably decrypts the same bytes, so one check by an honest
+recipient covers the recovery key and the offline nodes.
+
+| Property | Value |
+|---|---|
+| Record size | About 32 bytes per recipient and one 64-byte proof |
+| Work | A few scalar multiplications per recipient, on a path that runs at human rate |
+| Group | Every identity key that receives a wrap is on one prime-order group, for example ristretto255 |
+| Published keys | Each carries a proof of possession. Reusing one random value across recipients is secure only when recipient keys are registered this way |
+| Binding | The proof is bound to the record it travels in, because plain ElGamal ciphertexts are malleable |
+| Standards | This wrap leaves HPKE for a custom protocol, which needs review |
+| Post-quantum | The technique has no low-cost equivalent for a lattice KEM |
+
+The sizes and timings are estimates from memory. Nothing was measured.
+
+#### Alternatives
+
+- **A proof over the HPKE ciphertext as it stands.** This needs a
+  general-purpose proof system over the key derivation and the cipher. The
+  proving cost is too high for this use.
+- **A wrap that needs no recipient check.** Verifiable encryption of a
+  discrete logarithm (chunked ElGamal with range proofs, or Camenisch-Shoup)
+  lets anyone check that a wrap holds the private key of the space public key.
+  It costs kilobytes per recipient and more proving time. It is not needed
+  while an eligible node confirms each epoch.
+
+A key-committing AEAD for secret values removes the split-value attack
+independently of the proof.
+
 ### Conflicts with the current design
 
 - **`PostV1SecretsGenerate`** produces the plaintext inside the primary. Under
@@ -379,6 +468,27 @@ node that may run such a deployment therefore holds the global space key.
   `seq`, `time`, and `actor` sit apart on `write_events`, so the server-filled
   fields mostly stay outside the signature.
 
+### Patch requests and result signatures
+
+For an entity that nodes verify, the signature covers the resulting document,
+not the change. The request can still carry a patch.
+
+- **A node verifies one document and one signature.** A signed patch would
+  make the node replay every patch from a trusted base.
+- **The client and the primary produce identical bytes.** Either the Go and
+  JavaScript encoders are specified as deterministic, or the client sends the
+  signed document in full. The documents are small and the `spec` update kind
+  is already a full replacement, so sending the document in full is the
+  simpler form.
+- **The signature includes the hash of the previous version.** This gives a
+  hash chain per deployment. `expected_seq` rejects a stale base.
+- **Server-assigned fields stay outside the signed bytes.** `version` and
+  `spec_version` are meta on the mutation, not payload (`api.md`).
+- **The last signer vouches for the whole document**, including the fields
+  that signer did not change. A user who stops a deployment signs another
+  user's spec again. Signing sections separately avoids this: the spec, which
+  has its own `spec_version`, and the run intent.
+
 ### Who verifies
 
 | Verifier | Result |
@@ -403,7 +513,10 @@ code, and old entries would have to replay identically under new code.
   the primary.
 - **The log can never be rewritten.** The v0.0.616 conversion rewrote every
   payload once. A rewrite invalidates every signature. The payload evolution
-  rule in `api.md` becomes a hard guarantee.
+  rule in `api.md` becomes a hard guarantee. A change to how events are
+  interpreted is a change of
+  [protocol version](write-log-state-hash-and-protocol-version.md#protocol-version),
+  not a rewrite.
 - **Replay.** A signed create carries no entity id, so the primary could apply
   it twice. Each signature commits to a recent log head (a sequence and a
   hash), which requires a hash-chained log. The head is a recent ancestor, not
@@ -412,6 +525,45 @@ code, and old entries would have to replay identically under new code.
   observed state) are signed by the primary or left unsigned. The rules
   restrict them: the primary never authors a grant, a key wrap, or a deployment
   version.
+
+### Acceptance signature
+
+The primary signs each commit. A node requires the author's signature and the
+primary's signature.
+
+| Signature | Statement | Prevents |
+|---|---|---|
+| The author, on the entity | A user decided this | A primary that forges a decision |
+| The primary, on the commit | The commit was accepted at this sequence, with these ids and versions, after this log head, and it passed validation | An author that presents a rejected payload or one that was never submitted |
+
+- **The signature covers the server-assigned facts.** The entity id, the
+  sequence, the version, and the previous head hash are under the primary's
+  signature. This closes the gap in [Secret versions](#secret-versions) where
+  the primary presents one secret's first version as another's.
+- **It is the only statement about global constraints.** A node cannot check
+  name uniqueness, the node access policies, or the author's access at the
+  time of acceptance. The node still checks the author's key against its own
+  authority chain.
+- **It covers a commit with several authors.** The scheduler's trigger
+  mutations are in the same commit and are attributed to the primary.
+- **It makes a fork provable.** Two signed heads at one sequence are evidence
+  that the primary showed different histories. The head exchange between nodes
+  in [Freshness](#freshness) depends on this.
+
+A node hears only from the primary, over mutual TLS, so the channel already
+implies acceptance. The stored signature matters when state reaches a node
+another way: a head exchange, a restore, or a second primary.
+
+The cost is one signature and 64 bytes per commit. The signature gives no
+protection against a compromised primary on its own, because that primary
+signs whatever it accepts.
+
+With more than one primary the signature is that of the leader of an epoch,
+and a control stream in the log, signed by an elector or the cluster admin,
+names the leader of each epoch. Two signed heads at one sequence are then
+evidence of a fork only within one epoch: a change of leader voids the blocks
+of the old leader after its fork point. See
+[Acceptance rule](primary-replication-and-acceptance-rule.md#acceptance-rule).
 
 ## Node verification
 
@@ -426,7 +578,7 @@ of the projection, not the projection.
 |---|---|---|---|
 | What to run | The deployment version pinned on each `instances` row of `NodeProjection` | A user | The user's signature on that version |
 | Who may decide | Not in the projection | Users, chained from a genesis key | The authority chain, held in full |
-| Where and how it is wired | Placement, `net_map`, `acme` | The primary | Not verifiable; bounded by local rules |
+| Where and how it is wired | Placement, `net_map`, `acme` | The primary | Not verifiable as a whole; each field is checked or bounded (see [Network map](#network-map)) |
 
 A user signs a deployment version once, when they make it. The primary can
 place that version in any projection but cannot make a new one.
@@ -472,6 +624,9 @@ grants, node membership, space eligibility, and space key wraps.
 - It changes at human rate, so every node holds and verifies it in full.
 - It is the only log a node must consume. Everything else reaches the node
   through the projection and is checked by signature or hash.
+- A new node does not need the chain from genesis if it starts from a
+  snapshot whose state hash is vouched for, for example by the approving user
+  (see [State hash](write-log-state-hash-and-protocol-version.md#state-hash)).
 
 ### Freshness
 
@@ -493,12 +648,113 @@ Neither gives the attacker code execution or plaintext.
 Map acceptance has a version check today, but it is session-scoped: the first
 map after a connect is accepted unconditionally (`networking.md`).
 
+### Network map
+
+`ClusterNetMap` is not a subset of signed entities. The primary renders it for
+each node from placements, the node registry, the network policies, and the
+deployment names. A signature on an entity does not cover it.
+
+#### Options for derived state
+
+| Option | Description | Limit |
+|---|---|---|
+| Sign facts at their source | Each fact is signed by the party with authority over it. The node checks the facts and derives the result | A node cannot detect an omitted fact |
+| Bound instead of verify | Local rules limit what any map can make the node do | The primary still chooses within the bounds |
+| An independent witness | A process on the customer's side replays the log, renders each map, and co-signs its hash. Nodes require the witness signature | A second party that must be online. It is the only option that verifies the transformation |
+| A proof of the render | A zero-knowledge proof that the map is the render of committed state | The cost is too high for this use |
+
+#### Checks per field
+
+The first two options cover most of the map.
+
+| Field | Authority | Node check |
+|---|---|---|
+| `nodes` (WireGuard key, underlay address, listen port) | The node itself, and the user who approved it | The node signs its own entry. Membership comes from the authority chain |
+| `routes` (prefix to hosting node) | The primary's scheduler | The hosting node is eligible for the space of the prefix by a signed grant |
+| `policy_rules` | Users | Each allow rule is backed by a signed network policy |
+| `dns_services` | Users, for the name and the space | A signed binding of the name to the deployment. The address is a function of the cluster prefix and the ids |
+| Ingress hostnames | Users | The hostname is in a signed deployment spec, and a signed space domain policy allows it for that space |
+| `ula_prefix` | Genesis | Pinned at enrolment |
+
+With these checks a compromised primary cannot add a peer, add a cross-space
+allow rule, or bind a name to another deployment. It still chooses the hosting
+node among the eligible nodes. An eligible node that does not host a prefix
+drops the traffic. The remaining attacks are omission and staleness. They
+affect availability, with one exception described in
+[Deny rules and omission](#deny-rules-and-omission).
+
+How a worker is given a proof of these facts is in
+[node-projection-tree.md](node-projection-tree.md): a tree in which each scope
+is a path, a signed root, and a pruned copy for each node. A node receives
+every rule under the spaces in its scope and checks the list of those paths
+against a hash in its own branch, so a rule withheld from a path it takes is
+detected.
+
+The checks have two requirements that are not met today.
+
+- The node access policies and the space domain policies become signed
+  records. They are primary-trusted records today.
+- A node receives the signed name, space, and id of every deployment in its
+  DNS scope, not only of the deployments placed on it.
+
+### Deny rules and omission
+
+A rule that is withheld from a verifier has a different effect for an allow
+and for a deny.
+
+- A withheld allow rule removes access. The result is a loss of availability.
+- A withheld deny rule grants access that a user refused. The result is an
+  escalation.
+
+The effect of a withheld deny depends on whether the verifier holds the whole
+rule set.
+
+| Policy | Deny rule | The verifier holds the full set | A withheld deny is |
+|---|---|---|---|
+| User access rules | Implemented; denies are checked first | Yes. Grants are authority chain records | A freeze |
+| Node access policies | Implemented | Yes, once they are records in the chain | A freeze |
+| Space domain policies | Implemented | Yes, if they are added to the chain | A freeze |
+| Network policies | Not implemented; the action enum defines `ALLOW` only | No. A node receives the rules in its reachability scope | The removal of a deny that was in force |
+
+- **In the authority chain a deny costs nothing beyond a revocation.** The
+  chain must be complete and current for revocations already. A node holds its
+  history, so the primary can only hold the node at an older state
+  ([Freshness](#freshness)).
+- **In a scoped network map the node has no history of the rule set.** The
+  first map after a connect is accepted without a version check. The primary
+  can therefore drop a deny that has been in force, not only delay a new one.
+
+The position agreed on 2026-11-26:
+
+- Deny rules stay in the three policy types that have them.
+- A deny action for network policies is acceptable to add.
+- The omission case is a documented limit that applies under a compromised
+  primary. A cluster administrator who needs to exclude it uses allow rules
+  only. A deny is signed, so the primary cannot invent one, and a cluster with
+  no deny rules has nothing to omit.
+
+Two measures were discussed and are not adopted.
+
+- **Network deny rules sent to every node, unscoped.** Deny rules are few and
+  change at human rate. Every node then holds the full set, and a withheld
+  deny becomes a freeze.
+- **The same result without a deny action.** An exception to a space-wide
+  allow is written as allow rules for single deployments. Separation inside a
+  space is a switch in the destination deployment's signed spec that turns off
+  the same-space default.
+
 ### What stays trusted
 
-Placement among eligible nodes, routes in the net map, ACME state, and issued
-workload TLS remain the primary's word. The primary can misroute traffic
-between signed deployments on signed nodes. It cannot introduce a workload or a
-node of its own.
+Placement among eligible nodes, ACME state, and issued workload TLS remain the
+primary's word. Without the checks in [Network map](#network-map), the routes,
+peers, policy rules, and names in the net map are the primary's word too, and
+the primary can misroute traffic between signed deployments on signed nodes.
+In both cases it cannot introduce a workload or a node of its own.
+
+With a leader and a standby, the elector that names the leader is trusted for
+rollback. Its key can void the last writes by naming a node that is behind. It
+cannot author content. See
+[Elector](primary-replication-and-acceptance-rule.md#elector).
 
 ### Enrolment
 
@@ -707,7 +963,8 @@ required to use one.
    passwords, and put signatures into the write log, which is the costly part
    to retrofit.
 2. Shape the formats so the rest is additive: a signature beside each write
-   event mutation, and `user_key` and `node_key` variants in the keyslot
+   event mutation, the previous head hash and the primary's signature on each
+   write event, and `user_key` and `node_key` variants in the keyslot
    `wrapping` union.
 3. Build the TPM-sealed machine key (`secrets.md`, Phase 3). It is independent
    of this design.
@@ -725,7 +982,16 @@ required to use one.
   change of trust model.
 - Is a hosted primary planned? It is the strongest reason to build beyond
   layer 1.
-- Does anything scope nodes to spaces today?
+- Do the node access policies and the space domain policies become signed
+  records in the authority chain? The route and ingress checks in
+  [Network map](#network-map) need this.
+- Is a deployment document signed as a whole or in sections (spec, run
+  intent)?
+- What confirms a new space key epoch when no recipient other than its author
+  is online?
+- Are network deny rules sent to every node unscoped, if a deny action is
+  added?
+- Does a witness on the customer's side co-sign network maps?
 - Who resolves mutable references in a deployment spec (image tags, release
   names, branches)?
 - Are entity ids chosen by the client or reserved before signing, so that a

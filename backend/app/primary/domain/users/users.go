@@ -33,19 +33,19 @@ func userMutation(ctx context.Context, q *pq.Queries, seq int64, author int64, u
 // writes as its own author.
 func Write(store *state.Service, user *apigen.User) {
 	ctx := context.Background()
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if user.ID == 0 {
 			id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			user.ID = id
 		}
-		m, err := userMutation(ctx, q, seq, int64(user.ID), user)
+		m, err := userMutation(ctx, q, u.Seq, int64(user.ID), user)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(m), nil
+		return q.Apply(ctx, u, m)
 	}); err != nil {
 		panic(err)
 	}
@@ -58,32 +58,32 @@ func Write(store *state.Service, user *apigen.User) {
 func Create(store *state.Service, user *apigen.User, author int64, extra func(q *pq.Queries, seq int64, userID uint64) ([]pq.Mutation, error)) (pq.Mutation, error) {
 	ctx := context.Background()
 	var userM pq.Mutation
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if user.Name.Present {
 			taken, err := nameTaken(ctx, q, user.Name.Value, 0)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if taken {
-				return nil, ErrNameTaken
+				return ErrNameTaken
 			}
 		}
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		user.ID = id
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
 		userM = pq.UserMutation(meta, *user)
 		ms := []pq.Mutation{userM}
 		if extra != nil {
-			more, err := extra(q, seq, id)
+			more, err := extra(q, u.Seq, id)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			ms = append(ms, more...)
 		}
-		return pq.NewUpdate(ms...), nil
+		return q.Apply(ctx, u, ms...)
 	})
 	return userM, err
 }
@@ -94,22 +94,22 @@ func Create(store *state.Service, user *apigen.User, author int64, extra func(q 
 func Update(store *state.Service, id uint64, author int64, f func(*apigen.User) error) (pq.Mutation, error) {
 	ctx := context.Background()
 	var m pq.Mutation
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		user, err := q.GetFullUser(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
+			return ErrNotFound
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := f(user); err != nil {
-			return nil, err
+			return err
 		}
-		m, err = userMutation(ctx, q, seq, author, user)
+		m, err = userMutation(ctx, q, u.Seq, author, user)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(m), nil
+		return q.Apply(ctx, u, m)
 	})
 	return m, err
 }
@@ -118,27 +118,27 @@ func Update(store *state.Service, id uint64, author int64, f func(*apigen.User) 
 func Rename(store *state.Service, id uint64, author int64, name string) (pq.Mutation, error) {
 	ctx := context.Background()
 	var m pq.Mutation
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		taken, err := nameTaken(ctx, q, name, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if taken {
-			return nil, ErrNameTaken
+			return ErrNameTaken
 		}
 		user, err := q.GetFullUser(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
+			return ErrNotFound
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		user.Name = apigen.Some(name)
-		m, err = userMutation(ctx, q, seq, author, user)
+		m, err = userMutation(ctx, q, u.Seq, author, user)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(m), nil
+		return q.Apply(ctx, u, m)
 	})
 	return m, err
 }
@@ -260,17 +260,17 @@ func Matching(q *pq.Queries, predicate func(*apigen.User) bool) (*apigen.User, e
 // to.
 func UpdateMatching(store *state.Service, predicate func(*apigen.User) bool, f func(*apigen.User)) {
 	ctx := context.Background()
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		user, err := matching(ctx, q, predicate)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		f(user)
-		m, err := userMutation(ctx, q, seq, int64(user.ID), user)
+		m, err := userMutation(ctx, q, u.Seq, int64(user.ID), user)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(m), nil
+		return q.Apply(ctx, u, m)
 	}); err != nil {
 		panic(err)
 	}

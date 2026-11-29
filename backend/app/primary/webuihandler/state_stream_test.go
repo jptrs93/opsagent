@@ -375,26 +375,26 @@ func writeNetworkPolicyForTest(t *testing.T, s *state.Service, id uint64, policy
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
 	var event *pq.NetworkPolicyEvent
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		value := *policy
-		event = &pq.NetworkPolicyEvent{Seq: seq, EventTime: now, CreatedTime: now, Author: 1}
+		event = &pq.NetworkPolicyEvent{Seq: u.Seq, EventTime: now, CreatedTime: now, Author: 1}
 		verb := apigen.AuthzVerb_AUTHZ_VERB_CREATE
 		if id == 0 {
 			next, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			event.NetworkPolicyID = next
 		} else {
 			prev, err := q.GetNetworkPolicy(ctx, id)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			event.NetworkPolicyID, event.CreatedTime, verb = id, prev.CreatedTime, apigen.AuthzVerb_AUTHZ_VERB_UPDATE
 		}
 		event.Value = value
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: 1, EventType: verb}
-		return pq.NewUpdate(pq.NetworkPolicyMutation(meta, event.NetworkPolicyID, value)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: 1, EventType: verb}
+		return q.Apply(ctx, u, pq.NetworkPolicyMutation(meta, event.NetworkPolicyID, value))
 	}); err != nil {
 		t.Fatal(err)
 	}

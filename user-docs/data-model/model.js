@@ -316,10 +316,10 @@
     badge: 'derived',
     tone: 'derived',
     x: 680, y: 1000, w: 440,
-    desc: 'Complete placement + underlay snapshot rendered by the primary, targeted to one node. Secondaries persist an accepted map, apply it to the kernel (WireGuard peers, routes, policy, ingress DNAT), and report both stamps back.',
+    desc: 'The placement and underlay map of one node. The node assembles it from the pruned projection tree the primary sends; the map itself is not sent. A node persists an accepted map, applies it to the kernel (WireGuard peers, routes, policy, ingress DNAT), and reports both stamps back. Deprecated: it goes when the kernel topology, the policy and NetState are read from the tree.',
     schema: [
       f('targetNodeId', 'int32', { ref: 'NodeEvent.nodeId' }),
-      f('derivedFromSeq', 'int64', { note: 'global write seq at render' }),
+      f('nodeChangedSeq', 'int64', { note: 'seq of the projection frame the map was assembled from' }),
       f('ulaPrefix', 'bytes', { note: '6-byte ULA /48' }),
       f('nodes', obj('ClusterNetMapNode', [
         f('nodeId', 'int32', { ref: 'NodeEvent.nodeId' }),

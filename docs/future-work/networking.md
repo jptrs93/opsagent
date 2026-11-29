@@ -41,8 +41,10 @@ Still open here:
   per-node barrier rule, the map as the only carrier of the cluster prefix,
   and the node publisher (`app/primary/nodepublisher`) that folds the map
   inputs from the mutation stream and re-renders only the nodes a commit's
-  dirty set names (see `docs/engineering/networking.md`). Still open from
-  the design below:
+  dirty set names (see `docs/engineering/networking.md`). A replacement for
+  the per-node render, one tree for the cluster that each node receives
+  pruned, is designed in `node-projection-tree.md`. Still open from the
+  design below:
   - The hello-time hash, so an unchanged map is not resent at the session
     head, and deltas keyed by route prefix and node id.
   - The shared index build still runs over the whole fold cache on every
@@ -176,6 +178,12 @@ Implemented — see the Network Policy section of `docs/engineering/networking.m
 Override policies shipped as
 global first-class entities (space or deployment peers) rather than the
 deployment-config `allowedFrom` list sketched below; the design intent stands.
+
+A deny action is not implemented. Adding one is acceptable (agreed on
+2026-11-26). With allow rules only, a rule withheld from a node's map can only
+remove connectivity. A deny rule removes that property for a node that
+verifies its map; see
+[Deny rules and omission](user-signed-mutations-and-two-key-secrets.md#deny-rules-and-omission).
 
 OpenDeploy has one cluster logical workload network. Each space has a derived `/64` logical subprefix, but isolation is enforced by policy rather than separate VRFs, tunnel fabrics, or independently generated ULA networks.
 

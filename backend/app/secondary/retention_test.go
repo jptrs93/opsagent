@@ -83,7 +83,7 @@ func writeInstance(t *testing.T, store *state.Service, instanceID uint64, cfg ap
 			State:      target,
 		},
 		Config: cfg,
-	}}, nil, nil)
+	}}, nil, nil, nil)
 	store.MustWriteScheduledInstanceStatus(instanceID, func(s *apigen.ScheduledInstanceStatus) bool {
 		s.BumpUpdatedAt()
 		s.Preparer = apigen.Some(apigen.PreparerStatus{DeploymentSpecVersion: preparerVersion, Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)})

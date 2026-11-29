@@ -3,31 +3,29 @@ package nodepublisher
 import (
 	"testing"
 	"time"
-
-	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
 func newTestBarrier(currentStamp, appliedSeq int64) *Publisher {
-	p := &Publisher{maps: make(map[uint64]*nodeMap), applied: make(map[uint64]int64), ackUpdates: make(chan struct{}, 1)}
+	p := &Publisher{nodeRouteChangedSeq: make(map[uint64]int64), applied: make(map[uint64]int64), ackUpdates: make(chan struct{}, 1)}
 	p.appliedSeq = appliedSeq
 	if currentStamp > 0 {
 		for _, nodeID := range []uint64{1, 2} {
-			p.maps[nodeID] = &nodeMap{current: &apigen.ClusterNetMap{TargetNodeID: nodeID, DerivedFromSeq: currentStamp}}
+			p.nodeRouteChangedSeq[nodeID] = currentStamp
 		}
 	}
 	return p
 }
 
 // TestBarrierIgnoresNodesOutsideTheDecision is the per-node rule: a node whose
-// map kept an older stamp was not changed by the decision, so its applied
-// stamp is not consulted even when it is behind.
+// routes last changed before the decision was not changed by it, so its
+// applied stamp is not consulted even when it is behind.
 func TestBarrierIgnoresNodesOutsideTheDecision(t *testing.T) {
 	p := newTestBarrier(8, 8)
-	p.maps[2].current.DerivedFromSeq = 3
+	p.nodeRouteChangedSeq[2] = 3
 	p.RecordApplied(1, 8)
 	p.RecordApplied(2, 2)
 	if !p.DecisionInForce(8) {
-		t.Fatal("node 2's map predates the decision and must not hold it")
+		t.Fatal("node 2's routes last changed before the decision and must not hold it")
 	}
 	if p.DecisionInForce(3) {
 		t.Fatal("node 2 has not applied stamp 3 yet")

@@ -23,3 +23,7 @@ ALTER TABLE user_sessions ADD COLUMN issued_by INTEGER NOT NULL DEFAULT 0;
 -- 2026-11-25: node access policies replace the per-node list of allowed
 -- spaces. The lists are not converted.
 ALTER TABLE nodes DROP COLUMN allowed_spaces;
+
+-- 2026-11-27: the version of a node's network map is derived from the
+-- projection tree, so the stamp of each node's last map is no longer stored.
+DROP TABLE IF EXISTS node_netmap;

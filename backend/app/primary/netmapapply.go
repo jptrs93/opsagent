@@ -44,11 +44,11 @@ func (a *netMapApplier) run(ctx context.Context) {
 	for {
 		if pending != nil {
 			if err := a.apply(pending); err != nil {
-				slog.ErrorContext(ctx, fmt.Sprintf("applying cluster network map on primary node failed seq=%d", pending.DerivedFromSeq), "err", err)
+				slog.ErrorContext(ctx, fmt.Sprintf("applying cluster network map on primary node failed seq=%d", pending.NodeChangedSeq), "err", err)
 				retry = time.After(a.retryDelay)
 			} else {
-				slog.InfoContext(ctx, fmt.Sprintf("applied cluster network map on primary node seq=%d", pending.DerivedFromSeq))
-				a.recordApplied(a.nodeID, pending.DerivedFromSeq)
+				slog.InfoContext(ctx, fmt.Sprintf("applied cluster network map on primary node seq=%d", pending.NodeChangedSeq))
+				a.recordApplied(a.nodeID, pending.NodeChangedSeq)
 				pending = nil
 				retry = nil
 			}

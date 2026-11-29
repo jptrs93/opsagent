@@ -90,6 +90,9 @@ func assertUpdateMatchesRows(t *testing.T, s *Service, update WriteUpdate) {
 	if update.Seq != seq {
 		t.Fatalf("published sequence = %d, database sequence = %d", update.Seq, seq)
 	}
+	if err := s.CheckProjection(ctx); err != nil {
+		t.Fatalf("projection tree differs from the tables at seq %d: %v", seq, err)
+	}
 	assertUpdateReplays(t, s, update)
 }
 
@@ -462,44 +465,44 @@ func spacePeer(spaceID uint64) apigen.NetworkPolicyPeer {
 func createNetworkPolicyForTest(s *Service, author int64) uint64 {
 	ctx := context.Background()
 	var id uint64
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		now := time.Now().UnixMilli()
 		policy := apigen.NetworkPolicy{Action: apigen.NetworkPolicyAction_NETWORK_POLICY_ACTION_ALLOW, Source: spacePeer(1), Destination: spacePeer(1)}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return pq.NewUpdate(pq.NetworkPolicyMutation(meta, id, policy)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		return q.Apply(ctx, u, pq.NetworkPolicyMutation(meta, id, policy))
 	}))
 	return id
 }
 
 func deleteNetworkPolicyForTest(s *Service, id uint64) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		if _, err := q.GetNetworkPolicy(ctx, id); err != nil {
-			return nil, err
+			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli()}
-		return pq.NewUpdate(pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, id)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
+		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, id))
 	}))
 }
 
 func createSpaceDomainPolicyForTest(s *Service, name string, author int64) uint64 {
 	ctx := context.Background()
 	var id uint64
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		policy := domainpolicy.Default()
 		policy.Name = name
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return pq.NewUpdate(pq.SpaceDomainPolicyMutation(meta, id, policy)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		return q.Apply(ctx, u, pq.SpaceDomainPolicyMutation(meta, id, policy))
 	}))
 	return id
 }
@@ -507,54 +510,54 @@ func createSpaceDomainPolicyForTest(s *Service, name string, author int64) uint6
 func createNodeAccessPolicyForTest(s *Service, name string, author int64) uint64 {
 	ctx := context.Background()
 	var id uint64
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		policy := nodeaccess.Builtins()[1]
 		policy.Name, policy.Builtin = name, apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_NONE
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return pq.NewUpdate(pq.NodeAccessPolicyMutation(meta, id, policy)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		return q.Apply(ctx, u, pq.NodeAccessPolicyMutation(meta, id, policy))
 	}))
 	return id
 }
 
 func deleteNodeAccessPolicyForTest(s *Service, id uint64) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		if _, err := q.GetNodeAccessPolicy(ctx, id); err != nil {
-			return nil, err
+			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli()}
-		return pq.NewUpdate(pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, id)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
+		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, id))
 	}))
 }
 
 func deleteSpaceDomainPolicyForTest(s *Service, id uint64) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		if _, err := q.GetSpaceDomainPolicy(ctx, id); err != nil {
-			return nil, err
+			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli()}
-		return pq.NewUpdate(pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, id)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
+		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, id))
 	}))
 }
 
 func createUserForTest(s *Service, name string) uint64 {
 	ctx := context.Background()
 	var id uint64
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		now := time.Now().UnixMilli()
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: int64(id), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return pq.NewUpdate(pq.UserMutation(meta, apigen.User{ID: id, Name: apigen.Some(name), Authentication: apigen.UserAuthentication{WebAuthnID: []byte{byte(id)}}})), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: int64(id), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		return q.Apply(ctx, u, pq.UserMutation(meta, apigen.User{ID: id, Name: apigen.Some(name), Authentication: apigen.UserAuthentication{WebAuthnID: []byte{byte(id)}}}))
 	}))
 	return id
 }
@@ -572,16 +575,16 @@ func insertGrantTemplateForTest(t *testing.T, s *Service, name string, author in
 	t.Helper()
 	ctx := context.Background()
 	var id uint64
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		now := time.Now().UnixMilli()
 		record := apigen.AuthzGrantTemplate{ID: id, Name: name, Spec: apigen.AuthzGrantTemplateSpec{Rules: []apigen.AuthzTemplateRule{allowRule()}}}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return pq.NewUpdate(pq.AuthzGrantTemplateMutation(meta, record)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		return q.Apply(ctx, u, pq.AuthzGrantTemplateMutation(meta, record))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -591,12 +594,12 @@ func insertGrantTemplateForTest(t *testing.T, s *Service, name string, author in
 func deleteGrantTemplateForTest(t *testing.T, s *Service, id uint64) {
 	t.Helper()
 	ctx := context.Background()
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		if _, err := q.GetAuthzGrantTemplate(ctx, id); err != nil {
-			return nil, err
+			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli()}
-		return pq.NewUpdate(pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, id)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
+		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, id))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -606,16 +609,16 @@ func insertGlobalRuleForTest(t *testing.T, s *Service, name string, author int64
 	t.Helper()
 	ctx := context.Background()
 	var id uint64
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		now := time.Now().UnixMilli()
 		record := apigen.AuthzGlobalRule{ID: id, Name: name, Rule: apigen.AuthzRule{Effect: apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}}}}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return pq.NewUpdate(pq.AuthzGlobalRuleMutation(meta, record)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		return q.Apply(ctx, u, pq.AuthzGlobalRuleMutation(meta, record))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -625,12 +628,12 @@ func insertGlobalRuleForTest(t *testing.T, s *Service, name string, author int64
 func deleteGlobalRuleForTest(t *testing.T, s *Service, id uint64) {
 	t.Helper()
 	ctx := context.Background()
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		if _, err := q.GetAuthzGlobalRule(ctx, id); err != nil {
-			return nil, err
+			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli()}
-		return pq.NewUpdate(pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE, id)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
+		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE, id))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -817,14 +820,14 @@ func createAgentSessionForTest(t *testing.T, s *Service, sessionID string, userI
 	t.Helper()
 	ctx := context.Background()
 	var id uint64
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		doc := &apigen.AgentSession{SessionID: sessionID, UserID: userID, Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING, RequestingAddress: "10.0.0.1", ApprovalCode: apigen.Some("1234")}
-		return pq.NewUpdate(pq.AgentSessionMutation(pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}, id, doc)), nil
+		return q.Apply(ctx, u, pq.AgentSessionMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}, id, doc))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -834,13 +837,13 @@ func createAgentSessionForTest(t *testing.T, s *Service, sessionID string, userI
 func approveAgentSessionForTest(t *testing.T, s *Service, sessionID string) {
 	t.Helper()
 	ctx := context.Background()
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		row, err := q.GetAgentSession(ctx, sessionID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		row.Status, row.ApprovedAt, row.TokenHash, row.TokenPrefix, row.ExpiresAt = int64(apigen.AgentSessionStatus_AGENT_SESSION_STATUS_APPROVED), 1_700_000_100, []byte{9, 9}, "a_abcd", 1_700_100_000
-		return pq.NewUpdate(pq.AgentSessionMutation(pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: int64(row.UserID), EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}, row.ID, row.Entity())), nil
+		return q.Apply(ctx, u, pq.AgentSessionMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: int64(row.UserID), EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}, row.ID, row.Entity()))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -850,25 +853,25 @@ func createUserSessionForTest(t *testing.T, s *Service, sessionID string, userID
 	t.Helper()
 	ctx := context.Background()
 	var id uint64
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		doc := &apigen.UserSession{SessionID: sessionID, UserID: apigen.Some(userID), ExpiresAt: time.Unix(1_700_200_000, 0), TokenHash: apigen.Some([]byte{1, 2}), UserAgent: "test"}
-		return pq.NewUpdate(pq.UserSessionMutation(pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: int64(userID), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}, id, doc)), nil
+		return q.Apply(ctx, u, pq.UserSessionMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: int64(userID), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}, id, doc))
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if revoked {
-		if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+		if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 			row, err := q.GetUserSession(ctx, sessionID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			row.RevokedAt = 1_700_000_500
-			return pq.NewUpdate(pq.UserSessionMutation(pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: int64(userID), EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}, row.ID, row.Entity())), nil
+			return q.Apply(ctx, u, pq.UserSessionMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: int64(userID), EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}, row.ID, row.Entity()))
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -879,21 +882,21 @@ func createUserSessionForTest(t *testing.T, s *Service, sessionID string, userID
 func requestNixStoreResetForTest(t *testing.T, s *Service, repo string, requestedAt int64) {
 	t.Helper()
 	ctx := context.Background()
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: requestedAt, Author: 1, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: requestedAt, Author: 1, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
 		var id uint64
 		switch previous, err := q.GetNixStoreReset(ctx, repo); {
 		case errors.Is(err, sql.ErrNoRows):
 			meta.EventType = apigen.AuthzVerb_AUTHZ_VERB_CREATE
 			if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET); err != nil {
-				return nil, err
+				return err
 			}
 		case err != nil:
-			return nil, err
+			return err
 		default:
 			id = previous.ID
 		}
-		return pq.NewUpdate(pq.NixStoreResetMutation(meta, id, &apigen.NixStoreReset{Repo: repo})), nil
+		return q.Apply(ctx, u, pq.NixStoreResetMutation(meta, id, &apigen.NixStoreReset{Repo: repo}))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -920,7 +923,7 @@ func sameKeyslotWrapping(a, b apigen.KeyslotWrapping) bool {
 func writeKeyslotForTest(t *testing.T, s *Service, wrapping apigen.KeyslotWrapping, smkVersion uint32) {
 	t.Helper()
 	ctx := context.Background()
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		now := time.Now().UnixMilli()
 		slot := apigen.SecretKeyslot{SmkVersion: smkVersion, WrappedSmk: []byte{byte(smkVersion)}, Nonce: []byte{2}, Wrapping: wrapping}
 		verb := apigen.AuthzVerb_AUTHZ_VERB_CREATE
@@ -932,11 +935,11 @@ func writeKeyslotForTest(t *testing.T, s *Service, wrapping apigen.KeyslotWrappi
 		if slot.ID == 0 {
 			id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			slot.ID = id
 		}
-		return pq.NewUpdate(pq.SecretKeyslotMutation(pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: 7, EventType: verb}, slot)), nil
+		return q.Apply(ctx, u, pq.SecretKeyslotMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: 7, EventType: verb}, slot))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -945,12 +948,12 @@ func writeKeyslotForTest(t *testing.T, s *Service, wrapping apigen.KeyslotWrappi
 func deleteKeyslotsForTest(t *testing.T, s *Service, nodeID uint64) {
 	t.Helper()
 	ctx := context.Background()
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
-		deletes, err := q.NodeSecretKeyslotDeletes(ctx, pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli()}, nodeID)
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+		deletes, err := q.NodeSecretKeyslotDeletes(ctx, pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}, nodeID)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(deletes...), nil
+		return q.Apply(ctx, u, deletes...)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -985,14 +988,14 @@ func testSystemConfig(hash string) *apigen.SystemConfig {
 func writeSystemConfigForTest(t *testing.T, s *Service, hash string) {
 	t.Helper()
 	ctx := context.Background()
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		verb := apigen.AuthzVerb_AUTHZ_VERB_UPDATE
 		if _, err := q.GetSystemConfig(ctx); errors.Is(err, sql.ErrNoRows) {
 			verb = apigen.AuthzVerb_AUTHZ_VERB_CREATE
 		} else if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.SystemConfigMutation(pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: 1, EventType: verb}, testSystemConfig(hash))), nil
+		return q.Apply(ctx, u, pq.SystemConfigMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: 1, EventType: verb}, testSystemConfig(hash)))
 	}); err != nil {
 		t.Fatal(err)
 	}

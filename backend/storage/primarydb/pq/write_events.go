@@ -153,7 +153,7 @@ func seedWriteLogGenesis(db *sql.DB) {
 		genesis.Mutations = append(genesis.Mutations, apigen.CreateMutationOf(apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, id, entityOf(apigen.CoreEntityValueOneof{NodeAccessPolicy: &policy})))
 	}
 	err = q.Tx(ctx, func(tx *Queries) error {
-		if err := tx.ReduceUpdate(ctx, genesis); err != nil {
+		if err := tx.reduceUpdate(ctx, genesis, 0, nil); err != nil {
 			return err
 		}
 		return tx.InsertWriteEvent(ctx, genesis)

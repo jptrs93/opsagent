@@ -11,7 +11,7 @@ import (
 )
 
 type sessionNetMapProvider struct {
-	current *apigen.ClusterNetMap
+	seq int64
 
 	mu        sync.Mutex
 	applied   map[uint64]int64
@@ -19,9 +19,7 @@ type sessionNetMapProvider struct {
 }
 
 func (p *sessionNetMapProvider) Subscribe(nodeID uint64) (apigen.NodeProjection, <-chan *apigen.NodeProjection, func(), error) {
-	next := *p.current
-	next.TargetNodeID = nodeID
-	return apigen.NodeProjection{Seq: next.DerivedFromSeq, NetMap: apigen.Some(next)}, make(chan *apigen.NodeProjection), func() {}, nil
+	return apigen.NodeProjection{Seq: p.seq}, make(chan *apigen.NodeProjection), func() {}, nil
 }
 
 func (p *sessionNetMapProvider) RecordApplied(nodeID uint64, appliedSequence int64) {
@@ -51,7 +49,7 @@ func (p *sessionNetMapProvider) appliedFor(nodeID uint64) (int64, bool) {
 // before, so counting it as caught up would retire a placement it can still be
 // routing to.
 func TestSessionRecordsOnlyCleanNetMapApplies(t *testing.T) {
-	provider := &sessionNetMapProvider{current: &apigen.ClusterNetMap{DerivedFromSeq: 1}}
+	provider := &sessionNetMapProvider{seq: 1}
 	session := &Session{NodeID: 7, projection: provider}
 
 	session.handleIncoming(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(apigen.NetMapStatus{AppliedSeq: 4})})
@@ -67,23 +65,21 @@ func TestSessionRecordsOnlyCleanNetMapApplies(t *testing.T) {
 	}
 }
 
-func TestSessionReconnectSendsLatestNetworkMap(t *testing.T) {
+func TestSessionReconnectSendsLatestSnapshot(t *testing.T) {
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	provider := &sessionNetMapProvider{current: &apigen.ClusterNetMap{DerivedFromSeq: 1}}
+	provider := &sessionNetMapProvider{seq: 1}
 
-	first := initialSessionNetMap(t, store, provider)
-	if first.DerivedFromSeq != 1 || first.TargetNodeID != 7 {
-		t.Fatalf("first session map = %+v", first)
+	if first := initialSessionSnapshot(t, store, provider); first.Seq != 1 {
+		t.Fatalf("first session snapshot = %+v", first)
 	}
-	provider.current = &apigen.ClusterNetMap{DerivedFromSeq: 3}
-	second := initialSessionNetMap(t, store, provider)
-	if second.DerivedFromSeq != 3 || second.TargetNodeID != 7 {
-		t.Fatalf("reconnected session map = %+v", second)
+	provider.seq = 3
+	if second := initialSessionSnapshot(t, store, provider); second.Seq != 3 {
+		t.Fatalf("reconnected session snapshot = %+v", second)
 	}
 }
 
-func initialSessionNetMap(t *testing.T, store *state.Service, provider nodeProjectionProvider) *apigen.ClusterNetMap {
+func initialSessionSnapshot(t *testing.T, store *state.Service, provider nodeProjectionProvider) *apigen.NodeProjection {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -91,19 +87,18 @@ func initialSessionNetMap(t *testing.T, store *state.Service, provider nodeProje
 	reqs := func(yield func(*apigen.MsgToPrimary, error) bool) {
 		<-ctx.Done()
 	}
-	var got *apigen.ClusterNetMap
+	var got *apigen.NodeProjection
 	session.run(reqs, func(msg *apigen.MsgToSecondary, err error) bool {
 		if err != nil {
 			t.Fatal(err)
 		}
 		if msg.NodeSnapshot.Present {
-			m := msg.NodeSnapshot.Value.NetMap.Value
-			got = &m
+			got = &msg.NodeSnapshot.Value
 		}
 		return !msg.NodeSnapshot.Present
 	})
 	if got == nil {
-		t.Fatal("session did not send a network map")
+		t.Fatal("session did not send a snapshot")
 	}
 	return got
 }

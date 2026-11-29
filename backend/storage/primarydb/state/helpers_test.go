@@ -38,45 +38,45 @@ func testSpecWithVersion(version string) *apigen.DeploymentSpec {
 
 func createDeploymentForTest(s *Service, ctx apigen.Context, def *apigen.Deployment, inlockValidate func(*pq.Queries) error) (*apigen.DeploymentRecord, error) {
 	var record *apigen.DeploymentRecord
-	err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		if inlockValidate != nil {
 			if err := inlockValidate(q); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		id, err := q.NextDeploymentID(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		record = pq.DeploymentCreateRecord(ctx, id, seq, time.Now(), def)
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		record = pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), def)
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	})
 	return record, err
 }
 
 func updateDeploymentForTest(s *Service, ctx apigen.Context, deploymentID uint64, mutate func(def *apigen.Deployment, existing *apigen.DeploymentRecord) error) *apigen.DeploymentRecord {
 	var record *apigen.DeploymentRecord
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		existing, err := q.GetLatestDeployment(ctx, deploymentID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if existing.Deleted() {
-			return nil, fmt.Errorf("deployment %d is deleted", deploymentID)
+			return fmt.Errorf("deployment %d is deleted", deploymentID)
 		}
 		def := existing.Deployment
 		if err := mutate(&def, existing); err != nil {
-			return nil, err
+			return err
 		}
-		record, err = q.DeploymentUpdateRecord(ctx, deploymentID, seq, time.Now(), &def)
+		record, err = q.DeploymentUpdateRecord(ctx, deploymentID, u.Seq, time.Now(), &def)
 		if errors.Is(err, pq.ErrDeploymentUnchanged) {
 			record = existing
-			return nil, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	}))
 	return record
 }
@@ -117,13 +117,13 @@ func moveDeploymentSpace(s *Service, ctx apigen.Context, deploymentID, spaceID u
 
 func deleteDeployment(s *Service, ctx apigen.Context, deploymentID uint64) *apigen.DeploymentRecord {
 	var record *apigen.DeploymentRecord
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
-		record, err = q.DeploymentDeleteRecord(ctx, deploymentID, seq, time.Now())
+		record, err = q.DeploymentDeleteRecord(ctx, deploymentID, u.Seq, time.Now())
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.DeploymentMutation(record)), nil
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	}))
 	return record
 }
@@ -168,52 +168,52 @@ func createScheduledInstanceForTest(s *Service, deploymentID uint64, deploymentV
 		InstanceOrdinal: instanceOrdinal,
 		State:           target,
 	}
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		cfg, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		inst.SpaceID = cfg.Deployment.SpaceID
 		inst.ID = erru.Must(q.NextScheduledInstanceID(ctx))
-		event := pq.NewScheduledInstanceEvent(seq, inst, target, now)
-		return pq.NewUpdate(pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event)), nil
+		event := pq.NewScheduledInstanceEvent(u.Seq, inst, target, now)
+		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
 	}))
 	return inst
 }
 
 func setScheduledInstanceState(s *Service, instanceID uint64, target apigen.ScheduledInstanceTarget) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		current, err := q.GetScheduledInstance(ctx, instanceID)
 		if errors.Is(err, sql.ErrNoRows) && target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
-			return nil, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if current.Value.State == target {
-			return nil, nil
+			return nil
 		}
-		event := pq.ScheduledInstanceTransition(seq, current, target, time.Now())
-		return pq.NewUpdate(pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event)), nil
+		event := pq.ScheduledInstanceTransition(u.Seq, current, target, time.Now())
+		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event))
 	}))
 }
 
 func writeInstanceStatusForTest(s *Service, instanceID uint64, f func(*apigen.ScheduledInstanceStatus)) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		if _, err := q.GetScheduledInstance(ctx, instanceID); err != nil {
-			return nil, err
+			return err
 		}
 		current, err := q.GetLatestScheduledInstanceStatus(ctx, instanceID)
 		if errors.Is(err, sql.ErrNoRows) {
 			current = &apigen.ScheduledInstanceStatus{}
 		} else if err != nil {
-			return nil, err
+			return err
 		}
 		current.ScheduledInstanceID = instanceID
 		f(current)
-		return pq.NewUpdate(pq.ScheduledInstanceStatusMutation(seq, time.Now().UnixMilli(), pq.CanonicalScheduledInstanceStatus(current))), nil
+		return q.Apply(ctx, u, pq.ScheduledInstanceStatusMutation(u.Seq, time.Now().UnixMilli(), pq.CanonicalScheduledInstanceStatus(current)))
 	}))
 }
 
@@ -261,54 +261,54 @@ func testNode(s *Service, identifier string) testNodeRef {
 		return testNodeRef{ID: row.Event.NodeID, Identifier: identifier}
 	}
 	var row pq.CurrentNode
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		now := time.Now()
 		var err error
-		row, err = q.NewNode(ctx, seq, now.UnixMilli(), apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
+		row, err = q.NewNode(ctx, u.Seq, now.UnixMilli(), apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
 			Operator: apigen.NodeOperator{Name: identifier, EnrolledTime: apigen.TimeOf(time.UnixMilli(now.UnixMilli())), Roles: []apigen.NodeRole{apigen.NodeRole_NODE_ROLE_PRIMARY}},
 			Reported: apigen.NodeReported{Identifier: identifier, UnderlayAddress: apigen.IpAddress{Value: apigen.IpAddressValueOneof{Ipv4: &apigen.IPv4Address{Octets: []byte{10, 0, 0, 1}}}}}})
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event)), nil
+		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event))
 	}))
 	return testNodeRef{ID: row.Event.NodeID, Identifier: identifier}
 }
 
 func setNodeStatusForTest(s *Service, identifier string, connected bool, at time.Time) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		status, err := q.NodeConnectionStatus(ctx, identifier, connected, time.UnixMilli(at.UnixMilli()))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.NodeStatusMutation(seq, time.Now().UnixMilli(), status)), nil
+		return q.Apply(ctx, u, pq.NodeStatusMutation(u.Seq, time.Now().UnixMilli(), status))
 	}))
 }
 
 func createSpaceForTest(s *Service, name string) *apigen.Space {
 	ctx := context.Background()
 	var space apigen.Space
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SPACE)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
 		space = apigen.Space{ID: id, Name: name}
-		return pq.NewUpdate(pq.SpaceMutation(meta, space)), nil
+		return q.Apply(ctx, u, pq.SpaceMutation(meta, space))
 	}))
 	return &space
 }
 
 func deleteSpaceForTest(s *Service, id uint64) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		if _, err := q.GetSpace(ctx, id); err != nil {
-			return nil, err
+			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli()}
-		return pq.NewUpdate(pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SPACE, id)), nil
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
+		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SPACE, id))
 	}))
 }
 

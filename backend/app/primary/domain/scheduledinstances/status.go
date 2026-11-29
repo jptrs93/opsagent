@@ -45,23 +45,23 @@ func Live(ctx context.Context, q *pq.Queries, instanceID uint64) (*apigen.Schedu
 
 func WriteStatus(store *state.Service, instanceID uint64, f func(*apigen.ScheduledInstanceStatus) bool) {
 	ctx := context.Background()
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		inst, err := Live(ctx, q, instanceID)
 		if err != nil || inst == nil {
-			return nil, err
+			return err
 		}
 		current, err := q.GetLatestScheduledInstanceStatus(ctx, instanceID)
 		if errors.Is(err, sql.ErrNoRows) {
 			current = &apigen.ScheduledInstanceStatus{}
 		} else if err != nil {
-			return nil, err
+			return err
 		}
 		current.ScheduledInstanceID = instanceID
 		if !f(current) {
-			return nil, nil
+			return nil
 		}
 		current.ScheduledInstanceID = instanceID
-		return writeStatus(ctx, q, seq, current)
+		return writeStatus(ctx, q, u, current)
 	}); err != nil {
 		panic(fmt.Sprintf("write scheduled instance status: %v", err))
 	}
@@ -73,24 +73,24 @@ func WriteReplicatedStatus(store *state.Service, st *apigen.ScheduledInstanceSta
 	}
 	ctx := context.Background()
 	current := *st
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
-		return writeStatus(ctx, q, seq, &current)
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		return writeStatus(ctx, q, u, &current)
 	}); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		panic(fmt.Sprintf("write replicated instance status: %v", err))
 	}
 }
 
-func writeStatus(ctx context.Context, q *pq.Queries, seq int64, st *apigen.ScheduledInstanceStatus) (*state.WriteUpdate, error) {
+func writeStatus(ctx context.Context, q *pq.Queries, u *state.WriteUpdate, st *apigen.ScheduledInstanceStatus) error {
 	event, err := q.GetScheduledInstance(ctx, st.ScheduledInstanceID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	previous, err := q.GetLatestScheduledInstanceStatus(ctx, event.Value.ID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+		return err
 	}
 	if previous != nil && st.UpdatedAt.Value.Before(previous.UpdatedAt.Value) {
-		return nil, nil
+		return nil
 	}
-	return pq.NewUpdate(pq.ScheduledInstanceStatusMutation(seq, time.Now().UnixMilli(), pq.CanonicalScheduledInstanceStatus(st))), nil
+	return q.Apply(ctx, u, pq.ScheduledInstanceStatusMutation(u.Seq, time.Now().UnixMilli(), pq.CanonicalScheduledInstanceStatus(st)))
 }

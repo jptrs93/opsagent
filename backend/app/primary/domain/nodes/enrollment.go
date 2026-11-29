@@ -20,21 +20,21 @@ func UpsertEnrollmentRequest(store *state.Service, remoteAddress, opendeployVers
 	now := time.Now().UnixMilli()
 	requestingMachineID := reported.Identifier
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		current, err := q.GetNodeRowByIdentifier(ctx, requestingMachineID)
 		isNew := errors.Is(err, sql.ErrNoRows)
 		if err != nil && !isNew {
-			return nil, err
+			return err
 		}
 		if !isNew && isMemberStatus(current.Event.Value.Status) {
-			return nil, ErrEnrollmentIdentifierEnrolled
+			return ErrEnrollmentIdentifierEnrolled
 		}
 		if !isNew && current.Event.Value.Status == apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED {
-			return nil, ErrEnrollmentIdentifierEvicted
+			return ErrEnrollmentIdentifierEvicted
 		}
 		underlay := reported.UnderlayAddress.Addr()
 		if !underlay.IsValid() {
-			return nil, ErrUnderlayAddressRequired
+			return ErrUnderlayAddressRequired
 		}
 		spec := nodeEventSpecOf(current)
 		spec.Status = apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED
@@ -44,13 +44,13 @@ func UpsertEnrollmentRequest(store *state.Service, remoteAddress, opendeployVers
 		spec.UnderlayAddress = underlay
 		spec.WGPublicKey = reported.WgPublicKey
 		changed := isNew || !current.Event.Value.EnrollmentRequestedAt.Present || spec != nodeEventSpecOf(current)
-		var update state.WriteUpdate
+		var ms []pq.Mutation
 		row = current
 		if changed {
 			verb := apigen.AuthzVerb_AUTHZ_VERB_UPDATE
 			if isNew {
 				verb = apigen.AuthzVerb_AUTHZ_VERB_CREATE
-				row, err = q.NewNode(ctx, seq, now, apigen.Node{
+				row, err = q.NewNode(ctx, u.Seq, now, apigen.Node{
 					EnrollmentRequestedAt: millisToMaybe(now),
 					Status:                apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED,
 					Operator:              apigen.NodeOperator{Name: requestingMachineID, Roles: []apigen.NodeRole{NodeRoleSecondary}},
@@ -58,26 +58,26 @@ func UpsertEnrollmentRequest(store *state.Service, remoteAddress, opendeployVers
 						HostAddresses: canonicalHostAddresses(reported.HostAddresses)},
 				})
 				if err != nil {
-					return nil, err
+					return err
 				}
 			} else {
 				if spec.EnrollmentRequestedAt == 0 {
 					spec.EnrollmentRequestedAt, err = q.NextEnrollmentRequestedAt(ctx, current.Event.NodeID, now)
 					if err != nil {
-						return nil, err
+						return err
 					}
 				}
-				row, _ = appendNodeVersion(seq, now, current, 0, func(next *nodeEventSpec) { *next = spec })
+				row, _ = appendNodeVersion(u.Seq, now, current, 0, func(next *nodeEventSpec) { *next = spec })
 			}
-			pq.AppendMutations(&update, pq.NodeMutation(verb, &row.Event))
+			ms = append(ms, pq.NodeMutation(verb, &row.Event))
 		}
 		status, err := q.NodeObservedMetaStatus(ctx, row.Event.NodeID, time.UnixMilli(now), opendeployVersion, remoteAddress)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		row.Status = *status
-		pq.AppendMutations(&update, pq.NodeStatusMutation(seq, now, status))
-		return &update, nil
+		ms = append(ms, pq.NodeStatusMutation(u.Seq, now, status))
+		return q.Apply(ctx, u, ms...)
 	})
 	if err != nil {
 		return nil, 0, err
@@ -88,21 +88,21 @@ func UpsertEnrollmentRequest(store *state.Service, remoteAddress, opendeployVers
 func MarkEnrollmentDisconnected(store *state.Service, id uint64, requestingMachineID string) {
 	ctx := context.Background()
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		var err error
 		row, err = q.GetNodeRowByID(ctx, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if row.Event.Value.Reported.Identifier != requestingMachineID {
-			return nil, sql.ErrNoRows
+			return sql.ErrNoRows
 		}
 		now := time.Now().UnixMilli()
 		status, err := q.NodeConnectionStatus(ctx, requestingMachineID, false, time.Time{})
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.NodeStatusMutation(seq, now, status)), nil
+		return q.Apply(ctx, u, pq.NodeStatusMutation(u.Seq, now, status))
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return
@@ -131,27 +131,27 @@ func AcceptEnrollmentRequest(store *state.Service, id uint64, nodeName, requesti
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		current, err := q.GetNodeRowByID(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrEnrollmentRequestChanged
+			return ErrEnrollmentRequestChanged
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if (expectedSeq != 0 && current.Event.Seq > expectedSeq) ||
 			current.Event.Value.Reported.Identifier != requestingMachineID ||
 			!current.Event.Value.EnrollmentRequestedAt.Present {
-			return nil, ErrEnrollmentRequestChanged
+			return ErrEnrollmentRequestChanged
 		}
 		taken, err := q.CountNodesWithName(ctx, nodeName, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if taken > 0 {
-			return nil, ErrDuplicateNodeName
+			return ErrDuplicateNodeName
 		}
-		row, _ = appendNodeVersion(seq, now, current, 0, func(spec *nodeEventSpec) {
+		row, _ = appendNodeVersion(u.Seq, now, current, 0, func(spec *nodeEventSpec) {
 			spec.Name = nodeName
 			if spec.EnrolledTime == 0 {
 				spec.EnrolledTime = now
@@ -160,7 +160,7 @@ func AcceptEnrollmentRequest(store *state.Service, id uint64, nodeName, requesti
 			spec.RolesJSON = nodeRolesJSON([]apigen.NodeRole{NodeRoleSecondary})
 			spec.EnrollmentRequestedAt = 0
 		})
-		return pq.NewUpdate(pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event)), nil
+		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
 	})
 	if err != nil {
 		return nil, err
@@ -170,16 +170,16 @@ func AcceptEnrollmentRequest(store *state.Service, id uint64, nodeName, requesti
 
 func EndEnrollmentRequest(store *state.Service, id uint64, requestedAt int64, expired bool) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		current, err := q.GetNodeRowByID(ctx, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !current.Event.Value.EnrollmentRequestedAt.Present ||
 			current.Event.Value.EnrollmentRequestedAt.Value.UnixMilli() != requestedAt {
-			return nil, nil
+			return nil
 		}
-		row, _ := appendNodeVersion(seq, time.Now().UnixMilli(), current, 0, func(spec *nodeEventSpec) {
+		row, _ := appendNodeVersion(u.Seq, time.Now().UnixMilli(), current, 0, func(spec *nodeEventSpec) {
 			spec.EnrollmentRequestedAt = 0
 			if spec.EnrolledTime == 0 {
 				spec.Status = apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_CANCELLED
@@ -188,6 +188,6 @@ func EndEnrollmentRequest(store *state.Service, id uint64, requestedAt int64, ex
 				}
 			}
 		})
-		return pq.NewUpdate(pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event)), nil
+		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
 	})
 }

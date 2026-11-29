@@ -50,13 +50,13 @@ func TestEnsurePrimaryNodeUsesCertificateIdentifier(t *testing.T) {
 		{"coflip-prod", []apigen.NodeRole{NodeRoleSecondary}},
 		{"primary", []apigen.NodeRole{NodeRolePrimary}},
 	} {
-		if err := store.Commit(context.Background(), nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
-			row, err := q.NewNode(context.Background(), seq, 0, apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
+		if err := store.Commit(context.Background(), nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+			row, err := q.NewNode(context.Background(), u.Seq, 0, apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
 				Operator: apigen.NodeOperator{Name: seed.name, Roles: seed.roles}, Reported: apigen.NodeReported{Identifier: seed.name, UnderlayAddress: apigen.AddrOf(testUnderlay)}})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			return pq.NewUpdate(pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event)), nil
+			return q.Apply(context.Background(), u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event))
 		}); err != nil {
 			t.Fatalf("seed node %s: %v", seed.name, err)
 		}

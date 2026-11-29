@@ -28,9 +28,9 @@ type deploymentReferenceUpdate struct {
 
 // SetVersionedValueWithDeploymentUpdates writes a value version through
 // insert, which receives the commit seq and its wall-clock time in unix
-// milliseconds and returns the new value version and the update it published
-// (nil when it wrote nothing), then repoints the referencing deployments in
-// the same commit.
+// milliseconds and returns the new value version and the mutations of that
+// write (nil when it wrote nothing), then repoints the referencing deployments
+// in the same commit.
 func SetVersionedValueWithDeploymentUpdates(
 	store *state.Service,
 	referenceType ReferenceType,
@@ -38,23 +38,20 @@ func SetVersionedValueWithDeploymentUpdates(
 	updateDeployments bool,
 	expected []apigen.DeploymentExpectedSeq,
 	author int64,
-	insert func(q *pq.Queries, seq, now int64) (uint32, *state.WriteUpdate, error),
+	insert func(q *pq.Queries, seq, now int64) (uint32, []pq.Mutation, error),
 	afterCommit func([]uint64),
 ) ([]uint64, error) {
 	ctx := context.Background()
 	var updatedRecords []*apigen.DeploymentRecord
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*state.WriteUpdate, error) {
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		updates, err := prepareDeploymentReferenceUpdates(ctx, q, referenceType, stableID, updateDeployments, expected)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		now := time.Now().UnixMilli()
-		newVersion, published, err := insert(q, seq, now)
+		newVersion, ms, err := insert(q, u.Seq, now)
 		if err != nil {
-			return nil, err
-		}
-		if published == nil {
-			published = &state.WriteUpdate{}
+			return err
 		}
 		updatedRecords = make([]*apigen.DeploymentRecord, 0, len(updates))
 		for _, update := range updates {
@@ -63,11 +60,11 @@ func SetVersionedValueWithDeploymentUpdates(
 				continue
 			}
 			record, _ := pq.BuildDeploymentUpdateRecord(update.prev, def, author, time.UnixMilli(now))
-			record.Meta.UpdatedSeq = seq
+			record.Meta.UpdatedSeq = u.Seq
 			updatedRecords = append(updatedRecords, record)
-			pq.AppendMutations(published, pq.DeploymentMutation(record))
+			ms = append(ms, pq.DeploymentMutation(record))
 		}
-		return published, nil
+		return q.Apply(ctx, u, ms...)
 	}); err != nil {
 		return nil, err
 	}

@@ -22,31 +22,30 @@ func TestCommitRollbackPreservesIDsAndPublishesWriterUpdate(t *testing.T) {
 	before := erru.Must(s.q.GetGlobalSeq(ctx))
 	sub, unsub := s.SubscribeUpdates()
 	defer unsub()
-	stop := errors.New("abort after writes")
+	stop := errors.New("abort after allocating an id")
 	var firstID uint64
 	var returned *WriteUpdate
-	write := func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	reject := true
+	write := func(q *pq.Queries, u *WriteUpdate) error {
 		id, err := q.NextDeploymentID(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		def := &apigen.Deployment{Name: "written", SpaceID: defaultSpaceID, Spec: *nonEmptySpec(), Scheduling: apigen.DedicatedScheduling(true, 1)}
-		record := pq.DeploymentCreateRecord(apigen.Context{Ctx: ctx, User: &apigen.User{ID: 1}}, id, seq, time.Now(), def)
+		record := pq.DeploymentCreateRecord(apigen.Context{Ctx: ctx, User: &apigen.User{ID: 1}}, id, u.Seq, time.Now(), def)
 		if firstID == 0 {
 			firstID = id
 		} else if id != firstID {
 			t.Fatal("rollback consumed identity")
 		}
-		returned = pq.NewUpdate(pq.DeploymentMutation(record))
-		return returned, nil
-	}
-	err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
-		update, err := write(q, seq)
-		if err != nil {
-			return nil, err
+		if reject {
+			return stop
 		}
-		return update, stop
-	})
+		returned = u
+		return q.Apply(ctx, u, pq.DeploymentMutation(record))
+	}
+	err := s.Commit(ctx, nil, write)
+	reject = false
 	if !errors.Is(err, stop) || erru.Must(s.q.GetGlobalSeq(ctx)) != before {
 		t.Fatalf("rollback = %v", err)
 	}
@@ -137,15 +136,15 @@ func insertGrantForTest(t *testing.T, s *Service, userID uint64, author, created
 	t.Helper()
 	ctx := context.Background()
 	var id uint64
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: seq, EventTime: createdAt, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: createdAt, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
 		value := apigen.AuthzGrant{UserID: userID, Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Template: &apigen.AuthzTemplateGrant{TemplateID: 2}}}}
-		return pq.NewUpdate(pq.AuthzGrantMutation(meta, id, value)), nil
+		return q.Apply(ctx, u, pq.AuthzGrantMutation(meta, id, value))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -155,11 +154,11 @@ func insertGrantForTest(t *testing.T, s *Service, userID uint64, author, created
 func deleteGrantForTest(t *testing.T, s *Service, id uint64) {
 	t.Helper()
 	ctx := context.Background()
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, seq int64) (*WriteUpdate, error) {
+	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		if _, err := q.GetAuthzGrant(ctx, id); err != nil {
-			return nil, err
+			return err
 		}
-		return pq.NewUpdate(pq.DeleteMutation(pq.EventMeta{GlobalSeq: seq, EventTime: 456}, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, id)), nil
+		return q.Apply(ctx, u, pq.DeleteMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: 456}, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, id))
 	}); err != nil {
 		t.Fatal(err)
 	}
