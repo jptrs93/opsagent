@@ -61,10 +61,10 @@ func decideClusterNetMap(ctx context.Context, store *state.Service, candidate *a
 			return netMapDecision{}, err
 		}
 		if cached {
-			if next.DerivedFromSeq < current.DerivedFromSeq {
-				return netMapDecision{}, fmt.Errorf("%w: got seq %d, persisted %d", ErrStaleClusterNetMap, next.DerivedFromSeq, current.DerivedFromSeq)
+			if next.NodeChangedSeq < current.NodeChangedSeq {
+				return netMapDecision{}, fmt.Errorf("%w: got seq %d, persisted %d", ErrStaleClusterNetMap, next.NodeChangedSeq, current.NodeChangedSeq)
 			}
-			if next.DerivedFromSeq == current.DerivedFromSeq {
+			if next.NodeChangedSeq == current.NodeChangedSeq {
 				return netMapDecision{next: current, prefix: prefix}, nil
 			}
 		}
@@ -119,14 +119,14 @@ func cachedClusterNetMapStatus(ctx context.Context, store *state.Service, nodeID
 
 func statusForClusterNetMap(current *apigen.ClusterNetMap, reconcileErr string) *apigen.NetMapStatus {
 	return &apigen.NetMapStatus{
-		PersistedSeq:        current.DerivedFromSeq,
+		PersistedSeq:        current.NodeChangedSeq,
 		ReconciliationError: reconcileErr,
 	}
 }
 
 func validateClusterNetMap(candidate *apigen.ClusterNetMap, nodeID uint64, expectedPrefix network.Prefix) (*apigen.ClusterNetMap, network.Prefix, error) {
-	if candidate.DerivedFromSeq < 0 {
-		return nil, network.Prefix{}, fmt.Errorf("cluster network map derived_from_seq is negative")
+	if candidate.NodeChangedSeq < 0 {
+		return nil, network.Prefix{}, fmt.Errorf("cluster network map node_changed_seq is negative")
 	}
 	if candidate.TargetNodeID != nodeID {
 		return nil, network.Prefix{}, fmt.Errorf("cluster network map target %d does not match local node %d", candidate.TargetNodeID, nodeID)
@@ -140,7 +140,7 @@ func validateClusterNetMap(candidate *apigen.ClusterNetMap, nodeID uint64, expec
 	}
 
 	normalized := &apigen.ClusterNetMap{
-		DerivedFromSeq: candidate.DerivedFromSeq,
+		NodeChangedSeq: candidate.NodeChangedSeq,
 		TargetNodeID:   candidate.TargetNodeID,
 		UlaPrefix:      slices.Clone(candidate.UlaPrefix),
 		Nodes:          make([]apigen.ClusterNetMapNode, 0, len(candidate.Nodes)),

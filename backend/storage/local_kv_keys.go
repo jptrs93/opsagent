@@ -9,4 +9,7 @@ const (
 	// LocalKVAcmeState stores the secondary's last received ACME cert bindings and
 	// pending HTTP-01 challenges.
 	LocalKVAcmeState = "acme_state"
+	// LocalKVProjectionTreeSpine stores the levels above the scope of the
+	// secondary's pruned projection tree. The rest is the projection_tree table.
+	LocalKVProjectionTreeSpine = "projection_tree_spine"
 )

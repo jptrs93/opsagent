@@ -23159,7 +23159,7 @@ func (m *ClusterNetMap) encodeUnchecked() []byte {
 		b = AppendTag(b, 4, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
 	}
-	b = AppendInt64Field(b, m.DerivedFromSeq, 5)
+	b = AppendInt64Field(b, m.NodeChangedSeq, 5)
 	for _, item := range m.PolicyRules {
 		b = AppendTag(b, 6, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
@@ -23215,7 +23215,7 @@ func mergeClusterNetMap(b []byte, m *ClusterNetMap) (*ClusterNetMap, error) {
 				}
 			}
 		case 5:
-			b, m.DerivedFromSeq, err = ConsumeVarInt64(b, typ)
+			b, m.NodeChangedSeq, err = ConsumeVarInt64(b, typ)
 		case 6:
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
@@ -23876,6 +23876,607 @@ func mergeClusterNetMapRoute(b []byte, m *ClusterNetMapRoute) (*ClusterNetMapRou
 			b, m.LogicalPrefix, err = ConsumeString(b, typ)
 		case 2:
 			b, m.HostingNodeID, err = ConsumeVarUint64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ProjectionRoute) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ProjectionRoute) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ProjectionRoute) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.HostingNodeID, 1)
+	b = AppendUint32Field(b, m.Ordinal, 2)
+	b = AppendBoolField(b, m.Serving, 3)
+	return append(b, m.unknownFields...)
+}
+
+func (m *ProjectionRoute) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeProjectionRoute(b []byte) (*ProjectionRoute, error) {
+	return mergeProjectionRoute(b, nil)
+}
+
+func mergeProjectionRoute(b []byte, m *ProjectionRoute) (*ProjectionRoute, error) {
+	if m == nil {
+		m = new(ProjectionRoute)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.HostingNodeID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.Ordinal, err = ConsumeVarUint32(b, typ)
+		case 3:
+			b, m.Serving, err = ConsumeBool(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m ProjectionPath) IsZero() bool {
+	return len(m.Elements) == 0 &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ProjectionPath) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ProjectionPath) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ProjectionPath) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendRepeatedCompact(b, m.Elements, 1, AppendCompactDecorator(AppendUint64Compact))
+	return append(b, m.unknownFields...)
+}
+
+func (m *ProjectionPath) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeProjectionPath(b []byte) (*ProjectionPath, error) {
+	return mergeProjectionPath(b, nil)
+}
+
+func mergeProjectionPath(b []byte, m *ProjectionPath) (*ProjectionPath, error) {
+	if m == nil {
+		m = new(ProjectionPath)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var items []uint64
+			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
+			if err == nil {
+				m.Elements = append(m.Elements, items...)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ProjectionScope) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ProjectionScope) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ProjectionScope) encodeUnchecked() []byte {
+	var b []byte
+	for _, item := range m.Paths {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *ProjectionScope) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeProjectionScope(b []byte) (*ProjectionScope, error) {
+	return mergeProjectionScope(b, nil)
+}
+
+func mergeProjectionScope(b []byte, m *ProjectionScope) (*ProjectionScope, error) {
+	if m == nil {
+		m = new(ProjectionScope)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ProjectionPath
+				item, err = DecodeProjectionPath(msgBytes)
+				if err == nil {
+					m.Paths = append(m.Paths, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ProjectionNode) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ProjectionNode) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ProjectionNode) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.Key, 1)
+	b = AppendInt32Field(b, int32(m.Kind), 2)
+	b = AppendBytesField(b, m.Hash, 3)
+	b = AppendBytesField(b, m.Leaf, 4)
+	for _, item := range m.Children {
+		b = AppendTag(b, 5, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	b = AppendBytesField(b, m.Skeleton, 6)
+	b = AppendRepeated(b, m.Siblings, AppendFieldDecorator(AppendBytesElem, 7))
+	return append(b, m.unknownFields...)
+}
+
+func (m *ProjectionNode) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeProjectionNode(b []byte) (*ProjectionNode, error) {
+	return mergeProjectionNode(b, nil)
+}
+
+func mergeProjectionNode(b []byte, m *ProjectionNode) (*ProjectionNode, error) {
+	if m == nil {
+		m = new(ProjectionNode)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Key, err = ConsumeVarUint64(b, typ)
+		case 2:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Kind = ProjectionNodeKind(raw)
+			}
+		case 3:
+			b, m.Hash, err = ConsumeBytesCopy(b, typ)
+		case 4:
+			b, m.Leaf, err = ConsumeBytesCopy(b, typ)
+		case 5:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ProjectionNode
+				item, err = DecodeProjectionNode(msgBytes)
+				if err == nil {
+					m.Children = append(m.Children, *item)
+				}
+			}
+		case 6:
+			b, m.Skeleton, err = ConsumeBytesCopy(b, typ)
+		case 7:
+			var item []byte
+			b, item, err = ConsumeRepeatedElement(b, typ, ConsumeBytesCopy)
+			if err == nil {
+				m.Siblings = append(m.Siblings, item)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ProjectionChange) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ProjectionChange) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ProjectionChange) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Path
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	b = AppendBoolField(b, m.Removed, 2)
+	{
+		if m.Node.Present {
+			v := m.Node.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 3, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *ProjectionChange) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeProjectionChange(b []byte) (*ProjectionChange, error) {
+	return mergeProjectionChange(b, nil)
+}
+
+func mergeProjectionChange(b []byte, m *ProjectionChange) (*ProjectionChange, error) {
+	if m == nil {
+		m = new(ProjectionChange)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *ProjectionPath
+			value = &m.Path
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ProjectionPath
+				item, err = mergeProjectionPath(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Path = *value
+			}
+		case 2:
+			b, m.Removed, err = ConsumeBool(b, typ)
+		case 3:
+			var value *ProjectionNode
+			if m.Node.Present {
+				v := m.Node.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ProjectionNode
+				item, err = mergeProjectionNode(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Node = Maybe[ProjectionNode]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ProjectionWatermark) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ProjectionWatermark) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ProjectionWatermark) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.InstanceID, 1)
+	{
+		if m.UpdatedAt.Present {
+			v := m.UpdatedAt.Value
+			value := &v
+			if value != nil {
+				b = AppendBytesElem(b, EncodeTimestamp(*value), 2)
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *ProjectionWatermark) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeProjectionWatermark(b []byte) (*ProjectionWatermark, error) {
+	return mergeProjectionWatermark(b, nil)
+}
+
+func mergeProjectionWatermark(b []byte, m *ProjectionWatermark) (*ProjectionWatermark, error) {
+	if m == nil {
+		m = new(ProjectionWatermark)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.InstanceID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			var value *time.Time
+			if m.UpdatedAt.Present {
+				v := m.UpdatedAt.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				if value != nil {
+					msgBytes = append(EncodeTimestamp(*value), msgBytes...)
+				}
+				decoded, decodeErr := DecodeTimestamp(msgBytes)
+				err = decodeErr
+				if err == nil {
+					value = &decoded
+				}
+			}
+			if err == nil {
+				m.UpdatedAt = Maybe[time.Time]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ProjectionFrame) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ProjectionFrame) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ProjectionFrame) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt64Field(b, m.Seq, 1)
+	b = AppendBytesField(b, m.Root, 2)
+	b = AppendBoolField(b, m.Snapshot, 3)
+	{
+		if m.Tree.Present {
+			v := m.Tree.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 4, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	for _, item := range m.Changes {
+		b = AppendTag(b, 5, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	for _, item := range m.StatusWatermarks {
+		b = AppendTag(b, 6, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *ProjectionFrame) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeProjectionFrame(b []byte) (*ProjectionFrame, error) {
+	return mergeProjectionFrame(b, nil)
+}
+
+func mergeProjectionFrame(b []byte, m *ProjectionFrame) (*ProjectionFrame, error) {
+	if m == nil {
+		m = new(ProjectionFrame)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Seq, err = ConsumeVarInt64(b, typ)
+		case 2:
+			b, m.Root, err = ConsumeBytesCopy(b, typ)
+		case 3:
+			b, m.Snapshot, err = ConsumeBool(b, typ)
+		case 4:
+			var value *ProjectionNode
+			if m.Tree.Present {
+				v := m.Tree.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ProjectionNode
+				item, err = mergeProjectionNode(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Tree = Maybe[ProjectionNode]{Value: *value, Present: true}
+			}
+		case 5:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ProjectionChange
+				item, err = DecodeProjectionChange(msgBytes)
+				if err == nil {
+					m.Changes = append(m.Changes, *item)
+				}
+			}
+		case 6:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ProjectionWatermark
+				item, err = DecodeProjectionWatermark(msgBytes)
+				if err == nil {
+					m.StatusWatermarks = append(m.StatusWatermarks, *item)
+				}
+			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -30899,10 +31500,8 @@ func mergeNodeDeployments(b []byte, m *NodeDeployments) (*NodeDeployments, error
 
 func (m NodeProjection) IsZero() bool {
 	return m.Seq == 0 &&
-		len(m.Instances) == 0 &&
-		m.NetMap.IsZero() &&
 		m.Acme.IsZero() &&
-		m.Deployments.IsZero() &&
+		m.Tree.IsZero() &&
 		len(m.unknownFields) == 0
 }
 
@@ -30925,20 +31524,6 @@ func (m *NodeProjection) EncodeChecked() ([]byte, error) {
 func (m *NodeProjection) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendInt64Field(b, m.Seq, 1)
-	for _, item := range m.Instances {
-		b = AppendTag(b, 2, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	{
-		if m.NetMap.Present {
-			v := m.NetMap.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 3, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
-		}
-	}
 	{
 		if m.Acme.Present {
 			v := m.Acme.Value
@@ -30950,11 +31535,11 @@ func (m *NodeProjection) encodeUnchecked() []byte {
 		}
 	}
 	{
-		if m.Deployments.Present {
-			v := m.Deployments.Value
+		if m.Tree.Present {
+			v := m.Tree.Value
 			value := &v
 			if value != nil {
-				b = AppendTag(b, 5, BytesType)
+				b = AppendTag(b, 6, BytesType)
 				b = AppendBytes(b, value.encodeUnchecked())
 			}
 		}
@@ -30985,32 +31570,6 @@ func mergeNodeProjection(b []byte, m *NodeProjection) (*NodeProjection, error) {
 		switch num {
 		case 1:
 			b, m.Seq, err = ConsumeVarInt64(b, typ)
-		case 2:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *NodeInstance
-				item, err = DecodeNodeInstance(msgBytes)
-				if err == nil {
-					m.Instances = append(m.Instances, *item)
-				}
-			}
-		case 3:
-			var value *ClusterNetMap
-			if m.NetMap.Present {
-				v := m.NetMap.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *ClusterNetMap
-				item, err = mergeClusterNetMap(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.NetMap = Maybe[ClusterNetMap]{Value: *value, Present: true}
-			}
 		case 4:
 			var value *AcmeState
 			if m.Acme.Present {
@@ -31028,22 +31587,22 @@ func mergeNodeProjection(b []byte, m *NodeProjection) (*NodeProjection, error) {
 			if err == nil {
 				m.Acme = Maybe[AcmeState]{Value: *value, Present: true}
 			}
-		case 5:
-			var value *NodeDeployments
-			if m.Deployments.Present {
-				v := m.Deployments.Value
+		case 6:
+			var value *ProjectionFrame
+			if m.Tree.Present {
+				v := m.Tree.Value
 				value = &v
 			}
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *NodeDeployments
-				item, err = mergeNodeDeployments(msgBytes, value)
+				var item *ProjectionFrame
+				item, err = mergeProjectionFrame(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.Deployments = Maybe[NodeDeployments]{Value: *value, Present: true}
+				m.Tree = Maybe[ProjectionFrame]{Value: *value, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -32136,6 +32695,7 @@ func (m *EnrollmentAccepted) encodeUnchecked() []byte {
 			b = AppendBytes(b, value.encodeUnchecked())
 		}
 	}
+	b = AppendUint64Field(b, m.NodeID, 10)
 	return append(b, m.unknownFields...)
 }
 
@@ -32182,6 +32742,8 @@ func mergeEnrollmentAccepted(b []byte, m *EnrollmentAccepted) (*EnrollmentAccept
 			if err == nil {
 				m.NodeSnapshot = *value
 			}
+		case 10:
+			b, m.NodeID, err = ConsumeVarUint64(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {

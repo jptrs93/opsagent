@@ -311,7 +311,7 @@ func renderIngressPlan(inputs renderInputs) ingressPlan {
 
 func canonicalContent(source *apigen.ClusterNetMap) []byte {
 	canonical := *source
-	canonical.DerivedFromSeq = 0
+	canonical.NodeChangedSeq = 0
 	return canonical.Encode()
 }
 

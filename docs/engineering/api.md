@@ -43,7 +43,7 @@ conversion](#data-model-conversion)). `MsgToSecondary.cluster_protocol_version`
 (tag 9) and `MsgToPrimary.cluster_hello` (tag 6) keep their tags, so a
 secondary on the wrong release reads a protocol mismatch rather than a
 decode failure, and `EnrollmentHello.cluster_protocol_version` is checked
-against `apigen.ClusterProtocolVersion` (13) with `enrollment_protocol_mismatch`
+against `apigen.ClusterProtocolVersion` (16) with `enrollment_protocol_mismatch`
 (400) on a mismatch. The four node-local formats that outlive an agent
 upgrade (`NetState`, `CertBundle`, `MetricsSample`, `RawLogLine`) keep every
 tag.
@@ -290,9 +290,30 @@ through `q.Apply`. If the final update has any mutation the
 store appends the update to the write log (`write_events` and
 `write_event_mutations`, see below), persists the sequence, commits, and
 publishes that one update to every subscriber; an empty update commits
-without consuming a sequence, writes no log row, and publishes nothing. A failed callback rolls
-back, consumes no ids or sequence, and publishes nothing. Callbacks are not
-retried. The store holds no in-memory state and `pq` has no caches.
+without consuming a sequence, writes no log row, and publishes nothing. Callbacks are not
+retried. `pq` has no caches.
+
+The store holds one piece of state in memory: the node projection tree
+(`Service.Projection`, `lib/projection`), which `q.Apply` edits as it writes
+the tables. The tables roll back and the tree does not, which sets the
+mutation contract:
+
+- A `mutate` that returns an error has not called `q.Apply`. All validation
+  comes before the first `q.Apply`. The commit then rolls back, consumes no
+  ids or sequence, and publishes nothing. SQL constraints are a backstop and
+  not the check.
+- The transaction is not cancelled by the caller's context. `Tx` and the
+  first `q.Apply` of a commit check the context, and nothing after that does.
+- An error after `mutate` returned, from a trigger, from the log insert or
+  from the SQLite commit, stops the process (`Service.fatal`). The next start
+  rebuilds the tree from the tables.
+- `Commit` does not detect a `mutate` that returns an error after `q.Apply`
+  succeeded. The tree would keep the edit until the next restart. Tests cover
+  the contract: `Service.CheckProjection` compares the tree with one rebuilt
+  from the tables, and `statetest.AssertUpdateMatchesRows` calls it.
+
+A reader of the tree holds the write mutex: it is inside a `Subscribe`
+callback or inside `Service.View`.
 
 Subscriptions are `state.Subscribe(store, read, project)`: `read` runs under
 the write mutex and returns whatever the subscriber starts from (the stream
@@ -307,8 +328,8 @@ The scheduler reads current desired, target and observed rows through the same
 transaction and appends immediate target changes there. Startup recovery is
 synchronous; acknowledgements and drain deadlines trigger later transactions.
 Drain waits derive from persisted event sequences and times, with a fresh
-conservative timeout for drains found at startup. Rendering and network delivery
-remain outside the transaction. Sidecars retain independent locks and streams.
+conservative timeout for drains found at startup. The projection tree is edited
+inside the transaction; pruning, map assembly and network delivery remain outside it. Sidecars retain independent locks and streams.
 
 #### Snapshot and observed state
 
@@ -578,12 +599,13 @@ the same commit. A commit that finalizes an instance while a newer one
 holds its ordinal (a rollover, a deployment delete) prunes the finalized
 row before any subscriber reads it. The node publisher
 (`app/primary/nodepublisher`, the feed behind the cluster sessions) does not
-read the tables for it: it holds the pinned deployment version in its cache
-while any live instance pins it and builds the finalized row from the
-commit's own payload, so the worker hears that the instance ended and drops
+read the tables for it: the projection fold in the store holds the pinned
+deployment version while any live instance pins it and removes the instance's
+leaf from the node's branch of the projection tree. The node derives a
+`FINALIZED` row from the leaf it held, so the worker hears that the instance ended and drops
 its ingress routes. A session receives one `NodeProjection` at its head, complete, and one
-per commit that changed its node's rows, map, ACME subset, or live
-deployments, carrying only what changed; a status write advances the publisher's applied sequence and
+per commit that changed a path of the tree its node takes or its ACME subset,
+carrying only what changed; a status write advances the publisher's applied sequence and
 the instance watermarks and sends nothing. `pq.ScheduledInstanceEvent` is the backend's row view (envelope plus
 `ScheduledInstance`); the message of that name is gone.
 
@@ -871,7 +893,14 @@ Cluster sessions use a single protocol version, `apigen.ClusterProtocolVersion`
 (bumped on any wire-incompatible change). Workers require the primary's
 version marker before applying state, and the primary cancels sessions whose
 worker hello reports a different version. A mismatch retries after the normal
-reconnect delay.
+reconnect delay. A worker on another protocol version keeps running what it
+has and receives nothing. The group upgrade therefore moves secondaries first
+and the primary last: a secondary on the newer version retries until the
+primary follows. A worker left on the older version after the primary has
+moved cannot receive its own upgrade and is upgraded on the node with
+`opendeploy upgrade`. Version 16 removed the `instances`, `net_map`
+and `deployments` sections of `NodeProjection`: a node takes all three from
+the pruned tree in `tree`.
 
 ### Enrollment bootstrap (enrollment listener)
 | Method | Path | Request | Response | Policy |

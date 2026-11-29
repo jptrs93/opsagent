@@ -207,8 +207,11 @@ func TestInvalidationPublishesTombstonesAndRetainsAllHistory(t *testing.T) {
 }
 
 func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
-	s := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	defer s.Close()
+	dbPath := filepath.Join(t.TempDir(), "primary.db")
+	s := state.Open(dbPath)
+	defer func() { s.Close() }()
+	var fatal error
+	s.OnFatal = func(_ context.Context, err error) { fatal = err }
 	ctx := context.Background()
 	node := nodes.EnsurePrimaryNode(s, "primary", "primary", testUnderlay, "")
 	dep := statetest.MustCreateDeploymentForNode(s, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, statetest.SpecWithVersion("v1"))
@@ -228,7 +231,7 @@ func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
 	fail := errors.New("scheduler rejected transaction")
 	reject := true
 	calls := 0
-	s.RegisterUpdateTrigger(func(ctx context.Context, q *pq.Queries, update *state.WriteUpdate) error {
+	trigger := func(ctx context.Context, q *pq.Queries, update *state.WriteUpdate) error {
 		seq := update.Seq
 		if !update.Has(instanceStatusType) {
 			return nil
@@ -253,7 +256,8 @@ func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
 			return fail
 		}
 		return nil
-	})
+	}
+	s.RegisterUpdateTrigger(trigger)
 	write := func() {
 		scheduledinstances.WriteStatus(s, inst.ID, func(st *apigen.ScheduledInstanceStatus) bool {
 			st.BumpUpdatedAt()
@@ -280,6 +284,20 @@ func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
 	case <-sub:
 		t.Fatal("rollback published")
 	default:
+	}
+	if !errors.Is(fatal, fail) {
+		t.Fatalf("a trigger error after the commit edited state must stop the process; fatal = %v", fatal)
+	}
+	unsub()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = state.Open(dbPath)
+	s.RegisterUpdateTrigger(trigger)
+	sub, unsub = s.SubscribeUpdates()
+	defer unsub()
+	if err := s.CheckProjection(ctx); err != nil {
+		t.Fatal(err)
 	}
 	reject = false
 	write()

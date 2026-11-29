@@ -1,16 +1,37 @@
 import "core"
+import "materialised_projection_tree"
 
+// What the primary sends one node. The node takes its instances, its live
+// deployments and its network map from the tree.
 type NodeProjection mat {
+    reserve @2, @3, @5
     seq@1: i64
-    instances@2: []NodeInstance
-    net_map@3: ?ClusterNetMap
     acme@4: ?NodeAcmeState
+    tree@6: ?ProjectionFrame
 }
 
-type NodeInstance {
-    instance@1: core.ScheduledInstance
-    config@2: core.Deployment
-    status_watermark@3: ?i64
+// One node's pruned projection tree at seq.
+type ProjectionFrame {
+    seq@1: i64
+    // the projection root
+    root@2: [32]u8
+    // a snapshot holds everything under each path of the node's scope
+    snapshot@3: bool
+    // every level between the root and the paths of the node's scope
+    tree@4: materialised_projection_tree.NodeProjectionTree
+    // in an update: what the commit changed under those paths
+    changes@5: []type ProjectionChange {
+        path@1: []u64
+        // nothing is at the path any more
+        removed@2: bool
+        // the content at the path, a branch or a leaf of the tree
+        node@3: ?[]u8
+    }
+    // in a snapshot: the newest status time the primary holds for each instance
+    status_watermarks@6: []type ProjectionWatermark {
+        instance_id@1: core.ScheduledInstance.id
+        updated_at@2: i64
+    }
 }
 
 type NodeAcmeState {
@@ -22,44 +43,5 @@ type NodeAcmeState {
         hostname@1: string
         token@2: string
         key_authorization@3: string
-    }
-}
-
-type ClusterNetMap {
-    target_node_id@1: core.Node.id
-    ula_prefix@2: [6]u8
-    nodes@3: []type ClusterNetMapNode {
-        node_id@1: core.Node.id
-        underlay_address@2: ?(core.IPv4Address@1 | core.IPv6Address@2)
-        wg_public_key@3: string
-        wg_listen_port@4: u32 [max = 65535, min = 1]
-        ingress_publish@5: []type IngressPublish {
-            address@1: ?(core.IPv4Address@1 | core.IPv6Address@2)
-            port@2: u32 [max = 65535, min = 1]
-        }
-    }
-    routes@4: []type ClusterNetMapRoute {
-        logical_prefix@1: core.IPv6Prefix
-        hosting_node_id@2: core.Node.id
-    }
-    derived_from_seq@5: i64
-    policy_rules@6: []type NetPolicyRule {
-        source@1: type NetPolicyPeer {
-            space_id@1: core.Space.id
-            deployment_id@2: ?core.Deployment.id
-        }
-        destination@2: NetPolicyRule.NetPolicyPeer
-        ports@3: []core.NetworkPolicy.NetPortMatch
-    }
-    dns_services@7: []type ClusterNetMapService {
-        name@1: string
-        space_id@2: core.Space.id
-        deployment_id@3: core.Deployment.id
-        ordinals@4: []u32
-    }
-    laws {
-        one_host_per_prefix {
-            assert all r in routes : (count o in routes where o.logical_prefix == r.logical_prefix) == 1
-        }
     }
 }

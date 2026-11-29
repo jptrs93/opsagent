@@ -25,16 +25,16 @@ message AcmeCertBinding {
 // ClusterNetMap is the placement and underlay snapshot one node needs: the
 // routes, peers, DNS catalog and policy rules within the node's reachability
 // scope. ula_prefix is the cluster-wide /48 every address is a pure function
-// of, so the map is the only distributed IPAM state. derived_from_seq is the
-// primary's write seq of the last change to this node's content; the first
-// map accepted in a session replaces the node's cache; a later one with a
-// lower stamp is refused and one with an equal stamp is a no-op.
+// of, so the map is the only distributed IPAM state. node_changed_seq is the
+// seq of the projection frame the map was assembled from; the first map
+// accepted in a session replaces the node's cache; a later one with a lower
+// stamp is refused and one with an equal stamp is a no-op.
 message ClusterNetMap {
   uint64 target_node_id = 1 [(cp.js_type) = "number"];
   bytes ula_prefix = 2 [(buf.validate.field).bytes.len = 6];
   repeated ClusterNetMapNode nodes = 3;
   repeated ClusterNetMapRoute routes = 4;
-  int64 derived_from_seq = 5 [(cp.js_type) = "number"];
+  int64 node_changed_seq = 5 [(cp.js_type) = "number"];
   repeated NetPolicyRule policy_rules = 6;
   repeated ClusterNetMapService dns_services = 7;
 }
@@ -97,8 +97,81 @@ message ClusterNetMapRoute {
   uint64 hosting_node_id = 2 [(cp.js_type) = "number"];
 }
 
+// ProjectionRoute is a routes leaf of the projection tree. A placement leaf
+// names the node that hosts one placement and its ordinal. A serving leaf
+// names a node that the prefix of a (deployment, ordinal) routes to. The
+// routed prefixes are a function of the path, the ordinal and the cluster
+// prefix.
+message ProjectionRoute {
+  uint64 hosting_node_id = 1 [(cp.js_type) = "number"];
+  uint32 ordinal = 2;
+  bool serving = 3;
+}
+
+message ProjectionPath {
+  repeated uint64 elements = 1 [(cp.js_type) = "number"];
+}
+
+// ProjectionScope is the scope leaf of a node: every path the node takes, in
+// path order, with no path under another.
+message ProjectionScope {
+  repeated ProjectionPath paths = 1;
+}
+
+enum ProjectionNodeKind {
+  PROJECTION_NODE_KIND_STUB = 0;    // a branch the receiver does not take: hash only
+  PROJECTION_NODE_KIND_LEAF = 1;
+  PROJECTION_NODE_KIND_BRANCH = 2;
+  PROJECTION_NODE_KIND_KEEP = 3;    // in an update: a path the receiver takes and already holds
+}
+
+// ProjectionNode is one branch or leaf of a pruned projection tree. children
+// lists, in key order, the children the receiver takes. When the receiver
+// takes a branch in part, skeleton is the binary trie over the keys of all
+// its children in pre-order (a bit index for a fork, 0xFE for a listed child,
+// 0xFF for the next entry of siblings) and siblings holds the hashes that
+// stand in for the children that are not listed.
+message ProjectionNode {
+  uint64 key = 1 [(cp.js_type) = "number"];
+  ProjectionNodeKind kind = 2;
+  bytes hash = 3;
+  bytes leaf = 4;
+  repeated ProjectionNode children = 5;
+  bytes skeleton = 6;
+  repeated bytes siblings = 7;
+}
+
+// ProjectionChange is one path a commit changed under a path the receiver
+// takes. node is the whole content at the path. removed says that nothing is
+// at the path any more.
+message ProjectionChange {
+  ProjectionPath path = 1 [(cp.go_value) = true];
+  bool removed = 2;
+  ProjectionNode node = 3;
+}
+
+message ProjectionWatermark {
+  uint64 instance_id = 1 [(cp.js_type) = "number"];
+  google.protobuf.Timestamp updated_at = 2;
+}
+
+// ProjectionFrame carries one node's pruned projection tree at seq. root is
+// the projection root. tree holds every level between the root and the paths
+// the node takes, with the hashes that stand in for the rest. In a snapshot it
+// also holds everything under those paths. In an update those paths are
+// marked as kept and changes lists what the commit changed under them. A
+// snapshot carries the newest status time the primary holds for each instance.
+message ProjectionFrame {
+  int64 seq = 1 [(cp.js_type) = "number"];
+  bytes root = 2;
+  bool snapshot = 3;
+  ProjectionNode tree = 4;
+  repeated ProjectionChange changes = 5;
+  repeated ProjectionWatermark status_watermarks = 6;
+}
+
 // NetMapStatus reports durable acceptance separately from kernel application.
-// Both fields carry a map's derived_from_seq stamp.
+// Both fields carry the node_changed_seq stamp of a map.
 message NetMapStatus {
   int64 persisted_seq = 1 [(cp.js_type) = "number"];
   int64 applied_seq = 2 [(cp.js_type) = "number"];

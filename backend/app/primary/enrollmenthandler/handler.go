@@ -254,6 +254,7 @@ func (h *Handler) PostV1NodesEnrollmentsAccept(ctx apigen.Context, req *apigen.E
 	}
 	accepted := &apigen.EnrollmentAccepted{
 		ID:                   req.ID,
+		NodeID:               nodeID,
 		NodeName:             nodeName,
 		CaCertificate:        caCert,
 		SecondaryCertificate: secondaryCert,

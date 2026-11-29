@@ -44,6 +44,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/metrics/metricstore"
 	"github.com/jptrs93/opsagent/backend/lib/netaudit"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	nodeprojection "github.com/jptrs93/opsagent/backend/lib/projection"
 	repogit "github.com/jptrs93/opsagent/backend/lib/repo/git"
 	githubrepo "github.com/jptrs93/opsagent/backend/lib/repo/github"
 	"github.com/jptrs93/opsagent/backend/lib/repo/githubcredentials"
@@ -222,9 +223,9 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 	metricstore.DefaultNode = metricstore.StartNode(ctx, metricstore.NodeDir(ainit.StaticConfig.MetricsDir), int32(nodeID))
 	go metrics.RunNode(ctx, metrics.DefaultInterval, metrics.OpenDeployRoots(), metricstore.DefaultNode)
 	volumeSweeper := runner.NewVolumeSweeper(scheduledinstances.Store{Service: r.store}, predicate)
-	if err := projection.WatchNode(nodeID, func(update *apigen.NodeProjection) {
-		if update.Deployments.Present {
-			volumeSweeper.SetLive(update.Deployments.Value.LiveIds)
+	if err := projection.WatchNode(nodeID, func(update *nodeprojection.Derived) {
+		if update.Live != nil {
+			volumeSweeper.SetLive(update.Live.LiveIds)
 		} else if len(update.Instances) > 0 {
 			volumeSweeper.Kick()
 		}

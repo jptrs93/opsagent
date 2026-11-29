@@ -90,6 +90,9 @@ func assertUpdateMatchesRows(t *testing.T, s *Service, update WriteUpdate) {
 	if update.Seq != seq {
 		t.Fatalf("published sequence = %d, database sequence = %d", update.Seq, seq)
 	}
+	if err := s.CheckProjection(ctx); err != nil {
+		t.Fatalf("projection tree differs from the tables at seq %d: %v", seq, err)
+	}
 	assertUpdateReplays(t, s, update)
 }
 

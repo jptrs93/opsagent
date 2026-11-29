@@ -219,6 +219,15 @@ const (
 	NodeRole_NODE_ROLE_SECONDARY NodeRole = 1
 )
 
+type ProjectionNodeKind int32
+
+const (
+	ProjectionNodeKind_PROJECTION_NODE_KIND_STUB   ProjectionNodeKind = 0
+	ProjectionNodeKind_PROJECTION_NODE_KIND_LEAF   ProjectionNodeKind = 1
+	ProjectionNodeKind_PROJECTION_NODE_KIND_BRANCH ProjectionNodeKind = 2
+	ProjectionNodeKind_PROJECTION_NODE_KIND_KEEP   ProjectionNodeKind = 3
+)
+
 type EndpointState int32
 
 const (
@@ -2250,17 +2259,17 @@ type AcmeCertBinding struct {
 // ClusterNetMap is the placement and underlay snapshot one node needs: the
 // routes, peers, DNS catalog and policy rules within the node's reachability
 // scope. ula_prefix is the cluster-wide /48 every address is a pure function
-// of, so the map is the only distributed IPAM state. derived_from_seq is the
-// primary's write seq of the last change to this node's content; the first
-// map accepted in a session replaces the node's cache; a later one with a
-// lower stamp is refused and one with an equal stamp is a no-op.
+// of, so the map is the only distributed IPAM state. node_changed_seq is the
+// seq of the projection frame the map was assembled from; the first map
+// accepted in a session replaces the node's cache; a later one with a lower
+// stamp is refused and one with an equal stamp is a no-op.
 type ClusterNetMap struct {
 	unknownFields  []byte
 	TargetNodeID   uint64                 `json:"target_node_id"`
 	UlaPrefix      []byte                 `json:"ula_prefix"`
 	Nodes          []ClusterNetMapNode    `json:"nodes,omitempty"`
 	Routes         []ClusterNetMapRoute   `json:"routes,omitempty"`
-	DerivedFromSeq int64                  `json:"derived_from_seq"`
+	NodeChangedSeq int64                  `json:"node_changed_seq"`
 	PolicyRules    []NetPolicyRule        `json:"policy_rules,omitempty"`
 	DnsServices    []ClusterNetMapService `json:"dns_services,omitempty"`
 }
@@ -2332,8 +2341,81 @@ type ClusterNetMapRoute struct {
 	HostingNodeID uint64 `json:"hosting_node_id"`
 }
 
+// ProjectionRoute is a routes leaf of the projection tree. A placement leaf
+// names the node that hosts one placement and its ordinal. A serving leaf
+// names a node that the prefix of a (deployment, ordinal) routes to. The
+// routed prefixes are a function of the path, the ordinal and the cluster
+// prefix.
+type ProjectionRoute struct {
+	unknownFields []byte
+	HostingNodeID uint64 `json:"hosting_node_id"`
+	Ordinal       uint32 `json:"ordinal"`
+	Serving       bool   `json:"serving"`
+}
+
+type ProjectionPath struct {
+	unknownFields []byte
+	Elements      []uint64 `json:"elements,omitempty"`
+}
+
+// ProjectionScope is the scope leaf of a node: every path the node takes, in
+// path order, with no path under another.
+type ProjectionScope struct {
+	unknownFields []byte
+	Paths         []ProjectionPath `json:"paths,omitempty"`
+}
+
+// ProjectionNode is one branch or leaf of a pruned projection tree. children
+// lists, in key order, the children the receiver takes. When the receiver
+// takes a branch in part, skeleton is the binary trie over the keys of all
+// its children in pre-order (a bit index for a fork, 0xFE for a listed child,
+// 0xFF for the next entry of siblings) and siblings holds the hashes that
+// stand in for the children that are not listed.
+type ProjectionNode struct {
+	unknownFields []byte
+	Key           uint64             `json:"key"`
+	Kind          ProjectionNodeKind `json:"kind"`
+	Hash          []byte             `json:"hash"`
+	Leaf          []byte             `json:"leaf"`
+	Children      []ProjectionNode   `json:"children,omitempty"`
+	Skeleton      []byte             `json:"skeleton"`
+	Siblings      [][]byte           `json:"siblings,omitempty"`
+}
+
+// ProjectionChange is one path a commit changed under a path the receiver
+// takes. node is the whole content at the path. removed says that nothing is
+// at the path any more.
+type ProjectionChange struct {
+	unknownFields []byte
+	Path          ProjectionPath        `json:"path"`
+	Removed       bool                  `json:"removed"`
+	Node          Maybe[ProjectionNode] `json:"node,omitzero"`
+}
+
+type ProjectionWatermark struct {
+	unknownFields []byte
+	InstanceID    uint64           `json:"instance_id"`
+	UpdatedAt     Maybe[time.Time] `json:"updated_at,omitzero"`
+}
+
+// ProjectionFrame carries one node's pruned projection tree at seq. root is
+// the projection root. tree holds every level between the root and the paths
+// the node takes, with the hashes that stand in for the rest. In a snapshot it
+// also holds everything under those paths. In an update those paths are
+// marked as kept and changes lists what the commit changed under them. A
+// snapshot carries the newest status time the primary holds for each instance.
+type ProjectionFrame struct {
+	unknownFields    []byte
+	Seq              int64                 `json:"seq"`
+	Root             []byte                `json:"root"`
+	Snapshot         bool                  `json:"snapshot"`
+	Tree             Maybe[ProjectionNode] `json:"tree,omitzero"`
+	Changes          []ProjectionChange    `json:"changes,omitempty"`
+	StatusWatermarks []ProjectionWatermark `json:"status_watermarks,omitempty"`
+}
+
 // NetMapStatus reports durable acceptance separately from kernel application.
-// Both fields carry a map's derived_from_seq stamp.
+// Both fields carry the node_changed_seq stamp of a map.
 type NetMapStatus struct {
 	unknownFields       []byte
 	PersistedSeq        int64  `json:"persisted_seq"`
@@ -2920,17 +3002,14 @@ type NodeDeployments struct {
 	LiveIds       []uint64 `json:"live_ids,omitempty"`
 }
 
-// NodeProjection is one node's view of the cluster. As node_snapshot it is
-// complete (every live instance, the map, the ACME subset, the live
-// deployments); as node_update it carries only what one write event changed,
-// with unchanged sections absent.
+// NodeProjection is what the primary sends one node. tree is the node's
+// pruned projection tree, from which the node takes its instances, its live
+// deployments and its network map. acme is sent beside it.
 type NodeProjection struct {
 	unknownFields []byte
 	Seq           int64                  `json:"seq"`
-	Instances     []NodeInstance         `json:"instances,omitempty"`
-	NetMap        Maybe[ClusterNetMap]   `json:"net_map,omitzero"`
 	Acme          Maybe[AcmeState]       `json:"acme,omitzero"`
-	Deployments   Maybe[NodeDeployments] `json:"deployments,omitzero"`
+	Tree          Maybe[ProjectionFrame] `json:"tree,omitzero"`
 }
 
 type ClusterSecretsRequest struct {
@@ -3025,6 +3104,7 @@ type EnrollmentAccepted struct {
 	CaCertificate        []byte         `json:"ca_certificate"`
 	SecondaryCertificate []byte         `json:"secondary_certificate"`
 	NodeSnapshot         NodeProjection `json:"node_snapshot"`
+	NodeID               uint64         `json:"node_id"`
 }
 
 type StringSetting struct {

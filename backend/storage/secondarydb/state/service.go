@@ -9,6 +9,7 @@ import (
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/sq"
 )
 
@@ -93,7 +94,7 @@ func (s *Service) loadLocalScheduledInstanceCache() {
 // knows about — and precisely because it is gone there, no FINALIZED update for it
 // can ever arrive. Reconciling only on receipt would leave the assignment, its
 // durable cache row, and its running workload alive across every restart.
-func (s *Service) MustApplyAssignments(items []apigen.ScheduledInstanceState, present map[uint64]struct{}, kvs map[string][]byte) []uint64 {
+func (s *Service) MustApplyAssignments(items []apigen.ScheduledInstanceState, present map[uint64]struct{}, kvs map[string][]byte, tree *projection.Stored) []uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := context.Background()
@@ -129,6 +130,11 @@ func (s *Service) MustApplyAssignments(items []apigen.ScheduledInstanceState, pr
 				return fmt.Errorf("UpsertLocalKV %s: %w", key, err)
 			}
 		}
+		if tree != nil {
+			if err := writeProjectionTree(ctx, q, tree); err != nil {
+				return fmt.Errorf("writing the projection tree: %w", err)
+			}
+		}
 		return nil
 	}); err != nil {
 		panic(fmt.Sprintf("applying assignments: %v", err))
@@ -153,7 +159,7 @@ func (s *Service) MustApplyAssignments(items []apigen.ScheduledInstanceState, pr
 }
 
 func (s *Service) MustFinalizeScheduledInstancesAbsent(present map[uint64]struct{}) []uint64 {
-	return s.MustApplyAssignments(nil, present, nil)
+	return s.MustApplyAssignments(nil, present, nil, nil)
 }
 
 // finalizeLocked removes an instance from the cache, publishing a FINALIZED

@@ -1715,7 +1715,7 @@
  * @property {Uint8Array} ulaPrefix
  * @property {ClusterNetMapNode[]} nodes
  * @property {ClusterNetMapRoute[]} routes
- * @property {number} derivedFromSeq
+ * @property {number} nodeChangedSeq
  * @property {NetPolicyRule[]} policyRules
  * @property {ClusterNetMapService[]} dnsServices
  */
@@ -1767,6 +1767,50 @@
  * @typedef {Object} ClusterNetMapRoute
  * @property {string} logicalPrefix
  * @property {number} hostingNodeId
+ */
+/**
+ * @typedef {Object} ProjectionRoute
+ * @property {number} hostingNodeId
+ * @property {number} ordinal
+ * @property {boolean} serving
+ */
+/**
+ * @typedef {Object} ProjectionPath
+ * @property {number[]} elements
+ */
+/**
+ * @typedef {Object} ProjectionScope
+ * @property {ProjectionPath[]} paths
+ */
+/**
+ * @typedef {Object} ProjectionNode
+ * @property {number} key
+ * @property {number} kind
+ * @property {Uint8Array} hash
+ * @property {Uint8Array} leaf
+ * @property {ProjectionNode[]} children
+ * @property {Uint8Array} skeleton
+ * @property {Uint8Array[]} siblings
+ */
+/**
+ * @typedef {Object} ProjectionChange
+ * @property {ProjectionPath} path
+ * @property {boolean} removed
+ * @property {ProjectionNode} node
+ */
+/**
+ * @typedef {Object} ProjectionWatermark
+ * @property {number} instanceId
+ * @property {Date} updatedAt
+ */
+/**
+ * @typedef {Object} ProjectionFrame
+ * @property {number} seq
+ * @property {Uint8Array} root
+ * @property {boolean} snapshot
+ * @property {ProjectionNode} tree
+ * @property {ProjectionChange[]} changes
+ * @property {ProjectionWatermark[]} statusWatermarks
  */
 /**
  * @typedef {Object} NetMapStatus
@@ -2251,10 +2295,8 @@
 /**
  * @typedef {Object} NodeProjection
  * @property {number} seq
- * @property {NodeInstance[]} instances
- * @property {ClusterNetMap} netMap
  * @property {AcmeState} acme
- * @property {NodeDeployments} deployments
+ * @property {ProjectionFrame} tree
  */
 /**
  * @typedef {Object} ClusterSecretsRequest
@@ -2334,6 +2376,7 @@
  * @property {Uint8Array} caCertificate
  * @property {Uint8Array} secondaryCertificate
  * @property {NodeProjection} nodeSnapshot
+ * @property {number} nodeId
  */
 /**
  * @typedef {Object} StringSetting
@@ -21973,8 +22016,8 @@ export function writeClusterNetMap(message, writer) {
             writer.ldelim();
         }
     }
-    if (message.derivedFromSeq !== undefined && message.derivedFromSeq !== null && message.derivedFromSeq !== 0) {
-        writer.uint32(tag(5, WIRE.VARINT)).int64(Math.trunc(message.derivedFromSeq));
+    if (message.nodeChangedSeq !== undefined && message.nodeChangedSeq !== null && message.nodeChangedSeq !== 0) {
+        writer.uint32(tag(5, WIRE.VARINT)).int64(Math.trunc(message.nodeChangedSeq));
     }
     if (message.policyRules && message.policyRules.length > 0) {
         for (const item of message.policyRules) {
@@ -22011,7 +22054,7 @@ export function encodeClusterNetMap(message) {
  */
 function decodeClusterNetMapMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {targetNodeId: 0, ulaPrefix: new Uint8Array(0), nodes: [], routes: [], derivedFromSeq: 0, policyRules: [], dnsServices: [] };
+    const message = {targetNodeId: 0, ulaPrefix: new Uint8Array(0), nodes: [], routes: [], nodeChangedSeq: 0, policyRules: [], dnsServices: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -22032,7 +22075,7 @@ function decodeClusterNetMapMessage(reader, length) {
                 break;
             }
             case 5: {
-                message.derivedFromSeq = readInt64(reader, "int64");
+                message.nodeChangedSeq = readInt64(reader, "int64");
                 break;
             }
             case 6: {
@@ -22673,6 +22716,545 @@ function decodeClusterNetMapRouteMessage(reader, length) {
 export function decodeClusterNetMapRoute(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeClusterNetMapRouteMessage(reader);
+}
+
+
+
+/**
+ * @param {ProjectionRoute} message
+ * @param {Writer} writer
+ */
+export function writeProjectionRoute(message, writer) {
+    if (message.hostingNodeId !== undefined && message.hostingNodeId !== null && message.hostingNodeId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.hostingNodeId));
+    }
+    if (message.ordinal !== undefined && message.ordinal !== null && message.ordinal !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).uint32(message.ordinal);
+    }
+    if (message.serving === true) {
+        writer.uint32(tag(3, WIRE.VARINT)).bool(message.serving);
+    }
+}
+
+
+/**
+ * @param {ProjectionRoute} message
+ * @returns {Uint8Array}
+ */
+export function encodeProjectionRoute(message) {
+    const writer = Writer.create();
+    writeProjectionRoute(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ProjectionRoute}
+ */
+function decodeProjectionRouteMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {hostingNodeId: 0, ordinal: 0, serving: false };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.hostingNodeId = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.ordinal = reader.uint32();
+                break;
+            }
+            case 3: {
+                message.serving = reader.bool();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ProjectionRoute}
+ */
+export function decodeProjectionRoute(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeProjectionRouteMessage(reader);
+}
+
+
+
+/**
+ * @param {ProjectionPath} message
+ * @param {Writer} writer
+ */
+export function writeProjectionPath(message, writer) {
+    if (message.elements) {
+        const packedWriter = Writer.create();
+        for (const item of message.elements) {
+            packedWriter.uint64(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+}
+
+
+/**
+ * @param {ProjectionPath} message
+ * @returns {Uint8Array}
+ */
+export function encodeProjectionPath(message) {
+    const writer = Writer.create();
+    writeProjectionPath(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ProjectionPath}
+ */
+function decodeProjectionPathMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {elements: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.elements.push(readInt64(reader, "uint64"));
+                }
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ProjectionPath}
+ */
+export function decodeProjectionPath(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeProjectionPathMessage(reader);
+}
+
+
+
+/**
+ * @param {ProjectionScope} message
+ * @param {Writer} writer
+ */
+export function writeProjectionScope(message, writer) {
+    if (message.paths && message.paths.length > 0) {
+        for (const item of message.paths) {
+            writer.uint32(tag(1, WIRE.LDELIM)).fork();
+            writeProjectionPath(item, writer);
+            writer.ldelim();
+        }
+    }
+}
+
+
+/**
+ * @param {ProjectionScope} message
+ * @returns {Uint8Array}
+ */
+export function encodeProjectionScope(message) {
+    const writer = Writer.create();
+    writeProjectionScope(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ProjectionScope}
+ */
+function decodeProjectionScopeMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {paths: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.paths.push(decodeProjectionPathMessage(reader, reader.uint32()));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ProjectionScope}
+ */
+export function decodeProjectionScope(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeProjectionScopeMessage(reader);
+}
+
+
+
+/**
+ * @param {ProjectionNode} message
+ * @param {Writer} writer
+ */
+export function writeProjectionNode(message, writer) {
+    if (message.key !== undefined && message.key !== null && message.key !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.key));
+    }
+    if (message.kind !== undefined && message.kind !== null && message.kind !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).int32(message.kind);
+    }
+    if (message.hash && message.hash.length > 0) {
+        writer.uint32(tag(3, WIRE.LDELIM)).bytes(message.hash);
+    }
+    if (message.leaf && message.leaf.length > 0) {
+        writer.uint32(tag(4, WIRE.LDELIM)).bytes(message.leaf);
+    }
+    if (message.children && message.children.length > 0) {
+        for (const item of message.children) {
+            writer.uint32(tag(5, WIRE.LDELIM)).fork();
+            writeProjectionNode(item, writer);
+            writer.ldelim();
+        }
+    }
+    if (message.skeleton && message.skeleton.length > 0) {
+        writer.uint32(tag(6, WIRE.LDELIM)).bytes(message.skeleton);
+    }
+    if (message.siblings && message.siblings.length > 0) {
+        for (const item of message.siblings) {
+            writer.uint32(tag(7, WIRE.LDELIM)).bytes(item);
+        }
+    }
+}
+
+
+/**
+ * @param {ProjectionNode} message
+ * @returns {Uint8Array}
+ */
+export function encodeProjectionNode(message) {
+    const writer = Writer.create();
+    writeProjectionNode(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ProjectionNode}
+ */
+function decodeProjectionNodeMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {key: 0, kind: 0, hash: new Uint8Array(0), leaf: new Uint8Array(0), children: [], skeleton: new Uint8Array(0), siblings: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.key = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.kind = reader.int32();
+                break;
+            }
+            case 3: {
+                message.hash = reader.bytes();
+                break;
+            }
+            case 4: {
+                message.leaf = reader.bytes();
+                break;
+            }
+            case 5: {
+                message.children.push(decodeProjectionNodeMessage(reader, reader.uint32()));
+                break;
+            }
+            case 6: {
+                message.skeleton = reader.bytes();
+                break;
+            }
+            case 7: {
+                message.siblings.push(reader.bytes());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ProjectionNode}
+ */
+export function decodeProjectionNode(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeProjectionNodeMessage(reader);
+}
+
+
+
+/**
+ * @param {ProjectionChange} message
+ * @param {Writer} writer
+ */
+export function writeProjectionChange(message, writer) {
+    if (message.path !== undefined && message.path !== null) {
+        writer.uint32(tag(1, WIRE.LDELIM)).fork();
+        writeProjectionPath(message.path, writer);
+        writer.ldelim();
+    }
+    if (message.removed === true) {
+        writer.uint32(tag(2, WIRE.VARINT)).bool(message.removed);
+    }
+    if (message.node !== undefined && message.node !== null) {
+        writer.uint32(tag(3, WIRE.LDELIM)).fork();
+        writeProjectionNode(message.node, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {ProjectionChange} message
+ * @returns {Uint8Array}
+ */
+export function encodeProjectionChange(message) {
+    const writer = Writer.create();
+    writeProjectionChange(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ProjectionChange}
+ */
+function decodeProjectionChangeMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {path: undefined, removed: false, node: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.path = decodeProjectionPathMessage(reader, reader.uint32());
+                break;
+            }
+            case 2: {
+                message.removed = reader.bool();
+                break;
+            }
+            case 3: {
+                message.node = decodeProjectionNodeMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ProjectionChange}
+ */
+export function decodeProjectionChange(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeProjectionChangeMessage(reader);
+}
+
+
+
+/**
+ * @param {ProjectionWatermark} message
+ * @param {Writer} writer
+ */
+export function writeProjectionWatermark(message, writer) {
+    if (message.instanceId !== undefined && message.instanceId !== null && message.instanceId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.instanceId));
+    }
+    if (message.updatedAt !== undefined && message.updatedAt !== null) {
+        writer.uint32(tag(2, WIRE.LDELIM)).fork();
+        writeTimestamp(message.updatedAt, writer);
+        writer.ldelim();
+    }
+}
+
+
+/**
+ * @param {ProjectionWatermark} message
+ * @returns {Uint8Array}
+ */
+export function encodeProjectionWatermark(message) {
+    const writer = Writer.create();
+    writeProjectionWatermark(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ProjectionWatermark}
+ */
+function decodeProjectionWatermarkMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {instanceId: 0, updatedAt: new Date(0) };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.instanceId = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.updatedAt = decodeTimestampMessage(reader, reader.uint32());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ProjectionWatermark}
+ */
+export function decodeProjectionWatermark(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeProjectionWatermarkMessage(reader);
+}
+
+
+
+/**
+ * @param {ProjectionFrame} message
+ * @param {Writer} writer
+ */
+export function writeProjectionFrame(message, writer) {
+    if (message.seq !== undefined && message.seq !== null && message.seq !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).int64(Math.trunc(message.seq));
+    }
+    if (message.root && message.root.length > 0) {
+        writer.uint32(tag(2, WIRE.LDELIM)).bytes(message.root);
+    }
+    if (message.snapshot === true) {
+        writer.uint32(tag(3, WIRE.VARINT)).bool(message.snapshot);
+    }
+    if (message.tree !== undefined && message.tree !== null) {
+        writer.uint32(tag(4, WIRE.LDELIM)).fork();
+        writeProjectionNode(message.tree, writer);
+        writer.ldelim();
+    }
+    if (message.changes && message.changes.length > 0) {
+        for (const item of message.changes) {
+            writer.uint32(tag(5, WIRE.LDELIM)).fork();
+            writeProjectionChange(item, writer);
+            writer.ldelim();
+        }
+    }
+    if (message.statusWatermarks && message.statusWatermarks.length > 0) {
+        for (const item of message.statusWatermarks) {
+            writer.uint32(tag(6, WIRE.LDELIM)).fork();
+            writeProjectionWatermark(item, writer);
+            writer.ldelim();
+        }
+    }
+}
+
+
+/**
+ * @param {ProjectionFrame} message
+ * @returns {Uint8Array}
+ */
+export function encodeProjectionFrame(message) {
+    const writer = Writer.create();
+    writeProjectionFrame(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ProjectionFrame}
+ */
+function decodeProjectionFrameMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {seq: 0, root: new Uint8Array(0), snapshot: false, tree: undefined, changes: [], statusWatermarks: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.seq = readInt64(reader, "int64");
+                break;
+            }
+            case 2: {
+                message.root = reader.bytes();
+                break;
+            }
+            case 3: {
+                message.snapshot = reader.bool();
+                break;
+            }
+            case 4: {
+                message.tree = decodeProjectionNodeMessage(reader, reader.uint32());
+                break;
+            }
+            case 5: {
+                message.changes.push(decodeProjectionChangeMessage(reader, reader.uint32()));
+                break;
+            }
+            case 6: {
+                message.statusWatermarks.push(decodeProjectionWatermarkMessage(reader, reader.uint32()));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ProjectionFrame}
+ */
+export function decodeProjectionFrame(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeProjectionFrameMessage(reader);
 }
 
 
@@ -28400,26 +28982,14 @@ export function writeNodeProjection(message, writer) {
     if (message.seq !== undefined && message.seq !== null && message.seq !== 0) {
         writer.uint32(tag(1, WIRE.VARINT)).int64(Math.trunc(message.seq));
     }
-    if (message.instances && message.instances.length > 0) {
-        for (const item of message.instances) {
-            writer.uint32(tag(2, WIRE.LDELIM)).fork();
-            writeNodeInstance(item, writer);
-            writer.ldelim();
-        }
-    }
-    if (message.netMap !== undefined && message.netMap !== null) {
-        writer.uint32(tag(3, WIRE.LDELIM)).fork();
-        writeClusterNetMap(message.netMap, writer);
-        writer.ldelim();
-    }
     if (message.acme !== undefined && message.acme !== null) {
         writer.uint32(tag(4, WIRE.LDELIM)).fork();
         writeAcmeState(message.acme, writer);
         writer.ldelim();
     }
-    if (message.deployments !== undefined && message.deployments !== null) {
-        writer.uint32(tag(5, WIRE.LDELIM)).fork();
-        writeNodeDeployments(message.deployments, writer);
+    if (message.tree !== undefined && message.tree !== null) {
+        writer.uint32(tag(6, WIRE.LDELIM)).fork();
+        writeProjectionFrame(message.tree, writer);
         writer.ldelim();
     }
 }
@@ -28443,7 +29013,7 @@ export function encodeNodeProjection(message) {
  */
 function decodeNodeProjectionMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {seq: 0, instances: [], netMap: undefined, acme: undefined, deployments: undefined };
+    const message = {seq: 0, acme: undefined, tree: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -28451,20 +29021,12 @@ function decodeNodeProjectionMessage(reader, length) {
                 message.seq = readInt64(reader, "int64");
                 break;
             }
-            case 2: {
-                message.instances.push(decodeNodeInstanceMessage(reader, reader.uint32()));
-                break;
-            }
-            case 3: {
-                message.netMap = decodeClusterNetMapMessage(reader, reader.uint32());
-                break;
-            }
             case 4: {
                 message.acme = decodeAcmeStateMessage(reader, reader.uint32());
                 break;
             }
-            case 5: {
-                message.deployments = decodeNodeDeploymentsMessage(reader, reader.uint32());
+            case 6: {
+                message.tree = decodeProjectionFrameMessage(reader, reader.uint32());
                 break;
             }
             default:
@@ -29429,6 +29991,9 @@ export function writeEnrollmentAccepted(message, writer) {
         writeNodeProjection(message.nodeSnapshot, writer);
         writer.ldelim();
     }
+    if (message.nodeId !== undefined && message.nodeId !== null && message.nodeId !== 0) {
+        writer.uint32(tag(10, WIRE.VARINT)).uint64(Math.trunc(message.nodeId));
+    }
 }
 
 
@@ -29450,7 +30015,7 @@ export function encodeEnrollmentAccepted(message) {
  */
 function decodeEnrollmentAcceptedMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {id: 0, nodeName: "", caCertificate: new Uint8Array(0), secondaryCertificate: new Uint8Array(0), nodeSnapshot: undefined };
+    const message = {id: 0, nodeName: "", caCertificate: new Uint8Array(0), secondaryCertificate: new Uint8Array(0), nodeSnapshot: undefined, nodeId: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -29472,6 +30037,10 @@ function decodeEnrollmentAcceptedMessage(reader, length) {
             }
             case 9: {
                 message.nodeSnapshot = decodeNodeProjectionMessage(reader, reader.uint32());
+                break;
+            }
+            case 10: {
+                message.nodeId = readInt64(reader, "uint64");
                 break;
             }
             default:

@@ -19,6 +19,9 @@ func (s *Service) RegisterUpdateTrigger(trigger UpdateTrigger) {
 	s.updateTriggers = append(s.updateTriggers, trigger)
 }
 
+// Commit runs one write. A mutate that returns an error must not have called
+// q.Apply: the tables roll back and the projection tree does not. An error
+// after mutate returned, from a trigger or from storage, stops the process.
 func (s *Service) Commit(ctx context.Context, preLockValidate func(*pq.Queries) error, mutate Mutate) error {
 	if preLockValidate != nil {
 		if err := preLockValidate(s.q); err != nil {
@@ -28,7 +31,9 @@ func (s *Service) Commit(ctx context.Context, preLockValidate func(*pq.Queries) 
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
 	var update *WriteUpdate
+	mutated := false
 	err := s.q.Tx(ctx, func(q *pq.Queries) error {
+		q.OnApply(s.foldApplied)
 		previous, err := q.GetGlobalSeq(ctx)
 		if err != nil {
 			return err
@@ -38,6 +43,7 @@ func (s *Service) Commit(ctx context.Context, preLockValidate func(*pq.Queries) 
 		if err := mutate(q, update); err != nil {
 			return err
 		}
+		mutated = true
 		for _, trigger := range s.updateTriggers {
 			if err := trigger(ctx, q, update); err != nil {
 				return err
@@ -53,6 +59,9 @@ func (s *Service) Commit(ctx context.Context, preLockValidate func(*pq.Queries) 
 		return q.SetGlobalSeq(ctx, seq)
 	})
 	if err != nil {
+		if mutated {
+			s.fatal(ctx, err)
+		}
 		return err
 	}
 	if update != nil {

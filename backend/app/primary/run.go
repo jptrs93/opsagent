@@ -89,7 +89,7 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	// The publisher is created before the runtime starts: the scheduler waits on
 	// its applied-sequence barrier before retiring a drained placement, so it
 	// cannot be started without one.
-	projection, err := nodepublisher.New(primaryRuntime.store, primaryRuntime.configService.NetworkPrefix(), primaryRuntime.acmeHolder)
+	projection, err := nodepublisher.New(primaryRuntime.store, primaryRuntime.acmeHolder)
 	if err != nil {
 		return fmt.Errorf("creating node publisher: %w", err)
 	}

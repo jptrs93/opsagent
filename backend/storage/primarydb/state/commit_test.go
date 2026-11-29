@@ -22,9 +22,10 @@ func TestCommitRollbackPreservesIDsAndPublishesWriterUpdate(t *testing.T) {
 	before := erru.Must(s.q.GetGlobalSeq(ctx))
 	sub, unsub := s.SubscribeUpdates()
 	defer unsub()
-	stop := errors.New("abort after writes")
+	stop := errors.New("abort after allocating an id")
 	var firstID uint64
 	var returned *WriteUpdate
+	reject := true
 	write := func(q *pq.Queries, u *WriteUpdate) error {
 		id, err := q.NextDeploymentID(ctx)
 		if err != nil {
@@ -37,15 +38,14 @@ func TestCommitRollbackPreservesIDsAndPublishesWriterUpdate(t *testing.T) {
 		} else if id != firstID {
 			t.Fatal("rollback consumed identity")
 		}
+		if reject {
+			return stop
+		}
 		returned = u
 		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	}
-	err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
-		if err := write(q, u); err != nil {
-			return err
-		}
-		return stop
-	})
+	err := s.Commit(ctx, nil, write)
+	reject = false
 	if !errors.Is(err, stop) || erru.Must(s.q.GetGlobalSeq(ctx)) != before {
 		t.Fatalf("rollback = %v", err)
 	}

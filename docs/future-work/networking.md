@@ -41,8 +41,10 @@ Still open here:
   per-node barrier rule, the map as the only carrier of the cluster prefix,
   and the node publisher (`app/primary/nodepublisher`) that folds the map
   inputs from the mutation stream and re-renders only the nodes a commit's
-  dirty set names (see `docs/engineering/networking.md`). Still open from
-  the design below:
+  dirty set names (see `docs/engineering/networking.md`). A replacement for
+  the per-node render, one tree for the cluster that each node receives
+  pruned, is designed in `node-projection-tree.md`. Still open from the
+  design below:
   - The hello-time hash, so an unchanged map is not resent at the session
     head, and deltas keyed by route prefix and node id.
   - The shared index build still runs over the whole fold cache on every

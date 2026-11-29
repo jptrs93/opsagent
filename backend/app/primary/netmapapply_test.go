@@ -43,7 +43,7 @@ func targetedNetMap(prefix network.Prefix, nodeID uint64, seq int64) *apigen.Clu
 		TargetNodeID:   nodeID,
 		UlaPrefix:      prefix.Bytes(),
 		Nodes:          []apigen.ClusterNetMapNode{{NodeID: nodeID, UnderlayAddress: "192.0.2.1", WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=", WgListenPort: 51833}},
-		DerivedFromSeq: seq,
+		NodeChangedSeq: seq,
 	}
 }
 

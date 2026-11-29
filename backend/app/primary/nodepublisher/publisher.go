@@ -1,16 +1,13 @@
-// Package nodepublisher owns the per-node projection a secondary consumes: the
-// scheduled instances assigned to the node, its cluster network map and its
-// ACME subset. It folds every commit into an in-memory cache inside the write
-// lock and hands each connected session one NodeProjection per commit that touches
-// its node. Only the stamp of each node's newest map is persisted.
+// Package nodepublisher sends each node its projection: its pruned
+// projection tree and its ACME subset. The projection tree lives in the state
+// package and is edited by the mutations of a commit. After a commit the
+// publisher takes the dirty set, and hands every connected session of a node
+// the commit reached one NodeProjection.
 package nodepublisher
 
 import (
 	"bytes"
-	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -19,8 +16,7 @@ import (
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/acmestate"
-	"github.com/jptrs93/opsagent/backend/lib/network"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
@@ -33,12 +29,6 @@ type subscriber struct {
 	ch     chan *apigen.NodeProjection
 }
 
-type nodeMap struct {
-	current *apigen.ClusterNetMap
-	content []byte
-	hash    string
-}
-
 type acmeEntry struct {
 	state apigen.AcmeState
 	hash  string
@@ -49,23 +39,20 @@ type seqWaiter struct {
 	ch  chan struct{}
 }
 
+// Publisher takes the store's write lock before its own. Every method that
+// reads the tree outside a commit goes through store.View.
 type Publisher struct {
 	store      *state.Service
-	prefix     network.Prefix
 	acmeHolder *acmestate.Holder
 
-	mu          sync.Mutex
-	cache       *cache
-	rc          *renderContext
-	plan        ingressPlan
-	maps        map[uint64]*nodeMap
-	persisted   map[uint64]pq.NodeNetmap
-	appliedSeq  int64
-	waiters     []seqWaiter
-	subscribers map[*subscriber]struct{}
-	watchers    []nodeWatcher
-	closed      bool
-	unsubscribe func()
+	mu                  sync.Mutex
+	nodeRouteChangedSeq map[uint64]int64
+	appliedSeq          int64
+	waiters             []seqWaiter
+	subscribers         map[*subscriber]struct{}
+	watchers            []*nodeWatcher
+	closed              bool
+	unsubscribe         func()
 
 	acme       *apigen.AcmeState
 	acmeByNode map[uint64]*acmeEntry
@@ -81,33 +68,22 @@ type Publisher struct {
 }
 
 type outputs struct {
-	seq         int64
-	rows        map[uint64][]apigen.NodeInstance
-	maps        map[uint64]*apigen.ClusterNetMap
-	acme        map[uint64]*apigen.AcmeState
-	deployments map[uint64]*apigen.NodeDeployments
+	seq    int64
+	acme   map[uint64]*apigen.AcmeState
+	frames map[uint64]*apigen.ProjectionFrame
 }
 
-func New(store *state.Service, prefix network.Prefix, acme *acmestate.Holder) (*Publisher, error) {
-	rows, err := store.Queries().ListNodeNetmaps(context.Background())
-	if err != nil {
-		return nil, fmt.Errorf("loading network map stamps: %w", err)
-	}
+func New(store *state.Service, acme *acmestate.Holder) (*Publisher, error) {
 	p := &Publisher{
-		store:           store,
-		prefix:          prefix,
-		acmeHolder:      acme,
-		maps:            make(map[uint64]*nodeMap),
-		persisted:       make(map[uint64]pq.NodeNetmap, len(rows)),
-		subscribers:     make(map[*subscriber]struct{}),
-		acmeByNode:      make(map[uint64]*acmeEntry),
-		diagnostics:     &apigen.IngressDiagnosticList{Items: []apigen.IngressDiagnostic{}},
-		diagnosticsSubs: make(map[chan *apigen.IngressDiagnosticList]struct{}),
-		applied:         make(map[uint64]int64),
-		ackUpdates:      make(chan struct{}, 1),
-	}
-	for _, row := range rows {
-		p.persisted[row.NodeID] = row
+		store:               store,
+		acmeHolder:          acme,
+		nodeRouteChangedSeq: make(map[uint64]int64),
+		subscribers:         make(map[*subscriber]struct{}),
+		acmeByNode:          make(map[uint64]*acmeEntry),
+		diagnostics:         &apigen.IngressDiagnosticList{Items: []apigen.IngressDiagnostic{}},
+		diagnosticsSubs:     make(map[chan *apigen.IngressDiagnosticList]struct{}),
+		applied:             make(map[uint64]int64),
+		ackUpdates:          make(chan struct{}, 1),
 	}
 	p.acme = acme.Get()
 	if err := p.seed(); err != nil {
@@ -116,9 +92,8 @@ func New(store *state.Service, prefix network.Prefix, acme *acmestate.Holder) (*
 	return p, nil
 }
 
-// seed reads the tables under the write lock and registers the commit
-// handler behind that read, so the first handled commit is the first one
-// after the snapshot.
+// seed reads the tree under the write lock and registers the commit handler
+// behind that read, so the first handled commit is the first one after it.
 func (p *Publisher) seed() error {
 	var seedErr error
 	_, _, unsubscribe := state.Subscribe(p.store, func() struct{} {
@@ -141,34 +116,25 @@ func (p *Publisher) seed() error {
 }
 
 func (p *Publisher) seedLocked() error {
-	c, seq, err := seedCache(context.Background(), p.store.Queries())
+	seq, err := p.store.Queries().GetGlobalSeq(context.Background())
 	if err != nil {
 		return fmt.Errorf("seeding node projection: %w", err)
 	}
-	p.cache, p.rc, p.maps = c, nil, make(map[uint64]*nodeMap)
-	p.acmeByNode = make(map[uint64]*acmeEntry)
-	inputs := c.inputs()
-	p.plan = renderIngressPlan(inputs)
+	fold := p.store.Projection()
+	fold.Take()
 	p.appliedSeq = seq
-	p.renderLocked(inputs, nil)
+	p.nodeRouteChangedSeq = make(map[uint64]int64)
+	p.acmeByNode = make(map[uint64]*acmeEntry)
+	for _, nodeID := range fold.Members() {
+		p.nodeRouteChangedSeq[nodeID] = seq
+	}
+	p.publishDiagnosticsLocked(fold.Diagnostics())
 	p.refreshAcmeLocked(nil)
 	p.wakeWaitersLocked()
 	return nil
 }
 
-func (p *Publisher) renderLocked(inputs renderInputs, dirty *dirtySet) map[uint64]*apigen.ClusterNetMap {
-	rc := prepareRender(p.prefix, inputs, p.plan)
-	p.rc = rc
-	p.publishDiagnosticsLocked(rc.diagnostics)
-	var targets []uint64
-	for _, nodeID := range rc.nodeIDs {
-		if dirty == nil || dirty.has(nodeID) {
-			targets = append(targets, nodeID)
-		}
-	}
-	return p.renderNodesLocked(p.appliedSeq, targets)
-}
-
+// handle runs inside the store's write lock, after the commit.
 func (p *Publisher) handle(u state.WriteUpdate) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -179,142 +145,54 @@ func (p *Publisher) handle(u state.WriteUpdate) {
 	p.wakeWaitersLocked()
 }
 
-var mutationOrder = map[apigen.CoreEntityType]int{
-	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:                1,
-	apigen.CoreEntityType_CORE_ENTITY_NODE:                      2,
-	apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:            3,
-	apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:        4,
-	apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS: 5,
-}
-
 func (p *Publisher) applyLocked(u *state.WriteUpdate) outputs {
-	out := outputs{seq: u.Seq, rows: make(map[uint64][]apigen.NodeInstance)}
-	var ordered []*apigen.CoreMutation
-	for i := range u.Mutations {
-		if _, ok := mutationOrder[u.Mutations[i].Type()]; ok {
-			ordered = append(ordered, &u.Mutations[i])
-		}
-	}
+	fold := p.store.Projection()
+	changes := fold.Take()
 	p.appliedSeq = u.Seq
-	if len(ordered) == 0 {
+	out := outputs{seq: u.Seq, frames: make(map[uint64]*apigen.ProjectionFrame)}
+	if len(changes.Nodes) == 0 {
 		return out
 	}
-	slices.SortStableFunc(ordered, func(a, b *apigen.CoreMutation) int {
-		return cmp.Compare(mutationOrder[a.Type()], mutationOrder[b.Type()])
-	})
-
-	dirty := newDirtySet()
-	touched := make(map[uint64]struct{})
-	placements := make(map[uint64]struct{})
-	inputsTouched, planDirty := false, false
-	for _, m := range ordered {
-		switch m.Type() {
-		case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
-			prev, next := p.cache.applyDeployment(m)
-			inputsTouched = true
-			p.dirtyDeployment(dirty, prev, next, &planDirty)
-			placementChange(placements, prev, next)
-		case apigen.CoreEntityType_CORE_ENTITY_NODE:
-			prev, next := p.cache.applyNode(m)
-			if prev == nil && next == nil {
-				continue
-			}
-			inputsTouched = true
-			p.dirtyNode(dirty, prev, next, &planDirty)
-		case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
-			prev, next := p.cache.applyPolicy(m)
-			inputsTouched = true
-			p.dirtyPolicy(dirty, prev, next)
-		case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:
-			row, prev := p.cache.applyInstance(m)
-			inputsTouched = true
-			out.rows[row.Instance.NodeID] = append(out.rows[row.Instance.NodeID], p.cache.nodeInstance(row))
-			touched[row.Instance.NodeID] = struct{}{}
-			p.dirtyInstance(dirty, prev, row)
-		case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS:
-			p.cache.applyStatus(m)
+	var members []uint64
+	for _, nodeID := range changes.Nodes {
+		if !fold.IsMember(nodeID) {
+			delete(p.nodeRouteChangedSeq, nodeID)
+			delete(p.acmeByNode, nodeID)
+			continue
 		}
-	}
-	if !inputsTouched {
-		return out
-	}
-	out.deployments = p.liveDeploymentsLocked(placements)
-	inputs := p.cache.inputs()
-	if planDirty {
-		next := renderIngressPlan(inputs)
-		p.dirtyPlan(dirty, p.plan, next)
-		p.plan = next
-	}
-	out.maps = p.renderLocked(inputs, dirty)
-	var acmeNodes []uint64
-	if !dirty.all {
-		for nodeID := range dirty.nodes {
-			touched[nodeID] = struct{}{}
+		members = append(members, nodeID)
+		delta := changes.Deltas[nodeID]
+		if delta == nil {
+			continue
 		}
-		for nodeID := range touched {
-			acmeNodes = append(acmeNodes, nodeID)
+		if _, known := p.nodeRouteChangedSeq[nodeID]; !known || projection.NodeRouteChanged(delta) {
+			p.nodeRouteChangedSeq[nodeID] = u.Seq
 		}
+		if delta.Snapshot {
+			out.frames[nodeID] = p.snapshotFrame(fold, nodeID, u.Seq)
+			continue
+		}
+		frame, err := projection.Update(fold.Tree(), fold.Scope(nodeID), u.Seq, delta.Changes)
+		if err != nil {
+			panic(fmt.Sprintf("pruning the projection tree for node %d: %v", nodeID, err))
+		}
+		out.frames[nodeID] = frame
 	}
-	out.acme = p.refreshAcmeLocked(acmeNodes)
+	p.publishDiagnosticsLocked(fold.Diagnostics())
+	if len(members) > 0 {
+		out.acme = p.refreshAcmeLocked(members)
+	}
+	notifyAck(p.ackUpdates)
 	return out
 }
 
-func (p *Publisher) renderNodesLocked(seq int64, targets []uint64) map[uint64]*apigen.ClusterNetMap {
-	changed := make(map[uint64]*apigen.ClusterNetMap)
-	var upserts []pq.NodeNetmap
-	var deletes []uint64
-	for _, nodeID := range targets {
-		next := p.rc.renderNode(nodeID)
-		content := canonicalContent(next)
-		existing := p.maps[nodeID]
-		if existing != nil && bytes.Equal(existing.content, content) {
-			continue
-		}
-		sum := sha256.Sum256(content)
-		hash := hex.EncodeToString(sum[:])
-		next.DerivedFromSeq = seq
-		if existing == nil {
-			if row, ok := p.persisted[nodeID]; ok && row.ContentHash == hash {
-				next.DerivedFromSeq = row.DerivedSeq
-			}
-		}
-		delete(p.persisted, nodeID)
-		p.maps[nodeID] = &nodeMap{current: next, content: content, hash: hash}
-		changed[nodeID] = next
-		upserts = append(upserts, pq.NodeNetmap{NodeID: nodeID, DerivedSeq: next.DerivedFromSeq, ContentHash: hash})
+func (p *Publisher) snapshotFrame(fold *projection.Fold, nodeID uint64, seq int64) *apigen.ProjectionFrame {
+	frame, err := projection.Snapshot(fold.Tree(), fold.Scope(nodeID), seq)
+	if err != nil {
+		panic(fmt.Sprintf("pruning the projection tree for node %d: %v", nodeID, err))
 	}
-	for nodeID := range p.maps {
-		if _, ok := p.rc.nodes[nodeID]; !ok {
-			delete(p.maps, nodeID)
-			deletes = append(deletes, nodeID)
-		}
-	}
-	for nodeID := range p.persisted {
-		if _, ok := p.rc.nodes[nodeID]; !ok {
-			delete(p.persisted, nodeID)
-			deletes = append(deletes, nodeID)
-		}
-	}
-	slices.SortFunc(upserts, func(a, b pq.NodeNetmap) int { return cmp.Compare(a.NodeID, b.NodeID) })
-	slices.Sort(deletes)
-	p.persistStamps(upserts, deletes)
-	notifyAck(p.ackUpdates)
-	return changed
-}
-
-func (p *Publisher) persistStamps(upserts []pq.NodeNetmap, deletes []uint64) {
-	ctx := context.Background()
-	q := p.store.Queries()
-	for _, row := range upserts {
-		if err := q.UpsertNodeNetmap(ctx, row); err != nil {
-			slog.ErrorContext(ctx, "persisting network map stamp failed", "err", err, "node_id", row.NodeID)
-		}
-	}
-	for _, nodeID := range deletes {
-		if err := q.DeleteNodeNetmap(ctx, nodeID); err != nil {
-			slog.ErrorContext(ctx, "deleting network map stamp failed", "err", err, "node_id", nodeID)
-		}
-	}
+	frame.StatusWatermarks = fold.Watermarks(nodeID)
+	return frame
 }
 
 func (p *Publisher) enqueueLocked(out outputs) {
@@ -328,8 +206,8 @@ func (p *Publisher) enqueueLocked(out outputs) {
 		return update
 	}
 	for _, w := range p.watchers {
-		if update := updateOf(w.nodeID); update != nil {
-			w.fn(update)
+		if frame := out.frames[w.nodeID]; frame != nil {
+			w.apply(frame)
 		}
 	}
 	for sub := range p.subscribers {
@@ -348,44 +226,60 @@ func (p *Publisher) enqueueLocked(out outputs) {
 }
 
 func (p *Publisher) updateFor(out outputs, nodeID uint64) *apigen.NodeProjection {
-	update := &apigen.NodeProjection{Seq: out.seq, Instances: out.rows[nodeID]}
-	if m := out.maps[nodeID]; m != nil {
-		update.NetMap = apigen.Some(*m)
-	}
+	update := &apigen.NodeProjection{Seq: out.seq}
 	if a := out.acme[nodeID]; a != nil {
 		update.Acme = apigen.Some(*a)
 	}
-	if d := out.deployments[nodeID]; d != nil {
-		update.Deployments = apigen.Some(*d)
+	if f := out.frames[nodeID]; f != nil {
+		update.Tree = apigen.Some(*f)
 	}
-	if len(update.Instances) == 0 && !update.NetMap.Present && !update.Acme.Present && !update.Deployments.Present {
+	if !update.Acme.Present && !update.Tree.Present {
 		return nil
 	}
 	return update
 }
 
 func (p *Publisher) snapshotLocked(nodeID uint64) (apigen.NodeProjection, error) {
-	if _, member := p.cache.nodes[nodeID]; !member {
+	fold := p.store.Projection()
+	if !fold.IsMember(nodeID) {
 		return apigen.NodeProjection{}, fmt.Errorf("node %d is not a cluster member", nodeID)
 	}
-	return apigen.NodeProjection{Seq: p.appliedSeq, Instances: p.cache.instancesOn(nodeID), NetMap: apigen.Some(*p.maps[nodeID].current), Acme: apigen.Some(p.acmeByNode[nodeID].state), Deployments: apigen.Some(p.cache.liveDeploymentsOn(nodeID))}, nil
+	return apigen.NodeProjection{
+		Seq:  p.appliedSeq,
+		Acme: apigen.Some(p.acmeByNode[nodeID].state),
+		Tree: apigen.Some(*p.snapshotFrame(fold, nodeID, p.appliedSeq)),
+	}, nil
+}
+
+// view runs read under the store's write lock and then the publisher's.
+func (p *Publisher) view(read func()) {
+	p.store.View(func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		read()
+	})
 }
 
 // Subscribe returns the node's projection at the applied seq and a queue of
-// the updates after it. The queue closes when it overflows; the subscriber
-// then subscribes again for a fresh snapshot.
+// every update after it, with no gap. The queue closes when it overflows; the
+// subscriber then subscribes again for a fresh snapshot.
 func (p *Publisher) Subscribe(nodeID uint64) (apigen.NodeProjection, <-chan *apigen.NodeProjection, func(), error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	snapshot, err := p.snapshotLocked(nodeID)
+	var snapshot apigen.NodeProjection
+	var sub *subscriber
+	var err error
+	p.view(func() {
+		if snapshot, err = p.snapshotLocked(nodeID); err != nil {
+			return
+		}
+		sub = &subscriber{nodeID: nodeID, ch: make(chan *apigen.NodeProjection, queueSize)}
+		if p.closed {
+			close(sub.ch)
+		} else {
+			p.subscribers[sub] = struct{}{}
+		}
+	})
 	if err != nil {
 		return apigen.NodeProjection{}, nil, func() {}, err
-	}
-	sub := &subscriber{nodeID: nodeID, ch: make(chan *apigen.NodeProjection, queueSize)}
-	if p.closed {
-		close(sub.ch)
-	} else {
-		p.subscribers[sub] = struct{}{}
 	}
 	var once sync.Once
 	return snapshot, sub.ch, func() {
@@ -400,10 +294,9 @@ func (p *Publisher) Subscribe(nodeID uint64) (apigen.NodeProjection, <-chan *api
 	}, nil
 }
 
-func (p *Publisher) SnapshotForNode(nodeID uint64) (apigen.NodeProjection, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.snapshotLocked(nodeID)
+func (p *Publisher) SnapshotForNode(nodeID uint64) (snapshot apigen.NodeProjection, err error) {
+	p.view(func() { snapshot, err = p.snapshotLocked(nodeID) })
+	return snapshot, err
 }
 
 func (p *Publisher) AppliedSeq() int64 {
@@ -459,14 +352,15 @@ func (p *Publisher) Run(ctx context.Context) {
 
 func (p *Publisher) Close() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return
 	}
 	p.closed = true
 	p.mu.Unlock()
 	p.unsubscribe()
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	for sub := range p.subscribers {
 		close(sub.ch)
 	}
@@ -522,7 +416,19 @@ func publishLatest[T any](ch chan T, next T) {
 func (p *Publisher) SnapshotAndSubscribeMap(nodeID uint64) (*apigen.ClusterNetMap, <-chan *apigen.ClusterNetMap, func()) {
 	out := make(chan *apigen.ClusterNetMap, 1)
 	ctx, cancel := context.WithCancel(context.Background())
+	follow := func(follower *projection.Follower, update *apigen.NodeProjection) *apigen.ClusterNetMap {
+		if !update.Tree.Present {
+			return nil
+		}
+		derived, err := follower.Apply(&update.Tree.Value)
+		if err != nil {
+			panic(fmt.Sprintf("following the projection of node %d: %v", nodeID, err))
+		}
+		return derived.Map
+	}
 	snapshot, updates, unsubscribe := p.subscribeMember(nodeID)
+	follower := projection.NewFollower(nodeID)
+	initial := follow(follower, &snapshot)
 	go func() {
 		defer func() { unsubscribe() }()
 		for {
@@ -536,19 +442,17 @@ func (p *Publisher) SnapshotAndSubscribeMap(nodeID uint64) (*apigen.ClusterNetMa
 					}
 					var next apigen.NodeProjection
 					next, updates, unsubscribe = p.subscribeMember(nodeID)
-					m := next.NetMap.Value
-					publishLatest(out, &m)
+					follower = projection.NewFollower(nodeID)
+					publishLatest(out, follow(follower, &next))
 					continue
 				}
-				if update.NetMap.Present {
-					m := update.NetMap.Value
-					publishLatest(out, &m)
+				if m := follow(follower, update); m != nil {
+					publishLatest(out, m)
 				}
 			}
 		}
 	}()
-	initial := snapshot.NetMap.Value
-	return &initial, out, cancel
+	return initial, out, cancel
 }
 
 func (p *Publisher) subscribeMember(nodeID uint64) (apigen.NodeProjection, <-chan *apigen.NodeProjection, func()) {

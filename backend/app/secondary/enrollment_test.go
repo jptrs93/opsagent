@@ -18,6 +18,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
@@ -76,16 +77,28 @@ func TestEnrollReturnsWhenContextCanceled(t *testing.T) {
 }
 
 func TestCacheEnrollmentBootstrapStateRejectsInvalidNetworkMap(t *testing.T) {
-	accepted := enrollmentAcceptedWithBootstrap(t, "secondary-1")
-	accepted.NodeSnapshot.NetMap = apigen.Some(apigen.ClusterNetMap{})
+	accepted, _ := enrollmentAcceptedWithBootstrap(t, "secondary-1", func(f *treeFixture) {
+		f.self.WgPublicKey = "not a key"
+		f.setSelf()
+	})
 	if err := cacheEnrollmentBootstrapState(context.Background(), EnrollmentConfig{DataDir: t.TempDir()}, accepted); err == nil {
-		t.Fatal("cacheEnrollmentBootstrapState succeeded with an empty network map")
+		t.Fatal("cacheEnrollmentBootstrapState succeeded with a map it cannot accept")
+	}
+	accepted, _ = enrollmentAcceptedWithBootstrap(t, "secondary-1", nil)
+	accepted.NodeID = 0
+	if err := cacheEnrollmentBootstrapState(context.Background(), EnrollmentConfig{DataDir: t.TempDir()}, accepted); err == nil {
+		t.Fatal("cacheEnrollmentBootstrapState succeeded without a node id")
+	}
+	accepted, _ = enrollmentAcceptedWithBootstrap(t, "secondary-1", nil)
+	accepted.NodeSnapshot.Tree.Value.Root[0] ^= 1
+	if err := cacheEnrollmentBootstrapState(context.Background(), EnrollmentConfig{DataDir: t.TempDir()}, accepted); err == nil {
+		t.Fatal("cacheEnrollmentBootstrapState succeeded with a tree that does not hash to its root")
 	}
 }
 
 func TestMustLoadRuntimeConfigLoadsCachedBootstrapState(t *testing.T) {
 	dataDir := t.TempDir()
-	accepted := enrollmentAcceptedWithBootstrap(t, "secondary-1")
+	accepted, wantPrefix := enrollmentAcceptedWithBootstrap(t, "secondary-1", nil)
 
 	if err := cacheEnrollmentBootstrapState(context.Background(), EnrollmentConfig{DataDir: dataDir}, accepted); err != nil {
 		t.Fatalf("cacheEnrollmentBootstrapState: %v", err)
@@ -99,10 +112,6 @@ func TestMustLoadRuntimeConfigLoadsCachedBootstrapState(t *testing.T) {
 		PrimaryClusterAddr: "primary:9443",
 	}, caPath, certPath, keyPath)
 
-	wantPrefix, err := network.ParsePrefix(accepted.NodeSnapshot.NetMap.Value.UlaPrefix)
-	if err != nil {
-		t.Fatalf("ParsePrefix: %v", err)
-	}
 	if cfg.TLS == nil || cfg.NodeIdentifier != "secondary-1" || cfg.NodeID != 2 || cfg.ClusterPrefix != wantPrefix || cfg.NetDeploymentID != 11 {
 		t.Fatalf("runtime config = %+v", cfg)
 	}
@@ -110,8 +119,7 @@ func TestMustLoadRuntimeConfigLoadsCachedBootstrapState(t *testing.T) {
 
 func TestCacheEnrollmentBootstrapStatePersistsNetworkMap(t *testing.T) {
 	dataDir := t.TempDir()
-	accepted := enrollmentAcceptedWithBootstrap(t, "secondary-1")
-	accepted.NodeSnapshot.NetMap.Value.DerivedFromSeq = 1
+	accepted, _ := enrollmentAcceptedWithBootstrap(t, "secondary-1", nil)
 	if err := cacheEnrollmentBootstrapState(context.Background(), EnrollmentConfig{DataDir: dataDir}, accepted); err != nil {
 		t.Fatal(err)
 	}
@@ -121,9 +129,18 @@ func TestCacheEnrollmentBootstrapStatePersistsNetworkMap(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("cached map: ok=%v err=%v", ok, err)
 	}
-	if cached.DerivedFromSeq != 1 || cached.TargetNodeID != 2 {
+	if cached.NodeChangedSeq != accepted.NodeSnapshot.Seq || cached.TargetNodeID != 2 {
 		t.Fatalf("cached map = %+v", cached)
 	}
+	stored, ok, err := store.StoredProjectionTree(2)
+	if err != nil || !ok || stored.Seq != accepted.NodeSnapshot.Seq || !bytes.Equal(rootOf(stored), accepted.NodeSnapshot.Tree.Value.Root) {
+		t.Fatalf("stored tree: ok=%v err=%v", ok, err)
+	}
+}
+
+func rootOf(received *projection.Received) []byte {
+	root := received.Tree.Root()
+	return root[:]
 }
 
 func TestMustLoadRuntimeConfigRequiresCachedBootstrapState(t *testing.T) {
@@ -137,47 +154,35 @@ func TestMustLoadRuntimeConfigRequiresCachedBootstrapState(t *testing.T) {
 	MustLoadRuntimeConfig(context.Background(), ainit.StaticConfiguration{DataDir: dataDir}, caPath, certPath, keyPath)
 }
 
-func enrollmentAcceptedWithBootstrap(t *testing.T, machine string) *apigen.EnrollmentAccepted {
+func enrollmentAcceptedWithBootstrap(t *testing.T, machine string, mutate func(*treeFixture)) (*apigen.EnrollmentAccepted, network.Prefix) {
 	t.Helper()
+	const nodeID uint64 = 2
 	prefix := network.GeneratePrefix()
-	return &apigen.EnrollmentAccepted{
-		ID:       1,
-		NodeName: machine,
-		NodeSnapshot: apigen.NodeProjection{
-			Seq: 3,
-			NetMap: apigen.Some(apigen.ClusterNetMap{
-				DerivedFromSeq: 3,
-				TargetNodeID:   2,
-				UlaPrefix:      prefix.Bytes(),
-				Nodes: []apigen.ClusterNetMapNode{
-					{NodeID: 2, UnderlayAddress: "192.0.2.2", WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=", WgListenPort: 51833},
-				},
-			}),
-			Instances: []apigen.NodeInstance{{
-				Instance: apigen.ScheduledInstance{
-					ID:         1,
-					NodeID:     2,
-					Deployment: apigen.DeploymentRef{DeploymentID: 10, Version: 1},
-					State:      apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
-				},
-				Config: apigen.DeploymentRecord{
-					Deployment: apigen.Deployment{ID: 10, Scheduling: apigen.DedicatedScheduling(true, 2), Spec: *internaldeploy.SelfSpec(), SpaceID: internaldeploy.SpaceID, Name: internaldeploy.SelfName},
-					Meta:       apigen.EntityMeta{Version: 1, SpecVersion: 1},
-				},
-			}, {
-				Instance: apigen.ScheduledInstance{
-					ID:         2,
-					NodeID:     2,
-					Deployment: apigen.DeploymentRef{DeploymentID: 11, Version: 1},
-					State:      apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
-				},
-				Config: apigen.DeploymentRecord{
-					Deployment: apigen.Deployment{ID: 11, Scheduling: apigen.DedicatedScheduling(true, 2), Spec: *internaldeploy.NetproxySpec(), SpaceID: internaldeploy.SpaceID, Name: internaldeploy.NetproxyName},
-					Meta:       apigen.EntityMeta{Version: 1, SpecVersion: 1},
-				},
-			}},
-		},
+	f := newTreeFixture(t, nodeID, prefix)
+	f.self.UnderlayAddress = "192.0.2.2"
+	f.setSelf()
+	system := func(id, deploymentID uint64, name string, spec *apigen.DeploymentSpec) apigen.NodeInstance {
+		return apigen.NodeInstance{
+			Instance: apigen.ScheduledInstance{
+				ID:         id,
+				NodeID:     nodeID,
+				Deployment: apigen.DeploymentRef{DeploymentID: deploymentID, Version: 1},
+				State:      apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+			},
+			Config: apigen.DeploymentRecord{
+				Deployment: apigen.Deployment{ID: deploymentID, Scheduling: apigen.DedicatedScheduling(true, nodeID), Spec: *spec, SpaceID: internaldeploy.SpaceID, Name: name},
+				Meta:       apigen.EntityMeta{Version: 1, SpecVersion: 1},
+			},
+		}
 	}
+	f.assign(system(1, 10, internaldeploy.SelfName, internaldeploy.SelfSpec()))
+	f.assign(system(2, 11, internaldeploy.NetproxyName, internaldeploy.NetproxySpec()))
+	f.setLive(10, 11)
+	if mutate != nil {
+		mutate(f)
+	}
+	f.seq = 2
+	return &apigen.EnrollmentAccepted{ID: 1, NodeID: nodeID, NodeName: machine, NodeSnapshot: *f.snapshot()}, prefix
 }
 
 func writeRuntimeTLS(t *testing.T, dataDir, machine string) (string, string, string) {

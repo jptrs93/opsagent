@@ -4,6 +4,62 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.634 (released 2026-11-29)
+
+### What changed
+
+- **A node receives its state as one pruned projection tree.** The primary
+  holds one projection tree for the cluster and sends each node the part
+  within its scope, with the hashes of the rest. A session opens with a
+  snapshot of that part and then carries one frame for each commit that
+  changed something the node holds. The node derives its scheduled instances,
+  its live deployments and its network map from the tree. The `instances`,
+  `net_map` and `deployments` sections of `NodeProjection` are removed.
+  Cluster protocol 15 → 16.
+- **The primary no longer stores a stamp for each node's network map.** The
+  stamp is derived from the tree. The `node_netmap` table is dropped on first
+  start.
+- **A worker stores the tree it received.** The secondary database gains a
+  `projection_tree` table, and `local_kv` gains the key
+  `projection_tree_spine`. Both are written in the transaction that applies a
+  frame. Nothing reads them yet.
+- **The enrolment response carries the node id.**
+- **Writes go through one contract.** A write adds its mutations to the
+  commit as it applies them, and the store no longer derives them afterwards.
+  Nothing changes in the write log or for an API client.
+
+Nothing changes in the Web UI.
+
+### Before upgrading
+
+- Nothing needs doing. Take the usual backup of the primary database.
+
+### Rollout
+
+- Secondaries first, primary last, as the group upgrade orders it. A
+  secondary on this release reads a protocol mismatch against a v0.0.633
+  primary and retries until the primary follows. Its workloads keep running
+  from the local cache.
+- Once the primary is on this release, each node reconnects and receives a
+  snapshot of its tree.
+- A worker left on v0.0.633 after the primary has moved receives nothing,
+  its own upgrade included. It keeps running what it has. Upgrade it on the
+  node:
+
+  ```sh
+  sudo /var/lib/opendeploy/bin/opendeploy upgrade
+  ```
+
+- A rollback moves every node back. A primary on v0.0.633 and a worker on
+  this release do not connect. The older primary creates `node_netmap` again
+  on start, and the older worker leaves the `projection_tree` table unused.
+
+### After upgrading
+
+- Every node shows as connected on the Nodes page.
+- A change to a deployment reaches its node: restart one and watch the
+  instance move through its states.
+
 ## v0.0.633 (released 2026-11-26)
 
 ### What changed

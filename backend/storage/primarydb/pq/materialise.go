@@ -117,10 +117,25 @@ func (q *Queries) reduceUpdate(ctx context.Context, u *apigen.CoreWriteUpdate, s
 // Apply appends mutations to the update of a commit and materialises them
 // at once. It is the only way a mutate function or a trigger adds to the
 // update, so every reader after it sees the rows those mutations describe.
+//
+// The first Apply of a commit is the point of no return: the caller's
+// cancellation is read here and nowhere after, and an error past this point
+// stops the process, because state held in memory has been edited.
 func (q *Queries) Apply(ctx context.Context, u *apigen.CoreWriteUpdate, ms ...Mutation) error {
 	start := len(u.Mutations)
+	if start == 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	appendMutations(u, ms...)
-	return q.reduceUpdate(ctx, u, start, nil)
+	if err := q.reduceUpdate(ctx, u, start, nil); err != nil {
+		return err
+	}
+	if q.onApply != nil {
+		q.onApply(ctx, q, u.Seq, u.Mutations[start:])
+	}
+	return nil
 }
 
 func (q *Queries) affectedDeployment(ctx context.Context, m *apigen.CoreMutation, affected map[uint64]struct{}) error {

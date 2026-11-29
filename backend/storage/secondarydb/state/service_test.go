@@ -28,7 +28,7 @@ func TestSecondaryFreshBootAndRoundTrip(t *testing.T) {
 			State:      apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
 		},
 		Config: cfg,
-	}}, nil, nil)
+	}}, nil, nil, nil)
 	store.MustWriteScheduledInstanceStatus(instanceID, func(s *apigen.ScheduledInstanceStatus) bool {
 		s.BumpUpdatedAt()
 		s.Preparer = apigen.Some(apigen.PreparerStatus{
@@ -101,21 +101,21 @@ func TestSecondaryOlderAssignmentDoesNotStompPinnedConfig(t *testing.T) {
 			State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
 		},
 		Config: v1,
-	}}, nil, nil)
+	}}, nil, nil, nil)
 	store.MustApplyAssignments([]apigen.ScheduledInstanceState{{
 		Instance: apigen.ScheduledInstance{
 			ID: 17, Deployment: apigen.DeploymentRef{DeploymentID: 12, Version: 2}, NodeID: 3,
 			State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
 		},
 		Config: v2,
-	}}, nil, nil)
+	}}, nil, nil, nil)
 	store.MustApplyAssignments([]apigen.ScheduledInstanceState{{
 		Instance: apigen.ScheduledInstance{
 			ID: 14, Deployment: apigen.DeploymentRef{DeploymentID: 12, Version: 1}, NodeID: 3,
 			State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE,
 		},
 		Config: v1,
-	}}, nil, nil)
+	}}, nil, nil, nil)
 
 	assertPinnedAssignmentConfigs(t, store.FetchScheduledSnapshot(nil))
 	if err := store.Close(); err != nil {
@@ -164,7 +164,7 @@ func TestSecondaryFinalizeAbsentDropsInstanceDurably(t *testing.T) {
 				Deployment: apigen.Deployment{ID: deploymentID, Name: "app", Scheduling: apigen.DedicatedScheduling(false, 5), Spec: *nonEmptySpec()},
 				Meta:       apigen.EntityMeta{Version: 1, SpecVersion: 1},
 			},
-		}}, nil, nil)
+		}}, nil, nil, nil)
 	}
 	write(41, 8)
 	write(42, 9)

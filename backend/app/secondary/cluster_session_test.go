@@ -110,7 +110,7 @@ func TestApplyProjectionIsAtomic(t *testing.T) {
 	if _, ok := store.FetchLocalKV(storage.LocalKVAcmeState); !ok {
 		t.Fatal("ACME state missing after accepted frame")
 	}
-	if cached, _, ok, err := cachedClusterNetMap(ctx, store, nodeID, prefix); err != nil || !ok || cached.DerivedFromSeq != 1 {
+	if cached, _, ok, err := cachedClusterNetMap(ctx, store, nodeID, prefix); err != nil || !ok || cached.NodeChangedSeq != 1 {
 		t.Fatalf("cached map after accepted frame: %+v ok=%v err=%v", cached, ok, err)
 	}
 }
@@ -136,28 +136,28 @@ func TestProjectionFrameRecordsLiveDeployments(t *testing.T) {
 	out := &outbox{ch: make(chan *apigen.MsgToPrimary, 16), ctx: ctx}
 	sess := &primarySessionState{netMapSnapshotPending: true}
 	live := &recordingLiveDeployments{}
-	dispatch := func(msg *apigen.MsgToSecondary) {
-		dispatchFromPrimary(ctx, out, store, newLogStreamTracker(), sess, msg, nodeID, nil, nil, live, nil)
+	apply := func(frame projectionFrame) {
+		applyProjectionFrame(ctx, out, store, nodeID, frame, sess, nil, nil, live, nil)
 	}
 
-	dispatch(&apigen.MsgToSecondary{NodeUpdate: apigen.Some(apigen.NodeProjection{Seq: 1, Instances: []apigen.NodeInstance{testAssignment(41, 8, nodeID)}})})
+	apply(projectionFrame{seq: 1, instances: []apigen.NodeInstance{testAssignment(41, 8, nodeID)}})
 	if len(live.sets) != 0 || live.kicks != 1 {
 		t.Fatalf("an update without the section: sets=%v kicks=%d, want no set and one kick", live.sets, live.kicks)
 	}
 
-	dispatch(&apigen.MsgToSecondary{NodeUpdate: apigen.Some(apigen.NodeProjection{Seq: 2, Deployments: apigen.Some(apigen.NodeDeployments{})})})
+	apply(projectionFrame{seq: 2, deployments: &apigen.NodeDeployments{}})
 	if len(live.sets) != 1 || len(live.sets[0]) != 0 {
 		t.Fatalf("an update with an empty section: sets=%v, want one empty set", live.sets)
 	}
 
 	invalid := testClusterNetMap(t, prefix, 1)
 	invalid.TargetNodeID = nodeID + 1
-	dispatch(&apigen.MsgToSecondary{NodeUpdate: apigen.Some(apigen.NodeProjection{
-		Seq:         3,
-		Instances:   []apigen.NodeInstance{testAssignment(42, 9, nodeID)},
-		NetMap:      apigen.Some(*invalid),
-		Deployments: apigen.Some(apigen.NodeDeployments{LiveIds: []uint64{8, 9}}),
-	})})
+	apply(projectionFrame{
+		seq:         3,
+		instances:   []apigen.NodeInstance{testAssignment(42, 9, nodeID)},
+		netMap:      invalid,
+		deployments: &apigen.NodeDeployments{LiveIds: []uint64{8, 9}},
+	})
 	if got := instanceIDs(store.FetchScheduledSnapshot(nil)); len(got) != 1 || got[0] != 41 {
 		t.Fatalf("instances after a refused frame = %v, want [41]", got)
 	}

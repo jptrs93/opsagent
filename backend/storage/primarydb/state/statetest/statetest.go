@@ -288,6 +288,9 @@ func AssertUpdateMatchesRows(t testing.TB, s *state.Service, update state.WriteU
 	if !bytes.Equal(Canonical(update), Canonical(*events[0])) {
 		t.Fatalf("published update differs from persisted rows at seq %d\ngot: %+v\nwant: %+v", update.Seq, update, *events[0])
 	}
+	if err := s.CheckProjection(ctx); err != nil {
+		t.Fatalf("projection tree differs from the tables at seq %d: %v", update.Seq, err)
+	}
 }
 
 // Fold applies mutations in order and returns the live entity payloads keyed

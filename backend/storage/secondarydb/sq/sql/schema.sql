@@ -45,6 +45,17 @@ CREATE TABLE IF NOT EXISTS local_runtime_inputs (
     PRIMARY KEY (kind, ref_id, ref_version)
 );
 
+-- The node's pruned projection tree as last received from the primary: one
+-- row for each leaf, and for each branch with no child, under a path of the
+-- node's scope. The levels above the scope are one blob in local_kv under
+-- projection_tree_spine. Written in the transaction that applies a frame.
+-- Nothing reads it yet.
+CREATE TABLE IF NOT EXISTS projection_tree (
+    path BLOB PRIMARY KEY,     -- each element of the path as 8 bytes, big-endian
+    kind INTEGER NOT NULL,     -- 0 = branch with no child, 1 = leaf
+    leaf BLOB NOT NULL
+) WITHOUT ROWID;
+
 -- Durable copy of each non-final ScheduledInstanceState blob pushed by the
 -- primary. This is the worker's source of truth for what it should be running:
 -- each blob is a full assignment with its pinned config version, so workloads

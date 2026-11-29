@@ -17,6 +17,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/enrollment"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/lib/wgkey"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 	"github.com/jptrs93/opsagent/backend/util/certu"
@@ -135,16 +136,23 @@ func runEnrollmentSession(ctx context.Context, capi *apigen.EnrollmentV1Capi, ma
 }
 
 func cacheEnrollmentBootstrapState(ctx context.Context, cfg EnrollmentConfig, accepted *apigen.EnrollmentAccepted) error {
-	snapshot := &accepted.NodeSnapshot
-	netMap := &snapshot.NetMap.Value
-	nodeID := netMap.TargetNodeID
-	prefix, err := network.ParsePrefix(netMap.UlaPrefix)
+	nodeID := accepted.NodeID
+	if nodeID == 0 || !accepted.NodeSnapshot.Tree.Present {
+		return fmt.Errorf("accepted enrollment response carries no node id or no projection tree")
+	}
+	frame, err := followFrame(projection.NewFollower(nodeID), &accepted.NodeSnapshot, true)
+	if err != nil {
+		return fmt.Errorf("reading the enrollment projection tree: %w", err)
+	}
+	if frame.netMap == nil {
+		return fmt.Errorf("enrollment projection tree yields no cluster network map")
+	}
+	prefix, err := network.ParsePrefix(frame.netMap.UlaPrefix)
 	if err != nil {
 		return fmt.Errorf("parsing enrollment cluster network map prefix: %w", err)
 	}
 	store := state.Open(filepath.Join(cfg.DataDir, "secondary.db"))
 	defer store.Close()
-	frame := frameOf(snapshot, true)
 	if _, _, err := applyProjection(ctx, store, nodeID, frame, prefix, true, nil, nil); err != nil {
 		return fmt.Errorf("accepting enrollment cluster network map: %w", err)
 	}

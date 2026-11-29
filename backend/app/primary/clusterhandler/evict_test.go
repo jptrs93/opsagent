@@ -48,7 +48,7 @@ func TestEvictedNodeIsForbiddenAndItsSessionEnds(t *testing.T) {
 	go handler.RunEvictionWatch(watchCtx)
 	sessCtx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	sess := newSession(sessCtx, cancel, node.ID, node.Identifier, scheduledInstancePredicateForNode(node.ID), store, &sessionNetMapProvider{current: &apigen.ClusterNetMap{}})
+	sess := newSession(sessCtx, cancel, node.ID, node.Identifier, scheduledInstancePredicateForNode(node.ID), store, &sessionNetMapProvider{})
 	handler.registerSession(node.ID, node.Identifier, sess)
 	time.Sleep(50 * time.Millisecond)
 
