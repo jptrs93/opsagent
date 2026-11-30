@@ -5,8 +5,8 @@ import (
 	"errors"
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/scheduledinstances"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -40,8 +40,8 @@ func findSystemDeployment(t *testing.T, store *state.Service, nodeID uint64) *ap
 }
 
 func seedInstanceRunnerStatus(store *state.Service, deploymentID uint64, version uint32, nodeID uint64, status apigen.RunningStatus) {
-	inst := statetest.CreateScheduledInstance(store, deploymentID, version, nodeID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	scheduledinstances.WriteStatus(store, inst.ID, func(s *apigen.ScheduledInstanceStatus) bool {
+	inst := statetest.CreateInstance(store, deploymentID, version, nodeID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	instances.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
 		s.BumpUpdatedAt()
 		runner := s.Runner.Value
 		runner.Status = status
@@ -837,7 +837,7 @@ func TestDeploymentDeleteRejectedWhileOlderRolloverInstanceRuns(t *testing.T) {
 		if state.Instance.Deployment.Version != created.Meta.SpecVersion {
 			continue
 		}
-		scheduledinstances.WriteStatus(store, state.Instance.ID, func(s *apigen.ScheduledInstanceStatus) bool {
+		instances.WriteStatus(store, state.Instance.ID, func(s *apigen.InstanceStatus) bool {
 			s.BumpUpdatedAt()
 			runner := s.Runner.Value
 			runner.Status = apigen.RunningStatus_RUNNING_STATUS_STOPPED

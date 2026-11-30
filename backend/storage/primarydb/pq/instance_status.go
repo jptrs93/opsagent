@@ -13,12 +13,12 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-const scheduledInstanceStatusColumnsS = `s.scheduled_instance_id, s.updated_at,
+const instanceStatusColumnsS = `s.scheduled_instance_id, s.updated_at,
  s.preparer_spec_version, s.preparer_artifact, s.preparer_inputs_status, s.preparer_image_status,
  s.runner_spec_version, s.runner_pid, s.runner_artifact, s.runner_status, s.runner_num_restarts, s.runner_last_restart_at, s.runner_extra_blob, s.runner_exit_code`
 
-type scheduledInstanceStatusRow struct {
-	scheduledInstanceID  sql.NullInt64
+type instanceStatusRow struct {
+	instanceID           sql.NullInt64
 	updatedAt            sql.NullInt64
 	preparerSpecVersion  sql.NullInt64
 	preparerArtifact     sql.NullString
@@ -34,19 +34,19 @@ type scheduledInstanceStatusRow struct {
 	runnerExitCode       sql.NullInt64
 }
 
-func (r *scheduledInstanceStatusRow) fields() []any {
-	return []any{&r.scheduledInstanceID, &r.updatedAt,
+func (r *instanceStatusRow) fields() []any {
+	return []any{&r.instanceID, &r.updatedAt,
 		&r.preparerSpecVersion, &r.preparerArtifact, &r.preparerInputsStatus, &r.preparerImageStatus,
 		&r.runnerSpecVersion, &r.runnerPid, &r.runnerArtifact, &r.runnerStatus, &r.runnerNumRestarts, &r.runnerLastRestartAt, &r.runnerExtraBlob, &r.runnerExitCode}
 }
 
-func (r *scheduledInstanceStatusRow) toStatus() *apigen.ScheduledInstanceStatus {
-	if !r.scheduledInstanceID.Valid {
+func (r *instanceStatusRow) toStatus() *apigen.InstanceStatus {
+	if !r.instanceID.Valid {
 		return nil
 	}
-	st := &apigen.ScheduledInstanceStatus{
-		UpdatedAt:           nanosToClock(r.updatedAt.Int64),
-		ScheduledInstanceID: uint64(r.scheduledInstanceID.Int64),
+	st := &apigen.InstanceStatus{
+		UpdatedAt:  nanosToClock(r.updatedAt.Int64),
+		InstanceID: uint64(r.instanceID.Int64),
 	}
 	if r.preparerSpecVersion.Valid {
 		p := apigen.PreparerStatus{
@@ -79,7 +79,7 @@ func (r *scheduledInstanceStatusRow) toStatus() *apigen.ScheduledInstanceStatus 
 			var diagnostics []string
 			if err := json.Unmarshal(r.runnerExtraBlob, &diagnostics); err != nil {
 				slog.WarnContext(logu.AddTag(context.Background(), "Store"), "decoding runner status extra blob",
-					"scheduled_instance", st.ScheduledInstanceID, "err", err)
+					"scheduled_instance", st.InstanceID, "err", err)
 			} else {
 				run.NetworkDiagnostics = diagnostics
 			}
@@ -89,70 +89,70 @@ func (r *scheduledInstanceStatusRow) toStatus() *apigen.ScheduledInstanceStatus 
 	return st
 }
 
-type scheduledInstanceStatusEnvelope struct {
+type instanceStatusEnvelope struct {
 	rowEnvelope
-	Status *apigen.ScheduledInstanceStatus
+	Status *apigen.InstanceStatus
 }
 
-func (q *Queries) listScheduledInstanceStatusRows(ctx context.Context) ([]scheduledInstanceStatusEnvelope, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT `+scheduledInstanceStatusColumnsS+`, s.seq, s.event_time, s.author, s.created_time FROM scheduled_instance_status s ORDER BY s.scheduled_instance_id`)
+func (q *Queries) listInstanceStatusRows(ctx context.Context) ([]instanceStatusEnvelope, error) {
+	rows, err := q.db.QueryContext(ctx, `SELECT `+instanceStatusColumnsS+`, s.seq, s.event_time, s.author, s.created_time FROM scheduled_instance_status s ORDER BY s.scheduled_instance_id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []scheduledInstanceStatusEnvelope
+	var out []instanceStatusEnvelope
 	for rows.Next() {
-		var r scheduledInstanceStatusRow
+		var r instanceStatusRow
 		var env rowEnvelope
 		if err := rows.Scan(append(r.fields(), &env.Seq, &env.EventTime, &env.Author, &env.CreatedTime)...); err != nil {
 			return nil, err
 		}
-		out = append(out, scheduledInstanceStatusEnvelope{rowEnvelope: env, Status: r.toStatus()})
+		out = append(out, instanceStatusEnvelope{rowEnvelope: env, Status: r.toStatus()})
 	}
 	return out, rows.Err()
 }
 
-func (q *Queries) GetLatestScheduledInstanceStatus(ctx context.Context, id uint64) (*apigen.ScheduledInstanceStatus, error) {
-	var r scheduledInstanceStatusRow
-	if err := q.db.QueryRowContext(ctx, `SELECT `+scheduledInstanceStatusColumnsS+` FROM scheduled_instance_status s WHERE s.scheduled_instance_id = ?`, id).Scan(r.fields()...); err != nil {
+func (q *Queries) GetLatestInstanceStatus(ctx context.Context, id uint64) (*apigen.InstanceStatus, error) {
+	var r instanceStatusRow
+	if err := q.db.QueryRowContext(ctx, `SELECT `+instanceStatusColumnsS+` FROM scheduled_instance_status s WHERE s.scheduled_instance_id = ?`, id).Scan(r.fields()...); err != nil {
 		return nil, err
 	}
 	return r.toStatus(), nil
 }
 
-func (q *Queries) ListLatestScheduledInstanceStatuses(ctx context.Context) ([]*apigen.ScheduledInstanceStatus, error) {
-	rows, err := q.listScheduledInstanceStatusRows(ctx)
+func (q *Queries) ListLatestInstanceStatuses(ctx context.Context) ([]*apigen.InstanceStatus, error) {
+	rows, err := q.listInstanceStatusRows(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*apigen.ScheduledInstanceStatus, 0, len(rows))
+	out := make([]*apigen.InstanceStatus, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, r.Status)
 	}
 	return out, nil
 }
 
-// ListScheduledInstanceStatusHistorySince is an instance's observed history
+// ListInstanceStatusHistorySince is an instance's observed history
 // after since, oldest first, read from the write log.
-func (q *Queries) ListScheduledInstanceStatusHistorySince(ctx context.Context, id uint64, since time.Time) ([]*apigen.ScheduledInstanceStatus, error) {
+func (q *Queries) ListInstanceStatusHistorySince(ctx context.Context, id uint64, since time.Time) ([]*apigen.InstanceStatus, error) {
 	rows, err := q.db.QueryContext(ctx, `SELECT payload FROM write_event_mutations WHERE entity_type = ? AND entity_id = ? AND op != ? ORDER BY seq, idx`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS), id, int64(apigen.AuthzVerb_AUTHZ_VERB_DELETE))
+		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS), id, int64(apigen.AuthzVerb_AUTHZ_VERB_DELETE))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*apigen.ScheduledInstanceStatus
+	var out []*apigen.InstanceStatus
 	for rows.Next() {
 		var payload []byte
 		if err := rows.Scan(&payload); err != nil {
 			return nil, err
 		}
 		entity, err := apigen.DecodeCoreEntity(payload)
-		if err != nil || entity.Value.ScheduledInstanceStatus == nil {
-			return nil, fmt.Errorf("scheduled instance %d status: %v", id, err)
+		if err != nil || entity.Value.InstanceStatus == nil {
+			return nil, fmt.Errorf("instance %d status: %v", id, err)
 		}
-		if st := entity.Value.ScheduledInstanceStatus; st.UpdatedAt.Value.After(since) {
-			st.ScheduledInstanceID = id
+		if st := entity.Value.InstanceStatus; st.UpdatedAt.Value.After(since) {
+			st.InstanceID = id
 			out = append(out, st)
 		}
 	}
@@ -163,13 +163,13 @@ func (q *Queries) ListScheduledInstanceStatusHistorySince(ctx context.Context, i
 	return out, nil
 }
 
-// ListScheduledInstanceStatusHistoryForDeployment is the observed history of
+// ListInstanceStatusHistoryForDeployment is the observed history of
 // every instance a deployment ever had, oldest first, read from the write
 // log: the instance ids come from the instance creates, the statuses from
 // each instance's own log entries.
-func (q *Queries) ListScheduledInstanceStatusHistoryForDeployment(ctx context.Context, deploymentID uint64) ([]*apigen.ScheduledInstanceStatus, error) {
+func (q *Queries) ListInstanceStatusHistoryForDeployment(ctx context.Context, deploymentID uint64) ([]*apigen.InstanceStatus, error) {
 	rows, err := q.db.QueryContext(ctx, `SELECT entity_id, payload FROM write_event_mutations WHERE entity_type = ? AND op = ? ORDER BY entity_id`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE), int64(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
+		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE), int64(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +186,7 @@ func (q *Queries) ListScheduledInstanceStatusHistoryForDeployment(ctx context.Co
 			rows.Close()
 			return nil, err
 		}
-		if inst := entity.Value.ScheduledInstance; inst != nil && inst.Deployment.DeploymentID == deploymentID {
+		if inst := entity.Value.Instance; inst != nil && inst.Deployment.DeploymentID == deploymentID {
 			instances = append(instances, id)
 		}
 	}
@@ -194,9 +194,9 @@ func (q *Queries) ListScheduledInstanceStatusHistoryForDeployment(ctx context.Co
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	var out []*apigen.ScheduledInstanceStatus
+	var out []*apigen.InstanceStatus
 	for _, id := range instances {
-		history, err := q.ListScheduledInstanceStatusHistorySince(ctx, id, time.Time{})
+		history, err := q.ListInstanceStatusHistorySince(ctx, id, time.Time{})
 		if err != nil {
 			return nil, err
 		}
@@ -218,10 +218,10 @@ func nullInt(v int64, valid bool) sql.NullInt64 {
 	return sql.NullInt64{Int64: v, Valid: valid}
 }
 
-// reduceScheduledInstanceStatus keeps the report with the greater clock: a
+// reduceInstanceStatus keeps the report with the greater clock: a
 // report older than the row's is the stale half of a merge and is dropped,
 // and its meta is the row's.
-func (q *Queries) reduceScheduledInstanceStatus(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, st *apigen.ScheduledInstanceStatus) error {
+func (q *Queries) reduceInstanceStatus(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, st *apigen.InstanceStatus) error {
 	if st == nil {
 		return fmt.Errorf("payload has no status")
 	}
@@ -269,25 +269,25 @@ func (q *Queries) reduceScheduledInstanceStatus(ctx context.Context, env rowEnve
 		env.Seq, env.EventTime, env.Author, env.EventTime); err != nil {
 		return err
 	}
-	return q.rowMetaIfStale(ctx, meta, apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS, id)
+	return q.rowMetaIfStale(ctx, meta, apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, id)
 }
 
-func (q *Queries) deleteScheduledInstanceStatusRow(ctx context.Context, id uint64) error {
+func (q *Queries) deleteInstanceStatusRow(ctx context.Context, id uint64) error {
 	_, err := q.db.ExecContext(ctx, `DELETE FROM scheduled_instance_status WHERE scheduled_instance_id = ?`, id)
 	return err
 }
 
-// deleteOrphanScheduledInstanceStatus drops a status whose instance is not
+// deleteOrphanInstanceStatus drops a status whose instance is not
 // retained: a report for a pruned instance has nothing to attach to.
-func (q *Queries) deleteOrphanScheduledInstanceStatus(ctx context.Context, id uint64) error {
+func (q *Queries) deleteOrphanInstanceStatus(ctx context.Context, id uint64) error {
 	_, err := q.db.ExecContext(ctx, `DELETE FROM scheduled_instance_status WHERE scheduled_instance_id = ? AND NOT EXISTS (SELECT 1 FROM scheduled_instances WHERE id = ?)`, id, id)
 	return err
 }
 
-// CanonicalScheduledInstanceStatus is the status as its row reads back:
+// CanonicalInstanceStatus is the status as its row reads back:
 // restart times at millisecond precision and an empty diagnostics list as
 // nil. A published report equals its materialised row.
-func CanonicalScheduledInstanceStatus(st *apigen.ScheduledInstanceStatus) *apigen.ScheduledInstanceStatus {
+func CanonicalInstanceStatus(st *apigen.InstanceStatus) *apigen.InstanceStatus {
 	out := *st
 	if out.Runner.Present {
 		r := out.Runner.Value

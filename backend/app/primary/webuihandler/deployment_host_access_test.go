@@ -263,7 +263,7 @@ func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 	if _, err := h.deploymentsUpdate(enforceCtx(2, false), req); !errors.Is(err, deployments.NotFoundErr) {
 		t.Fatalf("hidden deployment: %v", err)
 	}
-	_, err = h.Authz.CreateGlobalRule("deny_host_mounts", &apigen.AuthzRule{
+	_, err = h.Authz.CreateGrant(grantForAll("deny_host_mounts", &apigen.AuthzRule{
 		Effect: denyEffect(false),
 		Selector: apigen.AuthzSelector{
 			Permissions: exactVerbs(hostMountPermission),
@@ -271,7 +271,7 @@ func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 			EntityTypes: exactEntityTypes(eDeployment),
 			EntityRefs:  allEntityRefs(),
 		},
-	}, 1)
+	}), 1)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -45,7 +45,7 @@ visibility (its space, the node/user directory, no default-space content), the
 cluster settings withheld on a fresh stream (the settings check reloads first,
 because `config_snapshot` is only sent when the caller may view cluster state
 and an already-delivered snapshot is not cleared by the live re-emit), the
-full create/manage lifecycle for deployments, secrets, configs, folders, and
+full create/manage lifecycle for deployments, secrets, plain values, folders, and
 assets inside its space, and access-denied errors on cluster-level actions
 (space creation, grant management, node rename). The restricted deployment and
 values are deleted before the flow continues; the extra user and space remain.

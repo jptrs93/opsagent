@@ -44,7 +44,7 @@ func TestGHCRWorkerCredentialAuthorization(t *testing.T) {
 				spec := statetest.SpecWithVersion("latest")
 				spec.Container().Source = apigen.ContainerSource{Value: apigen.ContainerSourceValueOneof{RemoteImage: &apigen.RemoteImage{Image: tc.image}}}
 				dep := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, tc.name, node.ID, spec)
-				statetest.CreateScheduledInstance(store, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+				statetest.CreateInstance(store, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 			}
 			before := provider.calls
 			ctx := apigen.Context{Ctx: context.WithValue(context.Background(), machineCtxKey{}, tc.name)}

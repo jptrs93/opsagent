@@ -176,7 +176,7 @@
         }
 
         .explorer-ico-secret { @apply text-purple-300; }
-        .explorer-ico-config { @apply text-blue-300; }
+        .explorer-ico-plain-value { @apply text-blue-300; }
 
         .explorer-pathbar {
             @apply border-gray-700 bg-gray-950/40;
@@ -207,7 +207,7 @@
         }
 
         .explorer-badge-secret { @apply bg-purple-500/15 text-purple-300; }
-        .explorer-badge-config { @apply bg-blue-500/15 text-blue-300; }
+        .explorer-badge-plain-value { @apply bg-blue-500/15 text-blue-300; }
         .explorer-badge-asset { @apply bg-teal-500/15 text-teal-300; }
         .explorer-badge-group { @apply bg-slate-500/15 text-slate-300; }
 
@@ -289,7 +289,7 @@
         }
 
         .explorer-ico-secret { @apply text-purple-300; }
-        .explorer-ico-config { @apply text-blue-300; }
+        .explorer-ico-plain-value { @apply text-blue-300; }
 
         .explorer-pathbar {
             @apply border-line;
@@ -328,7 +328,7 @@
         }
 
         .explorer-badge-secret { @apply bg-purple-500/15 text-purple-300; }
-        .explorer-badge-config { @apply bg-blue-500/15 text-blue-300; }
+        .explorer-badge-plain-value { @apply bg-blue-500/15 text-blue-300; }
         .explorer-badge-asset { @apply bg-teal-500/15 text-teal-300; }
         .explorer-badge-group { @apply bg-white/[0.07] text-gray-300; }
 
@@ -421,7 +421,7 @@
         }
 
         .explorer-ico-secret { @apply text-[#c3a6e6]; }
-        .explorer-ico-config { @apply text-[#8fc0e0]; }
+        .explorer-ico-plain-value { @apply text-[#8fc0e0]; }
 
         .explorer-pathbar {
             @apply border-line bg-frame;
@@ -465,7 +465,7 @@
         }
 
         .explorer-badge-secret { @apply bg-white/[0.06] text-[#c3a6e6]; }
-        .explorer-badge-config { @apply bg-white/[0.06] text-[#8fc0e0]; }
+        .explorer-badge-plain-value { @apply bg-white/[0.06] text-[#8fc0e0]; }
         .explorer-badge-asset { @apply bg-white/[0.06] text-asset; }
         .explorer-badge-group { @apply bg-white/[0.06] text-gray-400; }
 

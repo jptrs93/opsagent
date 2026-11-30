@@ -9,7 +9,7 @@ space(name: string) -> Space.id
 node(name: string) -> Node.id
 deployment(space: string, name: string) -> Deployment.id
 secret(space: string, path: string, version: ?u32) -> SecretRef
-config(space: string, path: string, version: ?u32) -> ConfigRef
+plain_value(space: string, path: string, version: ?u32) -> PlainValueRef
 asset(space: string, path: string, version: ?u32) -> AssetRef
 address(space: string, deployment: string) -> AddressEnv
 
@@ -126,7 +126,7 @@ ipv6() -> ListenAddress
   <tbody>
     <tr><td class="mono">"text"</td><td>The literal text.</td><td></td></tr>
     <tr><td class="mono">secret("space", "folder/name"[, version])</td><td>The secret's content.</td><td>The space must be the deployment's own or the global space. Without a version the latest at save time is pinned.</td></tr>
-    <tr><td class="mono">config("space", "folder/name"[, version])</td><td>The config value's content.</td><td>Same locality and pinning rules as secrets.</td></tr>
+    <tr><td class="mono">plain_value("space", "folder/name"[, version])</td><td>The plain value's content.</td><td>Same locality and pinning rules as secrets.</td></tr>
     <tr><td class="mono">asset("space", "folder/key"[, version])</td><td>The path of the asset inside the container.</td><td>The asset is mounted read-only under <code class="inl">/opendeploy-env-assets</code> and the variable holds its path.</td></tr>
     <tr><td class="mono">address("space", "deployment")</td><td>The target's inbound IPv6 address.</td><td>The target must be in virtual mode and in the deployment's own or the global space, and cannot be the deployment itself. The reference is recorded as a dependency: the target cannot be deleted, moved to another space, or switched to host mode while it exists.</td></tr>
   </tbody>

@@ -47,8 +47,22 @@ type AuthzGrantTemplate@12 root {
 
 type AuthzGrant@13 root {
     id@1: u64 [key]
-    user_id@2: User.id
-    grant@3: AuthzRule@1 | type AuthzTemplateGrant@2 {
+    name@2: ?string [max_length = 64, min_length = 1]
+    disabled@3: bool
+    builtin@4: enum AuthzGrantBuiltin {
+        None@0
+        UserVisibility@1
+    }
+    users@5: type AuthzUserSelector {
+        exact_users@1: ?[]User.id [min_items = 1]
+        all_users_excluding@2: ?[]User.id
+        laws {
+            one_or_the_other {
+                assert exact_users is present && all_users_excluding is absent || exact_users is absent && all_users_excluding is present
+            }
+        }
+    }
+    grant@6: AuthzRule@1 | type AuthzTemplateGrant@2 {
         template_id@1: AuthzGrantTemplate.id
         args@2: []type AuthzArgumentBinding {
             argument_id@1: u32 [min = 1]
@@ -69,12 +83,17 @@ type AuthzGrant@13 root {
             }
         }
     }
-}
-
-type AuthzGlobalRule@14 root {
-    id@1: u64 [key]
-    name@2: string [max_length = 64, min_length = 1]
-    rule@3: AuthzRule
+    laws {
+        authz_grant_name where name is present {
+            unique (name)
+        }
+        builtin_only_toggles on update {
+            forbid before.builtin != None && (before.name != after.name || before.users != after.users || before.grant != after.grant)
+        }
+        builtin_undeletable on delete {
+            forbid before.builtin != None
+        }
+    }
 }
 
 type AuthzRule {
@@ -195,7 +214,7 @@ enum AuthzEntityKind {
     Space@1
     Deployment@2
     Secret@3
-    Config@4
+    PlainValue@4
     Asset@5
     Node@6
     Cluster@7
@@ -205,5 +224,5 @@ enum AuthzEntityKind {
 }
 
 type AuthzEntityRef {
-    target@1: Space.id@1 | Deployment.id@2 | Secret.id@3 | Config.id@4 | Asset.id@5 | Node.id@6 | SystemConfig.id@7 | User.id@8 | AuthzGrantTemplate.id@9 | AuthzGrant.id@10 | AuthzGlobalRule.id@11 | SpaceDomainPolicy.id@12 | NodeAccessPolicy.id@13
+    target@1: Space.id@1 | Deployment.id@2 | Secret.id@3 | PlainValue.id@4 | Asset.id@5 | Node.id@6 | SystemConfig.id@7 | User.id@8 | AuthzGrantTemplate.id@9 | AuthzGrant.id@10 | SpaceDomainPolicy.id@12 | NodeAccessPolicy.id@13
 }

@@ -1,8 +1,8 @@
-type ScheduledInstance@2 root {
+type Instance@2 root {
     id@1: u64 [key]
     node_id@2: Node.id [mutable = false]
     instance_ordinal@3: u32 [mutable = false]
-    state@4: enum ScheduledInstanceTarget {
+    state@4: enum InstanceTarget {
         RunServing@0
         Terminate@1
         Finalized@2
@@ -28,8 +28,8 @@ type ScheduledInstance@2 root {
     }
 }
 
-type ScheduledInstanceStatus@16 root {
-    scheduled_instance_id@1: ScheduledInstance.id [key]
+type InstanceStatus@16 root {
+    instance_id@1: Instance.id [key]
     updated_at@2: i64
     preparer@3: ?type PreparerStatus {
         deployment_spec_version@1: u32

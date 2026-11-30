@@ -2,8 +2,8 @@ package scheduler
 
 import (
 	"context"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/scheduledinstances"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -47,8 +47,8 @@ func rolloverSpec(version string) *apigen.DeploymentSpec {
 	return spec
 }
 
-func statesByID(store *state.Service, deploymentID uint64) map[uint64]apigen.ScheduledInstanceTarget {
-	out := map[uint64]apigen.ScheduledInstanceTarget{}
+func statesByID(store *state.Service, deploymentID uint64) map[uint64]apigen.InstanceTarget {
+	out := map[uint64]apigen.InstanceTarget{}
 	for _, inst := range statetest.NonFinalInstances(store, deploymentID) {
 		out[inst.ID] = inst.State
 	}
@@ -57,22 +57,22 @@ func statesByID(store *state.Service, deploymentID uint64) map[uint64]apigen.Sch
 
 func markRunning(t *testing.T, store *state.Service, instanceID uint64, specVersion uint32, status apigen.RunningStatus) {
 	t.Helper()
-	scheduledinstances.WriteStatus(store, instanceID, func(st *apigen.ScheduledInstanceStatus) bool {
+	instances.WriteStatus(store, instanceID, func(st *apigen.InstanceStatus) bool {
 		st.BumpUpdatedAt()
 		st.Runner = apigen.Some(apigen.RunnerStatus{DeploymentSpecVersion: specVersion, Status: status})
 		return true
 	})
 }
 
-func fetchState(t *testing.T, store *state.Service, instanceID uint64) apigen.ScheduledInstanceState {
+func fetchState(t *testing.T, store *state.Service, instanceID uint64) apigen.InstanceState {
 	t.Helper()
 	for _, state := range store.FetchScheduledSnapshot(nil) {
 		if state.Instance.ID == instanceID {
 			return state
 		}
 	}
-	t.Fatalf("scheduled instance %d not found", instanceID)
-	return apigen.ScheduledInstanceState{}
+	t.Fatalf("instance %d not found", instanceID)
+	return apigen.InstanceState{}
 }
 
 func TestOlderRunningStatusCannotDrainReplacement(t *testing.T) {
@@ -80,7 +80,7 @@ func TestOlderRunningStatusCannotDrainReplacement(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
-	older := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	barrier := newFakeBarrier()
 	barrier.held = true
 	startScheduler(t, store, barrier)
@@ -94,7 +94,7 @@ func TestOlderRunningStatusCannotDrainReplacement(t *testing.T) {
 	markRunning(t, store, newer, updated.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	markRunning(t, store, older.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	byID := statesByID(store, cfg.Deployment.ID)
-	if byID[newer] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING || byID[older.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+	if byID[newer] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING || byID[older.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 		t.Fatalf("older status changed serving ownership: %v", byID)
 	}
 }
@@ -105,7 +105,7 @@ func TestStartupReconcileDoesNotLetOlderRunningKillReplacement(t *testing.T) {
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
-	older := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markRunning(t, store, older.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 
 	next := *testRunningSpec("v2")
@@ -114,7 +114,7 @@ func TestStartupReconcileDoesNotLetOlderRunningKillReplacement(t *testing.T) {
 	startScheduler(t, store, newFakeBarrier())
 
 	active := statetest.NonFinalInstances(store, cfg.Deployment.ID)
-	if len(active) != 1 || active[0].ID != older.ID || active[0].State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE {
+	if len(active) != 1 || active[0].ID != older.ID || active[0].State != apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 		t.Fatalf("RECREATE first reconciliation = %+v, want only older TERMINATE", active)
 	}
 
@@ -122,7 +122,7 @@ func TestStartupReconcileDoesNotLetOlderRunningKillReplacement(t *testing.T) {
 
 	active = statetest.NonFinalInstances(store, cfg.Deployment.ID)
 	if len(active) != 1 || specVersionOf(store, active[0]) != updated.Meta.SpecVersion ||
-		active[0].State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+		active[0].State != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 		t.Fatalf("RECREATE after terminal status = %+v, want replacement RUN_SERVING", active)
 	}
 }
@@ -136,7 +136,7 @@ func TestRolloverReplacementWarmsUpAsStandby(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
-	older := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
 	next := *rolloverSpec("v2")
 	updated := statetest.UpdateDeploymentSpec(store, apigen.Context{}, cfg.Deployment.ID, &next)
@@ -149,7 +149,7 @@ func TestRolloverReplacementWarmsUpAsStandby(t *testing.T) {
 	if len(byID) != 2 {
 		t.Fatalf("ROLLOVER active instances = %d, want 2", len(byID))
 	}
-	if byID[older.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+	if byID[older.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 		t.Fatalf("older instance state = %v, want still RUN_SERVING", byID[older.ID])
 	}
 	var replacement uint64
@@ -158,23 +158,23 @@ func TestRolloverReplacementWarmsUpAsStandby(t *testing.T) {
 			continue
 		}
 		replacement = id
-		if state != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY {
+		if state != apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY {
 			t.Fatalf("replacement state = %v, want RUN_STANDBY", state)
 		}
 	}
 
 	// The standby takes over only once it reports RUNNING against its own config.
 	markRunning(t, store, replacement, updated.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_STARTING)
-	if got := statesByID(store, cfg.Deployment.ID)[replacement]; got != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY {
+	if got := statesByID(store, cfg.Deployment.ID)[replacement]; got != apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY {
 		t.Fatalf("STARTING standby state = %v, want still RUN_STANDBY", got)
 	}
 
 	markRunning(t, store, replacement, updated.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	byID = statesByID(store, cfg.Deployment.ID)
-	if byID[replacement] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+	if byID[replacement] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 		t.Fatalf("promoted state = %v, want RUN_SERVING", byID[replacement])
 	}
-	if byID[older.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+	if byID[older.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 		t.Fatalf("superseded state = %v, want RUN_DRAINING", byID[older.ID])
 	}
 }
@@ -190,7 +190,7 @@ func TestFailedRolloutDoesNotAccumulateStandbys(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
-	serving := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	serving := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markRunning(t, store, serving.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 
 	barrier := newFakeBarrier()
@@ -225,10 +225,10 @@ func TestFailedRolloutDoesNotAccumulateStandbys(t *testing.T) {
 	if len(byID) != 3 {
 		t.Fatalf("active instances after the second push = %d, want 3", len(byID))
 	}
-	if got := byID[staleStandby]; got != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE {
+	if got := byID[staleStandby]; got != apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 		t.Fatalf("superseded standby state = %v, want TERMINATE", got)
 	}
-	if got := byID[serving.ID]; got != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+	if got := byID[serving.ID]; got != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 		t.Fatalf("serving state = %v, want still RUN_SERVING while the rollout retries", got)
 	}
 
@@ -252,26 +252,26 @@ func TestDrainedInstanceWaitsForTheBarrier(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
-	older := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	updated := statetest.UpdateDeploymentSpec(store, apigen.Context{}, cfg.Deployment.ID, rolloverSpec("v2"))
-	newer := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, updated.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY)
+	newer := statetest.CreateInstance(store, cfg.Deployment.ID, updated.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
 
 	barrier := newFakeBarrier()
 	barrier.held = true
 	startScheduler(t, store, barrier)
 	markRunning(t, store, newer.ID, updated.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
-	if got := statesByID(store, cfg.Deployment.ID)[older.ID]; got != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+	if got := statesByID(store, cfg.Deployment.ID)[older.ID]; got != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 		t.Fatalf("state after supersede = %v, want RUN_DRAINING", got)
 	}
 
 	sweep(t, store)
-	if got := statesByID(store, cfg.Deployment.ID)[older.ID]; got != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+	if got := statesByID(store, cfg.Deployment.ID)[older.ID]; got != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 		t.Fatalf("state while the barrier is held = %v, want still RUN_DRAINING", got)
 	}
 
 	barrier.held = false
 	sweep(t, store)
-	if got := statesByID(store, cfg.Deployment.ID)[older.ID]; got != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE {
+	if got := statesByID(store, cfg.Deployment.ID)[older.ID]; got != apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 		t.Fatalf("state after the barrier cleared = %v, want TERMINATE", got)
 	}
 
@@ -286,12 +286,12 @@ func TestStandbyPromotedWhenServingDies(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
-	older := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
 	next := *rolloverSpec("v2")
 	updated := statetest.UpdateDeploymentSpec(store, apigen.Context{}, cfg.Deployment.ID, &next)
-	standby := statetest.CreateScheduledInstance(store, updated.Deployment.ID, updated.Meta.Version, updated.Deployment.PlacementNodeID(), 0,
-		apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY)
+	standby := statetest.CreateInstance(store, updated.Deployment.ID, updated.Meta.Version, updated.Deployment.PlacementNodeID(), 0,
+		apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
 
 	barrier := newFakeBarrier()
 	barrier.held = true
@@ -301,10 +301,10 @@ func TestStandbyPromotedWhenServingDies(t *testing.T) {
 	markRunning(t, store, older.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
 
 	byID := statesByID(store, cfg.Deployment.ID)
-	if byID[standby.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+	if byID[standby.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 		t.Fatalf("standby state = %v, want promoted to RUN_SERVING", byID[standby.ID])
 	}
-	if byID[older.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+	if byID[older.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 		t.Fatalf("failed serving state = %v, want RUN_DRAINING", byID[older.ID])
 	}
 }
@@ -314,21 +314,21 @@ func TestSpaceMoveRidesTheRolloverPath(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
-	serving := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
-		apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	serving := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
+		apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
 	newSpace := uint64(5)
 	statetest.MoveDeploymentSpace(store, apigen.Context{User: &apigen.User{ID: 9}}, cfg.Deployment.ID, newSpace)
 	startScheduler(t, store, newFakeBarrier())
 	sweep(t, store)
 
-	var standby *apigen.ScheduledInstance
+	var standby *apigen.Instance
 	for _, inst := range statetest.NonFinalInstances(store, cfg.Deployment.ID) {
 		if inst.ID != serving.ID {
 			standby = inst
 		}
 	}
-	if standby == nil || standby.State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY {
+	if standby == nil || standby.State != apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY {
 		t.Fatalf("standby after move = %+v, want a RUN_STANDBY replacement", standby)
 	}
 	if standby.SpaceID != 5 || specVersionOf(store, standby) != cfg.Meta.SpecVersion {
@@ -349,10 +349,10 @@ func TestSpaceMoveRidesTheRolloverPath(t *testing.T) {
 	markRunning(t, store, standby.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 
 	byID := statesByID(store, cfg.Deployment.ID)
-	if byID[standby.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+	if byID[standby.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 		t.Fatalf("standby state = %v, want promoted to RUN_SERVING", byID[standby.ID])
 	}
-	if byID[serving.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+	if byID[serving.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 		t.Fatalf("old-space serving state = %v, want RUN_DRAINING", byID[serving.ID])
 	}
 }
@@ -366,16 +366,16 @@ func TestTerminateDeploymentStopsEveryRunnableState(t *testing.T) {
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 
-	serving := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	standby := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY)
-	draining := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING)
+	serving := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	standby := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
+	draining := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING)
 
 	statetest.SetDeploymentWorkloadState(store, apigen.Context{}, cfg.Deployment.ID, "v1", false)
 	startScheduler(t, store, newFakeBarrier())
 
 	byID := statesByID(store, cfg.Deployment.ID)
 	for name, id := range map[string]uint64{"serving": serving.ID, "standby": standby.ID, "draining": draining.ID} {
-		if byID[id] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE {
+		if byID[id] != apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 			t.Fatalf("%s instance state = %v, want TERMINATE", name, byID[id])
 		}
 	}
@@ -410,34 +410,34 @@ func sweep(t *testing.T, store *state.Service) {
 func TestRestartHandlesEveryInstanceState(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		state  apigen.ScheduledInstanceTarget
+		state  apigen.InstanceTarget
 		status apigen.RunningStatus
-		want   apigen.ScheduledInstanceTarget
+		want   apigen.InstanceTarget
 		gone   bool
 	}{
 		{
 			name:   "serving stays serving",
-			state:  apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+			state:  apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 			status: apigen.RunningStatus_RUNNING_STATUS_RUNNING,
-			want:   apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+			want:   apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 		},
 		{
 			name:   "standby that came up while the primary was down takes over",
-			state:  apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY,
+			state:  apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY,
 			status: apigen.RunningStatus_RUNNING_STATUS_RUNNING,
-			want:   apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+			want:   apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 		},
 		{
 			name:   "standby still warming keeps warming",
-			state:  apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY,
+			state:  apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY,
 			status: apigen.RunningStatus_RUNNING_STATUS_STARTING,
-			want:   apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY,
+			want:   apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY,
 		},
 		{
 			name:   "terminate with a live container waits for it to stop",
-			state:  apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE,
+			state:  apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE,
 			status: apigen.RunningStatus_RUNNING_STATUS_RUNNING,
-			want:   apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE,
+			want:   apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -449,11 +449,11 @@ func TestRestartHandlesEveryInstanceState(t *testing.T) {
 			// by transition, so build the fixture the same way.
 			initial := tc.state
 			if !initial.WantsRunning() {
-				initial = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
+				initial = apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
 			}
-			inst := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, initial)
+			inst := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, initial)
 			if initial != tc.state {
-				statetest.SetScheduledInstanceState(store, inst.ID, tc.state)
+				statetest.SetInstanceState(store, inst.ID, tc.state)
 			}
 			markRunning(t, store, inst.ID, cfg.Meta.SpecVersion, tc.status)
 
@@ -479,12 +479,12 @@ func TestRestartAdoptsDrainingInstances(t *testing.T) {
 	// Mid-rollover, as found on disk: the superseded placement draining, its
 	// replacement already serving, both containers up. The draining placement
 	// pins the first version before the update supersedes it.
-	drainingInst := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
-		apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING)
+	drainingInst := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
+		apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING)
 	next := *rolloverSpec("v2")
 	updated := statetest.UpdateDeploymentSpec(store, apigen.Context{}, cfg.Deployment.ID, &next)
-	servingInst := statetest.CreateScheduledInstance(store, updated.Deployment.ID, updated.Meta.Version, updated.Deployment.PlacementNodeID(), 0,
-		apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	servingInst := statetest.CreateInstance(store, updated.Deployment.ID, updated.Meta.Version, updated.Deployment.PlacementNodeID(), 0,
+		apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markRunning(t, store, drainingInst.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	markRunning(t, store, servingInst.ID, updated.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 
@@ -498,7 +498,7 @@ func TestRestartAdoptsDrainingInstances(t *testing.T) {
 	// recorded yet, DecisionInForce is vacuously true and would retire the
 	// placement instantly, before any secondary has confirmed the flip.
 	sweep(t, store)
-	if got := statesByID(store, cfg.Deployment.ID)[drainingInst.ID]; got != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+	if got := statesByID(store, cfg.Deployment.ID)[drainingInst.ID]; got != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 		t.Fatalf("state before the backstop expired = %v, want still RUN_DRAINING: "+
 			"an adopted wait must not be satisfied by a barrier that has heard from nobody", got)
 	}
@@ -508,12 +508,12 @@ func TestRestartAdoptsDrainingInstances(t *testing.T) {
 	boot := s.bootTime
 	s.now = func() time.Time { return boot.Add(drainTimeout - time.Millisecond) }
 	sweep(t, store)
-	if got := statesByID(store, cfg.Deployment.ID)[drainingInst.ID]; got != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+	if got := statesByID(store, cfg.Deployment.ID)[drainingInst.ID]; got != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 		t.Fatalf("early retirement: %v", got)
 	}
 	s.now = func() time.Time { return boot.Add(drainTimeout + time.Millisecond) }
 	sweep(t, store)
-	if got := statesByID(store, cfg.Deployment.ID)[drainingInst.ID]; got != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE {
+	if got := statesByID(store, cfg.Deployment.ID)[drainingInst.ID]; got != apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 		t.Fatalf("state after the backstop expired = %v, want TERMINATE", got)
 	}
 }
@@ -523,7 +523,7 @@ func TestRestartEventReplacesThePlacement(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
-	serving := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	serving := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markRunning(t, store, serving.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	startScheduler(t, store, newFakeBarrier())
 
@@ -532,7 +532,7 @@ func TestRestartEventReplacesThePlacement(t *testing.T) {
 		t.Fatalf("restart event version/spec = %d/%d, want %d/%d", restarted.Meta.Version, restarted.Meta.SpecVersion, cfg.Meta.Version+1, cfg.Meta.SpecVersion)
 	}
 	byID := statesByID(store, cfg.Deployment.ID)
-	if len(byID) != 1 || byID[serving.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE {
+	if len(byID) != 1 || byID[serving.ID] != apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 		t.Fatalf("placements after restart = %v, want only the old one terminating", byID)
 	}
 
@@ -542,7 +542,7 @@ func TestRestartEventReplacesThePlacement(t *testing.T) {
 		t.Fatalf("placements after the old one stopped = %+v, want only the replacement", active)
 	}
 	replacement := active[0]
-	if replacement.Deployment.Version != restarted.Meta.Version || specVersionOf(store, replacement) != cfg.Meta.SpecVersion || replacement.State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+	if replacement.Deployment.Version != restarted.Meta.Version || specVersionOf(store, replacement) != cfg.Meta.SpecVersion || replacement.State != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 		t.Fatalf("replacement = %+v, want serving at deployment version %d and spec version %d", replacement, restarted.Meta.Version, cfg.Meta.SpecVersion)
 	}
 }
@@ -552,27 +552,27 @@ func TestRestartEventRollsOverThePlacement(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
-	serving := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	serving := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markRunning(t, store, serving.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	startScheduler(t, store, newFakeBarrier())
 
 	restarted := statetest.RestartDeployment(store, apigen.Context{}, cfg.Deployment.ID)
-	var standby *apigen.ScheduledInstance
+	var standby *apigen.Instance
 	for _, inst := range statetest.NonFinalInstances(store, cfg.Deployment.ID) {
 		if inst.ID != serving.ID {
 			standby = inst
 		}
 	}
-	if standby == nil || standby.State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY || standby.Deployment.Version != restarted.Meta.Version || specVersionOf(store, standby) != cfg.Meta.SpecVersion {
+	if standby == nil || standby.State != apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY || standby.Deployment.Version != restarted.Meta.Version || specVersionOf(store, standby) != cfg.Meta.SpecVersion {
 		t.Fatalf("standby after restart = %+v, want RUN_STANDBY at deployment version %d and spec version %d", standby, restarted.Meta.Version, cfg.Meta.SpecVersion)
 	}
-	if statesByID(store, cfg.Deployment.ID)[serving.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+	if statesByID(store, cfg.Deployment.ID)[serving.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 		t.Fatal("old placement stopped serving before the replacement was ready")
 	}
 
 	markRunning(t, store, standby.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	byID := statesByID(store, cfg.Deployment.ID)
-	if byID[standby.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING || byID[serving.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+	if byID[standby.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING || byID[serving.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 		t.Fatalf("states after readiness = %v, want replacement serving and old draining", byID)
 	}
 }
@@ -588,13 +588,13 @@ func TestStoppedInstanceIsFinalized(t *testing.T) {
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
-	inst := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markRunning(t, store, inst.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 
 	startScheduler(t, store, newFakeBarrier())
 	stopped := statetest.SetDeploymentWorkloadState(store, apigen.Context{}, cfg.Deployment.ID, "v1", false)
 
-	if got := statesByID(store, cfg.Deployment.ID)[inst.ID]; got != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE {
+	if got := statesByID(store, cfg.Deployment.ID)[inst.ID]; got != apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 		t.Fatalf("state after stop = %v, want TERMINATE while the container is still up", got)
 	}
 
@@ -615,7 +615,7 @@ func TestRestartingAfterStopLeavesOnlyTheReplacement(t *testing.T) {
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
 
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
-	older := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markRunning(t, store, older.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 
 	startScheduler(t, store, newFakeBarrier())
@@ -646,13 +646,13 @@ func TestStartupFinalizesStoppedInstances(t *testing.T) {
 
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
 
-	stranded := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	statetest.SetScheduledInstanceState(store, stranded.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE)
+	stranded := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	statetest.SetInstanceState(store, stranded.ID, apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE)
 	markRunning(t, store, stranded.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
 
 	// A placement still shutting down is not stopped and must survive the sweep.
-	shuttingDown := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 1, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	statetest.SetScheduledInstanceState(store, shuttingDown.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE)
+	shuttingDown := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 1, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	statetest.SetInstanceState(store, shuttingDown.ID, apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE)
 	markRunning(t, store, shuttingDown.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 
 	startScheduler(t, store, newFakeBarrier())
@@ -661,7 +661,7 @@ func TestStartupFinalizesStoppedInstances(t *testing.T) {
 	if _, still := byID[stranded.ID]; still {
 		t.Fatal("startup left a stopped placement scheduled")
 	}
-	if byID[shuttingDown.ID] != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE {
+	if byID[shuttingDown.ID] != apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 		t.Fatalf("shutting-down placement = %v, want still TERMINATE", byID[shuttingDown.ID])
 	}
 }

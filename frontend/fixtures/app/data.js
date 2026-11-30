@@ -4,9 +4,9 @@ import {exactNodes, runPermission} from "/src/lib/nodeAccessPolicies.js";
 import {builtinPolicies, runSpaces} from "/fixtures/nodeAccess.js";
 
 export const T = {
-    DEPLOYMENT: 1, SCHEDULED_INSTANCE: 2, NODE: 3, SECRET: 4, CONFIG: 5, ASSET: 6, NETWORK_POLICY: 7, SPACE: 8, USER: 9,
-    VALUE_DIRECTORY: 10, ASSET_DIRECTORY: 11, AUTHZ_GRANT_TEMPLATE: 12, AUTHZ_GRANT: 13, AUTHZ_GLOBAL_RULE: 14, SYSTEM_CONFIG: 15,
-    SCHEDULED_INSTANCE_STATUS: 16, NODE_STATUS: 17, AGENT_SESSION: 18, USER_SESSION: 19, SPACE_DOMAIN_POLICY: 22,
+    DEPLOYMENT: 1, INSTANCE: 2, NODE: 3, SECRET: 4, PLAIN_VALUE: 5, ASSET: 6, NETWORK_POLICY: 7, SPACE: 8, USER: 9,
+    VAULT_DIRECTORY: 10, ASSET_DIRECTORY: 11, AUTHZ_GRANT_TEMPLATE: 12, AUTHZ_GRANT: 13, SYSTEM_CONFIG: 15,
+    INSTANCE_STATUS: 16, NODE_STATUS: 17, AGENT_SESSION: 18, USER_SESSION: 19, SPACE_DOMAIN_POLICY: 22,
     NODE_ACCESS_POLICY: 23,
 };
 
@@ -49,9 +49,9 @@ const v6 = (text) => {
 const prefix4 = (a, b, c, d, len) => ({value: {ipv4: {address: {octets: Uint8Array.from([a, b, c, d])}, prefixLength: len}}});
 
 const literal = (value) => ({value: {value: {literal: value}}});
-const configSetting = (configId, version) => ({value: {value: {configRef: {configId, version}}}});
+const plainValueSetting = (plainValueId, version) => ({value: {value: {plainValueRef: {plainValueId, version}}}});
 const secretEnv = (secretId, version) => ({value: {secret: {secret: {secretId, version}}}});
-const configEnv = (configId, version) => ({value: {config: {config: {configId, version}}}});
+const plainValueEnv = (plainValueId, version) => ({value: {plainValue: {plainValue: {plainValueId, version}}}});
 const literalEnv = (value) => ({value: {literal: {value}}});
 const addressEnv = (deploymentId, spaceId) => ({value: {address: {deploymentId, spaceId}}});
 
@@ -135,7 +135,7 @@ const FEATURE_FLAGS = (v) => JSON.stringify({
 }, null, 2);
 
 // Builds the cluster as rows of {type, id, entity, actor, at, meta} in
-// commit order. Versioned types (deployments, secrets, configs, assets) list
+// commit order. Versioned types (deployments, secrets, plain values, assets) list
 // one row per version.
 export function buildDataset(now = Date.now()) {
     const rows = [];
@@ -155,8 +155,9 @@ export function buildDataset(now = Date.now()) {
         put(T.USER, u.id, {id: u.id, name: u.name, ...(pending ? {} : {activatedAt: new Date(u.activatedAt)})}, {actor: 1, at: u.createdAt});
     }
     for (const t of access.templates) put(T.AUTHZ_GRANT_TEMPLATE, t.id, {id: t.id, name: t.name, builtin: t.builtin, spec: t.spec}, {actor: t.author, at: t.createdAt});
-    for (const g of access.grants) put(T.AUTHZ_GRANT, g.id, {id: g.id, userId: g.userId, grant: g.grant}, {actor: g.author, at: g.createdAt});
-    for (const r of access.globalRules) put(T.AUTHZ_GLOBAL_RULE, r.id, {id: r.id, name: r.name, rule: r.rule}, {actor: r.author, at: r.createdAt});
+    for (const g of access.grants) {
+        put(T.AUTHZ_GRANT, g.id, {id: g.id, name: g.name, disabled: g.disabled, builtin: g.builtin, users: g.users, grant: g.grant}, {actor: g.author, at: g.createdAt});
+    }
 
     // --- nodes ----------------------------------------------------------------
     const nodes = [
@@ -194,12 +195,12 @@ export function buildDataset(now = Date.now()) {
         remoteAddress: "10.0.0.17:52114", opendeployVersion: AGENT_VERSION, runtimeVersions: RUNTIME_VERSIONS,
     }, {actor: 0, at: ago(5e3)});
 
-    // --- value directories, secrets, configs -----------------------------------
+    // --- vault directories, secrets, plain values -----------------------------------
     const vdirs = [
         [1, SPACE.prod, "db"], [2, SPACE.prod, "stripe"], [3, SPACE.prod, "api"], [4, SPACE.prod, "web"],
         [5, SPACE.staging, "db"], [6, SPACE.staging, "api"], [7, SPACE.global, "cluster"], [8, SPACE.global, "backup", 7],
     ];
-    for (const [id, spaceId, key, parentId] of vdirs) put(T.VALUE_DIRECTORY, id, {id, spaceId, key, ...(parentId ? {parentId} : {})}, {at: ago((80 - id) * DAY)});
+    for (const [id, spaceId, key, parentId] of vdirs) put(T.VAULT_DIRECTORY, id, {id, spaceId, key, ...(parentId ? {parentId} : {})}, {at: ago((80 - id) * DAY)});
 
     const secretVersions = [];
     const secret = (id, spaceId, key, directoryId, versions) => {
@@ -220,18 +221,18 @@ export function buildDataset(now = Date.now()) {
     secret(10, SPACE.dev, "openai_api_key", 0, [[6, 3]]);
     secret(11, SPACE.global, "grafana_admin_password", 0, [[45, 4]]);
 
-    const config = (id, spaceId, key, directoryId, versions) => {
+    const plainValue = (id, spaceId, key, directoryId, versions) => {
         versions.forEach(([daysAgo, actor, value], i) => {
-            put(T.CONFIG, id, {id, fs: {key, ...(directoryId ? {directoryId} : {})}, spaceId, value}, {actor, at: ago(daysAgo * DAY), meta: {valueVersion: i + 1}});
+            put(T.PLAIN_VALUE, id, {id, fs: {key, ...(directoryId ? {directoryId} : {})}, spaceId, value}, {actor, at: ago(daysAgo * DAY), meta: {valueVersion: i + 1}});
         });
     };
-    config(1, SPACE.prod, "feature_flags.json", 3, [[60, 2, FEATURE_FLAGS(1)], [22, 2, FEATURE_FLAGS(2)], [2, 4, FEATURE_FLAGS(3)]]);
-    config(2, SPACE.prod, "log_level", 3, [[60, 2, "info"]]);
-    config(3, SPACE.prod, "public_url", 4, [[58, 2, "https://shop.example.com"]]);
-    config(4, SPACE.staging, "log_level", 6, [[40, 3, "info"], [8, 3, "debug"]]);
-    config(5, SPACE.global, "s3_bucket", 8, [[100, 1, "acme-opendeploy-backups"]]);
-    config(6, SPACE.global, "smtp_host", 0, [[90, 1, "smtp.eu.mailgun.org:587"]]);
-    config(7, SPACE.dev, "database_url", 0, [[15, 3, "postgres://dev:dev@postgres.space-4.internal:5432/app"], [4, 3, "postgres://dev:dev@postgres.space-4.internal:5432/app?sslmode=disable"]]);
+    plainValue(1, SPACE.prod, "feature_flags.json", 3, [[60, 2, FEATURE_FLAGS(1)], [22, 2, FEATURE_FLAGS(2)], [2, 4, FEATURE_FLAGS(3)]]);
+    plainValue(2, SPACE.prod, "log_level", 3, [[60, 2, "info"]]);
+    plainValue(3, SPACE.prod, "public_url", 4, [[58, 2, "https://shop.example.com"]]);
+    plainValue(4, SPACE.staging, "log_level", 6, [[40, 3, "info"], [8, 3, "debug"]]);
+    plainValue(5, SPACE.global, "s3_bucket", 8, [[100, 1, "acme-opendeploy-backups"]]);
+    plainValue(6, SPACE.global, "smtp_host", 0, [[90, 1, "smtp.eu.mailgun.org:587"]]);
+    plainValue(7, SPACE.dev, "database_url", 0, [[15, 3, "postgres://dev:dev@postgres.space-4.internal:5432/app"], [4, 3, "postgres://dev:dev@postgres.space-4.internal:5432/app?sslmode=disable"]]);
 
     // --- assets ---------------------------------------------------------------
     const adirs = [[1, SPACE.prod, "nginx"], [2, SPACE.prod, "certs"], [3, SPACE.global, "geo"], [4, SPACE.global, "models"], [5, SPACE.dev, "fixtures"]];
@@ -293,7 +294,7 @@ export function buildDataset(now = Date.now()) {
         for (const inst of live) {
             const id = ++instanceId;
             const record = records[(inst.version || records.length) - 1];
-            put(T.SCHEDULED_INSTANCE, id, {
+            put(T.INSTANCE, id, {
                 id, nodeId: inst.node || base.node, instanceOrdinal: inst.ordinal || 0, state: inst.state || 0, spaceId: base.spaceId,
                 deployment: {deploymentId: base.id, version: record.version},
             }, {actor: 0, at: record.at + 2e3});
@@ -305,8 +306,8 @@ export function buildDataset(now = Date.now()) {
                 ...(inst.crashReason ? {crashReason: inst.crashReason} : {}),
                 networkDiagnostics: inst.diagnostics || [],
             };
-            put(T.SCHEDULED_INSTANCE_STATUS, id, {
-                scheduledInstanceId: id, updatedAt: new Date(ago(inst.updated || 20e3)),
+            put(T.INSTANCE_STATUS, id, {
+                instanceId: id, updatedAt: new Date(ago(inst.updated || 20e3)),
                 preparer: {deploymentSpecVersion: record.specVersion, artifact: `sha256:${hex(`art:${base.id}:${record.version}`, 64)}`, inputs: inst.inputs ?? 2, ...(inst.image === null ? {} : {image: inst.image ?? 4})},
                 ...(runner ? {runner} : {}),
             }, {actor: 0, at: ago(inst.updated || 20e3)});
@@ -317,19 +318,19 @@ export function buildDataset(now = Date.now()) {
     const C = (seed) => commitSha(seed);
 
     addDeployment({id: 1, name: "api", spaceId: SPACE.prod, node: NODE.a, source: nixSource(".#api-image"), rollover: true,
-        env: {DATABASE_PASSWORD: secretEnv(1, 3), STRIPE_API_KEY: secretEnv(3, 2), FEATURE_FLAGS: configEnv(1, 3), LOG_LEVEL: configEnv(2, 1), PORT: literalEnv("8080"), POSTGRES_HOST: addressEnv(4, SPACE.prod)},
+        env: {DATABASE_PASSWORD: secretEnv(1, 3), STRIPE_API_KEY: secretEnv(3, 2), FEATURE_FLAGS: plainValueEnv(1, 3), LOG_LEVEL: plainValueEnv(2, 1), PORT: literalEnv("8080"), POSTGRES_HOST: addressEnv(4, SPACE.prod)},
         ingress: [https("api.example.com", 8080)]},
     [{ago: 40 * DAY, version: C("api-1")}, {ago: 21 * DAY, version: C("api-2"), actor: 2}, {ago: 6 * DAY, version: C("api-3"), actor: 5}, {ago: 2 * DAY, version: C("api-4"), actor: -1}, {ago: 4 * MIN, version: C("api-5")}],
     [{version: 4, state: 4, status: 2, pid: 31877}, {version: 5, state: 3, status: 4, pid: 40211, updated: 6e3}]);
 
     addDeployment({id: 2, name: "web", spaceId: SPACE.prod, node: NODE.a, source: imageSource("ghcr.io/acme/storefront"),
-        env: {PUBLIC_URL: configEnv(3, 1), API_ORIGIN: addressEnv(1, SPACE.prod)}, ingress: [https("shop.example.com", 3000)],
+        env: {PUBLIC_URL: plainValueEnv(3, 1), API_ORIGIN: addressEnv(1, SPACE.prod)}, ingress: [https("shop.example.com", 3000)],
         mounts: [{asset: {assetId: 1, version: 3}, containerPath: "/etc/nginx/nginx.conf", permission: 2}]},
     [{ago: 30 * DAY, version: "1.13.0"}, {ago: 9 * DAY, version: "1.14.1", actor: 2}, {ago: 3 * HOUR, version: "1.14.2", actor: 2}],
     [{status: 2}]);
 
     addDeployment({id: 3, name: "worker", spaceId: SPACE.prod, node: NODE.b, source: nixSource(".#worker-image"),
-        env: {DATABASE_PASSWORD: secretEnv(1, 2), QUEUE_CONCURRENCY: literalEnv("8"), FEATURE_FLAGS: configEnv(1, 2)}},
+        env: {DATABASE_PASSWORD: secretEnv(1, 2), QUEUE_CONCURRENCY: literalEnv("8"), FEATURE_FLAGS: plainValueEnv(1, 2)}},
     [{ago: 40 * DAY, version: C("worker-1")}, {ago: 11 * DAY, version: C("worker-2"), actor: 4}],
     [{status: 2, restarts: 1, lastRestart: 3 * DAY}]);
 
@@ -348,7 +349,7 @@ export function buildDataset(now = Date.now()) {
     [{status: 2}]);
 
     addDeployment({id: 7, name: "api", spaceId: SPACE.staging, node: NODE.c, source: nixSource(".#api-image"), rollover: true,
-        env: {DATABASE_PASSWORD: secretEnv(6, 2), API_TOKEN: secretEnv(7, 1), LOG_LEVEL: configEnv(4, 2), PORT: literalEnv("8080")},
+        env: {DATABASE_PASSWORD: secretEnv(6, 2), API_TOKEN: secretEnv(7, 1), LOG_LEVEL: plainValueEnv(4, 2), PORT: literalEnv("8080")},
         ingress: [https("api.staging.example.net", 8080)]},
     [{ago: 30 * DAY, version: C("api-2")}, {ago: 5 * DAY, version: C("api-4"), actor: 3}, {ago: 50 * MIN, version: C("api-5"), actor: -3}],
     [{status: 2, version: 2}, {status: 5, state: 3, crashReason: 4, restarts: 1, lastRestart: 49 * MIN, updated: 47 * MIN}]);
@@ -373,12 +374,12 @@ export function buildDataset(now = Date.now()) {
     [{status: 3, state: 2, updated: 4 * DAY}]);
 
     addDeployment({id: 12, name: "notebook", spaceId: SPACE.dev, node: NODE.edge, source: imageSource("quay.io/jupyter/scipy-notebook"),
-        env: {OPENAI_API_KEY: secretEnv(10, 1), DATABASE_URL: configEnv(7, 2)}, ports: [{protocol: 1, hostPort: 8888, containerPort: 8888, ipFilter: [{mode: 1, prefix: prefix4(10, 0, 0, 0, 8)}]}]},
+        env: {OPENAI_API_KEY: secretEnv(10, 1), DATABASE_URL: plainValueEnv(7, 2)}, ports: [{protocol: 1, hostPort: 8888, containerPort: 8888, ipFilter: [{mode: 1, prefix: prefix4(10, 0, 0, 0, 8)}]}]},
     [{ago: 8 * DAY, version: "2024-10-07", actor: 3}],
     [{status: 2, updated: 9 * DAY}]);
 
     addDeployment({id: 13, name: "api", spaceId: SPACE.dev, node: NODE.b, source: nixSource(".#api-image"), running: false,
-        env: {DATABASE_URL: configEnv(7, 2), LOG_LEVEL: literalEnv("debug")}},
+        env: {DATABASE_URL: plainValueEnv(7, 2), LOG_LEVEL: literalEnv("debug")}},
     [{ago: 15 * DAY, version: C("api-3"), running: false, actor: 3}]);
 
     addDeployment({id: 14, name: "grafana", spaceId: SPACE.global, node: NODE.primary, source: imageSource("docker.io/grafana/grafana"),
@@ -462,7 +463,7 @@ export function buildDataset(now = Date.now()) {
             repo: {githubToken: {secretId: 8, version: 2}},
             backup: {
                 enabled: literal(true), s3AccessKeyId: literal("AKIA4EXAMPLE7Q2DPRIM"), s3SecretAccessKey: {secretId: 9, version: 1},
-                s3Bucket: configSetting(5, 1), s3Path: literal("primary/"), s3Region: literal("ap-southeast-2"), s3Endpoint: literal("https://s3.ap-southeast-2.amazonaws.com"),
+                s3Bucket: plainValueSetting(5, 1), s3Path: literal("primary/"), s3Region: literal("ap-southeast-2"), s3Endpoint: literal("https://s3.ap-southeast-2.amazonaws.com"),
             },
             largeAssets: {useSeparateS3: literal(false), keepLocalCopy: literal(true)},
             auth: {requirePasskey: literal(false)},

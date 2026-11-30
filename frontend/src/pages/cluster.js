@@ -10,7 +10,7 @@ import {inlineEditableInput} from "../components/inlineEditableInput.js";
 import {evictNodeOverlay, pinnedUserDeployments} from "../components/evictNodeOverlay.js";
 import {explorerBand} from "../components/sectionBand.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
-import {backupStatusS, deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, systemConfigS, spacesS, userConfigRefsS} from "../state/deployments.js";
+import {backupStatusS, deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, systemConfigS, spacesS, plainValueRefsS} from "../state/deployments.js";
 import {deploymentWorkload, isSelfDeployment, placementNodeId} from "../lib/deployment.js";
 import {allowedSpaceNames, runsEverySpace} from "../lib/nodeSpaces.js";
 import {databaseSizeHint, databaseSizeText} from "../lib/backupStatus.js";
@@ -838,10 +838,10 @@ function secondaryInstallCommand(config, enrollmentInfo, version) {
 function resolveStringSetting(setting) {
     const value = setting?.value?.value;
     if (!value) return "";
-    const refID = Number(value.configRef?.configId || 0);
-    const refVersion = Number(value.configRef?.version || 0);
+    const refID = Number(value.plainValueRef?.plainValueId || 0);
+    const refVersion = Number(value.plainValueRef?.version || 0);
     if (!refID || !refVersion) return (value.literal || "").trim();
-    const item = (userConfigRefsS.val || []).find((ref) => Number(ref.stableId || 0) === refID && Number(ref.version || 0) === refVersion);
+    const item = (plainValueRefsS.val || []).find((ref) => Number(ref.stableId || 0) === refID && Number(ref.version || 0) === refVersion);
     return (item?.value || "").trim();
 }
 

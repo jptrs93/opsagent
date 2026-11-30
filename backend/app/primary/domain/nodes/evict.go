@@ -125,7 +125,7 @@ func EvictNode(ctx apigen.Context, store *state.Service, identifier string, expe
 			}
 			ms = append(ms, pq.DeploymentMutation(record))
 		}
-		instances, err := q.ListNonFinalScheduledInstances(ctx)
+		instances, err := q.ListNonFinalInstances(ctx)
 		if err != nil {
 			return err
 		}
@@ -134,18 +134,18 @@ func EvictNode(ctx apigen.Context, store *state.Service, identifier string, expe
 			if inst.NodeID != nodeID {
 				continue
 			}
-			finalized := pq.ScheduledInstanceTransition(u.Seq, event, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED, now)
-			ms = append(ms, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, finalized))
-			previous, err := q.GetLatestScheduledInstanceStatus(ctx, inst.ID)
+			finalized := pq.InstanceTransition(u.Seq, event, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED, now)
+			ms = append(ms, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, finalized))
+			previous, err := q.GetLatestInstanceStatus(ctx, inst.ID)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
 			if err != nil {
 				return err
 			}
-			tombstone := &apigen.ScheduledInstanceStatus{ScheduledInstanceID: inst.ID, UpdatedAt: previous.UpdatedAt}
+			tombstone := &apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: previous.UpdatedAt}
 			tombstone.BumpUpdatedAt()
-			ms = append(ms, pq.ScheduledInstanceStatusMutation(u.Seq, now.UnixMilli(), tombstone))
+			ms = append(ms, pq.InstanceStatusMutation(u.Seq, now.UnixMilli(), tombstone))
 		}
 		previousStatus, err := q.GetLatestNodeStatus(ctx, nodeID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -201,12 +201,12 @@ func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, 
 			out.Deployments = append(out.Deployments, cfg)
 		}
 	}
-	events, err := q.ListRetainedScheduledInstancesForNode(ctx, nodeID)
+	events, err := q.ListRetainedInstancesForNode(ctx, nodeID)
 	if err != nil {
 		return out, err
 	}
 	secrets := map[apigen.ValueRef]struct{}{}
-	configs := map[apigen.ValueRef]struct{}{}
+	plainValues := map[apigen.ValueRef]struct{}{}
 	issued := map[uint64]*apigen.DeploymentRecord{}
 	hostnames := map[string]struct{}{}
 	type pinnedVersion struct {
@@ -227,7 +227,7 @@ func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, 
 		if err != nil {
 			return out, err
 		}
-		collectSpecExposure(cfg, secrets, configs, hostnames, &out.GithubToken)
+		collectSpecExposure(cfg, secrets, plainValues, hostnames, &out.GithubToken)
 		container := cfg.Deployment.Spec.Container()
 		if container != nil && container.Runtime.IssuedTlsMount.Present {
 			if existing, ok := issued[cfg.Deployment.ID]; !ok || cfg.Meta.Version > existing.Meta.Version {
@@ -236,7 +236,7 @@ func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, 
 		}
 	}
 	out.Secrets = sortedRefs(secrets)
-	out.Configs = sortedRefs(configs)
+	out.Configs = sortedRefs(plainValues)
 	for _, cfg := range issued {
 		out.IssuedTLSDeployments = append(out.IssuedTLSDeployments, cfg)
 	}
@@ -248,7 +248,7 @@ func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, 
 	return out, nil
 }
 
-func collectSpecExposure(cfg *apigen.DeploymentRecord, secrets, configs map[apigen.ValueRef]struct{}, hostnames map[string]struct{}, github *bool) {
+func collectSpecExposure(cfg *apigen.DeploymentRecord, secrets, plainValues map[apigen.ValueRef]struct{}, hostnames map[string]struct{}, github *bool) {
 	for i := range cfg.Deployment.Spec.Networking.Ingress {
 		route := &cfg.Deployment.Spec.Networking.Ingress[i]
 		https := route.Config.Value.Https
@@ -282,8 +282,8 @@ func collectSpecExposure(cfg *apigen.DeploymentRecord, secrets, configs map[apig
 		if secret := value.Value.Secret; secret != nil && secret.Secret.Valid() {
 			secrets[secret.Secret.Ref()] = struct{}{}
 		}
-		if config := value.Value.Config; config != nil && config.Config.Valid() {
-			configs[config.Config.Ref()] = struct{}{}
+		if plainValue := value.Value.PlainValue; plainValue != nil && plainValue.PlainValue.Valid() {
+			plainValues[plainValue.PlainValue.Ref()] = struct{}{}
 		}
 	}
 }

@@ -147,10 +147,10 @@ func DeleteDeployment(s *state.Service, ctx apigen.Context, deploymentID uint64)
 	return record
 }
 
-func CreateScheduledInstance(s *state.Service, deploymentID uint64, deploymentVersion uint32, nodeID uint64, instanceOrdinal uint32, target apigen.ScheduledInstanceTarget) *apigen.ScheduledInstance {
+func CreateInstance(s *state.Service, deploymentID uint64, deploymentVersion uint32, nodeID uint64, instanceOrdinal uint32, target apigen.InstanceTarget) *apigen.Instance {
 	ctx := context.Background()
 	now := time.Now()
-	inst := &apigen.ScheduledInstance{
+	inst := &apigen.Instance{
 		Deployment:      apigen.DeploymentRef{DeploymentID: deploymentID, Version: deploymentVersion},
 		NodeID:          nodeID,
 		InstanceOrdinal: instanceOrdinal,
@@ -162,31 +162,31 @@ func CreateScheduledInstance(s *state.Service, deploymentID uint64, deploymentVe
 			return err
 		}
 		inst.SpaceID = cfg.Deployment.SpaceID
-		inst.ID = erru.Must(q.NextScheduledInstanceID(ctx))
-		event := pq.NewScheduledInstanceEvent(u.Seq, inst, target, now)
-		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
+		inst.ID = erru.Must(q.NextInstanceID(ctx))
+		event := pq.NewInstanceEvent(u.Seq, inst, target, now)
+		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
 	}))
 	return inst
 }
 
-func SetScheduledInstanceState(s *state.Service, instanceID uint64, target apigen.ScheduledInstanceTarget) {
+func SetInstanceState(s *state.Service, instanceID uint64, target apigen.InstanceTarget) {
 	ctx := context.Background()
 	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		current, err := q.GetScheduledInstance(ctx, instanceID)
+		current, err := q.GetInstance(ctx, instanceID)
 		if err != nil {
 			return err
 		}
 		if current.Value.State == target {
 			return nil
 		}
-		event := pq.ScheduledInstanceTransition(u.Seq, current, target, time.Now())
-		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event))
+		event := pq.InstanceTransition(u.Seq, current, target, time.Now())
+		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event))
 	}))
 }
 
-func NonFinalInstances(s *state.Service, deploymentID uint64) []*apigen.ScheduledInstance {
-	events := erru.Must(s.Queries().ListNonFinalScheduledInstancesForDeployment(context.Background(), deploymentID))
-	out := make([]*apigen.ScheduledInstance, 0, len(events))
+func NonFinalInstances(s *state.Service, deploymentID uint64) []*apigen.Instance {
+	events := erru.Must(s.Queries().ListNonFinalInstancesForDeployment(context.Background(), deploymentID))
+	out := make([]*apigen.Instance, 0, len(events))
 	for _, event := range events {
 		inst := event.Value
 		out = append(out, &inst)
@@ -217,7 +217,7 @@ func EnvRefSpec(configs map[string]apigen.ValueRef, secrets map[string]apigen.Va
 	spec := SpecWithVersion("v1")
 	env := make(map[string]apigen.EnvVar, len(configs)+len(secrets))
 	for key, ref := range configs {
-		env[key] = apigen.EnvVar{Value: apigen.EnvVarValueOneof{Config: &apigen.ConfigEnv{Config: apigen.ConfigRef{ConfigID: ref.ID, Version: ref.Version}}}}
+		env[key] = apigen.EnvVar{Value: apigen.EnvVarValueOneof{PlainValue: &apigen.PlainValueEnv{PlainValue: apigen.PlainValueRef{PlainValueID: ref.ID, Version: ref.Version}}}}
 	}
 	for key, ref := range secrets {
 		env[key] = apigen.EnvVar{Value: apigen.EnvVarValueOneof{Secret: &apigen.SecretEnv{Secret: apigen.SecretRef{SecretID: ref.ID, Version: ref.Version}}}}
@@ -238,10 +238,10 @@ func DeploymentEnvRef(t testing.TB, cfg *apigen.DeploymentRecord, key string, se
 		}
 		return apigen.ValueRef{ID: value.Value.Secret.Secret.SecretID, Version: value.Value.Secret.Secret.Version}
 	}
-	if value.Value.Config == nil {
-		t.Fatalf("deployment %d env %s has no config ref", cfg.Deployment.ID, key)
+	if value.Value.PlainValue == nil {
+		t.Fatalf("deployment %d env %s has no plain value ref", cfg.Deployment.ID, key)
 	}
-	return apigen.ValueRef{ID: value.Value.Config.Config.ConfigID, Version: value.Value.Config.Config.Version}
+	return apigen.ValueRef{ID: value.Value.PlainValue.PlainValue.PlainValueID, Version: value.Value.PlainValue.PlainValue.Version}
 }
 
 // Canonical encodes an update with its mutations in a fixed order and

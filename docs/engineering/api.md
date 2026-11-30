@@ -56,7 +56,7 @@ tag.
 - Web UI auth is enforced by `webuihandler.Handler.VerifyAuth`; cluster peer identity comes from mTLS, while enrollment uses its dedicated request verifier.
 - Static SPA assets are served from embedded `backend/web/dist`; unknown paths fall back to `index.html`.
 - The frontend is built via `//go:generate` in `backend/main.go` before embedding.
-- Write handlers go through `state.Service.Commit(ctx, preLockValidate, mutate)` (see [Commit](#commit)): every check-then-write sequence (deployments, secrets, configs, assets, cluster settings) re-reads its dependencies and performs its row writes on the transaction-bound `pq.Queries` inside `mutate`, adding its mutations through `q.Apply` to the `CoreWriteUpdate` the store publishes. Domain logic lives in `app/primary/domain/<name>` packages (`deployments`, `scheduledinstances`, `nodes`, `networkpolicies`, `assets`, `secrets`, `values`, `authz`, `users`, `agentsessions`, `systemconfig`); handlers call those functions or `pq.Queries` directly. Deployment endpoints validate in two layers: pure shape rules before the commit, and a per-operation validator inside `mutate` (`inLockValidateDeploymentCreate` / `Update` / `Delete` in `domain/deployments/validate_layers.go`). Authz and network I/O (nix source verification) run before the commit; the `expected_seq` check closes the gap. Lock order: the asset operation lock (where asset file operations are involved) precedes `Mu`; subsystem locks (secrets manager, config service) nest strictly inside `Mu`.
+- Write handlers go through `state.Service.Commit(ctx, preLockValidate, mutate)` (see [Commit](#commit)): every check-then-write sequence (deployments, secrets, plain values, assets, cluster settings) re-reads its dependencies and performs its row writes on the transaction-bound `pq.Queries` inside `mutate`, adding its mutations through `q.Apply` to the `CoreWriteUpdate` the store publishes. Domain logic lives in `app/primary/domain/<name>` packages (`deployments`, `instances`, `nodes`, `networkpolicies`, `assets`, `secrets`, `values`, `authz`, `users`, `agentsessions`, `systemconfig`); handlers call those functions or `pq.Queries` directly. Deployment endpoints validate in two layers: pure shape rules before the commit, and a per-operation validator inside `mutate` (`inLockValidateDeploymentCreate` / `Update` / `Delete` in `domain/deployments/validate_layers.go`). Authz and network I/O (nix source verification) run before the commit; the `expected_seq` check closes the gap. Lock order: the asset operation lock (where asset file operations are involved) precedes `Mu`; subsystem locks (secrets manager, config service) nest strictly inside `Mu`.
 
 ## Client flow (JavaScript)
 
@@ -122,11 +122,10 @@ Every route below is generated from `api-contract/*_service.proto`.
 | POST | `/v1/access/grant-templates/create` | `AuthzGrantTemplateCreateRequest` | `CoreWriteUpdate` | ANY_OF default |
 | POST | `/v1/access/grant-templates/update` | `AuthzGrantTemplateUpdateRequest` | `CoreWriteUpdate` | ANY_OF default |
 | POST | `/v1/access/grant-templates/delete` | `AuthzGrantTemplateDeleteRequest` | — | ANY_OF default |
+| POST | `/v1/access/grants/list` | — | `AuthzGrantList` | ANY_OF default |
 | POST | `/v1/access/grants/create` | `AuthzGrantCreateRequest` | `CoreWriteUpdate` | ANY_OF default |
+| POST | `/v1/access/grants/update` | `AuthzGrantUpdateRequest` | `CoreWriteUpdate` | ANY_OF default |
 | POST | `/v1/access/grants/delete` | `AuthzGrantDeleteRequest` | — | ANY_OF default |
-| POST | `/v1/access/global-rules/list` | — | `AuthzGlobalRuleList` | ANY_OF default |
-| POST | `/v1/access/global-rules/create` | `AuthzGlobalRuleCreateRequest` | `CoreWriteUpdate` | ANY_OF default |
-| POST | `/v1/access/global-rules/delete` | `AuthzGlobalRuleDeleteRequest` | — | ANY_OF default |
 
 See [auth.md](auth.md) for the access-control model these routes manage.
 
@@ -154,7 +153,7 @@ visibility changes (below).
 
 A snapshot entry is a `MaterialisedEntity{entity_type, entity_id, entity,
 meta}`: one per live entity, one per retained version in version order for
-deployments and for values (secrets, configs, assets), and one per pinned
+deployments and for values (secrets, plain values, assets), and one per pinned
 version of a deleted deployment with `meta.deleted` set. It is read from the
 materialised tables under the write lock (`pq.Snapshot`), so it is exactly
 the state at `seq`.
@@ -168,16 +167,17 @@ with `time` (epoch ms) and `actor` (0 system, negative for the agent of user
 of `create`, `update`, or `delete`, each with `entity_type` (`CoreEntityType`)
 and `entity_id`; create and update carry the entity in a `CoreEntity`, whose
 field numbers equal the type enum. Every identity payload carries its own
-`id` (`Deployment`, `Node`, `Secret`, `Config`, `Asset`, `NetworkPolicy`,
-`SpaceDomainPolicy`, `NodeAccessPolicy`, `AuthzGrantTemplate`, `AuthzGrant`, `AuthzGlobalRule`, `ScheduledInstance`,
+`id` (`Deployment`, `Node`, `Secret`, `PlainValue`, `Asset`, `NetworkPolicy`,
+`SpaceDomainPolicy`, `NodeAccessPolicy`, `AuthzGrantTemplate`, `AuthzGrant`, `Instance`,
 `Space`, `User`, the directories, and the sessions); the mutation's `entity_id` is a copy
 of it kept for routing, since a delete has no payload, and the server stamps
 the payload id from the row id wherever it builds or replays a mutation
-(`pq.StampEntityID`), so the two always agree. The three authz entities
+(`pq.StampEntityID`), so the two always agree. The two authz entities
 carry their `id` and their name or subject facts beside the rule content:
 `AuthzGrantTemplate.spec` (`AuthzGrantTemplateSpec`, arguments and template
-rules), `AuthzGrant.grant` (`AuthzGrantSource`, a direct `rule` or a
-`template{template_id, args}`), and `AuthzGlobalRule.rule` (`AuthzRule`).
+rules), and `AuthzGrant` with `name`, `disabled`, `builtin`, `users`
+(`AuthzUserSelector`, `exact_users` or `all_users_excluding`) and `grant`
+(`AuthzGrantSource`, a direct `rule` or a `template{template_id, args}`).
 The create requests take the same field; who wrote them is the envelope
 `actor`, not a payload field. Observed statuses are entities too
 (`SCHEDULED_INSTANCE_STATUS`, `NODE_STATUS`) with `updated_at` as the
@@ -197,9 +197,9 @@ history travels beside the payload as `EntityMeta` (`created_time`,
 every snapshot entry; a delete mutation carries none. The old payload fields
 (`created_time` and `author` on the values, nodes, policies, instances,
 grants, and sessions, `version` and `spec_version` on `Deployment`,
-`value_version` on `Secret`, `Config`, and `Asset`) are gone. Pins are
+`value_version` on `Secret`, `PlainValue`, and `Asset`) are gone. Pins are
 authored references and stay in the payload: `SecretRef{secret_id, version}`,
-`ConfigRef{config_id, version}`, `AssetRef{asset_id, version}`, and the
+`PlainValueRef{plain_value_id, version}`, `AssetRef{asset_id, version}`, and the
 instance's `deployment{deployment_id, version}`.
 
 Meta is never stored in the write log. The reducer stamps it from the
@@ -223,7 +223,7 @@ Every write endpoint that returns an entity returns a `CoreWriteUpdate`:
 deployment create and update; node rename, drain, and
 evict; network policy create and update; space domain policy create and
 update; node access policy create and update; secret create, set, generate,
-rename, and move; config create, set, rename, and move; asset upload, rename,
+rename, and move; plain value create, set, rename, and move; asset upload, rename,
 and move; and the access control creates and update. The update carries the
 mutation for the entity the call addressed under the `seq`, `time`, and
 `actor` of the commit that last wrote it, filtered and stripped for the
@@ -241,12 +241,13 @@ The per-entity list endpoints that returned the retired envelope messages
 (`/v1/nodes/list`, `/v1/network-policies/list`, `/v1/secrets/list`,
 `/v1/configs/list`, `/v1/assets/list`, `/v1/access/grants/list`) are gone;
 the stream is the read surface. `NodeEvent`, `SecretEvent`, `ConfigEvent`,
-`AssetEvent`, `NetworkPolicyEvent`, `ScheduledInstanceEvent`, and
+`AssetEvent`, `NetworkPolicyEvent`, `InstanceEvent`, and
 `AuthzGrantRecord` are no longer messages: the backend keeps them as row
-views (`pq.NodeEvent` and siblings), envelope plus
+views (`pq.NodeEvent` and siblings, with `pq.PlainValueEvent` in place of
+`ConfigEvent`), envelope plus
 payload, that never cross the wire. `DeploymentEvent` is gone too: a
 deployment version crosses the wire as `DeploymentRecord{deployment, meta}`,
-on the REST surface and in `ScheduledInstanceState.config` on the cluster
+on the REST surface and in `InstanceState.config` on the cluster
 protocol, and `pq` reads and builds that message directly.
 
 #### Commit
@@ -321,8 +322,8 @@ handler reads its opening events there, so no commit can fall between the
 read and the first live update); `project(update) (T, bool)` runs after each
 commit under the same mutex and returns what to send. A subscriber whose
 channel is full is closed and dropped, and the consumer resubscribes from a
-fresh read. The scheduled-instance feed delivers one
-`[]ScheduledInstanceState` batch per commit.
+fresh read. The instance feed delivers one
+`[]InstanceState` batch per commit.
 
 The scheduler reads current desired, target and observed rows through the same
 transaction and appends immediate target changes there. Startup recovery is
@@ -334,13 +335,13 @@ inside the transaction; pruning, map assembly and network delivery remain outsid
 #### Snapshot and observed state
 
 Space 0 values never reach a client: `authz.SystemSpaceAllows` refuses every
-secret, config, and asset request in space 0, so the list filters and the
+secret, plain value, and asset request in space 0, so the list filters and the
 stream's `entityVisible` drop those rows for every user, and a deployment can
 neither be created in space 0 nor reference a space 0 value. That is where
 OpenDeploy keeps its own key material, as ordinary secret rows.
 
 Pins are typed pairs of the stable entity id and `value_version`
-(`SecretRef`, `ConfigRef`, `AssetRef`); reveal and content download address
+(`SecretRef`, `PlainValueRef`, `AssetRef`); reveal and content download address
 the same pair. Inside the backend the three share `apigen.ValueRef{ID,
 Version}` (`Ref()` on each typed ref) as a cache key and parameter type; it
 is never a wire message. A value
@@ -366,15 +367,15 @@ A report older than the stored row returns an empty update: it is neither
 logged nor published, and nothing remembers it. Clients merge observed
 values by their own clock, not by sequence, so the sequence on an observed
 row only records which commit published it. Observation history is the
-log: `ListScheduledInstanceStatusHistorySince` and
+log: `ListInstanceStatusHistorySince` and
 `ListNodeStatusHistorySince` read the entity's logged payloads, and the
-per-deployment history (`ListScheduledInstanceStatusHistoryForDeployment`)
+per-deployment history (`ListInstanceStatusHistoryForDeployment`)
 finds the deployment's instances through their logged creates. An empty
 payload with a fresh clock clears the visible status; clients retain its
 clock to reject delayed older packets. The snapshot includes the latest
 tombstones for the same reason. A status row follows its instance: pruning
 an instance deletes its status, and a late report for a pruned instance is
-logged but leaves no row (`deleteOrphanScheduledInstanceStatus`).
+logged but leaves no row (`deleteOrphanInstanceStatus`).
 
 #### Sidecars, grants, and visibility
 
@@ -446,7 +447,7 @@ writers return mutations only (`pq.SecretMutation(meta, id, secret)`,
 `pq.SpaceDomainPolicyMutation(meta, id, policy)`,
 `pq.NodeAccessPolicyMutation(meta, id, policy)`,
 `pq.AuthzGrantTemplateMutation(meta, template)`, `pq.AuthzGrantMutation(meta,
-id, grant)`, `pq.AuthzGlobalRuleMutation(meta, rule)`,
+id, grant)`,
 `pq.DeleteMutation(meta, type, id)`, ...), allocate ids through
 `pq.NextEntityID` (`entity_ids (entity_type, next)`, which the reducer also
 moves forward so an id is never reused; builtin template ids 1 and 2 are
@@ -461,7 +462,7 @@ write (`secret_versions`, `config_versions`, `asset_versions`, primary key
 is never rewritten), one row per directory (`value_directories`,
 `asset_directories`), and two namespace tables (`value_keys`, `asset_keys`:
 primary key `(space_id, parent_id, key)`, unique `(kind, id)`) that
-make sibling uniqueness across secrets, configs, and directories a
+make sibling uniqueness across secrets, plain values, and directories a
 constraint. A delete removes the identity, its versions, and its key;
 pinned references to a deleted value no longer resolve, which the delete
 guards (reference-in-use checks) already prevent. `RebuildFromLog` truncates
@@ -474,19 +475,16 @@ with that version's value; the newest entry's meta carries the identity
 row's envelope and `created_time`, older entries the envelope of their
 version row. Shape for the latest-only
 reduced types: one row per live entity keyed by its id (`spaces`, `users`,
-`network_policies`, `space_domain_policies`, `node_access_policies`, `authz_grant_templates`, `authz_grants`,
-`authz_global_rules`) holding the payload's facts as columns (a document
+`network_policies`, `space_domain_policies`, `node_access_policies`, `authz_grant_templates`, `authz_grants`) holding the payload's facts as columns (a document
 blob where the payload nests one: the `UserAuthentication`, the
-`NetworkPolicy`, the `SpaceDomainPolicy`, the `NodeAccessPolicy`, the `AuthzGrantTemplateSpec`, `AuthzGrantSource`,
-`AuthzRule`) plus `created_time` and the envelope `seq`,
+`NetworkPolicy`, the `SpaceDomainPolicy`, the `NodeAccessPolicy`, the `AuthzGrantTemplateSpec`, the whole `AuthzGrant`) plus `created_time` and the envelope `seq`,
 `event_time`, `author` of the last write; the payloads carry no author, so
 the row's `author` is the envelope actor of the write that produced it. The
 snapshot emits each as one entry. `GetSpace`, `GetUserRow`, `GetNetworkPolicy`,
-`GetAuthzGrantTemplate`, `GetAuthzGrant`, and `GetAuthzGlobalRule` return
+`GetAuthzGrantTemplate`, and `GetAuthzGrant` return
 `sql.ErrNoRows` for a deleted entity; a writer that needs the history
-(`seedGlobalRule`, which must not re-seed a rule an operator deleted) asks
-the log (`AuthzGlobalRuleNameEverLogged`; `SpaceDomainPolicyNameEverLogged`
-does the same for the seeded default domain policy). `pq.NetworkPolicyEvent` is the
+(the seeded default domain policy, which must not be seeded again after an
+operator deleted it) asks the log (`SpaceDomainPolicyNameEverLogged`). `pq.NetworkPolicyEvent` is the
 backend's row view of a live policy, the envelope of its last write (`seq`,
 `author`, `event_time`, `created_time`) plus the payload; `AuthzGrantEvent`
 is gone.
@@ -554,7 +552,7 @@ columns (NULL on every row written since), because a historic spec counter
 cannot be re-derived from payloads whose differing fields were dropped
 before the v0.0.614 backfill, and the rebuild reads those columns
 (`loggedDeploymentFacts`) ahead of its own derivation. A version is
-retained while it is the current one or a retained scheduled instance pins
+retained while it is the current one or a retained instance pins
 it; a deleted deployment has no current row and keeps only its pinned
 versions. Every read goes through `deployment_versions` and returns a
 `DeploymentRecord` whose meta is the row's envelope and counters
@@ -587,13 +585,13 @@ instance takes its status row with it; then every version of the
 deployment that is neither current nor pinned goes. Retention is a function
 of table state alone, so the order of mutations within a commit does not
 matter and the snapshot equals the retained fold of the full log.
-Builders are `pq.NewScheduledInstanceEvent(seq, inst, state, at)` (a create;
-the id comes from `NextScheduledInstanceID`) and
-`pq.ScheduledInstanceTransition(seq, current, state, at)`, published as
-`pq.ScheduledInstanceMutation(verb, event)`. `ListRetainedScheduledInstances`
+Builders are `pq.NewInstanceEvent(seq, inst, state, at)` (a create;
+the id comes from `NextInstanceID`) and
+`pq.InstanceTransition(seq, current, state, at)`, published as
+`pq.InstanceMutation(verb, event)`. `ListRetainedInstances`
 is every retained row and replaces the old per-ordinal computation; a
 transition of an instance retention already pruned has nothing to read
-(`GetScheduledInstance` returns `sql.ErrNoRows`), which cannot happen on the
+(`GetInstance` returns `sql.ErrNoRows`), which cannot happen on the
 live path because the scheduler only transitions non-final rows it read in
 the same commit. A commit that finalizes an instance while a newer one
 holds its ordinal (a rollover, a deployment delete) prunes the finalized
@@ -606,8 +604,8 @@ leaf from the node's branch of the projection tree. The node derives a
 its ingress routes. A session receives one `NodeProjection` at its head, complete, and one
 per commit that changed a path of the tree its node takes or its ACME subset,
 carrying only what changed; a status write advances the publisher's applied sequence and
-the instance watermarks and sends nothing. `pq.ScheduledInstanceEvent` is the backend's row view (envelope plus
-`ScheduledInstance`); the message of that name is gone.
+the instance watermarks and sends nothing. `pq.InstanceEvent` is the backend's row view (envelope plus
+`Instance`); the message of that name is gone.
 
 The snapshot (`pq.Snapshot`, `pq/snapshot.go`) reads every type from its
 tables in a fixed type order: a deployment as one entry per retained
@@ -635,37 +633,58 @@ moves left beside the file can be deleted.
 #### Format version
 
 The log payload format is recorded in the `format_version` table (one row,
-id 1; `pq.DataModelFormatVersion` is 2, the contract rewritten from the
-data model). `pq.Open` checks it before applying the schema
-(`pq/format_version.go`): a database with no tables is fresh and is
-stamped after the schema; one with tables but no row, or a row below 2,
-predates the data model contract and the open panics naming v0.0.616 as
-the release to start first (a database from before v0.0.615 has to start
-on v0.0.615 before that); a row above 2 was written by a newer release and
-the open panics saying so. The secondary keeps the same version under the
-`local_kv` key `format_version` with the same three outcomes
-(`sq/format_version.go`). The conversion that wrote version 2, with the
-old contract it decoded, shipped in v0.0.616 only.
+id 1; `pq.DataModelFormatVersion` is 3). `pq.Open` checks it before
+applying the schema (`pq/format_version.go`): a database with no tables is
+fresh and is stamped after the schema; one with tables but no row, or a row
+below 2, predates the data model contract and the open panics naming
+v0.0.616 as the release to start first (a database from before v0.0.615
+has to start on v0.0.615 before that); a row of 2 is converted to 3 by the
+open; a row above 3 was written by a newer release and the open panics
+saying so. The secondary keeps its own version, 2, under the `local_kv` key
+`format_version` (`sq/format_version.go`); it refuses a missing or lower
+value and a higher one. The conversion that wrote version 2, with the old
+contract it decoded, shipped in v0.0.616 only.
+
+Format 3 made a grant an entity that selects its users and removed the
+global rule (entity type 14 and entity ref target 11 are retired). The
+conversion is `pq/convert_format3.go`. It copies the database to
+`<db>.pre-format-3` with `VACUUM INTO`, then in one transaction rewrites the
+`write_event_mutations` rows of the grant template, grant and global rule
+types in place. It reads the old payloads with a small protobuf wire walker,
+because the generated code no longer has the old shapes. A grant keeps its
+id and its user becomes `exact_users` of one. A global rule becomes a grant
+for all users under a new id from the grant id space, and its row moves to
+the grant type. A reference to a global rule in a rule or a template becomes
+a reference to that grant. The seeded `default_user_visibility` rule
+becomes the built-in grant, and its logged delete becomes an update that
+sets `disabled`. A name two live grants would share gains `_<id>`. The
+conversion then drops `authz_global_rules`, rebuilds `authz_grants` from
+the converted log through the reducer, moves the grant id counter past the
+ids it handed out, and sets the row to 3. The log is rewritten in place
+because the entity tables are views of it and one reader must fold all of
+it.
 
 Grants are `AUTHZ_GRANT` entities whose payload (`AuthzGrant`) holds the id,
-subject user, template, and bindings or direct rule (`spec`),
-with the granting operator as the envelope `actor`; the
-snapshot holds the latest live grants and a revocation is a delete mutation.
+the name, the `disabled` and `builtin` facts, the user selector, and the
+template with its bindings or the direct rule, with the writing operator as
+the envelope `actor`; the snapshot holds the latest live grants, an edit or
+a disable is an update mutation and a revocation is a delete mutation.
 The store publishes `apigen.CoreWriteUpdate` directly, with no internal
 routing wrapper.
 
 The handler filters each update by the connection's current permissions
 (`visibility.go`): it observes every mutation's identity (deployment to space,
 instance to deployment, value to space, policy, grant
-to user) whether or not it is visible, forwards the creates and updates the
+to whether it selects the viewer) whether or not it is visible, forwards the creates and updates the
 viewer may see, and forwards a delete only when it sent that entity. In a
 snapshot an entity's entries stand or fall together: its newest entry
 decides, so a value moved out of the viewer's space ships
 none of its history and one moved in ships all of it, and the deleted
 entries of a pinned deployment count as never sent. A grant
-mutation for the connected user, any template, global rule, space, or node
+mutation that selects the connected user now or selected it before the
+write, any template, space, or node
 access policy change, an entity space move, a network policy whose visibility
-flips, or a delete of a grant it never saw schedules a fresh snapshot on
+flips, or an update or a delete of a grant it never saw schedules a fresh snapshot on
 the open connection after a 200 ms debounce; updates arriving during the
 debounce are skipped because the snapshot supersedes them. Overflow closes the browser
 subscription and forces reconnect; internal typed adapters resubscribe and
@@ -692,7 +711,7 @@ placements.
 `DeploymentRecord{deployment, meta}`: the `Deployment` payload beside the
 `EntityMeta` the stream would attach to that version, which is also what
 `pq` reads from `deployment_versions` and what the cluster wire pins in
-`ScheduledInstanceState.config`. A history entry is either a record or a
+`InstanceState.config`. A history entry is either a record or a
 status, newest first; the delete of a deployment is the last version's
 record with `meta.deleted` set and `updated_*` the delete's envelope. The
 browser keeps stream mutations in the same record shape (`deploymentRecord`
@@ -703,7 +722,7 @@ a folded mutation alike.
 
 `/v1/deployments/log-query` is a one-shot structured log search over a single deployment's stored logs (parquet archive plus WAL tail): it returns the newest matching parsed records (capped at 10k), a per-level histogram over the full range, the total match count, and per-field sampled value stats (top-10 values, coverage, and an other bucket over the newest 5k matched records — this feeds the sidebar with no extra request), all in one response. The primary proxies the request over the cluster session to the node hosting the deployment; the node builds the complete response and sends it back as a single message. `deployment_id = 0` with `target_node_id` addresses a node's system log, which is the log of the opendeploy system deployment on that node and is authorized as that deployment's `view_logs` in the system space. The endpoint does not tail live output. The storage and query engine behind it are in `docs/engineering/log-storage.md`.
 
-`/v1/deployments/run-report` summarizes one run of a scheduled instance: placement identity (deployment version, node, instance ordinal), started/stopped times, the container's exit code, and the last 20 log lines. Runs have no stored entity — the report is reconstructed from the instance's append-only status history: a run's rows are those with `number_of_restarts = run - 1`, its start is `last_restart_at`, and its stop is the `updated_at` HLC of the run's first STOPPED/CRASHED row, which also carries `exit_code`. `crash_reason` is the reason on the run's latest CRASHED row that has one, and is set only when the agent ended the container itself or could not start it (`docs/product/deployments.md`, RunnerStatus). The exit code is absent when the runner never observed the exit (rows written before the field existed, pre-spawn failures, the internal systemd runner, or an exit during an agent restart); the stop time is the status-write time, so it lags the true exit in the agent-restart case. Log lines are fetched only for finished runs, via an internal log query bounded to the run's time window, filtered by run and instance ordinal, and routed to the scheduled instance's node (which can differ from the deployment config's node during a cross-node move). Log fetch failures and gaps are reported in `warnings` rather than failing the request. Authorized with the same view-logs verb as `/v1/deployments/log-query`.
+`/v1/deployments/run-report` summarizes one run of an instance: placement identity (deployment version, node, instance ordinal), started/stopped times, the container's exit code, and the last 20 log lines. Runs have no stored entity — the report is reconstructed from the instance's append-only status history: a run's rows are those with `number_of_restarts = run - 1`, its start is `last_restart_at`, and its stop is the `updated_at` HLC of the run's first STOPPED/CRASHED row, which also carries `exit_code`. `crash_reason` is the reason on the run's latest CRASHED row that has one, and is set only when the agent ended the container itself or could not start it (`docs/product/deployments.md`, RunnerStatus). The exit code is absent when the runner never observed the exit (rows written before the field existed, pre-spawn failures, the internal systemd runner, or an exit during an agent restart); the stop time is the status-write time, so it lags the true exit in the agent-restart case. Log lines are fetched only for finished runs, via an internal log query bounded to the run's time window, filtered by run and instance ordinal, and routed to the instance's node (which can differ from the deployment config's node during a cross-node move). Log fetch failures and gaps are reported in `warnings` rather than failing the request. Authorized with the same view-logs verb as `/v1/deployments/log-query`.
 
 `/v1/deployments/prepare-output` streams raw prepare/build output chunks for a deployment spec version. A request with `spec_version=0` resolves to the latest known prepare status and tails while preparation is still active.
 
@@ -719,7 +738,7 @@ OpenDeploy self-updates go through plain `/v1/deployments/update` calls, one per
 | POST | `/v1/metrics/nodes/query` | `NodeMetricsQueryRequest` | `NodeMetricsQueryResponse` | ANY_OF default |
 | POST | `/v1/metrics/nodes/latest` | `NodeMetricsLatestRequest` | `NodeMetricsLatestResponse` | ANY_OF default |
 
-`/v1/metrics/query` returns one deployment's container resource metrics rolled up onto an aligned time grid. The request carries the deployment, a `[time_start, time_end)` range (default the last hour, capped at 92 days), an optional `step_ms` (the server picks a step from a 10 s to 24 h ladder targeting about 300 buckets when it is 0 or below the 10 s sampling interval), optional `scheduled_instance_id` / `spec_version` / `run` scope, and the metric names wanted (empty = all 55). The response is a `MetricsSeries` per (run, metric): counters (`cpu_*_usec`, `io_*`, `net_*`, `mem_oom*`, `psi_*_total_usec`) come back as per-second rates, differenced between consecutive raw samples of the same run and averaged into each bucket weighted by overlap, so a counter reset drops one pair rather than producing a negative rate; gauges and kernel averages are the bucket mean; `volume_bytes` and `volume_inodes` are held readings (`kind` 3), returned as one series per deployment and node with the run fields zero, carrying the last reading forward and ignoring the instance, version and run scope; a bucket with no data is `NaN` on the protobuf wire and `null` in the JSON rendering (`encoding/json` rejects NaN, so `MetricsSeries` carries a hand-written marshaller in `apigen/metrics_ext.go` that maps NaN to `null` and back). The primary pins the step, fans the request out to every node that holds a scheduled instance of the deployment (the configured node plus any node still carrying one during a move), and concatenates the series; a node that fails becomes a warning unless it was the only one. Authorized with the same view-logs verb as `/v1/deployments/log-query`. Storage and the raw sample schema are described in `docs/engineering/metrics.md`.
+`/v1/metrics/query` returns one deployment's container resource metrics rolled up onto an aligned time grid. The request carries the deployment, a `[time_start, time_end)` range (default the last hour, capped at 92 days), an optional `step_ms` (the server picks a step from a 10 s to 24 h ladder targeting about 300 buckets when it is 0 or below the 10 s sampling interval), optional `instance_id` / `spec_version` / `run` scope, and the metric names wanted (empty = all 55). The response is a `MetricsSeries` per (run, metric): counters (`cpu_*_usec`, `io_*`, `net_*`, `mem_oom*`, `psi_*_total_usec`) come back as per-second rates, differenced between consecutive raw samples of the same run and averaged into each bucket weighted by overlap, so a counter reset drops one pair rather than producing a negative rate; gauges and kernel averages are the bucket mean; `volume_bytes` and `volume_inodes` are held readings (`kind` 3), returned as one series per deployment and node with the run fields zero, carrying the last reading forward and ignoring the instance, version and run scope; a bucket with no data is `NaN` on the protobuf wire and `null` in the JSON rendering (`encoding/json` rejects NaN, so `MetricsSeries` carries a hand-written marshaller in `apigen/metrics_ext.go` that maps NaN to `null` and back). The primary pins the step, fans the request out to every node that holds an instance of the deployment (the configured node plus any node still carrying one during a move), and concatenates the series; a node that fails becomes a warning unless it was the only one. Authorized with the same view-logs verb as `/v1/deployments/log-query`. Storage and the raw sample schema are described in `docs/engineering/metrics.md`.
 
 `/v1/metrics/latest` is the live overview: the last sample per running container on every connected node, each with the per-second rate of every counter against the previous sample of that run. The primary fans out to all connected workers with a 5 s budget, folds a failed node into `warnings`, and filters entries to deployments the caller may view logs for; a container whose deployment is unknown (deleted) is dropped. `volumes` lists the last measured size of every volume directory on those nodes (`deployment_id`, `node_id`, `time`, `bytes`, `inodes`, `walk_ms`), whether or not the deployment is running, under the same filter; the primary stamps `node_id` with the node it asked.
 
@@ -757,9 +776,9 @@ All three need the matching verb on the `access` kind. Update takes the policy's
 
 `/v1/nodes/drain` (`node:update`) toggles a secondary between `NORMAL` and `DRAINING`. Draining is a placement cordon only: the node stays a member, its workloads keep running, and creating a deployment on it or moving a running workload onto it is rejected with `node_draining` (`409 Conflict`). Updates to a deployment already on the node that leave its workload stopped still go through.
 
-`/v1/nodes/evict` (`node:delete`) removes a secondary from the cluster in one commit: the node moves straight from any member status to `EVICTED`, every non-final scheduled instance on it is finalized with a status tombstone, its per-node system deployments (`opendeploy`, `opendeploy-net`) are deleted, and its observed status is tombstoned. The request carries the node version the operator reviewed (`node_version_changed` on mismatch). User deployments pinned to the node are not moved or deleted; without `force` their presence rejects the eviction with `node_has_deployments` (`409 Conflict`), with `force` they stop and stay pinned until the operator retargets them. The primary cannot be drained or evicted (`node_is_primary`). The scheduler never places on an evicted node, the netmap omits it, and every cluster endpoint authorizes only member statuses, so an evicted node's still-valid client certificate buys it nothing. Eviction is irreversible: the identifier is refused at enrollment forever (`enrollment_identifier_evicted`, `409 Conflict`), and the only way back is a reinstall, which generates a new key and therefore a new identifier.
+`/v1/nodes/evict` (`node:delete`) removes a secondary from the cluster in one commit: the node moves straight from any member status to `EVICTED`, every non-final instance on it is finalized with a status tombstone, its per-node system deployments (`opendeploy`, `opendeploy-net`) are deleted, and its observed status is tombstoned. The request carries the node version the operator reviewed (`node_version_changed` on mismatch). User deployments pinned to the node are not moved or deleted; without `force` their presence rejects the eviction with `node_has_deployments` (`409 Conflict`), with `force` they stop and stay pinned until the operator retargets them. The primary cannot be drained or evicted (`node_is_primary`). The scheduler never places on an evicted node, the netmap omits it, and every cluster endpoint authorizes only member statuses, so an evicted node's still-valid client certificate buys it nothing. Eviction is irreversible: the identifier is refused at enrollment forever (`enrollment_identifier_evicted`, `409 Conflict`), and the only way back is a reinstall, which generates a new key and therefore a new identifier.
 
-`/v1/nodes/exposure` (`node:delete`) reports what an evicted or member node has ever been given, computed from its scheduled-instance history: the deployments that ran on it, the secret and config versions their env referenced, the deployments whose issued TLS material it held, the ACME hostnames whose certificates it served, and whether it was handed the GitHub token. It is the rotation checklist for a machine that is no longer trusted.
+`/v1/nodes/exposure` (`node:delete`) reports what an evicted or member node has ever been given, computed from its instance history: the deployments that ran on it, the secret and plain value versions their env referenced, the deployments whose issued TLS material it held, the ACME hostnames whose certificates it served, and whether it was handed the GitHub token. It is the rotation checklist for a machine that is no longer trusted.
 
 The `Node` payload splits lifecycle (`status`, `enrollment_requested_at`),
 operator fields (`operator`), and reported facts (`reported`: `identifier`,
@@ -800,33 +819,33 @@ Workers use `EnrollmentV1` only when local cluster CA/cert/key material is missi
 | POST | `/v1/secrets/rotate-recovery-code` | — | `SecretRecoveryCodeResponse` | ANY_OF default |
 | POST | `/v1/secrets/unlock` | `SecretUnlockRequest` | `SecretsStatusResponse` | ANY_OF default |
 
-User-managed configs and encrypted secrets are immutable versioned rows. Setting an existing secret appends value version `vN`. Setting a config appends `vN` when the value differs from the current one; setting a config to its current value is a no-op that returns the current event and consumes no global seq; settings and deployment env refs pin exact values with typed pairs of the stable entity id and value version: `SecretRef{secret_id, version}` (an env var's `secret.secret`, a secret-valued setting, an ingress `cert_source.secret`) and `ConfigRef{config_id, version}` (an env var's `config.config`, a string or bool setting's `value.config_ref`). Rename (`new_key`) appends an event with the new key and unchanged value facet. Delete soft-deletes the whole group and is rejected while any settings or deployment config still references the entity.
+Plain values and encrypted secrets are immutable versioned rows. Setting an existing secret appends value version `vN`. Setting a plain value appends `vN` when the value differs from the current one; setting a plain value to its current value is a no-op that returns the current event and consumes no global seq; settings and deployment env refs pin exact values with typed pairs of the stable entity id and value version: `SecretRef{secret_id, version}` (an env var's `secret.secret`, a secret-valued setting, an ingress `cert_source.secret`) and `PlainValueRef{plain_value_id, version}` (an env var's `plain_value.plain_value`, a string or bool setting's `value.plain_value_ref`). Rename (`new_key`) appends an event with the new key and unchanged value facet. Delete appends a delete event and removes the identity row, its version rows and its key, so the name is free again; the log keeps the history. It is rejected while any setting or deployment config still references the entity.
 
-`SecretSetRequest` and `ConfigSetRequest` can atomically roll deployment env refs to the new immutable row. With `update_referencing_deployments`, `referencing_deployments` lists every referencing deployment as `DeploymentExpectedSeq{deployment_id, expected_seq}`. The backend derives the references from current stored specs, rejects stale, duplicate, missing, or extra entries, then commits the new value row and all deployment config/history versions in one transaction. A deployment already pinned to the resulting version is left unchanged, so a no-op config set with the flag still repoints deployments pinned to older versions and writes nothing else.
+`SecretSetRequest` and `PlainValueSetRequest` can atomically roll deployment env refs to the new immutable row. With `update_referencing_deployments`, `referencing_deployments` lists every referencing deployment as `DeploymentExpectedSeq{deployment_id, expected_seq}`. The backend derives the references from current stored specs, rejects stale, duplicate, missing, or extra entries, then commits the new value row and all deployment config/history versions in one transaction. A deployment already pinned to the resulting version is left unchanged, so a no-op plain value set with the flag still repoints deployments pinned to older versions and writes nothing else.
 
 `POST /v1/secrets/reveal` is the only user-facing API that returns decrypted secret plaintext. It takes `SecretRevealRequest{secret_id, version}`, the same pair a reference pins, for exact-version reveal; list/state APIs return metadata only.
 
 `POST /v1/secrets/generate` writes a secret value the caller never sees. It supplies a key and a generator specification, never a value, and receives only metadata, so a caller holding `secret : create` and nothing more — an agent session, under the builtin templates — can wire a fresh credential into a deployment without the plaintext reaching anywhere it can observe. It is create-only: an existing key is rejected, so it can never bury a value the caller cannot read back.
 
-### Configs
+### Plain values
 | Method | Path | Request | Response | Policy |
 |--------|------|---------|----------|--------|
-| POST | `/v1/configs/create` | `ConfigCreateRequest` | `CoreWriteUpdate` | ANY_OF default |
-| POST | `/v1/configs/set` | `ConfigSetRequest` | `CoreWriteUpdate` | ANY_OF default |
-| POST | `/v1/configs/rename` | `ConfigRenameRequest` | `CoreWriteUpdate` | ANY_OF default |
-| POST | `/v1/configs/move` | `ConfigMoveRequest` | `CoreWriteUpdate` | ANY_OF default |
-| POST | `/v1/configs/delete` | `ConfigDeleteRequest` | — | ANY_OF default |
+| POST | `/v1/plain-values/create` | `PlainValueCreateRequest` | `CoreWriteUpdate` | ANY_OF default |
+| POST | `/v1/plain-values/set` | `PlainValueSetRequest` | `CoreWriteUpdate` | ANY_OF default |
+| POST | `/v1/plain-values/rename` | `PlainValueRenameRequest` | `CoreWriteUpdate` | ANY_OF default |
+| POST | `/v1/plain-values/move` | `PlainValueMoveRequest` | `CoreWriteUpdate` | ANY_OF default |
+| POST | `/v1/plain-values/delete` | `PlainValueDeleteRequest` | — | ANY_OF default |
 
-### Value directories
+### Vault directories
 | Method | Path | Request | Response | Policy |
 |--------|------|---------|----------|--------|
-| POST | `/v1/value-directories/list` | — | `ValueDirectoryList` | ANY_OF default |
-| POST | `/v1/value-directories/create` | `ValueDirectoryCreateRequest` | `ValueDirectory` | ANY_OF default |
-| POST | `/v1/value-directories/move` | `ValueDirectoryMoveRequest` | `ValueDirectory` | ANY_OF default |
-| POST | `/v1/value-directories/rename` | `ValueDirectoryRenameRequest` | `ValueDirectory` | ANY_OF default |
-| POST | `/v1/value-directories/delete` | `ValueDirectoryDeleteRequest` | — | ANY_OF default |
+| POST | `/v1/vault-directories/list` | — | `VaultDirectoryList` | ANY_OF default |
+| POST | `/v1/vault-directories/create` | `VaultDirectoryCreateRequest` | `VaultDirectory` | ANY_OF default |
+| POST | `/v1/vault-directories/move` | `VaultDirectoryMoveRequest` | `VaultDirectory` | ANY_OF default |
+| POST | `/v1/vault-directories/rename` | `VaultDirectoryRenameRequest` | `VaultDirectory` | ANY_OF default |
+| POST | `/v1/vault-directories/delete` | `VaultDirectoryDeleteRequest` | — | ANY_OF default |
 
-The shared secrets/configs folder tree; see [secrets.md](secrets.md).
+The shared secrets/plain values folder tree; see [secrets.md](secrets.md).
 
 ### Assets
 | Method | Path | Request | Response | Policy |
@@ -856,7 +875,7 @@ The per-space asset folder tree; see [Assets](assets.md).
 | GET | `/v1/cluster/github-credentials` | — | `GithubCredentials` | NO_AUTH |
 | GET | `/v1/cluster/asset?asset_id=<id>&version=<n>` | query params | raw asset bytes with `X-Opsagent-Asset-*` headers | NO_AUTH |
 | GET | `/v1/cluster/secrets` | `ClusterSecretsRequest` | `ClusterSecretsResponse` | NO_AUTH |
-| GET | `/v1/cluster/configs` | `ClusterConfigsRequest` | `ClusterConfigsResponse` | NO_AUTH |
+| GET | `/v1/cluster/configs` | `ClusterPlainValuesRequest` | `ClusterPlainValuesResponse` | NO_AUTH |
 | GET | `/v1/cluster/issued-tls` | `ClusterIssuedTLSRequest` | `ClusterIssuedTLSResponse` | NO_AUTH |
 | GET | `/v1/cluster/renew-certificate` | — | `ClusterRenewCertificateResponse` | NO_AUTH |
 | POST | `/v1/cluster/chunks/sync` | `ClusterChunksSyncRequest` | `ClusterChunksSyncResponse` | NO_AUTH |
@@ -866,7 +885,7 @@ The per-space asset folder tree; see [Assets](assets.md).
 
 The three chunk calls are unary. A node lists its sealed log and metrics files, asks which to send to the archive bucket, and reports what it sent; the primary identifies the node from its certificate and touches only that node's records ([chunk-archive.md](chunk-archive.md)). They did not change `apigen.ClusterProtocolVersion`: a primary that predates them answers 404 and the node tries again an hour later.
 
-Cluster secrets/configs requests carry `SecretRef` and `ConfigRef` lists. The primary authorizes those pairs against the deployment refs allowed for the requesting worker, decrypts/fetches only those values, and the worker keeps the plaintext values in memory and in its encrypted `local_runtime_inputs` cache.
+Cluster secrets and plain values requests carry `SecretRef` and `PlainValueRef` lists. The primary authorizes those pairs against the deployment refs allowed for the requesting worker, decrypts/fetches only those values, and the worker keeps the plaintext values in memory and in its encrypted `local_runtime_inputs` cache.
 
 `/v1/cluster/connect` is the long-lived bidirectional worker session. HTTP/2
 request and response bodies contain unsigned-varint-length-prefixed protobuf
@@ -881,8 +900,7 @@ that was offline when it was evicted, is rejected on `/v1/cluster/connect` with
 `node_evicted` (`410 Gone`) before the first frame. Only that status carries the
 meaning (`ApiErr.internal_err` never crosses the wire), so the worker treats an
 `evicted` frame or a 410 on connect, and nothing else, as eviction: it writes an
-`evicted` marker in its data directory, finalizes every cached scheduled
-instance so the operator tears the workloads down, force-removes any container
+`evicted` marker in its data directory, finalizes every cached instance so the operator tears the workloads down, force-removes any container
 still running after a grace period, then deletes its cached database, machine
 key, cluster TLS material, issued TLS material, WireGuard key and rendered net
 state, and exits. Volumes and logs stay on disk. With the marker present the

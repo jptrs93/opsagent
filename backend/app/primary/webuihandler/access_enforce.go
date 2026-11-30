@@ -39,7 +39,7 @@ const (
 	eSpace      = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE
 	eDeployment = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT
 	eSecret     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET
-	eConfig     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CONFIG
+	ePlainValue = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE
 	eAsset      = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET
 	eNode       = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE
 	eCluster    = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER
@@ -48,7 +48,7 @@ const (
 	eDomain     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DOMAIN_POLICY
 )
 
-var eValues = []apigen.AuthzEntityKind{eSecret, eConfig}
+var eValues = []apigen.AuthzEntityKind{eSecret, ePlainValue}
 
 func (h *Handler) canAccess(ctx apigen.Context, verb apigen.AuthzVerb, entity apigen.AuthzEntityKind, spaceID, entityID uint64) bool {
 	req := authz.RequestedAccess{Verb: verb, SpaceID: spaceID, EntityType: entity, EntityID: entityID}

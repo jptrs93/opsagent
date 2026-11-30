@@ -18,7 +18,7 @@ type ReferenceType uint8
 
 const (
 	SecretReference ReferenceType = iota + 1
-	ConfigReference
+	PlainValueReference
 )
 
 type deploymentReferenceUpdate struct {
@@ -161,8 +161,8 @@ func referencedValue(value apigen.EnvVar, referenceType ReferenceType) (uint64, 
 		}
 		return 0, nil
 	}
-	if config := value.Value.Config; config != nil {
-		return config.Config.ConfigID, &config.Config.Version
+	if pv := value.Value.PlainValue; pv != nil {
+		return pv.PlainValue.PlainValueID, &pv.PlainValue.Version
 	}
 	return 0, nil
 }

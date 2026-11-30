@@ -51,15 +51,15 @@ type containerRunner struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	store               storage.OperatorStore
-	runtimeInputs       *runtimeinputs.RuntimeInputs
-	scheduledInstanceID uint64
-	deploymentID        uint64
-	spaceID             uint64
-	deploymentName      string
-	nodeID              uint64
-	containerFamily     string
-	containerID         string
+	store           storage.OperatorStore
+	runtimeInputs   *runtimeinputs.RuntimeInputs
+	instanceID      uint64
+	deploymentID    uint64
+	spaceID         uint64
+	deploymentName  string
+	nodeID          uint64
+	containerFamily string
+	containerID     string
 
 	// derived from the deployment spec version; not part of RunnerStatus.
 	user              string
@@ -84,7 +84,7 @@ type containerRunner struct {
 
 	// readinessPending marks a rollover candidate that has not reported ready
 	// yet. It gates promotion, never status publication: a candidate publishes to
-	// its own scheduled instance row like any other runner. An instance's config
+	// its own instance row like any other runner. An instance's config
 	// is pinned to its version, so a candidate is only ever created when nothing
 	// else is running for that instance and there is no incumbent status to
 	// clobber.
@@ -237,26 +237,26 @@ func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store 
 	// every log line without repeating it per call; cancel() still reaches the child.
 	ctx = logu.AddKV(ctx, "container", family)
 	r := &containerRunner{
-		ctx:                 ctx,
-		cancel:              cancel,
-		done:                make(chan struct{}),
-		artifactMissing:     make(chan struct{}, 1),
-		store:               store,
-		runtimeInputs:       inputs,
-		scheduledInstanceID: instanceID,
-		deploymentID:        dep.Deployment.ID,
-		spaceID:             dep.Deployment.SpaceID,
-		deploymentName:      containerDeploymentName(dep),
-		nodeID:              nodeID,
-		containerFamily:     family,
-		configVersion:       configVersion,
-		deploymentVersion:   dep.Meta.Version,
-		user:                cfg.User,
-		envVars:             cfg.EnvVars,
-		command:             cfg.OverrideCommand,
-		cwd:                 cfg.OverrideWorkingDir,
-		networking:          dep.Deployment.Spec.Networking,
-		latestVersion:       dep.Meta.SpecVersion,
+		ctx:               ctx,
+		cancel:            cancel,
+		done:              make(chan struct{}),
+		artifactMissing:   make(chan struct{}, 1),
+		store:             store,
+		runtimeInputs:     inputs,
+		instanceID:        instanceID,
+		deploymentID:      dep.Deployment.ID,
+		spaceID:           dep.Deployment.SpaceID,
+		deploymentName:    containerDeploymentName(dep),
+		nodeID:            nodeID,
+		containerFamily:   family,
+		configVersion:     configVersion,
+		deploymentVersion: dep.Meta.Version,
+		user:              cfg.User,
+		envVars:           cfg.EnvVars,
+		command:           cfg.OverrideCommand,
+		cwd:               cfg.OverrideWorkingDir,
+		networking:        dep.Deployment.Spec.Networking,
+		latestVersion:     dep.Meta.SpecVersion,
 	}
 	r.mounts, r.dataVolumeHost = containerMounts(dep)
 	if cfg.IssuedTlsMount.Present {
@@ -311,7 +311,7 @@ func (r *containerRunner) Serve() error {
 // claim against the placement's current target. Both role stores provide it
 // through the shared instance cache; test fakes without it skip the check.
 type instanceTargetReader interface {
-	FetchScheduledInstance(instanceID uint64) *apigen.ScheduledInstance
+	FetchInstance(instanceID uint64) *apigen.Instance
 }
 
 // placementIsServing re-reads this placement's target at claim time. The
@@ -324,8 +324,8 @@ func (r *containerRunner) placementIsServing() bool {
 	if !ok {
 		return true
 	}
-	inst := reader.FetchScheduledInstance(r.scheduledInstanceID)
-	return inst != nil && inst.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
+	inst := reader.FetchInstance(r.instanceID)
+	return inst != nil && inst.State == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
 }
 
 // claimInboundAddressLocked installs the host route for the stable inbound
@@ -904,11 +904,11 @@ func (r *containerRunner) removeStaleContainers() {
 func (r *containerRunner) registerSampling(task *ctrd.Task, runNumber uint32) {
 	reg := metrics.Default.Register(r.ctx, metrics.TargetSpec{
 		Key: metrics.TargetKey{
-			DeploymentID:        int32(r.deploymentID),
-			ScheduledInstanceID: int32(r.scheduledInstanceID),
-			Ordinal:             containerInstanceOrdinal,
-			DeploymentVersion:   int32(r.deploymentVersion),
-			Run:                 int32(runNumber),
+			DeploymentID:      int32(r.deploymentID),
+			InstanceID:        int32(r.instanceID),
+			Ordinal:           containerInstanceOrdinal,
+			DeploymentVersion: int32(r.deploymentVersion),
+			Run:               int32(runNumber),
 		},
 		PID:         task.Pid(),
 		CgroupsPath: task.CgroupsPath(),
@@ -954,7 +954,7 @@ func countEnvVars(env map[string]apigen.EnvVar) envVarCounts {
 		if value.Value.Literal != nil {
 			counts.plain++
 		}
-		if value.Value.Config != nil {
+		if value.Value.PlainValue != nil {
 			counts.config++
 		}
 		if value.Value.Secret != nil {
@@ -1185,7 +1185,7 @@ func (r *containerRunner) resumeReadiness(task *ctrd.Task, exitDone <-chan struc
 }
 
 // failReadiness abandons a rollover candidate. It releases the operator, which
-// is waiting on WaitReady, and records the failure so the scheduled instance
+// is waiting on WaitReady, and records the failure so the instance
 // shows a failed rollover rather than sitting at whatever it last published.
 func (r *containerRunner) failReadiness(err error, reason apigen.CrashReason) {
 	r.readinessPending.Store(false)
@@ -1345,7 +1345,7 @@ func (r *containerRunner) setupContainerNet(runNumber uint32) (*network.Containe
 	if !ok {
 		return nil, "", fmt.Errorf("virtual network prefix is not known")
 	}
-	inboundAddr, outboundAddr, err := containerNetAddresses(prefix, r.spaceID, r.deploymentID, r.scheduledInstanceID, runNumber)
+	inboundAddr, outboundAddr, err := containerNetAddresses(prefix, r.spaceID, r.deploymentID, r.instanceID, runNumber)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1372,7 +1372,7 @@ func (r *containerRunner) setupContainerNet(runNumber uint32) (*network.Containe
 // recoverContainerNet rebuilds the network state of a task that outlived the
 // agent. Both addresses are derived rather than read back from status: the
 // inbound address is a pure function of space, deployment, and ordinal, and the
-// outbound one of the scheduled instance and run number, all of which this
+// outbound one of the instance and run number, all of which this
 // runner already holds. Nothing about a surviving task needs to be reported for
 // its addresses to be reconstructed.
 func (r *containerRunner) recoverContainerNet() error {
@@ -1397,7 +1397,7 @@ func (r *containerRunner) recoverContainerNet() error {
 	if uint64(identity.DeploymentID) != r.deploymentID {
 		return fmt.Errorf("derived inbound address %s belongs to deployment %d, not %d", inboundAddr, identity.DeploymentID, r.deploymentID)
 	}
-	outboundAddr, err := prefix.OutboundAddr(identity.SpaceID, int32(r.deploymentID), identity.Ordinal, int32(r.scheduledInstanceID), int32(r.currentRunNumber()))
+	outboundAddr, err := prefix.OutboundAddr(identity.SpaceID, int32(r.deploymentID), identity.Ordinal, int32(r.instanceID), int32(r.currentRunNumber()))
 	if err != nil {
 		return err
 	}
@@ -1424,12 +1424,12 @@ func (r *containerRunner) isNetproxy() bool {
 	return network.Default.IsNetproxyDeployment(int32(r.deploymentID))
 }
 
-func containerNetAddresses(prefix network.Prefix, spaceID, deploymentID, scheduledInstanceID uint64, runNumber uint32) (netip.Addr, netip.Addr, error) {
+func containerNetAddresses(prefix network.Prefix, spaceID, deploymentID, instanceID uint64, runNumber uint32) (netip.Addr, netip.Addr, error) {
 	inboundAddr, err := prefix.InboundAddr(int32(spaceID), int32(deploymentID), 0)
 	if err != nil {
 		return netip.Addr{}, netip.Addr{}, err
 	}
-	outboundAddr, err := prefix.OutboundAddr(int32(spaceID), int32(deploymentID), 0, int32(scheduledInstanceID), int32(runNumber))
+	outboundAddr, err := prefix.OutboundAddr(int32(spaceID), int32(deploymentID), 0, int32(instanceID), int32(runNumber))
 	if err != nil {
 		return netip.Addr{}, netip.Addr{}, err
 	}
@@ -1616,13 +1616,13 @@ func (r *containerRunner) crashed(reason apigen.CrashReason) {
 }
 
 func (r *containerRunner) writeStatus() {
-	r.store.MustWriteScheduledInstanceStatus(r.scheduledInstanceID, func(s *apigen.ScheduledInstanceStatus) bool {
+	r.store.MustWriteInstanceStatus(r.instanceID, func(s *apigen.InstanceStatus) bool {
 		if s.Runner.Present && s.Runner.Value.DeploymentSpecVersion > r.status.DeploymentSpecVersion {
 			slog.InfoContext(r.ctx, "discarding status update from superseded container runner")
 			return false
 		}
 		s.BumpUpdatedAt()
-		s.ScheduledInstanceID = r.scheduledInstanceID
+		s.InstanceID = r.instanceID
 		s.Runner = apigen.Some(r.status)
 		return true
 	})

@@ -63,6 +63,9 @@ type conn struct {
 func Open(dbPath string) *Queries {
 	db := sqlitedb.MustOpenWriter(dbPath)
 	requireDataModelFormat(db)
+	if storedDataModelFormat(db) == convertedFromFormat {
+		convertToFormat3(context.Background(), db, dbPath)
+	}
 	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema*.sql")
 	sqlitedb.ApplyMigrations(db, migrations)
 	markFormatVersion(db)

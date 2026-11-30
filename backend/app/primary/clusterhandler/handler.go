@@ -81,13 +81,13 @@ func requireMachine(ctx context.Context) (string, error) {
 	return machine, nil
 }
 
-func scheduledInstancePredicateForNode(nodeID uint64) storage.ScheduledInstancePredicate {
-	return func(state apigen.ScheduledInstanceState) bool {
+func instancePredicateForNode(nodeID uint64) storage.InstancePredicate {
+	return func(state apigen.InstanceState) bool {
 		return state.Instance.NodeID == nodeID
 	}
 }
 
-func (p *Handler) requireScheduledInstancePredicate(ctx context.Context) (storage.ScheduledInstancePredicate, error) {
+func (p *Handler) requireInstancePredicate(ctx context.Context) (storage.InstancePredicate, error) {
 	machine, err := requireMachine(ctx)
 	if err != nil {
 		return nil, err
@@ -96,7 +96,7 @@ func (p *Handler) requireScheduledInstancePredicate(ctx context.Context) (storag
 	if err != nil {
 		return nil, clusterForbiddenErr
 	}
-	return scheduledInstancePredicateForNode(nodeID), nil
+	return instancePredicateForNode(nodeID), nil
 }
 
 // Handler manages secondary sessions and forwards state between the local store
@@ -160,7 +160,7 @@ func New(store *state.Service, assets assetProvider, githubCredentials githubcre
 }
 
 func (p *Handler) GetV1ClusterGithubCredentials(authCtx apigen.Context) (*apigen.GithubCredentials, error) {
-	predicate, err := p.requireScheduledInstancePredicate(authCtx)
+	predicate, err := p.requireInstancePredicate(authCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +184,7 @@ func (p *Handler) GetV1ClusterAsset(authCtx apigen.Context, r *http.Request, w h
 		return err
 	}
 	ref := apigen.ValueRef{ID: assetID, Version: uint32(version)}
-	predicate, err := p.requireScheduledInstancePredicate(authCtx)
+	predicate, err := p.requireInstancePredicate(authCtx)
 	if err != nil {
 		return err
 	}
@@ -218,15 +218,15 @@ func uintQueryParam(r *http.Request, name string, bits int) (uint64, error) {
 }
 
 type clusterAllowedRefs struct {
-	scheduledInstanceIDs map[uint64]struct{}
-	deploymentIDs        map[uint64]struct{}
-	secrets              map[apigen.ValueRef]struct{}
-	configs              map[apigen.ValueRef]struct{}
-	assets               map[apigen.ValueRef]struct{}
-	usesGithub           bool
+	instanceIDs   map[uint64]struct{}
+	deploymentIDs map[uint64]struct{}
+	secrets       map[apigen.ValueRef]struct{}
+	plainValues   map[apigen.ValueRef]struct{}
+	assets        map[apigen.ValueRef]struct{}
+	usesGithub    bool
 }
 
-func (p *Handler) allowedRefs(predicate storage.ScheduledInstancePredicate) clusterAllowedRefs {
+func (p *Handler) allowedRefs(predicate storage.InstancePredicate) clusterAllowedRefs {
 	snapshot := p.store.FetchScheduledSnapshot(predicate)
 	refs := buildAllowedRefs(snapshot)
 	var bindings map[string]apigen.ValueRef
@@ -237,7 +237,7 @@ func (p *Handler) allowedRefs(predicate storage.ScheduledInstancePredicate) clus
 	return refs
 }
 
-func addIngressCertRefs(refs clusterAllowedRefs, snapshot []apigen.ScheduledInstanceState, bindings map[string]apigen.ValueRef) {
+func addIngressCertRefs(refs clusterAllowedRefs, snapshot []apigen.InstanceState, bindings map[string]apigen.ValueRef) {
 	for _, state := range snapshot {
 		for _, route := range state.Config.Deployment.Spec.Networking.Ingress {
 			https := route.Config.Value.Https
@@ -258,18 +258,18 @@ func addIngressCertRefs(refs clusterAllowedRefs, snapshot []apigen.ScheduledInst
 	}
 }
 
-func buildAllowedRefs(snapshot []apigen.ScheduledInstanceState) clusterAllowedRefs {
+func buildAllowedRefs(snapshot []apigen.InstanceState) clusterAllowedRefs {
 	refs := clusterAllowedRefs{
-		scheduledInstanceIDs: make(map[uint64]struct{}),
-		deploymentIDs:        make(map[uint64]struct{}),
-		secrets:              make(map[apigen.ValueRef]struct{}),
-		configs:              make(map[apigen.ValueRef]struct{}),
-		assets:               make(map[apigen.ValueRef]struct{}),
+		instanceIDs:   make(map[uint64]struct{}),
+		deploymentIDs: make(map[uint64]struct{}),
+		secrets:       make(map[apigen.ValueRef]struct{}),
+		plainValues:   make(map[apigen.ValueRef]struct{}),
+		assets:        make(map[apigen.ValueRef]struct{}),
 	}
 	for _, state := range snapshot {
 		cfg := state.Config
 		if state.Instance.ID != 0 {
-			refs.scheduledInstanceIDs[state.Instance.ID] = struct{}{}
+			refs.instanceIDs[state.Instance.ID] = struct{}{}
 		}
 		if cfg.Deployment.ID != 0 {
 			refs.deploymentIDs[cfg.Deployment.ID] = struct{}{}
@@ -292,9 +292,9 @@ func buildAllowedRefs(snapshot []apigen.ScheduledInstanceState) clusterAllowedRe
 				if ref := v.Secret.Secret.Ref(); ref.Valid() {
 					refs.secrets[ref] = struct{}{}
 				}
-			case v.Config != nil:
-				if ref := v.Config.Config.Ref(); ref.Valid() {
-					refs.configs[ref] = struct{}{}
+			case v.PlainValue != nil:
+				if ref := v.PlainValue.PlainValue.Ref(); ref.Valid() {
+					refs.plainValues[ref] = struct{}{}
 				}
 			case v.Asset != nil:
 				if ref := v.Asset.Asset.Ref(); ref.Valid() {
@@ -311,8 +311,8 @@ func buildAllowedRefs(snapshot []apigen.ScheduledInstanceState) clusterAllowedRe
 	return refs
 }
 
-func (r clusterAllowedRefs) scheduledInstanceAllowed(id uint64) bool {
-	_, ok := r.scheduledInstanceIDs[id]
+func (r clusterAllowedRefs) instanceAllowed(id uint64) bool {
+	_, ok := r.instanceIDs[id]
 	return ok
 }
 
@@ -325,8 +325,8 @@ func (r clusterAllowedRefs) allSecretsAllowed(refs []apigen.ValueRef) bool {
 	return allValueRefsAllowed(refs, r.secrets)
 }
 
-func (r clusterAllowedRefs) allConfigsAllowed(refs []apigen.ValueRef) bool {
-	return allValueRefsAllowed(refs, r.configs)
+func (r clusterAllowedRefs) allPlainValuesAllowed(refs []apigen.ValueRef) bool {
+	return allValueRefsAllowed(refs, r.plainValues)
 }
 
 func (r clusterAllowedRefs) assetAllowed(ref apigen.ValueRef) bool {
@@ -354,7 +354,7 @@ func secretValueRefs(refs []apigen.SecretRef) []apigen.ValueRef {
 	return out
 }
 
-func configValueRefs(refs []apigen.ConfigRef) []apigen.ValueRef {
+func plainValueRefs(refs []apigen.PlainValueRef) []apigen.ValueRef {
 	out := make([]apigen.ValueRef, 0, len(refs))
 	for _, ref := range refs {
 		out = append(out, ref.Ref())
@@ -369,7 +369,7 @@ func (p *Handler) GetV1ClusterSecrets(authCtx apigen.Context, req *apigen.Cluste
 	if req == nil || len(req.Refs) == 0 {
 		return nil, fmt.Errorf("at least one secret ref is required")
 	}
-	predicate, err := p.requireScheduledInstancePredicate(authCtx)
+	predicate, err := p.requireInstancePredicate(authCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -388,27 +388,27 @@ func (p *Handler) GetV1ClusterSecrets(authCtx apigen.Context, req *apigen.Cluste
 	return &apigen.ClusterSecretsResponse{Items: items}, nil
 }
 
-func (p *Handler) GetV1ClusterConfigs(authCtx apigen.Context, req *apigen.ClusterConfigsRequest) (*apigen.ClusterConfigsResponse, error) {
+func (p *Handler) GetV1ClusterPlainValues(authCtx apigen.Context, req *apigen.ClusterPlainValuesRequest) (*apigen.ClusterPlainValuesResponse, error) {
 	if req == nil || len(req.Refs) == 0 {
-		return nil, fmt.Errorf("at least one config ref is required")
+		return nil, fmt.Errorf("at least one plain value ref is required")
 	}
-	predicate, err := p.requireScheduledInstancePredicate(authCtx)
+	predicate, err := p.requireInstancePredicate(authCtx)
 	if err != nil {
 		return nil, err
 	}
-	refs := configValueRefs(req.Refs)
-	if !p.allowedRefs(predicate).allConfigsAllowed(refs) {
+	refs := plainValueRefs(req.Refs)
+	if !p.allowedRefs(predicate).allPlainValuesAllowed(refs) {
 		return nil, clusterForbiddenErr
 	}
-	values, err := values.ResolveConfigs(p.store.Queries(), refs)
+	values, err := values.ResolvePlainValues(p.store.Queries(), refs)
 	if err != nil {
 		return nil, err
 	}
-	items := make([]apigen.ClusterConfigValue, 0, len(values))
+	items := make([]apigen.ClusterPlainValue, 0, len(values))
 	for ref, value := range values {
-		items = append(items, apigen.ClusterConfigValue{Ref: ref.Config(), Value: value})
+		items = append(items, apigen.ClusterPlainValue{Ref: ref.PlainValue(), Value: value})
 	}
-	return &apigen.ClusterConfigsResponse{Items: items}, nil
+	return &apigen.ClusterPlainValuesResponse{Items: items}, nil
 }
 
 func (p *Handler) GetV1ClusterIssuedTls(authCtx apigen.Context, req *apigen.ClusterIssuedTLSRequest) (*apigen.ClusterIssuedTLSResponse, error) {
@@ -418,7 +418,7 @@ func (p *Handler) GetV1ClusterIssuedTls(authCtx apigen.Context, req *apigen.Clus
 	if req == nil || req.DeploymentID == 0 {
 		return nil, fmt.Errorf("deployment_id is required")
 	}
-	predicate, err := p.requireScheduledInstancePredicate(authCtx)
+	predicate, err := p.requireInstancePredicate(authCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +478,7 @@ func (p *Handler) PostV1ClusterConnect(authCtx apigen.Context, reqs iter.Seq2[*a
 			yield(nil, fmt.Errorf("cluster node %q is not registered", machine))
 			return
 		}
-		predicate := scheduledInstancePredicateForNode(nodeID)
+		predicate := instancePredicateForNode(nodeID)
 
 		sessCtx, cancel := context.WithCancel(logu.AddKV(authCtx, "node", machine))
 		defer cancel()

@@ -102,7 +102,7 @@ const (
 	PreparationStatus_PREPARATION_STATUS_PULLING     PreparationStatus = 5
 )
 
-// InputsStatus is stage 1: resolving the assets, secrets, and configs the
+// InputsStatus is stage 1: resolving the assets, secrets, and plain values the
 // workload needs at spawn.
 type InputsStatus int32
 
@@ -126,18 +126,18 @@ const (
 	ImageStatus_IMAGE_STATUS_FAILED      ImageStatus = 5
 )
 
-// ScheduledInstanceTarget is the primary-controlled desired state of one
+// InstanceTarget is the primary-controlled desired state of one
 // placement. The three RUN_* states are identical to the node: all three mean
 // run this placement. They differ only in what the network state derives from
 // them. Exactly one placement per (deployment, ordinal) is RUN_SERVING.
-type ScheduledInstanceTarget int32
+type InstanceTarget int32
 
 const (
-	ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING  ScheduledInstanceTarget = 0
-	ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE    ScheduledInstanceTarget = 1
-	ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED    ScheduledInstanceTarget = 2
-	ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY  ScheduledInstanceTarget = 3
-	ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING ScheduledInstanceTarget = 4
+	InstanceTarget_INSTANCE_TARGET_RUN_SERVING  InstanceTarget = 0
+	InstanceTarget_INSTANCE_TARGET_TERMINATE    InstanceTarget = 1
+	InstanceTarget_INSTANCE_TARGET_FINALIZED    InstanceTarget = 2
+	InstanceTarget_INSTANCE_TARGET_RUN_STANDBY  InstanceTarget = 3
+	InstanceTarget_INSTANCE_TARGET_RUN_DRAINING InstanceTarget = 4
 )
 
 type AgentSessionStatus int32
@@ -180,7 +180,7 @@ const (
 	AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE         AuthzEntityKind = 1
 	AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT    AuthzEntityKind = 2
 	AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET        AuthzEntityKind = 3
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_CONFIG        AuthzEntityKind = 4
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE   AuthzEntityKind = 4
 	AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET         AuthzEntityKind = 5
 	AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE          AuthzEntityKind = 6
 	AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER       AuthzEntityKind = 7
@@ -197,6 +197,13 @@ const (
 	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_SPACE       AuthzArgumentKind = 2
 	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_ENTITY_TYPE AuthzArgumentKind = 3
 	AuthzArgumentKind_AUTHZ_ARGUMENT_KIND_ENTITY_REF  AuthzArgumentKind = 4
+)
+
+type AuthzGrantBuiltin int32
+
+const (
+	AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_NONE            AuthzGrantBuiltin = 0
+	AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY AuthzGrantBuiltin = 1
 )
 
 type NodeLifecycleStatus int32
@@ -279,33 +286,33 @@ const (
 type CoreEntityType int32
 
 const (
-	CoreEntityType_CORE_ENTITY_UNSPECIFIED               CoreEntityType = 0
-	CoreEntityType_CORE_ENTITY_DEPLOYMENT                CoreEntityType = 1
-	CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE        CoreEntityType = 2
-	CoreEntityType_CORE_ENTITY_NODE                      CoreEntityType = 3
-	CoreEntityType_CORE_ENTITY_SECRET                    CoreEntityType = 4
-	CoreEntityType_CORE_ENTITY_CONFIG                    CoreEntityType = 5
-	CoreEntityType_CORE_ENTITY_ASSET                     CoreEntityType = 6
-	CoreEntityType_CORE_ENTITY_NETWORK_POLICY            CoreEntityType = 7
-	CoreEntityType_CORE_ENTITY_SPACE                     CoreEntityType = 8
-	CoreEntityType_CORE_ENTITY_USER                      CoreEntityType = 9
-	CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY           CoreEntityType = 10
-	CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY           CoreEntityType = 11
-	CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE      CoreEntityType = 12
-	CoreEntityType_CORE_ENTITY_AUTHZ_GRANT               CoreEntityType = 13
-	CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE         CoreEntityType = 14
-	CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG             CoreEntityType = 15
-	CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS CoreEntityType = 16
-	CoreEntityType_CORE_ENTITY_NODE_STATUS               CoreEntityType = 17
-	CoreEntityType_CORE_ENTITY_AGENT_SESSION             CoreEntityType = 18
-	CoreEntityType_CORE_ENTITY_USER_SESSION              CoreEntityType = 19
-	CoreEntityType_CORE_ENTITY_NIX_STORE_RESET           CoreEntityType = 20
-	CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT            CoreEntityType = 21
-	CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY       CoreEntityType = 22
-	CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY        CoreEntityType = 23
-	CoreEntityType_CORE_ENTITY_LOG_CHUNK                 CoreEntityType = 24
-	CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK  CoreEntityType = 25
-	CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK        CoreEntityType = 26
+	CoreEntityType_CORE_ENTITY_UNSPECIFIED          CoreEntityType = 0
+	CoreEntityType_CORE_ENTITY_DEPLOYMENT           CoreEntityType = 1
+	CoreEntityType_CORE_ENTITY_INSTANCE             CoreEntityType = 2
+	CoreEntityType_CORE_ENTITY_NODE                 CoreEntityType = 3
+	CoreEntityType_CORE_ENTITY_SECRET               CoreEntityType = 4
+	CoreEntityType_CORE_ENTITY_PLAIN_VALUE          CoreEntityType = 5
+	CoreEntityType_CORE_ENTITY_ASSET                CoreEntityType = 6
+	CoreEntityType_CORE_ENTITY_NETWORK_POLICY       CoreEntityType = 7
+	CoreEntityType_CORE_ENTITY_SPACE                CoreEntityType = 8
+	CoreEntityType_CORE_ENTITY_USER                 CoreEntityType = 9
+	CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY      CoreEntityType = 10
+	CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY      CoreEntityType = 11
+	CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE CoreEntityType = 12
+	CoreEntityType_CORE_ENTITY_AUTHZ_GRANT          CoreEntityType = 13
+	// 14 was the global rule, converted to a grant by the format 3 open.
+	CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG            CoreEntityType = 15
+	CoreEntityType_CORE_ENTITY_INSTANCE_STATUS          CoreEntityType = 16
+	CoreEntityType_CORE_ENTITY_NODE_STATUS              CoreEntityType = 17
+	CoreEntityType_CORE_ENTITY_AGENT_SESSION            CoreEntityType = 18
+	CoreEntityType_CORE_ENTITY_USER_SESSION             CoreEntityType = 19
+	CoreEntityType_CORE_ENTITY_NIX_STORE_RESET          CoreEntityType = 20
+	CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT           CoreEntityType = 21
+	CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY      CoreEntityType = 22
+	CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY       CoreEntityType = 23
+	CoreEntityType_CORE_ENTITY_LOG_CHUNK                CoreEntityType = 24
+	CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK CoreEntityType = 25
+	CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK       CoreEntityType = 26
 )
 
 type AccessPolicyType int32
@@ -350,16 +357,16 @@ type IpPrefix struct {
 }
 
 // SecretRef pins one immutable value of a secret: the entity id and the value
-// version of the write that set it. ConfigRef and AssetRef do the same.
+// version of the write that set it. PlainValueRef and AssetRef do the same.
 type SecretRef struct {
 	unknownFields []byte
 	SecretID      uint64 `json:"secret_id"`
 	Version       uint32 `json:"version"`
 }
 
-type ConfigRef struct {
+type PlainValueRef struct {
 	unknownFields []byte
-	ConfigID      uint64 `json:"config_id"`
+	PlainValueID  uint64 `json:"plain_value_id"`
 	Version       uint32 `json:"version"`
 }
 
@@ -451,9 +458,9 @@ type SecretEnv struct {
 	Secret        SecretRef `json:"secret"`
 }
 
-type ConfigEnv struct {
+type PlainValueEnv struct {
 	unknownFields []byte
-	Config        ConfigRef `json:"config"`
+	PlainValue    PlainValueRef `json:"plain_value"`
 }
 
 type AssetEnv struct {
@@ -631,16 +638,16 @@ type DeploymentExpectedSeq struct {
 	ExpectedSeq   int64  `json:"expected_seq"`
 }
 
-// ScheduledInstance is one placement of a deployment ordinal on a node,
+// Instance is one placement of a deployment ordinal on a node,
 // pinned to one deployment version.
-type ScheduledInstance struct {
+type Instance struct {
 	unknownFields   []byte
-	ID              uint64                  `json:"id"`
-	NodeID          uint64                  `json:"node_id"`
-	InstanceOrdinal uint32                  `json:"instance_ordinal"`
-	State           ScheduledInstanceTarget `json:"state"`
-	SpaceID         uint64                  `json:"space_id"`
-	Deployment      DeploymentRef           `json:"deployment"`
+	ID              uint64         `json:"id"`
+	NodeID          uint64         `json:"node_id"`
+	InstanceOrdinal uint32         `json:"instance_ordinal"`
+	State           InstanceTarget `json:"state"`
+	SpaceID         uint64         `json:"space_id"`
+	Deployment      DeploymentRef  `json:"deployment"`
 }
 
 type DeploymentRef struct {
@@ -649,15 +656,15 @@ type DeploymentRef struct {
 	Version       uint32 `json:"version"`
 }
 
-// ScheduledInstanceStatus is the newest observation of one placement.
+// InstanceStatus is the newest observation of one placement.
 // updated_at is an HLC assigned by the owning node: max(now, prev + 1ns).
 // A half that nothing has reported yet is absent.
-type ScheduledInstanceStatus struct {
-	unknownFields       []byte
-	ScheduledInstanceID uint64                `json:"scheduled_instance_id"`
-	UpdatedAt           Maybe[time.Time]      `json:"updated_at,omitzero"`
-	Preparer            Maybe[PreparerStatus] `json:"preparer,omitzero"`
-	Runner              Maybe[RunnerStatus]   `json:"runner,omitzero"`
+type InstanceStatus struct {
+	unknownFields []byte
+	InstanceID    uint64                `json:"instance_id"`
+	UpdatedAt     Maybe[time.Time]      `json:"updated_at,omitzero"`
+	Preparer      Maybe[PreparerStatus] `json:"preparer,omitzero"`
+	Runner        Maybe[RunnerStatus]   `json:"runner,omitzero"`
 }
 
 type PreparerStatus struct {
@@ -746,10 +753,10 @@ type DeploymentRecord struct {
 }
 
 type DeploymentGetResponse struct {
-	unknownFields      []byte
-	Deployment         DeploymentRecord          `json:"deployment"`
-	ScheduledInstances []ScheduledInstance       `json:"scheduled_instances,omitempty"`
-	InstanceStatuses   []ScheduledInstanceStatus `json:"instance_statuses,omitempty"`
+	unknownFields    []byte
+	Deployment       DeploymentRecord `json:"deployment"`
+	Instances        []Instance       `json:"instances,omitempty"`
+	InstanceStatuses []InstanceStatus `json:"instance_statuses,omitempty"`
 }
 
 type DeploymentDeleteRequest struct {
@@ -903,9 +910,9 @@ type AvailableCommits struct {
 }
 
 type DeploymentRunReportRequest struct {
-	unknownFields       []byte
-	ScheduledInstanceID uint64 `json:"scheduled_instance_id"`
-	Run                 int32  `json:"run"`
+	unknownFields []byte
+	InstanceID    uint64 `json:"instance_id"`
+	Run           int32  `json:"run"`
 }
 
 type DeploymentRunReport struct {
@@ -1064,7 +1071,7 @@ type MetricsSample struct {
 	unknownFields       []byte
 	Time                int64          `json:"time"`
 	DeploymentID        int32          `json:"deployment_id"`
-	ScheduledInstanceID int32          `json:"scheduled_instance_id"`
+	InstanceID          int32          `json:"instance_id"`
 	Ordinal             int32          `json:"ordinal"`
 	DeploymentVersion   int32          `json:"deployment_version"`
 	Run                 int32          `json:"run"`
@@ -1204,29 +1211,29 @@ type NodeMetricsSample struct {
 }
 
 type MetricsQueryRequest struct {
-	unknownFields       []byte
-	DeploymentID        uint64           `json:"deployment_id"`
-	TargetNodeID        uint64           `json:"target_node_id"`
-	ScheduledInstanceID uint64           `json:"scheduled_instance_id"`
-	DeploymentVersion   uint32           `json:"deployment_version"`
-	Run                 int32            `json:"run"`
-	TimeStart           Maybe[time.Time] `json:"time_start,omitzero"`
-	TimeEnd             Maybe[time.Time] `json:"time_end,omitzero"`
-	StepMs              int64            `json:"step_ms"`
-	Fields              []string         `json:"fields,omitempty"`
-	RequestID           string           `json:"request_id,omitempty"`
+	unknownFields     []byte
+	DeploymentID      uint64           `json:"deployment_id"`
+	TargetNodeID      uint64           `json:"target_node_id"`
+	InstanceID        uint64           `json:"instance_id"`
+	DeploymentVersion uint32           `json:"deployment_version"`
+	Run               int32            `json:"run"`
+	TimeStart         Maybe[time.Time] `json:"time_start,omitzero"`
+	TimeEnd           Maybe[time.Time] `json:"time_end,omitzero"`
+	StepMs            int64            `json:"step_ms"`
+	Fields            []string         `json:"fields,omitempty"`
+	RequestID         string           `json:"request_id,omitempty"`
 }
 
 type MetricsSeries struct {
-	unknownFields       []byte
-	ScheduledInstanceID uint64    `json:"scheduled_instance_id"`
-	Ordinal             int32     `json:"ordinal"`
-	DeploymentVersion   uint32    `json:"deployment_version"`
-	Run                 int32     `json:"run"`
-	NodeID              uint64    `json:"node_id"`
-	Field               string    `json:"field,omitempty"`
-	Kind                int32     `json:"kind"`
-	Values              []float64 `json:"values,omitempty"`
+	unknownFields     []byte
+	InstanceID        uint64    `json:"instance_id"`
+	Ordinal           int32     `json:"ordinal"`
+	DeploymentVersion uint32    `json:"deployment_version"`
+	Run               int32     `json:"run"`
+	NodeID            uint64    `json:"node_id"`
+	Field             string    `json:"field,omitempty"`
+	Kind              int32     `json:"kind"`
+	Values            []float64 `json:"values,omitempty"`
 }
 
 type MetricsQueryResponse struct {
@@ -1375,7 +1382,7 @@ type SecretCreateRequest struct {
 	Key              string        `json:"key,omitempty"`
 	Value            []byte        `json:"value"`
 	SpaceID          uint64        `json:"space_id"`
-	ValueDirectoryID Maybe[uint64] `json:"value_directory_id,omitzero"`
+	VaultDirectoryID Maybe[uint64] `json:"vault_directory_id,omitzero"`
 }
 
 // SecretSetRequest appends the next version of an existing secret.
@@ -1401,7 +1408,7 @@ type SecretGenerateRequest struct {
 	unknownFields    []byte
 	Key              string                         `json:"key,omitempty"`
 	SpaceID          uint64                         `json:"space_id"`
-	ValueDirectoryID Maybe[uint64]                  `json:"value_directory_id,omitzero"`
+	VaultDirectoryID Maybe[uint64]                  `json:"vault_directory_id,omitzero"`
 	Spec             SecretGenerateRequestSpecOneof `json:"spec"`
 }
 
@@ -1414,7 +1421,7 @@ type SecretRenameRequest struct {
 type SecretMoveRequest struct {
 	unknownFields    []byte
 	SecretID         uint64        `json:"secret_id"`
-	ValueDirectoryID Maybe[uint64] `json:"value_directory_id,omitzero"`
+	VaultDirectoryID Maybe[uint64] `json:"vault_directory_id,omitzero"`
 	SpaceID          Maybe[uint64] `json:"space_id,omitzero"`
 }
 
@@ -1450,21 +1457,21 @@ type SecretUnlockRequest struct {
 	Code          string `json:"code,omitempty"`
 }
 
-type Config struct {
+type PlainValue struct {
 	unknownFields []byte
-	ID            uint64   `json:"id"`
-	Fs            ConfigFs `json:"fs"`
-	SpaceID       uint64   `json:"space_id"`
-	Value         string   `json:"value,omitempty"`
+	ID            uint64       `json:"id"`
+	Fs            PlainValueFs `json:"fs"`
+	SpaceID       uint64       `json:"space_id"`
+	Value         string       `json:"value,omitempty"`
 }
 
-type ConfigFs struct {
+type PlainValueFs struct {
 	unknownFields []byte
 	Key           string        `json:"key,omitempty"`
 	DirectoryID   Maybe[uint64] `json:"directory_id,omitzero"`
 }
 
-type ValueDirectory struct {
+type VaultDirectory struct {
 	unknownFields []byte
 	ID            uint64        `json:"id"`
 	SpaceID       uint64        `json:"space_id"`
@@ -1472,38 +1479,38 @@ type ValueDirectory struct {
 	ParentID      Maybe[uint64] `json:"parent_id,omitzero"`
 }
 
-type ConfigCreateRequest struct {
+type PlainValueCreateRequest struct {
 	unknownFields    []byte
 	Key              string        `json:"key,omitempty"`
 	Value            string        `json:"value,omitempty"`
 	SpaceID          uint64        `json:"space_id"`
-	ValueDirectoryID Maybe[uint64] `json:"value_directory_id,omitzero"`
+	VaultDirectoryID Maybe[uint64] `json:"vault_directory_id,omitzero"`
 }
 
-// ConfigSetRequest appends the next version of an existing config.
-type ConfigSetRequest struct {
+// PlainValueSetRequest appends the next version of an existing plain value.
+type PlainValueSetRequest struct {
 	unknownFields                []byte
-	ConfigID                     uint64                  `json:"config_id"`
+	PlainValueID                 uint64                  `json:"plain_value_id"`
 	Value                        string                  `json:"value,omitempty"`
 	UpdateReferencingDeployments bool                    `json:"update_referencing_deployments"`
 	ReferencingDeployments       []DeploymentExpectedSeq `json:"referencing_deployments,omitempty"`
 }
 
-type ConfigRenameRequest struct {
+type PlainValueRenameRequest struct {
 	unknownFields []byte
-	ConfigID      uint64 `json:"config_id"`
+	PlainValueID  uint64 `json:"plain_value_id"`
 	NewKey        string `json:"new_key,omitempty"`
 }
 
-type ConfigDeleteRequest struct {
+type PlainValueDeleteRequest struct {
 	unknownFields []byte
-	ConfigID      uint64 `json:"config_id"`
+	PlainValueID  uint64 `json:"plain_value_id"`
 }
 
-type ConfigMoveRequest struct {
+type PlainValueMoveRequest struct {
 	unknownFields    []byte
-	ConfigID         uint64        `json:"config_id"`
-	ValueDirectoryID Maybe[uint64] `json:"value_directory_id,omitzero"`
+	PlainValueID     uint64        `json:"plain_value_id"`
+	VaultDirectoryID Maybe[uint64] `json:"vault_directory_id,omitzero"`
 	SpaceID          Maybe[uint64] `json:"space_id,omitzero"`
 }
 
@@ -1549,32 +1556,32 @@ type AssetMoveRequest struct {
 	SpaceID          Maybe[uint64] `json:"space_id,omitzero"`
 }
 
-type ValueDirectoryList struct {
+type VaultDirectoryList struct {
 	unknownFields []byte
-	Items         []ValueDirectory `json:"items,omitempty"`
+	Items         []VaultDirectory `json:"items,omitempty"`
 }
 
-type ValueDirectoryCreateRequest struct {
+type VaultDirectoryCreateRequest struct {
 	unknownFields []byte
 	SpaceID       uint64        `json:"space_id"`
 	ParentID      Maybe[uint64] `json:"parent_id,omitzero"`
 	Key           string        `json:"key,omitempty"`
 }
 
-type ValueDirectoryMoveRequest struct {
+type VaultDirectoryMoveRequest struct {
 	unknownFields []byte
 	DirectoryID   uint64        `json:"directory_id"`
 	NewParentID   Maybe[uint64] `json:"new_parent_id,omitzero"`
 	SpaceID       Maybe[uint64] `json:"space_id,omitzero"`
 }
 
-type ValueDirectoryRenameRequest struct {
+type VaultDirectoryRenameRequest struct {
 	unknownFields []byte
 	DirectoryID   uint64 `json:"directory_id"`
 	NewKey        string `json:"new_key,omitempty"`
 }
 
-type ValueDirectoryDeleteRequest struct {
+type VaultDirectoryDeleteRequest struct {
 	unknownFields []byte
 	DirectoryID   uint64 `json:"directory_id"`
 }
@@ -2052,18 +2059,30 @@ type AuthzGrantSource struct {
 	Value         AuthzGrantSourceValueOneof `json:"value"`
 }
 
-type AuthzGrant struct {
-	unknownFields []byte
-	ID            uint64           `json:"id"`
-	UserID        uint64           `json:"user_id"`
-	Grant         AuthzGrantSource `json:"grant"`
+// AuthzUserSelector names the users a grant applies to, in the form of the
+// other selectors: exact_users lists them, all_users_excluding is every user
+// but the listed ones, and an empty list there is every user.
+type AuthzUserSelector struct {
+	unknownFields     []byte
+	ExactUsers        Maybe[UserIdList] `json:"exact_users,omitzero"`
+	AllUsersExcluding Maybe[UserIdList] `json:"all_users_excluding,omitzero"`
 }
 
-type AuthzGlobalRule struct {
+type UserIdList struct {
 	unknownFields []byte
-	ID            uint64    `json:"id"`
-	Name          string    `json:"name,omitempty"`
-	Rule          AuthzRule `json:"rule"`
+	Values        []uint64 `json:"values,omitempty"`
+}
+
+// AuthzGrant applies a rule or a template to the users it selects. A disabled
+// grant gives and denies nothing.
+type AuthzGrant struct {
+	unknownFields []byte
+	ID            uint64            `json:"id"`
+	Name          Maybe[string]     `json:"name,omitzero"`
+	Disabled      bool              `json:"disabled"`
+	Builtin       AuthzGrantBuiltin `json:"builtin"`
+	Users         AuthzUserSelector `json:"users"`
+	Grant         AuthzGrantSource  `json:"grant"`
 }
 
 type AuthzGrantTemplateList struct {
@@ -2089,30 +2108,30 @@ type AuthzGrantTemplateDeleteRequest struct {
 	ID            uint64 `json:"id"`
 }
 
+type AuthzGrantList struct {
+	unknownFields []byte
+	Items         []AuthzGrant `json:"items,omitempty"`
+}
+
 type AuthzGrantCreateRequest struct {
 	unknownFields []byte
-	UserID        uint64           `json:"user_id"`
-	Grant         AuthzGrantSource `json:"grant"`
+	Name          Maybe[string]     `json:"name,omitzero"`
+	Disabled      bool              `json:"disabled"`
+	Users         AuthzUserSelector `json:"users"`
+	Grant         AuthzGrantSource  `json:"grant"`
+}
+
+type AuthzGrantUpdateRequest struct {
+	unknownFields []byte
+	ID            uint64            `json:"id"`
+	ExpectedSeq   int64             `json:"expected_seq"`
+	Name          Maybe[string]     `json:"name,omitzero"`
+	Disabled      bool              `json:"disabled"`
+	Users         AuthzUserSelector `json:"users"`
+	Grant         AuthzGrantSource  `json:"grant"`
 }
 
 type AuthzGrantDeleteRequest struct {
-	unknownFields []byte
-	UserID        uint64 `json:"user_id"`
-	ID            uint64 `json:"id"`
-}
-
-type AuthzGlobalRuleList struct {
-	unknownFields []byte
-	Items         []AuthzGlobalRule `json:"items,omitempty"`
-}
-
-type AuthzGlobalRuleCreateRequest struct {
-	unknownFields []byte
-	Name          string    `json:"name,omitempty"`
-	Rule          AuthzRule `json:"rule"`
-}
-
-type AuthzGlobalRuleDeleteRequest struct {
 	unknownFields []byte
 	ID            uint64 `json:"id"`
 }
@@ -2230,7 +2249,7 @@ type NodeExposure struct {
 	NodeID               uint64             `json:"node_id"`
 	Deployments          []NodeExposureItem `json:"deployments,omitempty"`
 	Secrets              []NodeExposureItem `json:"secrets,omitempty"`
-	Configs              []NodeExposureItem `json:"configs,omitempty"`
+	PlainValues          []NodeExposureItem `json:"plain_values,omitempty"`
 	IssuedTlsDeployments []NodeExposureItem `json:"issued_tls_deployments,omitempty"`
 	AcmeHostnames        []string           `json:"acme_hostnames,omitempty"`
 	GithubToken          bool               `json:"github_token"`
@@ -2335,7 +2354,7 @@ type IngressDiagnosticList struct {
 }
 
 // ClusterNetMapRoute points one routed prefix at the node hosting it: the /100
-// of a (deployment, ordinal) instance or the /120 of one scheduled instance.
+// of a (deployment, ordinal) instance or the /120 of one instance.
 type ClusterNetMapRoute struct {
 	unknownFields []byte
 	LogicalPrefix string `json:"logical_prefix,omitempty"`
@@ -2965,7 +2984,7 @@ type ClusterHello struct {
 // MsgToPrimary frames carry one field each. cluster_hello keeps tag 6.
 type MsgToPrimary struct {
 	unknownFields             []byte
-	StatusWrite               Maybe[ScheduledInstanceStatus]   `json:"status_write,omitzero"`
+	StatusWrite               Maybe[InstanceStatus]            `json:"status_write,omitzero"`
 	LogData                   Maybe[[]byte]                    `json:"log_data,omitzero"`
 	LogEnd                    Maybe[bool]                      `json:"log_end,omitzero"`
 	LogRequestID              Maybe[string]                    `json:"log_request_id,omitzero"`
@@ -2979,20 +2998,20 @@ type MsgToPrimary struct {
 	NodeMetricsLatestResponse Maybe[NodeMetricsLatestResponse] `json:"node_metrics_latest_response,omitzero"`
 }
 
-// ScheduledInstanceState is the authoritative runtime assignment view: the
+// InstanceState is the authoritative runtime assignment view: the
 // schedule row, the deployment version it pins, and the latest observed status.
-type ScheduledInstanceState struct {
+type InstanceState struct {
 	unknownFields []byte
-	Instance      ScheduledInstance              `json:"instance"`
-	Config        DeploymentRecord               `json:"config"`
-	Status        Maybe[ScheduledInstanceStatus] `json:"status,omitzero"`
+	Instance      Instance              `json:"instance"`
+	Config        DeploymentRecord      `json:"config"`
+	Status        Maybe[InstanceStatus] `json:"status,omitzero"`
 }
 
 type NodeInstance struct {
 	unknownFields   []byte
-	Instance        ScheduledInstance `json:"instance"`
-	Config          DeploymentRecord  `json:"config"`
-	StatusWatermark Maybe[time.Time]  `json:"status_watermark,omitzero"`
+	Instance        Instance         `json:"instance"`
+	Config          DeploymentRecord `json:"config"`
+	StatusWatermark Maybe[time.Time] `json:"status_watermark,omitzero"`
 }
 
 // NodeDeployments lists every deployment placed on the node that has not been
@@ -3029,20 +3048,20 @@ type ClusterSecretsResponse struct {
 	Items         []ClusterSecretValue `json:"items,omitempty"`
 }
 
-type ClusterConfigsRequest struct {
+type ClusterPlainValuesRequest struct {
 	unknownFields []byte
-	Refs          []ConfigRef `json:"refs,omitempty"`
+	Refs          []PlainValueRef `json:"refs,omitempty"`
 }
 
-type ClusterConfigValue struct {
+type ClusterPlainValue struct {
 	unknownFields []byte
-	Ref           ConfigRef `json:"ref"`
-	Value         string    `json:"value,omitempty"`
+	Ref           PlainValueRef `json:"ref"`
+	Value         string        `json:"value,omitempty"`
 }
 
-type ClusterConfigsResponse struct {
+type ClusterPlainValuesResponse struct {
 	unknownFields []byte
-	Items         []ClusterConfigValue `json:"items,omitempty"`
+	Items         []ClusterPlainValue `json:"items,omitempty"`
 }
 
 type ClusterIssuedTLSRequest struct {
@@ -3495,11 +3514,11 @@ func (v ContainerSourceValueOneof) Validate() error {
 }
 
 type EnvVarValueOneof struct {
-	Literal *LiteralEnv `json:"literal,omitempty"`
-	Secret  *SecretEnv  `json:"secret,omitempty"`
-	Config  *ConfigEnv  `json:"config,omitempty"`
-	Asset   *AssetEnv   `json:"asset,omitempty"`
-	Address *AddressEnv `json:"address,omitempty"`
+	Literal    *LiteralEnv    `json:"literal,omitempty"`
+	Secret     *SecretEnv     `json:"secret,omitempty"`
+	PlainValue *PlainValueEnv `json:"plain_value,omitempty"`
+	Asset      *AssetEnv      `json:"asset,omitempty"`
+	Address    *AddressEnv    `json:"address,omitempty"`
 }
 
 func (v EnvVarValueOneof) MarshalJSON() ([]byte, error) {
@@ -3516,8 +3535,8 @@ func (v EnvVarValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if v.Config != nil {
-		if err := v.Config.Validate(); err != nil {
+	if v.PlainValue != nil {
+		if err := v.PlainValue.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -3542,7 +3561,7 @@ func (v EnvVarValueOneof) Validate() error {
 	if v.Secret != nil {
 		selected++
 	}
-	if v.Config != nil {
+	if v.PlainValue != nil {
 		selected++
 	}
 	if v.Asset != nil {
@@ -3756,8 +3775,8 @@ func (v DeploymentUpdateRequestUpdateOneof) Validate() error {
 }
 
 type DeploymentHistoryEntryValueOneof struct {
-	Deployment *DeploymentRecord        `json:"deployment,omitempty"`
-	Status     *ScheduledInstanceStatus `json:"status,omitempty"`
+	Deployment *DeploymentRecord `json:"deployment,omitempty"`
+	Status     *InstanceStatus   `json:"status,omitempty"`
 }
 
 func (v DeploymentHistoryEntryValueOneof) MarshalJSON() ([]byte, error) {
@@ -3975,16 +3994,16 @@ type AuthzEntityRefTargetValueOneof struct {
 	Space              *uint64 `json:"space,omitempty"`
 	Deployment         *uint64 `json:"deployment,omitempty"`
 	Secret             *uint64 `json:"secret,omitempty"`
-	Config             *uint64 `json:"config,omitempty"`
+	PlainValue         *uint64 `json:"plain_value,omitempty"`
 	Asset              *uint64 `json:"asset,omitempty"`
 	Node               *uint64 `json:"node,omitempty"`
 	SystemConfig       *uint64 `json:"system_config,omitempty"`
 	User               *uint64 `json:"user,omitempty"`
 	AuthzGrantTemplate *uint64 `json:"authz_grant_template,omitempty"`
 	AuthzGrant         *uint64 `json:"authz_grant,omitempty"`
-	AuthzGlobalRule    *uint64 `json:"authz_global_rule,omitempty"`
-	SpaceDomainPolicy  *uint64 `json:"space_domain_policy,omitempty"`
-	NodeAccessPolicy   *uint64 `json:"node_access_policy,omitempty"`
+	// 11 was authz_global_rule, converted to authz_grant by the format 3 open.
+	SpaceDomainPolicy *uint64 `json:"space_domain_policy,omitempty"`
+	NodeAccessPolicy  *uint64 `json:"node_access_policy,omitempty"`
 }
 
 func (v AuthzEntityRefTargetValueOneof) MarshalJSON() ([]byte, error) {
@@ -4005,7 +4024,7 @@ func (v AuthzEntityRefTargetValueOneof) Validate() error {
 	if v.Secret != nil {
 		selected++
 	}
-	if v.Config != nil {
+	if v.PlainValue != nil {
 		selected++
 	}
 	if v.Asset != nil {
@@ -4024,9 +4043,6 @@ func (v AuthzEntityRefTargetValueOneof) Validate() error {
 		selected++
 	}
 	if v.AuthzGrant != nil {
-		selected++
-	}
-	if v.AuthzGlobalRule != nil {
 		selected++
 	}
 	if v.SpaceDomainPolicy != nil {
@@ -4492,16 +4508,16 @@ func (v ChunkUploadChunkOneof) Validate() error {
 }
 
 type StringSettingValueValueOneof struct {
-	Literal   *string    `json:"literal,omitempty"`
-	ConfigRef *ConfigRef `json:"config_ref,omitempty"`
+	Literal       *string        `json:"literal,omitempty"`
+	PlainValueRef *PlainValueRef `json:"plain_value_ref,omitempty"`
 }
 
 func (v StringSettingValueValueOneof) MarshalJSON() ([]byte, error) {
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	if v.ConfigRef != nil {
-		if err := v.ConfigRef.Validate(); err != nil {
+	if v.PlainValueRef != nil {
+		if err := v.PlainValueRef.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -4513,7 +4529,7 @@ func (v StringSettingValueValueOneof) Validate() error {
 	if v.Literal != nil {
 		selected++
 	}
-	if v.ConfigRef != nil {
+	if v.PlainValueRef != nil {
 		selected++
 	}
 	if selected != 1 {
@@ -4523,16 +4539,16 @@ func (v StringSettingValueValueOneof) Validate() error {
 }
 
 type BoolSettingValueValueOneof struct {
-	Literal   *bool      `json:"literal,omitempty"`
-	ConfigRef *ConfigRef `json:"config_ref,omitempty"`
+	Literal       *bool          `json:"literal,omitempty"`
+	PlainValueRef *PlainValueRef `json:"plain_value_ref,omitempty"`
 }
 
 func (v BoolSettingValueValueOneof) MarshalJSON() ([]byte, error) {
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	if v.ConfigRef != nil {
-		if err := v.ConfigRef.Validate(); err != nil {
+	if v.PlainValueRef != nil {
+		if err := v.PlainValueRef.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -4544,7 +4560,7 @@ func (v BoolSettingValueValueOneof) Validate() error {
 	if v.Literal != nil {
 		selected++
 	}
-	if v.ConfigRef != nil {
+	if v.PlainValueRef != nil {
 		selected++
 	}
 	if selected != 1 {
@@ -4599,32 +4615,31 @@ func (v CoreMutationValueOneof) Validate() error {
 }
 
 type CoreEntityValueOneof struct {
-	Deployment              *Deployment              `json:"deployment,omitempty"`
-	ScheduledInstance       *ScheduledInstance       `json:"scheduled_instance,omitempty"`
-	Node                    *Node                    `json:"node,omitempty"`
-	Secret                  *Secret                  `json:"secret,omitempty"`
-	Config                  *Config                  `json:"config,omitempty"`
-	Asset                   *Asset                   `json:"asset,omitempty"`
-	NetworkPolicy           *NetworkPolicy           `json:"network_policy,omitempty"`
-	Space                   *Space                   `json:"space,omitempty"`
-	User                    *User                    `json:"user,omitempty"`
-	ValueDirectory          *ValueDirectory          `json:"value_directory,omitempty"`
-	AssetDirectory          *AssetDirectory          `json:"asset_directory,omitempty"`
-	AuthzGrantTemplate      *AuthzGrantTemplate      `json:"authz_grant_template,omitempty"`
-	AuthzGrant              *AuthzGrant              `json:"authz_grant,omitempty"`
-	AuthzGlobalRule         *AuthzGlobalRule         `json:"authz_global_rule,omitempty"`
-	SystemConfig            *SystemConfig            `json:"system_config,omitempty"`
-	ScheduledInstanceStatus *ScheduledInstanceStatus `json:"scheduled_instance_status,omitempty"`
-	NodeStatus              *NodeStatus              `json:"node_status,omitempty"`
-	AgentSession            *AgentSession            `json:"agent_session,omitempty"`
-	UserSession             *UserSession             `json:"user_session,omitempty"`
-	NixStoreReset           *NixStoreReset           `json:"nix_store_reset,omitempty"`
-	SecretKeyslot           *SecretKeyslot           `json:"secret_keyslot,omitempty"`
-	SpaceDomainPolicy       *SpaceDomainPolicy       `json:"space_domain_policy,omitempty"`
-	NodeAccessPolicy        *NodeAccessPolicy        `json:"node_access_policy,omitempty"`
-	LogChunk                *LogChunk                `json:"log_chunk,omitempty"`
-	DeploymentMetricsChunk  *DeploymentMetricsChunk  `json:"deployment_metrics_chunk,omitempty"`
-	NodeMetricsChunk        *NodeMetricsChunk        `json:"node_metrics_chunk,omitempty"`
+	Deployment             *Deployment             `json:"deployment,omitempty"`
+	Instance               *Instance               `json:"instance,omitempty"`
+	Node                   *Node                   `json:"node,omitempty"`
+	Secret                 *Secret                 `json:"secret,omitempty"`
+	PlainValue             *PlainValue             `json:"plain_value,omitempty"`
+	Asset                  *Asset                  `json:"asset,omitempty"`
+	NetworkPolicy          *NetworkPolicy          `json:"network_policy,omitempty"`
+	Space                  *Space                  `json:"space,omitempty"`
+	User                   *User                   `json:"user,omitempty"`
+	VaultDirectory         *VaultDirectory         `json:"vault_directory,omitempty"`
+	AssetDirectory         *AssetDirectory         `json:"asset_directory,omitempty"`
+	AuthzGrantTemplate     *AuthzGrantTemplate     `json:"authz_grant_template,omitempty"`
+	AuthzGrant             *AuthzGrant             `json:"authz_grant,omitempty"`
+	SystemConfig           *SystemConfig           `json:"system_config,omitempty"`
+	InstanceStatus         *InstanceStatus         `json:"instance_status,omitempty"`
+	NodeStatus             *NodeStatus             `json:"node_status,omitempty"`
+	AgentSession           *AgentSession           `json:"agent_session,omitempty"`
+	UserSession            *UserSession            `json:"user_session,omitempty"`
+	NixStoreReset          *NixStoreReset          `json:"nix_store_reset,omitempty"`
+	SecretKeyslot          *SecretKeyslot          `json:"secret_keyslot,omitempty"`
+	SpaceDomainPolicy      *SpaceDomainPolicy      `json:"space_domain_policy,omitempty"`
+	NodeAccessPolicy       *NodeAccessPolicy       `json:"node_access_policy,omitempty"`
+	LogChunk               *LogChunk               `json:"log_chunk,omitempty"`
+	DeploymentMetricsChunk *DeploymentMetricsChunk `json:"deployment_metrics_chunk,omitempty"`
+	NodeMetricsChunk       *NodeMetricsChunk       `json:"node_metrics_chunk,omitempty"`
 }
 
 func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
@@ -4636,8 +4651,8 @@ func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if v.ScheduledInstance != nil {
-		if err := v.ScheduledInstance.Validate(); err != nil {
+	if v.Instance != nil {
+		if err := v.Instance.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -4651,8 +4666,8 @@ func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if v.Config != nil {
-		if err := v.Config.Validate(); err != nil {
+	if v.PlainValue != nil {
+		if err := v.PlainValue.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -4676,8 +4691,8 @@ func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if v.ValueDirectory != nil {
-		if err := v.ValueDirectory.Validate(); err != nil {
+	if v.VaultDirectory != nil {
+		if err := v.VaultDirectory.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -4696,18 +4711,13 @@ func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if v.AuthzGlobalRule != nil {
-		if err := v.AuthzGlobalRule.Validate(); err != nil {
-			return nil, err
-		}
-	}
 	if v.SystemConfig != nil {
 		if err := v.SystemConfig.Validate(); err != nil {
 			return nil, err
 		}
 	}
-	if v.ScheduledInstanceStatus != nil {
-		if err := v.ScheduledInstanceStatus.Validate(); err != nil {
+	if v.InstanceStatus != nil {
+		if err := v.InstanceStatus.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -4769,7 +4779,7 @@ func (v CoreEntityValueOneof) Validate() error {
 	if v.Deployment != nil {
 		selected++
 	}
-	if v.ScheduledInstance != nil {
+	if v.Instance != nil {
 		selected++
 	}
 	if v.Node != nil {
@@ -4778,7 +4788,7 @@ func (v CoreEntityValueOneof) Validate() error {
 	if v.Secret != nil {
 		selected++
 	}
-	if v.Config != nil {
+	if v.PlainValue != nil {
 		selected++
 	}
 	if v.Asset != nil {
@@ -4793,7 +4803,7 @@ func (v CoreEntityValueOneof) Validate() error {
 	if v.User != nil {
 		selected++
 	}
-	if v.ValueDirectory != nil {
+	if v.VaultDirectory != nil {
 		selected++
 	}
 	if v.AssetDirectory != nil {
@@ -4805,13 +4815,10 @@ func (v CoreEntityValueOneof) Validate() error {
 	if v.AuthzGrant != nil {
 		selected++
 	}
-	if v.AuthzGlobalRule != nil {
-		selected++
-	}
 	if v.SystemConfig != nil {
 		selected++
 	}
-	if v.ScheduledInstanceStatus != nil {
+	if v.InstanceStatus != nil {
 		selected++
 	}
 	if v.NodeStatus != nil {

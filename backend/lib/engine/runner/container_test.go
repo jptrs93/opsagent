@@ -99,7 +99,7 @@ func TestCountEnvVars(t *testing.T) {
 	got := countEnvVars(map[string]apigen.EnvVar{
 		"PLAIN":  literalEnv(plain),
 		"SECRET": secretEnv(1, 1),
-		"CONFIG": configEnv(2, 1),
+		"CONFIG": plainValueEnv(2, 1),
 		"ASSET":  assetEnv("bundle", 3, 1),
 		"EMPTY":  {},
 	})
@@ -651,7 +651,7 @@ func TestContainerNetAddresses(t *testing.T) {
 		t.Fatal("successive runs received the same outbound address")
 	}
 
-	// Two scheduled instances of one deployment must not share an outbound
+	// Two instances of one deployment must not share an outbound
 	// address. Keying the slot on spec version failed here, because moving an
 	// instance to another node creates a second placement at the same version.
 	_, otherPlacement, err := containerNetAddresses(p, 5, 7, 12, 3)
@@ -659,7 +659,7 @@ func TestContainerNetAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	if otherPlacement == outbound {
-		t.Fatal("two scheduled instances received the same outbound address")
+		t.Fatal("two instances received the same outbound address")
 	}
 }
 

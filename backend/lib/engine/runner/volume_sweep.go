@@ -30,7 +30,7 @@ type VolumeSweeper struct {
 	known bool
 }
 
-func NewVolumeSweeper(store storage.OperatorStore, predicate storage.ScheduledInstancePredicate) *VolumeSweeper {
+func NewVolumeSweeper(store storage.OperatorStore, predicate storage.InstancePredicate) *VolumeSweeper {
 	return newVolumeSweeper(ainit.StaticConfig.VolumesDir, func() map[uint64]struct{} {
 		states, _, unsubscribe := store.MustFetchScheduledSnapshotAndSubscribe(predicate)
 		unsubscribe()

@@ -138,6 +138,7 @@ type_expr    = unary ("|" unary)*
 unary        = "?" unary
              | "[" "]" unary
              | "[" integer "]" unary
+             | "leaf" unary
              | "(" type_expr ")"
              | "map" "<" type_expr "," type_expr ">"
              | "type" Name "{" field* "}"

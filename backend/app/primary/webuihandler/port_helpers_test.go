@@ -111,7 +111,7 @@ func templateSource(templateID uint64, args ...apigen.AuthzArgumentBinding) apig
 }
 
 func templateGrant(userID, templateID uint64, args ...apigen.AuthzArgumentBinding) *apigen.AuthzGrant {
-	return &apigen.AuthzGrant{UserID: userID, Grant: templateSource(templateID, args...)}
+	return &apigen.AuthzGrant{Users: authz.ExactUsers(userID), Grant: templateSource(templateID, args...)}
 }
 
 func clusterAdminGrant(userID uint64) *apigen.AuthzGrant {
@@ -119,7 +119,15 @@ func clusterAdminGrant(userID uint64) *apigen.AuthzGrant {
 }
 
 func ruleGrant(userID uint64, rule *apigen.AuthzRule) *apigen.AuthzGrant {
-	return &apigen.AuthzGrant{UserID: userID, Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: rule}}}
+	return &apigen.AuthzGrant{Users: authz.ExactUsers(userID), Grant: ruleSource(rule)}
+}
+
+func ruleSource(rule *apigen.AuthzRule) apigen.AuthzGrantSource {
+	return apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: rule}}
+}
+
+func grantForAll(name string, rule *apigen.AuthzRule) *apigen.AuthzGrant {
+	return &apigen.AuthzGrant{Name: apigen.Some(name), Users: authz.AllUsersExcluding(), Grant: ruleSource(rule)}
 }
 
 func remoteContainer(image string) apigen.Workload {
@@ -149,8 +157,8 @@ func secretEnv(ref apigen.ValueRef) apigen.EnvVar {
 	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Secret: &apigen.SecretEnv{Secret: apigen.SecretRef{SecretID: ref.ID, Version: ref.Version}}}}
 }
 
-func configEnv(ref apigen.ValueRef) apigen.EnvVar {
-	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Config: &apigen.ConfigEnv{Config: apigen.ConfigRef{ConfigID: ref.ID, Version: ref.Version}}}}
+func plainValueEnv(ref apigen.ValueRef) apigen.EnvVar {
+	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{PlainValue: &apigen.PlainValueEnv{PlainValue: apigen.PlainValueRef{PlainValueID: ref.ID, Version: ref.Version}}}}
 }
 
 func tlsPassthroughIngress(hostname string, containerPort uint32, listen ...apigen.IngressListen) apigen.Ingress {

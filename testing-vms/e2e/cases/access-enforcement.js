@@ -32,7 +32,7 @@ const RESTRICTED_USER = 'E2E Restricted';
 const RESTRICTED_SPACE = 'e2e-restricted';
 const RESTRICTED_DEPLOYMENT = 'nixdocker-restricted';
 const RESTRICTED_SECRET = 'e2e.restricted.secret';
-const RESTRICTED_CONFIG = 'e2e.restricted.config';
+const RESTRICTED_PLAIN_VALUE = 'e2e.restricted.config';
 const RESTRICTED_ASSET = 'e2e-restricted-asset.txt';
 const RESTRICTED_FOLDER = 'e2e-restricted-values';
 
@@ -87,9 +87,9 @@ async function expectHiddenAdminContent(page) {
     await expect(page.locator('tr').filter({hasText: 'nixdockerbuild1'})).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
   });
 
-  await test.step('global-space secrets and configs are hidden', async () => {
+  await test.step('global-space secrets and plain values are hidden', async () => {
     await page.getByTestId('nav-secrets').click();
-    await expect(page.getByPlaceholder('Search secrets / configs')).toBeVisible({timeout: LONG_UI_TIMEOUT});
+    await expect(page.getByPlaceholder('Search secrets / plain values')).toBeVisible({timeout: LONG_UI_TIMEOUT});
     await expect(page.getByRole('row', {name: /e2e\.secret\.message/})).toHaveCount(0);
     await expect(page.getByRole('row', {name: /e2e\.config\.message/})).toHaveCount(0);
     await expect(page.getByRole('row', {name: /global/})).toHaveCount(0);
@@ -117,7 +117,7 @@ export const accessEnforcementCases = [
     id: 'access-restricted-user-created',
     title: 'create restricted user in a second session',
     description: 'Creates a second user through the master-password enrol flow in an isolated browser context: enrolled as cluster_admin with a password, signed in directly, with its own passkey.',
-    requires: ['bootstrap', 'worker-enrolled', 'nix-docker-baseline', 'config-created', 'secret-created', 'small-asset-created'],
+    requires: ['bootstrap', 'worker-enrolled', 'nix-docker-baseline', 'plain-value-created', 'secret-created', 'small-asset-created'],
     async run(ctx) {
       const browser = ctx.page.context().browser();
       const context = await browser.newContext({
@@ -159,7 +159,7 @@ export const accessEnforcementCases = [
   {
     id: 'access-restricted-blank-slate',
     title: 'verify a user without grants sees only the defaults',
-    description: 'With every grant revoked, the live state stream empties the restricted session — no deployments, secrets, assets, nodes, or cluster settings — while the seeded default_user_visibility rule keeps the user roster visible.',
+    description: 'With every grant revoked, the live state stream empties the restricted session — no deployments, secrets, assets, nodes, or cluster settings — while the built-in default_user_visibility grant keeps the user roster visible.',
     requires: ['access-restricted-user-reduced'],
     async run(ctx) {
       const page = restrictedPage(ctx);
@@ -181,15 +181,20 @@ export const accessEnforcementCases = [
         await expect(page.locator('[data-testid^="machine-row-"]')).toHaveCount(0);
       });
 
-      await test.step('users page shows the full roster, templates, and no global rules', async () => {
+      await test.step('users page shows the full roster, templates, and only the grant that selects this user', async () => {
         await page.getByTestId('nav-users').click();
         await expect(userRow(page, RESTRICTED_USER)).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await expect(userRow(page, ADMIN_USER)).toBeVisible();
-        // Roles and global rules are the page's second tab.
+        // Roles and grants are the page's second tab.
         await page.getByTestId('users-tab-rules').click();
         await expect(templateRow(page, 'cluster_admin')).toBeVisible();
         await expect(templateRow(page, 'space_admin')).toBeVisible();
-        await expect(page.getByText(/No global rules/)).toBeVisible();
+        // A user without access management sees the grants that select it:
+        // here the built-in grant for all users, and not the admin's own.
+        const grantRows = page.locator('[data-testid^="grant-row-"]');
+        await expect(grantRows).toHaveCount(1);
+        await expect(grantRows.first()).toContainText('default_user_visibility');
+        await expect(grantRows.first()).toContainText('all users');
       });
 
       await expectClusterSettingsWithheld(page);
@@ -244,7 +249,7 @@ export const accessEnforcementCases = [
   },
   {
     id: 'access-restricted-values-created',
-    title: 'create secret, config, folder, and asset in the granted space',
+    title: 'create secret, plain value, folder, and asset in the granted space',
     description: 'The space admin creates and reveals values in its own space through the explorer pages.',
     requires: ['access-restricted-space-visible'],
     async run(ctx) {
@@ -252,7 +257,7 @@ export const accessEnforcementCases = [
 
       await test.step('create a folder and values in the granted space', async () => {
         await page.getByTestId('nav-secrets').click();
-        await expect(page.getByPlaceholder('Search secrets / configs')).toBeVisible({timeout: LONG_UI_TIMEOUT});
+        await expect(page.getByPlaceholder('Search secrets / plain values')).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await selectExplorerRow(page, RESTRICTED_SPACE);
         await createExplorerFolder(page, RESTRICTED_FOLDER);
         await expectExplorerPath(page, `${RESTRICTED_SPACE}/${RESTRICTED_FOLDER}`);
@@ -263,10 +268,10 @@ export const accessEnforcementCases = [
         await expectExplorerPath(page, `${RESTRICTED_SPACE}/${RESTRICTED_FOLDER}/${RESTRICTED_SECRET}`);
         await selectExplorerRow(page, RESTRICTED_SPACE);
         await createValueInSelection(page, {
-          type: 'config', name: RESTRICTED_CONFIG, value: 'restricted-config-value',
+          type: 'plainValue', name: RESTRICTED_PLAIN_VALUE, value: 'restricted-config-value',
           location: `${RESTRICTED_SPACE}/`,
         });
-        await expectExplorerPath(page, `${RESTRICTED_SPACE}/${RESTRICTED_CONFIG}`);
+        await expectExplorerPath(page, `${RESTRICTED_SPACE}/${RESTRICTED_PLAIN_VALUE}`);
       });
 
       await test.step('reveal the secret in the granted space', async () => {
@@ -285,7 +290,7 @@ export const accessEnforcementCases = [
   {
     id: 'access-restricted-deployment-created',
     title: 'create a deployment in the granted space',
-    description: 'The space admin deploys to a worker in its own space, wiring in its secret, config, and asset, and reads the deployment logs.',
+    description: 'The space admin deploys to a worker in its own space, wiring in its secret, plain value, and asset, and reads the deployment logs.',
     requires: ['access-restricted-values-created'],
     async run(ctx) {
       const page = restrictedPage(ctx);
@@ -311,7 +316,7 @@ export const accessEnforcementCases = [
         space: RESTRICTED_SPACE,
         networkingMode: NETWORKING_VIRTUAL,
         env: {
-          OPENDEPLOY_E2E_MESSAGE: {type: 'config', name: RESTRICTED_CONFIG},
+          OPENDEPLOY_E2E_MESSAGE: {type: 'plainValue', name: RESTRICTED_PLAIN_VALUE},
           OPENDEPLOY_E2E_COLOR: {type: 'secret', name: RESTRICTED_SECRET},
         },
         expectedEnv: {
@@ -380,7 +385,7 @@ export const accessEnforcementCases = [
   {
     id: 'access-restricted-values-managed',
     title: 'rotate, rename, move, and delete values in the granted space',
-    description: 'The space admin exercises edit and delete on its secrets, configs, folders, and assets once the deployment no longer references them.',
+    description: 'The space admin exercises edit and delete on its secrets, plain values, folders, and assets once the deployment no longer references them.',
     requires: ['access-restricted-deployment-managed'],
     async run(ctx) {
       const page = restrictedPage(ctx);
@@ -388,11 +393,11 @@ export const accessEnforcementCases = [
       await rotateSecret(page, {name: RESTRICTED_SECRET, value: 'restricted-secret-value-2'});
 
       await page.getByTestId('nav-secrets').click();
-      await selectExplorerRow(page, RESTRICTED_CONFIG);
-      await renameExplorerSelection(page, `${RESTRICTED_CONFIG}.renamed`);
-      await expectExplorerPath(page, `${RESTRICTED_SPACE}/${RESTRICTED_CONFIG}.renamed`);
+      await selectExplorerRow(page, RESTRICTED_PLAIN_VALUE);
+      await renameExplorerSelection(page, `${RESTRICTED_PLAIN_VALUE}.renamed`);
+      await expectExplorerPath(page, `${RESTRICTED_SPACE}/${RESTRICTED_PLAIN_VALUE}.renamed`);
       await deleteExplorerSelection(page);
-      await expect(page.getByRole('row', {name: new RegExp(`${RESTRICTED_CONFIG.replaceAll('.', '\\.')}\\.renamed`)})).toBeHidden({timeout: LONG_UI_TIMEOUT});
+      await expect(page.getByRole('row', {name: new RegExp(`${RESTRICTED_PLAIN_VALUE.replaceAll('.', '\\.')}\\.renamed`)})).toBeHidden({timeout: LONG_UI_TIMEOUT});
 
       await selectExplorerRow(page, RESTRICTED_SECRET);
       await moveExplorerSelection(page, '/');

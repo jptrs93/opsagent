@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/scheduledinstances"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
@@ -17,10 +17,10 @@ func TestRunReportCarriesTheCrashReasonOfARunTheAgentEnded(t *testing.T) {
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
 	spec.Workload.Value.Container.Version = "1.25"
 	created := createTestDeployment(store, "primary", 1, "web", &spec)
-	inst := statetest.CreateScheduledInstance(store, created.Deployment.ID, created.Meta.SpecVersion, created.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(store, created.Deployment.ID, created.Meta.SpecVersion, created.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	started := time.Now().Add(-time.Minute)
 	write := func(restarts uint32, status apigen.RunningStatus, exitCode apigen.Maybe[int32], reason apigen.CrashReason) {
-		scheduledinstances.WriteStatus(store, inst.ID, func(s *apigen.ScheduledInstanceStatus) bool {
+		instances.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
 			s.BumpUpdatedAt()
 			runner := apigen.RunnerStatus{
 				DeploymentSpecVersion: created.Meta.SpecVersion,
@@ -56,7 +56,7 @@ func TestRunReportCarriesTheCrashReasonOfARunTheAgentEnded(t *testing.T) {
 		{2, 1, apigen.CrashReason_CRASH_REASON_READINESS_TIMED_OUT},
 		{3, 2, none},
 	} {
-		report, err := h.PostV1DeploymentsRunReport(apigen.Context{}, &apigen.DeploymentRunReportRequest{ScheduledInstanceID: inst.ID, Run: tc.run})
+		report, err := h.PostV1DeploymentsRunReport(apigen.Context{}, &apigen.DeploymentRunReportRequest{InstanceID: inst.ID, Run: tc.run})
 		if err != nil {
 			t.Fatalf("run %d: PostV1DeploymentsRunReport = %v", tc.run, err)
 		}

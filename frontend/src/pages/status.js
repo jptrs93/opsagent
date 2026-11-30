@@ -349,7 +349,7 @@ const deploymentSourceView = (config) => {
 };
 
 // mapDeploymentsToView keeps one table row per desired deployment while
-// preserving an oldest-first view of every non-final scheduled instance.
+// preserving an oldest-first view of every non-final instance.
 const mapDeploymentsToView = (deployments, spaces, machines) => {
     if (!Array.isArray(deployments)) return [];
     const spaceNames = new Map((spaces || []).map(space => [space.id, space.name]));
@@ -376,7 +376,7 @@ const mapDeploymentsToView = (deployments, spaces, machines) => {
         const existingStatus = runner.status || 0;
         const uiExistingStatus = nodeMissing && existingStatus === STATUS_RUNNING ? 0 : existingStatus;
         const systemDeployment = isOpenDeployDeployment({spaceId, name: identity.name});
-        const scheduledInstances = (d.scheduledInstances || []).map((state) => {
+        const instances = (d.instances || []).map((state) => {
             const instance = state.instance || {};
             const instanceRunner = state.status?.runner || {};
             const instancePrep = state.status?.preparer || {};
@@ -440,7 +440,7 @@ const mapDeploymentsToView = (deployments, spaces, machines) => {
             version: Number(meta.version || 0),
             seq: deploymentSeq(d.config),
             targetState: d.instance?.state || 0,
-            scheduledInstances,
+            instances,
         };
     });
 };
@@ -499,7 +499,7 @@ const instanceStatusView = (member, instance) => {
 
 const subInstances = (row) => row.isSystemGroup
     ? row.members.flatMap((member) => {
-        const instances = member.scheduledInstances?.length > 0 ? member.scheduledInstances : [member];
+        const instances = member.instances?.length > 0 ? member.instances : [member];
         return instances.map((instance, index) => ({
             member,
             instance,
@@ -508,7 +508,7 @@ const subInstances = (row) => row.isSystemGroup
             testSuffix: `${row.name}-${member.node}${instances.length > 1 ? `-${instance.instanceId || index + 1}` : ''}`,
         }));
     })
-    : (row.scheduledInstances?.length > 0 ? row.scheduledInstances : [row]).map((instance, index) => ({
+    : (row.instances?.length > 0 ? row.instances : [row]).map((instance, index) => ({
         member: row,
         instance,
         node: instance.node || row.node,
@@ -721,7 +721,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         row.runnerType,
         row.existingVersion,
         row.deployedVersion,
-        ...(row.scheduledInstances || []).map(instance => instance.existingVersion),
+        ...(row.instances || []).map(instance => instance.existingVersion),
     ];
 
     const filterDeployments = (rows) => {

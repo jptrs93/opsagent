@@ -17,15 +17,15 @@ const opendeployTestInstanceID uint64 = 1
 
 type fakeOperatorStore struct {
 	mu       sync.Mutex
-	status   apigen.ScheduledInstanceStatus
+	status   apigen.InstanceStatus
 	statuses []apigen.RunnerStatus
 }
 
-func (s *fakeOperatorStore) MustWriteScheduledInstanceStatus(instanceID uint64, f func(*apigen.ScheduledInstanceStatus) bool) {
+func (s *fakeOperatorStore) MustWriteInstanceStatus(instanceID uint64, f func(*apigen.InstanceStatus) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.status.ScheduledInstanceID == 0 {
-		s.status.ScheduledInstanceID = instanceID
+	if s.status.InstanceID == 0 {
+		s.status.InstanceID = instanceID
 	}
 	if !f(&s.status) {
 		return
@@ -36,8 +36,8 @@ func (s *fakeOperatorStore) MustWriteScheduledInstanceStatus(instanceID uint64, 
 	s.statuses = append(s.statuses, s.status.Runner.Value)
 }
 
-func (s *fakeOperatorStore) MustFetchScheduledSnapshotAndSubscribe(storage.ScheduledInstancePredicate) ([]apigen.ScheduledInstanceState, chan []apigen.ScheduledInstanceState, func()) {
-	return nil, make(chan []apigen.ScheduledInstanceState), func() {}
+func (s *fakeOperatorStore) MustFetchScheduledSnapshotAndSubscribe(storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func()) {
+	return nil, make(chan []apigen.InstanceState), func() {}
 }
 
 func (s *fakeOperatorStore) runnerStatuses() []apigen.RunnerStatus {

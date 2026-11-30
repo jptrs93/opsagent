@@ -55,15 +55,15 @@ func TestStoreAndLoadRoundTrip(t *testing.T) {
 	// A second Open models a restart: it must reuse the established key file
 	// rather than minting a new one, or every stored value would be lost.
 	reopened := openStore(t, db, dir)
-	secrets, configs, err := reopened.LoadRuntimeInputs()
+	secrets, plainValues, err := reopened.LoadRuntimeInputs()
 	if err != nil {
 		t.Fatalf("LoadRuntimeInputs: %v", err)
 	}
 	if secrets[vr(7)] != "s3cret" {
 		t.Fatalf("secret 7 = %q, want s3cret", secrets[vr(7)])
 	}
-	if configs[vr(9)] != "conf" {
-		t.Fatalf("config 9 = %q, want conf", configs[vr(9)])
+	if plainValues[vr(9)] != "conf" {
+		t.Fatalf("config 9 = %q, want conf", plainValues[vr(9)])
 	}
 }
 
@@ -101,10 +101,10 @@ func TestCiphertextIsBoundToItsKindIDAndVersion(t *testing.T) {
 	bumped.RefVersion = 2
 	db.UpsertLocalRuntimeInput(bumped)
 	reinterpreted := row
-	reinterpreted.Kind = state.LocalRuntimeInputKindConfig
+	reinterpreted.Kind = state.LocalRuntimeInputKindPlainValue
 	db.UpsertLocalRuntimeInput(reinterpreted)
 
-	secrets, configs, err := store.LoadRuntimeInputs()
+	secrets, plainValues, err := store.LoadRuntimeInputs()
 	if err != nil {
 		t.Fatalf("LoadRuntimeInputs: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestCiphertextIsBoundToItsKindIDAndVersion(t *testing.T) {
 	if _, ok := secrets[apigen.ValueRef{ID: 7, Version: 2}]; ok {
 		t.Fatal("a ciphertext moved to another version decrypted")
 	}
-	if _, ok := configs[vr(7)]; ok {
+	if _, ok := plainValues[vr(7)]; ok {
 		t.Fatal("a secret ciphertext decrypted as a config")
 	}
 	if secrets[vr(7)] != "s3cret" {
@@ -164,15 +164,15 @@ func TestRetainRemovesUnreferencedRows(t *testing.T) {
 	if removed != 2 {
 		t.Fatalf("removed = %d, want 2", removed)
 	}
-	secrets, configs, err := store.LoadRuntimeInputs()
+	secrets, plainValues, err := store.LoadRuntimeInputs()
 	if err != nil {
 		t.Fatalf("LoadRuntimeInputs: %v", err)
 	}
 	if len(secrets) != 1 || secrets[vr(1)] != "a" {
 		t.Fatalf("secrets = %v, want only id 1", secrets)
 	}
-	if len(configs) != 0 {
-		t.Fatalf("configs = %v, want none", configs)
+	if len(plainValues) != 0 {
+		t.Fatalf("configs = %v, want none", plainValues)
 	}
 }
 

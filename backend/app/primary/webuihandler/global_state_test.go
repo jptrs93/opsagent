@@ -37,8 +37,8 @@ func TestPostV1GlobalEventsReturnsEachSection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	if _, err := values.CreateConfig(h.Store, "log_level", space.ID, 0, 0, "debug"); err != nil {
-		t.Fatalf("CreateConfigWithVersion: %v", err)
+	if _, err := values.CreatePlainValue(h.Store, "log_level", space.ID, 0, 0, "debug"); err != nil {
+		t.Fatalf("CreatePlainValueWithVersion: %v", err)
 	}
 	cfg := createTestDeployment(h.Store, "node-a", space.ID, "api", ptr(remoteDeploymentSpec("nginx", hostNetworking())))
 
@@ -53,14 +53,14 @@ func TestPostV1GlobalEventsReturnsEachSection(t *testing.T) {
 	if len(fold[apigen.CoreEntityType_CORE_ENTITY_SPACE]) == 0 {
 		t.Error("expected at least the created space")
 	}
-	var foundConfig bool
-	for _, c := range fold[apigen.CoreEntityType_CORE_ENTITY_CONFIG] {
-		if c.Value.Config.Fs.Key == "log_level" && c.Value.Config.Value == "debug" {
-			foundConfig = true
+	var foundPlainValue bool
+	for _, c := range fold[apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE] {
+		if c.Value.PlainValue.Fs.Key == "log_level" && c.Value.PlainValue.Value == "debug" {
+			foundPlainValue = true
 		}
 	}
-	if !foundConfig {
-		t.Errorf("expected log_level config, got %+v", fold[apigen.CoreEntityType_CORE_ENTITY_CONFIG])
+	if !foundPlainValue {
+		t.Errorf("expected log_level config, got %+v", fold[apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE])
 	}
 	if fold[apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT][cfg.Deployment.ID] == nil {
 		t.Errorf("expected deployment %d in the bootstrap", cfg.Deployment.ID)
@@ -96,10 +96,10 @@ func TestPostV1DeploymentsGetReturnsConfigAndInstances(t *testing.T) {
 	if meta := res.Deployment.Meta; meta.Version != cfg.Meta.Version || meta.SpecVersion != cfg.Meta.SpecVersion || meta.UpdatedSeq != cfg.Meta.UpdatedSeq || meta.CreatedTime != cfg.Meta.CreatedTime || meta.Deleted {
 		t.Fatalf("deployment meta = %+v, want version %d spec %d seq %d", res.Deployment.Meta, cfg.Meta.Version, cfg.Meta.SpecVersion, cfg.Meta.UpdatedSeq)
 	}
-	if res.ScheduledInstances == nil || len(res.ScheduledInstances) == 0 {
-		t.Fatalf("expected at least one instance, got %+v", res.ScheduledInstances)
+	if res.Instances == nil || len(res.Instances) == 0 {
+		t.Fatalf("expected at least one instance, got %+v", res.Instances)
 	}
-	for _, inst := range res.ScheduledInstances {
+	for _, inst := range res.Instances {
 		if inst.Deployment.DeploymentID != cfg.Deployment.ID {
 			t.Errorf("instance belongs to deployment %d, want %d", inst.Deployment.DeploymentID, cfg.Deployment.ID)
 		}
@@ -117,7 +117,7 @@ func TestPostV1DeploymentsGetOnlyReturnsRequestedDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostV1DeploymentsGet: %v", err)
 	}
-	for _, inst := range res.ScheduledInstances {
+	for _, inst := range res.Instances {
 		if inst.Deployment.DeploymentID == other.Deployment.ID {
 			t.Fatalf("leaked instance from deployment %d", other.Deployment.ID)
 		}

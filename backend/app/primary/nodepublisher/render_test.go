@@ -16,7 +16,7 @@ const (
 	testWGKeyB = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
 )
 
-func renderNI(prefix network.Prefix, nodeList []*apigen.Node, instances []apigen.ScheduledInstanceState) *apigen.ClusterNetMap {
+func renderNI(prefix network.Prefix, nodeList []*apigen.Node, instances []apigen.InstanceState) *apigen.ClusterNetMap {
 	got, _ := render(prefix, renderInputs{nodes: nodeList, instances: instances})
 	return got
 }
@@ -32,19 +32,19 @@ func TestRenderDnsCatalog(t *testing.T) {
 	serving.Config.Deployment.Name = "database"
 	standbyOnly := servingInstance(101, 11, 1, 3)
 	standbyOnly.Config.Deployment.Name = "webapp"
-	standbyOnly.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY
+	standbyOnly.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 	promotingOld := servingInstance(104, 14, 1, 3)
 	promotingOld.Config.Deployment.Name = "promoting"
-	promotingOld.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING
+	promotingOld.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING
 	promotingNew := servingInstance(105, 14, 1, 3)
 	promotingNew.Config.Deployment.Name = "promoting"
-	promotingNew.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY
+	promotingNew.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 	hostMode := servingInstance(102, 12, 1, 3)
 	hostMode.Config.Deployment.Name = "hosty"
 	hostMode.Config.Deployment.Spec.Networking.Mode = apigen.NetworkingMode_NETWORKING_MODE_HOST
 	unnamed := servingInstance(103, 13, 1, 3)
 
-	got := renderNI(prefix, nodeList, []apigen.ScheduledInstanceState{
+	got := renderNI(prefix, nodeList, []apigen.InstanceState{
 		unnamed, hostMode, standbyOnly, serving, promotingOld, promotingNew,
 	})
 	if len(got.DnsServices) != 4 {
@@ -80,12 +80,12 @@ func TestRenderIsDeterministic(t *testing.T) {
 		testNode(2, "2001:db8::2", testWGKeyB),
 		testNode(1, "2001:db8::1", testWGKeyA),
 	}
-	instancesA := []apigen.ScheduledInstanceState{
+	instancesA := []apigen.InstanceState{
 		servingInstance(200, 20, 2, 4),
 		servingInstance(100, 10, 1, 3),
 	}
 	nodesB := []*apigen.Node{nodesA[1], nodesA[0]}
-	instancesB := []apigen.ScheduledInstanceState{instancesA[1], instancesA[0]}
+	instancesB := []apigen.InstanceState{instancesA[1], instancesA[0]}
 	a := renderNI(prefix, nodesA, instancesA)
 	b := renderNI(prefix, nodesB, instancesB)
 	if string(canonicalContent(a)) != string(canonicalContent(b)) {
@@ -104,11 +104,11 @@ func TestRenderOmitsHostNetworkingAndNonRunnableStates(t *testing.T) {
 	host := servingInstance(101, 11, 1, 3)
 	host.Config.Deployment.Spec.Networking.Mode = apigen.NetworkingMode_NETWORKING_MODE_HOST
 	terminating := servingInstance(102, 12, 1, 3)
-	terminating.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE
+	terminating.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE
 	finalized := servingInstance(103, 13, 1, 3)
-	finalized.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED
+	finalized.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
 
-	got := renderNI(prefix, nodeList, []apigen.ScheduledInstanceState{
+	got := renderNI(prefix, nodeList, []apigen.InstanceState{
 		host, terminating, finalized, servingInstance(100, 10, 1, 3),
 	})
 	if len(got.Routes) != 2 {
@@ -132,13 +132,13 @@ func TestRenderIgnoresRunnerStatus(t *testing.T) {
 	starting := servingInstance(100, 10, 1, 3)
 	starting.Status.Value.Runner.Value.Status = apigen.RunningStatus_RUNNING_STATUS_STARTING
 	noStatus := servingInstance(100, 10, 1, 3)
-	noStatus.Status = apigen.Maybe[apigen.ScheduledInstanceStatus]{}
+	noStatus.Status = apigen.Maybe[apigen.InstanceStatus]{}
 
-	base := renderNI(prefix, nodeList, []apigen.ScheduledInstanceState{quiet})
-	for name, item := range map[string]apigen.ScheduledInstanceState{
+	base := renderNI(prefix, nodeList, []apigen.InstanceState{quiet})
+	for name, item := range map[string]apigen.InstanceState{
 		"restarted": restarted, "crashed": crashed, "starting": starting, "no status": noStatus,
 	} {
-		got := renderNI(prefix, nodeList, []apigen.ScheduledInstanceState{item})
+		got := renderNI(prefix, nodeList, []apigen.InstanceState{item})
 		if string(canonicalContent(got)) != string(canonicalContent(base)) {
 			t.Fatalf("%s changed the map:\n%+v\nwant\n%+v", name, got.Routes, base.Routes)
 		}
@@ -172,8 +172,8 @@ func TestRenderCrossNodeRolloverKeepsDrainingPlacementReachable(t *testing.T) {
 	// prefix, so its outbound traffic is routable before it ever serves.
 	old := servingInstance(100, 10, 1, 3)
 	replacement := servingInstance(101, 10, 2, 3)
-	replacement.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY
-	warming := renderNI(prefix, nodeList, []apigen.ScheduledInstanceState{old, replacement})
+	replacement.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
+	warming := renderNI(prefix, nodeList, []apigen.InstanceState{old, replacement})
 	assertRoutes(t, "warming up", warming, map[string]uint64{
 		instancePrefix.String(): 1,
 		oldPlacement.String():   1,
@@ -182,9 +182,9 @@ func TestRenderCrossNodeRolloverKeepsDrainingPlacementReachable(t *testing.T) {
 
 	// Promoted: the instance prefix follows the replacement, while the draining
 	// placement keeps its own prefix pointed at the node still running it.
-	old.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING
-	replacement.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
-	promoted := renderNI(prefix, nodeList, []apigen.ScheduledInstanceState{old, replacement})
+	old.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING
+	replacement.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
+	promoted := renderNI(prefix, nodeList, []apigen.InstanceState{old, replacement})
 	assertRoutes(t, "promoted", promoted, map[string]uint64{
 		instancePrefix.String(): 2,
 		oldPlacement.String():   1,
@@ -192,8 +192,8 @@ func TestRenderCrossNodeRolloverKeepsDrainingPlacementReachable(t *testing.T) {
 	})
 
 	// Retired: nothing left of the old placement.
-	old.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE
-	retired := renderNI(prefix, nodeList, []apigen.ScheduledInstanceState{old, replacement})
+	old.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE
+	retired := renderNI(prefix, nodeList, []apigen.InstanceState{old, replacement})
 	assertRoutes(t, "retired", retired, map[string]uint64{
 		instancePrefix.String(): 2,
 		newPlacement.String():   2,
@@ -209,12 +209,12 @@ func TestRenderSameNodeRolloverChangesNothing(t *testing.T) {
 	nodeList := []*apigen.Node{testNode(1, "192.0.2.1", testWGKeyA)}
 	old := servingInstance(100, 10, 1, 3)
 	replacement := servingInstance(101, 10, 1, 3)
-	replacement.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY
+	replacement.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 
-	before := renderNI(prefix, nodeList, []apigen.ScheduledInstanceState{old, replacement})
-	old.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING
-	replacement.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
-	after := renderNI(prefix, nodeList, []apigen.ScheduledInstanceState{old, replacement})
+	before := renderNI(prefix, nodeList, []apigen.InstanceState{old, replacement})
+	old.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING
+	replacement.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
+	after := renderNI(prefix, nodeList, []apigen.InstanceState{old, replacement})
 	if string(canonicalContent(before)) != string(canonicalContent(after)) {
 		t.Fatalf("same-node promotion changed the map:\nbefore %+v\nafter  %+v", before.Routes, after.Routes)
 	}
@@ -267,17 +267,17 @@ func testNode(id uint64, underlay, wgKey string, hostAddresses ...string) *apige
 // servingInstance builds a running, serving placement. Status is populated with
 // a healthy runner precisely so tests that vary it can show it makes no
 // difference to what gets rendered.
-func servingInstance(instanceID, deploymentID, nodeID, spaceID uint64) apigen.ScheduledInstanceState {
-	return apigen.ScheduledInstanceState{
-		Instance: apigen.ScheduledInstance{
+func servingInstance(instanceID, deploymentID, nodeID, spaceID uint64) apigen.InstanceState {
+	return apigen.InstanceState{
+		Instance: apigen.Instance{
 			ID:         instanceID,
 			Deployment: apigen.DeploymentRef{DeploymentID: deploymentID, Version: 1},
 			NodeID:     nodeID,
 			SpaceID:    spaceID,
-			State:      apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+			State:      apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 		},
 		Config: virtualDeployment(deploymentID, nodeID, spaceID),
-		Status: apigen.Some(apigen.ScheduledInstanceStatus{ScheduledInstanceID: instanceID, UpdatedAt: apigen.TimeOf(time.Unix(1, 0)), Runner: apigen.Some(apigen.RunnerStatus{
+		Status: apigen.Some(apigen.InstanceStatus{InstanceID: instanceID, UpdatedAt: apigen.TimeOf(time.Unix(1, 0)), Runner: apigen.Some(apigen.RunnerStatus{
 			DeploymentSpecVersion: 1,
 			Status:                apigen.RunningStatus_RUNNING_STATUS_RUNNING,
 		})}),

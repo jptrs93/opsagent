@@ -32,7 +32,7 @@ second table; everything before it is about the per-container table.
   including exited processes. The registered PID is used per tick only for
   the netns-scoped procfs reads.
 - **One cgroup per run, from the container id.** Container ids are
-  `opendeploy-{deploymentID}-{specVersion}-{scheduledInstanceID}-{run}`, and
+  `opendeploy-{deploymentID}-{specVersion}-{instanceID}-{run}`, and
   containerd's default OCI `cgroupsPath` is `/{namespace}/{id}`, so every
   run a node ever creates has its own cgroup under `/sys/fs/cgroup/opendeploy`
   without the runner setting a path: a respawn is a new directory, never a
@@ -44,7 +44,7 @@ second table; everything before it is about the per-container table.
 - **Placement in the key.** Container IDs, volume dirs, and log dirs are
   keyed on deployment ID alone and would collide if two placements of one
   deployment landed on a node. The metrics key carries
-  `ScheduledInstanceID` and `Ordinal` so the sampler does not inherit that
+  `InstanceID` and `Ordinal` so the sampler does not inherit that
   limitation.
 - **cgroup v2 only.** The sampler checks for `cgroup.controllers` at the
   mount root on start and disables itself with a warning otherwise.
@@ -78,7 +78,7 @@ register a target and hold the returned `Registration`, whose `Close`
 deregisters:
 
 ```
-TargetKey  {DeploymentID, ScheduledInstanceID, Ordinal, DeploymentVersion, Run}
+TargetKey  {DeploymentID, InstanceID, Ordinal, DeploymentVersion, Run}
 TargetSpec {Key, PID, CgroupsPath, HostNetwork}
 ```
 
@@ -390,7 +390,7 @@ complete because a WAL is deleted only after its parquet is committed. The
 query primitives in `metricstore` (no endpoints yet):
 
 - `Scan(ctx, dir, node, Query, yield)` streams matching samples in file
-  order over the days a `Query{From, To, DeploymentID, ScheduledInstanceID}`
+  order over the days a `Query{From, To, DeploymentID, InstanceID}`
   covers (`[From, To)`, zero bounds open, zero ids match all). Per day it
   reads every parquet file in the day directory (any node's, so a later
   bucket sync can drop other nodes' files in) and then the WAL, unless a
@@ -442,7 +442,7 @@ query primitives in `metricstore` (no endpoints yet):
   and the deployment has a row at or after the bucket's start. The scan
   reaches 75 minutes before the range for these fields, so a short range
   still shows the reading that was current. The series key carries the
-  deployment only. The `scheduled_instance_id`, `deployment_version` and
+  deployment only. The `instance_id`, `deployment_version` and
   `run` scopes of a query do not apply: a reading sits on whichever run was
   there to carry it.
 

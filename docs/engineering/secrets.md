@@ -16,22 +16,23 @@ rotations and is what the write API targets. Deployment
 environment variables and settings pin exact versions by
 `SecretRef{secret_id, version}` (stable secret id plus value version), in an
 env var's `secret.secret`, a secret-valued setting, or an ingress
-`cert_source.secret`; plain user configs use the same identity + versions
-model (`configs`, `config_versions`) with `ConfigRef{config_id, version}` in
-an env var's `config.config` or a setting's `value.config_ref`. There is no
+`cert_source.secret`; plain values use the same identity + versions
+model (the `configs` and `config_versions` tables) with
+`PlainValueRef{plain_value_id, version}` in an env var's
+`plain_value.plain_value` or a setting's `value.plain_value_ref`. There is no
 per-row id besides the pair.
 
-Secrets and configs share **one file system per space**: a key must be unique
-among sibling secrets, configs, and `value_directories` under the same parent
+Secrets and plain values share **one file system per space**: a key must be unique
+among sibling secrets, plain values, and `value_directories` under the same parent
 directory (absent = the implicit root). The `value_keys` table (primary key
 `(space_id, parent_id, key)`, unique `(kind, id)`) holds that law as a
 constraint, and the writers check it first (`values.NameTaken`) to return
 the user-facing error. Assets have their
 own independent per-space file system.
 
-The directory tree is exposed over `/v1/value-directories/*` (list, create,
+The directory tree is exposed over `/v1/vault-directories/*` (list, create,
 move, rename, delete — delete only when empty, contents are never cascaded),
-and items relocate with `PostV1SecretsMove` / `PostV1ConfigsMove`. Moves and
+and items relocate with `PostV1SecretsMove` / `PostV1PlainValuesMove`. Moves and
 renames touch only the identity row, so version ids — and therefore every
 pinned reference — survive unchanged. All three move requests carry a
 `space_id` (`0` keeps the row where it is). For items, naming another space
@@ -51,9 +52,9 @@ to live there, and a
 cluster-settings reference pins the value to the global space. Both the
 deployment-write check and the check-and-move run under
 `SystemConfig.LockReferences()` so neither side can race the other.
-`MoveSecretSpace` / `MoveConfigSpace` append one event that bumps the space
+`MoveSecretSpace` / `MovePlainValueSpace` append one event that bumps the space
 facet (with the acting user as `author`) and carries the new
-`value_directory_id` (the destination directory must belong to the
+`vault_directory_id` (the destination directory must belong to the
 destination space, and sibling-name uniqueness holds there); the latest event
 row is the current space, and the log preserves the full assignment history.
 Deletion removes the identity row, its version rows, and its key; the
@@ -63,21 +64,21 @@ Secret space moves go through `Manager.MoveSpace`, which also fixes the
 denormalized `SpaceID` on cached version records — reveal/edit authz reads
 it. On the state stream a delete-tombstone precedes the update so clients
 that cannot see the destination drop the row. Directory space moves are still
-rejected with `value_space_move_unsupported` (`MoveValueDirectorySpace`): a
+rejected with `value_space_move_unsupported` (`values.MoveDirectorySpace`): a
 subtree move needs per-item reference checks. The gates run before any
 reparenting — a refused cross-space move never lands the row at *its own*
 space's root — and the explorer's drag-and-drop and Move dialog surface the
 refusal. Reserved `opendeploy.*` secrets cannot be moved at all:
 install/restore flows find them by name in the space root. Directories ride
-the event stream as `VALUE_DIRECTORY` entities.
+the event stream as `VAULT_DIRECTORY` entities.
 
 Values are decrypted during deployment preparation, cached on the node that
 runs the deployment — in memory, and additionally encrypted at rest on a
 secondary — and expanded at process spawn time. They never appear in stored
 deployment config, the UI state stream, the cluster replication feed, or logs.
 The event stream's opening snapshot carries every version of each live
-entity as `SECRET` and `CONFIG` entries, oldest first, with `value_version`
-and `created_time` in the entry's `meta` rather than on the entity. Config plaintext is `Config.value`; the browser's `Secret` is
+entity as `SECRET` and `PLAIN_VALUE` entries, oldest first, with `value_version`
+and `created_time` in the entry's `meta` rather than on the entity. The plaintext of a plain value is `PlainValue.value`; the browser's `Secret` is
 metadata only: the sealed `smk_version`, `ciphertext`, and `nonce` are on the
 row and the unstripped event, and `browserEntity` clears them for the browser
 class. Version pickers pin `{id, value_version}` from the entries whose
@@ -146,7 +147,7 @@ Key files:
   kind-free form of `SecretRef`.
 - `backend/app/primary/domain/secrets/generate.go` — the server-side value generators
   used by `PostV1SecretsGenerate`.
-- `backend/app/primary/domain/values/` — the shared secrets/configs namespace law:
+- `backend/app/primary/domain/values/` — the shared secrets/plain values namespace law:
   `ValidName` and the cross-log sibling-uniqueness check.
 - `backend/lib/machinekey/machinekey.go` — the shared `Provider` boundary (KEK
   supply + AEAD helpers) used by both the primary's store and a secondary's
@@ -154,15 +155,15 @@ Key files:
 - `backend/app/secondary/localinputs/localinputs.go` — a secondary's encrypted
   at-rest copy of the runtime inputs it needs.
 - `backend/lib/engine/prepare/runtimeinputs/secrets.go` — finds the
-  `SecretRef` and `ConfigRef` pins (as `apigen.ValueRef` pairs), fetches each
+  `SecretRef` and `PlainValueRef` pins (as `apigen.ValueRef` pairs), fetches each
   needed batch, validates it, and owns the prepared in-memory caches.
 - `backend/lib/engine/secretdist/secretdist.go` — primary-side encrypted-secret
   fetch adapter.
 - `backend/app/secondary/secrets.go` — secondary-side mTLS batch fetcher.
-- `backend/lib/engine/runner/secrets.go` — typed secret/config env ref expansion
+- `backend/lib/engine/runner/secrets.go` — typed secret/plain value env ref expansion
   through the injected runtime-input service at spawn time.
 - `backend/app/primary/webuihandler/secrets.go` — the CRUD / status / recovery endpoints.
-- `frontend/src/pages/secrets.js` — the Secrets page.
+- `frontend/src/pages/secrets.js` — the Vault page.
 
 The secret create and value editors share a browser-side generator for random
 passwords and multi-word passphrases. It uses Web Crypto for every generation;
@@ -171,14 +172,14 @@ generated value remains only in the editor draft and is not sent to the server
 until the operator saves it.
 
 `frontend/src/components/valueOverlay.js` provides both create and edit modes
-for configs and secrets. Create mode uses the same full-size value editor but
+for plain values and secrets. Create mode uses the same full-size value editor but
 shows only the editable name and create actions; version metadata, copy/discard
 actions remain edit-only. The editor keeps the persisted original value separate
 from its staged value; generating or typing changes only the staged value, and
 discard restores it from the original. Secret-reference controls on the Settings
 page use these same modes; a created or newly edited version is selected in the
 settings draft by its returned immutable ID. Revealed secret plaintext is scoped
-to the open editor or copy operation rather than cached in the Secrets page rows.
+to the open editor or copy operation rather than cached in the Vault page rows.
 When an edited value is referenced by deployments, the editor can update those
 deployment environment references to the newly created immutable ID as part of
 the save flow. The set request includes the caller-observed deployment IDs and
@@ -193,7 +194,7 @@ material generated by the installer before the first service start, the
 workload CA, the web UI local CA and its issued bundle, and the ACME account
 key. `Manager.SetInternal` appends a version and `Manager.RevealInternal`
 opens the newest one. Space 0 values are unreachable from every user-facing
-path: `authz.SystemSpaceAllows` refuses secret, config, and asset requests in
+path: `authz.SystemSpaceAllows` refuses secret, plain value, and asset requests in
 space 0 before any grant is consulted, so they are never listed, revealed,
 moved, or deleted through the API, never appear in the state stream, and can
 never be referenced from a deployment (user deployments cannot be created in
@@ -302,11 +303,11 @@ without either the on-box machine KEK or the recovery code.
 
 ## Prepare-time distribution and spawn-time expansion
 
-Typed `secret` and `config` env refs are discovered during deployment
+Typed `secret` and `plain_value` env refs are discovered during deployment
 preparation (`backend/lib/engine/prepare/runtimeinputs/secrets.go`). The
 runtime-input service requests all referenced secret pairs as one batch through
-`SecretProvider.FetchSecrets` and all referenced config pairs as one batch through
-`ConfigProvider.FetchConfigs`; this is the same prepare-time readiness boundary
+`SecretProvider.FetchSecrets` and all referenced plain value pairs as one batch through
+`PlainValueProvider.FetchPlainValues`; this is the same prepare-time readiness boundary
 used for asset materialization.
 
 On the primary, the provider decrypts from `secrets.Manager`. On a secondary,
@@ -317,15 +318,15 @@ validates the complete response before storing any values in its process-memory
 cache, and a secondary additionally writes them through to encrypted local
 storage.
 
-Because value versions are immutable, `EnsureSecretsReady` and `EnsureConfigsReady`
+Because value versions are immutable, `EnsureSecretsReady` and `EnsurePlainValuesReady`
 request only the pairs not already held: a pair always denotes the same value,
 and rotation mints a new version that arrives as a new deployment spec version. A node that
 already holds everything a config references therefore makes no request at all.
 
 The operator injects that same `RuntimeInputs` instance into every container
 runner. At process spawn time (`backend/lib/engine/runner/secrets.go`),
-`EnvVar` entries with `secret` or `config` are expanded from its
-prepared in-memory caches. Plain config values are not encrypted at rest in
+`EnvVar` entries with `secret` or `plain_value` are expanded from its
+prepared in-memory caches. Plain values are not encrypted at rest in
 the primary's own `config_versions` (a secondary's local copies are, because it
 seals every runtime input the same way). Unknown references, locked secrets,
 missing primary connectivity during prepare with no local copy, or no prepared
@@ -368,7 +369,7 @@ listener.
 
 ## Local runtime input persistence
 
-A secondary stores the secret and config values it has fetched in its own
+A secondary stores the secret values and plain values it has fetched in its own
 `local_runtime_inputs` table, sealed under a machine key it generates for itself.
 Together with the asset cache and the durable assignment cache, this means that
 once an instance has started on a node, that node holds everything needed to keep

@@ -1,11 +1,14 @@
 package authz
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
@@ -13,7 +16,66 @@ func newTestStore(t *testing.T) *state.Service {
 	t.Helper()
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
+	seedUsers(t, store, 1, 2, 3, 4, 5, 6, 7, 8, 9)
 	return store
+}
+
+func seedUsers(t *testing.T, store *state.Service, ids ...uint64) {
+	t.Helper()
+	ctx := context.Background()
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		ms := make([]pq.Mutation, 0, len(ids))
+		for _, id := range ids {
+			ms = append(ms, pq.UserMutation(meta(u.Seq, 1000, 0, apigen.AuthzVerb_AUTHZ_VERB_CREATE), apigen.User{ID: id, Name: apigen.Some(fmt.Sprintf("user%d", id))}))
+		}
+		return q.Apply(ctx, u, ms...)
+	})
+	if err != nil {
+		t.Fatalf("seed users: %v", err)
+	}
+}
+
+func ruleSource(rule *apigen.AuthzRule) apigen.AuthzGrantSource {
+	return apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: rule}}
+}
+
+func createRuleForAll(s *Service, name string, rule *apigen.AuthzRule, author int64) (*apigen.AuthzGrant, error) {
+	g := &apigen.AuthzGrant{Users: AllUsersExcluding(), Grant: ruleSource(rule)}
+	if name != "" {
+		g.Name = apigen.Some(name)
+	}
+	return s.CreateGrant(g, author)
+}
+
+func grantsForAll(s *Service) []*apigen.AuthzGrant {
+	var out []*apigen.AuthzGrant
+	for _, g := range s.Grants() {
+		if g.Users.AllUsersExcluding.Present {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func exactGrants(s *Service, userID uint64) []*apigen.AuthzGrant {
+	var out []*apigen.AuthzGrant
+	for _, g := range s.GrantsForUser(userID) {
+		if g.Users.ExactUsers.Present {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func builtinGrant(t *testing.T, s *Service) *apigen.AuthzGrant {
+	t.Helper()
+	for _, g := range s.Grants() {
+		if g.Builtin == apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY {
+			return g
+		}
+	}
+	t.Fatal("no builtin user visibility grant")
+	return nil
 }
 
 func mustOpen(t *testing.T, store *state.Service) *Service {
@@ -88,11 +150,11 @@ func templateSource(templateID uint64, args ...apigen.AuthzArgumentBinding) apig
 }
 
 func templateGrant(userID, templateID uint64, args ...apigen.AuthzArgumentBinding) *apigen.AuthzGrant {
-	return &apigen.AuthzGrant{UserID: userID, Grant: templateSource(templateID, args...)}
+	return &apigen.AuthzGrant{Users: ExactUsers(userID), Grant: templateSource(templateID, args...)}
 }
 
 func ruleGrant(userID uint64, rule *apigen.AuthzRule) *apigen.AuthzGrant {
-	return &apigen.AuthzGrant{UserID: userID, Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: rule}}}
+	return &apigen.AuthzGrant{Users: ExactUsers(userID), Grant: ruleSource(rule)}
 }
 
 func deploymentRef(id uint64) apigen.AuthzEntityRef {
@@ -309,8 +371,8 @@ func TestGrantValidation(t *testing.T) {
 		grant *apigen.AuthzGrant
 	}{
 		{"no user", templateGrant(0, ClusterAdminTemplateID)},
-		{"neither form", &apigen.AuthzGrant{UserID: 1}},
-		{"both forms", &apigen.AuthzGrant{UserID: 1, Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{
+		{"neither form", &apigen.AuthzGrant{Users: ExactUsers(1)}},
+		{"both forms", &apigen.AuthzGrant{Users: ExactUsers(1), Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{
 			Rule:     allowRule(false, anySelector()),
 			Template: &apigen.AuthzTemplateGrant{TemplateID: ClusterAdminTemplateID},
 		}}}},
@@ -340,7 +402,7 @@ func TestGrantValidation(t *testing.T) {
 			t.Errorf("%s: expected error", tc.name)
 		}
 	}
-	if len(s.Grants()) != 0 {
+	if len(s.Grants()) != 1 {
 		t.Fatal("no grants should have been stored")
 	}
 }
@@ -395,10 +457,7 @@ func TestGrantTemplateCRUD(t *testing.T) {
 		t.Fatal("template edits should apply to existing grants immediately")
 	}
 
-	if err := s.DeleteGrant(2, grant.ID, 0); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("delete scoped to another user: expected ErrNotFound, got %v", err)
-	}
-	if err := s.DeleteGrant(1, grant.ID, 0); err != nil {
+	if err := s.DeleteGrant(grant.ID, 0); err != nil {
 		t.Fatalf("DeleteGrant: %v", err)
 	}
 	if s.HasAccess(1, viewDeployment(2)) {
@@ -502,7 +561,7 @@ func TestUpdateTemplateSignatureGuard(t *testing.T) {
 	if !s.HasAccess(1, viewDeployment(2)) {
 		t.Fatal("grant should still resolve after the argument rename")
 	}
-	if err := s.DeleteGrant(1, grant.ID, 0); err != nil {
+	if err := s.DeleteGrant(grant.ID, 0); err != nil {
 		t.Fatalf("DeleteGrant: %v", err)
 	}
 	if _, err := s.UpdateGrantTemplate(created.ID, "deployer", changed, 0); err != nil {
@@ -510,19 +569,19 @@ func TestUpdateTemplateSignatureGuard(t *testing.T) {
 	}
 }
 
-func TestGlobalRuleOverridesAllow(t *testing.T) {
+func TestDenyForAllUsersOverridesAllow(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
 	if _, err := s.CreateGrant(templateGrant(1, ClusterAdminTemplateID), 0); err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
-	rule, err := s.CreateGlobalRule("no_prod_reveal", denyRule(false, apigen.AuthzSelector{
+	rule, err := createRuleForAll(s, "no_prod_reveal", denyRule(false, apigen.AuthzSelector{
 		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_REVEAL),
 		Spaces:      exactSpaces(3),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET),
 		EntityRefs:  allEntityRefs(),
 	}), 1)
 	if err != nil {
-		t.Fatalf("CreateGlobalRule: %v", err)
+		t.Fatalf("create grant for all users: %v", err)
 	}
 	reveal := RequestedAccess{
 		Verb:       apigen.AuthzVerb_AUTHZ_VERB_REVEAL,
@@ -531,25 +590,25 @@ func TestGlobalRuleOverridesAllow(t *testing.T) {
 		EntityID:   4,
 	}
 	if s.HasAccess(1, reveal) {
-		t.Fatal("global rule should beat cluster_admin")
+		t.Fatal("the grant for all users should beat cluster_admin")
 	}
 	elsewhere := reveal
 	elsewhere.SpaceID = 2
 	if !s.HasAccess(1, elsewhere) {
-		t.Fatal("global rule should be scoped to its selectors")
+		t.Fatal("the grant for all users should be scoped to its selectors")
 	}
 	view := reveal
 	view.Verb = apigen.AuthzVerb_AUTHZ_VERB_VIEW
 	if !s.HasAccess(1, view) {
 		t.Fatal("other verbs should be unaffected")
 	}
-	if err := s.DeleteGlobalRule(rule.ID, 0); err != nil {
-		t.Fatalf("DeleteGlobalRule: %v", err)
+	if err := s.DeleteGrant(rule.ID, 0); err != nil {
+		t.Fatalf("DeleteGrant: %v", err)
 	}
 	if !s.HasAccess(1, reveal) {
-		t.Fatal("deleting the global rule should restore access")
+		t.Fatal("deleting the grant should restore access")
 	}
-	if err := s.DeleteGlobalRule(rule.ID, 0); !errors.Is(err, ErrNotFound) {
+	if err := s.DeleteGrant(rule.ID, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("double delete: expected ErrNotFound, got %v", err)
 	}
 }
@@ -591,7 +650,7 @@ func TestGrantDenyRuleOverridesAllow(t *testing.T) {
 	if !s.HasAccess(1, adminAccess) {
 		t.Fatal("deny grant rules must not reach access management")
 	}
-	if err := s.DeleteGrant(1, denied.ID, 0); err != nil {
+	if err := s.DeleteGrant(denied.ID, 0); err != nil {
 		t.Fatalf("DeleteGrant: %v", err)
 	}
 }
@@ -652,18 +711,18 @@ func TestClusterAdminDelegationLimits(t *testing.T) {
 	}
 }
 
-func TestGlobalRuleDelegatedOnly(t *testing.T) {
+func TestDenyForAllUsersDelegatedOnly(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
 	if _, err := s.CreateGrant(ruleGrant(1, allowRule(true, anySelector())), 0); err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
-	if _, err := s.CreateGlobalRule("no_agent_reveal", denyRule(true, apigen.AuthzSelector{
+	if _, err := createRuleForAll(s, "no_agent_reveal", denyRule(true, apigen.AuthzSelector{
 		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_REVEAL),
 		Spaces:      allSpacesExcluding(),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET),
 		EntityRefs:  allEntityRefs(),
 	}), 1); err != nil {
-		t.Fatalf("CreateGlobalRule: %v", err)
+		t.Fatalf("create grant for all users: %v", err)
 	}
 	reveal := RequestedAccess{
 		Verb:       apigen.AuthzVerb_AUTHZ_VERB_REVEAL,
@@ -702,13 +761,13 @@ func TestGrantDelegationFlag(t *testing.T) {
 	}
 }
 
-func TestGlobalRuleAccessCarveOut(t *testing.T) {
+func TestDenyForAllUsersAccessCarveOut(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
 	if _, err := s.CreateGrant(templateGrant(1, ClusterAdminTemplateID), 0); err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
-	if _, err := s.CreateGlobalRule("deny_everything", denyRule(false, anySelector()), 1); err != nil {
-		t.Fatalf("CreateGlobalRule: %v", err)
+	if _, err := createRuleForAll(s, "deny_everything", denyRule(false, anySelector()), 1); err != nil {
+		t.Fatalf("create grant for all users: %v", err)
 	}
 	if s.HasAccess(1, viewDeployment(1)) {
 		t.Fatal("deny-everything rule should deny deployments")
@@ -719,11 +778,11 @@ func TestGlobalRuleAccessCarveOut(t *testing.T) {
 		EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS,
 	}
 	if !s.HasAccess(1, access) {
-		t.Fatal("ACCESS checks must skip global rules so the rule stays removable")
+		t.Fatal("ACCESS checks must skip denies so the grant stays removable")
 	}
 }
 
-func TestGlobalRuleValidation(t *testing.T) {
+func TestGrantForAllUsersValidation(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
 	withSpaces := func(sel apigen.AuthzSpaceSelector) *apigen.AuthzRule {
 		r := anySelector()
@@ -738,7 +797,7 @@ func TestGlobalRuleValidation(t *testing.T) {
 		rule     *apigen.AuthzRule
 	}{
 		{"nil", "p", nil},
-		{"no name", "", allowRule(false, anySelector())},
+		{"bad name", "Bad Name", allowRule(false, anySelector())},
 		{"missing selector", "p", withSpaces(apigen.AuthzSpaceSelector{})},
 		{"matches nothing", "p", withSpaces(exactSpaces())},
 		{"denies access entity", "p", denyRule(false, denyAccess)},
@@ -746,16 +805,16 @@ func TestGlobalRuleValidation(t *testing.T) {
 		{"no effect", "p", &apigen.AuthzRule{Selector: anySelector()}},
 	}
 	for _, tc := range cases {
-		if _, err := s.CreateGlobalRule(tc.ruleName, tc.rule, 1); err == nil {
+		if _, err := createRuleForAll(s, tc.ruleName, tc.rule, 1); err == nil {
 			t.Errorf("%s: expected error", tc.name)
 		}
 	}
-	if rules := s.GlobalRules(); len(rules) != 1 || rules[0].Name != DefaultUserVisibilityRuleName {
-		t.Fatalf("only the seeded default rule should be stored, got %+v", rules)
+	if rules := grantsForAll(s); len(rules) != 1 || rules[0].Name.Value != UserVisibilityGrantName {
+		t.Fatalf("only the builtin grant should be stored, got %+v", rules)
 	}
 	// An allow rule targeting access is only additive, so the deny carve-out
 	// does not apply to it.
-	if _, err := s.CreateGlobalRule("access_allow", allowRule(false, denyAccess), 1); err != nil {
+	if _, err := createRuleForAll(s, "access_allow", allowRule(false, denyAccess), 1); err != nil {
 		t.Fatalf("allow rule targeting access: %v", err)
 	}
 }
@@ -772,8 +831,8 @@ func TestReloadPreservesState(t *testing.T) {
 	}
 	noDeletes := anySelector()
 	noDeletes.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_DELETE)
-	if _, err := s.CreateGlobalRule("no_deletes", denyRule(false, noDeletes), 5); err != nil {
-		t.Fatalf("CreateGlobalRule: %v", err)
+	if _, err := createRuleForAll(s, "no_deletes", denyRule(false, noDeletes), 5); err != nil {
+		t.Fatalf("create grant for all users: %v", err)
 	}
 
 	reloaded := mustOpen(t, store)
@@ -786,15 +845,15 @@ func TestReloadPreservesState(t *testing.T) {
 	del := viewDeployment(3)
 	del.Verb = apigen.AuthzVerb_AUTHZ_VERB_DELETE
 	if reloaded.HasAccess(1, del) {
-		t.Fatal("global rule should survive a reload")
+		t.Fatal("the grant for all users should survive a reload")
 	}
-	if len(reloaded.GlobalRules()) != 2 {
-		t.Fatalf("expected the seeded default plus 1 created global rule after reload, got %d", len(reloaded.GlobalRules()))
+	if len(grantsForAll(reloaded)) != 2 {
+		t.Fatalf("expected the builtin grant plus 1 created grant for all users after reload, got %d", len(grantsForAll(reloaded)))
 	}
 	if len(reloaded.GrantTemplates()) != 3 {
 		t.Fatalf("expected 3 templates after reload, got %d", len(reloaded.GrantTemplates()))
 	}
-	grants := reloaded.GrantsForUser(1)
+	grants := exactGrants(reloaded, 1)
 	if len(grants) != 1 || grants[0].Grant.Value.Template == nil || grants[0].Grant.Value.Template.TemplateID != created.ID {
 		t.Fatalf("unexpected grants after reload: %+v", grants)
 	}
@@ -843,20 +902,20 @@ func TestLastAdminGrantGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
-	if err := s.DeleteGrant(1, admin.ID, 0); !errors.Is(err, ErrLastAdmin) {
+	if err := s.DeleteGrant(admin.ID, 0); !errors.Is(err, ErrLastAdmin) {
 		t.Fatalf("deleting the only admin grant: got %v, want ErrLastAdmin", err)
 	}
-	if err := s.DeleteGrant(2, limited.ID, 0); err != nil {
+	if err := s.DeleteGrant(limited.ID, 0); err != nil {
 		t.Fatalf("deleting a non-admin grant should be allowed: %v", err)
 	}
 	second, err := s.CreateGrant(templateGrant(2, ClusterAdminTemplateID), 0)
 	if err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
-	if err := s.DeleteGrant(1, admin.ID, 0); err != nil {
+	if err := s.DeleteGrant(admin.ID, 0); err != nil {
 		t.Fatalf("deleting an admin grant with another admin present: %v", err)
 	}
-	if err := s.DeleteGrant(2, second.ID, 0); !errors.Is(err, ErrLastAdmin) {
+	if err := s.DeleteGrant(second.ID, 0); !errors.Is(err, ErrLastAdmin) {
 		t.Fatalf("the remaining admin grant must be protected: got %v, want ErrLastAdmin", err)
 	}
 }
@@ -891,37 +950,37 @@ func TestSeededDefaultUserVisibility(t *testing.T) {
 	}
 }
 
-func TestGlobalDenyBeatsAllow(t *testing.T) {
+func TestDenyForAllUsersBeatsAllow(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	if _, err := s.CreateGlobalRule("no_roster", denyRule(false, apigen.AuthzSelector{
+	if _, err := createRuleForAll(s, "no_roster", denyRule(false, apigen.AuthzSelector{
 		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
 		Spaces:      allSpacesExcluding(),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER),
 		EntityRefs:  allEntityRefs(),
 	}), 1); err != nil {
-		t.Fatalf("CreateGlobalRule: %v", err)
+		t.Fatalf("create grant for all users: %v", err)
 	}
 	if s.HasAccess(9, viewUser(3)) {
-		t.Fatal("a global deny must beat the seeded allow rule")
+		t.Fatal("a deny for all users must beat the seeded allow rule")
 	}
 	// A grant does not survive the deny either: denies stay first.
 	if _, err := s.CreateGrant(templateGrant(1, ClusterAdminTemplateID), 0); err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
 	if s.HasAccess(1, viewUser(3)) {
-		t.Fatal("a global deny must beat grants")
+		t.Fatal("a deny for all users must beat grants")
 	}
 }
 
-func TestGlobalAllowDelegationFlag(t *testing.T) {
+func TestAllowForAllUsersDelegationFlag(t *testing.T) {
 	s := mustOpen(t, newTestStore(t))
-	if _, err := s.CreateGlobalRule("humans_view_deployments", allowRule(false, apigen.AuthzSelector{
+	if _, err := createRuleForAll(s, "humans_view_deployments", allowRule(false, apigen.AuthzSelector{
 		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
 		Spaces:      exactSpaces(2),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT),
 		EntityRefs:  allEntityRefs(),
 	}), 1); err != nil {
-		t.Fatalf("CreateGlobalRule: %v", err)
+		t.Fatalf("create grant for all users: %v", err)
 	}
 	direct := viewDeployment(2)
 	if !s.HasAccess(9, direct) {
@@ -940,25 +999,184 @@ func TestGlobalAllowDelegationFlag(t *testing.T) {
 	}
 }
 
-func TestDefaultUserVisibilityDeleteIsFinal(t *testing.T) {
+func TestBuiltinGrantOnlyTogglesDisabled(t *testing.T) {
 	store := newTestStore(t)
 	s := mustOpen(t, store)
-	rules := s.GlobalRules()
-	if len(rules) != 1 || rules[0].Name != DefaultUserVisibilityRuleName {
-		t.Fatalf("expected only the seeded rule, got %+v", rules)
+	builtin := builtinGrant(t, s)
+	if builtin.Name.Value != UserVisibilityGrantName || builtin.Disabled || !GrantSelects(builtin, 9) {
+		t.Fatalf("unexpected builtin grant: %+v", builtin)
 	}
-	if err := s.DeleteGlobalRule(rules[0].ID, 0); err != nil {
-		t.Fatalf("DeleteGlobalRule: %v", err)
+	if err := s.DeleteGrant(builtin.ID, 0); !errors.Is(err, ErrBuiltinGrant) {
+		t.Fatalf("deleting the builtin grant: got %v, want ErrBuiltinGrant", err)
+	}
+	renamed := *builtin
+	renamed.Name = apigen.Some("renamed")
+	if _, err := s.UpdateGrant(builtin.ID, 0, &renamed, 1); !errors.Is(err, ErrBuiltinGrant) {
+		t.Fatalf("renaming the builtin grant: got %v, want ErrBuiltinGrant", err)
+	}
+	narrowed := *builtin
+	narrowed.Users = ExactUsers(1)
+	if _, err := s.UpdateGrant(builtin.ID, 0, &narrowed, 1); !errors.Is(err, ErrBuiltinGrant) {
+		t.Fatalf("changing the users of the builtin grant: got %v, want ErrBuiltinGrant", err)
+	}
+	disabled := *builtin
+	disabled.Disabled = true
+	if _, err := s.UpdateGrant(builtin.ID, 0, &disabled, 1); err != nil {
+		t.Fatalf("disabling the builtin grant: %v", err)
 	}
 	if s.HasAccess(9, viewUser(3)) {
-		t.Fatal("roster access should end with the rule")
+		t.Fatal("roster access should end when the builtin grant is disabled")
+	}
+	seq, err := store.Queries().GetGlobalSeq(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
 	reloaded := mustOpen(t, store)
-	if len(reloaded.GlobalRules()) != 0 {
-		t.Fatal("a deleted seeded rule must not be re-asserted on reload")
+	if again := builtinGrant(t, reloaded); !again.Disabled || again.ID != builtin.ID {
+		t.Fatalf("a disabled builtin grant must stay disabled on reload: %+v", again)
 	}
 	if reloaded.HasAccess(9, viewUser(3)) {
 		t.Fatal("roster access must stay revoked after reload")
+	}
+	if after, err := store.Queries().GetGlobalSeq(context.Background()); err != nil || after != seq {
+		t.Fatalf("a reload wrote to the log: seq %d after %d, %v", after, seq, err)
+	}
+}
+
+func TestGrantUserSelector(t *testing.T) {
+	s := mustOpen(t, newTestStore(t))
+	sel := anySelector()
+	sel.Spaces = exactSpaces(2)
+	shared, err := s.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("team"), Users: ExactUsers(1, 2), Grant: ruleSource(allowRule(false, sel))}, 0)
+	if err != nil {
+		t.Fatalf("CreateGrant: %v", err)
+	}
+	for user, want := range map[uint64]bool{1: true, 2: true, 3: false} {
+		if got := s.HasAccess(user, viewDeployment(2)); got != want {
+			t.Fatalf("user %d through a grant listing 1 and 2: %v", user, got)
+		}
+	}
+	sel.Spaces = exactSpaces(4)
+	if _, err := s.CreateGrant(&apigen.AuthzGrant{Users: AllUsersExcluding(3), Grant: ruleSource(allowRule(false, sel))}, 0); err != nil {
+		t.Fatalf("CreateGrant: %v", err)
+	}
+	for user, want := range map[uint64]bool{1: true, 9: true, 3: false} {
+		if got := s.HasAccess(user, viewDeployment(4)); got != want {
+			t.Fatalf("user %d through a grant for all users but 3: %v", user, got)
+		}
+		if got := s.SpaceVisible(user, 4, false); got != want {
+			t.Fatalf("space 4 visible to user %d: %v", user, got)
+		}
+	}
+	if got := len(s.GrantsForUser(3)); got != 1 {
+		t.Fatalf("user 3 is selected by %d grants, want the builtin grant alone", got)
+	}
+	updated := *shared
+	updated.Users = ExactUsers(3)
+	if _, err := s.UpdateGrant(shared.ID, 0, &updated, 0); err != nil {
+		t.Fatalf("UpdateGrant: %v", err)
+	}
+	if s.HasAccess(1, viewDeployment(2)) || !s.HasAccess(3, viewDeployment(2)) {
+		t.Fatal("an update of the users must move the access")
+	}
+	updated.Disabled = true
+	if _, err := s.UpdateGrant(shared.ID, 0, &updated, 0); err != nil {
+		t.Fatalf("UpdateGrant: %v", err)
+	}
+	if s.HasAccess(3, viewDeployment(2)) {
+		t.Fatal("a disabled grant must give nothing")
+	}
+	if got := len(s.GrantsForUser(3)); got != 2 {
+		t.Fatalf("a disabled grant still selects its users, got %d grants", got)
+	}
+}
+
+func TestGrantNameUsersAndVersion(t *testing.T) {
+	s := mustOpen(t, newTestStore(t))
+	rule := ruleSource(allowRule(false, anySelector()))
+	named, err := s.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("ops"), Users: ExactUsers(1), Grant: rule}, 0)
+	if err != nil {
+		t.Fatalf("CreateGrant: %v", err)
+	}
+	cases := []struct {
+		name  string
+		grant *apigen.AuthzGrant
+		want  error
+	}{
+		{"name in use", &apigen.AuthzGrant{Name: apigen.Some("ops"), Users: ExactUsers(2), Grant: rule}, ErrGrantNameTaken},
+		{"builtin name in use", &apigen.AuthzGrant{Name: apigen.Some(UserVisibilityGrantName), Users: ExactUsers(2), Grant: rule}, ErrGrantNameTaken},
+		{"bad name", &apigen.AuthzGrant{Name: apigen.Some("Bad Name"), Users: ExactUsers(2), Grant: rule}, ErrInvalid},
+		{"no selector", &apigen.AuthzGrant{Grant: rule}, ErrInvalid},
+		{"both selectors", &apigen.AuthzGrant{Users: apigen.AuthzUserSelector{
+			ExactUsers:        apigen.Some(apigen.UserIdList{Values: []uint64{1}}),
+			AllUsersExcluding: apigen.Some(apigen.UserIdList{}),
+		}, Grant: rule}, ErrInvalid},
+		{"selects nobody", &apigen.AuthzGrant{Users: ExactUsers(), Grant: rule}, ErrInvalid},
+		{"repeated user", &apigen.AuthzGrant{Users: ExactUsers(1, 1), Grant: rule}, ErrInvalid},
+		{"unknown user", &apigen.AuthzGrant{Users: ExactUsers(1, 400), Grant: rule}, ErrInvalid},
+		{"unknown excluded user", &apigen.AuthzGrant{Users: AllUsersExcluding(400), Grant: rule}, ErrInvalid},
+	}
+	for _, tc := range cases {
+		if _, err := s.CreateGrant(tc.grant, 0); !errors.Is(err, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	if _, err := s.CreateGrant(&apigen.AuthzGrant{Users: ExactUsers(2), Grant: rule}, 0); err != nil {
+		t.Fatalf("two grants without a name: %v", err)
+	}
+	if _, err := s.CreateGrant(&apigen.AuthzGrant{Users: ExactUsers(3), Grant: rule}, 0); err != nil {
+		t.Fatalf("two grants without a name: %v", err)
+	}
+	if got := len(s.Grants()); got != 4 {
+		t.Fatalf("stored grants: %d, want the builtin grant and three created", got)
+	}
+	row, err := s.store.Queries().GetAuthzGrant(context.Background(), named.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := *named
+	next.Name = apigen.Some("ops_two")
+	if _, err := s.UpdateGrant(named.ID, row.Seq-1, &next, 0); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("update with a stale expected_seq: got %v, want ErrVersionConflict", err)
+	}
+	if _, err := s.UpdateGrant(named.ID, row.Seq, &next, 0); err != nil {
+		t.Fatalf("UpdateGrant: %v", err)
+	}
+	if _, err := s.UpdateGrant(999, 0, &next, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update of a missing grant: got %v, want ErrNotFound", err)
+	}
+	if _, err := s.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("ops"), Users: ExactUsers(2), Grant: rule}, 0); err != nil {
+		t.Fatalf("a name is free again after a rename: %v", err)
+	}
+}
+
+func TestLastAdminGuardCoversUpdates(t *testing.T) {
+	s := mustOpen(t, newTestStore(t))
+	admin, err := s.CreateGrant(templateGrant(1, ClusterAdminTemplateID), 0)
+	if err != nil {
+		t.Fatalf("CreateGrant: %v", err)
+	}
+	disabled := *admin
+	disabled.Disabled = true
+	if _, err := s.UpdateGrant(admin.ID, 0, &disabled, 0); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("disabling the only admin grant: got %v, want ErrLastAdmin", err)
+	}
+	limited := *admin
+	limited.Grant = templateSource(SpaceAdminTemplateID, spaceBinding(1, 3))
+	if _, err := s.UpdateGrant(admin.ID, 0, &limited, 0); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("narrowing the only admin grant: got %v, want ErrLastAdmin", err)
+	}
+	moved := *admin
+	moved.Users = ExactUsers(2)
+	if _, err := s.UpdateGrant(admin.ID, 0, &moved, 0); err != nil {
+		t.Fatalf("handing the admin grant to another user: %v", err)
+	}
+	if _, err := s.CreateGrant(templateGrant(1, ClusterAdminTemplateID), 0); err != nil {
+		t.Fatalf("CreateGrant: %v", err)
+	}
+	disabled.Users = ExactUsers(2)
+	if _, err := s.UpdateGrant(admin.ID, 0, &disabled, 0); err != nil {
+		t.Fatalf("disabling an admin grant with another present: %v", err)
 	}
 }
 
@@ -975,7 +1193,7 @@ func TestSystemSpaceFenceBeatsEveryGrant(t *testing.T) {
 	}{
 		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, 0, false},
 		{apigen.AuthzVerb_AUTHZ_VERB_REVEAL, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, 0, false},
-		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CONFIG, 0, false},
+		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, 0, false},
 		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET, 0, false},
 		{apigen.AuthzVerb_AUTHZ_VERB_CREATE, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, 0, false},
 		{apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, 0, true},
@@ -992,5 +1210,3 @@ func TestSystemSpaceFenceBeatsEveryGrant(t *testing.T) {
 		}
 	}
 }
-
-func sourceBlob(src apigen.AuthzGrantSource) []byte { return src.Encode() }

@@ -23,15 +23,15 @@ func openTestStore(t *testing.T) *state.Service {
 	return store
 }
 
-func setConfigByName(s *state.Service, name, value string, author int64) *pq.ConfigEvent {
-	for _, cfg := range ListConfigs(s.Queries()) {
+func setPlainValueByName(s *state.Service, name, value string, author int64) *pq.PlainValueEvent {
+	for _, cfg := range ListPlainValues(s.Queries()) {
 		if cfg.Value.Fs.Key != name || cfg.SpaceID() != nodes.DefaultSpaceID || cfg.Value.Fs.DirectoryID.Present {
 			continue
 		}
-		event, _, err := AppendConfigVersion(s, cfg.ConfigID, value, author, false, nil)
+		event, _, err := AppendPlainValueVersion(s, cfg.PlainValueID, value, author, false, nil)
 		return erru.Must(event, err)
 	}
-	return erru.Must(CreateConfig(s, name, nodes.DefaultSpaceID, 0, author, value))
+	return erru.Must(CreatePlainValue(s, name, nodes.DefaultSpaceID, 0, author, value))
 }
 
 func expectedSeqs(records ...*apigen.DeploymentRecord) []apigen.DeploymentExpectedSeq {
@@ -52,24 +52,24 @@ func mutationsOf(update state.WriteUpdate, typ apigen.CoreEntityType) []*apigen.
 	return out
 }
 
-func latestConfigRef(t *testing.T, c *pq.ConfigEvent) *statetest.ValueVersion {
+func latestPlainValueRef(t *testing.T, c *pq.PlainValueEvent) *statetest.ValueVersion {
 	t.Helper()
-	if c == nil || c.ConfigID == 0 || c.Seq == 0 {
+	if c == nil || c.PlainValueID == 0 || c.Seq == 0 {
 		t.Fatalf("config event missing: %+v", c)
 	}
 	return statetest.LatestValue(nil, c)
 }
 
-func TestSetUserConfigAtomicallyUpdatesReferencingDeployments(t *testing.T) {
+func TestSetPlainValueAtomicallyUpdatesReferencingDeployments(t *testing.T) {
 	store := openTestStore(t)
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 
-	database := setConfigByName(store, "database", "one", 1)
-	database = setConfigByName(store, "database", "two", 1)
+	database := setPlainValueByName(store, "database", "one", 1)
+	database = setPlainValueByName(store, "database", "two", 1)
 	firstRef := statetest.ValueVersions(store, database)[1].Ref
 	secondRef := statetest.ValueVersions(store, database)[0].Ref
-	unrelated := setConfigByName(store, "other", "keep", 1)
-	unrelatedRef := latestConfigRef(t, unrelated).Ref
+	unrelated := setPlainValueByName(store, "other", "keep", 1)
+	unrelatedRef := latestPlainValueRef(t, unrelated).Ref
 	create := func(name string, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
 		return statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, name, node.ID, spec)
 	}
@@ -77,11 +77,11 @@ func TestSetUserConfigAtomicallyUpdatesReferencingDeployments(t *testing.T) {
 	secondDeployment := create("second", statetest.EnvRefSpec(map[string]apigen.ValueRef{"DATABASE": secondRef}, nil))
 	unchangedDeployment := create("unchanged", statetest.EnvRefSpec(map[string]apigen.ValueRef{"OTHER": unrelatedRef}, nil))
 
-	saved, updatedIDs, err := AppendConfigVersion(store, database.ConfigID, "three", 9, true, expectedSeqs(firstDeployment, secondDeployment))
+	saved, updatedIDs, err := AppendPlainValueVersion(store, database.PlainValueID, "three", 9, true, expectedSeqs(firstDeployment, secondDeployment))
 	if err != nil {
 		t.Fatalf("set config with deployment updates: %v", err)
 	}
-	savedRef := latestConfigRef(t, saved)
+	savedRef := latestPlainValueRef(t, saved)
 	if savedRef.Version != 3 || len(updatedIDs) != 2 {
 		t.Fatalf("saved config = %+v, updated deployments = %v", saved, updatedIDs)
 	}
@@ -107,12 +107,12 @@ func TestSetUserConfigAtomicallyUpdatesReferencingDeployments(t *testing.T) {
 		t.Fatalf("first deployment history length = %d, want 2", got)
 	}
 
-	_, _, err = AppendConfigVersion(store, database.ConfigID, "must-not-save", 9, true, expectedSeqs(firstDeployment, secondCurrent))
+	_, _, err = AppendPlainValueVersion(store, database.PlainValueID, "must-not-save", 9, true, expectedSeqs(firstDeployment, secondCurrent))
 	if !errors.Is(err, ErrReferencingDeploymentsChanged) {
 		t.Fatalf("stale update error = %v, want ErrReferencingDeploymentsChanged", err)
 	}
-	latest, ok := GetConfig(store.Queries(), database.ConfigID)
-	if !ok || latestConfigRef(t, latest).Ref != savedRef.Ref || latestConfigRef(t, latest).Version != 3 {
+	latest, ok := GetPlainValue(store.Queries(), database.PlainValueID)
+	if !ok || latestPlainValueRef(t, latest).Ref != savedRef.Ref || latestPlainValueRef(t, latest).Version != 3 {
 		t.Fatalf("latest config after rollback = %+v, ok=%v", latest, ok)
 	}
 	if erru.Must(store.Queries().GetLatestDeployment(context.Background(), firstDeployment.Deployment.ID)).Meta.SpecVersion != firstCurrent.Meta.SpecVersion {
@@ -120,28 +120,28 @@ func TestSetUserConfigAtomicallyUpdatesReferencingDeployments(t *testing.T) {
 	}
 }
 
-func TestRenameConfigPublishesEventAndPreservesHistory(t *testing.T) {
+func TestRenamePlainValuePublishesEventAndPreservesHistory(t *testing.T) {
 	store := openTestStore(t)
-	meta := setConfigByName(store, "old-name", "one", 1)
-	meta = setConfigByName(store, "old-name", "two", 1)
+	meta := setPlainValueByName(store, "old-name", "one", 1)
+	meta = setPlainValueByName(store, "old-name", "two", 1)
 	metaSub, unsubscribe := store.SubscribeUpdates()
 	defer unsubscribe()
 
-	if _, err := RenameConfig(store, meta.ConfigID, "new-name"); err != nil {
+	if _, err := RenamePlainValue(store, meta.PlainValueID, "new-name"); err != nil {
 		t.Fatalf("rename failed: %v", err)
 	}
 	select {
 	case tx := <-metaSub:
 		statetest.AssertUpdateMatchesRows(t, store, tx)
-		configs := mutationsOf(tx, apigen.CoreEntityType_CORE_ENTITY_CONFIG)
-		if len(tx.Mutations) != 1 || len(configs) != 1 || configs[0].Kind() != apigen.AuthzVerb_AUTHZ_VERB_UPDATE {
+		plainValues := mutationsOf(tx, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)
+		if len(tx.Mutations) != 1 || len(plainValues) != 1 || plainValues[0].Kind() != apigen.AuthzVerb_AUTHZ_VERB_UPDATE {
 			t.Fatalf("expected one config update: %+v", tx)
 		}
-		update := configs[0].Entity().Value.Config
-		if update.Fs.Key != "new-name" || configs[0].EntityID() != meta.ConfigID || configs[0].Meta().ValueVersion != 2 || update.Value != "two" {
+		update := plainValues[0].Entity().Value.PlainValue
+		if update.Fs.Key != "new-name" || plainValues[0].EntityID() != meta.PlainValueID || plainValues[0].Meta().ValueVersion != 2 || update.Value != "two" {
 			t.Fatalf("config update = %+v", update)
 		}
-		renamed, ok := GetConfig(store.Queries(), meta.ConfigID)
+		renamed, ok := GetPlainValue(store.Queries(), meta.PlainValueID)
 		if !ok {
 			t.Fatal("renamed config missing")
 		}
@@ -154,42 +154,42 @@ func TestRenameConfigPublishesEventAndPreservesHistory(t *testing.T) {
 	}
 }
 
-func TestConfigSoftDeleteHidesRowAndFreesName(t *testing.T) {
+func TestPlainValueSoftDeleteHidesRowAndFreesName(t *testing.T) {
 	store := openTestStore(t)
-	cfg, err := CreateConfig(store, "mode", nodes.DefaultSpaceID, 0, 1, "on")
+	cfg, err := CreatePlainValue(store, "mode", nodes.DefaultSpaceID, 0, 1, "on")
 	if err != nil {
 		t.Fatalf("create config: %v", err)
 	}
-	if c, err := DeleteConfig(store, cfg.ConfigID, nil); err != nil || c.ConfigID != cfg.ConfigID {
+	if c, err := DeletePlainValue(store, cfg.PlainValueID, nil); err != nil || c.PlainValueID != cfg.PlainValueID {
 		t.Fatalf("delete config = %+v err=%v", c, err)
 	}
-	if _, ok := GetConfig(store.Queries(), cfg.ConfigID); ok {
+	if _, ok := GetPlainValue(store.Queries(), cfg.PlainValueID); ok {
 		t.Fatal("deleted config still resolves by id")
 	}
-	if got := ListConfigs(store.Queries()); len(got) != 0 {
-		t.Fatalf("ListConfigs after delete = %d items, want 0", len(got))
+	if got := ListPlainValues(store.Queries()); len(got) != 0 {
+		t.Fatalf("ListPlainValues after delete = %d items, want 0", len(got))
 	}
-	recreated, err := CreateConfig(store, "mode", nodes.DefaultSpaceID, 0, 1, "off")
+	recreated, err := CreatePlainValue(store, "mode", nodes.DefaultSpaceID, 0, 1, "off")
 	if err != nil {
 		t.Fatalf("recreate config with freed name: %v", err)
 	}
-	if recreated.ConfigID == cfg.ConfigID {
+	if recreated.PlainValueID == cfg.PlainValueID {
 		t.Fatal("recreated config reused the deleted identity")
 	}
-	if ref, ok := GetConfigVersion(store.Queries(), apigen.ValueRef{ID: cfg.ConfigID, Version: cfg.ValueVersion}); ok {
+	if ref, ok := GetPlainValueVersion(store.Queries(), apigen.ValueRef{ID: cfg.PlainValueID, Version: cfg.ValueVersion}); ok {
 		t.Fatalf("version of deleted config still resolves: %+v", ref)
 	}
-	if _, err := DeleteConfig(store, cfg.ConfigID, nil); !errors.Is(err, ErrNotFound) {
+	if _, err := DeletePlainValue(store, cfg.PlainValueID, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleting a deleted config err = %v, want ErrNotFound", err)
 	}
 }
 
-func TestSetConfigSameValueIsNoOp(t *testing.T) {
+func TestSetPlainValueSameValueIsNoOp(t *testing.T) {
 	store := openTestStore(t)
-	created := setConfigByName(store, "database", "one", 1)
+	created := setPlainValueByName(store, "database", "one", 1)
 	seqBefore := erru.Must(store.Queries().GetGlobalSeq(context.Background()))
 
-	same, updatedIDs, err := AppendConfigVersion(store, created.ConfigID, "one", 2, false, nil)
+	same, updatedIDs, err := AppendPlainValueVersion(store, created.PlainValueID, "one", 2, false, nil)
 	if err != nil {
 		t.Fatalf("no-op set: %v", err)
 	}
@@ -204,11 +204,11 @@ func TestSetConfigSameValueIsNoOp(t *testing.T) {
 	}
 }
 
-func TestSetConfigSameValueStillRepointsStaleDeployments(t *testing.T) {
+func TestSetPlainValueSameValueStillRepointsStaleDeployments(t *testing.T) {
 	store := openTestStore(t)
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
-	database := setConfigByName(store, "database", "one", 1)
-	database = setConfigByName(store, "database", "two", 1)
+	database := setPlainValueByName(store, "database", "one", 1)
+	database = setPlainValueByName(store, "database", "two", 1)
 	oldRef := statetest.ValueVersions(store, database)[1].Ref
 	currentRef := statetest.ValueVersions(store, database)[0].Ref
 	create := func(name string, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
@@ -217,11 +217,11 @@ func TestSetConfigSameValueStillRepointsStaleDeployments(t *testing.T) {
 	stale := create("stale", statetest.EnvRefSpec(map[string]apigen.ValueRef{"DATABASE": oldRef}, nil))
 	current := create("current", statetest.EnvRefSpec(map[string]apigen.ValueRef{"DATABASE": currentRef}, nil))
 
-	saved, updatedIDs, err := AppendConfigVersion(store, database.ConfigID, "two", 9, true, expectedSeqs(stale, current))
+	saved, updatedIDs, err := AppendPlainValueVersion(store, database.PlainValueID, "two", 9, true, expectedSeqs(stale, current))
 	if err != nil {
 		t.Fatalf("no-op set with deployment updates: %v", err)
 	}
-	if saved.ConfigID != database.ConfigID || saved.ValueVersion != 2 {
+	if saved.PlainValueID != database.PlainValueID || saved.ValueVersion != 2 {
 		t.Fatalf("saved = %+v, want the current version 2 event", saved)
 	}
 	if len(updatedIDs) != 1 || updatedIDs[0] != stale.Deployment.ID {

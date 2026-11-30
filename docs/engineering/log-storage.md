@@ -64,7 +64,7 @@ values.
 ## Collector and commit
 
 `logmanager.Manager` runs in both the primary and the secondary agent. It
-owns one `LogStreamCollector` per deployment, started when a scheduled
+owns one `LogStreamCollector` per deployment, started when an
 instance of the deployment is starting, running or crashed on the node, or
 when a WAL directory exists for it.
 

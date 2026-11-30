@@ -20,11 +20,11 @@ const ClusterProtocolVersion uint32 = 16
 // in what cross-node routing derives from them, never in what the operator
 // does. Every target-state check in the engine must go through this rather than
 // comparing against RUN_SERVING, or a standby placement silently never starts.
-func (t ScheduledInstanceTarget) WantsRunning() bool {
+func (t InstanceTarget) WantsRunning() bool {
 	switch t {
-	case ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
-		ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY,
-		ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING:
+	case InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
+		InstanceTarget_INSTANCE_TARGET_RUN_STANDBY,
+		InstanceTarget_INSTANCE_TARGET_RUN_DRAINING:
 		return true
 	default:
 		return false
@@ -32,13 +32,13 @@ func (t ScheduledInstanceTarget) WantsRunning() bool {
 }
 
 // IsFinal reports whether the primary has accepted that this placement is gone.
-func (t ScheduledInstanceTarget) IsFinal() bool {
-	return t == ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED
+func (t InstanceTarget) IsFinal() bool {
+	return t == InstanceTarget_INSTANCE_TARGET_FINALIZED
 }
 
 // BumpUpdatedAt advances the observation clock past both wall time and the
 // previous persisted observation, including a restored tombstone.
-func (s *ScheduledInstanceStatus) BumpUpdatedAt() {
+func (s *InstanceStatus) BumpUpdatedAt() {
 	s.UpdatedAt = Maybe[time.Time]{Value: nextObservationTime(s.UpdatedAt.Value), Present: true}
 }
 
@@ -46,8 +46,8 @@ func (s *NodeStatus) BumpUpdatedAt() {
 	s.UpdatedAt = Maybe[time.Time]{Value: nextObservationTime(s.UpdatedAt.Value), Present: true}
 }
 
-func (s *ScheduledInstanceStatus) UpdatedAtTime() time.Time { return s.UpdatedAt.Value }
-func (s *NodeStatus) UpdatedAtTime() time.Time              { return s.UpdatedAt.Value }
+func (s *InstanceStatus) UpdatedAtTime() time.Time { return s.UpdatedAt.Value }
+func (s *NodeStatus) UpdatedAtTime() time.Time     { return s.UpdatedAt.Value }
 
 func nextObservationTime(previous time.Time) time.Time {
 	now := time.Now().Round(0)
@@ -288,7 +288,7 @@ func (s AccessPolicyType) String() string {
 // RunningVersion is the workload version the runner half of a status is
 // running: the pinned deployment's version when the runner reports that
 // deployment's spec version, otherwise empty.
-func RunningVersion(cfg *DeploymentRecord, st ScheduledInstanceStatus) string {
+func RunningVersion(cfg *DeploymentRecord, st InstanceStatus) string {
 	if cfg == nil || !st.Runner.Present {
 		return ""
 	}
@@ -428,13 +428,13 @@ func TimeOf(t time.Time) Maybe[time.Time] {
 // through it.
 func FillClusterSettingDefaults(s *ClusterSettings) {
 	fillBool := func(v *BoolSetting, def bool) {
-		if v.Value.Value.Literal == nil && v.Value.Value.ConfigRef == nil {
+		if v.Value.Value.Literal == nil && v.Value.Value.PlainValueRef == nil {
 			d := def
 			v.Value.Value.Literal = &d
 		}
 	}
 	fillString := func(v *StringSetting, def string) {
-		if v.Value.Value.Literal == nil && v.Value.Value.ConfigRef == nil {
+		if v.Value.Value.Literal == nil && v.Value.Value.PlainValueRef == nil {
 			d := def
 			v.Value.Value.Literal = &d
 		}

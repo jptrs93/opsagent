@@ -1,4 +1,4 @@
-package configdist
+package plainvaluedist
 
 import (
 	"context"
@@ -16,6 +16,6 @@ func NewPrimaryProvider(resolver Resolver) *PrimaryProvider {
 	return &PrimaryProvider{resolver: resolver}
 }
 
-func (p *PrimaryProvider) FetchConfigs(ctx context.Context, refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
+func (p *PrimaryProvider) FetchPlainValues(ctx context.Context, refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
 	return p.resolver(refs)
 }

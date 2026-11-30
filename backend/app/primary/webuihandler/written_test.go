@@ -10,7 +10,7 @@ import (
 func TestWriteEndpointsReturnTheWrittenEntityUnderItsSeq(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 	ctx := apigen.Context{Ctx: context.Background(), User: user}
-	created, err := h.PostV1ConfigsCreate(ctx, &apigen.ConfigCreateRequest{Key: "app.conf", Value: "one"})
+	created, err := h.PostV1PlainValuesCreate(ctx, &apigen.PlainValueCreateRequest{Key: "app.conf", Value: "one"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,11 +21,11 @@ func TestWriteEndpointsReturnTheWrittenEntityUnderItsSeq(t *testing.T) {
 	if len(created.Mutations) != 1 || created.Mutations[0].Value.Create == nil || created.Seq != seq || int64(created.Actor) != int64(user.ID) {
 		t.Fatalf("create response = %+v, want one create under seq %d by user %d", created, seq, user.ID)
 	}
-	id, cfg, meta := created.Mutations[0].EntityID(), created.Mutations[0].Entity().Value.Config, created.Mutations[0].Meta()
+	id, cfg, meta := created.Mutations[0].EntityID(), created.Mutations[0].Entity().Value.PlainValue, created.Mutations[0].Meta()
 	if cfg == nil || cfg.Value != "one" || meta == nil || meta.ValueVersion != 1 || meta.CreatedTime != created.Time || meta.UpdatedSeq != created.Seq || int64(meta.UpdatedActor) != int64(user.ID) {
 		t.Fatalf("created config = %+v with meta %+v", cfg, meta)
 	}
-	same, err := h.PostV1ConfigsSet(ctx, &apigen.ConfigSetRequest{ConfigID: id, Value: "one"})
+	same, err := h.PostV1PlainValuesSet(ctx, &apigen.PlainValueSetRequest{PlainValueID: id, Value: "one"})
 	if err != nil {
 		t.Fatal(err)
 	}

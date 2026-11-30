@@ -202,21 +202,21 @@ func TestBackupEnabledDefaultsFalseAndCanBeEnabled(t *testing.T) {
 	}
 }
 
-func TestStoredSettingsPreserveConfigRefWithoutResolution(t *testing.T) {
+func TestStoredSettingsPreservePlainValueRefWithoutResolution(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	store := state.Open(dbPath)
 	service, err := InitializeService(store, *Default(DefaultInitial()))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	userCfgMeta, err := values.CreateConfig(store, "shared.cluster.listen", nodes.DefaultSpaceID, 0, 0, ":9555")
+	userCfgMeta, err := values.CreatePlainValue(store, "shared.cluster.listen", nodes.DefaultSpaceID, 0, 0, ":9555")
 	if err != nil {
-		t.Fatalf("CreateConfigWithVersion: %v", err)
+		t.Fatalf("CreatePlainValueWithVersion: %v", err)
 	}
 	userCfg := statetest.ValueVersions(store, userCfgMeta)[0]
 
 	settings := DefaultSettings(DefaultInitial())
-	settings.Cluster.Listen = StringConfigRef(userCfg.Ref.Config())
+	settings.Cluster.Listen = StringPlainValueRef(userCfg.Ref.PlainValue())
 	if err := service.UpdateSettings(*settings, 0, nil); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestStoredSettingsPreserveConfigRefWithoutResolution(t *testing.T) {
 	if cfg.Settings.Cluster.Listen.Value.Value.Literal != nil {
 		t.Fatalf("ClusterListen value = %q, want no stored literal", *cfg.Settings.Cluster.Listen.Value.Value.Literal)
 	}
-	if ref := cfg.Settings.Cluster.Listen.Value.Value.ConfigRef; ref == nil || ref.Ref() != userCfg.Ref {
+	if ref := cfg.Settings.Cluster.Listen.Value.Value.PlainValueRef; ref == nil || ref.Ref() != userCfg.Ref {
 		t.Fatalf("Cluster.Listen config ref = %v, want %v", ref, userCfg.Ref)
 	}
 }

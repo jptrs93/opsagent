@@ -16,7 +16,7 @@ message StringSettingValue {
   oneof value {
     option (buf.validate.oneof).required = true;
     string literal = 1;
-    ConfigRef config_ref = 2;
+    PlainValueRef plain_value_ref = 2;
   }
 }
 
@@ -28,7 +28,7 @@ message BoolSettingValue {
   oneof value {
     option (buf.validate.oneof).required = true;
     bool literal = 1;
-    ConfigRef config_ref = 2;
+    PlainValueRef plain_value_ref = 2;
   }
 }
 

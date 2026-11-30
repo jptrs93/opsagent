@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS entity_ids (
     next        INTEGER NOT NULL
 );
 
--- Configs and secrets share one file system per space with these folders.
+-- Plain values and secrets share one file system per space with these folders.
 CREATE TABLE IF NOT EXISTS value_directories (
     id           INTEGER PRIMARY KEY,
     space_id     INTEGER NOT NULL,
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS config_versions (
     PRIMARY KEY (config_id, value_version)
 );
 
--- The sibling namespace: one row per directory, secret, and config under its
+-- The sibling namespace: one row per directory, secret, and plain value under its
 -- path component, which is what makes a key unique across the three tables
 -- and resolves a path in one lookup. kind is the CoreEntityType value.
 CREATE TABLE IF NOT EXISTS value_keys (

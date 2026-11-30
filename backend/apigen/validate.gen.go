@@ -181,8 +181,8 @@ func (m *SecretRef) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ConfigRef) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ConfigRef) validate(seen map[any]bool) error {
+func (m *PlainValueRef) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *PlainValueRef) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -553,10 +553,10 @@ func (m *EnvVar) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.Config
+		value := m.Value.PlainValue
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "config")
+				return wrapValidationError(err, "plain_value")
 			}
 		}
 		_ = value
@@ -617,8 +617,8 @@ func (m *SecretEnv) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ConfigEnv) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ConfigEnv) validate(seen map[any]bool) error {
+func (m *PlainValueEnv) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *PlainValueEnv) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -628,10 +628,10 @@ func (m *ConfigEnv) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	{
-		value := &m.Config
+		value := &m.PlainValue
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "config")
+				return wrapValidationError(err, "plain_value")
 			}
 		}
 		_ = value
@@ -1311,8 +1311,8 @@ func (m *DeploymentExpectedSeq) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ScheduledInstance) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ScheduledInstance) validate(seen map[any]bool) error {
+func (m *Instance) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *Instance) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -1354,8 +1354,8 @@ func (m *DeploymentRef) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ScheduledInstanceStatus) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ScheduledInstanceStatus) validate(seen map[any]bool) error {
+func (m *InstanceStatus) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *InstanceStatus) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -1722,10 +1722,10 @@ func (m *DeploymentGetResponse) validate(seen map[any]bool) error {
 		}
 		_ = value
 	}
-	for i, item := range m.ScheduledInstances {
+	for i, item := range m.Instances {
 		_ = i
 		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("scheduled_instances[%d]", i))
+			return wrapValidationError(err, fmt.Sprintf("instances[%d]", i))
 		}
 	}
 	for i, item := range m.InstanceStatuses {
@@ -3938,7 +3938,7 @@ func (m *SecretCreateRequest) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	{
-		v, present := m.ValueDirectoryID.Value, m.ValueDirectoryID.Present
+		v, present := m.VaultDirectoryID.Value, m.VaultDirectoryID.Present
 		var value *uint64
 		if present {
 			value = &v
@@ -3994,7 +3994,7 @@ func (m *SecretGenerateRequest) validate(seen map[any]bool) error {
 		return wrapValidationError(err, "spec")
 	}
 	{
-		v, present := m.ValueDirectoryID.Value, m.ValueDirectoryID.Present
+		v, present := m.VaultDirectoryID.Value, m.VaultDirectoryID.Present
 		var value *uint64
 		if present {
 			value = &v
@@ -4037,7 +4037,7 @@ func (m *SecretMoveRequest) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	{
-		v, present := m.ValueDirectoryID.Value, m.ValueDirectoryID.Present
+		v, present := m.VaultDirectoryID.Value, m.VaultDirectoryID.Present
 		var value *uint64
 		if present {
 			value = &v
@@ -4133,8 +4133,8 @@ func (m *SecretUnlockRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *Config) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *Config) validate(seen map[any]bool) error {
+func (m *PlainValue) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *PlainValue) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4155,8 +4155,8 @@ func (m *Config) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ConfigFs) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ConfigFs) validate(seen map[any]bool) error {
+func (m *PlainValueFs) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *PlainValueFs) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4182,8 +4182,8 @@ func (m *ConfigFs) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ValueDirectory) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ValueDirectory) validate(seen map[any]bool) error {
+func (m *VaultDirectory) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *VaultDirectory) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4209,8 +4209,8 @@ func (m *ValueDirectory) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ConfigCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ConfigCreateRequest) validate(seen map[any]bool) error {
+func (m *PlainValueCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *PlainValueCreateRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4220,7 +4220,7 @@ func (m *ConfigCreateRequest) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	{
-		v, present := m.ValueDirectoryID.Value, m.ValueDirectoryID.Present
+		v, present := m.VaultDirectoryID.Value, m.VaultDirectoryID.Present
 		var value *uint64
 		if present {
 			value = &v
@@ -4230,8 +4230,8 @@ func (m *ConfigCreateRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ConfigSetRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ConfigSetRequest) validate(seen map[any]bool) error {
+func (m *PlainValueSetRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *PlainValueSetRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4249,8 +4249,8 @@ func (m *ConfigSetRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ConfigRenameRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ConfigRenameRequest) validate(seen map[any]bool) error {
+func (m *PlainValueRenameRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *PlainValueRenameRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4262,8 +4262,8 @@ func (m *ConfigRenameRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ConfigDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ConfigDeleteRequest) validate(seen map[any]bool) error {
+func (m *PlainValueDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *PlainValueDeleteRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4275,8 +4275,8 @@ func (m *ConfigDeleteRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ConfigMoveRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ConfigMoveRequest) validate(seen map[any]bool) error {
+func (m *PlainValueMoveRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *PlainValueMoveRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4286,7 +4286,7 @@ func (m *ConfigMoveRequest) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	{
-		v, present := m.ValueDirectoryID.Value, m.ValueDirectoryID.Present
+		v, present := m.VaultDirectoryID.Value, m.VaultDirectoryID.Present
 		var value *uint64
 		if present {
 			value = &v
@@ -4444,8 +4444,8 @@ func (m *AssetMoveRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ValueDirectoryList) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ValueDirectoryList) validate(seen map[any]bool) error {
+func (m *VaultDirectoryList) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *VaultDirectoryList) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4463,8 +4463,8 @@ func (m *ValueDirectoryList) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ValueDirectoryCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ValueDirectoryCreateRequest) validate(seen map[any]bool) error {
+func (m *VaultDirectoryCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *VaultDirectoryCreateRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4484,8 +4484,8 @@ func (m *ValueDirectoryCreateRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ValueDirectoryMoveRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ValueDirectoryMoveRequest) validate(seen map[any]bool) error {
+func (m *VaultDirectoryMoveRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *VaultDirectoryMoveRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4513,8 +4513,8 @@ func (m *ValueDirectoryMoveRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ValueDirectoryRenameRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ValueDirectoryRenameRequest) validate(seen map[any]bool) error {
+func (m *VaultDirectoryRenameRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *VaultDirectoryRenameRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -4526,8 +4526,8 @@ func (m *ValueDirectoryRenameRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ValueDirectoryDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ValueDirectoryDeleteRequest) validate(seen map[any]bool) error {
+func (m *VaultDirectoryDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *VaultDirectoryDeleteRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -5434,7 +5434,7 @@ func (m *AuthzEntityRefTarget) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.Config
+		value := m.Value.PlainValue
 		_ = value
 	}
 	{
@@ -5459,10 +5459,6 @@ func (m *AuthzEntityRefTarget) validate(seen map[any]bool) error {
 	}
 	{
 		value := m.Value.AuthzGrant
-		_ = value
-	}
-	{
-		value := m.Value.AuthzGlobalRule
 		_ = value
 	}
 	{
@@ -6392,6 +6388,58 @@ func (m *AuthzGrantSource) validate(seen map[any]bool) error {
 	return nil
 }
 
+func (m *AuthzUserSelector) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzUserSelector) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		v, present := m.ExactUsers.Value, m.ExactUsers.Present
+		var value *UserIdList
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "exact_users")
+			}
+		}
+		_ = value
+	}
+	{
+		v, present := m.AllUsersExcluding.Value, m.AllUsersExcluding.Present
+		var value *UserIdList
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "all_users_excluding")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *UserIdList) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *UserIdList) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
 func (m *AuthzGrant) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *AuthzGrant) validate(seen map[any]bool) error {
 	if m == nil {
@@ -6403,38 +6451,40 @@ func (m *AuthzGrant) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	{
-		value := &m.Grant
+		v, present := m.Name.Value, m.Name.Present
+		var value *string
+		if present {
+			value = &v
+		}
 		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "grant")
+			if utf8.RuneCountInString((*value)) < 1 {
+				return newValidationError([]string{"name"}, "must be at least 1 character")
+			}
+			if utf8.RuneCountInString((*value)) > 64 {
+				return newValidationError([]string{"name"}, "must be at most 64 characters")
 			}
 		}
 		_ = value
 	}
-	return nil
-}
-
-func (m *AuthzGlobalRule) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGlobalRule) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if utf8.RuneCountInString(m.Name) < 1 {
-		return newValidationError([]string{"name"}, "must be at least 1 character")
-	}
-	if utf8.RuneCountInString(m.Name) > 64 {
-		return newValidationError([]string{"name"}, "must be at most 64 characters")
+	switch int32(m.Builtin) {
+	case 0, 1:
+	default:
+		return newValidationError([]string{"builtin"}, "must be a defined enum value")
 	}
 	{
-		value := &m.Rule
+		value := &m.Users
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "rule")
+				return wrapValidationError(err, "users")
+			}
+		}
+		_ = value
+	}
+	{
+		value := &m.Grant
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "grant")
 			}
 		}
 		_ = value
@@ -6518,43 +6568,8 @@ func (m *AuthzGrantTemplateDeleteRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *AuthzGrantCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGrantCreateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Grant
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "grant")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzGrantDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGrantDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *AuthzGlobalRuleList) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGlobalRuleList) validate(seen map[any]bool) error {
+func (m *AuthzGrantList) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzGrantList) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -6572,8 +6587,8 @@ func (m *AuthzGlobalRuleList) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *AuthzGlobalRuleCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGlobalRuleCreateRequest) validate(seen map[any]bool) error {
+func (m *AuthzGrantCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzGrantCreateRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -6583,10 +6598,27 @@ func (m *AuthzGlobalRuleCreateRequest) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	{
-		value := &m.Rule
+		v, present := m.Name.Value, m.Name.Present
+		var value *string
+		if present {
+			value = &v
+		}
+		_ = value
+	}
+	{
+		value := &m.Users
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "rule")
+				return wrapValidationError(err, "users")
+			}
+		}
+		_ = value
+	}
+	{
+		value := &m.Grant
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "grant")
 			}
 		}
 		_ = value
@@ -6594,8 +6626,47 @@ func (m *AuthzGlobalRuleCreateRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *AuthzGlobalRuleDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGlobalRuleDeleteRequest) validate(seen map[any]bool) error {
+func (m *AuthzGrantUpdateRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzGrantUpdateRequest) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		v, present := m.Name.Value, m.Name.Present
+		var value *string
+		if present {
+			value = &v
+		}
+		_ = value
+	}
+	{
+		value := &m.Users
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "users")
+			}
+		}
+		_ = value
+	}
+	{
+		value := &m.Grant
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "grant")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AuthzGrantDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AuthzGrantDeleteRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -6927,10 +6998,10 @@ func (m *NodeExposure) validate(seen map[any]bool) error {
 			return wrapValidationError(err, fmt.Sprintf("secrets[%d]", i))
 		}
 	}
-	for i, item := range m.Configs {
+	for i, item := range m.PlainValues {
 		_ = i
 		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("configs[%d]", i))
+			return wrapValidationError(err, fmt.Sprintf("plain_values[%d]", i))
 		}
 	}
 	for i, item := range m.IssuedTlsDeployments {
@@ -8760,7 +8831,7 @@ func (m *ChunkRef) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -9248,7 +9319,7 @@ func (m *MsgToPrimary) validate(seen map[any]bool) error {
 	defer delete(seen, m)
 	{
 		v, present := m.StatusWrite.Value, m.StatusWrite.Present
-		var value *ScheduledInstanceStatus
+		var value *InstanceStatus
 		if present {
 			value = &v
 		}
@@ -9385,8 +9456,8 @@ func (m *MsgToPrimary) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ScheduledInstanceState) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ScheduledInstanceState) validate(seen map[any]bool) error {
+func (m *InstanceState) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *InstanceState) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -9415,7 +9486,7 @@ func (m *ScheduledInstanceState) validate(seen map[any]bool) error {
 	}
 	{
 		v, present := m.Status.Value, m.Status.Present
-		var value *ScheduledInstanceStatus
+		var value *InstanceStatus
 		if present {
 			value = &v
 		}
@@ -9580,8 +9651,8 @@ func (m *ClusterSecretsResponse) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ClusterConfigsRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ClusterConfigsRequest) validate(seen map[any]bool) error {
+func (m *ClusterPlainValuesRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ClusterPlainValuesRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -9599,8 +9670,8 @@ func (m *ClusterConfigsRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ClusterConfigValue) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ClusterConfigValue) validate(seen map[any]bool) error {
+func (m *ClusterPlainValue) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ClusterPlainValue) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -9621,8 +9692,8 @@ func (m *ClusterConfigValue) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ClusterConfigsResponse) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ClusterConfigsResponse) validate(seen map[any]bool) error {
+func (m *ClusterPlainValuesResponse) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ClusterPlainValuesResponse) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -9860,10 +9931,10 @@ func (m *StringSettingValue) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.ConfigRef
+		value := m.Value.PlainValueRef
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "config_ref")
+				return wrapValidationError(err, "plain_value_ref")
 			}
 		}
 		_ = value
@@ -9911,10 +9982,10 @@ func (m *BoolSettingValue) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.ConfigRef
+		value := m.Value.PlainValueRef
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "config_ref")
+				return wrapValidationError(err, "plain_value_ref")
 			}
 		}
 		_ = value
@@ -10570,7 +10641,7 @@ func (m *CreateMutation) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -10613,7 +10684,7 @@ func (m *UpdateMutation) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -10656,7 +10727,7 @@ func (m *DeleteMutation) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -10690,7 +10761,7 @@ func (m *MaterialisedEntity) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -10760,10 +10831,10 @@ func (m *CoreEntity) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.ScheduledInstance
+		value := m.Value.Instance
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "scheduled_instance")
+				return wrapValidationError(err, "instance")
 			}
 		}
 		_ = value
@@ -10787,10 +10858,10 @@ func (m *CoreEntity) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.Config
+		value := m.Value.PlainValue
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "config")
+				return wrapValidationError(err, "plain_value")
 			}
 		}
 		_ = value
@@ -10832,10 +10903,10 @@ func (m *CoreEntity) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.ValueDirectory
+		value := m.Value.VaultDirectory
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "value_directory")
+				return wrapValidationError(err, "vault_directory")
 			}
 		}
 		_ = value
@@ -10868,15 +10939,6 @@ func (m *CoreEntity) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.AuthzGlobalRule
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "authz_global_rule")
-			}
-		}
-		_ = value
-	}
-	{
 		value := m.Value.SystemConfig
 		if value != nil {
 			if err := value.validate(seen); err != nil {
@@ -10886,10 +10948,10 @@ func (m *CoreEntity) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.ScheduledInstanceStatus
+		value := m.Value.InstanceStatus
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "scheduled_instance_status")
+				return wrapValidationError(err, "instance_status")
 			}
 		}
 		_ = value

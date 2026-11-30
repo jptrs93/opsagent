@@ -35,7 +35,7 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	}
 	setLive(8)
 	row := testAssignment(70, 8, nodeID)
-	row.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
+	row.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
 	tree.Put(assignedPath, row.Encode())
 	wire := func(frame *apigen.ProjectionFrame, err error) *apigen.NodeProjection {
 		t.Helper()
@@ -96,7 +96,7 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	}
 
 	seq = 4
-	row.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING
+	row.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING
 	tree.Put(assignedPath, row.Encode())
 	frame, ok = sessionFrame(ctx, sess, nodeID, update(projection.Change{Path: assignedPath}), false)
 	if !ok || frame.netMap != nil || frame.deployments != nil || len(frame.instances) != 1 || frame.instances[0].Instance.State != row.Instance.State {
@@ -106,7 +106,7 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	seq = 5
 	tree.Delete(assignedPath)
 	frame, ok = sessionFrame(ctx, sess, nodeID, update(projection.Change{Path: assignedPath[:3], Removed: true}), false)
-	if !ok || frame.netMap != nil || len(frame.instances) != 1 || frame.instances[0].Instance.ID != 70 || frame.instances[0].Instance.State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
+	if !ok || frame.netMap != nil || len(frame.instances) != 1 || frame.instances[0].Instance.ID != 70 || frame.instances[0].Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 		t.Fatalf("an instance that is no longer assigned: ok=%v err=%v instances=%+v", ok, sess.treeErr, frame.instances)
 	}
 
@@ -193,7 +193,7 @@ func TestSessionStoresThePrunedTreeItHolds(t *testing.T) {
 	assertStoredTree(t, store, sess, nodeID, "second instance")
 
 	row := testAssignment(70, 8, nodeID)
-	row.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING
+	row.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING
 	dispatch("changed instance and live", false, f.update(f.assign(row), f.setLive(8, 9)))
 	assertStoredTree(t, store, sess, nodeID, "changed instance and live")
 

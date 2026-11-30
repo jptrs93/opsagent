@@ -11,16 +11,16 @@ import (
 )
 
 type fakeRuntimeInputProvider struct {
-	secrets map[apigen.ValueRef]string
-	configs map[apigen.ValueRef]string
+	secrets     map[apigen.ValueRef]string
+	plainValues map[apigen.ValueRef]string
 }
 
 func (f fakeRuntimeInputProvider) FetchSecrets(context.Context, []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
 	return f.secrets, nil
 }
 
-func (f fakeRuntimeInputProvider) FetchConfigs(context.Context, []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
-	return f.configs, nil
+func (f fakeRuntimeInputProvider) FetchPlainValues(context.Context, []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
+	return f.plainValues, nil
 }
 
 func TestResolveEnv(t *testing.T) {
@@ -28,20 +28,20 @@ func TestResolveEnv(t *testing.T) {
 		"PLAIN":   literalEnv("value"),
 		"DB_PASS": secretEnv(1, 1),
 		"TOKEN":   secretEnv(2, 1),
-		"HOST":    configEnv(3, 1),
+		"HOST":    plainValueEnv(3, 1),
 		"CONFIG":  assetEnv("app.conf", 12, 1),
 	}
 	provider := fakeRuntimeInputProvider{
-		secrets: map[apigen.ValueRef]string{{ID: 1, Version: 1}: "s3cret", {ID: 2, Version: 1}: "abc"},
-		configs: map[apigen.ValueRef]string{{ID: 3, Version: 1}: "db.local"},
+		secrets:     map[apigen.ValueRef]string{{ID: 1, Version: 1}: "s3cret", {ID: 2, Version: 1}: "abc"},
+		plainValues: map[apigen.ValueRef]string{{ID: 3, Version: 1}: "db.local"},
 	}
 	inputs := runtimeinputs.New(nil, provider, provider)
 	dep := containerDeployment(0, 0, apigen.ContainerRuntime{EnvVars: in})
 	if err := inputs.EnsureSecretsReady(context.Background(), dep); err != nil {
 		t.Fatalf("EnsureSecretsReady: %v", err)
 	}
-	if err := inputs.EnsureConfigsReady(context.Background(), dep); err != nil {
-		t.Fatalf("EnsureConfigsReady: %v", err)
+	if err := inputs.EnsurePlainValuesReady(context.Background(), dep); err != nil {
+		t.Fatalf("EnsurePlainValuesReady: %v", err)
 	}
 	out, err := resolveEnv(inputs, in)
 	if err != nil {
@@ -66,10 +66,10 @@ func TestResolveEnvUnknownSecretFailsClosed(t *testing.T) {
 	}
 }
 
-func TestResolveEnvUnknownConfigFailsClosed(t *testing.T) {
+func TestResolveEnvUnknownPlainValueFailsClosed(t *testing.T) {
 	inputs := runtimeinputs.New(nil, nil, nil)
-	if _, err := resolveEnv(inputs, map[string]apigen.EnvVar{"X": configEnv(1, 1)}); err == nil {
-		t.Fatal("expected error for unknown config")
+	if _, err := resolveEnv(inputs, map[string]apigen.EnvVar{"X": plainValueEnv(1, 1)}); err == nil {
+		t.Fatal("expected error for unknown plain value")
 	}
 }
 
@@ -152,8 +152,8 @@ func secretEnv(id uint64, version uint32) apigen.EnvVar {
 	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Secret: &apigen.SecretEnv{Secret: apigen.SecretRef{SecretID: id, Version: version}}}}
 }
 
-func configEnv(id uint64, version uint32) apigen.EnvVar {
-	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Config: &apigen.ConfigEnv{Config: apigen.ConfigRef{ConfigID: id, Version: version}}}}
+func plainValueEnv(id uint64, version uint32) apigen.EnvVar {
+	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{PlainValue: &apigen.PlainValueEnv{PlainValue: apigen.PlainValueRef{PlainValueID: id, Version: version}}}}
 }
 
 func assetEnv(key string, id uint64, version uint32) apigen.EnvVar {

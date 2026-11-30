@@ -34,7 +34,7 @@ export function enrolActions({delayMs = 600, scenario = () => ({}), onSignedIn, 
             let grantId = nextId(authzGrantsS.val.map((g) => g.id));
             authzGrantsS.val = [
                 ...authzGrantsS.val,
-                ...(grants || []).map((grant) => ({id: grantId++, userId: id, author: author(), createdAt: Date.now(), grant})),
+                ...(grants || []).map((grant) => ({id: grantId++, disabled: false, builtin: 0, users: {exactUsers: {values: [id]}}, author: author(), createdAt: Date.now(), grant})),
             ];
             return user;
         },

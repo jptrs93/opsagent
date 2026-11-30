@@ -19,11 +19,11 @@ import (
 type Service struct {
 	mu sync.Mutex
 
-	// scheduled holds the authoritative runtime view per scheduled instance id:
+	// scheduled holds the authoritative runtime view per instance id:
 	// assignment row, pinned spec version, and latest status. Live instances
 	// only — a finalized instance is removed, and every consumer that reconciles
 	// or routes depends on that.
-	scheduled   map[uint64]*apigen.ScheduledInstanceState
+	scheduled   map[uint64]*apigen.InstanceState
 	subscribers []*subscriber
 	closed      bool
 
@@ -35,9 +35,9 @@ type Service struct {
 func Open(dbPath string) *Service {
 	s := &Service{
 		q:         sq.Open(dbPath),
-		scheduled: make(map[uint64]*apigen.ScheduledInstanceState),
+		scheduled: make(map[uint64]*apigen.InstanceState),
 	}
-	s.loadLocalScheduledInstanceCache()
+	s.loadLocalInstanceCache()
 	return s
 }
 
@@ -54,31 +54,31 @@ func (s *Service) Close() error {
 
 // persistStatus durably appends a status row, panicking on failure per the
 // storage error policy.
-func (s *Service) persistStatus(ctx context.Context, st *apigen.ScheduledInstanceStatus) {
-	if err := s.q.InsertScheduledInstanceStatus(ctx, scheduledInstanceStatusProtoToInsertParams(st)); err != nil {
-		panic(fmt.Sprintf("InsertScheduledInstanceStatus: %v", err))
+func (s *Service) persistStatus(ctx context.Context, st *apigen.InstanceStatus) {
+	if err := s.q.InsertInstanceStatus(ctx, instanceStatusProtoToInsertParams(st)); err != nil {
+		panic(fmt.Sprintf("InsertInstanceStatus: %v", err))
 	}
 }
 
-func (s *Service) loadLocalScheduledInstanceCache() {
+func (s *Service) loadLocalInstanceCache() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The durable assignment source is local_scheduled_instance_cache. Each
-	// blob is a full ScheduledInstanceState with its pinned spec version.
-	rows := erru.Must(s.q.ListLocalScheduledInstanceCache(context.Background()))
+	// blob is a full InstanceState with its pinned spec version.
+	rows := erru.Must(s.q.ListLocalInstanceCache(context.Background()))
 	for _, row := range rows {
-		state, err := apigen.DecodeScheduledInstanceState(row.Blob)
+		state, err := apigen.DecodeInstanceState(row.Blob)
 		if err != nil {
-			panic(fmt.Sprintf("decode local scheduled instance %d: %v", row.InstanceID, err))
+			panic(fmt.Sprintf("decode local instance %d: %v", row.InstanceID, err))
 		}
 		cp := *state
 		s.scheduled[cp.Instance.ID] = &cp
 	}
 	// Prefer durable local status rows over the watermark embedded in the assignment blob.
-	statuses := erru.Must(s.q.ListLatestScheduledInstanceStatuses(context.Background()))
+	statuses := erru.Must(s.q.ListLatestInstanceStatuses(context.Background()))
 	for _, row := range statuses {
-		st := scheduledInstanceStatusRowToProto(row)
-		if state, ok := s.scheduled[st.ScheduledInstanceID]; ok {
+		st := instanceStatusRowToProto(row)
+		if state, ok := s.scheduled[st.InstanceID]; ok {
 			state.Status = apigen.Some(*st)
 		}
 	}
@@ -94,7 +94,7 @@ func (s *Service) loadLocalScheduledInstanceCache() {
 // knows about — and precisely because it is gone there, no FINALIZED update for it
 // can ever arrive. Reconciling only on receipt would leave the assignment, its
 // durable cache row, and its running workload alive across every restart.
-func (s *Service) MustApplyAssignments(items []apigen.ScheduledInstanceState, present map[uint64]struct{}, kvs map[string][]byte, tree *projection.Stored) []uint64 {
+func (s *Service) MustApplyAssignments(items []apigen.InstanceState, present map[uint64]struct{}, kvs map[string][]byte, tree *projection.Stored) []uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := context.Background()
@@ -110,19 +110,19 @@ func (s *Service) MustApplyAssignments(items []apigen.ScheduledInstanceState, pr
 	if err := s.q.Tx(ctx, func(q *sq.Queries) error {
 		for i := range items {
 			item := &items[i]
-			if item.Instance.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
-				if err := q.DeleteLocalScheduledInstanceCache(ctx, int64(item.Instance.ID)); err != nil {
-					return fmt.Errorf("DeleteLocalScheduledInstanceCache: %w", err)
+			if item.Instance.State == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
+				if err := q.DeleteLocalInstanceCache(ctx, int64(item.Instance.ID)); err != nil {
+					return fmt.Errorf("DeleteLocalInstanceCache: %w", err)
 				}
 				continue
 			}
-			if err := q.UpsertLocalScheduledInstanceCache(ctx, sq.UpsertLocalScheduledInstanceCacheParams{InstanceID: int64(item.Instance.ID), Blob: item.Encode()}); err != nil {
-				return fmt.Errorf("UpsertLocalScheduledInstanceCache: %w", err)
+			if err := q.UpsertLocalInstanceCache(ctx, sq.UpsertLocalInstanceCacheParams{InstanceID: int64(item.Instance.ID), Blob: item.Encode()}); err != nil {
+				return fmt.Errorf("UpsertLocalInstanceCache: %w", err)
 			}
 		}
 		for _, id := range stale {
-			if err := q.DeleteLocalScheduledInstanceCache(ctx, int64(id)); err != nil {
-				return fmt.Errorf("DeleteLocalScheduledInstanceCache: %w", err)
+			if err := q.DeleteLocalInstanceCache(ctx, int64(id)); err != nil {
+				return fmt.Errorf("DeleteLocalInstanceCache: %w", err)
 			}
 		}
 		for key, value := range kvs {
@@ -141,7 +141,7 @@ func (s *Service) MustApplyAssignments(items []apigen.ScheduledInstanceState, pr
 	}
 	for i := range items {
 		item := &items[i]
-		if item.Instance.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
+		if item.Instance.State == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 			s.finalizeLocked(item)
 			continue
 		}
@@ -158,17 +158,17 @@ func (s *Service) MustApplyAssignments(items []apigen.ScheduledInstanceState, pr
 	return stale
 }
 
-func (s *Service) MustFinalizeScheduledInstancesAbsent(present map[uint64]struct{}) []uint64 {
+func (s *Service) MustFinalizeInstancesAbsent(present map[uint64]struct{}) []uint64 {
 	return s.MustApplyAssignments(nil, present, nil, nil)
 }
 
 // finalizeLocked removes an instance from the cache, publishing a FINALIZED
 // state on the way out so the operator tears the workload down rather than
 // merely forgetting about it. The row is already gone. Caller must hold s.mu.
-func (s *Service) finalizeLocked(state *apigen.ScheduledInstanceState) {
+func (s *Service) finalizeLocked(state *apigen.InstanceState) {
 	id := state.Instance.ID
 	cp := *state
-	cp.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED
+	cp.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
 	if existing := s.scheduled[id]; existing != nil && !cp.Status.Present {
 		cp.Status = existing.Status
 	}
@@ -177,16 +177,16 @@ func (s *Service) finalizeLocked(state *apigen.ScheduledInstanceState) {
 	delete(s.scheduled, id)
 }
 
-func (s *Service) FetchScheduledInstanceStatusHistorySince(instanceID uint64, since time.Time) []*apigen.ScheduledInstanceStatus {
+func (s *Service) FetchInstanceStatusHistorySince(instanceID uint64, since time.Time) []*apigen.InstanceStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows := erru.Must(s.q.ListScheduledInstanceStatusHistorySince(context.Background(), sq.ListScheduledInstanceStatusHistorySinceParams{
-		ScheduledInstanceID: int64(instanceID),
-		UpdatedAt:           clockToNanos(apigen.Some(since)),
+	rows := erru.Must(s.q.ListInstanceStatusHistorySince(context.Background(), sq.ListInstanceStatusHistorySinceParams{
+		InstanceID: int64(instanceID),
+		UpdatedAt:  clockToNanos(apigen.Some(since)),
 	}))
-	out := make([]*apigen.ScheduledInstanceStatus, 0, len(rows))
+	out := make([]*apigen.InstanceStatus, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, scheduledInstanceStatusRowToProto(r))
+		out = append(out, instanceStatusRowToProto(r))
 	}
 	return out
 }

@@ -43,7 +43,7 @@ func InvalidateNodeRuntimeState(store *state.Service, nodeID uint64) (int64, err
 		}
 		now := time.Now().UnixMilli()
 		var ms []pq.Mutation
-		instances, err := q.ListRetainedScheduledInstances(ctx)
+		instances, err := q.ListRetainedInstances(ctx)
 		if err != nil {
 			return err
 		}
@@ -59,16 +59,16 @@ func InvalidateNodeRuntimeState(store *state.Service, nodeID uint64) (int64, err
 			if internaldeploy.IsSelfConfig(cfg) {
 				continue
 			}
-			previous, err := q.GetLatestScheduledInstanceStatus(ctx, inst.ID)
+			previous, err := q.GetLatestInstanceStatus(ctx, inst.ID)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
 			if err != nil {
 				return err
 			}
-			tombstone := &apigen.ScheduledInstanceStatus{ScheduledInstanceID: inst.ID, UpdatedAt: previous.UpdatedAt}
+			tombstone := &apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: previous.UpdatedAt}
 			tombstone.BumpUpdatedAt()
-			ms = append(ms, pq.ScheduledInstanceStatusMutation(u.Seq, now, tombstone))
+			ms = append(ms, pq.InstanceStatusMutation(u.Seq, now, tombstone))
 			invalidated++
 		}
 		previous, err := q.GetLatestNodeStatus(ctx, nodeID)
@@ -199,15 +199,15 @@ func requireSpaceUnused(ctx context.Context, q *pq.Queries, id uint64) error {
 	}); err != nil {
 		return err
 	}
-	if err := countIn("config", "configs", func() (int, error) {
-		rows, err := q.ListConfigRows(ctx)
-		return countWhere(rows, func(r pq.ConfigRow) bool { return r.SpaceID == id }), err
+	if err := countIn("plain value", "plain values", func() (int, error) {
+		rows, err := q.ListPlainValueRows(ctx)
+		return countWhere(rows, func(r pq.PlainValueRow) bool { return r.SpaceID == id }), err
 	}); err != nil {
 		return err
 	}
-	if err := countIn("value directory", "value directories", func() (int, error) {
-		rows, err := q.ListValueDirectories(ctx)
-		return countWhere(rows, func(r *apigen.ValueDirectory) bool { return r.SpaceID == id }), err
+	if err := countIn("vault directory", "vault directories", func() (int, error) {
+		rows, err := q.ListVaultDirectories(ctx)
+		return countWhere(rows, func(r *apigen.VaultDirectory) bool { return r.SpaceID == id }), err
 	}); err != nil {
 		return err
 	}
@@ -253,7 +253,6 @@ func requireSpaceUnused(ctx context.Context, q *pq.Queries, id uint64) error {
 	}
 	add("access grant", "access grants", refs.Grants)
 	add("access grant template", "access grant templates", refs.Templates)
-	add("global access rule", "global access rules", refs.GlobalRules)
 	if len(uses) == 0 {
 		return nil
 	}

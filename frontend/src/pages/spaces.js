@@ -9,7 +9,7 @@ import {
     deploymentsS,
     secretMetasS,
     spacesS,
-    userConfigsS,
+    plainValuesS,
 } from "../state/deployments.js";
 import {domainPoliciesPage} from "./domainPolicies.js";
 import {tabButton, tabStrip} from "../components/tabs.js";
@@ -25,7 +25,7 @@ const isDefaultSpace = (space) => DEFAULT_SPACE_IDS.has(Number(space?.id ?? -1))
 
 const spaceIDOf = (item) => Number(item?.spaceId || 0);
 
-// Secrets, configs, and assets are all immutable-version rows, so a name or key
+// Secrets, plain values, and assets are all immutable-version rows, so a name or key
 // appears once per version. Counting distinct names is what the operator means
 // by "how many secrets are in this space".
 const countDistinct = (items, spaceID, keyOf) => {
@@ -200,7 +200,7 @@ function spacesTab() {
             td({class: "py-px pr-3 min-w-0"}, spaceNameEditor(space)),
             countCell(countDeployments(deploymentsS.val, id)),
             countCell(countDistinct(secretMetasS.val, id, (item) => item.key)),
-            countCell(countDistinct(userConfigsS.val, id, (item) => item.key)),
+            countCell(countDistinct(plainValuesS.val, id, (item) => item.key)),
             countCell(countDistinct(assetMetasS.val, id, (item) => item.key)),
             td({class: "py-px pl-2 text-right whitespace-nowrap w-px"},
                 div({class: "flex items-center justify-end gap-1"},
@@ -286,7 +286,7 @@ function spacesTab() {
                     headerCell("Name", "pr-3 slate:pl-2 graphite:pl-2"),
                     headerCell("Deployments"),
                     headerCell("Secrets"),
-                    headerCell("Configs"),
+                    headerCell("Plain values"),
                     headerCell("Assets"),
                     headerCell("", "w-px"))),
                 tbody(...visible.map(spaceRow)),

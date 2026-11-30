@@ -96,9 +96,9 @@ function catalogArrays(catalogs) {
         nodes: list("nodes"),
         assets: list("assets"),
         secretRefs: list("secretRefs"),
-        configRefs: list("configRefs"),
+        plainValueRefs: list("plainValueRefs"),
         deployments: list("deployments"),
-        valueDirectories: list("valueDirectories"),
+        vaultDirectories: list("vaultDirectories"),
         assetDirectories: list("assetDirectories"),
     };
 }
@@ -156,7 +156,7 @@ function catalogCompletionOptions(namespace, catalogs, text, insideQuotes, selec
         : type === "node" ? refs.nodes
             : type === "asset" ? refs.assets
                 : type === "secret" ? refs.secretRefs
-                    : type === "config" ? refs.configRefs
+                    : type === "plainValue" ? refs.plainValueRefs
                         : refs.deployments;
     if (selectedSpaceOverride === null) return [];
     const spaceID = selectedSpaceOverride !== undefined ? selectedSpaceOverride : selectedSpaceID(text, refs);
@@ -169,9 +169,9 @@ function catalogCompletionOptions(namespace, catalogs, text, insideQuotes, selec
         if (type === "deployment" && spaceID !== null
             && itemSpaceID !== undefined && itemSpaceID !== null
             && Number(itemSpaceID) !== Number(spaceID)) continue;
-        // Reference locality: only own-space and global secrets, configs, and
+        // Reference locality: only own-space and global secrets, plain values, and
         // assets are valid refs.
-        if ((type === "secret" || type === "config" || type === "asset") && spaceID !== null
+        if ((type === "secret" || type === "plainValue" || type === "asset") && spaceID !== null
             && itemSpaceID !== undefined && itemSpaceID !== null
             && Number(itemSpaceID) !== Number(spaceID)
             && Number(itemSpaceID) !== GLOBAL_SPACE_ID) continue;
@@ -191,7 +191,7 @@ function catalogCompletionOptions(namespace, catalogs, text, insideQuotes, selec
     return [...options.values()].sort((left, right) => left.label.localeCompare(right.label));
 }
 
-// referenceSpaceOptions lists the spaces a secret, config, or asset
+// referenceSpaceOptions lists the spaces a secret, plain value, or asset
 // reference may name: the deployment's own space and the global space.
 function referenceSpaceOptions(catalogs, text, insideQuotes) {
     const refs = catalogArrays(catalogs);
@@ -219,7 +219,7 @@ function referencePathOptions(namespace, catalogs, spaceName, insideQuotes) {
     const spaceID = referenceSpaceID(refs, spaceName);
     if (spaceID === null) return [];
     const collection = namespace === "asset" ? refs.assets
-        : namespace === "secret" ? refs.secretRefs : refs.configRefs;
+        : namespace === "secret" ? refs.secretRefs : refs.plainValueRefs;
     const options = new Map();
     for (const item of collection) {
         if (item?.deleted || Number(item?.spaceId) !== Number(spaceID)) continue;
@@ -240,7 +240,7 @@ function catalogVersionCompletionOptions(namespace, catalogs, spaceName, path) {
     const spaceID = referenceSpaceID(refs, spaceName);
     if (spaceID === null) return [];
     const collection = namespace === "asset" ? refs.assets
-        : namespace === "secret" ? refs.secretRefs : refs.configRefs;
+        : namespace === "secret" ? refs.secretRefs : refs.plainValueRefs;
     const versions = new Map();
     const addVersion = (version, id) => {
         if (version > 0) versions.set(version, {
@@ -270,7 +270,7 @@ function schemaCompletion(catalogs, versionCompletions) {
         const prefixStart = Math.max(0, context.pos - 160);
         const prefix = context.state.sliceDoc(prefixStart, context.pos);
         // Versioned references: type("space", "folder/name"[, version]).
-        const versionReference = /(secret|config|asset)\(\s*"((?:\\.|[^"\\])*)"\s*,\s*"((?:\\.|[^"\\])*)"\s*,\s*([0-9]*)$/.exec(prefix);
+        const versionReference = /(secret|plain_value|asset)\(\s*"((?:\\.|[^"\\])*)"\s*,\s*"((?:\\.|[^"\\])*)"\s*,\s*([0-9]*)$/.exec(prefix);
         if (versionReference) {
             let spaceName;
             let path;
@@ -287,7 +287,7 @@ function schemaCompletion(catalogs, versionCompletions) {
             };
         }
 
-        const pathReference = /(secret|config|asset)\(\s*"((?:\\.|[^"\\])*)"\s*,\s*(?:"([^"\n]*)|([A-Za-z0-9_./-]*))$/.exec(prefix);
+        const pathReference = /(secret|plain_value|asset)\(\s*"((?:\\.|[^"\\])*)"\s*,\s*(?:"([^"\n]*)|([A-Za-z0-9_./-]*))$/.exec(prefix);
         if (pathReference) {
             let spaceName;
             try {
@@ -304,7 +304,7 @@ function schemaCompletion(catalogs, versionCompletions) {
             };
         }
 
-        const referenceSpace = /(secret|config|asset)\(\s*(?:"([^"\n]*)|([A-Za-z0-9_.-]*))$/.exec(prefix);
+        const referenceSpace = /(secret|plain_value|asset)\(\s*(?:"([^"\n]*)|([A-Za-z0-9_.-]*))$/.exec(prefix);
         if (referenceSpace) {
             const partial = referenceSpace[2] ?? referenceSpace[3] ?? "";
             const insideQuotes = referenceSpace[2] !== undefined;
@@ -446,8 +446,8 @@ function referenceDecorations(view) {
     const decorations = [];
     for (const range of view.visibleRanges) {
         const text = view.state.sliceDoc(range.from, range.to);
-        const functionPattern = /\b(?:secret|config|asset|address|deployment|space|node|mount|default_volume|host_path|port_forward|tls_passthrough|https|acme)(?=\s*\()/g;
-        const symbolPattern = /\b(?:secret|config|asset|address|deployment|space|node)\(\s*("(?:\\.|[^"\\])*")/g;
+        const functionPattern = /\b(?:secret|plain_value|asset|address|deployment|space|node|mount|default_volume|host_path|port_forward|tls_passthrough|https|acme)(?=\s*\()/g;
+        const symbolPattern = /\b(?:secret|plain_value|asset|address|deployment|space|node)\(\s*("(?:\\.|[^"\\])*")/g;
         let match;
         while ((match = functionPattern.exec(text))) {
             const from = range.from + match.index;

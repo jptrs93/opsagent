@@ -7,7 +7,7 @@
 //
 //	<space:16> : <deployment:24> : <ordinal:12> : <placement:20> : <run:8>
 //
-// The placement slot identifies one scheduled instance: the placement
+// The placement slot identifies one instance: the placement
 // incarnation that owns a node assignment. Cross-node routing is prefix-based,
 // so the /120 covering a placement's runs is the unit that routes to a node and
 // the run slot never appears in a route. Deriving the slot from the scheduled
@@ -40,7 +40,7 @@ const (
 	DeploymentPrefixBits = SpacePrefixBits + DeploymentBits
 	// InstancePrefixBits covers one (deployment, ordinal) instance: its stable
 	// inbound address and every placement of it. PlacementPrefixBits covers one
-	// scheduled instance's runs. These two are the only routable prefix lengths.
+	// instance's runs. These two are the only routable prefix lengths.
 	InstancePrefixBits  = DeploymentPrefixBits + OrdinalBits
 	PlacementPrefixBits = InstancePrefixBits + PlacementBits
 
@@ -208,32 +208,32 @@ func (p Prefix) InboundAddr(spaceID, deploymentID, ordinal int32) (netip.Addr, e
 }
 
 // OutboundAddr returns the preferred source address for one complete container
-// run. Full scheduled instance ids and run numbers are folded into nonzero
+// run. Full instance ids and run numbers are folded into nonzero
 // address slots; callers retain the full values for status, logs, and container
 // ids.
-func (p Prefix) OutboundAddr(spaceID, deploymentID, ordinal, scheduledInstanceID, runNumber int32) (netip.Addr, error) {
+func (p Prefix) OutboundAddr(spaceID, deploymentID, ordinal, instanceID, runNumber int32) (netip.Addr, error) {
 	if runNumber < 1 {
 		return netip.Addr{}, fmt.Errorf("run number must be positive, got %d", runNumber)
 	}
-	slot, err := placementSlot(deploymentID, scheduledInstanceID)
+	slot, err := placementSlot(deploymentID, instanceID)
 	if err != nil {
 		return netip.Addr{}, err
 	}
 	return p.addr(spaceID, deploymentID, ordinal, slot, (runNumber-1)%MaxRunSlot+1)
 }
 
-// placementSlot folds a scheduled instance id into a nonzero slot, reserving
+// placementSlot folds an instance id into a nonzero slot, reserving
 // zero for the stable inbound address. Two live placements of one instance can
-// only collide after MaxPlacementSlot intervening scheduled instances, which
+// only collide after MaxPlacementSlot intervening instances, which
 // SetupContainerNet rejects rather than silently sharing an address.
-func placementSlot(deploymentID, scheduledInstanceID int32) (int32, error) {
+func placementSlot(deploymentID, instanceID int32) (int32, error) {
 	if deploymentID == 0 {
 		return 0, fmt.Errorf("deployment id must be positive")
 	}
-	if scheduledInstanceID < 1 {
-		return 0, fmt.Errorf("scheduled instance id must be positive, got %d", scheduledInstanceID)
+	if instanceID < 1 {
+		return 0, fmt.Errorf("instance id must be positive, got %d", instanceID)
 	}
-	return (scheduledInstanceID-1)%MaxPlacementSlot + 1, nil
+	return (instanceID-1)%MaxPlacementSlot + 1, nil
 }
 
 // InstanceCIDR covers one (deployment, ordinal) instance: its stable inbound
@@ -250,12 +250,12 @@ func (p Prefix) InstanceCIDR(spaceID, deploymentID, ordinal int32) (netip.Prefix
 	return netip.PrefixFrom(a, InstancePrefixBits), nil
 }
 
-// PlacementCIDR covers every run of one scheduled instance. Cross-node routing
+// PlacementCIDR covers every run of one instance. Cross-node routing
 // points it at that placement's node for the placement's whole life, so reply
 // traffic keeps reaching a draining placement after the instance prefix has
 // been flipped to its replacement.
-func (p Prefix) PlacementCIDR(spaceID, deploymentID, ordinal, scheduledInstanceID int32) (netip.Prefix, error) {
-	slot, err := placementSlot(deploymentID, scheduledInstanceID)
+func (p Prefix) PlacementCIDR(spaceID, deploymentID, ordinal, instanceID int32) (netip.Prefix, error) {
+	slot, err := placementSlot(deploymentID, instanceID)
 	if err != nil {
 		return netip.Prefix{}, err
 	}

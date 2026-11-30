@@ -9,13 +9,11 @@ import (
 )
 
 // SpaceReferences counts the live access rows that name one space by id:
-// grants through a rule selector, an entity ref, or a template binding;
-// templates through a literal selector in one of their rules; and global
-// rules through their selector.
+// grants through a rule selector, an entity ref, or a template binding, and
+// templates through a literal selector in one of their rules.
 type SpaceReferences struct {
-	Grants      int
-	Templates   int
-	GlobalRules int
+	Grants    int
+	Templates int
 }
 
 func CountSpaceReferences(ctx context.Context, q *pq.Queries, spaceID uint64) (SpaceReferences, error) {
@@ -46,19 +44,6 @@ func CountSpaceReferences(ctx context.Context, q *pq.Queries, spaceID uint64) (S
 			return templateSelectorNamesSpace(r.Selector, spaceID)
 		}) {
 			refs.Templates++
-		}
-	}
-	rules, err := q.ListAuthzGlobalRules(ctx)
-	if err != nil {
-		return refs, err
-	}
-	for _, row := range rules {
-		rule, err := pq.AuthzGlobalRuleEntity(row)
-		if err != nil {
-			return refs, err
-		}
-		if selectorNamesSpace(rule.Rule.Selector, spaceID) {
-			refs.GlobalRules++
 		}
 	}
 	return refs, nil

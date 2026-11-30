@@ -210,10 +210,10 @@ test("rollover without a timeout carries an empty readiness signal and a timeout
 const folderCatalogs = {
     ...catalogs,
     spaces: [{id: 1, name: "global"}, {id: 4, name: "prod"}],
-    valueDirectories: [
-        {id: 10, name: "ovh", parentId: 0, spaceId: 1},
-        {id: 11, name: "cloud", parentId: 10, spaceId: 1},
-        {id: 12, name: "certs", parentId: 0, spaceId: 4},
+    vaultDirectories: [
+        {id: 10, key: "ovh", parentId: 0, spaceId: 1},
+        {id: 11, key: "cloud", parentId: 10, spaceId: 1},
+        {id: 12, key: "certs", parentId: 0, spaceId: 4},
     ],
     assetDirectories: [{id: 20, key: "geo", parentId: 0, spaceId: 1}],
     secretRefs: [
@@ -223,7 +223,7 @@ const folderCatalogs = {
         {id: 33, stableId: 103, name: "web-cert", version: 1, spaceId: 4, directoryId: 12},
         {id: 34, stableId: 104, name: "other", version: 1, spaceId: 5, directoryId: 0},
     ],
-    configRefs: [{id: 40, stableId: 105, name: "access_key_id", version: 3, spaceId: 1, directoryId: 10}],
+    plainValueRefs: [{id: 40, stableId: 105, name: "access_key_id", version: 3, spaceId: 1, directoryId: 10}],
     assets: [{id: 50, key: "db", spaceId: 1, directoryId: 20, contentVersions: [{id: 51, version: 1}, {id: 52, version: 2}]}],
 };
 
@@ -237,7 +237,7 @@ function prodDocument(runtime, ingress = []) {
 test("references carry the space, the folder path, and a positional version", () => {
     const doc = prodDocument({
         envVars: {
-            KEY: {value: {config: {config: {configId: 105, version: 3}}}},
+            KEY: {value: {plainValue: {plainValue: {plainValueId: 105, version: 3}}}},
             SECRET: {value: {secret: {secret: {secretId: 101, version: 2}}}},
             ROOT_SECRET: {value: {secret: {secret: {secretId: 102, version: 1}}}},
             DB: {value: {asset: {key: "db", asset: {assetId: 50, version: 1}}}},
@@ -246,7 +246,7 @@ test("references carry the space, the folder path, and a positional version", ()
         assetMounts: [{asset: {assetId: 50, version: 2}, containerPath: "/geo", permission: 2}],
     }, [{hostname: "web.example.test", config: {value: {https: {containerPort: 80, backendProtocol: 2, certSource: {value: {secret: {secret: {secretId: 103, version: 1}}}}}}}}]);
     const text = deploymentDocumentToHcl(doc, folderCatalogs, {pinVersions: true});
-    assert.match(text, /"KEY" = config\("global", "ovh\/access_key_id", 3\)/);
+    assert.match(text, /"KEY" = plain_value\("global", "ovh\/access_key_id", 3\)/);
     assert.match(text, /"SECRET" = secret\("global", "ovh\/cloud\/user1\.secret", 2\)/);
     assert.match(text, /"ROOT_SECRET" = secret\("global", "user1\.secret", 1\)/);
     assert.match(text, /"DB" = asset\("global", "geo\/db", 1\)/);
@@ -285,6 +285,20 @@ test("rejects the old options form, foreign spaces, unknown paths, and bad versi
         assert.equal(parsed, null, value);
         assert.ok(diagnostics.some(item => expected.test(item.message)), `${value}: ${diagnostics.map(item => item.message).join("\n")}`);
     }
+});
+
+test("points the previous config function at plain_value", () => {
+    const base = deploymentDocumentToHcl(prodDocument({}), folderCatalogs);
+    const withEnv = value => base.replace(/\n {2}container \{\n/, `\n  container {\n    env_vars = {\n      "X" = ${value}\n    }\n`);
+    const renamed = parseDeploymentHcl(withEnv('plain_value("global", "ovh/access_key_id", 3)'), folderCatalogs);
+    assert.deepEqual(renamed.diagnostics, []);
+    assert.deepEqual(containerOf(renamed.document).runtime.envVars.X, {value: {plainValue: {plainValue: {plainValueId: 105, version: 3}}}});
+
+    const old = parseDeploymentHcl(withEnv('config("global", "ovh/access_key_id", 3)'), folderCatalogs);
+    assert.equal(old.document, null);
+    const messages = old.diagnostics.map(item => item.message);
+    assert.equal(messages.filter(message => message.includes('plain_value("space", "folder/name"[, version])') && message.includes("previous name")).length, 1, messages.join("\n"));
+    assert.ok(!messages.some(message => /Environment values must be/.test(message)), messages.join("\n"));
 });
 
 test("container images carry their version as the reference tag or digest", () => {

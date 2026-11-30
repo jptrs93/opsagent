@@ -116,7 +116,7 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	webUIHandler.Chunks = primaryRuntime.chunks
 	webUIHandler.Cluster = clusterHandler
 	webUIHandler.IngressDiagnostics = projection
-	webUIHandler.LogManager = logmanager.StartManager(ctx, primaryRuntime.store, func(state apigen.ScheduledInstanceState) bool {
+	webUIHandler.LogManager = logmanager.StartManager(ctx, primaryRuntime.store, func(state apigen.InstanceState) bool {
 		return state.Instance.NodeID == primaryNode.ID
 	})
 	go (&chunkarchive.Archiver{

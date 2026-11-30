@@ -892,7 +892,7 @@ textarea::-webkit-scrollbar-thumb:hover {
     background: var(--color-gray-500);
 }
 
-/* Secrets/configs explorer: column and inspector resize grips. The visible
+/* Secrets/plain values explorer: column and inspector resize grips. The visible
    line is an ::after so the hit target can be wider than 1px. */
 .colgrip {
     position: absolute;

@@ -8,19 +8,19 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-message Config {
+message PlainValue {
   uint64 id = 1 [(cp.js_type) = "number"];
-  ConfigFs fs = 2 [(cp.go_value) = true];
+  PlainValueFs fs = 2 [(cp.go_value) = true];
   uint64 space_id = 3 [(cp.js_type) = "number"];
   string value = 4;
 }
 
-message ConfigFs {
+message PlainValueFs {
   string key = 1 [(buf.validate.field).string = {min_len: 1, max_len: 255}];
   optional uint64 directory_id = 2 [(cp.js_type) = "number"]; // absent = the space root
 }
 
-message ValueDirectory {
+message VaultDirectory {
   uint64 id = 1 [(cp.js_type) = "number"];
   uint64 space_id = 2 [(cp.js_type) = "number"];
   string key = 3 [(buf.validate.field).string = {min_len: 1, max_len: 255}];

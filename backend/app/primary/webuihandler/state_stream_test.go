@@ -12,6 +12,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/backup"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
@@ -232,7 +233,7 @@ func TestGrantResetTargetsAffectedUserAndDebounces(t *testing.T) {
 		t.Fatalf("user A did not get a fresh snapshot: %+v", msg)
 	}
 	// A visible marker proves B's stream has processed the grant transactions.
-	created, err := values.CreateConfig(h.Store, "marker", 1, 0, 1, "ready")
+	created, err := values.CreatePlainValue(h.Store, "marker", 1, 0, 1, "ready")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +242,7 @@ func TestGrantResetTargetsAffectedUserAndDebounces(t *testing.T) {
 		if msg.Snapshot.Present {
 			t.Fatal("grant for A reset B")
 		}
-		if configs := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_CONFIG); len(configs) > 0 && configs[0].EntityID() == created.ConfigID {
+		if plainValues := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) > 0 && plainValues[0].EntityID() == created.PlainValueID {
 			break
 		}
 	}
@@ -287,11 +288,11 @@ func TestSubscriberOverflowEndsStreamAndReconnectBootstraps(t *testing.T) {
 
 func TestHiddenTransactionIsNotSent(t *testing.T) {
 	h, hidden := newEnforcementTestHandler(t)
-	event, err := values.CreateConfig(h.Store, "hidden", hidden.ID, 0, 1, "private")
+	event, err := values.CreatePlainValue(h.Store, "hidden", hidden.ID, 0, 1, "private")
 	if err != nil {
 		t.Fatal(err)
 	}
-	update := pq.NewUpdate(pq.ConfigMutation(pq.EventMeta{GlobalSeq: event.Seq, EventTime: event.EventTime, Author: event.Author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}, event.ConfigID, event.Value))
+	update := pq.NewUpdate(pq.PlainValueMutation(pq.EventMeta{GlobalSeq: event.Seq, EventTime: event.EventTime, Author: event.Author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}, event.PlainValueID, event.Value))
 	if got := h.visibleUpdate(enforceCtx(3, false), update); got != nil {
 		t.Fatalf("hidden transaction was sent: %+v", got)
 	}
@@ -319,7 +320,7 @@ func TestPolicyScopeChangeResetsOnlyAffectedVisibility(t *testing.T) {
 
 func TestGrantDeletePublishesTombstoneAndResetsOnlyAffectedUser(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	hidden, err := values.CreateConfig(h.Store, "staging-only", staging.ID, 0, 1, "value")
+	hidden, err := values.CreatePlainValue(h.Store, "staging-only", staging.ID, 0, 1, "value")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,11 +332,11 @@ func TestGrantDeletePublishesTombstoneAndResetsOnlyAffectedUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if configs := foldMsg(initial, apigen.CoreEntityType_CORE_ENTITY_CONFIG); len(configs) != 1 || configs[hidden.ConfigID] == nil {
+	if plainValues := foldMsg(initial, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) != 1 || plainValues[hidden.PlainValueID] == nil {
 		t.Fatal("grant did not reveal the staging config")
 	}
 	admin, affected, other := startTestEventStream(t, h, 1), startTestEventStream(t, h, 2), startTestEventStream(t, h, 3)
-	if err := h.Authz.DeleteGrant(2, grant.ID, 0); err != nil {
+	if err := h.Authz.DeleteGrant(grant.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	msg := recvMsg(t, admin)
@@ -347,15 +348,15 @@ func TestGrantDeletePublishesTombstoneAndResetsOnlyAffectedUser(t *testing.T) {
 		t.Fatalf("invalid grant tombstone: %+v", grants[0])
 	}
 	msg = recvMsg(t, affected)
-	if !msg.Snapshot.Present || len(foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_CONFIG)) != 0 {
+	if !msg.Snapshot.Present || len(foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)) != 0 {
 		t.Fatal("revocation did not reset and remove the formerly visible config")
 	}
 	for id, e := range foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT) {
-		if id == grant.ID || e.Value.AuthzGrant.UserID != 2 {
+		if id == grant.ID || !authz.GrantSelects(e.Value.AuthzGrant, 2) {
 			t.Fatal("reset retained the revoked grant or exposed another user's grant")
 		}
 	}
-	marker, err := values.CreateConfig(h.Store, "marker", 1, 0, 1, "ready")
+	marker, err := values.CreatePlainValue(h.Store, "marker", 1, 0, 1, "ready")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +365,7 @@ func TestGrantDeletePublishesTombstoneAndResetsOnlyAffectedUser(t *testing.T) {
 		if msg.Snapshot.Present || len(mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)) != 0 {
 			t.Fatal("grant revocation reset another user or exposed the grant")
 		}
-		if configs := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_CONFIG); len(configs) > 0 && configs[0].EntityID() == marker.ConfigID {
+		if plainValues := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) > 0 && plainValues[0].EntityID() == marker.PlainValueID {
 			break
 		}
 	}
@@ -399,4 +400,92 @@ func writeNetworkPolicyForTest(t *testing.T, s *state.Service, id uint64, policy
 		t.Fatal(err)
 	}
 	return event
+}
+
+func TestGrantSelectorDecidesWhoIsResetAndWhoSeesTheGrant(t *testing.T) {
+	h, staging := newEnforcementTestHandler(t)
+	sel := anySelector()
+	sel.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW)
+	sel.Spaces = exactSpaces(staging.ID)
+	admin, two, three := startTestEventStream(t, h, 1), startTestEventStream(t, h, 2), startTestEventStream(t, h, 3)
+	quiet := func(name string) {
+		t.Helper()
+		marker, err := values.CreatePlainValue(h.Store, name, 1, 0, 1, "ready")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for {
+			msg := recvMsg(t, three)
+			if msg.Snapshot.Present || len(mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)) != 0 {
+				t.Fatalf("%s: a grant that does not select user 3 reached it", name)
+			}
+			if plainValues := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) > 0 && plainValues[0].EntityID() == marker.PlainValueID {
+				return
+			}
+		}
+	}
+	delta := func(step string, kind apigen.AuthzVerb, id uint64) {
+		t.Helper()
+		for {
+			msg := recvMsg(t, admin)
+			grants := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
+			if msg.Snapshot.Present {
+				t.Fatalf("%s: an access manager the grant does not select was reset", step)
+			}
+			if len(grants) == 0 {
+				continue
+			}
+			if grants[0].Kind() != kind || grants[0].EntityID() != id {
+				t.Fatalf("%s: access manager received %+v", step, grants[0])
+			}
+			return
+		}
+	}
+	reset := func(step string, stream <-chan *apigen.EventStreamMsg, id uint64, held bool) {
+		t.Helper()
+		for {
+			msg := recvMsg(t, stream)
+			if !msg.Snapshot.Present {
+				if len(mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)) != 0 {
+					t.Fatalf("%s: a selected user received a grant delta in place of a snapshot", step)
+				}
+				continue
+			}
+			if got := foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)[id] != nil; got != held {
+				t.Fatalf("%s: snapshot holds the grant = %v, want %v", step, got, held)
+			}
+			return
+		}
+	}
+
+	grant, err := h.Authz.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("staging_view"), Users: authz.AllUsersExcluding(1, 3), Grant: ruleSource(allowRule(sel))}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delta("create", apigen.AuthzVerb_AUTHZ_VERB_CREATE, grant.ID)
+	reset("create", two, grant.ID, true)
+	quiet("after-create")
+
+	grant.Users = authz.AllUsersExcluding(1)
+	if _, err := h.Authz.UpdateGrant(grant.ID, 0, grant, 1); err != nil {
+		t.Fatal(err)
+	}
+	delta("widen", apigen.AuthzVerb_AUTHZ_VERB_UPDATE, grant.ID)
+	reset("widen", two, grant.ID, true)
+	reset("widen", three, grant.ID, true)
+
+	grant.Users = authz.ExactUsers(2)
+	if _, err := h.Authz.UpdateGrant(grant.ID, 0, grant, 1); err != nil {
+		t.Fatal(err)
+	}
+	delta("narrow", apigen.AuthzVerb_AUTHZ_VERB_UPDATE, grant.ID)
+	reset("narrow", two, grant.ID, true)
+	reset("narrow", three, grant.ID, false)
+
+	if err := h.Authz.DeleteGrant(grant.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	delta("delete", apigen.AuthzVerb_AUTHZ_VERB_DELETE, grant.ID)
+	reset("delete", two, grant.ID, false)
+	quiet("after-delete")
 }

@@ -17,14 +17,14 @@ import (
 )
 
 type Query struct {
-	From                time.Time
-	To                  time.Time
-	DeploymentID        int32
-	ScheduledInstanceID int32
+	From         time.Time
+	To           time.Time
+	DeploymentID int32
+	InstanceID   int32
 }
 
 func (q Query) matches(s *apigen.MetricsSample) bool {
-	if q.ScheduledInstanceID != 0 && s.ScheduledInstanceID != q.ScheduledInstanceID {
+	if q.InstanceID != 0 && s.InstanceID != q.InstanceID {
 		return false
 	}
 	return q.matchesHeader(s.Time, s.DeploymentID)

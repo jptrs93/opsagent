@@ -35,7 +35,7 @@ type DeploymentOperator struct {
 	ImageReady        func(context.Context, string) error
 }
 
-func preparerReady(status *apigen.ScheduledInstanceStatus, seqNo uint32) bool {
+func preparerReady(status *apigen.InstanceStatus, seqNo uint32) bool {
 	return status != nil &&
 		status.Preparer.Present &&
 		status.Preparer.Value.DeploymentSpecVersion == seqNo &&
@@ -51,7 +51,7 @@ func configName(cfg *apigen.DeploymentRecord) string {
 
 // operatorCtx is the log context every operator-owned goroutine works under:
 // the component tag plus the instance/deployment identity keys, so all logs
-// for one scheduled instance are filterable without repeating attrs per call.
+// for one instance are filterable without repeating attrs per call.
 func operatorCtx(instanceID uint64, cfg *apigen.DeploymentRecord) context.Context {
 	ctx := logu.AddTag(context.Background(), "DeploymentOperator")
 	ctx = logu.AddKV(ctx, "scheduled_instance", instanceID)
@@ -59,20 +59,20 @@ func operatorCtx(instanceID uint64, cfg *apigen.DeploymentRecord) context.Contex
 	return logu.AddKV(ctx, "name", configName(cfg))
 }
 
-func (op DeploymentOperator) RunAll(predicate storage.ScheduledInstancePredicate) {
+func (op DeploymentOperator) RunAll(predicate storage.InstancePredicate) {
 	deps, ch, unsubscribe := op.Store.MustFetchScheduledSnapshotAndSubscribe(predicate)
-	subs := &pubsubu.PubSub[[]apigen.ScheduledInstanceState]{}
+	subs := &pubsubu.PubSub[[]apigen.InstanceState]{}
 
 	rootCtx := logu.AddTag(context.Background(), "DeploymentOperator")
-	slog.InfoContext(rootCtx, fmt.Sprintf("RunAll: snapshot loaded with %d scheduled instances", len(deps)))
+	slog.InfoContext(rootCtx, fmt.Sprintf("RunAll: snapshot loaded with %d instances", len(deps)))
 
 	running := map[uint64]struct{}{}
 	// Subscribe before launching the operator goroutine so TERMINATE/FINALIZED
 	// updates cannot be forwarded before the operator is listening.
-	start := func(dep apigen.ScheduledInstanceState) {
+	start := func(dep apigen.InstanceState) {
 		instanceID := dep.Instance.ID
 		running[instanceID] = struct{}{}
-		sub := subs.Subscribe(func(_, dws []apigen.ScheduledInstanceState) bool {
+		sub := subs.Subscribe(func(_, dws []apigen.InstanceState) bool {
 			return len(dws) == 1 && dws[0].Instance.ID == instanceID
 		})
 		state := dep
@@ -95,19 +95,19 @@ func (op DeploymentOperator) RunAll(predicate storage.ScheduledInstancePredicate
 			for _, v := range batch {
 				if _, ok := running[v.Instance.ID]; !ok {
 					slog.InfoContext(operatorCtx(v.Instance.ID, &v.Config), fmt.Sprintf(
-						"RunAll: launching operator for new scheduled instance seqNo=%d", v.Config.Meta.SpecVersion))
+						"RunAll: launching operator for new instance seqNo=%d", v.Config.Meta.SpecVersion))
 					start(v)
 					continue
 				}
-				subs.Notify([]apigen.ScheduledInstanceState{v})
+				subs.Notify([]apigen.InstanceState{v})
 			}
 		}
 	}()
 }
 
 func (op DeploymentOperator) Run(
-	sub *pubsubu.Sub[[]apigen.ScheduledInstanceState],
-	initial *apigen.ScheduledInstanceState) {
+	sub *pubsubu.Sub[[]apigen.InstanceState],
+	initial *apigen.InstanceState) {
 	updates, unsubscribe := sub.Ch, sub.Unsubscribe
 	defer func() { unsubscribe() }()
 	currentState := *initial
@@ -118,7 +118,7 @@ func (op DeploymentOperator) Run(
 	status := initial.Status.Value
 	target := initial.Instance.State
 	ctx := operatorCtx(instanceID, &config)
-	slog.InfoContext(ctx, "scheduled instance operator started")
+	slog.InfoContext(ctx, "instance operator started")
 
 	var currentPreparer *prepare.Handle
 	var currentRunner runner.Runner
@@ -150,14 +150,14 @@ func (op DeploymentOperator) Run(
 	}
 	// A reattached placement that is already serving keeps its address across an
 	// agent restart; one that is standing by or draining must not take it.
-	if target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+	if target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 		if err := currentRunner.Serve(); err != nil {
 			slog.WarnContext(ctx, "Run: claiming the instance address on startup failed", "err", err)
 		}
 	}
 	artifactRepairPending := false
 	artifactRepairStarted := false
-	reconcile := func(update apigen.ScheduledInstanceState) bool {
+	reconcile := func(update apigen.InstanceState) bool {
 		currentState = update
 		config = update.Config
 		status = update.Status.Value
@@ -166,15 +166,15 @@ func (op DeploymentOperator) Run(
 			artifactRepairStarted = true
 		}
 		switch {
-		case target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED:
-			slog.InfoContext(ctx, "Run: scheduled instance finalized, shutting down")
+		case target == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED:
+			slog.InfoContext(ctx, "Run: instance finalized, shutting down")
 			currentPreparer.Cancel()
 			if candidate != nil {
 				candidate.Stop()
 			}
 			currentRunner.Stop()
 			return false
-		case target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE:
+		case target == apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE:
 			slog.InfoContext(ctx, "Run: target terminate, stopping runner")
 			if candidate != nil {
 				candidate.Stop()
@@ -215,7 +215,7 @@ func (op DeploymentOperator) Run(
 		// readiness, so that only one node ever holds the route. Serve is
 		// idempotent, so running it on every serving update also repairs a claim
 		// that failed earlier without needing to track that it did.
-		if target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+		if target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 			if err := currentRunner.Serve(); err != nil {
 				slog.WarnContext(ctx, "Run: claiming the instance address failed", "err", err)
 			}
@@ -266,7 +266,7 @@ func (op DeploymentOperator) Run(
 			// The claim is made only for a serving placement; a standby's
 			// candidate still becomes the current runner and claims later via
 			// Serve when the scheduler flips the target to RUN_SERVING.
-			serving := target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
+			serving := target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
 			slog.InfoContext(ctx, fmt.Sprintf("Run: rollover candidate ready, promoting candidate specVersion=%d serving=%v", result.version, serving))
 			if err := candidate.Promote(serving); err != nil {
 				slog.WarnContext(ctx, fmt.Sprintf("Run: rollover candidate promotion failed specVersion=%d", result.version), "err", err)
@@ -285,11 +285,11 @@ func (op DeploymentOperator) Run(
 			if !ok {
 				slog.ErrorContext(ctx, "operator subscription overflowed; resubscribing and reconciling current state")
 				unsubscribe()
-				batch, updates, unsubscribe = op.Store.MustFetchScheduledSnapshotAndSubscribe(func(s apigen.ScheduledInstanceState) bool { return s.Instance.ID == instanceID })
+				batch, updates, unsubscribe = op.Store.MustFetchScheduledSnapshotAndSubscribe(func(s apigen.InstanceState) bool { return s.Instance.ID == instanceID })
 				if len(batch) == 0 {
 					finalized := currentState
-					finalized.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED
-					batch = []apigen.ScheduledInstanceState{finalized}
+					finalized.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
+					batch = []apigen.InstanceState{finalized}
 				}
 			}
 			for _, update := range batch {
@@ -422,7 +422,7 @@ func (op DeploymentOperator) reAttachPreparer(instanceID uint64, dep *apigen.Dep
 		slog.InfoContext(ctx, fmt.Sprintf("reAttachPreparer: current opendeploy build already installed specVersion=%d workloadVersion=%s", dep.Meta.SpecVersion, dep.WorkloadVersion()))
 		return prepare.Finished(dep.Meta.SpecVersion)
 	}
-	// Empty/mismatched preparer status means this scheduled instance has not
+	// Empty/mismatched preparer status means this instance has not
 	// completed prepare yet. Always prepare — including OpenDeploy
 	// self-upgrades — so a new instance cannot ack RUNNING without install.
 	return op.startPreparer(instanceID, dep)
@@ -444,11 +444,11 @@ var newRuntimeInputsBackoff = func() *timeu.Backoff {
 // and then FAILED, a state nothing retries out of, so a secondary that restarted
 // while the primary was down stayed failed until someone edited the config. That
 // is the ordinary shape of a rollout: the operator starts before the primary
-// connection is established, so every instance holding a secret or config ref
+// connection is established, so every instance holding a secret or plain value ref
 // fetches against a primary that may not be listening yet.
 //
 // The retry is load-bearing rather than cosmetic. Nothing else refills the
-// in-memory secret and config cache — EnsureReady is the only writer, and the
+// in-memory secret and plain value cache — EnsureReady is the only writer, and the
 // container runner resolves env references from it on every respawn — so an
 // instance that crashed after a failed fetch would otherwise loop on
 // unresolvable references indefinitely.
@@ -511,7 +511,7 @@ type rolloverCandidateResult struct {
 // publishes STARTING, and a crashed placement that is still standing by has
 // not been promoted, so it never reported ready either. A crashed placement
 // that is serving has nothing to wait behind and restarts as an ordinary runner.
-func awaitingReadiness(config *apigen.DeploymentRecord, target apigen.ScheduledInstanceTarget, prev apigen.Maybe[apigen.RunnerStatus]) bool {
+func awaitingReadiness(config *apigen.DeploymentRecord, target apigen.InstanceTarget, prev apigen.Maybe[apigen.RunnerStatus]) bool {
 	if internaldeploy.IsSelfConfig(config) || config.EffectiveUpgradeStrategy() != apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_ROLLOVER {
 		return false
 	}
@@ -522,7 +522,7 @@ func awaitingReadiness(config *apigen.DeploymentRecord, target apigen.ScheduledI
 	case apigen.RunningStatus_RUNNING_STATUS_STARTING:
 		return true
 	case apigen.RunningStatus_RUNNING_STATUS_CRASHED:
-		return target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY
+		return target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 	default:
 		return false
 	}
@@ -543,16 +543,16 @@ func containerUpgradeStrategy(config *apigen.DeploymentRecord) apigen.ContainerU
 	return config.EffectiveUpgradeStrategy()
 }
 
-func writeTerminalStopped(store storage.OperatorStore, instanceID uint64, dep *apigen.DeploymentRecord, status *apigen.ScheduledInstanceStatus) {
+func writeTerminalStopped(store storage.OperatorStore, instanceID uint64, dep *apigen.DeploymentRecord, status *apigen.InstanceStatus) {
 	if status != nil && status.Runner.Present && status.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_STOPPED {
 		return
 	}
-	store.MustWriteScheduledInstanceStatus(instanceID, func(s *apigen.ScheduledInstanceStatus) bool {
+	store.MustWriteInstanceStatus(instanceID, func(s *apigen.InstanceStatus) bool {
 		if s.Runner.Present && s.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_STOPPED {
 			return false
 		}
 		s.BumpUpdatedAt()
-		s.ScheduledInstanceID = instanceID
+		s.InstanceID = instanceID
 		runnerStatus := s.Runner
 		if !runnerStatus.Present && status != nil {
 			runnerStatus = status.Runner

@@ -2,7 +2,7 @@ import van from "vanjs-core";
 import {spinnerButton} from "./spinnerbutton.js";
 import {inlineEditableInput} from "./inlineEditableInput.js";
 import {explainable, explainerWidth, renderExplainer} from "./ruleExplainer.js";
-import {describeGrant} from "../lib/authz.js";
+import {describeGrant, grantsHeldBy} from "../lib/authz.js";
 import {grantSubject} from "../lib/authzExplain.js";
 import {formatDate} from "../lib/date.js";
 import {browserSupportsPasskeys} from "../util/webauthn.js";
@@ -190,10 +190,10 @@ export function accountPanel({self, users, grants, templates, spaces, spaceNames
         heading("Your access", "hover a grant to see exactly what it allows"),
         block(row("Grants",
             () => {
-                const own = (grants() || []).filter((g) => Number(g.userId) === Number(me().id));
+                const own = grantsHeldBy(grants(), me().id);
                 return own.length
                     ? div({class: "flex flex-wrap items-center gap-1.5"}, ...own.map(accessChip))
-                    : p({class: "text-sm text-gray-400"}, "None. You can only do what the global rules allow everyone.");
+                    : p({class: "text-sm text-gray-400"}, "None.");
             },
             hint("Only someone who manages access can change these."))));
 

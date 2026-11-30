@@ -41,7 +41,7 @@ enum PreparationStatus {
   PREPARATION_STATUS_PULLING = 5;
 }
 
-// InputsStatus is stage 1: resolving the assets, secrets, and configs the
+// InputsStatus is stage 1: resolving the assets, secrets, and plain values the
 // workload needs at spawn.
 enum InputsStatus {
   INPUTS_STATUS_UNSPECIFIED = 0;
@@ -61,25 +61,25 @@ enum ImageStatus {
   IMAGE_STATUS_FAILED = 5;
 }
 
-// ScheduledInstanceTarget is the primary-controlled desired state of one
+// InstanceTarget is the primary-controlled desired state of one
 // placement. The three RUN_* states are identical to the node: all three mean
 // run this placement. They differ only in what the network state derives from
 // them. Exactly one placement per (deployment, ordinal) is RUN_SERVING.
-enum ScheduledInstanceTarget {
-  SCHEDULED_INSTANCE_TARGET_RUN_SERVING = 0;
-  SCHEDULED_INSTANCE_TARGET_TERMINATE = 1;
-  SCHEDULED_INSTANCE_TARGET_FINALIZED = 2;
-  SCHEDULED_INSTANCE_TARGET_RUN_STANDBY = 3;
-  SCHEDULED_INSTANCE_TARGET_RUN_DRAINING = 4;
+enum InstanceTarget {
+  INSTANCE_TARGET_RUN_SERVING = 0;
+  INSTANCE_TARGET_TERMINATE = 1;
+  INSTANCE_TARGET_FINALIZED = 2;
+  INSTANCE_TARGET_RUN_STANDBY = 3;
+  INSTANCE_TARGET_RUN_DRAINING = 4;
 }
 
-// ScheduledInstance is one placement of a deployment ordinal on a node,
+// Instance is one placement of a deployment ordinal on a node,
 // pinned to one deployment version.
-message ScheduledInstance {
+message Instance {
   uint64 id = 1 [(cp.js_type) = "number"];
   uint64 node_id = 2 [(cp.js_type) = "number"];
   uint32 instance_ordinal = 3;
-  ScheduledInstanceTarget state = 4 [(buf.validate.field).enum.defined_only = true];
+  InstanceTarget state = 4 [(buf.validate.field).enum.defined_only = true];
   uint64 space_id = 5 [(cp.js_type) = "number"];
   DeploymentRef deployment = 6 [(cp.go_value) = true];
 }
@@ -89,11 +89,11 @@ message DeploymentRef {
   uint32 version = 2 [(buf.validate.field).uint32.gte = 1];
 }
 
-// ScheduledInstanceStatus is the newest observation of one placement.
+// InstanceStatus is the newest observation of one placement.
 // updated_at is an HLC assigned by the owning node: max(now, prev + 1ns).
 // A half that nothing has reported yet is absent.
-message ScheduledInstanceStatus {
-  uint64 scheduled_instance_id = 1 [(cp.js_type) = "number"];
+message InstanceStatus {
+  uint64 instance_id = 1 [(cp.js_type) = "number"];
   google.protobuf.Timestamp updated_at = 2 [(buf.validate.field).required = true];
   PreparerStatus preparer = 3;
   RunnerStatus runner = 4;

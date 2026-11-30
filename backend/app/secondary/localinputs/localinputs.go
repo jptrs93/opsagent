@@ -1,5 +1,5 @@
 // Package localinputs persists a secondary's runtime input values (secret and
-// config plaintexts fetched from the primary) encrypted under this node's own
+// plain value plaintexts fetched from the primary) encrypted under this node's own
 // machine key.
 //
 // Why it exists: without it, RuntimeInputs holds those values in process memory
@@ -82,14 +82,14 @@ func Open(ctx context.Context, db DB, provider machinekey.Provider) (*Store, err
 	return &Store{ctx: ctx, db: db, key: key}, nil
 }
 
-// LoadRuntimeInputs returns every locally stored secret and config value.
+// LoadRuntimeInputs returns every locally stored secret and plain value.
 //
 // A row that will not open is dropped rather than failing the load: it means the
 // machine key changed, and the value is refetchable. Failing here instead would
 // wedge secondary startup on recoverable local damage.
-func (s *Store) LoadRuntimeInputs() (secrets, configs map[apigen.ValueRef]string, err error) {
+func (s *Store) LoadRuntimeInputs() (secrets, plainValues map[apigen.ValueRef]string, err error) {
 	secrets = map[apigen.ValueRef]string{}
-	configs = map[apigen.ValueRef]string{}
+	plainValues = map[apigen.ValueRef]string{}
 	dropped := 0
 	for _, row := range s.db.ListLocalRuntimeInputs() {
 		if row.Kind == state.LocalRuntimeInputKindIssuedTLS {
@@ -105,8 +105,8 @@ func (s *Store) LoadRuntimeInputs() (secrets, configs map[apigen.ValueRef]string
 		switch row.Kind {
 		case state.LocalRuntimeInputKindSecret:
 			secrets[ref] = string(plaintext)
-		case state.LocalRuntimeInputKindConfig:
-			configs[ref] = string(plaintext)
+		case state.LocalRuntimeInputKindPlainValue:
+			plainValues[ref] = string(plaintext)
 		default:
 			s.db.DeleteLocalRuntimeInput(row.Kind, row.RefID, row.RefVersion)
 			dropped++
@@ -115,14 +115,14 @@ func (s *Store) LoadRuntimeInputs() (secrets, configs map[apigen.ValueRef]string
 	if dropped > 0 {
 		slog.WarnContext(s.ctx, fmt.Sprintf("localinputs: dropped %d undecryptable local runtime inputs; they will be refetched from the primary", dropped))
 	}
-	return secrets, configs, nil
+	return secrets, plainValues, nil
 }
 
-func (s *Store) StoreRuntimeInputs(secrets, configs map[apigen.ValueRef]string) error {
+func (s *Store) StoreRuntimeInputs(secrets, plainValues map[apigen.ValueRef]string) error {
 	if err := s.storeKind(state.LocalRuntimeInputKindSecret, secrets); err != nil {
 		return err
 	}
-	return s.storeKind(state.LocalRuntimeInputKindConfig, configs)
+	return s.storeKind(state.LocalRuntimeInputKindPlainValue, plainValues)
 }
 
 func (s *Store) storeKind(kind int64, values map[apigen.ValueRef]string) error {
@@ -146,15 +146,15 @@ func (s *Store) storeKind(kind int64, values map[apigen.ValueRef]string) error {
 
 // RetainRuntimeInputs deletes every stored value whose ref is absent from the
 // given keep sets, and reports how many rows it removed.
-func (s *Store) RetainRuntimeInputs(secrets, configs map[apigen.ValueRef]struct{}) (int, error) {
+func (s *Store) RetainRuntimeInputs(secrets, plainValues map[apigen.ValueRef]struct{}) (int, error) {
 	removed := 0
 	for _, row := range s.db.ListLocalRuntimeInputs() {
 		keep := false
 		switch row.Kind {
 		case state.LocalRuntimeInputKindSecret:
 			_, keep = secrets[rowRef(row)]
-		case state.LocalRuntimeInputKindConfig:
-			_, keep = configs[rowRef(row)]
+		case state.LocalRuntimeInputKindPlainValue:
+			_, keep = plainValues[rowRef(row)]
 		case state.LocalRuntimeInputKindIssuedTLS:
 			continue
 		}

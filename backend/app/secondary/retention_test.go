@@ -73,10 +73,10 @@ func referencingConfig(version uint32) apigen.DeploymentRecord {
 	}
 }
 
-func writeInstance(t *testing.T, store *state.Service, instanceID uint64, cfg apigen.DeploymentRecord, target apigen.ScheduledInstanceTarget, preparerVersion, runnerVersion uint32) {
+func writeInstance(t *testing.T, store *state.Service, instanceID uint64, cfg apigen.DeploymentRecord, target apigen.InstanceTarget, preparerVersion, runnerVersion uint32) {
 	t.Helper()
-	store.MustApplyAssignments([]apigen.ScheduledInstanceState{{
-		Instance: apigen.ScheduledInstance{
+	store.MustApplyAssignments([]apigen.InstanceState{{
+		Instance: apigen.Instance{
 			ID:         instanceID,
 			NodeID:     23,
 			Deployment: apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Meta.Version},
@@ -84,7 +84,7 @@ func writeInstance(t *testing.T, store *state.Service, instanceID uint64, cfg ap
 		},
 		Config: cfg,
 	}}, nil, nil, nil)
-	store.MustWriteScheduledInstanceStatus(instanceID, func(s *apigen.ScheduledInstanceStatus) bool {
+	store.MustWriteInstanceStatus(instanceID, func(s *apigen.InstanceStatus) bool {
 		s.BumpUpdatedAt()
 		s.Preparer = apigen.Some(apigen.PreparerStatus{DeploymentSpecVersion: preparerVersion, Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)})
 		s.Runner = apigen.Some(apigen.RunnerStatus{DeploymentSpecVersion: runnerVersion, Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
@@ -95,7 +95,7 @@ func writeInstance(t *testing.T, store *state.Service, instanceID uint64, cfg ap
 func TestSweepDropsOnlyUnreferencedInputsAndAssets(t *testing.T) {
 	store, inputs := retentionTestStore(t)
 	assetDir := withRetentionAssetDir(t, "4@1", "9@1")
-	writeInstance(t, store, 11, referencingConfig(3), apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, 3, 3)
+	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, 3, 3)
 
 	sweepRuntimeInputs(context.Background(), store, inputs, nil, nil)
 
@@ -105,7 +105,7 @@ func TestSweepDropsOnlyUnreferencedInputsAndAssets(t *testing.T) {
 	if _, ok := inputs.ResolveSecret(vr(2)); ok {
 		t.Fatal("unreferenced secret 2 survived")
 	}
-	if _, ok := inputs.ResolveConfig(vr(3)); ok {
+	if _, ok := inputs.ResolvePlainValue(vr(3)); ok {
 		t.Fatal("unreferenced config 3 survived")
 	}
 	if _, err := os.Stat(filepath.Join(assetDir, "4@1")); err != nil {
@@ -124,12 +124,12 @@ func TestSweepDropsOnlyUnreferencedInputsAndAssets(t *testing.T) {
 func TestSweepSkipsEntirelyWhileAnyInstanceIsMidRollout(t *testing.T) {
 	store, inputs := retentionTestStore(t)
 	assetDir := withRetentionAssetDir(t, "4@1", "9@1")
-	writeInstance(t, store, 11, referencingConfig(3), apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, 3, 3)
+	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, 3, 3)
 	// A second instance mid-rollout: prepared at v4, still running v3.
 	other := referencingConfig(4)
 	other.Deployment.ID = 8
 	other.Deployment.Name = "secondary"
-	writeInstance(t, store, 12, other, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, 4, 3)
+	writeInstance(t, store, 12, other, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, 4, 3)
 
 	sweepRuntimeInputs(context.Background(), store, inputs, nil, nil)
 
@@ -148,7 +148,7 @@ func TestSweepTreatsTerminatingInstancesAsSettled(t *testing.T) {
 	store, inputs := retentionTestStore(t)
 	withRetentionAssetDir(t)
 	// Deliberately trailing versions: for a terminating instance they say nothing.
-	writeInstance(t, store, 11, referencingConfig(3), apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE, 1, 1)
+	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE, 1, 1)
 
 	sweepRuntimeInputs(context.Background(), store, inputs, nil, nil)
 

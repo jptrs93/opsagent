@@ -14,7 +14,7 @@ import (
 
 type exportedConfigBundle struct {
 	Deployments []*apigen.DeploymentRecord `json:"deployments"`
-	Configs     []*pq.ConfigEvent          `json:"configs"`
+	PlainValues []*pq.PlainValueEvent      `json:"plain_values"`
 	Secrets     []*pq.SecretEvent          `json:"secrets"`
 	Assets      []*pq.AssetEvent           `json:"assets"`
 	Spaces      []*apigen.Space            `json:"spaces"`
@@ -34,21 +34,21 @@ func (h *Handler) PostV1GlobalExportedConfig(ctx apigen.Context) (*apigen.Export
 	if deployments == nil {
 		deployments = []*apigen.DeploymentRecord{}
 	}
-	configs := values.ListConfigs(h.Store.Queries())
+	plainValues := values.ListPlainValues(h.Store.Queries())
 	secrets := secrets.List(h.Store.Queries())
 	assets := assets.ListAssets(h.Store.Queries())
 	spaces := nodes.ListSpaces(h.Store.Queries())
 	storedSettings := h.SystemConfig.Snapshot().Settings
 	settings := storedSettings
 
-	sort.Slice(configs, func(i, j int) bool { return configs[i].Value.Fs.Key < configs[j].Value.Fs.Key })
+	sort.Slice(plainValues, func(i, j int) bool { return plainValues[i].Value.Fs.Key < plainValues[j].Value.Fs.Key })
 	sort.Slice(secrets, func(i, j int) bool { return secrets[i].Value.Fs.Key < secrets[j].Value.Fs.Key })
 	sort.Slice(assets, func(i, j int) bool { return assets[i].Value.Fs.Key < assets[j].Value.Fs.Key })
 	sort.Slice(spaces, func(i, j int) bool { return spaces[i].ID < spaces[j].ID })
 
 	content := exportedConfigBundle{
 		Deployments: deployments,
-		Configs:     configs,
+		PlainValues: plainValues,
 		Secrets:     secrets,
 		Assets:      assets,
 		Spaces:      spaces,

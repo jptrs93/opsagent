@@ -4,6 +4,128 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## Unreleased (after v0.0.635)
+
+### What changed
+
+- **A grant is an entity of its own and selects its users.** A grant no
+  longer belongs to one user. It applies a role or one rule to the users it
+  selects: a list of users, or all users with a list left out. A grant has an
+  optional name, can be disabled without being deleted, and can be edited.
+- **Global rules are removed.** Each one becomes a grant for all users with
+  the same name and rule. A deny still beats every allow, and a deny now
+  applies only to the users its grant selects.
+- **`default_user_visibility` is a built-in grant.** It lets every user see
+  the user list. It can be disabled and enabled, and cannot be edited or
+  deleted. The primary writes it again in its shipped form at each start,
+  keeping whether it is disabled.
+- **A user sees the grants that select it.** That includes the grants for
+  all users. Until now a user saw its own grants and no global rule without
+  View on Access.
+- **The API changes.** `/v1/access/global-rules/list`, `/create` and
+  `/delete` are removed. `/v1/access/grants/create` takes `name`, `disabled`,
+  `users` and `grant` in place of `user_id` and `grant`.
+  `/v1/access/grants/update` and `/v1/access/grants/list` are new. Entity
+  type 14 (`authz_global_rule`) no longer appears on the event stream.
+- **The primary database moves to format 3.** The first start on this
+  release rewrites the grant and global rule entries of the write log in one
+  transaction and rebuilds the `authz_grants` table. The `authz_global_rules`
+  table is dropped. The secondary database does not change, and the cluster
+  protocol stays at 16.
+- **The Users page lists grants.** The second tab is Roles & grants. It
+  lists every grant with its users and a status that can be clicked to
+  disable or enable it.
+- **A config is now a plain value.** The vault entity `Config` is renamed
+  `PlainValue`, and `ValueDirectory`, the folder that holds secrets and plain
+  values, is renamed `VaultDirectory`. Nothing stored changes: the entity
+  type numbers 5 and 10 and every field number stay, so the write log is
+  read as before and no value, version or reference moves.
+- **The plain value API changes.** `/v1/configs/*` is `/v1/plain-values/*`
+  and `/v1/value-directories/*` is `/v1/vault-directories/*`. Request fields
+  `config_id` and `value_directory_id` are `plain_value_id` and
+  `vault_directory_id`. In JSON the entity fields `config` and
+  `value_directory` are `plain_value` and `vault_directory`, an env var that
+  names a plain value is `plain_value: {plain_value_id, version}`, a setting
+  that reads one is `plain_value_ref`, and the access rule kind `config` is
+  `plain_value`. The error codes `user_config_*`,
+  `config_reference_outside_space` and `value_directory_*` are
+  `plain_value_*`, `plain_value_reference_outside_space` and
+  `vault_directory_*`. The exported bundle lists plain values under
+  `plain_values`.
+- **The editor function `config(...)` is `plain_value(...)`.** A deployment
+  that references a plain value shows `plain_value("space", "folder/name")`
+  in the code editor. The editor refuses `config(...)` and names the new
+  function. Stored deployments are not affected, since a deployment stores
+  the reference and not the text.
+- **The Web UI says "plain value".** Vault, the deployment form, Settings
+  and the rule explainer use the new name.
+- **A scheduled instance is now an instance.** `ScheduledInstance`,
+  `ScheduledInstanceStatus` and `ScheduledInstanceTarget` are renamed
+  `Instance`, `InstanceStatus` and `InstanceTarget`. The entity type numbers
+  2 and 16 and every field number stay, so the write log and the messages
+  between the primary and its nodes are read as before, and the cluster
+  protocol version does not change. In JSON the entity fields
+  `scheduled_instance` and `scheduled_instance_status` are `instance` and
+  `instance_status`, `scheduled_instances` in a deployment response is
+  `instances`, and `scheduled_instance_id` is `instance_id` in a status, in
+  `/v1/deployments/run-report` and in the metrics queries and their series.
+- **Stored names are unchanged.** The SQL tables keep their names
+  (`configs`, `config_versions`, `value_directories`, `scheduled_instances`,
+  `scheduled_instance_status`, and `local_scheduled_instance_cache` on a
+  node), so neither rename converts a database. The metrics files keep the
+  column `scheduled_instance_id`, and the agent's log lines keep the key
+  `scheduled_instance`, since `instance` is the log field for the ordinal.
+  The worker endpoint keeps the path `/v1/cluster/configs`.
+
+### Before upgrading
+
+- **The primary must be on v0.0.635.** The conversion is written for the
+  database that release leaves. A primary from before v0.0.616 still refuses
+  to start, as before.
+- Take the usual backup of the primary database. The first start also writes
+  its own copy beside the database, `primary.db.pre-format-3`, before it
+  changes anything. It needs free space for one more copy of the database.
+- An API client or script that creates grants or global rules must be
+  changed. A grant for one user is `users: {exact_users: {values: [id]}}`.
+  What was a global rule is a grant with `users: {all_users_excluding:
+  {values: []}}`.
+- An API client, script or agent that reads or writes configs or value
+  folders, or that reads instances, statuses, run reports or metrics, must
+  move to the new paths and field names. An agent working from
+  an older copy of the instructions page has to fetch it again.
+- Deployment text kept outside OpenDeploy, for example in a repository,
+  must say `plain_value(...)` where it said `config(...)` before it is
+  pasted into the editor.
+
+### Rollout
+
+- The usual order holds: secondaries first, primary last.
+- The conversion runs when the primary starts and logs `write log converted
+  to format 3` with the time it took. The primary serves nothing until it is
+  done.
+- Each grant keeps its id and becomes a grant for the one user it belonged
+  to. Each global rule receives a new grant id and keeps its name.
+- A `default_user_visibility` rule that was deleted becomes the built-in
+  grant, disabled.
+- A rule that an operator created under the name `default_user_visibility`
+  after deleting the shipped one is kept as an ordinary grant named
+  `default_user_visibility_<id>`, with its own rule. The built-in grant
+  stays disabled beside it.
+- A rule or role that named a global rule as an instance names the grant it
+  became.
+- **There is no rollback by reinstalling.** v0.0.635 refuses to open a
+  format 3 database. To go back, stop the primary, put
+  `primary.db.pre-format-3` in place of `primary.db`, and start v0.0.635.
+  Every write made after the upgrade is lost.
+
+### After upgrading
+
+- Open Users & roles, then Roles & grants. Every former global rule is in
+  the Grants table with "all users" in the Users column.
+- Check that a user who is not an admin still sees what it saw before.
+- `primary.db.pre-format-3` can be deleted once the cluster has run this
+  release.
+
 ## v0.0.635 (released 2026-11-29)
 
 ### What changed

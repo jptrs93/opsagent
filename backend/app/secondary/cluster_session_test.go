@@ -13,9 +13,9 @@ import (
 
 func testAssignment(id, deploymentID, nodeID uint64) apigen.NodeInstance {
 	return apigen.NodeInstance{
-		Instance: apigen.ScheduledInstance{
+		Instance: apigen.Instance{
 			ID: id, NodeID: nodeID, Deployment: apigen.DeploymentRef{DeploymentID: deploymentID, Version: 1},
-			State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+			State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 		},
 		Config: apigen.DeploymentRecord{
 			Deployment: apigen.Deployment{
@@ -41,7 +41,7 @@ func applySnapshotFrame(ctx context.Context, out *outbox, store *state.Service, 
 	applyProjectionFrame(ctx, out, store, nodeID, projectionFrame{instances: items, snapshot: true}, sess, nil, nil, nil, nil)
 }
 
-func instanceIDs(states []apigen.ScheduledInstanceState) []uint64 {
+func instanceIDs(states []apigen.InstanceState) []uint64 {
 	out := make([]uint64, 0, len(states))
 	for _, s := range states {
 		out = append(out, s.Instance.ID)

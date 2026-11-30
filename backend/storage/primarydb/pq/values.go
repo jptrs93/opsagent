@@ -36,7 +36,7 @@ type SecretVersionRow struct {
 	Nonce        []byte
 }
 
-type ConfigRow struct {
+type PlainValueRow struct {
 	ID           uint64
 	SpaceID      uint64
 	DirectoryID  uint64
@@ -48,8 +48,8 @@ type ConfigRow struct {
 	CreatedTime  int64
 }
 
-type ConfigVersionRow struct {
-	ConfigID     uint64
+type PlainValueVersionRow struct {
+	PlainValueID uint64
 	ValueVersion uint32
 	Seq          int64
 	EventTime    int64
@@ -58,7 +58,7 @@ type ConfigVersionRow struct {
 }
 
 // ValueKey is one entry of the values namespace: the path component of a
-// directory, secret, or config under its parent.
+// directory, secret, or plain value under its parent.
 type ValueKey struct {
 	SpaceID  uint64
 	ParentID uint64
@@ -69,8 +69,8 @@ type ValueKey struct {
 
 const secretColumns = `id, space_id, directory_id, key, value_version, seq, event_time, author, created_time`
 const secretVersionColumns = `secret_id, value_version, seq, event_time, author, smk_version, ciphertext, nonce`
-const configColumns = `id, space_id, directory_id, key, value_version, seq, event_time, author, created_time`
-const configVersionColumns = `config_id, value_version, seq, event_time, author, value`
+const plainValueColumns = `id, space_id, directory_id, key, value_version, seq, event_time, author, created_time`
+const plainValueVersionColumns = `config_id, value_version, seq, event_time, author, value`
 
 func scanSecretRow(row scanner) (SecretRow, error) {
 	var r SecretRow
@@ -84,15 +84,15 @@ func scanSecretVersionRow(row scanner) (SecretVersionRow, error) {
 	return r, err
 }
 
-func scanConfigRow(row scanner) (ConfigRow, error) {
-	var r ConfigRow
+func scanPlainValueRow(row scanner) (PlainValueRow, error) {
+	var r PlainValueRow
 	err := row.Scan(&r.ID, &r.SpaceID, &r.DirectoryID, &r.Key, &r.ValueVersion, &r.Seq, &r.EventTime, &r.Author, &r.CreatedTime)
 	return r, err
 }
 
-func scanConfigVersionRow(row scanner) (ConfigVersionRow, error) {
-	var r ConfigVersionRow
-	err := row.Scan(&r.ConfigID, &r.ValueVersion, &r.Seq, &r.EventTime, &r.Author, &r.Value)
+func scanPlainValueVersionRow(row scanner) (PlainValueVersionRow, error) {
+	var r PlainValueVersionRow
+	err := row.Scan(&r.PlainValueID, &r.ValueVersion, &r.Seq, &r.EventTime, &r.Author, &r.Value)
 	return r, err
 }
 
@@ -167,34 +167,34 @@ func (q *Queries) ListSecretVersionJoined(ctx context.Context) ([]SecretVersionJ
 	return out, nil
 }
 
-func (q *Queries) GetConfigRowByID(ctx context.Context, id uint64) (ConfigRow, error) {
-	return scanConfigRow(q.db.QueryRowContext(ctx, `SELECT `+configColumns+` FROM configs WHERE id = ?`, id))
+func (q *Queries) GetPlainValueRowByID(ctx context.Context, id uint64) (PlainValueRow, error) {
+	return scanPlainValueRow(q.db.QueryRowContext(ctx, `SELECT `+plainValueColumns+` FROM configs WHERE id = ?`, id))
 }
 
-func (q *Queries) ListConfigRows(ctx context.Context) ([]ConfigRow, error) {
-	return listRows(ctx, q, scanConfigRow, `SELECT `+configColumns+` FROM configs ORDER BY key, id`)
+func (q *Queries) ListPlainValueRows(ctx context.Context) ([]PlainValueRow, error) {
+	return listRows(ctx, q, scanPlainValueRow, `SELECT `+plainValueColumns+` FROM configs ORDER BY key, id`)
 }
 
-func (q *Queries) GetConfigVersion(ctx context.Context, ref apigen.ValueRef) (ConfigVersionRow, error) {
-	return scanConfigVersionRow(q.db.QueryRowContext(ctx, `SELECT `+configVersionColumns+` FROM config_versions WHERE config_id = ? AND value_version = ?`, ref.ID, ref.Version))
+func (q *Queries) GetPlainValueVersion(ctx context.Context, ref apigen.ValueRef) (PlainValueVersionRow, error) {
+	return scanPlainValueVersionRow(q.db.QueryRowContext(ctx, `SELECT `+plainValueVersionColumns+` FROM config_versions WHERE config_id = ? AND value_version = ?`, ref.ID, ref.Version))
 }
 
-func (q *Queries) ListConfigVersions(ctx context.Context) ([]ConfigVersionRow, error) {
-	return listRows(ctx, q, scanConfigVersionRow, `SELECT `+configVersionColumns+` FROM config_versions ORDER BY config_id, value_version`)
+func (q *Queries) ListPlainValueVersions(ctx context.Context) ([]PlainValueVersionRow, error) {
+	return listRows(ctx, q, scanPlainValueVersionRow, `SELECT `+plainValueVersionColumns+` FROM config_versions ORDER BY config_id, value_version`)
 }
 
-type ConfigVersionJoined struct {
-	Config  ConfigRow
-	Version ConfigVersionRow
+type PlainValueVersionJoined struct {
+	PlainValue PlainValueRow
+	Version    PlainValueVersionRow
 }
 
-func (q *Queries) GetConfigVersionJoined(ctx context.Context, ref apigen.ValueRef) (ConfigVersionJoined, error) {
-	var j ConfigVersionJoined
+func (q *Queries) GetPlainValueVersionJoined(ctx context.Context, ref apigen.ValueRef) (PlainValueVersionJoined, error) {
+	var j PlainValueVersionJoined
 	var err error
-	if j.Version, err = q.GetConfigVersion(ctx, ref); err != nil {
+	if j.Version, err = q.GetPlainValueVersion(ctx, ref); err != nil {
 		return j, err
 	}
-	j.Config, err = q.GetConfigRowByID(ctx, ref.ID)
+	j.PlainValue, err = q.GetPlainValueRowByID(ctx, ref.ID)
 	return j, err
 }
 
@@ -254,50 +254,50 @@ func SecretVersionEventOf(j SecretVersionJoined) *SecretEvent {
 	return e
 }
 
-func ConfigEntity(c ConfigRow, v ConfigVersionRow) apigen.Config {
-	return apigen.Config{
-		ID: c.ID, Fs: apigen.ConfigFs{Key: c.Key, DirectoryID: directoryRef(c.DirectoryID)}, SpaceID: c.SpaceID,
+func PlainValueEntity(c PlainValueRow, v PlainValueVersionRow) apigen.PlainValue {
+	return apigen.PlainValue{
+		ID: c.ID, Fs: apigen.PlainValueFs{Key: c.Key, DirectoryID: directoryRef(c.DirectoryID)}, SpaceID: c.SpaceID,
 		Value: v.Value,
 	}
 }
 
-func ConfigEventOf(j ConfigVersionJoined) *ConfigEvent {
-	c, v := j.Config, j.Version
+func PlainValueEventOf(j PlainValueVersionJoined) *PlainValueEvent {
+	c, v := j.PlainValue, j.Version
 	seq, author, eventTime := c.Seq, c.Author, c.EventTime
 	if v.ValueVersion != c.ValueVersion {
 		seq, author, eventTime = v.Seq, v.Author, v.EventTime
 	}
-	return &ConfigEvent{
-		ConfigID: c.ID, Seq: seq, Author: author, CreatedTime: c.CreatedTime, EventTime: eventTime, ValueVersion: v.ValueVersion,
-		Value: ConfigEntity(c, v),
+	return &PlainValueEvent{
+		PlainValueID: c.ID, Seq: seq, Author: author, CreatedTime: c.CreatedTime, EventTime: eventTime, ValueVersion: v.ValueVersion,
+		Value: PlainValueEntity(c, v),
 	}
 }
 
-// GetConfigEvent is the API view of a live config at its newest version.
-func (q *Queries) GetConfigEvent(ctx context.Context, id uint64) (*ConfigEvent, error) {
-	c, err := q.GetConfigRowByID(ctx, id)
+// GetPlainValueEvent is the API view of a live plain value at its newest version.
+func (q *Queries) GetPlainValueEvent(ctx context.Context, id uint64) (*PlainValueEvent, error) {
+	c, err := q.GetPlainValueRowByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	v, err := q.GetConfigVersion(ctx, apigen.ValueRef{ID: c.ID, Version: c.ValueVersion})
+	v, err := q.GetPlainValueVersion(ctx, apigen.ValueRef{ID: c.ID, Version: c.ValueVersion})
 	if err != nil {
 		return nil, err
 	}
-	return ConfigEventOf(ConfigVersionJoined{Config: c, Version: v}), nil
+	return PlainValueEventOf(PlainValueVersionJoined{PlainValue: c, Version: v}), nil
 }
 
-func (q *Queries) ListConfigEvents(ctx context.Context) ([]*ConfigEvent, error) {
-	configs, err := q.ListConfigRows(ctx)
+func (q *Queries) ListPlainValueEvents(ctx context.Context) ([]*PlainValueEvent, error) {
+	plainValues, err := q.ListPlainValueRows(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*ConfigEvent, 0, len(configs))
-	for _, c := range configs {
-		v, err := q.GetConfigVersion(ctx, apigen.ValueRef{ID: c.ID, Version: c.ValueVersion})
+	out := make([]*PlainValueEvent, 0, len(plainValues))
+	for _, c := range plainValues {
+		v, err := q.GetPlainValueVersion(ctx, apigen.ValueRef{ID: c.ID, Version: c.ValueVersion})
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, ConfigEventOf(ConfigVersionJoined{Config: c, Version: v}))
+		out = append(out, PlainValueEventOf(PlainValueVersionJoined{PlainValue: c, Version: v}))
 	}
 	return out, nil
 }

@@ -136,11 +136,11 @@ sequence), `synced` (`true`), and `snapshot`, which holds `seq` and
 
 Each entry carries `entity_type`, `entity_id`, `entity`, and `meta`.
 `entity.value` carries exactly one field, named after the type. Entity types are
-numbers in JSON: 1 `deployment`, 2 `scheduled_instance`, 3 `node`,
-4 `secret`, 5 `config`, 6 `asset`, 7 `network_policy`, 8 `space`, 9 `user`,
-10 `value_directory`, 11 `asset_directory`, 12 `authz_grant_template`,
-13 `authz_grant`, 14 `authz_global_rule`, 15 `system_config`,
-16 `scheduled_instance_status`, 17 `node_status`, 18 `agent_session`,
+numbers in JSON: 1 `deployment`, 2 `instance`, 3 `node`,
+4 `secret`, 5 `plain_value`, 6 `asset`, 7 `network_policy`, 8 `space`, 9 `user`,
+10 `vault_directory`, 11 `asset_directory`, 12 `authz_grant_template`,
+13 `authz_grant`, 15 `system_config`,
+16 `instance_status`, 17 `node_status`, 18 `agent_session`,
 19 `user_session`, 20 `nix_store_reset`, 22 `space_domain_policy`,
 23 `node_access_policy`. Empty arrays and zero values may be omitted in
 JSON; treat missing fields as empty.
@@ -149,7 +149,7 @@ JSON; treat missing fields as empty.
 and `updated_time` (epoch ms), `updated_seq`, `updated_actor` (0 = the
 system, negative = the agent of user `-actor`), and the counters —
 `version` and `spec_version` for a deployment, `value_version` for a secret,
-config, or asset. Use `updated_seq` as the `expected_seq` of your next write
+plain value, or asset. Use `updated_seq` as the `expected_seq` of your next write
 to that entity.
 
 There is no incremental replay over JSON. To re-read later, call
@@ -162,7 +162,7 @@ snapshot. The write receipts in section 5 onward carry the same entity and
 highest `meta.version` for its `entity_id`. Older versions of a deployment are
 included while an instance still pins them, and a retained version of a
 deleted deployment has `meta.deleted` true. The editable spec is `spec`;
-`name`, `space_id`, and `scheduling` sit beside it. Each `scheduled_instance`
+`name`, `space_id`, and `scheduling` sit beside it. Each `instance`
 carries `node_id`, `instance_ordinal`, `state`, `space_id`, and
 `deployment` (`deployment_id` and the pinned `version`); resolve that
 `version` against the deployment entries, and join its observed
@@ -170,14 +170,16 @@ status (entity type 16, whose `entity_id` is the instance id). Status
 `updated_at` is independent of `seq`. The snapshot includes live instances
 and the last finalized run for an ordinal without a live placement.
 
-**Values.** Every value version of a live secret, config, or asset is its own
+**Values.** Every value version of a live secret, plain value, or asset is its own
 entry with the same `entity_id` and a different `meta.value_version`. Group by
 `entity_id`; the highest `value_version` is current, and the pinnable values
-are the distinct `value_version`s. A reference is
-`{"id": <entity_id>, "version": <value_version>}`. A rename or space move
+are the distinct `value_version`s. A reference names the entity id and the
+value version under a field for its type: `{"secret_id": <entity_id>, "version": <value_version>}`,
+`{"plain_value_id": …, "version": …}`, or `{"asset_id": …, "version": …}`
+(section 5). A rename or space move
 does not bump `value_version`, so it is not a new value pin. A secret's
 `entity` is metadata only: `{"id", "fs": {"key", "directory_id"}, "space_id"}`.
-A config adds `value` in plaintext; an asset has `fs.key`, `sha256`,
+A plain value adds `value` in plaintext; an asset has `fs.key`, `sha256`,
 `size_bytes`, and `storage_key`.
 
 **Nodes** are entity type 3: `id`, `status` (4 is a normal member),
@@ -194,8 +196,8 @@ entry you reviewed as `expected_seq` (0 skips the check).
 Per deployment:
 
 - `POST /v1/deployments/get` `{"id": <id>}` returns `deployment` (a record
-  with `deployment` and `meta`), `scheduled_instances`, and
-  `instance_statuses`. Join statuses to instances by `scheduled_instance_id`;
+  with `deployment` and `meta`), `instances`, and
+  `instance_statuses`. Join statuses to instances by `instance_id`;
   inspect `preparer.inputs`, `preparer.image`, and `runner.status` to find
   the failing stage. Build output and logs explain why.
 - `POST /v1/deployments/history` `{"deployment_id": <id>}` returns `entries`,
@@ -207,7 +209,7 @@ Per deployment:
 - `POST /v1/deployments/recently-deleted` `{"limit": 25}` returns `items`,
   tombstone records with specs intact for creating a separate deployment.
 
-The listing endpoints that remain (`/v1/value-directories/list`,
+The listing endpoints that remain (`/v1/vault-directories/list`,
 `/v1/asset-directories/list`, the access and session lists) return
 `{"items": [...]}`.
 
@@ -275,7 +277,7 @@ kind of change it is. Zero or two of them is a `400`.
 - `"spec": {"spec": {...}}` — replace the configuration.
 - `"assigned_space": {"space_id": <dest>}` — move the deployment to
   another space. Validated like a create into the destination space: every
-  secret, config, and asset the spec references has to be reachable from it.
+  secret, plain value, and asset the spec references has to be reachable from it.
 
 **`spec` is a full replacement.** There is no merge and no partial update. Any
 field you leave out is *dropped*, and the call still returns `200`. So always:
@@ -311,7 +313,7 @@ one of:
 ```json
 {"literal": {"value": "literal"}}
 {"secret": {"secret": {"secret_id": 30, "version": 1}}}
-{"config": {"config": {"config_id": 5, "version": 3}}}
+{"plain_value": {"plain_value": {"plain_value_id": 5, "version": 3}}}
 {"asset": {"key": "nginx.conf", "asset": {"asset_id": 8, "version": 2}}}
 {"address": {"deployment_id": 9, "space_id": 2}}
 ```
@@ -322,9 +324,9 @@ Files are mounted with `workload.value.container.runtime.asset_mounts`:
 {"asset": {"asset_id": 8, "version": 2}, "container_path": "/etc/nginx/nginx.conf", "permission": 2}
 ```
 
-Every one of these pins an immutable value: `secret_id`, `config_id`, or
+Every one of these pins an immutable value: `secret_id`, `plain_value_id`, or
 `asset_id` is the entity id and `version` is its `value_version`. Uploading a
-new asset version or setting a new config value therefore changes nothing
+new asset version or setting a plain value to a new value therefore changes nothing
 until you update the spec to pin the new version.
 
 ### Logs, run reports, and metrics
@@ -356,7 +358,7 @@ returns the newest matches in a single round trip — no pagination, no tailing:
 - `deployment_id: 0` with `target_node_id` searches that node's own OpenDeploy
   agent log instead of a workload's.
 
-`POST /v1/deployments/run-report` `{"scheduled_instance_id": 807, "run": 1}`
+`POST /v1/deployments/run-report` `{"instance_id": 807, "run": 1}`
 summarises one run of one instance: start and stop times, exit code, and the
 last 20 log lines in `log_lines`. The instance id comes from
 `/v1/deployments/get`; runs count from 1 and go up by one on every restart.
@@ -387,7 +389,7 @@ Each volume is measured every 30 minutes.
 
 - The range defaults to the last hour. `step_ms` is the bucket width (at least
   10000; `0` lets the server pick about 300 buckets). `fields` empty means
-  every metric. Optional `scheduled_instance_id`, `deployment_version`, and
+  every metric. Optional `instance_id`, `deployment_version`, and
   `run` narrow the result to one placement.
 - The response carries `time_start`, `step_ms`, `buckets`, and one entry in
   `series` per (run, field) with `values`: one number per bucket, oldest
@@ -439,7 +441,7 @@ sends its sealed files once an hour.
 
 An asset has a stable `id`. Its snapshot entries carry `fs.key`,
 `fs.directory_id`, `space_id`, `sha256`, and `size_bytes`, one entry per
-`meta.value_version` (section 4). Specs pin `{"id": <id>, "version": <value_version>}`.
+`meta.value_version` (section 4). Specs pin `{"asset_id": <id>, "version": <value_version>}`.
 
 Assets live in a per-space folder tree (entity type 11,
 root = directory `0`), and keys are unique per folder, not globally.
@@ -481,41 +483,41 @@ Reading and organising:
   plus `/move`, `/rename`, `/delete`. A directory must be empty to delete;
   contents are never cascaded.
 
-## 7. Configs
+## 7. Plain values
 
-A config has a stable `id`, with `fs.key`, `fs.directory_id`, `space_id`,
+A plain value has a stable `id`, with `fs.key`, `fs.directory_id`, `space_id`,
 and plaintext `value`, one snapshot entry per `meta.value_version`. Create and
 set return a receipt whose `entity_id` and `meta.value_version` env refs pin.
-Configs and secrets share one folder tree per space (`value_directories`,
-root = directory `0`). Names are unique per folder.
+Plain values and secrets share one folder tree per space (`vault_directory`
+entities, root = directory `0`). Names are unique per folder.
 
-- `POST /v1/configs/create` `{"key": "log-level", "value": "debug", "space_id": 2}` (add `value_directory_id` to create inside a folder)
-- `POST /v1/configs/set` — appends the next version of an existing config.
+- `POST /v1/plain-values/create` `{"key": "log-level", "value": "debug", "space_id": 2}` (add `vault_directory_id` to create inside a folder)
+- `POST /v1/plain-values/set` — appends the next version of an existing plain value.
   Setting the current value again is a no-op: the current state is returned
   and no version is created.
 
 ```json
-{"config_id": 7, "value": "info",
+{"plain_value_id": 7, "value": "info",
  "update_referencing_deployments": true,
  "referencing_deployments": [{"deployment_id": 3, "expected_seq": 120}]}
 ```
 
-`update_referencing_deployments` re-pins the deployments that use this config
+`update_referencing_deployments` re-pins the deployments that use this plain value
 to the new version atomically. When you set it you must list **every**
-deployment currently referencing the config with its **current**
+deployment currently referencing the plain value with its **current**
 `meta.updated_seq`; anything missing, extra, or stale is
 `409 referencing_deployments_changed` — re-read and retry. Leave both fields
 out to append a version without touching any deployment, then update specs
 yourself.
 
-- `POST /v1/configs/rename` `{"config_id": 7, "new_key": "log-level"}`
-- `POST /v1/configs/move` `{"config_id": 7, "value_directory_id": 3}`
+- `POST /v1/plain-values/rename` `{"plain_value_id": 7, "new_key": "log-level"}`
+- `POST /v1/plain-values/move` `{"plain_value_id": 7, "vault_directory_id": 3}`
   (same `space_id` rule as assets)
-- `POST /v1/configs/delete` `{"config_id": 7}` — destructive, see section 10.
-- `/v1/value-directories/create` `{"space_id": 2, "key": "app"}` (add `parent_id` to nest),
+- `POST /v1/plain-values/delete` `{"plain_value_id": 7}` — destructive, see section 10.
+- `/v1/vault-directories/create` `{"space_id": 2, "key": "app"}` (add `parent_id` to nest),
   plus `/move`, `/rename`, `/delete` (must be empty).
 
-**Configs are not secrets.** Their values are stored in plaintext and are
+**Plain values are not secrets.** Their values are stored in plaintext and are
 returned in the snapshot. Never put a credential in one — use section 8.
 
 ## 8. Secrets
@@ -695,7 +697,7 @@ message lists them.
 ## 10. Rules that apply everywhere
 
 - **Destructive operations need explicit confirmation first.** Deleting a
-  deployment, asset, config, directory, or space is not something to do because
+  deployment, asset, plain value, directory, or space is not something to do because
   it seemed implied. Ask, quote exactly what will be deleted, and wait.
 - **Streaming endpoints are protobuf-only.** `/v1/global/event-stream` and
   `/v1/deployments/prepare-output` ignore `Accept: application/json`. Use the
@@ -720,7 +722,7 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | `POST /v1/deployments/get` `/history` `/versions` `/recently-deleted` | yes |
 | `GET /v1/assets/content` | yes |
 | `POST /v1/secrets/status` | yes |
-| `POST /v1/value-directories/list`, `/v1/asset-directories/list` | yes |
+| `POST /v1/vault-directories/list`, `/v1/asset-directories/list` | yes |
 | `POST /v1/repos/validate` | yes |
 | `GET /v1/healthz`, `GET /v1/tls/ca.crt`, `GET /v1/auth/methods` | yes, no auth |
 | `POST /v1/deployments/log-query` `/run-report` | operator (logs) |
@@ -729,7 +731,8 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | `POST /v1/deployments/prepare-output` | operator (logs), protobuf stream |
 | `POST /v1/global/event-stream` | protobuf stream |
 | `POST /v1/global/exported-config`, `/v1/nodes/exposure` | operator (cluster) |
-| `POST /v1/access/grant-templates/list` `/global-rules/list` | operator (cluster) |
+| `POST /v1/access/grant-templates/list` | operator (cluster) |
+| `POST /v1/access/grants/list` | yes: the grants that select your user |
 
 **Writing**
 
@@ -739,8 +742,8 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | `POST /v1/deployments/delete` | yes, subject to deletion requirements |
 | `POST /v1/assets/upload` `/rename` `/move` `/delete` | yes |
 | `POST /v1/asset-directories/create` `/move` `/rename` `/delete` | yes |
-| `POST /v1/configs/create` `/set` `/rename` `/move` `/delete` | yes |
-| `POST /v1/value-directories/create` `/move` `/rename` `/delete` | yes |
+| `POST /v1/plain-values/create` `/set` `/rename` `/move` `/delete` | yes |
+| `POST /v1/vault-directories/create` `/move` `/rename` `/delete` | yes |
 | `POST /v1/secrets/generate` | yes |
 | `POST /v1/spaces/update` `/delete` | yes |
 | `POST /v1/network-policies/create` `/update` `/delete` | yes |
@@ -751,7 +754,7 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | `POST /v1/nodes/rename` `/drain` `/evict`, `/v1/nodes/enrollments/*` | operator (cluster) |
 | `POST /v1/node-access-policies/create` `/update` `/delete` | operator (cluster) |
 | `POST /v1/cluster-settings/get` `/update`, `/v1/nix-store/reset` | operator (cluster) |
-| `POST /v1/access/grant-templates/*` `/grants/*` `/global-rules/*` | operator (cluster) |
+| `POST /v1/access/grant-templates/*` `/grants/create` `/grants/update` `/grants/delete` | operator (cluster) |
 
 **Sessions**
 

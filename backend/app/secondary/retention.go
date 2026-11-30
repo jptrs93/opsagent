@@ -20,14 +20,14 @@ import (
 // urgent — so it is slow enough to be invisible. A var so tests can shrink it.
 var retentionInterval = 5 * time.Minute
 
-// runRuntimeInputRetention periodically drops locally held secrets, configs and
+// runRuntimeInputRetention periodically drops locally held secrets, plain values and
 // cached asset files that no instance assigned to this node references any more.
 //
 // It is the other half of local persistence: keeping runtime inputs across
 // restarts is only acceptable if a node also stops holding what it no longer
 // needs, so that removing a deployment from a node eventually removes its
 // credentials from that node's disk too.
-func runRuntimeInputRetention(ctx context.Context, store *state.Service, inputs *runtimeinputs.RuntimeInputs, predicate storage.ScheduledInstancePredicate, acme *acmestate.Holder) {
+func runRuntimeInputRetention(ctx context.Context, store *state.Service, inputs *runtimeinputs.RuntimeInputs, predicate storage.InstancePredicate, acme *acmestate.Holder) {
 	ctx = logu.AddTag(ctx, "Retention")
 	for {
 		contextu.Sleep(ctx, retentionInterval)
@@ -38,7 +38,7 @@ func runRuntimeInputRetention(ctx context.Context, store *state.Service, inputs 
 	}
 }
 
-func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runtimeinputs.RuntimeInputs, predicate storage.ScheduledInstancePredicate, acme *acmestate.Holder) {
+func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runtimeinputs.RuntimeInputs, predicate storage.InstancePredicate, acme *acmestate.Holder) {
 	states := store.FetchScheduledSnapshot(predicate)
 
 	// A mid-rollout instance is still running the previous spec version, whose
@@ -57,7 +57,7 @@ func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runti
 	}
 
 	secrets := map[apigen.ValueRef]struct{}{}
-	configs := map[apigen.ValueRef]struct{}{}
+	plainValues := map[apigen.ValueRef]struct{}{}
 	assets := map[apigen.ValueRef]struct{}{}
 	issued := map[uint64]struct{}{}
 	for i := range states {
@@ -65,8 +65,8 @@ func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runti
 		for _, ref := range runtimeinputs.SecretRefs(cfg) {
 			secrets[ref] = struct{}{}
 		}
-		for _, ref := range runtimeinputs.ConfigRefs(cfg) {
-			configs[ref] = struct{}{}
+		for _, ref := range runtimeinputs.PlainValueRefs(cfg) {
+			plainValues[ref] = struct{}{}
 		}
 		for _, ref := range runtimeinputs.RequiredAssetRefs(cfg) {
 			assets[ref.Ref] = struct{}{}
@@ -81,7 +81,7 @@ func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runti
 		}
 	}
 
-	if removed, err := inputs.Retain(secrets, configs); err != nil {
+	if removed, err := inputs.Retain(secrets, plainValues); err != nil {
 		slog.WarnContext(ctx, "retention: dropping unreferenced runtime inputs failed", "err", err)
 	} else if removed > 0 {
 		slog.InfoContext(ctx, fmt.Sprintf("retention: dropped %d unreferenced runtime inputs", removed))
@@ -112,7 +112,7 @@ func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runti
 // An instance that should not be running is always quiescent: with no container
 // alive there is no older spec version left to serve, and its own refs are
 // retained regardless because it still contributes them.
-func instanceQuiescent(state *apigen.ScheduledInstanceState) bool {
+func instanceQuiescent(state *apigen.InstanceState) bool {
 	if !state.Instance.State.WantsRunning() {
 		return true
 	}

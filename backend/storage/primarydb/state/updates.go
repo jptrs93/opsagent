@@ -57,17 +57,17 @@ func (s *Service) SubscribeUpdates() (chan WriteUpdate, func()) {
 	return ch, unsubscribe
 }
 
-func (s *Service) MustFetchScheduledSnapshotAndSubscribe(predicate storage.ScheduledInstancePredicate) ([]apigen.ScheduledInstanceState, chan []apigen.ScheduledInstanceState, func()) {
+func (s *Service) MustFetchScheduledSnapshotAndSubscribe(predicate storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func()) {
 	ctx := context.Background()
 	q := s.q
-	return Subscribe(s, func() []apigen.ScheduledInstanceState {
+	return Subscribe(s, func() []apigen.InstanceState {
 		return liveScheduledStates(q, predicate)
-	}, func(u WriteUpdate) ([]apigen.ScheduledInstanceState, bool) {
-		var out []apigen.ScheduledInstanceState
+	}, func(u WriteUpdate) ([]apigen.InstanceState, bool) {
+		var out []apigen.InstanceState
 		for _, id := range affectedInstanceIDs(u) {
-			state, err := q.GetScheduledInstanceState(ctx, id)
+			state, err := q.GetInstanceState(ctx, id)
 			if errors.Is(err, sql.ErrNoRows) {
-				state, err = q.PrunedScheduledInstanceState(ctx, &u, id)
+				state, err = q.PrunedInstanceState(ctx, &u, id)
 			}
 			if err != nil || state == nil {
 				continue
@@ -80,7 +80,7 @@ func (s *Service) MustFetchScheduledSnapshotAndSubscribe(predicate storage.Sched
 	})
 }
 
-func (s *Service) FetchScheduledSnapshot(predicate storage.ScheduledInstancePredicate) []apigen.ScheduledInstanceState {
+func (s *Service) FetchScheduledSnapshot(predicate storage.InstancePredicate) []apigen.InstanceState {
 	return liveScheduledStates(s.q, predicate)
 }
 
@@ -101,7 +101,7 @@ func affectedInstanceIDs(u WriteUpdate) []uint64 {
 	}
 	for _, m := range u.Mutations {
 		switch m.Type() {
-		case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE, apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS:
+		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE, apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 			add(m.EntityID())
 		}
 	}
@@ -109,12 +109,12 @@ func affectedInstanceIDs(u WriteUpdate) []uint64 {
 	return ids
 }
 
-func liveScheduledStates(q *pq.Queries, predicate storage.ScheduledInstancePredicate) []apigen.ScheduledInstanceState {
-	states, err := q.ListLiveScheduledInstanceStates(context.Background())
+func liveScheduledStates(q *pq.Queries, predicate storage.InstancePredicate) []apigen.InstanceState {
+	states, err := q.ListLiveInstanceStates(context.Background())
 	if err != nil {
 		panic(err)
 	}
-	out := make([]apigen.ScheduledInstanceState, 0, len(states))
+	out := make([]apigen.InstanceState, 0, len(states))
 	for _, state := range states {
 		if predicate == nil || predicate(state) {
 			out = append(out, state)

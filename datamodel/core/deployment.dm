@@ -17,8 +17,8 @@ type Deployment@1 root {
                     value@1: string
                 } | type SecretEnv@2 {
                     secret@1: SecretRef
-                } | type ConfigEnv@3 {
-                    config@1: ConfigRef
+                } | type PlainValueEnv@3 {
+                    plain_value@1: PlainValueRef
                 } | type AssetEnv@4 {
                     key@1: string
                     asset@2: AssetRef

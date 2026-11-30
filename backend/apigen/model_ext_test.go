@@ -5,9 +5,9 @@ import (
 	"time"
 )
 
-func TestScheduledInstanceStatusBumpUpdatedAtUsesWallClock(t *testing.T) {
+func TestInstanceStatusBumpUpdatedAtUsesWallClock(t *testing.T) {
 	previous := time.Now().Add(time.Hour)
-	status := ScheduledInstanceStatus{UpdatedAt: Some(previous)}
+	status := InstanceStatus{UpdatedAt: Some(previous)}
 
 	status.BumpUpdatedAt()
 

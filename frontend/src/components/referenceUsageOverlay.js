@@ -47,7 +47,7 @@ export function referenceUsageOverlay(resourceType, resourceName, deployments, s
                         {class: "min-w-0"},
                         h2(
                             {id: "reference-usage-title", class: "truncate text-sm font-normal text-gray-400"},
-                            span({class: `lowercase ${resourceType === "config" ? "explorer-ico-config" : "explorer-ico-secret"}`}, resourceName),
+                            span({class: `lowercase ${resourceType === "plainValue" ? "explorer-ico-plain-value" : "explorer-ico-secret"}`}, resourceName),
                             " usages:",
                         ),
                     ),

@@ -29,7 +29,7 @@ type ProjectionFrame {
     }
     // in a snapshot: the newest status time the primary holds for each instance
     status_watermarks@6: []type ProjectionWatermark {
-        instance_id@1: core.ScheduledInstance.id
+        instance_id@1: core.Instance.id
         updated_at@2: i64
     }
 }

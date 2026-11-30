@@ -163,11 +163,11 @@ func enrollmentAcceptedWithBootstrap(t *testing.T, machine string, mutate func(*
 	f.setSelf()
 	system := func(id, deploymentID uint64, name string, spec *apigen.DeploymentSpec) apigen.NodeInstance {
 		return apigen.NodeInstance{
-			Instance: apigen.ScheduledInstance{
+			Instance: apigen.Instance{
 				ID:         id,
 				NodeID:     nodeID,
 				Deployment: apigen.DeploymentRef{DeploymentID: deploymentID, Version: 1},
-				State:      apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+				State:      apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 			},
 			Config: apigen.DeploymentRecord{
 				Deployment: apigen.Deployment{ID: deploymentID, Scheduling: apigen.DedicatedScheduling(true, nodeID), Spec: *spec, SpaceID: internaldeploy.SpaceID, Name: name},

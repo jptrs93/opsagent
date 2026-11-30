@@ -10,7 +10,7 @@
   }
   env_vars = {
     "DATABASE_PASSWORD" = secret("prod", "db/password")
-    "LOG_LEVEL"         = config("prod", "api/log-level")
+    "LOG_LEVEL"         = plain_value("prod", "api/log-level")
     "GOOGLE_CREDENTIALS" = asset("prod", "google/service-account.json")
   }
 }
@@ -21,19 +21,19 @@
 </script>
 
 <svelte:head>
-  <title>Manage secrets and config — OpenDeploy Docs</title>
+  <title>Manage secrets and plain values — OpenDeploy Docs</title>
 </svelte:head>
 
-<h1 class="page-title">Manage secrets and config</h1>
+<h1 class="page-title">Manage secrets and plain values</h1>
 <p class="lead">Keep passwords, tokens, and settings out of deployment configs. A deployment names a value by its path, and the cluster hands the right version to the container.</p>
 
 <!-- ============================================================ -->
 <section id="create" class="page">
 <h2>Create a value</h2>
 
-<p>Open <strong>Vault</strong>. Every space has its own tree of folders, and a value lives at a path inside it such as <code class="inl">db/password</code>. Pick the space and folder, then click <strong>New secret</strong> or <strong>New config</strong>, give it a name and a value, and save.</p>
+<p>Open <strong>Vault</strong>. Every space has its own tree of folders, and a value lives at a path inside it such as <code class="inl">db/password</code>. Pick the space and folder, then click <strong>New secret</strong> or <strong>New plain value</strong>, give it a name and a value, and save.</p>
 
-<p>The two kinds differ in how they are handled, not in how they are used. A <strong>secret</strong> is encrypted before it is stored, is never sent to a browser unless you click <strong>Reveal</strong>, and reaches only the nodes that run a deployment referencing it. The editor can generate a random one for you. A <strong>config</strong> is a plain value, shown in the table, for anything that is not sensitive: a log level, a feature flag, a URL.</p>
+<p>The two kinds differ in how they are handled, not in how they are used. A <strong>secret</strong> is encrypted before it is stored, is never sent to a browser unless you click <strong>Reveal</strong>, and reaches only the nodes that run a deployment referencing it. The editor can generate a random one for you. A <strong>plain value</strong> is stored in the clear and shown in the table, for anything that is not sensitive: a log level, a feature flag, a URL.</p>
 
 <p>Files such as certificates, service account keys, or data a container reads at startup go on the <strong>Assets</strong> page instead. Assets have the same folders, versions, and references as values, but are mounted into the container rather than passed as text.</p>
 </section>
@@ -46,7 +46,7 @@
 
 <CodeBlock code={useValues} language="hcl" />
 
-<p>A secret or config reference puts the content in the variable. An asset reference mounts the file read-only and puts its path in the variable; an asset can also be mounted at a path of your choosing from the container's mounts, as the <a href="{base}/reference/deployment/#mounts">deployment reference</a> describes. A deployment may reference values from its own space or from the global space, and nothing else.</p>
+<p>A secret or plain value reference puts the content in the variable. An asset reference mounts the file read-only and puts its path in the variable; an asset can also be mounted at a path of your choosing from the container's mounts, as the <a href="{base}/reference/deployment/#mounts">deployment reference</a> describes. A deployment may reference values from its own space or from the global space, and nothing else.</p>
 
 <p>Saving the deployment pins each reference to the version that is newest at that moment, so a running deployment is reproducible: a change to the value later does not reach the container on its own. The editor hides the number while the pinned version is still the newest and shows it once it is not.</p>
 
@@ -68,7 +68,7 @@
 <section id="locked" class="page">
 <h2>If the store is locked</h2>
 
-<p>Secrets are sealed with a key that lives on the primary machine. When that key is missing, after a <a href="{base}/guides/back-up-and-restore/">restore onto a new machine</a>, the Vault page shows <strong>Secrets store is locked</strong>. Configs stay readable and the cluster keeps running, but secrets cannot be listed, revealed, or written, and a deployment that references one does not start. Enter the recovery code in the banner and click <strong>Unlock</strong>; the primary re-establishes its local key and later restarts need nothing.</p>
+<p>Secrets are sealed with a key that lives on the primary machine. When that key is missing, after a <a href="{base}/guides/back-up-and-restore/">restore onto a new machine</a>, the Vault page shows <strong>Secrets store is locked</strong>. Plain values stay readable and the cluster keeps running, but secrets cannot be listed, revealed, or written, and a deployment that references one does not start. Enter the recovery code in the banner and click <strong>Unlock</strong>; the primary re-establishes its local key and later restarts need nothing.</p>
 
 <p>The recovery code is generated under <strong>Settings</strong>, <strong>Secrets recovery</strong>, and is shown once. Generate it right after installing and keep it with your other credentials: without it a locked store cannot be opened again.</p>
 </section>

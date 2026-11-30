@@ -33,14 +33,14 @@ func (h *Handler) PostV1ClusterSettingsUpdate(ctx apigen.Context, req *apigen.Cl
 	if err := h.requireAccess(ctx, vUpdate, eCluster, 0, 0); err != nil {
 		return nil, err
 	}
-	stored, resolved, err := validateSettings(req, func(ref *apigen.ConfigRef) (string, bool, error) {
+	stored, resolved, err := validateSettings(req, func(ref *apigen.PlainValueRef) (string, bool, error) {
 		if ref == nil {
 			return "", false, nil
 		}
 		if !ref.Valid() {
 			return "", false, nil
 		}
-		cfg, ok := values.GetConfigVersion(h.Store.Queries(), ref.Ref())
+		cfg, ok := values.GetPlainValueVersion(h.Store.Queries(), ref.Ref())
 		if !ok {
 			return "", false, nil
 		}
@@ -93,7 +93,7 @@ func (h *Handler) PostV1ClusterSettingsUpdate(ctx apigen.Context, req *apigen.Cl
 	return stored, nil
 }
 
-func validateSettings(req *apigen.ClusterSettings, resolveRef func(*apigen.ConfigRef) (string, bool, error)) (*apigen.ClusterSettings, *apigen.ClusterSettings, error) {
+func validateSettings(req *apigen.ClusterSettings, resolveRef func(*apigen.PlainValueRef) (string, bool, error)) (*apigen.ClusterSettings, *apigen.ClusterSettings, error) {
 	if req == nil {
 		return nil, nil, fmt.Errorf("settings are required")
 	}
@@ -175,11 +175,11 @@ func validateSettings(req *apigen.ClusterSettings, resolveRef func(*apigen.Confi
 	return &stored, &resolved, nil
 }
 
-func resolveStringInPlace(stored, resolved *apigen.StringSetting, field string, resolveRef func(*apigen.ConfigRef) (string, bool, error)) error {
+func resolveStringInPlace(stored, resolved *apigen.StringSetting, field string, resolveRef func(*apigen.PlainValueRef) (string, bool, error)) error {
 	if stored == nil || resolved == nil {
 		return fmt.Errorf("%s is required", field)
 	}
-	ref := stored.Value.Value.ConfigRef
+	ref := stored.Value.Value.PlainValueRef
 	if ref == nil || !ref.Valid() {
 		return nil
 	}
@@ -188,17 +188,17 @@ func resolveStringInPlace(stored, resolved *apigen.StringSetting, field string, 
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%s config ref was not found", field)
+		return fmt.Errorf("%s plain value ref was not found", field)
 	}
 	resolved.Value.Value = apigen.StringSettingValueValueOneof{Literal: &value}
 	return nil
 }
 
-func resolveBoolInPlace(stored, resolved *apigen.BoolSetting, field string, resolveRef func(*apigen.ConfigRef) (string, bool, error)) error {
+func resolveBoolInPlace(stored, resolved *apigen.BoolSetting, field string, resolveRef func(*apigen.PlainValueRef) (string, bool, error)) error {
 	if stored == nil || resolved == nil {
 		return fmt.Errorf("%s is required", field)
 	}
-	ref := stored.Value.Value.ConfigRef
+	ref := stored.Value.Value.PlainValueRef
 	if ref == nil || !ref.Valid() {
 		return nil
 	}
@@ -207,11 +207,11 @@ func resolveBoolInPlace(stored, resolved *apigen.BoolSetting, field string, reso
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%s config ref was not found", field)
+		return fmt.Errorf("%s plain value ref was not found", field)
 	}
 	parsed, err := strconv.ParseBool(strings.TrimSpace(value))
 	if err != nil {
-		return fmt.Errorf("%s referenced config must be true or false", field)
+		return fmt.Errorf("%s referenced plain value must be true or false", field)
 	}
 	resolved.Value.Value = apigen.BoolSettingValueValueOneof{Literal: &parsed}
 	return nil

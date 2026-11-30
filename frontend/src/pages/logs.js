@@ -460,7 +460,7 @@ export function logsPage(selectedDeploymentId) {
 
     const workloadOrdinals = van.derive(() => {
         const item = selectedDeployment(liveDeployments(), Number(deploymentId.val || 0));
-        const ordinals = [...new Set((item?.scheduledInstances || []).map(s => Number(s.instance?.instanceOrdinal || 0)))].sort((a, b) => a - b);
+        const ordinals = [...new Set((item?.instances || []).map(s => Number(s.instance?.instanceOrdinal || 0)))].sort((a, b) => a - b);
         return ordinals.length ? ordinals : [0];
     });
 

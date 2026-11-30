@@ -499,18 +499,18 @@ func (h *Handler) deploymentByID(deploymentID uint64) *apigen.DeploymentRecord {
 // than one, so callers must not treat the newest as speaking for all of them: it
 // can be STOPPED or STARTING while an older instance still serves. The retained
 // entries are what keep prepare output and logs reachable after a stop.
-func (h *Handler) deploymentStatuses(deploymentID uint64) []apigen.ScheduledInstanceStatus {
-	states := make([]apigen.ScheduledInstanceState, 0, 2)
+func (h *Handler) deploymentStatuses(deploymentID uint64) []apigen.InstanceStatus {
+	states := make([]apigen.InstanceState, 0, 2)
 	for _, state := range h.Store.FetchScheduledSnapshot(nil) {
 		if state.Instance.Deployment.DeploymentID != deploymentID {
 			continue
 		}
 		states = append(states, state)
 	}
-	slices.SortFunc(states, func(a, b apigen.ScheduledInstanceState) int {
+	slices.SortFunc(states, func(a, b apigen.InstanceState) int {
 		return cmp.Compare(b.Instance.ID, a.Instance.ID)
 	})
-	out := make([]apigen.ScheduledInstanceStatus, 0, len(states))
+	out := make([]apigen.InstanceStatus, 0, len(states))
 	for _, state := range states {
 		if state.Status.Present {
 			out = append(out, state.Status.Value)
@@ -522,7 +522,7 @@ func (h *Handler) deploymentStatuses(deploymentID uint64) []apigen.ScheduledInst
 // preparerOutputVersion picks the spec version a caller asking for the
 // "latest" prepare output wants: an in-flight prepare if there is one, else the
 // newest instance that has prepared anything. Returns 0 when none has.
-func preparerOutputVersion(statuses []apigen.ScheduledInstanceStatus) uint32 {
+func preparerOutputVersion(statuses []apigen.InstanceStatus) uint32 {
 	for i := range statuses {
 		if p := statuses[i].Preparer; p.Present && prepare.InProgress(p.Value) {
 			return p.Value.DeploymentSpecVersion
@@ -540,7 +540,7 @@ func preparerOutputVersion(statuses []apigen.ScheduledInstanceStatus) uint32 {
 // given spec version. An output stream follows one version, not one instance,
 // so a rollover starting or finishing a different instance's prepare must not
 // terminate it.
-func preparingVersion(statuses []apigen.ScheduledInstanceStatus, version uint32) bool {
+func preparingVersion(statuses []apigen.InstanceStatus, version uint32) bool {
 	for i := range statuses {
 		p := statuses[i].Preparer
 		if p.Present && p.Value.DeploymentSpecVersion == version && prepare.InProgress(p.Value) {

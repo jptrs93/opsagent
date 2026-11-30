@@ -291,7 +291,7 @@ func inLockValidateDeploymentDelete(ctx context.Context, q *pq.Queries, cluster 
 	if expectedSeq != 0 && existing.Meta.UpdatedSeq > expectedSeq {
 		return InvalidConfigErrf("deployment %d changed since it was loaded", existing.Deployment.ID)
 	}
-	statuses := []apigen.ScheduledInstanceStatus{}
+	statuses := []apigen.InstanceStatus{}
 	for _, entry := range live.Scheduled {
 		if entry.Instance.Deployment.DeploymentID == existing.Deployment.ID {
 			statuses = append(statuses, entry.Status.Value)

@@ -16,7 +16,7 @@ type ClusterNetMap mat {
         underlay_address@2: ?(core.IPv4Address@1 | core.IPv6Address@2)
         wg_public_key@3: string
         wg_listen_port@4: u32 [max = 65535, min = 1]
-        ingress_publish@5: []materialised_projection_tree.NodeProjectionTree.NodeExclusiveBranch.NodeBranch.SelfLeaf.IngressPublish
+        ingress_publish@5: []materialised_projection_tree.NodeProjectionTree.NodeExclusive.SelfNode.IngressPublish
     }
     routes@4: []type ClusterNetMapRoute {
         logical_prefix@1: core.IPv6Prefix
@@ -24,7 +24,7 @@ type ClusterNetMap mat {
     }
     // the seq of the frame the map was assembled from
     node_changed_seq@5: i64
-    policy_rules@6: []materialised_projection_tree.NodeProjectionTree.RulesBranch.RulesSideBranch.SpaceRulesBranch.TargetRulesBranch.RuleLeaf.Rule
+    policy_rules@6: []materialised_projection_tree.Rule
     dns_services@7: []type ClusterNetMapService {
         name@1: string
         space_id@2: core.Space.id

@@ -29,7 +29,7 @@ import {
   configureLargeAssetStorage,
   configureGithubToken,
   createAsset,
-  createConfig,
+  createPlainValue,
   createNixDockerCrasherDeployment,
   runContainerAsNonRootUser,
   createNixDockerDeployment,
@@ -53,7 +53,7 @@ import {
   upgradeOpenDeployNet,
   upgradeOpenDeployNetGroup,
   verifyAssetDirectoryExplorer,
-  verifyValueDirectoryExplorer,
+  verifyVaultDirectoryExplorer,
 } from '../helpers/ui.js';
 
 const PRE_MIGRATION_LARGE_ASSETS = [
@@ -249,12 +249,12 @@ export const orderedCases = [
     },
   },
   {
-    id: 'config-created',
-    title: 'create config',
-    description: 'Creates a config value used by the asset-backed deployment.',
+    id: 'plain-value-created',
+    title: 'create plain value',
+    description: 'Creates a plain value used by the asset-backed deployment.',
     requires: ['passkey-login'],
     async run(ctx) {
-      await createConfig(ctx.page, {
+      await createPlainValue(ctx.page, {
         name: 'e2e.config.message',
         value: 'hello-from-config-page',
       });
@@ -285,12 +285,12 @@ export const orderedCases = [
     },
   },
   {
-    id: 'value-directories-explorer-verified',
-    title: 'verify secrets/configs folder explorer',
-    description: 'Creates nested folders on the secrets/configs page, creates items inside them, moves items and folders in and out, renames, and deletes.',
-    requires: ['config-created', 'secret-created'],
+    id: 'vault-directories-explorer-verified',
+    title: 'verify secrets/plain values folder explorer',
+    description: 'Creates nested folders on the Vault page, creates items inside them, moves items and folders in and out, renames, and deletes.',
+    requires: ['plain-value-created', 'secret-created'],
     async run(ctx) {
-      await verifyValueDirectoryExplorer(ctx.page);
+      await verifyVaultDirectoryExplorer(ctx.page);
     },
   },
   {
@@ -305,15 +305,15 @@ export const orderedCases = [
   {
     id: 'asset-backed-nix-docker-deployment',
     title: 'create asset-backed nix docker deployment',
-    description: 'Creates a Nix Docker deployment wired to config, secret, and asset inputs.',
-    requires: ['worker-enrolled', 'config-created', 'secret-created', 'small-asset-created'],
+    description: 'Creates a Nix Docker deployment wired to plain value, secret, and asset inputs.',
+    requires: ['worker-enrolled', 'plain-value-created', 'secret-created', 'small-asset-created'],
     async run(ctx) {
       await createNixDockerDeployment(ctx.page, {
         name: 'nixdockerbuild-assets',
         env: {
-          OPENDEPLOY_E2E_MESSAGE: {type: 'config', name: 'e2e.config.message'},
+          OPENDEPLOY_E2E_MESSAGE: {type: 'plainValue', name: 'e2e.config.message'},
           OPENDEPLOY_E2E_COLOR: {type: 'secret', name: 'e2e.secret.message'},
-          OPENDEPLOY_E2E_CONFIG: {type: 'config', name: 'e2e.config.message'},
+          OPENDEPLOY_E2E_CONFIG: {type: 'plainValue', name: 'e2e.config.message'},
           OPENDEPLOY_E2E_SECRET: {type: 'secret', name: 'e2e.secret.message'},
         },
         expectedEnv: {
@@ -330,11 +330,11 @@ export const orderedCases = [
   {
     id: 'reference-usage-overlays-verified',
     title: 'verify reference usage overlays',
-    description: 'Verifies config, secret, and asset usage overlays identify their consuming deployment.',
+    description: 'Verifies plain value, secret, and asset usage overlays identify their consuming deployment.',
     requires: ['asset-backed-nix-docker-deployment'],
     async run(ctx) {
       const expected = {deploymentName: 'nixdockerbuild-assets'};
-      await expectReferenceUsage(ctx.page, {resourceType: 'config', resourceName: 'e2e.config.message', ...expected});
+      await expectReferenceUsage(ctx.page, {resourceType: 'plainValue', resourceName: 'e2e.config.message', ...expected});
       await expectReferenceUsage(ctx.page, {resourceType: 'secret', resourceName: 'e2e.secret.message', ...expected});
       await expectReferenceUsage(ctx.page, {resourceType: 'asset', resourceName: 'e2e-workload-asset.txt', ...expected});
     },

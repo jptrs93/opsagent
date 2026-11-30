@@ -27,14 +27,14 @@ type rowEnvelope struct {
 // of these types pass mutations to Apply, which materialises them.
 var reducedTypes = []apigen.CoreEntityType{
 	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT,
-	apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE,
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE,
 	apigen.CoreEntityType_CORE_ENTITY_NODE,
-	apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS,
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS,
 	apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS,
 	apigen.CoreEntityType_CORE_ENTITY_SECRET,
-	apigen.CoreEntityType_CORE_ENTITY_CONFIG,
+	apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE,
 	apigen.CoreEntityType_CORE_ENTITY_ASSET,
-	apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY,
+	apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY,
 	apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY,
 	apigen.CoreEntityType_CORE_ENTITY_SPACE,
 	apigen.CoreEntityType_CORE_ENTITY_USER,
@@ -43,7 +43,6 @@ var reducedTypes = []apigen.CoreEntityType{
 	apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY,
 	apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE,
 	apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT,
-	apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE,
 	apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION,
 	apigen.CoreEntityType_CORE_ENTITY_USER_SESSION,
 	apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET,
@@ -57,7 +56,7 @@ var reducedTypes = []apigen.CoreEntityType{
 var materialisedTables = []string{
 	"value_keys", "secret_versions", "secrets", "config_versions", "configs", "value_directories",
 	"asset_keys", "asset_versions", "assets", "asset_directories",
-	"spaces", "users", "network_policies", "space_domain_policies", "node_access_policies", "authz_grant_templates", "authz_grants", "authz_global_rules",
+	"spaces", "users", "network_policies", "space_domain_policies", "node_access_policies", "authz_grant_templates", "authz_grants",
 	"agent_sessions", "user_sessions", "nix_store_resets", "secret_keyslots", "system_config",
 	"deployments", "deployment_versions", "scheduled_instances", "scheduled_instance_status", "nodes", "node_status",
 	"log_chunks", "deployment_metrics_chunks", "node_metrics_chunks",
@@ -100,8 +99,8 @@ func (q *Queries) reduceUpdate(ctx context.Context, u *apigen.CoreWriteUpdate, s
 	}
 	for i := start; i < len(u.Mutations); i++ {
 		m := &u.Mutations[i]
-		if m.Type() == apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS && m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_DELETE {
-			if err := q.deleteOrphanScheduledInstanceStatus(ctx, m.EntityID()); err != nil {
+		if m.Type() == apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS && m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+			if err := q.deleteOrphanInstanceStatus(ctx, m.EntityID()); err != nil {
 				return err
 			}
 		}
@@ -142,11 +141,11 @@ func (q *Queries) affectedDeployment(ctx context.Context, m *apigen.CoreMutation
 	switch m.Type() {
 	case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
 		affected[m.EntityID()] = struct{}{}
-	case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:
-		if e := m.Entity(); e != nil && e.Value.ScheduledInstance != nil {
-			affected[e.Value.ScheduledInstance.Deployment.DeploymentID] = struct{}{}
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
+		if e := m.Entity(); e != nil && e.Value.Instance != nil {
+			affected[e.Value.Instance.Deployment.DeploymentID] = struct{}{}
 		}
-		deployment, ok, err := q.scheduledInstanceDeploymentID(ctx, m.EntityID())
+		deployment, ok, err := q.instanceDeploymentID(ctx, m.EntityID())
 		if err != nil {
 			return err
 		}
@@ -180,21 +179,21 @@ func (q *Queries) reduce(ctx context.Context, env rowEnvelope, m *apigen.CoreMut
 			return q.deleteDeploymentRow(ctx, id)
 		}
 		err = q.reduceDeployment(ctx, env, meta, id, v.Deployment)
-	case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
 		if deleted {
-			return q.deleteScheduledInstanceRows(ctx, id)
+			return q.deleteInstanceRows(ctx, id)
 		}
-		err = q.reduceScheduledInstance(ctx, env, meta, id, v.ScheduledInstance)
+		err = q.reduceInstance(ctx, env, meta, id, v.Instance)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE:
 		if deleted {
 			return q.deleteNodeRows(ctx, id)
 		}
 		err = q.reduceNode(ctx, env, meta, id, v.Node)
-	case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS:
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 		if deleted {
-			return q.deleteScheduledInstanceStatusRow(ctx, id)
+			return q.deleteInstanceStatusRow(ctx, id)
 		}
-		err = q.reduceScheduledInstanceStatus(ctx, env, meta, id, v.ScheduledInstanceStatus)
+		err = q.reduceInstanceStatus(ctx, env, meta, id, v.InstanceStatus)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
 		if deleted {
 			return q.deleteNodeStatusRow(ctx, id)
@@ -205,21 +204,21 @@ func (q *Queries) reduce(ctx context.Context, env rowEnvelope, m *apigen.CoreMut
 			return q.deleteSecretRows(ctx, id)
 		}
 		err = q.reduceSecret(ctx, env, meta, id, v.Secret)
-	case apigen.CoreEntityType_CORE_ENTITY_CONFIG:
+	case apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:
 		if deleted {
-			return q.deleteConfigRows(ctx, id)
+			return q.deletePlainValueRows(ctx, id)
 		}
-		err = q.reduceConfig(ctx, env, meta, id, v.Config)
+		err = q.reducePlainValue(ctx, env, meta, id, v.PlainValue)
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET:
 		if deleted {
 			return q.deleteAssetRows(ctx, id)
 		}
 		err = q.reduceAsset(ctx, env, meta, id, v.Asset)
-	case apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY:
+	case apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY:
 		if deleted {
-			return q.deleteValueDirectoryRows(ctx, id)
+			return q.deleteVaultDirectoryRows(ctx, id)
 		}
-		err = q.reduceValueDirectory(ctx, env, meta, id, v.ValueDirectory)
+		err = q.reduceVaultDirectory(ctx, env, meta, id, v.VaultDirectory)
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY:
 		if deleted {
 			return q.deleteAssetDirectoryRows(ctx, id)
@@ -260,11 +259,6 @@ func (q *Queries) reduce(ctx context.Context, env rowEnvelope, m *apigen.CoreMut
 			return q.deleteAuthzGrantRow(ctx, id)
 		}
 		err = q.reduceAuthzGrant(ctx, env, meta, id, v.AuthzGrant)
-	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE:
-		if deleted {
-			return q.deleteAuthzGlobalRuleRow(ctx, id)
-		}
-		err = q.reduceAuthzGlobalRule(ctx, env, meta, id, v.AuthzGlobalRule)
 	case apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION:
 		if deleted {
 			return q.deleteAgentSessionRow(ctx, id)
@@ -419,12 +413,12 @@ func (q *Queries) deleteSecretRows(ctx context.Context, id uint64) error {
 	return err
 }
 
-func (q *Queries) reduceConfig(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, c *apigen.Config) error {
+func (q *Queries) reducePlainValue(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, c *apigen.PlainValue) error {
 	if c == nil {
 		return fmt.Errorf("payload has no identity")
 	}
 	version, err := q.nextValueVersion(ctx, "configs", id, func(current uint32) (bool, error) {
-		v, err := q.GetConfigVersion(ctx, apigen.ValueRef{ID: id, Version: current})
+		v, err := q.GetPlainValueVersion(ctx, apigen.ValueRef{ID: id, Version: current})
 		return err == nil && v.Value == c.Value, err
 	})
 	if err != nil {
@@ -444,11 +438,11 @@ VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (config_id, value_version) DO NOTHING`,
 		return err
 	}
 	meta.ValueVersion = version
-	return q.setValueKey(ctx, c.SpaceID, c.Fs.DirectoryID.Value, c.Fs.Key, apigen.CoreEntityType_CORE_ENTITY_CONFIG, id)
+	return q.setValueKey(ctx, c.SpaceID, c.Fs.DirectoryID.Value, c.Fs.Key, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, id)
 }
 
-func (q *Queries) deleteConfigRows(ctx context.Context, id uint64) error {
-	if _, err := q.db.ExecContext(ctx, `DELETE FROM value_keys WHERE kind = ? AND id = ?`, int64(apigen.CoreEntityType_CORE_ENTITY_CONFIG), id); err != nil {
+func (q *Queries) deletePlainValueRows(ctx context.Context, id uint64) error {
+	if _, err := q.db.ExecContext(ctx, `DELETE FROM value_keys WHERE kind = ? AND id = ?`, int64(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE), id); err != nil {
 		return err
 	}
 	if _, err := q.db.ExecContext(ctx, `DELETE FROM config_versions WHERE config_id = ?`, id); err != nil {
@@ -498,7 +492,7 @@ func (q *Queries) deleteAssetRows(ctx context.Context, id uint64) error {
 	return err
 }
 
-func (q *Queries) reduceValueDirectory(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, d *apigen.ValueDirectory) error {
+func (q *Queries) reduceVaultDirectory(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, d *apigen.VaultDirectory) error {
 	if d == nil {
 		return fmt.Errorf("payload has no directory")
 	}
@@ -510,11 +504,11 @@ RETURNING created_time`,
 		id, d.SpaceID, d.ParentID.Value, d.Key, env.Seq, env.EventTime, env.Author, env.EventTime); err != nil {
 		return err
 	}
-	return q.setValueKey(ctx, d.SpaceID, d.ParentID.Value, d.Key, apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY, id)
+	return q.setValueKey(ctx, d.SpaceID, d.ParentID.Value, d.Key, apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, id)
 }
 
-func (q *Queries) deleteValueDirectoryRows(ctx context.Context, id uint64) error {
-	if _, err := q.db.ExecContext(ctx, `DELETE FROM value_keys WHERE kind = ? AND id = ?`, int64(apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY), id); err != nil {
+func (q *Queries) deleteVaultDirectoryRows(ctx context.Context, id uint64) error {
+	if _, err := q.db.ExecContext(ctx, `DELETE FROM value_keys WHERE kind = ? AND id = ?`, int64(apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY), id); err != nil {
 		return err
 	}
 	_, err := q.db.ExecContext(ctx, `DELETE FROM value_directories WHERE id = ?`, id)

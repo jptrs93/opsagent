@@ -1,6 +1,10 @@
 package authz
 
-import "github.com/jptrs93/opsagent/backend/apigen"
+import (
+	"bytes"
+
+	"github.com/jptrs93/opsagent/backend/apigen"
+)
 
 const (
 	ClusterAdminTemplateID uint64 = 1
@@ -9,12 +13,34 @@ const (
 
 const spaceAdminSpacesArgID uint32 = 1
 
-// DefaultUserVisibilityRuleName names the seeded allow-mode global rule that
-// makes the user roster visible to everyone, so a space-limited operator can
-// resolve names for audit display. It is seeded exactly once: deletion leaves
-// a tombstone row, so an admin who deletes it has opted out and a restart
-// must not resurrect that decision.
-const DefaultUserVisibilityRuleName = "default_user_visibility"
+// UserVisibilityGrantName names the builtin grant that makes the user roster
+// visible to everyone, so a space-limited operator can resolve names for
+// audit display. An admin opts out by disabling it.
+const UserVisibilityGrantName = "default_user_visibility"
+
+func ExactUsers(ids ...uint64) apigen.AuthzUserSelector {
+	return apigen.AuthzUserSelector{ExactUsers: apigen.Some(apigen.UserIdList{Values: ids})}
+}
+
+func AllUsersExcluding(ids ...uint64) apigen.AuthzUserSelector {
+	return apigen.AuthzUserSelector{AllUsersExcluding: apigen.Some(apigen.UserIdList{Values: ids})}
+}
+
+func builtinGrants() []apigen.AuthzGrant {
+	return []apigen.AuthzGrant{{
+		Name:    apigen.Some(UserVisibilityGrantName),
+		Builtin: apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY,
+		Users:   AllUsersExcluding(),
+		Grant:   apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: defaultUserVisibilityRule()}},
+	}}
+}
+
+func sameGrantDefinition(a, b *apigen.AuthzGrant) bool {
+	x, y := *a, *b
+	x.ID, y.ID = 0, 0
+	x.Disabled, y.Disabled = false, false
+	return bytes.Equal(x.Encode(), y.Encode())
+}
 
 func allow(delegationAllowed bool) apigen.AuthzEffect {
 	return apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Allow: &apigen.AuthzAllow{DelegationAllowed: delegationAllowed}}}

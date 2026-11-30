@@ -15,8 +15,8 @@ import {
     nodesS,
     secretRefsS,
     spacesS,
-    userConfigRefsS,
-    valueDirectoriesS,
+    plainValueRefsS,
+    vaultDirectoriesS,
 } from "../state/deployments.js";
 import {editIcon, plusIcon} from "../lib/icons.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
@@ -48,8 +48,8 @@ export function deploymentsPage(onOpenLogs = () => {}, options = {}) {
         deployments: deploymentsS,
         assets: assetMetasS,
         secretRefs: secretRefsS,
-        configRefs: userConfigRefsS,
-        valueDirectories: valueDirectoriesS,
+        plainValueRefs: plainValueRefsS,
+        vaultDirectories: vaultDirectoriesS,
         assetDirectories: assetDirectoriesS,
     });
 

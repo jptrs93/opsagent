@@ -24,7 +24,7 @@ func (h *Handler) PostV1DeploymentsHistory(ctx apigen.Context, req *apigen.Deplo
 	if err != nil {
 		return nil, err
 	}
-	statuses, err := h.Queries.ListScheduledInstanceStatusHistoryForDeployment(ctx, req.DeploymentID)
+	statuses, err := h.Queries.ListInstanceStatusHistoryForDeployment(ctx, req.DeploymentID)
 	if err != nil {
 		return nil, err
 	}

@@ -13,34 +13,34 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
-const directoryType = apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY
+const directoryType = apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY
 
-func ListDirectories(q *pq.Queries) []*apigen.ValueDirectory {
-	return erru.Must(q.ListValueDirectories(context.Background()))
+func ListDirectories(q *pq.Queries) []*apigen.VaultDirectory {
+	return erru.Must(q.ListVaultDirectories(context.Background()))
 }
 
-func DirectoryMeta(q *pq.Queries, directoryID uint64) (*apigen.ValueDirectory, bool) {
-	row, err := q.GetValueDirectoryByID(context.Background(), directoryID)
+func DirectoryMeta(q *pq.Queries, directoryID uint64) (*apigen.VaultDirectory, bool) {
+	row, err := q.GetVaultDirectoryByID(context.Background(), directoryID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false
 	}
 	if err != nil {
-		panic(fmt.Sprintf("GetValueDirectoryByID: %v", err))
+		panic(fmt.Sprintf("GetVaultDirectoryByID: %v", err))
 	}
 	return row, true
 }
 
-func directoryMutation(seq int64, author int64, verb apigen.AuthzVerb, d *apigen.ValueDirectory) pq.Mutation {
-	return pq.ValueDirectoryMutation(WriteMeta(seq, nowMillis(), author, verb), d)
+func directoryMutation(seq int64, author int64, verb apigen.AuthzVerb, d *apigen.VaultDirectory) pq.Mutation {
+	return pq.VaultDirectoryMutation(WriteMeta(seq, nowMillis(), author, verb), d)
 }
 
-func CreateDirectory(store *state.Service, spaceID, parentID uint64, name string, author int64) (*apigen.ValueDirectory, error) {
+func CreateDirectory(store *state.Service, spaceID, parentID uint64, name string, author int64) (*apigen.VaultDirectory, error) {
 	if !ValidName(name) {
 		return nil, ErrNameInvalid
 	}
 	ctx := context.Background()
 	space := nodes.NormalizedUserSpaceID(spaceID)
-	var d *apigen.ValueDirectory
+	var d *apigen.VaultDirectory
 	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		if parentID != 0 {
 			p, err := GetDirectory(ctx, q, parentID)
@@ -58,7 +58,7 @@ func CreateDirectory(store *state.Service, spaceID, parentID uint64, name string
 		if err != nil {
 			return err
 		}
-		d = &apigen.ValueDirectory{ID: id, SpaceID: space, Key: name, ParentID: DirectoryRef(parentID)}
+		d = &apigen.VaultDirectory{ID: id, SpaceID: space, Key: name, ParentID: DirectoryRef(parentID)}
 		return q.Apply(ctx, u, directoryMutation(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE, d))
 	})
 	if err != nil {
@@ -67,12 +67,12 @@ func CreateDirectory(store *state.Service, spaceID, parentID uint64, name string
 	return d, nil
 }
 
-func RenameDirectory(store *state.Service, directoryID uint64, newName string, author int64) (*apigen.ValueDirectory, error) {
+func RenameDirectory(store *state.Service, directoryID uint64, newName string, author int64) (*apigen.VaultDirectory, error) {
 	if !ValidName(newName) {
 		return nil, ErrNameInvalid
 	}
 	ctx := context.Background()
-	var d *apigen.ValueDirectory
+	var d *apigen.VaultDirectory
 	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		var err error
 		d, err = GetDirectory(ctx, q, directoryID)
@@ -105,9 +105,9 @@ func MoveDirectorySpace(store *state.Service, directoryID, newSpaceID uint64) er
 	return ErrSpaceMoveUnsupported
 }
 
-func MoveDirectory(store *state.Service, directoryID, newParentID uint64, author int64) (*apigen.ValueDirectory, error) {
+func MoveDirectory(store *state.Service, directoryID, newParentID uint64, author int64) (*apigen.VaultDirectory, error) {
 	ctx := context.Background()
-	var d *apigen.ValueDirectory
+	var d *apigen.VaultDirectory
 	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
 		var err error
 		d, err = GetDirectory(ctx, q, directoryID)

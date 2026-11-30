@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS scheduled_instances (
     node_id                 INTEGER NOT NULL,
     instance_ordinal        INTEGER NOT NULL,
     space_id                INTEGER NOT NULL,
-    state                   INTEGER NOT NULL,  -- ScheduledInstanceTarget
+    state                   INTEGER NOT NULL,  -- InstanceTarget
     created_time            INTEGER NOT NULL,  -- epoch ms
     seq                     INTEGER NOT NULL,
     event_time              INTEGER NOT NULL,  -- epoch ms
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS scheduled_instance_status (
     updated_at              INTEGER NOT NULL,
     preparer_spec_version   INTEGER,
     preparer_artifact       TEXT,
-    preparer_inputs_status  INTEGER NOT NULL DEFAULT 0,  -- stage 1: assets/secrets/configs
+    preparer_inputs_status  INTEGER NOT NULL DEFAULT 0,  -- stage 1: assets/secrets/plain values
     preparer_image_status   INTEGER NOT NULL DEFAULT 0,  -- stage 2: build, pull, or download
     runner_spec_version     INTEGER,
     runner_pid              INTEGER,

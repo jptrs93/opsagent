@@ -78,7 +78,7 @@ export function dashboard() {
                 if (activePage.val === 'logs') return logsPage(selectedLogDeploymentId);
                 if (activePage.val === 'metrics') return '';
                 if (activePage.val === 'secrets') return secretsPage();
-                if (activePage.val === 'configs') return secretsPage();
+                if (activePage.val === 'plainValues') return secretsPage();
                 if (activePage.val === 'assets') return assetsPage();
                 if (activePage.val === 'spaces') return spacesPage();
                 if (activePage.val === 'policies') return policiesPage();

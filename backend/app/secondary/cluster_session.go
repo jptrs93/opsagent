@@ -123,8 +123,8 @@ func (t *logStreamTracker) remove(requestID string) {
 	t.mu.Unlock()
 }
 
-func scheduledInstancePredicateForNode(nodeID uint64) storage.ScheduledInstancePredicate {
-	return func(state apigen.ScheduledInstanceState) bool {
+func instancePredicateForNode(nodeID uint64) storage.InstancePredicate {
+	return func(state apigen.InstanceState) bool {
 		return state.Instance.NodeID == nodeID
 	}
 }
@@ -163,7 +163,7 @@ func runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Capi, store *
 		out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(*status)})
 	}
 
-	go statusPushLoop(sessCtx, out, store, scheduledInstancePredicateForNode(nodeID))
+	go statusPushLoop(sessCtx, out, store, instancePredicateForNode(nodeID))
 
 	tracker := newLogStreamTracker()
 
@@ -345,13 +345,13 @@ func hostAddressPushLoop(ctx context.Context, out *outbox, last hostAddressInven
 	}
 }
 
-type scheduledInstanceSubscriber interface {
-	MustFetchScheduledSnapshotAndSubscribe(predicate storage.ScheduledInstancePredicate) ([]apigen.ScheduledInstanceState, chan []apigen.ScheduledInstanceState, func())
+type instanceSubscriber interface {
+	MustFetchScheduledSnapshotAndSubscribe(predicate storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func())
 }
 
-func statusPushLoop(ctx context.Context, out *outbox, store scheduledInstanceSubscriber, predicate storage.ScheduledInstancePredicate) {
+func statusPushLoop(ctx context.Context, out *outbox, store instanceSubscriber, predicate storage.InstancePredicate) {
 	lastSent := make(map[uint64]time.Time)
-	push := func(state apigen.ScheduledInstanceState) bool {
+	push := func(state apigen.InstanceState) bool {
 		if !state.Status.Present {
 			return true
 		}
@@ -372,7 +372,7 @@ func statusPushLoop(ctx context.Context, out *outbox, store scheduledInstanceSub
 		case batch, ok := <-ch:
 			if !ok {
 				unsub()
-				slog.WarnContext(ctx, "scheduled instance subscription closed; resubscribing")
+				slog.WarnContext(ctx, "instance subscription closed; resubscribing")
 				batch, ch, unsub = store.MustFetchScheduledSnapshotAndSubscribe(predicate)
 			}
 			for _, state := range batch {
@@ -442,9 +442,9 @@ func followFrame(follower *projection.Follower, p *apigen.NodeProjection, fullTr
 // leaves the rows unwritten. The map decision and its commit happen under
 // clusterNetMapMu.
 func applyProjection(ctx context.Context, store *state.Service, nodeID uint64, frame projectionFrame, expectedPrefix network.Prefix, sessionSnapshot bool, netMaps *netmapstate.Holder, acme *acmestate.Holder) (*apigen.NetMapStatus, []uint64, error) {
-	rows := make([]apigen.ScheduledInstanceState, len(frame.instances))
+	rows := make([]apigen.InstanceState, len(frame.instances))
 	for i := range frame.instances {
-		rows[i] = apigen.ScheduledInstanceState{Instance: frame.instances[i].Instance, Config: frame.instances[i].Config}
+		rows[i] = apigen.InstanceState{Instance: frame.instances[i].Instance, Config: frame.instances[i].Config}
 	}
 	var present map[uint64]struct{}
 	if frame.snapshot {
@@ -488,7 +488,7 @@ func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service
 	} else {
 		for i := range frame.instances {
 			item := &frame.instances[i]
-			slog.InfoContext(ctx, fmt.Sprintf("applying scheduled instance update from primary seq=%d deploymentSpecVersion=%d targetState=%v",
+			slog.InfoContext(ctx, fmt.Sprintf("applying instance update from primary seq=%d deploymentSpecVersion=%d targetState=%v",
 				frame.seq, item.Config.Meta.SpecVersion, item.Instance.State),
 				"scheduled_instance", item.Instance.ID, "dep", item.Instance.Deployment.DeploymentID)
 		}
@@ -515,7 +515,7 @@ func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service
 		return
 	}
 	if len(pruned) > 0 {
-		slog.InfoContext(ctx, fmt.Sprintf("finalizing scheduled instances absent from the primary snapshot ids=%v", pruned))
+		slog.InfoContext(ctx, fmt.Sprintf("finalizing instances absent from the primary snapshot ids=%v", pruned))
 	}
 	if volumes != nil && (frame.snapshot || len(frame.instances) > 0) {
 		volumes.Kick()
@@ -543,7 +543,7 @@ func replayStatusHistory(ctx context.Context, out *outbox, store *state.Service,
 	for i := range items {
 		id := items[i].Instance.ID
 		primaryClock := items[i].StatusWatermark.Value
-		backlog := store.FetchScheduledInstanceStatusHistorySince(id, primaryClock)
+		backlog := store.FetchInstanceStatusHistorySince(id, primaryClock)
 		if len(backlog) == 0 {
 			continue
 		}

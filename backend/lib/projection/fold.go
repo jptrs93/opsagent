@@ -54,7 +54,7 @@ type Inputs struct {
 	Prefix      []byte
 	Nodes       []*apigen.Node
 	Deployments []*apigen.DeploymentRecord
-	Instances   []apigen.ScheduledInstanceState
+	Instances   []apigen.InstanceState
 	Policies    []*apigen.NetworkPolicy
 }
 
@@ -98,7 +98,7 @@ type Fold struct {
 	seq  int64
 
 	nodes      map[uint64]*apigen.Node
-	instances  map[uint64]*apigen.ScheduledInstance
+	instances  map[uint64]*apigen.Instance
 	versions   map[versionKey]*versionEntry
 	current    map[uint64]*apigen.DeploymentRecord
 	policies   map[uint64]*apigen.NetworkPolicy
@@ -143,7 +143,7 @@ func (f *Fold) reset() {
 	*f = Fold{
 		tree:         NewTree(),
 		nodes:        make(map[uint64]*apigen.Node),
-		instances:    make(map[uint64]*apigen.ScheduledInstance),
+		instances:    make(map[uint64]*apigen.Instance),
 		versions:     make(map[versionKey]*versionEntry),
 		current:      make(map[uint64]*apigen.DeploymentRecord),
 		policies:     make(map[uint64]*apigen.NetworkPolicy),
@@ -385,12 +385,12 @@ func (f *Fold) Seed(seq int64, in Inputs) {
 }
 
 var mutationOrder = map[apigen.CoreEntityType]int{
-	apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:             1,
-	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:                2,
-	apigen.CoreEntityType_CORE_ENTITY_NODE:                      3,
-	apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:            4,
-	apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:        5,
-	apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS: 6,
+	apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:   1,
+	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:      2,
+	apigen.CoreEntityType_CORE_ENTITY_NODE:            3,
+	apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:  4,
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE:        5,
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS: 6,
 }
 
 // Apply folds the mutations of one write into the tree. On ErrInconsistent
@@ -421,11 +421,11 @@ func (f *Fold) Apply(seq int64, mutations []apigen.CoreMutation) error {
 			f.applyNode(m)
 		case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
 			f.applyPolicy(m)
-		case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:
+		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
 			if err := f.applyInstance(m); err != nil {
 				return err
 			}
-		case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS:
+		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 			f.applyStatus(m)
 		}
 	}
@@ -566,7 +566,7 @@ func (f *Fold) applyStatus(m *apigen.CoreMutation) {
 	if _, live := f.instances[id]; !live {
 		return
 	}
-	f.watermarks[id] = m.Entity().Value.ScheduledInstanceStatus.UpdatedAt.Value
+	f.watermarks[id] = m.Entity().Value.InstanceStatus.UpdatedAt.Value
 }
 
 func (f *Fold) unpin(key versionKey) {
@@ -580,7 +580,7 @@ func (f *Fold) unpin(key versionKey) {
 	}
 }
 
-func assignmentLeaf(inst *apigen.ScheduledInstance, record *apigen.DeploymentRecord) []byte {
+func assignmentLeaf(inst *apigen.Instance, record *apigen.DeploymentRecord) []byte {
 	row := apigen.NodeInstance{Instance: *inst, Config: *record}
 	return row.Encode()
 }
@@ -588,12 +588,12 @@ func assignmentLeaf(inst *apigen.ScheduledInstance, record *apigen.DeploymentRec
 func (f *Fold) applyInstance(m *apigen.CoreMutation) error {
 	id := m.EntityID()
 	prev := f.instances[id]
-	var inst apigen.ScheduledInstance
+	var inst apigen.Instance
 	final := m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE
 	if !final {
-		inst = *m.Entity().Value.ScheduledInstance
+		inst = *m.Entity().Value.Instance
 		inst.ID = id
-		final = inst.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED
+		final = inst.State == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
 	}
 	key := versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}
 	var prevKey versionKey
@@ -615,7 +615,7 @@ func (f *Fold) applyInstance(m *apigen.CoreMutation) error {
 	}
 	entry := f.versions[key]
 	if entry == nil {
-		return fmt.Errorf("%w: scheduled instance %d pins deployment %d version %d, which is not held", ErrInconsistent, id, key.id, key.version)
+		return fmt.Errorf("%w: instance %d pins deployment %d version %d, which is not held", ErrInconsistent, id, key.id, key.version)
 	}
 	entry.pins++
 	f.instances[id] = &inst
@@ -638,7 +638,7 @@ func (f *Fold) applyInstance(m *apigen.CoreMutation) error {
 	return nil
 }
 
-func (f *Fold) configOf(inst *apigen.ScheduledInstance) *apigen.DeploymentRecord {
+func (f *Fold) configOf(inst *apigen.Instance) *apigen.DeploymentRecord {
 	return f.versions[versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}].record
 }
 
@@ -716,9 +716,9 @@ func (f *Fold) refreshServing(space, deployment uint64, ordinal uint32) {
 			continue
 		}
 		switch inst.State {
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY:
 			standby = true
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING:
 			draining[ref.node] = struct{}{}
 		default:
 			serving[ref.node] = struct{}{}
@@ -801,9 +801,9 @@ func (f *Fold) refreshDns(deploymentID uint64) {
 			states[inst.InstanceOrdinal] = st
 		}
 		switch inst.State {
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY:
 			st.standby = true
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING:
 			st.draining = true
 		default:
 			st.serving = true

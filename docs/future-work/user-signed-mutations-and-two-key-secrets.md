@@ -254,8 +254,7 @@ unseal only what accepted state permits. See
 
 ### Node fetch scope
 
-The primary already limits a node to the secret references that its scheduled
-instances pin (`GetV1ClusterSecrets` in
+The primary already limits a node to the secret references that its instances pin (`GetV1ClusterSecrets` in
 `backend/app/primary/clusterhandler/handler.go`, through
 `allowedRefs(...).allSecretsAllowed`). The same check applies to removing the
 outer layer. A compromised node alone therefore reaches the values its
@@ -589,7 +588,7 @@ For one signature to cover a deployment, the signed version pins everything it
 references by content hash.
 
 - **Assets** carry `sha256` already.
-- **Secrets and configs** need a hash beside `{id, version}`.
+- **Secrets and plain values** need a hash beside `{id, version}`.
 - **Images and builds** need a digest. A mutable reference, such as an image
   tag or a branch, is a hole if the primary resolves it. Who resolves these
   today was not checked.

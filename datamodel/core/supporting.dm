@@ -21,8 +21,8 @@ type SecretRef {
     version@2: u32 [min = 1]
 }
 
-type ConfigRef {
-    config_id@1: Config.id
+type PlainValueRef {
+    plain_value_id@1: PlainValue.id
     version@2: u32 [min = 1]
 }
 

@@ -18,7 +18,7 @@ column) switches the dataset and the signed-in user; both persist in the URL
 hash, so `#data=busy&you=3` opens a specific state.
 
 Nothing of the page is forked. It reads the real state stores (`usersMapS`,
-`spacesS`, `authzTemplatesS`, `authzGrantsS`, `authzGlobalRulesS`), renders
+`spacesS`, `authzTemplatesS`, `authzGrantsS`), renders
 rules with the real `ruleDisplay`, and opens the real editor dialogs from
 `src/components/accessEditors.js`. `mock.js` writes the datasets into those
 stores and replaces the seven `/v1/access/*` methods on the generated `capi`

@@ -145,7 +145,7 @@ This section is kept as a record. The projection tree replaced it on
 2026-11-27. Scopes as key prefixes, one commitment for each source, and
 distributor nodes carry over. Base entities as the leaves do not: a
 `Deployment` holds the workload spec beside the name and ingress that a peer
-needs, and a scheduled instance was needed under two keys. The reasons are in
+needs, and an instance was needed under two keys. The reasons are in
 [Two roots](node-projection-tree.md#two-roots).
 
 The state hash is one ordered Merkle tree whose keys follow the hierarchy of
@@ -257,7 +257,7 @@ The test is whether other live state refers to a specific version.
 | Shape | Key | Used when | Entity types |
 |---|---|---|---|
 | Latest-only | The entity id | Nothing pins an old version | Spaces, users, policies, grants |
-| Versioned | The entity id and the version. A version is immutable. A current pointer names the newest | Something pins a version | Secret and config values, assets, deployment versions |
+| Versioned | The entity id and the version. A version is immutable. A current pointer names the newest | Something pins a version | Secret values, plain values, assets, deployment versions |
 
 For the versioned shape an update holds two facts: a new immutable version
 exists, and the current pointer moved. Semantics that differ per entity type

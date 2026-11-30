@@ -25,7 +25,7 @@ export const fullExample = `deployment {
     env_vars = {
       "LOG_LEVEL"   = "info"                                 # literal
       "DB_PASSWORD" = secret("prod", "db/password")          # latest version of the secret
-      "DB_URL"      = config("prod", "db/url", 3)            # pinned to version 3
+      "DB_URL"      = plain_value("prod", "db/url", 3)       # pinned to version 3
       "RULES_FILE"  = asset("prod", "payments/rules.json")   # path of the asset inside the container
       "LEDGER_ADDR" = address("prod", "ledger")              # inbound address of another deployment
     }
@@ -136,8 +136,8 @@ export const deploymentType = `type Deployment root {
                     value: string
                 } | type SecretEnv {
                     secret: SecretRef
-                } | type ConfigEnv {
-                    config: ConfigRef
+                } | type PlainValueEnv {
+                    plain_value: PlainValueRef
                 } | type AssetEnv {
                     key: string
                     asset: AssetRef
@@ -274,8 +274,8 @@ type SecretRef {
     version: u32
 }
 
-type ConfigRef {
-    config_id: Config.id
+type PlainValueRef {
+    plain_value_id: PlainValue.id
     version: u32
 }
 

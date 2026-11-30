@@ -71,8 +71,8 @@ message DeploymentRecord {
 
 message DeploymentGetResponse {
   DeploymentRecord deployment = 1 [(cp.go_value) = true];
-  repeated ScheduledInstance scheduled_instances = 2;
-  repeated ScheduledInstanceStatus instance_statuses = 3;
+  repeated Instance instances = 2;
+  repeated InstanceStatus instance_statuses = 3;
 }
 
 message DeploymentDeleteRequest {
@@ -90,7 +90,7 @@ message DeploymentHistoryEntry {
   oneof value {
     option (buf.validate.oneof).required = true;
     DeploymentRecord deployment = 1;
-    ScheduledInstanceStatus status = 2;
+    InstanceStatus status = 2;
   }
 }
 
@@ -222,7 +222,7 @@ message AvailableCommits {
 }
 
 message DeploymentRunReportRequest {
-  uint64 scheduled_instance_id = 1 [(cp.js_type) = "number"];
+  uint64 instance_id = 1 [(cp.js_type) = "number"];
   int32 run = 2;
 }
 

@@ -53,7 +53,7 @@ A deployment is created by posting a `DeploymentCreateRequest` to
           "user": "1000",
           "envVars": {
             "LOG_LEVEL": {"literal": {"value": "info"}},
-            "DATABASE_URL": {"config": {"config": {"configId": 12, "version": 3}}},
+            "DATABASE_URL": {"plainValue": {"plainValue": {"plainValueId": 12, "version": 3}}},
             "DB_PASSWORD": {"secret": {"secret": {"secretId": 7, "version": 2}}},
             "CONFIG_FILE": {"asset": {"key": "server/config.toml", "asset": {"assetId": 3, "version": 1}}},
             "DB_ADDR": {"address": {"deploymentId": 4, "spaceId": 1}}
@@ -102,7 +102,7 @@ self-deployment. Public create/update validation rejects it.
 
 | Variant | Fields | Description |
 |---|---|---|
-| `runtime` | `user`, `envVars`, `overrideCommand`, `overrideWorkingDir`, `defaultVolume`, `crossDeploymentMounts`, `mounts`, `assetMounts`, `devShmSizeKb`, `fileDescriptorLimit` | Runs the selected source as a container via containerd with OpenDeploy-supervised crash/backoff. Networking is controlled by `spec.networking`. `envVars` maps a name to an `EnvVar` whose `value` oneof is `literal {value}`, `secret {secret: SecretRef{secretId, version}}`, `config {config: ConfigRef{configId, version}}`, `asset {key, asset: AssetRef{assetId, version}}`, or `address {deploymentId, spaceId}`. A deployment may reference secrets only from its own space or the global space; creates, updates, and space moves reject other pins with `secret_reference_outside_space`, and the editor's HCL references are fully qualified as `secret("space", "folder/name"[, version])`, `config(...)`, and `asset("space", "folder/key"[, version])`, where the space must be one of those two (the server enforces own-or-global locality for secret, config, and asset pins). `defaultVolume` controls the per-deployment data volume. `crossDeploymentMounts` references another same-node deployment by ID; `mounts` is the raw host-path escape hatch (`HostMount {hostPath, containerPath, permission}`). Mount permissions are explicit `READ_WRITE`, `READ_ONLY`, or, where supported, `READ_EXECUTE`. `user` is a numeric `uid[:gid]` or a name from the image's `/etc/passwd`, and empty means the image's own `USER`; it never refers to an account on the node. The default volume and the issued TLS files are owned by the uid and gid the container resolves it to. `upgradeStrategy` (`RECREATE` or `ROLLOVER`, never unspecified) and `readinessSignal` (`{timeoutSeconds}`, or empty for the default wait; required by ROLLOVER) are fields on `ContainerSpec`. Linux only. |
+| `runtime` | `user`, `envVars`, `overrideCommand`, `overrideWorkingDir`, `defaultVolume`, `crossDeploymentMounts`, `mounts`, `assetMounts`, `devShmSizeKb`, `fileDescriptorLimit` | Runs the selected source as a container via containerd with OpenDeploy-supervised crash/backoff. Networking is controlled by `spec.networking`. `envVars` maps a name to an `EnvVar` whose `value` oneof is `literal {value}`, `secret {secret: SecretRef{secretId, version}}`, `plainValue {plainValue: PlainValueRef{plainValueId, version}}`, `asset {key, asset: AssetRef{assetId, version}}`, or `address {deploymentId, spaceId}`. A deployment may reference secrets only from its own space or the global space; creates, updates, and space moves reject other pins with `secret_reference_outside_space`, and the editor's HCL references are fully qualified as `secret("space", "folder/name"[, version])`, `plain_value(...)`, and `asset("space", "folder/key"[, version])`, where the space must be one of those two (the server enforces own-or-global locality for secret, plain value, and asset pins). `defaultVolume` controls the per-deployment data volume. `crossDeploymentMounts` references another same-node deployment by ID; `mounts` is the raw host-path escape hatch (`HostMount {hostPath, containerPath, permission}`). Mount permissions are explicit `READ_WRITE`, `READ_ONLY`, or, where supported, `READ_EXECUTE`. `user` is a numeric `uid[:gid]` or a name from the image's `/etc/passwd`, and empty means the image's own `USER`; it never refers to an account on the node. The default volume and the issued TLS files are owned by the uid and gid the container resolves it to. `upgradeStrategy` (`RECREATE` or `ROLLOVER`, never unspecified) and `readinessSignal` (`{timeoutSeconds}`, or empty for the default wait; required by ROLLOVER) are fields on `ContainerSpec`. Linux only. |
 
 `issuedTlsMount` (HCL `mount(issued_tls({ extra_names = [...] }), path)`)
 places a certificate issued by the cluster's workload CA at `path`. The
@@ -189,7 +189,7 @@ holds the current row of every live deployment (`version`, `spec_version`,
 `space_id`, `name`, `created_time`) and `deployment_versions` holds each
 retained version with its full `Deployment` snapshot, keyed by
 `(deployment_id, version)`. A version is retained while it is current or a
-retained scheduled instance pins it. Every change is one logged mutation
+retained instance pins it. Every change is one logged mutation
 carrying the whole document, and the UI reconstructs the sequence of
 changes from the deployment's logged history.
 
@@ -213,8 +213,7 @@ A space move is its own update kind, `assigned_space` in
 deployment's `updatedSeq` has moved past it), so a stale client cannot
 silently move a deployment back. The space
 feeds the workload's derived inbound address, DNS name, and issued TLS
-identity, so a live placement is never mutated by a move: each scheduled
-instance snapshots the deployment's space at scheduling time
+identity, so a live placement is never mutated by a move: each instance snapshots the deployment's space at scheduling time
 (`scheduled_instances.space_id`) and keeps deriving for that space, while the
 scheduler compares resolved space values and treats a pin/config mismatch
 exactly like a superseded spec version, replacing the placement through the
@@ -263,7 +262,7 @@ on the record's `EntityMeta`.
 
 Nix desired versions, when set, are full immutable commit hashes. Branch selection and the 25 most recent commits are discovery aids and are not persisted as source authority. Creating a running Nix deployment, starting one, changing its target commit, or changing its Nix source while it remains running performs synchronous remote commit and flake verification before persistence. Stopped Nix deployments still require structurally valid source fields but may omit the desired version and do not require remote accessibility until they transition to running; a stopped deployment may also retarget its version for its next start.
 
-### Scheduled instance target state
+### Instance target state
 
 Set by the primary scheduler. It describes what a placement should be doing, and
 nothing else: `RUN_SERVING`, `RUN_STANDBY`, `RUN_DRAINING`, `TERMINATE`, and
@@ -287,7 +286,7 @@ routing snapshots never include a finalized placement, which owns no address.
 ### PreparerStatus
 
 Driven by the preparer. Reported as two stages: `inputs` (resolving assets,
-secrets, and configs) and `image` (producing the artifact). The runner-gating
+secrets, and plain values) and `image` (producing the artifact). The runner-gating
 rollup (`PREPARING`, `DOWNLOADING`, `PULLING`, `READY`, `FAILED`) is derived
 from the pair, never stored or sent — see [engine.md](../engineering/engine.md).
 On success, contains the resolved `artifact` (local image ref) and the
@@ -397,8 +396,8 @@ and "See recently deleted" on the left, and the grouping and opendeploy toggles
 plus "Add deployment" and "Export" on the right. Each row displays:
 
 - Deployment name, space, and node
-- Status and version columns with one vertically stacked subcell per live scheduled instance, oldest first. During rollover, this shows the old and replacement instances together. An instance ordinal with no live instance — a stopped or deleted deployment — instead shows the last instance it ran, so the row still reports how that run ended. Versions use the pinned target until the runner reports its version; runner status badges are clickable to view run output.
-- Restart count and last restart time for the newest scheduled instance
+- Status and version columns with one vertically stacked subcell per live instance, oldest first. During rollover, this shows the old and replacement instances together. An instance ordinal with no live instance — a stopped or deleted deployment — instead shows the last instance it ran, so the row still reports how that run ended. Versions use the pinned target until the runner reports its version; runner status badges are clickable to view run output.
+- Restart count and last restart time for the newest instance
 - Prepare status with link to prepare output (build/import/pull log)
 - Deployment audit metadata plus History, Update, config, fork, and delete actions
 
@@ -481,7 +480,7 @@ under the facts of the run, and the history shows it on the status line.
 
 ## Deployment history
 
-The history sidebar shows a chronological log of all deployment config and status changes. Config entries show the version number and what changed (version deployed, running toggled, moved, restarted, deleted). Status entries show preparer and runner state transitions (diff-rendered against the previous entry so unchanged sections aren't repeated). All entries are fetched via `POST /v1/deployments/history` with the integer deployment ID. History is read from the write log: the deployment's own mutations (one full-snapshot document per change — spec updates, space moves, and the delete) and the status mutations of every scheduled instance the deployment ever had, found through the instances' logged creates.
+The history sidebar shows a chronological log of all deployment config and status changes. Config entries show the version number and what changed (version deployed, running toggled, moved, restarted, deleted). Status entries show preparer and runner state transitions (diff-rendered against the previous entry so unchanged sections aren't repeated). All entries are fetched via `POST /v1/deployments/history` with the integer deployment ID. History is read from the write log: the deployment's own mutations (one full-snapshot document per change — spec updates, space moves, and the delete) and the status mutations of every instance the deployment ever had, found through the instances' logged creates.
 
 ## Empty state
 

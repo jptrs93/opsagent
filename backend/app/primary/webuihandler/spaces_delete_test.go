@@ -40,16 +40,16 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 				t.Fatalf("create secret: %v", err)
 			}
 		}},
-		{"config", "2 configs", func(t *testing.T, space *apigen.Space) {
+		{"plain value", "2 plain values", func(t *testing.T, space *apigen.Space) {
 			for _, key := range []string{"a.conf", "b.conf"} {
-				if _, err := values.CreateConfig(h.Store, key, space.ID, 0, 0, "v"); err != nil {
+				if _, err := values.CreatePlainValue(h.Store, key, space.ID, 0, 0, "v"); err != nil {
 					t.Fatalf("create config: %v", err)
 				}
 			}
 		}},
-		{"value directory", "1 value directory", func(t *testing.T, space *apigen.Space) {
+		{"vault directory", "1 vault directory", func(t *testing.T, space *apigen.Space) {
 			if _, err := values.CreateDirectory(h.Store, space.ID, 0, "dir", 0); err != nil {
-				t.Fatalf("create value directory: %v", err)
+				t.Fatalf("create vault directory: %v", err)
 			}
 		}},
 		{"asset", "1 asset", func(t *testing.T, space *apigen.Space) {
@@ -93,11 +93,11 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 				t.Fatalf("create template: %v", err)
 			}
 		}},
-		{"global rule", "1 global access rule", func(t *testing.T, space *apigen.Space) {
+		{"grant for all users", "1 access grant", func(t *testing.T, space *apigen.Space) {
 			sel := anySelector()
 			sel.Spaces = exactSpaces(space.ID)
-			if _, err := h.Authz.CreateGlobalRule("scoped", allowRule(sel), 0); err != nil {
-				t.Fatalf("create global rule: %v", err)
+			if _, err := h.Authz.CreateGrant(grantForAll("scoped", allowRule(sel)), 0); err != nil {
+				t.Fatalf("create grant for all users: %v", err)
 			}
 		}},
 	}

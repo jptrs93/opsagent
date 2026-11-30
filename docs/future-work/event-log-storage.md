@@ -446,7 +446,7 @@ version. It is not a field.
 
 | Stream | Entity types | Retention |
 |---|---|---|
-| Core | Deployments, instances, nodes, spaces, policies, users, secrets, configs, assets | Kept |
+| Core | Deployments, instances, nodes, spaces, policies, users, secrets, plain values, assets | Kept |
 | Node-reported | Statuses, log and metrics chunk records | Snapshot and prune |
 | Sessions | Personal and agent session tokens | Prune on expiry |
 | Control | Control entries: the leader, the standby, and the fork point | Kept |
@@ -545,6 +545,12 @@ Agreed on 2026-11-29: `WriteEvent` holds no `request_id`, and each request is
 safe to repeat by its own rule. The form of the rule in the block, the
 `replaces` field, is proposed and not confirmed.
 
+Revised on 2026-11-30: a version of the entity, stated and signed by the
+author, takes the place of `replaces`. Version 1 is the create, and version n
+is accepted only when the current version is n - 1 (see
+[The write facts of an entity](entity-state-trees.md#the-write-facts-of-an-entity)).
+The rules below still read `replaces` and are not yet rewritten.
+
 | Rule | Statement |
 |---|---|
 | An update or a delete names the write it replaces | `replaces` is the `write_seq` of the write that produced the entity the author saw. The write is refused when that is no longer the current write of the entity |
@@ -575,12 +581,12 @@ request does.
 
 | Class | Operations | A repeat today |
 |---|---|---|
-| A change that states the version it replaces | Updates and deletes of a deployment, a network policy, a domain policy and a node access policy. Drain, evict and the acceptance of an enrolment. A value set that rolls deployments | Refused as a conflict. `expected_seq` is optional on each of them |
-| A create under a unique name | A deployment, a user, a grant template, a secret, a config, an asset, a directory, a policy | Refused: the name exists |
+| A change that states the version it replaces | Updates and deletes of a deployment, a network policy, a domain policy and a node access policy. The update of a grant. Drain, evict and the acceptance of an enrolment. A value set that rolls deployments | Refused as a conflict. `expected_seq` is optional on each of them |
+| A create under a unique name | A deployment, a user, a grant template, a secret, a plain value, an asset, a directory, a policy | Refused: the name exists |
 | A change that sets a state | A rename, a move, a delete, a revoke, the upload of the same content to an asset, a status report, a node's observed meta, the chunk sync, a chunk marked archived, an enrolment request | The same state |
 | A write of the primary | The scheduler, the seeds and built-ins | No client and no retry |
-| A create with no name | A grant, a global rule, a user session, an agent session, an enrol or recovery link | A second row. A second grant is redundant. A second session or link is unused and expires |
-| A new version with no stated version | A secret or config set without deployments, a generated secret, the cluster settings | A second version. For a generated secret it has another value, and the last one is current |
+| A create with no name | A grant without a name, a user session, an agent session, an enrol or recovery link | A second row. A second grant is redundant. A second session or link is unused and expires |
+| A new version with no stated version | A secret or plain value set without deployments, a generated secret, the cluster settings | A second version. For a generated secret it has another value, and the last one is current |
 | A counter | The restart of a deployment sent with `expected_seq` 0. The reset of a nix store, which was not read in full | Applied twice |
 
 The changes to requests that follow. None is built.
@@ -588,8 +594,8 @@ The changes to requests that follow. None is built.
 | Request | Change |
 |---|---|
 | Every update and delete of a core entity | The write it replaces is required |
-| A secret or config set, the cluster settings | The same: the set names the version it replaces |
-| A grant, a global rule | A create equal in content to a live one is refused |
+| A secret or plain value set, the cluster settings | The same: the set names the version it replaces |
+| A grant | A create equal in content to a live one is refused |
 | The restart of a deployment | Covered by the required token. The request can also name the generation it moves to |
 | The reset of a nix store | To be read, then the same treatment |
 | A session, a link, a recovery code | Left as it is. The reply holds a secret. The reply was lost, so the client needs a new one, and a stored reply would be a stored secret |

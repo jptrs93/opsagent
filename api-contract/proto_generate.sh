@@ -23,12 +23,12 @@ trap 'rm -f "$COMBINED_PROTO"' EXIT
   printf '%s\n' 'import "api-contract/options.proto";' 'import "buf/validate/validate.proto";' 'import "google/protobuf/timestamp.proto";'
   printf '%s\n\n' 'option go_package = "github.com/jptrs93/opsagent/backend/apigen";'
   for proto in api-contract/model/supporting.proto api-contract/model/spaces.proto \
-               api-contract/model/deployments.proto api-contract/model/scheduled_instances.proto \
+               api-contract/model/deployments.proto api-contract/model/instances.proto \
                api-contract/model_deployments_operations.proto \
                api-contract/model/logs.proto api-contract/model_logs_operations.proto \
                api-contract/model/metrics.proto api-contract/model_metrics_operations.proto \
                api-contract/model/secrets.proto api-contract/model_secrets_operations.proto \
-               api-contract/model/configs.proto api-contract/model_configs_operations.proto \
+               api-contract/model/plain_values.proto api-contract/model_plain_values_operations.proto \
                api-contract/model/assets.proto api-contract/model_assets_operations.proto \
                api-contract/model_directories_operations.proto \
                api-contract/model_spaces_operations.proto \

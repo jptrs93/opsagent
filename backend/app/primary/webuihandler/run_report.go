@@ -16,10 +16,10 @@ import (
 var RunNotFoundErr = apigen.NewApiErr("Run not found", "run_not_found", http.StatusNotFound)
 
 func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.DeploymentRunReportRequest) (*apigen.DeploymentRunReport, error) {
-	if req.ScheduledInstanceID == 0 || req.Run <= 0 {
+	if req.InstanceID == 0 || req.Run <= 0 {
 		return nil, MissingKeyErr
 	}
-	event, err := h.Queries.GetScheduledInstance(ctx, req.ScheduledInstanceID)
+	event, err := h.Queries.GetInstance(ctx, req.InstanceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, deployments.NotFoundErr
 	}
@@ -27,11 +27,11 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 		return nil, err
 	}
 	inst := event.Value
-	history, err := h.Queries.ListScheduledInstanceStatusHistorySince(ctx, inst.ID, time.Time{})
+	history, err := h.Queries.ListInstanceStatusHistorySince(ctx, inst.ID, time.Time{})
 	if err != nil {
 		return nil, err
 	}
-	var current apigen.ScheduledInstanceStatus
+	var current apigen.InstanceStatus
 	if len(history) > 0 {
 		current = *history[len(history)-1]
 	}

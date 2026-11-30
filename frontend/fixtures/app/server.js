@@ -4,15 +4,15 @@ import {AGENT_VERSION, CURRENT_SESSION_ID, NODE, SIGNED_IN_USER, SPACE, T, build
 import {runSpaces, writePolicies} from "/fixtures/nodeAccess.js";
 
 const FIELDS = {
-    [T.DEPLOYMENT]: "deployment", [T.SCHEDULED_INSTANCE]: "scheduledInstance", [T.NODE]: "node", [T.SECRET]: "secret", [T.CONFIG]: "config",
-    [T.ASSET]: "asset", [T.NETWORK_POLICY]: "networkPolicy", [T.SPACE]: "space", [T.USER]: "user", [T.VALUE_DIRECTORY]: "valueDirectory",
+    [T.DEPLOYMENT]: "deployment", [T.INSTANCE]: "instance", [T.NODE]: "node", [T.SECRET]: "secret", [T.PLAIN_VALUE]: "plainValue",
+    [T.ASSET]: "asset", [T.NETWORK_POLICY]: "networkPolicy", [T.SPACE]: "space", [T.USER]: "user", [T.VAULT_DIRECTORY]: "vaultDirectory",
     [T.ASSET_DIRECTORY]: "assetDirectory", [T.AUTHZ_GRANT_TEMPLATE]: "authzGrantTemplate", [T.AUTHZ_GRANT]: "authzGrant",
-    [T.AUTHZ_GLOBAL_RULE]: "authzGlobalRule", [T.SYSTEM_CONFIG]: "systemConfig", [T.SCHEDULED_INSTANCE_STATUS]: "scheduledInstanceStatus",
+    [T.SYSTEM_CONFIG]: "systemConfig", [T.INSTANCE_STATUS]: "instanceStatus",
     [T.NODE_STATUS]: "nodeStatus", [T.AGENT_SESSION]: "agentSession", [T.USER_SESSION]: "userSession", [T.SPACE_DOMAIN_POLICY]: "spaceDomainPolicy",
     [T.NODE_ACCESS_POLICY]: "nodeAccessPolicy",
 };
 const NODE_ACCESS_INPUTS = new Set([T.NODE, T.SPACE, T.NODE_ACCESS_POLICY]);
-const VERSIONED = new Set([T.DEPLOYMENT, T.SECRET, T.CONFIG, T.ASSET]);
+const VERSIONED = new Set([T.DEPLOYMENT, T.SECRET, T.PLAIN_VALUE, T.ASSET]);
 const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
 
 export const rt = (name, value) => model[`decode${name}`](model[`encode${name}`](value).buffer);
@@ -94,7 +94,7 @@ class Store {
                 extra.version = Number(prev.version || 0) + 1;
                 extra.specVersion = Number(prev.specVersion || 0) + (op.specChanged === false && prev.specVersion ? 0 : 1);
             }
-            if (op.type === T.SECRET || op.type === T.CONFIG || op.type === T.ASSET) {
+            if (op.type === T.SECRET || op.type === T.PLAIN_VALUE || op.type === T.ASSET) {
                 extra.valueVersion = Number(prev.valueVersion || 0) + (op.valueChanged === false && prev.valueVersion ? 0 : 1);
             }
             const item = this.#record(op.type, op.id, op.entity, actor, time, extra);
@@ -333,7 +333,7 @@ function buildMetrics(store, req) {
     const latest = store.latest(T.DEPLOYMENT, id);
     const version = Number(latest?.meta.version || 1);
     const nodeId = Number(latest?.entity.scheduling?.placement?.value?.dedicatedNodes?.nodes?.[0] || 1);
-    const instances = store.all(T.SCHEDULED_INSTANCE).filter((i) => Number(i.entity.deployment?.deploymentId) === id);
+    const instances = store.all(T.INSTANCE).filter((i) => Number(i.entity.deployment?.deploymentId) === id);
     const instanceId = Number(instances[0]?.id || 1);
     const scale = 0.6 + (id % 5) * 0.25;
     const split = Math.floor(buckets * 0.58);
@@ -354,7 +354,7 @@ function buildMetrics(store, req) {
                 const spike = field === "mem_oom_kill" ? (b === split - 1 ? 1 : 0) : 0;
                 return Math.max(0, base * scale * (1 + ramp) + jitter * scale * (wave + (r.next() - 0.5))) + spike;
             });
-            series.push({scheduledInstanceId: instanceId, ordinal: 0, deploymentVersion: run.deploymentVersion, run: run.run, nodeId, field, kind: GAUGES.has(field) ? 1 : KERNEL.has(field) ? 2 : 0, values});
+            series.push({instanceId: instanceId, ordinal: 0, deploymentVersion: run.deploymentVersion, run: run.run, nodeId, field, kind: GAUGES.has(field) ? 1 : KERNEL.has(field) ? 2 : 0, values});
         }
     }
     const volumeNow = volumeBytes(latest, id);
@@ -364,7 +364,7 @@ function buildMetrics(store, req) {
             const readingsAgo = Math.floor((buckets - 1 - b) / perReading);
             return Math.round(volumeNow * (1 - Math.min(0.4, readingsAgo * 0.012)));
         });
-        series.push({scheduledInstanceId: 0, ordinal: 0, deploymentVersion: 0, run: 0, nodeId, field: "volume_bytes", kind: 3, values});
+        series.push({instanceId: 0, ordinal: 0, deploymentVersion: 0, run: 0, nodeId, field: "volume_bytes", kind: 3, values});
     }
     return rt("MetricsQueryResponse", {timeStart: new Date(start - (start % stepMs)), stepMs, buckets, series, scannedRows: buckets * runs.length * 6, tookMs: 18});
 }
@@ -372,8 +372,8 @@ function buildMetrics(store, req) {
 function buildLatest(store) {
     const now = Date.now();
     const entries = [];
-    for (const inst of store.all(T.SCHEDULED_INSTANCE)) {
-        const status = store.latest(T.SCHEDULED_INSTANCE_STATUS, inst.id)?.entity;
+    for (const inst of store.all(T.INSTANCE)) {
+        const status = store.latest(T.INSTANCE_STATUS, inst.id)?.entity;
         if (!status?.runner || ![2, 4].includes(status.runner.status)) continue;
         const deploymentId = Number(inst.entity.deployment.deploymentId);
         const dep = store.latest(T.DEPLOYMENT, deploymentId);
@@ -384,7 +384,7 @@ function buildLatest(store) {
         const age = nodeStatus?.isConnected === false ? 9 * 60 + r.int(0, 50) : r.int(1, 9);
         entries.push({
             sample: {
-                time: now - age * 1000, deploymentId, scheduledInstanceId: inst.id, ordinal: 0, deploymentVersion: Number(inst.entity.deployment.version),
+                time: now - age * 1000, deploymentId, instanceId: inst.id, ordinal: 0, deploymentVersion: Number(inst.entity.deployment.version),
                 run: 1 + (status.runner.numberOfRestarts || 0), nodeId: Number(inst.entity.nodeId),
                 memCurrent: Math.round(METRIC_SHAPES.mem_current[0] * scale), memAnon: Math.round(METRIC_SHAPES.mem_anon[0] * scale),
                 pids: r.int(6, 80), tcpEstablished: r.int(0, 120), openFds: r.int(20, 400),
@@ -577,8 +577,8 @@ export function installServer(capi, {log = console} = {}) {
         if (!item) throw refuse(404, "Deployment not found");
         return item;
     };
-    const instancesOf = (deploymentId) => store.all(T.SCHEDULED_INSTANCE).filter((i) => Number(i.entity.deployment?.deploymentId) === Number(deploymentId) && i.entity.state !== 2);
-    const statusOf = (instanceId) => store.get(T.SCHEDULED_INSTANCE_STATUS, instanceId);
+    const instancesOf = (deploymentId) => store.all(T.INSTANCE).filter((i) => Number(i.entity.deployment?.deploymentId) === Number(deploymentId) && i.entity.state !== 2);
+    const statusOf = (instanceId) => store.get(T.INSTANCE_STATUS, instanceId);
 
     const rollout = async (deploymentId) => {
         const dep = store.latest(T.DEPLOYMENT, deploymentId);
@@ -588,17 +588,17 @@ export function installServer(capi, {log = console} = {}) {
         const nodeId = Number(dep.entity.scheduling?.placement?.value?.dedicatedNodes?.nodes?.[0] || NODE.primary);
         let instances = instancesOf(deploymentId);
         if (!instances.length && running) {
-            const id = store.nextId(T.SCHEDULED_INSTANCE) + 1000;
-            store.commit(0, [{op: "create", type: T.SCHEDULED_INSTANCE, id, entity: {id, nodeId, instanceOrdinal: 0, state: 0, spaceId: dep.entity.spaceId, deployment: {deploymentId, version}}}]);
+            const id = store.nextId(T.INSTANCE) + 1000;
+            store.commit(0, [{op: "create", type: T.INSTANCE, id, entity: {id, nodeId, instanceOrdinal: 0, state: 0, spaceId: dep.entity.spaceId, deployment: {deploymentId, version}}}]);
             instances = instancesOf(deploymentId);
         }
         const artifact = `sha256:${commitSha(`art-${deploymentId}-${version}`)}`;
-        const setStatus = (inst, preparer, runner) => store.commit(0, [{op: "update", type: T.SCHEDULED_INSTANCE_STATUS, id: inst.id, entity: {
-            scheduledInstanceId: inst.id, updatedAt: new Date(), preparer: {deploymentSpecVersion: specVersion, artifact, ...preparer},
+        const setStatus = (inst, preparer, runner) => store.commit(0, [{op: "update", type: T.INSTANCE_STATUS, id: inst.id, entity: {
+            instanceId: inst.id, updatedAt: new Date(), preparer: {deploymentSpecVersion: specVersion, artifact, ...preparer},
             ...(runner ? {runner: {deploymentSpecVersion: specVersion, runningArtifact: artifact, runningPid: 5000 + inst.id, numberOfRestarts: 0, ...runner}} : {}),
         }}]);
         for (const inst of instances) {
-            store.commit(0, [{op: "update", type: T.SCHEDULED_INSTANCE, id: inst.id, entity: {...inst.entity, deployment: {deploymentId, version}}}]);
+            store.commit(0, [{op: "update", type: T.INSTANCE, id: inst.id, entity: {...inst.entity, deployment: {deploymentId, version}}}]);
             const previous = statusOf(inst.id);
             if (!running) {
                 setStatus(inst, {inputs: 2, image: 4}, {...(previous?.runner || {}), status: 3});
@@ -618,7 +618,7 @@ export function installServer(capi, {log = console} = {}) {
         versions.forEach((v, i) => {
             const at = v.meta.updatedTime;
             const spec = v.meta.specVersion;
-            const base = {scheduledInstanceId: 1, preparer: {deploymentSpecVersion: spec, inputs: 2, image: 4}};
+            const base = {instanceId: 1, preparer: {deploymentSpecVersion: spec, inputs: 2, image: 4}};
             entries.push({value: {status: {...base, updatedAt: new Date(at + 20e3), preparer: {deploymentSpecVersion: spec, inputs: 2, image: 1}}}});
             entries.push({value: {status: {...base, updatedAt: new Date(at + 65e3), runner: {deploymentSpecVersion: spec, status: 4}}}});
             if (i < versions.length - 1 || v.entity.scheduling?.running) {
@@ -635,7 +635,7 @@ export function installServer(capi, {log = console} = {}) {
     };
 
     const envRefs = (entity, kind, id) => Object.entries(entity.spec?.workload?.value?.container?.runtime?.envVars || {})
-        .filter(([, env]) => Number(kind === "secret" ? env.value?.secret?.secret?.secretId : env.value?.config?.config?.configId) === Number(id));
+        .filter(([, env]) => Number(kind === "secret" ? env.value?.secret?.secret?.secretId : env.value?.plainValue?.plainValue?.plainValueId) === Number(id));
 
     const repointDeployments = (kind, id, version) => {
         const ops = [];
@@ -646,7 +646,7 @@ export function installServer(capi, {log = console} = {}) {
             for (const [name] of refs) {
                 const env = entity.spec.workload.value.container.runtime.envVars[name];
                 if (kind === "secret") env.value.secret.secret.version = version;
-                else env.value.config.config.version = version;
+                else env.value.plainValue.plainValue.version = version;
             }
             ops.push({op: "update", type: T.DEPLOYMENT, id: dep.id, entity});
         }
@@ -656,7 +656,7 @@ export function installServer(capi, {log = console} = {}) {
     const valueOps = (type, field) => ({
         create: (request, value) => {
             const id = store.nextId(type);
-            const entity = {id, fs: {key: request.key, ...(request.valueDirectoryId ? {directoryId: Number(request.valueDirectoryId)} : {})}, spaceId: Number(request.spaceId || 0), ...(field ? {[field]: value} : {})};
+            const entity = {id, fs: {key: request.key, ...(request.vaultDirectoryId ? {directoryId: Number(request.vaultDirectoryId)} : {})}, spaceId: Number(request.spaceId || 0), ...(field ? {[field]: value} : {})};
             return {id, update: store.commit(SIGNED_IN_USER, [{op: "create", type, id, entity}])};
         },
         set: (id, value, repoint, kind) => {
@@ -682,7 +682,7 @@ export function installServer(capi, {log = console} = {}) {
         remove: (id) => { store.commit(SIGNED_IN_USER, [{op: "delete", type, id}]); },
     });
     const secrets = valueOps(T.SECRET, null);
-    const configs = valueOps(T.CONFIG, "value");
+    const plainValues = valueOps(T.PLAIN_VALUE, "value");
     const assets = valueOps(T.ASSET, null);
 
     const dirOps = (type, decodeName) => ({
@@ -705,7 +705,7 @@ export function installServer(capi, {log = console} = {}) {
         },
         remove: ({directoryId}) => { store.commit(SIGNED_IN_USER, [{op: "delete", type, id: Number(directoryId)}]); },
     });
-    const valueDirs = dirOps(T.VALUE_DIRECTORY, "ValueDirectory");
+    const vaultDirs = dirOps(T.VAULT_DIRECTORY, "VaultDirectory");
     const assetDirs = dirOps(T.ASSET_DIRECTORY, "AssetDirectory");
 
     const nodeByIdentifier = (identifier) => {
@@ -778,7 +778,7 @@ export function installServer(capi, {log = console} = {}) {
             const id = store.nextId(T.USER);
             const ops = [{op: "create", type: T.USER, id, entity: {id, ...(name ? {name} : {})}}];
             let grantId = store.nextId(T.AUTHZ_GRANT);
-            for (const grant of grants || []) ops.push({op: "create", type: T.AUTHZ_GRANT, id: grantId, entity: {id: grantId++, userId: id, grant}});
+            for (const grant of grants || []) ops.push({op: "create", type: T.AUTHZ_GRANT, id: grantId, entity: {id: grantId++, disabled: false, builtin: 0, users: {exactUsers: {values: [id]}}, grant}});
             return store.commit(SIGNED_IN_USER, ops);
         },
         async postV1UsersLink({userId}) {
@@ -803,16 +803,22 @@ export function installServer(capi, {log = console} = {}) {
             if (store.all(T.AUTHZ_GRANT).some((g) => Number(g.entity.grant?.value?.template?.templateId) === Number(id))) throw refuse(409, "Roles referenced by grants cannot be deleted");
             store.commit(SIGNED_IN_USER, [{op: "delete", type: T.AUTHZ_GRANT_TEMPLATE, id: Number(id)}]);
         },
-        async postV1AccessGrantsCreate({userId, grant}) {
+        async postV1AccessGrantsCreate({name, disabled, users, grant}) {
             const id = store.nextId(T.AUTHZ_GRANT);
-            return store.commit(SIGNED_IN_USER, [{op: "create", type: T.AUTHZ_GRANT, id, entity: {id, userId: Number(userId), grant}}]);
+            return store.commit(SIGNED_IN_USER, [{op: "create", type: T.AUTHZ_GRANT, id, entity: {id, name: name || undefined, disabled: Boolean(disabled), builtin: 0, users, grant}}]);
         },
-        async postV1AccessGrantsDelete({id}) { store.commit(SIGNED_IN_USER, [{op: "delete", type: T.AUTHZ_GRANT, id: Number(id)}]); },
-        async postV1AccessGlobalRulesCreate({name, rule}) {
-            const id = store.nextId(T.AUTHZ_GLOBAL_RULE);
-            return store.commit(SIGNED_IN_USER, [{op: "create", type: T.AUTHZ_GLOBAL_RULE, id, entity: {id, name, rule}}]);
+        async postV1AccessGrantsUpdate({id, name, disabled, users, grant}) {
+            const current = store.get(T.AUTHZ_GRANT, id);
+            const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+            if (current?.builtin && !(same(current.name, name || undefined) && same(current.users, users) && same(current.grant, grant))) {
+                throw refuse(409, "A built-in grant can only be enabled or disabled");
+            }
+            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.AUTHZ_GRANT, id: Number(id), entity: {...current, name: name || undefined, disabled: Boolean(disabled), users, grant}}]);
         },
-        async postV1AccessGlobalRulesDelete({id}) { store.commit(SIGNED_IN_USER, [{op: "delete", type: T.AUTHZ_GLOBAL_RULE, id: Number(id)}]); },
+        async postV1AccessGrantsDelete({id}) {
+            if (store.get(T.AUTHZ_GRANT, id)?.builtin) throw refuse(409, "A built-in grant can only be enabled or disabled");
+            store.commit(SIGNED_IN_USER, [{op: "delete", type: T.AUTHZ_GRANT, id: Number(id)}]);
+        },
 
         async postV1AgentSessionsApprove({sessionId}) {
             const item = store.all(T.AGENT_SESSION).find((s) => s.entity.sessionId === sessionId);
@@ -862,7 +868,7 @@ export function installServer(capi, {log = console} = {}) {
         },
         async postV1DeploymentsDelete({deploymentId}) {
             const item = deploymentOf(deploymentId);
-            const ops = instancesOf(item.id).map((inst) => ({op: "update", type: T.SCHEDULED_INSTANCE, id: inst.id, entity: {...inst.entity, state: 2}}));
+            const ops = instancesOf(item.id).map((inst) => ({op: "update", type: T.INSTANCE, id: inst.id, entity: {...inst.entity, state: 2}}));
             ops.push({op: "delete", type: T.DEPLOYMENT, id: item.id});
             deletedDeployments.unshift({deployment: item.entity, meta: {...item.meta, updatedTime: Date.now(), deleted: true}});
             store.commit(SIGNED_IN_USER, ops);
@@ -912,11 +918,11 @@ export function installServer(capi, {log = console} = {}) {
                 }
             })();
         },
-        async postV1DeploymentsRunReport({scheduledInstanceId, run}) {
+        async postV1DeploymentsRunReport({instanceId, run}) {
             await sleep(150);
-            const inst = store.latest(T.SCHEDULED_INSTANCE, Number(scheduledInstanceId));
+            const inst = store.latest(T.INSTANCE, Number(instanceId));
             const dep = store.latest(T.DEPLOYMENT, Number(inst?.entity.deployment?.deploymentId));
-            const status = statusOf(Number(scheduledInstanceId))?.runner || {};
+            const status = statusOf(Number(instanceId))?.runner || {};
             const current = (status.numberOfRestarts || 0) + 1;
             const running = Number(run) === current && [2, 4].includes(status.status);
             const crashed = dep?.entity.name === "billing-cron";
@@ -952,7 +958,7 @@ export function installServer(capi, {log = console} = {}) {
             return update;
         },
         async postV1SecretsRename({secretId, newKey}) { return secrets.rename(Number(secretId), newKey); },
-        async postV1SecretsMove({secretId, valueDirectoryId, spaceId}) { return secrets.move(Number(secretId), valueDirectoryId, spaceId); },
+        async postV1SecretsMove({secretId, vaultDirectoryId, spaceId}) { return secrets.move(Number(secretId), vaultDirectoryId, spaceId); },
         async postV1SecretsDelete({secretId}) { secrets.remove(Number(secretId)); },
         async postV1SecretsReveal({secretId, version}) {
             await sleep(150);
@@ -968,15 +974,15 @@ export function installServer(capi, {log = console} = {}) {
             store.publishSidecar("secretsStatus", {unlocked: true, recoveryConfigured: true});
             return rt("SecretsStatusResponse", {unlocked: true, recoveryConfigured: true});
         },
-        async postV1ConfigsCreate(request) { return configs.create(request, request.value).update; },
-        async postV1ConfigsSet({configId, value, updateReferencingDeployments}) { return configs.set(Number(configId), value, updateReferencingDeployments, "config"); },
-        async postV1ConfigsRename({configId, newKey}) { return configs.rename(Number(configId), newKey); },
-        async postV1ConfigsMove({configId, valueDirectoryId, spaceId}) { return configs.move(Number(configId), valueDirectoryId, spaceId); },
-        async postV1ConfigsDelete({configId}) { configs.remove(Number(configId)); },
-        async postV1ValueDirectoriesCreate(request) { return valueDirs.create(request); },
-        async postV1ValueDirectoriesRename(request) { return valueDirs.rename(request); },
-        async postV1ValueDirectoriesMove(request) { return valueDirs.move(request); },
-        async postV1ValueDirectoriesDelete(request) { valueDirs.remove(request); },
+        async postV1PlainValuesCreate(request) { return plainValues.create(request, request.value).update; },
+        async postV1PlainValuesSet({plainValueId, value, updateReferencingDeployments}) { return plainValues.set(Number(plainValueId), value, updateReferencingDeployments, "plainValue"); },
+        async postV1PlainValuesRename({plainValueId, newKey}) { return plainValues.rename(Number(plainValueId), newKey); },
+        async postV1PlainValuesMove({plainValueId, vaultDirectoryId, spaceId}) { return plainValues.move(Number(plainValueId), vaultDirectoryId, spaceId); },
+        async postV1PlainValuesDelete({plainValueId}) { plainValues.remove(Number(plainValueId)); },
+        async postV1VaultDirectoriesCreate(request) { return vaultDirs.create(request); },
+        async postV1VaultDirectoriesRename(request) { return vaultDirs.rename(request); },
+        async postV1VaultDirectoriesMove(request) { return vaultDirs.move(request); },
+        async postV1VaultDirectoriesDelete(request) { vaultDirs.remove(request); },
 
         async postV1AssetsRename({assetId, newKey}) { return assets.rename(Number(assetId), newKey); },
         async postV1AssetsMove({assetId, assetDirectoryId, spaceId}) { return assets.move(Number(assetId), assetDirectoryId, spaceId); },
@@ -1052,7 +1058,7 @@ export function installServer(capi, {log = console} = {}) {
                 nodeId: item.id,
                 deployments: held.map((d) => ({id: d.id, name: d.entity.name, spaceId: d.entity.spaceId, version: d.meta.version})),
                 secrets: [{id: 1, name: "postgres_password", spaceId: SPACE.prod, version: 3}],
-                configs: [{id: 1, name: "feature_flags.json", spaceId: SPACE.prod, version: 3}],
+                plainValues: [{id: 1, name: "feature_flags.json", spaceId: SPACE.prod, version: 3}],
                 acmeHostnames: ["api.example.com"], githubToken: true,
             });
         },
@@ -1125,13 +1131,13 @@ export function installServer(capi, {log = console} = {}) {
 
     setInterval(() => {
         const crash = dataset.instances.find((i) => i.deploymentId === 5);
-        const current = crash && store.get(T.SCHEDULED_INSTANCE_STATUS, crash.id);
+        const current = crash && store.get(T.INSTANCE_STATUS, crash.id);
         if (!current?.runner) return;
         const restarting = current.runner.status === 5;
         const runner = {...current.runner, status: restarting ? 4 : 5, ...(restarting ? {numberOfRestarts: current.runner.numberOfRestarts + 1, lastRestartAt: new Date()} : {exitCode: 1})};
         const nodeStatus = store.get(T.NODE_STATUS, NODE.a);
         store.commit(0, [
-            {op: "update", type: T.SCHEDULED_INSTANCE_STATUS, id: crash.id, entity: {...current, updatedAt: new Date(), runner}},
+            {op: "update", type: T.INSTANCE_STATUS, id: crash.id, entity: {...current, updatedAt: new Date(), runner}},
             {op: "update", type: T.NODE_STATUS, id: NODE.a, entity: {...nodeStatus, updatedAt: new Date()}},
         ]);
         store.publishSidecar("backupStatus", {...store.sidecars.backupStatus, localTxid: store.seq + 180000, remoteTxid: store.seq + 180000, inSync: true, lastSuccessfulSyncAt: new Date()});

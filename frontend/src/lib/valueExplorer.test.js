@@ -16,7 +16,7 @@ import {
     makeItems,
 } from "./valueExplorer.js";
 
-// Directories are the wire ValueDirectory/AssetDirectory shape: `key`, and a
+// Directories are the wire VaultDirectory/AssetDirectory shape: `key`, and a
 // parentId that is absent at the space root.
 const dir = (id, spaceId, key, parentId = undefined) => ({id, spaceId, key, parentId});
 const item = (kind, id, spaceId, name, directoryId = 0, extra = {}) => ({
@@ -30,9 +30,9 @@ const SPACES = [{id: 1, name: "default"}, {id: 2, name: "staging"}];
 const DIRS = [dir(10, 1, "postgres"), dir(11, 1, "stripe"), dir(12, 2, "postgres")];
 const ITEMS = [
     item("secret", 1, 1, "password", 10, {version: 4}),
-    item("config", 2, 1, "host", 10, {value: "10.6.0.4"}),
+    item("plainValue", 2, 1, "host", 10, {value: "10.6.0.4"}),
     item("secret", 3, 1, "api-key", 11),
-    item("config", 4, 1, "log-level", 0, {value: "info"}),
+    item("plainValue", 4, 1, "log-level", 0, {value: "info"}),
     item("secret", 5, 2, "password", 12),
 ];
 
@@ -41,7 +41,7 @@ const build = (overrides = {}) => buildRows({
     dirs: DIRS,
     items: ITEMS,
     hiddenSpaceIds: new Set(),
-    types: new Set(["secret", "config"]),
+    types: new Set(["secret", "plainValue"]),
     query: "",
     expanded: new Set(),
     sort: {key: "name", dir: "asc"},
@@ -63,7 +63,7 @@ test("hidden spaces drop whole roots", () => {
 test("expansion lists folders before items, both name-sorted", () => {
     const {rows} = build({expanded: new Set(["space:1", "dir:10"])});
     assert.deepEqual(rows.map((r) => r.key), [
-        "space:1", "dir:10", "config:2", "secret:1", "dir:11", "config:4",
+        "space:1", "dir:10", "plainValue:2", "secret:1", "dir:11", "plainValue:4",
         "space:2",
     ]);
     const postgres = rows.find((r) => r.key === "dir:10");
@@ -73,17 +73,17 @@ test("expansion lists folders before items, both name-sorted", () => {
 
 test("type filter drops folders that expand to nothing, but never spaces", () => {
     const {rows, hiddenByType} = build({
-        types: new Set(["config"]),
+        types: new Set(["plainValue"]),
         expanded: new Set(["space:1", "dir:10", "space:2"]),
     });
     // stripe holds only a secret, so it vanishes; staging stays with count 0.
-    assert.deepEqual(rows.map((r) => r.key), ["space:1", "dir:10", "config:2", "config:4", "space:2"]);
+    assert.deepEqual(rows.map((r) => r.key), ["space:1", "dir:10", "plainValue:2", "plainValue:4", "space:2"]);
     assert.equal(rows.find((r) => r.key === "space:2").count, 0);
     assert.equal(hiddenByType, 3);
 });
 
 test("hiddenByType ignores items in hidden spaces", () => {
-    const {hiddenByType} = build({types: new Set(["config"]), hiddenSpaceIds: new Set([2])});
+    const {hiddenByType} = build({types: new Set(["plainValue"]), hiddenSpaceIds: new Set([2])});
     assert.equal(hiddenByType, 2);
 });
 
@@ -96,13 +96,13 @@ test("an empty folder shows at rest and disappears once the filter narrows", () 
     assert.ok(!narrowed.rows.some((r) => r.key === "dir:13"));
 });
 
-test("search matches names and config values, and force-expands survivors", () => {
+test("search matches names and plain values, and force-expands survivors", () => {
     const byName = build({query: "password"});
     assert.deepEqual(byName.rows.filter((r) => r.type === "item").map((r) => r.key), ["secret:1", "secret:5"]);
     assert.ok(byName.rows.find((r) => r.key === "dir:10").expanded);
 
     const byValue = build({query: "10.6"});
-    assert.deepEqual(byValue.rows.filter((r) => r.type === "item").map((r) => r.key), ["config:2"]);
+    assert.deepEqual(byValue.rows.filter((r) => r.type === "item").map((r) => r.key), ["plainValue:2"]);
 });
 
 test("a folder whose own name matches keeps its whole subtree", () => {
@@ -125,9 +125,9 @@ test("a matching folder holds its unmatched ancestors open", () => {
 });
 
 test("a name match outranks the type filter for the folder itself", () => {
-    // stripe holds only a secret, so a config-only filter empties it — but the
+    // stripe holds only a secret, so a plain-value-only filter empties it — but the
     // folder is a search result in its own right, so it stays, showing 0.
-    const {rows} = build({query: "stripe", types: new Set(["config"])});
+    const {rows} = build({query: "stripe", types: new Set(["plainValue"])});
     const stripe = rows.find((r) => r.key === "dir:11");
     assert.ok(stripe);
     assert.equal(stripe.count, 0);
@@ -137,7 +137,7 @@ test("a name match outranks the type filter for the folder itself", () => {
 test("sorting orders siblings within each folder; folders reorder only under name", () => {
     const byVersion = build({sort: {key: "version", dir: "desc"}, expanded: new Set(["space:1", "dir:10"])});
     const inPostgres = byVersion.rows.filter((r) => r.depth === 2).map((r) => r.key);
-    assert.deepEqual(inPostgres, ["secret:1", "config:2"]);
+    assert.deepEqual(inPostgres, ["secret:1", "plainValue:2"]);
     // Folders keep name order under a version sort...
     assert.ok(byVersion.rows.findIndex((r) => r.key === "dir:10") < byVersion.rows.findIndex((r) => r.key === "dir:11"));
     // ...and flip only under a descending name sort.
@@ -146,27 +146,27 @@ test("sorting orders siblings within each folder; folders reorder only under nam
 });
 
 test("uses sort reads the provided counts", () => {
-    const usesByKey = new Map([["config:2", 5], ["secret:1", 1]]);
+    const usesByKey = new Map([["plainValue:2", 5], ["secret:1", 1]]);
     const {rows} = build({sort: {key: "uses", dir: "desc"}, expanded: new Set(["space:1", "dir:10"]), usesByKey});
-    assert.deepEqual(rows.filter((r) => r.depth === 2).map((r) => r.key), ["config:2", "secret:1"]);
+    assert.deepEqual(rows.filter((r) => r.depth === 2).map((r) => r.key), ["plainValue:2", "secret:1"]);
 });
 
 test("makeItems takes latest version facts and drops secrets while locked", () => {
-    const secretMetas = [{id: 7, key: "token", spaceId: 1, valueDirectoryId: 10, versions: [
+    const secretMetas = [{id: 7, key: "token", spaceId: 1, vaultDirectoryId: 10, versions: [
         {id: 72, version: 2, createdAt: new Date(2000)},
         {id: 71, version: 1, createdAt: new Date(1000)},
     ]}];
-    const configMetas = [{id: 8, key: "level", spaceId: 1, valueDirectoryId: 0, valueVersions: [
+    const plainValueMetas = [{id: 8, key: "level", spaceId: 1, vaultDirectoryId: 0, valueVersions: [
         {id: 81, version: 3, value: "debug", createdAt: new Date(3000)},
     ]}];
-    const unlocked = makeItems(secretMetas, configMetas, true);
+    const unlocked = makeItems(secretMetas, plainValueMetas, true);
     assert.equal(unlocked.length, 2);
     assert.equal(unlocked[0].name, "token");
     assert.equal(unlocked[0].version, 2);
     assert.equal(unlocked[0].directoryId, 10);
     assert.equal(unlocked[1].value, "debug");
-    const locked = makeItems(secretMetas, configMetas, false);
-    assert.deepEqual(locked.map((i) => i.kind), ["config"]);
+    const locked = makeItems(secretMetas, plainValueMetas, false);
+    assert.deepEqual(locked.map((i) => i.kind), ["plainValue"]);
 });
 
 test("a space is empty only when it holds neither a folder nor an item", () => {

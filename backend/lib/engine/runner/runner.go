@@ -55,7 +55,7 @@ type RolloverCandidate interface {
 // The artifact to execute is taken from status.Preparer.Artifact — the
 // operator only calls Create once the preparer has reached READY for
 // dep.Version.
-func Create(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, status *apigen.ScheduledInstanceStatus) Runner {
+func Create(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, status *apigen.InstanceStatus) Runner {
 	var preparer apigen.PreparerStatus
 	if status != nil {
 		preparer = status.Preparer.Value
@@ -68,7 +68,7 @@ func Create(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, in
 	return newContainerRunner(store, inputs, instanceID, nodeID, dep, preparer)
 }
 
-func CreateRolloverCandidate(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, status *apigen.ScheduledInstanceStatus) RolloverCandidate {
+func CreateRolloverCandidate(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, status *apigen.InstanceStatus) RolloverCandidate {
 	var preparer apigen.PreparerStatus
 	if status != nil {
 		preparer = status.Preparer.Value

@@ -11,14 +11,14 @@ import (
 // opposed to attempted: the mutator returning false is the signal that a write
 // was dropped.
 type countingStore struct {
-	status apigen.ScheduledInstanceStatus
+	status apigen.InstanceStatus
 	writes int
 }
 
-func (s *countingStore) MustWriteScheduledInstanceStatus(instanceID uint64, f func(*apigen.ScheduledInstanceStatus) bool) {
+func (s *countingStore) MustWriteInstanceStatus(instanceID uint64, f func(*apigen.InstanceStatus) bool) {
 	current := s.status
-	if current.ScheduledInstanceID == 0 {
-		current.ScheduledInstanceID = instanceID
+	if current.InstanceID == 0 {
+		current.InstanceID = instanceID
 	}
 	if !f(&current) {
 		return
@@ -27,7 +27,7 @@ func (s *countingStore) MustWriteScheduledInstanceStatus(instanceID uint64, f fu
 	s.writes++
 }
 
-func (s *countingStore) MustFetchScheduledSnapshotAndSubscribe(storage.ScheduledInstancePredicate) ([]apigen.ScheduledInstanceState, chan []apigen.ScheduledInstanceState, func()) {
+func (s *countingStore) MustFetchScheduledSnapshotAndSubscribe(storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func()) {
 	return nil, nil, func() {}
 }
 

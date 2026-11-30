@@ -13,9 +13,9 @@ import (
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/networkpolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/scheduledinstances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/lib/acmestate"
 	"github.com/jptrs93/opsagent/backend/lib/network"
@@ -262,7 +262,7 @@ func (s *shadow) fold(derived *projection.Derived, update *apigen.NodeProjection
 		s.instances = make(map[uint64]apigen.NodeInstance)
 	}
 	for _, row := range derived.Instances {
-		if row.Instance.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
+		if row.Instance.State == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 			delete(s.instances, row.Instance.ID)
 			continue
 		}
@@ -405,11 +405,11 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 	rng := rand.New(rand.NewSource(seed))
 	type instance struct {
 		id    uint64
-		state apigen.ScheduledInstanceTarget
+		state apigen.InstanceTarget
 	}
 	var deployments []uint64
 	nextOrdinal := make(map[uint64]uint32)
-	var instances []*instance
+	var created []*instance
 	var policies []uint64
 	ctx := apigen.Context{}
 	spaces := []uint64{nodes.DefaultSpaceID, 2, 3}
@@ -493,38 +493,38 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 				record := erru.Must(c.store.Queries().GetLatestDeployment(context.Background(), id))
 				ordinal := nextOrdinal[id]
 				nextOrdinal[id]++
-				target := apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
+				target := apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
 				if rng.Intn(4) == 0 {
-					target = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY
+					target = apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 				}
-				inst := statetest.CreateScheduledInstance(c.store, id, record.Meta.Version, pickNode().ID, ordinal, target)
-				instances = append(instances, &instance{id: inst.ID, state: target})
+				inst := statetest.CreateInstance(c.store, id, record.Meta.Version, pickNode().ID, ordinal, target)
+				created = append(created, &instance{id: inst.ID, state: target})
 			})
-		case choice <= 10 && len(instances) > 0:
+		case choice <= 10 && len(created) > 0:
 			run("transition instance", func() {
-				index := rng.Intn(len(instances))
-				inst := instances[index]
-				var next apigen.ScheduledInstanceTarget
+				index := rng.Intn(len(created))
+				inst := created[index]
+				var next apigen.InstanceTarget
 				switch inst.state {
-				case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING:
-					next = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING
-				case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY:
-					next = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE
-				case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING:
-					next = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE
+				case apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING:
+					next = apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING
+				case apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY:
+					next = apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE
+				case apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING:
+					next = apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE
 				default:
-					next = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED
+					next = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
 				}
-				statetest.SetScheduledInstanceState(c.store, inst.id, next)
+				statetest.SetInstanceState(c.store, inst.id, next)
 				inst.state = next
-				if next == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
-					instances = slices.Delete(instances, index, index+1)
+				if next == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
+					created = slices.Delete(created, index, index+1)
 				}
 			})
-		case choice == 11 && len(instances) > 0:
+		case choice == 11 && len(created) > 0:
 			run("replicated status", func() {
-				inst := instances[rng.Intn(len(instances))]
-				scheduledinstances.WriteReplicatedStatus(c.store, &apigen.ScheduledInstanceStatus{ScheduledInstanceID: inst.id, UpdatedAt: apigen.Some(time.Now())})
+				inst := created[rng.Intn(len(created))]
+				instances.WriteReplicatedStatus(c.store, &apigen.InstanceStatus{InstanceID: inst.id, UpdatedAt: apigen.Some(time.Now())})
 			})
 		case choice == 12:
 			run("policy", func() {
@@ -587,7 +587,7 @@ func TestPublisherStatusWritesProduceNoUpdate(t *testing.T) {
 	c := newTestCluster(t, filepath.Join(t.TempDir(), "primary.db"))
 	node := c.nodes[0]
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "api", node.ID, virtualSpec(""))
-	inst := statetest.CreateScheduledInstance(c.store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	p, err := New(c.store, acmestate.NewHolder())
 	if err != nil {
 		t.Fatal(err)
@@ -599,7 +599,7 @@ func TestPublisherStatusWritesProduceNoUpdate(t *testing.T) {
 		t.Fatalf("instances before any status = %+v", snapshot.Instances)
 	}
 	at := time.Now().Truncate(time.Millisecond)
-	scheduledinstances.WriteReplicatedStatus(c.store, &apigen.ScheduledInstanceStatus{ScheduledInstanceID: inst.ID, UpdatedAt: apigen.Some(at)})
+	instances.WriteReplicatedStatus(c.store, &apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: apigen.Some(at)})
 	if update := drainOne(t, updates, node.ID, "status"); update != nil {
 		t.Fatalf("status write produced update %+v", update)
 	}
@@ -630,7 +630,7 @@ func TestPublisherSnapshotThenUpdatesAreContiguous(t *testing.T) {
 	if created == nil || len(derived.Instances) != 0 || derived.Map != nil || created.Acme.Present || derived.Live == nil || !slices.Equal(derived.Live.LiveIds, []uint64{record.Deployment.ID}) {
 		t.Fatalf("a deployment without placements changed more than the node's live deployments: %+v", derived)
 	}
-	statetest.CreateScheduledInstance(c.store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	update, derived := f.next(t, "instance create")
 	if update == nil || update.Seq != snapshot.Seq+2 || update.Seq != c.seq() {
 		t.Fatalf("update after snapshot %d = %+v (store at %d)", snapshot.Seq, update, c.seq())
@@ -727,7 +727,7 @@ func TestPublisherScopesAcmeByNode(t *testing.T) {
 	c := newTestCluster(t, filepath.Join(t.TempDir(), "primary.db"))
 	hosting, other := c.nodes[0], c.nodes[1]
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "web", hosting.ID, virtualSpec("app.example.test"))
-	inst := statetest.CreateScheduledInstance(c.store, record.Deployment.ID, record.Meta.Version, hosting.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, hosting.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	holder := acmestate.NewHolder()
 	p, err := New(c.store, holder)
 	if err != nil {
@@ -782,7 +782,7 @@ func TestPublisherScopesAcmeByNode(t *testing.T) {
 
 	drainOne(t, hostingUpdates, hosting.ID, "before finalize")
 	drainOne(t, otherUpdates, other.ID, "before finalize")
-	statetest.SetScheduledInstanceState(c.store, inst.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	statetest.SetInstanceState(c.store, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	finalized, derived := hostingNode.next(t, "finalize")
 	if finalized == nil || !derived.Snapshot || len(derived.Instances) != 0 || finalized.Acme.Present {
 		t.Fatalf("finalize update = %+v, want a snapshot with no instance, since the node left the space, and no ACME change while the deployment still publishes on the node", derived)
@@ -857,19 +857,19 @@ func TestPublisherListsLiveDeploymentsByNode(t *testing.T) {
 func promote(t *testing.T, s *state.Service, old, next uint64) {
 	t.Helper()
 	ctx := context.Background()
-	set := func(q *pq.Queries, u *state.WriteUpdate, id uint64, target apigen.ScheduledInstanceTarget) error {
-		current, err := q.GetScheduledInstance(ctx, id)
+	set := func(q *pq.Queries, u *state.WriteUpdate, id uint64, target apigen.InstanceTarget) error {
+		current, err := q.GetInstance(ctx, id)
 		if err != nil {
 			return err
 		}
-		event := pq.ScheduledInstanceTransition(u.Seq, current, target, time.Now())
-		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event))
+		event := pq.InstanceTransition(u.Seq, current, target, time.Now())
+		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event))
 	}
 	err := s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		if err := set(q, u, old, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING); err != nil {
+		if err := set(q, u, old, apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING); err != nil {
 			return err
 		}
-		return set(q, u, next, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+		return set(q, u, next, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -886,9 +886,9 @@ func TestPromotionOnOneNodeChangesNoRoute(t *testing.T) {
 	first, second := c.nodes[0], c.nodes[1]
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "app", first.ID, virtualSpec(""))
 	peer := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "peer", second.ID, virtualSpec(""))
-	statetest.CreateScheduledInstance(c.store, peer.Deployment.ID, peer.Meta.Version, second.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	serving := statetest.CreateScheduledInstance(c.store, record.Deployment.ID, record.Meta.Version, first.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	standby := statetest.CreateScheduledInstance(c.store, record.Deployment.ID, record.Meta.Version, first.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY)
+	statetest.CreateInstance(c.store, peer.Deployment.ID, peer.Meta.Version, second.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	serving := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, first.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	standby := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, first.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
 	assertMapsMatchFullRender(t, p, "standby placed")
 	before := map[uint64]int64{first.ID: routeChangedOf(p, first.ID), second.ID: routeChangedOf(p, second.ID)}
 	for nodeID, at := range before {
@@ -912,7 +912,7 @@ func TestPromotionOnOneNodeChangesNoRoute(t *testing.T) {
 		t.Fatal("a promotion that changed no route is held by the barrier")
 	}
 
-	moved := statetest.CreateScheduledInstance(c.store, record.Deployment.ID, record.Meta.Version, second.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY)
+	moved := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, second.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
 	other.next(t, "standby placed on another node")
 	for _, nodeID := range []uint64{first.ID, second.ID} {
 		p.RecordApplied(nodeID, c.seq())

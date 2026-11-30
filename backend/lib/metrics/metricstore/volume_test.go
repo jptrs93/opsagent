@@ -15,13 +15,13 @@ import (
 
 func volumeSample(t time.Time, instance, run int32, bytes int64) *apigen.MetricsSample {
 	s := &apigen.MetricsSample{
-		Time:                t.UnixMilli(),
-		DeploymentID:        7,
-		ScheduledInstanceID: instance,
-		DeploymentVersion:   1,
-		Run:                 run,
-		NodeID:              3,
-		MemCurrent:          apigen.Some[int64](100),
+		Time:              t.UnixMilli(),
+		DeploymentID:      7,
+		InstanceID:        instance,
+		DeploymentVersion: 1,
+		Run:               run,
+		NodeID:            3,
+		MemCurrent:        apigen.Some[int64](100),
 	}
 	if bytes >= 0 {
 		s.VolumeBytes = apigen.Some(bytes)
@@ -110,7 +110,7 @@ func TestRollupHoldsAVolumeReadingAcrossRunsOfTheDeployment(t *testing.T) {
 	}
 
 	scoped, err := Rollup(context.Background(), dir, 3, RollupRequest{
-		Query:  Query{From: start, To: start.Add(time.Hour), DeploymentID: 7, ScheduledInstanceID: 2},
+		Query:  Query{From: start, To: start.Add(time.Hour), DeploymentID: 7, InstanceID: 2},
 		Step:   10 * time.Minute,
 		Fields: fields,
 		Run:    4,
@@ -122,7 +122,7 @@ func TestRollupHoldsAVolumeReadingAcrossRunsOfTheDeployment(t *testing.T) {
 		t.Fatalf("a run scope changed the volume series: %v", vol.Values)
 	}
 	for _, s := range scoped.Series {
-		if s.Field.Name == "mem_current" && (s.Key.ScheduledInstanceID != 2 || s.Key.Run != 4) {
+		if s.Field.Name == "mem_current" && (s.Key.InstanceID != 2 || s.Key.Run != 4) {
 			t.Fatalf("the scope let another run through: %+v", s.Key)
 		}
 	}

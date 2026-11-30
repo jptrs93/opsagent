@@ -44,7 +44,7 @@ func mapSecretErr(err error) error {
 	case errors.Is(err, values.ErrNameInvalid):
 		return SecretNameInvalidErr
 	case errors.Is(err, values.ErrDirectoryNotFound):
-		return ValueDirectoryNotFoundErr
+		return VaultDirectoryNotFoundErr
 	case errors.Is(err, values.ErrSpaceMoveUnsupported):
 		return ValueSpaceMoveUnsupportedErr
 	}
@@ -74,7 +74,7 @@ func (h *Handler) PostV1SecretsCreate(ctx apigen.Context, req *apigen.SecretCrea
 	if err := h.requireAccess(ctx, vReveal, eSecret, valueSpace(req.SpaceID), 0); err != nil {
 		return nil, err
 	}
-	meta, err := h.Secrets.Create(req.Key, req.Value, requestUserID(ctx), req.SpaceID, values.DirectoryID(req.ValueDirectoryID))
+	meta, err := h.Secrets.Create(req.Key, req.Value, requestUserID(ctx), req.SpaceID, values.DirectoryID(req.VaultDirectoryID))
 	if err != nil {
 		return nil, mapSecretErr(err)
 	}
@@ -148,7 +148,7 @@ func (h *Handler) PostV1SecretsGenerate(ctx apigen.Context, req *apigen.SecretGe
 	}
 	defer secrets.Zero(value)
 
-	meta, err := h.Secrets.Create(name, value, requestUserID(ctx), req.SpaceID, values.DirectoryID(req.ValueDirectoryID))
+	meta, err := h.Secrets.Create(name, value, requestUserID(ctx), req.SpaceID, values.DirectoryID(req.VaultDirectoryID))
 	if err != nil {
 		return nil, mapSecretErr(err)
 	}
@@ -252,7 +252,7 @@ func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRe
 			}
 			return nil
 		}
-		if err := h.Secrets.MoveSpace(req.SecretID, req.SpaceID.Value, values.DirectoryID(req.ValueDirectoryID), ctx.AttributionUserID(), validate); err != nil {
+		if err := h.Secrets.MoveSpace(req.SecretID, req.SpaceID.Value, values.DirectoryID(req.VaultDirectoryID), ctx.AttributionUserID(), validate); err != nil {
 			return nil, mapSecretErr(err)
 		}
 		// Clients that saw the old space but cannot see the new one would
@@ -260,7 +260,7 @@ func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRe
 		// dropped, and nothing else says "gone". The tombstone speaks to them;
 		// the update below re-adds the row for everyone who sees the destination.
 
-	} else if err := secrets.MoveDirectory(h.Store, req.SecretID, values.DirectoryID(req.ValueDirectoryID)); err != nil {
+	} else if err := secrets.MoveDirectory(h.Store, req.SecretID, values.DirectoryID(req.VaultDirectoryID)); err != nil {
 		return nil, mapSecretErr(err)
 	}
 	proto, ok := secrets.Get(h.Store.Queries(), req.SecretID)

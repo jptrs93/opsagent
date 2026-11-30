@@ -26,9 +26,9 @@ var (
 	fieldStatsSample       = int64(5_000)
 )
 
-type scheduledInstanceStore interface {
-	FetchScheduledSnapshot(predicate storage.ScheduledInstancePredicate) []apigen.ScheduledInstanceState
-	MustFetchScheduledSnapshotAndSubscribe(predicate storage.ScheduledInstancePredicate) ([]apigen.ScheduledInstanceState, chan []apigen.ScheduledInstanceState, func())
+type instanceStore interface {
+	FetchScheduledSnapshot(predicate storage.InstancePredicate) []apigen.InstanceState
+	MustFetchScheduledSnapshotAndSubscribe(predicate storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func())
 }
 
 type Manager struct {
@@ -58,7 +58,7 @@ func newManager(db *logdb.Queries) *Manager {
 	}
 }
 
-func StartManager(ctx context.Context, store scheduledInstanceStore, predicate storage.ScheduledInstancePredicate) *Manager {
+func StartManager(ctx context.Context, store instanceStore, predicate storage.InstancePredicate) *Manager {
 	m := newManager(logdb.Open(logDBPath()))
 	snapshot, updates, unsub := store.MustFetchScheduledSnapshotAndSubscribe(predicate)
 	producing := map[uint64]int32{}
@@ -75,7 +75,7 @@ func StartManager(ctx context.Context, store scheduledInstanceStore, predicate s
 	return m
 }
 
-func (m *Manager) runProducerAlignment(ctx context.Context, store scheduledInstanceStore, predicate storage.ScheduledInstancePredicate, producing map[uint64]int32, updates chan []apigen.ScheduledInstanceState, unsub func()) {
+func (m *Manager) runProducerAlignment(ctx context.Context, store instanceStore, predicate storage.InstancePredicate, producing map[uint64]int32, updates chan []apigen.InstanceState, unsub func()) {
 	defer func() { unsub() }()
 	for {
 		select {
@@ -84,8 +84,8 @@ func (m *Manager) runProducerAlignment(ctx context.Context, store scheduledInsta
 		case _, ok := <-updates:
 			if !ok {
 				unsub()
-				slog.WarnContext(ctx, "scheduled instance subscription closed; resubscribing")
-				var snapshot []apigen.ScheduledInstanceState
+				slog.WarnContext(ctx, "instance subscription closed; resubscribing")
+				var snapshot []apigen.InstanceState
 				snapshot, updates, unsub = store.MustFetchScheduledSnapshotAndSubscribe(predicate)
 				m.alignProducers(producing, snapshot)
 				continue
@@ -95,7 +95,7 @@ func (m *Manager) runProducerAlignment(ctx context.Context, store scheduledInsta
 	}
 }
 
-func (m *Manager) alignProducers(producing map[uint64]int32, items []apigen.ScheduledInstanceState) {
+func (m *Manager) alignProducers(producing map[uint64]int32, items []apigen.InstanceState) {
 	desired := map[uint64]int32{}
 	for _, it := range items {
 		if internaldeploy.IsSelfIdentity(it.Config.Deployment.SpaceID, it.Config.Deployment.Name) {

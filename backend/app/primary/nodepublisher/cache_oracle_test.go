@@ -22,7 +22,7 @@ type versionEntry struct {
 
 type cache struct {
 	nodes      map[uint64]*apigen.Node
-	instances  map[uint64]*apigen.ScheduledInstance
+	instances  map[uint64]*apigen.Instance
 	versions   map[versionKey]*versionEntry
 	current    map[uint64]*apigen.DeploymentRecord
 	policies   map[uint64]*apigen.NetworkPolicy
@@ -32,7 +32,7 @@ type cache struct {
 func newCache() *cache {
 	return &cache{
 		nodes:      make(map[uint64]*apigen.Node),
-		instances:  make(map[uint64]*apigen.ScheduledInstance),
+		instances:  make(map[uint64]*apigen.Instance),
 		versions:   make(map[versionKey]*versionEntry),
 		current:    make(map[uint64]*apigen.DeploymentRecord),
 		policies:   make(map[uint64]*apigen.NetworkPolicy),
@@ -67,7 +67,7 @@ func seedCache(ctx context.Context, q *pq.Queries) (*cache, int64, error) {
 		c.current[record.Deployment.ID] = record
 		c.versions[versionKey{record.Deployment.ID, record.Meta.Version}] = &versionEntry{record: record}
 	}
-	states, err := q.ListLiveScheduledInstanceStates(ctx)
+	states, err := q.ListLiveInstanceStates(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -111,8 +111,8 @@ func (c *cache) unpin(key versionKey) {
 	}
 }
 
-func (c *cache) state(inst *apigen.ScheduledInstance) apigen.ScheduledInstanceState {
-	return apigen.ScheduledInstanceState{Instance: *inst, Config: *c.versions[versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}].record}
+func (c *cache) state(inst *apigen.Instance) apigen.InstanceState {
+	return apigen.InstanceState{Instance: *inst, Config: *c.versions[versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}].record}
 }
 
 func (c *cache) applyDeployment(m *apigen.CoreMutation) (prev, next *apigen.DeploymentRecord) {
@@ -141,12 +141,12 @@ func (c *cache) applyDeployment(m *apigen.CoreMutation) (prev, next *apigen.Depl
 	return prev, next
 }
 
-func (c *cache) applyInstance(m *apigen.CoreMutation) (row *apigen.ScheduledInstanceState, prev *apigen.ScheduledInstance) {
+func (c *cache) applyInstance(m *apigen.CoreMutation) (row *apigen.InstanceState, prev *apigen.Instance) {
 	id := m.EntityID()
 	prev = c.instances[id]
-	inst := *m.Entity().Value.ScheduledInstance
+	inst := *m.Entity().Value.Instance
 	inst.ID = id
-	final := inst.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED
+	final := inst.State == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
 	state := c.state(&inst)
 	key := versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}
 	switch {
@@ -206,7 +206,7 @@ func (c *cache) applyStatus(m *apigen.CoreMutation) {
 	if _, live := c.instances[id]; !live {
 		return
 	}
-	c.watermarks[id] = m.Entity().Value.ScheduledInstanceStatus.UpdatedAt.Value
+	c.watermarks[id] = m.Entity().Value.InstanceStatus.UpdatedAt.Value
 }
 
 func (c *cache) inputs() renderInputs {
@@ -218,7 +218,7 @@ func (c *cache) inputs() renderInputs {
 	for _, inst := range c.instances {
 		in.instances = append(in.instances, c.state(inst))
 	}
-	slices.SortFunc(in.instances, func(a, b apigen.ScheduledInstanceState) int { return cmp.Compare(a.Instance.ID, b.Instance.ID) })
+	slices.SortFunc(in.instances, func(a, b apigen.InstanceState) int { return cmp.Compare(a.Instance.ID, b.Instance.ID) })
 	for id, record := range c.current {
 		in.deployments = append(in.deployments, record)
 		in.deploymentSpaces[id] = record.Deployment.SpaceID
@@ -231,7 +231,7 @@ func (c *cache) inputs() renderInputs {
 	return in
 }
 
-func (c *cache) nodeInstance(row *apigen.ScheduledInstanceState) apigen.NodeInstance {
+func (c *cache) nodeInstance(row *apigen.InstanceState) apigen.NodeInstance {
 	out := apigen.NodeInstance{Instance: row.Instance, Config: row.Config}
 	if at, ok := c.watermarks[row.Instance.ID]; ok {
 		out.StatusWatermark = apigen.Some(at)

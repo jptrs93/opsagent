@@ -26,7 +26,7 @@ service OpsagentClusterV1 {
     option (cp.policy) = { policy_type: NO_AUTH };
   }
 
-  rpc GetV1ClusterConfigs(ClusterConfigsRequest) returns (ClusterConfigsResponse) {
+  rpc GetV1ClusterPlainValues(ClusterPlainValuesRequest) returns (ClusterPlainValuesResponse) {
     option (cp.url) = "/v1/cluster/configs";
     option (cp.policy) = { policy_type: NO_AUTH };
   }

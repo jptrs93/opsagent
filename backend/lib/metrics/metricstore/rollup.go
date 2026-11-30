@@ -119,11 +119,11 @@ func Rollup(ctx context.Context, dir string, nodeID int32, req RollupRequest) (R
 	fields, held = splitHeld(fields)
 	q := req.Query
 	q.From, q.To = plan.scan.from, plan.scan.to
-	instance := q.ScheduledInstanceID
+	instance := q.InstanceID
 	scanFromMs := plan.scan.from.UnixMilli()
 	if len(held) > 0 {
 		q.From = plan.start.Add(-heldFor)
-		q.ScheduledInstanceID = 0
+		q.InstanceID = 0
 	}
 	type runAcc struct {
 		nodeID int32
@@ -141,7 +141,7 @@ func Rollup(ctx context.Context, dir string, nodeID int32, req RollupRequest) (R
 				heldAccs[hk] = h
 			}
 			h.observe(s, held)
-			if s.Time < scanFromMs || (instance != 0 && s.ScheduledInstanceID != instance) {
+			if s.Time < scanFromMs || (instance != 0 && s.InstanceID != instance) {
 				return true
 			}
 		}

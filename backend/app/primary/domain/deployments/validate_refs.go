@@ -32,18 +32,18 @@ func validateRefSpaces(ctx context.Context, q *pq.Queries, spec *apigen.Deployme
 			return e
 		}
 	}
-	for _, ref := range runtimeinputs.ConfigRefs(cfg) {
-		joined, err := q.GetConfigVersionJoined(ctx, ref)
+	for _, ref := range runtimeinputs.PlainValueRefs(cfg) {
+		joined, err := q.GetPlainValueVersionJoined(ctx, ref)
 		if errors.Is(err, sql.ErrNoRows) {
-			return InvalidConfigErrf("unknown config %s", ref)
+			return InvalidConfigErrf("unknown plain value %s", ref)
 		}
 		if err != nil {
 			return err
 		}
-		config := joined.Config
-		if config.SpaceID == internaldeploy.SpaceID || config.SpaceID != spaceID && config.SpaceID != nodes.DefaultSpaceID {
-			e := ConfigRefOutsideSpaceErr
-			e.DisplayErr = fmt.Sprintf("Config %q lives in space %d and cannot be referenced from a deployment in space %d", config.Key, config.SpaceID, spaceID)
+		plainValue := joined.PlainValue
+		if plainValue.SpaceID == internaldeploy.SpaceID || plainValue.SpaceID != spaceID && plainValue.SpaceID != nodes.DefaultSpaceID {
+			e := PlainValueRefOutsideSpaceErr
+			e.DisplayErr = fmt.Sprintf("Plain value %q lives in space %d and cannot be referenced from a deployment in space %d", plainValue.Key, plainValue.SpaceID, spaceID)
 			return e
 		}
 	}

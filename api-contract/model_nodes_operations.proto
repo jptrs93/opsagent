@@ -39,7 +39,7 @@ message NodeExposure {
   uint64 node_id = 1 [(cp.js_type) = "number"];
   repeated NodeExposureItem deployments = 2;
   repeated NodeExposureItem secrets = 3;
-  repeated NodeExposureItem configs = 4;
+  repeated NodeExposureItem plain_values = 4;
   repeated NodeExposureItem issued_tls_deployments = 5;
   repeated string acme_hostnames = 6;
   bool github_token = 7;

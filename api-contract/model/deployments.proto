@@ -73,7 +73,7 @@ message EnvVar {
     option (buf.validate.oneof).required = true;
     LiteralEnv literal = 1;
     SecretEnv secret = 2;
-    ConfigEnv config = 3;
+    PlainValueEnv plain_value = 3;
     AssetEnv asset = 4;
     AddressEnv address = 5;
   }
@@ -87,8 +87,8 @@ message SecretEnv {
   SecretRef secret = 1 [(cp.go_value) = true];
 }
 
-message ConfigEnv {
-  ConfigRef config = 1 [(cp.go_value) = true];
+message PlainValueEnv {
+  PlainValueRef plain_value = 1 [(cp.go_value) = true];
 }
 
 message AssetEnv {

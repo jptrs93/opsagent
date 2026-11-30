@@ -1,4 +1,4 @@
-// Pure helpers for rendering authz grant templates, grants, and global rules.
+// Pure helpers for rendering authz grant templates and grants.
 // Kept free of van and capi imports so they can be unit tested outside a
 // browser. Verb, entity kind, and argument kind ids mirror the AuthzVerb /
 // AuthzEntityKind / AuthzArgumentKind enums in api-contract/model/authz.proto;
@@ -21,7 +21,7 @@ export const ENTITY_TYPES = [
     {id: 1, name: "space"},
     {id: 2, name: "deployment"},
     {id: 3, name: "secret"},
-    {id: 4, name: "config"},
+    {id: 4, name: "plain_value"},
     {id: 5, name: "asset"},
     {id: 6, name: "node"},
     {id: 7, name: "cluster"},
@@ -68,14 +68,13 @@ export const REF_TARGETS = [
     {key: "space", name: "space", entityType: 1},
     {key: "deployment", name: "deployment", entityType: 2},
     {key: "secret", name: "secret", entityType: 3},
-    {key: "config", name: "config", entityType: 4},
+    {key: "plainValue", name: "plain_value", entityType: 4},
     {key: "asset", name: "asset", entityType: 5},
     {key: "node", name: "node", entityType: 6},
     {key: "systemConfig", name: "cluster", entityType: 7},
     {key: "user", name: "user", entityType: 8},
     {key: "authzGrantTemplate", name: "role", entityType: 9},
     {key: "authzGrant", name: "grant", entityType: 9},
-    {key: "authzGlobalRule", name: "global_rule", entityType: 9},
     {key: "nodeAccessPolicy", name: "node_access_policy", entityType: 9},
     {key: "spaceDomainPolicy", name: "domain_policy", entityType: 10},
 ];
@@ -279,9 +278,11 @@ export function describeGrant(record, templatesById, spaceNames) {
     }
     const rule = grantRule(record);
     const selector = rule?.selector;
+    const deny = ruleEffect(rule).deny;
     return {
         template: false,
-        label: describeSelector(selector?.permissions, "permissions", spaceNames),
+        deny,
+        label: `${deny ? "deny " : ""}${describeSelector(selector?.permissions, "permissions", spaceNames)}`,
         detail: `${describeSelector(selector?.entityTypes, "entityTypes", spaceNames)} · ${describeSelector(selector?.spaces, "spaces", spaceNames)}`,
         title: formatRule(rule, {spaceNames}),
         delegable: ruleEffect(rule).delegationAllowed,
@@ -302,29 +303,79 @@ export function isClusterAdminGrant(grant, templatesById) {
     return Boolean(template.builtin) && template.name === CLUSTER_ADMIN_NAME;
 }
 
-// grantRevokeBlock returns why a grant may not be revoked, or null when it may.
-// Only cluster_admin is protected, in the two cases that lock somebody out:
-// taking it off yourself, and taking the last one off the cluster. The backend
-// guard behind this is broader — it refuses to delete the last grant that can
-// manage access, whatever role it came from — so a custom access-managing role
-// does not unlock the last cluster_admin here.
-export function grantRevokeBlock(grant, {grants, templatesById, selfUserId} = {}) {
-    if (!isClusterAdminGrant(grant, templatesById)) return null;
-    if (selfUserId && Number(grant?.userId || 0) === Number(selfUserId)) {
-        return "You cannot remove your own cluster_admin role.";
+// --- the users of a grant ---------------------------------------------------------
+
+// A grant selects either the users it lists, or every user but the ones it
+// lists.
+export const exactUsersSelector = (ids) => ({exactUsers: {values: [...ids].map(Number)}});
+export const allUsersExcludingSelector = (ids = []) => ({allUsersExcluding: {values: [...ids].map(Number)}});
+
+export const grantForAllUsers = (grant) => Boolean(grant?.users?.allUsersExcluding);
+export const grantUserIds = (grant) => (grant?.users?.exactUsers?.values || []).map(Number);
+export const grantExcludedUserIds = (grant) => (grant?.users?.allUsersExcluding?.values || []).map(Number);
+
+export function grantSelectsUser(grant, userId) {
+    const id = Number(userId || 0);
+    if (!id) return false;
+    return grantForAllUsers(grant) ? !grantExcludedUserIds(grant).includes(id) : grantUserIds(grant).includes(id);
+}
+
+// The grants a user holds: enabled ones that select it. A disabled grant
+// gives nothing.
+export const grantsHeldBy = (grants, userId) =>
+    (grants || []).filter((g) => !g?.disabled && grantSelectsUser(g, userId));
+
+// describeGrantUsers reads a grant's selector as a short phrase.
+export function describeGrantUsers(grant, userName = (id) => `user ${id}`) {
+    if (grantForAllUsers(grant)) {
+        const excluded = grantExcludedUserIds(grant);
+        return excluded.length ? `all users except ${excluded.map(userName).join(", ")}` : "all users";
     }
+    const ids = grantUserIds(grant);
+    return ids.length ? ids.map(userName).join(", ") : "nobody";
+}
+
+// The request fields of a grant as it stands, for an update that changes one
+// of them.
+export const grantFields = (grant) => ({
+    id: Number(grant.id),
+    expectedSeq: Number(grant.seq || 0),
+    name: grant.name || undefined,
+    disabled: Boolean(grant.disabled),
+    users: grant.users,
+    grant: grant.grant,
+});
+
+// grantRevokeBlock returns why a grant may not be taken away, or null when it
+// may. `userId` names the one user it is taken from; without it the whole
+// grant is deleted or disabled. Only cluster_admin is protected, in the two
+// cases that lock somebody out: taking it off yourself, and taking the last
+// one off the cluster. The backend guard behind this is broader: it refuses to
+// remove the last enabled grant that can manage access, whatever role it came
+// from, so a custom access-managing role does not unlock the last
+// cluster_admin here.
+export function grantRevokeBlock(grant, {grants, templatesById, selfUserId, userId} = {}) {
+    if (!isClusterAdminGrant(grant, templatesById) || grant?.disabled) return null;
+    const self = Number(selfUserId || 0);
+    const losesSelf = userId ? Number(userId) === self : grantSelectsUser(grant, self);
+    if (self && losesSelf) return "You cannot remove your own cluster_admin role.";
+    const whole = !userId || (!grantForAllUsers(grant) && grantUserIds(grant).length <= 1);
+    if (!whole) return null;
     const others = (grants || []).filter((g) =>
-        Number(g?.id || 0) !== Number(grant?.id || 0) && isClusterAdminGrant(g, templatesById));
+        Number(g?.id || 0) !== Number(grant?.id || 0) && !g?.disabled && isClusterAdminGrant(g, templatesById));
     if (!others.length) return "This is the last cluster_admin role and cannot be removed.";
     return null;
 }
 
+// groupGrantsByUser indexes the grants that list users by each user they
+// list. A grant for all users is on no row: it is everyone's.
 export function groupGrantsByUser(grants) {
     const byUser = new Map();
     for (const grant of grants || []) {
-        const userId = Number(grant?.userId || 0);
-        if (!byUser.has(userId)) byUser.set(userId, []);
-        byUser.get(userId).push(grant);
+        for (const userId of grantUserIds(grant)) {
+            if (!byUser.has(userId)) byUser.set(userId, []);
+            byUser.get(userId).push(grant);
+        }
     }
     return byUser;
 }

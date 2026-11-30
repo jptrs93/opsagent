@@ -219,9 +219,9 @@ func TestAReadingGoesOnOneRunOfTheDeploymentOnce(t *testing.T) {
 	f.usage[3] = VolumeUsage{Bytes: 300, Inodes: 3}
 	tick := func() []Sample {
 		samples := []Sample{
-			{Key: TargetKey{DeploymentID: 3, ScheduledInstanceID: 20, Run: 1}},
-			{Key: TargetKey{DeploymentID: 3, ScheduledInstanceID: 10, Run: 4}},
-			{Key: TargetKey{DeploymentID: 8, ScheduledInstanceID: 30, Run: 1}},
+			{Key: TargetKey{DeploymentID: 3, InstanceID: 20, Run: 1}},
+			{Key: TargetKey{DeploymentID: 3, InstanceID: 10, Run: 4}},
+			{Key: TargetKey{DeploymentID: 8, InstanceID: 30, Run: 1}},
 		}
 		f.attach(samples)
 		return samples

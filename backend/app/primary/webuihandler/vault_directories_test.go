@@ -17,18 +17,18 @@ func testCtx(user *apigen.User) apigen.Context {
 	return apigen.Context{Ctx: context.Background(), User: user}
 }
 
-func mustCreateDir(t *testing.T, h *Handler, user *apigen.User, spaceID, parentID uint64, name string) *apigen.ValueDirectory {
+func mustCreateDir(t *testing.T, h *Handler, user *apigen.User, spaceID, parentID uint64, name string) *apigen.VaultDirectory {
 	t.Helper()
-	dir, err := h.PostV1ValueDirectoriesCreate(testCtx(user), &apigen.ValueDirectoryCreateRequest{
+	dir, err := h.PostV1VaultDirectoriesCreate(testCtx(user), &apigen.VaultDirectoryCreateRequest{
 		SpaceID: spaceID, ParentID: optID(parentID), Key: name,
 	})
 	if err != nil {
-		t.Fatalf("PostV1ValueDirectoriesCreate(%q): %v", name, err)
+		t.Fatalf("PostV1VaultDirectoriesCreate(%q): %v", name, err)
 	}
 	return dir
 }
 
-func TestCreateSecretAndConfigInsideDirectory(t *testing.T) {
+func TestCreateSecretAndPlainValueInsideDirectory(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 	dir := mustCreateDir(t, h, user, 1, 0, "postgres")
 	if dir.SpaceID != 1 || idOf(dir.ParentID) != 0 {
@@ -36,7 +36,7 @@ func TestCreateSecretAndConfigInsideDirectory(t *testing.T) {
 	}
 
 	secret, err := h.secretsCreate(testCtx(user), &apigen.SecretCreateRequest{
-		Key: "password", Value: []byte("hunter2"), SpaceID: 1, ValueDirectoryID: optID(dir.ID),
+		Key: "password", Value: []byte("hunter2"), SpaceID: 1, VaultDirectoryID: optID(dir.ID),
 	})
 	if err != nil {
 		t.Fatalf("PostV1SecretsCreate into directory: %v", err)
@@ -45,14 +45,14 @@ func TestCreateSecretAndConfigInsideDirectory(t *testing.T) {
 		t.Fatalf("secret directory = %d, want %d", idOf(secret.Value.Fs.DirectoryID), dir.ID)
 	}
 
-	config, err := h.configsCreate(testCtx(user), &apigen.ConfigCreateRequest{
-		Key: "host", Value: "db.internal", SpaceID: 1, ValueDirectoryID: optID(dir.ID),
+	plainValue, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
+		Key: "host", Value: "db.internal", SpaceID: 1, VaultDirectoryID: optID(dir.ID),
 	})
 	if err != nil {
-		t.Fatalf("PostV1ConfigsCreate into directory: %v", err)
+		t.Fatalf("PostV1PlainValuesCreate into directory: %v", err)
 	}
-	if idOf(config.Value.Fs.DirectoryID) != dir.ID {
-		t.Fatalf("config directory = %d, want %d", idOf(config.Value.Fs.DirectoryID), dir.ID)
+	if idOf(plainValue.Value.Fs.DirectoryID) != dir.ID {
+		t.Fatalf("config directory = %d, want %d", idOf(plainValue.Value.Fs.DirectoryID), dir.ID)
 	}
 
 	// The same name is free in the root: the sibling namespace is per directory.
@@ -62,19 +62,19 @@ func TestCreateSecretAndConfigInsideDirectory(t *testing.T) {
 		t.Fatalf("PostV1SecretsCreate same name at root: %v", err)
 	}
 	// But taken inside the directory, across types.
-	if _, err := h.configsCreate(testCtx(user), &apigen.ConfigCreateRequest{
-		Key: "password", Value: "x", SpaceID: 1, ValueDirectoryID: optID(dir.ID),
-	}); !errors.Is(err, UserConfigAlreadyExistsErr) {
-		t.Fatalf("config over sibling secret err = %v, want UserConfigAlreadyExistsErr", err)
+	if _, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
+		Key: "password", Value: "x", SpaceID: 1, VaultDirectoryID: optID(dir.ID),
+	}); !errors.Is(err, PlainValueAlreadyExistsErr) {
+		t.Fatalf("config over sibling secret err = %v, want PlainValueAlreadyExistsErr", err)
 	}
 }
 
 func TestCreateIntoMissingOrForeignDirectoryIsNotFound(t *testing.T) {
 	h, user := newAuthTestHandler(t)
-	if _, err := h.configsCreate(testCtx(user), &apigen.ConfigCreateRequest{
-		Key: "host", Value: "x", SpaceID: 1, ValueDirectoryID: optID(999),
-	}); !errors.Is(err, ValueDirectoryNotFoundErr) {
-		t.Fatalf("create into missing directory err = %v, want ValueDirectoryNotFoundErr", err)
+	if _, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
+		Key: "host", Value: "x", SpaceID: 1, VaultDirectoryID: optID(999),
+	}); !errors.Is(err, VaultDirectoryNotFoundErr) {
+		t.Fatalf("create into missing directory err = %v, want VaultDirectoryNotFoundErr", err)
 	}
 
 	space, err := h.PostV1SpacesCreate(testCtx(user), &apigen.SpaceSetRequest{Name: "staging"})
@@ -84,13 +84,13 @@ func TestCreateIntoMissingOrForeignDirectoryIsNotFound(t *testing.T) {
 	foreign := mustCreateDir(t, h, user, space.ID, 0, "tls")
 	// A directory in another space does not exist from this space's viewpoint.
 	if _, err := h.secretsCreate(testCtx(user), &apigen.SecretCreateRequest{
-		Key: "cert", Value: []byte("pem"), SpaceID: 1, ValueDirectoryID: optID(foreign.ID),
-	}); !errors.Is(err, ValueDirectoryNotFoundErr) {
-		t.Fatalf("create into foreign-space directory err = %v, want ValueDirectoryNotFoundErr", err)
+		Key: "cert", Value: []byte("pem"), SpaceID: 1, VaultDirectoryID: optID(foreign.ID),
+	}); !errors.Is(err, VaultDirectoryNotFoundErr) {
+		t.Fatalf("create into foreign-space directory err = %v, want VaultDirectoryNotFoundErr", err)
 	}
 }
 
-func TestMoveSecretAndConfigBetweenDirectories(t *testing.T) {
+func TestMoveSecretAndPlainValueBetweenDirectories(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 	dir := mustCreateDir(t, h, user, 1, 0, "app")
 
@@ -101,7 +101,7 @@ func TestMoveSecretAndConfigBetweenDirectories(t *testing.T) {
 		t.Fatalf("PostV1SecretsCreate: %v", err)
 	}
 	moved, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: secret.SecretID, ValueDirectoryID: optID(dir.ID),
+		SecretID: secret.SecretID, VaultDirectoryID: optID(dir.ID),
 	})
 	if err != nil {
 		t.Fatalf("PostV1SecretsMove: %v", err)
@@ -114,32 +114,32 @@ func TestMoveSecretAndConfigBetweenDirectories(t *testing.T) {
 		t.Fatalf("versions changed across the move: %+v vs %+v", statetest.ValueVersions(h.Store, moved), statetest.ValueVersions(h.Store, secret))
 	}
 
-	config, err := h.configsCreate(testCtx(user), &apigen.ConfigCreateRequest{
+	plainValue, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
 		Key: "level", Value: "info", SpaceID: 1,
 	})
 	if err != nil {
-		t.Fatalf("PostV1ConfigsCreate: %v", err)
+		t.Fatalf("PostV1PlainValuesCreate: %v", err)
 	}
-	movedCfg, err := h.configsMove(testCtx(user), &apigen.ConfigMoveRequest{
-		ConfigID: config.ConfigID, ValueDirectoryID: optID(dir.ID),
+	movedCfg, err := h.plainValuesMove(testCtx(user), &apigen.PlainValueMoveRequest{
+		PlainValueID: plainValue.PlainValueID, VaultDirectoryID: optID(dir.ID),
 	})
 	if err != nil {
-		t.Fatalf("PostV1ConfigsMove: %v", err)
+		t.Fatalf("PostV1PlainValuesMove: %v", err)
 	}
 	if idOf(movedCfg.Value.Fs.DirectoryID) != dir.ID {
 		t.Fatalf("moved config directory = %d, want %d", idOf(movedCfg.Value.Fs.DirectoryID), dir.ID)
 	}
 
 	// A sibling with the same name blocks the move back out.
-	if _, err := h.configsCreate(testCtx(user), &apigen.ConfigCreateRequest{
+	if _, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
 		Key: "level", Value: "root", SpaceID: 1,
 	}); err != nil {
-		t.Fatalf("PostV1ConfigsCreate at root: %v", err)
+		t.Fatalf("PostV1PlainValuesCreate at root: %v", err)
 	}
-	if _, err := h.configsMove(testCtx(user), &apigen.ConfigMoveRequest{
-		ConfigID: config.ConfigID, ValueDirectoryID: optID(0),
-	}); !errors.Is(err, UserConfigAlreadyExistsErr) {
-		t.Fatalf("move onto taken name err = %v, want UserConfigAlreadyExistsErr", err)
+	if _, err := h.plainValuesMove(testCtx(user), &apigen.PlainValueMoveRequest{
+		PlainValueID: plainValue.PlainValueID, VaultDirectoryID: optID(0),
+	}); !errors.Is(err, PlainValueAlreadyExistsErr) {
+		t.Fatalf("move onto taken name err = %v, want PlainValueAlreadyExistsErr", err)
 	}
 }
 
@@ -152,20 +152,20 @@ func TestCrossSpaceValueMove(t *testing.T) {
 	nested := mustCreateDir(t, h, user, 1, dir.ID, "conf")
 
 	secret, err := h.secretsCreate(testCtx(user), &apigen.SecretCreateRequest{
-		Key: "token", Value: []byte("v"), SpaceID: 1, ValueDirectoryID: optID(dir.ID),
+		Key: "token", Value: []byte("v"), SpaceID: 1, VaultDirectoryID: optID(dir.ID),
 	})
 	if err != nil {
 		t.Fatalf("PostV1SecretsCreate: %v", err)
 	}
-	config, err := h.configsCreate(testCtx(user), &apigen.ConfigCreateRequest{
-		Key: "level", Value: "info", SpaceID: 1, ValueDirectoryID: optID(dir.ID),
+	plainValue, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
+		Key: "level", Value: "info", SpaceID: 1, VaultDirectoryID: optID(dir.ID),
 	})
 	if err != nil {
-		t.Fatalf("PostV1ConfigsCreate: %v", err)
+		t.Fatalf("PostV1PlainValuesCreate: %v", err)
 	}
 
 	movedSecret, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: secret.SecretID, ValueDirectoryID: optID(0), SpaceID: optID(2),
+		SecretID: secret.SecretID, VaultDirectoryID: optID(0), SpaceID: optID(2),
 	})
 	if err != nil {
 		t.Fatalf("cross-space secret move: %v", err)
@@ -179,8 +179,8 @@ func TestCrossSpaceValueMove(t *testing.T) {
 		t.Fatalf("versions changed across the move: %+v vs %+v", statetest.ValueVersions(h.Store, movedSecret), statetest.ValueVersions(h.Store, secret))
 	}
 
-	movedCfg, err := h.configsMove(testCtx(user), &apigen.ConfigMoveRequest{
-		ConfigID: config.ConfigID, ValueDirectoryID: optID(0), SpaceID: optID(2),
+	movedCfg, err := h.plainValuesMove(testCtx(user), &apigen.PlainValueMoveRequest{
+		PlainValueID: plainValue.PlainValueID, VaultDirectoryID: optID(0), SpaceID: optID(2),
 	})
 	if err != nil {
 		t.Fatalf("cross-space config move: %v", err)
@@ -189,7 +189,7 @@ func TestCrossSpaceValueMove(t *testing.T) {
 		t.Fatalf("moved config = space %d dir %d, want space 2 dir 0", movedCfg.SpaceID(), idOf(movedCfg.Value.Fs.DirectoryID))
 	}
 
-	if _, err := h.PostV1ValueDirectoriesMove(testCtx(user), &apigen.ValueDirectoryMoveRequest{
+	if _, err := h.PostV1VaultDirectoriesMove(testCtx(user), &apigen.VaultDirectoryMoveRequest{
 		DirectoryID: nested.ID, NewParentID: optID(0), SpaceID: optID(2),
 	}); !errors.Is(err, ValueSpaceMoveUnsupportedErr) {
 		t.Fatalf("cross-space directory move err = %v, want ValueSpaceMoveUnsupportedErr", err)
@@ -201,7 +201,7 @@ func TestCrossSpaceValueMove(t *testing.T) {
 	// Naming the row's own space is a no-op, not a rejection: the explorer sends
 	// the target space on every drop, including same-space ones.
 	if _, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: secret.SecretID, ValueDirectoryID: optID(0), SpaceID: optID(2),
+		SecretID: secret.SecretID, VaultDirectoryID: optID(0), SpaceID: optID(2),
 	}); err != nil {
 		t.Fatalf("same-space move with an explicit space: %v", err)
 	}
@@ -230,11 +230,11 @@ func TestCrossSpaceValueMoveBlockedByReferences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostV1SecretsCreate: %v", err)
 	}
-	config, err := h.configsCreate(testCtx(user), &apigen.ConfigCreateRequest{
+	plainValue, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
 		Key: "level", Value: "info", SpaceID: 1,
 	})
 	if err != nil {
-		t.Fatalf("PostV1ConfigsCreate: %v", err)
+		t.Fatalf("PostV1PlainValuesCreate: %v", err)
 	}
 	certSecret, err := h.secretsCreate(testCtx(user), &apigen.SecretCreateRequest{
 		Key: "cert", Value: []byte("pem"), SpaceID: 1,
@@ -246,7 +246,7 @@ func TestCrossSpaceValueMoveBlockedByReferences(t *testing.T) {
 	spec := remoteDeploymentSpec("registry/web", virtualNetworking())
 	spec.Workload.Value.Container.Runtime.EnvVars = map[string]apigen.EnvVar{
 		"TOKEN": secretEnv(statetest.ValueVersions(h.Store, secret)[0].Ref),
-		"LEVEL": configEnv(statetest.ValueVersions(h.Store, config)[0].Ref),
+		"LEVEL": plainValueEnv(statetest.ValueVersions(h.Store, plainValue)[0].Ref),
 	}
 	spec.Networking.Ingress = []apigen.Ingress{httpsIngress("web.test", 8080, secretCertSource(statetest.ValueVersions(h.Store, certSecret)[0].Ref))}
 	createTestDeployment(h.Store, "node1", 1, "web", &spec)
@@ -257,8 +257,8 @@ func TestCrossSpaceValueMoveBlockedByReferences(t *testing.T) {
 	}); !errors.Is(err, deployments.MoveReferencesOutsideSpaceErr) {
 		t.Fatalf("referenced secret move err = %v, want deployments.MoveReferencesOutsideSpaceErr", err)
 	}
-	if _, err := h.configsMove(testCtx(user), &apigen.ConfigMoveRequest{
-		ConfigID: config.ConfigID, SpaceID: optID(2),
+	if _, err := h.plainValuesMove(testCtx(user), &apigen.PlainValueMoveRequest{
+		PlainValueID: plainValue.PlainValueID, SpaceID: optID(2),
 	}); !errors.Is(err, deployments.MoveReferencesOutsideSpaceErr) {
 		t.Fatalf("referenced config move err = %v, want deployments.MoveReferencesOutsideSpaceErr", err)
 	}
@@ -337,7 +337,7 @@ func TestMoveReservedSecretIsRejected(t *testing.T) {
 		t.Fatalf("seeding reserved secret: %v", err)
 	}
 	if _, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: rec.SecretID, ValueDirectoryID: optID(dir.ID),
+		SecretID: rec.SecretID, VaultDirectoryID: optID(dir.ID),
 	}); !errors.Is(err, SecretReservedNameErr) {
 		t.Fatalf("moving reserved secret err = %v, want SecretReservedNameErr", err)
 	}
@@ -348,40 +348,40 @@ func TestRenameAndMoveDirectories(t *testing.T) {
 	parent := mustCreateDir(t, h, user, 1, 0, "a")
 	child := mustCreateDir(t, h, user, 1, parent.ID, "b")
 
-	renamed, err := h.PostV1ValueDirectoriesRename(testCtx(user), &apigen.ValueDirectoryRenameRequest{
+	renamed, err := h.PostV1VaultDirectoriesRename(testCtx(user), &apigen.VaultDirectoryRenameRequest{
 		DirectoryID: child.ID, NewKey: "c",
 	})
 	if err != nil {
-		t.Fatalf("PostV1ValueDirectoriesRename: %v", err)
+		t.Fatalf("PostV1VaultDirectoriesRename: %v", err)
 	}
 	if renamed.Key != "c" || idOf(renamed.ParentID) != parent.ID {
 		t.Fatalf("renamed = %+v, want name c under parent %d", renamed, parent.ID)
 	}
 
-	// The rename target namespace spans secrets, configs, and directories.
-	if _, err := h.configsCreate(testCtx(user), &apigen.ConfigCreateRequest{
-		Key: "taken", Value: "x", SpaceID: 1, ValueDirectoryID: optID(parent.ID),
+	// The rename target namespace spans secrets, plain values, and directories.
+	if _, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
+		Key: "taken", Value: "x", SpaceID: 1, VaultDirectoryID: optID(parent.ID),
 	}); err != nil {
-		t.Fatalf("PostV1ConfigsCreate: %v", err)
+		t.Fatalf("PostV1PlainValuesCreate: %v", err)
 	}
-	if _, err := h.PostV1ValueDirectoriesRename(testCtx(user), &apigen.ValueDirectoryRenameRequest{
+	if _, err := h.PostV1VaultDirectoriesRename(testCtx(user), &apigen.VaultDirectoryRenameRequest{
 		DirectoryID: child.ID, NewKey: "taken",
-	}); !errors.Is(err, ValueDirectoryNameTakenErr) {
-		t.Fatalf("rename onto sibling config err = %v, want ValueDirectoryNameTakenErr", err)
+	}); !errors.Is(err, VaultDirectoryNameTakenErr) {
+		t.Fatalf("rename onto sibling config err = %v, want VaultDirectoryNameTakenErr", err)
 	}
 
 	// A directory cannot be moved inside its own subtree.
-	if _, err := h.PostV1ValueDirectoriesMove(testCtx(user), &apigen.ValueDirectoryMoveRequest{
+	if _, err := h.PostV1VaultDirectoriesMove(testCtx(user), &apigen.VaultDirectoryMoveRequest{
 		DirectoryID: parent.ID, NewParentID: optID(child.ID),
-	}); !errors.Is(err, ValueDirectoryCycleErr) {
-		t.Fatalf("cycle move err = %v, want ValueDirectoryCycleErr", err)
+	}); !errors.Is(err, VaultDirectoryCycleErr) {
+		t.Fatalf("cycle move err = %v, want VaultDirectoryCycleErr", err)
 	}
 
-	moved, err := h.PostV1ValueDirectoriesMove(testCtx(user), &apigen.ValueDirectoryMoveRequest{
+	moved, err := h.PostV1VaultDirectoriesMove(testCtx(user), &apigen.VaultDirectoryMoveRequest{
 		DirectoryID: child.ID, NewParentID: optID(0),
 	})
 	if err != nil {
-		t.Fatalf("PostV1ValueDirectoriesMove to root: %v", err)
+		t.Fatalf("PostV1VaultDirectoriesMove to root: %v", err)
 	}
 	if idOf(moved.ParentID) != 0 {
 		t.Fatalf("moved parent = %d, want the root", idOf(moved.ParentID))
@@ -391,31 +391,31 @@ func TestRenameAndMoveDirectories(t *testing.T) {
 func TestDeleteDirectoryOnlyWhenEmpty(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 	dir := mustCreateDir(t, h, user, 1, 0, "tmp")
-	config, err := h.configsCreate(testCtx(user), &apigen.ConfigCreateRequest{
-		Key: "k", Value: "v", SpaceID: 1, ValueDirectoryID: optID(dir.ID),
+	plainValue, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
+		Key: "k", Value: "v", SpaceID: 1, VaultDirectoryID: optID(dir.ID),
 	})
 	if err != nil {
-		t.Fatalf("PostV1ConfigsCreate: %v", err)
+		t.Fatalf("PostV1PlainValuesCreate: %v", err)
 	}
 
-	if err := h.PostV1ValueDirectoriesDelete(testCtx(user), &apigen.ValueDirectoryDeleteRequest{
+	if err := h.PostV1VaultDirectoriesDelete(testCtx(user), &apigen.VaultDirectoryDeleteRequest{
 		DirectoryID: dir.ID,
-	}); !errors.Is(err, ValueDirectoryNotEmptyErr) {
-		t.Fatalf("delete of non-empty directory err = %v, want ValueDirectoryNotEmptyErr", err)
+	}); !errors.Is(err, VaultDirectoryNotEmptyErr) {
+		t.Fatalf("delete of non-empty directory err = %v, want VaultDirectoryNotEmptyErr", err)
 	}
 
-	if _, err := h.configsMove(testCtx(user), &apigen.ConfigMoveRequest{ConfigID: config.ConfigID}); err != nil {
-		t.Fatalf("PostV1ConfigsMove to root: %v", err)
+	if _, err := h.plainValuesMove(testCtx(user), &apigen.PlainValueMoveRequest{PlainValueID: plainValue.PlainValueID}); err != nil {
+		t.Fatalf("PostV1PlainValuesMove to root: %v", err)
 	}
-	if err := h.PostV1ValueDirectoriesDelete(testCtx(user), &apigen.ValueDirectoryDeleteRequest{
+	if err := h.PostV1VaultDirectoriesDelete(testCtx(user), &apigen.VaultDirectoryDeleteRequest{
 		DirectoryID: dir.ID,
 	}); err != nil {
 		t.Fatalf("delete of emptied directory: %v", err)
 	}
 
-	list, err := h.PostV1ValueDirectoriesList(testCtx(user))
+	list, err := h.PostV1VaultDirectoriesList(testCtx(user))
 	if err != nil {
-		t.Fatalf("PostV1ValueDirectoriesList: %v", err)
+		t.Fatalf("PostV1VaultDirectoriesList: %v", err)
 	}
 	for _, d := range list.Items {
 		if d.ID == dir.ID {
@@ -424,7 +424,7 @@ func TestDeleteDirectoryOnlyWhenEmpty(t *testing.T) {
 	}
 }
 
-func TestGlobalStateIncludesValueDirectories(t *testing.T) {
+func TestGlobalStateIncludesVaultDirectories(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 	dir := mustCreateDir(t, h, user, 1, 0, "app")
 
@@ -432,8 +432,8 @@ func TestGlobalStateIncludesValueDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostV1GlobalEvents: %v", err)
 	}
-	dirs := foldOpening(msg)[apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY]
-	if len(dirs) != 1 || dirs[dir.ID] == nil || dirs[dir.ID].Value.ValueDirectory.ID != dir.ID {
-		t.Fatalf("bootstrap value directories = %+v, want the one created", dirs)
+	dirs := foldOpening(msg)[apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY]
+	if len(dirs) != 1 || dirs[dir.ID] == nil || dirs[dir.ID].Value.VaultDirectory.ID != dir.ID {
+		t.Fatalf("bootstrap vault directories = %+v, want the one created", dirs)
 	}
 }

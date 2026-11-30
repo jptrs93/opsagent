@@ -206,8 +206,8 @@ func (v *volumes) attach(samples []Sample) {
 }
 
 func keyLess(a, b TargetKey) bool {
-	if a.ScheduledInstanceID != b.ScheduledInstanceID {
-		return a.ScheduledInstanceID < b.ScheduledInstanceID
+	if a.InstanceID != b.InstanceID {
+		return a.InstanceID < b.InstanceID
 	}
 	if a.Ordinal != b.Ordinal {
 		return a.Ordinal < b.Ordinal

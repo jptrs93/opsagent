@@ -8,7 +8,7 @@ import {valueOverlay} from "../components/valueOverlay.js";
 import {
     checkIcon, closeIcon, copyIcon, eyeOffIcon, eyeOpenIcon, infoIcon, plusIcon, searchIcon, secretKeyIcon,
 } from "../lib/icons.js";
-import {secretRefsS, secretsStatusS, systemConfigS, userConfigRefsS} from "../state/deployments.js";
+import {secretRefsS, secretsStatusS, systemConfigS, plainValueRefsS} from "../state/deployments.js";
 
 const {button, col, colgroup, div, h2, input, label: labelEl, option, p, pre, select, span, table, tbody, td, tr} = van.tags;
 
@@ -22,26 +22,26 @@ const shellQuote = (value) => {
 };
 
 const refKey = (id, version) => (Number(id || 0) && Number(version || 0) ? `${Number(id)}:${Number(version)}` : "");
-const configRefKeyOf = (ref) => refKey(ref?.configId, ref?.version);
+const plainValueRefKeyOf = (ref) => refKey(ref?.plainValueId, ref?.version);
 const secretRefKeyOf = (ref) => refKey(ref?.secretId, ref?.version);
 const catalogRefKey = (ref) => refKey(ref?.stableId, ref?.version);
 const refFromKey = (key) => {
     const [id, version] = String(key || "").split(":").map(Number);
     return {id: id || 0, version: version || 0};
 };
-const configRefFromKey = (key) => {
+const plainValueRefFromKey = (key) => {
     const {id, version} = refFromKey(key);
-    return {configId: id, version};
+    return {plainValueId: id, version};
 };
 const secretRefFromKey = (key) => {
     const {id, version} = refFromKey(key);
     return {secretId: id, version};
 };
 const deepClone = (value) => JSON.parse(JSON.stringify(value));
-// A bool or string setting holds exactly one of a literal or a config
+// A bool or string setting holds exactly one of a literal or a plain value
 // reference; a secret-valued setting is a SecretRef that is absent when unset.
 const literalSetting = (literal) => ({value: {value: {literal}}});
-const configRefSetting = (key) => ({value: {value: {configRef: configRefFromKey(key)}}});
+const plainValueRefSetting = (key) => ({value: {value: {plainValueRef: plainValueRefFromKey(key)}}});
 const stringSetting = (value = "") => literalSetting(value);
 const boolSetting = (value = false) => literalSetting(value);
 const secretSetting = (key = "") => (key ? secretRefFromKey(key) : undefined);
@@ -65,7 +65,7 @@ const refLabel = (ref) => `${ref.name} v${ref.version || 0}`;
 const findRef = (refs, key) => (key ? (refs || []).find(ref => catalogRefKey(ref) === key) : undefined);
 const settingPayload = (setting, item) => {
     if (setting.type === "secret") return secretSetting(item.secretKey);
-    if (item.mode === "config") return configRefSetting(item.configRefKey);
+    if (item.mode === "plainValue") return plainValueRefSetting(item.plainValueRefKey);
     return setting.type === "bool" ? boolSetting(item.value === "true") : stringSetting(item.value);
 };
 const applyTo = (group, field) => (doc, item, setting) => { (doc[group] ||= {})[field] = settingPayload(setting, item); };
@@ -118,12 +118,12 @@ const emptySettings = () => ({
     },
 });
 
-const resolvedConfigValue = (key) => findRef(userConfigRefsS.val, key)?.value || "";
+const resolvedPlainValue = (key) => findRef(plainValueRefsS.val, key)?.value || "";
 
 const effectiveStringSettingValue = (setting, fallback = "") => {
     if (!setting) return fallback;
     const value = settingValue(setting);
-    if (value.configRef) return resolvedConfigValue(configRefKeyOf(value.configRef)) || fallback;
+    if (value.plainValueRef) return resolvedPlainValue(plainValueRefKeyOf(value.plainValueRef)) || fallback;
     return value.literal ?? fallback;
 };
 
@@ -137,14 +137,14 @@ const parsedBoolValue = (value) => {
 const effectiveBoolSettingValue = (setting, fallback = false) => {
     if (!setting) return fallback;
     const value = settingValue(setting);
-    if (value.configRef) return parsedBoolValue(resolvedConfigValue(configRefKeyOf(value.configRef))) ?? fallback;
+    if (value.plainValueRef) return parsedBoolValue(resolvedPlainValue(plainValueRefKeyOf(value.plainValueRef))) ?? fallback;
     return Boolean(value.literal);
 };
 
 const effectiveDraftBoolValue = (item, fallback = false) => {
     if (!item) return fallback;
-    if (item.mode === "config") {
-        return parsedBoolValue(resolvedConfigValue(item.configRefKey)) ?? fallback;
+    if (item.mode === "plainValue") {
+        return parsedBoolValue(resolvedPlainValue(item.plainValueRefKey)) ?? fallback;
     }
     return parsedBoolValue(item.value) ?? fallback;
 };
@@ -213,7 +213,7 @@ const settingsSections = [
 ];
 
 const settings = settingsSections.flatMap((section) => section.settings);
-const settingUsesConfigRef = (setting) => setting.type !== "secret";
+const settingUsesPlainValueRef = (setting) => setting.type !== "secret";
 
 const draftValue = (setting, cfg) => {
     if (setting.type === "secret") {
@@ -225,17 +225,17 @@ const draftValue = (setting, cfg) => {
         };
     }
     const current = settingValue(setting.setting(cfg));
-    const refId = configRefKeyOf(current.configRef);
+    const refId = plainValueRefKeyOf(current.plainValueRef);
     const original = setting.type === "bool"
         ? boolValue(current.literal)
         : (current.literal || "");
     return {
         value: original,
         original,
-        mode: refId ? "config" : "value",
-        originalMode: refId ? "config" : "value",
-        configRefKey: refId,
-        originalConfigRefKey: refId,
+        mode: refId ? "plainValue" : "value",
+        originalMode: refId ? "plainValue" : "value",
+        plainValueRefKey: refId,
+        originalPlainValueRefKey: refId,
     };
 };
 
@@ -244,7 +244,7 @@ const configDraft = (cfg) => Object.fromEntries(settings.map((setting) => [setti
 const isDirty = (setting, item) => {
     if (setting.type === "secret") return (item.secretKey || "") !== (item.originalSecretKey || "");
     if (item.mode !== item.originalMode) return true;
-    if (item.mode === "config") return (item.configRefKey || "") !== (item.originalConfigRefKey || "");
+    if (item.mode === "plainValue") return (item.plainValueRefKey || "") !== (item.originalPlainValueRefKey || "");
     return item.value !== item.original;
 };
 
@@ -257,9 +257,9 @@ const describeOriginal = (setting, item) => {
         const ref = findRef(secretRefsS.val, item.originalSecretKey);
         return item.originalSecretKey ? `secret ${ref ? refLabel(ref) : `#${item.originalSecretKey}`}` : "no secret";
     }
-    if (item.originalMode === "config") {
-        const ref = findRef(userConfigRefsS.val, item.originalConfigRefKey);
-        return item.originalConfigRefKey ? `config ${ref ? refLabel(ref) : `#${item.originalConfigRefKey}`}` : "no config";
+    if (item.originalMode === "plainValue") {
+        const ref = findRef(plainValueRefsS.val, item.originalPlainValueRefKey);
+        return item.originalPlainValueRefKey ? `plain value ${ref ? refLabel(ref) : `#${item.originalPlainValueRefKey}`}` : "no plain value";
     }
     return item.original === "" ? "empty" : JSON.stringify(item.original);
 };
@@ -267,8 +267,8 @@ const describeOriginal = (setting, item) => {
 const rowHint = (setting, item) => {
     if (!item) return "";
     if (isDirty(setting, item)) return `was ${describeOriginal(setting, item)}`;
-    if (setting.type !== "secret" && item.mode === "config" && item.configRefKey) {
-        const resolved = resolvedConfigValue(item.configRefKey);
+    if (setting.type !== "secret" && item.mode === "plainValue" && item.plainValueRefKey) {
+        const resolved = resolvedPlainValue(item.plainValueRefKey);
         return `→ ${resolved === "" ? "empty" : JSON.stringify(resolved)}`;
     }
     return "";
@@ -726,7 +726,7 @@ export function settingsPage() {
             span({class: "min-w-0 truncate text-gray-300"}, text)));
 
     const sourceCell = (setting, item, patch) => td({class: cellClass},
-        settingUsesConfigRef(setting)
+        settingUsesPlainValueRef(setting)
             ? select({
                 class: "input h-6 w-full cursor-pointer text-[11px]",
                 "aria-label": `${setting.label} source`,
@@ -735,23 +735,23 @@ export function settingsPage() {
                 onchange: (e) => patch({mode: e.target.value}),
             },
             option({value: "value", selected: () => (item()?.mode || "value") === "value"}, "Value"),
-            option({value: "config", selected: () => item()?.mode === "config"}, "Config"))
+            option({value: "plainValue", selected: () => item()?.mode === "plainValue"}, "Plain value"))
             : span({class: "inline-flex h-6 items-center gap-1 px-1 text-[11px] text-gray-500"},
                 secretKeyIcon({class: "h-3 w-3 text-purple-300"}), "Secret"));
 
-    const configPicker = (setting, item, patch) => referencePicker({
-        refs: () => latestRefs(userConfigRefsS.val || [], item()?.configRefKey || ""),
-        selectedKey: () => item()?.configRefKey || "",
+    const plainValuePicker = (setting, item, patch) => referencePicker({
+        refs: () => latestRefs(plainValueRefsS.val || [], item()?.plainValueRefKey || ""),
+        selectedKey: () => item()?.plainValueRefKey || "",
         selectedLabel: "",
         getKey: catalogRefKey,
         getLabel: refLabel,
-        placeholder: "Search configs",
-        noMatchesLabel: "No matching configs",
-        emptyLabel: "No configs available",
+        placeholder: "Search plain values",
+        noMatchesLabel: "No matching plain values",
+        emptyLabel: "No plain values available",
         inputClass: controlClass,
         containerClass: "relative w-full min-w-0",
         disabled: () => saving.val,
-        onSelect: (ref) => patch({configRefKey: catalogRefKey(ref)}),
+        onSelect: (ref) => patch({plainValueRefKey: catalogRefKey(ref)}),
     });
 
     const textControl = (setting, item, patch) => input({
@@ -806,15 +806,15 @@ export function settingsPage() {
         iconButton(plusIcon({class: "h-3.5 w-3.5"}), "Create secret", () => openCreateSecret(setting),
             {disabled: () => saving.val}));
 
-    // The value/config choice is a child binding keyed on a derived mode:
+    // The value/plain value choice is a child binding keyed on a derived mode:
     // switching re-renders the control, while typing never rebuilds it.
     const control = (setting, item, patch) => {
         if (setting.type === "secret") return secretControl(setting, item, patch);
         const modeS = van.derive(() => item()?.mode || "value");
         return div(
-            {class: () => modeS.val === "config" || setting.type !== "bool" ? "w-[26rem] max-w-full min-w-0" : "flex-none"},
-            () => modeS.val === "config"
-                ? configPicker(setting, item, patch)
+            {class: () => modeS.val === "plainValue" || setting.type !== "bool" ? "w-[26rem] max-w-full min-w-0" : "flex-none"},
+            () => modeS.val === "plainValue"
+                ? plainValuePicker(setting, item, patch)
                 : setting.type === "bool" ? boolControl(setting, item, patch) : textControl(setting, item, patch),
         );
     };
@@ -888,7 +888,7 @@ export function settingsPage() {
 
     const settingsTable = (...rows) => table(
         {class: "w-full table-fixed border-separate border-spacing-0 text-xs"},
-        colgroup(col({style: "width:16rem"}), col({style: "width:6.5rem"}), col()),
+        colgroup(col({style: "width:16rem"}), col({style: "width:7.5rem"}), col()),
         tbody(...rows),
     );
 
@@ -962,7 +962,7 @@ export function settingsPage() {
             "Settings changed elsewhere while you were editing. Saving overwrites those changes; Reset loads them and drops yours.")
         : div({class: "flex flex-none items-center gap-1.5 border-b border-gray-800 bg-gray-950/40 px-2 py-1 text-[11px] text-gray-500 slate:border-0 slate:bg-transparent slate:px-3 slate:pt-2.5 graphite:border-0 graphite:bg-transparent graphite:px-3 graphite:pt-2"},
             infoIcon({class: "h-3 w-3 flex-none"}),
-            "A setting holds a value typed here or follows a config from Vault; secrets are always references. Nothing applies until saved.");
+            "A setting holds a value typed here or follows a plain value from Vault; secrets are always references. Nothing applies until saved.");
 
     const body = div(
         {class: "app-scroll flex-1 min-h-0 overflow-auto"},

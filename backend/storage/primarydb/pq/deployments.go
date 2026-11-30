@@ -53,7 +53,7 @@ func (q *Queries) NextDeploymentID(ctx context.Context) (uint64, error) {
 }
 
 // GetDeploymentVersion returns a retained version: the current one of a live
-// deployment or one a retained scheduled instance pins.
+// deployment or one a retained instance pins.
 func (q *Queries) GetDeploymentVersion(ctx context.Context, deploymentID uint64, version uint32) (*apigen.DeploymentRecord, error) {
 	return scanDeploymentRecord(q.db.QueryRowContext(ctx, `SELECT `+deploymentVersionColumns+` FROM deployment_versions v WHERE v.deployment_id = ? AND v.version = ?`, deploymentID, version))
 }
@@ -342,7 +342,7 @@ func (q *Queries) retainDeployment(ctx context.Context, id uint64) error {
 	if err := q.db.QueryRowContext(ctx, `SELECT version FROM deployments WHERE id = ?`, id).Scan(&current); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	final := int64(apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	final := int64(apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	rows, err := q.db.QueryContext(ctx, `SELECT s.id FROM scheduled_instances s WHERE s.deployment_id = ? AND s.state = ? AND (? = 0
   OR EXISTS (SELECT 1 FROM scheduled_instances o WHERE o.deployment_id = s.deployment_id AND o.instance_ordinal = s.instance_ordinal AND o.state != ?)
   OR s.id < (SELECT MAX(n.id) FROM scheduled_instances n WHERE n.deployment_id = s.deployment_id AND n.instance_ordinal = s.instance_ordinal AND n.state = ?))`,
@@ -364,7 +364,7 @@ func (q *Queries) retainDeployment(ctx context.Context, id uint64) error {
 		return err
 	}
 	for _, instance := range pruned {
-		if err := q.deleteScheduledInstanceRows(ctx, instance); err != nil {
+		if err := q.deleteInstanceRows(ctx, instance); err != nil {
 			return err
 		}
 	}

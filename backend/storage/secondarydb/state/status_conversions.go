@@ -29,10 +29,10 @@ func nanosToClock(n int64) apigen.Maybe[time.Time] {
 	return apigen.Some(time.Unix(0, n))
 }
 
-func scheduledInstanceStatusRowToProto(r sq.ScheduledInstanceStatus) *apigen.ScheduledInstanceStatus {
-	st := &apigen.ScheduledInstanceStatus{
-		UpdatedAt:           nanosToClock(r.UpdatedAt),
-		ScheduledInstanceID: uint64(r.ScheduledInstanceID),
+func instanceStatusRowToProto(r sq.InstanceStatus) *apigen.InstanceStatus {
+	st := &apigen.InstanceStatus{
+		UpdatedAt:  nanosToClock(r.UpdatedAt),
+		InstanceID: uint64(r.InstanceID),
 	}
 	// preparer_spec_version is the presence guard: it is written for every
 	// recorded preparer status, and unlike the stage columns it is nullable, so
@@ -68,7 +68,7 @@ func scheduledInstanceStatusRowToProto(r sq.ScheduledInstanceStatus) *apigen.Sch
 			var diagnostics []string
 			if err := json.Unmarshal(r.RunnerExtraBlob, &diagnostics); err != nil {
 				slog.WarnContext(logu.AddTag(context.Background(), "Store"), "decoding runner status extra blob",
-					"scheduled_instance", r.ScheduledInstanceID, "err", err)
+					"scheduled_instance", r.InstanceID, "err", err)
 			} else {
 				run.NetworkDiagnostics = diagnostics
 			}
@@ -82,11 +82,11 @@ func nullInt(v int64, valid bool) sql.NullInt64 {
 	return sql.NullInt64{Int64: v, Valid: valid}
 }
 
-func scheduledInstanceStatusProtoToInsertParams(st *apigen.ScheduledInstanceStatus) sq.InsertScheduledInstanceStatusParams {
-	p := sq.InsertScheduledInstanceStatusParams{
-		ScheduledInstanceID: int64(st.ScheduledInstanceID),
-		UpdatedAt:           clockToNanos(st.UpdatedAt),
-		RunnerExtraBlob:     []byte{},
+func instanceStatusProtoToInsertParams(st *apigen.InstanceStatus) sq.InsertInstanceStatusParams {
+	p := sq.InsertInstanceStatusParams{
+		InstanceID:      int64(st.InstanceID),
+		UpdatedAt:       clockToNanos(st.UpdatedAt),
+		RunnerExtraBlob: []byte{},
 	}
 	if st.Preparer.Present {
 		pr := st.Preparer.Value

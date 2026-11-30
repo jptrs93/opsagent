@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -89,22 +90,50 @@ func upsertBuiltinGrantTemplate(store *state.Service, id uint64, name string, bl
 	})
 }
 
-func insertGrant(store *state.Service, row GrantRow) (uint64, error) {
+func requireUsers(ctx context.Context, q *pq.Queries, sel apigen.AuthzUserSelector) error {
+	for _, id := range append(slices.Clone(sel.ExactUsers.Value.Values), sel.AllUsersExcluding.Value.Values...) {
+		if _, err := q.GetUser(ctx, id); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return invalidf("authz: user %d does not exist", id)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func insertGrant(store *state.Service, rec *apigen.AuthzGrant, author, now int64) (uint64, error) {
 	ctx := context.Background()
 	var id uint64
 	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		if err := requireUsers(ctx, q, rec.Users); err != nil {
+			return err
+		}
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
 		if err != nil {
 			return err
 		}
-		entity, err := pq.AuthzGrantEntity(pq.AuthzGrantRow{ID: id, UserID: row.UserID, DataBlob: row.Blob})
+		return q.Apply(ctx, u, pq.AuthzGrantMutation(meta(u.Seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, *rec))
+	})
+	return id, err
+}
+
+func updateGrant(store *state.Service, id uint64, expectedSeq int64, rec *apigen.AuthzGrant, author, now int64) error {
+	ctx := context.Background()
+	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		prev, err := q.GetAuthzGrant(ctx, id)
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.AuthzGrantMutation(meta(u.Seq, row.CreatedAt, row.Author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, entity))
+		if expectedSeq != 0 && prev.Seq > expectedSeq {
+			return ErrVersionConflict
+		}
+		if err := requireUsers(ctx, q, rec.Users); err != nil {
+			return err
+		}
+		return q.Apply(ctx, u, pq.AuthzGrantMutation(meta(u.Seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), id, *rec))
 	})
-	return id, err
 }
 
 func deleteGrant(store *state.Service, id uint64, author int64) error {
@@ -117,59 +146,45 @@ func deleteGrant(store *state.Service, id uint64, author int64) error {
 	})
 }
 
-func globalRuleEntity(id uint64, name string, blob []byte) (apigen.AuthzGlobalRule, error) {
-	return pq.AuthzGlobalRuleEntity(pq.AuthzGlobalRuleRow{ID: id, Name: name, DataBlob: blob})
-}
-
-func insertGlobalRule(store *state.Service, row GlobalRuleRow) (uint64, error) {
-	ctx := context.Background()
-	var id uint64
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		var err error
-		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE)
-		if err != nil {
-			return err
-		}
-		entity, err := globalRuleEntity(id, row.Name, row.Blob)
-		if err != nil {
-			return err
-		}
-		return q.Apply(ctx, u, pq.AuthzGlobalRuleMutation(meta(u.Seq, row.CreatedAt, row.Author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), entity))
-	})
-	return id, err
-}
-
-func deleteGlobalRule(store *state.Service, id uint64, author int64) error {
+func ensureBuiltinGrants(store *state.Service) error {
 	ctx := context.Background()
 	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		if _, err := q.GetAuthzGlobalRule(ctx, id); err != nil {
-			return err
-		}
-		return q.Apply(ctx, u, pq.DeleteMutation(meta(u.Seq, time.Now().UnixMilli(), author, 0), apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE, id))
-	})
-}
-
-// seedGlobalRule creates the named rule unless the write log has ever
-// carried one by that name, so an operator's deletion sticks.
-func seedGlobalRule(store *state.Service, name string, blob []byte) error {
-	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		seen, err := q.AuthzGlobalRuleNameEverLogged(ctx, name)
+		rows, err := q.ListAuthzGrants(ctx)
 		if err != nil {
 			return err
 		}
-		if seen {
-			return nil
-		}
-		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE)
-		if err != nil {
-			return err
+		held := map[apigen.AuthzGrantBuiltin]*apigen.AuthzGrant{}
+		for _, row := range rows {
+			if row.Builtin == apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_NONE {
+				continue
+			}
+			rec, err := pq.AuthzGrantEntity(row)
+			if err != nil {
+				return err
+			}
+			held[row.Builtin] = &rec
 		}
 		now := time.Now().UnixMilli()
-		entity, err := globalRuleEntity(id, name, blob)
-		if err != nil {
-			return err
+		var ms []pq.Mutation
+		for _, want := range builtinGrants() {
+			prev := held[want.Builtin]
+			if prev == nil {
+				id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
+				if err != nil {
+					return err
+				}
+				ms = append(ms, pq.AuthzGrantMutation(meta(u.Seq, now, 0, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, want))
+				continue
+			}
+			if sameGrantDefinition(prev, &want) {
+				continue
+			}
+			want.Disabled = prev.Disabled
+			ms = append(ms, pq.AuthzGrantMutation(meta(u.Seq, now, 0, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), prev.ID, want))
 		}
-		return q.Apply(ctx, u, pq.AuthzGlobalRuleMutation(meta(u.Seq, now, 0, apigen.AuthzVerb_AUTHZ_VERB_CREATE), entity))
+		if len(ms) == 0 {
+			return nil
+		}
+		return q.Apply(ctx, u, ms...)
 	})
 }

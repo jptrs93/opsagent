@@ -14,16 +14,16 @@ import (
 )
 
 type spaceEntities struct {
-	deployment, instance, secret, config, asset uint64
+	deployment, instance, secret, plainValue, asset uint64
 }
 
 func (e spaceEntities) byType() map[apigen.CoreEntityType]uint64 {
 	return map[apigen.CoreEntityType]uint64{
-		apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:         e.deployment,
-		apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE: e.instance,
-		apigen.CoreEntityType_CORE_ENTITY_SECRET:             e.secret,
-		apigen.CoreEntityType_CORE_ENTITY_CONFIG:             e.config,
-		apigen.CoreEntityType_CORE_ENTITY_ASSET:              e.asset,
+		apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:  e.deployment,
+		apigen.CoreEntityType_CORE_ENTITY_INSTANCE:    e.instance,
+		apigen.CoreEntityType_CORE_ENTITY_SECRET:      e.secret,
+		apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE: e.plainValue,
+		apigen.CoreEntityType_CORE_ENTITY_ASSET:       e.asset,
 	}
 }
 
@@ -32,12 +32,12 @@ func seedSpaceEntities(t *testing.T, h *Handler, spaceID uint64, tag string) spa
 	admin := enforceCtx(1, false)
 	node := ensureTestNode(h.Store, "node-"+tag, "node-"+tag)
 	dep := createTestDeployment(h.Store, "node-"+tag, spaceID, "dep-"+tag, ptr(remoteDeploymentSpec("nginx", hostNetworking())))
-	inst := statetest.CreateScheduledInstance(h.Store, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(h.Store, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	secret, err := h.Secrets.Create("secret-"+tag, []byte("s"), 1, spaceID, 0)
 	if err != nil {
 		t.Fatalf("create secret: %v", err)
 	}
-	config, err := values.CreateConfig(h.Store, "config-"+tag, spaceID, 0, 1, "c")
+	plainValue, err := values.CreatePlainValue(h.Store, "config-"+tag, spaceID, 0, 1, "c")
 	if err != nil {
 		t.Fatalf("create config: %v", err)
 	}
@@ -45,7 +45,7 @@ func seedSpaceEntities(t *testing.T, h *Handler, spaceID uint64, tag string) spa
 	if err != nil {
 		t.Fatalf("create asset: %v", err)
 	}
-	return spaceEntities{dep.Deployment.ID, inst.ID, secret.SecretID, config.ConfigID, asset.AssetID}
+	return spaceEntities{dep.Deployment.ID, inst.ID, secret.SecretID, plainValue.PlainValueID, asset.AssetID}
 }
 
 func assertFoldHasOnly(t *testing.T, fold map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity, present, absent spaceEntities) {
@@ -92,7 +92,7 @@ func TestSpaceScopedStreamSeesOnlyItsSpace(t *testing.T) {
 	}
 
 	statetest.DeleteDeployment(h.Store, apigen.Context{}, hidden.deployment)
-	marker, err := values.CreateConfig(h.Store, "marker", nodes.DefaultSpaceID, 0, 1, "ready")
+	marker, err := values.CreatePlainValue(h.Store, "marker", nodes.DefaultSpaceID, 0, 1, "ready")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestSpaceScopedStreamSeesOnlyItsSpace(t *testing.T) {
 				t.Fatalf("delete of a never-sent deployment was forwarded: %+v", m)
 			}
 		}
-		if configs := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_CONFIG); len(configs) == 1 && configs[0].EntityID() == marker.ConfigID {
+		if plainValues := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) == 1 && plainValues[0].EntityID() == marker.PlainValueID {
 			break
 		}
 	}
@@ -146,13 +146,13 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 			defer wg.Done()
 			<-start
 			for i := range perWriter {
-				event, err := values.CreateConfig(h.Store, fmt.Sprintf("c-%d-%d", w, i), nodes.DefaultSpaceID, 0, 1, "v")
+				event, err := values.CreatePlainValue(h.Store, fmt.Sprintf("c-%d-%d", w, i), nodes.DefaultSpaceID, 0, 1, "v")
 				if err != nil {
 					t.Error(err)
 					return
 				}
 				mu.Lock()
-				created[event.ConfigID] = event.Seq
+				created[event.PlainValueID] = event.Seq
 				mu.Unlock()
 			}
 		}()
@@ -171,7 +171,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 		streams = append(streams, stream{ch, opening})
 	}
 	wg.Wait()
-	marker, err := values.CreateConfig(h.Store, "marker", nodes.DefaultSpaceID, 0, 1, "ready")
+	marker, err := values.CreatePlainValue(h.Store, "marker", nodes.DefaultSpaceID, 0, 1, "ready")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 		record := func(events []apigen.CoreWriteUpdate) {
 			for _, e := range events {
 				for _, m := range e.Mutations {
-					if m.Type() != apigen.CoreEntityType_CORE_ENTITY_CONFIG {
+					if m.Type() != apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE {
 						continue
 					}
 					if prev, dup := seen[m.EntityID()]; dup {
@@ -191,7 +191,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 			}
 		}
 		for _, e := range s.opening.Snapshot.Value.Entities {
-			if e.EntityType != apigen.CoreEntityType_CORE_ENTITY_CONFIG {
+			if e.EntityType != apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE {
 				continue
 			}
 			if e.Meta.UpdatedSeq > s.opening.Seq {
@@ -200,7 +200,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 			seen[e.EntityID] = e.Meta.UpdatedSeq
 		}
 		last := s.opening.Seq
-		for seen[marker.ConfigID] == 0 {
+		for seen[marker.PlainValueID] == 0 {
 			msg := recvMsg(t, s.ch)
 			if msg.Snapshot.Present {
 				t.Fatalf("stream %d reset without a visibility change", k)
@@ -211,7 +211,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 			last = msg.Seq
 			record(msg.Events)
 		}
-		delete(seen, marker.ConfigID)
+		delete(seen, marker.PlainValueID)
 		for id, seq := range created {
 			got, ok := seen[id]
 			if !ok || got != seq {
@@ -220,7 +220,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 		}
 		for id := range seen {
 			if _, ok := created[id]; !ok {
-				t.Fatalf("stream %d: unknown config %d delivered", k, id)
+				t.Fatalf("stream %d: unknown plain value %d delivered", k, id)
 			}
 		}
 	}

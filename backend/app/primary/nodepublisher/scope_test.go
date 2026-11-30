@@ -23,7 +23,7 @@ func deploymentPeer(deploymentID uint64) apigen.NetworkPolicyPeer {
 	return apigen.NetworkPolicyPeer{Target: apigen.NetworkPolicyPeerTarget{Value: apigen.NetworkPolicyPeerTargetValueOneof{Deployment: &apigen.DeploymentPeer{DeploymentID: deploymentID}}}}
 }
 
-func netproxyInstance(instanceID, deploymentID, nodeID uint64) apigen.ScheduledInstanceState {
+func netproxyInstance(instanceID, deploymentID, nodeID uint64) apigen.InstanceState {
 	item := servingInstance(instanceID, deploymentID, nodeID, uint64(network.SystemSpaceID))
 	item.Config.Deployment.Name = internaldeploy.NetproxyName
 	item.Instance.InstanceOrdinal = uint32(nodeID)
@@ -60,7 +60,7 @@ func catalogSet(m *apigen.ClusterNetMap) map[uint64]struct{} {
 func TestScopePartitionedSpacesStayLocal(t *testing.T) {
 	prefix := network.GeneratePrefix()
 	nodeList := []*apigen.Node{testNode(1, "192.0.2.1", testWGKeyA), testNode(2, "192.0.2.2", testWGKeyB), testNode(3, "192.0.2.3", testWGKeyA)}
-	instances := []apigen.ScheduledInstanceState{
+	instances := []apigen.InstanceState{
 		netproxyInstance(1, 1, 1), netproxyInstance(2, 1, 2), netproxyInstance(3, 1, 3),
 		servingInstance(100, 10, 1, 3), servingInstance(101, 11, 1, 3),
 		servingInstance(200, 20, 2, 4),
@@ -95,7 +95,7 @@ func TestScopePartitionedSpacesStayLocal(t *testing.T) {
 func TestScopeGlobalSpaceAndPolicies(t *testing.T) {
 	prefix := network.GeneratePrefix()
 	nodeList := []*apigen.Node{testNode(1, "192.0.2.1", testWGKeyA), testNode(2, "192.0.2.2", testWGKeyB), testNode(3, "192.0.2.3", testWGKeyA)}
-	instances := []apigen.ScheduledInstanceState{
+	instances := []apigen.InstanceState{
 		servingInstance(100, 10, 1, 3),
 		servingInstance(200, 20, 2, 4),
 		servingInstance(300, 30, 3, uint64(network.GlobalSpaceID)),
@@ -129,7 +129,7 @@ func TestScopeGlobalSpaceAndPolicies(t *testing.T) {
 func TestScopeIngressPublisherReachesBackends(t *testing.T) {
 	prefix := network.GeneratePrefix()
 	nodeList := []*apigen.Node{testNode(1, "192.0.2.1", testWGKeyA), testNode(2, "192.0.2.2", testWGKeyB), testNode(3, "192.0.2.3", testWGKeyA)}
-	instances := []apigen.ScheduledInstanceState{
+	instances := []apigen.InstanceState{
 		netproxyInstance(1, 1, 1), netproxyInstance(2, 1, 2), netproxyInstance(3, 1, 3),
 		servingInstance(200, 20, 2, 4),
 		servingInstance(300, 30, 3, 5),
@@ -173,7 +173,7 @@ func TestScopeClosureProperty(t *testing.T) {
 			nodeList = append(nodeList, testNode(uint64(i), fmt.Sprintf("192.0.2.%d", i), testWGKeyA))
 		}
 		spaceCount := 1 + rng.Intn(4)
-		var instances []apigen.ScheduledInstanceState
+		var instances []apigen.InstanceState
 		var model []modelPlacement
 		deploymentSpaces := make(map[uint64]uint64)
 		for i := 1; i <= nodeCount; i++ {
@@ -190,9 +190,9 @@ func TestScopeClosureProperty(t *testing.T) {
 			item := servingInstance(instanceID, deploymentID, nodeID, spaceID)
 			switch rng.Intn(4) {
 			case 0:
-				item.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY
+				item.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 			case 1:
-				item.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING
+				item.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING
 			}
 			instances = append(instances, item)
 			model = append(model, modelPlacement{nodeID: nodeID, deploymentID: deploymentID, spaceID: spaceID})

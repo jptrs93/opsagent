@@ -12,23 +12,16 @@ CREATE TABLE IF NOT EXISTS authz_grant_templates (
     author       INTEGER NOT NULL
 );
 
+-- A grant applies a rule or a template to the users it selects. name is ''
+-- for a grant without one, and template_id is 0 for a grant that carries its
+-- own rule.
 CREATE TABLE IF NOT EXISTS authz_grants (
     id           INTEGER PRIMARY KEY,
-    user_id      INTEGER NOT NULL,
-    template_id  INTEGER NOT NULL,  -- 0 for a grant that carries its own rule
-    data_blob    BLOB    NOT NULL,  -- AuthzGrantSource
-    created_time INTEGER NOT NULL,  -- epoch ms
-    seq          INTEGER NOT NULL,
-    event_time   INTEGER NOT NULL,  -- epoch ms
-    author       INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_authz_grants_user ON authz_grants (user_id, id);
-
-CREATE TABLE IF NOT EXISTS authz_global_rules (
-    id           INTEGER PRIMARY KEY,
     name         TEXT    NOT NULL,
-    data_blob    BLOB    NOT NULL,  -- AuthzRule
+    disabled     INTEGER NOT NULL,
+    builtin      INTEGER NOT NULL,  -- AuthzGrantBuiltin value
+    template_id  INTEGER NOT NULL,
+    data_blob    BLOB    NOT NULL,  -- AuthzGrant
     created_time INTEGER NOT NULL,  -- epoch ms
     seq          INTEGER NOT NULL,
     event_time   INTEGER NOT NULL,  -- epoch ms

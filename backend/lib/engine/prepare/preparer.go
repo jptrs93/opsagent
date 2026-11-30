@@ -62,7 +62,7 @@ type StatusUpdate struct {
 	// Artifact is the resolved runtime artifact, empty until the image stage
 	// records one.
 	Artifact string
-	// Inputs is stage 1: assets, secrets, and configs.
+	// Inputs is stage 1: assets, secrets, and plain values.
 	Inputs apigen.InputsStatus
 	// Image is stage 2: the nix build, image pull, or release download.
 	Image apigen.ImageStatus
@@ -109,7 +109,7 @@ func WriteStatus(store storage.OperatorStore, instanceID uint64, dep *apigen.Dep
 	fmtNext := func() string {
 		return fmt.Sprintf("seqNo=%d status=%v inputs=%v image=%v artifact=%q", dep.Meta.SpecVersion, next.Rollup(), next.Inputs, next.ImageStage(), next.Artifact)
 	}
-	store.MustWriteScheduledInstanceStatus(instanceID, func(s *apigen.ScheduledInstanceStatus) bool {
+	store.MustWriteInstanceStatus(instanceID, func(s *apigen.InstanceStatus) bool {
 		if s.Preparer.Present && s.Preparer.Value.DeploymentSpecVersion > dep.Meta.SpecVersion {
 			return false
 		}
@@ -121,7 +121,7 @@ func WriteStatus(store storage.OperatorStore, instanceID uint64, dep *apigen.Dep
 		}
 		slog.InfoContext(ctx, "preparer.writePrepareStatus "+fmtNext())
 		s.BumpUpdatedAt()
-		s.ScheduledInstanceID = instanceID
+		s.InstanceID = instanceID
 		s.Preparer = apigen.Some(next)
 		return true
 	})

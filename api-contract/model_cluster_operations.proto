@@ -57,7 +57,7 @@ message ClusterHello {
 
 // MsgToPrimary frames carry one field each. cluster_hello keeps tag 6.
 message MsgToPrimary {
-  ScheduledInstanceStatus status_write = 1;
+  InstanceStatus status_write = 1;
   optional bytes log_data = 2;
   optional bool log_end = 3;
   optional string log_request_id = 4;        // tags log_data, log_end, and query replies with the originating request_id
@@ -71,16 +71,16 @@ message MsgToPrimary {
   NodeMetricsLatestResponse node_metrics_latest_response = 12;
 }
 
-// ScheduledInstanceState is the authoritative runtime assignment view: the
+// InstanceState is the authoritative runtime assignment view: the
 // schedule row, the deployment version it pins, and the latest observed status.
-message ScheduledInstanceState {
-  ScheduledInstance instance = 1 [(cp.go_value) = true];
+message InstanceState {
+  Instance instance = 1 [(cp.go_value) = true];
   DeploymentRecord config = 2 [(cp.go_value) = true];
-  ScheduledInstanceStatus status = 3;
+  InstanceStatus status = 3;
 }
 
 message NodeInstance {
-  ScheduledInstance instance = 1 [(cp.go_value) = true];
+  Instance instance = 1 [(cp.go_value) = true];
   DeploymentRecord config = 2 [(cp.go_value) = true];
   google.protobuf.Timestamp status_watermark = 3;  // the updated_at of the newest status the primary holds; the node replays its history above it
 }
@@ -115,17 +115,17 @@ message ClusterSecretsResponse {
   repeated ClusterSecretValue items = 1;
 }
 
-message ClusterConfigsRequest {
-  repeated ConfigRef refs = 1;
+message ClusterPlainValuesRequest {
+  repeated PlainValueRef refs = 1;
 }
 
-message ClusterConfigValue {
-  ConfigRef ref = 1 [(cp.go_value) = true];
+message ClusterPlainValue {
+  PlainValueRef ref = 1 [(cp.go_value) = true];
   string value = 2;
 }
 
-message ClusterConfigsResponse {
-  repeated ClusterConfigValue items = 1;
+message ClusterPlainValuesResponse {
+  repeated ClusterPlainValue items = 1;
 }
 
 message ClusterIssuedTLSRequest {

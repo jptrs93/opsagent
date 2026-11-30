@@ -25,11 +25,11 @@ const RESTRICTED_SECRET = 'e2e.restricted.secret';
 const RESTRICTED_FOLDER = 'e2e-restricted-values';
 
 const MOVE_SECRET = 'e2e.spacemove.secret';
-const MOVE_CONFIG = 'e2e.spacemove.config';
+const MOVE_PLAIN_VALUE = 'e2e.spacemove.config';
 const MOVE_ASSET = 'e2e-spacemove-asset.txt';
 const REFHOST_DEPLOYMENT = 'spacemove-refhost';
 
-const VALUES_SEARCH = 'Search secrets / configs';
+const VALUES_SEARCH = 'Search secrets / plain values';
 const ASSETS_SEARCH = 'Search assets';
 const MOVE_BLOCKED_MESSAGE = 'Value is referenced from outside the destination space';
 // Asset-specific: reference-in-use errors name their referrers, so the bare
@@ -137,32 +137,32 @@ export const spaceMoveCases = [
   {
     id: 'space-move-toward-references',
     title: 'a value moves toward its referencing space, and back to global',
-    description: 'A global config referenced only by a restricted-space deployment moves into that space; moving it back to global succeeds because global values are referenceable from every space.',
+    description: 'A global plain value referenced only by a restricted-space deployment moves into that space; moving it back to global succeeds because global values are referenceable from every space.',
     requires: ['access-restricted-space-granted', 'worker-enrolled'],
     async run(ctx) {
       const admin = ctx.page;
 
-      await test.step('create a global config and a restricted-space deployment referencing it', async () => {
+      await test.step('create a global plain value and a restricted-space deployment referencing it', async () => {
         await admin.getByTestId('nav-secrets').click();
         await selectExplorerRow(admin, 'global');
         await createValueInSelection(admin, {
-          type: 'config', name: MOVE_CONFIG, value: 'space-move-config-value',
+          type: 'plainValue', name: MOVE_PLAIN_VALUE, value: 'space-move-config-value',
           location: 'global/',
         });
         await createNixDockerDeployment(admin, {
           name: REFHOST_DEPLOYMENT,
           machine: 'worker-1',
           space: RESTRICTED_SPACE,
-          env: {OPENDEPLOY_E2E_MESSAGE: {type: 'config', name: MOVE_CONFIG}},
+          env: {OPENDEPLOY_E2E_MESSAGE: {type: 'plainValue', name: MOVE_PLAIN_VALUE}},
           expectedEnv: {OPENDEPLOY_E2E_MESSAGE: 'space-move-config-value'},
         });
       });
 
-      await test.step('the config moves into the referencing space', async () => {
+      await test.step('the plain value moves into the referencing space', async () => {
         await admin.getByTestId('nav-secrets').click();
-        await searchExplorerAndSelect(admin, VALUES_SEARCH, MOVE_CONFIG);
+        await searchExplorerAndSelect(admin, VALUES_SEARCH, MOVE_PLAIN_VALUE);
         await moveExplorerSelectionToSpace(admin, {space: RESTRICTED_SPACE});
-        await expectExplorerPath(admin, `${RESTRICTED_SPACE}/${MOVE_CONFIG}`);
+        await expectExplorerPath(admin, `${RESTRICTED_SPACE}/${MOVE_PLAIN_VALUE}`);
         // References pin immutable version ids; the move must not disturb the
         // running deployment.
         await expectDeploymentRunning(admin, {name: REFHOST_DEPLOYMENT, machine: 'worker-1'});
@@ -171,20 +171,20 @@ export const spaceMoveCases = [
       await test.step('moving it back to global succeeds while the pin lives', async () => {
         // Same rule as secrets: a deployment pin cannot veto a move to global.
         await admin.getByTestId('nav-secrets').click();
-        await searchExplorerAndSelect(admin, VALUES_SEARCH, MOVE_CONFIG);
+        await searchExplorerAndSelect(admin, VALUES_SEARCH, MOVE_PLAIN_VALUE);
         await moveExplorerSelectionToSpace(admin, {space: 'global'});
-        await expectExplorerPath(admin, `global/${MOVE_CONFIG}`);
+        await expectExplorerPath(admin, `global/${MOVE_PLAIN_VALUE}`);
         await expectDeploymentRunning(admin, {name: REFHOST_DEPLOYMENT, machine: 'worker-1'});
       });
 
-      await test.step('delete the deployment and the moved config', async () => {
+      await test.step('delete the deployment and the moved plain value', async () => {
         // Delete is only offered once a deployment is stopped.
         await stopDeployment(admin, {name: REFHOST_DEPLOYMENT, machine: 'worker-1'});
         await deleteDeployment(admin, {name: REFHOST_DEPLOYMENT, machine: 'worker-1'});
         await admin.getByTestId('nav-secrets').click();
-        await searchExplorerAndSelect(admin, VALUES_SEARCH, MOVE_CONFIG);
+        await searchExplorerAndSelect(admin, VALUES_SEARCH, MOVE_PLAIN_VALUE);
         await deleteExplorerSelection(admin);
-        await expect(rowNamed(admin, MOVE_CONFIG)).toBeHidden({timeout: LONG_UI_TIMEOUT});
+        await expect(rowNamed(admin, MOVE_PLAIN_VALUE)).toBeHidden({timeout: LONG_UI_TIMEOUT});
         await clearExplorerSearch(admin, VALUES_SEARCH);
       });
     },

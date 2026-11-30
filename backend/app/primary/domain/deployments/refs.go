@@ -48,8 +48,8 @@ func SecretRefIDs(cfg *apigen.DeploymentRecord) []uint64 {
 	return valueRefIDs(runtimeinputs.SecretRefs(cfg))
 }
 
-func ConfigRefIDs(cfg *apigen.DeploymentRecord) []uint64 {
-	return valueRefIDs(runtimeinputs.ConfigRefs(cfg))
+func PlainValueRefIDs(cfg *apigen.DeploymentRecord) []uint64 {
+	return valueRefIDs(runtimeinputs.PlainValueRefs(cfg))
 }
 
 func AssetRefIDs(cfg *apigen.DeploymentRecord) []uint64 {

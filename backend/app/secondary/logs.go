@@ -20,19 +20,19 @@ import (
 // deploymentStatuses returns the observed status of every non-final scheduled
 // instance for a deployment, newest instance first. A deployment mid-rollover
 // has more than one, and the newest is not necessarily the one serving.
-func deploymentStatuses(store *state.Service, deploymentID uint64) []apigen.ScheduledInstanceStatus {
-	states := make([]apigen.ScheduledInstanceState, 0, 2)
+func deploymentStatuses(store *state.Service, deploymentID uint64) []apigen.InstanceStatus {
+	states := make([]apigen.InstanceState, 0, 2)
 	for _, state := range store.FetchScheduledSnapshot(nil) {
 		if state.Instance.Deployment.DeploymentID != deploymentID ||
-			state.Instance.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
+			state.Instance.State == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 			continue
 		}
 		states = append(states, state)
 	}
-	slices.SortFunc(states, func(a, b apigen.ScheduledInstanceState) int {
+	slices.SortFunc(states, func(a, b apigen.InstanceState) int {
 		return cmp.Compare(b.Instance.ID, a.Instance.ID)
 	})
-	out := make([]apigen.ScheduledInstanceStatus, 0, len(states))
+	out := make([]apigen.InstanceStatus, 0, len(states))
 	for _, state := range states {
 		if state.Status.Present {
 			out = append(out, state.Status.Value)
@@ -41,7 +41,7 @@ func deploymentStatuses(store *state.Service, deploymentID uint64) []apigen.Sche
 	return out
 }
 
-func preparerOutputVersion(statuses []apigen.ScheduledInstanceStatus) uint32 {
+func preparerOutputVersion(statuses []apigen.InstanceStatus) uint32 {
 	for i := range statuses {
 		if p := statuses[i].Preparer; p.Present && prepare.InProgress(p.Value) {
 			return p.Value.DeploymentSpecVersion
@@ -55,7 +55,7 @@ func preparerOutputVersion(statuses []apigen.ScheduledInstanceStatus) uint32 {
 	return 0
 }
 
-func preparingVersion(statuses []apigen.ScheduledInstanceStatus, version uint32) bool {
+func preparingVersion(statuses []apigen.InstanceStatus, version uint32) bool {
 	for i := range statuses {
 		p := statuses[i].Preparer
 		if p.Present && p.Value.DeploymentSpecVersion == version && prepare.InProgress(p.Value) {

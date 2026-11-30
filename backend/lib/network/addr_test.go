@@ -142,7 +142,7 @@ func TestOutboundAddressSlotsWrapWithoutUsingZero(t *testing.T) {
 		t.Fatalf("wrapped slots = %d/%d, want 1/1", decoded.PlacementSlot, decoded.RunSlot)
 	}
 	if _, err := p.OutboundAddr(1, 1, 0, 0, 1); err == nil {
-		t.Fatal("zero scheduled instance id accepted")
+		t.Fatal("zero instance id accepted")
 	}
 	if _, err := p.OutboundAddr(1, 1, 0, 1, 0); err == nil {
 		t.Fatal("zero run number accepted")
@@ -266,7 +266,7 @@ func TestPlacementSlotWrapsWithoutUsingZero(t *testing.T) {
 		t.Fatalf("wrapped placement prefix = %s, want %s", wrapped, first)
 	}
 	if _, err := p.PlacementCIDR(1, 2, 0, 0); err == nil {
-		t.Fatal("zero scheduled instance id accepted")
+		t.Fatal("zero instance id accepted")
 	}
 }
 

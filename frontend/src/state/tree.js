@@ -4,26 +4,27 @@ export const CREATE = 1;
 export const UPDATE = 2;
 export const DELETE = 3;
 
-export const DEPLOYMENT = 1, SCHEDULED_INSTANCE = 2, NODE = 3, SECRET = 4, CONFIG = 5, ASSET = 6, NETWORK_POLICY = 7, SPACE = 8, USER = 9,
-    VALUE_DIRECTORY = 10, ASSET_DIRECTORY = 11, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, AUTHZ_GLOBAL_RULE = 14, SYSTEM_CONFIG = 15,
-    SCHEDULED_INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19, SPACE_DOMAIN_POLICY = 22,
+export const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7, SPACE = 8, USER = 9,
+    VAULT_DIRECTORY = 10, ASSET_DIRECTORY = 11, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 15,
+    INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19, SPACE_DOMAIN_POLICY = 22,
     NODE_ACCESS_POLICY = 23;
 
-const fields = [undefined, 'deployment', 'scheduledInstance', 'node', 'secret', 'config', 'asset', 'networkPolicy', 'space', 'user',
-    'valueDirectory', 'assetDirectory', 'authzGrantTemplate', 'authzGrant', 'authzGlobalRule', 'systemConfig',
-    'scheduledInstanceStatus', 'nodeStatus', 'agentSession', 'userSession',
-    // 20 (nix store reset) and 21 (secret keyslot) are not folded here.
+const fields = [undefined, 'deployment', 'instance', 'node', 'secret', 'plainValue', 'asset', 'networkPolicy', 'space', 'user',
+    'vaultDirectory', 'assetDirectory', 'authzGrantTemplate', 'authzGrant', undefined, 'systemConfig',
+    'instanceStatus', 'nodeStatus', 'agentSession', 'userSession',
+    // 14 was the global rule, now a grant. 20 (nix store reset) and 21
+    // (secret keyslot) are not folded here.
     undefined, undefined, 'spaceDomainPolicy', 'nodeAccessPolicy'];
 const entityOf = (entity, type) => entity?.value?.[fields[type]];
 
 const documents = {
-    [SPACE]: 'spaces', [USER]: 'users', [VALUE_DIRECTORY]: 'valueDirectories', [ASSET_DIRECTORY]: 'assetDirectories',
-    [AUTHZ_GRANT_TEMPLATE]: 'authzGrantTemplates', [AUTHZ_GLOBAL_RULE]: 'authzGlobalRules',
+    [SPACE]: 'spaces', [USER]: 'users', [VAULT_DIRECTORY]: 'vaultDirectories', [ASSET_DIRECTORY]: 'assetDirectories',
+    [AUTHZ_GRANT_TEMPLATE]: 'authzGrantTemplates',
     [AGENT_SESSION]: 'agentSessions', [USER_SESSION]: 'userSessions',
 };
-const histories = {[SECRET]: ['secrets', 'secretId'], [CONFIG]: ['configs', 'configId'], [ASSET]: ['assets', 'assetId']};
+const histories = {[SECRET]: ['secrets', 'secretId'], [PLAIN_VALUE]: ['plainValues', 'plainValueId'], [ASSET]: ['assets', 'assetId']};
 const sidecars = ['secretsStatus', 'backupStatus', 'ingressDiagnostics', 'nodeAccess'];
-const maps = ['deployments', 'scheduledInstances', 'instanceStatuses', 'nodes', 'nodeStatuses', 'secrets', 'configs', 'assets',
+const maps = ['deployments', 'instances', 'instanceStatuses', 'nodes', 'nodeStatuses', 'secrets', 'plainValues', 'assets',
     'networkPolicies', 'spaceDomainPolicies', 'nodeAccessPolicies', 'authzGrants', ...Object.values(documents)];
 
 export const createTree = () => ({
@@ -98,10 +99,10 @@ const reducers = {
         tree.deployments.set(id, versions);
         return 'deployments';
     },
-    [SCHEDULED_INSTANCE](tree, op, id, entity, env) {
-        if (op === DELETE) tree.scheduledInstances.delete(id);
-        else tree.scheduledInstances.set(id, {scheduledInstanceId: id, seq: env.seq, value: entity});
-        return 'scheduledInstances';
+    [INSTANCE](tree, op, id, entity, env) {
+        if (op === DELETE) tree.instances.delete(id);
+        else tree.instances.set(id, {instanceId: id, seq: env.seq, value: entity});
+        return 'instances';
     },
     [NODE](tree, op, id, entity, env, meta) {
         if (op === DELETE) tree.nodes.delete(id);
@@ -132,7 +133,7 @@ const reducers = {
         tree.systemConfig = op === DELETE ? undefined : {seq: env.seq, ...entity};
         return 'systemConfig';
     },
-    [SCHEDULED_INSTANCE_STATUS](tree, op, id, entity) {
+    [INSTANCE_STATUS](tree, op, id, entity) {
         if (op === DELETE) {
             tree.instanceStatuses.delete(id);
             tree.instanceStatusClocks.delete(id);
@@ -171,9 +172,9 @@ for (const [type, name] of Object.entries(documents)) {
 // Pruning uses that same read, so reducers do not implement the ordinal rule.
 const pruneVersions = tree => {
     const selected = selectInstanceEvents(tree);
-    const held = new Set(selected.map(event => event.scheduledInstanceId));
-    for (const [id, event] of tree.scheduledInstances) {
-        if (event.value.state === 2 && !held.has(id)) tree.scheduledInstances.delete(id);
+    const held = new Set(selected.map(event => event.instanceId));
+    for (const [id, event] of tree.instances) {
+        if (event.value.state === 2 && !held.has(id)) tree.instances.delete(id);
     }
     const pins = new Map();
     for (const event of selected) {
@@ -194,7 +195,7 @@ const pruneVersions = tree => {
 // once the whole message has reduced instead of being refused on arrival.
 const sweepOrphans = tree => {
     const changed = new Set();
-    for (const [name, clocks, parents] of [['instanceStatuses', tree.instanceStatusClocks, tree.scheduledInstances], ['nodeStatuses', tree.nodeStatusClocks, tree.nodes]]) {
+    for (const [name, clocks, parents] of [['instanceStatuses', tree.instanceStatusClocks, tree.instances], ['nodeStatuses', tree.nodeStatusClocks, tree.nodes]]) {
         for (const id of tree[name].keys()) {
             if (parents.has(id)) continue;
             tree[name].delete(id);
@@ -253,7 +254,7 @@ export function applyMessage(tree, message) {
     const changed = new Set();
     if (message.snapshot) applySnapshot(tree, message.snapshot, changed);
     for (const event of message.events || []) applyEvent(tree, event, changed);
-    if (changed.has('deployments') || changed.has('scheduledInstances')) pruneVersions(tree);
+    if (changed.has('deployments') || changed.has('instances')) pruneVersions(tree);
     for (const name of sweepOrphans(tree)) changed.add(name);
     for (const name of sidecars) {
         if (message[name] == null) continue;

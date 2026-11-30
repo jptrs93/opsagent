@@ -77,7 +77,7 @@ func assertUpdateMeta(t *testing.T, update WriteUpdate) {
 func assertCountersForType(t *testing.T, typ apigen.CoreEntityType, meta *apigen.EntityMeta) {
 	t.Helper()
 	deployment := typ == apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT
-	value := typ == apigen.CoreEntityType_CORE_ENTITY_SECRET || typ == apigen.CoreEntityType_CORE_ENTITY_CONFIG || typ == apigen.CoreEntityType_CORE_ENTITY_ASSET
+	value := typ == apigen.CoreEntityType_CORE_ENTITY_SECRET || typ == apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE || typ == apigen.CoreEntityType_CORE_ENTITY_ASSET
 	if (meta.Version > 0) != deployment || (meta.SpecVersion > 0) != deployment || (meta.ValueVersion > 0) != value {
 		t.Fatalf("%v meta carries the wrong counters: %+v", typ, meta)
 	}
@@ -290,7 +290,7 @@ func retainForSnapshot(full foldState) foldState {
 	for typ, entities := range full {
 		out[typ] = maps.Clone(entities)
 	}
-	instances := full[apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE]
+	instances := full[apigen.CoreEntityType_CORE_ENTITY_INSTANCE]
 	type ordinal struct {
 		deployment uint64
 		ordinal    uint32
@@ -298,7 +298,7 @@ func retainForSnapshot(full foldState) foldState {
 	live := map[ordinal]bool{}
 	newestFinal := map[ordinal]uint64{}
 	for id, e := range instances {
-		inst := e.Value.ScheduledInstance
+		inst := e.Value.Instance
 		k := ordinal{inst.Deployment.DeploymentID, inst.InstanceOrdinal}
 		if !inst.State.IsFinal() {
 			live[k] = true
@@ -307,15 +307,15 @@ func retainForSnapshot(full foldState) foldState {
 		}
 	}
 	for id, e := range instances {
-		inst := e.Value.ScheduledInstance
+		inst := e.Value.Instance
 		k := ordinal{inst.Deployment.DeploymentID, inst.InstanceOrdinal}
 		if inst.State.IsFinal() && (live[k] || newestFinal[k] != id || full[apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT][inst.Deployment.DeploymentID] == nil) {
-			delete(out[apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE], id)
+			delete(out[apigen.CoreEntityType_CORE_ENTITY_INSTANCE], id)
 		}
 	}
-	for id := range full[apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS] {
-		if out[apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE][id] == nil {
-			delete(out[apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS], id)
+	for id := range full[apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS] {
+		if out[apigen.CoreEntityType_CORE_ENTITY_INSTANCE][id] == nil {
+			delete(out[apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS], id)
 		}
 	}
 	return out
@@ -324,16 +324,16 @@ func retainForSnapshot(full foldState) foldState {
 var allNodeStatuses = []int64{0, 1, 2, 3, 4, 5, 6, 7, 8}
 
 var oracleTypes = []apigen.CoreEntityType{
-	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE, apigen.CoreEntityType_CORE_ENTITY_NODE,
-	apigen.CoreEntityType_CORE_ENTITY_SECRET, apigen.CoreEntityType_CORE_ENTITY_CONFIG, apigen.CoreEntityType_CORE_ENTITY_ASSET,
-	apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY, apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY,
+	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, apigen.CoreEntityType_CORE_ENTITY_INSTANCE, apigen.CoreEntityType_CORE_ENTITY_NODE,
+	apigen.CoreEntityType_CORE_ENTITY_SECRET, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, apigen.CoreEntityType_CORE_ENTITY_ASSET,
+	apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY,
 	apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY,
 	apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY,
 	apigen.CoreEntityType_CORE_ENTITY_SPACE, apigen.CoreEntityType_CORE_ENTITY_USER,
-	apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE,
+	apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT,
 	apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION, apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET,
 	apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG,
-	apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS,
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS,
 	apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK, apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK,
 }
 
@@ -357,14 +357,14 @@ func assertFoldMatchesLiveTables(t *testing.T, s *Service, fold foldState) {
 	for _, e := range erru.Must(q.ListActiveDeployments(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, e.Deployment.ID, entity(pq.DeploymentMutation(e)))
 	}
-	for _, e := range erru.Must(q.ListRetainedScheduledInstances(ctx)) {
-		put(apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE, e.ScheduledInstanceID, entity(pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, e)))
+	for _, e := range erru.Must(q.ListRetainedInstances(ctx)) {
+		put(apigen.CoreEntityType_CORE_ENTITY_INSTANCE, e.InstanceID, entity(pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, e)))
 	}
 	for _, row := range erru.Must(q.ListNodeRows(ctx, allNodeStatuses)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_NODE, row.Event.NodeID, entity(pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event)))
 	}
-	for _, st := range erru.Must(q.ListLatestScheduledInstanceStatuses(ctx)) {
-		put(apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS, st.ScheduledInstanceID, entity(pq.ScheduledInstanceStatusMutation(0, 0, st)))
+	for _, st := range erru.Must(q.ListLatestInstanceStatuses(ctx)) {
+		put(apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, st.InstanceID, entity(pq.InstanceStatusMutation(0, 0, st)))
 	}
 	for _, st := range erru.Must(q.ListLatestNodeStatuses(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, st.NodeID, entity(pq.NodeStatusMutation(0, 0, st)))
@@ -373,16 +373,16 @@ func assertFoldMatchesLiveTables(t *testing.T, s *Service, fold foldState) {
 		v := erru.Must(q.GetSecretVersion(ctx, apigen.ValueRef{ID: row.ID, Version: row.ValueVersion}))
 		put(apigen.CoreEntityType_CORE_ENTITY_SECRET, row.ID, entity(pq.SecretMutation(pq.EventMeta{}, row.ID, pq.SecretEntity(row, v))))
 	}
-	for _, row := range erru.Must(q.ListConfigRows(ctx)) {
-		v := erru.Must(q.GetConfigVersion(ctx, apigen.ValueRef{ID: row.ID, Version: row.ValueVersion}))
-		put(apigen.CoreEntityType_CORE_ENTITY_CONFIG, row.ID, entity(pq.ConfigMutation(pq.EventMeta{}, row.ID, pq.ConfigEntity(row, v))))
+	for _, row := range erru.Must(q.ListPlainValueRows(ctx)) {
+		v := erru.Must(q.GetPlainValueVersion(ctx, apigen.ValueRef{ID: row.ID, Version: row.ValueVersion}))
+		put(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, row.ID, entity(pq.PlainValueMutation(pq.EventMeta{}, row.ID, pq.PlainValueEntity(row, v))))
 	}
 	for _, row := range erru.Must(q.ListAssetRows(ctx)) {
 		v := erru.Must(q.GetAssetVersion(ctx, apigen.ValueRef{ID: row.ID, Version: row.ValueVersion}))
 		put(apigen.CoreEntityType_CORE_ENTITY_ASSET, row.ID, entity(pq.AssetMutation(pq.EventMeta{}, row.ID, pq.AssetEntity(row, v))))
 	}
-	for _, d := range erru.Must(q.ListValueDirectories(ctx)) {
-		put(apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY, d.ID, entity(pq.ValueDirectoryMutation(pq.EventMeta{}, d)))
+	for _, d := range erru.Must(q.ListVaultDirectories(ctx)) {
+		put(apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, d.ID, entity(pq.VaultDirectoryMutation(pq.EventMeta{}, d)))
 	}
 	for _, d := range erru.Must(q.ListAssetDirectories(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY, d.ID, entity(pq.AssetDirectoryMutation(pq.EventMeta{}, d)))
@@ -407,9 +407,6 @@ func assertFoldMatchesLiveTables(t *testing.T, s *Service, fold foldState) {
 	}
 	for _, r := range erru.Must(q.ListAuthzGrants(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, r.ID, entity(pq.AuthzGrantMutation(pq.EventMeta{}, r.ID, erru.Must(pq.AuthzGrantEntity(r)))))
-	}
-	for _, r := range erru.Must(q.ListAuthzGlobalRules(ctx)) {
-		put(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE, r.ID, entity(pq.AuthzGlobalRuleMutation(pq.EventMeta{}, erru.Must(pq.AuthzGlobalRuleEntity(r)))))
 	}
 	for _, r := range erru.Must(q.ListAllAgentSessions(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION, r.ID, entity(pq.AgentSessionMutation(pq.EventMeta{}, r.ID, r.Entity())))
@@ -605,38 +602,29 @@ func deleteGrantTemplateForTest(t *testing.T, s *Service, id uint64) {
 	}
 }
 
-func insertGlobalRuleForTest(t *testing.T, s *Service, name string, author int64) uint64 {
+func insertNamedGrantForTest(t *testing.T, s *Service, name string, author int64) uint64 {
 	t.Helper()
 	ctx := context.Background()
 	var id uint64
 	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
-		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE)
+		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
 		if err != nil {
 			return err
 		}
 		now := time.Now().UnixMilli()
-		record := apigen.AuthzGlobalRule{ID: id, Name: name, Rule: apigen.AuthzRule{Effect: apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}}}}
+		record := apigen.AuthzGrant{
+			Name:     apigen.Some(name),
+			Disabled: true,
+			Users:    apigen.AuthzUserSelector{AllUsersExcluding: apigen.Some(apigen.UserIdList{Values: []uint64{4}})},
+			Grant:    apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: &apigen.AuthzRule{Effect: apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}}}}},
+		}
 		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return q.Apply(ctx, u, pq.AuthzGlobalRuleMutation(meta, record))
+		return q.Apply(ctx, u, pq.AuthzGrantMutation(meta, id, record))
 	}); err != nil {
 		t.Fatal(err)
 	}
 	return id
-}
-
-func deleteGlobalRuleForTest(t *testing.T, s *Service, id uint64) {
-	t.Helper()
-	ctx := context.Background()
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
-		if _, err := q.GetAuthzGlobalRule(ctx, id); err != nil {
-			return err
-		}
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
-		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE, id))
-	}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 type equivalenceScenario struct {
@@ -660,42 +648,42 @@ func seedEquivalenceScenario(t *testing.T, s *Service) equivalenceScenario {
 	setNodeStatusForTest(s, node.Identifier, true, time.Now())
 	setNodeStatusForTest(s, other.Identifier, false, time.Now())
 	setNodeStatusForTest(s, node.Identifier, true, time.Now())
-	running := func(st *apigen.ScheduledInstanceStatus) {
+	running := func(st *apigen.InstanceStatus) {
 		st.BumpUpdatedAt()
 		st.Runner = runnerStatus(apigen.RunningStatus_RUNNING_STATUS_RUNNING, 42)
 	}
-	stopped := func(st *apigen.ScheduledInstanceStatus) {
+	stopped := func(st *apigen.InstanceStatus) {
 		st.BumpUpdatedAt()
 		st.Runner = runnerStatus(apigen.RunningStatus_RUNNING_STATUS_STOPPED, 0)
 	}
 	pinned := mustCreateDeploymentForNodeRunning(s, ctx, 1, "pinned", node.ID, true, testSpecWithVersion("v1"))
-	oldRun := createScheduledInstanceForTest(s, pinned.Deployment.ID, pinned.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	oldRun := createInstanceForTest(s, pinned.Deployment.ID, pinned.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeInstanceStatusForTest(s, oldRun.ID, running)
 	mustSetDeploymentWorkloadState(s, ctx, pinned.Deployment.ID, "v2", true)
-	newRun := createScheduledInstanceForTest(s, pinned.Deployment.ID, pinned.Meta.Version+1, other.ID, 1, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	newRun := createInstanceForTest(s, pinned.Deployment.ID, pinned.Meta.Version+1, other.ID, 1, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeInstanceStatusForTest(s, newRun.ID, running)
 	writeInstanceStatusForTest(s, newRun.ID, running)
-	retainedFinal := createScheduledInstanceForTest(s, pinned.Deployment.ID, pinned.Meta.Version+1, node.ID, 2, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	retainedFinal := createInstanceForTest(s, pinned.Deployment.ID, pinned.Meta.Version+1, node.ID, 2, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeInstanceStatusForTest(s, retainedFinal.ID, stopped)
-	setScheduledInstanceState(s, retainedFinal.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
-	superseded := createScheduledInstanceForTest(s, pinned.Deployment.ID, pinned.Meta.Version+1, node.ID, 3, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	setInstanceState(s, retainedFinal.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+	superseded := createInstanceForTest(s, pinned.Deployment.ID, pinned.Meta.Version+1, node.ID, 3, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeInstanceStatusForTest(s, superseded.ID, stopped)
-	setScheduledInstanceState(s, superseded.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
-	replacement := createScheduledInstanceForTest(s, pinned.Deployment.ID, pinned.Meta.Version+1, node.ID, 3, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	setInstanceState(s, superseded.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+	replacement := createInstanceForTest(s, pinned.Deployment.ID, pinned.Meta.Version+1, node.ID, 3, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeInstanceStatusForTest(s, replacement.ID, running)
 
 	released := mustCreateDeploymentForNodeRunning(s, ctx, 1, "released", node.ID, true, testSpecWithVersion("v1"))
-	releasedRun := createScheduledInstanceForTest(s, released.Deployment.ID, released.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	releasedRun := createInstanceForTest(s, released.Deployment.ID, released.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeInstanceStatusForTest(s, releasedRun.ID, running)
 	deleteDeployment(s, ctx, released.Deployment.ID)
 	writeInstanceStatusForTest(s, releasedRun.ID, stopped)
-	setScheduledInstanceState(s, releasedRun.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	setInstanceState(s, releasedRun.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 
 	draining := mustCreateDeploymentForNodeRunning(s, ctx, 1, "draining", other.ID, true, testSpecWithVersion("v1"))
-	drainingRun := createScheduledInstanceForTest(s, draining.Deployment.ID, draining.Meta.Version, other.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	drainingRun := createInstanceForTest(s, draining.Deployment.ID, draining.Meta.Version, other.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeInstanceStatusForTest(s, drainingRun.ID, running)
 	deleteDeployment(s, ctx, draining.Deployment.ID)
-	setScheduledInstanceState(s, drainingRun.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING)
+	setInstanceState(s, drainingRun.ID, apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING)
 
 	empty := mustCreateDeploymentForNodeRunning(s, ctx, 1, "empty", node.ID, false, testSpecWithVersion("v1"))
 	moveDeploymentSpace(s, ctx, empty.Deployment.ID, 2)
@@ -706,14 +694,14 @@ func seedEquivalenceScenario(t *testing.T, s *Service) equivalenceScenario {
 	carrySecretForTest(s, kept, "kept-renamed", apigen.AuthzVerb_AUTHZ_VERB_UPDATE)
 	gone := createSecretForTest(s, "gone")
 	carrySecretForTest(s, gone, "gone", apigen.AuthzVerb_AUTHZ_VERB_DELETE)
-	config := createConfigForTest(s, "config", "one")
-	writeConfigForTest(s, config, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, "two")
-	renameConfigForTest(s, config, "config-renamed")
-	writeConfigForTest(s, config, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, "three")
-	deletedConfig := createConfigForTest(s, "deleted", "one")
-	writeConfigForTest(s, deletedConfig, apigen.AuthzVerb_AUTHZ_VERB_DELETE, "")
-	folder := createValueDirectoryForTest(s, 1, 0, "folder", 1)
-	deleteValueDirectoryForTest(s, createValueDirectoryForTest(s, 1, folder.ID, "gone", 1).ID)
+	plainValue := createPlainValueForTest(s, "config", "one")
+	writePlainValueForTest(s, plainValue, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, "two")
+	renamePlainValueForTest(s, plainValue, "config-renamed")
+	writePlainValueForTest(s, plainValue, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, "three")
+	deletedPlainValue := createPlainValueForTest(s, "deleted", "one")
+	writePlainValueForTest(s, deletedPlainValue, apigen.AuthzVerb_AUTHZ_VERB_DELETE, "")
+	folder := createVaultDirectoryForTest(s, 1, 0, "folder", 1)
+	deleteVaultDirectoryForTest(s, createVaultDirectoryForTest(s, 1, folder.ID, "gone", 1).ID)
 	asset := setAssetByKeyForTest(s, "asset", []byte("value"))
 	setAssetByKeyForTest(s, "asset", []byte("value two"))
 	deleted := setAssetByKeyForTest(s, "deleted", []byte("value"))
@@ -737,8 +725,8 @@ func seedEquivalenceScenario(t *testing.T, s *Service) equivalenceScenario {
 	deleteGrantForTest(t, s, insertGrantForTest(t, s, 8, 3, 124))
 	insertGrantTemplateForTest(t, s, "kept", 3)
 	deleteGrantTemplateForTest(t, s, insertGrantTemplateForTest(t, s, "gone", 3))
-	insertGlobalRuleForTest(t, s, "kept", 3)
-	deleteGlobalRuleForTest(t, s, insertGlobalRuleForTest(t, s, "gone", 3))
+	insertNamedGrantForTest(t, s, "kept", 3)
+	deleteGrantForTest(t, s, insertNamedGrantForTest(t, s, "gone", 3))
 	seedLatestOnlyHistory(t, s)
 	return equivalenceScenario{pinned: pinned, released: released, draining: draining, empty: empty}
 }
@@ -762,7 +750,7 @@ func TestSnapshotFoldMatchesFullRangeFold(t *testing.T) {
 	scenario := seedEquivalenceScenario(t, s)
 	full := fullFold(t, s.q)
 	want := retainForSnapshot(full)
-	if len(want[apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE]) >= len(full[apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE]) {
+	if len(want[apigen.CoreEntityType_CORE_ENTITY_INSTANCE]) >= len(full[apigen.CoreEntityType_CORE_ENTITY_INSTANCE]) {
 		t.Fatal("scenario left nothing for the snapshot to compact")
 	}
 	assertFoldEqual(t, "snapshot", snapshotFold(t, s.q), want)

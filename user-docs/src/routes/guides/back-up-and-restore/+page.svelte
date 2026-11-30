@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/resto
 <section id="what" class="page">
 <h2>What is backed up</h2>
 
-<p>Everything the cluster is configured with lives in one database on the primary: spaces, deployments and their history, secrets, configs, users, policies, and settings. With backup enabled the primary streams every change in that database to the bucket within seconds, continuously rather than on a schedule, and uploaded assets are stored in the bucket as well. Secondary nodes hold no cluster state that is not refetched from the primary, so they need no backup of their own.</p>
+<p>Everything the cluster is configured with lives in one database on the primary: spaces, deployments and their history, secrets, plain values, users, policies, and settings. With backup enabled the primary streams every change in that database to the bucket within seconds, continuously rather than on a schedule, and uploaded assets are stored in the bucket as well. Secondary nodes hold no cluster state that is not refetched from the primary, so they need no backup of their own.</p>
 
 <p>Logs and metrics are not part of that database. They stay on the node that produced them, and the <a href="#archive">archive</a> copies them to the bucket.</p>
 
@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/resto
 <section id="recovery" class="page">
 <h2>Keep what a restore needs</h2>
 
-<p>Secrets in the backup are encrypted with a key that never leaves the primary machine. The only other way to open them is the recovery code: generate it under <strong>Settings</strong>, <strong>Secrets recovery</strong>, and store it with your other credentials. It is shown once, and without it a restored cluster has configs and deployments but no secrets. The same section shows a <strong>Restore command</strong> filled in from the current settings; copy it somewhere outside the cluster too, along with the S3 credentials.</p>
+<p>Secrets in the backup are encrypted with a key that never leaves the primary machine. The only other way to open them is the recovery code: generate it under <strong>Settings</strong>, <strong>Secrets recovery</strong>, and store it with your other credentials. It is shown once, and without it a restored cluster has plain values and deployments but no secrets. The same section shows a <strong>Restore command</strong> filled in from the current settings; copy it somewhere outside the cluster too, along with the S3 credentials.</p>
 
 <p>Do this when you enable backup, not when you need it. A backup whose recovery code was never written down cannot be fully restored.</p>
 </section>

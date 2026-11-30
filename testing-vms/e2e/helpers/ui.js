@@ -1387,12 +1387,15 @@ async function ensureE2EObjectStorage(page, cfg) {
   e2eObjectStorageReady = true;
 }
 
-export async function createConfig(page, {name, value} = {}) {
-  await createSecretOrConfig(page, {type: 'config', name, value});
+const valueTypeLabel = type => type === 'plainValue' ? 'plain value' : type;
+const valueTypeSlug = type => type === 'plainValue' ? 'plain-value' : type;
+
+export async function createPlainValue(page, {name, value} = {}) {
+  await createSecretOrPlainValue(page, {type: 'plainValue', name, value});
 }
 
 export async function createSecret(page, {name, value} = {}) {
-  await createSecretOrConfig(page, {type: 'secret', name, value});
+  await createSecretOrPlainValue(page, {type: 'secret', name, value});
 }
 
 export async function rotateSecret(page, {name, value, referencingDeployments} = {}) {
@@ -1419,14 +1422,14 @@ export async function rotateSecret(page, {name, value, referencingDeployments} =
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
-async function createSecretOrConfig(page, {type, name, value}) {
+async function createSecretOrPlainValue(page, {type, name, value}) {
   await byTestId(page, 'nav-secrets', page.getByText('Vault', {exact: true})).click();
-  await page.getByRole('button', {name: `New ${type}`, exact: true}).click();
+  await page.getByRole('button', {name: `New ${valueTypeLabel(type)}`, exact: true}).click();
 
-  const dialog = page.getByTestId(`create-${type}-overlay`).getByRole('dialog');
-  await dialog.getByPlaceholder(`${type} name`).fill(name);
-  await fillCodeEditor(dialog, `Value for new ${type}`, value);
-  await dialog.getByRole('button', {name: `Add ${type}`}).click();
+  const dialog = page.getByTestId(`create-${valueTypeSlug(type)}-overlay`).getByRole('dialog');
+  await dialog.getByPlaceholder(`${valueTypeLabel(type)} name`).fill(name);
+  await fillCodeEditor(dialog, `Value for new ${valueTypeLabel(type)}`, value);
+  await dialog.getByRole('button', {name: `Add ${valueTypeLabel(type)}`}).click();
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
   await expect(page.getByRole('row', {name: new RegExp(escapeRegExp(name))})).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
@@ -1442,7 +1445,7 @@ export async function expectReferenceUsage(page, {
   const navLabel = resourceType === 'asset' ? 'Assets' : 'Vault';
   await byTestId(page, `nav-${navKey}`, page.getByText(navLabel, {exact: true})).click();
 
-  const usageButton = page.getByRole('button', {name: `Show usage for ${resourceType} ${resourceName}`, exact: true});
+  const usageButton = page.getByRole('button', {name: `Show usage for ${valueTypeLabel(resourceType)} ${resourceName}`, exact: true});
   await expect(usageButton).toHaveText('1', {timeout: LONG_UI_TIMEOUT});
   await usageButton.click();
 
@@ -1694,7 +1697,7 @@ export async function uploadAsset(page, {key, content, fileName = key} = {}) {
 
 // ---- Explorer directory helpers ----
 //
-// The secrets/configs and assets pages share one Finder-style explorer: rows
+// The secrets/plain values and assets pages share one Finder-style explorer: rows
 // select, the inspector on the right carries Move/Rename/Delete, and the
 // pathbar (`explorer-pathbar`) echoes the selection's full location. These
 // helpers drive that shared surface; the caller has already navigated to the
@@ -1806,11 +1809,11 @@ export async function closeExplorerInspector(page) {
   await page.getByRole('button', {name: 'Close details', exact: true}).click();
 }
 
-// Creates a secret/config through the toolbar against the current selection's
+// Creates a secret/plain value through the toolbar against the current selection's
 // folder, asserting the create dialog names that location.
 export async function createValueInSelection(page, {type, name, value, location}) {
-  await page.getByRole('button', {name: `New ${type}`, exact: true}).click();
-  const dialog = page.getByTestId(`create-${type}-overlay`).getByRole('dialog');
+  await page.getByRole('button', {name: `New ${valueTypeLabel(type)}`, exact: true}).click();
+  const dialog = page.getByTestId(`create-${valueTypeSlug(type)}-overlay`).getByRole('dialog');
   if (location) {
     // location reads `<space>/<folders...>/`. The dialog renders the space as
     // a select whose text contains every visible space, so assert the chosen
@@ -1820,19 +1823,19 @@ export async function createValueInSelection(page, {type, name, value, location}
       .toHaveText(space, {timeout: LONG_UI_TIMEOUT});
     if (folders.length) await expect(dialog).toContainText(`/${folders.join('/')}/`);
   }
-  await dialog.getByPlaceholder(`${type} name`).fill(name);
-  await fillCodeEditor(dialog, `Value for new ${type}`, value);
-  await dialog.getByRole('button', {name: `Add ${type}`}).click();
+  await dialog.getByPlaceholder(`${valueTypeLabel(type)} name`).fill(name);
+  await fillCodeEditor(dialog, `Value for new ${valueTypeLabel(type)}`, value);
+  await dialog.getByRole('button', {name: `Add ${valueTypeLabel(type)}`}).click();
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
-// Walks the secrets/configs explorer through the full folder lifecycle:
+// Walks the secrets/plain values explorer through the full folder lifecycle:
 // nested folders, creating items inside them, moving items in and out, moving
 // and renaming a folder, and both the empty-delete and non-empty-rejection
 // paths.
-export async function verifyValueDirectoryExplorer(page) {
+export async function verifyVaultDirectoryExplorer(page) {
   await byTestId(page, 'nav-secrets', page.getByText('Vault', {exact: true})).click();
-  await expect(page.getByPlaceholder('Search secrets / configs')).toBeVisible();
+  await expect(page.getByPlaceholder('Search secrets / plain values')).toBeVisible();
 
   await test.step('create nested folders', async () => {
     await selectExplorerRow(page, 'global');
@@ -1842,9 +1845,9 @@ export async function verifyValueDirectoryExplorer(page) {
     await expectExplorerPath(page, 'global/e2e-folder-a/e2e-folder-b');
   });
 
-  await test.step('create config and secret inside folders', async () => {
+  await test.step('create plain value and secret inside folders', async () => {
     await createValueInSelection(page, {
-      type: 'config', name: 'e2e.dir.config', value: 'dir-config-value',
+      type: 'plainValue', name: 'e2e.dir.config', value: 'dir-config-value',
       location: 'global/e2e-folder-a/e2e-folder-b/',
     });
     await expectExplorerPath(page, 'global/e2e-folder-a/e2e-folder-b/e2e.dir.config');
@@ -1856,7 +1859,7 @@ export async function verifyValueDirectoryExplorer(page) {
     await expectExplorerPath(page, 'global/e2e-folder-a/e2e.dir.secret');
   });
 
-  await test.step('move config out to the root and back into a folder', async () => {
+  await test.step('move plain value out to the root and back into a folder', async () => {
     await selectExplorerRow(page, 'e2e.dir.config');
     await moveExplorerSelection(page, '/');
     await expectExplorerPath(page, 'global/e2e.dir.config');
@@ -2245,7 +2248,7 @@ export async function expectDeploymentStopped(page, opts = {}) {
 }
 
 async function openDeploymentLogsSearch(page, row) {
-  // During a rollover the row shows one status badge per scheduled instance;
+  // During a rollover the row shows one status badge per instance;
   // all of them open the same deployment's run output, so take the newest.
   await row.getByTitle('View run output').last().click();
   await expect(byTestId(page, 'nav-logs', page.getByText('Logs'))).toBeVisible();
@@ -2503,7 +2506,7 @@ async function openDeploymentNetworkingPane(dialog) {
 }
 
 function envVarRef(value) {
-  if (value && typeof value === 'object' && (value.type === 'secret' || value.type === 'config' || value.type === 'address')) {
+  if (value && typeof value === 'object' && (value.type === 'secret' || value.type === 'plainValue' || value.type === 'address')) {
     return {type: value.type, name: value.name || ''};
   }
   return {type: 'value', value: String(value ?? '')};

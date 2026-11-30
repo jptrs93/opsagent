@@ -6,12 +6,12 @@ const latest = versions => [...versions.values()].reduce((a, b) => !a || b.meta.
 // ordinal uses its live placements; without any, it uses its newest final run.
 export function selectInstanceEvents(tree) {
     const ordinals = new Map();
-    for (const event of tree.scheduledInstances.values()) {
+    for (const event of tree.instances.values()) {
         const value = event.value;
         const key = `${value.deployment?.deploymentId}:${value.instanceOrdinal || 0}`;
         const group = ordinals.get(key) || {live: [], final: undefined};
         if (value.state === 2) {
-            if (!group.final || event.scheduledInstanceId > group.final.scheduledInstanceId) group.final = event;
+            if (!group.final || event.instanceId > group.final.instanceId) group.final = event;
         } else group.live.push(event);
         ordinals.set(key, group);
     }
@@ -23,7 +23,7 @@ export function selectInstanceEvents(tree) {
             if (!versions || !deploymentDeleted(latest(versions))) result.push(group.final);
         }
     }
-    return result.sort((a, b) => a.scheduledInstanceId - b.scheduledInstanceId);
+    return result.sort((a, b) => a.instanceId - b.instanceId);
 }
 
 // The runner reports only the spec version it runs; the workload version it
@@ -38,27 +38,27 @@ const withRunningVersion = (config, status) => {
 };
 
 export function deriveDeploymentRows(tree) {
-    const instances = new Map();
+    const byDeployment = new Map();
     for (const event of selectInstanceEvents(tree)) {
         const value = event.value;
         const ref = value.deployment || {};
         const config = tree.deployments.get(ref.deploymentId)?.get(ref.version);
         const state = {
-            instance: {...value, id: event.scheduledInstanceId},
+            instance: {...value, id: event.instanceId},
             config,
-            status: withRunningVersion(config, tree.instanceStatuses.get(event.scheduledInstanceId)),
+            status: withRunningVersion(config, tree.instanceStatuses.get(event.instanceId)),
         };
-        const group = instances.get(ref.deploymentId) || [];
+        const group = byDeployment.get(ref.deploymentId) || [];
         group.push(state);
-        instances.set(ref.deploymentId, group);
+        byDeployment.set(ref.deploymentId, group);
     }
     const rows = [];
     for (const [id, versions] of tree.deployments) {
         const config = latest(versions);
         if (deploymentDeleted(config)) continue;
-        const scheduledInstances = instances.get(id) || [];
-        const runtime = scheduledInstances.at(-1);
-        rows.push({config, scheduledInstances, instance: runtime?.instance, status: runtime?.status, pinnedConfig: runtime?.config});
+        const instances = byDeployment.get(id) || [];
+        const runtime = instances.at(-1);
+        rows.push({config, instances, instance: runtime?.instance, status: runtime?.status, pinnedConfig: runtime?.config});
     }
     return rows.sort((a, b) => Number(a.config.deployment?.id || 0) - Number(b.config.deployment?.id || 0));
 }

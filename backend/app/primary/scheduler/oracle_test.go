@@ -13,8 +13,8 @@ import (
 
 const (
 	deploymentType     = apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT
-	instanceType       = apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE
-	instanceStatusType = apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS
+	instanceType       = apigen.CoreEntityType_CORE_ENTITY_INSTANCE
+	instanceStatusType = apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS
 	nodeStatusType     = apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS
 )
 
@@ -61,6 +61,6 @@ func liveEntity(t testing.TB, store *state.Service, typ apigen.CoreEntityType, i
 
 var testUnderlay = netip.MustParseAddr("10.0.0.1")
 
-func specVersionOf(store *state.Service, inst *apigen.ScheduledInstance) uint32 {
+func specVersionOf(store *state.Service, inst *apigen.Instance) uint32 {
 	return erru.Must(store.Queries().GetDeploymentVersion(context.Background(), inst.Deployment.DeploymentID, inst.Deployment.Version)).Meta.SpecVersion
 }

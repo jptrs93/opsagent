@@ -24,7 +24,7 @@
 //
 // The secret_keyslots and secret_event_log tables are PRIMARY-ONLY: the
 // cluster feeder never replicates them (it only ships deployment
-// configs/status), so secrets never reach a secondary's database.
+// plain values/status), so secrets never reach a secondary's database.
 package secrets
 
 import (

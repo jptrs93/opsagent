@@ -75,13 +75,13 @@ func DeploymentMutationOf(verb apigen.AuthzVerb, r *apigen.DeploymentRecord) Mut
 	return m
 }
 
-func ScheduledInstanceMutation(verb apigen.AuthzVerb, e *ScheduledInstanceEvent) Mutation {
+func InstanceMutation(verb apigen.AuthzVerb, e *InstanceEvent) Mutation {
 	value := e.Value
-	value.ID = e.ScheduledInstanceID
+	value.ID = e.InstanceID
 	return Mutation{
 		EventMeta: EventMeta{GlobalSeq: e.Seq, EventTime: e.EventTime, EventType: verb},
-		RowID:     int64(e.ScheduledInstanceID), Type: apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE, ID: e.ScheduledInstanceID,
-		Entity: entityOf(apigen.CoreEntityValueOneof{ScheduledInstance: &value}),
+		RowID:     int64(e.InstanceID), Type: apigen.CoreEntityType_CORE_ENTITY_INSTANCE, ID: e.InstanceID,
+		Entity: entityOf(apigen.CoreEntityValueOneof{Instance: &value}),
 	}
 }
 
@@ -100,9 +100,9 @@ func SecretMutation(meta EventMeta, id uint64, s apigen.Secret) Mutation {
 	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_SECRET, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{Secret: &s})}
 }
 
-func ConfigMutation(meta EventMeta, id uint64, c apigen.Config) Mutation {
+func PlainValueMutation(meta EventMeta, id uint64, c apigen.PlainValue) Mutation {
 	c.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_CONFIG, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{Config: &c})}
+	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{PlainValue: &c})}
 }
 
 func AssetMutation(meta EventMeta, id uint64, a apigen.Asset) Mutation {
@@ -134,9 +134,9 @@ func UserMutation(meta EventMeta, u apigen.User) Mutation {
 	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_USER, ID: u.ID, Entity: entityOf(apigen.CoreEntityValueOneof{User: &u})}
 }
 
-func ValueDirectoryMutation(meta EventMeta, d *apigen.ValueDirectory) Mutation {
+func VaultDirectoryMutation(meta EventMeta, d *apigen.VaultDirectory) Mutation {
 	value := *d
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY, ID: d.ID, Entity: entityOf(apigen.CoreEntityValueOneof{ValueDirectory: &value})}
+	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, ID: d.ID, Entity: entityOf(apigen.CoreEntityValueOneof{VaultDirectory: &value})}
 }
 
 func AssetDirectoryMutation(meta EventMeta, d apigen.AssetDirectory) Mutation {
@@ -152,10 +152,6 @@ func AuthzGrantMutation(meta EventMeta, id uint64, g apigen.AuthzGrant) Mutation
 	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{AuthzGrant: &g})}
 }
 
-func AuthzGlobalRuleMutation(meta EventMeta, r apigen.AuthzGlobalRule) Mutation {
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE, ID: r.ID, Entity: entityOf(apigen.CoreEntityValueOneof{AuthzGlobalRule: &r})}
-}
-
 const SystemConfigEntityID uint64 = 1
 
 func SystemConfigMutation(meta EventMeta, cfg *apigen.SystemConfig) Mutation {
@@ -164,12 +160,12 @@ func SystemConfigMutation(meta EventMeta, cfg *apigen.SystemConfig) Mutation {
 	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG, ID: SystemConfigEntityID, Entity: entityOf(apigen.CoreEntityValueOneof{SystemConfig: &value})}
 }
 
-func ScheduledInstanceStatusMutation(seq, eventTime int64, st *apigen.ScheduledInstanceStatus) Mutation {
+func InstanceStatusMutation(seq, eventTime int64, st *apigen.InstanceStatus) Mutation {
 	value := *st
 	return Mutation{
 		EventMeta: EventMeta{GlobalSeq: seq, EventTime: eventTime, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE},
-		Type:      apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS, ID: st.ScheduledInstanceID,
-		Entity: entityOf(apigen.CoreEntityValueOneof{ScheduledInstanceStatus: &value}),
+		Type:      apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, ID: st.InstanceID,
+		Entity: entityOf(apigen.CoreEntityValueOneof{InstanceStatus: &value}),
 	}
 }
 
@@ -220,14 +216,14 @@ func StampEntityID(e *apigen.CoreEntity, id uint64) {
 	switch {
 	case v.Deployment != nil:
 		v.Deployment.ID = id
-	case v.ScheduledInstance != nil:
-		v.ScheduledInstance.ID = id
+	case v.Instance != nil:
+		v.Instance.ID = id
 	case v.Node != nil:
 		v.Node.ID = id
 	case v.Secret != nil:
 		v.Secret.ID = id
-	case v.Config != nil:
-		v.Config.ID = id
+	case v.PlainValue != nil:
+		v.PlainValue.ID = id
 	case v.Asset != nil:
 		v.Asset.ID = id
 	case v.NetworkPolicy != nil:
@@ -236,20 +232,18 @@ func StampEntityID(e *apigen.CoreEntity, id uint64) {
 		v.Space.ID = id
 	case v.User != nil:
 		v.User.ID = id
-	case v.ValueDirectory != nil:
-		v.ValueDirectory.ID = id
+	case v.VaultDirectory != nil:
+		v.VaultDirectory.ID = id
 	case v.AssetDirectory != nil:
 		v.AssetDirectory.ID = id
 	case v.AuthzGrantTemplate != nil:
 		v.AuthzGrantTemplate.ID = id
 	case v.AuthzGrant != nil:
 		v.AuthzGrant.ID = id
-	case v.AuthzGlobalRule != nil:
-		v.AuthzGlobalRule.ID = id
 	case v.SystemConfig != nil:
 		v.SystemConfig.ID = uint32(id)
-	case v.ScheduledInstanceStatus != nil:
-		v.ScheduledInstanceStatus.ScheduledInstanceID = id
+	case v.InstanceStatus != nil:
+		v.InstanceStatus.InstanceID = id
 	case v.NodeStatus != nil:
 		v.NodeStatus.NodeID = id
 	case v.AgentSession != nil:

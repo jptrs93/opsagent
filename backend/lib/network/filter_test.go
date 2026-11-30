@@ -8,13 +8,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func testAttachment(t *testing.T, p Prefix, veth string, spaceID, deploymentID, scheduledInstanceID int32) *ContainerNet {
+func testAttachment(t *testing.T, p Prefix, veth string, spaceID, deploymentID, instanceID int32) *ContainerNet {
 	t.Helper()
 	inbound, err := p.InboundAddr(spaceID, deploymentID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	outbound, err := p.OutboundAddr(spaceID, deploymentID, 0, scheduledInstanceID, 1)
+	outbound, err := p.OutboundAddr(spaceID, deploymentID, 0, instanceID, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

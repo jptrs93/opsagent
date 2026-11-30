@@ -82,58 +82,58 @@ func appendSecretVersionForTest(s *Service, id uint64, ciphertext []byte) {
 	})
 }
 
-func createConfigForTest(s *Service, key, value string) uint64 {
+func createPlainValueForTest(s *Service, key, value string) uint64 {
 	ctx := context.Background()
 	var id uint64
 	commitForTest(s, func(q *pq.Queries, u *WriteUpdate) error {
 		var err error
-		if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_CONFIG); err != nil {
+		if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); err != nil {
 			return err
 		}
 		meta := valueMeta(u.Seq, 1, apigen.AuthzVerb_AUTHZ_VERB_CREATE)
-		config := apigen.Config{Fs: apigen.ConfigFs{Key: key}, SpaceID: 1, Value: value}
-		return q.Apply(ctx, u, pq.ConfigMutation(meta, id, config))
+		plainValue := apigen.PlainValue{Fs: apigen.PlainValueFs{Key: key}, SpaceID: 1, Value: value}
+		return q.Apply(ctx, u, pq.PlainValueMutation(meta, id, plainValue))
 	})
 	return id
 }
 
-func currentConfigForTest(ctx context.Context, q *pq.Queries, id uint64) (apigen.Config, error) {
-	row, err := q.GetConfigRowByID(ctx, id)
+func currentPlainValueForTest(ctx context.Context, q *pq.Queries, id uint64) (apigen.PlainValue, error) {
+	row, err := q.GetPlainValueRowByID(ctx, id)
 	if err != nil {
-		return apigen.Config{}, err
+		return apigen.PlainValue{}, err
 	}
-	v, err := q.GetConfigVersion(ctx, apigen.ValueRef{ID: row.ID, Version: row.ValueVersion})
+	v, err := q.GetPlainValueVersion(ctx, apigen.ValueRef{ID: row.ID, Version: row.ValueVersion})
 	if err != nil {
-		return apigen.Config{}, err
+		return apigen.PlainValue{}, err
 	}
-	return pq.ConfigEntity(row, v), nil
+	return pq.PlainValueEntity(row, v), nil
 }
 
-// writeConfigForTest appends a value version, renames, or deletes a config.
-func writeConfigForTest(s *Service, id uint64, verb apigen.AuthzVerb, value string) {
+// writePlainValueForTest appends a value version, renames, or deletes a plain value.
+func writePlainValueForTest(s *Service, id uint64, verb apigen.AuthzVerb, value string) {
 	ctx := context.Background()
 	commitForTest(s, func(q *pq.Queries, u *WriteUpdate) error {
-		entity, err := currentConfigForTest(ctx, q, id)
+		entity, err := currentPlainValueForTest(ctx, q, id)
 		if err != nil {
 			return err
 		}
 		if verb == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
-			return q.Apply(ctx, u, pq.DeleteMutation(valueMeta(u.Seq, 1, verb), apigen.CoreEntityType_CORE_ENTITY_CONFIG, id))
+			return q.Apply(ctx, u, pq.DeleteMutation(valueMeta(u.Seq, 1, verb), apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, id))
 		}
 		entity.Value = value
-		return q.Apply(ctx, u, pq.ConfigMutation(valueMeta(u.Seq, 1, verb), id, entity))
+		return q.Apply(ctx, u, pq.PlainValueMutation(valueMeta(u.Seq, 1, verb), id, entity))
 	})
 }
 
-func renameConfigForTest(s *Service, id uint64, key string) {
+func renamePlainValueForTest(s *Service, id uint64, key string) {
 	ctx := context.Background()
 	commitForTest(s, func(q *pq.Queries, u *WriteUpdate) error {
-		entity, err := currentConfigForTest(ctx, q, id)
+		entity, err := currentPlainValueForTest(ctx, q, id)
 		if err != nil {
 			return err
 		}
 		entity.Fs.Key = key
-		return q.Apply(ctx, u, pq.ConfigMutation(valueMeta(u.Seq, 1, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), id, entity))
+		return q.Apply(ctx, u, pq.PlainValueMutation(valueMeta(u.Seq, 1, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), id, entity))
 	})
 }
 
@@ -197,23 +197,23 @@ func deleteAssetDirectoryForTest(s *Service, id uint64) {
 	})
 }
 
-func createValueDirectoryForTest(s *Service, spaceID, parentID uint64, key string, author int64) *apigen.ValueDirectory {
+func createVaultDirectoryForTest(s *Service, spaceID, parentID uint64, key string, author int64) *apigen.VaultDirectory {
 	ctx := context.Background()
-	var d *apigen.ValueDirectory
+	var d *apigen.VaultDirectory
 	commitForTest(s, func(q *pq.Queries, u *WriteUpdate) error {
-		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY)
+		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY)
 		if err != nil {
 			return err
 		}
 		meta := valueMeta(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE)
-		d = &apigen.ValueDirectory{ID: id, SpaceID: spaceID, Key: key, ParentID: parentRef(parentID)}
-		return q.Apply(ctx, u, pq.ValueDirectoryMutation(meta, d))
+		d = &apigen.VaultDirectory{ID: id, SpaceID: spaceID, Key: key, ParentID: parentRef(parentID)}
+		return q.Apply(ctx, u, pq.VaultDirectoryMutation(meta, d))
 	})
 	return d
 }
 
-func deleteValueDirectoryForTest(s *Service, id uint64) {
+func deleteVaultDirectoryForTest(s *Service, id uint64) {
 	commitForTest(s, func(q *pq.Queries, u *WriteUpdate) error {
-		return q.Apply(context.Background(), u, pq.DeleteMutation(valueMeta(u.Seq, 0, apigen.AuthzVerb_AUTHZ_VERB_DELETE), apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY, id))
+		return q.Apply(context.Background(), u, pq.DeleteMutation(valueMeta(u.Seq, 0, apigen.AuthzVerb_AUTHZ_VERB_DELETE), apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, id))
 	})
 }

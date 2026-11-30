@@ -88,8 +88,8 @@ updated deployment goes through building, starting and running.
 The data is built in `data.js`: spaces `_system`, global, prod, staging and
 dev; five nodes (worker-c draining, edge-1 disconnected), a pending enrolment
 and an evicted node; about 15 deployments in different states plus the system
-deployments; secrets, configs and assets in folders with versions; six users
-(sam pending), roles, grants and global rules; agent and user sessions;
+deployments; secrets, plain values and assets in folders with versions; six users
+(sam pending), roles and grants; agent and user sessions;
 network, domain and node access policies; and backup, secrets and ingress status. Logs,
 metrics, run reports, prepare output and version lists are generated.
 

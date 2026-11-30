@@ -97,7 +97,7 @@ Two values are distinct.
   [State tree keyed by source](write-log-state-hash-and-protocol-version.md#state-tree-keyed-by-source)).
   It did not fit the model: a `Deployment` holds the workload spec beside the
   name and ingress that a peer needs, a `Node` holds the operator fields
-  beside the address and key, and a scheduled instance was needed under two
+  beside the address and key, and an instance was needed under two
   keys.
 
 ### One tree for nodes and users
@@ -146,15 +146,21 @@ The items are the ones the old render (`prepareRender`) produced. No item
 depends on the node that views it. A node's projection is a selection of them.
 
 The full definition is
-`datamodel/materialised_projection_tree/node_projection_tree.dm`. It lists
-every level with its hash. The listing below leaves the hashes and the wrapper
-of each level out.
+`datamodel/materialised_projection_tree/node_projection_tree.dm`. Since
+2026-11-30 it is written with the `leaf` keyword of the data model language:
+it states the nesting and where a leaf is. The hash of each level is not
+written (see
+[How a tree is written](entity-state-trees.md#how-a-tree-is-written)). The id
+of an element of a list is its first field, with no `[key]` mark. The code
+holds the id beside the element as its key, and the bytes of a leaf do not
+repeat it. The tags are those of the built paths. The listing below is the same shape
+in short form.
 
 ```text
 type NodeProjectionTree mat {
     cluster@2:        { ula_prefix }
     node_exclusive@3: []{ node_id
-        assigned@4:   []{ instance_id, instance: core.ScheduledInstance, config: core.Deployment }
+        assigned@4:   []{ instance_id, instance: core.Instance, config: core.Deployment }
         live@5:       { deployment_ids }
         scope@6:      { paths }
         self@7:       { peer_node, ingress_publish }
@@ -178,12 +184,12 @@ type NodeProjectionTree mat {
 | Branch | Item in a network map or a projection | Derived from |
 |---|---|---|
 | `cluster` | `ClusterNetMap.ula_prefix` | The cluster prefix |
-| `node_exclusive.assigned` | `NodeInstance`, without `status_watermark` | A scheduled instance and the deployment version it pins |
+| `node_exclusive.assigned` | `NodeInstance`, without `status_watermark` | An instance and the deployment version it pins |
 | `node_exclusive.live` | `NodeDeployments.live_ids` | The deployments placed on the node and not deleted |
 | `node_exclusive.scope` | None. It says what the node takes | The rules in [Who takes a path](#who-takes-a-path) |
 | `node_exclusive.self` | The node's own `ClusterNetMapNode`, with `ingress_publish` | The node and the ingress plan |
 | `peers` | `ClusterNetMapNode`, without `ingress_publish` | A node |
-| `routes` | One or two `ClusterNetMapRoute` for an instance | A scheduled instance and the networking mode of its deployment |
+| `routes` | One or two `ClusterNetMapRoute` for an instance | An instance and the networking mode of its deployment |
 | `dns` | `ClusterNetMapService` | A deployment and the states of its instances |
 | `rules` | `NetPolicyRule` | A network policy |
 
@@ -498,9 +504,9 @@ A write that changes the own part of a node and not its shared part:
 
 | Write | Data model | Projection of the node |
 |---|---|---|
-| Promotion on one node | Two `ScheduledInstance` updates in one commit. `state` of the old placement goes from `RUN_SERVING` to `RUN_DRAINING`, and of the new one from `RUN_STANDBY` to `RUN_SERVING` | The `instance.state` field of two `assigned` leaves. The placement leaves, the serving leaf and the `dns` leaf keep their bytes |
-| A drained placement is finalised while its successor runs | One `ScheduledInstance` update, `state` from `TERMINATE` to `FINALIZED` | One `assigned` leaf is removed. Its placement leaf was removed by the earlier write to `TERMINATE`, which changed the map |
-| Any write to an instance of a deployment with host networking | A `ScheduledInstance` create or an update of `state` | One `assigned` leaf is put or removed. The deployment has no leaf under `routes` or `dns` |
+| Promotion on one node | Two `Instance` updates in one commit. `state` of the old placement goes from `RUN_SERVING` to `RUN_DRAINING`, and of the new one from `RUN_STANDBY` to `RUN_SERVING` | The `instance.state` field of two `assigned` leaves. The placement leaves, the serving leaf and the `dns` leaf keep their bytes |
+| A drained placement is finalised while its successor runs | One `Instance` update, `state` from `TERMINATE` to `FINALIZED` | One `assigned` leaf is removed. Its placement leaf was removed by the earlier write to `TERMINATE`, which changed the map |
+| Any write to an instance of a deployment with host networking | An `Instance` create or an update of `state` | One `assigned` leaf is put or removed. The deployment has no leaf under `routes` or `dns` |
 | A deployment with no instance is created, deleted or moved to another node | A `Deployment` create, delete or update of `scheduling.placement` | The `live_ids` of the `live` leaf of the placement node, or of both nodes for a move. No other leaf changes if the spec publishes no ingress address and no network policy names the deployment |
 
 ### Set aside
@@ -755,7 +761,7 @@ The scheduler registers one update trigger. The following was read from
 `app/primary/scheduler` on 2026-11-28.
 
 - `reconcile` runs in every commit. It takes the deployments that the
-  mutations of the commit name: a deployment, a scheduled instance, or the
+  mutations of the commit name: a deployment, an instance, or the
   status of an instance. It does nothing further for a commit that names none.
 - For a commit that names one, it lists the evicted nodes with a filter on
   `nodes.status`, which has no index. Every status report of an instance is

@@ -166,10 +166,10 @@ func (h *Handler) PostV1NodesExposure(ctx apigen.Context, req *apigen.NodeExposu
 	}
 	for _, ref := range exposure.Configs {
 		item := apigen.NodeExposureItem{ID: ref.ID, Version: ref.Version}
-		if version, ok := values.GetConfigVersion(h.Queries, ref); ok {
+		if version, ok := values.GetPlainValueVersion(h.Queries, ref); ok {
 			item.Name, item.SpaceID = version.Key, version.SpaceID
 		}
-		out.Configs = append(out.Configs, item)
+		out.PlainValues = append(out.PlainValues, item)
 	}
 	return out, nil
 }

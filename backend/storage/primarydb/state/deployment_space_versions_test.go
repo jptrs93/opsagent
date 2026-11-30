@@ -13,8 +13,8 @@ func TestDeploymentSpaceVersionsAndPlacementPins(t *testing.T) {
 	node := testNode(store, "primary-id")
 	cfg := mustCreateDeploymentForNode(store, apigen.Context{}, defaultSpaceID, "web", node.ID, nonEmptySpec())
 
-	inst := createScheduledInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
-		apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := createInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
+		apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	if inst.SpaceID != defaultSpaceID {
 		t.Fatalf("placement pin = space %d, want space %d", inst.SpaceID, defaultSpaceID)
 	}
@@ -44,8 +44,8 @@ func TestDeploymentSpaceVersionsAndPlacementPins(t *testing.T) {
 		t.Fatalf("pinned view after move = space %d, want space %d", st.Config.Deployment.SpaceID, defaultSpaceID)
 	}
 
-	replacement := createScheduledInstanceForTest(store, cfg.Deployment.ID, moved.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
-		apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY)
+	replacement := createInstanceForTest(store, cfg.Deployment.ID, moved.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
+		apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
 	if replacement.SpaceID != 2 {
 		t.Fatalf("replacement pin = space %d, want space 2", replacement.SpaceID)
 	}
@@ -66,15 +66,15 @@ func TestDeploymentSpaceVersionsAndPlacementPins(t *testing.T) {
 	}
 }
 
-func findInstanceState(t *testing.T, store *Service, instanceID uint64) apigen.ScheduledInstanceState {
+func findInstanceState(t *testing.T, store *Service, instanceID uint64) apigen.InstanceState {
 	t.Helper()
 	for _, st := range store.FetchScheduledSnapshot(nil) {
 		if st.Instance.ID == instanceID {
 			return st
 		}
 	}
-	t.Fatalf("scheduled instance %d not found", instanceID)
-	return apigen.ScheduledInstanceState{}
+	t.Fatalf("instance %d not found", instanceID)
+	return apigen.InstanceState{}
 }
 
 func TestSpecComparisonSurvivesMapEncodingOrder(t *testing.T) {

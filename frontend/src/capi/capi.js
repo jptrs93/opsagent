@@ -11,13 +11,13 @@ import {
   decodeAssetDirectory,
   decodeAssetDirectoryList,
   decodeAuthMethodsResponse,
-  decodeAuthzGlobalRuleList,
+  decodeAuthzGrantList,
   decodeAuthzGrantTemplateList,
   decodeClusterChunksSyncResponse,
   decodeClusterChunksUploadWorkResponse,
   decodeClusterChunksUploadedResponse,
-  decodeClusterConfigsResponse,
   decodeClusterIssuedTLSResponse,
+  decodeClusterPlainValuesResponse,
   decodeClusterRenewCertificateResponse,
   decodeClusterSecretsResponse,
   decodeClusterSettings,
@@ -51,8 +51,8 @@ import {
   decodeSpace,
   decodeUserLinkResponse,
   decodeUserSessionList,
-  decodeValueDirectory,
-  decodeValueDirectoryList,
+  decodeVaultDirectory,
+  decodeVaultDirectoryList,
   decodeWebAuthNOptionsResponse,
   encodeAccountPasskeyDeleteRequest,
   encodeAccountPasswordRequest,
@@ -69,25 +69,19 @@ import {
   encodeAssetDirectoryRenameRequest,
   encodeAssetMoveRequest,
   encodeAssetRenameRequest,
-  encodeAuthzGlobalRuleCreateRequest,
-  encodeAuthzGlobalRuleDeleteRequest,
   encodeAuthzGrantCreateRequest,
   encodeAuthzGrantDeleteRequest,
   encodeAuthzGrantTemplateCreateRequest,
   encodeAuthzGrantTemplateDeleteRequest,
   encodeAuthzGrantTemplateUpdateRequest,
+  encodeAuthzGrantUpdateRequest,
   encodeClusterChunksSyncRequest,
   encodeClusterChunksUploadWorkRequest,
   encodeClusterChunksUploadedRequest,
-  encodeClusterConfigsRequest,
   encodeClusterIssuedTLSRequest,
+  encodeClusterPlainValuesRequest,
   encodeClusterSecretsRequest,
   encodeClusterSettings,
-  encodeConfigCreateRequest,
-  encodeConfigDeleteRequest,
-  encodeConfigMoveRequest,
-  encodeConfigRenameRequest,
-  encodeConfigSetRequest,
   encodeDeploymentCreateRequest,
   encodeDeploymentDeleteRequest,
   encodeDeploymentGetRequest,
@@ -121,6 +115,11 @@ import {
   encodeNodeRenameRequest,
   encodeOpenSessionRequest,
   encodePasswordLoginRequest,
+  encodePlainValueCreateRequest,
+  encodePlainValueDeleteRequest,
+  encodePlainValueMoveRequest,
+  encodePlainValueRenameRequest,
+  encodePlainValueSetRequest,
   encodePrepareOutputRequest,
   encodeRecentlyDeletedDeploymentsRequest,
   encodeRepoValidateRequest,
@@ -140,10 +139,10 @@ import {
   encodeUserCreateRequest,
   encodeUserLinkRequest,
   encodeUserSessionRevokeRequest,
-  encodeValueDirectoryCreateRequest,
-  encodeValueDirectoryDeleteRequest,
-  encodeValueDirectoryMoveRequest,
-  encodeValueDirectoryRenameRequest,
+  encodeVaultDirectoryCreateRequest,
+  encodeVaultDirectoryDeleteRequest,
+  encodeVaultDirectoryMoveRequest,
+  encodeVaultDirectoryRenameRequest,
   encodeWebAuthNFinishRequest,
 } from './model.js';
 
@@ -722,6 +721,18 @@ export class Capi {
   }
 
   /**
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<AuthzGrantList>}
+   */
+  async postV1AccessGrantsList(options = {}) {
+    const response = await this.#request("/v1/access/grants/list", { method: 'POST', signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    return decodeAuthzGrantList(await response.arrayBuffer());
+  }
+
+  /**
    * @param {AuthzGrantCreateRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<CoreWriteUpdate>}
@@ -735,37 +746,12 @@ export class Capi {
   }
 
   /**
-   * @param {AuthzGrantDeleteRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<void>}
-   */
-  async postV1AccessGrantsDelete(payload, options = {}) {
-    const response = await this.#request("/v1/access/grants/delete", { method: 'POST', body: encodeAuthzGrantDeleteRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    await response.arrayBuffer();
-  }
-
-  /**
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<AuthzGlobalRuleList>}
-   */
-  async postV1AccessGlobalRulesList(options = {}) {
-    const response = await this.#request("/v1/access/global-rules/list", { method: 'POST', signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeAuthzGlobalRuleList(await response.arrayBuffer());
-  }
-
-  /**
-   * @param {AuthzGlobalRuleCreateRequest} payload
+   * @param {AuthzGrantUpdateRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<CoreWriteUpdate>}
    */
-  async postV1AccessGlobalRulesCreate(payload, options = {}) {
-    const response = await this.#request("/v1/access/global-rules/create", { method: 'POST', body: encodeAuthzGlobalRuleCreateRequest(payload), signal: options.signal });
+  async postV1AccessGrantsUpdate(payload, options = {}) {
+    const response = await this.#request("/v1/access/grants/update", { method: 'POST', body: encodeAuthzGrantUpdateRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -773,12 +759,12 @@ export class Capi {
   }
 
   /**
-   * @param {AuthzGlobalRuleDeleteRequest} payload
+   * @param {AuthzGrantDeleteRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<void>}
    */
-  async postV1AccessGlobalRulesDelete(payload, options = {}) {
-    const response = await this.#request("/v1/access/global-rules/delete", { method: 'POST', body: encodeAuthzGlobalRuleDeleteRequest(payload), signal: options.signal });
+  async postV1AccessGrantsDelete(payload, options = {}) {
+    const response = await this.#request("/v1/access/grants/delete", { method: 'POST', body: encodeAuthzGrantDeleteRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1402,12 +1388,12 @@ export class Capi {
   }
 
   /**
-   * @param {ConfigCreateRequest} payload
+   * @param {PlainValueCreateRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<CoreWriteUpdate>}
    */
-  async postV1ConfigsCreate(payload, options = {}) {
-    const response = await this.#request("/v1/configs/create", { method: 'POST', body: encodeConfigCreateRequest(payload), signal: options.signal });
+  async postV1PlainValuesCreate(payload, options = {}) {
+    const response = await this.#request("/v1/plain/values/create", { method: 'POST', body: encodePlainValueCreateRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1415,12 +1401,12 @@ export class Capi {
   }
 
   /**
-   * @param {ConfigSetRequest} payload
+   * @param {PlainValueSetRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<CoreWriteUpdate>}
    */
-  async postV1ConfigsSet(payload, options = {}) {
-    const response = await this.#request("/v1/configs/set", { method: 'POST', body: encodeConfigSetRequest(payload), signal: options.signal });
+  async postV1PlainValuesSet(payload, options = {}) {
+    const response = await this.#request("/v1/plain/values/set", { method: 'POST', body: encodePlainValueSetRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1428,12 +1414,12 @@ export class Capi {
   }
 
   /**
-   * @param {ConfigRenameRequest} payload
+   * @param {PlainValueRenameRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<CoreWriteUpdate>}
    */
-  async postV1ConfigsRename(payload, options = {}) {
-    const response = await this.#request("/v1/configs/rename", { method: 'POST', body: encodeConfigRenameRequest(payload), signal: options.signal });
+  async postV1PlainValuesRename(payload, options = {}) {
+    const response = await this.#request("/v1/plain/values/rename", { method: 'POST', body: encodePlainValueRenameRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1441,12 +1427,12 @@ export class Capi {
   }
 
   /**
-   * @param {ConfigDeleteRequest} payload
+   * @param {PlainValueDeleteRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<void>}
    */
-  async postV1ConfigsDelete(payload, options = {}) {
-    const response = await this.#request("/v1/configs/delete", { method: 'POST', body: encodeConfigDeleteRequest(payload), signal: options.signal });
+  async postV1PlainValuesDelete(payload, options = {}) {
+    const response = await this.#request("/v1/plain/values/delete", { method: 'POST', body: encodePlainValueDeleteRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1454,12 +1440,12 @@ export class Capi {
   }
 
   /**
-   * @param {ConfigMoveRequest} payload
+   * @param {PlainValueMoveRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<CoreWriteUpdate>}
    */
-  async postV1ConfigsMove(payload, options = {}) {
-    const response = await this.#request("/v1/configs/move", { method: 'POST', body: encodeConfigMoveRequest(payload), signal: options.signal });
+  async postV1PlainValuesMove(payload, options = {}) {
+    const response = await this.#request("/v1/plain/values/move", { method: 'POST', body: encodePlainValueMoveRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1468,62 +1454,62 @@ export class Capi {
 
   /**
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<ValueDirectoryList>}
+   * @returns {Promise<VaultDirectoryList>}
    */
-  async postV1ValueDirectoriesList(options = {}) {
-    const response = await this.#request("/v1/value-directories/list", { method: 'POST', signal: options.signal });
+  async postV1VaultDirectoriesList(options = {}) {
+    const response = await this.#request("/v1/vault-directories/list", { method: 'POST', signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeValueDirectoryList(await response.arrayBuffer());
+    return decodeVaultDirectoryList(await response.arrayBuffer());
   }
 
   /**
-   * @param {ValueDirectoryCreateRequest} payload
+   * @param {VaultDirectoryCreateRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<ValueDirectory>}
+   * @returns {Promise<VaultDirectory>}
    */
-  async postV1ValueDirectoriesCreate(payload, options = {}) {
-    const response = await this.#request("/v1/value-directories/create", { method: 'POST', body: encodeValueDirectoryCreateRequest(payload), signal: options.signal });
+  async postV1VaultDirectoriesCreate(payload, options = {}) {
+    const response = await this.#request("/v1/vault-directories/create", { method: 'POST', body: encodeVaultDirectoryCreateRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeValueDirectory(await response.arrayBuffer());
+    return decodeVaultDirectory(await response.arrayBuffer());
   }
 
   /**
-   * @param {ValueDirectoryMoveRequest} payload
+   * @param {VaultDirectoryMoveRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<ValueDirectory>}
+   * @returns {Promise<VaultDirectory>}
    */
-  async postV1ValueDirectoriesMove(payload, options = {}) {
-    const response = await this.#request("/v1/value-directories/move", { method: 'POST', body: encodeValueDirectoryMoveRequest(payload), signal: options.signal });
+  async postV1VaultDirectoriesMove(payload, options = {}) {
+    const response = await this.#request("/v1/vault-directories/move", { method: 'POST', body: encodeVaultDirectoryMoveRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeValueDirectory(await response.arrayBuffer());
+    return decodeVaultDirectory(await response.arrayBuffer());
   }
 
   /**
-   * @param {ValueDirectoryRenameRequest} payload
+   * @param {VaultDirectoryRenameRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<ValueDirectory>}
+   * @returns {Promise<VaultDirectory>}
    */
-  async postV1ValueDirectoriesRename(payload, options = {}) {
-    const response = await this.#request("/v1/value-directories/rename", { method: 'POST', body: encodeValueDirectoryRenameRequest(payload), signal: options.signal });
+  async postV1VaultDirectoriesRename(payload, options = {}) {
+    const response = await this.#request("/v1/vault-directories/rename", { method: 'POST', body: encodeVaultDirectoryRenameRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeValueDirectory(await response.arrayBuffer());
+    return decodeVaultDirectory(await response.arrayBuffer());
   }
 
   /**
-   * @param {ValueDirectoryDeleteRequest} payload
+   * @param {VaultDirectoryDeleteRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<void>}
    */
-  async postV1ValueDirectoriesDelete(payload, options = {}) {
-    const response = await this.#request("/v1/value-directories/delete", { method: 'POST', body: encodeValueDirectoryDeleteRequest(payload), signal: options.signal });
+  async postV1VaultDirectoriesDelete(payload, options = {}) {
+    const response = await this.#request("/v1/vault-directories/delete", { method: 'POST', body: encodeVaultDirectoryDeleteRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1695,16 +1681,16 @@ export class Capi {
   }
 
   /**
-   * @param {ClusterConfigsRequest} payload
+   * @param {ClusterPlainValuesRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<ClusterConfigsResponse>}
+   * @returns {Promise<ClusterPlainValuesResponse>}
    */
-  async getV1ClusterConfigs(payload, options = {}) {
-    const response = await this.#request("/v1/cluster/configs", { method: 'GET', body: encodeClusterConfigsRequest(payload), signal: options.signal });
+  async getV1ClusterPlainValues(payload, options = {}) {
+    const response = await this.#request("/v1/cluster/configs", { method: 'GET', body: encodeClusterPlainValuesRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeClusterConfigsResponse(await response.arrayBuffer());
+    return decodeClusterPlainValuesResponse(await response.arrayBuffer());
   }
 
   /**

@@ -56,7 +56,7 @@ message EntityMeta {
   int64 updated_actor = 4 [(cp.js_type) = "number"];  // user id; 0 = system, negative = agent of user -actor
   uint32 version = 5;       // Deployment: bumps on every write
   uint32 spec_version = 6;  // Deployment: bumps when the spec changes
-  uint32 value_version = 7; // Secret, Config, Asset: bumps when the value changes
+  uint32 value_version = 7; // Secret, PlainValue, Asset: bumps when the value changes
   bool deleted = 8;         // snapshot only: a retained version of a deleted deployment
 }
 
@@ -80,21 +80,21 @@ message CoreSnapshot {
 enum CoreEntityType { // numbers equal the CoreEntity field numbers
   CORE_ENTITY_UNSPECIFIED = 0;
   CORE_ENTITY_DEPLOYMENT = 1;
-  CORE_ENTITY_SCHEDULED_INSTANCE = 2;
+  CORE_ENTITY_INSTANCE = 2;
   CORE_ENTITY_NODE = 3;
   CORE_ENTITY_SECRET = 4;
-  CORE_ENTITY_CONFIG = 5;
+  CORE_ENTITY_PLAIN_VALUE = 5;
   CORE_ENTITY_ASSET = 6;
   CORE_ENTITY_NETWORK_POLICY = 7;
   CORE_ENTITY_SPACE = 8;
   CORE_ENTITY_USER = 9;
-  CORE_ENTITY_VALUE_DIRECTORY = 10;
+  CORE_ENTITY_VAULT_DIRECTORY = 10;
   CORE_ENTITY_ASSET_DIRECTORY = 11;
   CORE_ENTITY_AUTHZ_GRANT_TEMPLATE = 12;
   CORE_ENTITY_AUTHZ_GRANT = 13;
-  CORE_ENTITY_AUTHZ_GLOBAL_RULE = 14;
+  // 14 was the global rule, converted to a grant by the format 3 open.
   CORE_ENTITY_SYSTEM_CONFIG = 15;
-  CORE_ENTITY_SCHEDULED_INSTANCE_STATUS = 16;
+  CORE_ENTITY_INSTANCE_STATUS = 16;
   CORE_ENTITY_NODE_STATUS = 17;
   CORE_ENTITY_AGENT_SESSION = 18;
   CORE_ENTITY_USER_SESSION = 19;
@@ -111,21 +111,20 @@ message CoreEntity {
   oneof value {
     option (buf.validate.oneof).required = true;
     Deployment deployment = 1;
-    ScheduledInstance scheduled_instance = 2;
+    Instance instance = 2;
     Node node = 3;
     Secret secret = 4;
-    Config config = 5;
+    PlainValue plain_value = 5;
     Asset asset = 6;
     NetworkPolicy network_policy = 7;
     Space space = 8;
     User user = 9;
-    ValueDirectory value_directory = 10;
+    VaultDirectory vault_directory = 10;
     AssetDirectory asset_directory = 11;
     AuthzGrantTemplate authz_grant_template = 12;
     AuthzGrant authz_grant = 13;
-    AuthzGlobalRule authz_global_rule = 14;
     SystemConfig system_config = 15;
-    ScheduledInstanceStatus scheduled_instance_status = 16;
+    InstanceStatus instance_status = 16;
     NodeStatus node_status = 17;
     AgentSession agent_session = 18;
     UserSession user_session = 19;

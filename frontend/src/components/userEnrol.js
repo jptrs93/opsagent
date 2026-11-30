@@ -1,7 +1,7 @@
 import van from "vanjs-core";
 import {spinnerButton} from "./spinnerbutton.js";
 import {grantEditor, menuBackdrop} from "./accessEditors.js";
-import {describeGrant} from "../lib/authz.js";
+import {describeGrant, grantsHeldBy} from "../lib/authz.js";
 import {formatDate} from "../lib/date.js";
 import {checkIcon, closeIcon, copyIcon, eyeOffIcon, eyeOpenIcon, keyRoundIcon, lifeBuoyIcon, linkIcon, plusIcon, searchIcon, userPlusIcon} from "../lib/icons.js";
 
@@ -251,7 +251,7 @@ export function userEnrolWidget({
             const list = grantList.val;
             if (!list.length) {
                 return p({class: "text-xs text-gray-500"},
-                    "None yet. They will be able to sign in, but only see what the global rules allow everyone.");
+                    "None yet. They will be able to sign in, but only see what the grants for all users allow.");
             }
             return div({class: "flex flex-wrap items-center gap-1.5"},
                 ...list.map((entry) => grantChip(describe(entry.source), () => {
@@ -333,7 +333,7 @@ export function userEnrolWidget({
     const summary = () => {
         const user = selectedUser();
         if (!user) return p({class: "text-xs text-gray-500"}, "Pick the account to recover. Its name and privileges stay as they are.");
-        const own = (grants() || []).filter((g) => Number(g.userId) === Number(user.id));
+        const own = grantsHeldBy(grants(), user.id);
         return div({class: "flex flex-col gap-2 rounded-md border border-gray-800 bg-gray-950/40 px-3 py-2.5", "data-testid": "enrol-recover-summary"},
             div({class: "flex items-center gap-2"},
                 span({class: "text-sm font-medium text-gray-100"}, displayName(user)),

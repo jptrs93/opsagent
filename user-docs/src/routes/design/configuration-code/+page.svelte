@@ -70,7 +70,7 @@
 
 <h3>Choices</h3>
 
-<p>Some fields hold one of several alternatives: a workload source is a remote image or a Nix image build, an environment variable is a literal, a secret, a config value, an asset, or another deployment's address. A choice can be written in two ways.</p>
+<p>Some fields hold one of several alternatives: a workload source is a remote image or a Nix image build, an environment variable is a literal, a secret, a plain value, an asset, or another deployment's address. A choice can be written in two ways.</p>
 
 <CodeBlock code={choiceExample} language="hcl" />
 

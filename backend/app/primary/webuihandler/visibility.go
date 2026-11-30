@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -19,8 +20,8 @@ func filterVisible[T any](items []T, keep func(T) bool) []T {
 	return out
 }
 
-func (h *Handler) filterValueDirectories(ctx apigen.Context, items []*apigen.ValueDirectory) []*apigen.ValueDirectory {
-	return filterVisible(items, func(d *apigen.ValueDirectory) bool {
+func (h *Handler) filterVaultDirectories(ctx apigen.Context, items []*apigen.VaultDirectory) []*apigen.VaultDirectory {
+	return filterVisible(items, func(d *apigen.VaultDirectory) bool {
 		return h.canAccessAny(ctx, vView, eValues, d.SpaceID, 0)
 	})
 }
@@ -60,16 +61,16 @@ type entityKey struct {
 // of entities it has forwarded, so a delete reaches the browser exactly when
 // the browser holds the entity.
 type streamVisibility struct {
-	h                        *Handler
-	ctx                      apigen.Context
-	deployments              map[uint64]uint64
-	instances                map[uint64]uint64
-	nodeAccess               *nodeAccessView
-	secrets, configs, assets map[uint64]uint64
-	policies                 map[uint64]*apigen.NetworkPolicy
-	policyVisibility         map[uint64]bool
-	grants                   map[uint64]uint64
-	sent                     map[entityKey]bool
+	h                            *Handler
+	ctx                          apigen.Context
+	deployments                  map[uint64]uint64
+	instances                    map[uint64]uint64
+	nodeAccess                   *nodeAccessView
+	secrets, plainValues, assets map[uint64]uint64
+	policies                     map[uint64]*apigen.NetworkPolicy
+	policyVisibility             map[uint64]bool
+	grants                       map[uint64]bool
+	sent                         map[entityKey]bool
 }
 
 func newStreamVisibility(h *Handler, ctx apigen.Context) *streamVisibility {
@@ -83,11 +84,11 @@ func (v *streamVisibility) reset() {
 	v.instances = map[uint64]uint64{}
 	v.nodeAccess = nil
 	v.secrets = map[uint64]uint64{}
-	v.configs = map[uint64]uint64{}
+	v.plainValues = map[uint64]uint64{}
 	v.assets = map[uint64]uint64{}
 	v.policies = map[uint64]*apigen.NetworkPolicy{}
 	v.policyVisibility = map[uint64]bool{}
-	v.grants = map[uint64]uint64{}
+	v.grants = map[uint64]bool{}
 	v.sent = map[entityKey]bool{}
 }
 
@@ -126,7 +127,7 @@ func (v *streamVisibility) nodeVisible(id uint64) bool {
 func (v *streamVisibility) instanceVisible(id uint64) bool {
 	deployment, ok := v.instances[id]
 	if !ok {
-		event, err := v.h.Queries.GetScheduledInstance(context.Background(), id)
+		event, err := v.h.Queries.GetInstance(context.Background(), id)
 		if err != nil {
 			return false
 		}
@@ -146,17 +147,19 @@ func (v *streamVisibility) needsReset(u *state.WriteUpdate) bool {
 		e := m.Entity()
 		id := m.EntityID()
 		switch m.Type() {
-		case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE, apigen.CoreEntityType_CORE_ENTITY_SPACE,
+		case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, apigen.CoreEntityType_CORE_ENTITY_SPACE,
 			apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY:
 			return true
 		case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT:
+			selected, seen := v.grants[id]
 			if e != nil && e.Value.AuthzGrant != nil {
-				if e.Value.AuthzGrant.UserID == v.userID() {
+				created := m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_CREATE
+				if authz.GrantSelects(e.Value.AuthzGrant, v.userID()) || selected || (!seen && !created) {
 					return true
 				}
 				continue
 			}
-			if user, ok := v.grants[id]; !ok || user == v.userID() {
+			if !seen || selected {
 				return true
 			}
 		case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
@@ -177,9 +180,9 @@ func (v *streamVisibility) needsReset(u *state.WriteUpdate) bool {
 					return true
 				}
 			}
-		case apigen.CoreEntityType_CORE_ENTITY_CONFIG:
-			if e != nil && e.Value.Config != nil {
-				if old, ok := v.configs[id]; ok && old != e.Value.Config.SpaceID {
+		case apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:
+			if e != nil && e.Value.PlainValue != nil {
+				if old, ok := v.plainValues[id]; ok && old != e.Value.PlainValue.SpaceID {
 					return true
 				}
 			}
@@ -213,17 +216,17 @@ func (v *streamVisibility) observe(t apigen.CoreEntityType, id uint64, e *apigen
 		if e.Value.Deployment != nil {
 			v.deployments[id] = e.Value.Deployment.SpaceID
 		}
-	case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:
-		if e.Value.ScheduledInstance != nil {
-			v.instances[id] = e.Value.ScheduledInstance.Deployment.DeploymentID
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
+		if e.Value.Instance != nil {
+			v.instances[id] = e.Value.Instance.Deployment.DeploymentID
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET:
 		if e.Value.Secret != nil {
 			v.secrets[id] = e.Value.Secret.SpaceID
 		}
-	case apigen.CoreEntityType_CORE_ENTITY_CONFIG:
-		if e.Value.Config != nil {
-			v.configs[id] = e.Value.Config.SpaceID
+	case apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:
+		if e.Value.PlainValue != nil {
+			v.plainValues[id] = e.Value.PlainValue.SpaceID
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET:
 		if e.Value.Asset != nil {
@@ -236,7 +239,7 @@ func (v *streamVisibility) observe(t apigen.CoreEntityType, id uint64, e *apigen
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT:
 		if e.Value.AuthzGrant != nil {
-			v.grants[id] = e.Value.AuthzGrant.UserID
+			v.grants[id] = authz.GrantSelects(e.Value.AuthzGrant, v.userID())
 		}
 	}
 }
@@ -267,14 +270,14 @@ func (v *streamVisibility) entityVisible(t apigen.CoreEntityType, id uint64, e *
 	switch t {
 	case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
 		return p.Deployment != nil && h.canAccess(ctx, vView, eDeployment, p.Deployment.SpaceID, id)
-	case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:
-		return p.ScheduledInstance != nil && v.deploymentVisible(p.ScheduledInstance.Deployment.DeploymentID)
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
+		return p.Instance != nil && v.deploymentVisible(p.Instance.Deployment.DeploymentID)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE:
 		return p.Node != nil && v.nodeVisible(id)
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET:
 		return p.Secret != nil && h.canAccess(ctx, vView, eSecret, p.Secret.SpaceID, id)
-	case apigen.CoreEntityType_CORE_ENTITY_CONFIG:
-		return p.Config != nil && h.canAccess(ctx, vView, eConfig, p.Config.SpaceID, id)
+	case apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:
+		return p.PlainValue != nil && h.canAccess(ctx, vView, ePlainValue, p.PlainValue.SpaceID, id)
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET:
 		return p.Asset != nil && h.canAccess(ctx, vView, eAsset, p.Asset.SpaceID, id)
 	case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
@@ -283,23 +286,21 @@ func (v *streamVisibility) entityVisible(t apigen.CoreEntityType, id uint64, e *
 		return h.spaceVisible(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_USER:
 		return id == v.userID() || h.canAccess(ctx, vView, eUser, 0, id)
-	case apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY:
-		return p.ValueDirectory != nil && h.canAccessAny(ctx, vView, eValues, p.ValueDirectory.SpaceID, 0)
+	case apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY:
+		return p.VaultDirectory != nil && h.canAccessAny(ctx, vView, eValues, p.VaultDirectory.SpaceID, 0)
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY:
 		return p.AssetDirectory != nil && h.canAccess(ctx, vView, eAsset, p.AssetDirectory.SpaceID, 0)
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE:
 		return true
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT:
-		return p.AuthzGrant != nil && (p.AuthzGrant.UserID == v.userID() || h.canAccess(ctx, vView, eAccess, 0, 0))
-	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE:
-		return h.canAccess(ctx, vView, eAccess, 0, 0)
+		return p.AuthzGrant != nil && (authz.GrantSelects(p.AuthzGrant, v.userID()) || h.canAccess(ctx, vView, eAccess, 0, 0))
 	case apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY:
 		return h.canAccess(ctx, vView, eDomain, 0, id)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY:
 		return h.canAccess(ctx, vView, eAccess, 0, id)
 	case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG, apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET:
 		return h.canAccess(ctx, vView, eCluster, 0, 0)
-	case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS:
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 		return v.instanceVisible(id)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
 		return v.nodeVisible(id)

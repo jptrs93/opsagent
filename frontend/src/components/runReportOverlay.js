@@ -58,7 +58,7 @@ export function runReportOverlay(target, onClose) {
 
     const instances = () => {
         const d = deployment();
-        return (d?.scheduledInstances || [])
+        return (d?.instances || [])
             .filter((s) => Number(s.config?.meta?.specVersion || 0) === version && (s.instance?.id || 0) > 0)
             .map((s) => ({
                 id: s.instance.id,
@@ -74,7 +74,7 @@ export function runReportOverlay(target, onClose) {
         report.val = null;
         error.val = '';
         try {
-            const resp = await capi.postV1DeploymentsRunReport({scheduledInstanceId: sel.instanceId, run: sel.run});
+            const resp = await capi.postV1DeploymentsRunReport({instanceId: sel.instanceId, run: sel.run});
             if (seq === loadSeq) report.val = resp;
         } catch (e) {
             if (seq === loadSeq) error.val = e.message || 'Request failed';

@@ -20,7 +20,7 @@ export const groups: Group[] = [
     { slug: 'guides/connect-two-deployments', title: 'Connect two deployments', sections: [
       ['reference', 'Reference the address'], ['dns', 'When a name is needed'], ['spaces', 'Across spaces'],
     ] },
-    { slug: 'guides/manage-secrets-and-config', title: 'Manage secrets and config', sections: [
+    { slug: 'guides/manage-secrets-and-config', title: 'Manage secrets and plain values', sections: [
       ['create', 'Create a value'], ['reference', 'Use it in a deployment'], ['rotate', 'Change a value'], ['locked', 'If the store is locked'],
     ] },
     { slug: 'guides/deploy-from-nix-flake', title: 'Deploy from a Nix flake', sections: [
@@ -60,7 +60,7 @@ export const groups: Group[] = [
     { slug: 'reference/network-policy', title: 'Network policy', sections: [] },
     { slug: 'reference/domain-policy', title: 'Domain policy', sections: [] },
     { slug: 'reference/secret', title: 'Secret', sections: [] },
-    { slug: 'reference/config-value', title: 'Config value', sections: [] },
+    { slug: 'reference/config-value', title: 'Plain value', sections: [] },
     { slug: 'reference/asset', title: 'Asset', sections: [] },
     { slug: 'reference/node', title: 'Node', sections: [] },
     { slug: 'reference/node-access-policy', title: 'Node access policy', sections: [] },

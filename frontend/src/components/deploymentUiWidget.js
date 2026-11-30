@@ -30,7 +30,7 @@ export function deploymentUiWidget(args) {
         nodesLoaded,
         assets,
         secretRefs,
-        configRefs,
+        plainValueRefs,
         deployments,
         loadAsset,
         createAsset,
@@ -61,7 +61,7 @@ export function deploymentUiWidget(args) {
         envVarsPane(form, {
             assets,
             secretRefs,
-            configRefs,
+            plainValueRefs,
             deployments,
             spaces,
             deploymentId: mode === 'update' ? deploymentRow?.id : null,
