@@ -1298,6 +1298,11 @@ The figures below are estimates.
   entry `(path, removed)` in the dirty set. See [Deltas](#deltas).
 - Does `assigned` carry the pinned deployment version in full, or a reference
   that the node fetches once?
+- Does the assignment leaf carry the write metadata of the instance and of
+  the pinned deployment version? Raised by the user on 2026-11-30, so that a
+  node can check the author's signature. A field for each is proposed in
+  [entity-state-trees.md](entity-state-trees.md#write-metadata-in-the-assignment).
+  Not built: the leaf holds a `DeploymentRecord` with `EntityMeta` today.
 - Is `live` one list for a node or one element for each deployment?
 - Does a stopped deployment keep a stopped instance on its node, with its
   route, so that the instance retains the volume and the `live` leaf goes?

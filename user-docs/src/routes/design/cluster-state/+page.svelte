@@ -8,6 +8,7 @@
         events: []type WriteEvent {
             time: i64
             author: i64
+            author_time: i64
             mutations: []type Mutation {
                 entity_type: u32
                 change: type Create {
@@ -15,11 +16,11 @@
                     payload: bytes
                 } | type Update {
                     entity_id: u64
-                    replaces: ?u64
+                    version: ?u32
                     payload: bytes
                 } | type Delete {
                     entity_id: u64
-                    replaces: ?u64
+                    version: ?u32
                 } | type Append {
                     payload: bytes
                 } | type Clone {

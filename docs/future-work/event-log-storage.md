@@ -21,7 +21,9 @@ Nothing in this note is implemented. No decision has been made to build it.
 The note records a discussion held on 2026-11-26 and 2026-11-27. Most of it is
 discussion and not an accepted plan. The end state of the state store was
 added on 2026-11-28. The block number, the sequence of each stream and the
-stream blocks were added on 2026-11-29. It was written when the writer nodes
+stream blocks were added on 2026-11-29. The version in place of `replaces`,
+the author's signed time and the canonical encoding of what the author signs
+were added on 2026-11-30. It was written when the writer nodes
 were to run Raft, and was revised on 2026-11-27 for a leader and a standby
 (see
 [Shard and elector](primary-replication-and-acceptance-rule.md#shard-and-elector)).
@@ -41,7 +43,9 @@ were to run Raft, and was revised on 2026-11-27 for a leader and a standby
 | A tenant block is complete inside an outer block, which is a header that lists the tenant blocks and then the blocks | [Blocks and tenants](#blocks-and-tenants) | Agreed 2026-11-29 |
 | A tenant block holds its seal: the leader's statement of the position of every stream, and the signature | [Model](#model) | Proposed 2026-11-29 |
 | The id of a tenant is the hash of its first control entry. It is in the outer header to place a block, and it is under the signature without being a field of the block | [Tenant identity](#tenant-identity) | Proposed 2026-11-29 |
-| An event holds no `request_id`. An update or a delete names the write it replaces, inside what the author signs, and each request is safe to repeat by its own rule | [Idempotency](#idempotency) | Agreed 2026-11-29. `replaces` as the form is proposed |
+| An event holds no `request_id`. An update or a delete states the version it makes, inside what the author signs, and each request is safe to repeat by its own rule | [Idempotency](#idempotency) | Agreed 2026-11-29. The version in place of `replaces` agreed 2026-11-30 |
+| The author states the time of a write and signs it. Two creates of one body are then different writes | [Idempotency](#idempotency) | Agreed 2026-11-30. The window in which a create is accepted, and the set kept for it, are proposed |
+| The author's signature is over the version, the author's time and the canonical encoding of the entity, under prune rules that are part of the protocol | [What the author signs](#what-the-author-signs) | Agreed 2026-11-30 |
 | `Block` is the name in code for a tenant block, and a mutation function is passed the block being prepared | [The block a mutation function writes to](#the-block-a-mutation-function-writes-to) | Direction from the user 2026-11-29 |
 | One writer for every stream, with the streams prepared in one thread | [Streams and writes](#streams-and-writes) | Agreed 2026-11-29 |
 | The marker, the compaction boundary, and the position of the standby refer to a tenant and a number | [Blocks and tenants](#blocks-and-tenants) | Agreed in outline; the details are proposals |
@@ -84,16 +88,18 @@ type StreamBlock             // the unit of a stream's chain
   events: []WriteEvent       // each takes the next write_seq of the stream
 
 type WriteEvent              // the mutations of one author to one stream
-  time:       u64
-  actor:      u64
-  mutations:  []Mutation     // all of one stream
+  time:        u64           // the leader's clock
+  actor:       u64
+  author_time: u64           // the author's clock at the write
+  mutations:   []Mutation    // all of one stream
 
 Mutation =
   Create { entity_type: u32, entity_id: u64, payload: bytes, author_sig?: bytes }
-  Update { entity_type: u32, entity_id: u64, replaces?: u64, payload: bytes, author_sig?: bytes }
-  Delete { entity_type: u32, entity_id: u64, replaces?: u64, author_sig?: bytes }
-  // replaces: the write_seq of the write it replaces; required in core
+  Update { entity_type: u32, entity_id: u64, version?: u32, payload: bytes, author_sig?: bytes }
+  Delete { entity_type: u32, entity_id: u64, version?: u32, author_sig?: bytes }
+  // version: the version the write makes; a create makes version 1; required in core
   Append { entity_type: u32, payload: bytes }
+  Clone  { entity_type: u32, entity_id: u64, source_id: u64, payload: bytes, author_sig?: bytes }
 
 type BlockSeal               // the leader's statement of where the tenant is after the block
   core:      CoreHead        // (write_seq, hash, state_root, node_state_root)
@@ -131,10 +137,12 @@ type ControlEntry            // the control stream; never written by the leader
   operation.
 - `Append` is a row that is only added, such as a status history row. It has
   no entity id to update.
-- An event holds no request id. `replaces` is the `write_seq` of the write an
-  update or a delete replaces, and a repeat is refused because that write is
-  no longer the current one (see
-  [Idempotency](#idempotency)).
+- An event holds no request id. An update or a delete states the version it
+  makes, and a repeat is refused because the entity is no longer at the
+  version before (see [Idempotency](#idempotency)).
+- `author_time` is the author's clock at the write. Where the author's time
+  and the version sit in the block is chosen here and not confirmed: the time
+  on the event, which has one author, and the version on the mutation.
 - The signatures are described in
   [Proof](primary-replication-and-acceptance-rule.md#proof).
 - The leader signs each tenant block separately, with one signature in its
@@ -161,9 +169,10 @@ type ControlEntry            // the control stream; never written by the leader
 - An earlier form stored the signature beside the block as a `BlockSignature`.
   A seal inside the block signs the rest of the block, so it is not inside
   what it signs.
-- The author's signature is a field of the mutation. It covers the change:
-  the entity document the author wrote and `replaces`. For a delete it covers
-  the entity and `replaces`.
+- The author's signature is a field of the mutation. It covers the version,
+  the author's time and the canonical encoding of the entity. For a delete it
+  covers the version, the author's time and the entity id (see
+  [What the author signs](#what-the-author-signs)).
 
 ### Tenant identity
 
@@ -302,7 +311,7 @@ replaced, because the state of a tenant moves in tenant blocks.
 | The `expected_seq` token of a write | A number of the block that last wrote the entity. A writer can only have read state at a block boundary |
 | The stamp of a frame, `node_changed_seq`, the barrier | The block number. One frame is sent for a block and not for each write |
 | A reference to one write | The stream and the `write_seq` |
-| A retry | The write names the write it replaces, by `write_seq` (see [Idempotency](#idempotency)) |
+| A retry | The write states the version it makes (see [Idempotency](#idempotency)) |
 
 - The order of the writes of a stream within a block still matters. A write
   is validated against the writes before it, and the list of a stream block
@@ -494,7 +503,7 @@ The conditions:
 | Condition | Statement | Today |
 |---|---|---|
 | The state root covers everything the fold and the laws read | A block is then a function of the state and the block. No law may read history | The id counters (`entity_ids`) are state and are in no tree. An id of a deleted entity is otherwise given again |
-| Nothing a later write depends on is only in the log | What stops the replay of a write must be state or must expire | An update or a delete names the write it replaces, and that write is state. The rule for a signed create is open (see [Idempotency](#idempotency)) |
+| Nothing a later write depends on is only in the log | What stops the replay of a write must be state or must expire | An update or a delete states the version it makes, and the version of an entity is state. A create expires: it is accepted inside a window of time, and the creates of the window are state until they leave it. The window is proposed (see [Idempotency](#idempotency)) |
 | The control stream is never pruned | The id of the tenant is the hash of its first entry | Agreed already |
 | The control entry binds the state the node starts from | `fork_head` names the hash of each stream, which is over the log. It does not bind a state root. A leader that signed two seals with one log and two states is not caught | Open. A candidate is that the entry names the hash of the seal |
 | The snapshot is whole | Every leaf, with history that is behind a handle | Open: a node could start with hashes alone for history |
@@ -542,38 +551,70 @@ it a digest that does not compress. At 100 writes a second that is over
 ### Idempotency
 
 Agreed on 2026-11-29: `WriteEvent` holds no `request_id`, and each request is
-safe to repeat by its own rule. The form of the rule in the block, the
-`replaces` field, is proposed and not confirmed.
+safe to repeat by its own rule.
 
-Revised on 2026-11-30: a version of the entity, stated and signed by the
-author, takes the place of `replaces`. Version 1 is the create, and version n
-is accepted only when the current version is n - 1 (see
+Agreed on 2026-11-30: the rule of an update or a delete is a version of the
+entity, stated and signed by the author. It takes the place of `replaces`,
+the `write_seq` of the replaced write, which was the form of 2026-11-29 (see
 [The write facts of an entity](entity-state-trees.md#the-write-facts-of-an-entity)).
-The rules below still read `replaces` and are not yet rewritten.
+The author also states the time of the write and signs it.
 
-| Rule | Statement |
-|---|---|
-| An update or a delete names the write it replaces | `replaces` is the `write_seq` of the write that produced the entity the author saw. The write is refused when that is no longer the current write of the entity |
-| It is required | In core, for every author, the primary included. The `expected_seq` of today is optional, and 0 skips the check |
-| It is inside what the author signs | The signature covers `replaces` with the entity document. A signed update or delete cannot be applied twice or applied later |
-| A create is unique by a name | A deployment, a user, a value, an asset, a directory, a policy, a grant template. A repeat is refused |
-| A request that sets a state needs nothing | A rename, a move, a revoke, a status report, the chunk sync |
+| Rule | Statement | Standing |
+|---|---|---|
+| An update or a delete states the version it makes | Version 1 is the create. A write of version n is accepted only when the entity is at version n - 1 | Agreed |
+| It is required | In core, for every author, the primary included. The `expected_seq` of today is optional, and 0 skips the check | Agreed |
+| It is inside what the author signs | The signature covers the version with the entity. A signed update or delete cannot be applied twice or applied later | Agreed |
+| The author states the time of the write | `authorship.time`, on every write, inside the signature. Two creates of one body, minutes apart, are different writes | Agreed |
+| A create is accepted inside a window of time | Its author time is within a window of the leader's clock. The leader keeps the hash of each accepted create until it leaves the window, and refuses a create whose hash it holds | Proposed. Not confirmed |
+| A create is unique by a name | A deployment, a user, a value, an asset, a directory, a policy, a grant template. A repeat is refused while the first object exists | In force today |
+| A request that sets a state needs nothing | A rename, a move, a revoke, a status report, the chunk sync | Agreed |
 
-- `replaces` is one of the write facts of an entity. It is in the
-  `authorship` of `WriteMetadata` in a state tree, so that a holder of the
-  leaf checks the author's signature without the log (see
+- The version and the author's time are write facts of an entity. They are in
+  the `authorship` of `WriteMetadata` in a state tree, so that a holder of
+  the leaf checks the author's signature without the log (see
   [The write facts of an entity](entity-state-trees.md#the-write-facts-of-an-entity)).
-- Each entity then names the write before it. The writes of an entity are a
-  chain.
-- A version number inside every entity was the other form: an update is valid
-  when it states the current version plus one, and the signature covers the
-  entity alone. It adds a field to every entity type. It is not chosen and
-  not ruled out.
-- The node-reported and session streams do not need `replaces`. A status is a
-  report of current state and carries the node's own clock.
+- The version is in the write metadata. It is not a field of each entity
+  type.
+- `acceptance.time - authorship.time` is the lag of a write: the time from
+  the author's statement to the leader's acceptance. It is a statistic and no
+  rule reads it, apart from the window of a create.
+- The node-reported and session streams need no version. A status is a report
+  of current state and carries the node's own clock.
 - A caller that lost the reply reads the entity. The write facts tell it
   whether its write is the one in force: the author, and the signature once
   mutations are signed. No reply is stored.
+
+#### The replay of a create
+
+A create has no earlier version to follow, so the version does not refuse its
+replay. The name rule refuses a repeat while the first object exists. It does
+not refuse one after a delete: a create, a delete and a create of the same
+body is a valid history, and a replay of the first signed create looks the
+same as the second create. The candidates were explored on 2026-11-30.
+
+| Candidate | Result |
+|---|---|
+| The signature as the key of a create | With the version alone under the signature, two creates of one body have the same signed input, and under a deterministic scheme the same signature. A set of every signature seen is the stored request id |
+| An id the author takes before it signs | A create is then version 1 of a known entity, and a used id is refused. The id must stay refused after a delete, by a high-water mark for each type or by a tombstone. Set aside: the user did not want ids authorised ahead of the write |
+| A `create_id` on a create alone | It makes two creates differ. To refuse a replay it must be remembered. Held on the entity it is forgotten at the delete. Held for ever it is the stored request id. It needs an expiry beside it and adds nothing to the time |
+| The author's time, signed | Chosen as the value that differs. With a window it also bounds what is remembered. The hash of the signed create is the key, so no further id is needed |
+
+The window, proposed and not confirmed:
+
+- A create is accepted only when its author time is within a window of the
+  leader's clock. After the window a replay is refused by the time alone.
+- Inside the window the leader holds the hash of each accepted create and
+  refuses one it holds. Two creates by one author with one body and one time
+  are one create.
+- The set is bounded by the window. It is part of the state a start from a
+  snapshot is checked against.
+- A client whose clock is outside the window has its creates refused. A
+  client can take the time of the server from its last reply.
+- The check leans on the leader's clock. A leader that holds its clock still
+  keeps the window open. That is one of the freshness limits (see
+  [Freshness](user-signed-mutations-and-two-key-secrets.md#freshness)). A rule
+  on ids would not lean on the clock.
+- The length of the window is not chosen.
 
 The trace behind the decision. `request_id` existed in no code. The 80 calls
 of `Commit` under `app/primary` were read on 2026-11-29 for what a repeated
@@ -593,31 +634,65 @@ The changes to requests that follow. None is built.
 
 | Request | Change |
 |---|---|
-| Every update and delete of a core entity | The write it replaces is required |
-| A secret or plain value set, the cluster settings | The same: the set names the version it replaces |
+| Every update and delete of a core entity | The version it makes is required |
+| A secret or plain value set, the cluster settings | The same: the set states the version it makes |
 | A grant | A create equal in content to a live one is refused |
 | The restart of a deployment | Covered by the required token. The request can also name the generation it moves to |
 | The reset of a nix store | To be read, then the same treatment |
 | A session, a link, a recovery code | Left as it is. The reply holds a secret. The reply was lost, so the client needs a new one, and a stored reply would be a stored secret |
 
-What is left open is the replay of a signed create. It has no earlier write
-to name.
+The replay of a signed create has no earlier write to name. Its rule is in
+[The replay of a create](#the-replay-of-a-create).
 
 | Mechanism | Where it is used | Standing here |
 |---|---|---|
-| The write names the version of what it replaces | Kubernetes and etcd (`resourceVersion`, a name as the id), Sui owned objects, Bitcoin outputs | Chosen, as `replaces` |
+| The write names the version of what it replaces | Kubernetes and etcd (`resourceVersion`, a name as the id), Sui owned objects, Bitcoin outputs | Chosen. The form was `replaces` on 2026-11-29 and is the version of the entity since 2026-11-30 |
 | A counter for each identity or session | Ethereum, Stellar and NEAR account nonces; Raft client sessions; the Kafka idempotent producer; TigerBeetle client sessions | Not chosen. A user writes from several tabs and agent sessions at once, each write must take the next number, and a gap blocks the writes behind it |
-| A random id and an expiry, with the ids kept until they expire | Solana (a recent blockhash, about 60 to 90 seconds), Aptos orderless transactions (60 seconds), Cosmos unordered transactions (10 minutes by default), FoundationDB automatic idempotency | The candidate for a signed create. The state is bounded by the window, and it is part of the state a snapshot start is checked against |
+| A random id and an expiry, with the ids kept until they expire | Solana (a recent blockhash, about 60 to 90 seconds), Aptos orderless transactions (60 seconds), Cosmos unordered transactions (10 minutes by default), FoundationDB automatic idempotency | The form proposed for a create, with the author's signed time as the expiry and the hash of the create as the id. The state is bounded by the window, and it is part of the state a snapshot start is checked against |
 | A random key and the stored reply | Stripe-style APIs, the IETF `Idempotency-Key` draft | What `request_id` was. Removed |
 
-- The other candidate for a signed create is an id chosen by the client, with
-  a rule that an id is never used twice.
+- The other candidate for a signed create was an id chosen by the client,
+  with a rule that an id is never used twice. It was set aside on 2026-11-30.
 - The chains that began with a counter for each account have added a form
   without order: Aptos and the Cosmos SDK in 2025. Solana had none from the
   start.
 - The statements about other systems are from a web search on 2026-11-29 for
   Aptos, Cosmos, Solana, FoundationDB and the IETF draft, and from memory for
   the rest.
+
+### What the author signs
+
+Agreed on 2026-11-30.
+
+| Point | Statement |
+|---|---|
+| The signed input | The version, the author's time and the canonical encoding of the entity |
+| The encoding | One canonical encoding on every side: the client that signs, the leader, and a node that checks. It is part of the protocol |
+| Prune rules | A few rules name what the server sets, and that is left out of the signed input. The rules are part of the protocol |
+| The id | Left out at version 1. The leader assigns the id of a create. From version 2 the author knows the id and it is inside the signed input |
+| `volume_id` | Inside the signed input. A create leaves it absent, and the author of a clone states it (see [space-move-as-clone.md](space-move-as-clone.md#who-writes-the-payload)) |
+
+- A checker builds the signed input from the entity it holds: it applies the
+  prune rules and encodes. The logged bytes are not the signed bytes, and a
+  leaf of a tree can hold an entity as a typed value.
+- The leader can write a field the author did not send, where a prune rule
+  names it. The id of a create is the one case known. The user expects there
+  may be others for data the server adds, which only the leader's signature
+  then covers.
+- This replaces the position of 2026-11-23, that the stored bytes are the
+  signed bytes and are never encoded again. That position rested on protobuf
+  encoding not being canonical.
+
+What it costs, not worked through:
+
+- The encoding is fixed by the protocol: the order of fields, what is left
+  out when it is a default, and what happens to a field a build does not
+  know. A checker on an older release that drops an unknown field fails the
+  check, so unknown fields are kept or the encoding is named by the protocol
+  version.
+- A change of the encoder or of a prune rule is a change of the protocol.
+- Proposed here: the rules stay few and general, such as the id at version 1.
+  A list of server-set fields for each type is avoided.
 
 ## Storage
 
@@ -730,7 +805,8 @@ tenant and stream.
 
 - The compacted format is free to regroup, index, and compress. It must
   reproduce the stream blocks of each chain exactly, with their boundaries.
-  The signed bytes of a payload are never re-encoded.
+  The author's signature does not depend on the stored bytes (see
+  [What the author signs](#what-the-author-signs)).
 - Compaction is deterministic. The boundary of a file is a function of the
   stream blocks of its tenant alone, such as a count of `write_seq` or a total
   of bytes. Time and the write block a tenant block arrived in have no part
@@ -1127,8 +1203,11 @@ and a request number that makes a retried request apply once.
   structures and the time are open (see [State store](#state-store)).
 - What abandons a block before the append, and is the projection tree then
   rebuilt or does the process stop?
-- How does the author's signature name the key that made it, and what
-  prevents the replay of a signed create (see [Idempotency](#idempotency))?
+- How does the author's signature name the key that made it?
+- Is the window for a create confirmed, and how long is it (see
+  [The replay of a create](#the-replay-of-a-create))?
+- Which fields does the server set, beyond the id of a create, and is a prune
+  rule needed for each (see [What the author signs](#what-the-author-signs))?
 - Where does a signature on a request, as opposed to an entity, go?
 - Is the `Block` passed to a mutation function beside `q`, or does `q` hold
   it (see

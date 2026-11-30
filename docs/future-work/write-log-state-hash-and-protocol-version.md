@@ -218,7 +218,12 @@ The committed state holds the base state only.
 - It is a map from an entity key to the hash of the latest logged payload
   bytes and its sequence.
 - The leaves are hashes of stored bytes. The bytes are never re-encoded, so a
-  payload schema can change without changing the definition.
+  payload schema can change without changing the definition. Since
+  2026-11-30 the author's signature is over a canonical encoding and no
+  longer over the stored bytes (see
+  [What the author signs](event-log-storage.md#what-the-author-signs)), which
+  makes the encoding part of the protocol. Whether a leaf hash then follows
+  the canonical encoding is not decided.
 - Derived facts stay out: `EntityMeta`, the node projection, and the network
   map. Committing them would fix their render logic into the hash.
 - The node projection has a root of its own, signed beside the chain heads
@@ -325,7 +330,7 @@ The protocol version is an entity in the write log. It names the rules that
 interpret the events after it. One number covers the whole fold:
 
 - Retention.
-- Derived counters, such as `spec_version` from `DeploymentSpecsEqual`.
+- Derived counters, such as the `value_version` of a secret.
 - Delete cascades.
 - The definition and encoding of the state hash.
 

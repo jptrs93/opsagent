@@ -22,7 +22,11 @@ and the grant model from 2026-11-30.
 | A definition states the structure: the nesting and where a leaf is. How a path is resolved, what is hashed and what is sent are not part of it | [How a tree is written](#how-a-tree-is-written) | The `leaf` keyword was asked for by the user. On 2026-11-30 the user removed a `tree` keyword, asked for lists and no maps, and asked that `[key]` gain no meaning in a tree |
 | Every entity belongs to one space for life. A space move deletes the object and clones it into the new space from version 1 | [An entity belongs to one space for life](#an-entity-belongs-to-one-space-for-life) | Agreed 2026-11-30. The clone does not record its origin in state. The plan is in [space-move-as-clone.md](space-move-as-clone.md) |
 | The author and the write of an entity are special data that belong to the entity and are under its hash | [The write facts of an entity](#the-write-facts-of-an-entity) | Preferred by the user. On 2026-11-30 the user chose a wrapper type for every entity, written in the data model files |
-| The author's signature is over the entity without the write facts | [What the leader's signature covers](#what-the-leaders-signature-covers) | Agreed |
+| The author's signature is over the version, the author's time and the canonical encoding of the entity. The leader's facts are outside it | [What the author signs](event-log-storage.md#what-the-author-signs) | Agreed. The leader's facts on 2026-11-28, the version, the author's time and the canonical encoding on 2026-11-30 |
+| The author states the time of a write. It is in `authorship`, and `acceptance.time - authorship.time` is the lag of the write | [The write facts of an entity](#the-write-facts-of-an-entity) | Agreed 2026-11-30 |
+| `EntityMeta` is retired, and the implementation follows the data model | [Entity meta](#entity-meta) | Stated by the user 2026-11-30. Not built |
+| `spec_version` is removed | [The spec version](#the-spec-version) | Decided by the user 2026-11-30 |
+| The assignment leaf of the node projection tree carries the write metadata of the entities it embeds, as sibling fields | [The pair and the node projection tree](#the-pair-and-the-node-projection-tree) | Raised by the user 2026-11-30. A field for each embedded entity is proposed. Not built |
 | A deployment version is retained while it is current or a retained instance pins it | [Retained versions and history](#retained-versions-and-history) | Agreed. It is the rule in force today |
 | A deployment is an element with its id, a `live_versions` leaf of version numbers, and a leaf for each version | [Retained versions and history](#retained-versions-and-history) | Shape given by the user on 2026-11-30. It replaces the two leaves `live` and `history` of 2026-11-29 |
 | The version of an entity is in its write metadata, counts its writes, and takes the place of `replaces` | [The write facts of an entity](#the-write-facts-of-an-entity) | Agreed 2026-11-30. A delete as the next version is proposed |
@@ -340,11 +344,44 @@ fact.
 | `updated_time`, `updated_seq`, `updated_actor` | The write that produced the entity | Shown in lists and pages. `updated_seq` is the token a write names as `expected_seq` | See [The write facts of an entity](#the-write-facts-of-an-entity) |
 | `created_time` | The first write | Shown | For a versioned entity, the write facts of version 1. For the others it is read from history, or kept as a second write fact. Not decided |
 | `version` | A count | Counts the writes of a deployment | `metadata.authorship.version` of every entity (see [The write facts of an entity](#the-write-facts-of-an-entity)) |
-| `spec_version` | A count | Counts the spec changes of a deployment. The preparer status names it | A count over every version, which a holder of the retained versions cannot compute. Candidates: the hash of the spec, or a field of the entity |
-| `value_version` | A count | Counts the value changes of a secret, plain value or asset apart from renames | As `spec_version`. An asset already holds its `sha256` |
+| `spec_version` | A count | Counted the spec changes of a deployment. The preparer status named it | Removed (see [The spec version](#the-spec-version)) |
+| `value_version` | A count | Counts the value changes of a secret, plain value or asset apart from renames | A count over every version, which a holder of the retained versions cannot compute. Candidates: the hash of the value, or a field of the entity. An asset already holds its `sha256` |
 | `deleted` | A flag | Marks a retained version of a deleted deployment | Open. See [A deleted deployment with pinned versions](#a-deleted-deployment-with-pinned-versions) |
 
 The counts and the flag are not carried.
+
+Stated by the user on 2026-11-30: `EntityMeta` is retired, and the
+implementation is aligned with the data model. The write metadata of an
+entity takes its place.
+
+### The spec version
+
+`spec_version` advanced when the spec of a deployment changed, and `version`
+advances on every write. The user suspected on 2026-11-30 that it was
+redundant now that a space move is a clone. The code was read on that day.
+
+- The scheduler replaces an instance whenever the version it pins differs
+  from the current one. Every version is a new instance and a new container,
+  whatever changed. `spec_version` avoided no restart.
+- `version` moved without `spec_version` on a stop, a start and a forced
+  restart. Each of the three intends a change of container. Placement nodes
+  are fixed and a space no longer changes, so no other case exists.
+- An instance pins one version for its life, so the spec version of an
+  instance never changed. A status belongs to one instance.
+
+| Use | Without it |
+|---|---|
+| A label on the preparer and runner status | None. The status belongs to an instance, and the instance names its version |
+| "Is prepare done for this config" in the worker | The status of the instance is present |
+| Reuse of an issued certificate across a stop, a start and a restart | A key over what the certificate is issued from. This was the one saving |
+| The wording of history and the run report | A comparison of the spec of a version with the one before |
+| The request for prepare output | The version |
+
+Decided by the user on 2026-11-30: `spec_version` is removed, in the release
+that makes a space fixed. An adoption of a running container by a new
+version, when the inputs of the container are the same, was raised by the
+user as the way to save a restart and judged not worth its complexity. No
+case would use it today.
 
 ### The write facts of an entity
 
@@ -369,21 +406,25 @@ event, and they are under the hash of the entity. Two forms were raised.
 The recommendation is the wrapper as the shape of the bytes and of the hash,
 with the special field as the way the data model language reads it.
 
-- Two parties state different things. The author states the fields and the
-  version. The leader states the number and the time. The
-  author cannot sign what the leader assigns, so the author's signature
+- Two parties state different things. The author states the fields, the
+  version and its own time. The leader states the numbers and its own time.
+  The author cannot sign what the leader assigns, so the author's signature
   covers the entity without the leader's facts in either form.
 - A signature cannot be inside what it signs. The author's signature is a
   write fact too, and it travels with the entity to a node that checks it.
-- The logged payload is never encoded again (see
-  [What is signed](user-signed-mutations-and-two-key-secrets.md#what-is-signed)).
-  The wrapper holds those bytes whole. A field placed inside them changes
-  them.
+- The wrapper holds the entity as it is, with the write facts beside it and
+  not among its fields. Until 2026-11-30 the rule was that the logged payload
+  is never encoded again and the wrapper holds those bytes whole. The
+  author's signature is now checked against the canonical encoding of the
+  entity under the prune rules of the protocol, so the bytes need not be kept
+  whole (see
+  [What the author signs](event-log-storage.md#what-the-author-signs)).
 - An entity in a leaf of a state tree is already the wrapper: the entity and
   the write facts. No type is added for each entity.
 - An entity embedded in another leaf, such as the deployment in an assignment
   of the node projection tree, is embedded with or without its write facts by
-  choice.
+  choice. The assignment carries them (see
+  [The pair and the node projection tree](#the-pair-and-the-node-projection-tree)).
 - In the data model language every `root` type has the write facts as an
   implicit member, so a law or a query reads `entity._written.author`. It is
   not declared on each type.
@@ -406,10 +447,11 @@ Proposed content, which is the header of the event that wrote the leaf:
 |---|---|---|
 | `block_seq` | The tenant block | The block that wrote the entity (see [Numbers](event-log-storage.md#numbers)). It places the entity in the order of the tenant's state |
 | `write_seq` | The stream block | The number of the write in the entity's stream. It names the write, and it is the write token |
-| `time` | The write | Kept in the leaf, because a pruned stream no longer holds the write |
+| `acceptance.time` | The write | The leader's clock. Kept in the leaf, because a pruned stream no longer holds the write |
+| `authorship.time` | The write event | The author's clock at the write, inside the author's signature. Agreed 2026-11-30. `acceptance.time - authorship.time` is the lag of the write |
 | `author` | The write event | An event has one author. A reaction of the primary, such as the scheduler, is an event of its own, authored by the primary (see [Streams and writes](event-log-storage.md#streams-and-writes)) |
 | `version` | The mutation | Counts the writes of the entity. Version 1 is the create. The author states it and signs it with the entity. The leader accepts version n only when the current version is n - 1. Agreed 2026-11-30 |
-| The author's signature | The mutation | When signed mutations exist. It covers the entity and `version` |
+| The author's signature | The mutation | When signed mutations exist. It covers `version`, `authorship.time` and the canonical encoding of the entity, with the id left out at version 1 |
 
 `version` takes the place of `replaces`, the `write_seq` of the replaced
 write, which was the proposal of 2026-11-29 (see
@@ -428,8 +470,9 @@ cannot be applied twice or on another base.
 
 The leader signs once for a block, over the chain head of each stream and the
 roots. It does not sign an entity. The discussion of 2026-11-28 agreed that
-the author's signature is over the entity without the write facts. The rest
-of this section is proposed.
+the author's signature is over the entity without the leader's facts. Since
+2026-11-30 it also covers the version and the author's time, which the
+author states. The rest of this section is proposed.
 
 | Holder | How it checks the write facts of an entity |
 |---|---|
@@ -444,10 +487,12 @@ leaf hash = H(write facts, H(payload bytes))
 
 - The leader's signature covers the root, and through the path it covers the
   write facts of every leaf.
-- The author's signature is checked against the payload bytes, which the
-  inner hash keeps whole.
-- The entity id and the version are not write facts. The path of the leaf
-  holds them, and the path is under the root.
+- The author's signature is checked against the signed input, which a holder
+  builds from the entity: the canonical encoding under the prune rules, with
+  the version and the author's time.
+- The entity id is not a write fact. The path of the leaf holds it, and the
+  path is under the root. The version is in `authorship`. For a versioned
+  entity it is also an element of the path.
 - A holder can be given the write facts and the inner hash without the
   payload.
 
@@ -459,12 +504,14 @@ payload's hash. Raised by the user on 2026-11-28; the split below is proposed.
 | Part | Stated by | Hash | Read by |
 |---|---|---|---|
 | Payload | The author | `H(payload bytes)` | Nodes and users |
-| Authorship: the author and the author's signature | The author | With the payload wherever a reader checks it | Nodes and users, once mutations are signed |
+| Authorship: the author, the version, the author's time and the author's signature | The author | With the payload wherever a reader checks it | Nodes and users, once mutations are signed |
 | Acceptance: `block_seq`, `write_seq` and `time` | The leader | In the leaf of a state tree only | Users |
 
-- The node projection tree embeds payloads and no acceptance facts. It keeps
-  no sequence number, and a write that changes the acceptance facts of an
-  entity and not its payload sends a node nothing.
+- The node projection tree was built with payloads and no write facts. Raised
+  by the user on 2026-11-30: a node needs the write metadata of an entity to
+  check the author's signature, so the assignment leaf carries it as a
+  sibling field of the entity (see
+  [Write metadata in the assignment](#write-metadata-in-the-assignment)).
 - A state tree binds the pair in one leaf. A user that takes the leaf has
   both.
 - `H(payload bytes)` is the same value in both trees. It is the handle of the
@@ -492,6 +539,34 @@ What each fact amounts to under the signature:
 - A version leaf holds the write that produced that version. The exception
   for a renamed value goes.
 - A delete leaves no leaf. Its write facts are in the log alone.
+
+### Write metadata in the assignment
+
+Raised by the user on 2026-11-30. Not built. The leaf embeds two entities
+from two writes, so a field for each is proposed here.
+
+```
+assigned: []leaf type Assignment {
+    instance_id: core.Instance.id
+    instance: core.Instance
+    instance_metadata: WriteMetadata
+    config: core.Deployment
+    config_metadata: WriteMetadata
+}
+```
+
+| Point | Statement | Standing |
+|---|---|---|
+| `config_metadata` | The deployment version is what a user signs. Its `authorship` is the input of the check a node makes | Follows from the request |
+| `instance_metadata` | An instance is written by the primary, author 0. There is no user signature to check, and the leader's signature over the projection root covers it. It is carried for one form of every embedded entity and for the lag of a write | Proposed |
+| Change of the leaf | The metadata of a write changes only when the entity does, and the metadata of a pinned version never changes. The leaf changes no more often than before | |
+| The version | The path of the leaf ends at the instance id, so the version of the config is in the leaf, as `authorship.version` | |
+| The config in the leaf | A typed value. The node builds the signed input from it with the canonical encoding and the prune rules | Agreed 2026-11-30, as part of [What the author signs](event-log-storage.md#what-the-author-signs) |
+| `acceptance` in the leaf | The leaf then holds the block and write numbers of the two writes. The tree holds no stamp of its own, and these numbers do not change while the leaf stands. Authorship alone would be enough for the check | Open |
+| The built leaf | It holds a `DeploymentRecord`: the deployment and `EntityMeta`. `WriteMetadata` takes the place of `EntityMeta` there | Follows from the retirement of `EntityMeta` |
+
+The wrappers of the state tree, `config: DeploymentWrapper`, are the other
+form. The content is the same. The user asked for sibling fields.
 
 ## Retained versions and history
 
@@ -732,7 +807,9 @@ matters once scope follows interest. No candidate is proposed before then.
   definition ever state how an element of a list is identified?
 - Is a delete the next version of an entity, with no content?
 - Are the time and the author of a write shown in lists, and from where?
-- What replaces `spec_version` and `value_version`: a hash, or a field?
+- What replaces `value_version`: a hash, or a field? `spec_version` is
+  removed.
+- Does the assignment leaf carry `acceptance`, or `authorship` alone?
 - An agent session acts for its user with fewer rights (`Delegated`). Is its
   scope computed apart from the user's?
 - Are the values the leader signs kept as a list, or named as one hash that

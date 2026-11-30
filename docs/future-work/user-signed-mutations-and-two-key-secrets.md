@@ -26,6 +26,12 @@ A follow-up on 2026-11-25 and 2026-11-26 added five topics.
 | What a node can check in its network map | [Network map](#network-map) | Proposed |
 | Deny rules when a node verifies its inputs | [Deny rules and omission](#deny-rules-and-omission) | Agreed |
 
+A follow-up on 2026-11-30 changed what is signed.
+
+| Topic | Section | Standing |
+|---|---|---|
+| The signature of an entity is over its version, the author's time and its canonical encoding, under prune rules that are part of the protocol. The stored bytes are no longer the signed bytes | [What is signed](#what-is-signed) | Agreed 2026-11-30 |
+
 The state hash of the write log, the verification of a snapshot, and the
 protocol version that names the rules of the fold are recorded in
 [write-log-state-hash-and-protocol-version.md](write-log-state-hash-and-protocol-version.md).
@@ -459,13 +465,20 @@ independently of the proof.
 
 - The client signs the request, not the result. The primary assigns ids, the
   sequence, and the clock, so the client cannot sign the `CoreWriteUpdate`.
-- The signature covers the exact request bytes, including `expected_seq`.
-  Protobuf encoding is not canonical, so the stored bytes are the signed bytes
-  and are never re-encoded.
-- For the entity types that nodes act on, the client signs the entity payload
-  itself. The payload in `write_event_mutations` is the entity document, and
-  `seq`, `time`, and `actor` sit apart on `write_events`, so the server-filled
-  fields mostly stay outside the signature.
+- For the entity types that nodes act on, the client signs the entity. The
+  signed input is the version it makes, the client's time and the canonical
+  encoding of the entity. Agreed on 2026-11-30 (see
+  [What the author signs](event-log-storage.md#what-the-author-signs)).
+- One canonical encoding is specified for the client, the primary and a node.
+  A few prune rules, which are part of the protocol, name what the server
+  sets, and that is left out of the signed input. The id of a create is the
+  case known: the primary assigns it, so it is left out at version 1.
+- The position of 2026-11-23 was that protobuf encoding is not canonical, so
+  the stored bytes are the signed bytes and are never re-encoded. It is
+  replaced. A checker builds the signed input from the entity it holds.
+- `seq`, `time` and `actor` sit apart on `write_events`, so what the server
+  fills stays outside the signature.
+- Where a signature on a request that is not an entity write goes is open.
 
 ### Patch requests and result signatures
 
@@ -474,19 +487,20 @@ not the change. The request can still carry a patch.
 
 - **A node verifies one document and one signature.** A signed patch would
   make the node replay every patch from a trusted base.
-- **The client and the primary produce identical bytes.** Either the Go and
-  JavaScript encoders are specified as deterministic, or the client sends the
-  signed document in full. The documents are small and the `spec` update kind
-  is already a full replacement, so sending the document in full is the
-  simpler form.
-- **The signature includes the hash of the previous version.** This gives a
-  hash chain per deployment. `expected_seq` rejects a stale base.
-- **Server-assigned fields stay outside the signed bytes.** `version` and
-  `spec_version` are meta on the mutation, not payload (`api.md`).
+- **The client and the primary produce identical bytes.** Agreed on
+  2026-11-30: the Go and JavaScript encoders are specified as one canonical
+  encoding. Sending the signed document in full was the other form.
+- **The signature includes the version.** A write of version n is accepted
+  only when the entity is at version n - 1, which rejects a stale base and a
+  repeat. The hash of the previous version, which gave a hash chain for each
+  deployment, was the form of 2026-11-25.
+- **What the server assigns stays outside the signed input.** A prune rule
+  names it. `version` is stated by the author since 2026-11-30 and is signed.
+  `spec_version` is removed.
 - **The last signer vouches for the whole document**, including the fields
   that signer did not change. A user who stops a deployment signs another
-  user's spec again. Signing sections separately avoids this: the spec, which
-  has its own `spec_version`, and the run intent.
+  user's spec again. Signing sections separately avoids this: the spec and
+  the run intent.
 
 ### Who verifies
 

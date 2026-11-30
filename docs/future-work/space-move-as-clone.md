@@ -27,7 +27,7 @@ proposed was built as proposed without a further discussion.
 | `Deployment.volume_id`, optional, fixed, at the root of `Deployment` | [The volume](#the-volume) | Agreed |
 | A created deployment keeps the path named by its own id. A client does not choose a volume key | [The volume](#the-volume) | Agreed |
 | The rules of `volume_id` are checked in code. The data model states no law for them | [The volume](#the-volume) | Agreed |
-| The written payload is what the client sent. The primary checks it and adds no field | [Who writes the payload](#who-writes-the-payload) | Agreed |
+| `volume_id` in a payload is stated by the author and is inside the author's signature. The primary checks it and does not set it | [Who writes the payload](#who-writes-the-payload) | Agreed. The wider rule, that the primary adds no field to a payload, was replaced on 2026-11-30 |
 | A `Clone` mutation beside `Create`, used for every kind that can be moved | [The clone mutation](#the-clone-mutation) | Raised by the user. Agreed for every kind on 2026-11-30 |
 | The clone names its source in `source_id` | [Why the source is named](#why-the-source-is-named) | Proposed. The user asked whether it is needed and saw little harm in it |
 | The delete of the source is in the same write, on the same node, and a `Create` leaves `volume_id` absent | [The clone mutation](#the-clone-mutation) | Proposed; not confirmed |
@@ -69,6 +69,7 @@ discussed before it was built.
 | The conversion's check | Step 6 compares the identity and key tables column for column, and every snapshot entry. A comparison of every table was not possible: a rebuild fills setting defaults an older build did not write |
 | The copy | `<db>.pre-format-4` from an earlier attempt is replaced. The format 3 conversion keeps an existing copy |
 | A second way the conversion stops | Two versions of a deployment that differ only in the space of an Address reference become equal, and later spec versions would be numbered one lower. The check stops on it. No accepted history has this shape, because a move was refused while an Address reference named the deployment |
+| The clone's payload | A move request names the object and the destination. The primary builds the payload of the clone, `volume_id` included. A client that signs the clone would send it |
 | The deleted list | Paged by `offset` with a `total`. `DeploymentHistory` carries the instances the deployment had |
 | Deleted deployments, not built | A log query reads one node. `/v1/metrics/latest`, `/v1/deployments/get` and the prepare output answer for a live deployment alone. The archive is not read |
 
@@ -360,8 +361,15 @@ Three places need a change and do not fail loudly without one.
 
 ### Who writes the payload
 
-The payload written to the log is the payload the client sent. The primary
-checks it and adds no field.
+`volume_id` in a logged payload is what the author stated. The primary checks
+it and does not set it.
+
+This section first stated a wider rule: the logged payload is the payload the
+client sent, and the primary adds no field. It was replaced on 2026-11-30.
+The author's signature is over the canonical encoding of the entity under
+prune rules, so the primary can set a field that a prune rule names (see
+[What the author signs](event-log-storage.md#what-the-author-signs)). The id
+of a create is such a field. `volume_id` is not: it is inside the signature.
 
 | Mutation | `volume_id` the client sends |
 |---|---|
@@ -377,9 +385,11 @@ Once mutations are signed
 the signature covers `volume_id`. Two gaps remain and are outside this plan.
 
 - "Absent means the deployment's own id" is as strong as the binding of the
-  id to the signature. The primary assigns ids today. That note records the
-  same gap for a secret and names the fix: the client picks or reserves the
-  id.
+  id to the signature. The primary assigns the id of a create, and the id is
+  left out of the signed input at version 1. An id that the client takes
+  before it signs was the fix that note names. It was set aside on
+  2026-11-30, so the gap stays for version 1. From version 2 the id is inside
+  the signature.
 - A primary that colludes with a user can accept a clone without the delete
   of its source. A node refuses it only if it sees the signed delete and
   checks the author's right. That belongs with the acceptance rule.
