@@ -32,7 +32,7 @@ second table; everything before it is about the per-container table.
   including exited processes. The registered PID is used per tick only for
   the netns-scoped procfs reads.
 - **One cgroup per run, from the container id.** Container ids are
-  `opendeploy-{deploymentID}-{specVersion}-{instanceID}-{run}`, and
+  `opendeploy-{deploymentID}-{version}-{instanceID}-{run}`, and
   containerd's default OCI `cgroupsPath` is `/{namespace}/{id}`, so every
   run a node ever creates has its own cgroup under `/sys/fs/cgroup/opendeploy`
   without the runner setting a path: a respawn is a new directory, never a

@@ -535,7 +535,7 @@ func TestTwoPassMatchesFullScan(t *testing.T) {
 		{"asc", searchFixture, func(t *testing.T) *apigen.LogQueryRequest {
 			return wideRange(t, &apigen.LogQueryRequest{DeploymentID: testDeploymentID, Limit: 2, Order: "asc"})
 		}},
-		{"specVersion", searchFixture, func(t *testing.T) *apigen.LogQueryRequest {
+		{"deploymentVersion", searchFixture, func(t *testing.T) *apigen.LogQueryRequest {
 			return wideRange(t, &apigen.LogQueryRequest{DeploymentID: testDeploymentID, DeploymentVersion: 1})
 		}},
 		{"metaFilter", searchFixture, func(t *testing.T) *apigen.LogQueryRequest {

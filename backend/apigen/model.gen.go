@@ -668,24 +668,22 @@ type InstanceStatus struct {
 }
 
 type PreparerStatus struct {
-	unknownFields         []byte
-	DeploymentSpecVersion uint32             `json:"deployment_spec_version"`
-	Artifact              string             `json:"artifact,omitempty"`
-	Inputs                InputsStatus       `json:"inputs"`
-	Image                 Maybe[ImageStatus] `json:"image,omitzero"`
+	unknownFields []byte
+	Artifact      string             `json:"artifact,omitempty"`
+	Inputs        InputsStatus       `json:"inputs"`
+	Image         Maybe[ImageStatus] `json:"image,omitzero"`
 }
 
 type RunnerStatus struct {
-	unknownFields         []byte
-	DeploymentSpecVersion uint32           `json:"deployment_spec_version"`
-	RunningPid            Maybe[uint32]    `json:"running_pid,omitzero"`
-	RunningArtifact       string           `json:"running_artifact,omitempty"`
-	Status                RunningStatus    `json:"status"`
-	NumberOfRestarts      uint32           `json:"number_of_restarts"`
-	LastRestartAt         Maybe[time.Time] `json:"last_restart_at,omitzero"`
-	NetworkDiagnostics    []string         `json:"network_diagnostics,omitempty"`
-	ExitCode              Maybe[int32]     `json:"exit_code,omitzero"`
-	CrashReason           CrashReason      `json:"crash_reason"`
+	unknownFields      []byte
+	RunningPid         Maybe[uint32]    `json:"running_pid,omitzero"`
+	RunningArtifact    string           `json:"running_artifact,omitempty"`
+	Status             RunningStatus    `json:"status"`
+	NumberOfRestarts   uint32           `json:"number_of_restarts"`
+	LastRestartAt      Maybe[time.Time] `json:"last_restart_at,omitzero"`
+	NetworkDiagnostics []string         `json:"network_diagnostics,omitempty"`
+	ExitCode           Maybe[int32]     `json:"exit_code,omitzero"`
+	CrashReason        CrashReason      `json:"crash_reason"`
 }
 
 // DeploymentUpdateRequest applies exactly one kind of change to a deployment,
@@ -927,21 +925,20 @@ type DeploymentRunReportRequest struct {
 }
 
 type DeploymentRunReport struct {
-	unknownFields         []byte
-	DeploymentID          uint64           `json:"deployment_id"`
-	DeploymentVersion     uint32           `json:"deployment_version"`
-	DeploymentSpecVersion uint32           `json:"deployment_spec_version"`
-	NodeID                uint64           `json:"node_id"`
-	InstanceOrdinal       uint32           `json:"instance_ordinal"`
-	Run                   int32            `json:"run"`
-	Running               bool             `json:"running"`
-	StartedAt             time.Time        `json:"started_at"`
-	StoppedAt             Maybe[time.Time] `json:"stopped_at,omitzero"`
-	ExitCode              Maybe[int32]     `json:"exit_code,omitzero"`
-	LogLines              []string         `json:"log_lines,omitempty"`
-	Warnings              []string         `json:"warnings,omitempty"`
-	Status                RunningStatus    `json:"status"`
-	CrashReason           CrashReason      `json:"crash_reason"`
+	unknownFields     []byte
+	DeploymentID      uint64           `json:"deployment_id"`
+	DeploymentVersion uint32           `json:"deployment_version"`
+	NodeID            uint64           `json:"node_id"`
+	InstanceOrdinal   uint32           `json:"instance_ordinal"`
+	Run               int32            `json:"run"`
+	Running           bool             `json:"running"`
+	StartedAt         time.Time        `json:"started_at"`
+	StoppedAt         Maybe[time.Time] `json:"stopped_at,omitzero"`
+	ExitCode          Maybe[int32]     `json:"exit_code,omitzero"`
+	LogLines          []string         `json:"log_lines,omitempty"`
+	Warnings          []string         `json:"warnings,omitempty"`
+	Status            RunningStatus    `json:"status"`
+	CrashReason       CrashReason      `json:"crash_reason"`
 }
 
 // RawLogLine is the node-local log WAL frame. Every tag is kept.
@@ -977,7 +974,7 @@ type LogRecord struct {
 type PrepareOutputRequest struct {
 	unknownFields []byte
 	DeploymentID  uint64 `json:"deployment_id"`
-	SpecVersion   uint32 `json:"spec_version"`
+	Version       uint32 `json:"version"`
 }
 
 type PrepareOutputChunk struct {
@@ -3152,9 +3149,9 @@ type ClusterPlainValuesResponse struct {
 }
 
 type ClusterIssuedTLSRequest struct {
-	unknownFields         []byte
-	DeploymentID          uint64 `json:"deployment_id"`
-	DeploymentSpecVersion uint32 `json:"deployment_spec_version"`
+	unknownFields     []byte
+	DeploymentID      uint64 `json:"deployment_id"`
+	DeploymentVersion uint32 `json:"deployment_version"`
 }
 
 type ClusterIssuedTLSResponse struct {
@@ -3411,7 +3408,6 @@ type EntityMeta struct {
 	UpdatedSeq    int64  `json:"updated_seq"`
 	UpdatedActor  int64  `json:"updated_actor"`
 	Version       uint32 `json:"version"`
-	SpecVersion   uint32 `json:"spec_version"`
 	ValueVersion  uint32 `json:"value_version"`
 	Deleted       bool   `json:"deleted"`
 }

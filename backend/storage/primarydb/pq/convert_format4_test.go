@@ -10,8 +10,10 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/apigen/apigentest"
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
 
@@ -112,6 +114,13 @@ func format3Database(t *testing.T, events []legacyEvent) string {
 	defer db.Close()
 	if _, err := db.Exec(`ALTER TABLE scheduled_instances ADD COLUMN space_id INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE write_event_mutations DROP COLUMN source_id;
+ALTER TABLE write_event_mutations ADD COLUMN spec_version INTEGER;
+ALTER TABLE deployments ADD COLUMN spec_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE deployment_versions ADD COLUMN spec_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE scheduled_instance_status ADD COLUMN preparer_spec_version INTEGER;
+ALTER TABLE scheduled_instance_status ADD COLUMN runner_spec_version INTEGER;
+UPDATE scheduled_instance_status SET preparer_spec_version = 1 WHERE preparer_artifact IS NOT NULL;
+UPDATE scheduled_instance_status SET runner_spec_version = 1 WHERE runner_status IS NOT NULL;
 UPDATE format_version SET version = 3;`); err != nil {
 		t.Fatal(err)
 	}
@@ -294,6 +303,11 @@ func TestFormat4ConversionGivesEveryObjectItsFinalSpace(t *testing.T) {
 		t.Fatalf("write_event_mutations has %d source_id columns", n)
 	}
 	after := dumpTablesForTest(t, dbPath, tables, skip)
+	for _, table := range []string{"deployments", "deployment_versions"} {
+		for i, row := range before[table] {
+			before[table][i] = strings.Replace(row, " spec_version=1", "", 1)
+		}
+	}
 	for _, table := range tables {
 		if !reflect.DeepEqual(before[table], after[table]) {
 			t.Fatalf("%s differs after the conversion\nbefore:\n%s\nafter:\n%s", table, strings.Join(before[table], "\n"), strings.Join(after[table], "\n"))
@@ -593,6 +607,91 @@ func TestFormat4RewriteLeavesAnAbsentOrZeroSpaceCorrect(t *testing.T) {
 		}
 		if want := secretPayload(1, tc.to, 6, "token", 1); !bytes.Equal(out, want) {
 			t.Fatalf("space %d to %d: the payload is not the encoding of the secret in space %d", tc.from, tc.to, tc.to)
+		}
+	}
+}
+
+// A database of a release up to v0.0.635 has a spec version column on five
+// tables and a spec version inside every logged status. The conversion drops
+// the columns and leaves the logged payloads as they are.
+func TestFormat4ConversionDropsTheSpecVersionColumns(t *testing.T) {
+	const create, update = apigen.AuthzVerb_AUTHZ_VERB_CREATE, apigen.AuthzVerb_AUTHZ_VERB_UPDATE
+	const serving = apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
+	const typeStatus = int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS)
+	ctx := context.Background()
+	status := &apigen.InstanceStatus{
+		InstanceID: 1,
+		UpdatedAt:  apigen.Some(time.UnixMilli(5000)),
+		Preparer:   apigen.Some(apigen.PreparerStatus{Artifact: "example/app:v2", Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)}),
+		Runner:     apigen.Some(apigen.RunnerStatus{RunningPid: apigen.Some[uint32](812), RunningArtifact: "example/app:v2", Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING, NumberOfRestarts: 2}),
+	}
+	logged := apigentest.WithVarint(payloadOf(apigen.CoreEntityValueOneof{InstanceStatus: status}), 1, 2, apigen.Number(typeStatus), 3)
+	logged = apigentest.WithVarint(logged, 1, 2, apigen.Number(typeStatus), 4)
+	dbPath := format3Database(t, []legacyEvent{
+		{mutations: []legacyMutation{{typeSpace, 2, create, spacePayload(2, "team-a")}}},
+		{actor: 5, mutations: []legacyMutation{{typeDeployment, 1, create, deploymentPayload(1, 2, "web", "v1", nil)}}},
+		{actor: 5, mutations: []legacyMutation{{typeDeployment, 1, update, deploymentPayload(1, 2, "web", "v2", nil)}}},
+		{mutations: []legacyMutation{{typeInstance, 1, create, legacyInstancePayload(t, 1, 1, 2, serving, 2)}}},
+		{mutations: []legacyMutation{{typeStatus, 1, update, logged}}},
+	})
+	db := sqlitedb.MustOpenWriter(dbPath)
+	if _, err := db.Exec(`UPDATE deployments SET spec_version = 2;
+UPDATE deployment_versions SET spec_version = version;
+UPDATE scheduled_instance_status SET preparer_spec_version = 2, runner_spec_version = 2;
+UPDATE write_event_mutations SET version = 1, spec_version = 1 WHERE seq = 2;
+UPDATE write_event_mutations SET version = 2, spec_version = 2 WHERE seq = 3;`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	old := [][2]string{
+		{"deployments", "spec_version"}, {"deployment_versions", "spec_version"}, {"write_event_mutations", "spec_version"},
+		{"scheduled_instance_status", "preparer_spec_version"}, {"scheduled_instance_status", "runner_spec_version"},
+	}
+	for _, c := range old {
+		if columnCountForTest(t, dbPath, c[0], c[1]) != 1 {
+			t.Fatalf("the fixture has no %s.%s", c[0], c[1])
+		}
+	}
+
+	q := Open(dbPath)
+	defer q.Close()
+	if got := storedDataModelFormat(q.sqlDB()); got != 4 {
+		t.Fatalf("format after the open: %d", got)
+	}
+	for _, c := range old {
+		if columnCountForTest(t, dbPath, c[0], c[1]) != 0 {
+			t.Fatalf("%s kept its %s column", c[0], c[1])
+		}
+	}
+	current, err := q.GetLatestDeployment(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Meta.Version != 2 || current.WorkloadVersion() != "v2" {
+		t.Fatalf("deployment after the conversion = version %d at %q, want version 2 at v2", current.Meta.Version, current.WorkloadVersion())
+	}
+	var loggedVersions int
+	if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM write_event_mutations WHERE version IS NOT NULL`).Scan(&loggedVersions); err != nil {
+		t.Fatal(err)
+	}
+	if loggedVersions != 2 {
+		t.Fatalf("the log kept %d logged versions, want 2", loggedVersions)
+	}
+	history, err := q.ListInstanceStatusHistorySince(ctx, 1, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 1 {
+		t.Fatalf("status history after the conversion: %d entries", len(history))
+	}
+	got := history[0]
+	if !got.Preparer.Present || got.Preparer.Value.Artifact != "example/app:v2" || got.Preparer.Value.Rollup() != apigen.PreparationStatus_PREPARATION_STATUS_READY ||
+		!got.Runner.Present || got.Runner.Value.Status != apigen.RunningStatus_RUNNING_STATUS_RUNNING || got.Runner.Value.RunningPid.Value != 812 || got.Runner.Value.NumberOfRestarts != 2 {
+		t.Fatalf("status read from the old log = %+v", got)
+	}
+	for _, row := range logRowsForTest(t, dbPath) {
+		if row.entityType == typeStatus && !bytes.Equal(row.payload, logged) {
+			t.Fatal("the conversion rewrote a logged status")
 		}
 	}
 }

@@ -14,13 +14,15 @@ import (
 // rowEnvelope is the write-log envelope a materialised row carries: the
 // commit that last wrote it, the commit's clock, and its actor. CreatedTime
 // is the row's first write; the reducer receives the envelope of the write
-// it applies, without it.
+// it applies, without it. LoggedVersion is the deployment version the log
+// carries beside a mutation written before the reducer derived it, and zero
+// on every other mutation; a rebuild takes it ahead of its own count.
 type rowEnvelope struct {
-	Seq         int64
-	EventTime   int64
-	Author      int64
-	CreatedTime int64
-	Logged      *loggedDeploymentFacts
+	Seq           int64
+	EventTime     int64
+	Author        int64
+	CreatedTime   int64
+	LoggedVersion uint32
 }
 
 // reducedTypes are the entity types whose tables the reducer owns. Writers
@@ -82,17 +84,14 @@ ON CONFLICT (entity_type) DO UPDATE SET next = MAX(next, excluded.next)`, int64(
 
 // reduceUpdate materialises the mutations of an update from start on, in
 // order, then applies retention to the deployments they touched.
-func (q *Queries) reduceUpdate(ctx context.Context, u *apigen.CoreWriteUpdate, start int, logged map[int]loggedDeploymentFacts) error {
+func (q *Queries) reduceUpdate(ctx context.Context, u *apigen.CoreWriteUpdate, start int, logged map[int]uint32) error {
 	affected := map[uint64]struct{}{}
 	for i := start; i < len(u.Mutations); i++ {
 		m := &u.Mutations[i]
 		if err := q.affectedDeployment(ctx, m, affected); err != nil {
 			return err
 		}
-		env := rowEnvelope{Seq: u.Seq, EventTime: u.Time, Author: u.Actor}
-		if facts, ok := logged[i]; ok {
-			env.Logged = &facts
-		}
+		env := rowEnvelope{Seq: u.Seq, EventTime: u.Time, Author: u.Actor, LoggedVersion: logged[i]}
 		if err := q.reduce(ctx, env, m); err != nil {
 			return err
 		}

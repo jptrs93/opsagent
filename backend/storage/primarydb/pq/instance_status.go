@@ -14,17 +14,15 @@ import (
 )
 
 const instanceStatusColumnsS = `s.scheduled_instance_id, s.updated_at,
- s.preparer_spec_version, s.preparer_artifact, s.preparer_inputs_status, s.preparer_image_status,
- s.runner_spec_version, s.runner_pid, s.runner_artifact, s.runner_status, s.runner_num_restarts, s.runner_last_restart_at, s.runner_extra_blob, s.runner_exit_code`
+ s.preparer_artifact, s.preparer_inputs_status, s.preparer_image_status,
+ s.runner_pid, s.runner_artifact, s.runner_status, s.runner_num_restarts, s.runner_last_restart_at, s.runner_extra_blob, s.runner_exit_code`
 
 type instanceStatusRow struct {
 	instanceID           sql.NullInt64
 	updatedAt            sql.NullInt64
-	preparerSpecVersion  sql.NullInt64
 	preparerArtifact     sql.NullString
 	preparerInputsStatus sql.NullInt64
 	preparerImageStatus  sql.NullInt64
-	runnerSpecVersion    sql.NullInt64
 	runnerPid            sql.NullInt64
 	runnerArtifact       sql.NullString
 	runnerStatus         sql.NullInt64
@@ -36,8 +34,8 @@ type instanceStatusRow struct {
 
 func (r *instanceStatusRow) fields() []any {
 	return []any{&r.instanceID, &r.updatedAt,
-		&r.preparerSpecVersion, &r.preparerArtifact, &r.preparerInputsStatus, &r.preparerImageStatus,
-		&r.runnerSpecVersion, &r.runnerPid, &r.runnerArtifact, &r.runnerStatus, &r.runnerNumRestarts, &r.runnerLastRestartAt, &r.runnerExtraBlob, &r.runnerExitCode}
+		&r.preparerArtifact, &r.preparerInputsStatus, &r.preparerImageStatus,
+		&r.runnerPid, &r.runnerArtifact, &r.runnerStatus, &r.runnerNumRestarts, &r.runnerLastRestartAt, &r.runnerExtraBlob, &r.runnerExitCode}
 }
 
 func (r *instanceStatusRow) toStatus() *apigen.InstanceStatus {
@@ -48,11 +46,12 @@ func (r *instanceStatusRow) toStatus() *apigen.InstanceStatus {
 		UpdatedAt:  nanosToClock(r.updatedAt.Int64),
 		InstanceID: uint64(r.instanceID.Int64),
 	}
-	if r.preparerSpecVersion.Valid {
+	// preparer_artifact is the presence guard: it is written, empty or not, for
+	// every recorded preparer status, and unlike the stage columns it is nullable.
+	if r.preparerArtifact.Valid {
 		p := apigen.PreparerStatus{
-			DeploymentSpecVersion: uint32(r.preparerSpecVersion.Int64),
-			Artifact:              r.preparerArtifact.String,
-			Inputs:                apigen.InputsStatus(r.preparerInputsStatus.Int64),
+			Artifact: r.preparerArtifact.String,
+			Inputs:   apigen.InputsStatus(r.preparerInputsStatus.Int64),
 		}
 		if r.preparerImageStatus.Int64 != 0 {
 			p.Image = apigen.Some(apigen.ImageStatus(r.preparerImageStatus.Int64))
@@ -61,10 +60,9 @@ func (r *instanceStatusRow) toStatus() *apigen.InstanceStatus {
 	}
 	if r.runnerStatus.Valid {
 		run := apigen.RunnerStatus{
-			DeploymentSpecVersion: uint32(r.runnerSpecVersion.Int64),
-			RunningArtifact:       r.runnerArtifact.String,
-			Status:                apigen.RunningStatus(r.runnerStatus.Int64),
-			NumberOfRestarts:      uint32(r.runnerNumRestarts.Int64),
+			RunningArtifact:  r.runnerArtifact.String,
+			Status:           apigen.RunningStatus(r.runnerStatus.Int64),
+			NumberOfRestarts: uint32(r.runnerNumRestarts.Int64),
 		}
 		if r.runnerPid.Valid {
 			run.RunningPid = apigen.Some(uint32(r.runnerPid.Int64))
@@ -207,20 +205,18 @@ func (q *Queries) reduceInstanceStatus(ctx context.Context, env rowEnvelope, met
 	if st == nil {
 		return fmt.Errorf("payload has no status")
 	}
-	var preparerSpecVersion, runnerSpecVersion, runnerPid, runnerStatus, runnerNumRestarts, runnerLastRestartAt, runnerExitCode sql.NullInt64
+	var runnerPid, runnerStatus, runnerNumRestarts, runnerLastRestartAt, runnerExitCode sql.NullInt64
 	var preparerArtifact, runnerArtifact sql.NullString
 	var preparerInputs, preparerImage int64
 	extra := []byte{}
 	if st.Preparer.Present {
 		p := st.Preparer.Value
-		preparerSpecVersion = nullInt(int64(p.DeploymentSpecVersion), true)
 		preparerArtifact = sql.NullString{String: p.Artifact, Valid: true}
 		preparerInputs = int64(p.Inputs)
 		preparerImage = int64(p.Image.Value)
 	}
 	if st.Runner.Present {
 		r := st.Runner.Value
-		runnerSpecVersion = nullInt(int64(r.DeploymentSpecVersion), true)
 		runnerPid = nullInt(int64(r.RunningPid.Value), r.RunningPid.Present)
 		runnerArtifact = sql.NullString{String: r.RunningArtifact, Valid: true}
 		runnerStatus = nullInt(int64(r.Status), true)
@@ -231,23 +227,23 @@ func (q *Queries) reduceInstanceStatus(ctx context.Context, env rowEnvelope, met
 	}
 	if err := q.upsert(ctx, meta, `INSERT INTO scheduled_instance_status (
  scheduled_instance_id, updated_at,
- preparer_spec_version, preparer_artifact, preparer_inputs_status, preparer_image_status,
- runner_spec_version, runner_pid, runner_artifact, runner_status, runner_num_restarts, runner_last_restart_at, runner_extra_blob, runner_exit_code,
+ preparer_artifact, preparer_inputs_status, preparer_image_status,
+ runner_pid, runner_artifact, runner_status, runner_num_restarts, runner_last_restart_at, runner_extra_blob, runner_exit_code,
  seq, event_time, author, created_time
- ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
  ON CONFLICT (scheduled_instance_id) DO UPDATE SET
  updated_at = excluded.updated_at,
- preparer_spec_version = excluded.preparer_spec_version, preparer_artifact = excluded.preparer_artifact,
+ preparer_artifact = excluded.preparer_artifact,
  preparer_inputs_status = excluded.preparer_inputs_status, preparer_image_status = excluded.preparer_image_status,
- runner_spec_version = excluded.runner_spec_version, runner_pid = excluded.runner_pid, runner_artifact = excluded.runner_artifact,
+ runner_pid = excluded.runner_pid, runner_artifact = excluded.runner_artifact,
  runner_status = excluded.runner_status, runner_num_restarts = excluded.runner_num_restarts, runner_last_restart_at = excluded.runner_last_restart_at,
  runner_extra_blob = excluded.runner_extra_blob, runner_exit_code = excluded.runner_exit_code,
  seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
  WHERE excluded.updated_at >= scheduled_instance_status.updated_at
  RETURNING created_time`,
 		id, clockToNanos(st.UpdatedAt),
-		preparerSpecVersion, preparerArtifact, preparerInputs, preparerImage,
-		runnerSpecVersion, runnerPid, runnerArtifact, runnerStatus, runnerNumRestarts, runnerLastRestartAt, extra, runnerExitCode,
+		preparerArtifact, preparerInputs, preparerImage,
+		runnerPid, runnerArtifact, runnerStatus, runnerNumRestarts, runnerLastRestartAt, extra, runnerExitCode,
 		env.Seq, env.EventTime, env.Author, env.EventTime); err != nil {
 		return err
 	}

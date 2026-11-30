@@ -9,7 +9,7 @@ const fields = {[DEPLOYMENT]: 'deployment', [INSTANCE]: 'instance', [NODE]: 'nod
     [SPACE_DOMAIN_POLICY]: 'spaceDomainPolicy', [NODE_ACCESS_POLICY]: 'nodeAccessPolicy'};
 const create = (type, id, entity, meta) => ({value: {create: {entityType: type, entityId: id, entity: {value: {[fields[type]]: entity}}, ...(meta ? {meta} : {})}}});
 const deployment = version => ({spec: {workload: {value: {container: {version: `sha-${version}`}}}}});
-const deploymentMeta = version => ({version, specVersion: version});
+const deploymentMeta = version => ({version});
 const instance = (id, version = 1, state = 0, ordinal = 0) => ({id, deployment: {deploymentId: 7, version}, state, instanceOrdinal: ordinal});
 const fold = (mutations, seq = 1) => {
     const tree = createTree();
@@ -43,12 +43,16 @@ test('each ordinal selects live instances or its newest finalized incarnation', 
     assert.deepEqual(row.instances.map(s => s.instance.id), [11, 13]);
 });
 
-test('the running version is read off the pinned config the runner reports against', () => {
-    const status = (id, specVersion) => ({instanceId: id, updatedAt: new Date(10), runner: {status: 2, deploymentSpecVersion: specVersion}});
-    const [row] = rows([1, 2], [instance(10, 1), instance(11, 2)], [status(10, 1), status(11, 1)]);
+test('the running version of a runner is the workload version its instance pins', () => {
+    const status = id => ({instanceId: id, updatedAt: new Date(10), runner: {status: 2}});
+    const [row] = rows([1, 2], [instance(10, 1), instance(11, 2)], [status(10), status(11)]);
     assert.equal(row.instances[0].status.runner.runningVersion, 'sha-1');
-    assert.equal(row.instances[1].status.runner.runningVersion, undefined, 'a runner still on an older spec version has no version for the new pin');
-    assert.equal(row.status.runner.runningVersion, undefined);
+    assert.equal(row.instances[1].status.runner.runningVersion, 'sha-2');
+    assert.equal(row.status.runner.runningVersion, 'sha-2');
+    const [unpinned] = rows([2], [instance(10, 1)], [status(10)]);
+    assert.equal(unpinned.instances[0].status.runner.runningVersion, undefined, 'a runner whose pinned version is not held has no version');
+    const [preparing] = rows([1], [instance(10, 1)], [{instanceId: 10, updatedAt: new Date(10), preparer: {inputs: 1}}]);
+    assert.equal(preparing.instances[0].status.runner, undefined, 'a status with no runner is left as it is');
 });
 
 test('enrollments derive pending members without changing their membership status', () => {

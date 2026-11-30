@@ -53,11 +53,10 @@ func TestOpendeployAttachKeepsPreviousStatusFields(t *testing.T) {
 	store := &fakeOperatorStore{}
 	dep := opendeployTestDeployment()
 	prev := apigen.RunnerStatus{
-		DeploymentSpecVersion: 5,
-		RunningArtifact:       "/old/artifact",
-		RunningPid:            apigen.Some[uint32](123),
-		Status:                apigen.RunningStatus_RUNNING_STATUS_STARTING,
-		NumberOfRestarts:      2,
+		RunningArtifact:  "/old/artifact",
+		RunningPid:       apigen.Some[uint32](123),
+		Status:           apigen.RunningStatus_RUNNING_STATUS_STARTING,
+		NumberOfRestarts: 2,
 	}
 
 	r := attachOpendeployRunner(store, opendeployTestInstanceID, dep, apigen.Some(prev))
@@ -70,9 +69,6 @@ func TestOpendeployAttachKeepsPreviousStatusFields(t *testing.T) {
 	got := statuses[0]
 	if got.Status != apigen.RunningStatus_RUNNING_STATUS_RUNNING {
 		t.Fatalf("status = %v, want RUNNING", got.Status)
-	}
-	if got.DeploymentSpecVersion != prev.DeploymentSpecVersion {
-		t.Fatalf("deployment spec version = %d, want %d", got.DeploymentSpecVersion, prev.DeploymentSpecVersion)
 	}
 	if !got.RunningPid.Present || got.RunningPid.Value != uint32(os.Getpid()) {
 		t.Fatalf("running pid = %v, want %d", got.RunningPid, os.Getpid())
@@ -101,9 +97,6 @@ func TestOpendeployAttachWithoutPreviousStatusPublishesCurrentProcessRunning(t *
 	if got.Status != apigen.RunningStatus_RUNNING_STATUS_RUNNING {
 		t.Fatalf("status = %v, want RUNNING", got.Status)
 	}
-	if got.DeploymentSpecVersion != dep.Meta.SpecVersion {
-		t.Fatalf("deployment spec version = %d, want %d", got.DeploymentSpecVersion, dep.Meta.SpecVersion)
-	}
 	if !got.RunningPid.Present || got.RunningPid.Value != uint32(os.Getpid()) {
 		t.Fatalf("running pid = %v, want %d", got.RunningPid, os.Getpid())
 	}
@@ -121,6 +114,9 @@ func TestReAttachRunningAttachesOnlyMatchingOpendeployBuild(t *testing.T) {
 	}
 	matchingRunner := ReAttachRunning(matchingStore, nil, opendeployTestInstanceID, 1, matching, apigen.Maybe[apigen.RunnerStatus]{})
 	matchingRunner.Stop()
+	if IsStopped(matchingRunner) {
+		t.Fatal("the matching build was not attached")
+	}
 	statuses := matchingStore.runnerStatuses()
 	if len(statuses) != 1 || statuses[0].Status != apigen.RunningStatus_RUNNING_STATUS_RUNNING {
 		t.Fatalf("matching build statuses = %+v, want one RUNNING", statuses)
@@ -131,14 +127,14 @@ func TestReAttachRunningAttachesOnlyMatchingOpendeployBuild(t *testing.T) {
 	if err := mismatched.Deployment.Spec.SetWorkloadVersion(version.Version + "-next"); err != nil {
 		t.Fatal(err)
 	}
-	stale := apigen.Some(apigen.RunnerStatus{DeploymentSpecVersion: mismatched.Meta.SpecVersion, Status: apigen.RunningStatus_RUNNING_STATUS_STARTING})
+	stale := apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_STARTING})
 	mismatchedRunner := ReAttachRunning(mismatchedStore, nil, opendeployTestInstanceID, 1, mismatched, stale)
 	mismatchedRunner.Stop()
 	if statuses := mismatchedStore.runnerStatuses(); len(statuses) != 0 {
 		t.Fatalf("mismatched build published statuses: %+v", statuses)
 	}
-	if mismatchedRunner.SpecVersion() != 0 {
-		t.Fatalf("mismatched runner version = %d, want stopped sentinel", mismatchedRunner.SpecVersion())
+	if !IsStopped(mismatchedRunner) {
+		t.Fatalf("mismatched runner = %T, want the stopped sentinel", mismatchedRunner)
 	}
 }
 
@@ -159,10 +155,8 @@ func TestOpendeployRestartLeavesStatusStartingForRestartedProcess(t *testing.T) 
 	}
 	store := &fakeOperatorStore{}
 	dep := opendeployTestDeployment()
-	dep.Meta.SpecVersion = 9
 	preparerStatus := apigen.PreparerStatus{
-		DeploymentSpecVersion: dep.Meta.SpecVersion,
-		Artifact:              artifactPath,
+		Artifact: artifactPath,
 	}
 
 	restartCalls := 0
@@ -190,9 +184,6 @@ func TestOpendeployRestartLeavesStatusStartingForRestartedProcess(t *testing.T) 
 	if got.Status != apigen.RunningStatus_RUNNING_STATUS_STARTING {
 		t.Fatalf("status = %v, want STARTING", got.Status)
 	}
-	if got.DeploymentSpecVersion != dep.Meta.SpecVersion {
-		t.Fatalf("deployment spec version = %d, want %d", got.DeploymentSpecVersion, dep.Meta.SpecVersion)
-	}
 	if got.RunningArtifact != artifactPath {
 		t.Fatalf("running artifact = %q, want %q", got.RunningArtifact, artifactPath)
 	}
@@ -201,7 +192,7 @@ func TestOpendeployRestartLeavesStatusStartingForRestartedProcess(t *testing.T) 
 func opendeployTestDeployment() *apigen.DeploymentRecord {
 	return &apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: 1, SpaceID: internaldeploy.SpaceID, Name: internaldeploy.SelfName, Spec: *internaldeploy.SelfSpec(), Scheduling: apigen.DedicatedScheduling(true, 1)},
-		Meta:       apigen.EntityMeta{Version: 7, SpecVersion: 7},
+		Meta:       apigen.EntityMeta{Version: 7},
 	}
 }
 

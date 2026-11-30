@@ -17,10 +17,11 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 )
 
-// deploymentStatuses returns the observed status of every non-final scheduled
-// instance for a deployment, newest instance first. A deployment mid-rollover
-// has more than one, and the newest is not necessarily the one serving.
-func deploymentStatuses(store *state.Service, deploymentID uint64) []apigen.InstanceStatus {
+// deploymentInstances returns every non-final scheduled instance of a
+// deployment that has reported a status, newest instance first. A deployment
+// mid-rollover has more than one, and the newest is not necessarily the one
+// serving.
+func deploymentInstances(store *state.Service, deploymentID uint64) []apigen.InstanceState {
 	states := make([]apigen.InstanceState, 0, 2)
 	for _, state := range store.FetchScheduledSnapshot(nil) {
 		if state.Instance.Deployment.DeploymentID != deploymentID ||
@@ -32,33 +33,27 @@ func deploymentStatuses(store *state.Service, deploymentID uint64) []apigen.Inst
 	slices.SortFunc(states, func(a, b apigen.InstanceState) int {
 		return cmp.Compare(b.Instance.ID, a.Instance.ID)
 	})
-	out := make([]apigen.InstanceStatus, 0, len(states))
-	for _, state := range states {
-		if state.Status.Present {
-			out = append(out, state.Status.Value)
-		}
-	}
-	return out
+	return slices.DeleteFunc(states, func(s apigen.InstanceState) bool { return !s.Status.Present })
 }
 
-func preparerOutputVersion(statuses []apigen.InstanceStatus) uint32 {
-	for i := range statuses {
-		if p := statuses[i].Preparer; p.Present && prepare.InProgress(p.Value) {
-			return p.Value.DeploymentSpecVersion
+func preparerOutputVersion(instances []apigen.InstanceState) uint32 {
+	for i := range instances {
+		if p := instances[i].Status.Value.Preparer; p.Present && prepare.InProgress(p.Value) {
+			return instances[i].Instance.Deployment.Version
 		}
 	}
-	for i := range statuses {
-		if p := statuses[i].Preparer; p.Present {
-			return p.Value.DeploymentSpecVersion
+	for i := range instances {
+		if instances[i].Status.Value.Preparer.Present {
+			return instances[i].Instance.Deployment.Version
 		}
 	}
 	return 0
 }
 
-func preparingVersion(statuses []apigen.InstanceStatus, version uint32) bool {
-	for i := range statuses {
-		p := statuses[i].Preparer
-		if p.Present && p.Value.DeploymentSpecVersion == version && prepare.InProgress(p.Value) {
+func preparingVersion(instances []apigen.InstanceState, version uint32) bool {
+	for i := range instances {
+		p := instances[i].Status.Value.Preparer
+		if instances[i].Instance.Deployment.Version == version && p.Present && prepare.InProgress(p.Value) {
 			return true
 		}
 	}
@@ -70,11 +65,11 @@ func streamPrepareOutput(ctx context.Context, out *outbox, store *state.Service,
 	requestID := req.RequestID
 	if req.PreparerOutput.Present {
 		p := req.PreparerOutput.Value
-		if p.SpecVersion == 0 && p.DeploymentID != 0 {
-			p.SpecVersion = preparerOutputVersion(deploymentStatuses(store, p.DeploymentID))
+		if p.Version == 0 && p.DeploymentID != 0 {
+			p.Version = preparerOutputVersion(deploymentInstances(store, p.DeploymentID))
 		}
 		streamFile(ctx, out, p.OutputPath(), requestID, func() bool {
-			return preparingVersion(deploymentStatuses(store, p.DeploymentID), p.SpecVersion)
+			return preparingVersion(deploymentInstances(store, p.DeploymentID), p.Version)
 		})
 		return
 	}

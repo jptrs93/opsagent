@@ -16,9 +16,8 @@ CREATE TABLE IF NOT EXISTS write_event_mutations (
     entity_id   INTEGER NOT NULL,
     op          INTEGER NOT NULL,  -- AuthzVerb value: 1 create / 2 update / 3 delete
     payload     BLOB,              -- encoded CoreEntity, NULL for a delete
-    version      INTEGER,          -- deployment counters carried over from before the reducer derived them
-    spec_version INTEGER,          -- NULL on every row written since
-    source_id    INTEGER,          -- on a create row: the entity a clone is made from. NULL on every other row
+    version     INTEGER,           -- deployment version carried over from before the reducer derived it. NULL on every row written since
+    source_id   INTEGER,           -- on a create row: the entity a clone is made from. NULL on every other row
     PRIMARY KEY (seq, idx)
 );
 

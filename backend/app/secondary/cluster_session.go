@@ -488,8 +488,8 @@ func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service
 	} else {
 		for i := range frame.instances {
 			item := &frame.instances[i]
-			slog.InfoContext(ctx, fmt.Sprintf("applying instance update from primary seq=%d deploymentSpecVersion=%d targetState=%v",
-				frame.seq, item.Config.Meta.SpecVersion, item.Instance.State),
+			slog.InfoContext(ctx, fmt.Sprintf("applying instance update from primary seq=%d version=%d targetState=%v",
+				frame.seq, item.Config.Meta.Version, item.Instance.State),
 				"instance_id", item.Instance.ID, "dep", item.Instance.Deployment.DeploymentID)
 		}
 	}

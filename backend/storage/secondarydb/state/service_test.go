@@ -18,7 +18,7 @@ func TestSecondaryFreshBootAndRoundTrip(t *testing.T) {
 
 	cfg := apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: 7, Scheduling: apigen.DedicatedScheduling(true, 23), SpaceID: 1, Name: "api", Spec: *testSpecWithVersion("v3")},
-		Meta:       apigen.EntityMeta{Version: 3, SpecVersion: 3, UpdatedTime: 1000},
+		Meta:       apigen.EntityMeta{Version: 3, UpdatedTime: 1000},
 	}
 	const instanceID uint64 = 11
 	store.MustApplyAssignments([]apigen.InstanceState{{
@@ -33,15 +33,13 @@ func TestSecondaryFreshBootAndRoundTrip(t *testing.T) {
 	store.MustWriteInstanceStatus(instanceID, func(s *apigen.InstanceStatus) bool {
 		s.BumpUpdatedAt()
 		s.Preparer = apigen.Some(apigen.PreparerStatus{
-			DeploymentSpecVersion: 3,
-			Artifact:              "art",
-			Inputs:                apigen.InputsStatus_INPUTS_STATUS_READY,
-			Image:                 apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY),
+			Artifact: "art",
+			Inputs:   apigen.InputsStatus_INPUTS_STATUS_READY,
+			Image:    apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY),
 		})
 		s.Runner = apigen.Some(apigen.RunnerStatus{
-			DeploymentSpecVersion: 3,
-			Status:                apigen.RunningStatus_RUNNING_STATUS_RUNNING,
-			NetworkDiagnostics:    []string{"listener is IPv4-only"},
+			Status:             apigen.RunningStatus_RUNNING_STATUS_RUNNING,
+			NetworkDiagnostics: []string{"listener is IPv4-only"},
 		})
 		return true
 	})
@@ -54,7 +52,7 @@ func TestSecondaryFreshBootAndRoundTrip(t *testing.T) {
 		t.Fatalf("expected 1 instance, got %d", len(got))
 	}
 	rc := got[0].Config
-	if rc.Deployment.PlacementNodeID() != 23 || rc.Meta.SpecVersion != 3 || rc.Deployment.SpaceID != 1 || rc.Deployment.Name != "api" {
+	if rc.Deployment.PlacementNodeID() != 23 || rc.Meta.Version != 3 || rc.Deployment.SpaceID != 1 || rc.Deployment.Name != "api" {
 		t.Fatalf("config not round-tripped: %+v", rc)
 	}
 	if !got[0].Status.Present {
@@ -77,7 +75,7 @@ func TestSecondaryFreshBootAndRoundTrip(t *testing.T) {
 }
 
 // TestSecondaryOlderAssignmentDoesNotStompPinnedConfig ensures a TERMINATE
-// assignment for an older spec version cannot replace the pinned config of a
+// assignment for an older version cannot replace the pinned config of a
 // newer instance for the same deployment.
 func TestSecondaryOlderAssignmentDoesNotStompPinnedConfig(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "secondary.db")
@@ -87,10 +85,10 @@ func TestSecondaryOlderAssignmentDoesNotStompPinnedConfig(t *testing.T) {
 	v1Spec.Networking.Mode = apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL
 	v1 := apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: 12, Scheduling: apigen.DedicatedScheduling(false, 3), SpaceID: 1, Name: "tls-ingress-one", Spec: v1Spec},
-		Meta:       apigen.EntityMeta{Version: 1, SpecVersion: 1},
+		Meta:       apigen.EntityMeta{Version: 1},
 	}
 	v2 := v1
-	v2.Meta.Version, v2.Meta.SpecVersion = 2, 2
+	v2.Meta.Version = 2
 	v2.Deployment.Spec.Networking.Ingress = []apigen.Ingress{{
 		Hostname: "one.ingress.opendeploy.test",
 		Config:   apigen.IngressConfig{Value: apigen.IngressConfigValueOneof{TlsPassthrough: &apigen.TlsPassthroughConfig{ContainerPort: 8443}}},
@@ -134,16 +132,16 @@ func assertPinnedAssignmentConfigs(t *testing.T, snapshot []apigen.InstanceState
 		byID[item.Instance.ID] = item
 	}
 	newer := byID[17]
-	if newer.Config.Meta.SpecVersion != 2 {
-		t.Fatalf("newer instance spec version = %d, want 2", newer.Config.Meta.SpecVersion)
+	if newer.Config.Meta.Version != 2 {
+		t.Fatalf("newer instance version = %d, want 2", newer.Config.Meta.Version)
 	}
 	if got := len(newer.Config.Deployment.Spec.Networking.Ingress); got != 1 {
 		t.Fatalf("newer instance ingress count = %d, want 1 (older TERMINATE stomped pinned config)", got)
 	}
 	older := byID[14]
-	if older.Config.Meta.SpecVersion != 1 || len(older.Config.Deployment.Spec.Networking.Ingress) != 0 {
+	if older.Config.Meta.Version != 1 || len(older.Config.Deployment.Spec.Networking.Ingress) != 0 {
 		t.Fatalf("older terminate instance config = ver %d ingress %d, want v1 with no ingress",
-			older.Config.Meta.SpecVersion, len(older.Config.Deployment.Spec.Networking.Ingress))
+			older.Config.Meta.Version, len(older.Config.Deployment.Spec.Networking.Ingress))
 	}
 }
 
@@ -163,7 +161,7 @@ func TestSecondaryFinalizeAbsentDropsInstanceDurably(t *testing.T) {
 			},
 			Config: apigen.DeploymentRecord{
 				Deployment: apigen.Deployment{ID: deploymentID, Name: "app", Scheduling: apigen.DedicatedScheduling(false, 5), Spec: *nonEmptySpec()},
-				Meta:       apigen.EntityMeta{Version: 1, SpecVersion: 1},
+				Meta:       apigen.EntityMeta{Version: 1},
 			},
 		}}, nil, nil, nil)
 	}
@@ -235,7 +233,7 @@ func TestSecondaryLoadsACachedInstanceThatStillCarriesItsSpace(t *testing.T) {
 		Instance: apigen.Instance{ID: 11, NodeID: 23, Deployment: apigen.DeploymentRef{DeploymentID: 7, Version: 3}, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING},
 		Config: apigen.DeploymentRecord{
 			Deployment: apigen.Deployment{ID: 7, Scheduling: apigen.DedicatedScheduling(true, 23), SpaceID: 4, Name: "api", Spec: *testSpecWithVersion("v3")},
-			Meta:       apigen.EntityMeta{Version: 3, SpecVersion: 3},
+			Meta:       apigen.EntityMeta{Version: 3},
 		},
 	}
 	const removedSpaceField = 5

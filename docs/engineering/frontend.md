@@ -108,7 +108,7 @@ under the envelope its `meta` carries (`updatedSeq`, `updatedTime`,
 `updatedActor`), adding a tombstone after the last entry of a deployment
 whose entries carry `meta.deleted`. Each live `CoreWriteUpdate` folds by
 mutation with the commit's envelope and the mutation's `meta`; every
-derived fact the tree holds (`version`, `specVersion`, `valueVersion`,
+derived fact the tree holds (`version`, `valueVersion`,
 `createdTime`, `author`) comes from that meta, never from the entity.
 Deployments keep a version map per id keyed by `meta.version` (a delete
 mutation becomes a tombstone entry one version above the latest, so pinned
@@ -139,8 +139,14 @@ is no resume token: every connection opens with a snapshot), reconnects
 after overflow or a lost heartbeat, resets the tree silently when the
 session token changes so the new session opens afresh, and clears
 everything on logout. The runner's `runningVersion` is not on the wire:
-`deploymentMerge.js` fills it from the instance's pinned config when the
-runner reports that config's spec version.
+`statusWithRunningVersion` in `lib/deployment.js` fills it from the config
+the instance pins (`instance.deployment.version` equal to the config's
+`meta.version`). A status carries no version: it is the status of its
+instance. `deploymentMerge.js` and `lib/deletedDeployment.js` both call it.
+The history tab words a row from a version and the version before it
+(`describeDeploymentChange`): a restart is a version whose restart
+generation moved and whose spec encodes to the same bytes as the spec
+before it (`deploymentSpecsEqual`).
 
 Agent sessions and user sessions are latest-only maps like spaces and users,
 already owner-filtered by the server, and derive to `agentSessionsS` and

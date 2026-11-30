@@ -1,15 +1,8 @@
-import {deploymentDeleted, deploymentId, deploymentWorkload} from "./deployment.js";
+import {deploymentDeleted, deploymentId, statusWithRunningVersion} from "./deployment.js";
 
 export const DELETED_PAGE_SIZE = 25;
 
 const instanceIdOf = (state) => Number(state.instance?.id || 0);
-
-const withRunningVersion = (config, status) => {
-    const runner = status?.runner;
-    const specVersion = Number(runner?.deploymentSpecVersion || 0);
-    if (!runner || !config || !specVersion || specVersion !== Number(config.meta?.specVersion || 0)) return status;
-    return {...status, runner: {...runner, runningVersion: deploymentWorkload(config)?.version || ''}};
-};
 
 // History entries arrive newest first, so the first status seen for an
 // instance is its last one.
@@ -27,7 +20,7 @@ export function deletedDeploymentItem(record, history) {
         .filter(instance => Number(instance?.id || 0) > 0)
         .map(instance => {
             const config = configs.get(Number(instance.deployment?.version || 0)) || null;
-            return {instance, config, status: withRunningVersion(config, statuses.get(Number(instance.id)))};
+            return {instance, config, status: statusWithRunningVersion(config, instance, statuses.get(Number(instance.id)))};
         })
         .sort((a, b) => instanceIdOf(a) - instanceIdOf(b));
     const newest = new Map();

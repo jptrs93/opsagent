@@ -49,8 +49,8 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 		inst := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 		instances.WriteStatus(store, inst.ID, func(status *apigen.InstanceStatus) bool {
 			status.BumpUpdatedAt()
-			status.Preparer = apigen.Some(apigen.PreparerStatus{DeploymentSpecVersion: cfg.Meta.SpecVersion, Artifact: artifact, Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)})
-			status.Runner = apigen.Some(apigen.RunnerStatus{DeploymentSpecVersion: cfg.Meta.SpecVersion, RunningArtifact: artifact, Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
+			status.Preparer = apigen.Some(apigen.PreparerStatus{Artifact: artifact, Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)})
+			status.Runner = apigen.Some(apigen.RunnerStatus{RunningArtifact: artifact, Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
 			return true
 		})
 		return inst
@@ -60,7 +60,7 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 	seedStatus(system, "/var/lib/opendeploy/releases/v1/opendeploy")
 
 	primaryConfigHistoryCount := len(erru.Must(store.Queries().ListDeploymentHistory(context.Background(), primary.Deployment.ID)))
-	primaryConfigVersion := primary.Meta.SpecVersion
+	primaryConfigVersion := primary.Meta.Version
 
 	count, err := nodes.InvalidateNodeRuntimeState(store, primaryNode.ID)
 	if err != nil {
@@ -85,8 +85,8 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 		t.Fatal("primary system deployment runtime status was cleared")
 	}
 	for _, cfg := range erru.Must(store.Queries().ListActiveDeployments(context.Background())) {
-		if cfg.Deployment.ID == primary.Deployment.ID && cfg.Meta.SpecVersion != primaryConfigVersion {
-			t.Fatalf("primary spec version = %d, want %d", cfg.Meta.SpecVersion, primaryConfigVersion)
+		if cfg.Deployment.ID == primary.Deployment.ID && cfg.Meta.Version != primaryConfigVersion {
+			t.Fatalf("primary version = %d, want %d", cfg.Meta.Version, primaryConfigVersion)
 		}
 	}
 	if err := store.Close(); err != nil {
@@ -151,7 +151,7 @@ func TestInvalidationPublishesTombstonesAndRetainsAllHistory(t *testing.T) {
 	nodes.SetNodeStatusByIdentifier(s, node.Identifier, true, time.Now())
 	instances.WriteStatus(s, inst.ID, func(st *apigen.InstanceStatus) bool {
 		st.BumpUpdatedAt()
-		st.Runner = apigen.Some(apigen.RunnerStatus{DeploymentSpecVersion: dep.Meta.SpecVersion, Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
+		st.Runner = apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
 		return true
 	})
 	beforeSeq := globalSeq(t, s)
@@ -198,7 +198,7 @@ func TestInvalidationPublishesTombstonesAndRetainsAllHistory(t *testing.T) {
 	}
 	instances.WriteStatus(s, inst.ID, func(st *apigen.InstanceStatus) bool {
 		st.BumpUpdatedAt()
-		st.Preparer = apigen.Some(apigen.PreparerStatus{DeploymentSpecVersion: dep.Meta.SpecVersion, Inputs: apigen.InputsStatus_INPUTS_STATUS_RESOLVING})
+		st.Preparer = apigen.Some(apigen.PreparerStatus{Inputs: apigen.InputsStatus_INPUTS_STATUS_RESOLVING})
 		return true
 	})
 	if !latestStatus(s, inst.ID).UpdatedAtTime().After(i.UpdatedAtTime()) {
@@ -219,7 +219,7 @@ func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
 	instances.WriteStatus(s, inst.ID, func(st *apigen.InstanceStatus) bool {
 		st.BumpUpdatedAt()
 		code := int32(1)
-		st.Runner = apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING, DeploymentSpecVersion: dep.Meta.SpecVersion, ExitCode: apigen.Some(code)})
+		st.Runner = apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING, ExitCode: apigen.Some(code)})
 		return true
 	})
 	sub, unsub := s.SubscribeUpdates()

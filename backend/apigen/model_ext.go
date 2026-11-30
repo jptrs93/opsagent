@@ -60,8 +60,10 @@ func nextObservationTime(previous time.Time) time.Time {
 	return previous.Add(time.Nanosecond)
 }
 
+// The v prefix keeps a file apart from the files of releases up to v0.0.635,
+// which are named by a spec version and stay on disk.
 func prepareOutputFile(deploymentID uint64, version uint32) string {
-	return filepath.Join(ainit.StaticConfig.PrepareOutputDir, fmt.Sprintf("%d", deploymentID), fmt.Sprintf("%d.log", version))
+	return filepath.Join(ainit.StaticConfig.PrepareOutputDir, fmt.Sprintf("%d", deploymentID), fmt.Sprintf("v%d.log", version))
 }
 
 func LogWALDeploymentDir(deploymentID uint64) string {
@@ -69,7 +71,7 @@ func LogWALDeploymentDir(deploymentID uint64) string {
 }
 
 func (d *DeploymentRecord) PrepareOutputPath() string {
-	return prepareOutputFile(d.Deployment.ID, d.Meta.SpecVersion)
+	return prepareOutputFile(d.Deployment.ID, d.Meta.Version)
 }
 
 func (d *DeploymentRecord) WorkloadVersion() string {
@@ -149,7 +151,7 @@ func (s *DeploymentSpec) SetWorkloadVersion(version string) error {
 }
 
 func (r *PrepareOutputRequest) OutputPath() string {
-	return prepareOutputFile(r.DeploymentID, r.SpecVersion)
+	return prepareOutputFile(r.DeploymentID, r.Version)
 }
 
 func (s RunningStatus) String() string {
@@ -295,20 +297,6 @@ func (s AccessPolicyType) String() string {
 	default:
 		return fmt.Sprintf("AccessPolicyType(%d)", int32(s))
 	}
-}
-
-// RunningVersion is the workload version the runner half of a status is
-// running: the pinned deployment's version when the runner reports that
-// deployment's spec version, otherwise empty.
-func RunningVersion(cfg *DeploymentRecord, st InstanceStatus) string {
-	if cfg == nil || !st.Runner.Present {
-		return ""
-	}
-	ver := st.Runner.Value.DeploymentSpecVersion
-	if ver == 0 || ver != cfg.Meta.SpecVersion {
-		return ""
-	}
-	return cfg.WorkloadVersion()
 }
 
 func (u *CoreWriteUpdate) IsEmpty() bool {

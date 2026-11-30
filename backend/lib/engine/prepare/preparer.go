@@ -16,25 +16,23 @@ import (
 
 // Handle owns cancellation and completion for one preparation run.
 type Handle struct {
-	cancel                context.CancelFunc
-	done                  chan struct{}
-	complete              sync.Once
-	deploymentSpecVersion uint32
+	cancel   context.CancelFunc
+	done     chan struct{}
+	complete sync.Once
 }
 
-func NewHandle(version uint32) (*Handle, context.Context) {
+func NewHandle() (*Handle, context.Context) {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Handle{
-		cancel:                cancel,
-		done:                  make(chan struct{}),
-		deploymentSpecVersion: version,
+		cancel: cancel,
+		done:   make(chan struct{}),
 	}, ctx
 }
 
 // Finished returns a no-op preparer handle for a deployment that should not be
 // preparing on process startup, usually because its desired state is stopped.
-func Finished(version uint32) *Handle {
-	handle, _ := NewHandle(version)
+func Finished() *Handle {
+	handle, _ := NewHandle()
 	handle.cancel()
 	handle.Complete()
 	return handle
@@ -51,8 +49,6 @@ func (h *Handle) Cancel() {
 	h.cancel()
 	<-h.done
 }
-
-func (h *Handle) SpecVersion() uint32 { return h.deploymentSpecVersion }
 
 // StatusUpdate is one preparer transition across both preparation stages. The
 // rollup that gates runner start is derived from the pair by
@@ -86,7 +82,7 @@ func InProgress(p apigen.PreparerStatus) bool {
 }
 
 // WriteStatus is the single entry point for preparer status writes.
-// It bumps UpdatedAt and guards against stale writes from superseded runs.
+// It bumps UpdatedAt.
 //
 // A write that would leave the preparer status exactly as it already is gets
 // dropped. Preparation is re-driven for reasons that have nothing to do with the
@@ -99,20 +95,16 @@ func WriteStatus(store storage.OperatorStore, instanceID uint64, dep *apigen.Dep
 	ctx = logu.AddKV(ctx, "instance_id", instanceID)
 	ctx = logu.AddKV(ctx, "dep", dep.Deployment.ID)
 	next := apigen.PreparerStatus{
-		DeploymentSpecVersion: dep.Meta.SpecVersion,
-		Artifact:              update.Artifact,
-		Inputs:                update.Inputs,
+		Artifact: update.Artifact,
+		Inputs:   update.Inputs,
 	}
 	if update.Image != apigen.ImageStatus_IMAGE_STATUS_UNSPECIFIED {
 		next.SetImage(update.Image)
 	}
 	fmtNext := func() string {
-		return fmt.Sprintf("seqNo=%d status=%v inputs=%v image=%v artifact=%q", dep.Meta.SpecVersion, next.Rollup(), next.Inputs, next.ImageStage(), next.Artifact)
+		return fmt.Sprintf("version=%d status=%v inputs=%v image=%v artifact=%q", dep.Meta.Version, next.Rollup(), next.Inputs, next.ImageStage(), next.Artifact)
 	}
 	store.MustWriteInstanceStatus(instanceID, func(s *apigen.InstanceStatus) bool {
-		if s.Preparer.Present && s.Preparer.Value.DeploymentSpecVersion > dep.Meta.SpecVersion {
-			return false
-		}
 		// A zero status is never republished as unchanged: it means nothing has
 		// been recorded for this instance yet, so the first write must land.
 		if s.Preparer.Present && samePreparerStatus(s.Preparer.Value, next) {
@@ -128,8 +120,7 @@ func WriteStatus(store storage.OperatorStore, instanceID uint64, dep *apigen.Dep
 }
 
 func samePreparerStatus(a, b apigen.PreparerStatus) bool {
-	return a.DeploymentSpecVersion == b.DeploymentSpecVersion &&
-		a.Artifact == b.Artifact &&
+	return a.Artifact == b.Artifact &&
 		a.Inputs == b.Inputs &&
 		a.Image == b.Image
 }

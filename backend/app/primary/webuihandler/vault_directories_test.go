@@ -335,8 +335,8 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 		if cert.SecretID != movedCert.SecretID || cert.Version != 1 {
 			t.Fatalf("%s: certificate pin = %+v, want the clone %d at version 1", referrer.Deployment.Name, cert, movedCert.SecretID)
 		}
-		if now.Meta.Version != referrer.Meta.Version+1 || now.Meta.SpecVersion != referrer.Meta.SpecVersion+1 {
-			t.Fatalf("%s: rewritten to v%d specV%d, want v%d specV%d", referrer.Deployment.Name, now.Meta.Version, now.Meta.SpecVersion, referrer.Meta.Version+1, referrer.Meta.SpecVersion+1)
+		if now.Meta.Version != referrer.Meta.Version+1 {
+			t.Fatalf("%s: rewritten to v%d, want v%d", referrer.Deployment.Name, now.Meta.Version, referrer.Meta.Version+1)
 		}
 	}
 	if token := h.deploymentByID(web.Deployment.ID).Deployment.Spec.Container().Runtime.EnvVars["TOKEN"].Value.Secret.Secret; token.SecretID != secret.SecretID {

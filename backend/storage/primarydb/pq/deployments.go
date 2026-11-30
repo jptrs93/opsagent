@@ -17,7 +17,7 @@ import (
 // deployment. Nothing is written.
 var ErrDeploymentUnchanged = errors.New("deployment unchanged")
 
-const deploymentVersionColumns = `v.deployment_id, v.version, v.spec_version, v.created_time, v.value, v.seq, v.event_time, v.author`
+const deploymentVersionColumns = `v.deployment_id, v.version, v.created_time, v.value, v.seq, v.event_time, v.author`
 
 const liveDeploymentVersionsFrom = `FROM deployments d JOIN deployment_versions v ON v.deployment_id = d.id AND v.version = d.version`
 
@@ -28,7 +28,7 @@ type deploymentVersionRow struct {
 }
 
 func (r *deploymentVersionRow) fields() []any {
-	return []any{&r.id, &r.meta.Version, &r.meta.SpecVersion, &r.meta.CreatedTime, &r.value, &r.meta.UpdatedSeq, &r.meta.UpdatedTime, &r.meta.UpdatedActor}
+	return []any{&r.id, &r.meta.Version, &r.meta.CreatedTime, &r.value, &r.meta.UpdatedSeq, &r.meta.UpdatedTime, &r.meta.UpdatedActor}
 }
 
 func (r *deploymentVersionRow) toRecord() (*apigen.DeploymentRecord, error) {
@@ -93,23 +93,20 @@ func (q *Queries) queryDeploymentRecords(ctx context.Context, query string, args
 }
 
 // deploymentVersionFacts numbers a deployment's logged documents the way the
-// reducer does: every create or update is the next version, the spec
-// version advances when the spec changed, and the creation time is the first
-// row's. The log holds documents only; a history is derived on read.
+// reducer does: every create or update is the next version, and the creation
+// time is the first row's. The log holds documents only; a history is derived
+// on read.
 type deploymentVersionFacts struct {
-	version, specVersion uint32
-	createdTime          int64
-	previous             *apigen.Deployment
+	version     uint32
+	createdTime int64
+	previous    *apigen.Deployment
 }
 
 func (f *deploymentVersionFacts) next(d *apigen.Deployment, eventTime int64) {
 	if f.previous == nil {
-		f.version, f.specVersion, f.createdTime = 1, 1, eventTime
+		f.version, f.createdTime = 1, eventTime
 	} else {
 		f.version++
-		if !DeploymentSpecsEqual(&d.Spec, &f.previous.Spec) {
-			f.specVersion++
-		}
 	}
 	f.previous = d
 }
@@ -119,7 +116,7 @@ func (f *deploymentVersionFacts) record(id uint64, seq, eventTime, actor int64, 
 	value.ID = id
 	return &apigen.DeploymentRecord{Deployment: value, Meta: apigen.EntityMeta{
 		CreatedTime: f.createdTime, UpdatedTime: eventTime, UpdatedSeq: seq, UpdatedActor: actor,
-		Version: f.version, SpecVersion: f.specVersion, Deleted: deleted,
+		Version: f.version, Deleted: deleted,
 	}}
 }
 
@@ -235,7 +232,7 @@ func DeploymentCreateRecord(ctx apigen.Context, deploymentID uint64, seq int64, 
 	value := *d
 	value.ID = deploymentID
 	return &apigen.DeploymentRecord{Deployment: value, Meta: apigen.EntityMeta{
-		UpdatedSeq: seq, UpdatedTime: at, CreatedTime: at, UpdatedActor: ctx.AttributionUserID(), Version: 1, SpecVersion: 1,
+		UpdatedSeq: seq, UpdatedTime: at, CreatedTime: at, UpdatedActor: ctx.AttributionUserID(), Version: 1,
 	}}
 }
 
@@ -266,11 +263,10 @@ func (q *Queries) DeploymentDeleteRecord(ctx apigen.Context, deploymentID uint64
 	return &record, nil
 }
 
-// BuildDeploymentUpdateRecord advances the version, and the spec version
-// when the spec changed, and reports whether any facet changed. The volume id
-// is the previous version's whatever updated carries. The reducer
-// derives the same numbers when the write lands; the record is the writer's
-// view of the result.
+// BuildDeploymentUpdateRecord advances the version and reports whether any
+// facet changed. The volume id is the previous version's whatever updated
+// carries. The reducer derives the same number when the write lands; the
+// record is the writer's view of the result.
 func BuildDeploymentUpdateRecord(prev *apigen.DeploymentRecord, updated *apigen.Deployment, author int64, now time.Time) (*apigen.DeploymentRecord, bool) {
 	prevDef := &prev.Deployment
 	value := *updated
@@ -278,13 +274,9 @@ func BuildDeploymentUpdateRecord(prev *apigen.DeploymentRecord, updated *apigen.
 	value.VolumeID = prev.Deployment.VolumeID
 	record := &apigen.DeploymentRecord{Deployment: value, Meta: apigen.EntityMeta{
 		UpdatedTime: now.UnixMilli(), CreatedTime: prev.Meta.CreatedTime, UpdatedActor: author,
-		Version: prev.Meta.Version + 1, SpecVersion: prev.Meta.SpecVersion,
+		Version: prev.Meta.Version + 1,
 	}}
-	specChanged := !DeploymentSpecsEqual(&updated.Spec, &prevDef.Spec)
-	if specChanged {
-		record.Meta.SpecVersion++
-	}
-	changed := specChanged || !DeploymentSchedulingEqual(&updated.Scheduling, &prevDef.Scheduling) || updated.SpaceID != prevDef.SpaceID || updated.Name != prevDef.Name
+	changed := !DeploymentSpecsEqual(&updated.Spec, &prevDef.Spec) || !DeploymentSchedulingEqual(&updated.Scheduling, &prevDef.Scheduling) || updated.SpaceID != prevDef.SpaceID || updated.Name != prevDef.Name
 	return record, changed
 }
 
@@ -301,42 +293,38 @@ func DeploymentSchedulingEqual(a, b *apigen.Scheduling) bool {
 }
 
 // reduceDeployment numbers the document: the next version of a live
-// deployment, the next spec version when its spec differs from the current
-// version's, or version 1 of a new one.
+// deployment, or version 1 of a new one.
 func (q *Queries) reduceDeployment(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, d *apigen.Deployment) error {
 	if d == nil {
 		return fmt.Errorf("payload has no deployment")
 	}
 	value := *d
 	value.ID = 0
-	version, specVersion, created := uint32(1), uint32(1), env.EventTime
+	version, created := uint32(1), env.EventTime
 	prev, err := q.GetLatestDeployment(ctx, id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err == nil {
-		version, specVersion, created = prev.Meta.Version+1, prev.Meta.SpecVersion, prev.Meta.CreatedTime
-		if !DeploymentSpecsEqual(&d.Spec, &prev.Deployment.Spec) {
-			specVersion++
-		}
+		version, created = prev.Meta.Version+1, prev.Meta.CreatedTime
 	}
-	if env.Logged != nil {
-		version, specVersion = env.Logged.version, env.Logged.specVersion
+	if env.LoggedVersion != 0 {
+		version = env.LoggedVersion
 	}
-	if _, err := q.db.ExecContext(ctx, `INSERT INTO deployment_versions (deployment_id, version, spec_version, created_time, value, seq, event_time, author)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (deployment_id, version) DO NOTHING`,
-		id, version, specVersion, created, value.Encode(), env.Seq, env.EventTime, env.Author); err != nil {
+	if _, err := q.db.ExecContext(ctx, `INSERT INTO deployment_versions (deployment_id, version, created_time, value, seq, event_time, author)
+VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (deployment_id, version) DO NOTHING`,
+		id, version, created, value.Encode(), env.Seq, env.EventTime, env.Author); err != nil {
 		return err
 	}
-	if err := q.upsert(ctx, meta, `INSERT INTO deployments (id, space_id, name, version, spec_version, created_time, seq, event_time, author)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET space_id = excluded.space_id, name = excluded.name, version = excluded.version, spec_version = excluded.spec_version,
+	if err := q.upsert(ctx, meta, `INSERT INTO deployments (id, space_id, name, version, created_time, seq, event_time, author)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET space_id = excluded.space_id, name = excluded.name, version = excluded.version,
   seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
 RETURNING created_time`,
-		id, d.SpaceID, d.Name, version, specVersion, created, env.Seq, env.EventTime, env.Author); err != nil {
+		id, d.SpaceID, d.Name, version, created, env.Seq, env.EventTime, env.Author); err != nil {
 		return err
 	}
-	meta.Version, meta.SpecVersion = version, specVersion
+	meta.Version = version
 	return nil
 }
 

@@ -70,7 +70,7 @@ func TestFinalizedInstanceIsRetainedForDisplay(t *testing.T) {
 		t.Fatalf("displayed status = %v, want the STOPPED it ended on", shown.Status.Value.Runner.Value.Status)
 	}
 	if shown.Config.Deployment.ID != cfg.Deployment.ID {
-		t.Fatal("displayed instance lost the spec version it was pinned to")
+		t.Fatal("displayed instance lost the version it was pinned to")
 	}
 }
 

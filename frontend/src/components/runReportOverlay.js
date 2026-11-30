@@ -29,7 +29,7 @@ const formatDuration = (started, stopped) => {
 };
 
 export const runReportInstances = (states, version, machines) => (states || [])
-    .filter((s) => Number(s.config?.meta?.specVersion || 0) === version && (s.instance?.id || 0) > 0)
+    .filter((s) => Number(s.instance?.deployment?.version || 0) === version && (s.instance?.id || 0) > 0)
     .map((s) => ({
         id: s.instance.id,
         ordinal: s.instance.instanceOrdinal || 0,
@@ -50,17 +50,17 @@ export function runReportOverlay(target, onClose) {
         .find((d) => deploymentIdOf(d.config) === deploymentId) || null;
 
     const versionMeta = van.state(null);
-    const metaOfSpecVersion = record => Number(record?.meta?.specVersion || 0) === version ? record.meta : null;
+    const metaOfVersion = record => Number(record?.meta?.version || 0) === version ? record.meta : null;
     const writeOf = meta => ({at: new Date(Number(meta.updatedTime || 0)), by: Number(meta.updatedActor || 0)});
     const resolveVersionMeta = async () => {
-        const current = metaOfSpecVersion(deployment()?.config);
+        const current = metaOfVersion(deployment()?.config);
         if (current) {
             versionMeta.val = writeOf(current);
             return;
         }
         try {
             const resp = await capi.postV1DeploymentsHistory({deploymentId});
-            const meta = (resp.entries || []).map(e => metaOfSpecVersion(e.value?.deployment)).find(Boolean);
+            const meta = (resp.entries || []).map(e => metaOfVersion(e.value?.deployment)).find(Boolean);
             if (meta) versionMeta.val = writeOf(meta);
         } catch {}
     };

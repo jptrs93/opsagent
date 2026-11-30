@@ -96,10 +96,6 @@ func TestRestartUpdateWritesTheUnchangedDefinition(t *testing.T) {
 	if restarted.Deployment.Scheduling.RestartGeneration != running.Deployment.Scheduling.RestartGeneration+1 {
 		t.Fatalf("generation = %d, want %d", restarted.Deployment.Scheduling.RestartGeneration, running.Deployment.Scheduling.RestartGeneration+1)
 	}
-	if restarted.Meta.SpecVersion != running.Meta.SpecVersion || restarted.Deployment.SpaceID != running.Deployment.SpaceID || restarted.Deployment.Name != running.Deployment.Name {
-		t.Fatalf("facets moved: spec %d->%d space %d->%d name %q->%q",
-			running.Meta.SpecVersion, restarted.Meta.SpecVersion, running.Deployment.SpaceID, restarted.Deployment.SpaceID, running.Deployment.Name, restarted.Deployment.Name)
-	}
 	if !pq.DeploymentSpecsEqual(&restarted.Deployment.Spec, &running.Deployment.Spec) ||
 		restarted.Deployment.Name != running.Deployment.Name || restarted.Deployment.SpaceID != running.Deployment.SpaceID || restarted.Deployment.PlacementNodeID() != running.Deployment.PlacementNodeID() {
 		t.Fatal("restart changed the definition")
@@ -111,8 +107,8 @@ func TestRestartUpdateWritesTheUnchangedDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Meta.Version != restarted.Meta.Version+1 || again.Meta.SpecVersion != restarted.Meta.SpecVersion {
-		t.Fatalf("second restart version/spec = %d/%d, want %d/%d", again.Meta.Version, again.Meta.SpecVersion, restarted.Meta.Version+1, restarted.Meta.SpecVersion)
+	if again.Meta.Version != restarted.Meta.Version+1 || !pq.DeploymentSpecsEqual(&again.Deployment.Spec, &running.Deployment.Spec) {
+		t.Fatalf("second restart version = %d, want %d with the spec unchanged", again.Meta.Version, restarted.Meta.Version+1)
 	}
 	if _, err := restart(restarted); err == nil || !strings.Contains(err.Error(), "changed since it was loaded") {
 		t.Fatalf("stale restart: %v, want a stale token rejection", err)

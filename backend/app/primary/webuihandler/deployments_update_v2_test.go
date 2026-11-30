@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
@@ -57,10 +58,9 @@ func TestPostV2DeploymentsUpdateVersionOnly(t *testing.T) {
 	if updated.WorkloadVersion() != "1.29" || !updated.WorkloadRunning() {
 		t.Fatalf("workload state = %q/%v, want 1.29/running", updated.WorkloadVersion(), updated.WorkloadRunning())
 	}
-	if updated.Meta.Version != cfg.Meta.Version+1 || updated.Meta.SpecVersion != cfg.Meta.SpecVersion+1 || updated.Deployment.SpaceID != cfg.Deployment.SpaceID {
-		t.Fatalf("versions = %d/%d space %d, want %d/%d space %d",
-			updated.Meta.Version, updated.Meta.SpecVersion, updated.Deployment.SpaceID,
-			cfg.Meta.Version+1, cfg.Meta.SpecVersion+1, cfg.Deployment.SpaceID)
+	if updated.Meta.Version != cfg.Meta.Version+1 || updated.Deployment.SpaceID != cfg.Deployment.SpaceID {
+		t.Fatalf("version = %d space %d, want %d space %d",
+			updated.Meta.Version, updated.Deployment.SpaceID, cfg.Meta.Version+1, cfg.Deployment.SpaceID)
 	}
 	if updated.Deployment.Spec.Workload.Value.Container.Source.Value.RemoteImage.Image != "nginx" {
 		t.Fatalf("image = %q, rest of spec must be untouched", updated.Deployment.Spec.Workload.Value.Container.Source.Value.RemoteImage.Image)
@@ -142,8 +142,8 @@ func TestPostV2DeploymentsUpdateRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}
-	if restarted.Meta.Version != running.Meta.Version+1 || restarted.Meta.SpecVersion != running.Meta.SpecVersion {
-		t.Fatalf("restart version/spec = %d/%d, want %d/%d", restarted.Meta.Version, restarted.Meta.SpecVersion, running.Meta.Version+1, running.Meta.SpecVersion)
+	if restarted.Meta.Version != running.Meta.Version+1 || !pq.DeploymentSpecsEqual(&restarted.Deployment.Spec, &running.Deployment.Spec) {
+		t.Fatalf("restart version = %d, want %d with the spec unchanged", restarted.Meta.Version, running.Meta.Version+1)
 	}
 	if !restarted.WorkloadRunning() || restarted.WorkloadVersion() != "1.29" {
 		t.Fatalf("restart state = %q/%v, want 1.29 running", restarted.WorkloadVersion(), restarted.WorkloadRunning())
@@ -174,8 +174,8 @@ func TestPostV2DeploymentsUpdateSpec(t *testing.T) {
 		updated.WorkloadVersion() != "2.8" || updated.WorkloadRunning() != cfg.WorkloadRunning() {
 		t.Fatalf("updated spec = %+v, want user 1000 at 2.8 with running state unchanged", updated.Deployment.Spec.Workload.Value.Container)
 	}
-	if updated.Meta.SpecVersion != cfg.Meta.SpecVersion+1 || updated.Meta.Version != cfg.Meta.Version+1 {
-		t.Fatalf("versions = %d/%d, want spec and top-level bumps", updated.Meta.SpecVersion, updated.Meta.Version)
+	if updated.Meta.Version != cfg.Meta.Version+1 {
+		t.Fatalf("version = %d, want %d", updated.Meta.Version, cfg.Meta.Version+1)
 	}
 
 	before := globalSeq(t, h)

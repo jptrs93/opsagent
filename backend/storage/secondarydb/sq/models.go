@@ -11,11 +11,9 @@ import (
 type InstanceStatus struct {
 	InstanceID           int64
 	UpdatedAt            int64
-	PreparerSpecVersion  sql.NullInt64
 	PreparerArtifact     sql.NullString
 	PreparerInputsStatus int64
 	PreparerImageStatus  int64
-	RunnerSpecVersion    sql.NullInt64
 	RunnerPid            sql.NullInt64
 	RunnerArtifact       sql.NullString
 	RunnerStatus         sql.NullInt64

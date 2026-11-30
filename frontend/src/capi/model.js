@@ -316,14 +316,12 @@
  */
 /**
  * @typedef {Object} PreparerStatus
- * @property {number} deploymentSpecVersion
  * @property {string} artifact
  * @property {number} inputs
  * @property {number} image
  */
 /**
  * @typedef {Object} RunnerStatus
- * @property {number} deploymentSpecVersion
  * @property {number} runningPid
  * @property {string} runningArtifact
  * @property {number} status
@@ -544,7 +542,6 @@
  * @typedef {Object} DeploymentRunReport
  * @property {number} deploymentId
  * @property {number} deploymentVersion
- * @property {number} deploymentSpecVersion
  * @property {number} nodeId
  * @property {number} instanceOrdinal
  * @property {number} run
@@ -586,7 +583,7 @@
 /**
  * @typedef {Object} PrepareOutputRequest
  * @property {number} deploymentId
- * @property {number} specVersion
+ * @property {number} version
  */
 /**
  * @typedef {Object} PrepareOutputChunk
@@ -2379,7 +2376,7 @@
 /**
  * @typedef {Object} ClusterIssuedTLSRequest
  * @property {number} deploymentId
- * @property {number} deploymentSpecVersion
+ * @property {number} deploymentVersion
  */
 /**
  * @typedef {Object} ClusterIssuedTLSResponse
@@ -2605,7 +2602,6 @@
  * @property {number} updatedSeq
  * @property {number} updatedActor
  * @property {number} version
- * @property {number} specVersion
  * @property {number} valueVersion
  * @property {boolean} deleted
  */
@@ -6309,9 +6305,6 @@ export function decodeInstanceStatus(buffer) {
  * @param {Writer} writer
  */
 export function writePreparerStatus(message, writer) {
-    if (message.deploymentSpecVersion !== undefined && message.deploymentSpecVersion !== null && message.deploymentSpecVersion !== 0) {
-        writer.uint32(tag(1, WIRE.VARINT)).uint32(message.deploymentSpecVersion);
-    }
     if (message.artifact !== undefined && message.artifact !== null && message.artifact !== "") {
         writer.uint32(tag(2, WIRE.LDELIM)).string(message.artifact);
     }
@@ -6342,14 +6335,10 @@ export function encodePreparerStatus(message) {
  */
 function decodePreparerStatusMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {deploymentSpecVersion: 0, artifact: "", inputs: 0, image: undefined };
+    const message = {artifact: "", inputs: 0, image: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
-            case 1: {
-                message.deploymentSpecVersion = reader.uint32();
-                break;
-            }
             case 2: {
                 message.artifact = reader.string();
                 break;
@@ -6386,9 +6375,6 @@ export function decodePreparerStatus(buffer) {
  * @param {Writer} writer
  */
 export function writeRunnerStatus(message, writer) {
-    if (message.deploymentSpecVersion !== undefined && message.deploymentSpecVersion !== null && message.deploymentSpecVersion !== 0) {
-        writer.uint32(tag(1, WIRE.VARINT)).uint32(message.deploymentSpecVersion);
-    }
     if (message.runningPid !== undefined && message.runningPid !== null) {
         writer.uint32(tag(2, WIRE.VARINT)).uint32(message.runningPid);
     }
@@ -6436,14 +6422,10 @@ export function encodeRunnerStatus(message) {
  */
 function decodeRunnerStatusMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {deploymentSpecVersion: 0, runningPid: undefined, runningArtifact: "", status: 0, numberOfRestarts: 0, lastRestartAt: undefined, networkDiagnostics: [], exitCode: undefined, crashReason: 0 };
+    const message = {runningPid: undefined, runningArtifact: "", status: 0, numberOfRestarts: 0, lastRestartAt: undefined, networkDiagnostics: [], exitCode: undefined, crashReason: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
-            case 1: {
-                message.deploymentSpecVersion = reader.uint32();
-                break;
-            }
             case 2: {
                 message.runningPid = reader.uint32();
                 break;
@@ -8859,9 +8841,6 @@ export function writeDeploymentRunReport(message, writer) {
     if (message.deploymentVersion !== undefined && message.deploymentVersion !== null && message.deploymentVersion !== 0) {
         writer.uint32(tag(2, WIRE.VARINT)).uint32(message.deploymentVersion);
     }
-    if (message.deploymentSpecVersion !== undefined && message.deploymentSpecVersion !== null && message.deploymentSpecVersion !== 0) {
-        writer.uint32(tag(3, WIRE.VARINT)).uint32(message.deploymentSpecVersion);
-    }
     if (message.nodeId !== undefined && message.nodeId !== null && message.nodeId !== 0) {
         writer.uint32(tag(4, WIRE.VARINT)).uint64(Math.trunc(message.nodeId));
     }
@@ -8920,7 +8899,7 @@ export function encodeDeploymentRunReport(message) {
  */
 function decodeDeploymentRunReportMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {deploymentId: 0, deploymentVersion: 0, deploymentSpecVersion: 0, nodeId: 0, instanceOrdinal: 0, run: 0, running: false, startedAt: new Date(0), stoppedAt: undefined, exitCode: undefined, logLines: [], warnings: [], status: 0, crashReason: 0 };
+    const message = {deploymentId: 0, deploymentVersion: 0, nodeId: 0, instanceOrdinal: 0, run: 0, running: false, startedAt: new Date(0), stoppedAt: undefined, exitCode: undefined, logLines: [], warnings: [], status: 0, crashReason: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -8930,10 +8909,6 @@ function decodeDeploymentRunReportMessage(reader, length) {
             }
             case 2: {
                 message.deploymentVersion = reader.uint32();
-                break;
-            }
-            case 3: {
-                message.deploymentSpecVersion = reader.uint32();
                 break;
             }
             case 4: {
@@ -9270,8 +9245,8 @@ export function writePrepareOutputRequest(message, writer) {
     if (message.deploymentId !== undefined && message.deploymentId !== null && message.deploymentId !== 0) {
         writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.deploymentId));
     }
-    if (message.specVersion !== undefined && message.specVersion !== null && message.specVersion !== 0) {
-        writer.uint32(tag(2, WIRE.VARINT)).uint32(message.specVersion);
+    if (message.version !== undefined && message.version !== null && message.version !== 0) {
+        writer.uint32(tag(3, WIRE.VARINT)).uint32(message.version);
     }
 }
 
@@ -9294,7 +9269,7 @@ export function encodePrepareOutputRequest(message) {
  */
 function decodePrepareOutputRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {deploymentId: 0, specVersion: 0 };
+    const message = {deploymentId: 0, version: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -9302,8 +9277,8 @@ function decodePrepareOutputRequestMessage(reader, length) {
                 message.deploymentId = readInt64(reader, "uint64");
                 break;
             }
-            case 2: {
-                message.specVersion = reader.uint32();
+            case 3: {
+                message.version = reader.uint32();
                 break;
             }
             default:
@@ -30077,8 +30052,8 @@ export function writeClusterIssuedTLSRequest(message, writer) {
     if (message.deploymentId !== undefined && message.deploymentId !== null && message.deploymentId !== 0) {
         writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.deploymentId));
     }
-    if (message.deploymentSpecVersion !== undefined && message.deploymentSpecVersion !== null && message.deploymentSpecVersion !== 0) {
-        writer.uint32(tag(2, WIRE.VARINT)).uint32(message.deploymentSpecVersion);
+    if (message.deploymentVersion !== undefined && message.deploymentVersion !== null && message.deploymentVersion !== 0) {
+        writer.uint32(tag(3, WIRE.VARINT)).uint32(message.deploymentVersion);
     }
 }
 
@@ -30101,7 +30076,7 @@ export function encodeClusterIssuedTLSRequest(message) {
  */
 function decodeClusterIssuedTLSRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {deploymentId: 0, deploymentSpecVersion: 0 };
+    const message = {deploymentId: 0, deploymentVersion: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -30109,8 +30084,8 @@ function decodeClusterIssuedTLSRequestMessage(reader, length) {
                 message.deploymentId = readInt64(reader, "uint64");
                 break;
             }
-            case 2: {
-                message.deploymentSpecVersion = reader.uint32();
+            case 3: {
+                message.deploymentVersion = reader.uint32();
                 break;
             }
             default:
@@ -32603,9 +32578,6 @@ export function writeEntityMeta(message, writer) {
     if (message.version !== undefined && message.version !== null && message.version !== 0) {
         writer.uint32(tag(5, WIRE.VARINT)).uint32(message.version);
     }
-    if (message.specVersion !== undefined && message.specVersion !== null && message.specVersion !== 0) {
-        writer.uint32(tag(6, WIRE.VARINT)).uint32(message.specVersion);
-    }
     if (message.valueVersion !== undefined && message.valueVersion !== null && message.valueVersion !== 0) {
         writer.uint32(tag(7, WIRE.VARINT)).uint32(message.valueVersion);
     }
@@ -32633,7 +32605,7 @@ export function encodeEntityMeta(message) {
  */
 function decodeEntityMetaMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {createdTime: 0, updatedTime: 0, updatedSeq: 0, updatedActor: 0, version: 0, specVersion: 0, valueVersion: 0, deleted: false };
+    const message = {createdTime: 0, updatedTime: 0, updatedSeq: 0, updatedActor: 0, version: 0, valueVersion: 0, deleted: false };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -32655,10 +32627,6 @@ function decodeEntityMetaMessage(reader, length) {
             }
             case 5: {
                 message.version = reader.uint32();
-                break;
-            }
-            case 6: {
-                message.specVersion = reader.uint32();
                 break;
             }
             case 7: {

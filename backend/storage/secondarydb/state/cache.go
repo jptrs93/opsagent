@@ -120,8 +120,8 @@ func (s *Service) notifyInstanceLocked(id uint64) {
 		name = fmt.Sprintf("%d:%d:%s", state.Config.Deployment.SpaceID, state.Instance.NodeID, state.Config.Deployment.Name)
 	}
 	ctx := logu.AddTag(context.Background(), "Store")
-	slog.InfoContext(ctx, fmt.Sprintf("store: notify instance name=%s configVersion=%d targetState=%v hasPreparer=%t hasRunner=%t",
-		name, state.Config.Meta.SpecVersion, state.Instance.State,
+	slog.InfoContext(ctx, fmt.Sprintf("store: notify instance name=%s version=%d targetState=%v hasPreparer=%t hasRunner=%t",
+		name, state.Config.Meta.Version, state.Instance.State,
 		state.Status.Value.Preparer.Present, state.Status.Value.Runner.Present),
 		"instance_id", id,
 		"dep", state.Instance.Deployment.DeploymentID,

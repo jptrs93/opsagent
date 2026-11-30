@@ -21,7 +21,7 @@ export const entry = (type, id, entity, meta = {}) => ({entityType: type, entity
 export const snapshot = (seq, entities) => ({snapshot: {seq, entities}, seq, synced: true});
 
 export const deployment = () => ({name: 'api', spaceId: 1, spec: {workload: {value: {container: {version: 'v1'}}}}, scheduling: {running: true}});
-export const deploymentMeta = (version = 1, extra = {}) => ({version, specVersion: version, createdTime: 0, ...extra});
+export const deploymentMeta = (version = 1, extra = {}) => ({version, createdTime: 0, ...extra});
 export const instance = (id, version = 1, state = 0, instanceOrdinal = 0, deploymentId = 7) => ({id, deployment: {deploymentId, version}, state, instanceOrdinal});
 const deploymentEvents = (...versions) => versions.map((version, i) => event(i + 1, [(version === 1 ? create : update)(DEPLOYMENT, 7, deployment(), deploymentMeta(version))]));
 const plainValue = value => ({fs: {key: 'c'}, spaceId: 1, value});
@@ -46,7 +46,7 @@ test('a snapshot replaces the tree with every retained version, value history, t
     applyMessage(tree, message([event(3, [create(SPACE, 9, {id: 9, name: 'stale'})])]));
     const changed = applyMessage(tree, snapshot(50, [
         entry(DEPLOYMENT, 7, {...deployment(), name: 'v1'}, deploymentMeta(1, {createdTime: 1000, updatedSeq: 10, updatedActor: 2})),
-        entry(DEPLOYMENT, 7, {...deployment(), name: 'v3'}, deploymentMeta(3, {specVersion: 2, createdTime: 1000, updatedSeq: 12, updatedActor: 2})),
+        entry(DEPLOYMENT, 7, {...deployment(), name: 'v3'}, deploymentMeta(3, {createdTime: 1000, updatedSeq: 12, updatedActor: 2})),
         entry(DEPLOYMENT, 8, deployment(), deploymentMeta(2, {createdTime: 2000, deleted: true, updatedSeq: 20, updatedActor: 3})),
         entry(INSTANCE, 10, instance(10, 1), {updatedSeq: 11}),
         entry(INSTANCE, 11, instance(11, 2, 0, 0, 8), {updatedSeq: 19}),
@@ -60,7 +60,7 @@ test('a snapshot replaces the tree with every retained version, value history, t
     const versions = tree.deployments.get(7);
     assert.deepEqual([...versions.keys()], [1, 3]);
     const v3 = versions.get(3);
-    assert.deepEqual([v3.meta.specVersion, v3.meta.createdTime, v3.meta.updatedSeq, v3.meta.updatedTime, v3.meta.updatedActor, v3.meta.deleted, v3.deployment.name], [2, 1000, 12, 12000, 2, false, 'v3']);
+    assert.deepEqual([v3.meta.version, v3.meta.createdTime, v3.meta.updatedSeq, v3.meta.updatedTime, v3.meta.updatedActor, v3.meta.deleted, v3.deployment.name], [3, 1000, 12, 12000, 2, false, 'v3']);
     const deleted = tree.deployments.get(8);
     assert.deepEqual([...deleted.keys()], [2, 3]);
     assert.equal(deleted.get(2).meta.deleted, false, 'the retained version of a deleted deployment is live; its tombstone follows');
@@ -72,7 +72,7 @@ test('a snapshot replaces the tree with every retained version, value history, t
 test('observed statuses merge by clock, tolerate arriving before their parent, and drop stale replays', () => {
     const tree = createTree();
     const at = nanos => Object.defineProperty(new Date(1000), 'epochNanoseconds', {value: nanos});
-    const status = nanos => ({instanceId: 11, updatedAt: at(nanos), preparer: {deploymentSpecVersion: 1}});
+    const status = nanos => ({instanceId: 11, updatedAt: at(nanos), preparer: {inputs: 1}});
     const newer = status(1000000002n), older = status(1000000001n);
     applyMessage(tree, message([
         event(7, [create(INSTANCE_STATUS, 11, newer), create(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(10), isConnected: true})]),

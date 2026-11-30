@@ -9896,6 +9896,9 @@ func (m *ClusterIssuedTLSRequest) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
+	if !(m.DeploymentVersion >= 1) {
+		return newValidationError([]string{"deployment_version"}, "must be at least 1")
+	}
 	return nil
 }
 

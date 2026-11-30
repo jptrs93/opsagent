@@ -66,9 +66,10 @@ message EntityMeta {
   int64 updated_seq = 3 [(cp.js_type) = "number"];
   int64 updated_actor = 4 [(cp.js_type) = "number"];  // user id; 0 = system, negative = agent of user -actor
   uint32 version = 5;       // Deployment: bumps on every write
-  uint32 spec_version = 6;  // Deployment: bumps when the spec changes
   uint32 value_version = 7; // Secret, PlainValue, Asset: bumps when the value changes
   bool deleted = 8;         // snapshot only: a retained version of a deleted deployment
+  reserved 6;
+  reserved "spec_version";
 }
 
 // MaterialisedEntity is one entry of a snapshot: an entity as the tables

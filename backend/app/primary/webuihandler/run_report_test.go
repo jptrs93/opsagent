@@ -17,18 +17,17 @@ func TestRunReportCarriesTheCrashReasonOfARunTheAgentEnded(t *testing.T) {
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
 	spec.Workload.Value.Container.Version = "1.25"
 	created := createTestDeployment(store, "primary", 1, "web", &spec)
-	inst := statetest.CreateInstance(store, created.Deployment.ID, created.Meta.SpecVersion, created.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(store, created.Deployment.ID, created.Meta.Version, created.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	started := time.Now().Add(-time.Minute)
 	write := func(restarts uint32, status apigen.RunningStatus, exitCode apigen.Maybe[int32], reason apigen.CrashReason) {
 		instances.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
 			s.BumpUpdatedAt()
 			runner := apigen.RunnerStatus{
-				DeploymentSpecVersion: created.Meta.SpecVersion,
-				Status:                status,
-				NumberOfRestarts:      restarts,
-				LastRestartAt:         apigen.Some(started),
-				ExitCode:              exitCode,
-				CrashReason:           reason,
+				Status:           status,
+				NumberOfRestarts: restarts,
+				LastRestartAt:    apigen.Some(started),
+				ExitCode:         exitCode,
+				CrashReason:      reason,
 			}
 			if status == apigen.RunningStatus_RUNNING_STATUS_RUNNING {
 				runner.RunningPid = apigen.Some(uint32(42))

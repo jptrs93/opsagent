@@ -164,7 +164,7 @@ func addressEnv(deploymentID, spaceID uint64) apigen.EnvVar {
 	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Address: &apigen.AddressEnv{DeploymentID: deploymentID, SpaceID: spaceID}}}
 }
 
-func containerDeployment(id uint64, specVersion uint32, runtime apigen.ContainerRuntime) *apigen.DeploymentRecord {
+func containerDeployment(id uint64, version uint32, runtime apigen.ContainerRuntime) *apigen.DeploymentRecord {
 	return &apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{
 			ID:   id,
@@ -180,6 +180,6 @@ func containerDeployment(id uint64, specVersion uint32, runtime apigen.Container
 			},
 			Scheduling: apigen.DedicatedScheduling(true, 1),
 		},
-		Meta: apigen.EntityMeta{Version: specVersion, SpecVersion: specVersion},
+		Meta: apigen.EntityMeta{Version: version},
 	}
 }

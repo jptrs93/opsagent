@@ -81,10 +81,9 @@ func runStoppedInstance(t *testing.T, h *Handler, cfg *apigen.DeploymentRecord, 
 		instances.WriteStatus(h.Store, inst.ID, func(s *apigen.InstanceStatus) bool {
 			s.BumpUpdatedAt()
 			s.Runner = apigen.Some(apigen.RunnerStatus{
-				DeploymentSpecVersion: cfg.Meta.SpecVersion,
-				Status:                step.status,
-				LastRestartAt:         apigen.Some(started),
-				ExitCode:              step.exitCode,
+				Status:        step.status,
+				LastRestartAt: apigen.Some(started),
+				ExitCode:      step.exitCode,
 			})
 			return true
 		})
@@ -269,7 +268,7 @@ func TestDeletedDeploymentRunReport(t *testing.T) {
 			t.Fatalf("user %d reads a run of the deleted deployment: %v", user, err)
 		}
 		if got.DeploymentID != f.web.Deployment.ID || got.NodeID != f.nodeID || got.DeploymentVersion != f.web.Meta.Version ||
-			got.DeploymentSpecVersion != f.web.Meta.SpecVersion || got.Status != apigen.RunningStatus_RUNNING_STATUS_STOPPED ||
+			got.Status != apigen.RunningStatus_RUNNING_STATUS_STOPPED ||
 			!got.ExitCode.Present || got.ExitCode.Value != 0 || got.Running {
 			t.Fatalf("report = %+v, want the stopped run of deployment %d on node %d", got, f.web.Deployment.ID, f.nodeID)
 		}

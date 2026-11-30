@@ -37,7 +37,7 @@ func (s *countingStore) MustFetchScheduledSnapshotAndSubscribe(storage.InstanceP
 // pushes a no-op to the primary, so it must be dropped.
 func TestWriteStatusDropsUnchangedPreparerStatus(t *testing.T) {
 	store := &countingStore{}
-	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Meta: apigen.EntityMeta{SpecVersion: 4}}
+	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Meta: apigen.EntityMeta{Version: 4}}
 
 	ready := StatusUpdate{
 		Artifact: "example/app:v1",
@@ -129,7 +129,7 @@ func TestInProgress(t *testing.T) {
 // very first write for an instance, whose stored status is still zero.
 func TestWriteStatusAlwaysPublishesFirstStatus(t *testing.T) {
 	store := &countingStore{}
-	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Meta: apigen.EntityMeta{SpecVersion: 4}}
+	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Meta: apigen.EntityMeta{Version: 4}}
 
 	WriteStatus(store, 42, dep, StatusUpdate{Inputs: apigen.InputsStatus_INPUTS_STATUS_RESOLVING})
 	if store.writes != 1 {
@@ -144,7 +144,7 @@ func TestWriteStatusAlwaysPublishesFirstStatus(t *testing.T) {
 }
 
 func TestHandleCancelWaitsForCompletion(t *testing.T) {
-	handle, ctx := NewHandle(7)
+	handle, ctx := NewHandle()
 	cancelled := make(chan struct{})
 	go func() {
 		handle.Cancel()
@@ -160,18 +160,12 @@ func TestHandleCancelWaitsForCompletion(t *testing.T) {
 
 	handle.Complete()
 	<-cancelled
-	if handle.SpecVersion() != 7 {
-		t.Fatalf("Version() = %d, want 7", handle.SpecVersion())
-	}
 
 	// Completion is intentionally idempotent for deferred cleanup paths.
 	handle.Complete()
 }
 
 func TestFinishedHandleCancelReturns(t *testing.T) {
-	handle := Finished(9)
+	handle := Finished()
 	handle.Cancel()
-	if handle.SpecVersion() != 9 {
-		t.Fatalf("Version() = %d, want 9", handle.SpecVersion())
-	}
 }

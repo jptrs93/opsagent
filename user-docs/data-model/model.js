@@ -294,7 +294,6 @@
       f('value', obj('ScheduledInstance', [
         f('deploymentId', 'int32', { ref: 'DeploymentEvent.deploymentId' }),
         f('deploymentVersion', 'int32', { note: 'pins one immutable deployment version' }),
-        f('deploymentSpecVersion', 'int32', { note: 'denormalised from the pinned version; keys prepared artifacts' }),
         f('nodeId', 'int32', { ref: 'NodeEvent.nodeId' }),
         f('instanceOrdinal', 'int32'),
         f('state', en('ScheduledInstanceTarget', [

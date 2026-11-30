@@ -25,7 +25,7 @@ and the grant model from 2026-11-30.
 | The author's signature is over the version, the author's time and the canonical encoding of the entity. The leader's facts are outside it | [What the author signs](event-log-storage.md#what-the-author-signs) | Agreed. The leader's facts on 2026-11-28, the version, the author's time and the canonical encoding on 2026-11-30 |
 | The author states the time of a write. It is in `authorship`, and `acceptance.time - authorship.time` is the lag of the write | [The write facts of an entity](#the-write-facts-of-an-entity) | Agreed 2026-11-30 |
 | `EntityMeta` is retired, and the implementation follows the data model | [Entity meta](#entity-meta) | Stated by the user 2026-11-30. Not built |
-| `spec_version` is removed | [The spec version](#the-spec-version) | Decided by the user 2026-11-30 |
+| `spec_version` is removed | [The spec version](#the-spec-version) | Decided by the user 2026-11-30. Built on the same day |
 | The assignment leaf of the node projection tree carries the write metadata of the entities it embeds, as sibling fields | [The pair and the node projection tree](#the-pair-and-the-node-projection-tree) | Raised by the user 2026-11-30. A field for each embedded entity is proposed. Not built |
 | A deployment version is retained while it is current or a retained instance pins it | [Retained versions and history](#retained-versions-and-history) | Agreed. It is the rule in force today |
 | A deployment is an element with its id, a `live_versions` leaf of version numbers, and a leaf for each version | [Retained versions and history](#retained-versions-and-history) | Shape given by the user on 2026-11-30. It replaces the two leaves `live` and `history` of 2026-11-29 |
@@ -373,12 +373,18 @@ redundant now that a space move is a clone. The code was read on that day.
 |---|---|
 | A label on the preparer and runner status | None. The status belongs to an instance, and the instance names its version |
 | "Is prepare done for this config" in the worker | The status of the instance is present |
-| Reuse of an issued certificate across a stop, a start and a restart | A key over what the certificate is issued from. This was the one saving |
+| Reuse of an issued certificate across a stop, a start and a restart | Nothing. A certificate is issued for each version. This was the one saving, and it is given up |
 | The wording of history and the run report | A comparison of the spec of a version with the one before |
 | The request for prepare output | The version |
 
 Decided by the user on 2026-11-30: `spec_version` is removed, in the release
-that makes a space fixed. An adoption of a running container by a new
+that makes a space fixed. It was built on the same day. Chosen while
+building and not confirmed by the user: a certificate is issued for each
+version, so a restart issues a new one. A key over what the
+certificate is issued from was built first and set aside: a mount that was
+removed and restored was handed the old certificate or a new one, depending
+on whether the node had dropped the old one yet.
+[deployments.md](../product/deployments.md) describes the one version. An adoption of a running container by a new
 version, when the inputs of the container are the same, was raised by the
 user as the way to save a restart and judged not worth its complexity. No
 case would use it today.

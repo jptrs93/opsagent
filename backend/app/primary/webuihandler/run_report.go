@@ -35,14 +35,6 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
 		return nil, err
 	}
-	specVersion := cfg.Meta.SpecVersion
-	pinnedVersion := h.Queries.GetDeploymentVersion
-	if cfg.Deleted() {
-		pinnedVersion = h.Queries.GetLoggedDeploymentVersion
-	}
-	if pinned, err := pinnedVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version); err == nil {
-		specVersion = pinned.Meta.SpecVersion
-	}
 
 	latest := current.Runner
 	currentRun := int32(0)
@@ -81,18 +73,17 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 	}
 
 	report := &apigen.DeploymentRunReport{
-		DeploymentID:          inst.Deployment.DeploymentID,
-		DeploymentSpecVersion: specVersion,
-		DeploymentVersion:     inst.Deployment.Version,
-		NodeID:                inst.NodeID,
-		InstanceOrdinal:       inst.InstanceOrdinal,
-		Run:                   req.Run,
-		Running:               running,
-		StartedAt:             startedAt,
-		StoppedAt:             stoppedAt,
-		ExitCode:              exitCode,
-		Status:                finalStatus,
-		CrashReason:           crashReason,
+		DeploymentID:      inst.Deployment.DeploymentID,
+		DeploymentVersion: inst.Deployment.Version,
+		NodeID:            inst.NodeID,
+		InstanceOrdinal:   inst.InstanceOrdinal,
+		Run:               req.Run,
+		Running:           running,
+		StartedAt:         startedAt,
+		StoppedAt:         stoppedAt,
+		ExitCode:          exitCode,
+		Status:            finalStatus,
+		CrashReason:       crashReason,
 	}
 	if running {
 		report.Status = latest.Value.Status

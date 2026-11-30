@@ -20,7 +20,7 @@ type Service struct {
 	mu sync.Mutex
 
 	// scheduled holds the authoritative runtime view per instance id:
-	// assignment row, pinned spec version, and latest status. Live instances
+	// assignment row, pinned deployment version, and latest status. Live instances
 	// only — a finalized instance is removed, and every consumer that reconciles
 	// or routes depends on that.
 	scheduled   map[uint64]*apigen.InstanceState
@@ -64,7 +64,7 @@ func (s *Service) loadLocalInstanceCache() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The durable assignment source is local_scheduled_instance_cache. Each
-	// blob is a full InstanceState with its pinned spec version.
+	// blob is a full InstanceState with its pinned deployment version.
 	rows := erru.Must(s.q.ListLocalInstanceCache(context.Background()))
 	for _, row := range rows {
 		state, err := apigen.DecodeInstanceState(row.Blob)

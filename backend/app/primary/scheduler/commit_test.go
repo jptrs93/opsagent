@@ -49,7 +49,7 @@ func TestDesiredAndStatusChangesIncludeImmediateSchedule(t *testing.T) {
 		t.Fatalf("create did not include scheduling: %+v", created)
 	}
 	inst := *mutationsOf(created, instanceType)[0].Entity().Value.Instance
-	markRunning(t, store, inst.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
+	markRunning(t, store, inst.ID, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	running := <-sub
 	statetest.AssertUpdateMatchesRows(t, store, running)
 	if hasCore(running) || !running.Has(instanceStatusType) || running.Seq != created.Seq+1 {
@@ -65,7 +65,7 @@ func TestDesiredAndStatusChangesIncludeImmediateSchedule(t *testing.T) {
 	if stopping.Seq != running.Seq+1 || len(mutationsOf(stopping, deploymentType)) != 1 || len(stopped) != 1 || stopped[0].Entity().Value.Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 		t.Fatalf("RECREATE did not atomically stop previous placement: %+v", stopping)
 	}
-	markRunning(t, store, inst.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
+	markRunning(t, store, inst.ID, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
 	finalized := <-sub
 	statetest.AssertUpdateMatchesRows(t, store, finalized)
 	if finalized.Seq != stopping.Seq+1 || len(mutationsOf(finalized, instanceType)) != 2 || len(mutationsOf(finalized, instanceStatusType)) != 1 {
@@ -96,9 +96,9 @@ func TestStaleReportIsDroppedAndCannotDriveScheduler(t *testing.T) {
 	startScheduler(t, store, barrier)
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 	older := statetest.NonFinalInstances(store, cfg.Deployment.ID)[0]
-	markRunning(t, store, older.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
+	markRunning(t, store, older.ID, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	current := *latestStatus(store, older.ID)
-	updated := statetest.UpdateDeploymentSpec(store, apigen.Context{}, cfg.Deployment.ID, rolloverSpec("v2"))
+	statetest.UpdateDeploymentSpec(store, apigen.Context{}, cfg.Deployment.ID, rolloverSpec("v2"))
 	var standby uint64
 	for _, inst := range statetest.NonFinalInstances(store, cfg.Deployment.ID) {
 		if inst.ID != older.ID {
@@ -124,7 +124,7 @@ func TestStaleReportIsDroppedAndCannotDriveScheduler(t *testing.T) {
 		t.Fatal("stale report published")
 	default:
 	}
-	markRunning(t, store, standby, updated.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
+	markRunning(t, store, standby, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	promoted := <-sub
 	statetest.AssertUpdateMatchesRows(t, store, promoted)
 	if len(mutationsOf(promoted, instanceType)) != 2 || !promoted.Has(instanceStatusType) || promoted.Seq != beforeSeq+1 {
@@ -149,14 +149,14 @@ func TestDrainDeadlineSurvivesRepeatedTriggers(t *testing.T) {
 	testSchedulers.Store(store, scheduling)
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 	older := statetest.NonFinalInstances(store, cfg.Deployment.ID)[0]
-	updated := statetest.UpdateDeploymentSpec(store, apigen.Context{}, cfg.Deployment.ID, rolloverSpec("v2"))
+	statetest.UpdateDeploymentSpec(store, apigen.Context{}, cfg.Deployment.ID, rolloverSpec("v2"))
 	var newer uint64
 	for _, inst := range statetest.NonFinalInstances(store, cfg.Deployment.ID) {
 		if inst.ID != older.ID {
 			newer = inst.ID
 		}
 	}
-	markRunning(t, store, newer, updated.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
+	markRunning(t, store, newer, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	drain := erru.Must(store.Queries().GetInstance(context.Background(), older.ID))
 	if drain.Value.State != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 		t.Fatalf("older placement = %v, want draining", drain.Value.State)

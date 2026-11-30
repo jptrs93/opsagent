@@ -115,12 +115,7 @@ func newRuntime() (*runtime, error) {
 	})
 	runtimeInputs := runtimeinputs.New(localAssetProvider{assetStore}, secretProvider, plainValueProvider)
 	tlsIssuer := &pki.Issuer{Secrets: secretsMgr}
-	runtimeInputs.SetIssuedTLSProvider(&pki.IssuedTLSProvider{
-		Issuer: tlsIssuer,
-		Snapshot: func() []apigen.DeploymentRecord {
-			return deployments.Active(store.Queries(), nil)
-		},
-	})
+	runtimeInputs.SetIssuedTLSProvider(&pki.IssuedTLSProvider{Issuer: tlsIssuer})
 	gitManager := repogit.NewManager(ainit.StaticConfig.GitCacheDir, githubCredentials)
 	githubClient := githubrepo.NewClient(githubrepo.WithTokenSource(func(ctx context.Context) string {
 		creds, err := githubCredentials.LoadCredentials(ctx)

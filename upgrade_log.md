@@ -4,7 +4,7 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-## Unreleased (after v0.0.635)
+## v0.0.636 (released 2026-11-30)
 
 ### What changed
 
@@ -120,6 +120,17 @@ and what to expect during and after the rollout.
   directory on the node. It is absent on every deployment that was created,
   which keeps the directory named by its own id, and set on a copy made by a
   move. No directory is renamed by the upgrade.
+- **A deployment has one version.** `spec_version` is removed. `version`
+  advances on every write, and every version is a new instance, as before. A
+  status carries no version label: it belongs to an instance, and the
+  instance names the version it runs. Nothing restarts more or less often
+  than before.
+- **Removed and changed fields.** `meta.spec_version` of a deployment,
+  `deployment_spec_version` of a preparer status, of a runner status and of a
+  run report are removed. Use `meta.version` and
+  `instance.deployment.version`. The prepare output request takes `version`,
+  the deployment version, where it took `spec_version`; 0 is still the
+  latest.
 - **The primary database is converted to format 4.** History is rewritten
   once so every object has only the space it is in now, and the space field
   is removed from every logged instance. The write log gains a `Clone`
@@ -177,6 +188,21 @@ and what to expect during and after the rollout.
   address from the space of the version it pins. That space changes only
   for an instance still running a version from before a space move, which
   is the case while the move's rollover has not finished.
+- The format 4 conversion also drops the spec version columns. A worker
+  drops its two columns when the agent starts.
+- Running containers are adopted across the upgrade and are not restarted.
+  An agent on this release finds a container by its deployment and
+  instance. A container started by v0.0.635 keeps its name, which holds the
+  old spec version. A container of a new instance holds the deployment
+  version in its name.
+- An issued TLS certificate is issued for each deployment version. A stop
+  and start or a restart is a new version, so its container starts with a
+  new certificate and key; v0.0.635 kept the certificate until the spec
+  changed. The names in it and the CA do not change. As before, an agent
+  that restarts fetches a new one from the primary, and the files of a
+  running container change at its next start.
+- Prepare output written before the upgrade is no longer shown. The files
+  stay on the node under the build logs directory.
 - **A conversion that cannot finish changes nothing.** The primary stops at
   start with `format 4 conversion: the database is left at format 3:` and
   the cause. The one expected cause is two objects that would hold the same
@@ -204,6 +230,8 @@ and what to expect during and after the rollout.
 - Open Users & roles, then Roles & grants. Every former global rule is in
   the Grants table with "all users" in the Users column.
 - Check that a user who is not an admin still sees what it saw before.
+- A stopped deployment that has never run reads "Stopped" on the Deployments
+  page. It read "Unknown" before.
 - Open Deployments, then Deleted deployments, and open one. Its history is
   shown.
 - `primary.db.pre-format-3` and `primary.db.pre-format-4` can be deleted

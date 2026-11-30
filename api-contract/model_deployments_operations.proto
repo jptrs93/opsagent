@@ -241,7 +241,6 @@ message DeploymentRunReportRequest {
 message DeploymentRunReport {
   uint64 deployment_id = 1 [(cp.js_type) = "number"];
   uint32 deployment_version = 2;
-  uint32 deployment_spec_version = 3;
   uint64 node_id = 4 [(cp.js_type) = "number"];
   uint32 instance_ordinal = 5;
   int32 run = 6;
@@ -253,4 +252,6 @@ message DeploymentRunReport {
   repeated string warnings = 12;
   RunningStatus status = 13;
   CrashReason crash_reason = 14;
+  reserved 3;
+  reserved "deployment_spec_version";
 }

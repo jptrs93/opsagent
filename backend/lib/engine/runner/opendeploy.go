@@ -41,9 +41,6 @@ var (
 func attachOpendeployRunner(store storage.OperatorStore, instanceID uint64, dep *apigen.DeploymentRecord, prev apigen.Maybe[apigen.RunnerStatus]) *opendeployRunner {
 	ctx, cancel := context.WithCancel(deploymentLogContext(instanceID, dep))
 	status := prev.Value
-	if !prev.Present {
-		status.DeploymentSpecVersion = dep.Meta.SpecVersion
-	}
 	status.RunningArtifact = resolveOpendeployArtifact()
 	status.RunningPid = runningPid(os.Getpid())
 	status.Status = apigen.RunningStatus_RUNNING_STATUS_RUNNING
@@ -74,10 +71,9 @@ func newOpendeployRunnerWithRestart(store storage.OperatorStore, instanceID uint
 		store:      store,
 		instanceID: instanceID,
 		status: apigen.RunnerStatus{
-			DeploymentSpecVersion: preparerStatus.DeploymentSpecVersion,
-			RunningArtifact:       preparerStatus.Artifact,
-			Status:                apigen.RunningStatus_RUNNING_STATUS_STARTING,
-			LastRestartAt:         apigen.Some(time.Now()),
+			RunningArtifact: preparerStatus.Artifact,
+			Status:          apigen.RunningStatus_RUNNING_STATUS_STARTING,
+			LastRestartAt:   apigen.Some(time.Now()),
 		},
 	}
 	r.writeStatus()
@@ -85,7 +81,6 @@ func newOpendeployRunnerWithRestart(store storage.OperatorStore, instanceID uint
 	return r
 }
 
-func (r *opendeployRunner) SpecVersion() uint32              { return r.status.DeploymentSpecVersion }
 func (r *opendeployRunner) ArtifactMissing() <-chan struct{} { return nil }
 
 // Serve is a no-op: the self deployment runs in the host network namespace and
@@ -132,10 +127,6 @@ func (r *opendeployRunner) updateStatus(status apigen.RunningStatus, pid int) {
 
 func (r *opendeployRunner) writeStatus() {
 	r.store.MustWriteInstanceStatus(r.instanceID, func(s *apigen.InstanceStatus) bool {
-		if s.Runner.Present && s.Runner.Value.DeploymentSpecVersion > r.status.DeploymentSpecVersion {
-			slog.InfoContext(r.ctx, "discarding status update from superseded runner")
-			return false
-		}
 		s.BumpUpdatedAt()
 		s.InstanceID = r.instanceID
 		s.Runner = apigen.Some(r.status)

@@ -165,7 +165,7 @@ func TestBuildContainerRunnerUsesResourceOverrides(t *testing.T) {
 	defer cancel()
 	dep := containerDeployment(7, 3, apigen.ContainerRuntime{DefaultVolume: apigen.DefaultVolumeMount{Disabled: true}, DevShmSizeKb: apigen.Some[uint32](65536), FileDescriptorLimit: apigen.Some[uint32](4096)})
 	dep.Deployment.SpaceID = 5
-	r := buildContainerRunner(ctx, cancel, &fakeOperatorStore{}, nil, opendeployTestInstanceID, 1, dep, 3)
+	r := buildContainerRunner(ctx, cancel, &fakeOperatorStore{}, nil, opendeployTestInstanceID, 1, dep)
 	if r.devShmSizeKB != 65536 {
 		t.Fatalf("devShmSizeKB = %d, want 65536", r.devShmSizeKB)
 	}
@@ -175,8 +175,8 @@ func TestBuildContainerRunnerUsesResourceOverrides(t *testing.T) {
 	if r.spaceID != 5 {
 		t.Fatalf("spaceID = %d, want 5", r.spaceID)
 	}
-	if r.latestVersion != 3 {
-		t.Fatalf("latestVersion = %d, want 3", r.latestVersion)
+	if r.deploymentVersion != 3 {
+		t.Fatalf("deploymentVersion = %d, want 3", r.deploymentVersion)
 	}
 }
 
@@ -278,19 +278,6 @@ func TestContainerRunnerSignalsMissingArtifactOnce(t *testing.T) {
 	}
 }
 
-func TestUsesLatestNetworkConfigAcrossNetproxyVersionUpgrade(t *testing.T) {
-	previous := network.Default
-	network.SetDefault(network.New(network.GeneratePrefix(), 7))
-	t.Cleanup(func() { network.SetDefault(previous) })
-
-	if !(&containerRunner{deploymentID: 7, configVersion: 1, latestVersion: 2}).usesLatestNetworkConfig() {
-		t.Fatal("netproxy version-only upgrade should use the current internal network config")
-	}
-	if (&containerRunner{deploymentID: 8, configVersion: 1, latestVersion: 2}).usesLatestNetworkConfig() {
-		t.Fatal("ordinary deployment with an older runner must not use the latest network config")
-	}
-}
-
 // TestOnlyServingPlacementClaimsInboundAddress pins the gate that keeps two
 // nodes from holding a host route for one instance address. During a cross-node
 // rollover the standby runs a full runner on the other node; if it claimed the
@@ -308,12 +295,10 @@ func TestOnlyServingPlacementClaimsInboundAddress(t *testing.T) {
 
 	newRunner := func() *containerRunner {
 		return &containerRunner{
-			deploymentID:  42,
-			spaceID:       1,
-			configVersion: 3,
-			latestVersion: 3,
-			networking:    apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL},
-			net:           &network.ContainerNet{ContainerID: "opendeploy-42-v3", DeploymentID: 42},
+			deploymentID: 42,
+			spaceID:      1,
+			networking:   apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL},
+			net:          &network.ContainerNet{ContainerID: "opendeploy-42-v3", DeploymentID: 42},
 		}
 	}
 
@@ -333,14 +318,6 @@ func TestOnlyServingPlacementClaimsInboundAddress(t *testing.T) {
 	if err := host.Serve(); err != nil {
 		t.Fatalf("host networking must not claim an address: %v", err)
 	}
-
-	// A run superseded on this node must not take the address back from its
-	// replacement, even though both belong to the same serving placement.
-	superseded := newRunner()
-	superseded.latestVersion = 4
-	if err := superseded.Serve(); err != nil {
-		t.Fatalf("a superseded run must not reclaim the address: %v", err)
-	}
 }
 
 func rolloverTestDeployment() *apigen.DeploymentRecord {
@@ -354,8 +331,8 @@ func newTestCandidate(t *testing.T, store storage.OperatorStore) *containerRunne
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	dep := rolloverTestDeployment()
-	r := buildContainerRunner(ctx, cancel, store, nil, opendeployTestInstanceID, 1, dep, 3)
-	r.initFreshRun(dep, apigen.PreparerStatus{DeploymentSpecVersion: 3, Artifact: "example/app:v3"}, true)
+	r := buildContainerRunner(ctx, cancel, store, nil, opendeployTestInstanceID, 1, dep)
+	r.initFreshRun(dep, apigen.PreparerStatus{Artifact: "example/app:v3"}, true)
 	return r
 }
 
@@ -468,8 +445,8 @@ func TestReattachedCandidateStaysGatedUntilSignalled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	dep := rolloverTestDeployment()
-	prev := apigen.RunnerStatus{DeploymentSpecVersion: 3, RunningArtifact: "example/app:v3", Status: apigen.RunningStatus_RUNNING_STATUS_STARTING}
-	r := buildContainerRunner(ctx, cancel, store, nil, opendeployTestInstanceID, 1, dep, prev.DeploymentSpecVersion)
+	prev := apigen.RunnerStatus{RunningArtifact: "example/app:v3", Status: apigen.RunningStatus_RUNNING_STATUS_STARTING}
+	r := buildContainerRunner(ctx, cancel, store, nil, opendeployTestInstanceID, 1, dep)
 	r.status = prev
 	r.gateOnReadiness(dep)
 
@@ -523,7 +500,7 @@ func TestReadinessCrashReason(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	dep := rolloverTestDeployment()
-	r := buildContainerRunner(ctx, cancel, &fakeOperatorStore{}, nil, opendeployTestInstanceID, 1, dep, 3)
+	r := buildContainerRunner(ctx, cancel, &fakeOperatorStore{}, nil, opendeployTestInstanceID, 1, dep)
 
 	for _, tc := range []struct {
 		name       string
@@ -663,14 +640,14 @@ func TestResumeReadinessListenerReusesTheMountedDirectory(t *testing.T) {
 // sweep each runs must leave the other's container alone and still clear its
 // own earlier runs.
 func TestOtherPlacementContainers(t *testing.T) {
-	family := containerFamily(24, 149, 1180)
 	ids := []string{
 		"opendeploy-24-149-1180-1",
 		"opendeploy-24-149-1180-2",
+		"opendeploy-24-12-1180-3",
 		"opendeploy-24-150-1200-1",
 		"opendeploy-24-149-11800-1",
 	}
-	got := otherPlacementContainers(ids, family)
+	got := otherPlacementContainers(ids, 24, 1180)
 	want := []string{"opendeploy-24-150-1200-1", "opendeploy-24-149-11800-1"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("otherPlacementContainers() = %v, want %v", got, want)
@@ -711,7 +688,7 @@ func TestContainerNetAddresses(t *testing.T) {
 	}
 
 	// Two instances of one deployment must not share an outbound
-	// address. Keying the slot on spec version failed here, because moving an
+	// address. Keying the slot on a version failed here, because moving an
 	// instance to another node creates a second placement at the same version.
 	_, otherPlacement, err := containerNetAddresses(p, 5, 7, 12, 3)
 	if err != nil {
@@ -730,20 +707,51 @@ func TestContainerNaming(t *testing.T) {
 	if id := containerID(family, 5); id != "opendeploy-7-3-42-5" {
 		t.Fatalf("id = %s", id)
 	}
-	cases := map[string]uint32{
-		"opendeploy-7-3-42-5":   5,
-		"opendeploy-7-3-42-12":  12,
-		"opendeploy-7-3-42-0":   0,
-		"opendeploy-7-3-42-x":   0,
-		"opendeploy-7-3-421-5":  0,
-		"opendeploy-7-v3":       0,
-		"opendeploy-7-3-42-5-1": 0,
+}
+
+// A container started by a release up to v0.0.635 carries the spec version in
+// its id, a number the agent no longer has. A placement finds its containers
+// by deployment and instance, and keeps the number its newest one carries.
+func TestPlacementContainersIgnoreTheVersionInAnID(t *testing.T) {
+	ids := []string{
+		"opendeploy-7-3-42-4",
+		"opendeploy-7-3-42-12",
+		"opendeploy-7-3-42-5",
+		"opendeploy-7-3-42-0",
+		"opendeploy-7-3-42-x",
+		"opendeploy-7-3-421-5",
+		"opendeploy-7-9-43-20",
+		"opendeploy-8-3-42-30",
+		"opendeploy-7-v3",
+		"opendeploy-7-3-42-5-1",
 	}
-	for id, want := range cases {
-		run, ok := parseContainerRun(id, family)
-		if ok != (want != 0) || run != want {
-			t.Fatalf("parse %s = %d %v, want %d", id, run, ok, want)
-		}
+	newest, version, run, older := placementContainers(ids, 7, 42)
+	if newest != "opendeploy-7-3-42-12" || version != 3 || run != 12 {
+		t.Fatalf("newest = %s version %d run %d, want opendeploy-7-3-42-12 version 3 run 12", newest, version, run)
+	}
+	if want := []string{"opendeploy-7-3-42-4", "opendeploy-7-3-42-5"}; !reflect.DeepEqual(older, want) {
+		t.Fatalf("older = %v, want %v", older, want)
+	}
+	if newest, _, run, older := placementContainers(ids, 7, 44); newest != "" || run != 0 || len(older) != 0 {
+		t.Fatalf("a placement with no container found %s run %d and %v", newest, run, older)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	previous := ainit.StaticConfig.ReadinessDir
+	ainit.StaticConfig.ReadinessDir = "/readiness"
+	t.Cleanup(func() { ainit.StaticConfig.ReadinessDir = previous })
+	dep := containerDeployment(7, 9, apigen.ContainerRuntime{DefaultVolume: apigen.DefaultVolumeMount{Disabled: true}})
+	r := buildContainerRunner(ctx, cancel, &fakeOperatorStore{}, nil, 42, 1, dep)
+	if id := r.runContainerID(1); id != "opendeploy-7-9-42-1" {
+		t.Fatalf("a fresh placement names its first run %s, want the deployment version in it", id)
+	}
+	r.familyVersion = version
+	if id := r.runContainerID(run + 1); id != "opendeploy-7-3-42-13" {
+		t.Fatalf("the run after an adopted one is %s, want it in the adopted family", id)
+	}
+	if dir := r.readinessDir(run); dir != "/readiness/7/3/12" {
+		t.Fatalf("readiness directory of the adopted run = %s, want the one mounted into it", dir)
 	}
 }
 

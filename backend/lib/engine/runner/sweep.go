@@ -16,7 +16,7 @@ import (
 // namespace that belong to no instance this node knows about: ids
 // that do not follow the opendeploy-<dep>-<version>-<si>-<run> form, and ids
 // whose deployment and instance are not in the store. Placement is
-// the key rather than the full family so a rollover's previous spec version,
+// the key rather than the full family so a rollover's previous version,
 // which is live and owned by a known placement, is never touched. A foreign
 // container whose task is still running is reported and left alone; only
 // exited leftovers are deleted.

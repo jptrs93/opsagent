@@ -197,7 +197,7 @@ function recordJson(rec) {
     if (rec.level) obj.level = rec.level;
     obj.msg = rec.msg;
     for (const [k, v] of Object.entries(rec.fields)) obj[k] = v;
-    if (rec.version) obj.spec_version = rec.version;
+    if (rec.version) obj.deployment_version = rec.version;
     if (rec.node) obj.node = rec.node;
     if (rec.run) obj.run = rec.run;
     obj.instance_ordinal = rec.instance;

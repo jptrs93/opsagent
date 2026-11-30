@@ -423,7 +423,7 @@ func (p *Handler) GetV1ClusterIssuedTls(authCtx apigen.Context, req *apigen.Clus
 		return nil, err
 	}
 	for _, instance := range p.store.FetchScheduledSnapshot(predicate) {
-		if instance.Config.Deployment.ID != req.DeploymentID {
+		if instance.Instance.Deployment.DeploymentID != req.DeploymentID || instance.Instance.Deployment.Version != req.DeploymentVersion {
 			continue
 		}
 		if container := instance.Config.Deployment.Spec.Container(); container == nil || !container.Runtime.IssuedTlsMount.Present {

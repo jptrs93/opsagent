@@ -20,7 +20,7 @@ export const forcedRestartCases = [
   {
     id: 'forced-restart-recreate',
     title: 'restart a recreate deployment',
-    description: 'Restarts the baseline deployment from the inspector: the workload starts again at the same spec version and history records the restart.',
+    description: 'Restarts the baseline deployment from the inspector: the workload starts again under a new deployment version with the same spec and history records the restart.',
     requires: ['nix-docker-baseline'],
     async run(ctx) {
       const name = 'nixdockerbuild1';

@@ -9,7 +9,7 @@ import (
 func cloneTestDeployment(id, space uint64) *apigen.DeploymentRecord {
 	return &apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: id, SpaceID: space, Name: "web", Scheduling: apigen.DedicatedScheduling(false, testNode)},
-		Meta:       apigen.EntityMeta{CreatedTime: 1000, UpdatedTime: 1000, UpdatedSeq: 1, Version: 1, SpecVersion: 1},
+		Meta:       apigen.EntityMeta{CreatedTime: 1000, UpdatedTime: 1000, UpdatedSeq: 1, Version: 1},
 	}
 }
 

@@ -41,16 +41,13 @@ func runRuntimeInputRetention(ctx context.Context, store *state.Service, inputs 
 func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runtimeinputs.RuntimeInputs, predicate storage.InstancePredicate, acme *acmestate.Holder) {
 	states := store.FetchScheduledSnapshot(predicate)
 
-	// A mid-rollout instance is still running the previous spec version, whose
-	// referenced ids cannot be recovered from here: the node holds only the
-	// current assignment blob, and the status carries the running version number
-	// but not the config it came from. Sweeping then could delete an input that
-	// the still-current container needs to respawn, so the sweep waits instead.
-	// It is deliberately all-or-nothing: ids are shared between deployments, so
-	// there is no sound way to attribute one to the instance that is settled.
+	// The sweep waits while an instance that should run has not finished
+	// preparing and starting. It is deliberately all-or-nothing: ids are shared
+	// between deployments, so there is no sound way to attribute one to the
+	// instance that is settled.
 	for i := range states {
 		if !instanceQuiescent(&states[i]) {
-			slog.DebugContext(ctx, fmt.Sprintf("retention: skipping sweep, instance is mid-transition configVersion=%d", states[i].Config.Meta.SpecVersion),
+			slog.DebugContext(ctx, fmt.Sprintf("retention: skipping sweep, instance is mid-transition version=%d", states[i].Config.Meta.Version),
 				"instance_id", states[i].Instance.ID)
 			return
 		}
@@ -106,21 +103,19 @@ func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runti
 	}
 }
 
-// instanceQuiescent reports whether an instance has finished converging, so that
-// nothing it previously referenced can still be needed.
+// instanceQuiescent reports whether an instance has finished converging: its
+// preparation is ready and a runner has reported for it.
 //
-// An instance that should not be running is always quiescent: with no container
-// alive there is no older spec version left to serve, and its own refs are
-// retained regardless because it still contributes them.
+// An instance that should not be running is always quiescent: it has no
+// container to start, and its own refs are retained regardless because it
+// still contributes them.
 func instanceQuiescent(state *apigen.InstanceState) bool {
 	if !state.Instance.State.WantsRunning() {
 		return true
 	}
-	specVersion := state.Config.Meta.SpecVersion
 	status := state.Status.Value
-	if !status.Preparer.Present || status.Preparer.Value.DeploymentSpecVersion != specVersion ||
-		status.Preparer.Value.Rollup() != apigen.PreparationStatus_PREPARATION_STATUS_READY {
+	if !status.Preparer.Present || status.Preparer.Value.Rollup() != apigen.PreparationStatus_PREPARATION_STATUS_READY {
 		return false
 	}
-	return status.Runner.Present && status.Runner.Value.DeploymentSpecVersion == specVersion
+	return status.Runner.Present
 }

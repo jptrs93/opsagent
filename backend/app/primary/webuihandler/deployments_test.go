@@ -52,7 +52,7 @@ func seedInstanceRunnerStatus(store *state.Service, deploymentID uint64, version
 }
 
 func seedDeploymentRunnerStatus(store *state.Service, cfg *apigen.DeploymentRecord, status apigen.RunningStatus) {
-	seedInstanceRunnerStatus(store, cfg.Deployment.ID, cfg.Meta.SpecVersion, cfg.Deployment.PlacementNodeID(), status)
+	seedInstanceRunnerStatus(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), status)
 }
 
 func createTestDeployment(store *state.Service, nodeIdentifier string, spaceID uint64, name string, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
@@ -446,8 +446,8 @@ func TestDeploymentCreatePersistsInitialStoppedWorkloadState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostV1DeploymentsCreate failed: %v", err)
 	}
-	if cfg.Meta.SpecVersion != 1 {
-		t.Fatalf("version = %d, want initial spec version 1", cfg.Meta.SpecVersion)
+	if cfg.Meta.Version != 1 {
+		t.Fatalf("version = %d, want initial version 1", cfg.Meta.Version)
 	}
 	if cfg.WorkloadVersion() != "1.25" || cfg.WorkloadRunning() {
 		t.Fatalf("workload state = %+v, want stopped 1.25", cfg.Deployment.Spec.Workload.Value.Container)
@@ -810,12 +810,12 @@ func TestDeploymentDeleteRejectedWhileOlderRolloverInstanceRuns(t *testing.T) {
 	initial := remoteDeploymentSpec("nginx", hostNetworking())
 	initial.Workload.Value.Container.Version = "1.25"
 	created := createTestDeployment(store, "primary", 1, "web", &initial)
-	seedInstanceRunnerStatus(store, created.Deployment.ID, created.Meta.SpecVersion, created.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_RUNNING)
+	seedInstanceRunnerStatus(store, created.Deployment.ID, created.Meta.Version, created.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 
 	next := remoteDeploymentSpec("nginx", hostNetworking())
 	next.Workload.Value.Container.Version = "1.27"
 	updated := statetest.UpdateDeploymentSpec(store, apigen.Context{}, created.Deployment.ID, &next)
-	seedInstanceRunnerStatus(store, updated.Deployment.ID, updated.Meta.SpecVersion, updated.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_STOPPED)
+	seedInstanceRunnerStatus(store, updated.Deployment.ID, updated.Meta.Version, updated.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_STOPPED)
 
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: created.Deployment.PlacementNodeID()}
 	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{
@@ -828,7 +828,7 @@ func TestDeploymentDeleteRejectedWhileOlderRolloverInstanceRuns(t *testing.T) {
 
 	// Once the older instance stops too, deletion is allowed again.
 	for _, state := range store.FetchScheduledSnapshot(nil) {
-		if state.Instance.Deployment.Version != created.Meta.SpecVersion {
+		if state.Instance.Deployment.Version != created.Meta.Version {
 			continue
 		}
 		instances.WriteStatus(store, state.Instance.ID, func(s *apigen.InstanceStatus) bool {
@@ -904,8 +904,8 @@ func TestDeploymentCreateWithDeletedIdentityCreatesIndependentDeployment(t *test
 	if second.Deployment.ID == first.Deployment.ID {
 		t.Fatalf("new deployment reused deleted deployment ID %d", first.Deployment.ID)
 	}
-	if second.Meta.SpecVersion != 1 {
-		t.Fatalf("new deployment version = %d, want 1", second.Meta.SpecVersion)
+	if second.Meta.Version != 1 {
+		t.Fatalf("new deployment version = %d, want 1", second.Meta.Version)
 	}
 	if second.WorkloadVersion() != "1.26" {
 		t.Fatalf("new deployment workload state = %+v", second.Deployment.Spec.Workload.Value.Container)
@@ -916,7 +916,7 @@ func TestDeploymentCreateWithDeletedIdentityCreatesIndependentDeployment(t *test
 		t.Fatalf("deleted deployment history = %+v, want independent two-entry history", firstHistory)
 	}
 	secondHistory := erru.Must(store.Queries().ListDeploymentHistory(context.Background(), second.Deployment.ID))
-	if len(secondHistory) != 1 || secondHistory[0].Deleted() || secondHistory[0].Meta.SpecVersion != 1 {
+	if len(secondHistory) != 1 || secondHistory[0].Deleted() || secondHistory[0].Meta.Version != 1 {
 		t.Fatalf("new deployment history = %+v, want independent initial history", secondHistory)
 	}
 	active := erru.Must(store.Queries().ListActiveDeployments(context.Background()))

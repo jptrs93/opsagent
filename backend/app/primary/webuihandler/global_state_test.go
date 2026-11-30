@@ -93,8 +93,8 @@ func TestPostV1DeploymentsGetReturnsConfigAndInstances(t *testing.T) {
 	if res.Deployment.Deployment.ID != cfg.Deployment.ID {
 		t.Fatalf("deployment = %+v, want id %d", res.Deployment, cfg.Deployment.ID)
 	}
-	if meta := res.Deployment.Meta; meta.Version != cfg.Meta.Version || meta.SpecVersion != cfg.Meta.SpecVersion || meta.UpdatedSeq != cfg.Meta.UpdatedSeq || meta.CreatedTime != cfg.Meta.CreatedTime || meta.Deleted {
-		t.Fatalf("deployment meta = %+v, want version %d spec %d seq %d", res.Deployment.Meta, cfg.Meta.Version, cfg.Meta.SpecVersion, cfg.Meta.UpdatedSeq)
+	if meta := res.Deployment.Meta; meta.Version != cfg.Meta.Version || meta.UpdatedSeq != cfg.Meta.UpdatedSeq || meta.CreatedTime != cfg.Meta.CreatedTime || meta.Deleted {
+		t.Fatalf("deployment meta = %+v, want version %d seq %d", res.Deployment.Meta, cfg.Meta.Version, cfg.Meta.UpdatedSeq)
 	}
 	if res.Instances == nil || len(res.Instances) == 0 {
 		t.Fatalf("expected at least one instance, got %+v", res.Instances)

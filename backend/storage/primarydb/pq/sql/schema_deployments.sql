@@ -9,7 +9,6 @@ CREATE TABLE IF NOT EXISTS deployments (
     space_id     INTEGER NOT NULL,
     name         TEXT    NOT NULL,
     version      INTEGER NOT NULL,
-    spec_version INTEGER NOT NULL,
     created_time INTEGER NOT NULL,  -- epoch ms
     seq          INTEGER NOT NULL,
     event_time   INTEGER NOT NULL,  -- epoch ms
@@ -19,9 +18,8 @@ CREATE TABLE IF NOT EXISTS deployments (
 CREATE TABLE IF NOT EXISTS deployment_versions (
     deployment_id INTEGER NOT NULL,
     version       INTEGER NOT NULL,
-    spec_version  INTEGER NOT NULL,
     created_time  INTEGER NOT NULL,  -- epoch ms
-    value         BLOB    NOT NULL,  -- Deployment without version, spec_version, created_time
+    value         BLOB    NOT NULL,  -- Deployment without version, created_time
     seq           INTEGER NOT NULL,
     event_time    INTEGER NOT NULL,  -- epoch ms
     author        INTEGER NOT NULL,

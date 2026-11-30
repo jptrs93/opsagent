@@ -76,7 +76,7 @@ export const latestDeployment = versions => {
 const deploymentRecord = (entity, env, meta) => ({
     deployment: entity,
     meta: {
-        ...meta, version: Number(meta.version || 0), specVersion: Number(meta.specVersion || 0), createdTime: Number(meta.createdTime || 0),
+        ...meta, version: Number(meta.version || 0), createdTime: Number(meta.createdTime || 0),
         updatedSeq: env.seq, updatedTime: env.time, updatedActor: env.actor, deleted: false,
     },
 });

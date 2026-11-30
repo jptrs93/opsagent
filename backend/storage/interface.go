@@ -6,8 +6,6 @@ type DeploymentPredicate func(apigen.DeploymentRecord) bool
 
 type InstancePredicate func(apigen.InstanceState) bool
 
-// DeploymentSpecVersion is an optimistic assertion about the current
-// spec version of a deployment.
 func DeploymentKeyMatches(def apigen.Deployment, nodeID, spaceID uint64, name string) bool {
 	return def.PlacementNodeID() == nodeID &&
 		def.SpaceID == spaceID &&

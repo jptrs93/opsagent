@@ -34,14 +34,13 @@ func instanceStatusRowToProto(r sq.InstanceStatus) *apigen.InstanceStatus {
 		UpdatedAt:  nanosToClock(r.UpdatedAt),
 		InstanceID: uint64(r.InstanceID),
 	}
-	// preparer_spec_version is the presence guard: it is written for every
-	// recorded preparer status, and unlike the stage columns it is nullable, so
-	// it distinguishes "nothing recorded" from a recorded UNKNOWN.
-	if r.PreparerSpecVersion.Valid {
+	// preparer_artifact is the presence guard: it is written, empty or not, for
+	// every recorded preparer status, and unlike the stage columns it is
+	// nullable, so it distinguishes "nothing recorded" from a recorded UNKNOWN.
+	if r.PreparerArtifact.Valid {
 		p := apigen.PreparerStatus{
-			DeploymentSpecVersion: uint32(r.PreparerSpecVersion.Int64),
-			Artifact:              r.PreparerArtifact.String,
-			Inputs:                apigen.InputsStatus(r.PreparerInputsStatus),
+			Artifact: r.PreparerArtifact.String,
+			Inputs:   apigen.InputsStatus(r.PreparerInputsStatus),
 		}
 		if r.PreparerImageStatus != 0 {
 			p.Image = apigen.Some(apigen.ImageStatus(r.PreparerImageStatus))
@@ -50,10 +49,9 @@ func instanceStatusRowToProto(r sq.InstanceStatus) *apigen.InstanceStatus {
 	}
 	if r.RunnerStatus.Valid {
 		run := apigen.RunnerStatus{
-			DeploymentSpecVersion: uint32(r.RunnerSpecVersion.Int64),
-			RunningArtifact:       r.RunnerArtifact.String,
-			Status:                apigen.RunningStatus(r.RunnerStatus.Int64),
-			NumberOfRestarts:      uint32(r.RunnerNumRestarts.Int64),
+			RunningArtifact:  r.RunnerArtifact.String,
+			Status:           apigen.RunningStatus(r.RunnerStatus.Int64),
+			NumberOfRestarts: uint32(r.RunnerNumRestarts.Int64),
 		}
 		if r.RunnerPid.Valid {
 			run.RunningPid = apigen.Some(uint32(r.RunnerPid.Int64))
@@ -90,14 +88,12 @@ func instanceStatusProtoToInsertParams(st *apigen.InstanceStatus) sq.InsertInsta
 	}
 	if st.Preparer.Present {
 		pr := st.Preparer.Value
-		p.PreparerSpecVersion = nullInt(int64(pr.DeploymentSpecVersion), true)
 		p.PreparerArtifact = sql.NullString{String: pr.Artifact, Valid: true}
 		p.PreparerInputsStatus = int64(pr.Inputs)
 		p.PreparerImageStatus = int64(pr.Image.Value)
 	}
 	if st.Runner.Present {
 		r := st.Runner.Value
-		p.RunnerSpecVersion = nullInt(int64(r.DeploymentSpecVersion), true)
 		p.RunnerPid = nullInt(int64(r.RunningPid.Value), r.RunningPid.Present)
 		p.RunnerArtifact = sql.NullString{String: r.RunningArtifact, Valid: true}
 		p.RunnerStatus = nullInt(int64(r.Status), true)

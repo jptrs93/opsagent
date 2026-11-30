@@ -69,11 +69,11 @@ func referencingConfig(version uint32) apigen.DeploymentRecord {
 				},
 			}}}, Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_HOST}},
 		},
-		Meta: apigen.EntityMeta{Version: version, SpecVersion: version},
+		Meta: apigen.EntityMeta{Version: version},
 	}
 }
 
-func writeInstance(t *testing.T, store *state.Service, instanceID uint64, cfg apigen.DeploymentRecord, target apigen.InstanceTarget, preparerVersion, runnerVersion uint32) {
+func writeInstance(t *testing.T, store *state.Service, instanceID uint64, cfg apigen.DeploymentRecord, target apigen.InstanceTarget, started bool) {
 	t.Helper()
 	store.MustApplyAssignments([]apigen.InstanceState{{
 		Instance: apigen.Instance{
@@ -86,8 +86,10 @@ func writeInstance(t *testing.T, store *state.Service, instanceID uint64, cfg ap
 	}}, nil, nil, nil)
 	store.MustWriteInstanceStatus(instanceID, func(s *apigen.InstanceStatus) bool {
 		s.BumpUpdatedAt()
-		s.Preparer = apigen.Some(apigen.PreparerStatus{DeploymentSpecVersion: preparerVersion, Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)})
-		s.Runner = apigen.Some(apigen.RunnerStatus{DeploymentSpecVersion: runnerVersion, Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
+		s.Preparer = apigen.Some(apigen.PreparerStatus{Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)})
+		if started {
+			s.Runner = apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
+		}
 		return true
 	})
 }
@@ -95,7 +97,7 @@ func writeInstance(t *testing.T, store *state.Service, instanceID uint64, cfg ap
 func TestSweepDropsOnlyUnreferencedInputsAndAssets(t *testing.T) {
 	store, inputs := retentionTestStore(t)
 	assetDir := withRetentionAssetDir(t, "4@1", "9@1")
-	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, 3, 3)
+	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, true)
 
 	sweepRuntimeInputs(context.Background(), store, inputs, nil, nil)
 
@@ -116,20 +118,18 @@ func TestSweepDropsOnlyUnreferencedInputsAndAssets(t *testing.T) {
 	}
 }
 
-// An instance whose runner still trails the desired spec version is running a
-// config whose referenced ids this node can no longer enumerate, so sweeping
-// could delete an input its live container needs to respawn. The sweep must wait
-// — and because ids are shared between deployments, it has to wait for all of
-// them, not just the one that is mid-rollout.
+// An instance that is prepared and has no runner yet is about to start a
+// container, so the sweep must wait — and because ids are shared between
+// deployments, it has to wait for all of them, not just the one that is
+// mid-transition.
 func TestSweepSkipsEntirelyWhileAnyInstanceIsMidRollout(t *testing.T) {
 	store, inputs := retentionTestStore(t)
 	assetDir := withRetentionAssetDir(t, "4@1", "9@1")
-	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, 3, 3)
-	// A second instance mid-rollout: prepared at v4, still running v3.
+	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, true)
 	other := referencingConfig(4)
 	other.Deployment.ID = 8
 	other.Deployment.Name = "secondary"
-	writeInstance(t, store, 12, other, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, 4, 3)
+	writeInstance(t, store, 12, other, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, false)
 
 	sweepRuntimeInputs(context.Background(), store, inputs, nil, nil)
 
@@ -142,13 +142,12 @@ func TestSweepSkipsEntirelyWhileAnyInstanceIsMidRollout(t *testing.T) {
 }
 
 // An instance being torn down is not going to start a new container, so it
-// cannot be holding a previous spec version's inputs open and must not block
-// the sweep for as long as it lingers.
+// must not block the sweep for as long as it lingers.
 func TestSweepTreatsTerminatingInstancesAsSettled(t *testing.T) {
 	store, inputs := retentionTestStore(t)
 	withRetentionAssetDir(t)
-	// Deliberately trailing versions: for a terminating instance they say nothing.
-	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE, 1, 1)
+	// Deliberately without a runner: for a terminating instance that says nothing.
+	writeInstance(t, store, 11, referencingConfig(3), apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE, false)
 
 	sweepRuntimeInputs(context.Background(), store, inputs, nil, nil)
 

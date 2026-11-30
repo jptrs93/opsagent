@@ -76,7 +76,7 @@ class Store {
         return {seq: this.seq, entities};
     }
 
-    // ops: [{op: "create"|"update"|"delete", type, id, entity, specChanged, valueChanged}]
+    // ops: [{op: "create"|"update"|"delete", type, id, entity, valueChanged}]
     commit(actor, ops) {
         const time = Date.now();
         const mutations = [];
@@ -92,7 +92,6 @@ class Store {
             const extra = {};
             if (op.type === T.DEPLOYMENT) {
                 extra.version = Number(prev.version || 0) + 1;
-                extra.specVersion = Number(prev.specVersion || 0) + (op.specChanged === false && prev.specVersion ? 0 : 1);
             }
             if (op.type === T.SECRET || op.type === T.PLAIN_VALUE || op.type === T.ASSET) {
                 extra.valueVersion = Number(prev.valueVersion || 0) + (op.valueChanged === false && prev.valueVersion ? 0 : 1);
@@ -560,28 +559,28 @@ function deletedFromDataset(d) {
     const ended = d.stoppedAt || d.deletedAt - 10 * MIN;
     const span = ended - d.createdAt;
     const container = d.entity.spec.workload.value.container;
-    const versionAt = (specVersion) => specVersion >= d.specVersion ? container.version
-        : d.previousVersions?.[specVersion - 1] || `${container.version}-${specVersion}`;
+    const versionAt = (build) => build >= d.builds ? container.version
+        : d.previousVersions?.[build - 1] || `${container.version}-${build}`;
     const entries = [];
     const instances = [];
     for (let version = 1; version <= d.version; version++) {
         const last = version === d.version;
-        const specVersion = Math.min(d.specVersion, version);
+        const build = Math.min(d.builds, version);
         const at = last ? ended : Math.round(d.createdAt + span * (version - 1) / d.version);
         const entity = clone(d.entity);
-        entity.spec.workload.value.container.version = versionAt(specVersion);
+        entity.spec.workload.value.container.version = versionAt(build);
         entity.scheduling.running = !last;
         entries.push({value: {deployment: {
             deployment: entity,
-            meta: {createdTime: d.createdAt, updatedTime: at, updatedSeq: 0, updatedActor: last ? d.actor : 1 + (id + version) % 3, version, specVersion},
+            meta: {createdTime: d.createdAt, updatedTime: at, updatedSeq: 0, updatedActor: last ? d.actor : 1 + (id + version) % 3, version},
         }}});
-        if (version > d.specVersion) continue;
-        const instanceId = id * 100 + specVersion;
-        const final = specVersion === d.specVersion;
+        if (version > d.builds) continue;
+        const instanceId = id * 100 + build;
+        const final = build === d.builds;
         const stopped = final ? ended : Math.round(d.createdAt + span * version / d.version);
-        const artifact = `sha256:${commitSha(`art-${id}-${specVersion}`)}`;
-        const preparer = {deploymentSpecVersion: specVersion, artifact, inputs: 2, image: 4};
-        const runner = {deploymentSpecVersion: specVersion, runningArtifact: artifact, runningPid: 4000 + instanceId, numberOfRestarts: 0};
+        const artifact = `sha256:${commitSha(`art-${id}-${build}`)}`;
+        const preparer = {artifact, inputs: 2, image: 4};
+        const runner = {runningArtifact: artifact, runningPid: 4000 + instanceId, numberOfRestarts: 0};
         const restarts = final ? Number(d.restarts || 0) : 0;
         instances.push({id: instanceId, nodeId, instanceOrdinal: 0, state: 2, spaceId: d.entity.spaceId, deployment: {deploymentId: id, version}});
         entries.push({value: {status: {instanceId, updatedAt: new Date(at + 20e3), preparer: {...preparer, image: 1}}}});
@@ -597,7 +596,7 @@ function deletedFromDataset(d) {
     return {
         record: {
             deployment: d.entity,
-            meta: {createdTime: d.createdAt, updatedTime: d.deletedAt, updatedSeq: 0, updatedActor: d.actor, version: d.version, specVersion: d.specVersion, deleted: true},
+            meta: {createdTime: d.createdAt, updatedTime: d.deletedAt, updatedSeq: 0, updatedActor: d.actor, version: d.version, deleted: true},
         },
         entries,
         instances,
@@ -642,7 +641,7 @@ export function installServer(capi, {log = console} = {}) {
     const rollout = async (deploymentId) => {
         const dep = store.latest(T.DEPLOYMENT, deploymentId);
         if (!dep) return;
-        const {version, specVersion} = dep.meta;
+        const {version} = dep.meta;
         const running = Boolean(dep.entity.scheduling?.running);
         const nodeId = Number(dep.entity.scheduling?.placement?.value?.dedicatedNodes?.nodes?.[0] || NODE.primary);
         let instances = instancesOf(deploymentId);
@@ -653,8 +652,8 @@ export function installServer(capi, {log = console} = {}) {
         }
         const artifact = `sha256:${commitSha(`art-${deploymentId}-${version}`)}`;
         const setStatus = (inst, preparer, runner) => store.commit(0, [{op: "update", type: T.INSTANCE_STATUS, id: inst.id, entity: {
-            instanceId: inst.id, updatedAt: new Date(), preparer: {deploymentSpecVersion: specVersion, artifact, ...preparer},
-            ...(runner ? {runner: {deploymentSpecVersion: specVersion, runningArtifact: artifact, runningPid: 5000 + inst.id, numberOfRestarts: 0, ...runner}} : {}),
+            instanceId: inst.id, updatedAt: new Date(), preparer: {artifact, ...preparer},
+            ...(runner ? {runner: {runningArtifact: artifact, runningPid: 5000 + inst.id, numberOfRestarts: 0, ...runner}} : {}),
         }}]);
         for (const inst of instances) {
             store.commit(0, [{op: "update", type: T.INSTANCE, id: inst.id, entity: {...inst.entity, deployment: {deploymentId, version}}}]);
@@ -684,12 +683,11 @@ export function installServer(capi, {log = console} = {}) {
         const entries = versions.map((v) => ({value: {deployment: {deployment: v.entity, meta: v.meta}}}));
         versions.forEach((v, i) => {
             const at = v.meta.updatedTime;
-            const spec = v.meta.specVersion;
-            const base = {instanceId: 1, preparer: {deploymentSpecVersion: spec, inputs: 2, image: 4}};
-            entries.push({value: {status: {...base, updatedAt: new Date(at + 20e3), preparer: {deploymentSpecVersion: spec, inputs: 2, image: 1}}}});
-            entries.push({value: {status: {...base, updatedAt: new Date(at + 65e3), runner: {deploymentSpecVersion: spec, status: 4}}}});
+            const base = {instanceId: 1, preparer: {inputs: 2, image: 4}};
+            entries.push({value: {status: {...base, updatedAt: new Date(at + 20e3), preparer: {inputs: 2, image: 1}}}});
+            entries.push({value: {status: {...base, updatedAt: new Date(at + 65e3), runner: {status: 4}}}});
             if (i < versions.length - 1 || v.entity.scheduling?.running) {
-                entries.push({value: {status: {...base, updatedAt: new Date(at + 80e3), runner: {deploymentSpecVersion: spec, status: 2, runningPid: 3100 + i}}}});
+                entries.push({value: {status: {...base, updatedAt: new Date(at + 80e3), runner: {status: 2, runningPid: 3100 + i}}}});
             }
         });
         for (const inst of instancesOf(deploymentId)) {
@@ -1120,20 +1118,17 @@ export function installServer(capi, {log = console} = {}) {
             const item = deploymentOf(deploymentId);
             if (expectedSeq && Number(expectedSeq) < Number(item.meta.updatedSeq)) throw refuse(409, "Deployment was modified concurrently");
             const entity = clone(item.entity);
-            let specChanged = true;
             if (change.versionOnly) {
                 entity.spec.workload.value.container.version = change.versionOnly.targetVersion;
                 entity.scheduling.running = true;
             } else if (change.runningOnly) {
                 entity.scheduling.running = Boolean(change.runningOnly.desiredRunning);
-                specChanged = false;
             } else if (change.spec) {
                 entity.spec = change.spec.spec;
             } else if (change.restart) {
                 entity.scheduling.restartGeneration = Number(entity.scheduling.restartGeneration || 0) + 1;
-                specChanged = false;
             }
-            const receipt = store.commit(SIGNED_IN_USER, [{op: "update", type: T.DEPLOYMENT, id: item.id, entity, specChanged}]);
+            const receipt = store.commit(SIGNED_IN_USER, [{op: "update", type: T.DEPLOYMENT, id: item.id, entity}]);
             setTimeout(() => void rollout(item.id), 600);
             return receipt;
         },
@@ -1234,7 +1229,7 @@ export function installServer(capi, {log = console} = {}) {
             const crashed = dep?.entity.name === "billing-cron";
             const started = (deleted ? deleted.ended : Date.now()) - (current - Number(run) + 1) * 6 * MIN;
             return rt("DeploymentRunReport", {
-                deploymentId: dep?.id, deploymentVersion: Number(inst?.entity.deployment?.version || 1), deploymentSpecVersion: Number(dep?.meta.specVersion || 1),
+                deploymentId: dep?.id, deploymentVersion: Number(inst?.entity.deployment?.version || 1),
                 nodeId: Number(inst?.entity.nodeId || 1), instanceOrdinal: 0, run: Number(run), running, startedAt: new Date(started),
                 ...(running ? {} : {stoppedAt: new Date(started + 5 * MIN), exitCode: crashed ? 1 : status.crashReason ? 143 : 0}),
                 status: running ? 2 : crashed || status.crashReason ? 5 : 3,

@@ -97,11 +97,11 @@ func TestSetPlainValueAtomicallyUpdatesReferencingDeployments(t *testing.T) {
 	if got := statetest.DeploymentEnvRef(t, firstCurrent, "OTHER", false); got != unrelatedRef {
 		t.Fatalf("unrelated config ref = %v, want %v", got, unrelatedRef)
 	}
-	if firstCurrent.Meta.SpecVersion != firstDeployment.Meta.SpecVersion+1 || secondCurrent.Meta.SpecVersion != secondDeployment.Meta.SpecVersion+1 {
-		t.Fatalf("updated deployment versions = %d, %d", firstCurrent.Meta.SpecVersion, secondCurrent.Meta.SpecVersion)
+	if firstCurrent.Meta.Version != firstDeployment.Meta.Version+1 || secondCurrent.Meta.Version != secondDeployment.Meta.Version+1 {
+		t.Fatalf("updated deployment versions = %d, %d", firstCurrent.Meta.Version, secondCurrent.Meta.Version)
 	}
-	if unchangedCurrent.Meta.SpecVersion != unchangedDeployment.Meta.SpecVersion {
-		t.Fatalf("unrelated deployment version = %d, want %d", unchangedCurrent.Meta.SpecVersion, unchangedDeployment.Meta.SpecVersion)
+	if unchangedCurrent.Meta.Version != unchangedDeployment.Meta.Version {
+		t.Fatalf("unrelated deployment version = %d, want %d", unchangedCurrent.Meta.Version, unchangedDeployment.Meta.Version)
 	}
 	if got := len(erru.Must(store.Queries().ListDeploymentHistory(context.Background(), firstDeployment.Deployment.ID))); got != 2 {
 		t.Fatalf("first deployment history length = %d, want 2", got)
@@ -115,7 +115,7 @@ func TestSetPlainValueAtomicallyUpdatesReferencingDeployments(t *testing.T) {
 	if !ok || latestPlainValueRef(t, latest).Ref != savedRef.Ref || latestPlainValueRef(t, latest).Version != 3 {
 		t.Fatalf("latest config after rollback = %+v, ok=%v", latest, ok)
 	}
-	if erru.Must(store.Queries().GetLatestDeployment(context.Background(), firstDeployment.Deployment.ID)).Meta.SpecVersion != firstCurrent.Meta.SpecVersion {
+	if erru.Must(store.Queries().GetLatestDeployment(context.Background(), firstDeployment.Deployment.ID)).Meta.Version != firstCurrent.Meta.Version {
 		t.Fatal("stale request changed deployment config")
 	}
 }
@@ -229,8 +229,8 @@ func TestSetPlainValueSameValueStillRepointsStaleDeployments(t *testing.T) {
 	}
 	staleNow := erru.Must(store.Queries().GetLatestDeployment(context.Background(), stale.Deployment.ID))
 	currentNow := erru.Must(store.Queries().GetLatestDeployment(context.Background(), current.Deployment.ID))
-	if got := statetest.DeploymentEnvRef(t, staleNow, "DATABASE", false); got != currentRef || staleNow.Meta.SpecVersion != stale.Meta.SpecVersion+1 {
-		t.Fatalf("stale deployment ref = %v specVersion %d, want %v and %d", got, staleNow.Meta.SpecVersion, currentRef, stale.Meta.SpecVersion+1)
+	if got := statetest.DeploymentEnvRef(t, staleNow, "DATABASE", false); got != currentRef || staleNow.Meta.Version != stale.Meta.Version+1 {
+		t.Fatalf("stale deployment ref = %v version %d, want %v and %d", got, staleNow.Meta.Version, currentRef, stale.Meta.Version+1)
 	}
 	if currentNow.Meta.Version != current.Meta.Version {
 		t.Fatalf("deployment already at the current version was rewritten: %d -> %d", current.Meta.Version, currentNow.Meta.Version)

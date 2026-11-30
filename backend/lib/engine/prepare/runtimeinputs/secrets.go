@@ -141,7 +141,7 @@ func (r *RuntimeInputs) persist(ctx context.Context, secrets, plainValues map[ap
 //
 // Skipping refs already held is safe because secret values are immutable: a
 // (secret id, value version) pair always denotes the same value, and rotation
-// mints a new value version that arrives here as a new deployment spec version. Combined with Persistence this is what
+// mints a new value version that arrives here as a new deployment version. Combined with Persistence this is what
 // lets a restarted secondary start its workloads without reaching the primary at
 // all.
 func (r *RuntimeInputs) EnsureSecretsReady(ctx context.Context, cfg *apigen.DeploymentRecord) error {

@@ -1,4 +1,4 @@
-import {deploymentDeleted, deploymentWorkload} from '../lib/deployment.js';
+import {deploymentDeleted, statusWithRunningVersion} from '../lib/deployment.js';
 
 const latest = versions => [...versions.values()].reduce((a, b) => !a || b.meta.version > a.meta.version ? b : a, undefined);
 
@@ -26,17 +26,6 @@ export function selectInstanceEvents(tree) {
     return result.sort((a, b) => a.instanceId - b.instanceId);
 }
 
-// The runner reports only the spec version it runs; the workload version it
-// stands for is read off the instance's pinned config, as the worker view does,
-// and exposed as runner.runningVersion for the views.
-const withRunningVersion = (config, status) => {
-    const runner = status?.runner;
-    const specVersion = Number(runner?.deploymentSpecVersion || 0);
-    if (!runner || !config || !specVersion || specVersion !== Number(config.meta?.specVersion || 0)) return status;
-    const runningVersion = deploymentWorkload(config)?.version || '';
-    return runner.runningVersion === runningVersion ? status : {...status, runner: {...runner, runningVersion}};
-};
-
 export function deriveDeploymentRows(tree) {
     const byDeployment = new Map();
     for (const event of selectInstanceEvents(tree)) {
@@ -46,7 +35,7 @@ export function deriveDeploymentRows(tree) {
         const state = {
             instance: {...value, id: event.instanceId},
             config,
-            status: withRunningVersion(config, tree.instanceStatuses.get(event.instanceId)),
+            status: statusWithRunningVersion(config, value, tree.instanceStatuses.get(event.instanceId)),
         };
         const group = byDeployment.get(ref.deploymentId) || [];
         group.push(state);

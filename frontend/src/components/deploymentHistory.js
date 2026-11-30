@@ -2,7 +2,7 @@ import van from "vanjs-core";
 import {capi} from "../capi/index.js";
 import {formatClockTime, formatHistoryTime} from "../lib/date.js";
 import {resolveUserDisplayName} from "../lib/users.js";
-import {deploymentDeleted, deploymentRestartEvent, deploymentWorkload, desiredRunning} from "../lib/deployment.js";
+import {deploymentWorkload, describeDeploymentChange} from "../lib/deployment.js";
 import {rollupLabel, rollupOf, inputsLabel, imageLabel, InputsStatus, ImageStatus} from "../lib/preparerStatus.js";
 import {crashReasonLabel} from "../lib/crashReason.js";
 import {fitColumns} from "./columnGrip.js";
@@ -18,34 +18,6 @@ const runnerStatusLabels = {
     5: 'crashed',
 };
 
-function describeConfigEntry(config, prevConfig) {
-    const parts = [];
-    const desired = deploymentWorkload(config) || {};
-
-    if (!prevConfig) {
-        parts.push('created');
-    } else {
-        const prevDesired = deploymentWorkload(prevConfig) || {};
-        if (desired.version !== prevDesired.version && desired.version) {
-            parts.push(`version=${desired.version.substring(0, 7)}`);
-        }
-        if (desiredRunning(config) !== desiredRunning(prevConfig)) {
-            parts.push(desiredRunning(config) ? 'running=true' : 'running=false');
-        }
-        if (deploymentDeleted(config) && !deploymentDeleted(prevConfig)) {
-            parts.push('deleted');
-        }
-        if (!deploymentDeleted(config) && deploymentDeleted(prevConfig)) {
-            parts.push('restored');
-        }
-        if (parts.length === 0 && deploymentRestartEvent(config, prevConfig)) {
-            parts.push('restarted');
-        }
-    }
-
-    return parts.length > 0 ? parts.join(', ') : 'config update';
-}
-
 function preparerChanged(cur, prev) {
     const a = cur && cur.preparer;
     const b = prev && prev.preparer;
@@ -53,7 +25,6 @@ function preparerChanged(cur, prev) {
     if (!a || !b) return true;
     return a.inputs !== b.inputs
         || a.image !== b.image
-        || a.deploymentSpecVersion !== b.deploymentSpecVersion
         || a.artifact !== b.artifact;
 }
 
@@ -65,7 +36,6 @@ function runnerChanged(cur, prev) {
     const ta = a.lastRestartAt instanceof Date ? a.lastRestartAt.getTime() : 0;
     const tb = b.lastRestartAt instanceof Date ? b.lastRestartAt.getTime() : 0;
     return a.status !== b.status
-        || a.deploymentSpecVersion !== b.deploymentSpecVersion
         || a.runningPid !== b.runningPid
         || a.runningArtifact !== b.runningArtifact
         || a.numberOfRestarts !== b.numberOfRestarts
@@ -198,7 +168,7 @@ export function deploymentHistoryPanel(deploymentId, onRevertTargetVersion = () 
                     kind: 'config',
                     v: versionOf(e.config),
                     by: resolveUserDisplayName(Number(meta.updatedActor || 0)) || '',
-                    change: describeConfigEntry(e.config, prevConfigByEntry.get(e)),
+                    change: describeDeploymentChange(e.config, prevConfigByEntry.get(e)),
                     config: e.config,
                     canRevert: !readOnly && Boolean(targetVersion) && versionOf(e.config) !== currentConfigVersion,
                 };

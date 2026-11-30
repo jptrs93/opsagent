@@ -352,7 +352,7 @@ test("container images carry their version as the reference tag or digest", () =
 test("deployment record ids survive address and volume reference round trips", () => {
     const database = {
         deployment: {id: 42, name: "database", spaceId: 1, scheduling: {running: true, placement: {value: {dedicatedNodes: {nodes: [2]}}}}, spec: {networking: {mode: 1}}},
-        meta: {version: 1, specVersion: 1},
+        meta: {version: 1},
     };
     const refs = {...catalogs, deployments: [{config: database}]};
     const source = document({mode: 1});

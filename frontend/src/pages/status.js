@@ -396,7 +396,6 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
         return {
             instanceId: instance.id || 0,
             deploymentVersion: Number(instance.deployment?.version || 0),
-            deploymentSpecVersion: Number(state.config?.meta?.specVersion || 0),
             node: nodeDisplayName(instanceNodeId, machines),
             runnerPresent: Boolean(state.status?.runner),
             existingStatus: instanceNodeMissing && instanceStatus === STATUS_RUNNING ? 0 : instanceStatus,
@@ -444,7 +443,6 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
         desiredRunning: desiredRunning(d.config),
         preparer: prep,
         prepareVersion: deploymentWorkload(d.pinnedConfig)?.version || workload.version || '',
-        currentVersion: Number(meta.specVersion || 0),
         version: Number(meta.version || 0),
         seq: deploymentSeq(d.config),
         targetState: d.instance?.state || 0,
@@ -695,7 +693,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         const open = member.deleted ? deletedOpen.rawVal : null;
         overlayNode.val = runReportOverlay({
             deploymentId: member.id,
-            version: instance.deploymentSpecVersion || member.currentVersion || 0,
+            version: instance.deploymentVersion || member.version || 0,
             preselect: instance.instanceId ? {instanceId: instance.instanceId, run} : null,
             ...(open ? {
                 name: member.name,

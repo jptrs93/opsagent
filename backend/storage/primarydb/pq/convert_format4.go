@@ -328,6 +328,12 @@ func (c *format4Conversion) rewriteRow(ctx context.Context, tx *sql.Tx, r format
 
 var format4IdentityTables = []string{"deployments", "secrets", "configs", "assets", "scheduled_instances", "value_keys", "asset_keys"}
 
+var format4DroppedColumns = map[string]string{"scheduled_instances": "space_id", "deployments": "spec_version"}
+
+var format4RecreatedTables = []string{"scheduled_instances", "scheduled_instance_status", "deployments", "deployment_versions"}
+
+var format4RecreatedSchemas = []string{"sql/schema_scheduled_instances.sql", "sql/schema_deployments.sql"}
+
 const format4Snapshot = "snapshot"
 
 type format4State map[string]map[string][sha256.Size]byte
@@ -428,7 +434,7 @@ func dumpFormat4Table(ctx context.Context, tx *sql.Tx, table string) (map[string
 		}
 		var key, row strings.Builder
 		for i, col := range cols {
-			if table == "scheduled_instances" && col == "space_id" {
+			if format4DroppedColumns[table] == col {
 				continue
 			}
 			v := values[i]
@@ -641,12 +647,18 @@ func convertSpacesInLog(ctx context.Context, tx *sql.Tx) (*format4Conversion, er
 	if err := applySchemaInTx(tx); err != nil {
 		return nil, err
 	}
-	var sourceColumn int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('write_event_mutations') WHERE name = 'source_id'`).Scan(&sourceColumn); err != nil {
+	var sourceColumn, specVersionColumn int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE name = 'source_id'), COUNT(*) FILTER (WHERE name = 'spec_version') FROM pragma_table_info('write_event_mutations')`).
+		Scan(&sourceColumn, &specVersionColumn); err != nil {
 		return nil, err
 	}
 	if sourceColumn == 0 {
 		if _, err := tx.ExecContext(ctx, `ALTER TABLE write_event_mutations ADD COLUMN source_id INTEGER`); err != nil {
+			return nil, err
+		}
+	}
+	if specVersionColumn != 0 {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE write_event_mutations DROP COLUMN spec_version`); err != nil {
 			return nil, err
 		}
 	}
@@ -664,15 +676,19 @@ func convertSpacesInLog(ctx context.Context, tx *sql.Tx) (*format4Conversion, er
 	if err := c.rewriteLog(ctx, tx); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `DROP TABLE scheduled_instances`); err != nil {
-		return nil, err
+	for _, table := range format4RecreatedTables {
+		if _, err := tx.ExecContext(ctx, `DROP TABLE `+table); err != nil {
+			return nil, err
+		}
 	}
-	schema, err := schemaFiles.ReadFile("sql/schema_scheduled_instances.sql")
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx, string(schema)); err != nil {
-		return nil, err
+	for _, file := range format4RecreatedSchemas {
+		schema, err := schemaFiles.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, string(schema)); err != nil {
+			return nil, err
+		}
 	}
 	q := &Queries{db: &conn{DBTX: tx}}
 	if err := q.RebuildFromLog(ctx); err != nil {

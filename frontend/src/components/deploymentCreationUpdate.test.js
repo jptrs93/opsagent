@@ -84,7 +84,7 @@ const nixDeployment = ({version = SHA_A, running = true} = {}) => ({
             source: {value: {nixImageBuild: {repo: REPO, flake: FLAKE, target: ""}}},
         }}}, networking: {mode: 1}},
     },
-    meta: {version: 3, specVersion: 2, updatedSeq: 30},
+    meta: {version: 3, updatedSeq: 30},
 });
 const nixRow = ({version = SHA_A, running = true} = {}) => ({
     id: 7, version: 3, spaceId: 1, name: "web", variant: SOURCE_NIX_IMAGE_BUILD, deployedVersion: version, desiredRunning: running, runnerType: "container",

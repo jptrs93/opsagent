@@ -227,7 +227,7 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	clone := moved.Deployment.ID
 	assertMoveCommit(t, h, update, deploymentType, source.Deployment.ID, clone,
 		entityRef(deploymentType, client.Deployment.ID), entityRef(deploymentType, mounter.Deployment.ID), entityRef(policyType, policy.NetworkPolicyID))
-	if clone == source.Deployment.ID || moved.Deployment.SpaceID != global || moved.Deployment.Name != "db" || moved.Meta.Version != 1 || moved.Meta.SpecVersion != 1 {
+	if clone == source.Deployment.ID || moved.Deployment.SpaceID != global || moved.Deployment.Name != "db" || moved.Meta.Version != 1 {
 		t.Fatalf("receipt = deployment %d %q in space %d at v%d, want a new id in space %d at v1", clone, moved.Deployment.Name, moved.Deployment.SpaceID, moved.Meta.Version, global)
 	}
 	if !moved.Deployment.VolumeID.Present || moved.Deployment.VolumeID.Value != source.Deployment.ID {
@@ -241,8 +241,8 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	if address := rewritten.Deployment.Spec.Container().Runtime.EnvVars["DB_ADDR"].Value.Address; address == nil || address.DeploymentID != clone || address.SpaceID != global {
 		t.Fatalf("address after the move = %+v, want deployment %d in space %d", address, clone, global)
 	}
-	if rewritten.Meta.Version != client.Meta.Version+1 || rewritten.Meta.SpecVersion != client.Meta.SpecVersion+1 {
-		t.Fatalf("rewritten referrer = v%d specV%d, want v%d specV%d", rewritten.Meta.Version, rewritten.Meta.SpecVersion, client.Meta.Version+1, client.Meta.SpecVersion+1)
+	if rewritten.Meta.Version != client.Meta.Version+1 {
+		t.Fatalf("rewritten referrer = v%d, want v%d", rewritten.Meta.Version, client.Meta.Version+1)
 	}
 	if mounts := h.deploymentByID(mounter.Deployment.ID).Deployment.Spec.Container().Runtime.CrossDeploymentMounts; len(mounts) != 1 || mounts[0].DeploymentID != clone {
 		t.Fatalf("mounts after the move = %+v, want the clone %d", mounts, clone)

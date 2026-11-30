@@ -62,14 +62,14 @@ func (q *Queries) WriteEventsInRange(ctx context.Context, after, upTo int64) ([]
 }
 
 // loggedEvent is one logged write with, per mutation index, the deployment
-// counters the log carries for it.
+// version the log carries for it.
 type loggedEvent struct {
 	update *apigen.CoreWriteUpdate
-	logged map[int]loggedDeploymentFacts
+	logged map[int]uint32
 }
 
 func (q *Queries) loggedWriteEventsInRange(ctx context.Context, after, upTo int64) ([]loggedEvent, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT e.seq, e.time, e.actor, m.entity_type, m.entity_id, m.op, m.payload, m.version, m.spec_version, m.source_id
+	rows, err := q.db.QueryContext(ctx, `SELECT e.seq, e.time, e.actor, m.entity_type, m.entity_id, m.op, m.payload, m.version, m.source_id
 FROM write_events e JOIN write_event_mutations m ON m.seq = e.seq
 WHERE e.seq > ? AND e.seq <= ?
 ORDER BY e.seq, m.idx`, after, upTo)
@@ -82,9 +82,9 @@ ORDER BY e.seq, m.idx`, after, upTo)
 		var seq, eventTime, actor, entityType, op int64
 		var entityID uint64
 		var payload []byte
-		var version, specVersion sql.NullInt64
+		var version sql.NullInt64
 		var source sql.Null[uint64]
-		if err := rows.Scan(&seq, &eventTime, &actor, &entityType, &entityID, &op, &payload, &version, &specVersion, &source); err != nil {
+		if err := rows.Scan(&seq, &eventTime, &actor, &entityType, &entityID, &op, &payload, &version, &source); err != nil {
 			return nil, err
 		}
 		if n := len(out); n == 0 || out[n-1].update.Seq != seq {
@@ -95,11 +95,11 @@ ORDER BY e.seq, m.idx`, after, upTo)
 			return nil, fmt.Errorf("write event %d: %w", seq, err)
 		}
 		current := &out[len(out)-1]
-		if version.Valid && specVersion.Valid && version.Int64 > 0 && specVersion.Int64 > 0 {
+		if version.Valid && version.Int64 > 0 {
 			if current.logged == nil {
-				current.logged = map[int]loggedDeploymentFacts{}
+				current.logged = map[int]uint32{}
 			}
-			current.logged[len(current.update.Mutations)] = loggedDeploymentFacts{version: uint32(version.Int64), specVersion: uint32(specVersion.Int64)}
+			current.logged[len(current.update.Mutations)] = uint32(version.Int64)
 		}
 		current.update.Mutations = append(current.update.Mutations, m)
 	}
@@ -186,15 +186,6 @@ func seedWriteLogGenesis(db *sql.DB) {
 	if err != nil {
 		panic(fmt.Errorf("write log genesis: %w", err))
 	}
-}
-
-// loggedDeploymentFacts are the version and spec_version the write log
-// carries beside a deployment mutation from before the reducer derived them.
-// The spec counter cannot be re-derived from those payloads: specs that
-// differed only in fields dropped since decode equal now, so a rebuild takes
-// the logged numbers where they exist.
-type loggedDeploymentFacts struct {
-	version, specVersion uint32
 }
 
 func writeEventTypeFilter(types []apigen.CoreEntityType) (string, []any) {

@@ -30,7 +30,7 @@ func commitForTest(t *testing.T, q *Queries, seq, now, actor int64, ms ...apigen
 	}
 }
 
-func TestRebuildKeepsTheCountersTheLogCarries(t *testing.T) {
+func TestRebuildKeepsTheVersionTheLogCarries(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	q := Open(dbPath)
@@ -40,13 +40,13 @@ func TestRebuildKeepsTheCountersTheLogCarries(t *testing.T) {
 	payload := entity.Encode()
 	const typ = int64(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT)
 	for _, row := range []struct {
-		seq, op, version, spec int64
-	}{{1, 1, 7, 3}, {2, 2, 8, 4}} {
+		seq, op, version int64
+	}{{1, 1, 7}, {2, 2, 8}} {
 		if _, err := q.db.ExecContext(ctx, `INSERT INTO write_events (seq, time, actor) VALUES (?, ?, 0)`, row.seq, row.seq*1000); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := q.db.ExecContext(ctx, `INSERT INTO write_event_mutations (seq, idx, entity_type, entity_id, op, payload, version, spec_version) VALUES (?, 0, ?, 5, ?, ?, ?, ?)`,
-			row.seq, typ, row.op, payload, row.version, row.spec); err != nil {
+		if _, err := q.db.ExecContext(ctx, `INSERT INTO write_event_mutations (seq, idx, entity_type, entity_id, op, payload, version) VALUES (?, 0, ?, 5, ?, ?, ?)`,
+			row.seq, typ, row.op, payload, row.version); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -56,12 +56,12 @@ func TestRebuildKeepsTheCountersTheLogCarries(t *testing.T) {
 	if err := q.Tx(ctx, func(tx *Queries) error { return tx.RebuildFromLog(ctx) }); err != nil {
 		t.Fatal(err)
 	}
-	var version, spec int64
-	if err := q.db.QueryRowContext(ctx, `SELECT version, spec_version FROM deployments WHERE id = 5`).Scan(&version, &spec); err != nil {
+	var version int64
+	if err := q.db.QueryRowContext(ctx, `SELECT version FROM deployments WHERE id = 5`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 8 || spec != 4 {
-		t.Fatalf("rebuilt deployment 5 as version %d spec %d, the log carries 8 and 4", version, spec)
+	if version != 8 {
+		t.Fatalf("rebuilt deployment 5 as version %d, the log carries 8", version)
 	}
 	var versions int64
 	if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM deployment_versions`).Scan(&versions); err != nil {
@@ -73,12 +73,12 @@ func TestRebuildKeepsTheCountersTheLogCarries(t *testing.T) {
 	next := &apigen.DeploymentRecord{Deployment: *d, Meta: apigen.EntityMeta{Version: 9}}
 	next.Deployment.ID = 5
 	commitForTest(t, q, 3, 3000, 0, DeploymentMutation(next).Wire())
-	var logged, loggedSpec *int64
-	if err := q.db.QueryRowContext(ctx, `SELECT version, spec_version FROM write_event_mutations WHERE seq = 3`).Scan(&logged, &loggedSpec); err != nil {
+	var logged *int64
+	if err := q.db.QueryRowContext(ctx, `SELECT version FROM write_event_mutations WHERE seq = 3`).Scan(&logged); err != nil {
 		t.Fatal(err)
 	}
-	if logged != nil || loggedSpec != nil {
-		t.Fatalf("a new write logged counters: %v %v", logged, loggedSpec)
+	if logged != nil {
+		t.Fatalf("a new write logged a version: %v", *logged)
 	}
 }
 
@@ -223,7 +223,7 @@ func TestCloneIsStoredAndDecodedWithItsSource(t *testing.T) {
 }
 
 func TestCloneMutationBuildsACloneOfEveryMovableKind(t *testing.T) {
-	record := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 9, SpaceID: 2, Name: "app", Spec: testSpec(), Scheduling: apigen.DedicatedScheduling(false, 1)}, Meta: apigen.EntityMeta{Version: 1, SpecVersion: 1}}
+	record := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 9, SpaceID: 2, Name: "app", Spec: testSpec(), Scheduling: apigen.DedicatedScheduling(false, 1)}, Meta: apigen.EntityMeta{Version: 1}}
 	update := apigen.AuthzVerb_AUTHZ_VERB_UPDATE
 	for name, create := range map[string]Mutation{
 		"deployment":  DeploymentMutation(record),

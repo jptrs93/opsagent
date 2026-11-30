@@ -101,14 +101,14 @@ message InstanceStatus {
 }
 
 message PreparerStatus {
-  uint32 deployment_spec_version = 1;
   string artifact = 2;
   InputsStatus inputs = 3 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
   optional ImageStatus image = 4 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  reserved 1;
+  reserved "deployment_spec_version";
 }
 
 message RunnerStatus {
-  uint32 deployment_spec_version = 1;
   optional uint32 running_pid = 2 [(buf.validate.field).uint32.gte = 1];
   string running_artifact = 3;
   RunningStatus status = 4 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
@@ -117,4 +117,6 @@ message RunnerStatus {
   repeated string network_diagnostics = 7;
   optional int32 exit_code = 8;
   CrashReason crash_reason = 9;
+  reserved 1;
+  reserved "deployment_spec_version";
 }

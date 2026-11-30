@@ -171,7 +171,7 @@ func enrollmentAcceptedWithBootstrap(t *testing.T, machine string, mutate func(*
 			},
 			Config: apigen.DeploymentRecord{
 				Deployment: apigen.Deployment{ID: deploymentID, Scheduling: apigen.DedicatedScheduling(true, nodeID), Spec: *spec, SpaceID: internaldeploy.SpaceID, Name: name},
-				Meta:       apigen.EntityMeta{Version: 1, SpecVersion: 1},
+				Meta:       apigen.EntityMeta{Version: 1},
 			},
 		}
 	}

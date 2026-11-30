@@ -67,20 +67,13 @@ func (i *Issuer) Issue(cfg *apigen.DeploymentRecord) (*apigen.ClusterIssuedTLSRe
 }
 
 type IssuedTLSProvider struct {
-	Issuer   *Issuer
-	Snapshot func() []apigen.DeploymentRecord
+	Issuer *Issuer
 }
 
-func (p *IssuedTLSProvider) FetchIssuedTLS(_ context.Context, deploymentID uint64, _ uint32) (*runtimeinputs.IssuedTLSValue, error) {
-	for _, cfg := range p.Snapshot() {
-		if cfg.Deployment.ID != deploymentID {
-			continue
-		}
-		res, err := p.Issuer.Issue(&cfg)
-		if err != nil {
-			return nil, err
-		}
-		return issuedtls.ValueFromResponse(res, cfg.Meta.SpecVersion), nil
+func (p *IssuedTLSProvider) FetchIssuedTLS(_ context.Context, cfg *apigen.DeploymentRecord) (*runtimeinputs.IssuedTLSValue, error) {
+	res, err := p.Issuer.Issue(cfg)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("deployment %d not found", deploymentID)
+	return issuedtls.ValueFromResponse(res), nil
 }

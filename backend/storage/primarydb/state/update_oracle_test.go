@@ -82,7 +82,7 @@ func assertCountersForType(t *testing.T, typ apigen.CoreEntityType, meta *apigen
 	t.Helper()
 	deployment := typ == apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT
 	value := typ == apigen.CoreEntityType_CORE_ENTITY_SECRET || typ == apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE || typ == apigen.CoreEntityType_CORE_ENTITY_ASSET
-	if (meta.Version > 0) != deployment || (meta.SpecVersion > 0) != deployment || (meta.ValueVersion > 0) != value {
+	if (meta.Version > 0) != deployment || (meta.ValueVersion > 0) != value {
 		t.Fatalf("%v meta carries the wrong counters: %+v", typ, meta)
 	}
 }

@@ -31,7 +31,6 @@ type InstanceStatus@16 root {
     instance_id@1: Instance.id [key]
     updated_at@2: i64
     preparer@3: ?type PreparerStatus {
-        deployment_spec_version@1: u32
         artifact@2: string
         inputs@3: enum InputsStatus {
             Resolving@1
@@ -47,7 +46,6 @@ type InstanceStatus@16 root {
         }
     }
     runner@4: ?type RunnerStatus {
-        deployment_spec_version@1: u32
         running_pid@2: ?u32 [min = 1]
         running_artifact@3: string
         status@4: enum RunningStatus {

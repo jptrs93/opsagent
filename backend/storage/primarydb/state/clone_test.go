@@ -123,7 +123,7 @@ func TestACloneAndTheDeleteOfItsSourceInOneCommit(t *testing.T) {
 			t.Fatalf("%v: published delete = %+v, want the delete of %d", c.typ, deleted, c.source)
 		}
 		meta := cloned.Meta()
-		if meta.CreatedTime != update.Time || meta.UpdatedSeq != update.Seq || meta.Version > 1 || meta.SpecVersion > 1 || meta.ValueVersion > 1 {
+		if meta.CreatedTime != update.Time || meta.UpdatedSeq != update.Seq || meta.Version > 1 || meta.ValueVersion > 1 {
 			t.Fatalf("%v: the clone does not start at version 1 under the commit: %+v", c.typ, meta)
 		}
 		latest := erru.Must(s.q.LatestMutation(ctx, c.typ, c.clone))

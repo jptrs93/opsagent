@@ -291,14 +291,12 @@ export function buildDataset(now = Date.now()) {
     const deployments = [];
     const instances = [];
     let instanceId = 1000;
-    // versions: [{daysAgo, actor, version, spec: bool, patch}] oldest first.
+    // versions: [{daysAgo, actor, version, patch}] oldest first.
     const addDeployment = (base, versions, live = []) => {
-        let specVersion = 0;
         const records = versions.map((v, i) => {
-            if (i === 0 || v.spec !== false) specVersion++;
             const entity = deployment({...base, ...(v.patch || {}), version: v.version ?? base.version, running: v.running ?? base.running ?? true});
-            const record = {entity, version: i + 1, specVersion, at: ago(v.ago), actor: v.actor ?? SIGNED_IN_USER};
-            put(T.DEPLOYMENT, base.id, entity, {actor: record.actor, at: record.at, meta: {version: i + 1, specVersion}});
+            const record = {entity, version: i + 1, at: ago(v.ago), actor: v.actor ?? SIGNED_IN_USER};
+            put(T.DEPLOYMENT, base.id, entity, {actor: record.actor, at: record.at, meta: {version: i + 1}});
             return record;
         });
         deployments.push({id: base.id, name: base.name, spaceId: base.spaceId, records});
@@ -310,7 +308,7 @@ export function buildDataset(now = Date.now()) {
                 deployment: {deploymentId: base.id, version: record.version},
             }, {actor: 0, at: record.at + 2e3});
             const runner = inst.runner === null ? undefined : {
-                deploymentSpecVersion: record.specVersion, runningPid: inst.pid || 4000 + id, runningArtifact: `sha256:${hex(`art:${base.id}:${record.version}`, 64)}`,
+                runningPid: inst.pid || 4000 + id, runningArtifact: `sha256:${hex(`art:${base.id}:${record.version}`, 64)}`,
                 status: inst.status ?? 2, numberOfRestarts: inst.restarts || 0,
                 ...(inst.restarts ? {lastRestartAt: new Date(ago(inst.lastRestart || 40 * MIN))} : {}),
                 ...(inst.exitCode != null ? {exitCode: inst.exitCode} : {}),
@@ -319,10 +317,10 @@ export function buildDataset(now = Date.now()) {
             };
             put(T.INSTANCE_STATUS, id, {
                 instanceId: id, updatedAt: new Date(ago(inst.updated || 20e3)),
-                preparer: {deploymentSpecVersion: record.specVersion, artifact: `sha256:${hex(`art:${base.id}:${record.version}`, 64)}`, inputs: inst.inputs ?? 2, ...(inst.image === null ? {} : {image: inst.image ?? 4})},
+                preparer: {artifact: `sha256:${hex(`art:${base.id}:${record.version}`, 64)}`, inputs: inst.inputs ?? 2, ...(inst.image === null ? {} : {image: inst.image ?? 4})},
                 ...(runner ? {runner} : {}),
             }, {actor: 0, at: ago(inst.updated || 20e3)});
-            instances.push({id, deploymentId: base.id, node: inst.node || base.node, version: record.version, specVersion: record.specVersion, status: inst.status ?? 2, restarts: inst.restarts || 0, runner: Boolean(runner)});
+            instances.push({id, deploymentId: base.id, node: inst.node || base.node, version: record.version, status: inst.status ?? 2, restarts: inst.restarts || 0, runner: Boolean(runner)});
         }
     };
 
@@ -381,7 +379,7 @@ export function buildDataset(now = Date.now()) {
     [{runner: null, image: 1, inputs: 2, updated: 10e3}]);
 
     addDeployment({id: 11, name: "playground", spaceId: SPACE.dev, node: NODE.b, source: imageSource("docker.io/library/nginx"), running: false},
-    [{ago: 16 * DAY, version: "1.27-alpine", running: true}, {ago: 4 * DAY, version: "1.27-alpine", running: false, spec: false, actor: 3}],
+    [{ago: 16 * DAY, version: "1.27-alpine", running: true}, {ago: 4 * DAY, version: "1.27-alpine", running: false, actor: 3}],
     [{status: 3, state: 2, updated: 4 * DAY}]);
 
     addDeployment({id: 12, name: "notebook", spaceId: SPACE.dev, node: NODE.edge, source: imageSource("quay.io/jupyter/scipy-notebook"),
@@ -409,7 +407,7 @@ export function buildDataset(now = Date.now()) {
     [{status: 2}]);
 
     addDeployment({id: 17, name: "reports", spaceId: SPACE.staging, node: NODE.c, source: imageSource("ghcr.io/acme/reports"), running: false, volume: "/var/lib/reports"},
-    [{ago: 26 * DAY, version: "2.3.0", running: true, actor: 3}, {ago: 2 * DAY, version: "2.3.0", running: false, spec: false, actor: 3}],
+    [{ago: 26 * DAY, version: "2.3.0", running: true, actor: 3}, {ago: 2 * DAY, version: "2.3.0", running: false, actor: 3}],
     [{status: 3, state: 2, updated: 2 * DAY}]);
 
     const systemNodes = [NODE.a, NODE.b, NODE.c, NODE.edge, NODE.primary];
@@ -501,14 +499,14 @@ export function buildDataset(now = Date.now()) {
 
     const deleted = [
         {entity: deployment({id: 43, name: "checkout-v1", spaceId: SPACE.prod, node: NODE.a, source: nixSource(".#checkout-image"), version: commitSha("checkout-v1-3"), running: false,
-            ingress: [https("checkout-v1.example.com", 8080)]}), version: 7, specVersion: 3, createdAt: ago(90 * DAY), stoppedAt: ago(34 * MIN), deletedAt: ago(25 * MIN), actor: 1,
+            ingress: [https("checkout-v1.example.com", 8080)]}), version: 7, builds: 3, createdAt: ago(90 * DAY), stoppedAt: ago(34 * MIN), deletedAt: ago(25 * MIN), actor: 1,
             previousVersions: [commitSha("checkout-v1-1"), commitSha("checkout-v1-2")], restarts: 2},
-        {entity: deployment({id: 40, name: "legacy-admin", spaceId: SPACE.prod, node: NODE.a, source: imageSource("ghcr.io/acme/admin"), version: "0.9.4", running: false}), version: 6, specVersion: 4, createdAt: ago(200 * DAY), deletedAt: ago(3 * DAY), actor: 2},
-        {entity: deployment({id: 41, name: "load-test", spaceId: SPACE.staging, node: NODE.c, source: nixSource(".#k6-runner"), version: commitSha("k6"), running: false}), version: 3, specVersion: 2, createdAt: ago(30 * DAY), deletedAt: ago(9 * DAY), actor: 3},
-        {entity: deployment({id: 42, name: "mailhog", spaceId: SPACE.dev, node: NODE.b, source: imageSource("docker.io/mailhog/mailhog"), version: "v1.0.1", running: false}), version: 2, specVersion: 1, createdAt: ago(60 * DAY), deletedAt: ago(20 * DAY), actor: 3},
+        {entity: deployment({id: 40, name: "legacy-admin", spaceId: SPACE.prod, node: NODE.a, source: imageSource("ghcr.io/acme/admin"), version: "0.9.4", running: false}), version: 6, builds: 4, createdAt: ago(200 * DAY), deletedAt: ago(3 * DAY), actor: 2},
+        {entity: deployment({id: 41, name: "load-test", spaceId: SPACE.staging, node: NODE.c, source: nixSource(".#k6-runner"), version: commitSha("k6"), running: false}), version: 3, builds: 2, createdAt: ago(30 * DAY), deletedAt: ago(9 * DAY), actor: 3},
+        {entity: deployment({id: 42, name: "mailhog", spaceId: SPACE.dev, node: NODE.b, source: imageSource("docker.io/mailhog/mailhog"), version: "v1.0.1", running: false}), version: 2, builds: 1, createdAt: ago(60 * DAY), deletedAt: ago(20 * DAY), actor: 3},
         ...Array.from({length: 30}, (_, i) => ({
             entity: deployment({id: 60 + i, name: `preview-pr-${412 - i * 3}`, spaceId: SPACE.dev, node: i % 2 ? NODE.b : NODE.c, source: nixSource(".#api-image"), version: commitSha(`preview-${i}`), running: false}),
-            version: 2 + (i % 3), specVersion: 1 + (i % 2), createdAt: ago((24 + i * 2) * DAY), deletedAt: ago((22 + i * 2) * DAY), actor: 2 + (i % 3),
+            version: 2 + (i % 3), builds: 1 + (i % 2), createdAt: ago((24 + i * 2) * DAY), deletedAt: ago((22 + i * 2) * DAY), actor: 2 + (i % 3),
         })),
     ];
 

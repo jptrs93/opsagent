@@ -48,18 +48,16 @@ func (q *Queries) GetLocalKV(ctx context.Context, key string) ([]byte, error) {
 const insertInstanceStatus = `-- name: InsertInstanceStatus :exec
 INSERT INTO scheduled_instance_status (
     scheduled_instance_id, updated_at,
-    preparer_spec_version, preparer_artifact,
+    preparer_artifact,
     preparer_inputs_status, preparer_image_status,
-    runner_spec_version, runner_pid, runner_artifact, runner_status,
+    runner_pid, runner_artifact, runner_status,
     runner_num_restarts, runner_last_restart_at, runner_extra_blob,
     runner_exit_code
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(scheduled_instance_id, updated_at) DO UPDATE SET
-    preparer_spec_version = excluded.preparer_spec_version,
     preparer_artifact = excluded.preparer_artifact,
     preparer_inputs_status = excluded.preparer_inputs_status,
     preparer_image_status = excluded.preparer_image_status,
-    runner_spec_version = excluded.runner_spec_version,
     runner_pid = excluded.runner_pid,
     runner_artifact = excluded.runner_artifact,
     runner_status = excluded.runner_status,
@@ -72,11 +70,9 @@ ON CONFLICT(scheduled_instance_id, updated_at) DO UPDATE SET
 type InsertInstanceStatusParams struct {
 	InstanceID           int64
 	UpdatedAt            int64
-	PreparerSpecVersion  sql.NullInt64
 	PreparerArtifact     sql.NullString
 	PreparerInputsStatus int64
 	PreparerImageStatus  int64
-	RunnerSpecVersion    sql.NullInt64
 	RunnerPid            sql.NullInt64
 	RunnerArtifact       sql.NullString
 	RunnerStatus         sql.NullInt64
@@ -90,11 +86,9 @@ func (q *Queries) InsertInstanceStatus(ctx context.Context, arg InsertInstanceSt
 	_, err := q.db.ExecContext(ctx, insertInstanceStatus,
 		arg.InstanceID,
 		arg.UpdatedAt,
-		arg.PreparerSpecVersion,
 		arg.PreparerArtifact,
 		arg.PreparerInputsStatus,
 		arg.PreparerImageStatus,
-		arg.RunnerSpecVersion,
 		arg.RunnerPid,
 		arg.RunnerArtifact,
 		arg.RunnerStatus,
@@ -108,9 +102,9 @@ func (q *Queries) InsertInstanceStatus(ctx context.Context, arg InsertInstanceSt
 
 const listInstanceStatusHistorySince = `-- name: ListInstanceStatusHistorySince :many
 SELECT scheduled_instance_id, updated_at,
-       preparer_spec_version, preparer_artifact,
+       preparer_artifact,
        preparer_inputs_status, preparer_image_status,
-       runner_spec_version, runner_pid, runner_artifact, runner_status,
+       runner_pid, runner_artifact, runner_status,
        runner_num_restarts, runner_last_restart_at, runner_extra_blob,
        runner_exit_code
 FROM scheduled_instance_status
@@ -135,11 +129,9 @@ func (q *Queries) ListInstanceStatusHistorySince(ctx context.Context, arg ListIn
 		if err := rows.Scan(
 			&i.InstanceID,
 			&i.UpdatedAt,
-			&i.PreparerSpecVersion,
 			&i.PreparerArtifact,
 			&i.PreparerInputsStatus,
 			&i.PreparerImageStatus,
-			&i.RunnerSpecVersion,
 			&i.RunnerPid,
 			&i.RunnerArtifact,
 			&i.RunnerStatus,
@@ -163,9 +155,9 @@ func (q *Queries) ListInstanceStatusHistorySince(ctx context.Context, arg ListIn
 
 const listLatestInstanceStatuses = `-- name: ListLatestInstanceStatuses :many
 SELECT s.scheduled_instance_id, s.updated_at,
-       s.preparer_spec_version, s.preparer_artifact,
+       s.preparer_artifact,
        s.preparer_inputs_status, s.preparer_image_status,
-       s.runner_spec_version, s.runner_pid, s.runner_artifact, s.runner_status,
+       s.runner_pid, s.runner_artifact, s.runner_status,
        s.runner_num_restarts, s.runner_last_restart_at, s.runner_extra_blob,
        s.runner_exit_code
 FROM scheduled_instance_status s
@@ -188,11 +180,9 @@ func (q *Queries) ListLatestInstanceStatuses(ctx context.Context) ([]InstanceSta
 		if err := rows.Scan(
 			&i.InstanceID,
 			&i.UpdatedAt,
-			&i.PreparerSpecVersion,
 			&i.PreparerArtifact,
 			&i.PreparerInputsStatus,
 			&i.PreparerImageStatus,
-			&i.RunnerSpecVersion,
 			&i.RunnerPid,
 			&i.RunnerArtifact,
 			&i.RunnerStatus,

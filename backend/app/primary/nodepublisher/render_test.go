@@ -240,7 +240,7 @@ func assertRoutes(t *testing.T, stage string, got *apigen.ClusterNetMap, want ma
 func virtualDeployment(id, nodeID, spaceID uint64) apigen.DeploymentRecord {
 	return apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: id, Scheduling: apigen.DedicatedScheduling(true, nodeID), SpaceID: spaceID, Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL}, Workload: containerWorkload()}},
-		Meta:       apigen.EntityMeta{Version: 1, SpecVersion: 1},
+		Meta:       apigen.EntityMeta{Version: 1},
 	}
 }
 
@@ -277,8 +277,7 @@ func servingInstance(instanceID, deploymentID, nodeID, spaceID uint64) apigen.In
 		},
 		Config: virtualDeployment(deploymentID, nodeID, spaceID),
 		Status: apigen.Some(apigen.InstanceStatus{InstanceID: instanceID, UpdatedAt: apigen.TimeOf(time.Unix(1, 0)), Runner: apigen.Some(apigen.RunnerStatus{
-			DeploymentSpecVersion: 1,
-			Status:                apigen.RunningStatus_RUNNING_STATUS_RUNNING,
+			Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING,
 		})}),
 	}
 }
@@ -293,7 +292,7 @@ func TestRenderIngressPublishPerNode(t *testing.T) {
 		return &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: id, Scheduling: apigen.DedicatedScheduling(false, nodeID), SpaceID: 1, Name: "d", Spec: apigen.DeploymentSpec{Workload: containerWorkload(), Networking: apigen.NetworkingConfig{
 			Mode:    apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL,
 			Ingress: []apigen.Ingress{{Hostname: "app.example.test", Config: apigen.IngressConfig{Value: apigen.IngressConfigValueOneof{Https: &apigen.HttpsConfig{ContainerPort: 8080, PathPrefix: "/"}}}, Listen: listen}},
-		}}}, Meta: apigen.EntityMeta{Version: 1, SpecVersion: 1}}
+		}}}, Meta: apigen.EntityMeta{Version: 1}}
 	}
 	ipv6 := apigen.IngressListen{Addresses: []apigen.IpPrefix{apigen.PrefixOf(netip.MustParsePrefix("::/0"))}}
 	inputs := renderInputs{nodes: nodeList, deployments: []*apigen.DeploymentRecord{virtual(10, 1, ipv6), virtual(11, 2)}}

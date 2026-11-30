@@ -224,21 +224,31 @@ the fields of a create and `source_id`. The same write deletes the source. A
 
 Payloads carry authored facts only. What the server derives from the write
 history travels beside the payload as `EntityMeta` (`created_time`,
-`updated_time`, `updated_seq`, `updated_actor`, `version`, `spec_version`,
+`updated_time`, `updated_seq`, `updated_actor`, `version`,
 `value_version`, `deleted`) on every live create, clone and update mutation
 and on every snapshot entry; a delete mutation carries none. The old payload
 fields
 (`created_time` and `author` on the values, nodes, policies, instances,
-grants, and sessions, `version` and `spec_version` on `Deployment`,
+grants, and sessions, `version` on `Deployment`,
 `value_version` on `Secret`, `PlainValue`, and `Asset`) are gone. Pins are
 authored references and stay in the payload: `SecretRef{secret_id, version}`,
 `PlainValueRef{plain_value_id, version}`, `AssetRef{asset_id, version}`, and the
 instance's `deployment{deployment_id, version}`.
 
+A deployment has one counter, `version`, which goes up on every write of
+it. `EntityMeta.spec_version` (field 6), a second counter that went up only
+when the spec changed, is removed and its field number and name are
+reserved. `PreparerStatus.deployment_spec_version` and
+`RunnerStatus.deployment_spec_version` (field 1 of each) are removed and
+reserved the same way: a status belongs to an instance, and the instance
+pins the version. A payload logged or cached before the removal still
+carries these fields. Every decoder keeps them as unknown fields, and no
+logged payload is rewritten.
+
 Meta is never stored in the write log. The reducer stamps it from the
 materialised rows after it has applied a commit (`pq.rowMeta`, `StampMeta`),
 so a live mutation describes the row as it is after that commit: the first
-four fields are always set; `version` and `spec_version` are set on
+four fields are always set; `version` is set on
 deployments, `value_version` on the three value types, and zero elsewhere;
 `deleted` is set only on the snapshot entries of a deleted deployment's
 pinned versions. The log replayed as events (`pq.WriteEventsInRange`) carries no meta,
@@ -263,7 +273,7 @@ mutation for the entity the call addressed under the `seq`, `time`, and
 caller the way the stream is (`Handler.written`), so a clone is a create in a
 receipt too. A client reads the new id
 from `entity_id`, the token for its next `expected_seq` from `seq`, and
-`value_version` or `spec_version` from the mutation's `meta`, which the
+`value_version` or `version` from the mutation's `meta`, which the
 handler stamps from the row (`StampMeta`). A write that changes nothing returns the entity's current state under the seq
 of the commit that last wrote it and consumes no sequence. The response is a
 receipt, not a stream message: a client never folds it into its tree, because
@@ -386,8 +396,8 @@ the same pair. Inside the backend the three share `apigen.ValueRef{ID,
 Version}` (`Ref()` on each typed ref) as a cache key and parameter type; it
 is never a wire message. A value
 mutation's `meta.value_version` counts the content writes of that entity
-and a deployment mutation's `meta.version` and `meta.spec_version` count
-its writes and its spec changes, so a consumer needs nothing but the
+and a deployment mutation's `meta.version` counts
+its writes, so a consumer needs nothing but the
 mutation to count versions. Create, set, rename,
 move, and upload return their appended event envelope; lists return latest
 live events. A removal is a delete mutation on the stream and an
@@ -585,20 +595,17 @@ node's version is the count of its logged writes, which only tests want.
 `node_status` now persists `runtime_versions`.
 
 `deployments` is the current row of a live deployment (`space_id`, `name`,
-`version`, `spec_version`, `created_time`, envelope) and
+`version`, `created_time`, envelope) and
 `deployment_versions` holds one row per retained version
-(`(deployment_id, version)` primary key, `spec_version`, the `Deployment`
+(`(deployment_id, version)` primary key, the `Deployment`
 blob, each row with its own envelope, never rewritten). The reducer derives
-`version` and `spec_version` itself when it folds a deployment write
-(`deploymentVersionFacts`: a new row is version 1, every later write
-bumps `version`, and `spec_version` bumps when the spec differs from the
-previous version's by `DeploymentSpecsEqual`), so a payload never carries
-them. The rows converted from a v0.0.615 log are the exception: their
-counters sit in the `write_event_mutations.version` and `spec_version`
-columns (NULL on every row written since), because a historic spec counter
-cannot be re-derived from payloads whose differing fields were dropped
-before the v0.0.614 backfill, and the rebuild reads those columns
-(`loggedDeploymentFacts`) ahead of its own derivation. A version is
+`version` itself when it folds a deployment write
+(`reduceDeployment`: a new row is version 1 and every later write
+adds one), so a payload never carries
+it. The rows converted from a v0.0.615 log are the exception: their
+version sits in the `write_event_mutations.version`
+column (NULL on every row written since), and the rebuild reads that column
+(`rowEnvelope.LoggedVersion`) ahead of its own count. A version is
 retained while it is the current one or a retained instance pins
 it; a deleted deployment has no current row and keeps only its pinned
 versions. Every read goes through `deployment_versions` and returns a
@@ -615,9 +622,9 @@ newest deletion first. Writers are builders: `pq.DeploymentCreateRecord`
 `ErrDeploymentUnchanged` when no facet differs), `q.DeploymentDeleteRecord`
 (the current row under the delete envelope, whose mutation is a delete);
 `BuildDeploymentUpdateRecord` serves the reference rewrite. `Deployment` is
-`{id, name, space_id, spec, scheduling}` and carries no counters; the row's
-`version` and `spec_version` are meta on the wire, and space, name, and
-scheduling changes bump `version` alone.
+`{id, name, space_id, spec, scheduling}` and carries no counter; the row's
+`version` is meta on the wire, and every change bumps it, a spec change the
+same as a space, name, or scheduling change.
 
 `scheduled_instances` is one row per retained instance (`deployment_id`,
 `deployment_version`, the payload's `deployment{deployment_id, version}`,
@@ -716,18 +723,23 @@ it.
 Format 4 gives a deployment, a secret, a plain value and an asset one space
 in every logged payload, and removes the space of an instance
 (`Instance.space_id`, field 5, and the `scheduled_instances.space_id`
-column). The conversion is `pq/convert_format4.go`. The plan and its
+column). It also removes the spec version from the tables: the
+`spec_version` column of `deployments`, `deployment_versions` and
+`write_event_mutations`, and the `preparer_spec_version` and
+`runner_spec_version` columns of `scheduled_instance_status`. A new
+database is created from the schema files and never has these columns. The
+conversion is `pq/convert_format4.go`. The plan and its
 reasoning are in
 [space-move-as-clone.md](../future-work/space-move-as-clone.md#conversion-to-format-4).
 
 | Step | What the conversion does |
 |---|---|
 | Copy | It copies the database to `<db>.pre-format-4` with `VACUUM INTO`, through a `.partial` file renamed into place. A copy left by an earlier attempt is replaced. The copy is kept |
-| Schema | The remaining steps run in one transaction. It applies the schema files and the migrations, so that every table the rebuild writes exists, and adds the `source_id` column of `write_event_mutations` when the database has none |
+| Schema | The remaining steps run in one transaction. It applies the schema files and the migrations, so that every table the rebuild writes exists, adds the `source_id` column of `write_event_mutations` when the database has none, and drops its `spec_version` column when the database has one. The `version` column stays |
 | Final space | The final space of an object is the space in its last logged create or update. A delete carries no payload, so a deleted object keeps the space it had at its delete |
 | Rewrite | `space_id` in every logged payload of the object is set to the final space. `AddressEnv.space_id` in a logged deployment is set to the final space of the deployment it names |
-| Strip | Field 5 is removed from every logged `Instance` payload |
-| Rebuild | `scheduled_instances` is dropped and created without its `space_id` column. `RebuildFromLog` then fills every materialised table |
+| Strip | Field 5 is removed from every logged `Instance` payload. The removed spec version fields of a logged deployment meta or status are not touched: no logged payload is rewritten for them |
+| Rebuild | `scheduled_instances`, `scheduled_instance_status`, `deployments` and `deployment_versions` are dropped and created from the schema files, without the `space_id` column and the spec version columns. `RebuildFromLog` then fills every materialised table |
 | Check | The state after the rebuild is compared with the state before the conversion |
 | Mark | The row is set to 4 |
 
@@ -741,8 +753,9 @@ they are:
 - An address reference whose space is 0, or whose deployment has the final
   space 0. No deployment moves into or out of space 0.
 
-The check has two parts. The rows of `deployments`, `secrets`, `configs`,
-`assets`, `scheduled_instances` (without the dropped column), `value_keys`
+The check has two parts. The rows of `deployments` (without its
+`spec_version` column), `secrets`, `configs`,
+`assets`, `scheduled_instances` (without its `space_id` column), `value_keys`
 and `asset_keys` must equal the rows before the conversion, column for
 column. Every entry of `SnapshotAll` must equal the entry before the
 conversion, where a retained deployment version is expected in the final
@@ -764,17 +777,12 @@ exists. The release that reads format 3 still opens the database.
 | A check difference | The count, and the table and primary key (or the snapshot entry) of the first 10 |
 | A payload that cannot be read or converted | The seq and the index of the log row |
 
-The rewritten history can cause two of these failures.
+The rewritten history can cause one of these failures.
 
 - A key collision. An object is logged at its final space from its create,
   so an old write can take a root-level key that another object held in
   that space at the time. The other rules a write is checked against when
   it is accepted are not checked on a replay.
-- A check difference in a spec version. Two consecutive versions of a
-  deployment that differed only in the space of an address reference are
-  equal after the rewrite, and the reducer numbers the later spec versions
-  one lower. A move is refused while an address reference names the
-  deployment, so no accepted history has this shape.
 
 Grants are `AUTHZ_GRANT` entities whose payload (`AuthzGrant`) holds the id,
 the name, the `disabled` and `builtin` facts, the user selector, and the
@@ -844,7 +852,7 @@ a folded mutation alike.
 
 `/v1/deployments/run-report` summarizes one run of an instance: placement identity (deployment version, node, instance ordinal), started/stopped times, the container's exit code, and the last 20 log lines. Runs have no stored entity — the report is reconstructed from the instance's append-only status history: a run's rows are those with `number_of_restarts = run - 1`, its start is `last_restart_at`, and its stop is the `updated_at` HLC of the run's first STOPPED/CRASHED row, which also carries `exit_code`. `crash_reason` is the reason on the run's latest CRASHED row that has one, and is set only when the agent ended the container itself or could not start it (`docs/product/deployments.md`, RunnerStatus). The exit code is absent when the runner never observed the exit (rows written before the field existed, pre-spawn failures, the internal systemd runner, or an exit during an agent restart); the stop time is the status-write time, so it lags the true exit in the agent-restart case. Log lines are fetched only for finished runs, via an internal log query bounded to the run's time window, filtered by run and instance ordinal, and routed to the instance's node (which can differ from the deployment config's node during a cross-node move). Log fetch failures and gaps are reported in `warnings` rather than failing the request. Authorized with the same view-logs verb as `/v1/deployments/log-query`.
 
-`/v1/deployments/prepare-output` streams raw prepare/build output chunks for a deployment spec version. A request with `spec_version=0` resolves to the latest known prepare status and tails while preparation is still active.
+`/v1/deployments/prepare-output` streams raw prepare/build output chunks for one version of a deployment. The request names the deployment and a `version` (field 3), the deployment version of the instance that prepared. `version=0` asks for the latest: the version of an instance that is preparing, or else of the newest instance that has a preparer status, and on the primary the current version when no instance has one. The stream tails while that preparation is still active. `spec_version` (field 2) is removed and reserved. Output written by a release up to v0.0.635 is stored under the spec version and is not served.
 
 `/v1/deployments/recently-deleted` lists deleted deployments, each as its final version's record with `meta.deleted` set, newest deletion first. Deletion is a delete mutation in the log, so these are read from the write log. The caller sees the deleted deployments of the spaces it may view deployments in. The request carries three fields:
 
@@ -862,7 +870,7 @@ A delete removes the deployment's rows from the entity tables and keeps its muta
 - Versions reads the source of the last record.
 - A log query goes to one node: the node of the deployment's newest logged instance, or the placement node of the last record when no instance was logged.
 - A metrics query fans out to every node a logged instance ran on, and to the placement node of the last record. A node that does not answer becomes a warning, as for a live deployment.
-- A run report resolves its instance from the log when the table no longer holds it and the instance's deployment is deleted. Its spec version comes from the logged deployment version the instance pinned, and its log lines from the instance's node.
+- A run report resolves its instance from the log when the table no longer holds it and the instance's deployment is deleted. Its `deployment_version` is the version the instance pinned, and its log lines come from the instance's node.
 
 The nodes keep logs and metrics by deployment id and apply no liveness check, so a query returns what the node still holds: 30 days of logs and the retained metrics days. A node that has left the cluster or is not connected answers as it does for a live deployment. The archive bucket is not read.
 
@@ -878,7 +886,7 @@ OpenDeploy self-updates go through plain `/v1/deployments/update` calls, one per
 | POST | `/v1/metrics/nodes/query` | `NodeMetricsQueryRequest` | `NodeMetricsQueryResponse` | ANY_OF default |
 | POST | `/v1/metrics/nodes/latest` | `NodeMetricsLatestRequest` | `NodeMetricsLatestResponse` | ANY_OF default |
 
-`/v1/metrics/query` returns one deployment's container resource metrics rolled up onto an aligned time grid. The request carries the deployment, a `[time_start, time_end)` range (default the last hour, capped at 92 days), an optional `step_ms` (the server picks a step from a 10 s to 24 h ladder targeting about 300 buckets when it is 0 or below the 10 s sampling interval), optional `instance_id` / `spec_version` / `run` scope, and the metric names wanted (empty = all 55). The response is a `MetricsSeries` per (run, metric): counters (`cpu_*_usec`, `io_*`, `net_*`, `mem_oom*`, `psi_*_total_usec`) come back as per-second rates, differenced between consecutive raw samples of the same run and averaged into each bucket weighted by overlap, so a counter reset drops one pair rather than producing a negative rate; gauges and kernel averages are the bucket mean; `volume_bytes` and `volume_inodes` are held readings (`kind` 3), returned as one series per deployment and node with the run fields zero, carrying the last reading forward and ignoring the instance, version and run scope; a bucket with no data is `NaN` on the protobuf wire and `null` in the JSON rendering (`encoding/json` rejects NaN, so `MetricsSeries` carries a hand-written marshaller in `apigen/metrics_ext.go` that maps NaN to `null` and back). The primary pins the step, fans the request out to every node that holds an instance of the deployment (the configured node plus any node still carrying one during a move), and concatenates the series; a node that fails becomes a warning unless it was the only one. For a deleted deployment the nodes are those its logged instances ran on ([Reading a deleted deployment](#reading-a-deleted-deployment)). Authorized with the same view-logs verb as `/v1/deployments/log-query`. Storage and the raw sample schema are described in `docs/engineering/metrics.md`.
+`/v1/metrics/query` returns one deployment's container resource metrics rolled up onto an aligned time grid. The request carries the deployment, a `[time_start, time_end)` range (default the last hour, capped at 92 days), an optional `step_ms` (the server picks a step from a 10 s to 24 h ladder targeting about 300 buckets when it is 0 or below the 10 s sampling interval), optional `instance_id` / `deployment_version` / `run` scope, and the metric names wanted (empty = all 55). The response is a `MetricsSeries` per (run, metric): counters (`cpu_*_usec`, `io_*`, `net_*`, `mem_oom*`, `psi_*_total_usec`) come back as per-second rates, differenced between consecutive raw samples of the same run and averaged into each bucket weighted by overlap, so a counter reset drops one pair rather than producing a negative rate; gauges and kernel averages are the bucket mean; `volume_bytes` and `volume_inodes` are held readings (`kind` 3), returned as one series per deployment and node with the run fields zero, carrying the last reading forward and ignoring the instance, version and run scope; a bucket with no data is `NaN` on the protobuf wire and `null` in the JSON rendering (`encoding/json` rejects NaN, so `MetricsSeries` carries a hand-written marshaller in `apigen/metrics_ext.go` that maps NaN to `null` and back). The primary pins the step, fans the request out to every node that holds an instance of the deployment (the configured node plus any node still carrying one during a move), and concatenates the series; a node that fails becomes a warning unless it was the only one. For a deleted deployment the nodes are those its logged instances ran on ([Reading a deleted deployment](#reading-a-deleted-deployment)). Authorized with the same view-logs verb as `/v1/deployments/log-query`. Storage and the raw sample schema are described in `docs/engineering/metrics.md`.
 
 `/v1/metrics/latest` is the live overview: the last sample per running container on every connected node, each with the per-second rate of every counter against the previous sample of that run. The primary fans out to all connected workers with a 5 s budget, folds a failed node into `warnings`, and filters entries to deployments the caller may view logs for; a container whose deployment is unknown (deleted) is dropped. `volumes` lists the last measured size of every volume directory on those nodes (`deployment_id`, `node_id`, `time`, `bytes`, `inodes`, `walk_ms`), whether or not the deployment is running, under the same filter; the primary stamps `node_id` with the node it asked.
 
@@ -972,7 +980,7 @@ is in [space-move-as-clone.md](../future-work/space-move-as-clone.md).
 | Asset | The current content alone, as value version 1, with the same `sha256`, `size_bytes` and `storage_key`. No content is copied | Asset mounts and asset env vars |
 
 - A rewritten pin names the clone at version 1. A rewritten deployment gets a
-  new version and a new spec version, so a running referrer is replaced
+  new version, so a running referrer is replaced
   through its upgrade strategy.
 - History, older value versions, logs, metrics and grants stay with the old
   id. No grant is carried to the clone.

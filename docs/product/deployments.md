@@ -23,7 +23,7 @@ counts forced restarts. An auto-scheduled variant will sit beside
 
 The API hands a deployment out as a `DeploymentRecord {deployment, meta}`:
 `deployment` is the document above with its `id`, `name`, and `spaceId`, and
-`meta` is the shared `EntityMeta` (`version`, `specVersion`, `updatedSeq`,
+`meta` is the shared `EntityMeta` (`version`, `updatedSeq`,
 `updatedTime`, `updatedActor`, `createdTime`, and `deleted` on a retained
 version of a deleted deployment). The state stream, the history, and the
 deleted list all carry records; nothing else is stored on the
@@ -113,6 +113,9 @@ can add external host names or addresses. A `.internal` name must lie in the
 deployment's own space zone and a cluster-prefix address must be the
 deployment's own; creates, updates, space moves, and issuance reject anything
 else, so a workload cannot obtain a certificate for another space's identity.
+A node fetches a certificate for each deployment version it runs, so every
+version, a restart included, starts its container with a new certificate and
+key under the same CA.
 
 The `opendeploy` self-deployment in space 0 is a container spec in shape
 only: its source is the remote image name `opendeploy` and its version is
@@ -176,19 +179,26 @@ underlying node; it does not confine host access to that space.
 
 ### Config versioning
 
-A deployment is versioned at two levels, both on the record's `meta`.
-`version` is the top-level version: a per-deployment monotonically
-increasing integer that bumps on every change of any kind. Beneath it,
-`specVersion` bumps only when the spec bytes change, so a stop, start, or
-restart never re-keys the spec. Log
-records, metrics samples and the log and metrics queries use the top-level
-version: a placement runs exactly one top-level version and each bump
-creates a new placement, so the version together with node, instance and
-run names one container lifetime even though run numbers restart at 1 for
-every placement. `specVersion` remains the "code changed" facet for history
-and the run report.
+A deployment has one version, `version` on the record's `meta`. It is a
+per-deployment integer that starts at 1 and goes up by one on every write
+of any kind: a spec change, a stop, a start, a forced restart, a rename, a
+placement change. Nothing counts spec changes apart from it.
+
+An instance pins one version and runs that version for its whole life, and
+every new version gets a new instance. The status of an instance therefore
+names no version: it is the status of the version its instance pins. The
+version together with node, instance and run names one container lifetime,
+even though run numbers restart at 1 for every instance. Log records,
+metrics samples, prepare output, the run report and the log and metrics
+queries all use this version.
+
+Whether a version changed the spec is read by comparing its spec with the
+spec of the version before it. The history tab words a row that way: a
+version whose spec is equal to the one before it and whose restart
+generation moved is a restart.
+
 Storage is the write log plus two materialised tables: `deployments`
-holds the current row of every live deployment (`version`, `spec_version`,
+holds the current row of every live deployment (`version`,
 `space_id`, `name`, `created_time`) and `deployment_versions` holds each
 retained version with its full `Deployment` snapshot, keyed by
 `(deployment_id, version)`. A version is retained while it is current or a
@@ -212,8 +222,8 @@ is while an Address reference remains.
 
 A forced restart is the `restart` kind of `POST /v1/deployments/update`.
 It increments `scheduling.restartGeneration` and leaves everything else as
-it was, so only the top-level version advances and `specVersion` stays put.
-The scheduler keys placements on the top-level
+it was, so the version advances and the spec is the spec of the version
+before. The scheduler keys placements on the
 version, so the running placement is superseded exactly as it would be by a
 spec change and replaced under the deployment's upgrade strategy: RECREATE
 stops it and starts a replacement, ROLLOVER warms a replacement and promotes
@@ -345,14 +355,15 @@ Driven by the preparer. Reported as two stages: `inputs` (resolving assets,
 secrets, and plain values) and `image` (producing the artifact). The runner-gating
 rollup (`PREPARING`, `DOWNLOADING`, `PULLING`, `READY`, `FAILED`) is derived
 from the pair, never stored or sent — see [engine.md](../engineering/engine.md).
-On success, contains the resolved `artifact` (local image ref) and the
-`deployment_spec_version` from `Deployment.SpecVersion`.
+On success, contains the resolved `artifact` (local image ref). It carries
+no version: it is the preparer status of the version its instance pins.
 
 ### RunnerStatus
 
 Driven by the runner. Tracks the running container task with `running_pid`,
 `running_artifact`, `status` (`NO_DEPLOYMENT`, `RUNNING`, `STOPPED`, `STARTING`,
-`CRASHED`), `deployment_spec_version`, `number_of_restarts`, and `last_restart_at`.
+`CRASHED`), `number_of_restarts`, and `last_restart_at`. It carries no
+version: the runner of an instance runs the version the instance pins.
 
 A status that ends a run says how it ended. `exit_code` is the container's
 exit code when the runner saw it exit. `crash_reason` is set on a `CRASHED`

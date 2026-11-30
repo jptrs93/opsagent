@@ -132,7 +132,7 @@ sequence), `synced` (`true`), and `snapshot`, which holds `seq` and
  "entity": {"value": {"deployment": {"id": 24, "name": "api", "space_id": 2, "spec": {...},
                                      "scheduling": {"running": true, "dedicated_nodes": {"nodes": [1]}}}}},
  "meta": {"created_time": 1756900000000, "updated_time": 1756990000000,
-          "updated_seq": 3120, "updated_actor": 3, "version": 8, "spec_version": 4}}
+          "updated_seq": 3120, "updated_actor": 3, "version": 8}}
 ```
 
 Each entry carries `entity_type`, `entity_id`, `entity`, and `meta`.
@@ -149,8 +149,8 @@ JSON; treat missing fields as empty.
 `meta` holds the facts the server derives, never the payload: `created_time`
 and `updated_time` (epoch ms), `updated_seq`, `updated_actor` (0 = the
 system, negative = the agent of user `-actor`), and the counters —
-`version` and `spec_version` for a deployment, `value_version` for a secret,
-plain value, or asset. Use `updated_seq` as the `expected_seq` of your next write
+`version` for a deployment, `value_version` for a secret, plain value, or
+asset. Use `updated_seq` as the `expected_seq` of your next write
 to that entity.
 
 There is no incremental replay over JSON. To re-read later, call

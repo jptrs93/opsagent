@@ -347,13 +347,13 @@ func (h *Handler) PostV1DeploymentsPrepareOutput(ctx apigen.Context, req *apigen
 		}
 
 		localReq := *req
-		if localReq.SpecVersion == 0 {
-			localReq.SpecVersion = preparerOutputVersion(h.deploymentStatuses(localReq.DeploymentID))
-			if localReq.SpecVersion == 0 {
-				localReq.SpecVersion = cfg.Meta.SpecVersion
+		if localReq.Version == 0 {
+			localReq.Version = preparerOutputVersion(h.deploymentInstances(localReq.DeploymentID))
+			if localReq.Version == 0 {
+				localReq.Version = cfg.Meta.Version
 			}
 		}
-		if localReq.SpecVersion == 0 {
+		if localReq.Version == 0 {
 			yield(nil, NoPrepareOutputErr)
 			return
 		}
@@ -424,7 +424,7 @@ func streamLocalPrepareOutput(ctx apigen.Context, h *Handler, req *apigen.Prepar
 			if !drain() {
 				return
 			}
-			if !preparingVersion(h.deploymentStatuses(req.DeploymentID), req.SpecVersion) {
+			if !preparingVersion(h.deploymentInstances(req.DeploymentID), req.Version) {
 				_ = drain()
 				return
 			}
@@ -527,13 +527,13 @@ func (h *Handler) deploymentByID(deploymentID uint64) *apigen.DeploymentRecord {
 	return erru.Must(event, err)
 }
 
-// deploymentStatuses returns the observed status of every live scheduled
-// instance for a deployment, newest instance first, falling back to the last
+// deploymentInstances returns every live scheduled instance of a deployment
+// that has reported a status, newest instance first, falling back to the last
 // instance an ordinal ran once it has none. A deployment mid-rollover has more
 // than one, so callers must not treat the newest as speaking for all of them: it
 // can be STOPPED or STARTING while an older instance still serves. The retained
 // entries are what keep prepare output and logs reachable after a stop.
-func (h *Handler) deploymentStatuses(deploymentID uint64) []apigen.InstanceStatus {
+func (h *Handler) deploymentInstances(deploymentID uint64) []apigen.InstanceState {
 	states := make([]apigen.InstanceState, 0, 2)
 	for _, state := range h.Store.FetchScheduledSnapshot(nil) {
 		if state.Instance.Deployment.DeploymentID != deploymentID {
@@ -544,40 +544,35 @@ func (h *Handler) deploymentStatuses(deploymentID uint64) []apigen.InstanceStatu
 	slices.SortFunc(states, func(a, b apigen.InstanceState) int {
 		return cmp.Compare(b.Instance.ID, a.Instance.ID)
 	})
-	out := make([]apigen.InstanceStatus, 0, len(states))
-	for _, state := range states {
-		if state.Status.Present {
-			out = append(out, state.Status.Value)
-		}
-	}
-	return out
+	return slices.DeleteFunc(states, func(s apigen.InstanceState) bool { return !s.Status.Present })
 }
 
-// preparerOutputVersion picks the spec version a caller asking for the
-// "latest" prepare output wants: an in-flight prepare if there is one, else the
-// newest instance that has prepared anything. Returns 0 when none has.
-func preparerOutputVersion(statuses []apigen.InstanceStatus) uint32 {
-	for i := range statuses {
-		if p := statuses[i].Preparer; p.Present && prepare.InProgress(p.Value) {
-			return p.Value.DeploymentSpecVersion
+// preparerOutputVersion picks the deployment version a caller asking for the
+// "latest" prepare output wants: the version of an instance with an in-flight
+// prepare if there is one, else of the newest instance that has prepared
+// anything. Returns 0 when none has.
+func preparerOutputVersion(instances []apigen.InstanceState) uint32 {
+	for i := range instances {
+		if p := instances[i].Status.Value.Preparer; p.Present && prepare.InProgress(p.Value) {
+			return instances[i].Instance.Deployment.Version
 		}
 	}
-	for i := range statuses {
-		if p := statuses[i].Preparer; p.Present {
-			return p.Value.DeploymentSpecVersion
+	for i := range instances {
+		if instances[i].Status.Value.Preparer.Present {
+			return instances[i].Instance.Deployment.Version
 		}
 	}
 	return 0
 }
 
 // preparingVersion reports whether any live instance is still preparing the
-// given spec version. An output stream follows one version, not one instance,
-// so a rollover starting or finishing a different instance's prepare must not
-// terminate it.
-func preparingVersion(statuses []apigen.InstanceStatus, version uint32) bool {
-	for i := range statuses {
-		p := statuses[i].Preparer
-		if p.Present && p.Value.DeploymentSpecVersion == version && prepare.InProgress(p.Value) {
+// given deployment version. An output stream follows one version, so a
+// rollover starting or finishing the prepare of another version's instance
+// must not terminate it.
+func preparingVersion(instances []apigen.InstanceState, version uint32) bool {
+	for i := range instances {
+		p := instances[i].Status.Value.Preparer
+		if instances[i].Instance.Deployment.Version == version && p.Present && prepare.InProgress(p.Value) {
 			return true
 		}
 	}

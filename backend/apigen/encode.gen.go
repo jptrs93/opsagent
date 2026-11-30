@@ -4394,7 +4394,6 @@ func (m *PreparerStatus) EncodeChecked() ([]byte, error) {
 
 func (m *PreparerStatus) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendUint32Field(b, m.DeploymentSpecVersion, 1)
 	b = AppendStringField(b, m.Artifact, 2)
 	b = AppendInt32Field(b, int32(m.Inputs), 3)
 	{
@@ -4429,8 +4428,6 @@ func mergePreparerStatus(b []byte, m *PreparerStatus) (*PreparerStatus, error) {
 			return nil, err
 		}
 		switch num {
-		case 1:
-			b, m.DeploymentSpecVersion, err = ConsumeVarUint32(b, typ)
 		case 2:
 			b, m.Artifact, err = ConsumeString(b, typ)
 		case 3:
@@ -4485,7 +4482,6 @@ func (m *RunnerStatus) EncodeChecked() ([]byte, error) {
 
 func (m *RunnerStatus) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendUint32Field(b, m.DeploymentSpecVersion, 1)
 	{
 		if m.RunningPid.Present {
 			v := m.RunningPid.Value
@@ -4537,8 +4533,6 @@ func mergeRunnerStatus(b []byte, m *RunnerStatus) (*RunnerStatus, error) {
 			return nil, err
 		}
 		switch num {
-		case 1:
-			b, m.DeploymentSpecVersion, err = ConsumeVarUint32(b, typ)
 		case 2:
 			var value *uint32
 			if m.RunningPid.Present {
@@ -7394,7 +7388,6 @@ func (m *DeploymentRunReport) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.DeploymentID, 1)
 	b = AppendUint32Field(b, m.DeploymentVersion, 2)
-	b = AppendUint32Field(b, m.DeploymentSpecVersion, 3)
 	b = AppendUint64Field(b, m.NodeID, 4)
 	b = AppendUint32Field(b, m.InstanceOrdinal, 5)
 	b = AppendInt32Field(b, m.Run, 6)
@@ -7447,8 +7440,6 @@ func mergeDeploymentRunReport(b []byte, m *DeploymentRunReport) (*DeploymentRunR
 			b, m.DeploymentID, err = ConsumeVarUint64(b, typ)
 		case 2:
 			b, m.DeploymentVersion, err = ConsumeVarUint32(b, typ)
-		case 3:
-			b, m.DeploymentSpecVersion, err = ConsumeVarUint32(b, typ)
 		case 4:
 			b, m.NodeID, err = ConsumeVarUint64(b, typ)
 		case 5:
@@ -7706,7 +7697,7 @@ func (m *PrepareOutputRequest) EncodeChecked() ([]byte, error) {
 func (m *PrepareOutputRequest) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.DeploymentID, 1)
-	b = AppendUint32Field(b, m.SpecVersion, 2)
+	b = AppendUint32Field(b, m.Version, 3)
 	return append(b, m.unknownFields...)
 }
 
@@ -7732,8 +7723,8 @@ func mergePrepareOutputRequest(b []byte, m *PrepareOutputRequest) (*PrepareOutpu
 		switch num {
 		case 1:
 			b, m.DeploymentID, err = ConsumeVarUint64(b, typ)
-		case 2:
-			b, m.SpecVersion, err = ConsumeVarUint32(b, typ)
+		case 3:
+			b, m.Version, err = ConsumeVarUint32(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -32781,7 +32772,7 @@ func (m *ClusterIssuedTLSRequest) EncodeChecked() ([]byte, error) {
 func (m *ClusterIssuedTLSRequest) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.DeploymentID, 1)
-	b = AppendUint32Field(b, m.DeploymentSpecVersion, 2)
+	b = AppendUint32Field(b, m.DeploymentVersion, 3)
 	return append(b, m.unknownFields...)
 }
 
@@ -32809,8 +32800,8 @@ func mergeClusterIssuedTLSRequest(b []byte, m *ClusterIssuedTLSRequest) (*Cluste
 		switch num {
 		case 1:
 			b, m.DeploymentID, err = ConsumeVarUint64(b, typ)
-		case 2:
-			b, m.DeploymentSpecVersion, err = ConsumeVarUint32(b, typ)
+		case 3:
+			b, m.DeploymentVersion, err = ConsumeVarUint32(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -36156,7 +36147,6 @@ func (m EntityMeta) IsZero() bool {
 		m.UpdatedSeq == 0 &&
 		m.UpdatedActor == 0 &&
 		m.Version == 0 &&
-		m.SpecVersion == 0 &&
 		m.ValueVersion == 0 &&
 		m.Deleted == false &&
 		len(m.unknownFields) == 0
@@ -36185,7 +36175,6 @@ func (m *EntityMeta) encodeUnchecked() []byte {
 	b = AppendInt64Field(b, m.UpdatedSeq, 3)
 	b = AppendInt64Field(b, m.UpdatedActor, 4)
 	b = AppendUint32Field(b, m.Version, 5)
-	b = AppendUint32Field(b, m.SpecVersion, 6)
 	b = AppendUint32Field(b, m.ValueVersion, 7)
 	b = AppendBoolField(b, m.Deleted, 8)
 	return append(b, m.unknownFields...)
@@ -36221,8 +36210,6 @@ func mergeEntityMeta(b []byte, m *EntityMeta) (*EntityMeta, error) {
 			b, m.UpdatedActor, err = ConsumeVarInt64(b, typ)
 		case 5:
 			b, m.Version, err = ConsumeVarUint32(b, typ)
-		case 6:
-			b, m.SpecVersion, err = ConsumeVarUint32(b, typ)
 		case 7:
 			b, m.ValueVersion, err = ConsumeVarUint32(b, typ)
 		case 8:

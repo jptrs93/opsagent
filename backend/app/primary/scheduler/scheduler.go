@@ -256,7 +256,7 @@ func (tx *transaction) step(cfg *apigen.DeploymentRecord, instances []scheduling
 		}
 		if exact != nil {
 			target := exact.Event.Value.State
-			ready := exact.Status.Runner.Present && exact.Status.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_RUNNING && exact.Status.Runner.Value.DeploymentSpecVersion == exact.Config.Meta.SpecVersion
+			ready := exact.Status.Runner.Present && exact.Status.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_RUNNING
 			if ready && (target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY || target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING) {
 				if err := tx.promote(exact, instances); err != nil {
 					return err

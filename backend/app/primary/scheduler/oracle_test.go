@@ -60,7 +60,3 @@ func liveEntity(t testing.TB, store *state.Service, typ apigen.CoreEntityType, i
 }
 
 var testUnderlay = netip.MustParseAddr("10.0.0.1")
-
-func specVersionOf(store *state.Service, inst *apigen.Instance) uint32 {
-	return erru.Must(store.Queries().GetDeploymentVersion(context.Background(), inst.Deployment.DeploymentID, inst.Deployment.Version)).Meta.SpecVersion
-}

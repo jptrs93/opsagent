@@ -31,7 +31,7 @@ func testAssignment(id, deploymentID, nodeID uint64) apigen.NodeInstance {
 					Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_HOST},
 				},
 			},
-			Meta: apigen.EntityMeta{Version: 1, SpecVersion: 1},
+			Meta: apigen.EntityMeta{Version: 1},
 		},
 	}
 }
