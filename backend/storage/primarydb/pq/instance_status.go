@@ -79,7 +79,7 @@ func (r *instanceStatusRow) toStatus() *apigen.InstanceStatus {
 			var diagnostics []string
 			if err := json.Unmarshal(r.runnerExtraBlob, &diagnostics); err != nil {
 				slog.WarnContext(logu.AddTag(context.Background(), "Store"), "decoding runner status extra blob",
-					"scheduled_instance", st.InstanceID, "err", err)
+					"instance_id", st.InstanceID, "err", err)
 			} else {
 				run.NetworkDiagnostics = diagnostics
 			}

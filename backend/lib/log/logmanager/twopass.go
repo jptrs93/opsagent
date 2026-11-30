@@ -655,7 +655,7 @@ func (e *queryEngine) runTwoPassQuery(ctx context.Context, q queryParams) (*apig
 			accumField(fieldAccums, "version", strconv.Itoa(int(r.rec.Version)), true)
 			accumField(fieldAccums, "node", strconv.Itoa(int(r.rec.Node)), true)
 			accumField(fieldAccums, "run", strconv.Itoa(int(r.rec.Run)), true)
-			accumField(fieldAccums, "instance", strconv.Itoa(int(r.rec.InstanceOrdinal)), true)
+			accumField(fieldAccums, "instance_ordinal", strconv.Itoa(int(r.rec.InstanceOrdinal)), true)
 			accumField(fieldAccums, "stream", streamName(r.rec.Stream), true)
 			accumFields(fieldAccums, fields, true)
 		} else if len(fieldAccums) < maxFieldNames {

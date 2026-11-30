@@ -54,7 +54,7 @@ func configName(cfg *apigen.DeploymentRecord) string {
 // for one instance are filterable without repeating attrs per call.
 func operatorCtx(instanceID uint64, cfg *apigen.DeploymentRecord) context.Context {
 	ctx := logu.AddTag(context.Background(), "DeploymentOperator")
-	ctx = logu.AddKV(ctx, "scheduled_instance", instanceID)
+	ctx = logu.AddKV(ctx, "instance_id", instanceID)
 	ctx = logu.AddKV(ctx, "dep", cfg.Deployment.ID)
 	return logu.AddKV(ctx, "name", configName(cfg))
 }
@@ -319,7 +319,7 @@ func (op DeploymentOperator) startPreparer(instanceID uint64, dep *apigen.Deploy
 // run's cancellation context.
 func preparerCtx(ctx context.Context, instanceID uint64, dep *apigen.DeploymentRecord) context.Context {
 	ctx = logu.AddTag(ctx, "Preparer")
-	ctx = logu.AddKV(ctx, "scheduled_instance", instanceID)
+	ctx = logu.AddKV(ctx, "instance_id", instanceID)
 	ctx = logu.AddKV(ctx, "dep", dep.Deployment.ID)
 	return logu.AddKV(ctx, "name", configName(dep))
 }

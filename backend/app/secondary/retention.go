@@ -51,7 +51,7 @@ func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runti
 	for i := range states {
 		if !instanceQuiescent(&states[i]) {
 			slog.DebugContext(ctx, fmt.Sprintf("retention: skipping sweep, instance is mid-transition configVersion=%d", states[i].Config.Meta.SpecVersion),
-				"scheduled_instance", states[i].Instance.ID)
+				"instance_id", states[i].Instance.ID)
 			return
 		}
 	}

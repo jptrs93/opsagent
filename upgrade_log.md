@@ -73,9 +73,14 @@ and what to expect during and after the rollout.
   (`configs`, `config_versions`, `value_directories`, `scheduled_instances`,
   `scheduled_instance_status`, and `local_scheduled_instance_cache` on a
   node), so neither rename converts a database. The metrics files keep the
-  column `scheduled_instance_id`, and the agent's log lines keep the key
-  `scheduled_instance`, since `instance` is the log field for the ordinal.
-  The worker endpoint keeps the path `/v1/cluster/configs`.
+  column `scheduled_instance_id`. The worker endpoint keeps the path
+  `/v1/cluster/configs`.
+- **Two log names change.** A log query filters on the ordinal of an
+  instance with the field `instance_ordinal`, which was `instance`. The
+  stored column already had that name, so every log file is read as before.
+  The agent's own log lines carry the instance id under the key
+  `instance_id`, which was `scheduled_instance`. Lines written before the
+  upgrade keep the old key until they are 30 days old.
 
 ### Before upgrading
 
@@ -91,7 +96,8 @@ and what to expect during and after the rollout.
   {values: []}}`.
 - An API client, script or agent that reads or writes configs or value
   folders, or that reads instances, statuses, run reports or metrics, must
-  move to the new paths and field names. An agent working from
+  move to the new paths and field names. A log query that filters on
+  `instance` must filter on `instance_ordinal`. An agent working from
   an older copy of the instructions page has to fetch it again.
 - Deployment text kept outside OpenDeploy, for example in a repository,
   must say `plain_value(...)` where it said `config(...)` before it is

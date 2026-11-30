@@ -192,7 +192,7 @@ the owning secondary over the cluster session.
   `contains`, `not_contains`, `gt`, `gte`, `lt`, `lte`. A range op with a
   non-numeric value is rejected. An empty field name addresses the message
   text; `level` and `msg` address the derived columns; `version`, `node`,
-  `run`, `instance` and `stream` address record metadata and shadow JSON
+  `run`, `instance_ordinal` and `stream` address record metadata and shadow JSON
   keys of the same name; any other field is a parsed JSON key.
 - A literal is parsed as int, float, bool and text at once, and the same
   rules apply to the WAL tail and to columns. `text: true` on a

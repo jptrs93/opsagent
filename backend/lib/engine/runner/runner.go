@@ -163,6 +163,6 @@ func runningPid(pid int) apigen.Maybe[uint32] {
 // the component tag plus the instance/deployment identity keys.
 func deploymentLogContext(instanceID uint64, dep *apigen.DeploymentRecord) context.Context {
 	ctx := logu.AddTag(context.Background(), "Runner")
-	ctx = logu.AddKV(ctx, "scheduled_instance", instanceID)
+	ctx = logu.AddKV(ctx, "instance_id", instanceID)
 	return logu.AddKV(ctx, "dep", dep.Deployment.ID)
 }

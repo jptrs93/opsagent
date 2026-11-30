@@ -16,7 +16,7 @@ consistently across many call sites and are worth filtering on:
 - `err` — always its own attr, always last. Never fold the error into the
   message string.
 - Identity keys, preferably attached once to the context rather than repeated
-  per call: `dep` (deployment ID), `scheduled_instance`, `name` (deployment
+  per call: `dep` (deployment ID), `instance_id`, `name` (deployment
   label), `container`, `user`, `node`.
 
 Everything else — statuses, versions, ports, paths, hostnames, counts,
@@ -58,7 +58,7 @@ whole component. Long-lived identity is attached the same way with
 ```go
 func operatorCtx(instanceID uint64, cfg *apigen.DeploymentRecord) context.Context {
     ctx := logu.AddTag(context.Background(), "DeploymentOperator")
-    ctx = logu.AddKV(ctx, "scheduled_instance", instanceID)
+    ctx = logu.AddKV(ctx, "instance_id", instanceID)
     ctx = logu.AddKV(ctx, "dep", cfg.Deployment.ID)
     return logu.AddKV(ctx, "name", configName(cfg))
 }

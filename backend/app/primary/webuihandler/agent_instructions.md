@@ -346,8 +346,9 @@ returns the newest matches in a single round trip — no pagination, no tailing:
 
 - `time_end` defaults to now and `time_start` to 12 hours before it.
 - Every filter has to match. `field` empty matches the message text; `level`
-  and `msg` address those parsed columns; any other name is a structured field
-  of the line. `op` is `eq`, `neq`, `contains`, `not_contains` (the last two
+  and `msg` address those parsed columns; `version`, `node`, `run`,
+  `instance_ordinal` and `stream` address the record's metadata; any other
+  name is a structured field of the line. `op` is `eq`, `neq`, `contains`, `not_contains` (the last two
   case-insensitive), `exists`, `not_exists`, or `in` with `values`.
 - `limit` caps the returned records (default and maximum 5000). `stats` in
   the response reports `matched_rows` over the whole range and whether the

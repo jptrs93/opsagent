@@ -490,7 +490,7 @@ func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service
 			item := &frame.instances[i]
 			slog.InfoContext(ctx, fmt.Sprintf("applying instance update from primary seq=%d deploymentSpecVersion=%d targetState=%v",
 				frame.seq, item.Config.Meta.SpecVersion, item.Instance.State),
-				"scheduled_instance", item.Instance.ID, "dep", item.Instance.Deployment.DeploymentID)
+				"instance_id", item.Instance.ID, "dep", item.Instance.Deployment.DeploymentID)
 		}
 	}
 	// The live set is recorded before the frame's rows, and kept when the rest
@@ -547,7 +547,7 @@ func replayStatusHistory(ctx context.Context, out *outbox, store *state.Service,
 		if len(backlog) == 0 {
 			continue
 		}
-		slog.InfoContext(ctx, fmt.Sprintf("replaying %d status history entries to primary from %s", len(backlog), primaryClock), "scheduled_instance", id)
+		slog.InfoContext(ctx, fmt.Sprintf("replaying %d status history entries to primary from %s", len(backlog), primaryClock), "instance_id", id)
 		for _, st := range backlog {
 			if !out.Send(&apigen.MsgToPrimary{StatusWrite: apigen.Some(*st)}) {
 				return

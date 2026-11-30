@@ -49,7 +49,7 @@ func (s *Service) MustWriteInstanceStatus(instanceID uint64, f func(*apigen.Inst
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := logu.AddTag(context.Background(), "Store")
-	ctx = logu.AddKV(ctx, "scheduled_instance", instanceID)
+	ctx = logu.AddKV(ctx, "instance_id", instanceID)
 
 	state := s.scheduled[instanceID]
 	if state == nil {
@@ -123,7 +123,7 @@ func (s *Service) notifyInstanceLocked(id uint64) {
 	slog.InfoContext(ctx, fmt.Sprintf("store: notify instance name=%s configVersion=%d targetState=%v hasPreparer=%t hasRunner=%t",
 		name, state.Config.Meta.SpecVersion, state.Instance.State,
 		state.Status.Value.Preparer.Present, state.Status.Value.Runner.Present),
-		"scheduled_instance", id,
+		"instance_id", id,
 		"dep", state.Instance.Deployment.DeploymentID,
 	)
 	kept := s.subscribers[:0]

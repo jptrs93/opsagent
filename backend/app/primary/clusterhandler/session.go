@@ -292,7 +292,7 @@ func (s *Session) handleStatusWrite(st *apigen.InstanceStatus) {
 		return
 	}
 	if !buildAllowedRefs(s.store.FetchScheduledSnapshot(s.predicate)).instanceAllowed(st.InstanceID) {
-		slog.WarnContext(s.sessCtx, "rejecting cross-machine secondary status write", "scheduled_instance", st.InstanceID)
+		slog.WarnContext(s.sessCtx, "rejecting cross-machine secondary status write", "instance_id", st.InstanceID)
 		return
 	}
 	instances.WriteReplicatedStatus(s.store, st)

@@ -186,7 +186,7 @@ func compileFilters(fs []apigen.LogFilter) ([]compiledFilter, error) {
 
 func isMetaFieldName(field string) bool {
 	switch field {
-	case "version", "node", "run", "instance", "stream":
+	case "version", "node", "run", "instance_ordinal", "stream":
 		return true
 	}
 	return false
@@ -368,7 +368,7 @@ func (v *visitRec) typedField(field string) (fieldValue, bool) {
 		return fieldValue{typ: typeInt, i: int64(v.rec.Node)}, true
 	case "run":
 		return fieldValue{typ: typeInt, i: int64(v.rec.Run)}, true
-	case "instance":
+	case "instance_ordinal":
 		return fieldValue{typ: typeInt, i: int64(v.rec.InstanceOrdinal)}, true
 	case "stream":
 		return streamValue(v.rec.Stream), true

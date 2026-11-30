@@ -96,7 +96,7 @@ func InProgress(p apigen.PreparerStatus) bool {
 // a no-op to the primary, for no observable change.
 func WriteStatus(store storage.OperatorStore, instanceID uint64, dep *apigen.DeploymentRecord, update StatusUpdate) {
 	ctx := logu.AddTag(context.Background(), "Preparer")
-	ctx = logu.AddKV(ctx, "scheduled_instance", instanceID)
+	ctx = logu.AddKV(ctx, "instance_id", instanceID)
 	ctx = logu.AddKV(ctx, "dep", dep.Deployment.ID)
 	next := apigen.PreparerStatus{
 		DeploymentSpecVersion: dep.Meta.SpecVersion,

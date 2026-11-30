@@ -42,7 +42,7 @@ const COLUMN_DEFS = {
     version: {label: 'Version', px: 76},
     node: {label: 'Node', px: 52, num: true},
     run: {label: 'Run', px: 46, num: true},
-    instance: {label: 'Inst', px: 46, num: true},
+    instance_ordinal: {label: 'Inst', px: 46, num: true},
     stream: {label: 'Stream', px: 60},
     logger: {label: 'Logger', px: 100},
     method: {label: 'Method', px: 68},
@@ -53,7 +53,7 @@ const COLUMN_DEFS = {
     err: {label: 'Err', px: 130, mono: true},
 };
 
-const META_FIELDS = new Set(['version', 'node', 'run', 'instance', 'stream']);
+const META_FIELDS = new Set(['version', 'node', 'run', 'instance_ordinal', 'stream']);
 
 const DEFAULT_PRESET = '12h';
 
@@ -185,7 +185,7 @@ function recordField(rec, key) {
     if (key === 'version') return rec.version ? `v${rec.version}` : '';
     if (key === 'node') return rec.node ? String(rec.node) : '';
     if (key === 'run') return rec.run ? String(rec.run) : '';
-    if (key === 'instance') return String(rec.instance);
+    if (key === 'instance_ordinal') return String(rec.instance);
     if (key === 'stream') return rec.stream;
     return rec.fields[key];
 }
@@ -198,7 +198,7 @@ function recordJson(rec) {
     if (rec.version) obj.spec_version = rec.version;
     if (rec.node) obj.node = rec.node;
     if (rec.run) obj.run = rec.run;
-    obj.instance = rec.instance;
+    obj.instance_ordinal = rec.instance;
     obj.stream = rec.stream;
     if (rec.seq) obj.seq = rec.seq;
     return JSON.stringify(obj, null, 2);
@@ -307,7 +307,7 @@ export function logsPage(selectedDeploymentId) {
     const currentRequest = () => {
         const {filters, deploymentVersion} = tokensToRequest(parseQuery(queryText.val));
         const scope = workloadScope.val;
-        if (scope.instance != null) filters.push({field: 'instance', op: 'eq', value: String(scope.instance)});
+        if (scope.instance != null) filters.push({field: 'instance_ordinal', op: 'eq', value: String(scope.instance)});
         if (scope.run) filters.push({field: 'run', op: 'eq', value: String(scope.run)});
         filters.push(...logLevelFilters(levelOn.val));
         // An explicit version:N token in the query text outranks the picker.
@@ -490,7 +490,7 @@ export function logsPage(selectedDeploymentId) {
     const fetchWorkloadRuns = async (version, instance) => {
         const {startTs, endTs} = resolveRange();
         const filters = [];
-        if (instance != null) filters.push({field: 'instance', op: 'eq', value: String(instance)});
+        if (instance != null) filters.push({field: 'instance_ordinal', op: 'eq', value: String(instance)});
         const resp = await capi.postV1DeploymentsLogQuery({
             ...scopePayload(),
             deploymentVersion: Number(version || 0),
@@ -1028,7 +1028,7 @@ export function logsPage(selectedDeploymentId) {
             ['version', rec.version ? String(rec.version) : ''],
             ['node', rec.node ? String(rec.node) : ''],
             ['run', rec.run ? String(rec.run) : ''],
-            ['instance', String(rec.instance)],
+            ['instance_ordinal', String(rec.instance)],
             ['stream', rec.stream],
             ...Object.entries(rec.fields).filter(([k]) => !META_FIELDS.has(k)),
             ['msg', rec.msg],

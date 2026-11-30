@@ -54,7 +54,7 @@ func (e *queryEngine) runFullQuery(ctx context.Context, q queryParams) (*apigen.
 			accumField(fieldAccums, "version", strconv.Itoa(int(v.rec.Version)), true)
 			accumField(fieldAccums, "node", strconv.Itoa(int(v.rec.Node)), true)
 			accumField(fieldAccums, "run", strconv.Itoa(int(v.rec.Run)), true)
-			accumField(fieldAccums, "instance", strconv.Itoa(int(v.rec.InstanceOrdinal)), true)
+			accumField(fieldAccums, "instance_ordinal", strconv.Itoa(int(v.rec.InstanceOrdinal)), true)
 			accumField(fieldAccums, "stream", streamName(v.rec.Stream), true)
 			accumFields(fieldAccums, v.fields, true)
 		} else if v.parsed && len(fieldAccums) < maxFieldNames {

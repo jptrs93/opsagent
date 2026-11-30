@@ -259,7 +259,7 @@ function buildLogs(store, req) {
     }
     const filters = req.filters || [];
     const matches = (rec) => filters.every((f) => {
-        const value = f.field === "level" ? rec.level : f.field === "msg" || !f.field ? rec.msg : f.field === "run" ? String(rec.run) : f.field === "instance" ? String(rec.instanceOrdinal) : rec.fields[f.field];
+        const value = f.field === "level" ? rec.level : f.field === "msg" || !f.field ? rec.msg : f.field === "run" ? String(rec.run) : f.field === "instance_ordinal" ? String(rec.instanceOrdinal) : rec.fields[f.field];
         const v = String(value ?? "").toLowerCase();
         switch (f.op) {
             case "eq": return v === String(f.value).toLowerCase();

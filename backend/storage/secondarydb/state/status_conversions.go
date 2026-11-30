@@ -68,7 +68,7 @@ func instanceStatusRowToProto(r sq.InstanceStatus) *apigen.InstanceStatus {
 			var diagnostics []string
 			if err := json.Unmarshal(r.RunnerExtraBlob, &diagnostics); err != nil {
 				slog.WarnContext(logu.AddTag(context.Background(), "Store"), "decoding runner status extra blob",
-					"scheduled_instance", r.InstanceID, "err", err)
+					"instance_id", r.InstanceID, "err", err)
 			} else {
 				run.NetworkDiagnostics = diagnostics
 			}

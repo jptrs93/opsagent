@@ -115,7 +115,7 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 		TimeEnd:           apigen.TimeOf(stoppedAt.Value.Add(time.Minute)),
 		Filters: []apigen.LogFilter{
 			{Field: "run", Op: "eq", Value: strconv.Itoa(int(req.Run))},
-			{Field: "instance", Op: "eq", Value: strconv.Itoa(int(inst.InstanceOrdinal))},
+			{Field: "instance_ordinal", Op: "eq", Value: strconv.Itoa(int(inst.InstanceOrdinal))},
 		},
 		Limit:      20,
 		Order:      "desc",
