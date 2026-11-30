@@ -2,10 +2,13 @@ package webuihandler
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
+	"io"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -13,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
@@ -221,63 +225,108 @@ func TestMoveAssetBetweenDirectories(t *testing.T) {
 	}
 }
 
-// Assets move across spaces when no deployment outside the destination pins
-// one of their versions. Directories still refuse: a subtree move needs
-// per-item reference checks and stays unsupported.
+// An asset moves to another space as a clone under a new id that names the
+// stored content of the source's current version. No content is copied, and
+// the content outlives the old asset. Directories still refuse.
 func TestCrossSpaceAssetMove(t *testing.T) {
 	h, user := newAssetTestHandler(t)
-	dir := mustCreateAssetDir(t, h, user, 1, 0, "app")
-	nested := mustCreateAssetDir(t, h, user, 1, dir.ID, "conf")
+	ctx := testCtx(user)
+	team, other := mustSpace(t, h, "team"), mustSpace(t, h, "other")
+	dir := mustCreateAssetDir(t, h, user, team.ID, 0, "app")
+	nested := mustCreateAssetDir(t, h, user, team.ID, dir.ID, "conf")
 
-	asset, err := createTestAsset(h, testCtx(user), "config.yaml", 1, dir.ID, []byte("a: 1"))
+	first, err := createTestAsset(h, ctx, "config.yaml", team.ID, dir.ID, []byte("a: 1"))
 	if err != nil {
 		t.Fatalf("createTestAsset: %v", err)
 	}
+	asset, err := h.uploadAsset(ctx, httptest.NewRequest("POST", "/v1/assets/upload?asset_id="+strconv.FormatUint(first.AssetID, 10), bytes.NewReader([]byte("a: 2"))))
+	if err != nil {
+		t.Fatalf("upload of a second version: %v", err)
+	}
+	if asset.ValueVersion != 2 {
+		t.Fatalf("the second upload wrote version %d, want 2", asset.ValueVersion)
+	}
+	current := apigen.ValueRef{ID: asset.AssetID, Version: 2}
 
-	moved, err := h.assetsMove(testCtx(user), &apigen.AssetMoveRequest{
-		AssetID: asset.AssetID, AssetDirectoryID: optID(0), SpaceID: optID(2),
+	spec := remoteDeploymentSpec("registry/web", virtualNetworking())
+	spec.Workload.Value.Container.Runtime.AssetMounts = []apigen.AssetMount{{
+		Asset: assetRefOf(current), ContainerPath: "/etc/app.conf", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY,
+	}}
+	spec.Workload.Value.Container.Runtime.EnvVars = map[string]apigen.EnvVar{
+		"CONF": {Value: apigen.EnvVarValueOneof{Asset: &apigen.AssetEnv{Asset: assetRefOf(current)}}},
+	}
+	web := createTestDeployment(h.Store, "node1", team.ID, "web", &spec)
+	stale := remoteDeploymentSpec("registry/old", virtualNetworking())
+	stale.Workload.Value.Container.Runtime.AssetMounts = []apigen.AssetMount{{
+		Asset: assetRefOf(apigen.ValueRef{ID: asset.AssetID, Version: 1}), ContainerPath: "/etc/app.conf", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY,
+	}}
+	old := createTestDeployment(h.Store, "node1", team.ID, "old", &stale)
+
+	before := globalSeq(t, h)
+	preview := previewOf(t, h, ctx, assetType, asset.AssetID, other.ID)
+	refusedWith(t, preview, values.MoveReferencesOutsideSpaceErr, web.Deployment.ID, old.Deployment.ID)
+	refusedWith(t, preview, values.MovePinsOldVersionErr, old.Deployment.ID)
+	if _, err := h.assetsMove(ctx, &apigen.AssetMoveRequest{AssetID: asset.AssetID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, values.MovePinsOldVersionErr) {
+		t.Fatalf("move with a mount of an old version: err = %v, want %v", err, values.MovePinsOldVersionErr)
+	}
+	if after := globalSeq(t, h); after != before {
+		t.Fatalf("refused moves wrote: seq %d, was %d", after, before)
+	}
+	if err := h.deploymentService().Delete(apigen.Context{Ctx: context.Background()}, old.Deployment.ID, 0); err != nil {
+		t.Fatalf("delete the deployment on the old version: %v", err)
+	}
+
+	preview = previewOf(t, h, ctx, assetType, asset.AssetID, 1)
+	if len(preview.Refusals) != 0 || len(preview.ReferencingDeployments) != 1 {
+		t.Fatalf("preview = %+v, want no refusal and the one referrer", preview)
+	}
+	next := watchCommits(t, h)
+	moved, err := h.assetsMove(ctx, &apigen.AssetMoveRequest{
+		AssetID: asset.AssetID, AssetDirectoryID: optID(0), SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments,
 	})
 	if err != nil {
 		t.Fatalf("cross-space asset move: %v", err)
 	}
-	if moved.SpaceID() != 2 || idOf(moved.Value.Fs.DirectoryID) != 0 {
-		t.Fatalf("moved asset = space %d dir %d, want space 2 dir 0", moved.SpaceID(), idOf(moved.Value.Fs.DirectoryID))
+	assertMoveCommit(t, h, next(), assetType, asset.AssetID, moved.AssetID, entityRef(deploymentType, web.Deployment.ID))
+	if moved.AssetID == asset.AssetID || moved.SpaceID() != 1 || idOf(moved.Value.Fs.DirectoryID) != 0 || moved.ValueVersion != 1 {
+		t.Fatalf("moved asset = %d in space %d dir %d at version %d, want a new id in space 1 dir 0 at version 1", moved.AssetID, moved.SpaceID(), idOf(moved.Value.Fs.DirectoryID), moved.ValueVersion)
 	}
-	// The version index survives the move untouched: deployment specs pin
-	// (asset id, value version) pairs.
-	if len(statetest.ValueVersions(h.Store, moved)) != 1 || statetest.ValueVersions(h.Store, moved)[0].Ref != statetest.ValueVersions(h.Store, asset)[0].Ref {
-		t.Fatalf("content versions changed across the move: %+v, want version %s", statetest.ValueVersions(h.Store, moved), statetest.ValueVersions(h.Store, asset)[0].Ref)
+	if moved.Value.StorageKey == "" || moved.Value.StorageKey != asset.Value.StorageKey || !bytes.Equal(moved.Value.Sha256, asset.Value.Sha256) || moved.Value.SizeBytes != asset.Value.SizeBytes {
+		t.Fatalf("the clone names content %q %x, want the source's %q %x", moved.Value.StorageKey, moved.Value.Sha256, asset.Value.StorageKey, asset.Value.Sha256)
+	}
+	if _, ok := assets.GetAsset(h.Store.Queries(), asset.AssetID); ok {
+		t.Fatal("the old asset is still live after the move")
+	}
+	runtime := h.deploymentByID(web.Deployment.ID).Deployment.Spec.Container().Runtime
+	if mount := runtime.AssetMounts[0].Asset; mount.AssetID != moved.AssetID || mount.Version != 1 {
+		t.Fatalf("asset mount = %+v, want the clone %d at version 1", mount, moved.AssetID)
+	}
+	if env := runtime.EnvVars["CONF"].Value.Asset.Asset; env.AssetID != moved.AssetID || env.Version != 1 {
+		t.Fatalf("asset env = %+v, want the clone %d at version 1", env, moved.AssetID)
 	}
 
-	spec := remoteDeploymentSpec("registry/web", virtualNetworking())
-	spec.Workload.Value.Container.Runtime.AssetMounts = []apigen.AssetMount{{
-		Asset: assetRefOf(statetest.ValueVersions(h.Store, asset)[0].Ref), ContainerPath: "/etc/app.conf", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY,
-	}}
-	createTestDeployment(h.Store, "node1", 2, "web", &spec)
-	if _, err := h.assetsMove(testCtx(user), &apigen.AssetMoveRequest{
-		AssetID: asset.AssetID, SpaceID: optID(3),
-	}); !errors.Is(err, deployments.MoveReferencesOutsideSpaceErr) {
-		t.Fatalf("mounted asset move err = %v, want deployments.MoveReferencesOutsideSpaceErr", err)
+	// The sweep of unreferenced content keeps the key the clone names and
+	// removes the content of the version that was left behind.
+	if err := h.Assets.SweepUnreferencedStoreRows(time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("SweepUnreferencedStoreRows: %v", err)
 	}
-	if _, err := h.assetsMove(testCtx(user), &apigen.AssetMoveRequest{
-		AssetID: asset.AssetID, SpaceID: optID(1),
-	}); err != nil {
-		t.Fatalf("mounted asset move to global: %v", err)
+	_, body, err := h.Assets.OpenAsset(context.Background(), apigen.ValueRef{ID: moved.AssetID, Version: 1})
+	if err != nil {
+		t.Fatalf("open the clone's content after the sweep: %v", err)
 	}
-	if _, err := h.assetsMove(testCtx(user), &apigen.AssetMoveRequest{
-		AssetID: asset.AssetID, SpaceID: optID(2),
-	}); err != nil {
-		t.Fatalf("mounted asset move back to the mounting space: %v", err)
+	content, err := io.ReadAll(body)
+	body.Close()
+	if err != nil || string(content) != "a: 2" {
+		t.Fatalf("the clone's content = %q, %v, want the current version", content, err)
 	}
-	// And a pinned version blocks deletion of the whole asset.
-	if err := h.PostV1AssetsDelete(testCtx(user), &apigen.AssetDeleteRequest{
-		AssetID: asset.AssetID,
-	}); !errors.Is(err, deployments.ReferenceInUseErr) {
+
+	// A mounted asset cannot be deleted.
+	if err := h.PostV1AssetsDelete(ctx, &apigen.AssetDeleteRequest{AssetID: moved.AssetID}); !errors.Is(err, deployments.ReferenceInUseErr) {
 		t.Fatalf("mounted asset delete err = %v, want deployments.ReferenceInUseErr", err)
 	}
 
-	if _, err := h.PostV1AssetDirectoriesMove(testCtx(user), &apigen.AssetDirectoryMoveRequest{
-		DirectoryID: nested.ID, NewParentID: optID(0), SpaceID: optID(2),
+	if _, err := h.PostV1AssetDirectoriesMove(ctx, &apigen.AssetDirectoryMoveRequest{
+		DirectoryID: nested.ID, NewParentID: optID(0), SpaceID: optID(other.ID),
 	}); !errors.Is(err, AssetSpaceMoveUnsupportedErr) {
 		t.Fatalf("cross-space directory move err = %v, want AssetSpaceMoveUnsupportedErr", err)
 	}
@@ -285,18 +334,17 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 	if !ok {
 		t.Fatal("directory vanished after a rejected move")
 	}
-	if idOf(stayed.ParentID) != dir.ID || stayed.SpaceID != 1 {
-		t.Fatalf("directory = space %d parent %d after a rejected move, want space 1 parent %d",
-			stayed.SpaceID, idOf(stayed.ParentID), dir.ID)
+	if idOf(stayed.ParentID) != dir.ID || stayed.SpaceID != team.ID {
+		t.Fatalf("directory = space %d parent %d after a rejected move, want space %d parent %d",
+			stayed.SpaceID, idOf(stayed.ParentID), team.ID, dir.ID)
 	}
 
-	// Naming the row's own space is a no-op, not a rejection: the explorer sends
-	// the target space on every drop, including same-space ones — and it must
-	// not trip the reference check even though the asset is mounted.
-	if _, err := h.assetsMove(testCtx(user), &apigen.AssetMoveRequest{
-		AssetID: asset.AssetID, AssetDirectoryID: optID(0), SpaceID: optID(2),
-	}); err != nil {
-		t.Fatalf("same-space move with an explicit space: %v", err)
+	// Naming the asset's own space is a directory move of the same asset: the
+	// explorer sends the target space on every drop, and a mounted asset
+	// needs no referrer list for it.
+	same, err := h.assetsMove(ctx, &apigen.AssetMoveRequest{AssetID: moved.AssetID, AssetDirectoryID: optID(0), SpaceID: optID(1)})
+	if err != nil || same.AssetID != moved.AssetID {
+		t.Fatalf("same-space move with an explicit space = %+v, %v, want the same asset", same, err)
 	}
 }
 

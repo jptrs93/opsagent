@@ -1,5 +1,7 @@
 import van from "vanjs-core";
 import {written, SECRET, PLAIN_VALUE} from "../state/tree.js";
+import {spaceMoveOverlay} from "../components/spaceMoveOverlay.js";
+import {movedSelectionKey} from "../lib/spaceMove.js";
 import {capi} from "../capi/index.js";
 import {referenceUsageOverlay} from "../components/referenceUsageOverlay.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
@@ -126,6 +128,7 @@ export function secretsPage() {
     const createDest = van.state({spaceId: 0, directoryId: 0});
     const moveDialog = van.state(null);    // {label, options(), currentId(), apply, spaceId?: van.state}
     const moveError = van.state(null);     // {name, message} from a refused drop
+    const spaceMove = van.state(null);     // the open move-to-another-space dialog
     const deleteTarget = van.state(null);  // {label, apply}
     const dialogSaving = van.state(false);
 
@@ -423,9 +426,9 @@ export function secretsPage() {
             };
             return;
         }
-        // Items can change space: the picker swaps the folder list to the chosen
-        // space's tree, and a changed space rides the move request. The server
-        // refuses if anything outside the destination still references the item.
+        // The picker swaps the folder list to the chosen space's tree. A folder
+        // of the item's own space is a directory move; a folder of another
+        // space hands over to the move-to-another-space dialog.
         const item = sel.item;
         const spaceId = van.state(Number(item.spaceId));
         moveDialog.val = {
@@ -434,13 +437,41 @@ export function secretsPage() {
             options: () => folderOptions(currentDirs(), spaceId.val),
             currentId: () => (spaceId.val === Number(item.spaceId) ? item.directoryId : null),
             apply: async (destination) => {
+                if (spaceId.val !== Number(item.spaceId)) {
+                    openSpaceMove(item, {spaceId: spaceId.val, directoryId: destination});
+                    return;
+                }
                 const request = {vaultDirectoryId: dirIdForWire(destination)};
-                if (spaceId.val !== Number(item.spaceId)) request.spaceId = spaceId.val;
                 if (item.kind === "secret") await capi.postV1SecretsMove({secretId: item.id, ...request});
                 else await capi.postV1PlainValuesMove({plainValueId: item.id, ...request});
                 expandTo(spaceId.val, destination);
             },
         };
+    };
+
+    // A move to another space is a clone and a delete, so it goes through the
+    // shared dialog and the selection follows the id of the clone.
+    const openSpaceMove = (source, destination) => {
+        const directoryId = Number(destination.directoryId || 0);
+        const folder = directoryId ? `/${dirPathSegments(dirsById(currentDirs()), directoryId).join("/")}` : "";
+        spaceMove.val = spaceMoveOverlay({
+            kind: source.kind,
+            id: Number(source.id),
+            name: source.name,
+            spaceId: Number(source.spaceId),
+            destination: {spaceId: Number(destination.spaceId), directoryId, folder},
+            onMoved: (newId) => {
+                if (hiddenSpaces.val.has(Number(destination.spaceId))) {
+                    const next = new Set(hiddenSpaces.val);
+                    next.delete(Number(destination.spaceId));
+                    hiddenSpaces.val = next;
+                    persistView();
+                }
+                expandTo(Number(destination.spaceId), directoryId);
+                selectedKey.val = movedSelectionKey(source.kind, newId);
+            },
+            onClose: () => { spaceMove.val = null; },
+        });
     };
 
     const applyMove = async (destination) => {
@@ -863,6 +894,10 @@ export function secretsPage() {
     });
 
     const performDrop = async (drag, destination) => {
+        if (drag.type === "item" && destination.spaceId !== drag.spaceId) {
+            openSpaceMove(drag, destination);
+            return;
+        }
         try {
             if (drag.type === "dir") {
                 await capi.postV1VaultDirectoriesMove({
@@ -880,8 +915,8 @@ export function secretsPage() {
             expandTo(destination.spaceId, destination.directoryId);
             selectedKey.val = drag.key;
         } catch (e) {
-            // Cross-space drops land here until the server supports them. The
-            // reason is whatever the server said, not a guess made up front.
+            // A folder dropped on another space lands here: the server refuses
+            // it, and the reason shown is the server's.
             moveError.val = {name: drag.name, message: e.message};
         }
     };
@@ -1295,7 +1330,7 @@ export function secretsPage() {
     const inspector = () => {
         const sel = resolveSelection();
         return div(
-            {class: "explorer-inspector", style: () => `width:${inspectorWidth.val}px`},
+            {class: "explorer-inspector", style: () => `width:${inspectorWidth.val}px`, "data-testid": "explorer-inspector", "data-selection": sel ? selectedKey.val : ""},
             span({
                 class: "vgrip",
                 tabindex: "0",
@@ -1510,6 +1545,7 @@ export function secretsPage() {
         moveDialogEl,
         deleteDialogEl,
         moveErrorEl,
+        () => spaceMove.val || "",
         usageOverlayEl,
         valueOverlayEl,
         createOverlayEl,

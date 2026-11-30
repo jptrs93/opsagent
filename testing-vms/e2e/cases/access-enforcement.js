@@ -11,6 +11,8 @@ import {
   deleteDeployment,
   deleteExplorerSelection,
   deleteNetworkPolicy,
+  expectDeletedDeploymentListed,
+  expectDeletedDeploymentReadable,
   expectDeploymentNetworkingModeDenied,
   expectDeploymentOutput,
   expectNetworkPolicyCount,
@@ -380,6 +382,22 @@ export const accessEnforcementCases = [
 
       await stopDeployment(page, {name: RESTRICTED_DEPLOYMENT, machine: 'worker-1'});
       await deleteDeployment(page, {name: RESTRICTED_DEPLOYMENT, machine: 'worker-1'});
+    },
+  },
+  // Reads only: the deployment is already deleted, and nothing later in the
+  // flow uses it.
+  {
+    id: 'deleted-deployment-readable',
+    title: 'open the deleted deployment from the deleted list',
+    description: 'The cluster admin opens the deleted restricted deployment from the Deleted deployments dialog, sees its history end in the delete, and reads its last log lines on the Logs page; the space admin finds it in its own deleted list.',
+    requires: ['access-restricted-deployment-managed'],
+    async run(ctx) {
+      await expectDeletedDeploymentReadable(ctx.page, {
+        name: RESTRICTED_DEPLOYMENT,
+        historyText: ['running=false'],
+        outputLines: ['nixdockerbuild1 env OPENDEPLOY_E2E_CONFIG=restricted-updated-value'],
+      });
+      await expectDeletedDeploymentListed(restrictedPage(ctx), {name: RESTRICTED_DEPLOYMENT});
     },
   },
   {

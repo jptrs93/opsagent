@@ -43,7 +43,7 @@ conversion](#data-model-conversion)). `MsgToSecondary.cluster_protocol_version`
 (tag 9) and `MsgToPrimary.cluster_hello` (tag 6) keep their tags, so a
 secondary on the wrong release reads a protocol mismatch rather than a
 decode failure, and `EnrollmentHello.cluster_protocol_version` is checked
-against `apigen.ClusterProtocolVersion` (16) with `enrollment_protocol_mismatch`
+against `apigen.ClusterProtocolVersion` (17) with `enrollment_protocol_mismatch`
 (400) on a mismatch. The four node-local formats that outlive an agent
 upgrade (`NetState`, `CertBundle`, `MetricsSample`, `RawLogLine`) keep every
 tag.
@@ -164,9 +164,10 @@ request, one `EventStreamMsg` holding the snapshot and the sidecars together.
 Events are `CoreWriteUpdate{seq, time, actor, mutations}`: one per commit,
 with `time` (epoch ms) and `actor` (0 system, negative for the agent of user
 `-actor`) shared by every row of the commit. A `CoreMutation` is exactly one
-of `create`, `update`, or `delete`, each with `entity_type` (`CoreEntityType`)
-and `entity_id`; create and update carry the entity in a `CoreEntity`, whose
-field numbers equal the type enum. Every identity payload carries its own
+of `create`, `update`, `delete`, or `clone`, each with `entity_type`
+(`CoreEntityType`) and `entity_id`; create, update and clone carry the entity
+in a `CoreEntity`, whose field numbers equal the type enum. A clone is
+described under [Clone](#clone). Every identity payload carries its own
 `id` (`Deployment`, `Node`, `Secret`, `PlainValue`, `Asset`, `NetworkPolicy`,
 `SpaceDomainPolicy`, `NodeAccessPolicy`, `AuthzGrantTemplate`, `AuthzGrant`, `Instance`,
 `Space`, `User`, the directories, and the sessions); the mutation's `entity_id` is a copy
@@ -186,15 +187,47 @@ every consumer class; the browser class clears `Secret.sealed`,
 `User.authentication`, `AgentSession.token.hash`, `UserSession.token_hash`,
 and `SystemConfig.master_password_hash` (`browserEntity` in the handler),
 and `SECRET_KEYSLOT` mutations never reach it (`entityVisible` has no case
-for the type).
+for the type). The browser class never receives a clone: it receives a
+create (see [Clone](#clone)).
+
+#### Clone
+
+A `clone` mutation is a create that names the entity it is made from. It has
+the fields of a create and `source_id`. The same write deletes the source. A
+[space move](#space-moves) writes one, and nothing else does.
+
+- Every fold treats a clone as a create: the reducer, `RebuildFromLog`, the
+  projection fold, the scheduler trigger and the browser fold. The accessors
+  give this by construction. `Kind()` returns `AUTHZ_VERB_CREATE` for a clone,
+  and `Type()`, `EntityID()`, `Entity()`, `Meta()` and `SetMeta()` read a
+  clone as they read a create. No verb is added.
+- `CoreMutation.SourceID()` returns the source and `ok = false` for a mutation
+  that is not a clone.
+- The source is in the mutation alone. No entity payload and no materialised
+  row holds it.
+- A writer builds a clone from the create it would have written:
+  `pq.CloneMutation(create, sourceID)`, where `create` comes from a
+  per-entity converter (`pq.DeploymentMutation`, `pq.SecretMutation`,
+  `pq.PlainValueMutation`, `pq.AssetMutation`). `pq.Mutation.SourceID()` reads
+  it back.
+- The reducer refuses a clone whose source is 0 or its own id. It does not
+  check that the same write deletes the source.
+- A mutation with no alternative set has no kind: `Kind()` returns
+  `AUTHZ_VERB_UNSPECIFIED`. The reducer and the log insert refuse it.
+- A browser receives a clone as a create and never receives `source_id`,
+  because the source may be in a space the viewer cannot see.
+  `browserMutation` rebuilds every mutation from its type, id, stripped entity
+  and meta, so a field it does not name is not sent. This holds on the stream
+  and in a receipt.
 
 #### Entity meta
 
 Payloads carry authored facts only. What the server derives from the write
 history travels beside the payload as `EntityMeta` (`created_time`,
 `updated_time`, `updated_seq`, `updated_actor`, `version`, `spec_version`,
-`value_version`, `deleted`) on every live create and update mutation and on
-every snapshot entry; a delete mutation carries none. The old payload fields
+`value_version`, `deleted`) on every live create, clone and update mutation
+and on every snapshot entry; a delete mutation carries none. The old payload
+fields
 (`created_time` and `author` on the values, nodes, policies, instances,
 grants, and sessions, `version` and `spec_version` on `Deployment`,
 `value_version` on `Secret`, `PlainValue`, and `Asset`) are gone. Pins are
@@ -220,14 +253,15 @@ included, to the snapshot of tables rebuilt from the log.
 #### Write responses
 
 Every write endpoint that returns an entity returns a `CoreWriteUpdate`:
-deployment create and update; node rename, drain, and
+deployment create, update, and move; node rename, drain, and
 evict; network policy create and update; space domain policy create and
 update; node access policy create and update; secret create, set, generate,
 rename, and move; plain value create, set, rename, and move; asset upload, rename,
 and move; and the access control creates and update. The update carries the
 mutation for the entity the call addressed under the `seq`, `time`, and
 `actor` of the commit that last wrote it, filtered and stripped for the
-caller the way the stream is (`Handler.written`). A client reads the new id
+caller the way the stream is (`Handler.written`), so a clone is a create in a
+receipt too. A client reads the new id
 from `entity_id`, the token for its next `expected_seq` from `seq`, and
 `value_version` or `spec_version` from the mutation's `meta`, which the
 handler stamps from the row (`StampMeta`). A write that changes nothing returns the entity's current state under the seq
@@ -236,6 +270,12 @@ receipt, not a stream message: a client never folds it into its tree, because
 the commit may carry further mutations (a scheduler trigger's instances, the
 deployments a secret set rolled) that only the stream delivers in order. The
 frontend reads responses with `written(update, type)` in `state/tree.js`.
+
+The frontend reads the kind of a mutation in one place, `mutationKind` in
+`state/tree.js`, for the stream fold and for `written`. It reads a clone as a
+create. A mutation of no known kind throws. On the stream the error ends the
+connection, the stream state shows it, and the snapshot of the next
+connection replaces the tree.
 
 The per-entity list endpoints that returned the retired envelope messages
 (`/v1/nodes/list`, `/v1/network-policies/list`, `/v1/secrets/list`,
@@ -408,10 +448,17 @@ collections are latest-only entities and grow unbounded, deliberately.
 #### The write log
 
 `write_events (seq, time, actor)` and `write_event_mutations (seq, idx,
-entity_type, entity_id, op, payload)` hold every committed
+entity_type, entity_id, op, payload, source_id)` hold every committed
 `CoreWriteUpdate`: one envelope row per consumed `global_seq` and one row per
-mutation in publication order, `op` the `AuthzVerb`, `payload` the encoded
-`CoreEntity` (NULL for a delete). `Commit` appends them in the same
+mutation in publication order, `op` the `AuthzVerb` (1 create, 2 update,
+3 delete), `payload` the encoded `CoreEntity` (NULL for a delete), and
+`source_id` the source of a clone (NULL on every other row). A clone is
+stored with `op = 1` and its source, so a row with `op = 1` and a source
+decodes as a clone and every reader that selects on `op` reads it as a
+create. Decoding a row is an error when `op` is not 1, 2 or 3, and when an
+update or a delete row has a source (`decodeWriteEventMutation`). The
+`source_id` column is added to an existing database by the format 4
+conversion, so every format 4 database has it. `Commit` appends the rows in the same
 transaction as the entity rows, from the update it is about to publish, so
 the log row and the stream message are the same bytes. The entity tables
 are materialised views of this log: what each one retains is whatever its
@@ -574,7 +621,7 @@ scheduling changes bump `version` alone.
 
 `scheduled_instances` is one row per retained instance (`deployment_id`,
 `deployment_version`, the payload's `deployment{deployment_id, version}`,
-`node_id`, `instance_ordinal`, `space_id`, `state`, `created_time`,
+`node_id`, `instance_ordinal`, `state`, `created_time`,
 envelope) with the
 `(deployment_id, instance_ordinal, id)` index. Retention runs inside
 `q.Apply` after the mutations of that call are reduced, once per
@@ -633,14 +680,16 @@ moves left beside the file can be deleted.
 #### Format version
 
 The log payload format is recorded in the `format_version` table (one row,
-id 1; `pq.DataModelFormatVersion` is 3). `pq.Open` checks it before
+id 1; `pq.DataModelFormatVersion` is 4). `pq.Open` checks it before
 applying the schema (`pq/format_version.go`): a database with no tables is
 fresh and is stamped after the schema; one with tables but no row, or a row
 below 2, predates the data model contract and the open panics naming
 v0.0.616 as the release to start first (a database from before v0.0.615
-has to start on v0.0.615 before that); a row of 2 is converted to 3 by the
-open; a row above 3 was written by a newer release and the open panics
-saying so. The secondary keeps its own version, 2, under the `local_kv` key
+has to start on v0.0.615 before that); a row of 2 is converted to 3 and a
+row of 3 to 4 by the open, so a format 2 database passes through both
+conversions in one open, each with its own copy; a row above 4 was written
+by a newer release and the open panics saying so. A release that reads
+format 3 refuses a format 4 database the same way. The secondary keeps its own version, 2, under the `local_kv` key
 `format_version` (`sq/format_version.go`); it refuses a missing or lower
 value and a higher one. The conversion that wrote version 2, with the old
 contract it decoded, shipped in v0.0.616 only.
@@ -664,6 +713,69 @@ ids it handed out, and sets the row to 3. The log is rewritten in place
 because the entity tables are views of it and one reader must fold all of
 it.
 
+Format 4 gives a deployment, a secret, a plain value and an asset one space
+in every logged payload, and removes the space of an instance
+(`Instance.space_id`, field 5, and the `scheduled_instances.space_id`
+column). The conversion is `pq/convert_format4.go`. The plan and its
+reasoning are in
+[space-move-as-clone.md](../future-work/space-move-as-clone.md#conversion-to-format-4).
+
+| Step | What the conversion does |
+|---|---|
+| Copy | It copies the database to `<db>.pre-format-4` with `VACUUM INTO`, through a `.partial` file renamed into place. A copy left by an earlier attempt is replaced. The copy is kept |
+| Schema | The remaining steps run in one transaction. It applies the schema files and the migrations, so that every table the rebuild writes exists, and adds the `source_id` column of `write_event_mutations` when the database has none |
+| Final space | The final space of an object is the space in its last logged create or update. A delete carries no payload, so a deleted object keeps the space it had at its delete |
+| Rewrite | `space_id` in every logged payload of the object is set to the final space. `AddressEnv.space_id` in a logged deployment is set to the final space of the deployment it names |
+| Strip | Field 5 is removed from every logged `Instance` payload |
+| Rebuild | `scheduled_instances` is dropped and created without its `space_id` column. `RebuildFromLog` then fills every materialised table |
+| Check | The state after the rebuild is compared with the state before the conversion |
+| Mark | The row is set to 4 |
+
+The rewrite uses the wire walker of the format 3 conversion. A payload with
+nothing to change is not written and keeps its bytes. A changed payload
+must decode and hold the final space. The rewrite leaves three things as
+they are:
+
+- The directory in an old write.
+- An address reference to a deployment the log never held.
+- An address reference whose space is 0, or whose deployment has the final
+  space 0. No deployment moves into or out of space 0.
+
+The check has two parts. The rows of `deployments`, `secrets`, `configs`,
+`assets`, `scheduled_instances` (without the dropped column), `value_keys`
+and `asset_keys` must equal the rows before the conversion, column for
+column. Every entry of `SnapshotAll` must equal the entry before the
+conversion, where a retained deployment version is expected in the final
+space of its deployment with its address references rewritten. The other
+tables are compared through the snapshot because a rebuild encodes a stored
+document again: the `system_config` row gains the defaults of the settings
+added since it was written, so its bytes differ and its meaning does not.
+The rebuild never lowers a counter in `entity_ids`.
+
+A failure in any step rolls the transaction back and the open panics with
+`format 4 conversion: the database is left at format 3`. The log and the
+tables are as they were, and the copy stays beside the file. No fallback
+exists. The release that reads format 3 still opens the database.
+
+| Failure | What the message names |
+|---|---|
+| A sibling key collision in the rebuild | The seq, the two objects by kind and id, the key, the directory and the space. An object whose history was rewritten is marked |
+| Another rebuild error | The entity type, the id and the seq of the write the reducer refused |
+| A check difference | The count, and the table and primary key (or the snapshot entry) of the first 10 |
+| A payload that cannot be read or converted | The seq and the index of the log row |
+
+The rewritten history can cause two of these failures.
+
+- A key collision. An object is logged at its final space from its create,
+  so an old write can take a root-level key that another object held in
+  that space at the time. The other rules a write is checked against when
+  it is accepted are not checked on a replay.
+- A check difference in a spec version. Two consecutive versions of a
+  deployment that differed only in the space of an address reference are
+  equal after the rewrite, and the reducer numbers the later spec versions
+  one lower. A move is refused while an address reference names the
+  deployment, so no accepted history has this shape.
+
 Grants are `AUTHZ_GRANT` entities whose payload (`AuthzGrant`) holds the id,
 the name, the `disabled` and `builtin` facts, the user selector, and the
 template with its bindings or the direct rule, with the writing operator as
@@ -676,14 +788,18 @@ The handler filters each update by the connection's current permissions
 (`visibility.go`): it observes every mutation's identity (deployment to space,
 instance to deployment, value to space, policy, grant
 to whether it selects the viewer) whether or not it is visible, forwards the creates and updates the
-viewer may see, and forwards a delete only when it sent that entity. In a
+viewer may see, and forwards a delete only when it sent that entity. A
+clone is decided as a create, and a mutation with no kind is never
+forwarded. In a
 snapshot an entity's entries stand or fall together: its newest entry
-decides, so a value moved out of the viewer's space ships
-none of its history and one moved in ships all of it, and the deleted
-entries of a pinned deployment count as never sent. A grant
+decides, and the deleted
+entries of a pinned deployment count as never sent. An entity keeps one
+space for life, so a [space move](#space-moves) reaches a viewer as the
+create of the clone, the delete of the old object, both, or neither, by what
+the viewer may see, and it schedules no snapshot. A grant
 mutation that selects the connected user now or selected it before the
 write, any template, space, or node
-access policy change, an entity space move, a network policy whose visibility
+access policy change, a network policy whose visibility
 flips, or an update or a delete of a grant it never saw schedules a fresh snapshot on
 the open connection after a 200 ms debounce; updates arriving during the
 debounce are skipped because the snapshot supersedes them. Overflow closes the browser
@@ -697,6 +813,7 @@ placements.
 | POST | `/v1/deployments/get` | `DeploymentGetRequest` | `DeploymentGetResponse` | ANY_OF default |
 | POST | `/v1/deployments/create` | `DeploymentCreateRequest` | `CoreWriteUpdate` | ANY_OF default |
 | POST | `/v1/deployments/update` | `DeploymentUpdateRequest` | `CoreWriteUpdate` | ANY_OF default |
+| POST | `/v1/deployments/move` | `DeploymentMoveRequest` | `CoreWriteUpdate` | ANY_OF default |
 | POST | `/v1/deployments/delete` | `DeploymentDeleteRequest` | — | ANY_OF default |
 | POST | `/v1/deployments/recently-deleted` | `RecentlyDeletedDeploymentsRequest` | `RecentlyDeletedDeployments` | ANY_OF default |
 | POST | `/v1/deployments/history` | `DeploymentHistoryRequest` | `DeploymentHistory` | ANY_OF default |
@@ -713,20 +830,43 @@ placements.
 `pq` reads from `deployment_versions` and what the cluster wire pins in
 `InstanceState.config`. A history entry is either a record or a
 status, newest first; the delete of a deployment is the last version's
-record with `meta.deleted` set and `updated_*` the delete's envelope. The
+record with `meta.deleted` set and `updated_*` the delete's envelope.
+`DeploymentHistory.instances` lists every instance the deployment had,
+oldest first, each as its last logged write left it, so a caller can name
+the node and ordinal of an instance the tables no longer hold. The
 browser keeps stream mutations in the same record shape (`deploymentRecord`
 in `state/tree.js`), so the deployment helpers read a response record and
 a folded mutation alike.
 
-`/v1/deployments/update` applies exactly one kind of change per request, the required `update` oneof of `DeploymentUpdateRequest`: `version_only` (deploy a version, implies running), `running_only` (start/stop at the current version; stop preserves the version), `spec` (full spec replacement, workload state included), `assigned_space` (space move), or `restart` (replace the running placement with the definition unchanged; rejected for a stopped workload and for the opendeploy self-deployment). It is guarded by `expected_seq`, the seq of the deployment's last mutation as the caller saw it: the write is rejected when the stored row's seq is greater, and 0 skips the check. The same token guards `/v1/deployments/delete`, `/v1/nodes/evict`, enrollment accept, and `/v1/network-policies/update`. An update that changes nothing (same spec, name, space, and scheduling) returns the current record and consumes no seq; a restart is a `scheduling.restart_generation` bump and nothing else. The oneof is required, so `Validate()` rejects a request that sets no alternative before the handler sees it.
+`/v1/deployments/update` applies exactly one kind of change per request, the required `update` oneof of `DeploymentUpdateRequest`: `version_only` (deploy a version, implies running), `running_only` (start/stop at the current version; stop preserves the version), `spec` (full spec replacement, workload state included), or `restart` (replace the running placement with the definition unchanged; rejected for a stopped workload and for the opendeploy self-deployment). It is guarded by `expected_seq`, the seq of the deployment's last mutation as the caller saw it: the write is rejected when the stored row's seq is greater, and 0 skips the check. The same token guards `/v1/deployments/delete`, `/v1/nodes/evict`, enrollment accept, and `/v1/network-policies/update`. No kind changes the space: tag 6 of the oneof, the removed `assigned_space`, is reserved, a spec update that carries another `space_id` is refused with `400 deployment_space_fixed`, and a move to another space is `/v1/deployments/move` (see [Space moves](#space-moves)). An update that changes nothing (same spec, name, and scheduling) returns the current record and consumes no seq; a restart is a `scheduling.restart_generation` bump and nothing else. The oneof is required, so `Validate()` rejects a request that sets no alternative before the handler sees it.
 
-`/v1/deployments/log-query` is a one-shot structured log search over a single deployment's stored logs (parquet archive plus WAL tail): it returns the newest matching parsed records (capped at 10k), a per-level histogram over the full range, the total match count, and per-field sampled value stats (top-10 values, coverage, and an other bucket over the newest 5k matched records — this feeds the sidebar with no extra request), all in one response. The primary proxies the request over the cluster session to the node hosting the deployment; the node builds the complete response and sends it back as a single message. `deployment_id = 0` with `target_node_id` addresses a node's system log, which is the log of the opendeploy system deployment on that node and is authorized as that deployment's `view_logs` in the system space. The endpoint does not tail live output. The storage and query engine behind it are in `docs/engineering/log-storage.md`.
+`/v1/deployments/log-query` is a one-shot structured log search over a single deployment's stored logs (parquet archive plus WAL tail): it returns the newest matching parsed records (capped at 10k), a per-level histogram over the full range, the total match count, and per-field sampled value stats (top-10 values, coverage, and an other bucket over the newest 5k matched records — this feeds the sidebar with no extra request), all in one response. The primary proxies the request over the cluster session to the node hosting the deployment; the node builds the complete response and sends it back as a single message. `deployment_id = 0` with `target_node_id` addresses a node's system log, which is the log of the opendeploy system deployment on that node and is authorized as that deployment's `view_logs` in the system space. A deleted deployment is queried by its id and routed as described under [Reading a deleted deployment](#reading-a-deleted-deployment). The endpoint does not tail live output. The storage and query engine behind it are in `docs/engineering/log-storage.md`.
 
 `/v1/deployments/run-report` summarizes one run of an instance: placement identity (deployment version, node, instance ordinal), started/stopped times, the container's exit code, and the last 20 log lines. Runs have no stored entity — the report is reconstructed from the instance's append-only status history: a run's rows are those with `number_of_restarts = run - 1`, its start is `last_restart_at`, and its stop is the `updated_at` HLC of the run's first STOPPED/CRASHED row, which also carries `exit_code`. `crash_reason` is the reason on the run's latest CRASHED row that has one, and is set only when the agent ended the container itself or could not start it (`docs/product/deployments.md`, RunnerStatus). The exit code is absent when the runner never observed the exit (rows written before the field existed, pre-spawn failures, the internal systemd runner, or an exit during an agent restart); the stop time is the status-write time, so it lags the true exit in the agent-restart case. Log lines are fetched only for finished runs, via an internal log query bounded to the run's time window, filtered by run and instance ordinal, and routed to the instance's node (which can differ from the deployment config's node during a cross-node move). Log fetch failures and gaps are reported in `warnings` rather than failing the request. Authorized with the same view-logs verb as `/v1/deployments/log-query`.
 
 `/v1/deployments/prepare-output` streams raw prepare/build output chunks for a deployment spec version. A request with `spec_version=0` resolves to the latest known prepare status and tails while preparation is still active.
 
-`/v1/deployments/recently-deleted` lists the final version of the most recently deleted deployments as records with `meta.deleted` set, newest deletion first, so the UI can seed a new deployment from one. Deletion is a delete mutation in the log, so these are read from the write log. `limit` defaults to 25 and is clamped to 200 — the log is never pruned, so the listing must stay bounded. Internal `opendeploy` deployments are omitted because they are recreated by the primary rather than through `/v1/deployments/create`.
+`/v1/deployments/recently-deleted` lists deleted deployments, each as its final version's record with `meta.deleted` set, newest deletion first. Deletion is a delete mutation in the log, so these are read from the write log. The caller sees the deleted deployments of the spaces it may view deployments in. The request carries three fields:
+
+- `limit` is the page size. A value of 0, below 0 or above 200 is the default of 25; the log is never pruned, so a page stays bounded.
+- `offset` is the number of deployments to skip from the newest deletion. A value below 0 is 0.
+- `space_id` is optional and keeps the deployments whose last record is in that space. Absent means every space the caller may view.
+
+The response carries the page in `items` and, in `total`, the number of deleted deployments the caller may view under the space filter over all pages. A deleted deployment never leaves the list, so a later page only shifts when a new deletion arrives. Internal `opendeploy` deployments are omitted because they are recreated by the primary rather than through `/v1/deployments/create`.
+
+#### Reading a deleted deployment
+
+A delete removes the deployment's rows from the entity tables and keeps its mutations in the write log. Five read endpoints answer for a deleted deployment from the log: `/v1/deployments/history`, `/v1/deployments/versions`, `/v1/deployments/log-query`, `/v1/deployments/run-report` and `/v1/metrics/query`. Each resolves the deployment id to its last logged record (`readableDeployment` in `webuihandler/deployments.go`, `pq.GetDeletedDeployment`) when no live deployment has the id. The access check uses the space of that record with the verb the endpoint uses for a live deployment: `view` for history and versions, `view_logs` for the other three. A caller without `view` gets not found, as for a live deployment it may not see.
+
+- History returns the full logged history, with the delete as its newest record, and the logged instances.
+- Versions reads the source of the last record.
+- A log query goes to one node: the node of the deployment's newest logged instance, or the placement node of the last record when no instance was logged.
+- A metrics query fans out to every node a logged instance ran on, and to the placement node of the last record. A node that does not answer becomes a warning, as for a live deployment.
+- A run report resolves its instance from the log when the table no longer holds it and the instance's deployment is deleted. Its spec version comes from the logged deployment version the instance pinned, and its log lines from the instance's node.
+
+The nodes keep logs and metrics by deployment id and apply no liveness check, so a query returns what the node still holds: 30 days of logs and the retained metrics days. A node that has left the cluster or is not connected answers as it does for a live deployment. The archive bucket is not read.
+
+Every other endpoint treats a deleted deployment as not found. That covers the write endpoints, `/v1/deployments/get` and `/v1/deployments/prepare-output`. `/v1/metrics/latest` reports running containers and volume directories and drops entries of a deployment that is not live.
 
 OpenDeploy self-updates go through plain `/v1/deployments/update` calls, one per node. The Web UI's system-deployment upgrade overlay orchestrates the rollout client-side: it updates secondaries one at a time, waits for each node's runner to report the new version, upgrades the primary last, and halts on the first failure. There is no server-side bulk-upgrade endpoint.
 
@@ -738,7 +878,7 @@ OpenDeploy self-updates go through plain `/v1/deployments/update` calls, one per
 | POST | `/v1/metrics/nodes/query` | `NodeMetricsQueryRequest` | `NodeMetricsQueryResponse` | ANY_OF default |
 | POST | `/v1/metrics/nodes/latest` | `NodeMetricsLatestRequest` | `NodeMetricsLatestResponse` | ANY_OF default |
 
-`/v1/metrics/query` returns one deployment's container resource metrics rolled up onto an aligned time grid. The request carries the deployment, a `[time_start, time_end)` range (default the last hour, capped at 92 days), an optional `step_ms` (the server picks a step from a 10 s to 24 h ladder targeting about 300 buckets when it is 0 or below the 10 s sampling interval), optional `instance_id` / `spec_version` / `run` scope, and the metric names wanted (empty = all 55). The response is a `MetricsSeries` per (run, metric): counters (`cpu_*_usec`, `io_*`, `net_*`, `mem_oom*`, `psi_*_total_usec`) come back as per-second rates, differenced between consecutive raw samples of the same run and averaged into each bucket weighted by overlap, so a counter reset drops one pair rather than producing a negative rate; gauges and kernel averages are the bucket mean; `volume_bytes` and `volume_inodes` are held readings (`kind` 3), returned as one series per deployment and node with the run fields zero, carrying the last reading forward and ignoring the instance, version and run scope; a bucket with no data is `NaN` on the protobuf wire and `null` in the JSON rendering (`encoding/json` rejects NaN, so `MetricsSeries` carries a hand-written marshaller in `apigen/metrics_ext.go` that maps NaN to `null` and back). The primary pins the step, fans the request out to every node that holds an instance of the deployment (the configured node plus any node still carrying one during a move), and concatenates the series; a node that fails becomes a warning unless it was the only one. Authorized with the same view-logs verb as `/v1/deployments/log-query`. Storage and the raw sample schema are described in `docs/engineering/metrics.md`.
+`/v1/metrics/query` returns one deployment's container resource metrics rolled up onto an aligned time grid. The request carries the deployment, a `[time_start, time_end)` range (default the last hour, capped at 92 days), an optional `step_ms` (the server picks a step from a 10 s to 24 h ladder targeting about 300 buckets when it is 0 or below the 10 s sampling interval), optional `instance_id` / `spec_version` / `run` scope, and the metric names wanted (empty = all 55). The response is a `MetricsSeries` per (run, metric): counters (`cpu_*_usec`, `io_*`, `net_*`, `mem_oom*`, `psi_*_total_usec`) come back as per-second rates, differenced between consecutive raw samples of the same run and averaged into each bucket weighted by overlap, so a counter reset drops one pair rather than producing a negative rate; gauges and kernel averages are the bucket mean; `volume_bytes` and `volume_inodes` are held readings (`kind` 3), returned as one series per deployment and node with the run fields zero, carrying the last reading forward and ignoring the instance, version and run scope; a bucket with no data is `NaN` on the protobuf wire and `null` in the JSON rendering (`encoding/json` rejects NaN, so `MetricsSeries` carries a hand-written marshaller in `apigen/metrics_ext.go` that maps NaN to `null` and back). The primary pins the step, fans the request out to every node that holds an instance of the deployment (the configured node plus any node still carrying one during a move), and concatenates the series; a node that fails becomes a warning unless it was the only one. For a deleted deployment the nodes are those its logged instances ran on ([Reading a deleted deployment](#reading-a-deleted-deployment)). Authorized with the same view-logs verb as `/v1/deployments/log-query`. Storage and the raw sample schema are described in `docs/engineering/metrics.md`.
 
 `/v1/metrics/latest` is the live overview: the last sample per running container on every connected node, each with the per-second rate of every counter against the previous sample of that run. The primary fans out to all connected workers with a 5 s budget, folds a failed node into `warnings`, and filters entries to deployments the caller may view logs for; a container whose deployment is unknown (deleted) is dropped. `volumes` lists the last measured size of every volume directory on those nodes (`deployment_id`, `node_id`, `time`, `bytes`, `inodes`, `walk_ms`), whether or not the deployment is running, under the same filter; the primary stamps `node_id` with the node it asked.
 
@@ -804,6 +944,146 @@ Workers use `EnrollmentV1` only when local cluster CA/cert/key material is missi
 | POST | `/v1/spaces/create` | `SpaceSetRequest` | `Space` | ANY_OF default |
 | POST | `/v1/spaces/update` | `SpaceSetRequest` | `Space` | ANY_OF default |
 | POST | `/v1/spaces/delete` | `SpaceDeleteRequest` | — | ANY_OF default |
+
+### Space moves
+| Method | Path | Request | Response | Policy |
+|--------|------|---------|----------|--------|
+| POST | `/v1/deployments/move` | `DeploymentMoveRequest` | `CoreWriteUpdate` | ANY_OF default |
+| POST | `/v1/secrets/move` | `SecretMoveRequest` | `CoreWriteUpdate` | ANY_OF default |
+| POST | `/v1/plain-values/move` | `PlainValueMoveRequest` | `CoreWriteUpdate` | ANY_OF default |
+| POST | `/v1/assets/move` | `AssetMoveRequest` | `CoreWriteUpdate` | ANY_OF default |
+| POST | `/v1/moves/preview` | `MovePreviewRequest` | `MovePreview` | ANY_OF default |
+
+A deployment, a secret, a plain value and an asset keep one space for life.
+A move to another space is one commit that holds three things, in this order:
+a [clone](#clone) of the object in the destination under a new id, an update
+of every deployment and network policy that names the old object, and the
+delete of the old object. Each part is validated as the ordinary operation it
+is, and the move is refused as a whole when one part is refused. The reasoning
+is in [space-move-as-clone.md](../future-work/space-move-as-clone.md).
+
+#### What a move writes
+
+| Kind | The clone | Rewritten in the same commit |
+|---|---|---|
+| Deployment | The current definition with the destination `space_id` and `volume_id` set to the volume the source resolves to. It is version 1 and stopped | Address env vars (deployment and space) and cross-deployment mounts of other deployments; network policy peers that name the deployment |
+| Secret | The current value alone, as value version 1, sealed again under the new id | Env var pins and ingress `cert_source.secret` pins |
+| Plain value | The current value alone, as value version 1 | Env var pins |
+| Asset | The current content alone, as value version 1, with the same `sha256`, `size_bytes` and `storage_key`. No content is copied | Asset mounts and asset env vars |
+
+- A rewritten pin names the clone at version 1. A rewritten deployment gets a
+  new version and a new spec version, so a running referrer is replaced
+  through its upgrade strategy.
+- History, older value versions, logs, metrics and grants stay with the old
+  id. No grant is carried to the clone.
+- The node keeps the volume: the `live` leaf of the node changes from the pair
+  of the old deployment and the volume to the pair of the clone and the same
+  volume in one frame. A second move copies the same `volume_id`.
+- `update_referencing_deployments` of a value set is unchanged: it rolls env
+  var pins alone. One rewriter serves both (`values/references.go`), and the
+  move asks it for every reference kind.
+
+#### Requests
+
+- `DeploymentMoveRequest{deployment_id, expected_seq, space_id,
+  referencing_deployments, referencing_network_policies}`. `expected_seq` is
+  the deployment's `updated_seq` as the caller saw it and 0 skips the check.
+- `SecretMoveRequest`, `PlainValueMoveRequest` and `AssetMoveRequest` keep
+  their fields and gain `referencing_deployments = 4`. A request whose
+  `space_id` is absent or names the object's own space is the directory move
+  it was: it needs `update`, changes `fs.directory_id` of the same object,
+  answers with the update of that object, and ignores the list. A request
+  that names another space is a move as this section describes, into the
+  directory named, or the root of the destination when none is named.
+- `referencing_deployments` (`DeploymentExpectedSeq{deployment_id,
+  expected_seq}`) and `referencing_network_policies`
+  (`NetworkPolicyExpectedSeq{network_policy_id, expected_seq}`) must name
+  every referrer the move rewrites. The server derives the referrers inside
+  the commit and refuses the move when the lists differ or when a referrer
+  has a write newer than the seq listed. An `expected_seq` of 0 skips the seq
+  comparison for that item and not the membership check. An object with no
+  referrer needs no list.
+- A directory keeps refusing a move to another space
+  (`value_space_move_unsupported`, `asset_space_move_unsupported`).
+
+#### Response
+
+The response is the `CoreWriteUpdate` of the commit with one mutation: the
+`create` of the clone, filtered and stripped for the caller as every receipt
+is. The new id is `mutations[0].create.entity_id`, and the clone's `meta`
+carries `version` 1 (a deployment) or `value_version` 1. The updates of the
+referrers and the delete of the old object are in the commit and reach the
+client on the event stream. A caller who may not view the destination
+receives a receipt with no mutation.
+
+#### Permissions
+
+| Check | On |
+|---|---|
+| `view` | The object. Without it the answer is the kind's not-found error |
+| `delete` | The object, in its space (`403 move_delete_denied`) |
+| `create` | The kind, in the destination space (`403 move_create_denied`) |
+| Host permissions | A deployment: the host permissions its spec needs, in the destination space and with no deployment id, as a create asks for them (`403 move_host_access_denied`, the message names the permission). A grant scoped to the old deployment id does not reach the clone |
+| `update` | Each rewritten deployment, with the host permissions of its saved spec, and each rewritten network policy as a policy update checks it, read with the moved peer in the destination space (`403 move_referrer_update_denied`, naming each referrer the caller may not update) |
+
+The permissions are checked before the commit, because the access state has
+its own lock. The commit then refuses a referrer that has a write newer than
+the one the check read, so no content is rewritten that was not authorised.
+
+#### Refusals
+
+A refused move writes nothing and consumes no id. The move endpoints answer
+with the first refusal: its HTTP status and its message, with up to five of
+the entities it names added to the message. The wire error carries no code,
+so a client that needs codes, or every refusal at once, reads the preview.
+
+| Code | Status | Refused when | Entities named |
+|---|---|---|---|
+| `move_delete_denied`, `move_create_denied`, `move_host_access_denied`, `move_referrer_update_denied` | 403 | See [Permissions](#permissions) | The referrers, for the last |
+| `invalid_referencing_deployments`, `invalid_referencing_network_policies` | 400 | A list holds an id twice, an id of 0 or a negative seq | The ids |
+| `referencing_deployments_changed`, `referencing_network_policies_changed` | 409 | A list misses a referrer, names an entity that is not one, or lists a seq a newer write has passed | The ids |
+| `move_same_space` | 400 | The destination is the object's space (a deployment; a value in its own space is a directory move) | |
+| `move_space_not_found` | 404 | The destination space does not exist | |
+| `move_references_outside_space` | 400 | A referencing deployment is not in the destination space, unless the destination is the global space | The deployments |
+| `move_pins_old_version` | 409 | A deployment pins a version of the value that is not the current one | The deployments |
+| `move_referenced_by_settings` | 409 | A cluster setting names the secret or the plain value. The message lists the settings | |
+| `deployment_move_not_stopped` | 409 | The deployment is not stopped, or one of its instances has not reported `STOPPED` | |
+| `deployment_move_system`, `deployment_move_system_space` | 400 | The deployment is a system deployment or in space 0; the destination is space 0 | |
+| `secret_reserved_name`, `secrets_locked` | 400, 503 | The secret has a reserved name; the secrets store is locked, so the value cannot be sealed again | |
+| `asset_content_missing` | 409 | The asset's current content is not stored yet | |
+| The codes of a create | | The clone is refused as a create in the destination: a taken name or key (`duplicate_deployment`, `secret_name_exists`, `plain_value_name_exists`, `asset_key_exists`), a directory that is not in the destination space (`vault_directory_not_found`, `asset_directory_not_found`), a node that may not run the space (`node_space_not_allowed`), a reference of the clone outside the destination and the global space, a domain the space may not publish | |
+| The codes of an update | | A rewritten deployment or network policy is refused as the update it is, for example `network_policy_redundant` when the move puts both peers of a policy in one space | The referrer |
+
+A stale `expected_seq` of the deployment itself and an unknown or unviewable
+object are errors of the request, not refusals: the preview answers them as
+errors too.
+
+#### Preview
+
+`POST /v1/moves/preview` takes `MovePreviewRequest{entity_type, entity_id,
+space_id, directory_id}` and answers what the move would do now. It runs the
+move in the commit path and rolls the transaction back, so its referrers and
+refusals are the ones the move derives. It writes nothing and consumes no id
+and no sequence. `entity_type` is `CORE_ENTITY_DEPLOYMENT`,
+`CORE_ENTITY_SECRET`, `CORE_ENTITY_PLAIN_VALUE` or `CORE_ENTITY_ASSET`
+(`400 move_preview_type_invalid` otherwise). `directory_id` is the destination
+directory of a value or an asset.
+
+`MovePreview` holds:
+
+- `referencing_deployments` and `referencing_network_policies`: the lists the
+  move request takes, with the current seq of each referrer, ordered by id. A
+  referrer the caller may not view is listed by id.
+- `refusals`: every `MoveRefusal{code, message, entities}` that would stop the
+  move, permission refusals first. `entities` is a list of
+  `EntityRef{entity_type, entity_id}`. A list mismatch is never among them,
+  because the preview takes no list. An empty list means the move would be
+  accepted now.
+- `grant_ids`: the grants that name the old object, by an entity reference in
+  a rule or in a template argument, and that the caller may view. A caller
+  with `access:view` may view all of them, and any caller may view a grant
+  that selects it.
+- `hidden_grants`: the number of such grants the caller may not view.
 
 ### Secrets
 | Method | Path | Request | Response | Policy |
@@ -918,7 +1198,10 @@ primary follows. A worker left on the older version after the primary has
 moved cannot receive its own upgrade and is upgraded on the node with
 `opendeploy upgrade`. Version 16 removed the `instances`, `net_map`
 and `deployments` sections of `NodeProjection`: a node takes all three from
-the pruned tree in `tree`.
+the pruned tree in `tree`. Version 17 changed the `live` leaf of that tree
+from a list of deployment ids to a list of `LiveDeployment` pairs, a
+deployment id and the id of the volume it holds (see
+[Volume removal](engine.md#volume-removal)).
 
 ### Enrollment bootstrap (enrollment listener)
 | Method | Path | Request | Response | Policy |

@@ -21,8 +21,14 @@ func (q *Queries) InsertWriteEvent(ctx context.Context, u *apigen.CoreWriteUpdat
 		if e := m.Entity(); e != nil {
 			payload = e.Encode()
 		}
-		if _, err := q.db.ExecContext(ctx, `INSERT INTO write_event_mutations (seq, idx, entity_type, entity_id, op, payload) VALUES (?, ?, ?, ?, ?, ?)`,
-			u.Seq, i, int64(m.Type()), m.EntityID(), int64(m.Kind()), payload); err != nil {
+		op := m.Kind()
+		if !loggedOp(op) {
+			return fmt.Errorf("write event %d: mutation %d has no kind", u.Seq, i)
+		}
+		var source sql.Null[uint64]
+		source.V, source.Valid = m.SourceID()
+		if _, err := q.db.ExecContext(ctx, `INSERT INTO write_event_mutations (seq, idx, entity_type, entity_id, op, payload, source_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			u.Seq, i, int64(m.Type()), m.EntityID(), int64(op), payload, source); err != nil {
 			return err
 		}
 	}
@@ -63,7 +69,7 @@ type loggedEvent struct {
 }
 
 func (q *Queries) loggedWriteEventsInRange(ctx context.Context, after, upTo int64) ([]loggedEvent, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT e.seq, e.time, e.actor, m.entity_type, m.entity_id, m.op, m.payload, m.version, m.spec_version
+	rows, err := q.db.QueryContext(ctx, `SELECT e.seq, e.time, e.actor, m.entity_type, m.entity_id, m.op, m.payload, m.version, m.spec_version, m.source_id
 FROM write_events e JOIN write_event_mutations m ON m.seq = e.seq
 WHERE e.seq > ? AND e.seq <= ?
 ORDER BY e.seq, m.idx`, after, upTo)
@@ -77,13 +83,14 @@ ORDER BY e.seq, m.idx`, after, upTo)
 		var entityID uint64
 		var payload []byte
 		var version, specVersion sql.NullInt64
-		if err := rows.Scan(&seq, &eventTime, &actor, &entityType, &entityID, &op, &payload, &version, &specVersion); err != nil {
+		var source sql.Null[uint64]
+		if err := rows.Scan(&seq, &eventTime, &actor, &entityType, &entityID, &op, &payload, &version, &specVersion, &source); err != nil {
 			return nil, err
 		}
 		if n := len(out); n == 0 || out[n-1].update.Seq != seq {
 			out = append(out, loggedEvent{update: &apigen.CoreWriteUpdate{Seq: seq, Time: eventTime, Actor: actor}})
 		}
-		m, err := decodeWriteEventMutation(apigen.CoreEntityType(entityType), entityID, apigen.AuthzVerb(op), payload)
+		m, err := decodeWriteEventMutation(apigen.CoreEntityType(entityType), entityID, apigen.AuthzVerb(op), source, payload)
 		if err != nil {
 			return nil, fmt.Errorf("write event %d: %w", seq, err)
 		}
@@ -99,7 +106,21 @@ ORDER BY e.seq, m.idx`, after, upTo)
 	return out, rows.Err()
 }
 
-func decodeWriteEventMutation(t apigen.CoreEntityType, id uint64, op apigen.AuthzVerb, payload []byte) (apigen.CoreMutation, error) {
+func loggedOp(op apigen.AuthzVerb) bool {
+	switch op {
+	case apigen.AuthzVerb_AUTHZ_VERB_CREATE, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, apigen.AuthzVerb_AUTHZ_VERB_DELETE:
+		return true
+	}
+	return false
+}
+
+func decodeWriteEventMutation(t apigen.CoreEntityType, id uint64, op apigen.AuthzVerb, source sql.Null[uint64], payload []byte) (apigen.CoreMutation, error) {
+	if !loggedOp(op) {
+		return apigen.CoreMutation{}, fmt.Errorf("%v %d: unknown op %d", t, id, int64(op))
+	}
+	if source.Valid && op != apigen.AuthzVerb_AUTHZ_VERB_CREATE {
+		return apigen.CoreMutation{}, fmt.Errorf("%v %d: op %d names source %d", t, id, int64(op), source.V)
+	}
 	if op == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
 		return apigen.DeleteMutationOf(t, id), nil
 	}
@@ -108,7 +129,10 @@ func decodeWriteEventMutation(t apigen.CoreEntityType, id uint64, op apigen.Auth
 		return apigen.CoreMutation{}, err
 	}
 	StampEntityID(entity, id)
-	if op == apigen.AuthzVerb_AUTHZ_VERB_CREATE {
+	switch {
+	case source.Valid:
+		return apigen.CloneMutationOf(t, id, source.V, *entity), nil
+	case op == apigen.AuthzVerb_AUTHZ_VERB_CREATE:
 		return apigen.CreateMutationOf(t, id, *entity), nil
 	}
 	return apigen.UpdateMutationOf(t, id, *entity), nil
@@ -119,11 +143,12 @@ func decodeWriteEventMutation(t apigen.CoreEntityType, id uint64, op apigen.Auth
 func (q *Queries) LatestMutation(ctx context.Context, t apigen.CoreEntityType, id uint64) (*apigen.CoreMutation, error) {
 	var op int64
 	var payload []byte
-	if err := q.db.QueryRowContext(ctx, `SELECT op, payload FROM write_event_mutations WHERE entity_type = ? AND entity_id = ? ORDER BY seq DESC, idx DESC LIMIT 1`,
-		int64(t), id).Scan(&op, &payload); err != nil {
+	var source sql.Null[uint64]
+	if err := q.db.QueryRowContext(ctx, `SELECT op, payload, source_id FROM write_event_mutations WHERE entity_type = ? AND entity_id = ? ORDER BY seq DESC, idx DESC LIMIT 1`,
+		int64(t), id).Scan(&op, &payload, &source); err != nil {
 		return nil, err
 	}
-	m, err := decodeWriteEventMutation(t, id, apigen.AuthzVerb(op), payload)
+	m, err := decodeWriteEventMutation(t, id, apigen.AuthzVerb(op), source, payload)
 	if err != nil {
 		return nil, err
 	}

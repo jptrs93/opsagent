@@ -139,10 +139,12 @@ func run(ctx context.Context, cfg runtimeConfig) {
 	go netproxy.RunNetStateWriter(ctx, store, instancePredicateForNode(cfg.NodeID), cfg.NodeIdentifier, cfg.NetproxyStatePath, runtimeInputs, acmeHolder, netMapHolder, runtimeInputs.EnsureSecretRefs)
 	go netaudit.Run(ctx, network.Default, netaudit.DefaultInterval)
 	go nixDockerPreparer.RunMaintenance(ctx)
+	volumeSweeper := runner.NewVolumeSweeper(store, instancePredicateForNode(cfg.NodeID))
+	runner.DefaultVolumes = volumeSweeper
 	metricstore.Default = metricstore.Start(ctx, ainit.StaticConfig.MetricsDir, int32(cfg.NodeID))
 	metricstore.Default.Volumes = metrics.Default.Volumes
 	go metrics.Default.Run(ctx, metrics.DefaultInterval, metricstore.Default)
-	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir)
+	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir, volumeSweeper.Holders)
 	metricstore.DefaultNode = metricstore.StartNode(ctx, metricstore.NodeDir(ainit.StaticConfig.MetricsDir), int32(cfg.NodeID))
 	go metrics.RunNode(ctx, metrics.DefaultInterval, metrics.OpenDeployRoots(), metricstore.DefaultNode)
 	logManager = logmanager.StartManager(ctx, store, instancePredicateForNode(cfg.NodeID))
@@ -153,7 +155,6 @@ func run(ctx context.Context, cfg runtimeConfig) {
 		Registry:   newPrimaryChunkRegistry(primaryURL, primaryHTTPClient),
 	}).Run(ctx)
 	go runRuntimeInputRetention(ctx, store, runtimeInputs, instancePredicateForNode(cfg.NodeID), acmeHolder)
-	volumeSweeper := runner.NewVolumeSweeper(store, instancePredicateForNode(cfg.NodeID))
 	go volumeSweeper.Run(ctx)
 
 	// Boot sync gate: hold the operator until the primary's first snapshot has

@@ -26,7 +26,7 @@ The API hands a deployment out as a `DeploymentRecord {deployment, meta}`:
 `meta` is the shared `EntityMeta` (`version`, `specVersion`, `updatedSeq`,
 `updatedTime`, `updatedActor`, `createdTime`, and `deleted` on a retained
 version of a deleted deployment). The state stream, the history, and the
-recently-deleted view all carry records; nothing else is stored on the
+deleted list all carry records; nothing else is stored on the
 envelope. Zero-valued numerics are absent on the wire, so an omitted
 `hostPort`, `devShmSizeKb`, or `flushIntervalMs` means the default, and
 every enum must be set to a defined non-zero value.
@@ -75,10 +75,11 @@ client reads and writes them as `{value: {alternative}}`, so the workload is
 
 The spec of an existing deployment is updated by posting a
 `DeploymentUpdateRequest` to `POST /v1/deployments/update` whose `update`
-oneof is `spec`. Its name and node placement are fixed at creation; its space
-can be changed through the same endpoint's `assigned_space` kind, its running
-state through `running_only`, its version alone through `version_only`, and
-a forced restart is the `restart` kind (see Config versioning). Every kind
+oneof is `spec`. Its name, space and node placement are fixed at creation. Its
+running state changes through `running_only`, its version alone through
+`version_only`, and a forced restart is the `restart` kind (see Config
+versioning). A move to another space is a separate operation that makes a new
+deployment (see [Space moves](#space-moves)). Every kind
 carries the `expected_seq` the caller observed; 0 skips the check.
 
 `scheduling.placement.dedicatedNodes.nodes` is the required canonical placement and
@@ -130,7 +131,7 @@ the internal identities, and the self-deployment cannot be stopped.
 - `portForwarding` publishes host-interface TCP or UDP ports to container ports through nftables DNAT and requires `VIRTUAL`, e.g. `{protocol: TCP, hostPort: 8443, containerPort: 443}`. A `hostPort` below 1024 requires `use_privileged_ports`. A save is refused when another deployment on the node already forwards the same protocol and port, or when the platform listens there (the Web UI, cluster and enrollment listeners on the primary, the WireGuard port on every node). Its `ipFilter` is a list of `{mode: ALLOW | DENY, prefix: IpPrefix}` entries; a bare address is a host prefix. The HCL form writes them as `allow = [...]` and `deny = [...]` lists, and the UI form edits the allow list and carries deny entries through unchanged.
 - `ingress` accepts passthrough and HTTPS routes in virtual mode; the route's `config` oneof is `tlsPassthrough {hostPort, containerPort}` (an absent `hostPort` means `443`) or `https {containerPort, pathPrefix, stripPrefix, backendProtocol, maxRequestBodyBytes, flushIntervalMs, certSource}`. Netproxy selects a passthrough route by TLS SNI and relays the original TCP stream to a READY backend without termination; an HTTPS route is terminated by netproxy and routed by hostname and path prefix, with `certSource` either `acme {challenge: HTTP_01}` or `secret {secret: SecretRef}`. Every route carries `listen` entries `{node: any | specific {nodeId}, addresses: IpPrefix[]}` choosing which node addresses it is published on; no entries means every address of the node the deployment is scheduled on, an empty `addresses` list means every address of the selected node, and the whole-family prefixes `0.0.0.0/0` and `::/0` (HCL `ipv4()` and `ipv6()`) select one family. `any_node()` opts into every node that can reach the backend. The primary Web UI's listener is a reserved claim: routes that would land on it are excluded (wildcard selectors) or rejected (literal selectors).
 - Virtual-mode deployments publish endpoint status for `.internal` DNS discovery through the per-machine netproxy deployment.
-- An environment variable of type `Address` selects a same-node virtual deployment and stores its deployment and space IDs. The consuming container receives that target's stable inbound IPv6 address `I` when it starts; run-scoped `O` is never exposed through Address refs. A target cannot be deleted, changed out of virtual networking, or moved to another space while Address references remain (see Config versioning).
+- An environment variable of type `Address` selects a same-node virtual deployment and stores its deployment and space IDs. The consuming container receives that target's stable inbound IPv6 address `I` when it starts; run-scoped `O` is never exposed through Address refs. A target cannot be deleted or changed out of virtual networking while Address references remain (see Config versioning). A move of the target to another space rewrites the references to the clone (see [Space moves](#space-moves)).
 - Workers reconcile cross-machine fixed tunnels and workload routes. Equivalent primary-node remote routing, unpublished candidate `O` distribution, policy, and public ingress remain incomplete.
 
 ### Host access permissions
@@ -146,8 +147,10 @@ volume mounts, and asset mounts do not require the custom host-mount permission.
 Every update checks the existing and proposed configuration. Changing a version,
 command, environment, or running state requires the relevant permission even
 when the host settings are unchanged. Removing host access also requires it.
-Moving a deployment to another space requires the relevant host permissions in
-both spaces, plus the normal destination create permission. Forks, including
+Moving a deployment to another space creates a clone there, so it requires the
+destination create permission and the relevant host permissions in the
+destination, as a create does. A grant scoped to the old deployment does not
+reach the clone, which has a new id. Forks, including
 forks from deleted deployments, follow the same checks as any other create.
 
 Human cluster admins have both permissions across all spaces. Space admins and
@@ -176,8 +179,8 @@ underlying node; it does not confine host access to that space.
 A deployment is versioned at two levels, both on the record's `meta`.
 `version` is the top-level version: a per-deployment monotonically
 increasing integer that bumps on every change of any kind. Beneath it,
-`specVersion` bumps only when the spec bytes change, so a stop, start, space
-move, or restart never re-keys the spec. Log
+`specVersion` bumps only when the spec bytes change, so a stop, start, or
+restart never re-keys the spec. Log
 records, metrics samples and the log and metrics queries use the top-level
 version: a placement runs exactly one top-level version and each bump
 creates a new placement, so the version together with node, instance and
@@ -195,7 +198,7 @@ changes from the deployment's logged history.
 
 Deleting is its own event, `POST /v1/deployments/delete`, guarded by the
 `expected_seq` the caller observed. It changes no version: the delete is a
-delete mutation in the log, and the history and the recently-deleted view
+delete mutation in the log, and the history and the deleted list
 render it as a last record whose `meta.deleted` is set. Delete is
 terminal: the current row goes, the versions a live instance still pins
 stay until that instance is finalized, and any further write attempt finds
@@ -206,26 +209,6 @@ Deleting a deployment removes its volumes from its node, permanently; see
 deployment keeps them. The delete is refused with `reference_in_use` while
 another deployment mounts the volume through `crossDeploymentMounts`, as it
 is while an Address reference remains.
-
-A space move is its own update kind, `assigned_space` in
-`POST /v1/deployments/update`, guarded like every update kind by the
-`expected_seq` the caller observed (the write is refused when the
-deployment's `updatedSeq` has moved past it), so a stale client cannot
-silently move a deployment back. The space
-feeds the workload's derived inbound address, DNS name, and issued TLS
-identity, so a live placement is never mutated by a move: each instance snapshots the deployment's space at scheduling time
-(`scheduled_instances.space_id`) and keeps deriving for that space, while the
-scheduler compares resolved space values and treats a pin/config mismatch
-exactly like a superseded spec version, replacing the placement through the
-normal rollover (or recreate) path (comparing values rather than rows means
-an A-B-A move cancels cleanly). A move is validated like a create into the
-destination: the caller needs create access there, the node must allow the
-space, secret refs must satisfy own-or-global locality against it, the (node,
-space, name) identity must be free, and it is refused with
-`deployment_address_referenced` while other deployments hold Address
-references to the moved deployment. Space 0 (the internal opendeploy space)
-is excluded from moves in both directions: the destination must be between 1
-and the maximum space ID, and a deployment in space 0 cannot be moved out.
 
 A forced restart is the `restart` kind of `POST /v1/deployments/update`.
 It increments `scheduling.restartGeneration` and leaves everything else as
@@ -247,6 +230,79 @@ placement anyway.
 
 The selected workload's `version` inside the persisted `DeploymentSpec` and
 `scheduling.running` beside it are the only authoritative desired state.
+
+### Space moves
+
+A deployment keeps one space for life. The space is part of the workload's
+inbound address, DNS name and issued TLS identity, and no update kind changes
+it: a spec update that carries another `spaceId` is refused with
+`deployment_space_fixed`. An instance pins one deployment version and every
+version of a deployment has the same space, so the scheduler compares no
+spaces.
+
+A move to another space is `POST /v1/deployments/move`. One commit writes a
+clone of the deployment in the destination, rewrites every reference to the
+old deployment, and deletes the old deployment.
+
+- The clone has a new id, version 1, the current definition, and the
+  destination space. Its DNS name, inbound address and TLS identity are those
+  of the new id and space.
+- The clone holds the old deployment's volume. `volumeId` names it, the node
+  keeps the directory, and a later move copies the same `volumeId`. No create
+  or update may set `volumeId`.
+- The deployment must be stopped, and every instance it still has must have
+  reported `STOPPED`. Two deployments never run on one volume.
+- Address env vars and cross-deployment mounts of other deployments, and
+  network policy peers that name the deployment, are rewritten to the clone
+  in the same commit. A rewritten deployment gets a new version, so a running
+  one restarts through its upgrade strategy. The request lists every
+  referrer with the seq the caller saw.
+- The move is refused when a referencing deployment could not reference the
+  clone: it must be in the destination space, or the destination must be the
+  global space.
+- The clone is validated as a create in the destination. The node must be
+  allowed to run the space, the (node, space, name) identity must be free,
+  and its own references must be in the destination or the global space.
+- History, logs, metrics and grants stay with the old id. The old deployment
+  is a deleted deployment, and the Web UI opens the clone.
+- The `_system` space is excluded in both directions.
+
+The request and response shapes, the permissions, every refusal code and the
+preview endpoint are in [api.md](../engineering/api.md#space-moves).
+
+In the Web UI a move is a dialog, and it is the same dialog for a deployment,
+a secret, a plain value and an asset.
+
+- A deployment is moved with **Move** in the actions of its inspector on the
+  Overview tab, beside Delete. The dialog asks for the destination space. The
+  button is offered for a running deployment too, and the dialog then says
+  that the deployment must be stopped first.
+- The edit form shows the space of an existing deployment as a fixed field.
+  The space select is offered on a create and on a fork. In Code mode a
+  changed `space = space("…")` is a diagnostic, like a changed name or node.
+- A secret, a plain value or an asset is moved from the Move dialog of the
+  Vault and Assets pages, or by a drag onto a folder or a space. A destination
+  inside the item's own space is the directory move and keeps the id. A
+  destination in another space opens the move dialog.
+- On open the dialog asks the preview endpoint what the move would do and
+  shows it: a new object under a new id in the destination, the old one
+  deleted, and for a deployment the volume that moves with it and the history,
+  logs and metrics that stay with the deleted deployment.
+- It lists by name every deployment and network policy the move rewrites, and
+  says that a rewritten deployment gets a new version and that a running one
+  restarts.
+- It lists the grants that name the old object by id, which are not carried,
+  and ends the list with "and N more you cannot see" when the preview counts
+  grants the user may not view.
+- Every reason the move would be refused is a sentence that names the
+  deployments or policies concerned. An id the user cannot resolve is shown as
+  the id. **Move** is disabled while one reason is listed.
+- **Move** sends the referrer lists of the preview. When the server answers
+  that the referrers changed, the dialog loads the preview again, says that
+  the lists changed, and waits for a second confirmation.
+- After a move the page shows the clone: the inspector and an open editor tab
+  of a deployment switch to it, and the explorer selects the new secret, plain
+  value or asset.
 
 ## Deployment state
 
@@ -318,7 +374,7 @@ has none.
 
 ## Deployment identification
 
-Each deployment has an integer `id` (primary key) assigned when it is created via `POST /v1/deployments/create`. Human-readable metadata lives directly on `Deployment` (`name`, `spaceId`), and application identity is `{scheduling.placement.dedicatedNodes.nodes[0], spaceId, name}`. Active-identity uniqueness is a Go-level check under the store mutex on create and space move (the identity lives inside the event snapshots, so it cannot be a SQL constraint). All API requests, storage keys, and log file paths use the integer `id`.
+Each deployment has an integer `id` (primary key) assigned when it is created via `POST /v1/deployments/create`. Human-readable metadata lives directly on `Deployment` (`name`, `spaceId`), and application identity is `{scheduling.placement.dedicatedNodes.nodes[0], spaceId, name}`. Active-identity uniqueness is a Go-level check under the store mutex on create and on the clone of a space move (the identity lives inside the event snapshots, so it cannot be a SQL constraint). All API requests, storage keys, and log file paths use the integer `id`.
 
 Deleting a deployment releases its human-readable identity tuple and removes its volumes from its node. It retains the ID, configuration history, status history, logs, and other ID-owned records. Creating a deployment later with the same space, node, and name creates a completely new and independent deployment with a fresh ID and version history. It does not restore, continue, or otherwise inherit the deleted deployment.
 
@@ -333,7 +389,7 @@ NodeAccessRule   { effect: allow | deny, selector: { permissions, spaces } }
 
 There is one node permission, `run_deployments`. The permissions position exists so that a node can later be given other things to do without a new entity. The evaluator is `lib/nodeaccess`, separate from the user access evaluator: `Decide(policies, node, permission, space)` checks the enabled denies first, then the enabled allows, and refuses what no allow covers. A disabled policy takes no part.
 
-A deployment cannot be placed on a node that may not run its space. `validateNodeAllowsSpace` enforces it in the only two places a node and space pair can arise: `PostV1DeploymentsCreate` and the `assigned_space` kind of `PostV1DeploymentsUpdate`. No update kind carries a node field, so a deployment never moves nodes after creation. The refusal is `409 node_space_not_allowed` and its message names the node, the space, and the deny that refused it, or says that no policy allows it.
+A deployment cannot be placed on a node that may not run its space. `validateNodeAllowsSpace` enforces it in the only two places a node and space pair can arise: `PostV1DeploymentsCreate` and the clone that `PostV1DeploymentsMove` creates in the destination space. No update kind carries a node or a space field, so a deployment never changes node or space after creation. The refusal is `409 node_space_not_allowed` and its message names the node, the space, and the deny that refused it, or says that no policy allows it.
 
 A policy write cannot contradict what is placed. Creating, updating, enabling, disabling, or deleting a policy runs under the write lock and is refused with `409 node_access_policy_placements_in_use` when the resulting policies would leave a live deployment, stopped ones included, on a node that may no longer run it. The message lists the deployments. To take a space off a node, move or delete its deployments there first, then change the policy. A write is also refused when it names a space or a node that does not exist, or reuses a name. Deleting a space is refused while a policy names it.
 
@@ -354,12 +410,56 @@ The policies are gated by the `access` entity kind in space 0. A user without `a
 
 Node access policies replace the per-node `allowed_spaces` list. The lists were not converted; see the 2026-11-25 entry in `upgrade_log.md`.
 
-### Recovering a deleted deployment
+### Deleted deployments
 
-A "See recently deleted" button on the status page toolbar opens a table of the
-deployments deleted most recently, fetched from `POST /v1/deployments/recently-deleted`.
-Each row offers **Fork**, which opens the create form seeded with the deleted
-deployment's spec.
+A deleted deployment stays readable. The **Deleted deployments** button on the
+Deployments page toolbar opens a dialog that lists them, newest deletion first,
+fetched from `POST /v1/deployments/recently-deleted`. A user sees the deleted
+deployments of the spaces it may view deployments in.
+
+- The list shows 25 deployments a page, with **Newer** and **Older** to move
+  between pages and a count such as "1–25 of 112".
+- The space picker keeps the deployments of one space. "All spaces" is the
+  default.
+- Each row shows the name, source, space, node, the time of the delete and the
+  user who deleted it.
+- Each row offers **Open** and **Fork**.
+
+**Open** shows the deployment in the inspector of the Deployments page, marked
+with a **Deleted** tag and the line "This deployment was deleted \<time\> by
+\<user\>. It cannot be changed or started."
+
+- **Details** shows the facts of the last record and the last instance of each
+  ordinal, with its node, final status, version, prepare state and restart
+  count. The restart count opens the run report of that instance.
+- **History** shows the full history, ending in the delete. It offers no
+  revert.
+- **Logs** opens the Logs page with the deleted deployment as its scope.
+  **Metrics** opens a tab for it on the Metrics page. Both pages mark the
+  deployment as deleted and state when and by whom.
+- **View config** shows the last record. **Fork** opens the create form
+  seeded with its spec.
+
+The view has no Update, Restart, Stop or Delete control, and no write endpoint
+accepts a deleted deployment.
+
+What can be read is what a delete keeps:
+
+- The history and the instances come from the write log, which is never
+  pruned.
+- Logs and metrics come from the nodes the deployment ran on, for as long as
+  those nodes retain them (30 days of logs). A log search reads the node of
+  the deployment's last instance. A metrics query reads every node an instance
+  ran on.
+- Prepare output is not available for a deleted deployment.
+- The Logs page keeps its default range of the last 12 hours and the Metrics
+  page the last hour. A deployment deleted earlier shows no data until the
+  range is widened.
+- The deployment picker of the Logs page lists a deleted deployment, marked
+  "deleted", only after its Logs or Metrics link was followed in the same
+  browser session.
+
+#### Recovering a deleted deployment
 
 There is deliberately no restore. A deployment's ID owns its logs, run history,
 and network address; deletion is defined above as releasing the identity while
@@ -391,9 +491,9 @@ each node to report the new version, primary last, stopping at the first
 failure. With the toggle off, only nodes whose dropdown was explicitly
 changed are upgraded; untouched nodes are skipped. The `opendeploy` and
 `opendeploy-net` groups are deliberately uncoupled: upgrading one group never
-touches the other. The toolbar above the table holds the deployment search box
-and "See recently deleted" on the left, and the grouping and opendeploy toggles
-plus "Add deployment" and "Export" on the right. Each row displays:
+touches the other. The toolbar above the table holds the deployment search box,
+the space and state filters and "Deleted deployments" on the left, and
+"Export" and "Add deployment" on the right. Each row displays:
 
 - Deployment name, space, and node
 - Status and version columns with one vertically stacked subcell per live instance, oldest first. During rollover, this shows the old and replacement instances together. An instance ordinal with no live instance — a stopped or deleted deployment — instead shows the last instance it ran, so the row still reports how that run ended. Versions use the pinned target until the runner reports its version; runner status badges are clickable to view run output.
@@ -402,7 +502,7 @@ plus "Add deployment" and "Export" on the right. Each row displays:
 - Deployment audit metadata plus History, Update, config, fork, and delete actions
 
 The table is the "Overview" tab of the Deployments page. Update, Add
-deployment, Fork, and restoring a recently deleted deployment each open an
+deployment, Fork, and forking a deleted deployment each open an
 editor as a further full-page tab beside it, so several edits can be open at
 once; a tab closes on save or Cancel, and asks before discarding unsaved
 edits. The editor has a UI form and an HCL Code surface over the same
@@ -480,7 +580,7 @@ under the facts of the run, and the history shows it on the status line.
 
 ## Deployment history
 
-The history sidebar shows a chronological log of all deployment config and status changes. Config entries show the version number and what changed (version deployed, running toggled, moved, restarted, deleted). Status entries show preparer and runner state transitions (diff-rendered against the previous entry so unchanged sections aren't repeated). All entries are fetched via `POST /v1/deployments/history` with the integer deployment ID. History is read from the write log: the deployment's own mutations (one full-snapshot document per change — spec updates, space moves, and the delete) and the status mutations of every instance the deployment ever had, found through the instances' logged creates.
+The history sidebar shows a chronological log of all deployment config and status changes. Config entries show the version number and what changed (version deployed, running toggled, restarted, deleted). A space move is not an entry of its own: the history of the old deployment ends in its delete, and the history of the clone starts at "created". Status entries show preparer and runner state transitions (diff-rendered against the previous entry so unchanged sections aren't repeated). All entries are fetched via `POST /v1/deployments/history` with the integer deployment ID. History is read from the write log: the deployment's own mutations (one full-snapshot document per change: spec updates and the delete; a space move is the delete of the old deployment and the first record of the clone) and the status mutations of every instance the deployment ever had, found through the instances' logged creates. A deleted deployment keeps its history; it is shown read-only, without revert links ([Deleted deployments](#deleted-deployments)).
 
 ## Empty state
 

@@ -58,6 +58,11 @@ type StreamBlock {
                 replaces@2: ?u64
             } | type Append@4 {
                 payload@1: bytes
+            } | type Clone@5 {
+                entity_id@1: u64
+                // the entity it is made from; the same write deletes it
+                source_id@2: u64
+                payload@3: bytes
             }
             // the author's, over the change; absent until mutations are signed
             author_signature@3: ?bytes

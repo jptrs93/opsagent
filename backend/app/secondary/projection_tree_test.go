@@ -29,11 +29,11 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	tree.Put(selfPath, self.Encode())
 	tree.Put(projection.Path{projection.BranchNodeExclusive, nodeID, projection.NodeScope}, projection.EncodeScope(scope))
 	tree.Hold(own)
-	setLive := func(ids ...uint64) {
-		live := apigen.NodeDeployments{LiveIds: ids}
+	setLive := func(pairs ...apigen.LiveDeployment) {
+		live := apigen.NodeDeployments{Live: pairs}
 		tree.Put(livePath, live.Encode())
 	}
-	setLive(8)
+	setLive(apigen.LiveDeployment{DeploymentID: 8, VolumeID: 8})
 	row := testAssignment(70, 8, nodeID)
 	row.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
 	tree.Put(assignedPath, row.Encode())
@@ -70,7 +70,7 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	if len(frame.netMap.Nodes) != 1 || frame.netMap.Nodes[0].NodeID != nodeID {
 		t.Fatalf("the assembled map lists %+v, want the node itself", frame.netMap.Nodes)
 	}
-	if frame.deployments == nil || len(frame.deployments.LiveIds) != 1 || frame.deployments.LiveIds[0] != 8 {
+	if frame.deployments == nil || len(frame.deployments.Live) != 1 || frame.deployments.Live[0].DeploymentID != 8 || frame.deployments.Live[0].VolumeID != 8 {
 		t.Fatalf("snapshot live deployments = %+v", frame.deployments)
 	}
 	if len(frame.instances) != 1 || frame.instances[0].Instance.ID != 70 || !frame.instances[0].StatusWatermark.Present || !frame.instances[0].StatusWatermark.Value.Equal(watermark) {
@@ -78,13 +78,13 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	}
 
 	seq = 2
-	setLive(8, 9)
+	setLive(apigen.LiveDeployment{DeploymentID: 8, VolumeID: 8}, apigen.LiveDeployment{DeploymentID: 9, VolumeID: 5})
 	frame, ok = sessionFrame(ctx, sess, nodeID, update(projection.Change{Path: livePath}), false)
 	if !ok || frame.snapshot || frame.netMap != nil || len(frame.instances) != 0 {
 		t.Fatalf("a change of live deployments: ok=%v map=%+v instances=%d", ok, frame.netMap, len(frame.instances))
 	}
-	if frame.deployments == nil || len(frame.deployments.LiveIds) != 2 {
-		t.Fatalf("live deployments after the update = %+v", frame.deployments)
+	if frame.deployments == nil || len(frame.deployments.Live) != 2 || frame.deployments.Live[1].DeploymentID != 9 || frame.deployments.Live[1].VolumeID != 5 {
+		t.Fatalf("live deployments after the update = %+v, want deployment 9 on volume 5", frame.deployments)
 	}
 
 	seq = 3
@@ -117,7 +117,7 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	}
 
 	seq = 7
-	setLive(9)
+	setLive(apigen.LiveDeployment{DeploymentID: 9, VolumeID: 5})
 	forged := update(projection.Change{Path: livePath})
 	forged.Tree.Value.Root[0] ^= 1
 	if _, ok = sessionFrame(ctx, sess, nodeID, forged, false); ok || sess.treeErr == nil {

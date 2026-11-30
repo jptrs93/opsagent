@@ -1,6 +1,8 @@
 # Fixed space and a space move as a clone
 
-A plan to give every entity one space for its whole life. A move to another
+The plan that gave every entity one space for its whole life. It was built
+on 2026-11-30. The note is kept for the reasoning, the departures from the
+plan and the open questions. A move to another
 space stays an operation for the user. It creates a clone in the destination
 under a new id, rewrites the references to the old object, and deletes the old
 object, in one write. A deployment's volume gets a name of its own so the
@@ -8,8 +10,12 @@ clone keeps the data.
 
 ## Status
 
-Nothing in this note is built. It records a discussion held on 2026-11-30 and
-a reading of the code on the same day.
+The plan is built. See [What was built](#what-was-built) for where the code
+is and where it departs from the plan. The rest of the note is the plan as
+it was written on 2026-11-30, from a discussion and a reading of the code on
+that day. Its sections on the code describe the code before the change. The
+standing column records what was agreed before the work, and a point marked
+proposed was built as proposed without a further discussion.
 
 | Topic | Section | Standing |
 |---|---|---|
@@ -35,6 +41,36 @@ a reading of the code on the same day.
 The earlier statement of the rule is in
 [entity-state-trees.md](entity-state-trees.md#an-entity-belongs-to-one-space-for-life).
 This note replaces its open point on the origin of a clone.
+
+## What was built
+
+| Phase | Where | Described in |
+|---|---|---|
+| 1. The volume id | `Deployment.volume_id`, `Deployment.ResolvedVolumeID()`, the `live` leaf as pairs, cluster protocol 17 | [engine.md](../engineering/engine.md), [node-projection-tree.md](node-projection-tree.md) |
+| 2. Deleted deployments | `webuihandler/deployments.go` (`readableDeployment`), the paged list, the read-only view in the Web UI | [deployments.md](../product/deployments.md#deleted-deployments), [api.md](../engineering/api.md) |
+| 3. The clone mutation | `CoreMutation.clone`, `pq.CloneMutation`, `write_event_mutations.source_id` | [api.md](../engineering/api.md) |
+| 4. The move | `webuihandler/moves.go`, `domain/deployments/move.go`, `domain/values/move.go`, the rewriter in `domain/values/references.go`, `authz.GrantsNamingEntity` | [api.md](../engineering/api.md#space-moves) |
+| 5. The true move removed | The update kind `assigned_space`, `Manager.MoveSpace`, `MovePlainValueSpace`, `MoveAssetSpace`, the fold's space change, the browser stream's reset cases | |
+| 6. Format 4 | `pq/convert_format4.go`. `Instance.space_id` is removed | [api.md](../engineering/api.md) |
+
+Departures from the plan and points the plan left open. None of them was
+discussed before it was built.
+
+| Point | What was built |
+|---|---|
+| Phase 0 | One of the two real databases was measured. 2 deployments and 6 secrets had changed space, all in directories, so none can collide. The other database was not measured |
+| The move API | `POST /v1/deployments/move` with the list of referencing deployments and of referencing network policies. `POST /v1/moves/preview` answers the referrers, the refusals and the grants that are not carried, by running the move and rolling it back |
+| Refusal codes | A move endpoint answers a refusal with a status and a message. The code of a refusal is readable from the preview alone |
+| The stop rule | A deployment move is refused while an instance has not reported `STOPPED`. A delete allows a disconnected node; a move does not, because the clone takes the volume |
+| A referrer's permission | `update` on a rewritten deployment includes the host permissions of its saved spec |
+| A referrer that no longer validates | A rewritten deployment whose saved spec is refused as an update today stops the move |
+| `update_referencing_deployments` | Unchanged. It rewrites env pins alone and checks no permission on each deployment. A move rewrites every reference kind |
+| The reference lock | The plan lists a reference lock for removal. The code held none |
+| The conversion's check | Step 6 compares the identity and key tables column for column, and every snapshot entry. A comparison of every table was not possible: a rebuild fills setting defaults an older build did not write |
+| The copy | `<db>.pre-format-4` from an earlier attempt is replaced. The format 3 conversion keeps an existing copy |
+| A second way the conversion stops | Two versions of a deployment that differ only in the space of an Address reference become equal, and later spec versions would be numbered one lower. The check stops on it. No accepted history has this shape, because a move was refused while an Address reference named the deployment |
+| The deleted list | Paged by `offset` with a `total`. `DeploymentHistory` carries the instances the deployment had |
+| Deleted deployments, not built | A log query reads one node. `/v1/metrics/latest`, `/v1/deployments/get` and the prepare output answer for a live deployment alone. The archive is not read |
 
 ## Problem
 
@@ -528,8 +564,8 @@ Proposed for the one rule that can stop a rebuild:
 - The directory in an old write is left as it is.
 - The conversion proves itself by steps 5 and 6. A database whose rebuild
   fails is left at format 3 and the process stops with the objects named.
-- Phase 0 shows whether a collision exists in the two real databases. A
-  fallback is designed only if one does. A candidate is a changed key in the
+- Phase 0 shows whether a collision exists in the two real databases. One
+  was measured and holds none. A fallback is designed only if one does. A candidate is a changed key in the
   old writes of the colliding object.
 
 ## Tests
@@ -557,8 +593,8 @@ Proposed for the one rule that can stop a rebuild:
 ## Open questions
 
 - Is `source_id` kept? See [Why the source is named](#why-the-source-is-named).
-- Does the conversion need a fallback for a root collision? Phase 0 answers
-  whether the case exists.
+- Does the conversion need a fallback for a root collision? The measured
+  database has no such case. The second database was not measured.
 - Should the pin rewrite of `update_referencing_deployments` check a
   permission on each deployment, as the move would?
 - A read of a deleted deployment's logs older than 30 days needs the archive

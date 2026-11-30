@@ -9,10 +9,11 @@ directory — held as one `secrets` row (placement, the newest
 `(secret_id, value_version)` and holding the sealed payload (`smk_version`,
 `ciphertext`, `nonce`) with the envelope of the write that created it.
 Setting a secret appends the next value version (`v1`, `v2`, ...); a rename
-or move rewrites the identity row only. Both tables are materialised from
+or a move between directories of one space rewrites the identity row only. Both tables are materialised from
 the write log by `pq.Reduce` (see `api.md`, The write log), and the
-ciphertext itself never leaves the primary. The identity id survives renames, moves, and
-rotations and is what the write API targets. Deployment
+ciphertext itself never leaves the primary. The identity id survives renames, directory moves, and
+rotations and is what the write API targets. A move to another space makes a
+new identity (see below). Deployment
 environment variables and settings pin exact versions by
 `SecretRef{secret_id, version}` (stable secret id plus value version), in an
 env var's `secret.secret`, a secret-valued setting, or an ingress
@@ -32,42 +33,49 @@ own independent per-space file system.
 
 The directory tree is exposed over `/v1/vault-directories/*` (list, create,
 move, rename, delete — delete only when empty, contents are never cascaded),
-and items relocate with `PostV1SecretsMove` / `PostV1PlainValuesMove`. Moves and
-renames touch only the identity row, so version ids — and therefore every
-pinned reference — survive unchanged. All three move requests carry a
-`space_id` (`0` keeps the row where it is). For items, naming another space
-moves them there under a **reference-locality rule**: a deployment may pin
-secret versions only from its own space or the global space (space 1). Both
-sides enforce it. Deployment creates, updates, and space moves run
-`validateSecretRefSpaces` over the effective spec and the deployment's
-(destination) space, using the
-same `runtimeinputs.SecretRefs` collector the engine fetches by (env refs
-plus ingress cert refs), and refuse violations with
-`secret_reference_outside_space`. Item moves collect every deployment
-pinning one of the item's version ids and refuse with
-`move_references_outside_space` unless the pins stay legal from the
-destination: a move *to* the global space is always
-reference-safe, any other destination requires every referencing deployment
-to live there, and a
-cluster-settings reference pins the value to the global space. Both the
-deployment-write check and the check-and-move run under
-`SystemConfig.LockReferences()` so neither side can race the other.
-`MoveSecretSpace` / `MovePlainValueSpace` append one event that bumps the space
-facet (with the acting user as `author`) and carries the new
-`vault_directory_id` (the destination directory must belong to the
-destination space, and sibling-name uniqueness holds there); the latest event
-row is the current space, and the log preserves the full assignment history.
+and items relocate with `PostV1SecretsMove` / `PostV1PlainValuesMove`. A move
+between directories of one space and a rename touch only the identity row, so
+the id and every pinned reference survive unchanged.
+
+A deployment may pin a secret, a plain value or an asset only from its own
+space or the global space (space 1), the **reference-locality rule**.
+Deployment creates and updates run `validateRefSpaces` over the spec and the
+deployment's space and refuse a violation with
+`secret_reference_outside_space` and its siblings.
+
+A secret and a plain value keep one space for life. A move request that names
+another space is a move as [api.md, Space moves](api.md#space-moves)
+describes it, in one commit:
+
+- A clone under a new id in the destination holds the current value alone, as
+  value version 1. `Manager.Move` opens the current version and seals it again
+  under the new id, because the sealed payload is bound to the secret id. A
+  locked store refuses the move with `secrets_locked`.
+- Every env var pin and every ingress certificate pin of the old id is
+  rewritten to the clone at version 1, and each rewritten deployment is
+  validated as an update. The request lists the referencing deployments with
+  the seq the caller saw.
+- The old object is deleted. The Manager drops its cached records and caches
+  the clone.
+
+The move is refused with `move_pins_old_version` while a deployment pins a
+version that is not the current one, with `move_references_outside_space`
+while a referencing deployment could not pin the clone under the locality
+rule (a move to the global space always satisfies it), and with
+`move_referenced_by_settings` for a value a cluster setting names, which
+stays in the global space. The destination directory must belong to the
+destination space, and the key must be free there. The settings check, the
+referrer checks and the write run inside one commit, so no pin can appear in
+between.
+
 Deletion removes the identity row, its version rows, and its key; the
 write log keeps the history. The Manager drops the secret's cached records,
 and the key is immediately reusable.
-Secret space moves go through `Manager.MoveSpace`, which also fixes the
-denormalized `SpaceID` on cached version records — reveal/edit authz reads
-it. On the state stream a delete-tombstone precedes the update so clients
-that cannot see the destination drop the row. Directory space moves are still
-rejected with `value_space_move_unsupported` (`values.MoveDirectorySpace`): a
-subtree move needs per-item reference checks. The gates run before any
-reparenting — a refused cross-space move never lands the row at *its own*
-space's root — and the explorer's drag-and-drop and Move dialog surface the
+A directory still refuses a move to another space with
+`value_space_move_unsupported` (`values.MoveDirectorySpace`): a
+subtree move needs a move of each item. The gates run before any
+reparenting, so a refused move never lands the row at its own
+space's root, and the explorer's drag-and-drop and Move dialog surface the
 refusal. Reserved `opendeploy.*` secrets cannot be moved at all:
 install/restore flows find them by name in the space root. Directories ride
 the event stream as `VAULT_DIRECTORY` entities.
@@ -82,7 +90,7 @@ and `created_time` in the entry's `meta` rather than on the entity. The plaintex
 metadata only: the sealed `smk_version`, `ciphertext`, and `nonce` are on the
 row and the unstripped event, and `browserEntity` clears them for the browser
 class. Version pickers pin `{id, value_version}` from the entries whose
-`meta.value_version` changes. Rename and move events preserve that facet.
+`meta.value_version` changes. Rename and directory move events preserve that facet.
 
 A signed-in operator can also decrypt a single value on demand via the explicit
 `PostV1SecretsReveal` endpoint (surfaced as the per-row "Reveal" button in the

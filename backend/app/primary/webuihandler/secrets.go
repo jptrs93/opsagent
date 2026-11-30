@@ -203,64 +203,33 @@ func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRena
 	return h.written(ctx, proto.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
 }
 
-// PostV1SecretsMove relocates a secret within its space's folder tree, or —
-// when space_id names another space — moves it there. Version rows and every
-// pinned reference are untouched either way. A cross-space move is allowed
-// only while nothing outside the destination space references the secret:
-// deployments must be able to keep their pins within their own or the global
-// space, so a move *to* the global space is always reference-safe, and a
-// settings reference pins the value to the global space. Reserved opendeploy
-// secrets stay put: install/restore flows find them by name in the space
-// root, so moving one would strand it.
+// PostV1SecretsMove relocates a secret within its space's folder tree. When
+// space_id names another space it moves the secret there as a clone under a
+// new id, sealed again, with every pin rewritten and the old secret deleted.
+// Reserved opendeploy secrets stay put: install and restore flows find them
+// by name in the space root.
 func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRequest) (*apigen.CoreWriteUpdate, error) {
 	if req.SecretID == 0 {
 		return nil, SecretIDRequiredErr
+	}
+	s, err := h.secretMoveSubject(ctx, req.SecretID, req.SpaceID.Value)
+	if err != nil {
+		return nil, err
+	}
+	if req.SpaceID.Present && s.destSpace != s.spaceID {
+		return h.moveValue(ctx, s, values.DirectoryID(req.VaultDirectoryID), req.ReferencingDeployments)
+	}
+	if err := h.requireAccess(ctx, vUpdate, eSecret, s.spaceID, s.id); err != nil {
+		return nil, err
 	}
 	sec, ok := secrets.Get(h.Store.Queries(), req.SecretID)
 	if !ok {
 		return nil, SecretNotFoundErr
 	}
-	if err := h.requireEntityAccess(ctx, vUpdate, eSecret, sec.SpaceID(), sec.SecretID, SecretNotFoundErr); err != nil {
-		return nil, err
-	}
-	destSpace := nodes.NormalizedUserSpaceID(req.SpaceID.Value)
-	spaceChanging := req.SpaceID.Present && destSpace != sec.SpaceID()
-	// Moving into another space also needs the right to create a secret there.
-	if spaceChanging {
-		if err := h.requireAccess(ctx, vCreate, eSecret, valueSpace(req.SpaceID.Value), 0); err != nil {
-			return nil, err
-		}
-	}
 	if isReservedSecretMetaName(sec.Value.Fs.Key) {
 		return nil, SecretReservedNameErr
 	}
-	if spaceChanging {
-		validate := func(q *pq.Queries) error {
-			if destSpace == nodes.DefaultSpaceID {
-				return nil
-			}
-			ids := deployments.IDSet([]uint64{req.SecretID})
-			if h.settingsUseSecretID(ids) {
-				return deployments.MoveReferencesOutsideSpaceErr
-			}
-			live, err := nodes.ReadLiveState(ctx, q)
-			if err != nil {
-				return err
-			}
-			if deployments.ReferencesOutsideSpace(live, ids, deployments.SecretRefIDs, destSpace) {
-				return deployments.MoveReferencesOutsideSpaceErr
-			}
-			return nil
-		}
-		if err := h.Secrets.MoveSpace(req.SecretID, req.SpaceID.Value, values.DirectoryID(req.VaultDirectoryID), ctx.AttributionUserID(), validate); err != nil {
-			return nil, mapSecretErr(err)
-		}
-		// Clients that saw the old space but cannot see the new one would
-		// otherwise keep a stale row forever — updates a user cannot view are
-		// dropped, and nothing else says "gone". The tombstone speaks to them;
-		// the update below re-adds the row for everyone who sees the destination.
-
-	} else if err := secrets.MoveDirectory(h.Store, req.SecretID, values.DirectoryID(req.VaultDirectoryID)); err != nil {
+	if err := secrets.MoveDirectory(h.Store, req.SecretID, values.DirectoryID(req.VaultDirectoryID)); err != nil {
 		return nil, mapSecretErr(err)
 	}
 	proto, ok := secrets.Get(h.Store.Queries(), req.SecretID)

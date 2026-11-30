@@ -11,7 +11,9 @@ import {prepareOutputOverlay} from "../components/prepareOutputOverlay.js";
 import {runReportOverlay} from "../components/runReportOverlay.js";
 import {exportConfigOverlay} from "../components/exportConfigOverlay.js";
 import {deploymentOverlay} from "../components/deploymentJsonOverlay.js";
-import {recentlyDeletedOverlay} from "../components/recentlyDeletedOverlay.js";
+import {deletedDeploymentsOverlay} from "../components/deletedDeploymentsOverlay.js";
+import {spaceMoveOverlay} from "../components/spaceMoveOverlay.js";
+import {deletedLine, deletedTag} from "../components/deletedDeployment.js";
 import {formatDeploymentLabel, restartDeploymentOverlay, restartDeploymentPayload} from "../components/restartDeploymentOverlay.js";
 import {capi} from "../capi/index.js";
 import {nodeDisplayName} from "../lib/machines.js";
@@ -21,6 +23,7 @@ import {resolveUserDisplayName} from "../lib/users.js";
 import {preparerPhase} from "../lib/preparerStatus.js";
 import {crashReasonText} from "../lib/crashReason.js";
 import {formatDateTime} from "../lib/date.js";
+import {deletedDeploymentItem} from "../lib/deletedDeployment.js";
 import {spaceDot, spacesFilter} from "../components/spacesFilter.js";
 
 const { div, h2, p, button, input, label: labelTag, a, table, thead, tbody, tr, th, td, span, colgroup, col } = van.tags;
@@ -357,93 +360,109 @@ const mapDeploymentsToView = (deployments, spaces, machines) => {
         .filter(machine => Number(machine.id || 0))
         .map(machine => [Number(machine.id), machine]));
 
-    return deployments.filter(d => deploymentIdOf(d.config) && !deploymentDeleted(d.config)).map((d) => {
-        const id = deploymentIdOf(d.config);
-        const meta = deploymentMeta(d.config);
-        const instanceId = d.instance?.id || 0;
-        const identity = {spaceId: d.config.deployment?.spaceId, name: d.config.deployment?.name};
-        const spec = d.config.deployment?.spec || {};
-        const workload = deploymentWorkload(d.config) || {};
-        const runner = d.status?.runner || {};
-        const prep = d.status?.preparer || {};
-        const {variant, repo} = deploymentSourceView(d.config);
+    return deployments.filter(d => deploymentIdOf(d.config) && !deploymentDeleted(d.config))
+        .map((d) => deploymentRowView(d, spaceNames, machines, machinesByNodeId));
+};
 
-        const runnerType = isSelfDeployment(d.config) ? 'opendeploy' : 'container';
-        const spaceId = identity.spaceId || 0;
-        const nodeId = placementNodeId(d.config);
-        const node = nodeDisplayName(nodeId, machines);
-        const nodeMissing = Boolean(nodeId) && !machinesByNodeId.has(nodeId);
-        const existingStatus = runner.status || 0;
-        const uiExistingStatus = nodeMissing && existingStatus === STATUS_RUNNING ? 0 : existingStatus;
-        const systemDeployment = isOpenDeployDeployment({spaceId, name: identity.name});
-        const instances = (d.instances || []).map((state) => {
-            const instance = state.instance || {};
-            const instanceRunner = state.status?.runner || {};
-            const instancePrep = state.status?.preparer || {};
-            const pinnedVersion = deploymentWorkload(state.config)?.version || '';
-            const instanceNodeId = Number(instance.nodeId || nodeId);
-            const instanceNodeMissing = Boolean(instanceNodeId) && !machinesByNodeId.has(instanceNodeId);
-            const instanceStatus = instanceRunner.status || 0;
-            const sourceView = deploymentSourceView(state.config);
-            return {
-                instanceId: instance.id || 0,
-                deploymentVersion: Number(instance.deployment?.version || 0),
-                deploymentSpecVersion: Number(state.config?.meta?.specVersion || 0),
-                node: nodeDisplayName(instanceNodeId, machines),
-                runnerPresent: Boolean(state.status?.runner),
-                existingStatus: instanceNodeMissing && instanceStatus === STATUS_RUNNING ? 0 : instanceStatus,
-                existingVersion: instanceRunner.runningVersion || pinnedVersion,
-                deployedVersion: workload.version || '',
-                numberOfRestarts: instanceRunner.numberOfRestarts || 0,
-                crashReason: Number(instanceRunner.crashReason || 0),
-                lastRestartAt: instanceRunner.lastRestartAt,
-                preparer: instancePrep,
-                // The instance's own pinned config is what its preparer worked
-                // on, so a rollover shows each instance against its own version.
-                prepareVersion: pinnedVersion || workload.version || '',
-                targetState: instance.state || 0,
-                nodeMissing: instanceNodeMissing,
-                ...sourceView,
-            };
-        });
+const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
+    const id = deploymentIdOf(d.config);
+    const meta = deploymentMeta(d.config);
+    const instanceId = d.instance?.id || 0;
+    const identity = {spaceId: d.config.deployment?.spaceId, name: d.config.deployment?.name};
+    const spec = d.config.deployment?.spec || {};
+    const workload = deploymentWorkload(d.config) || {};
+    const runner = d.status?.runner || {};
+    const prep = d.status?.preparer || {};
+    const {variant, repo} = deploymentSourceView(d.config);
 
+    const runnerType = isSelfDeployment(d.config) ? 'opendeploy' : 'container';
+    const spaceId = identity.spaceId || 0;
+    const nodeId = placementNodeId(d.config);
+    const node = nodeDisplayName(nodeId, machines);
+    const nodeMissing = Boolean(nodeId) && !machinesByNodeId.has(nodeId);
+    const neverStarted = !d.instance && !desiredRunning(d.config);
+    const existingStatus = runner.status || (neverStarted ? STATUS_STOPPED : 0);
+    const uiExistingStatus = nodeMissing && existingStatus === STATUS_RUNNING ? 0 : existingStatus;
+    const systemDeployment = isOpenDeployDeployment({spaceId, name: identity.name});
+    const instances = (d.instances || []).map((state) => {
+        const instance = state.instance || {};
+        const instanceRunner = state.status?.runner || {};
+        const instancePrep = state.status?.preparer || {};
+        const pinnedVersion = deploymentWorkload(state.config)?.version || '';
+        const instanceNodeId = Number(instance.nodeId || nodeId);
+        const instanceNodeMissing = Boolean(instanceNodeId) && !machinesByNodeId.has(instanceNodeId);
+        const instanceStatus = instanceRunner.status || 0;
+        const sourceView = deploymentSourceView(state.config);
         return {
-            id,
-            instanceId,
-            name: identity.name || '',
-            node,
-            nodeId,
-            spaceId,
-            spaceName: spaceNames.get(spaceId) || `space ${spaceId}`,
-            variant,
-            repo,
-            runnerType,
-            runnerPresent: Boolean(d.status?.runner),
-            existingStatus: uiExistingStatus,
-            canDelete: systemDeployment
-                ? nodeMissing
-                : uiExistingStatus === STATUS_STOPPED || (!d.instance && !desiredRunning(d.config)) || (nodeMissing && uiExistingStatus === 0),
-            nodeMissing,
-            existingVersion: runner.runningVersion || '',
-            numberOfRestarts: runner.numberOfRestarts || 0,
-            crashReason: Number(runner.crashReason || 0),
-            lastRestartAt: runner.lastRestartAt,
-            deployedBy: Number(meta.updatedActor || 0),
-            deployedAt: new Date(Number(meta.updatedTime || 0)),
-            createdAt: new Date(Number(meta.createdTime || 0)),
-            hasNetworking: Boolean(spec.networking),
+            instanceId: instance.id || 0,
+            deploymentVersion: Number(instance.deployment?.version || 0),
+            deploymentSpecVersion: Number(state.config?.meta?.specVersion || 0),
+            node: nodeDisplayName(instanceNodeId, machines),
+            runnerPresent: Boolean(state.status?.runner),
+            existingStatus: instanceNodeMissing && instanceStatus === STATUS_RUNNING ? 0 : instanceStatus,
+            existingVersion: instanceRunner.runningVersion || pinnedVersion,
             deployedVersion: workload.version || '',
-            desiredRunning: desiredRunning(d.config),
-            preparer: prep,
-            prepareVersion: deploymentWorkload(d.pinnedConfig)?.version || workload.version || '',
-            currentVersion: Number(meta.specVersion || 0),
-            version: Number(meta.version || 0),
-            seq: deploymentSeq(d.config),
-            targetState: d.instance?.state || 0,
-            instances,
+            numberOfRestarts: instanceRunner.numberOfRestarts || 0,
+            crashReason: Number(instanceRunner.crashReason || 0),
+            lastRestartAt: instanceRunner.lastRestartAt,
+            preparer: instancePrep,
+            // The instance's own pinned config is what its preparer worked
+            // on, so a rollover shows each instance against its own version.
+            prepareVersion: pinnedVersion || workload.version || '',
+            targetState: instance.state || 0,
+            nodeMissing: instanceNodeMissing,
+            ...sourceView,
         };
     });
+
+    return {
+        id,
+        instanceId,
+        name: identity.name || '',
+        node,
+        nodeId,
+        spaceId,
+        spaceName: spaceNames.get(spaceId) || `space ${spaceId}`,
+        variant,
+        repo,
+        runnerType,
+        runnerPresent: Boolean(d.status?.runner),
+        existingStatus: uiExistingStatus,
+        canDelete: systemDeployment
+            ? nodeMissing
+            : uiExistingStatus === STATUS_STOPPED || (nodeMissing && uiExistingStatus === 0),
+        nodeMissing,
+        existingVersion: runner.runningVersion || '',
+        numberOfRestarts: runner.numberOfRestarts || 0,
+        crashReason: Number(runner.crashReason || 0),
+        lastRestartAt: runner.lastRestartAt,
+        deployedBy: Number(meta.updatedActor || 0),
+        deployedAt: new Date(Number(meta.updatedTime || 0)),
+        createdAt: new Date(Number(meta.createdTime || 0)),
+        hasNetworking: Boolean(spec.networking),
+        deployedVersion: workload.version || '',
+        desiredRunning: desiredRunning(d.config),
+        preparer: prep,
+        prepareVersion: deploymentWorkload(d.pinnedConfig)?.version || workload.version || '',
+        currentVersion: Number(meta.specVersion || 0),
+        version: Number(meta.version || 0),
+        seq: deploymentSeq(d.config),
+        targetState: d.instance?.state || 0,
+        instances,
+    };
 };
+
+// The meta of a deleted record is the delete's, so deployedAt and deployedBy
+// read as the time and the author of the delete.
+const deletedRowView = (item, spaces, machines) => ({
+    ...deploymentRowView(
+        item,
+        new Map((spaces || []).map(space => [space.id, space.name])),
+        machines,
+        new Map((machines || []).filter(machine => Number(machine.id || 0)).map(machine => [Number(machine.id), machine]))),
+    deleted: true,
+    canDelete: false,
+});
 
 const findRawConfig = (id) => {
     const all = deploymentsS.rawVal;
@@ -593,8 +612,12 @@ const miniTd = (attrs, ...children) => td({...attrs, class: `dep-mini-td ${attrs
 // The page owns no deployment editor: hooks.onUpdate(row, rawConfig) opens
 // the editor for ordinary deployment rows (system group rows keep their own
 // overlay), and hooks.onCreate(opts) opens a create editor for every create
-// path: Add deployment, Fork, and restoring a recently deleted deployment.
+// path: Add deployment, Fork, and forking a deleted deployment.
 // opts carries sourceDeploymentRow, sourceDeployment, and retainIdentity.
+// hooks.onOpenMetrics({deploymentId, name, spaceId, deleted}) opens the Metrics
+// page on a deleted deployment; onOpenLogs(id, {deleted}) does so for Logs.
+// hooks.onMoved(oldId, newId) tells the page that a move to another space
+// replaced one deployment with its clone.
 export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     if (typeof hooks.onUpdate !== 'function' || typeof hooks.onCreate !== 'function') {
         throw new Error('statusPage requires onUpdate and onCreate hooks');
@@ -611,23 +634,56 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     const inspectorWidth = van.state(loadInspectorWidth());
     const colWidths = van.state(Object.fromEntries(COLUMN_DEFS.map((c) => [c.key, c.width])));
 
+    const deletedOpen = van.state(null);
+
     let historyCache = {key: '', node: null};
 
     const select = (rowId) => {
-        if (selectedRowId.val !== rowId) {
+        if (selectedRowId.val !== rowId || deletedOpen.val) {
             inspectorTab.val = 'details';
             historyMemberId.val = 0;
             historyCache = {key: '', node: null};
         }
+        deletedOpen.val = null;
         selectedRowId.val = rowId;
     };
 
-    const closeInspector = () => { selectedRowId.val = null; };
+    const closeInspector = () => {
+        selectedRowId.val = null;
+        deletedOpen.val = null;
+    };
+
+    const openDeleted = (record) => {
+        const deploymentId = deploymentIdOf(record);
+        const historyS = van.state(null);
+        let pending = null;
+        const load = () => {
+            pending ||= capi.postV1DeploymentsHistory({deploymentId});
+            return pending;
+        };
+        load().then((history) => { historyS.val = history; }).catch(() => {});
+        inspectorTab.val = 'details';
+        historyMemberId.val = 0;
+        historyCache = {key: '', node: null};
+        selectedRowId.val = null;
+        deletedOpen.val = {record, historyS, load};
+    };
 
     const closeOverlay = () => { overlayNode.val = ''; };
     const openCreate = (opts = {}) => hooks.onCreate(opts);
 
-    const onShowRunOutput = (deploymentRow) => onOpenLogs(deploymentRow.id);
+    const deletedRecordOf = (deploymentRow) => deploymentRow.deleted ? deletedOpen.rawVal?.record || null : null;
+
+    const onShowRunOutput = (deploymentRow) => {
+        const deleted = deletedRecordOf(deploymentRow);
+        return deleted ? onOpenLogs(deploymentRow.id, {deleted}) : onOpenLogs(deploymentRow.id);
+    };
+    const onShowMetrics = (deploymentRow) => hooks.onOpenMetrics?.({
+        deploymentId: deploymentRow.id,
+        name: deploymentRow.name,
+        spaceId: deploymentRow.spaceId,
+        deleted: deletedRecordOf(deploymentRow),
+    });
     const onShowPrepareOutput = (deploymentRow) => {
         overlayNode.val = prepareOutputOverlay(deploymentRow.id, formatDeploymentLabel(deploymentRow), closeOverlay);
     };
@@ -636,10 +692,15 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         const runCount = (instance.numberOfRestarts || 0) + 1;
         const inProgress = instance.existingStatus === STATUS_RUNNING || instance.existingStatus === STATUS_STARTING;
         const run = inProgress && runCount > 1 ? runCount - 1 : runCount;
+        const open = member.deleted ? deletedOpen.rawVal : null;
         overlayNode.val = runReportOverlay({
             deploymentId: member.id,
             version: instance.deploymentSpecVersion || member.currentVersion || 0,
             preselect: instance.instanceId ? {instanceId: instance.instanceId, run} : null,
+            ...(open ? {
+                name: member.name,
+                instanceStates: deletedDeploymentItem(open.record, open.historyS.rawVal).allInstances,
+            } : {}),
         }, closeOverlay);
     };
 
@@ -651,7 +712,17 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         hooks.onUpdate(deploymentRow, findRawConfig(deploymentRow.id));
     };
 
+    // The deleted deployment released its identity tuple, so its fork keeps
+    // the name, space, and node prefilled. If a new deployment has since
+    // claimed the tuple, create rejects it and the form reports the conflict.
+    const forkDeleted = (record) => openCreate({sourceDeployment: record, retainIdentity: true});
+
     const onFork = (deploymentRow) => {
+        const deleted = deletedRecordOf(deploymentRow);
+        if (deleted) {
+            forkDeleted(deleted);
+            return;
+        }
         const rawConfig = findRawConfig(deploymentRow.id);
         if (!rawConfig) return;
         openCreate({
@@ -661,7 +732,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     };
 
     const onViewConfig = (deploymentRow) => {
-        overlayNode.val = deploymentOverlay(deploymentRow, closeOverlay);
+        overlayNode.val = deploymentOverlay(deploymentRow, closeOverlay, deletedRecordOf(deploymentRow));
     };
 
     const onResetNixStore = (deploymentRow) => {
@@ -670,6 +741,59 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     const onDelete = (deploymentRow) => {
         if (!deploymentRow.canDelete && deploymentRow.existingStatus !== STATUS_STOPPED) return;
         overlayNode.val = deleteDeploymentOverlay(deploymentRow, closeOverlay);
+    };
+    // The editor of a moved deployment reopens on the clone once the stream
+    // has delivered it. The open runs after the derive, so the editor's own
+    // reads are not taken as its dependencies.
+    const movedEditorId = van.state(0);
+    van.derive(() => {
+        const id = movedEditorId.val;
+        if (!id) return;
+        const item = (deploymentsS.val || []).find((d) => deploymentIdOf(d.config) === id && !deploymentDeleted(d.config));
+        if (!item) return;
+        setTimeout(() => {
+            if (movedEditorId.rawVal !== id) return;
+            movedEditorId.val = 0;
+            const [row] = mapDeploymentsToView([item], spacesS.rawVal, machinesS.rawVal);
+            if (row) hooks.onUpdate(row, item.config, {activate: false});
+        }, 0);
+    });
+
+    // The clone is stopped and in another space, so the filters that would
+    // hide its row are opened before the inspector follows it.
+    const showMoved = (newId, spaceId) => {
+        if (hiddenSpaces.val.has(Number(spaceId))) {
+            const next = new Set(hiddenSpaces.val);
+            next.delete(Number(spaceId));
+            hiddenSpaces.val = next;
+            saveHiddenSpaces(next);
+        }
+        if (hiddenStates.val.has('stopped')) {
+            const next = new Set(hiddenStates.val);
+            next.delete('stopped');
+            setHiddenStates(next);
+        }
+        select(newId);
+    };
+    const onMove = (deploymentRow) => {
+        if (deploymentRow.isSystemGroup || deploymentRow.spaceId === OPENDEPLOY_SPACE_ID) return;
+        overlayNode.val = spaceMoveOverlay({
+            kind: "deployment",
+            id: deploymentRow.id,
+            name: deploymentRow.name,
+            spaceId: deploymentRow.spaceId,
+            expectedSeq: Number(deploymentRow.seq || 0),
+            onMoved: (newId, destination) => {
+                const hadEditor = hooks.onMoved?.(deploymentRow.id, newId);
+                if (!newId) {
+                    closeInspector();
+                    return;
+                }
+                showMoved(newId, destination.spaceId);
+                if (hadEditor) movedEditorId.val = newId;
+            },
+            onClose: closeOverlay,
+        });
     };
     const onRestart = (deploymentRow) => {
         if (!deploymentRow.desiredRunning || deploymentRow.isSystemGroup) return;
@@ -696,21 +820,18 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         overlayNode.val = exportConfigOverlay(closeOverlay);
     };
 
-    const openRecentlyDeletedOverlay = () => {
-        overlayNode.val = recentlyDeletedOverlay(
-            (config) => {
+    const openDeletedDeploymentsOverlay = () => {
+        overlayNode.val = deletedDeploymentsOverlay({
+            onOpen: (record) => {
                 closeOverlay();
-                // The deleted deployment released its identity tuple, so the fork
-                // keeps its name, space, and node prefilled. If a new deployment
-                // has since claimed the tuple, create rejects it and the form
-                // reports the conflict.
-                openCreate({
-                    sourceDeployment: config,
-                    retainIdentity: true,
-                });
+                openDeleted(record);
             },
-            closeOverlay,
-        );
+            onFork: (record) => {
+                closeOverlay();
+                forkDeleted(record);
+            },
+            onClose: closeOverlay,
+        });
     };
 
     const rowSearchValues = (row) => [
@@ -916,6 +1037,8 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
                 class: () => `dep-row ${selectedRowId.val === row.id ? "dep-row-selected" : ""}`,
                 onclick: () => select(row.id),
                 "data-testid": `deployment-row-${row.name}`,
+                "data-deployment-id": String(row.id),
+                "data-space-id": String(row.spaceId),
             },
             td({class: `dep-td whitespace-nowrap`},
                 span({class: "dep-name"}, row.name || `#${row.id}`)),
@@ -1152,11 +1275,11 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             () => openMenu.val === "states" ? statesMenu() : ""),
         button({
             type: "button",
-            "data-testid": "recently-deleted-button",
+            "data-testid": "deleted-deployments-button",
             class: "toolbar-button",
-            title: "Deployments deleted recently",
-            onclick: openRecentlyDeletedOverlay,
-        }, "Recently deleted"),
+            title: "Deleted deployments, with their history, logs and metrics",
+            onclick: openDeletedDeploymentsOverlay,
+        }, "Deleted deployments"),
         div({class: "flex-1"}),
         button({
             type: "button",
@@ -1200,14 +1323,14 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
                 factRow("Nodes", span({class: "font-mono"}, nodes.join(", ") || '-')),
                 ...(row.isSystemGroup ? [] : [
                     factRow("Created", formatDateTime(row.createdAt, "-")),
-                    factRow("Deployed", div({class: "flex items-center gap-1.5"},
+                    factRow(row.deleted ? "Deleted" : "Deployed", div({class: "flex items-center gap-1.5"},
                         span(formatDateTime(row.deployedAt, "-")),
                         span({class: "text-gray-600"}, "·"),
                         span(() => resolveUserDisplayName(row.deployedBy) || 'unknown'))),
                     factRow("Target", row.deployedVersion
                         ? span({class: "font-mono", title: row.deployedVersion}, shortVersion(row.deployedVersion))
                         : span({class: "text-gray-500"}, '-')),
-                    ...(row.hasNetworking ? [
+                    ...(row.hasNetworking && !row.deleted ? [
                         factRow("DNS name", div({class: "flex items-center gap-1.5 min-w-0"},
                             span({class: "truncate font-mono"}, dns),
                             copyButton(dns, "DNS name"))),
@@ -1254,7 +1377,12 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
                     miniTd({"data-testid": `deployment-version-${sub.testSuffix}`},
                         versionNode(sub.member, sub.instance, sub.instance.existingVersion ? shortVersion(sub.instance.existingVersion) : 'none')),
                     miniTd({},
-                        phase
+                        phase && row.deleted
+                            ? span({
+                                class: `dep-prep dep-prep-${phase.tone} truncate`,
+                                "data-testid": `deployment-prepare-status-${sub.testSuffix}`,
+                            }, phase.label)
+                            : phase
                             ? button({
                                 type: "button",
                                 class: `dep-prep dep-prep-${phase.tone} hover:brightness-125 cursor-pointer p-0 truncate text-left min-w-0`,
@@ -1291,11 +1419,29 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
 
     const sectionLabel = (text, first = false) => p({class: `dep-section ${first ? "" : "dep-section-break"}`}, text);
 
-    const inspectorActionButton = (text, onclick, cls = "") => button({
+    const inspectorActionButton = (text, onclick, cls = "", testid = "") => button({
         type: "button",
         class: `dep-btn text-xs px-2.5 py-1.5 whitespace-nowrap ${cls}`,
+        ...(testid ? {"data-testid": testid} : {}),
         onclick,
     }, text);
+
+    const deletedDetailsTab = (row, open) => [
+        div({class: "app-scroll flex-1 min-h-0 overflow-y-auto"},
+            sectionLabel("Overview", true),
+            factsTable(row),
+            sectionLabel(`Last instances · ${row.instances.length}`),
+            div({class: "px-2 pb-2"},
+                row.instances.length > 0
+                    ? [instancesTable(row), crashNotes(row)]
+                    : p({class: "px-1 py-1 text-xs text-gray-500", "data-testid": "deleted-deployment-no-instances"},
+                        open.historyS.val ? "No instance ran." : "Loading..."))),
+        div({class: "dep-hr flex flex-none flex-wrap gap-1.5 border-t px-3 py-2.5"},
+            inspectorActionButton("Logs", () => onShowRunOutput(row), "dep-btn-primary", "deleted-deployment-logs"),
+            ...(hooks.onOpenMetrics ? [inspectorActionButton("Metrics", () => onShowMetrics(row), "", "deleted-deployment-metrics")] : []),
+            inspectorActionButton("View config", () => onViewConfig(row), "", "deleted-deployment-config"),
+            inspectorActionButton("Fork", () => onFork(row), "", "deleted-deployment-fork")),
+    ];
 
     const detailsTab = (row) => [
         div({class: "app-scroll flex-1 min-h-0 overflow-y-auto"},
@@ -1317,6 +1463,9 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
                 ...(row.variant === 'nixImageBuild' && row.repo ? [
                     inspectorActionButton("Reset build store", () => onResetNixStore(row)),
                 ] : []),
+                ...(row.spaceId === OPENDEPLOY_SPACE_ID ? [] : [
+                    inspectorActionButton("Move", () => onMove(row), "", "deployment-move"),
+                ]),
                 ...(row.canDelete ? [
                     inspectorActionButton("Delete", () => onDelete(row), "dep-btn-delete"),
                 ] : []),
@@ -1329,6 +1478,14 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             historyCache = {key, node: deploymentHistoryPanel(deploymentId, onRevertHistoryTargetVersion)};
         }
         return historyCache.node;
+    };
+
+    const deletedHistoryTab = (row, open) => {
+        const key = `deleted-${row.id}`;
+        if (historyCache.key !== key) {
+            historyCache = {key, node: deploymentHistoryPanel(row.id, () => {}, {readOnly: true, load: open.load})};
+        }
+        return [historyCache.node];
     };
 
     const historyTab = (row) => {
@@ -1382,13 +1539,21 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     };
 
     const inspector = () => {
-        const row = deploymentViewS.val.rows.find((r) => r.id === selectedRowId.val);
+        const open = deletedOpen.val;
+        const row = open
+            ? deletedRowView(deletedDeploymentItem(open.record, open.historyS.val), spacesS.val, machinesS.val)
+            : deploymentViewS.val.rows.find((r) => r.id === selectedRowId.val);
         if (!row) return '';
+        const tabContent = open
+            ? (inspectorTab.val === "history" ? deletedHistoryTab(row, open) : deletedDetailsTab(row, open))
+            : (inspectorTab.val === "history" ? historyTab(row) : detailsTab(row));
         return div(
             {
                 class: "dep-inspector",
                 style: `width:${inspectorWidth.rawVal}px`,
-                "data-testid": "deployment-inspector",
+                "data-testid": open ? "deleted-deployment-inspector" : "deployment-inspector",
+                "data-deployment-id": String(row.id),
+                "data-space-id": String(row.spaceId),
             },
             button({
                 type: "button",
@@ -1400,6 +1565,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
                 span({class: "min-w-0 truncate font-mono text-sm text-white slate:font-sans slate:font-semibold"}, row.name),
                 span({class: "inline-flex items-center gap-1.5 font-mono text-[11px] text-gray-400"},
                     spaceDot(row.spaceId), row.spaceName),
+                open ? deletedTag() : '',
                 div({class: "flex-1"}),
                 button({
                     type: "button",
@@ -1408,11 +1574,14 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
                     class: "inline-flex h-6 w-6 flex-none items-center justify-center rounded text-gray-500 hover:text-gray-100 hover:bg-white/10 transition-colors cursor-pointer",
                     onclick: closeInspector,
                 }, closeIcon({class: "w-3.5 h-3.5"}))),
+            open
+                ? p({class: "dep-hr flex-none border-b px-3 py-1.5 text-[11px] text-gray-400", "data-testid": "deleted-deployment-line"},
+                    () => `This deployment was ${deletedLine(open.record)}. It cannot be changed or started.`)
+                : '',
             div({class: "dep-hr flex flex-none border-b"},
                 inspectorTabButton("details", "Details"),
                 inspectorTabButton("history", "History")),
-            div({class: "flex min-h-0 flex-1 flex-col"},
-                ...(inspectorTab.val === "history" ? historyTab(row) : detailsTab(row))),
+            div({class: "flex min-h-0 flex-1 flex-col"}, ...tabContent),
         );
     };
 

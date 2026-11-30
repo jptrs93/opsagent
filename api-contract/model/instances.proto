@@ -80,8 +80,9 @@ message Instance {
   uint64 node_id = 2 [(cp.js_type) = "number"];
   uint32 instance_ordinal = 3;
   InstanceTarget state = 4 [(buf.validate.field).enum.defined_only = true];
-  uint64 space_id = 5 [(cp.js_type) = "number"];
   DeploymentRef deployment = 6 [(cp.go_value) = true];
+  reserved 5;
+  reserved "space_id";
 }
 
 message DeploymentRef {

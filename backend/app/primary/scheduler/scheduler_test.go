@@ -309,54 +309,6 @@ func TestStandbyPromotedWhenServingDies(t *testing.T) {
 	}
 }
 
-func TestSpaceMoveRidesTheRolloverPath(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
-	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
-	serving := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
-		apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-
-	newSpace := uint64(5)
-	statetest.MoveDeploymentSpace(store, apigen.Context{User: &apigen.User{ID: 9}}, cfg.Deployment.ID, newSpace)
-	startScheduler(t, store, newFakeBarrier())
-	sweep(t, store)
-
-	var standby *apigen.Instance
-	for _, inst := range statetest.NonFinalInstances(store, cfg.Deployment.ID) {
-		if inst.ID != serving.ID {
-			standby = inst
-		}
-	}
-	if standby == nil || standby.State != apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY {
-		t.Fatalf("standby after move = %+v, want a RUN_STANDBY replacement", standby)
-	}
-	if standby.SpaceID != 5 || specVersionOf(store, standby) != cfg.Meta.SpecVersion {
-		t.Fatalf("standby pin = space %d v%d, want space 5 v%d",
-			standby.SpaceID, specVersionOf(store, standby), cfg.Meta.SpecVersion)
-	}
-	if st := fetchState(t, store, serving.ID); st.Config.Deployment.SpaceID != nodes.DefaultSpaceID {
-		t.Fatalf("serving view = space %d, want old space %d", st.Config.Deployment.SpaceID, nodes.DefaultSpaceID)
-	}
-	if st := fetchState(t, store, standby.ID); st.Config.Deployment.SpaceID != 5 {
-		t.Fatalf("standby view = space %d, want new space 5", st.Config.Deployment.SpaceID)
-	}
-	sweep(t, store)
-	if got := len(statetest.NonFinalInstances(store, cfg.Deployment.ID)); got != 2 {
-		t.Fatalf("placements after re-reconcile = %d, want 2", got)
-	}
-
-	markRunning(t, store, standby.ID, cfg.Meta.SpecVersion, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
-
-	byID := statesByID(store, cfg.Deployment.ID)
-	if byID[standby.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
-		t.Fatalf("standby state = %v, want promoted to RUN_SERVING", byID[standby.ID])
-	}
-	if byID[serving.ID] != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
-		t.Fatalf("old-space serving state = %v, want RUN_DRAINING", byID[serving.ID])
-	}
-}
-
 // TestTerminateDeploymentStopsEveryRunnableState guards the state-machine seam:
 // a stopped deployment must retire standbys and draining placements too, not
 // just the serving one.

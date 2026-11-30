@@ -189,13 +189,23 @@ export function deploymentForm(form, opts = {}) {
                     }),
                     identityField("Space", () => {
                         const spaceOptions = publicSpaceOptions(stateValue(opts.spaceOptions) || [], form.spaceId.val);
+                        if (identityLocked) {
+                            const current = spaceOptions.find(space => Number(space.id) === Number(form.spaceId.val));
+                            return input({
+                                type: "text",
+                                "data-testid": "deployment-space-fixed",
+                                value: current?.name || `space ${form.spaceId.val ?? DEFAULT_SPACE_ID}`,
+                                disabled: true,
+                                class: textInputClass(false, true),
+                            });
+                        }
                         return select({
                             "data-testid": "deployment-space-select",
                             value: String(form.spaceId.val ?? DEFAULT_SPACE_ID),
                             class: textInputClass(false, false),
                             onchange: e => { form.spaceId.val = Number(e.target.value || 0); },
                         }, ...spaceOptions.map(space => option({value: String(space.id), selected: Number(space.id) === Number(form.spaceId.val)}, space.name || `space ${space.id}`)));
-                    }, false, () => {}),
+                    }, identityLocked, () => showIdentityLockedNotice("A deployment keeps its space. To move it to another space, stop it and use Move in its inspector on the Overview tab.")),
                     identityField("Node", () => nodeSelect(form, {
                         identityLocked,
                         nodeOptionsLoaded: stateValue(opts.nodeOptionsLoaded) !== false,

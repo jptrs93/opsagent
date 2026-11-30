@@ -23,6 +23,7 @@ message CoreMutation {
     CreateMutation create = 1;
     UpdateMutation update = 2;
     DeleteMutation delete = 3;
+    CloneMutation clone = 4;
   }
 }
 
@@ -43,6 +44,16 @@ message UpdateMutation {
 message DeleteMutation {
   CoreEntityType entity_type = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
   uint64 entity_id = 2 [(cp.js_type) = "number"];
+}
+
+// CloneMutation is a create that names the entity it is made from. A browser
+// never receives one: the server sends it a create without the source.
+message CloneMutation {
+  CoreEntityType entity_type = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  uint64 entity_id = 2 [(cp.js_type) = "number"];
+  CoreEntity entity = 3 [(cp.go_value) = true];
+  EntityMeta meta = 4;
+  uint64 source_id = 5 [(cp.js_type) = "number", (buf.validate.field).uint64.gte = 1]; // the entity it is made from; the same write deletes it
 }
 
 // EntityMeta is what the write log says about an entity besides its payload,

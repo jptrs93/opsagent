@@ -232,7 +232,15 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
+  rpc PostV1DeploymentsMove(DeploymentMoveRequest) returns (CoreWriteUpdate) {
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+  }
+
   rpc PostV1DeploymentsDelete(DeploymentDeleteRequest) returns (cp.Empty) {
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+  }
+
+  rpc PostV1MovesPreview(MovePreviewRequest) returns (MovePreview) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
@@ -415,22 +423,27 @@ service ApiServer {
   }
 
   rpc PostV1PlainValuesCreate(PlainValueCreateRequest) returns (CoreWriteUpdate) {
+    option (cp.url) = "/v1/plain-values/create";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1PlainValuesSet(PlainValueSetRequest) returns (CoreWriteUpdate) {
+    option (cp.url) = "/v1/plain-values/set";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1PlainValuesRename(PlainValueRenameRequest) returns (CoreWriteUpdate) {
+    option (cp.url) = "/v1/plain-values/rename";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1PlainValuesDelete(PlainValueDeleteRequest) returns (cp.Empty) {
+    option (cp.url) = "/v1/plain-values/delete";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
   rpc PostV1PlainValuesMove(PlainValueMoveRequest) returns (CoreWriteUpdate) {
+    option (cp.url) = "/v1/plain-values/move";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 

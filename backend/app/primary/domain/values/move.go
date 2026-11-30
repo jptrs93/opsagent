@@ -1,0 +1,276 @@
+package values
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+)
+
+var MovePinsOldVersionErr = apigen.NewApiErr("A deployment pins a version that is not the current one. Roll it to the current version and repeat the move", "move_pins_old_version", http.StatusConflict)
+var MoveSpaceNotFoundErr = apigen.NewApiErr("The destination space does not exist", "move_space_not_found", http.StatusNotFound)
+var MoveSameSpaceErr = apigen.NewApiErr("The destination is the space the object is in", "move_same_space", http.StatusBadRequest)
+
+// MoveReferencesOutsideSpaceErr refuses a move a referrer cannot follow: a
+// deployment references an object of its own space or of the global space.
+var MoveReferencesOutsideSpaceErr = apigen.NewApiErr("The object is referenced from outside the destination space", "move_references_outside_space", http.StatusBadRequest)
+
+var ErrMovePreview = errors.New("move preview")
+
+type Refusal struct {
+	Err      error
+	Entities []apigen.EntityRef
+}
+
+type MovePlan struct {
+	CloneID     uint64
+	Clone       pq.Mutation
+	Deployments []apigen.DeploymentExpectedSeq
+	Policies    []apigen.NetworkPolicyExpectedSeq
+	Refusals    []Refusal
+}
+
+type MoveRefusedError struct {
+	Refusals []Refusal
+}
+
+func (e *MoveRefusedError) Error() string { return e.Refusals[0].Err.Error() }
+
+func (e *MoveRefusedError) Unwrap() error { return e.Refusals[0].Err }
+
+type StagedClone struct {
+	Type    apigen.CoreEntityType
+	ID      uint64
+	SpaceID uint64
+	Key     string
+}
+
+func DeploymentRefs(records []*apigen.DeploymentRecord) []apigen.EntityRef {
+	out := make([]apigen.EntityRef, 0, len(records))
+	for _, record := range records {
+		out = append(out, apigen.EntityRef{EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, EntityID: record.Deployment.ID})
+	}
+	return out
+}
+
+func Referrers(records []*apigen.DeploymentRecord, t ReferenceType, id uint64) []*apigen.DeploymentRecord {
+	var out []*apigen.DeploymentRecord
+	for _, record := range records {
+		if record.Deployment.ID == id && t == DeploymentReference || record.Deleted() {
+			continue
+		}
+		if References(&record.Deployment.Spec, t, id) {
+			out = append(out, record)
+		}
+	}
+	slices.SortFunc(out, func(a, b *apigen.DeploymentRecord) int { return cmp.Compare(a.Deployment.ID, b.Deployment.ID) })
+	return out
+}
+
+func ExpectedSeqs(referrers []*apigen.DeploymentRecord) []apigen.DeploymentExpectedSeq {
+	out := make([]apigen.DeploymentExpectedSeq, 0, len(referrers))
+	for _, record := range referrers {
+		out = append(out, apigen.DeploymentExpectedSeq{DeploymentID: record.Deployment.ID, ExpectedSeq: record.Meta.UpdatedSeq})
+	}
+	return out
+}
+
+// CheckExpected compares the list a caller sent with the referrers the
+// primary derived, both as id and seq. It names every id that is listed twice
+// or with a bad value, and every id that is missing from the list, is not a
+// referrer, or has a write newer than the seq the caller saw.
+func CheckExpected(t apigen.CoreEntityType, actual, expected map[uint64]int64, listed []uint64, invalid, changed error) []Refusal {
+	var bad, differ []apigen.EntityRef
+	ref := func(id uint64) apigen.EntityRef { return apigen.EntityRef{EntityType: t, EntityID: id} }
+	seen := make(map[uint64]struct{}, len(listed))
+	for _, id := range listed {
+		if _, duplicate := seen[id]; duplicate || id == 0 || expected[id] < 0 {
+			bad = append(bad, ref(id))
+			continue
+		}
+		seen[id] = struct{}{}
+		if current, ok := actual[id]; !ok || (expected[id] != 0 && current > expected[id]) {
+			differ = append(differ, ref(id))
+		}
+	}
+	for id := range actual {
+		if _, ok := seen[id]; !ok {
+			differ = append(differ, ref(id))
+		}
+	}
+	var out []Refusal
+	if len(bad) > 0 {
+		out = append(out, Refusal{Err: invalid, Entities: sortRefs(bad)})
+	}
+	if len(differ) > 0 {
+		out = append(out, Refusal{Err: changed, Entities: sortRefs(differ)})
+	}
+	return out
+}
+
+func sortRefs(refs []apigen.EntityRef) []apigen.EntityRef {
+	slices.SortFunc(refs, func(a, b apigen.EntityRef) int { return cmp.Compare(a.EntityID, b.EntityID) })
+	return slices.CompactFunc(refs, func(a, b apigen.EntityRef) bool { return a.EntityID == b.EntityID })
+}
+
+func CheckExpectedDeployments(referrers []*apigen.DeploymentRecord, expected []apigen.DeploymentExpectedSeq) []Refusal {
+	actual := make(map[uint64]int64, len(referrers))
+	for _, record := range referrers {
+		actual[record.Deployment.ID] = record.Meta.UpdatedSeq
+	}
+	want := make(map[uint64]int64, len(expected))
+	listed := make([]uint64, 0, len(expected))
+	for _, item := range expected {
+		listed = append(listed, item.DeploymentID)
+		if _, dup := want[item.DeploymentID]; !dup {
+			want[item.DeploymentID] = item.ExpectedSeq
+		}
+	}
+	return CheckExpected(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, actual, want, listed, ErrInvalidReferencingDeployments, ErrReferencingDeploymentsChanged)
+}
+
+func RewriteReferrer(prev *apigen.DeploymentRecord, t ReferenceType, from uint64, to ReferenceTarget, author, seq int64, now time.Time) (*apigen.DeploymentRecord, error) {
+	def, err := apigen.DecodeDeployment(prev.Deployment.Encode())
+	if err != nil {
+		return nil, err
+	}
+	RewriteReferences(&def.Spec, t, from, to)
+	record, _ := pq.BuildDeploymentUpdateRecord(prev, def, author, now)
+	record.Meta.UpdatedSeq = seq
+	return record, nil
+}
+
+type ValueMove struct {
+	Type      ReferenceType
+	SourceID  uint64
+	DestSpace uint64
+	Expected  []apigen.DeploymentExpectedSeq
+	Preview   bool
+	Author    int64
+	Validate  func(q *pq.Queries, clone StagedClone, referrers []*apigen.DeploymentRecord) ([]Refusal, error)
+}
+
+type ValueSource struct {
+	SpaceID  uint64
+	Version  uint32
+	Key      string
+	Refusals []Refusal
+	Clone    func(cloneID uint64, meta pq.EventMeta) (pq.Mutation, error)
+}
+
+// MoveValue moves a secret, a plain value or an asset to another space in one
+// commit: the clone, the rewritten pins and the delete of the source. A
+// preview runs the same steps and rolls the transaction back, so it writes
+// nothing and consumes no id.
+func MoveValue(store *state.Service, m ValueMove, source func(ctx context.Context, q *pq.Queries) (*ValueSource, error)) (*MovePlan, error) {
+	ctx := context.Background()
+	plan := &MovePlan{}
+	entityType := m.Type.EntityType()
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		*plan = MovePlan{}
+		src, err := source(ctx, q)
+		if err != nil {
+			return err
+		}
+		if src.SpaceID == m.DestSpace {
+			plan.Refusals = append(plan.Refusals, Refusal{Err: MoveSameSpaceErr})
+		}
+		plan.Refusals = append(plan.Refusals, src.Refusals...)
+		records, err := q.ListActiveDeployments(ctx)
+		if err != nil {
+			return err
+		}
+		referrers := Referrers(records, m.Type, m.SourceID)
+		plan.Deployments = ExpectedSeqs(referrers)
+		if !m.Preview {
+			plan.Refusals = append(plan.Refusals, CheckExpectedDeployments(referrers, m.Expected)...)
+		}
+		var pinned []*apigen.DeploymentRecord
+		for _, record := range referrers {
+			if PinsOtherVersion(&record.Deployment.Spec, m.Type, m.SourceID, src.Version) {
+				pinned = append(pinned, record)
+			}
+		}
+		if len(pinned) > 0 {
+			plan.Refusals = append(plan.Refusals, Refusal{Err: MovePinsOldVersionErr, Entities: DeploymentRefs(pinned)})
+		}
+		cloneID, err := q.NextEntityID(ctx, entityType)
+		if err != nil {
+			return err
+		}
+		plan.CloneID = cloneID
+		now := time.Now()
+		rewritten := make([]*apigen.DeploymentRecord, 0, len(referrers))
+		for _, prev := range referrers {
+			record, err := RewriteReferrer(prev, m.Type, m.SourceID, ReferenceTarget{ID: cloneID, Version: 1}, m.Author, u.Seq, now)
+			if err != nil {
+				return err
+			}
+			rewritten = append(rewritten, record)
+		}
+		if m.Validate != nil {
+			refusals, err := m.Validate(q, StagedClone{Type: entityType, ID: cloneID, SpaceID: m.DestSpace, Key: src.Key}, rewritten)
+			if err != nil {
+				return err
+			}
+			plan.Refusals = append(plan.Refusals, refusals...)
+		}
+		if m.Preview {
+			return ErrMovePreview
+		}
+		if len(plan.Refusals) > 0 {
+			return &MoveRefusedError{Refusals: plan.Refusals}
+		}
+		clone, err := src.Clone(cloneID, WriteMeta(u.Seq, now.UnixMilli(), m.Author, apigen.AuthzVerb_AUTHZ_VERB_CREATE))
+		if err != nil {
+			return err
+		}
+		plan.Clone = clone
+		ms := []pq.Mutation{pq.CloneMutation(clone, m.SourceID)}
+		for _, record := range rewritten {
+			ms = append(ms, pq.DeploymentMutation(record))
+		}
+		ms = append(ms, pq.DeleteMutation(WriteMeta(u.Seq, now.UnixMilli(), m.Author, apigen.AuthzVerb_AUTHZ_VERB_DELETE), entityType, m.SourceID))
+		return q.Apply(ctx, u, ms...)
+	})
+	if m.Preview && errors.Is(err, ErrMovePreview) {
+		return plan, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+func DestinationRefusals(ctx context.Context, q *pq.Queries, spaceID, directoryID uint64, key string) ([]Refusal, error) {
+	var out []Refusal
+	if _, err := q.GetSpace(ctx, spaceID); errors.Is(err, sql.ErrNoRows) {
+		return append(out, Refusal{Err: MoveSpaceNotFoundErr}), nil
+	} else if err != nil {
+		return nil, err
+	}
+	if directoryID != 0 {
+		dir, err := GetDirectory(ctx, q, directoryID)
+		if err != nil && !errors.Is(err, ErrDirectoryNotFound) {
+			return nil, err
+		}
+		if err != nil || dir.SpaceID != spaceID {
+			return append(out, Refusal{Err: ErrDirectoryNotFound}), nil
+		}
+	}
+	taken, err := NameTaken(ctx, q, spaceID, directoryID, key, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	if taken {
+		out = append(out, Refusal{Err: ErrAlreadyExists})
+	}
+	return out, nil
+}

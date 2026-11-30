@@ -389,3 +389,18 @@ test("the default volume path is set only through the mount list", () => {
     assert.equal(parsed, null);
     assert.deepEqual(diagnostics.map(item => item.message), ["Attribute data_mount_path is not valid in process."]);
 });
+
+test("the space of an existing deployment cannot be changed in code", () => {
+    const spaces = [{id: 1, name: "global"}, {id: 2, name: "prod"}];
+    const text = deploymentDocumentToHcl(document({mode: 1}), {...catalogs, spaces});
+    assert.match(text, /space = space\("global"\)/);
+    const constraints = {immutableName: "echo", immutableSpaceId: 1, immutableNodeId: 2, updateMode: true};
+    assert.deepEqual(parseDeploymentHcl(text, {...catalogs, spaces}, constraints).diagnostics, []);
+    const moved = text.replace('space("global")', 'space("prod")');
+    const {document: parsed, diagnostics} = parseDeploymentHcl(moved, {...catalogs, spaces}, constraints);
+    assert.equal(parsed, null);
+    assert.deepEqual(diagnostics.map(item => item.message), [
+        'Deployment space is immutable and must remain "global". To move the deployment to another space, stop it and use Move in its inspector.',
+    ]);
+    assert.notEqual(parseDeploymentHcl(moved, {...catalogs, spaces}).document, null);
+});

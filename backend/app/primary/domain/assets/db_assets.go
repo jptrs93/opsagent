@@ -11,6 +11,7 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -287,33 +288,42 @@ func MoveAssetDirectory(store *state.Service, assetID, newDirectoryID uint64) er
 	})
 }
 
-func MoveAssetSpace(store *state.Service, assetID, newSpaceID, newDirectoryID uint64, author int64, inlockValidate func(*pq.Queries) error) error {
-	ctx := context.Background()
-	spaceID := nodes.NormalizedUserSpaceID(newSpaceID)
-	dirID := newDirectoryID
-	return commitAssetWrite(store, ctx, inlockValidate, func(q *pq.Queries, now int64) (*assetWrite, error) {
-		prev, ok := latestAsset(ctx, q, assetID)
+func moveAsset(store *state.Service, move values.ValueMove, directoryID uint64) (*values.MovePlan, error) {
+	move.Type = values.AssetReference
+	move.DestSpace = nodes.NormalizedUserSpaceID(move.DestSpace)
+	return values.MoveValue(store, move, func(ctx context.Context, q *pq.Queries) (*values.ValueSource, error) {
+		prev, ok := latestAsset(ctx, q, move.SourceID)
 		if !ok {
 			return nil, ErrAssetNotFound
 		}
-		if spaceID == prev.Asset.SpaceID && dirID == prev.Asset.DirectoryID {
-			return nil, nil
+		src := &values.ValueSource{SpaceID: prev.Asset.SpaceID, Version: prev.Version.ValueVersion, Key: prev.Asset.Key}
+		refuse := func(err error) { src.Refusals = append(src.Refusals, values.Refusal{Err: err}) }
+		if _, err := q.GetSpace(ctx, move.DestSpace); errors.Is(err, sql.ErrNoRows) {
+			refuse(values.MoveSpaceNotFoundErr)
+		} else if err != nil {
+			return nil, err
 		}
-		if dirID != 0 {
-			dir, err := getAssetDirectory(ctx, q, dirID)
-			if err != nil {
+		if directoryID != 0 {
+			dir, err := getAssetDirectory(ctx, q, directoryID)
+			if err != nil && !errors.Is(err, ErrDirectoryNotFound) {
 				return nil, err
 			}
-			if dir.SpaceID != spaceID {
-				return nil, ErrDirectoryNotFound
+			if err != nil || dir.SpaceID != move.DestSpace {
+				refuse(ErrDirectoryNotFound)
 			}
 		}
-		if assetSiblingKeyTaken(ctx, q, spaceID, dirID, prev.Asset.Key, assetType, prev.Asset.ID) {
-			return nil, ErrAssetAlreadyExists
+		if assetSiblingKeyTaken(ctx, q, move.DestSpace, directoryID, prev.Asset.Key, 0, 0) {
+			refuse(ErrAssetAlreadyExists)
 		}
-		next := prev.entity()
-		next.Fs.DirectoryID, next.SpaceID = directoryRef(dirID), spaceID
-		return &assetWrite{verb: apigen.AuthzVerb_AUTHZ_VERB_UPDATE, author: author, id: prev.Asset.ID, asset: next}, nil
+		if err := requireStoredContent(ctx, q, prev.Version.Sha256, prev.Version.StorageKey); err != nil {
+			refuse(err)
+		}
+		src.Clone = func(cloneID uint64, meta pq.EventMeta) (pq.Mutation, error) {
+			clone := prev.entity()
+			clone.Fs.DirectoryID, clone.SpaceID = directoryRef(directoryID), move.DestSpace
+			return pq.AssetMutation(meta, cloneID, clone), nil
+		}
+		return src, nil
 	})
 }
 

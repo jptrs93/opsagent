@@ -12,7 +12,7 @@ func (h *Handler) PostV1DeploymentsHistory(ctx apigen.Context, req *apigen.Deplo
 	if req.DeploymentID == 0 {
 		return nil, MissingKeyErr
 	}
-	cfg := h.findConfigByID(req.DeploymentID)
+	cfg := h.readableDeployment(req.DeploymentID)
 	if cfg == nil {
 		return nil, deployments.NotFoundErr
 	}
@@ -24,7 +24,11 @@ func (h *Handler) PostV1DeploymentsHistory(ctx apigen.Context, req *apigen.Deplo
 	if err != nil {
 		return nil, err
 	}
-	statuses, err := h.Queries.ListInstanceStatusHistoryForDeployment(ctx, req.DeploymentID)
+	instances, err := h.Queries.ListLoggedInstancesForDeployment(ctx, req.DeploymentID)
+	if err != nil {
+		return nil, err
+	}
+	statuses, err := h.Queries.ListInstanceStatusHistoryForInstances(ctx, instances)
 	if err != nil {
 		return nil, err
 	}
@@ -38,14 +42,19 @@ func (h *Handler) PostV1DeploymentsHistory(ctx apigen.Context, req *apigen.Deplo
 	}
 
 	sort.SliceStable(entries, func(i, j int) bool {
-		ti, tj := entryTime(&entries[i]), entryTime(&entries[j])
-		if ti.Equal(tj) {
-			return entries[i].Value.Deployment != nil && entries[j].Value.Deployment == nil
-		}
-		return ti.After(tj)
+		return entrySortTime(&entries[i]).After(entrySortTime(&entries[j]))
 	})
 
-	return &apigen.DeploymentHistory{Entries: entries}, nil
+	return &apigen.DeploymentHistory{Entries: entries, Instances: instances}, nil
+}
+
+// A deployment record carries its time in milliseconds and a status in
+// nanoseconds, so a record sorts as the newest entry of its millisecond.
+func entrySortTime(e *apigen.DeploymentHistoryEntry) time.Time {
+	if e.Value.Deployment != nil {
+		return entryTime(e).Add(time.Millisecond - time.Nanosecond)
+	}
+	return entryTime(e)
 }
 
 func entryTime(e *apigen.DeploymentHistoryEntry) time.Time {

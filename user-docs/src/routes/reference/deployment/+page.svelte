@@ -64,7 +64,7 @@ ipv6() -> ListenAddress
   <thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
     <tr><td class="mono">name</td><td>string</td><td>required</td><td>Unique among deployments on the same node in the same space. Underscores become dashes in DNS names. Immutable after creation.</td></tr>
-    <tr><td class="mono">space</td><td><code class="inl">space("name")</code></td><td>required</td><td>The space the deployment belongs to. Changing it is a space move: a rollover into the new space that requires create permission there and any host permissions in both spaces.</td></tr>
+    <tr><td class="mono">space</td><td><code class="inl">space("name")</code></td><td>required</td><td>The space the deployment belongs to. Immutable after creation: an update that names another space is refused. See <a href="#space-move">move to another space</a>.</td></tr>
   </tbody>
 </table>
 </section>
@@ -128,7 +128,7 @@ ipv6() -> ListenAddress
     <tr><td class="mono">secret("space", "folder/name"[, version])</td><td>The secret's content.</td><td>The space must be the deployment's own or the global space. Without a version the latest at save time is pinned.</td></tr>
     <tr><td class="mono">plain_value("space", "folder/name"[, version])</td><td>The plain value's content.</td><td>Same locality and pinning rules as secrets.</td></tr>
     <tr><td class="mono">asset("space", "folder/key"[, version])</td><td>The path of the asset inside the container.</td><td>The asset is mounted read-only under <code class="inl">/opendeploy-env-assets</code> and the variable holds its path.</td></tr>
-    <tr><td class="mono">address("space", "deployment")</td><td>The target's inbound IPv6 address.</td><td>The target must be in virtual mode and in the deployment's own or the global space, and cannot be the deployment itself. The reference is recorded as a dependency: the target cannot be deleted, moved to another space, or switched to host mode while it exists.</td></tr>
+    <tr><td class="mono">address("space", "deployment")</td><td>The target's inbound IPv6 address.</td><td>The target must be in virtual mode and in the deployment's own or the global space, and cannot be the deployment itself. The reference is recorded as a dependency: the target cannot be deleted or switched to host mode while it exists. A <a href="#space-move">move</a> of the target rewrites the reference to the new deployment.</td></tr>
   </tbody>
 </table>
 
@@ -144,9 +144,9 @@ ipv6() -> ListenAddress
 <table>
   <thead><tr><th>Source</th><th>Mounts</th><th>Options</th><th>Notes</th></tr></thead>
   <tbody>
-    <tr><td class="mono">default_volume()</td><td>The deployment's persistent volume, created on the node the first time it runs.</td><td>none</td><td>At most one, and the only place the volume's path is set. Omitting it disables the volume. The conventional path is <code class="inl">/data</code>. Writable.</td></tr>
+    <tr><td class="mono">default_volume()</td><td>The deployment's persistent volume, created on the node the first time it runs.</td><td>none</td><td>At most one, and the only place the volume's path is set. Omitting it disables the volume. The conventional path is <code class="inl">/data</code>. Writable. The volume is deleted with the deployment, and a <a href="#space-move">move</a> keeps it.</td></tr>
     <tr><td class="mono">asset("space", "folder/key"[, version])</td><td>One versioned file.</td><td><code class="inl">executable = true</code></td><td>Read-only, or read-and-execute with the option. Same locality and pinning rules as asset env vars.</td></tr>
-    <tr><td class="mono">deployment("space", "deployment")</td><td>Another deployment's default volume.</td><td><code class="inl">read_only = true</code></td><td>The other deployment must run on the same node and have its default volume enabled. Writable unless the option is set.</td></tr>
+    <tr><td class="mono">deployment("space", "deployment")</td><td>Another deployment's default volume.</td><td><code class="inl">read_only = true</code></td><td>The other deployment must run on the same node and have its default volume enabled. Writable unless the option is set. A <a href="#space-move">move</a> of the other deployment rewrites the mount to the new deployment.</td></tr>
     <tr><td class="mono">host_path("/host/path")</td><td>A directory or file on the node.</td><td><code class="inl">read_only = true</code></td><td>Requires the <code class="inl">use_host_mounts</code> permission to create or update the deployment. Protected system directories, their parents, and their children are rejected. Writable unless the option is set.</td></tr>
     <tr><td class="mono">issued_tls([options])</td><td>A directory holding a certificate issued by the cluster's internal CA for this deployment.</td><td>inside the call: <code class="inl">extra_names = [...]</code>, <code class="inl">ca_only = true</code></td><td>At most one. Writes <code class="inl">ca.crt</code>, <code class="inl">public.crt</code>, and <code class="inl">private.key</code>, or only <code class="inl">ca.crt</code> with <code class="inl">ca_only</code>. Up to 16 extra names within the deployment's own identity. Renewed in place.</td></tr>
   </tbody>
@@ -284,6 +284,49 @@ ipv6() -> ListenAddress
     <tr><td class="mono">dedicated_nodes.nodes</td><td>list of <code class="inl">node("name")</code></td><td>required</td><td>The node the deployment runs on. Exactly one entry today. Immutable after creation: moving a deployment is a new deployment. The node must allow the deployment's space and must not be draining.</td></tr>
   </tbody>
 </table>
+</section>
+
+<!-- ============================================================ -->
+<section id="space-move" class="page">
+<h2>Move to another space</h2>
+
+<p>A deployment keeps one space for life. Its inbound address, DNS name, and issued TLS identity are derived from the space, so no update changes it. A move to another space is one write that does three things.</p>
+
+<ol>
+  <li>It creates a new deployment in the destination space, with a new id and the current definition.</li>
+  <li>It rewrites every reference to the old deployment so that it names the new one.</li>
+  <li>It deletes the old deployment.</li>
+</ol>
+
+<p>The move is refused as a whole when any part is refused, and a refused move changes nothing.</p>
+
+<table>
+  <thead><tr><th>Part</th><th>What happens</th></tr></thead>
+  <tbody>
+    <tr><td class="nw">Definition</td><td>Carried. The new deployment has the current name, node, and spec. It starts at version 1 and is stopped.</td></tr>
+    <tr><td class="nw">Volume</td><td>Carried. The node keeps the directory and the new deployment mounts it. <code class="inl">volume_id</code> names the volume on the new deployment. It is absent on a deployment that was never moved, and no create or update can set it.</td></tr>
+    <tr><td class="nw">Id, address, DNS name</td><td>Not carried. They are those of the new id and the new space. The old id is never used again.</td></tr>
+    <tr><td class="nw">Issued TLS certificate</td><td>Not carried. The new deployment is issued a certificate for its own identity.</td></tr>
+    <tr><td class="nw">Versions and history</td><td>Not carried. They stay with the old deployment, which is a deleted deployment in the old space.</td></tr>
+    <tr><td class="nw">Logs and metrics</td><td>Not carried. They stay under the old id. Open the old deployment from <strong>Deleted deployments</strong> on the Deployments page to read them.</td></tr>
+    <tr><td class="nw">Grants</td><td>Not carried. A grant that names the old deployment by id does not apply to the new one.</td></tr>
+  </tbody>
+</table>
+
+<p>Three kinds of reference are rewritten: an <code class="inl">address()</code> environment variable of another deployment, a <code class="inl">deployment()</code> mount of another deployment, and a deployment peer of a <a href="{base}/reference/network-policy/">network policy</a>. A rewritten deployment gets a new version, so a running one restarts through its upgrade strategy.</p>
+
+<p>A move requires all of the following.</p>
+
+<ul>
+  <li>The deployment is stopped, and each of its instances has reported that it stopped.</li>
+  <li>The deployment is not a system deployment, and neither space is the system space.</li>
+  <li>The new deployment would be accepted as a create in the destination. Its name is free on its node in that space. The node may run the space. Its own references name values, assets, and deployments in the destination or the global space. The space may publish its ingress hostnames.</li>
+  <li>Every deployment that references it is in the destination space, or the destination is the global space.</li>
+  <li>Every rewritten deployment and network policy is still valid. A policy whose two sides would end up in the same space refuses the move.</li>
+  <li>The user may delete the deployment, create a deployment in the destination with the host permissions its spec needs, and update every deployment and network policy that is rewritten.</li>
+</ul>
+
+<p>In the Web UI, select the deployment on the Deployments page and click <strong>Move</strong> in the details pane. The dialog asks for the destination space. It then lists what the move does, the deployments and network policies it rewrites, the grants that are not carried, and every reason the move would be refused. <strong>Move</strong> stays disabled while there is a reason.</p>
 </section>
 
 <!-- ============================================================ -->

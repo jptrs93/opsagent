@@ -10,7 +10,7 @@ type Asset@6 root {
             }
         }
     }
-    space_id@3: Space.id
+    space_id@3: Space.id [mutable = false]
     size_bytes@4: u64
     sha256@5: [32]u8
     storage_key@6: string [min_length = 1]

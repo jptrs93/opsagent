@@ -10,14 +10,14 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-const instanceColumns = `e.id, e.deployment_id, e.deployment_version, e.node_id, e.instance_ordinal, e.space_id, e.state, e.created_time, e.seq, e.event_time, e.author`
+const instanceColumns = `e.id, e.deployment_id, e.deployment_version, e.node_id, e.instance_ordinal, e.state, e.created_time, e.seq, e.event_time, e.author`
 
 const latestInstanceStatusJoin = ` LEFT JOIN scheduled_instance_status s ON s.scheduled_instance_id = e.id`
 
 func scanInstanceEventInto(event *InstanceEvent, extra []any, row scanner) error {
 	var state int64
 	dest := []any{&event.InstanceID, &event.Value.Deployment.DeploymentID, &event.Value.Deployment.Version,
-		&event.Value.NodeID, &event.Value.InstanceOrdinal, &event.Value.SpaceID, &state, &event.CreatedTime, &event.Seq, &event.EventTime, &event.Author}
+		&event.Value.NodeID, &event.Value.InstanceOrdinal, &state, &event.CreatedTime, &event.Seq, &event.EventTime, &event.Author}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return err
 	}
@@ -173,7 +173,7 @@ func (q *Queries) PrunedInstanceState(ctx context.Context, u *apigen.CoreWriteUp
 	}
 	cfg, err := q.GetDeploymentVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version)
 	if errors.Is(err, sql.ErrNoRows) {
-		cfg, err = q.deploymentVersionFromLog(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version)
+		cfg, err = q.GetLoggedDeploymentVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version)
 	}
 	if err != nil {
 		return nil, err
@@ -194,6 +194,59 @@ func (q *Queries) PrunedInstanceState(ctx context.Context, u *apigen.CoreWriteUp
 		state.Status = apigen.Some(*status)
 	}
 	return state, nil
+}
+
+func (q *Queries) GetLoggedInstance(ctx context.Context, id uint64) (*apigen.Instance, error) {
+	var payload []byte
+	if err := q.db.QueryRowContext(ctx, `SELECT payload FROM write_event_mutations WHERE entity_type = ? AND entity_id = ? AND op != ? ORDER BY seq DESC, idx DESC LIMIT 1`,
+		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE), id, int64(apigen.AuthzVerb_AUTHZ_VERB_DELETE)).Scan(&payload); err != nil {
+		return nil, err
+	}
+	entity, err := apigen.DecodeCoreEntity(payload)
+	if err != nil || entity.Value.Instance == nil {
+		return nil, fmt.Errorf("instance %d: %v", id, err)
+	}
+	inst := entity.Value.Instance
+	inst.ID = id
+	return inst, nil
+}
+
+func (q *Queries) ListLoggedInstancesForDeployment(ctx context.Context, deploymentID uint64) ([]apigen.Instance, error) {
+	rows, err := q.db.QueryContext(ctx, `SELECT entity_id, payload FROM write_event_mutations WHERE entity_type = ? AND op = ? ORDER BY entity_id`,
+		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE), int64(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
+	if err != nil {
+		return nil, err
+	}
+	var ids []uint64
+	for rows.Next() {
+		var id uint64
+		var payload []byte
+		if err := rows.Scan(&id, &payload); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		entity, err := apigen.DecodeCoreEntity(payload)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if inst := entity.Value.Instance; inst != nil && inst.Deployment.DeploymentID == deploymentID {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]apigen.Instance, 0, len(ids))
+	for _, id := range ids {
+		inst, err := q.GetLoggedInstance(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *inst)
+	}
+	return out, nil
 }
 
 func (q *Queries) ListLiveInstanceStates(ctx context.Context) ([]apigen.InstanceState, error) {
@@ -222,13 +275,13 @@ func (q *Queries) reduceInstance(ctx context.Context, env rowEnvelope, meta *api
 	if inst == nil {
 		return fmt.Errorf("payload has no instance")
 	}
-	return q.upsert(ctx, meta, `INSERT INTO scheduled_instances (id, deployment_id, deployment_version, node_id, instance_ordinal, space_id, state, created_time, seq, event_time, author)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.upsert(ctx, meta, `INSERT INTO scheduled_instances (id, deployment_id, deployment_version, node_id, instance_ordinal, state, created_time, seq, event_time, author)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET deployment_id = excluded.deployment_id, deployment_version = excluded.deployment_version,
-  node_id = excluded.node_id, instance_ordinal = excluded.instance_ordinal, space_id = excluded.space_id, state = excluded.state,
+  node_id = excluded.node_id, instance_ordinal = excluded.instance_ordinal, state = excluded.state,
   seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
 RETURNING created_time`,
-		id, inst.Deployment.DeploymentID, inst.Deployment.Version, inst.NodeID, int64(inst.InstanceOrdinal), inst.SpaceID, int64(inst.State),
+		id, inst.Deployment.DeploymentID, inst.Deployment.Version, inst.NodeID, int64(inst.InstanceOrdinal), int64(inst.State),
 		env.EventTime, env.Seq, env.EventTime, env.Author)
 }
 

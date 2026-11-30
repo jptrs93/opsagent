@@ -150,7 +150,8 @@ Run-log reads go through `lib/log/logreader`. It identifies all candidate `.logb
 Container runner behavior:
 
 - Environment variables are `EnvVar` entries whose `value` is a union: `literal{value}`, `secret{secret: SecretRef}`, `plain_value{plain_value: PlainValueRef}`, `asset{key, asset: AssetRef}` (each ref the stable entity id and value version; `key` is the asset key copied at write time for display), or `address{deployment_id, space_id}`. An asset env ref resolves to the read-only implicit mount path `/opendeploy-env-assets/<asset_id>_<version>`. An address ref, at spawn, derives the target's stable inbound virtual IPv6 address `I` from the local cluster ULA prefix without fetching target deployment state. Address refs never expose `O`. Targets must be virtual-networked on the same node; target deletion, removal of virtual networking, and space moves are rejected while references exist.
-- Default data volume is created under `{dataDir}-volumes/{deploymentID}/default` and mounted at `/data`, unless `runtime.default_volume.disabled` is set or `runtime.default_volume.container_path` overrides the destination. Before each start the directory is given to the uid and gid the container runs as; the owner change is not recursive, so files written under an earlier `user` keep their owner. The directory is removed when the deployment is deleted; see [Volume removal](#volume-removal).
+- Default data volume is created under `{dataDir}-volumes/{volumeID}/default` and mounted at `/data`, unless `runtime.default_volume.disabled` is set or `runtime.default_volume.container_path` overrides the destination. `{volumeID}` is the resolved volume of the deployment's config, `Deployment.ResolvedVolumeID()`; see [The volume id](#the-volume-id). Before each start the directory is given to the uid and gid the container runs as; the owner change is not recursive, so files written under an earlier `user` keep their owner. The directory is removed when no deployment holds the volume; see [Volume removal](#volume-removal).
+- A cross-deployment mount names its source by deployment id and binds `{dataDir}-volumes/{volumeID}/default` of the source's volume. The node resolves the source through `runner.VolumeSweeper.VolumeOf`; see [The volume id](#the-volume-id). The source directory is not created by the mounting deployment. A source directory that does not exist fails the start.
 - A container that cannot be created or started publishes `CRASHED` with the reason `START_FAILED` and is retried with the backoff. This covers a `user` name the image does not have, a mount source that cannot be prepared, and a task that containerd refuses to create. A missing image is not given the reason: it has its own handling and is not retried.
 - Additional host mounts and OpenDeploy-managed asset mounts are translated to containerd bind mounts.
 - `dev_shm_size_kb` (optional, at least 1) resizes the container's default `/dev/shm` tmpfs from containerd's default 64 MiB using a KiB value.
@@ -165,29 +166,65 @@ Container runner behavior:
 - Stop sends SIGTERM, waits up to 3 seconds, sends SIGKILL if needed, then deletes the task/container/snapshot.
 - A lost exit stream is not an exit. containerd is restarted by package upgrades (needrestart after a libc update) and by bundled-binary upgrades, and its unit uses `KillMode=process` so shims and containers survive; only the gRPC wait stream breaks. When the stream yields an error the runner polls the task's status every second for up to a minute: still running means it re-issues the wait on the same handle and the container is never touched; stopped means the exit code is read from the retained task status; not found, or no answer within the window, is treated as an exit with unknown code and takes the normal crash path.
 
+## The volume id
+
+A volume directory is named by a volume id: `{dataDir}-volumes/{volumeID}`.
+
+- `Deployment.volume_id` is optional and fixed. It is at the root of `Deployment`, outside the spec.
+- A deployment with no `volume_id` holds the volume named by its own id. Every deployment made by a create is in this state.
+- A deployment with a `volume_id` holds the volume named by that number. It is the id of the deployment that first held the volume.
+- `Deployment.ResolvedVolumeID()` (`apigen/model_ext.go`) returns the volume in both cases. Every reader uses it. The generated field `VolumeID` is read only where the stored value itself is the subject.
+
+The primary keeps three rules (`domain/deployments`):
+
+| Rule | Where | Error |
+|---|---|---|
+| A create that carries a `volume_id` is refused | `Service.Create`, before the commit | `deployment_volume_id_not_allowed` (400) |
+| An update keeps the stored `volume_id` | `inLockValidateDeploymentUpdate` refuses a record whose `volume_id` differs from the stored one. `pq.BuildDeploymentUpdateRecord` copies the stored value into every new version, for every writer | `deployment_volume_id_fixed` (400) |
+| No two live deployments resolve to one volume | `validateVolumeHolder`, under the write lock, for a create after its id is allocated and before `q.Apply`. An update cannot change the volume and is not checked | `deployment_volume_held` (409) |
+
+No API request sets a `volume_id`. One writer does: a move to another space (`deployments.Service.Move`, see [Space moves](api.md#space-moves)) creates the clone with `volume_id` set to the volume the source resolves to, so a second move copies the first holder's id. The move deletes the holder and creates the next one in one commit, and it passes `validateVolumeHolder` a live state without the deleted deployment. In that commit the `live` leaf of the node changes from the pair of the source and the volume to the pair of the clone and the same volume, in one frame, so the node never sees the volume without a holder and the sweep keeps the directory. The move requires a stopped source with no instance that has not reported `STOPPED`, so two deployments never run on one volume.
+
+A node learns the volume of a deployment from two places:
+
+- The pinned config of an instance on the node carries `volume_id`. The runner builds the default volume path of its own deployment from it.
+- The `live` leaf of the node's branch of the projection tree pairs every live deployment of the node with its volume. A node holds no config of a deployment with no instance, so the leaf is the only source for a stopped one.
+
+`runner.VolumeSweeper.VolumeOf` resolves a deployment id to a volume for a cross-deployment mount, in this order:
+
+1. The pair of the live list.
+2. The pinned config of an instance of that deployment on the node.
+3. The deployment's own id.
+
+The third case is what a node assumes before it has a list. It is right for every deployment with no `volume_id`. For a source with one, the directory named by its own id does not exist, and the start fails with `START_FAILED` and is retried. The runner resolves the source again at every start, so the retry that follows the list mounts the right directory.
+
+`runner.DefaultVolumes` is the sweeper of the process. The primary and the secondary set it before the operator starts.
+
 ## Volume removal
 
-A node removes `{dataDir}-volumes/{deploymentID}` once the deployment is deleted. Stopping a deployment keeps its volumes: a stopped deployment restarts on the data it left.
+A node removes `{dataDir}-volumes/{volumeID}` once no deployment holds the volume. For a deployment with no `volume_id` that is its delete. Stopping a deployment keeps its volumes: a stopped deployment restarts on the data it left.
 
-The node cannot tell a stopped deployment from a deleted one by its instances, because both have none. The node projection therefore carries the node's live deployments, the `live` leaf of its branch of the projection tree: every deployment placed on the node that is not deleted, running or stopped. A node holds the leaf from every snapshot and receives it again when a deployment placed on the node is created or deleted. A secondary reads it from the tree. The primary's own node follows the same frames through `Publisher.WatchNode`, which runs inside the publisher lock.
+The node cannot tell a stopped deployment from a deleted one by its instances, because both have none. The node projection therefore carries the node's live deployments, the `live` leaf of its branch of the projection tree: every deployment placed on the node that is not deleted, running or stopped, with the volume it holds (`LiveDeployment {deployment_id, volume_id}`, the resolved value). A node holds the leaf from every snapshot and receives it again when a deployment placed on the node is created or deleted. A secondary reads it from the tree. The primary's own node follows the same frames through `Publisher.WatchNode`, which runs inside the publisher lock.
 
-`runner.VolumeSweeper` (`runner/volume_sweep.go`) runs on every node. A sweep runs when the list changes, when a projection changes the node's instances, and every 5 minutes. It lists the volume root, and for each directory whose name is a deployment id:
+`runner.VolumeSweeper` (`runner/volume_sweep.go`) runs on every node. A sweep runs when the list changes, when a projection changes the node's instances, and every 5 minutes. It lists the volume root, and for each directory whose name is a volume id:
 
-1. It keeps the directory when the id is in the list.
-2. It keeps the directory when the node still holds an instance of that deployment. The directory goes on a later sweep, after the instance is finalized.
-3. Otherwise it renames the directory to `{deploymentID}.deleting` and removes it. A sweep also removes any `.deleting` directory an earlier sweep left behind.
+1. It keeps the directory when a deployment in the list holds the volume.
+2. It keeps the directory when the node still holds an instance whose pinned config resolves to the volume. The directory goes on a later sweep, after the instance is finalized.
+3. Otherwise it renames the directory to `{volumeID}.deleting` and removes it. A sweep also removes any `.deleting` directory an earlier sweep left behind.
 
-Entries that are not directories, and names that are not a canonical deployment id, are left alone. Removal does not follow symlinks inside a volume.
+Entries that are not directories, and names that are not a canonical id, are left alone. Removal does not follow symlinks inside a volume.
+
+A commit that deletes a deployment and creates another with the same volume changes the list once. The list the node receives pairs the volume with the new deployment, and no list is without it.
 
 Three rules keep the sweep from removing a live volume:
 
 - **No list, no sweep.** The list is held in memory only. A node that starts while the primary is unreachable runs from cached assignments and removes nothing until a session delivers a list. A primary that predates the list never sends one, so its nodes remove nothing.
 - **Absent is not empty.** An update omits an unchanged list. A list that is present and empty means the node has no live deployment.
-- **The list arrives before the instances.** A deployment is in the list from the commit that creates it, so no later than the projection that carries its first instance. The secondary records the list before it applies the rows of the same frame, and keeps it when the frame is refused. The sweep reads the directory listing before the list, so a directory it finds belongs to a deployment the list has already named, unless that deployment is deleted.
+- **The list arrives before the instances.** A deployment is in the list from the commit that creates it, so no later than the projection that carries its first instance. The secondary records the list before it applies the rows of the same frame, and keeps it when the frame is refused. The sweep reads the directory listing before the list, so a directory it finds is of a volume the list has already named, unless no deployment holds the volume any more. The runner depends on the same order: the list names the volume of a mount source before the runner prepares the container that mounts it.
 
 The delete is refused while another deployment mounts the volume through `crossDeploymentMounts`, so a sweep never removes a volume a live deployment mounts.
 
-A primary restored from a backup taken before a deployment was created does not know that deployment, and its node removes the volume. Deployment ids are never reused, so a volume directory never passes to another deployment.
+A primary restored from a backup taken before a deployment was created does not know that deployment, and its node removes the volume. Deployment ids are never reused, and a volume id is a deployment id, so a volume directory passes to another deployment only through a `volume_id` that names it.
 
 ## Networking
 

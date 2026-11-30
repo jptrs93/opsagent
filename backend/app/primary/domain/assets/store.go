@@ -20,6 +20,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
@@ -296,6 +297,17 @@ func (s *Store) OpenAsset(ctx context.Context, ref apigen.ValueRef) (sizeBytes i
 
 func (s *Store) DeleteAssetLocked(ctx context.Context, assetID uint64, inlockValidate func(*pq.Queries) error) error {
 	return DeleteAsset(s.DB, assetID, inlockValidate)
+}
+
+// MoveAsset moves an asset to directoryID (0 = the root) of another space.
+// The clone names the storage key of the source's current version and no
+// content is copied. The asset operation lock is held across the commit, so
+// the sweep of unreferenced content sees the state before the move or after
+// it, and a row names the key in both.
+func (s *Store) MoveAsset(move values.ValueMove, directoryID uint64) (*values.MovePlan, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return moveAsset(s.DB, move, directoryID)
 }
 
 func (s *Store) RenameAsset(ctx context.Context, assetID uint64, newKey string) (*pq.AssetEvent, error) {

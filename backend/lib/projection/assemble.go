@@ -214,8 +214,8 @@ func Live(t *Tree, nodeID uint64) (apigen.NodeDeployments, error) {
 	if err != nil {
 		return apigen.NodeDeployments{}, err
 	}
-	if live.LiveIds == nil {
-		live.LiveIds = []uint64{}
+	if live.Live == nil {
+		live.Live = []apigen.LiveDeployment{}
 	}
 	return *live, nil
 }

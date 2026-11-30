@@ -254,7 +254,26 @@ type shadow struct {
 	instances   map[uint64]apigen.NodeInstance
 	netMap      *apigen.ClusterNetMap
 	acme        *apigen.AcmeState
-	deployments []uint64
+	deployments [][2]uint64
+}
+
+func livePairs(live *apigen.NodeDeployments) [][2]uint64 {
+	if live == nil {
+		return nil
+	}
+	pairs := make([][2]uint64, 0, len(live.Live))
+	for _, pair := range live.Live {
+		pairs = append(pairs, [2]uint64{pair.DeploymentID, pair.VolumeID})
+	}
+	return pairs
+}
+
+func ownVolumes(ids ...uint64) [][2]uint64 {
+	pairs := make([][2]uint64, 0, len(ids))
+	for _, id := range ids {
+		pairs = append(pairs, [2]uint64{id, id})
+	}
+	return pairs
 }
 
 func (s *shadow) fold(derived *projection.Derived, update *apigen.NodeProjection) {
@@ -272,7 +291,7 @@ func (s *shadow) fold(derived *projection.Derived, update *apigen.NodeProjection
 		s.netMap = derived.Map
 	}
 	if derived.Live != nil {
-		s.deployments = derived.Live.LiveIds
+		s.deployments = livePairs(derived.Live)
 	}
 	if update.Acme.Present {
 		a := update.Acme.Value
@@ -299,7 +318,7 @@ func (s *shadow) assertEquals(t *testing.T, snapshot apigen.NodeProjection, node
 	if s.netMap.NodeChangedSeq > derived.Map.NodeChangedSeq {
 		t.Fatalf("node %d: folded map stamped %d, past the snapshot at %d", nodeID, s.netMap.NodeChangedSeq, derived.Map.NodeChangedSeq)
 	}
-	if derived.Live == nil || !slices.Equal(s.deployments, derived.Live.LiveIds) {
+	if derived.Live == nil || !slices.Equal(s.deployments, livePairs(derived.Live)) {
 		t.Fatalf("node %d: folded live deployments %v, snapshot %+v", nodeID, s.deployments, derived.Live)
 	}
 	held := s.follower.Held()
@@ -476,11 +495,6 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 				id := deployments[rng.Intn(len(deployments))]
 				statetest.RenameDeployment(c.store, ctx, id, fmt.Sprintf("renamed%d", step))
 			})
-		case choice == 4:
-			run("move space", func() {
-				id := deployments[rng.Intn(len(deployments))]
-				statetest.MoveDeploymentSpace(c.store, ctx, id, spaces[rng.Intn(len(spaces))])
-			})
 		case choice == 5 && len(deployments) > 1:
 			run("delete deployment", func() {
 				index := rng.Intn(len(deployments))
@@ -627,7 +641,7 @@ func TestPublisherSnapshotThenUpdatesAreContiguous(t *testing.T) {
 	}
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "api", node.ID, virtualSpec(""))
 	created, derived := f.next(t, "deployment create")
-	if created == nil || len(derived.Instances) != 0 || derived.Map != nil || created.Acme.Present || derived.Live == nil || !slices.Equal(derived.Live.LiveIds, []uint64{record.Deployment.ID}) {
+	if created == nil || len(derived.Instances) != 0 || derived.Map != nil || created.Acme.Present || derived.Live == nil || !slices.Equal(livePairs(derived.Live), ownVolumes(record.Deployment.ID)) {
 		t.Fatalf("a deployment without placements changed more than the node's live deployments: %+v", derived)
 	}
 	statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
@@ -807,10 +821,10 @@ func TestPublisherListsLiveDeploymentsByNode(t *testing.T) {
 	}
 	defer p.Close()
 
-	var watched [][]uint64
+	var watched [][][2]uint64
 	if err := p.WatchNode(node.ID, func(update *projection.Derived) {
 		if update.Live != nil {
-			watched = append(watched, update.Live.LiveIds)
+			watched = append(watched, livePairs(update.Live))
 		}
 	}); err != nil {
 		t.Fatal(err)
@@ -819,11 +833,11 @@ func TestPublisherListsLiveDeploymentsByNode(t *testing.T) {
 	defer unsubscribe()
 	otherNode, _, _, unsubscribeOther := follow(t, p, other.ID)
 	defer unsubscribeOther()
-	want := []uint64{running.Deployment.ID, stopped.Deployment.ID}
-	if snapshot.Live == nil || !slices.Equal(snapshot.Live.LiveIds, want) {
+	want := ownVolumes(running.Deployment.ID, stopped.Deployment.ID)
+	if snapshot.Live == nil || !slices.Equal(livePairs(snapshot.Live), want) {
 		t.Fatalf("snapshot live deployments = %+v, want %v", snapshot.Live, want)
 	}
-	if got := mustDerived(t, p, other.ID).Live.LiveIds; !slices.Equal(got, []uint64{elsewhere.Deployment.ID}) {
+	if got := livePairs(mustDerived(t, p, other.ID).Live); !slices.Equal(got, ownVolumes(elsewhere.Deployment.ID)) {
 		t.Fatalf("other node live deployments = %v, want [%d]", got, elsewhere.Deployment.ID)
 	}
 
@@ -835,7 +849,7 @@ func TestPublisherListsLiveDeploymentsByNode(t *testing.T) {
 
 	statetest.DeleteDeployment(c.store, ctx, stopped.Deployment.ID)
 	_, deleted := own.next(t, "deployment delete")
-	if deleted == nil || deleted.Live == nil || !slices.Equal(deleted.Live.LiveIds, []uint64{running.Deployment.ID}) {
+	if deleted == nil || deleted.Live == nil || !slices.Equal(livePairs(deleted.Live), ownVolumes(running.Deployment.ID)) {
 		t.Fatalf("update after the delete = %+v, want live deployments [%d]", deleted, running.Deployment.ID)
 	}
 	if update, derived := otherNode.next(t, "deployment delete"); update != nil {
@@ -844,13 +858,75 @@ func TestPublisherListsLiveDeploymentsByNode(t *testing.T) {
 
 	statetest.DeleteDeployment(c.store, ctx, elsewhere.Deployment.ID)
 	_, emptied := otherNode.next(t, "last deployment delete")
-	if emptied == nil || emptied.Live == nil || emptied.Live.LiveIds == nil || len(emptied.Live.LiveIds) != 0 {
+	if emptied == nil || emptied.Live == nil || emptied.Live.Live == nil || len(emptied.Live.Live) != 0 {
 		t.Fatalf("update after the node's last deployment was deleted = %+v, want a present empty list", emptied)
 	}
 
-	wantWatched := [][]uint64{want, {running.Deployment.ID}}
+	wantWatched := [][][2]uint64{want, ownVolumes(running.Deployment.ID)}
 	if len(watched) != len(wantWatched) || !slices.Equal(watched[0], wantWatched[0]) || !slices.Equal(watched[1], wantWatched[1]) {
 		t.Fatalf("watcher saw live deployments %v, want %v", watched, wantWatched)
+	}
+}
+
+func TestLiveDeploymentsCarryTheResolvedVolume(t *testing.T) {
+	c := newTestCluster(t, filepath.Join(t.TempDir(), "primary.db"))
+	node := c.nodes[0]
+	ctx := apigen.Context{}
+	plain := statetest.MustCreateStoppedDeploymentForNode(c.store, ctx, nodes.DefaultSpaceID, "plain", node.ID, virtualSpec(""))
+	const volume uint64 = 900
+	moved := statetest.MustCreateStoppedDeploymentHoldingVolume(c.store, ctx, nodes.DefaultSpaceID, "moved", node.ID, volume, virtualSpec(""))
+	p, err := New(c.store, acmestate.NewHolder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	own, _, snapshot, unsubscribe := follow(t, p, node.ID)
+	defer unsubscribe()
+	want := [][2]uint64{{plain.Deployment.ID, plain.Deployment.ID}, {moved.Deployment.ID, volume}}
+	if !slices.Equal(livePairs(snapshot.Live), want) {
+		t.Fatalf("snapshot live deployments = %v, want %v", livePairs(snapshot.Live), want)
+	}
+
+	statetest.RenameDeployment(c.store, ctx, moved.Deployment.ID, "renamed")
+	if _, derived := own.next(t, "rename"); derived != nil && derived.Live != nil {
+		t.Fatalf("an update to a deployment with a volume id resent the live deployments: %+v", derived.Live)
+	}
+
+	var clone *apigen.DeploymentRecord
+	if err := c.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		source, err := q.GetLatestDeployment(ctx, moved.Deployment.ID)
+		if err != nil {
+			return err
+		}
+		deleted, err := q.DeploymentDeleteRecord(ctx, source.Deployment.ID, u.Seq, time.Now())
+		if err != nil {
+			return err
+		}
+		id, err := q.NextDeploymentID(ctx)
+		if err != nil {
+			return err
+		}
+		def := source.Deployment
+		def.Name = "clone"
+		def.VolumeID = apigen.Some(source.Deployment.ResolvedVolumeID())
+		clone = pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), &def)
+		return q.Apply(ctx, u, pq.DeploymentMutation(clone), pq.DeploymentMutation(deleted))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, handed := own.next(t, "clone and delete in one commit")
+	want = [][2]uint64{{plain.Deployment.ID, plain.Deployment.ID}, {clone.Deployment.ID, volume}}
+	if handed == nil || !slices.Equal(livePairs(handed.Live), want) {
+		t.Fatalf("live deployments after the volume passed to the clone = %+v, want %v in one frame", handed, want)
+	}
+	if err := c.store.CheckProjection(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	statetest.DeleteDeployment(c.store, ctx, clone.Deployment.ID)
+	_, gone := own.next(t, "clone delete")
+	if gone == nil || !slices.Equal(livePairs(gone.Live), ownVolumes(plain.Deployment.ID)) {
+		t.Fatalf("live deployments after the clone's delete = %+v, want [%d]", gone, plain.Deployment.ID)
 	}
 }
 

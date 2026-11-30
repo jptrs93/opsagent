@@ -145,7 +145,7 @@ func TestDefaultVolumeDest(t *testing.T) {
 func TestContainerMountsUsesExecutableAssetCachePath(t *testing.T) {
 	dep := containerDeployment(7, 1, apigen.ContainerRuntime{DefaultVolume: apigen.DefaultVolumeMount{Disabled: true}, AssetMounts: []apigen.AssetMount{{Asset: apigen.AssetRef{AssetID: 8, Version: 1}, ContainerPath: "/etc/app.conf", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY}, {Asset: apigen.AssetRef{AssetID: 9, Version: 2}, ContainerPath: "/docker-entrypoint-initdb.d/init.sh", Permission: apigen.FilePermission_FILE_PERMISSION_READ_EXECUTE}}})
 
-	mounts, dataHost := containerMounts(dep)
+	mounts, dataHost, _ := containerMounts(dep)
 	if dataHost != "" {
 		t.Fatalf("dataHost = %q, want empty", dataHost)
 	}
@@ -187,7 +187,7 @@ func TestContainerMountsTranslatesMountsAndPermissions(t *testing.T) {
 
 	dep := containerDeployment(7, 1, apigen.ContainerRuntime{DefaultVolume: apigen.DefaultVolumeMount{ContainerPath: "/state"}, CrossDeploymentMounts: []apigen.CrossDeploymentMount{{DeploymentID: 12, ContainerPath: "/shared-ro", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY}, {DeploymentID: 13, ContainerPath: "/shared-rw", Permission: apigen.FilePermission_FILE_PERMISSION_READ_WRITE}}, Mounts: []apigen.HostMount{{HostPath: "/host/config", ContainerPath: "/config", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY}}})
 
-	mounts, dataHost := containerMounts(dep)
+	mounts, dataHost, _ := containerMounts(dep)
 	if dataHost != "/var/lib/opendeploy-volumes/7/default" {
 		t.Fatalf("dataHost = %q", dataHost)
 	}
@@ -199,6 +199,65 @@ func TestContainerMountsTranslatesMountsAndPermissions(t *testing.T) {
 	}
 	if !reflect.DeepEqual(mounts, want) {
 		t.Fatalf("mounts = %#v; want %#v", mounts, want)
+	}
+}
+
+func TestContainerMountsUseTheResolvedVolume(t *testing.T) {
+	oldVolumesDir := ainit.StaticConfig.VolumesDir
+	ainit.StaticConfig.VolumesDir = "/var/lib/opendeploy-volumes"
+	oldVolumes := DefaultVolumes
+	t.Cleanup(func() { ainit.StaticConfig.VolumesDir, DefaultVolumes = oldVolumesDir, oldVolumes })
+	DefaultVolumes = newVolumeSweeper(t.TempDir(), func() map[uint64]uint64 { return map[uint64]uint64{14: 4} })
+	DefaultVolumes.SetLive([]apigen.LiveDeployment{{DeploymentID: 7, VolumeID: 5}, {DeploymentID: 12, VolumeID: 3}, {DeploymentID: 13, VolumeID: 13}})
+
+	dep := containerDeployment(7, 1, apigen.ContainerRuntime{CrossDeploymentMounts: []apigen.CrossDeploymentMount{
+		{DeploymentID: 12, ContainerPath: "/moved", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY},
+		{DeploymentID: 13, ContainerPath: "/plain", Permission: apigen.FilePermission_FILE_PERMISSION_READ_WRITE},
+		{DeploymentID: 14, ContainerPath: "/placed", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY},
+	}})
+	dep.Deployment.VolumeID = apigen.Some[uint64](5)
+
+	mounts, dataHost, cross := containerMounts(dep)
+	if dataHost != "/var/lib/opendeploy-volumes/5/default" {
+		t.Fatalf("dataHost = %q, want the directory of volume 5", dataHost)
+	}
+	want := []ctrd.Mount{
+		{Source: "/var/lib/opendeploy-volumes/5/default", Dest: "/data"},
+		{Source: "/var/lib/opendeploy-volumes/3/default", Dest: "/moved", ReadOnly: true},
+		{Source: "/var/lib/opendeploy-volumes/13/default", Dest: "/plain"},
+		{Source: "/var/lib/opendeploy-volumes/4/default", Dest: "/placed", ReadOnly: true},
+	}
+	if !reflect.DeepEqual(mounts, want) {
+		t.Fatalf("mounts = %#v; want %#v", mounts, want)
+	}
+
+	r := &containerRunner{mounts: mounts, crossMounts: cross}
+	DefaultVolumes.SetLive([]apigen.LiveDeployment{{DeploymentID: 7, VolumeID: 5}, {DeploymentID: 12, VolumeID: 3}, {DeploymentID: 13, VolumeID: 9}})
+	want[2].Source = "/var/lib/opendeploy-volumes/9/default"
+	if got := r.startMounts(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("mounts at the next start = %#v; want %#v", got, want)
+	}
+	if r.mounts[2].Source != "/var/lib/opendeploy-volumes/13/default" {
+		t.Fatalf("a start changed the runner's own mount list: %#v", r.mounts)
+	}
+}
+
+func TestContainerMountsFallBackToTheSourceIDWithoutALiveList(t *testing.T) {
+	oldVolumesDir := ainit.StaticConfig.VolumesDir
+	ainit.StaticConfig.VolumesDir = "/var/lib/opendeploy-volumes"
+	oldVolumes := DefaultVolumes
+	t.Cleanup(func() { ainit.StaticConfig.VolumesDir, DefaultVolumes = oldVolumesDir, oldVolumes })
+	DefaultVolumes = newVolumeSweeper(t.TempDir(), func() map[uint64]uint64 { return nil })
+
+	dep := containerDeployment(7, 1, apigen.ContainerRuntime{DefaultVolume: apigen.DefaultVolumeMount{Disabled: true}, CrossDeploymentMounts: []apigen.CrossDeploymentMount{{DeploymentID: 12, ContainerPath: "/shared", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY}}})
+	mounts, _, cross := containerMounts(dep)
+	if len(mounts) != 1 || mounts[0].Source != "/var/lib/opendeploy-volumes/12/default" {
+		t.Fatalf("mounts before a live list = %#v, want the directory named by the source id", mounts)
+	}
+	r := &containerRunner{mounts: mounts, crossMounts: cross}
+	DefaultVolumes.SetLive([]apigen.LiveDeployment{{DeploymentID: 7, VolumeID: 7}, {DeploymentID: 12, VolumeID: 3}})
+	if got := r.startMounts(); len(got) != 1 || got[0].Source != "/var/lib/opendeploy-volumes/3/default" {
+		t.Fatalf("mounts at the first start after the live list arrived = %#v, want the directory of volume 3", got)
 	}
 }
 

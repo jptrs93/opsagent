@@ -98,8 +98,8 @@ func (q *Queries) MetaOf(ctx context.Context, t apigen.CoreEntityType, id uint64
 	return &meta, nil
 }
 
-// StampMeta fills the meta of every create and update in an update built
-// outside Commit from the live rows, for a receipt.
+// StampMeta fills the meta of every create, clone and update in an update
+// built outside Commit from the live rows, for a receipt.
 func (q *Queries) StampMeta(ctx context.Context, u *apigen.CoreWriteUpdate) error {
 	for i := range u.Mutations {
 		m := &u.Mutations[i]

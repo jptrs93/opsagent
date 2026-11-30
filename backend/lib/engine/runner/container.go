@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,6 +68,7 @@ type containerRunner struct {
 	command           []string                 // argv override; empty = image default
 	cwd               string                   // process cwd; empty = image default
 	mounts            []ctrd.Mount
+	crossMounts       []crossMount
 	issuedTLSMount    *apigen.IssuedTLSMount
 	devShmSizeKB      int64
 	fileDescLimit     int64
@@ -258,7 +260,7 @@ func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store 
 		networking:        dep.Deployment.Spec.Networking,
 		latestVersion:     dep.Meta.SpecVersion,
 	}
-	r.mounts, r.dataVolumeHost = containerMounts(dep)
+	r.mounts, r.dataVolumeHost, r.crossMounts = containerMounts(dep)
 	if cfg.IssuedTlsMount.Present {
 		mount := cfg.IssuedTlsMount.Value
 		r.issuedTLSMount = &mount
@@ -541,7 +543,7 @@ func (r *containerRunner) run() {
 			continue
 		}
 
-		mounts := r.mounts
+		mounts := r.startMounts()
 		var cn *network.ContainerNet
 		var resolvConfPath string
 		readinessActive := r.readiness != nil && r.readinessPending.Load()
@@ -1628,24 +1630,53 @@ func (r *containerRunner) writeStatus() {
 	})
 }
 
+type crossMount struct {
+	index        int
+	deploymentID uint64
+}
+
+func crossMountVolume(deploymentID uint64) uint64 {
+	if DefaultVolumes == nil {
+		return deploymentID
+	}
+	return DefaultVolumes.VolumeOf(deploymentID)
+}
+
+// The runner is built once and starts its container many times. The live list
+// that names a source's volume can arrive after the runner was built, so the
+// source of a cross-deployment mount is resolved again at every start.
+func (r *containerRunner) startMounts() []ctrd.Mount {
+	if len(r.crossMounts) == 0 {
+		return r.mounts
+	}
+	mounts := slices.Clone(r.mounts)
+	for _, cross := range r.crossMounts {
+		mounts[cross.index].Source = defaultVolumeHostDir(crossMountVolume(cross.deploymentID))
+	}
+	return mounts
+}
+
 // containerMounts builds the container's bind mounts: the default per-deployment
 // data volume (unless disabled) followed by any configured mounts. It also
 // returns the default volume's host path (empty when disabled) so the runner can
-// create it and set its owner before the container starts.
-func containerMounts(dep *apigen.DeploymentRecord) ([]ctrd.Mount, string) {
+// create it and set its owner before the container starts, and where each
+// cross-deployment mount is in the list.
+func containerMounts(dep *apigen.DeploymentRecord) ([]ctrd.Mount, string, []crossMount) {
 	cfg := dep.Deployment.Spec.Container().Runtime
 	var mounts []ctrd.Mount
+	var cross []crossMount
 	var dataHost string
 	if !cfg.DefaultVolume.Disabled {
-		dataHost = defaultVolumeHostDir(dep.Deployment.ID)
+		dataHost = defaultVolumeHostDir(dep.Deployment.ResolvedVolumeID())
 		mounts = append(mounts, ctrd.Mount{
 			Source: dataHost,
 			Dest:   defaultVolumeDest(cfg.DefaultVolume.ContainerPath),
 		})
 	}
 	for _, m := range cfg.CrossDeploymentMounts {
+		cross = append(cross, crossMount{index: len(mounts), deploymentID: m.DeploymentID})
 		mounts = append(mounts, ctrd.Mount{
-			Source:   defaultVolumeHostDir(m.DeploymentID),
+			Source:   defaultVolumeHostDir(crossMountVolume(m.DeploymentID)),
 			Dest:     m.ContainerPath,
 			ReadOnly: m.Permission != apigen.FilePermission_FILE_PERMISSION_READ_WRITE,
 		})
@@ -1687,13 +1718,13 @@ func containerMounts(dep *apigen.DeploymentRecord) ([]ctrd.Mount, string) {
 		implicitMounted[dest] = true
 		mounts = append(mounts, ctrd.Mount{Source: runtimeinputs.AssetCachePath(ref), Dest: dest, ReadOnly: true})
 	}
-	return mounts, dataHost
+	return mounts, dataHost, cross
 }
 
 // defaultVolumeHostDir is the host directory bind-mounted as the
 // container's default data volume.
-func defaultVolumeHostDir(deploymentID uint64) string {
-	return filepath.Join(ainit.StaticConfig.VolumesDir, strconv.FormatUint(deploymentID, 10), "default")
+func defaultVolumeHostDir(volumeID uint64) string {
+	return filepath.Join(ainit.StaticConfig.VolumesDir, strconv.FormatUint(volumeID, 10), "default")
 }
 
 func defaultVolumeDest(override string) string {

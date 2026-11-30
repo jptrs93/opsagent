@@ -157,13 +157,20 @@ func (q *Queries) affectedDeployment(ctx context.Context, m *apigen.CoreMutation
 }
 
 // reduce applies one logged mutation to the tables of its entity type: a
-// create or update upserts the rows the payload describes and stamps the
-// mutation with the entity's meta as the rows now hold it, a delete removes
-// the rows.
+// create, clone or update upserts the rows the payload describes and stamps
+// the mutation with the entity's meta as the rows now hold it, a delete
+// removes the rows.
 func (q *Queries) reduce(ctx context.Context, env rowEnvelope, m *apigen.CoreMutation) error {
 	id := m.EntityID()
 	e := m.Entity()
-	deleted := m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE
+	kind := m.Kind()
+	if !loggedOp(kind) {
+		return fmt.Errorf("reduce %v %d at seq %d: mutation has no kind", m.Type(), id, env.Seq)
+	}
+	if source, ok := m.SourceID(); ok && (source == 0 || source == id) {
+		return fmt.Errorf("reduce %v %d at seq %d: a clone of %d names no other entity", m.Type(), id, env.Seq, source)
+	}
+	deleted := kind == apigen.AuthzVerb_AUTHZ_VERB_DELETE
 	if e == nil && !deleted {
 		return fmt.Errorf("reduce %v %d: mutation has no payload", m.Type(), id)
 	}
@@ -293,11 +300,24 @@ func (q *Queries) reduce(ctx context.Context, env rowEnvelope, m *apigen.CoreMut
 		return fmt.Errorf("reduce %v %d at seq %d: unknown entity type", m.Type(), id, env.Seq)
 	}
 	if err != nil {
-		return fmt.Errorf("reduce %v %d at seq %d: %w", m.Type(), id, env.Seq, err)
+		return &reduceError{entityType: m.Type(), id: id, seq: env.Seq, err: err}
 	}
 	m.SetMeta(*meta)
 	return q.bumpEntityID(ctx, m.Type(), id)
 }
+
+type reduceError struct {
+	entityType apigen.CoreEntityType
+	id         uint64
+	seq        int64
+	err        error
+}
+
+func (e *reduceError) Error() string {
+	return fmt.Sprintf("reduce %v %d at seq %d: %v", e.entityType, e.id, e.seq, e.err)
+}
+
+func (e *reduceError) Unwrap() error { return e.err }
 
 // RebuildFromLog empties every table the reducer owns and replays the write
 // log into them. The caller runs it inside a transaction.

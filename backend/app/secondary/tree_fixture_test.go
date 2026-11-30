@@ -46,7 +46,10 @@ func (f *treeFixture) setSelf() projection.Change {
 }
 
 func (f *treeFixture) setLive(ids ...uint64) projection.Change {
-	live := apigen.NodeDeployments{LiveIds: ids}
+	live := apigen.NodeDeployments{}
+	for _, id := range ids {
+		live.Live = append(live.Live, apigen.LiveDeployment{DeploymentID: id, VolumeID: id})
+	}
 	f.tree.Put(f.own(projection.NodeLive), live.Encode())
 	return projection.Change{Path: f.own(projection.NodeLive)}
 }

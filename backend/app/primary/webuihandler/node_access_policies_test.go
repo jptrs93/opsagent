@@ -215,13 +215,9 @@ func TestDeploymentCannotMoveIntoASpaceItsNodeMayNotRun(t *testing.T) {
 	}
 	createNodeAccessPolicy(t, h, "no staging", allNodes(), nodeAccessRule(true, exactSpaces(staging.ID)))
 
-	_, err = h.deploymentsUpdate(admin, &apigen.DeploymentUpdateRequest{
-		DeploymentID: cfg.Deployment.ID,
-		ExpectedSeq:  cfg.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: staging.ID}},
-	})
-	if err == nil || !strings.Contains(err.Error(), "node_space_not_allowed") {
-		t.Fatalf("err = %v, want node_space_not_allowed", err)
+	refusals := moveRefusals(t, h, admin, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID, staging.ID)
+	if _, refused := refusals["node_space_not_allowed"]; !refused {
+		t.Fatalf("refusals = %v, want node_space_not_allowed", refusals)
 	}
 }
 

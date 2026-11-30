@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"github.com/jptrs93/goutil/erru"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func newV2DeploymentHandler(t *testing.T) (*Handler, *apigen.DeploymentRecord, *state.Service) {
@@ -192,91 +189,24 @@ func TestPostV2DeploymentsUpdateSpec(t *testing.T) {
 	}
 }
 
-func TestPostV2DeploymentsUpdateAssignedSpace(t *testing.T) {
-	h, cfg, store := newV2DeploymentHandler(t)
-	extraSpace, err := nodes.CreateSpace(store, "other", 0)
-	if err != nil {
-		t.Fatalf("CreateSpace: %v", err)
-	}
-	moved, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: cfg.Deployment.ID,
-		ExpectedSeq:  cfg.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: extraSpace.ID}},
-	})
-	if err != nil {
-		t.Fatalf("space move: %v", err)
-	}
-	if moved.Deployment.SpaceID != extraSpace.ID || moved.Meta.SpecVersion != cfg.Meta.SpecVersion || moved.Meta.Version != cfg.Meta.Version+1 {
-		t.Fatalf("moved = space %d specV%d v%d, want space %d specV%d v%d",
-			moved.Deployment.SpaceID, moved.Meta.SpecVersion, moved.Meta.Version, extraSpace.ID, cfg.Meta.SpecVersion, cfg.Meta.Version+1)
-	}
-
-	before := globalSeq(t, h)
-	same, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: cfg.Deployment.ID,
-		ExpectedSeq:  moved.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: extraSpace.ID}},
-	})
-	if err != nil || same.Meta.UpdatedSeq != moved.Meta.UpdatedSeq || same.Meta.Version != moved.Meta.Version || globalSeq(t, h) != before {
-		t.Fatalf("same-space move = %+v, %v, want the current event without a write", same, err)
-	}
-
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: cfg.Deployment.ID,
-		ExpectedSeq:  moved.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: 0}},
-	}); err == nil || !strings.Contains(err.Error(), "spaceId must be between 1") {
-		t.Fatalf("move into space 0 err = %v, want spaceId range error", err)
-	}
-
-	zeroSpec := remoteDeploymentSpec("nginx", hostNetworking())
-	zeroDep := statetest.MustCreateStoppedDeploymentForNode(store, apigen.Context{}, 0, "zerodep", cfg.Deployment.PlacementNodeID(), &zeroSpec)
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: zeroDep.Deployment.ID,
-		ExpectedSeq:  zeroDep.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: extraSpace.ID}},
-	}); err == nil || !strings.Contains(err.Error(), "space 0 cannot be moved") {
-		t.Fatalf("move out of space 0 err = %v, want immovable error", err)
-	}
-}
-
-func TestPostV2DeploymentsUpdateAssignedSpaceRejectsDuplicateIdentity(t *testing.T) {
-	h, cfg, store := newV2DeploymentHandler(t)
-	extraSpace, err := nodes.CreateSpace(store, "other", 0)
-	if err != nil {
-		t.Fatalf("CreateSpace: %v", err)
-	}
-	spec := remoteDeploymentSpec("nginx", hostNetworking())
-	twin := statetest.MustCreateStoppedDeploymentForNode(store, apigen.Context{}, extraSpace.ID, cfg.Deployment.Name, cfg.Deployment.PlacementNodeID(), &spec)
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: twin.Deployment.ID,
-		ExpectedSeq:  twin.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: cfg.Deployment.SpaceID}},
-	}); !errors.Is(err, deployments.DuplicateErr) {
-		t.Fatalf("duplicate identity move err = %v, want %v", err, deployments.DuplicateErr)
-	}
-}
-
 func TestPostV2DeploymentsUpdateGuardCoversAllKinds(t *testing.T) {
-	h, cfg, store := newV2DeploymentHandler(t)
+	h, cfg, _ := newV2DeploymentHandler(t)
 	staleExpected := cfg.Meta.UpdatedSeq
-	extraSpace, err := nodes.CreateSpace(store, "other", 0)
-	if err != nil {
-		t.Fatalf("CreateSpace: %v", err)
-	}
+	spec := remoteDeploymentSpec("nginx", hostNetworking())
+	spec.Workload.Value.Container.Version = "2.8"
 	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
 		DeploymentID: cfg.Deployment.ID,
 		ExpectedSeq:  staleExpected,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: extraSpace.ID}},
+		Update:       apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: spec}},
 	}); err != nil {
-		t.Fatalf("space move: %v", err)
+		t.Fatalf("spec update: %v", err)
 	}
 	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
 		DeploymentID: cfg.Deployment.ID,
 		ExpectedSeq:  staleExpected,
 		Update:       apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.29"}},
 	}); err == nil || !strings.Contains(err.Error(), "changed since it was loaded") {
-		t.Fatalf("stale guard after space move err = %v, want changed since it was loaded", err)
+		t.Fatalf("stale guard after a spec update err = %v, want changed since it was loaded", err)
 	}
 }
 

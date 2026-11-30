@@ -135,7 +135,7 @@ func TestResolveEnvAddressRefRejectsOutOfRangeIdentity(t *testing.T) {
 
 func TestContainerMountsIncludesImplicitAssetEnvMount(t *testing.T) {
 	dep := containerDeployment(0, 0, apigen.ContainerRuntime{DefaultVolume: apigen.DefaultVolumeMount{Disabled: true}, EnvVars: map[string]apigen.EnvVar{"APP_CONFIG": assetEnv("app.conf", 12, 1), "APP_CONFIG_2": assetEnv("app.conf", 12, 1)}})
-	mounts, _ := containerMounts(dep)
+	mounts, _, _ := containerMounts(dep)
 	if len(mounts) != 1 {
 		t.Fatalf("mounts len = %d; want 1", len(mounts))
 	}

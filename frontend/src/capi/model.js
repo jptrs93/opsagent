@@ -62,6 +62,7 @@
  * @property {number} spaceId
  * @property {DeploymentSpec} spec
  * @property {Scheduling} scheduling
+ * @property {number} volumeId
  */
 /**
  * @typedef {Object} DeploymentSpec
@@ -299,7 +300,6 @@
  * @property {number} nodeId
  * @property {number} instanceOrdinal
  * @property {number} state
- * @property {number} spaceId
  * @property {DeploymentRef} deployment
  */
 /**
@@ -338,7 +338,6 @@
  * @property {VersionOnlyUpdate} [versionOnly]
  * @property {RunningOnlyUpdate} [runningOnly]
  * @property {SpecUpdate} [spec]
- * @property {AssignedSpaceUpdate} [assignedSpace]
  * @property {RestartUpdate} [restart]
  */
 /**
@@ -360,10 +359,6 @@
  * @property {DeploymentSpec} spec
  */
 /**
- * @typedef {Object} AssignedSpaceUpdate
- * @property {number} spaceId
- */
-/**
  * @typedef {Object} RestartUpdate
  */
 /**
@@ -372,6 +367,14 @@
  * @property {number} spaceId
  * @property {DeploymentSpec} spec
  * @property {Scheduling} scheduling
+ */
+/**
+ * @typedef {Object} DeploymentMoveRequest
+ * @property {number} deploymentId
+ * @property {number} expectedSeq
+ * @property {number} spaceId
+ * @property {DeploymentExpectedSeq[]} referencingDeployments
+ * @property {NetworkPolicyExpectedSeq[]} referencingNetworkPolicies
  */
 /**
  * @typedef {Object} DeploymentGetRequest
@@ -409,14 +412,18 @@
 /**
  * @typedef {Object} DeploymentHistory
  * @property {DeploymentHistoryEntry[]} entries
+ * @property {Instance[]} instances
  */
 /**
  * @typedef {Object} RecentlyDeletedDeploymentsRequest
  * @property {number} limit
+ * @property {number} spaceId
+ * @property {number} offset
  */
 /**
  * @typedef {Object} RecentlyDeletedDeployments
  * @property {DeploymentRecord[]} items
+ * @property {number} total
  */
 /**
  * @typedef {Object} Version
@@ -976,6 +983,7 @@
  * @property {number} secretId
  * @property {number} vaultDirectoryId
  * @property {number} spaceId
+ * @property {DeploymentExpectedSeq[]} referencingDeployments
  */
 /**
  * @typedef {Object} SecretDeleteRequest
@@ -1050,6 +1058,7 @@
  * @property {number} plainValueId
  * @property {number} vaultDirectoryId
  * @property {number} spaceId
+ * @property {DeploymentExpectedSeq[]} referencingDeployments
  */
 /**
  * @typedef {Object} Asset
@@ -1086,6 +1095,7 @@
  * @property {number} assetId
  * @property {number} assetDirectoryId
  * @property {number} spaceId
+ * @property {DeploymentExpectedSeq[]} referencingDeployments
  */
 /**
  * @typedef {Object} VaultDirectoryList
@@ -1149,6 +1159,32 @@
 /**
  * @typedef {Object} SpaceDeleteRequest
  * @property {number} id
+ */
+/**
+ * @typedef {Object} EntityRef
+ * @property {number} entityType
+ * @property {number} entityId
+ */
+/**
+ * @typedef {Object} MovePreviewRequest
+ * @property {number} entityType
+ * @property {number} entityId
+ * @property {number} spaceId
+ * @property {number} directoryId
+ */
+/**
+ * @typedef {Object} MoveRefusal
+ * @property {string} code
+ * @property {string} message
+ * @property {EntityRef[]} entities
+ */
+/**
+ * @typedef {Object} MovePreview
+ * @property {DeploymentExpectedSeq[]} referencingDeployments
+ * @property {NetworkPolicyExpectedSeq[]} referencingNetworkPolicies
+ * @property {MoveRefusal[]} refusals
+ * @property {number[]} grantIds
+ * @property {number} hiddenGrants
  */
 /**
  * @typedef {Object} User
@@ -1919,6 +1955,11 @@
  * @property {number} deploymentId
  */
 /**
+ * @typedef {Object} NetworkPolicyExpectedSeq
+ * @property {number} networkPolicyId
+ * @property {number} expectedSeq
+ */
+/**
  * @typedef {Object} NetPortMatch
  * @property {number} protocol
  * @property {PortRange} range
@@ -2295,8 +2336,13 @@
  * @property {Date} statusWatermark
  */
 /**
+ * @typedef {Object} LiveDeployment
+ * @property {number} deploymentId
+ * @property {number} volumeId
+ */
+/**
  * @typedef {Object} NodeDeployments
- * @property {number[]} liveIds
+ * @property {LiveDeployment[]} live
  */
 /**
  * @typedef {Object} NodeProjection
@@ -2519,6 +2565,7 @@
  * @property {CreateMutation} [create]
  * @property {UpdateMutation} [update]
  * @property {DeleteMutation} [delete]
+ * @property {CloneMutation} [clone]
  */
 /**
  * @typedef {Object} CoreMutation
@@ -2542,6 +2589,14 @@
  * @typedef {Object} DeleteMutation
  * @property {number} entityType
  * @property {number} entityId
+ */
+/**
+ * @typedef {Object} CloneMutation
+ * @property {number} entityType
+ * @property {number} entityId
+ * @property {CoreEntity} entity
+ * @property {EntityMeta} meta
+ * @property {number} sourceId
  */
 /**
  * @typedef {Object} EntityMeta
@@ -3304,6 +3359,9 @@ export function writeDeployment(message, writer) {
         writeScheduling(message.scheduling, writer);
         writer.ldelim();
     }
+    if (message.volumeId !== undefined && message.volumeId !== null) {
+        writer.uint32(tag(6, WIRE.VARINT)).uint64(Math.trunc(message.volumeId));
+    }
 }
 
 
@@ -3325,7 +3383,7 @@ export function encodeDeployment(message) {
  */
 function decodeDeploymentMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {id: 0, name: "", spaceId: 0, spec: undefined, scheduling: undefined };
+    const message = {id: 0, name: "", spaceId: 0, spec: undefined, scheduling: undefined, volumeId: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -3347,6 +3405,10 @@ function decodeDeploymentMessage(reader, length) {
             }
             case 5: {
                 message.scheduling = decodeSchedulingMessage(reader, reader.uint32());
+                break;
+            }
+            case 6: {
+                message.volumeId = readInt64(reader, "uint64");
                 break;
             }
             default:
@@ -6027,9 +6089,6 @@ export function writeInstance(message, writer) {
     if (message.state !== undefined && message.state !== null && message.state !== 0) {
         writer.uint32(tag(4, WIRE.VARINT)).int32(message.state);
     }
-    if (message.spaceId !== undefined && message.spaceId !== null && message.spaceId !== 0) {
-        writer.uint32(tag(5, WIRE.VARINT)).uint64(Math.trunc(message.spaceId));
-    }
     if (message.deployment !== undefined && message.deployment !== null) {
         writer.uint32(tag(6, WIRE.LDELIM)).fork();
         writeDeploymentRef(message.deployment, writer);
@@ -6056,7 +6115,7 @@ export function encodeInstance(message) {
  */
 function decodeInstanceMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {id: 0, nodeId: 0, instanceOrdinal: 0, state: 0, spaceId: 0, deployment: undefined };
+    const message = {id: 0, nodeId: 0, instanceOrdinal: 0, state: 0, deployment: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -6074,10 +6133,6 @@ function decodeInstanceMessage(reader, length) {
             }
             case 4: {
                 message.state = reader.int32();
-                break;
-            }
-            case 5: {
-                message.spaceId = readInt64(reader, "uint64");
                 break;
             }
             case 6: {
@@ -6452,7 +6507,7 @@ export function writeDeploymentUpdateRequest(message, writer) {
         writer.uint32(tag(2, WIRE.VARINT)).int64(Math.trunc(message.expectedSeq));
     }
     if (message.update !== undefined && message.update !== null) {
-        const selected = [message.update.versionOnly, message.update.runningOnly, message.update.spec, message.update.assignedSpace, message.update.restart].filter((v) => v !== undefined && v !== null).length;
+        const selected = [message.update.versionOnly, message.update.runningOnly, message.update.spec, message.update.restart].filter((v) => v !== undefined && v !== null).length;
         if (selected !== 1) {
             throw new Error("DeploymentUpdateRequest.update: expected exactly one alternative, got " + selected);
         }
@@ -6469,11 +6524,6 @@ export function writeDeploymentUpdateRequest(message, writer) {
         if (message.update.spec !== undefined && message.update.spec !== null) {
             writer.uint32(tag(5, WIRE.LDELIM)).fork();
             writeSpecUpdate(message.update.spec, writer);
-            writer.ldelim();
-        }
-        if (message.update.assignedSpace !== undefined && message.update.assignedSpace !== null) {
-            writer.uint32(tag(6, WIRE.LDELIM)).fork();
-            writeAssignedSpaceUpdate(message.update.assignedSpace, writer);
             writer.ldelim();
         }
         if (message.update.restart !== undefined && message.update.restart !== null) {
@@ -6527,10 +6577,6 @@ function decodeDeploymentUpdateRequestMessage(reader, length) {
             }
             case 5: {
                 message.update = { spec: decodeSpecUpdateMessage(reader, reader.uint32()) };
-                break;
-            }
-            case 6: {
-                message.update = { assignedSpace: decodeAssignedSpaceUpdateMessage(reader, reader.uint32()) };
                 break;
             }
             case 7: {
@@ -6727,62 +6773,6 @@ export function decodeSpecUpdate(buffer) {
 
 
 /**
- * @param {AssignedSpaceUpdate} message
- * @param {Writer} writer
- */
-export function writeAssignedSpaceUpdate(message, writer) {
-    if (message.spaceId !== undefined && message.spaceId !== null && message.spaceId !== 0) {
-        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.spaceId));
-    }
-}
-
-
-/**
- * @param {AssignedSpaceUpdate} message
- * @returns {Uint8Array}
- */
-export function encodeAssignedSpaceUpdate(message) {
-    const writer = Writer.create();
-    writeAssignedSpaceUpdate(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AssignedSpaceUpdate}
- */
-function decodeAssignedSpaceUpdateMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {spaceId: 0 };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.spaceId = readInt64(reader, "uint64");
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AssignedSpaceUpdate}
- */
-export function decodeAssignedSpaceUpdate(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAssignedSpaceUpdateMessage(reader);
-}
-
-
-
-/**
  * @param {RestartUpdate} message
  * @param {Writer} writer
  */
@@ -6908,6 +6898,98 @@ function decodeDeploymentCreateRequestMessage(reader, length) {
 export function decodeDeploymentCreateRequest(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeDeploymentCreateRequestMessage(reader);
+}
+
+
+
+/**
+ * @param {DeploymentMoveRequest} message
+ * @param {Writer} writer
+ */
+export function writeDeploymentMoveRequest(message, writer) {
+    if (message.deploymentId !== undefined && message.deploymentId !== null && message.deploymentId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.deploymentId));
+    }
+    if (message.expectedSeq !== undefined && message.expectedSeq !== null && message.expectedSeq !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).int64(Math.trunc(message.expectedSeq));
+    }
+    if (message.spaceId !== undefined && message.spaceId !== null && message.spaceId !== 0) {
+        writer.uint32(tag(3, WIRE.VARINT)).uint64(Math.trunc(message.spaceId));
+    }
+    if (message.referencingDeployments && message.referencingDeployments.length > 0) {
+        for (const item of message.referencingDeployments) {
+            writer.uint32(tag(4, WIRE.LDELIM)).fork();
+            writeDeploymentExpectedSeq(item, writer);
+            writer.ldelim();
+        }
+    }
+    if (message.referencingNetworkPolicies && message.referencingNetworkPolicies.length > 0) {
+        for (const item of message.referencingNetworkPolicies) {
+            writer.uint32(tag(5, WIRE.LDELIM)).fork();
+            writeNetworkPolicyExpectedSeq(item, writer);
+            writer.ldelim();
+        }
+    }
+}
+
+
+/**
+ * @param {DeploymentMoveRequest} message
+ * @returns {Uint8Array}
+ */
+export function encodeDeploymentMoveRequest(message) {
+    const writer = Writer.create();
+    writeDeploymentMoveRequest(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {DeploymentMoveRequest}
+ */
+function decodeDeploymentMoveRequestMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {deploymentId: 0, expectedSeq: 0, spaceId: 0, referencingDeployments: [], referencingNetworkPolicies: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.deploymentId = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.expectedSeq = readInt64(reader, "int64");
+                break;
+            }
+            case 3: {
+                message.spaceId = readInt64(reader, "uint64");
+                break;
+            }
+            case 4: {
+                message.referencingDeployments.push(decodeDeploymentExpectedSeqMessage(reader, reader.uint32()));
+                break;
+            }
+            case 5: {
+                message.referencingNetworkPolicies.push(decodeNetworkPolicyExpectedSeqMessage(reader, reader.uint32()));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {DeploymentMoveRequest}
+ */
+export function decodeDeploymentMoveRequest(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeDeploymentMoveRequestMessage(reader);
 }
 
 
@@ -7321,6 +7403,13 @@ export function writeDeploymentHistory(message, writer) {
             writer.ldelim();
         }
     }
+    if (message.instances && message.instances.length > 0) {
+        for (const item of message.instances) {
+            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writeInstance(item, writer);
+            writer.ldelim();
+        }
+    }
 }
 
 
@@ -7342,12 +7431,16 @@ export function encodeDeploymentHistory(message) {
  */
 function decodeDeploymentHistoryMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {entries: [] };
+    const message = {entries: [], instances: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
             case 1: {
                 message.entries.push(decodeDeploymentHistoryEntryMessage(reader, reader.uint32()));
+                break;
+            }
+            case 2: {
+                message.instances.push(decodeInstanceMessage(reader, reader.uint32()));
                 break;
             }
             default:
@@ -7377,6 +7470,12 @@ export function writeRecentlyDeletedDeploymentsRequest(message, writer) {
     if (message.limit !== undefined && message.limit !== null && message.limit !== 0) {
         writer.uint32(tag(1, WIRE.VARINT)).int32(message.limit);
     }
+    if (message.spaceId !== undefined && message.spaceId !== null) {
+        writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.spaceId));
+    }
+    if (message.offset !== undefined && message.offset !== null && message.offset !== 0) {
+        writer.uint32(tag(3, WIRE.VARINT)).int32(message.offset);
+    }
 }
 
 
@@ -7398,12 +7497,20 @@ export function encodeRecentlyDeletedDeploymentsRequest(message) {
  */
 function decodeRecentlyDeletedDeploymentsRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {limit: 0 };
+    const message = {limit: 0, spaceId: undefined, offset: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
             case 1: {
                 message.limit = reader.int32();
+                break;
+            }
+            case 2: {
+                message.spaceId = readInt64(reader, "uint64");
+                break;
+            }
+            case 3: {
+                message.offset = reader.int32();
                 break;
             }
             default:
@@ -7437,6 +7544,9 @@ export function writeRecentlyDeletedDeployments(message, writer) {
             writer.ldelim();
         }
     }
+    if (message.total !== undefined && message.total !== null && message.total !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).int32(message.total);
+    }
 }
 
 
@@ -7458,12 +7568,16 @@ export function encodeRecentlyDeletedDeployments(message) {
  */
 function decodeRecentlyDeletedDeploymentsMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {items: [] };
+    const message = {items: [], total: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
             case 1: {
                 message.items.push(decodeDeploymentRecordMessage(reader, reader.uint32()));
+                break;
+            }
+            case 2: {
+                message.total = reader.int32();
                 break;
             }
             default:
@@ -13151,6 +13265,13 @@ export function writeSecretMoveRequest(message, writer) {
     if (message.spaceId !== undefined && message.spaceId !== null) {
         writer.uint32(tag(3, WIRE.VARINT)).uint64(Math.trunc(message.spaceId));
     }
+    if (message.referencingDeployments && message.referencingDeployments.length > 0) {
+        for (const item of message.referencingDeployments) {
+            writer.uint32(tag(4, WIRE.LDELIM)).fork();
+            writeDeploymentExpectedSeq(item, writer);
+            writer.ldelim();
+        }
+    }
 }
 
 
@@ -13172,7 +13293,7 @@ export function encodeSecretMoveRequest(message) {
  */
 function decodeSecretMoveRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {secretId: 0, vaultDirectoryId: undefined, spaceId: undefined };
+    const message = {secretId: 0, vaultDirectoryId: undefined, spaceId: undefined, referencingDeployments: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -13186,6 +13307,10 @@ function decodeSecretMoveRequestMessage(reader, length) {
             }
             case 3: {
                 message.spaceId = readInt64(reader, "uint64");
+                break;
+            }
+            case 4: {
+                message.referencingDeployments.push(decodeDeploymentExpectedSeqMessage(reader, reader.uint32()));
                 break;
             }
             default:
@@ -14067,6 +14192,13 @@ export function writePlainValueMoveRequest(message, writer) {
     if (message.spaceId !== undefined && message.spaceId !== null) {
         writer.uint32(tag(3, WIRE.VARINT)).uint64(Math.trunc(message.spaceId));
     }
+    if (message.referencingDeployments && message.referencingDeployments.length > 0) {
+        for (const item of message.referencingDeployments) {
+            writer.uint32(tag(4, WIRE.LDELIM)).fork();
+            writeDeploymentExpectedSeq(item, writer);
+            writer.ldelim();
+        }
+    }
 }
 
 
@@ -14088,7 +14220,7 @@ export function encodePlainValueMoveRequest(message) {
  */
 function decodePlainValueMoveRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {plainValueId: 0, vaultDirectoryId: undefined, spaceId: undefined };
+    const message = {plainValueId: 0, vaultDirectoryId: undefined, spaceId: undefined, referencingDeployments: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -14102,6 +14234,10 @@ function decodePlainValueMoveRequestMessage(reader, length) {
             }
             case 3: {
                 message.spaceId = readInt64(reader, "uint64");
+                break;
+            }
+            case 4: {
+                message.referencingDeployments.push(decodeDeploymentExpectedSeqMessage(reader, reader.uint32()));
                 break;
             }
             default:
@@ -14489,6 +14625,13 @@ export function writeAssetMoveRequest(message, writer) {
     if (message.spaceId !== undefined && message.spaceId !== null) {
         writer.uint32(tag(3, WIRE.VARINT)).uint64(Math.trunc(message.spaceId));
     }
+    if (message.referencingDeployments && message.referencingDeployments.length > 0) {
+        for (const item of message.referencingDeployments) {
+            writer.uint32(tag(4, WIRE.LDELIM)).fork();
+            writeDeploymentExpectedSeq(item, writer);
+            writer.ldelim();
+        }
+    }
 }
 
 
@@ -14510,7 +14653,7 @@ export function encodeAssetMoveRequest(message) {
  */
 function decodeAssetMoveRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {assetId: 0, assetDirectoryId: undefined, spaceId: undefined };
+    const message = {assetId: 0, assetDirectoryId: undefined, spaceId: undefined, referencingDeployments: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -14524,6 +14667,10 @@ function decodeAssetMoveRequestMessage(reader, length) {
             }
             case 3: {
                 message.spaceId = readInt64(reader, "uint64");
+                break;
+            }
+            case 4: {
+                message.referencingDeployments.push(decodeDeploymentExpectedSeqMessage(reader, reader.uint32()));
                 break;
             }
             default:
@@ -15358,6 +15505,325 @@ function decodeSpaceDeleteRequestMessage(reader, length) {
 export function decodeSpaceDeleteRequest(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeSpaceDeleteRequestMessage(reader);
+}
+
+
+
+/**
+ * @param {EntityRef} message
+ * @param {Writer} writer
+ */
+export function writeEntityRef(message, writer) {
+    if (message.entityType !== undefined && message.entityType !== null && message.entityType !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).int32(message.entityType);
+    }
+    if (message.entityId !== undefined && message.entityId !== null && message.entityId !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.entityId));
+    }
+}
+
+
+/**
+ * @param {EntityRef} message
+ * @returns {Uint8Array}
+ */
+export function encodeEntityRef(message) {
+    const writer = Writer.create();
+    writeEntityRef(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {EntityRef}
+ */
+function decodeEntityRefMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {entityType: 0, entityId: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.entityType = reader.int32();
+                break;
+            }
+            case 2: {
+                message.entityId = readInt64(reader, "uint64");
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {EntityRef}
+ */
+export function decodeEntityRef(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeEntityRefMessage(reader);
+}
+
+
+
+/**
+ * @param {MovePreviewRequest} message
+ * @param {Writer} writer
+ */
+export function writeMovePreviewRequest(message, writer) {
+    if (message.entityType !== undefined && message.entityType !== null && message.entityType !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).int32(message.entityType);
+    }
+    if (message.entityId !== undefined && message.entityId !== null && message.entityId !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.entityId));
+    }
+    if (message.spaceId !== undefined && message.spaceId !== null && message.spaceId !== 0) {
+        writer.uint32(tag(3, WIRE.VARINT)).uint64(Math.trunc(message.spaceId));
+    }
+    if (message.directoryId !== undefined && message.directoryId !== null) {
+        writer.uint32(tag(4, WIRE.VARINT)).uint64(Math.trunc(message.directoryId));
+    }
+}
+
+
+/**
+ * @param {MovePreviewRequest} message
+ * @returns {Uint8Array}
+ */
+export function encodeMovePreviewRequest(message) {
+    const writer = Writer.create();
+    writeMovePreviewRequest(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {MovePreviewRequest}
+ */
+function decodeMovePreviewRequestMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {entityType: 0, entityId: 0, spaceId: 0, directoryId: undefined };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.entityType = reader.int32();
+                break;
+            }
+            case 2: {
+                message.entityId = readInt64(reader, "uint64");
+                break;
+            }
+            case 3: {
+                message.spaceId = readInt64(reader, "uint64");
+                break;
+            }
+            case 4: {
+                message.directoryId = readInt64(reader, "uint64");
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {MovePreviewRequest}
+ */
+export function decodeMovePreviewRequest(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeMovePreviewRequestMessage(reader);
+}
+
+
+
+/**
+ * @param {MoveRefusal} message
+ * @param {Writer} writer
+ */
+export function writeMoveRefusal(message, writer) {
+    if (message.code !== undefined && message.code !== null && message.code !== "") {
+        writer.uint32(tag(1, WIRE.LDELIM)).string(message.code);
+    }
+    if (message.message !== undefined && message.message !== null && message.message !== "") {
+        writer.uint32(tag(2, WIRE.LDELIM)).string(message.message);
+    }
+    if (message.entities && message.entities.length > 0) {
+        for (const item of message.entities) {
+            writer.uint32(tag(3, WIRE.LDELIM)).fork();
+            writeEntityRef(item, writer);
+            writer.ldelim();
+        }
+    }
+}
+
+
+/**
+ * @param {MoveRefusal} message
+ * @returns {Uint8Array}
+ */
+export function encodeMoveRefusal(message) {
+    const writer = Writer.create();
+    writeMoveRefusal(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {MoveRefusal}
+ */
+function decodeMoveRefusalMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {code: "", message: "", entities: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.code = reader.string();
+                break;
+            }
+            case 2: {
+                message.message = reader.string();
+                break;
+            }
+            case 3: {
+                message.entities.push(decodeEntityRefMessage(reader, reader.uint32()));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {MoveRefusal}
+ */
+export function decodeMoveRefusal(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeMoveRefusalMessage(reader);
+}
+
+
+
+/**
+ * @param {MovePreview} message
+ * @param {Writer} writer
+ */
+export function writeMovePreview(message, writer) {
+    if (message.referencingDeployments && message.referencingDeployments.length > 0) {
+        for (const item of message.referencingDeployments) {
+            writer.uint32(tag(1, WIRE.LDELIM)).fork();
+            writeDeploymentExpectedSeq(item, writer);
+            writer.ldelim();
+        }
+    }
+    if (message.referencingNetworkPolicies && message.referencingNetworkPolicies.length > 0) {
+        for (const item of message.referencingNetworkPolicies) {
+            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writeNetworkPolicyExpectedSeq(item, writer);
+            writer.ldelim();
+        }
+    }
+    if (message.refusals && message.refusals.length > 0) {
+        for (const item of message.refusals) {
+            writer.uint32(tag(3, WIRE.LDELIM)).fork();
+            writeMoveRefusal(item, writer);
+            writer.ldelim();
+        }
+    }
+    if (message.grantIds) {
+        const packedWriter = Writer.create();
+        for (const item of message.grantIds) {
+            packedWriter.uint64(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(4, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.hiddenGrants !== undefined && message.hiddenGrants !== null && message.hiddenGrants !== 0) {
+        writer.uint32(tag(5, WIRE.VARINT)).uint32(message.hiddenGrants);
+    }
+}
+
+
+/**
+ * @param {MovePreview} message
+ * @returns {Uint8Array}
+ */
+export function encodeMovePreview(message) {
+    const writer = Writer.create();
+    writeMovePreview(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {MovePreview}
+ */
+function decodeMovePreviewMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {referencingDeployments: [], referencingNetworkPolicies: [], refusals: [], grantIds: [], hiddenGrants: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.referencingDeployments.push(decodeDeploymentExpectedSeqMessage(reader, reader.uint32()));
+                break;
+            }
+            case 2: {
+                message.referencingNetworkPolicies.push(decodeNetworkPolicyExpectedSeqMessage(reader, reader.uint32()));
+                break;
+            }
+            case 3: {
+                message.refusals.push(decodeMoveRefusalMessage(reader, reader.uint32()));
+                break;
+            }
+            case 4: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.grantIds.push(readInt64(reader, "uint64"));
+                }
+                break;
+            }
+            case 5: {
+                message.hiddenGrants = reader.uint32();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {MovePreview}
+ */
+export function decodeMovePreview(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeMovePreviewMessage(reader);
 }
 
 
@@ -24500,6 +24966,69 @@ export function decodeDeploymentPeer(buffer) {
 
 
 /**
+ * @param {NetworkPolicyExpectedSeq} message
+ * @param {Writer} writer
+ */
+export function writeNetworkPolicyExpectedSeq(message, writer) {
+    if (message.networkPolicyId !== undefined && message.networkPolicyId !== null && message.networkPolicyId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.networkPolicyId));
+    }
+    if (message.expectedSeq !== undefined && message.expectedSeq !== null && message.expectedSeq !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).int64(Math.trunc(message.expectedSeq));
+    }
+}
+
+
+/**
+ * @param {NetworkPolicyExpectedSeq} message
+ * @returns {Uint8Array}
+ */
+export function encodeNetworkPolicyExpectedSeq(message) {
+    const writer = Writer.create();
+    writeNetworkPolicyExpectedSeq(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {NetworkPolicyExpectedSeq}
+ */
+function decodeNetworkPolicyExpectedSeqMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {networkPolicyId: 0, expectedSeq: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.networkPolicyId = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.expectedSeq = readInt64(reader, "int64");
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {NetworkPolicyExpectedSeq}
+ */
+export function decodeNetworkPolicyExpectedSeq(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeNetworkPolicyExpectedSeqMessage(reader);
+}
+
+
+
+/**
  * @param {NetPortMatch} message
  * @param {Writer} writer
  */
@@ -28974,17 +29503,78 @@ export function decodeNodeInstance(buffer) {
 
 
 /**
+ * @param {LiveDeployment} message
+ * @param {Writer} writer
+ */
+export function writeLiveDeployment(message, writer) {
+    if (message.deploymentId !== undefined && message.deploymentId !== null && message.deploymentId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.deploymentId));
+    }
+    if (message.volumeId !== undefined && message.volumeId !== null && message.volumeId !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.volumeId));
+    }
+}
+
+
+/**
+ * @param {LiveDeployment} message
+ * @returns {Uint8Array}
+ */
+export function encodeLiveDeployment(message) {
+    const writer = Writer.create();
+    writeLiveDeployment(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {LiveDeployment}
+ */
+function decodeLiveDeploymentMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {deploymentId: 0, volumeId: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.deploymentId = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.volumeId = readInt64(reader, "uint64");
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {LiveDeployment}
+ */
+export function decodeLiveDeployment(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeLiveDeploymentMessage(reader);
+}
+
+
+
+/**
  * @param {NodeDeployments} message
  * @param {Writer} writer
  */
 export function writeNodeDeployments(message, writer) {
-    if (message.liveIds) {
-        const packedWriter = Writer.create();
-        for (const item of message.liveIds) {
-            packedWriter.uint64(item);
-        }
-        if (packedWriter.len > 0) {
-            writer.uint32(tag(1, WIRE.LDELIM)).bytes(packedWriter.finish());
+    if (message.live && message.live.length > 0) {
+        for (const item of message.live) {
+            writer.uint32(tag(2, WIRE.LDELIM)).fork();
+            writeLiveDeployment(item, writer);
+            writer.ldelim();
         }
     }
 }
@@ -29008,15 +29598,12 @@ export function encodeNodeDeployments(message) {
  */
 function decodeNodeDeploymentsMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {liveIds: [] };
+    const message = {live: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
-            case 1: {
-                const end2 = reader.uint32() + reader.pos;
-                while (reader.pos < end2) {
-                    message.liveIds.push(readInt64(reader, "uint64"));
-                }
+            case 2: {
+                message.live.push(decodeLiveDeploymentMessage(reader, reader.uint32()));
                 break;
             }
             default:
@@ -31596,7 +32183,7 @@ export function decodeCoreWriteUpdate(buffer) {
  */
 export function writeCoreMutation(message, writer) {
     if (message.value !== undefined && message.value !== null) {
-        const selected = [message.value.create, message.value.update, message.value.delete].filter((v) => v !== undefined && v !== null).length;
+        const selected = [message.value.create, message.value.update, message.value.delete, message.value.clone].filter((v) => v !== undefined && v !== null).length;
         if (selected !== 1) {
             throw new Error("CoreMutation.value: expected exactly one alternative, got " + selected);
         }
@@ -31613,6 +32200,11 @@ export function writeCoreMutation(message, writer) {
         if (message.value.delete !== undefined && message.value.delete !== null) {
             writer.uint32(tag(3, WIRE.LDELIM)).fork();
             writeDeleteMutation(message.value.delete, writer);
+            writer.ldelim();
+        }
+        if (message.value.clone !== undefined && message.value.clone !== null) {
+            writer.uint32(tag(4, WIRE.LDELIM)).fork();
+            writeCloneMutation(message.value.clone, writer);
             writer.ldelim();
         }
     } else {
@@ -31653,6 +32245,10 @@ function decodeCoreMutationMessage(reader, length) {
             }
             case 3: {
                 message.value = { delete: decodeDeleteMutationMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 4: {
+                message.value = { clone: decodeCloneMutationMessage(reader, reader.uint32()) };
                 break;
             }
             default:
@@ -31895,6 +32491,94 @@ function decodeDeleteMutationMessage(reader, length) {
 export function decodeDeleteMutation(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeDeleteMutationMessage(reader);
+}
+
+
+
+/**
+ * @param {CloneMutation} message
+ * @param {Writer} writer
+ */
+export function writeCloneMutation(message, writer) {
+    if (message.entityType !== undefined && message.entityType !== null && message.entityType !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).int32(message.entityType);
+    }
+    if (message.entityId !== undefined && message.entityId !== null && message.entityId !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.entityId));
+    }
+    if (message.entity !== undefined && message.entity !== null) {
+        writer.uint32(tag(3, WIRE.LDELIM)).fork();
+        writeCoreEntity(message.entity, writer);
+        writer.ldelim();
+    }
+    if (message.meta !== undefined && message.meta !== null) {
+        writer.uint32(tag(4, WIRE.LDELIM)).fork();
+        writeEntityMeta(message.meta, writer);
+        writer.ldelim();
+    }
+    if (message.sourceId !== undefined && message.sourceId !== null && message.sourceId !== 0) {
+        writer.uint32(tag(5, WIRE.VARINT)).uint64(Math.trunc(message.sourceId));
+    }
+}
+
+
+/**
+ * @param {CloneMutation} message
+ * @returns {Uint8Array}
+ */
+export function encodeCloneMutation(message) {
+    const writer = Writer.create();
+    writeCloneMutation(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {CloneMutation}
+ */
+function decodeCloneMutationMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {entityType: 0, entityId: 0, entity: undefined, meta: undefined, sourceId: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.entityType = reader.int32();
+                break;
+            }
+            case 2: {
+                message.entityId = readInt64(reader, "uint64");
+                break;
+            }
+            case 3: {
+                message.entity = decodeCoreEntityMessage(reader, reader.uint32());
+                break;
+            }
+            case 4: {
+                message.meta = decodeEntityMetaMessage(reader, reader.uint32());
+                break;
+            }
+            case 5: {
+                message.sourceId = readInt64(reader, "uint64");
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {CloneMutation}
+ */
+export function decodeCloneMutation(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeCloneMutationMessage(reader);
 }
 
 

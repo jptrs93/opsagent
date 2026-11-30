@@ -108,13 +108,6 @@ func updateDeploymentSpec(s *Service, ctx apigen.Context, deploymentID uint64, s
 	})
 }
 
-func moveDeploymentSpace(s *Service, ctx apigen.Context, deploymentID, spaceID uint64) *apigen.DeploymentRecord {
-	return updateDeploymentForTest(s, ctx, deploymentID, func(def *apigen.Deployment, _ *apigen.DeploymentRecord) error {
-		def.SpaceID = spaceID
-		return nil
-	})
-}
-
 func deleteDeployment(s *Service, ctx apigen.Context, deploymentID uint64) *apigen.DeploymentRecord {
 	var record *apigen.DeploymentRecord
 	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
@@ -169,11 +162,9 @@ func createInstanceForTest(s *Service, deploymentID uint64, deploymentVersion ui
 		State:           target,
 	}
 	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
-		cfg, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion)
-		if err != nil {
+		if _, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion); err != nil {
 			return err
 		}
-		inst.SpaceID = cfg.Deployment.SpaceID
 		inst.ID = erru.Must(q.NextInstanceID(ctx))
 		event := pq.NewInstanceEvent(u.Seq, inst, target, now)
 		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))

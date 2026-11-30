@@ -59,7 +59,6 @@ func newInstance(ctx context.Context, q *pq.Queries, seq int64, cfg *apigen.Depl
 		Deployment:      apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Meta.Version},
 		NodeID:          cfg.Deployment.PlacementNodeID(),
 		InstanceOrdinal: ordinal,
-		SpaceID:         cfg.Deployment.SpaceID,
 	}
 	return pq.NewInstanceEvent(seq, inst, target, at), nil
 }
@@ -89,11 +88,9 @@ func EnsureRunInstance(store *state.Service, deploymentID uint64, deploymentVers
 				return nil
 			}
 		}
-		cfg, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion)
-		if err != nil {
+		if _, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion); err != nil {
 			return err
 		}
-		inst.SpaceID = cfg.Deployment.SpaceID
 		inst.ID = erru.Must(q.NextInstanceID(ctx))
 		event := pq.NewInstanceEvent(u.Seq, inst, initial, now)
 		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))

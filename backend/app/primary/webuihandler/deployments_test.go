@@ -7,6 +7,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -407,13 +408,9 @@ func TestDeploymentAddressEnvRefsValidateAndBlockTargetChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	_, err = h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: target.Deployment.ID,
-		ExpectedSeq:  target.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: nextSpace.ID}},
-	})
-	if !errors.Is(err, deployments.AddressReferencedErr) {
-		t.Fatalf("err = %v, want %v", err, deployments.AddressReferencedErr)
+	refusals := moveRefusals(t, h, apigen.Context{}, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, target.Deployment.ID, nextSpace.ID)
+	if got := refusals[values.MoveReferencesOutsideSpaceErr.InternalErr]; len(got) == 0 {
+		t.Fatalf("refusals = %v, want %s naming the deployments that hold the address", refusals, values.MoveReferencesOutsideSpaceErr.InternalErr)
 	}
 
 	_, err = h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
@@ -599,12 +596,9 @@ func TestDeploymentIdentityIsScopedByNodeID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create deployment in another space: %v", err)
 	}
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: otherSpace.Deployment.ID,
-		ExpectedSeq:  otherSpace.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: 1}},
-	}); !errors.Is(err, deployments.DuplicateErr) {
-		t.Fatalf("space move err = %v, want %v", err, deployments.DuplicateErr)
+	refusals := moveRefusals(t, h, apigen.Context{}, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, otherSpace.Deployment.ID, 1)
+	if _, refused := refusals[deployments.DuplicateErr.InternalErr]; !refused {
+		t.Fatalf("refusals = %v, want %s", refusals, deployments.DuplicateErr.InternalErr)
 	}
 }
 

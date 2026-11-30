@@ -157,9 +157,9 @@ WHERE m.entity_type = ? AND m.entity_id = ? ORDER BY m.seq, m.idx`, int64(apigen
 	return records, rows.Err()
 }
 
-// deploymentVersionFromLog is one version of a deployment read from the write
+// GetLoggedDeploymentVersion is one version of a deployment read from the write
 // log, for a version the tables no longer retain.
-func (q *Queries) deploymentVersionFromLog(ctx context.Context, deploymentID uint64, version uint32) (*apigen.DeploymentRecord, error) {
+func (q *Queries) GetLoggedDeploymentVersion(ctx context.Context, deploymentID uint64, version uint32) (*apigen.DeploymentRecord, error) {
 	records, err := q.deploymentLogRecords(ctx, deploymentID)
 	if err != nil {
 		return nil, err
@@ -175,6 +175,17 @@ func (q *Queries) deploymentVersionFromLog(ctx context.Context, deploymentID uin
 // ListDeploymentHistory is a deployment's history, oldest first.
 func (q *Queries) ListDeploymentHistory(ctx context.Context, deploymentID uint64) ([]*apigen.DeploymentRecord, error) {
 	return q.deploymentLogRecords(ctx, deploymentID)
+}
+
+func (q *Queries) GetDeletedDeployment(ctx context.Context, deploymentID uint64) (*apigen.DeploymentRecord, error) {
+	history, err := q.deploymentLogRecords(ctx, deploymentID)
+	if err != nil {
+		return nil, err
+	}
+	if n := len(history); n > 0 && history[n-1].Meta.Deleted {
+		return history[n-1], nil
+	}
+	return nil, sql.ErrNoRows
 }
 
 // ListDeletedDeployments returns one tombstone per deleted deployment,
@@ -256,13 +267,15 @@ func (q *Queries) DeploymentDeleteRecord(ctx apigen.Context, deploymentID uint64
 }
 
 // BuildDeploymentUpdateRecord advances the version, and the spec version
-// when the spec changed, and reports whether any facet changed. The reducer
+// when the spec changed, and reports whether any facet changed. The volume id
+// is the previous version's whatever updated carries. The reducer
 // derives the same numbers when the write lands; the record is the writer's
 // view of the result.
 func BuildDeploymentUpdateRecord(prev *apigen.DeploymentRecord, updated *apigen.Deployment, author int64, now time.Time) (*apigen.DeploymentRecord, bool) {
 	prevDef := &prev.Deployment
 	value := *updated
 	value.ID = prev.Deployment.ID
+	value.VolumeID = prev.Deployment.VolumeID
 	record := &apigen.DeploymentRecord{Deployment: value, Meta: apigen.EntityMeta{
 		UpdatedTime: now.UnixMilli(), CreatedTime: prev.Meta.CreatedTime, UpdatedActor: author,
 		Version: prev.Meta.Version + 1, SpecVersion: prev.Meta.SpecVersion,

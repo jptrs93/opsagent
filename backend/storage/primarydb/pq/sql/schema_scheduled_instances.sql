@@ -9,7 +9,6 @@ CREATE TABLE IF NOT EXISTS scheduled_instances (
     deployment_version      INTEGER NOT NULL,  -- pinned deployment_versions row
     node_id                 INTEGER NOT NULL,
     instance_ordinal        INTEGER NOT NULL,
-    space_id                INTEGER NOT NULL,
     state                   INTEGER NOT NULL,  -- InstanceTarget
     created_time            INTEGER NOT NULL,  -- epoch ms
     seq                     INTEGER NOT NULL,

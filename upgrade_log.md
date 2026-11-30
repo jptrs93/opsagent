@@ -82,14 +82,67 @@ and what to expect during and after the rollout.
   `instance_id`, which was `scheduled_instance`. Lines written before the
   upgrade keep the old key until they are 30 days old.
 
+- **A deployment, secret, plain value and asset keeps one space for life.**
+  A move to another space is a new operation. It creates a copy in the
+  destination under a new id, rewrites the references to the old object so
+  they name the copy, and deletes the old object, in one write. The copy
+  starts at version 1. A moved deployment keeps its volume.
+- **A deployment is stopped for its move.** A move is refused while the
+  deployment runs. The copy is created stopped. Deployments that reference
+  a moved object get a new version and restart through their upgrade
+  strategy.
+- **What a move does not carry.** The history, logs and metrics of the old
+  object stay on the deleted object in the old space. Grants that name the
+  old object are not carried. A move is refused while a deployment pins a
+  version of a value or asset that is not the current one, and a secret
+  move needs the secrets store unlocked.
+- **A move needs three permissions.** `delete` on the old object, `create`
+  in the destination, and `update` on every deployment or network policy it
+  rewrites. A move needed `update` before.
+- **Deleted deployments can be opened.** The Deployments page lists the
+  deleted deployments of each space in pages. A deleted deployment opens
+  read-only with its history, run reports, logs and metrics. Logs are what
+  the nodes still hold, 30 days.
+- **The move API changes.** The `assigned_space` kind of
+  `/v1/deployments/update` is removed, and an update that names another
+  space is refused with `deployment_space_fixed`. A deployment is moved with
+  `POST /v1/deployments/move`. `/v1/secrets/move`, `/v1/plain-values/move`
+  and `/v1/assets/move` with another `space_id` create the copy and answer
+  with its create, and take the list of referencing deployments.
+  `POST /v1/moves/preview` answers what a move would rewrite, what would
+  refuse it and which grants are not carried. A move inside one space is
+  unchanged.
+- **The deleted list is paged.** `/v1/deployments/recently-deleted` takes
+  `space_id` and `offset` and answers a `total`. `/v1/deployments/history`,
+  `versions`, `log-query`, `run-report` and `/v1/metrics/query` answer for a
+  deleted deployment.
+- **A deployment has an optional `volume_id`.** It names the volume
+  directory on the node. It is absent on every deployment that was created,
+  which keeps the directory named by its own id, and set on a copy made by a
+  move. No directory is renamed by the upgrade.
+- **The primary database is converted to format 4.** History is rewritten
+  once so every object has only the space it is in now, and the space field
+  is removed from every logged instance. The write log gains a `Clone`
+  mutation, stored as a create with the id of its source.
+- **The cluster protocol is 17.** A node's list of live deployments carries
+  the volume of each.
+
 ### Before upgrading
 
 - **The primary must be on v0.0.635.** The conversion is written for the
   database that release leaves. A primary from before v0.0.616 still refuses
   to start, as before.
+- **Let every space move finish first.** A deployment moved to another
+  space on v0.0.635 is replaced through a rollover. Upgrade once the old
+  instance has stopped.
 - Take the usual backup of the primary database. The first start also writes
-  its own copy beside the database, `primary.db.pre-format-3`, before it
-  changes anything. It needs free space for one more copy of the database.
+  its own copies beside the database before it changes anything:
+  `primary.db.pre-format-3`, then `primary.db.pre-format-4`. It needs free
+  space for two more copies of the database.
+- An API client or script that moves a deployment between spaces with
+  `assigned_space` must call `/v1/deployments/move`, and must stop the
+  deployment first. Anything that holds the id of an object across a move
+  must read the new id from the answer.
 - An API client or script that creates grants or global rules must be
   changed. A grant for one user is `users: {exact_users: {values: [id]}}`.
   What was a global rule is a grant with `users: {all_users_excluding:
@@ -105,10 +158,32 @@ and what to expect during and after the rollout.
 
 ### Rollout
 
-- The usual order holds: secondaries first, primary last.
-- The conversion runs when the primary starts and logs `write log converted
-  to format 3` with the time it took. The primary serves nothing until it is
-  done.
+- Secondaries first, primary last, as the group upgrade orders it. The
+  cluster protocol changes, so a secondary on this release reads a protocol
+  mismatch against a v0.0.635 primary and retries until the primary follows.
+  Its workloads keep running from the local cache.
+- A worker left on v0.0.635 after the primary has moved receives nothing,
+  its own upgrade included. Upgrade it on the node:
+
+  ```sh
+  sudo /var/lib/opendeploy/bin/opendeploy upgrade
+  ```
+
+- The conversions run when the primary starts, format 3 and then format 4.
+  The primary serves nothing until they are done. On a database of 7,400
+  writes both took under a second.
+- The format 4 conversion sets the space of every logged version of an
+  object to the space the object is in now. A running workload takes its
+  address from the space of the version it pins. That space changes only
+  for an instance still running a version from before a space move, which
+  is the case while the move's rollover has not finished.
+- **A conversion that cannot finish changes nothing.** The primary stops at
+  start with `format 4 conversion: the database is left at format 3:` and
+  the cause. The one expected cause is two objects that would hold the same
+  name at the root of one space in the rewritten history. The message names
+  them. The database is as v0.0.635 left it apart from the format 3 step,
+  and `primary.db.pre-format-3` is the database v0.0.635 opens. Report the
+  message before retrying.
 - Each grant keeps its id and becomes a grant for the one user it belonged
   to. Each global rule receives a new grant id and keeps its name.
 - A `default_user_visibility` rule that was deleted becomes the built-in
@@ -120,17 +195,19 @@ and what to expect during and after the rollout.
 - A rule or role that named a global rule as an instance names the grant it
   became.
 - **There is no rollback by reinstalling.** v0.0.635 refuses to open a
-  format 3 database. To go back, stop the primary, put
-  `primary.db.pre-format-3` in place of `primary.db`, and start v0.0.635.
-  Every write made after the upgrade is lost.
+  format 3 or format 4 database. To go back, stop the primary, put
+  `primary.db.pre-format-3` in place of `primary.db`, and start v0.0.635 on
+  every node. Every write made after the upgrade is lost.
 
 ### After upgrading
 
 - Open Users & roles, then Roles & grants. Every former global rule is in
   the Grants table with "all users" in the Users column.
 - Check that a user who is not an admin still sees what it saw before.
-- `primary.db.pre-format-3` can be deleted once the cluster has run this
-  release.
+- Open Deployments, then Deleted deployments, and open one. Its history is
+  shown.
+- `primary.db.pre-format-3` and `primary.db.pre-format-4` can be deleted
+  once the cluster has run this release.
 
 ## v0.0.635 (released 2026-11-29)
 

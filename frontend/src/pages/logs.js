@@ -10,6 +10,8 @@ import {
 } from "../lib/icons.js";
 import {loginS} from "../state/login.js";
 import {deploymentsS} from "../state/deployments.js";
+import {deletedScopeItems, openedDeletedS} from "../state/deletedDeployments.js";
+import {deletedLine, deletedTag} from "../components/deletedDeployment.js";
 import {deploymentDeleted, placementNodeId} from "../lib/deployment.js";
 import {LOG_LEVELS as LEVELS, LOG_NAMED_LEVELS, logLevelFilters, logLevelMeta as levelMeta} from "../lib/logLevels.js";
 import {logLevelPicker} from "../components/logLevelPicker.js";
@@ -292,10 +294,17 @@ export function logsPage(selectedDeploymentId) {
 
     const liveDeployments = () => (deploymentsS.val || []).filter(item => item.config?.deployment?.id && !deploymentDeleted(item.config));
 
+    const scopeDeployments = () => [...liveDeployments(), ...deletedScopeItems()];
+    const selectedDeleted = () => {
+        const selected = selectedDeployment(scopeDeployments(), Number(deploymentId.val || 0));
+        return deploymentDeleted(selected?.config) ? selected.config : null;
+    };
+
     // scopePayload resolves the deployment scope for a request: the system
     // deployment queries as deployment 0 on its node.
     const scopePayload = () => {
-        const selected = selectedDeployment(liveDeployments(), Number(deploymentId.val || 0));
+        const selected = selectedDeployment(scopeDeployments(), Number(deploymentId.val || 0));
+        if (deploymentDeleted(selected?.config)) return {deploymentId: Number(deploymentId.val || 0), targetNodeId: 0};
         return {
             deploymentId: isSystemDeployment(selected) ? 0 : Number(deploymentId.val || 0),
             targetNodeId: placementNodeId(selected?.config),
@@ -425,7 +434,7 @@ export function logsPage(selectedDeploymentId) {
         buttonClass: "logs-ctl inline-flex items-center gap-1.5 cursor-pointer",
     });
 
-    const shownDeployments = () => liveDeployments().filter(item => !hiddenSpaces.val.has(deploymentSpaceID(item)));
+    const shownDeployments = () => scopeDeployments().filter(item => !hiddenSpaces.val.has(deploymentSpaceID(item)));
 
     const deploymentPicker = deploymentSelect({
         deployments: shownDeployments,
@@ -445,7 +454,7 @@ export function logsPage(selectedDeploymentId) {
     van.derive(() => {
         if (selectedDeploymentId.val && selectedDeploymentId.val !== deploymentId.rawVal) {
             deploymentId.val = selectedDeploymentId.val;
-            const item = selectedDeployment((deploymentsS.rawVal || []), selectedDeploymentId.val);
+            const item = selectedDeployment([...(deploymentsS.rawVal || []), ...deletedScopeItems(openedDeletedS.rawVal)], selectedDeploymentId.val);
             const sid = deploymentSpaceID(item);
             if (item && hiddenSpaces.rawVal.has(sid)) {
                 const next = new Set(hiddenSpaces.rawVal);
@@ -764,6 +773,13 @@ export function logsPage(selectedDeploymentId) {
         {class: "logs-hist"},
         div(
             {class: "flex items-center gap-3 pb-1"},
+            () => {
+                const deleted = selectedDeleted();
+                return deleted
+                    ? span({class: "inline-flex flex-none items-center gap-1.5 text-[11px] text-gray-400", "data-testid": "logs-deleted-note"},
+                        deletedTag(), `This deployment was ${deletedLine(deleted)}.`)
+                    : '';
+            },
             p({class: () => `min-w-0 flex-1 truncate text-[11px] text-gray-500 ${errorMsg.val ? 'slate:text-red-400 graphite:text-red-400' : ''}`, "aria-live": "polite", "data-testid": "logs-status"}, statusLine),
             () => range.val.kind !== 'custom' ? '' : button({
                 type: "button",

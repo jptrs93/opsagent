@@ -47,7 +47,7 @@ func TestProjectionFollowsCommits(t *testing.T) {
 	}
 	dep := mustCreateDeploymentForNode(s, apigen.Context{Ctx: ctx, User: &apigen.User{ID: 1}}, defaultSpaceID, "app", node.ID, nonEmptySpec())
 	live, err := projection.Live(tree, node.ID)
-	if err != nil || len(live.LiveIds) != 1 || live.LiveIds[0] != dep.Deployment.ID {
+	if err != nil || len(live.Live) != 1 || live.Live[0].DeploymentID != dep.Deployment.ID || live.Live[0].VolumeID != dep.Deployment.ID {
 		t.Fatalf("live deployments of the node = %+v, %v", live, err)
 	}
 	if err := s.CheckProjection(ctx); err != nil {

@@ -216,16 +216,17 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 	go netproxy.RunNetStateWriter(ctx, r.store, predicate, nodeIdentifier, ainit.StaticConfig.NetproxyStatePath, netproxy.CertSecretResolverFunc(r.secrets.Resolve), r.acmeHolder, netMapSource, nil)
 	go netaudit.Run(ctx, network.Default, netaudit.DefaultInterval)
 	go r.nixDocker.RunMaintenance(ctx)
+	volumeSweeper := runner.NewVolumeSweeper(instances.Store{Service: r.store}, predicate)
+	runner.DefaultVolumes = volumeSweeper
 	metricstore.Default = metricstore.Start(ctx, ainit.StaticConfig.MetricsDir, int32(nodeID))
 	metricstore.Default.Volumes = metrics.Default.Volumes
 	go metrics.Default.Run(ctx, metrics.DefaultInterval, metricstore.Default)
-	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir)
+	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir, volumeSweeper.Holders)
 	metricstore.DefaultNode = metricstore.StartNode(ctx, metricstore.NodeDir(ainit.StaticConfig.MetricsDir), int32(nodeID))
 	go metrics.RunNode(ctx, metrics.DefaultInterval, metrics.OpenDeployRoots(), metricstore.DefaultNode)
-	volumeSweeper := runner.NewVolumeSweeper(instances.Store{Service: r.store}, predicate)
 	if err := projection.WatchNode(nodeID, func(update *nodeprojection.Derived) {
 		if update.Live != nil {
-			volumeSweeper.SetLive(update.Live.LiveIds)
+			volumeSweeper.SetLive(update.Live.Live)
 		} else if len(update.Instances) > 0 {
 			volumeSweeper.Kick()
 		}

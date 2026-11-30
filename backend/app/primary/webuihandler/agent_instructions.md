@@ -90,8 +90,9 @@ in the approving operator's spaces except:
   `use_host_network`; a port forward on a host port below 1024, or a TLS
   passthrough route on one other than 443, requires `use_privileged_ports`.
   None is inherited by agents under the builtin roles.
-  Every update is covered, including version changes, start/stop, removing
-  host access, and space moves. An administrator can explicitly delegate these
+  Every update is covered, including version changes, start/stop, and removing
+  host access. A move to another space needs them in the destination space.
+  An administrator can explicitly delegate these
   permissions. Managed volumes and asset mounts do not require `use_host_mounts`.
 - **The cluster itself.** Node management, enrollment, cluster settings,
   access rules and grants, domain policies, node access policies, config
@@ -163,9 +164,10 @@ highest `meta.version` for its `entity_id`. Older versions of a deployment are
 included while an instance still pins them, and a retained version of a
 deleted deployment has `meta.deleted` true. The editable spec is `spec`;
 `name`, `space_id`, and `scheduling` sit beside it. Each `instance`
-carries `node_id`, `instance_ordinal`, `state`, `space_id`, and
+carries `node_id`, `instance_ordinal`, `state`, and
 `deployment` (`deployment_id` and the pinned `version`); resolve that
-`version` against the deployment entries, and join its observed
+`version` against the deployment entries, which also gives the instance its
+space, and join its observed
 status (entity type 16, whose `entity_id` is the instance id). Status
 `updated_at` is independent of `seq`. The snapshot includes live instances
 and the last finalized run for an ordinal without a live placement.
@@ -176,8 +178,9 @@ entry with the same `entity_id` and a different `meta.value_version`. Group by
 are the distinct `value_version`s. A reference names the entity id and the
 value version under a field for its type: `{"secret_id": <entity_id>, "version": <value_version>}`,
 `{"plain_value_id": …, "version": …}`, or `{"asset_id": …, "version": …}`
-(section 5). A rename or space move
-does not bump `value_version`, so it is not a new value pin. A secret's
+(section 5). A rename or a move between folders
+does not bump `value_version`, so it is not a new value pin. A move to another
+space makes a new entity with a new id (see "Moving to another space"). A secret's
 `entity` is metadata only: `{"id", "fs": {"key", "directory_id"}, "space_id"}`.
 A plain value adds `value` in plaintext; an asset has `fs.key`, `sha256`,
 `size_bytes`, and `storage_key`.
@@ -202,12 +205,21 @@ Per deployment:
   the failing stage. Build output and logs explain why.
 - `POST /v1/deployments/history` `{"deployment_id": <id>}` returns `entries`,
   newest first, each holding either a `deployment` record (a config write) or
-  an observed `status`.
+  an observed `status`, and `instances`, every instance the deployment had,
+  oldest first.
 - `POST /v1/deployments/versions` `{"deployment_id": <id>}` returns deployable
   git commits, release tags, or image tags for `target_version`, under the
   key matching the spec's source kind.
-- `POST /v1/deployments/recently-deleted` `{"limit": 25}` returns `items`,
-  tombstone records with specs intact for creating a separate deployment.
+- `POST /v1/deployments/recently-deleted` `{"limit": 25, "offset": 0}`
+  returns `items`, tombstone records with specs intact, newest deletion
+  first, and `total`, the count over all pages. `offset` skips that many
+  deployments; `"space_id": <id>` keeps one space. `limit` is at most 200.
+- A deleted deployment stays readable by its id: `/v1/deployments/history`,
+  `/versions`, `/log-query`, `/run-report` (with an instance id from the
+  history's `instances`) and `/v1/metrics/query` answer for it as for a live
+  one, from what the log and its nodes still hold. Every other endpoint
+  answers `404` for it, and it cannot be changed, started or restored. A
+  tombstone's spec can seed a separate deployment.
 
 The listing endpoints that remain (`/v1/vault-directories/list`,
 `/v1/asset-directories/list`, the access and session lists) return
@@ -275,9 +287,10 @@ kind of change it is. Zero or two of them is a `400`.
 - `"restart": {}` — restart the running workload without changing
   anything else.
 - `"spec": {"spec": {...}}` — replace the configuration.
-- `"assigned_space": {"space_id": <dest>}` — move the deployment to
-  another space. Validated like a create into the destination space: every
-  secret, plain value, and asset the spec references has to be reachable from it.
+
+No kind changes the space. A deployment keeps its `space_id` for life, and a
+spec update that carries another one is a `400`. To move a deployment, see
+"Moving to another space".
 
 **`spec` is a full replacement.** There is no merge and no partial update. Any
 field you leave out is *dropped*, and the call still returns `200`. So always:
@@ -292,12 +305,52 @@ If the deployment changed after that seq the call is rejected — that is the
 concurrency check, and it means someone else changed the deployment while you
 were working. Re-read and redo your change on top. `expected_seq: 0` skips
 the check; do not use it for a spec update. Every kind of change bumps
-`version`, including a space move; an update that changes nothing returns a
+`version`; an update that changes nothing returns a
 receipt for the current state without writing.
 
 After any change, poll `POST /v1/deployments/get` until the deployment
 settles. A `200` from `update` means the config was accepted, not that the
 workload is running.
+
+### Moving to another space
+
+A deployment, a secret, a plain value and an asset keep one space for life. A
+move to another space **creates a new entity with a new id in the destination
+and deletes the old one**, in one write. History, logs, metrics and grants stay
+with the old id. Ask the operator first, as for a delete (section 10).
+
+1. `POST /v1/moves/preview` `{"entity_type": 1, "entity_id": 24, "space_id":
+   3}` (`entity_type` 1 deployment, 4 secret, 5 plain value, 6 asset; add
+   `directory_id` for the destination folder of a value or an asset). It
+   writes nothing. The answer holds `referencing_deployments` and
+   `referencing_network_policies`, the entities the move rewrites to point at
+   the new id, each with its current seq; `refusals`, each `{"code",
+   "message", "entities"}`, which is every reason the move would be refused
+   now; and `grant_ids` and `hidden_grants`, the grants that name the old
+   entity and are not carried over.
+2. If `refusals` is empty, send the move with the two lists exactly as the
+   preview returned them:
+   `POST /v1/deployments/move` `{"deployment_id": 24, "expected_seq": <seq>,
+   "space_id": 3, "referencing_deployments": [...],
+   "referencing_network_policies": [...]}`. The move is refused when a list
+   no longer matches; preview again.
+3. The receipt holds one `create` mutation. Its `entity_id` is the new id.
+   Use it from then on; the old id is deleted.
+
+A deployment must be stopped before it is moved. The new deployment is
+stopped, at version 1, with the same definition, and it keeps the old
+deployment's data volume. Every deployment that referenced the old one by an
+`address` env var or a cross-deployment mount, and every network policy that
+named it, is rewritten in the same write, and a rewritten deployment that is
+running restarts. The move is refused when one of them could not reference the
+new deployment: a referencing deployment must be in the destination space,
+unless the destination is the global space. You need `delete` on the old
+entity, `create` in the destination, and `update` on everything rewritten.
+
+Secrets, plain values and assets move through their own `/move` endpoints
+with a `space_id` (sections 6 to 8). The new entity holds the current value
+alone, as `value_version` 1, and every pin of the old id is rewritten to it. A
+deployment that pins an older version must be rolled to the current one first.
 
 ### Deleting
 
@@ -477,8 +530,10 @@ Reading and organising:
 - `POST /v1/assets/rename` `{"asset_id": 12, "new_key": "nginx.conf"}`
 - `POST /v1/assets/move` `{"asset_id": 12, "asset_directory_id": 3}`
   (omit `space_id` to keep the space; omit `asset_directory_id` for the
-  space root; a `space_id` moves the asset into that space, which also needs
-  create rights there)
+  space root). A `space_id` other than the asset's own makes a new asset in
+  that space and deletes this one: add `referencing_deployments` from
+  `/v1/moves/preview` and read the new id from the receipt (section 5,
+  "Moving to another space"). The content is not uploaded again.
 - `POST /v1/assets/delete` `{"asset_id": 12}` — destructive, see section 10.
 - `/v1/asset-directories/create` `{"space_id": 2, "parent_id": 0, "key": "nginx"}`,
   plus `/move`, `/rename`, `/delete`. A directory must be empty to delete;
@@ -513,7 +568,8 @@ yourself.
 
 - `POST /v1/plain-values/rename` `{"plain_value_id": 7, "new_key": "log-level"}`
 - `POST /v1/plain-values/move` `{"plain_value_id": 7, "vault_directory_id": 3}`
-  (same `space_id` rule as assets)
+  (same `space_id` rule as assets: another space makes a new plain value
+  there and deletes this one)
 - `POST /v1/plain-values/delete` `{"plain_value_id": 7}` — destructive, see section 10.
 - `/v1/vault-directories/create` `{"space_id": 2, "key": "app"}` (add `parent_id` to nest),
   plus `/move`, `/rename`, `/delete` (must be empty).
@@ -602,8 +658,8 @@ entity type 7 in the snapshot, filtered to the ones whose peers you can see.
 ```
 
 `action` `1` is allow, the only action. A peer's `target.value` is either
-`space` (a whole space) or `deployment` (one deployment); a deployment peer
-follows the deployment if it moves space. `ports` empty means every port and
+`space` (a whole space) or `deployment` (one deployment); a move of the
+deployment to another space rewrites the peer to the new deployment. `ports` empty means every port and
 protocol; `protocol` is `1` for TCP or `2` for UDP, and `range` is inclusive. Writing needs update rights on the
 destination's space, and a policy whose source and destination resolve to the
 same space is rejected as redundant. Create and update return receipts.
@@ -616,8 +672,8 @@ fields; `/delete` takes `{"id": <id>}` and is destructive (section 10).
 Which space may publish which ingress hostname is decided by the cluster's
 domain policies, entity type 22. They are cluster-level and human-only by
 default: your snapshot normally holds none, and the write routes are `403`.
-What you will meet is the refusal. A deployment create, spec update, or space
-move whose `networking.ingress` names a hostname its space is not allowed is
+What you will meet is the refusal. A deployment create, spec update, or move
+to another space whose `networking.ingress` names a hostname its space is not allowed is
 `403 ingress_domain_not_allowed`, and the message names the hostname and the
 deny that refused it, or says that no policy allows it. Choose a hostname the
 space is allowed, or ask the operator to change the policy. Do not work
@@ -721,6 +777,7 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 |---|---|
 | `POST /v1/global/events` | yes |
 | `POST /v1/deployments/get` `/history` `/versions` `/recently-deleted` | yes |
+| `POST /v1/moves/preview` | yes |
 | `GET /v1/assets/content` | yes |
 | `POST /v1/secrets/status` | yes |
 | `POST /v1/vault-directories/list`, `/v1/asset-directories/list` | yes |
@@ -741,6 +798,7 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 |---|---|
 | `POST /v1/deployments/create`, `POST /v1/deployments/update` | yes; host-access deployments require additional permissions (section 3) |
 | `POST /v1/deployments/delete` | yes, subject to deletion requirements |
+| `POST /v1/deployments/move` | yes; needs delete on the deployment and create in the destination |
 | `POST /v1/assets/upload` `/rename` `/move` `/delete` | yes |
 | `POST /v1/asset-directories/create` `/move` `/rename` `/delete` | yes |
 | `POST /v1/plain-values/create` `/set` `/rename` `/move` `/delete` | yes |

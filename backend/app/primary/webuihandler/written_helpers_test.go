@@ -2,6 +2,7 @@ package webuihandler
 
 import (
 	"fmt"
+	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -115,6 +116,44 @@ func (h *Handler) deploymentsUpdate(ctx apigen.Context, req *apigen.DeploymentUp
 		return nil, err
 	}
 	return deploymentOf(u), nil
+}
+
+func (h *Handler) deploymentsMove(ctx apigen.Context, req *apigen.DeploymentMoveRequest) (*apigen.DeploymentRecord, error) {
+	u, err := h.PostV1DeploymentsMove(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return deploymentOf(u), nil
+}
+
+// moveRefusals is what a move preview refuses, as the ids each refusal code
+// names.
+func moveRefusals(t *testing.T, h *Handler, ctx apigen.Context, entityType apigen.CoreEntityType, id, spaceID uint64) map[string][]uint64 {
+	t.Helper()
+	preview, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: entityType, EntityID: id, SpaceID: spaceID})
+	if err != nil {
+		t.Fatalf("move preview: %v", err)
+	}
+	out := map[string][]uint64{}
+	for _, refusal := range preview.Refusals {
+		ids := []uint64{}
+		for _, entity := range refusal.Entities {
+			ids = append(ids, entity.EntityID)
+		}
+		out[refusal.Code] = ids
+	}
+	return out
+}
+
+// moveReferrers is the referrer list a move must carry, as the preview
+// answers it.
+func moveReferrers(t *testing.T, h *Handler, ctx apigen.Context, entityType apigen.CoreEntityType, id, spaceID uint64) ([]apigen.DeploymentExpectedSeq, []apigen.NetworkPolicyExpectedSeq) {
+	t.Helper()
+	preview, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: entityType, EntityID: id, SpaceID: spaceID})
+	if err != nil {
+		t.Fatalf("move preview: %v", err)
+	}
+	return preview.ReferencingDeployments, preview.ReferencingNetworkPolicies
 }
 
 func (h *Handler) nodesRename(ctx apigen.Context, req *apigen.NodeRenameRequest) (*pq.NodeEvent, error) {

@@ -28,6 +28,16 @@ const formatDuration = (started, stopped) => {
     return parts.join(' ');
 };
 
+export const runReportInstances = (states, version, machines) => (states || [])
+    .filter((s) => Number(s.config?.meta?.specVersion || 0) === version && (s.instance?.id || 0) > 0)
+    .map((s) => ({
+        id: s.instance.id,
+        ordinal: s.instance.instanceOrdinal || 0,
+        node: nodeDisplayName(Number(s.instance.nodeId || 0), machines),
+        runner: s.status?.runner || null,
+    }))
+    .sort((a, b) => b.id - a.id);
+
 export function runReportOverlay(target, onClose) {
     const {deploymentId, version} = target;
     const expanded = van.state(new Set(target.preselect ? [target.preselect.instanceId] : []));
@@ -56,18 +66,7 @@ export function runReportOverlay(target, onClose) {
     };
     void resolveVersionMeta();
 
-    const instances = () => {
-        const d = deployment();
-        return (d?.instances || [])
-            .filter((s) => Number(s.config?.meta?.specVersion || 0) === version && (s.instance?.id || 0) > 0)
-            .map((s) => ({
-                id: s.instance.id,
-                ordinal: s.instance.instanceOrdinal || 0,
-                node: nodeDisplayName(Number(s.instance.nodeId || 0), machinesS.val),
-                runner: s.status?.runner || null,
-            }))
-            .sort((a, b) => b.id - a.id);
-    };
+    const instances = () => runReportInstances(target.instanceStates || deployment()?.instances, version, machinesS.val);
 
     const fetchReport = async (sel) => {
         const seq = ++loadSeq;
@@ -203,7 +202,7 @@ export function runReportOverlay(target, onClose) {
         return span({class: "text-xs text-gray-500"}, `${at ? at + ' · ' : ''}${by}`);
     };
 
-    const name = () => deployment()?.config?.deployment?.name || `#${deploymentId}`;
+    const name = () => target.name || deployment()?.config?.deployment?.name || `#${deploymentId}`;
 
     return div(
         div({class: "fixed inset-0 bg-black/70 z-40", onclick: onClose}),

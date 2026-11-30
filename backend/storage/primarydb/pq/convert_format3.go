@@ -16,6 +16,8 @@ import (
 
 const preFormat3Suffix = ".pre-format-3"
 
+const format3 = 3
+
 const builtinUserVisibilityGrantName = "default_user_visibility"
 
 const (
@@ -513,7 +515,7 @@ SELECT ?, COALESCE(MAX(idx), -1) + 1, ?, ?, ?, ? FROM write_event_mutations WHER
 		if row.entityType != legacyGrantType {
 			continue
 		}
-		m, err := decodeWriteEventMutation(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, row.entityID, apigen.AuthzVerb(row.op), row.payload)
+		m, err := decodeWriteEventMutation(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, row.entityID, apigen.AuthzVerb(row.op), sql.Null[uint64]{}, row.payload)
 		if err != nil {
 			return nil, fmt.Errorf("seq %d idx %d: %w", row.seq, row.idx, err)
 		}
@@ -526,7 +528,7 @@ SELECT ?, COALESCE(MAX(idx), -1) + 1, ?, ?, ?, ? FROM write_event_mutations WHER
 			return nil, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE format_version SET version = ? WHERE id = 1`, DataModelFormatVersion); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE format_version SET version = ? WHERE id = 1`, format3); err != nil {
 		return nil, err
 	}
 	return c, nil

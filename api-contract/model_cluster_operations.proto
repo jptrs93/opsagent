@@ -85,11 +85,19 @@ message NodeInstance {
   google.protobuf.Timestamp status_watermark = 3;  // the updated_at of the newest status the primary holds; the node replays its history above it
 }
 
+// LiveDeployment names the volume a live deployment holds: its volume_id, or
+// its own id when it has none.
+message LiveDeployment {
+  uint64 deployment_id = 1 [(cp.js_type) = "number"];
+  uint64 volume_id = 2 [(cp.js_type) = "number"];
+}
+
 // NodeDeployments lists every deployment placed on the node that has not been
-// deleted, running or stopped. The node removes the volumes of any deployment
-// absent from it.
+// deleted, running or stopped, with the volume it holds. The node removes any
+// volume no deployment in it holds.
 message NodeDeployments {
-  repeated uint64 live_ids = 1 [(cp.js_type) = "number"];
+  reserved 1;
+  repeated LiveDeployment live = 2;
 }
 
 // NodeProjection is what the primary sends one node. tree is the node's

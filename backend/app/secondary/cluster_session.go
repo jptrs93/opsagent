@@ -385,7 +385,7 @@ func statusPushLoop(ctx context.Context, out *outbox, store instanceSubscriber, 
 }
 
 type liveDeploymentSink interface {
-	SetLive(ids []uint64)
+	SetLive(live []apigen.LiveDeployment)
 	Kick()
 }
 
@@ -496,7 +496,7 @@ func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service
 	// The live set is recorded before the frame's rows, and kept when the rest
 	// of the frame is refused: a later update omits an unchanged section.
 	if frame.deployments != nil && volumes != nil {
-		volumes.SetLive(frame.deployments.LiveIds)
+		volumes.SetLive(frame.deployments.Live)
 	}
 	expectedPrefix, _ := network.Default.PrefixValue()
 	status, pruned, err := applyProjection(ctx, store, nodeID, frame, expectedPrefix, sess.netMapSnapshotPending, netMaps, acme)

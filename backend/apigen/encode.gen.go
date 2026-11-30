@@ -756,6 +756,7 @@ func (m Deployment) IsZero() bool {
 		m.SpaceID == 0 &&
 		m.Spec.IsZero() &&
 		m.Scheduling.IsZero() &&
+		m.VolumeID.IsZero() &&
 		len(m.unknownFields) == 0
 }
 
@@ -792,6 +793,13 @@ func (m *Deployment) encodeUnchecked() []byte {
 		if value != nil {
 			b = AppendTag(b, 5, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		if m.VolumeID.Present {
+			v := m.VolumeID.Value
+			value := &v
+			b = AppendUint64FieldOpt(b, value, 6)
 		}
 	}
 	return append(b, m.unknownFields...)
@@ -851,6 +859,16 @@ func mergeDeployment(b []byte, m *Deployment) (*Deployment, error) {
 			}
 			if err == nil {
 				m.Scheduling = *value
+			}
+		case 6:
+			var value *uint64
+			if m.VolumeID.Present {
+				v := m.VolumeID.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.VolumeID = Maybe[uint64]{Value: *value, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -4055,7 +4073,6 @@ func (m Instance) IsZero() bool {
 		m.NodeID == 0 &&
 		m.InstanceOrdinal == 0 &&
 		m.State == 0 &&
-		m.SpaceID == 0 &&
 		m.Deployment.IsZero() &&
 		len(m.unknownFields) == 0
 }
@@ -4082,7 +4099,6 @@ func (m *Instance) encodeUnchecked() []byte {
 	b = AppendUint64Field(b, m.NodeID, 2)
 	b = AppendUint32Field(b, m.InstanceOrdinal, 3)
 	b = AppendInt32Field(b, int32(m.State), 4)
-	b = AppendUint64Field(b, m.SpaceID, 5)
 	{
 		value := &m.Deployment
 		if value != nil {
@@ -4126,8 +4142,6 @@ func mergeInstance(b []byte, m *Instance) (*Instance, error) {
 			if err == nil {
 				m.State = InstanceTarget(raw)
 			}
-		case 5:
-			b, m.SpaceID, err = ConsumeVarUint64(b, typ)
 		case 6:
 			var value *DeploymentRef
 			value = &m.Deployment
@@ -4632,13 +4646,6 @@ func (m *DeploymentUpdateRequest) encodeUnchecked() []byte {
 		}
 	}
 	{
-		value := m.Update.AssignedSpace
-		if value != nil {
-			b = AppendTag(b, 6, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
 		value := m.Update.Restart
 		if value != nil {
 			b = AppendTag(b, 7, BytesType)
@@ -4716,20 +4723,6 @@ func mergeDeploymentUpdateRequest(b []byte, m *DeploymentUpdateRequest) (*Deploy
 			}
 			if err == nil {
 				m.Update = DeploymentUpdateRequestUpdateOneof{Spec: value}
-			}
-		case 6:
-			var value *AssignedSpaceUpdate
-			value = m.Update.AssignedSpace
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AssignedSpaceUpdate
-				item, err = mergeAssignedSpaceUpdate(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Update = DeploymentUpdateRequestUpdateOneof{AssignedSpace: value}
 			}
 		case 7:
 			var value *RestartUpdate
@@ -4949,63 +4942,6 @@ func mergeSpecUpdate(b []byte, m *SpecUpdate) (*SpecUpdate, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AssignedSpaceUpdate) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AssignedSpaceUpdate) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AssignedSpaceUpdate) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.SpaceID, 1)
-	return append(b, m.unknownFields...)
-}
-
-func (m *AssignedSpaceUpdate) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeAssignedSpaceUpdate(b []byte) (*AssignedSpaceUpdate, error) {
-	return mergeAssignedSpaceUpdate(b, nil)
-}
-
-func mergeAssignedSpaceUpdate(b []byte, m *AssignedSpaceUpdate) (*AssignedSpaceUpdate, error) {
-	if m == nil {
-		m = new(AssignedSpaceUpdate)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.SpaceID, err = ConsumeVarUint64(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *RestartUpdate) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -5150,6 +5086,98 @@ func mergeDeploymentCreateRequest(b []byte, m *DeploymentCreateRequest) (*Deploy
 			}
 			if err == nil {
 				m.Scheduling = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *DeploymentMoveRequest) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *DeploymentMoveRequest) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *DeploymentMoveRequest) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.DeploymentID, 1)
+	b = AppendInt64Field(b, m.ExpectedSeq, 2)
+	b = AppendUint64Field(b, m.SpaceID, 3)
+	for _, item := range m.ReferencingDeployments {
+		b = AppendTag(b, 4, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	for _, item := range m.ReferencingNetworkPolicies {
+		b = AppendTag(b, 5, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *DeploymentMoveRequest) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeDeploymentMoveRequest(b []byte) (*DeploymentMoveRequest, error) {
+	return mergeDeploymentMoveRequest(b, nil)
+}
+
+func mergeDeploymentMoveRequest(b []byte, m *DeploymentMoveRequest) (*DeploymentMoveRequest, error) {
+	if m == nil {
+		m = new(DeploymentMoveRequest)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.DeploymentID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.ExpectedSeq, err = ConsumeVarInt64(b, typ)
+		case 3:
+			b, m.SpaceID, err = ConsumeVarUint64(b, typ)
+		case 4:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *DeploymentExpectedSeq
+				item, err = DecodeDeploymentExpectedSeq(msgBytes)
+				if err == nil {
+					m.ReferencingDeployments = append(m.ReferencingDeployments, *item)
+				}
+			}
+		case 5:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NetworkPolicyExpectedSeq
+				item, err = DecodeNetworkPolicyExpectedSeq(msgBytes)
+				if err == nil {
+					m.ReferencingNetworkPolicies = append(m.ReferencingNetworkPolicies, *item)
+				}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -5670,6 +5698,10 @@ func (m *DeploymentHistory) encodeUnchecked() []byte {
 		b = AppendTag(b, 1, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
 	}
+	for _, item := range m.Instances {
+		b = AppendTag(b, 2, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -5701,6 +5733,15 @@ func mergeDeploymentHistory(b []byte, m *DeploymentHistory) (*DeploymentHistory,
 				item, err = DecodeDeploymentHistoryEntry(msgBytes)
 				if err == nil {
 					m.Entries = append(m.Entries, *item)
+				}
+			}
+		case 2:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *Instance
+				item, err = DecodeInstance(msgBytes)
+				if err == nil {
+					m.Instances = append(m.Instances, *item)
 				}
 			}
 		default:
@@ -5735,6 +5776,14 @@ func (m *RecentlyDeletedDeploymentsRequest) EncodeChecked() ([]byte, error) {
 func (m *RecentlyDeletedDeploymentsRequest) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendInt32Field(b, m.Limit, 1)
+	{
+		if m.SpaceID.Present {
+			v := m.SpaceID.Value
+			value := &v
+			b = AppendUint64FieldOpt(b, value, 2)
+		}
+	}
+	b = AppendInt32Field(b, m.Offset, 3)
 	return append(b, m.unknownFields...)
 }
 
@@ -5762,6 +5811,18 @@ func mergeRecentlyDeletedDeploymentsRequest(b []byte, m *RecentlyDeletedDeployme
 		switch num {
 		case 1:
 			b, m.Limit, err = ConsumeVarInt32(b, typ)
+		case 2:
+			var value *uint64
+			if m.SpaceID.Present {
+				v := m.SpaceID.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.SpaceID = Maybe[uint64]{Value: *value, Present: true}
+			}
+		case 3:
+			b, m.Offset, err = ConsumeVarInt32(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -5797,6 +5858,7 @@ func (m *RecentlyDeletedDeployments) encodeUnchecked() []byte {
 		b = AppendTag(b, 1, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
 	}
+	b = AppendInt32Field(b, m.Total, 2)
 	return append(b, m.unknownFields...)
 }
 
@@ -5832,6 +5894,8 @@ func mergeRecentlyDeletedDeployments(b []byte, m *RecentlyDeletedDeployments) (*
 					m.Items = append(m.Items, *item)
 				}
 			}
+		case 2:
+			b, m.Total, err = ConsumeVarInt32(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -12874,6 +12938,10 @@ func (m *SecretMoveRequest) encodeUnchecked() []byte {
 			b = AppendUint64FieldOpt(b, value, 3)
 		}
 	}
+	for _, item := range m.ReferencingDeployments {
+		b = AppendTag(b, 4, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -12890,6 +12958,7 @@ func mergeSecretMoveRequest(b []byte, m *SecretMoveRequest) (*SecretMoveRequest,
 	var num Number
 	var typ Type
 	var err error
+	var msgBytes []byte
 	for len(b) > 0 {
 		original := b
 		b, num, typ, err = ConsumeTag(b)
@@ -12918,6 +12987,15 @@ func mergeSecretMoveRequest(b []byte, m *SecretMoveRequest) (*SecretMoveRequest,
 			b, value, err = ConsumeVarUint64Opt(b, typ)
 			if err == nil {
 				m.SpaceID = Maybe[uint64]{Value: *value, Present: true}
+			}
+		case 4:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *DeploymentExpectedSeq
+				item, err = DecodeDeploymentExpectedSeq(msgBytes)
+				if err == nil {
+					m.ReferencingDeployments = append(m.ReferencingDeployments, *item)
+				}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -13842,6 +13920,10 @@ func (m *PlainValueMoveRequest) encodeUnchecked() []byte {
 			b = AppendUint64FieldOpt(b, value, 3)
 		}
 	}
+	for _, item := range m.ReferencingDeployments {
+		b = AppendTag(b, 4, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -13860,6 +13942,7 @@ func mergePlainValueMoveRequest(b []byte, m *PlainValueMoveRequest) (*PlainValue
 	var num Number
 	var typ Type
 	var err error
+	var msgBytes []byte
 	for len(b) > 0 {
 		original := b
 		b, num, typ, err = ConsumeTag(b)
@@ -13888,6 +13971,15 @@ func mergePlainValueMoveRequest(b []byte, m *PlainValueMoveRequest) (*PlainValue
 			b, value, err = ConsumeVarUint64Opt(b, typ)
 			if err == nil {
 				m.SpaceID = Maybe[uint64]{Value: *value, Present: true}
+			}
+		case 4:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *DeploymentExpectedSeq
+				item, err = DecodeDeploymentExpectedSeq(msgBytes)
+				if err == nil {
+					m.ReferencingDeployments = append(m.ReferencingDeployments, *item)
+				}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -14303,6 +14395,10 @@ func (m *AssetMoveRequest) encodeUnchecked() []byte {
 			b = AppendUint64FieldOpt(b, value, 3)
 		}
 	}
+	for _, item := range m.ReferencingDeployments {
+		b = AppendTag(b, 4, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -14319,6 +14415,7 @@ func mergeAssetMoveRequest(b []byte, m *AssetMoveRequest) (*AssetMoveRequest, er
 	var num Number
 	var typ Type
 	var err error
+	var msgBytes []byte
 	for len(b) > 0 {
 		original := b
 		b, num, typ, err = ConsumeTag(b)
@@ -14347,6 +14444,15 @@ func mergeAssetMoveRequest(b []byte, m *AssetMoveRequest) (*AssetMoveRequest, er
 			b, value, err = ConsumeVarUint64Opt(b, typ)
 			if err == nil {
 				m.SpaceID = Maybe[uint64]{Value: *value, Present: true}
+			}
+		case 4:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *DeploymentExpectedSeq
+				item, err = DecodeDeploymentExpectedSeq(msgBytes)
+				if err == nil {
+					m.ReferencingDeployments = append(m.ReferencingDeployments, *item)
+				}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -15255,6 +15361,332 @@ func mergeSpaceDeleteRequest(b []byte, m *SpaceDeleteRequest) (*SpaceDeleteReque
 		switch num {
 		case 1:
 			b, m.ID, err = ConsumeVarUint64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *EntityRef) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *EntityRef) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *EntityRef) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.EntityType), 1)
+	b = AppendUint64Field(b, m.EntityID, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *EntityRef) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeEntityRef(b []byte) (*EntityRef, error) {
+	return mergeEntityRef(b, nil)
+}
+
+func mergeEntityRef(b []byte, m *EntityRef) (*EntityRef, error) {
+	if m == nil {
+		m = new(EntityRef)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.EntityType = CoreEntityType(raw)
+			}
+		case 2:
+			b, m.EntityID, err = ConsumeVarUint64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *MovePreviewRequest) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *MovePreviewRequest) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *MovePreviewRequest) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.EntityType), 1)
+	b = AppendUint64Field(b, m.EntityID, 2)
+	b = AppendUint64Field(b, m.SpaceID, 3)
+	{
+		if m.DirectoryID.Present {
+			v := m.DirectoryID.Value
+			value := &v
+			b = AppendUint64FieldOpt(b, value, 4)
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *MovePreviewRequest) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeMovePreviewRequest(b []byte) (*MovePreviewRequest, error) {
+	return mergeMovePreviewRequest(b, nil)
+}
+
+func mergeMovePreviewRequest(b []byte, m *MovePreviewRequest) (*MovePreviewRequest, error) {
+	if m == nil {
+		m = new(MovePreviewRequest)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.EntityType = CoreEntityType(raw)
+			}
+		case 2:
+			b, m.EntityID, err = ConsumeVarUint64(b, typ)
+		case 3:
+			b, m.SpaceID, err = ConsumeVarUint64(b, typ)
+		case 4:
+			var value *uint64
+			if m.DirectoryID.Present {
+				v := m.DirectoryID.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.DirectoryID = Maybe[uint64]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *MoveRefusal) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *MoveRefusal) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *MoveRefusal) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Code, 1)
+	b = AppendStringField(b, m.Message, 2)
+	for _, item := range m.Entities {
+		b = AppendTag(b, 3, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *MoveRefusal) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeMoveRefusal(b []byte) (*MoveRefusal, error) {
+	return mergeMoveRefusal(b, nil)
+}
+
+func mergeMoveRefusal(b []byte, m *MoveRefusal) (*MoveRefusal, error) {
+	if m == nil {
+		m = new(MoveRefusal)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Code, err = ConsumeString(b, typ)
+		case 2:
+			b, m.Message, err = ConsumeString(b, typ)
+		case 3:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *EntityRef
+				item, err = DecodeEntityRef(msgBytes)
+				if err == nil {
+					m.Entities = append(m.Entities, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *MovePreview) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *MovePreview) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *MovePreview) encodeUnchecked() []byte {
+	var b []byte
+	for _, item := range m.ReferencingDeployments {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	for _, item := range m.ReferencingNetworkPolicies {
+		b = AppendTag(b, 2, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	for _, item := range m.Refusals {
+		b = AppendTag(b, 3, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	b = AppendRepeatedCompact(b, m.GrantIds, 4, AppendCompactDecorator(AppendUint64Compact))
+	b = AppendUint32Field(b, m.HiddenGrants, 5)
+	return append(b, m.unknownFields...)
+}
+
+func (m *MovePreview) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeMovePreview(b []byte) (*MovePreview, error) {
+	return mergeMovePreview(b, nil)
+}
+
+func mergeMovePreview(b []byte, m *MovePreview) (*MovePreview, error) {
+	if m == nil {
+		m = new(MovePreview)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *DeploymentExpectedSeq
+				item, err = DecodeDeploymentExpectedSeq(msgBytes)
+				if err == nil {
+					m.ReferencingDeployments = append(m.ReferencingDeployments, *item)
+				}
+			}
+		case 2:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NetworkPolicyExpectedSeq
+				item, err = DecodeNetworkPolicyExpectedSeq(msgBytes)
+				if err == nil {
+					m.ReferencingNetworkPolicies = append(m.ReferencingNetworkPolicies, *item)
+				}
+			}
+		case 3:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *MoveRefusal
+				item, err = DecodeMoveRefusal(msgBytes)
+				if err == nil {
+					m.Refusals = append(m.Refusals, *item)
+				}
+			}
+		case 4:
+			var items []uint64
+			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
+			if err == nil {
+				m.GrantIds = append(m.GrantIds, items...)
+			}
+		case 5:
+			b, m.HiddenGrants, err = ConsumeVarUint32(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -25908,6 +26340,68 @@ func mergeDeploymentPeer(b []byte, m *DeploymentPeer) (*DeploymentPeer, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NetworkPolicyExpectedSeq) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NetworkPolicyExpectedSeq) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NetworkPolicyExpectedSeq) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.NetworkPolicyID, 1)
+	b = AppendInt64Field(b, m.ExpectedSeq, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *NetworkPolicyExpectedSeq) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeNetworkPolicyExpectedSeq(b []byte) (*NetworkPolicyExpectedSeq, error) {
+	return mergeNetworkPolicyExpectedSeq(b, nil)
+}
+
+func mergeNetworkPolicyExpectedSeq(b []byte, m *NetworkPolicyExpectedSeq) (*NetworkPolicyExpectedSeq, error) {
+	if m == nil {
+		m = new(NetworkPolicyExpectedSeq)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.NetworkPolicyID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.ExpectedSeq, err = ConsumeVarInt64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *NetPortMatch) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -31584,6 +32078,66 @@ func mergeNodeInstance(b []byte, m *NodeInstance) (*NodeInstance, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *LiveDeployment) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *LiveDeployment) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *LiveDeployment) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.DeploymentID, 1)
+	b = AppendUint64Field(b, m.VolumeID, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *LiveDeployment) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeLiveDeployment(b []byte) (*LiveDeployment, error) {
+	return mergeLiveDeployment(b, nil)
+}
+
+func mergeLiveDeployment(b []byte, m *LiveDeployment) (*LiveDeployment, error) {
+	if m == nil {
+		m = new(LiveDeployment)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.DeploymentID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.VolumeID, err = ConsumeVarUint64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *NodeDeployments) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -31601,7 +32155,10 @@ func (m *NodeDeployments) EncodeChecked() ([]byte, error) {
 
 func (m *NodeDeployments) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendRepeatedCompact(b, m.LiveIds, 1, AppendCompactDecorator(AppendUint64Compact))
+	for _, item := range m.Live {
+		b = AppendTag(b, 2, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -31618,6 +32175,7 @@ func mergeNodeDeployments(b []byte, m *NodeDeployments) (*NodeDeployments, error
 	var num Number
 	var typ Type
 	var err error
+	var msgBytes []byte
 	for len(b) > 0 {
 		original := b
 		b, num, typ, err = ConsumeTag(b)
@@ -31625,11 +32183,14 @@ func mergeNodeDeployments(b []byte, m *NodeDeployments) (*NodeDeployments, error
 			return nil, err
 		}
 		switch num {
-		case 1:
-			var items []uint64
-			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
+		case 2:
+			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				m.LiveIds = append(m.LiveIds, items...)
+				var item *LiveDeployment
+				item, err = DecodeLiveDeployment(msgBytes)
+				if err == nil {
+					m.Live = append(m.Live, *item)
+				}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -35083,6 +35644,13 @@ func (m *CoreMutation) encodeUnchecked() []byte {
 			b = AppendBytes(b, value.encodeUnchecked())
 		}
 	}
+	{
+		value := m.Value.Clone
+		if value != nil {
+			b = AppendTag(b, 4, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -35148,6 +35716,20 @@ func mergeCoreMutation(b []byte, m *CoreMutation) (*CoreMutation, error) {
 			}
 			if err == nil {
 				m.Value = CoreMutationValueOneof{Delete: value}
+			}
+		case 4:
+			var value *CloneMutation
+			value = m.Value.Clone
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *CloneMutation
+				item, err = mergeCloneMutation(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = CoreMutationValueOneof{Clone: value}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -35439,6 +36021,122 @@ func mergeDeleteMutation(b []byte, m *DeleteMutation) (*DeleteMutation, error) {
 			}
 		case 2:
 			b, m.EntityID, err = ConsumeVarUint64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *CloneMutation) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *CloneMutation) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *CloneMutation) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.EntityType), 1)
+	b = AppendUint64Field(b, m.EntityID, 2)
+	{
+		value := &m.Entity
+		if value != nil {
+			b = AppendTag(b, 3, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		if m.Meta.Present {
+			v := m.Meta.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 4, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	b = AppendUint64Field(b, m.SourceID, 5)
+	return append(b, m.unknownFields...)
+}
+
+func (m *CloneMutation) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeCloneMutation(b []byte) (*CloneMutation, error) {
+	return mergeCloneMutation(b, nil)
+}
+
+func mergeCloneMutation(b []byte, m *CloneMutation) (*CloneMutation, error) {
+	if m == nil {
+		m = new(CloneMutation)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.EntityType = CoreEntityType(raw)
+			}
+		case 2:
+			b, m.EntityID, err = ConsumeVarUint64(b, typ)
+		case 3:
+			var value *CoreEntity
+			value = &m.Entity
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *CoreEntity
+				item, err = mergeCoreEntity(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Entity = *value
+			}
+		case 4:
+			var value *EntityMeta
+			if m.Meta.Present {
+				v := m.Meta.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *EntityMeta
+				item, err = mergeEntityMeta(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Meta = Maybe[EntityMeta]{Value: *value, Present: true}
+			}
+		case 5:
+			b, m.SourceID, err = ConsumeVarUint64(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {

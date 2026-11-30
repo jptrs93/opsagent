@@ -20,11 +20,12 @@ import (
 )
 
 var (
-	AssetIDRequiredErr    = apigen.NewApiErr("Asset id is required", "asset_id_required", http.StatusBadRequest)
-	AssetKeyRequiredErr   = apigen.NewApiErr("Asset key is required", "asset_key_required", http.StatusBadRequest)
-	AssetKeyInvalidErr    = apigen.NewApiErr("Asset key must be a valid file name", "asset_key_invalid", http.StatusBadRequest)
-	AssetNotFoundErr      = apigen.NewApiErr("Asset not found", "asset_not_found", http.StatusNotFound)
-	AssetAlreadyExistsErr = apigen.NewApiErr("Asset key already exists", "asset_key_exists", http.StatusBadRequest)
+	AssetIDRequiredErr     = apigen.NewApiErr("Asset id is required", "asset_id_required", http.StatusBadRequest)
+	AssetKeyRequiredErr    = apigen.NewApiErr("Asset key is required", "asset_key_required", http.StatusBadRequest)
+	AssetKeyInvalidErr     = apigen.NewApiErr("Asset key must be a valid file name", "asset_key_invalid", http.StatusBadRequest)
+	AssetNotFoundErr       = apigen.NewApiErr("Asset not found", "asset_not_found", http.StatusNotFound)
+	AssetAlreadyExistsErr  = apigen.NewApiErr("Asset key already exists", "asset_key_exists", http.StatusBadRequest)
+	AssetContentMissingErr = apigen.NewApiErr("The content of the asset's current version is not in the store", "asset_content_missing", http.StatusConflict)
 )
 
 // uniqueAssetName suffixes name until it is free among the assets of the
@@ -53,6 +54,9 @@ func mapAssetStoreErr(err error) error {
 	}
 	if errors.Is(err, assets.ErrAssetAlreadyExists) {
 		return AssetAlreadyExistsErr
+	}
+	if errors.Is(err, assets.ErrAssetContentMissing) {
+		return AssetContentMissingErr
 	}
 	if errors.Is(err, assets.ErrAssetKeyInvalid) {
 		return AssetKeyInvalidErr
@@ -201,48 +205,25 @@ func (h *Handler) PostV1AssetsRename(ctx apigen.Context, req *apigen.AssetRename
 	return h.written(ctx, meta.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
 }
 
-// PostV1AssetsMove relocates an asset within its space's folder tree, or —
-// when space_id names another space — moves it there. Version rows and every
-// pinned mount and reference are untouched either way. A cross-space move is
-// allowed only while no deployment outside the destination space references
-// the asset.
+// PostV1AssetsMove relocates an asset within its space's folder tree. When
+// space_id names another space it moves the asset there as a clone under a
+// new id that names the same stored content, with every pin and mount
+// rewritten and the old asset deleted.
 func (h *Handler) PostV1AssetsMove(ctx apigen.Context, req *apigen.AssetMoveRequest) (*apigen.CoreWriteUpdate, error) {
 	if req.AssetID == 0 {
 		return nil, AssetIDRequiredErr
 	}
-	existing, ok := assets.GetAsset(h.Store.Queries(), req.AssetID)
-	if !ok {
-		return nil, AssetNotFoundErr
-	}
-	if err := h.requireEntityAccess(ctx, vUpdate, eAsset, existing.SpaceID(), existing.AssetID, AssetNotFoundErr); err != nil {
+	s, err := h.assetMoveSubject(ctx, req.AssetID, req.SpaceID.Value)
+	if err != nil {
 		return nil, err
 	}
-	destSpace := nodes.NormalizedUserSpaceID(req.SpaceID.Value)
-	spaceChanging := req.SpaceID.Present && destSpace != existing.SpaceID()
-	// Moving into another space also needs the right to create an asset there.
-	if spaceChanging {
-		if err := h.requireAccess(ctx, vCreate, eAsset, valueSpace(req.SpaceID.Value), 0); err != nil {
-			return nil, err
-		}
+	if req.SpaceID.Present && s.destSpace != s.spaceID {
+		return h.moveValue(ctx, s, values.DirectoryID(req.AssetDirectoryID), req.ReferencingDeployments)
 	}
-	if spaceChanging {
-		validate := func(q *pq.Queries) error {
-			if destSpace == nodes.DefaultSpaceID {
-				return nil
-			}
-			live, err := nodes.ReadLiveState(ctx, q)
-			if err != nil {
-				return err
-			}
-			if deployments.ReferencesOutsideSpace(live, deployments.IDSet([]uint64{req.AssetID}), deployments.AssetRefIDs, destSpace) {
-				return deployments.MoveReferencesOutsideSpaceErr
-			}
-			return nil
-		}
-		if err := assets.MoveAssetSpace(h.Store, req.AssetID, req.SpaceID.Value, values.DirectoryID(req.AssetDirectoryID), ctx.AttributionUserID(), validate); err != nil {
-			return nil, mapAssetStoreErr(err)
-		}
-	} else if err := assets.MoveAssetDirectory(h.Store, req.AssetID, values.DirectoryID(req.AssetDirectoryID)); err != nil {
+	if err := h.requireAccess(ctx, vUpdate, eAsset, s.spaceID, s.id); err != nil {
+		return nil, err
+	}
+	if err := assets.MoveAssetDirectory(h.Store, req.AssetID, values.DirectoryID(req.AssetDirectoryID)); err != nil {
 		return nil, mapAssetStoreErr(err)
 	}
 	asset, ok := assets.GetAsset(h.Store.Queries(), req.AssetID)

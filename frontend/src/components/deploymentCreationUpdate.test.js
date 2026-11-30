@@ -392,6 +392,22 @@ test("code mode: editing a saved document preserves its deployment identity", ()
     assert.deepEqual(Object.keys(update.update), ["spec"]);
 });
 
+test("the volume id of a deployment is not in the document and is not sent", () => {
+    const deployment = nixDeployment();
+    deployment.deployment.volumeId = 3;
+    const model = new DeploymentCreationUpdate({mode: "update", deploymentRow: nixRow(), deployment, validateSource: fakeValidate().validateSource});
+    const document = model.toDocument();
+    assert.deepEqual(Object.keys(document).sort(), ["identity", "scheduling", "spec"]);
+    assert.ok(!JSON.stringify(document).includes("volumeId"));
+    document.spec.networking = {mode: 2};
+    model.replaceDocument(document);
+    const update = model.toUpdatePayload();
+    assert.deepEqual(Object.keys(update).sort(), ["deploymentId", "expectedSeq", "update"]);
+    assert.deepEqual(Object.keys(update.update), ["spec"]);
+    assert.ok(!JSON.stringify(update).includes("volumeId"));
+    assert.deepEqual(Object.keys(model.toCreatePayload()).sort(), ["name", "scheduling", "spaceId", "spec"]);
+});
+
 test("form: allowed IPs must parse as addresses or prefixes", () => {
     const model = new DeploymentCreationUpdate({mode: "update", deploymentRow: nixRow(), deployment: nixDeployment(), validateSource: fakeValidate().validateSource});
     model.form.portForwarding.val = [{id: 1, protocol: 1, hostPort: "8080", containerPort: "80", allow: "192.0.2.1, nope", deny: []}];

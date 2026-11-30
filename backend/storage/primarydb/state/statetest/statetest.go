@@ -83,6 +83,11 @@ func mustCreateDeploymentForNode(s *state.Service, ctx apigen.Context, spaceID u
 	}))
 }
 
+func MustCreateStoppedDeploymentHoldingVolume(s *state.Service, ctx apigen.Context, spaceID uint64, name string, nodeID, volumeID uint64, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
+	stored := erru.Must(apigen.DecodeDeploymentSpec(spec.Encode()))
+	return erru.Must(createDeployment(s, ctx, &apigen.Deployment{Scheduling: apigen.DedicatedScheduling(false, nodeID), SpaceID: spaceID, Name: name, Spec: *stored, VolumeID: apigen.Some(volumeID)}, nil))
+}
+
 func UpdateDeploymentSpec(s *state.Service, ctx apigen.Context, deploymentID uint64, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
 	return updateDeployment(s, ctx, deploymentID, func(def *apigen.Deployment, _ *apigen.DeploymentRecord) error {
 		def.Spec = *erru.Must(apigen.DecodeDeploymentSpec(spec.Encode()))
@@ -127,13 +132,6 @@ func RenameDeployment(s *state.Service, ctx apigen.Context, deploymentID uint64,
 	})
 }
 
-func MoveDeploymentSpace(s *state.Service, ctx apigen.Context, deploymentID, spaceID uint64) *apigen.DeploymentRecord {
-	return updateDeployment(s, ctx, deploymentID, func(def *apigen.Deployment, _ *apigen.DeploymentRecord) error {
-		def.SpaceID = spaceID
-		return nil
-	})
-}
-
 func DeleteDeployment(s *state.Service, ctx apigen.Context, deploymentID uint64) *apigen.DeploymentRecord {
 	var record *apigen.DeploymentRecord
 	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
@@ -157,11 +155,9 @@ func CreateInstance(s *state.Service, deploymentID uint64, deploymentVersion uin
 		State:           target,
 	}
 	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		cfg, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion)
-		if err != nil {
+		if _, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion); err != nil {
 			return err
 		}
-		inst.SpaceID = cfg.Deployment.SpaceID
 		inst.ID = erru.Must(q.NextInstanceID(ctx))
 		event := pq.NewInstanceEvent(u.Seq, inst, target, now)
 		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
@@ -263,6 +259,10 @@ func withoutMeta(m apigen.CoreMutation) apigen.CoreMutation {
 		c := *m.Value.Create
 		c.Meta = apigen.Maybe[apigen.EntityMeta]{}
 		return apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Create: &c}}
+	case m.Value.Clone != nil:
+		c := *m.Value.Clone
+		c.Meta = apigen.Maybe[apigen.EntityMeta]{}
+		return apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Clone: &c}}
 	case m.Value.Update != nil:
 		u := *m.Value.Update
 		u.Meta = apigen.Maybe[apigen.EntityMeta]{}
@@ -293,6 +293,37 @@ func AssertUpdateMatchesRows(t testing.TB, s *state.Service, update state.WriteU
 	}
 }
 
+// AssertRebuildReproducesSnapshot checks that a rebuild of the tables from
+// the write log leaves the opening snapshot as it is. The rebuild runs in a
+// transaction that is rolled back.
+func AssertRebuildReproducesSnapshot(t testing.TB, q *pq.Queries) {
+	t.Helper()
+	ctx := context.Background()
+	live := erru.Must(q.SnapshotAll(ctx))
+	var rebuilt []*apigen.MaterialisedEntity
+	rollback := errors.New("rollback")
+	if err := q.Tx(ctx, func(tx *pq.Queries) error {
+		if err := tx.RebuildFromLog(ctx); err != nil {
+			return err
+		}
+		var err error
+		if rebuilt, err = tx.SnapshotAll(ctx); err != nil {
+			return err
+		}
+		return rollback
+	}); !errors.Is(err, rollback) {
+		t.Fatalf("rebuild: %v", err)
+	}
+	if len(live) != len(rebuilt) {
+		t.Fatalf("snapshot holds %d entries, rebuilt %d", len(live), len(rebuilt))
+	}
+	for i := range live {
+		if !bytes.Equal(live[i].Encode(), rebuilt[i].Encode()) {
+			t.Fatalf("snapshot entry %d differs from the rebuild\nlive: %+v %+v\nrebuilt: %+v %+v", i, live[i].Meta, live[i].Entity, rebuilt[i].Meta, rebuilt[i].Entity)
+		}
+	}
+}
+
 // Fold applies mutations in order and returns the live entity payloads keyed
 // by type and id, the state a stream consumer holds after the events.
 func Fold(events []*apigen.CoreWriteUpdate) map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity {
@@ -303,7 +334,7 @@ func Fold(events []*apigen.CoreWriteUpdate) map[apigen.CoreEntityType]map[uint64
 			if out[m.Type()] == nil {
 				out[m.Type()] = map[uint64]*apigen.CoreEntity{}
 			}
-			if m.Value.Delete != nil {
+			if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
 				delete(out[m.Type()], m.EntityID())
 				continue
 			}

@@ -119,12 +119,11 @@ func TestSecretMoveRacingDeploymentCreateKeepsLocality(t *testing.T) {
 		}()
 		wg.Wait()
 
-		meta, ok := h.Secrets.MetaByRef(sec.Ref())
-		if !ok {
-			t.Fatalf("round %d: secret version disappeared", round)
+		if createErr == nil && moveErr == nil {
+			t.Fatalf("round %d: deployment %d pins secret %d, which a move replaced without rewriting the pin", round, created.Deployment.ID, sec.SecretID)
 		}
-		if createErr == nil && moveErr == nil && meta.SpaceID != prod.ID && meta.SpaceID != nodes.DefaultSpaceID {
-			t.Fatalf("round %d: deployment %d pins secret in space %d — locality violated", round, created.Deployment.ID, meta.SpaceID)
+		if _, live := h.Secrets.MetaByRef(sec.Ref()); live != (moveErr != nil) {
+			t.Fatalf("round %d: secret %d live = %v after a move that answered %v", round, sec.SecretID, live, moveErr)
 		}
 	}
 }

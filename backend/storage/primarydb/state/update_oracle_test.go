@@ -41,6 +41,10 @@ func withoutMeta(m apigen.CoreMutation) apigen.CoreMutation {
 		c := *m.Value.Create
 		c.Meta = apigen.Maybe[apigen.EntityMeta]{}
 		return apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Create: &c}}
+	case m.Value.Clone != nil:
+		c := *m.Value.Clone
+		c.Meta = apigen.Maybe[apigen.EntityMeta]{}
+		return apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Clone: &c}}
 	case m.Value.Update != nil:
 		u := *m.Value.Update
 		u.Meta = apigen.Maybe[apigen.EntityMeta]{}
@@ -49,15 +53,15 @@ func withoutMeta(m apigen.CoreMutation) apigen.CoreMutation {
 	return m
 }
 
-// assertUpdateMeta checks that every create and update a commit published
-// carries the meta of its rows: a creation time, the commit's own envelope
-// unless a stale status report lost to the row it holds, and the counters of
-// its type.
+// assertUpdateMeta checks that every create, clone and update a commit
+// published carries the meta of its rows: a creation time, the commit's own
+// envelope unless a stale status report lost to the row it holds, and the
+// counters of its type.
 func assertUpdateMeta(t *testing.T, update WriteUpdate) {
 	t.Helper()
 	for i := range update.Mutations {
 		m := &update.Mutations[i]
-		if m.Value.Delete != nil {
+		if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
 			if m.Meta() != nil {
 				t.Fatalf("delete of %v %d carries meta at seq %d", m.Type(), m.EntityID(), update.Seq)
 			}
@@ -120,7 +124,7 @@ func foldInto(state foldState, events ...*apigen.CoreWriteUpdate) {
 			if state[m.Type()] == nil {
 				state[m.Type()] = map[uint64]*apigen.CoreEntity{}
 			}
-			if m.Value.Delete != nil {
+			if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
 				delete(state[m.Type()], m.EntityID())
 				continue
 			}
@@ -686,7 +690,7 @@ func seedEquivalenceScenario(t *testing.T, s *Service) equivalenceScenario {
 	setInstanceState(s, drainingRun.ID, apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING)
 
 	empty := mustCreateDeploymentForNodeRunning(s, ctx, 1, "empty", node.ID, false, testSpecWithVersion("v1"))
-	moveDeploymentSpace(s, ctx, empty.Deployment.ID, 2)
+	updateDeploymentSpec(s, ctx, empty.Deployment.ID, testSpecWithVersion("v2"))
 	deleteDeployment(s, ctx, empty.Deployment.ID)
 
 	kept := createSecretForTest(s, "kept")

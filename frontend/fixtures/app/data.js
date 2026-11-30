@@ -1,5 +1,6 @@
 import {DATASETS as ACCESS} from "/fixtures/users-redesign/mock.js";
 import {allDomainsExcluding, allowEffect, denyEffect, exactDomains} from "/src/lib/domainPolicies.js";
+import {allowEffect as allowRule, entityRef, exactSelector, exactUsersSelector, ruleGrantSource} from "/src/lib/authz.js";
 import {exactNodes, runPermission} from "/src/lib/nodeAccessPolicies.js";
 import {builtinPolicies, runSpaces} from "/fixtures/nodeAccess.js";
 
@@ -158,6 +159,16 @@ export function buildDataset(now = Date.now()) {
     for (const g of access.grants) {
         put(T.AUTHZ_GRANT, g.id, {id: g.id, name: g.name, disabled: g.disabled, builtin: g.builtin, users: g.users, grant: g.grant}, {actor: g.author, at: g.createdAt});
     }
+    // A grant that names the stopped "reports" deployment by id, and two more
+    // the signed-in user is not shown: the move dialog lists both kinds.
+    put(T.AUTHZ_GRANT, 13, {
+        id: 13, name: "reports_readers", disabled: false, builtin: 0, users: exactUsersSelector([2, 3]),
+        grant: ruleGrantSource({effect: allowRule(true), selector: {
+            permissions: exactSelector("permissions", [4, 5]), spaces: exactSelector("spaces", [SPACE.staging]),
+            entityTypes: exactSelector("entityTypes", [2]), entityRefs: exactSelector("entityRefs", [entityRef("deployment", 17)]),
+        }}),
+    }, {actor: 1, at: ago(12 * DAY)});
+    const hiddenGrants = [{type: T.DEPLOYMENT, id: 17, count: 2}];
 
     // --- nodes ----------------------------------------------------------------
     const nodes = [
@@ -295,7 +306,7 @@ export function buildDataset(now = Date.now()) {
             const id = ++instanceId;
             const record = records[(inst.version || records.length) - 1];
             put(T.INSTANCE, id, {
-                id, nodeId: inst.node || base.node, instanceOrdinal: inst.ordinal || 0, state: inst.state || 0, spaceId: base.spaceId,
+                id, nodeId: inst.node || base.node, instanceOrdinal: inst.ordinal || 0, state: inst.state || 0,
                 deployment: {deploymentId: base.id, version: record.version},
             }, {actor: 0, at: record.at + 2e3});
             const runner = inst.runner === null ? undefined : {
@@ -349,7 +360,7 @@ export function buildDataset(now = Date.now()) {
     [{status: 2}]);
 
     addDeployment({id: 7, name: "api", spaceId: SPACE.staging, node: NODE.c, source: nixSource(".#api-image"), rollover: true,
-        env: {DATABASE_PASSWORD: secretEnv(6, 2), API_TOKEN: secretEnv(7, 1), LOG_LEVEL: plainValueEnv(4, 2), PORT: literalEnv("8080")},
+        env: {DATABASE_PASSWORD: secretEnv(6, 2), API_TOKEN: secretEnv(7, 1), LOG_LEVEL: plainValueEnv(4, 2), PORT: literalEnv("8080"), REPORTS_HOST: addressEnv(17, SPACE.staging)},
         ingress: [https("api.staging.example.net", 8080)]},
     [{ago: 30 * DAY, version: C("api-2")}, {ago: 5 * DAY, version: C("api-4"), actor: 3}, {ago: 50 * MIN, version: C("api-5"), actor: -3}],
     [{status: 2, version: 2}, {status: 5, state: 3, crashReason: 4, restarts: 1, lastRestart: 49 * MIN, updated: 47 * MIN}]);
@@ -397,6 +408,10 @@ export function buildDataset(now = Date.now()) {
     [{ago: 44 * DAY, version: C("docs-1")}, {ago: 1 * DAY, version: C("docs-2"), actor: 2}],
     [{status: 2}]);
 
+    addDeployment({id: 17, name: "reports", spaceId: SPACE.staging, node: NODE.c, source: imageSource("ghcr.io/acme/reports"), running: false, volume: "/var/lib/reports"},
+    [{ago: 26 * DAY, version: "2.3.0", running: true, actor: 3}, {ago: 2 * DAY, version: "2.3.0", running: false, spec: false, actor: 3}],
+    [{status: 3, state: 2, updated: 2 * DAY}]);
+
     const systemNodes = [NODE.a, NODE.b, NODE.c, NODE.edge, NODE.primary];
     const systemVersion = (node) => node === NODE.c ? "v0.0.620" : AGENT_VERSION;
     systemNodes.forEach((node, i) => {
@@ -416,6 +431,7 @@ export function buildDataset(now = Date.now()) {
     put(T.NETWORK_POLICY, 2, {id: 2, action: 1, source: space(SPACE.dev), destination: dep(9), ports: [tcp(9200)]}, {actor: 3, at: ago(11 * DAY)});
     put(T.NETWORK_POLICY, 3, {id: 3, action: 1, source: dep(14), destination: dep(15), ports: []}, {actor: 4, at: ago(48 * DAY)});
     put(T.NETWORK_POLICY, 4, {id: 4, action: 1, source: space(SPACE.staging), destination: dep(6), ports: [tcp(6379), {protocol: 2, range: {start: 6380, end: 6380}}]}, {actor: 2, at: ago(4 * DAY)});
+    put(T.NETWORK_POLICY, 5, {id: 5, action: 1, source: space(SPACE.dev), destination: dep(17), ports: [tcp(8080)]}, {actor: 3, at: ago(20 * DAY)});
 
     const domainPolicy = (id, name, effect, spaces, domains, disabled = false, actor = 1, daysAgo = 60) =>
         put(T.SPACE_DOMAIN_POLICY, id, {id, name, disabled, rule: {effect, selector: {spaces, domains}}}, {actor, at: ago(daysAgo * DAY)});
@@ -484,10 +500,17 @@ export function buildDataset(now = Date.now()) {
     };
 
     const deleted = [
+        {entity: deployment({id: 43, name: "checkout-v1", spaceId: SPACE.prod, node: NODE.a, source: nixSource(".#checkout-image"), version: commitSha("checkout-v1-3"), running: false,
+            ingress: [https("checkout-v1.example.com", 8080)]}), version: 7, specVersion: 3, createdAt: ago(90 * DAY), stoppedAt: ago(34 * MIN), deletedAt: ago(25 * MIN), actor: 1,
+            previousVersions: [commitSha("checkout-v1-1"), commitSha("checkout-v1-2")], restarts: 2},
         {entity: deployment({id: 40, name: "legacy-admin", spaceId: SPACE.prod, node: NODE.a, source: imageSource("ghcr.io/acme/admin"), version: "0.9.4", running: false}), version: 6, specVersion: 4, createdAt: ago(200 * DAY), deletedAt: ago(3 * DAY), actor: 2},
         {entity: deployment({id: 41, name: "load-test", spaceId: SPACE.staging, node: NODE.c, source: nixSource(".#k6-runner"), version: commitSha("k6"), running: false}), version: 3, specVersion: 2, createdAt: ago(30 * DAY), deletedAt: ago(9 * DAY), actor: 3},
         {entity: deployment({id: 42, name: "mailhog", spaceId: SPACE.dev, node: NODE.b, source: imageSource("docker.io/mailhog/mailhog"), version: "v1.0.1", running: false}), version: 2, specVersion: 1, createdAt: ago(60 * DAY), deletedAt: ago(20 * DAY), actor: 3},
+        ...Array.from({length: 30}, (_, i) => ({
+            entity: deployment({id: 60 + i, name: `preview-pr-${412 - i * 3}`, spaceId: SPACE.dev, node: i % 2 ? NODE.b : NODE.c, source: nixSource(".#api-image"), version: commitSha(`preview-${i}`), running: false}),
+            version: 2 + (i % 3), specVersion: 1 + (i % 2), createdAt: ago((24 + i * 2) * DAY), deletedAt: ago((22 + i * 2) * DAY), actor: 2 + (i % 3),
+        })),
     ];
 
-    return {rows, sidecars, deployments, instances, assetContent, deleted, secretVersions};
+    return {rows, sidecars, deployments, instances, assetContent, deleted, secretVersions, hiddenGrants};
 }

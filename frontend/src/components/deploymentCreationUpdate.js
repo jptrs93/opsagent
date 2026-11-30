@@ -620,20 +620,6 @@ export class DeploymentCreationUpdate {
         };
     }
 
-    // toMovePayload returns a DeploymentUpdateRequest assigning a new space
-    // when the form names a different space than the deployment currently has,
-    // else null.
-    toMovePayload() {
-        if (!this.existingState) throw new Error('Cannot produce move payload without existing deployment state');
-        const nextSpaceId = Number(this.form.spaceId.val || 0);
-        if (!nextSpaceId || nextSpaceId === Number(this.existingState.spaceId || 0)) return null;
-        return {
-            deploymentId: this.existingState.id,
-            expectedSeq: Number(this.existingState.seq || 0),
-            update: {assignedSpace: {spaceId: nextSpaceId}},
-        };
-    }
-
     // toUpdatePayload returns a DeploymentUpdateRequest carrying the spec or
     // version change the form implies, or null when neither changed. Running
     // state travels separately through toRunningPayload, except that the

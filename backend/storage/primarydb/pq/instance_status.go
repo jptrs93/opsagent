@@ -168,35 +168,17 @@ func (q *Queries) ListInstanceStatusHistorySince(ctx context.Context, id uint64,
 // log: the instance ids come from the instance creates, the statuses from
 // each instance's own log entries.
 func (q *Queries) ListInstanceStatusHistoryForDeployment(ctx context.Context, deploymentID uint64) ([]*apigen.InstanceStatus, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT entity_id, payload FROM write_event_mutations WHERE entity_type = ? AND op = ? ORDER BY entity_id`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE), int64(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
+	instances, err := q.ListLoggedInstancesForDeployment(ctx, deploymentID)
 	if err != nil {
 		return nil, err
 	}
-	var instances []uint64
-	for rows.Next() {
-		var id uint64
-		var payload []byte
-		if err := rows.Scan(&id, &payload); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		entity, err := apigen.DecodeCoreEntity(payload)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if inst := entity.Value.Instance; inst != nil && inst.Deployment.DeploymentID == deploymentID {
-			instances = append(instances, id)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+	return q.ListInstanceStatusHistoryForInstances(ctx, instances)
+}
+
+func (q *Queries) ListInstanceStatusHistoryForInstances(ctx context.Context, instances []apigen.Instance) ([]*apigen.InstanceStatus, error) {
 	var out []*apigen.InstanceStatus
-	for _, id := range instances {
-		history, err := q.ListInstanceStatusHistorySince(ctx, id, time.Time{})
+	for i := range instances {
+		history, err := q.ListInstanceStatusHistorySince(ctx, instances[i].ID, time.Time{})
 		if err != nil {
 			return nil, err
 		}

@@ -55,20 +55,16 @@ func authorID(ctx apigen.Context) int64 {
 }
 
 func (h *Handler) validateNetworkPolicyContent(ctx apigen.Context, policy *apigen.NetworkPolicy) error {
-	if err := networkpolicies.ValidateShape(policy); err != nil {
+	sourceSpace, destinationSpace, err := networkpolicies.ValidateContent(policy, func(peer *apigen.NetworkPolicyPeer) (uint64, bool) {
+		return networkpolicies.PeerSpace(h.Queries, peer)
+	})
+	if err != nil {
 		return err
 	}
-	sourceSpace, ok := networkpolicies.PeerSpace(h.Queries, &policy.Source)
-	if !ok {
-		return networkpolicies.PeerNotFoundErr
-	}
-	destinationSpace, ok := networkpolicies.PeerSpace(h.Queries, &policy.Destination)
-	if !ok {
-		return networkpolicies.PeerNotFoundErr
-	}
-	if sourceSpace == destinationSpace {
-		return networkpolicies.RedundantErr
-	}
+	return h.requireNetworkPolicyPeerAccess(ctx, sourceSpace, destinationSpace)
+}
+
+func (h *Handler) requireNetworkPolicyPeerAccess(ctx apigen.Context, sourceSpace, destinationSpace uint64) error {
 	if err := h.requireEntityAccess(ctx, vUpdate, eSpace, destinationSpace, destinationSpace, networkpolicies.PeerNotFoundErr); err != nil {
 		return err
 	}

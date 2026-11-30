@@ -389,6 +389,7 @@ type Deployment struct {
 	SpaceID       uint64         `json:"space_id"`
 	Spec          DeploymentSpec `json:"spec"`
 	Scheduling    Scheduling     `json:"scheduling"`
+	VolumeID      Maybe[uint64]  `json:"volume_id,omitzero"`
 }
 
 type DeploymentSpec struct {
@@ -646,7 +647,6 @@ type Instance struct {
 	NodeID          uint64         `json:"node_id"`
 	InstanceOrdinal uint32         `json:"instance_ordinal"`
 	State           InstanceTarget `json:"state"`
-	SpaceID         uint64         `json:"space_id"`
 	Deployment      DeploymentRef  `json:"deployment"`
 }
 
@@ -717,13 +717,6 @@ type SpecUpdate struct {
 	Spec          DeploymentSpec `json:"spec"`
 }
 
-// AssignedSpaceUpdate moves the deployment to another space. Validated like a
-// create into the destination space.
-type AssignedSpaceUpdate struct {
-	unknownFields []byte
-	SpaceID       uint64 `json:"space_id"`
-}
-
 // RestartUpdate replaces the running placement without changing anything:
 // only the restart generation advances. Rejected for a stopped workload.
 type RestartUpdate struct {
@@ -736,6 +729,20 @@ type DeploymentCreateRequest struct {
 	SpaceID       uint64         `json:"space_id"`
 	Spec          DeploymentSpec `json:"spec"`
 	Scheduling    Scheduling     `json:"scheduling"`
+}
+
+// DeploymentMoveRequest moves a stopped deployment to another space. The move
+// creates a clone under a new id in space_id, rewrites every reference to the
+// deployment and deletes it, in one commit. The two lists name every referrer
+// the move rewrites with the seq the caller saw; the move is refused when
+// they differ from the referrers the server derives.
+type DeploymentMoveRequest struct {
+	unknownFields              []byte
+	DeploymentID               uint64                     `json:"deployment_id"`
+	ExpectedSeq                int64                      `json:"expected_seq"`
+	SpaceID                    uint64                     `json:"space_id"`
+	ReferencingDeployments     []DeploymentExpectedSeq    `json:"referencing_deployments,omitempty"`
+	ReferencingNetworkPolicies []NetworkPolicyExpectedSeq `json:"referencing_network_policies,omitempty"`
 }
 
 type DeploymentGetRequest struct {
@@ -780,19 +787,23 @@ type DeploymentHistoryEntry struct {
 type DeploymentHistory struct {
 	unknownFields []byte
 	Entries       []DeploymentHistoryEntry `json:"entries,omitempty"`
+	Instances     []Instance               `json:"instances,omitempty"`
 }
 
 type RecentlyDeletedDeploymentsRequest struct {
 	unknownFields []byte
-	Limit         int32 `json:"limit"`
+	Limit         int32         `json:"limit"`
+	SpaceID       Maybe[uint64] `json:"space_id,omitzero"`
+	Offset        int32         `json:"offset"`
 }
 
-// RecentlyDeletedDeployments lists the final version of each deleted
-// deployment, most recently deleted first. The spec is intact so a client can
-// seed a new deployment from one.
+// RecentlyDeletedDeployments is one page of the deleted deployments the
+// caller may view: the final version of each, most recently deleted first.
+// The spec is intact so a client can seed a new deployment from one.
 type RecentlyDeletedDeployments struct {
 	unknownFields []byte
 	Items         []DeploymentRecord `json:"items,omitempty"`
+	Total         int32              `json:"total"`
 }
 
 // Version is the display shape for a deployable source item: a git commit, a
@@ -1418,11 +1429,17 @@ type SecretRenameRequest struct {
 	NewKey        string `json:"new_key,omitempty"`
 }
 
+// SecretMoveRequest moves a secret to another directory of its space. With a
+// space_id other than the current space it moves it to that space: a clone
+// under a new id, a rewrite of every pin and a delete of the old object, in
+// one commit. referencing_deployments is read for a move to another space
+// alone and names every deployment whose pins the move rewrites.
 type SecretMoveRequest struct {
-	unknownFields    []byte
-	SecretID         uint64        `json:"secret_id"`
-	VaultDirectoryID Maybe[uint64] `json:"vault_directory_id,omitzero"`
-	SpaceID          Maybe[uint64] `json:"space_id,omitzero"`
+	unknownFields          []byte
+	SecretID               uint64                  `json:"secret_id"`
+	VaultDirectoryID       Maybe[uint64]           `json:"vault_directory_id,omitzero"`
+	SpaceID                Maybe[uint64]           `json:"space_id,omitzero"`
+	ReferencingDeployments []DeploymentExpectedSeq `json:"referencing_deployments,omitempty"`
 }
 
 type SecretDeleteRequest struct {
@@ -1507,11 +1524,17 @@ type PlainValueDeleteRequest struct {
 	PlainValueID  uint64 `json:"plain_value_id"`
 }
 
+// PlainValueMoveRequest moves a plain value to another directory of its space. With a
+// space_id other than the current space it moves it to that space: a clone
+// under a new id, a rewrite of every pin and a delete of the old object, in
+// one commit. referencing_deployments is read for a move to another space
+// alone and names every deployment whose pins the move rewrites.
 type PlainValueMoveRequest struct {
-	unknownFields    []byte
-	PlainValueID     uint64        `json:"plain_value_id"`
-	VaultDirectoryID Maybe[uint64] `json:"vault_directory_id,omitzero"`
-	SpaceID          Maybe[uint64] `json:"space_id,omitzero"`
+	unknownFields          []byte
+	PlainValueID           uint64                  `json:"plain_value_id"`
+	VaultDirectoryID       Maybe[uint64]           `json:"vault_directory_id,omitzero"`
+	SpaceID                Maybe[uint64]           `json:"space_id,omitzero"`
+	ReferencingDeployments []DeploymentExpectedSeq `json:"referencing_deployments,omitempty"`
 }
 
 type Asset struct {
@@ -1549,11 +1572,17 @@ type AssetDeleteRequest struct {
 	AssetID       uint64 `json:"asset_id"`
 }
 
+// AssetMoveRequest moves an asset to another directory of its space. With a
+// space_id other than the current space it moves it to that space: a clone
+// under a new id, a rewrite of every pin and a delete of the old object, in
+// one commit. referencing_deployments is read for a move to another space
+// alone and names every deployment whose pins the move rewrites.
 type AssetMoveRequest struct {
-	unknownFields    []byte
-	AssetID          uint64        `json:"asset_id"`
-	AssetDirectoryID Maybe[uint64] `json:"asset_directory_id,omitzero"`
-	SpaceID          Maybe[uint64] `json:"space_id,omitzero"`
+	unknownFields          []byte
+	AssetID                uint64                  `json:"asset_id"`
+	AssetDirectoryID       Maybe[uint64]           `json:"asset_directory_id,omitzero"`
+	SpaceID                Maybe[uint64]           `json:"space_id,omitzero"`
+	ReferencingDeployments []DeploymentExpectedSeq `json:"referencing_deployments,omitempty"`
 }
 
 type VaultDirectoryList struct {
@@ -1630,6 +1659,47 @@ type SpaceSetRequest struct {
 type SpaceDeleteRequest struct {
 	unknownFields []byte
 	ID            uint64 `json:"id"`
+}
+
+// EntityRef names one entity by its type and id.
+type EntityRef struct {
+	unknownFields []byte
+	EntityType    CoreEntityType `json:"entity_type"`
+	EntityID      uint64         `json:"entity_id"`
+}
+
+// MovePreviewRequest asks what a move to another space would do. entity_type
+// is a deployment, a secret, a plain value or an asset.
+type MovePreviewRequest struct {
+	unknownFields []byte
+	EntityType    CoreEntityType `json:"entity_type"`
+	EntityID      uint64         `json:"entity_id"`
+	SpaceID       uint64         `json:"space_id"`
+	DirectoryID   Maybe[uint64]  `json:"directory_id,omitzero"`
+}
+
+// MoveRefusal is one reason the move would be refused now. code is the stable
+// code of the error the move endpoint answers with. entities are the entities
+// the refusal concerns, and is empty when it concerns the move as a whole.
+type MoveRefusal struct {
+	unknownFields []byte
+	Code          string      `json:"code,omitempty"`
+	Message       string      `json:"message,omitempty"`
+	Entities      []EntityRef `json:"entities,omitempty"`
+}
+
+// MovePreview is what a move would do and what stops it. The two referrer
+// lists are the lists the move request takes, with the current seq of each
+// referrer. grant_ids are the grants that name the old object and that the
+// caller may view; hidden_grants counts the ones it may not. No grant is
+// carried to the clone.
+type MovePreview struct {
+	unknownFields              []byte
+	ReferencingDeployments     []DeploymentExpectedSeq    `json:"referencing_deployments,omitempty"`
+	ReferencingNetworkPolicies []NetworkPolicyExpectedSeq `json:"referencing_network_policies,omitempty"`
+	Refusals                   []MoveRefusal              `json:"refusals,omitempty"`
+	GrantIds                   []uint64                   `json:"grant_ids,omitempty"`
+	HiddenGrants               uint32                     `json:"hidden_grants"`
 }
 
 type User struct {
@@ -2526,7 +2596,7 @@ type IngressBackend struct {
 }
 
 // NetworkPolicy is one global override connectivity rule. A deployment peer's
-// space resolves at render time, so space moves follow automatically.
+// space is the space of the deployment it names, which never changes.
 type NetworkPolicy struct {
 	unknownFields []byte
 	ID            uint64              `json:"id"`
@@ -2554,6 +2624,15 @@ type SpacePeer struct {
 type DeploymentPeer struct {
 	unknownFields []byte
 	DeploymentID  uint64 `json:"deployment_id"`
+}
+
+// NetworkPolicyExpectedSeq names a network policy and the seq of its last
+// mutation the caller saw. The server rejects the write when a newer mutation
+// exists; expected_seq = 0 skips the check.
+type NetworkPolicyExpectedSeq struct {
+	unknownFields   []byte
+	NetworkPolicyID uint64 `json:"network_policy_id"`
+	ExpectedSeq     int64  `json:"expected_seq"`
 }
 
 type NetPortMatch struct {
@@ -3014,12 +3093,20 @@ type NodeInstance struct {
 	StatusWatermark Maybe[time.Time] `json:"status_watermark,omitzero"`
 }
 
+// LiveDeployment names the volume a live deployment holds: its volume_id, or
+// its own id when it has none.
+type LiveDeployment struct {
+	unknownFields []byte
+	DeploymentID  uint64 `json:"deployment_id"`
+	VolumeID      uint64 `json:"volume_id"`
+}
+
 // NodeDeployments lists every deployment placed on the node that has not been
-// deleted, running or stopped. The node removes the volumes of any deployment
-// absent from it.
+// deleted, running or stopped, with the volume it holds. The node removes any
+// volume no deployment in it holds.
 type NodeDeployments struct {
 	unknownFields []byte
-	LiveIds       []uint64 `json:"live_ids,omitempty"`
+	Live          []LiveDeployment `json:"live,omitempty"`
 }
 
 // NodeProjection is what the primary sends one node. tree is the node's
@@ -3300,6 +3387,17 @@ type DeleteMutation struct {
 	unknownFields []byte
 	EntityType    CoreEntityType `json:"entity_type"`
 	EntityID      uint64         `json:"entity_id"`
+}
+
+// CloneMutation is a create that names the entity it is made from. A browser
+// never receives one: the server sends it a create without the source.
+type CloneMutation struct {
+	unknownFields []byte
+	EntityType    CoreEntityType    `json:"entity_type"`
+	EntityID      uint64            `json:"entity_id"`
+	Entity        CoreEntity        `json:"entity"`
+	Meta          Maybe[EntityMeta] `json:"meta,omitzero"`
+	SourceID      uint64            `json:"source_id"`
 }
 
 // EntityMeta is what the write log says about an entity besides its payload,
@@ -3712,11 +3810,10 @@ func (v PlacementValueOneof) Validate() error {
 }
 
 type DeploymentUpdateRequestUpdateOneof struct {
-	VersionOnly   *VersionOnlyUpdate   `json:"version_only,omitempty"`
-	RunningOnly   *RunningOnlyUpdate   `json:"running_only,omitempty"`
-	Spec          *SpecUpdate          `json:"spec,omitempty"`
-	AssignedSpace *AssignedSpaceUpdate `json:"assigned_space,omitempty"`
-	Restart       *RestartUpdate       `json:"restart,omitempty"`
+	VersionOnly *VersionOnlyUpdate `json:"version_only,omitempty"`
+	RunningOnly *RunningOnlyUpdate `json:"running_only,omitempty"`
+	Spec        *SpecUpdate        `json:"spec,omitempty"`
+	Restart     *RestartUpdate     `json:"restart,omitempty"`
 }
 
 func (v DeploymentUpdateRequestUpdateOneof) MarshalJSON() ([]byte, error) {
@@ -3738,11 +3835,6 @@ func (v DeploymentUpdateRequestUpdateOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if v.AssignedSpace != nil {
-		if err := v.AssignedSpace.Validate(); err != nil {
-			return nil, err
-		}
-	}
 	if v.Restart != nil {
 		if err := v.Restart.Validate(); err != nil {
 			return nil, err
@@ -3760,9 +3852,6 @@ func (v DeploymentUpdateRequestUpdateOneof) Validate() error {
 		selected++
 	}
 	if v.Spec != nil {
-		selected++
-	}
-	if v.AssignedSpace != nil {
 		selected++
 	}
 	if v.Restart != nil {
@@ -4573,6 +4662,7 @@ type CoreMutationValueOneof struct {
 	Create *CreateMutation `json:"create,omitempty"`
 	Update *UpdateMutation `json:"update,omitempty"`
 	Delete *DeleteMutation `json:"delete,omitempty"`
+	Clone  *CloneMutation  `json:"clone,omitempty"`
 }
 
 func (v CoreMutationValueOneof) MarshalJSON() ([]byte, error) {
@@ -4594,6 +4684,11 @@ func (v CoreMutationValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+	if v.Clone != nil {
+		if err := v.Clone.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	type jsonValue CoreMutationValueOneof
 	return json.Marshal(jsonValue(v))
 }
@@ -4606,6 +4701,9 @@ func (v CoreMutationValueOneof) Validate() error {
 		selected++
 	}
 	if v.Delete != nil {
+		selected++
+	}
+	if v.Clone != nil {
 		selected++
 	}
 	if selected != 1 {

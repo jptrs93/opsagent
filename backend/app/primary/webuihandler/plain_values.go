@@ -100,58 +100,24 @@ func (h *Handler) PostV1PlainValuesRename(ctx apigen.Context, req *apigen.PlainV
 	return h.written(ctx, meta.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
 }
 
-// PostV1PlainValuesMove relocates a plain value within its space's folder tree, or —
-// when space_id names another space — moves it there. Version rows and every
-// pinned reference are untouched either way. A cross-space move is allowed
-// only while nothing outside the destination space references the plain value:
-// deployments must be able to keep their pins within their own space, and a
-// settings reference pins the value to the global space.
+// PostV1PlainValuesMove relocates a plain value within its space's folder
+// tree. When space_id names another space it moves the plain value there as a
+// clone under a new id, with every pin rewritten and the old one deleted.
 func (h *Handler) PostV1PlainValuesMove(ctx apigen.Context, req *apigen.PlainValueMoveRequest) (*apigen.CoreWriteUpdate, error) {
 	if req.PlainValueID == 0 {
 		return nil, PlainValueIDRequiredErr
 	}
-	existing, ok := values.GetPlainValue(h.Store.Queries(), req.PlainValueID)
-	if !ok {
-		return nil, PlainValueNotFoundErr
-	}
-	if err := h.requireEntityAccess(ctx, vUpdate, ePlainValue, existing.SpaceID(), existing.PlainValueID, PlainValueNotFoundErr); err != nil {
+	s, err := h.plainValueMoveSubject(ctx, req.PlainValueID, req.SpaceID.Value)
+	if err != nil {
 		return nil, err
 	}
-	destSpace := nodes.NormalizedUserSpaceID(req.SpaceID.Value)
-	spaceChanging := req.SpaceID.Present && destSpace != existing.SpaceID()
-	// Moving into another space also needs the right to create a plain value there.
-	if spaceChanging {
-		if err := h.requireAccess(ctx, vCreate, ePlainValue, valueSpace(req.SpaceID.Value), 0); err != nil {
-			return nil, err
-		}
+	if req.SpaceID.Present && s.destSpace != s.spaceID {
+		return h.moveValue(ctx, s, values.DirectoryID(req.VaultDirectoryID), req.ReferencingDeployments)
 	}
-	if spaceChanging {
-		validate := func(q *pq.Queries) error {
-			if destSpace == nodes.DefaultSpaceID {
-				return nil
-			}
-			ids := deployments.IDSet([]uint64{req.PlainValueID})
-			if h.settingsUsePlainValueID(ids) {
-				return deployments.MoveReferencesOutsideSpaceErr
-			}
-			live, err := nodes.ReadLiveState(ctx, q)
-			if err != nil {
-				return err
-			}
-			if deployments.ReferencesOutsideSpace(live, ids, deployments.PlainValueRefIDs, destSpace) {
-				return deployments.MoveReferencesOutsideSpaceErr
-			}
-			return nil
-		}
-		if err := values.MovePlainValueSpace(h.Store, req.PlainValueID, req.SpaceID.Value, values.DirectoryID(req.VaultDirectoryID), ctx.AttributionUserID(), validate); err != nil {
-			return nil, mapPlainValueStoreErr(err)
-		}
-		// Tombstone for clients that saw the old space but cannot see the new
-		// one — updates a user cannot view are dropped, and nothing else says
-		// "gone". The update below re-adds the row where the destination is
-		// visible.
-
-	} else if err := values.MovePlainVaultDirectory(h.Store, req.PlainValueID, values.DirectoryID(req.VaultDirectoryID)); err != nil {
+	if err := h.requireAccess(ctx, vUpdate, ePlainValue, s.spaceID, s.id); err != nil {
+		return nil, err
+	}
+	if err := values.MovePlainVaultDirectory(h.Store, req.PlainValueID, values.DirectoryID(req.VaultDirectoryID)); err != nil {
 		return nil, mapPlainValueStoreErr(err)
 	}
 	meta, ok := values.GetPlainValue(h.Store.Queries(), req.PlainValueID)

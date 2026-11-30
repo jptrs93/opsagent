@@ -115,7 +115,7 @@ func TestScheduledSubscriberDeliversAnInstancePrunedByItsFinalizingCommit(t *tes
 		if err != nil {
 			return err
 		}
-		inst := &apigen.Instance{ID: created, Deployment: apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Meta.Version}, NodeID: node.ID, SpaceID: cfg.Deployment.SpaceID}
+		inst := &apigen.Instance{ID: created, Deployment: apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Meta.Version}, NodeID: node.ID}
 		return q.Apply(ctx, u,
 			pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, pq.InstanceTransition(u.Seq, current, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED, time.Now())),
 			pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, pq.NewInstanceEvent(u.Seq, inst, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, time.Now())),

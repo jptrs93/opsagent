@@ -956,13 +956,17 @@ export async function expectDeploymentHttpsIngressRows(page, {name, machine = 'w
 export async function createNixDockerCrasherDeployment(page, {
   name = 'nixdockercrasher',
   machine = 'worker-1',
+  space,
+  networkingMode,
 } = {}) {
   await step(`create crasher deployment ${name}`, () => createNixDockerDeployment(page, {
     name,
     machine,
+    space,
     flake: 'testexamples/nixdockercrasher/flake.nix',
     env: {},
     expectedEnv: {},
+    ...(networkingMode ? {networkingMode} : {}),
   }));
   await step(`wait for crasher restarts ${name}`, () => expectDeploymentRestartCount(page, name, 3));
   await step(`verify crasher output ${name}`, () => expectDeploymentOutput(page, name, [
@@ -1205,9 +1209,43 @@ export async function expectDeploymentHistoryText(page, {name, machine = 'worker
   await inspector.getByLabel('Close inspector').click();
 }
 
+// deploymentConfigVersion reads the newest config version from the History
+// tab of a deployment's inspector, which lists config entries newest first
+// with a `v<n>` cell each.
+export async function deploymentConfigVersion(page, {name, machine = 'worker-1'} = {}) {
+  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
+  const row = deploymentRow(page, {name, machine});
+  await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await row.locator('td').first().click();
+  const inspector = page.getByTestId('deployment-inspector');
+  await expect(inspector).toBeVisible();
+  await inspector.getByRole('button', {name: 'History', exact: true}).click();
+  const cells = inspector.getByTestId('deployment-history-table').locator('td[data-col="version"]');
+  await expect(cells.first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  const versions = (await cells.allTextContents()).map(text => Number(/v(\d+)/.exec(text)?.[1] || 0));
+  await inspector.getByLabel('Close inspector').click();
+  await expect(inspector).toBeHidden();
+  return Math.max(0, ...versions);
+}
+
+// expectDeploymentConfigVersion waits until the deployment's newest config
+// version is the given one. A space move that rewrites a reference of the
+// deployment writes one new version of it.
+export async function expectDeploymentConfigVersion(page, {name, machine = 'worker-1', version} = {}) {
+  await expect.poll(() => deploymentConfigVersion(page, {name, machine}),
+    {message: `expected ${name} to be at config version ${version}`, timeout: LONG_UI_TIMEOUT}).toBe(version);
+}
+
 export async function stopDeployment(page, {name, machine = 'worker-1'} = {}) {
   await updateNixDockerDeployment(page, {name, machine, desiredRunning: false});
   await expectDeploymentStopped(page, {name, machine});
+}
+
+// startDeployment turns a stopped deployment on at its current version, which
+// is how the clone of a space move is brought up: a clone starts stopped.
+export async function startDeployment(page, {name, machine = 'worker-1'} = {}) {
+  await updateNixDockerDeployment(page, {name, machine, desiredRunning: true});
+  await expectDeploymentRunning(page, {name, machine});
 }
 
 export async function deleteDeployment(page, {name, machine = 'worker-1'} = {}) {
@@ -1728,42 +1766,129 @@ export async function createExplorerFolder(page, name) {
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
+// The Move dialog of the selected row. The move-to-another-space dialog it
+// hands over to is a dialog titled "Move ..." as well, so it is excluded.
+function explorerMoveDialog(page) {
+  return page.getByRole('dialog').filter({hasText: /Move /}).filter({hasNot: page.getByTestId('space-move-confirm')});
+}
+
 // Moves the selected row via the inspector's Move dialog. destination is the
 // option label: '/' for the space root, otherwise the folder's full path.
 export async function moveExplorerSelection(page, destination) {
   await page.getByRole('button', {name: 'Move', exact: true}).click();
-  const dialog = page.getByRole('dialog').filter({hasText: /Move /});
+  const dialog = explorerMoveDialog(page);
   await expect(dialog).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await dialog.getByRole('button', {name: destination, exact: true}).click();
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
-// Moves the selected item into another space through the Move dialog's
-// destination space picker. destination names the folder option inside that
-// space ('/' for the space root — a fresh space pick always resets to it).
-// Only item dialogs offer the picker; folder moves stay within their space.
-export async function moveExplorerSelectionToSpace(page, {space, destination = '/'}) {
+// ---- Moves to another space ----
+//
+// A move to another space is a clone: the object is deleted and a new one is
+// created in the destination under a new id, in one write. Every such move
+// goes through one dialog (`space-move-overlay`), which asks the server for a
+// preview first and enables its Move button only when nothing refuses.
+
+const SPACE_MOVE_ENDPOINTS = new Set(['/v1/deployments/move', '/v1/secrets/move', '/v1/plain-values/move', '/v1/assets/move']);
+
+function spaceMoveOverlay(page) {
+  return page.getByTestId('space-move-overlay');
+}
+
+// Waits for the preview of the open move dialog. referrers lists deployment
+// names the dialog must name as rewritten ([] asserts it names none);
+// referrerPolicies lists network policy ids.
+async function expectSpaceMovePreview(page, {state = 'ready', referrers, referrerPolicies = []} = {}) {
+  const overlay = spaceMoveOverlay(page);
+  await expect(overlay).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await expect(overlay).toHaveAttribute('data-state', state, {timeout: LONG_UI_TIMEOUT});
+  if (referrers !== undefined && referrers.length === 0 && referrerPolicies.length === 0) {
+    await expect(overlay.getByTestId('space-move-no-referrers')).toBeVisible();
+  }
+  for (const name of referrers || []) {
+    await expect(overlay.getByTestId('space-move-referrers')).toContainText(name);
+  }
+  for (const policyId of referrerPolicies) {
+    await expect(overlay.getByTestId(`space-move-referrer-policy-${policyId}`)).toBeVisible();
+  }
+  return overlay;
+}
+
+async function confirmSpaceMove(page) {
+  const overlay = spaceMoveOverlay(page);
+  const confirm = overlay.getByTestId('space-move-confirm');
+  await expect(confirm).toBeEnabled({timeout: LONG_UI_TIMEOUT});
+  const response = page.waitForResponse(res => {
+    const request = res.request();
+    return request.method() === 'POST' && SPACE_MOVE_ENDPOINTS.has(new URL(request.url()).pathname);
+  }, {timeout: LONG_UI_TIMEOUT});
+  await confirm.click();
+  expect((await response).ok()).toBe(true);
+  await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
+}
+
+// Asserts the open move dialog refuses the move with every code in codes,
+// names every entry of entities in its refusals, keeps Move disabled, and
+// closes it.
+async function expectSpaceMoveRefused(page, {codes = [], entities = []} = {}) {
+  const overlay = await expectSpaceMovePreview(page, {state: 'refused'});
+  const refusals = overlay.getByTestId('space-move-refusals');
+  await expect(refusals).toBeVisible();
+  for (const code of codes) {
+    await expect(refusals.locator(`[data-testid="space-move-refusal"][data-code="${code}"]`)).toBeVisible();
+  }
+  for (const entity of entities) {
+    await expect(refusals).toContainText(entity);
+  }
+  await expect(overlay.getByTestId('space-move-confirm')).toBeDisabled();
+  await overlay.getByTestId('space-move-cancel').click();
+  await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
+}
+
+// The explorer key of the selected row, `<kind>:<id>` for an item (`secret:12`,
+// `plainValue:3`, `asset:7`), or '' while nothing is selected.
+export async function explorerSelectionKey(page) {
+  return (await page.locator('[data-testid="explorer-inspector"]:visible').getAttribute('data-selection')) || '';
+}
+
+async function openExplorerSpaceMove(page, {space, destination}) {
   await page.getByRole('button', {name: 'Move', exact: true}).click();
-  const dialog = page.getByRole('dialog').filter({hasText: /Move /});
+  const dialog = explorerMoveDialog(page);
   await expect(dialog).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await dialog.getByLabel('Destination space', {exact: true}).selectOption({label: space});
   await dialog.getByRole('button', {name: destination, exact: true}).click();
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
-// Attempts a cross-space move the server must refuse. The dialog stays open on
-// failure and the page error line carries the refusal; the error is dismissed
-// after the dialog is cancelled because the modal overlay covers the banner.
-export async function expectMoveToSpaceBlocked(page, {space, destination = '/', message}) {
-  await page.getByRole('button', {name: 'Move', exact: true}).click();
-  const dialog = page.getByRole('dialog').filter({hasText: /Move /});
-  await expect(dialog).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  await dialog.getByLabel('Destination space', {exact: true}).selectOption({label: space});
-  await dialog.getByRole('button', {name: destination, exact: true}).click();
-  await expect(page.getByText(message)).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
-  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  await page.getByRole('button', {name: 'Dismiss error'}).click();
+// Moves the selected item into another space: the Move dialog's destination
+// space picker, then the move-to-another-space dialog. destination names the
+// folder option inside that space ('/' for the space root — a fresh space
+// pick always resets to it). Only item dialogs offer the picker; folder moves
+// stay within their space. Returns the explorer keys {before, after}: the
+// selection follows the move to the clone, whose id is new.
+export async function moveExplorerSelectionToSpace(page, {space, destination = '/', referrers} = {}) {
+  const before = await explorerSelectionKey(page);
+  expect(before, 'an item must be selected before it is moved').toMatch(/^(secret|plainValue|asset):\d+$/);
+  await openExplorerSpaceMove(page, {space, destination});
+  await expectSpaceMovePreview(page, {referrers});
+  await confirmSpaceMove(page);
+  let after = '';
+  await expect.poll(async () => {
+    after = await explorerSelectionKey(page);
+    return after !== '' && after !== before;
+  }, {message: 'expected the selection to follow the move to the clone', timeout: LONG_UI_TIMEOUT}).toBe(true);
+  expect(after.split(':')[0], 'the clone is of the same kind').toBe(before.split(':')[0]);
+  return {before, after};
+}
+
+// Attempts a cross-space move the server must refuse. The preview reports the
+// refusal, so the move is never sent: the dialog shows the reason under its
+// code and keeps Move disabled.
+export async function expectMoveToSpaceBlocked(page, {space, destination = '/', code, entities = []}) {
+  const before = await explorerSelectionKey(page);
+  await openExplorerSpaceMove(page, {space, destination});
+  await expectSpaceMoveRefused(page, {codes: [code], entities});
+  expect(await explorerSelectionKey(page), 'a refused move leaves the selection alone').toBe(before);
 }
 
 // Deletes the selection expecting the server to refuse (e.g. a mounted
@@ -1805,8 +1930,11 @@ export async function deleteExplorerSelection(page) {
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
+// The inspector closes on its own when the page is left and entered again, so
+// there may be nothing to close.
 export async function closeExplorerInspector(page) {
-  await page.getByRole('button', {name: 'Close details', exact: true}).click();
+  const close = page.getByRole('button', {name: 'Close details', exact: true});
+  if (await close.isVisible()) await close.click();
 }
 
 // Creates a secret/plain value through the toolbar against the current selection's
@@ -2269,9 +2397,79 @@ async function openDeploymentLogsSearch(page, row) {
   ).toBeGreaterThanOrEqual(0);
 }
 
+async function openDeletedDeploymentsList(page) {
+  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
+  await page.getByTestId('deleted-deployments-button').click();
+  const overlay = page.getByTestId('deleted-deployments-overlay');
+  await expect(overlay).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  return overlay;
+}
+
+function deletedDeploymentRow(overlay, name) {
+  return overlay.locator(`[data-testid^="deleted-deployments-row-"][data-deployment-name="${name}"]`);
+}
+
+export async function expectDeletedDeploymentListed(page, {name} = {}) {
+  const overlay = await openDeletedDeploymentsList(page);
+  await expect(deletedDeploymentRow(overlay, name).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await overlay.getByRole('button', {name: 'Close', exact: true}).click();
+  await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
+}
+
+export async function expectDeletedDeploymentReadable(page, {name, historyText = [], outputLines = []} = {}) {
+  await step(`open deleted deployment ${name} from the deleted list`, async () => {
+    const overlay = await openDeletedDeploymentsList(page);
+    const row = deletedDeploymentRow(overlay, name).first();
+    await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
+    await row.locator('[data-testid^="deleted-deployments-open-"]').click();
+    await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
+  });
+
+  const inspector = page.getByTestId('deleted-deployment-inspector');
+  await step('the view is read-only and labelled as deleted', async () => {
+    await expect(inspector).toBeVisible({timeout: LONG_UI_TIMEOUT});
+    await expect(inspector.getByTestId('deleted-tag')).toBeVisible();
+    await expect(inspector.getByTestId('deleted-deployment-line')).toContainText('This deployment was deleted');
+    for (const control of ['Update', 'Restart', 'Stop', 'Delete']) {
+      await expect(inspector.getByRole('button', {name: control, exact: true})).toHaveCount(0);
+    }
+  });
+
+  await step('history of the deleted deployment', async () => {
+    await inspector.getByRole('button', {name: 'History', exact: true}).click();
+    const table = inspector.getByTestId('deployment-history-table');
+    for (const text of ['created', 'deleted', ...historyText]) {
+      await expect(table).toContainText(text, {timeout: LONG_UI_TIMEOUT});
+    }
+    await expect(table.getByText('revert', {exact: true})).toHaveCount(0);
+    await inspector.getByRole('button', {name: 'Details', exact: true}).click();
+  });
+
+  await step('logs of the deleted deployment', async () => {
+    await inspector.getByTestId('deleted-deployment-logs').click();
+    await expect(page.getByTestId('logs-deleted-note')).toBeVisible({timeout: LONG_UI_TIMEOUT});
+    await expect(page.getByTestId('logs-deployment-select')).not.toHaveAttribute('data-value', '');
+    await expect(page.getByTestId('logs-results')).toBeVisible();
+    await page.evaluate(() => { window.__logsResult = null; });
+    await page.getByTestId('logs-search-button').click();
+    await expect.poll(
+      async () => page.evaluate(() => window.__logsResult?.records?.length ?? -1),
+      {message: 'expected the log search to land for the deleted deployment', timeout: LOG_OUTPUT_TIMEOUT},
+    ).toBeGreaterThanOrEqual(0);
+    for (const line of outputLines) {
+      await expectOutputText(page, line);
+    }
+  });
+
+  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
+  await expect(inspector).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await inspector.getByLabel('Close inspector').click();
+  await expect(inspector).toBeHidden({timeout: LONG_UI_TIMEOUT});
+}
+
 // The deployments table hides stopped deployments by default; a flow that
 // needs to find one turns the Stopped state back on in the state filter.
-async function showStoppedDeployments(page) {
+export async function showStoppedDeployments(page) {
   const filter = page.getByTestId('state-filter');
   if (await filter.count() === 0) return;
   await filter.click();
@@ -2854,40 +3052,74 @@ export async function expectDeploymentNetworkPolicies(page, {name, machine, pres
   await expect(inspector).toBeHidden();
 }
 
-// moveDeploymentToSpace changes a deployment's space through the update
-// dialog's Space picker, which carries the new space in the single
-// /v1/deployments/update call. The move is a connection-breaking
-// security-domain migration: the deployment's addresses and DNS name change
-// with its space.
-export async function moveDeploymentToSpace(page, {name, machine, space} = {}) {
-  await step(`open update dialog ${name}`, async () => {
-    await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
-    await showStoppedDeployments(page);
-    const row = deploymentRow(page, {name, machine});
-    await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    await row.getByRole('button', {name: 'Update'}).click();
+// expectNetworkPolicyResolved asserts a policy row names live peers: no peer
+// is dangling, and the row carries every entry of text.
+export async function expectNetworkPolicyResolved(page, policyId, {text = []} = {}) {
+  await page.getByTestId('nav-policies').click();
+  const row = page.getByTestId(`network-policy-row-${policyId}`);
+  await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  for (const entry of text) {
+    await expect(row).toContainText(entry, {timeout: LONG_UI_TIMEOUT});
+  }
+  await expect(row.getByText('dangling', {exact: true})).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
+}
+
+// Opens the move dialog of a deployment from its inspector and picks the
+// destination space. Returns the id the deployment has before the move.
+async function openDeploymentMove(page, {name, machine, space}) {
+  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
+  await showStoppedDeployments(page);
+  const row = deploymentRow(page, {name, machine});
+  await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await row.locator('td').first().click();
+  const inspector = page.getByTestId('deployment-inspector');
+  await expect(inspector).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  const oldId = Number(await inspector.getAttribute('data-deployment-id'));
+  expect(oldId, `expected the inspector of ${name} to carry its id`).toBeGreaterThan(0);
+  await inspector.getByTestId('deployment-move').click();
+  const overlay = spaceMoveOverlay(page);
+  await expect(overlay).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await expect(overlay).toHaveAttribute('data-state', 'choose');
+  await expect(overlay.getByTestId('space-move-confirm')).toBeDisabled();
+  await overlay.getByTestId('space-move-destination').selectOption({label: space});
+  const spaceId = Number(await overlay.getByTestId('space-move-destination').inputValue());
+  return {oldId, spaceId};
+}
+
+// moveDeploymentToSpace moves a stopped deployment through the Move dialog of
+// its inspector. The move deletes the deployment and creates a clone in the
+// destination space under a new id; the clone starts stopped, at version 1,
+// and holds the volume. referrers and referrerPolicies are what the dialog
+// must list as rewritten. Returns {oldId, newId, spaceId}.
+export async function moveDeploymentToSpace(page, {name, machine, space, referrers, referrerPolicies = []} = {}) {
+  let moved = null;
+  await step(`open move dialog ${name}`, async () => {
+    moved = await openDeploymentMove(page, {name, machine, space});
+    await expectSpaceMovePreview(page, {referrers, referrerPolicies});
   });
 
-  const dialog = editorPanel(page, 'update-deployment-dialog');
-  await expect(dialog).toBeVisible();
-  await selectEditorMode(dialog, 'ui');
+  await step(`submit space move ${name}`, () => confirmSpaceMove(page));
 
-  await step(`select space ${space} for ${name}`, async () => {
-    const spaceSelect = byTestId(dialog, 'deployment-space-select', selectField(dialog, 'Space'));
-    const spaceOption = spaceSelect.locator('option').filter({hasText: space});
-    await expect(spaceOption).toHaveCount(1, {timeout: LONG_UI_TIMEOUT});
-    await spaceSelect.selectOption(await spaceOption.getAttribute('value'));
+  await step(`the inspector follows ${name} to the clone`, async () => {
+    const inspector = page.getByTestId('deployment-inspector');
+    await expect(inspector).toBeVisible({timeout: LONG_UI_TIMEOUT});
+    await expect(inspector).toHaveAttribute('data-space-id', String(moved.spaceId), {timeout: LONG_UI_TIMEOUT});
+    moved.newId = Number(await inspector.getAttribute('data-deployment-id'));
+    expect(moved.newId, 'the clone has a new id').not.toBe(moved.oldId);
+    await expect(page.locator(`[data-testid="deployment-row-${name}"][data-deployment-id="${moved.oldId}"]`)).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
+    await expect(page.locator(`[data-testid="deployment-row-${name}"][data-deployment-id="${moved.newId}"]`)).toHaveCount(1, {timeout: LONG_UI_TIMEOUT});
+    await inspector.getByLabel('Close inspector').click();
+    await expect(inspector).toBeHidden();
   });
+  return moved;
+}
 
-  await step(`submit space move ${name}`, async () => {
-    const submit = dialog.getByRole('button', {name: 'Update deployment'});
-    await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
-    const moveResponse = page.waitForResponse(response => {
-      const request = response.request();
-      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
-    }, {timeout: LONG_UI_TIMEOUT});
-    await submit.click();
-    expect((await moveResponse).ok()).toBe(true);
-    await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  });
+// expectDeploymentMoveRefused opens the move dialog of a deployment and
+// asserts the preview refuses the move with every code in codes.
+export async function expectDeploymentMoveRefused(page, {name, machine, space, codes = [], entities = []} = {}) {
+  await openDeploymentMove(page, {name, machine, space});
+  await expectSpaceMoveRefused(page, {codes, entities});
+  const inspector = page.getByTestId('deployment-inspector');
+  await inspector.getByLabel('Close inspector').click();
+  await expect(inspector).toBeHidden();
 }

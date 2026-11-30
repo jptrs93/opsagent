@@ -180,11 +180,8 @@ export function deploymentEditorWidget(opts) {
         const payload = mode === 'create'
             ? deploymentUpdate.toCreatePayload()
             : deploymentUpdate.toUpdatePayload();
-        const movePayload = mode === 'create' ? null : deploymentUpdate.toMovePayload();
         try {
-            // Move first so spec validation runs against the destination space.
-            const moved = movePayload ? await actions.updateDeployment(movePayload) : null;
-            let result = moved;
+            let result = null;
             if (mode === 'create') {
                 result = await actions.createDeployment(payload);
                 if (!written(result, DEPLOYMENT)?.id) throw new Error('Create response did not include a deployment ID');
@@ -297,6 +294,7 @@ export function deploymentEditorWidget(opts) {
                 versionCompletions: () => deploymentUpdate.versionOptions(),
                 constraints: mode === 'update' ? {
                     immutableName: form.name.val,
+                    immutableSpaceId: form.spaceId.val,
                     immutableNodeId: form.nodeId.val,
                     updateMode: true,
                 } : {},

@@ -273,7 +273,6 @@ func servingInstance(instanceID, deploymentID, nodeID, spaceID uint64) apigen.In
 			ID:         instanceID,
 			Deployment: apigen.DeploymentRef{DeploymentID: deploymentID, Version: 1},
 			NodeID:     nodeID,
-			SpaceID:    spaceID,
 			State:      apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 		},
 		Config: virtualDeployment(deploymentID, nodeID, spaceID),

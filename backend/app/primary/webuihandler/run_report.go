@@ -19,14 +19,10 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 	if req.InstanceID == 0 || req.Run <= 0 {
 		return nil, MissingKeyErr
 	}
-	event, err := h.Queries.GetInstance(ctx, req.InstanceID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, deployments.NotFoundErr
-	}
+	inst, cfg, err := h.runReportInstance(ctx, req.InstanceID)
 	if err != nil {
 		return nil, err
 	}
-	inst := event.Value
 	history, err := h.Queries.ListInstanceStatusHistorySince(ctx, inst.ID, time.Time{})
 	if err != nil {
 		return nil, err
@@ -36,15 +32,15 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 		current = *history[len(history)-1]
 	}
 
-	cfg := h.findConfigByID(inst.Deployment.DeploymentID)
-	if cfg == nil {
-		return nil, deployments.NotFoundErr
-	}
 	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
 		return nil, err
 	}
 	specVersion := cfg.Meta.SpecVersion
-	if pinned, err := h.Queries.GetDeploymentVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version); err == nil {
+	pinnedVersion := h.Queries.GetDeploymentVersion
+	if cfg.Deleted() {
+		pinnedVersion = h.Queries.GetLoggedDeploymentVersion
+	}
+	if pinned, err := pinnedVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version); err == nil {
 		specVersion = pinned.Meta.SpecVersion
 	}
 
@@ -148,4 +144,30 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 		report.LogLines = append(report.LogLines, strings.TrimRight(line, "\r\n"))
 	}
 	return report, nil
+}
+
+func (h *Handler) runReportInstance(ctx apigen.Context, instanceID uint64) (apigen.Instance, *apigen.DeploymentRecord, error) {
+	event, err := h.Queries.GetInstance(ctx, instanceID)
+	if err == nil {
+		if cfg := h.findConfigByID(event.Value.Deployment.DeploymentID); cfg != nil {
+			return event.Value, cfg, nil
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return apigen.Instance{}, nil, err
+	}
+	logged, err := h.Queries.GetLoggedInstance(ctx, instanceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apigen.Instance{}, nil, deployments.NotFoundErr
+	}
+	if err != nil {
+		return apigen.Instance{}, nil, err
+	}
+	cfg, err := h.Queries.GetDeletedDeployment(ctx, logged.Deployment.DeploymentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apigen.Instance{}, nil, deployments.NotFoundErr
+	}
+	if err != nil {
+		return apigen.Instance{}, nil, err
+	}
+	return *logged, cfg, nil
 }

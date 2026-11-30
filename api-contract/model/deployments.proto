@@ -14,6 +14,7 @@ message Deployment {
   uint64 space_id = 3 [(cp.js_type) = "number"];
   DeploymentSpec spec = 4 [(cp.go_value) = true];
   Scheduling scheduling = 5 [(cp.go_value) = true];
+  optional uint64 volume_id = 6 [(cp.js_type) = "number"]; // absent: the volume is named by this deployment's id
 }
 
 message DeploymentSpec {

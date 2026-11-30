@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
@@ -16,7 +17,9 @@ import (
 
 var NotFoundErr = apigen.NewApiErr("Deployment not found", "deployment_not_found", http.StatusNotFound)
 var DuplicateErr = apigen.NewApiErr("A deployment with this name, space, and node already exists", "duplicate_deployment", http.StatusConflict)
-var AddressReferencedErr = apigen.NewApiErr("Deployment address is referenced by other deployments", "deployment_address_referenced", http.StatusConflict)
+var VolumeIDNotAllowedErr = apigen.NewApiErr("A new deployment cannot name a volume. Its volume is named by its own id", "deployment_volume_id_not_allowed", http.StatusBadRequest)
+var VolumeIDFixedErr = apigen.NewApiErr("The volume of a deployment cannot be changed", "deployment_volume_id_fixed", http.StatusBadRequest)
+var VolumeHeldErr = apigen.NewApiErr("The volume is held by another deployment", "deployment_volume_held", http.StatusConflict)
 
 type NixSourceVerifier interface {
 	ValidateNixSource(ctx context.Context, repo, commit, flakePath string) (bool, error)
@@ -43,19 +46,30 @@ func (s *Service) reservations() []ingressplan.Reservation {
 }
 
 func (s *Service) Create(ctx apigen.Context, dep *apigen.Deployment) (*apigen.DeploymentRecord, error) {
+	if dep.VolumeID.Present {
+		return nil, VolumeIDNotAllowedErr
+	}
 	newDep := &apigen.DeploymentRecord{Deployment: *dep}
 	var record *apigen.DeploymentRecord
 	err := s.Store.Commit(ctx, func(q *pq.Queries) error {
 		return preLockValidateDeploymentCreate(q, s.Secrets, s.GitVersions, ctx, newDep)
 	}, func(q *pq.Queries, u *state.WriteUpdate) error {
-		if err := inLockValidateDeploymentCreate(ctx, q, s.reservations(), newDep); err != nil {
+		live, err := nodes.ReadLiveState(ctx, q)
+		if err != nil {
+			return err
+		}
+		if err := inLockValidateDeploymentCreate(ctx, q, live, s.reservations(), newDep); err != nil {
 			return err
 		}
 		id, err := q.NextDeploymentID(ctx)
 		if err != nil {
 			return err
 		}
-		record = pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), &newDep.Deployment)
+		created := pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), &newDep.Deployment)
+		if err := validateVolumeHolder(live, id, created.Deployment.ResolvedVolumeID()); err != nil {
+			return err
+		}
+		record = created
 		return q.Apply(ctx, u, pq.DeploymentMutation(record))
 	})
 	return record, err
@@ -84,8 +98,6 @@ func (s *Service) Update(ctx apigen.Context, existing *apigen.DeploymentRecord, 
 		}
 	case change.Spec != nil:
 		updated.Deployment.Spec = change.Spec.Spec
-	case change.AssignedSpace != nil:
-		updated.Deployment.SpaceID = change.AssignedSpace.SpaceID
 	case change.Restart != nil:
 		if internaldeploy.IsSelfConfig(existing) {
 			return nil, InvalidConfigErrf("the opendeploy system deployment cannot be restarted")

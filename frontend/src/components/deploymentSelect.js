@@ -8,9 +8,9 @@ export function deploymentSelect({deployments, value, onChange, buttonClass, tes
         items: () => deploymentChoices(deployments(), spacesS.val, machinesS.val).map((choice) => ({
             id: choice.id,
             label: choice.name,
-            detail: choice.sharesName ? choice.nodeNames.join(", ") || `#${choice.id}` : "",
+            detail: choice.detail,
             tail: () => spaceTag(choice.spaceId, choice.spaceName),
-            keywords: [choice.spaceName, ...choice.nodeNames].join(" "),
+            keywords: [choice.spaceName, ...choice.nodeNames, choice.deleted ? "deleted" : ""].join(" "),
         })),
         value,
         onChange,

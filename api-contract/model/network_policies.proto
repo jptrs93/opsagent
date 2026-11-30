@@ -9,7 +9,7 @@ import "google/protobuf/timestamp.proto";
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
 // NetworkPolicy is one global override connectivity rule. A deployment peer's
-// space resolves at render time, so space moves follow automatically.
+// space is the space of the deployment it names, which never changes.
 message NetworkPolicy {
   uint64 id = 1 [(cp.js_type) = "number"];
   NetworkPolicyAction action = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
@@ -41,6 +41,14 @@ message SpacePeer {
 
 message DeploymentPeer {
   uint64 deployment_id = 1 [(cp.js_type) = "number"];
+}
+
+// NetworkPolicyExpectedSeq names a network policy and the seq of its last
+// mutation the caller saw. The server rejects the write when a newer mutation
+// exists; expected_seq = 0 skips the check.
+message NetworkPolicyExpectedSeq {
+  uint64 network_policy_id = 1 [(cp.js_type) = "number"];
+  int64 expected_seq = 2 [(cp.js_type) = "number"];
 }
 
 message NetPortMatch {

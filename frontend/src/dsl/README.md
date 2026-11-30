@@ -12,7 +12,10 @@ Two layers:
   whose fields nest everything that belongs to it; `enum` and `id` are the
   other declarations. `deployment.js` holds the Deployment type ported from
   `examples/opendeploy/deployment.dm`, with the referenced roots trimmed to
-  the fields a reference needs. Keep it in step with that file.
+  the fields a reference needs. Keep it in step with that file. One field is
+  left out on purpose: `Deployment.volume_id`. The primary sets it and never
+  changes it, and the code language shows every field of the type as
+  something to edit.
 - The **code language** is the HCL dialect people write, and its structure is
   a projection of the type: nested types are blocks, scalars are attributes,
   lists of types are repeated blocks, a union is a block holding one

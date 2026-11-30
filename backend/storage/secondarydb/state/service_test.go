@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/storage/secondarydb/sq"
 )
 
 // TestSecondaryFreshBootAndRoundTrip initialises a secondary store from scratch,
@@ -225,4 +226,47 @@ func testSpecWithVersion(version string) *apigen.DeploymentSpec {
 		panic(err)
 	}
 	return spec
+}
+
+func TestSecondaryLoadsACachedInstanceThatStillCarriesItsSpace(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "secondary.db")
+	store := Open(dbPath)
+	held := apigen.InstanceState{
+		Instance: apigen.Instance{ID: 11, NodeID: 23, Deployment: apigen.DeploymentRef{DeploymentID: 7, Version: 3}, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING},
+		Config: apigen.DeploymentRecord{
+			Deployment: apigen.Deployment{ID: 7, Scheduling: apigen.DedicatedScheduling(true, 23), SpaceID: 4, Name: "api", Spec: *testSpecWithVersion("v3")},
+			Meta:       apigen.EntityMeta{Version: 3, SpecVersion: 3},
+		},
+	}
+	const removedSpaceField = 5
+	legacyInstance := apigen.AppendUint64Field(held.Instance.Encode(), 4, removedSpaceField)
+	blob := apigen.AppendBytes(apigen.AppendTag(nil, 1, apigen.BytesType), legacyInstance)
+	blob = apigen.AppendBytes(apigen.AppendTag(blob, 2, apigen.BytesType), held.Config.Encode())
+	if err := store.q.UpsertLocalInstanceCache(t.Context(), sq.UpsertLocalInstanceCacheParams{InstanceID: 11, Blob: blob}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store = Open(dbPath)
+	defer store.Close()
+	got := store.FetchScheduledSnapshot(nil)
+	if len(got) != 1 {
+		t.Fatalf("instances loaded from the cache: %d", len(got))
+	}
+	inst := got[0].Instance
+	if inst.ID != 11 || inst.NodeID != 23 || inst.Deployment.DeploymentID != 7 || inst.Deployment.Version != 3 || inst.State != held.Instance.State {
+		t.Fatalf("the cached instance reads as %+v", inst)
+	}
+	if len(inst.UnknownFields()) == 0 {
+		t.Fatal("the cached blob did not carry the removed field")
+	}
+	if got[0].Config.Deployment.SpaceID != 4 {
+		t.Fatalf("the space of the pinned version: %d", got[0].Config.Deployment.SpaceID)
+	}
+	store.MustApplyAssignments([]apigen.InstanceState{held}, nil, nil, nil)
+	if again := store.FetchScheduledSnapshot(nil); len(again) != 1 || len(again[0].Instance.UnknownFields()) != 0 {
+		t.Fatalf("the instance after the primary sent it again: %+v", again)
+	}
 }

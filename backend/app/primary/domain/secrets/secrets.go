@@ -45,6 +45,7 @@ import (
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/lib/machinekey"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -481,28 +482,35 @@ func (m *Manager) Rename(secretID uint64, newName string) error {
 	return nil
 }
 
-// MoveSpace moves the stable secret identity to another space, landing it in
-// directoryID there (0 = the destination space's root). The AAD binds the
-// identity id, not the space, so no re-encryption happens — but cached version
-// records denormalize the space, and authz decisions read it, so the cache is
-// fixed up here. Safe to call while locked (no decryption needed).
-func (m *Manager) MoveSpace(secretID, newSpaceID, directoryID uint64, author int64, inlockValidate func(*pq.Queries) error) error {
-	if newSpaceID == 0 {
-		newSpaceID = defaultUserSpaceID
+// Move moves a secret to directoryID (0 = the root) of another space. The
+// AAD binds the secret id, so the clone is sealed again under its new id and
+// a locked store refuses the move.
+func (m *Manager) Move(move values.ValueMove, directoryID uint64) (*values.MovePlan, error) {
+	if move.DestSpace == 0 {
+		move.DestSpace = defaultUserSpaceID
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := moveSpace(m.store, secretID, newSpaceID, directoryID, author, inlockValidate); err != nil {
-		return err
+	var committed Record
+	plan, err := moveSecret(m.store, move, directoryID, m.smk != nil, func(cur current, cloneID uint64) (SealedValue, error) {
+		plaintext, err := m.openRecordLocked(recordOf(cur.SecretVersionJoined))
+		if err != nil {
+			return SealedValue{}, fmt.Errorf("decrypting secret %d: %w", cur.Secret.ID, err)
+		}
+		defer Zero(plaintext)
+		return m.sealFuncLocked(plaintext)(cloneID)
+	}, &committed)
+	if err != nil || move.Preview {
+		return plan, err
 	}
 	for ref, rec := range m.cache {
-		if rec.SecretID == secretID {
-			rec.SpaceID = newSpaceID
-			m.cache[ref] = rec
+		if rec.SecretID == move.SourceID {
+			delete(m.cache, ref)
 		}
 	}
-	slog.InfoContext(m.ctx, fmt.Sprintf("moved secret %d to space %d", secretID, newSpaceID))
-	return nil
+	m.cacheLocked(committed)
+	slog.InfoContext(m.ctx, fmt.Sprintf("moved secret %d to space %d as secret %d", move.SourceID, move.DestSpace, committed.SecretID))
+	return plan, nil
 }
 
 // RevealInternal decrypts the current value of an OpenDeploy-managed secret in

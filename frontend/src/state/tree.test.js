@@ -13,6 +13,7 @@ const coreEntity = (type, entity) => ({value: {[fields[type]]: entity}});
 export const create = (type, id, entity, meta) => ({value: {create: {entityType: type, entityId: id, entity: coreEntity(type, entity), ...(meta ? {meta} : {})}}});
 export const update = (type, id, entity, meta) => ({value: {update: {entityType: type, entityId: id, entity: coreEntity(type, entity), ...(meta ? {meta} : {})}}});
 export const remove = (type, id) => ({value: {delete: {entityType: type, entityId: id}}});
+export const clone = (type, id, sourceId, entity, meta) => ({value: {clone: {entityType: type, entityId: id, sourceId, entity: coreEntity(type, entity), ...(meta ? {meta} : {})}}});
 export const event = (seq, mutations, actor = 0) => ({seq, time: seq * 1000, actor, mutations});
 export const message = (events, extra = {}) => ({events, seq: events.at(-1)?.seq || 0, ...extra});
 // A snapshot entry's meta carries the envelope of the entity's last write.
@@ -275,4 +276,41 @@ test('written reads the entity a write response addressed', () => {
     assert.equal(written(response, INSTANCE).created, false);
     assert.equal(written(response, DEPLOYMENT), undefined);
     assert.equal(written(undefined, PLAIN_VALUE), undefined);
+});
+
+test('a clone folds as a create', () => {
+    const tree = createTree();
+    applyMessage(tree, message([event(1, [create(PLAIN_VALUE, 2, plainValue('one'), {valueVersion: 1}), create(DEPLOYMENT, 7, deployment(), deploymentMeta())])]));
+    const changed = applyMessage(tree, message([event(2, [
+        clone(PLAIN_VALUE, 3, 2, plainValue('one'), {valueVersion: 1}), remove(PLAIN_VALUE, 2),
+        clone(DEPLOYMENT, 8, 7, deployment(), deploymentMeta()), remove(DEPLOYMENT, 7),
+    ], 9)]));
+    assert.deepEqual([...changed], ['plainValues', 'deployments']);
+    assert.deepEqual([...tree.plainValues.keys()], [3]);
+    assert.deepEqual(tree.plainValues.get(3).map(e => [e.plainValueId, e.seq, e.author, e.eventType, e.valueVersion, e.value.value]), [[3, 2, 9, 1, 1, 'one']]);
+    assert.deepEqual([...tree.deployments.keys()], [8]);
+    assert.deepEqual([tree.deployments.get(8).get(1).meta.version, tree.deployments.get(8).get(1).meta.deleted], [1, false]);
+    const created = createTree();
+    applyMessage(created, message([event(2, [create(PLAIN_VALUE, 3, plainValue('one'), {valueVersion: 1}), create(DEPLOYMENT, 8, deployment(), deploymentMeta())], 9)]));
+    assert.deepEqual(tree.plainValues, created.plainValues);
+    assert.deepEqual(tree.deployments, created.deployments);
+});
+
+test('a mutation of an unknown kind is an error and is not skipped', () => {
+    const tree = createTree();
+    for (const unknown of [{value: {}}, {}, {value: {merge: {entityType: PLAIN_VALUE, entityId: 2}}}]) {
+        assert.throws(() => applyMessage(tree, message([event(1, [unknown])])), /unknown mutation kind/);
+        assert.throws(() => written(event(1, [unknown]), PLAIN_VALUE), /unknown mutation kind/);
+    }
+    assert.equal(tree.seq, 0);
+    assert.throws(() => applyMessage(tree, message([event(1, [create(PLAIN_VALUE, 2, plainValue('one'), {valueVersion: 1}), {value: {}}])])), /unknown mutation kind/);
+    applyMessage(tree, snapshot(1, [entry(PLAIN_VALUE, 2, plainValue('one'), {updatedSeq: 1, valueVersion: 1})]));
+    assert.deepEqual([tree.seq, tree.plainValues.get(2).length], [1, 1]);
+});
+
+test('written reads a clone as a create and passes over a delete', () => {
+    const response = event(9, [remove(PLAIN_VALUE, 2), clone(PLAIN_VALUE, 3, 2, plainValue('one'), {valueVersion: 1})], 4);
+    assert.deepEqual(written(response, PLAIN_VALUE), {id: 3, seq: 9, time: 9000, actor: 4, created: true,
+        entity: plainValue('one'), meta: {valueVersion: 1}});
+    assert.equal(written(event(9, [remove(PLAIN_VALUE, 2)]), PLAIN_VALUE), undefined);
 });

@@ -66,6 +66,9 @@ func Open(dbPath string) *Queries {
 	if storedDataModelFormat(db) == convertedFromFormat {
 		convertToFormat3(context.Background(), db, dbPath)
 	}
+	if storedDataModelFormat(db) == format3 {
+		convertToFormat4(context.Background(), db, dbPath)
+	}
 	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema*.sql")
 	sqlitedb.ApplyMigrations(db, migrations)
 	markFormatVersion(db)

@@ -208,37 +208,23 @@ func MovePlainVaultDirectory(store *state.Service, plainValueID, newDirectoryID 
 	})
 }
 
-func MovePlainValueSpace(store *state.Service, plainValueID, newSpaceID, newDirectoryID uint64, author int64, inlockValidate func(*pq.Queries) error) error {
-	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		if inlockValidate != nil {
-			if err := inlockValidate(q); err != nil {
-				return err
-			}
-		}
-		cur, err := currentPlainValue(ctx, q, plainValueID)
+func MovePlainValue(store *state.Service, move ValueMove, directoryID uint64) (*MovePlan, error) {
+	move.Type = PlainValueReference
+	move.DestSpace = nodes.NormalizedUserSpaceID(move.DestSpace)
+	return MoveValue(store, move, func(ctx context.Context, q *pq.Queries) (*ValueSource, error) {
+		cur, err := currentPlainValue(ctx, q, move.SourceID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		spaceID := nodes.NormalizedUserSpaceID(newSpaceID)
-		if spaceID == cur.PlainValue.SpaceID && newDirectoryID == cur.PlainValue.DirectoryID {
-			return nil
+		refusals, err := DestinationRefusals(ctx, q, move.DestSpace, directoryID, cur.PlainValue.Key)
+		if err != nil {
+			return nil, err
 		}
-		if newDirectoryID != 0 {
-			dir, err := GetDirectory(ctx, q, newDirectoryID)
-			if err != nil {
-				return err
-			}
-			if dir.SpaceID != spaceID {
-				return ErrDirectoryNotFound
-			}
-		}
-		if err := requireNameFree(ctx, q, spaceID, newDirectoryID, cur.PlainValue.Key, plainValueType, cur.PlainValue.ID); err != nil {
-			return err
-		}
-		next := pq.PlainValueEntity(cur.PlainValue, cur.Version)
-		next.Fs.DirectoryID, next.SpaceID = DirectoryRef(newDirectoryID), spaceID
-		return q.Apply(ctx, u, pq.PlainValueMutation(WriteMeta(u.Seq, nowMillis(), author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.PlainValue.ID, next))
+		return &ValueSource{SpaceID: cur.PlainValue.SpaceID, Version: cur.Version.ValueVersion, Key: cur.PlainValue.Key, Refusals: refusals, Clone: func(cloneID uint64, meta pq.EventMeta) (pq.Mutation, error) {
+			clone := pq.PlainValueEntity(cur.PlainValue, cur.Version)
+			clone.Fs.DirectoryID, clone.SpaceID = DirectoryRef(directoryID), move.DestSpace
+			return pq.PlainValueMutation(meta, cloneID, clone), nil
+		}}, nil
 	})
 }
 

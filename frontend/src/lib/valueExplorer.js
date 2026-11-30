@@ -284,11 +284,13 @@ export function dragSource(row) {
 // checkDrop decides whether a drag may land on a destination, and why not when
 // it may not.
 //
-// Cross-space drops are deliberately allowed through: the server owns that
-// answer (it currently refuses), and letting the drop happen surfaces its error
-// instead of silently doing nothing under the cursor. Everything a client can
-// know for certain — a folder swallowing itself, a name already taken, a move
-// that changes nothing — is settled here so the drag shows it live.
+// Cross-space drops are deliberately allowed through. An item dropped on
+// another space opens the move-to-another-space dialog, which asks the server
+// what the move would do. A folder cannot change space, and letting the drop
+// happen surfaces the server's refusal instead of silently doing nothing under
+// the cursor. Everything a client can know for certain — a folder swallowing
+// itself, a name already taken, a move that changes nothing — is settled here
+// so the drag shows it live.
 //
 // Returns {ok, reason, crossSpace}. reason is "" when ok, or when the drop is a
 // no-op that needs no explanation.
@@ -303,8 +305,8 @@ export function checkDrop({dirs, items, drag, destination}) {
             return {ok: false, reason: "A folder cannot be moved inside itself.", crossSpace};
         }
     }
-    // Left to the server, which knows whether cross-space moves are supported
-    // yet. Checking names across the boundary would report the wrong reason.
+    // Left to the server: the preview of a move reports a taken name with
+    // every other reason the move would be refused.
     if (crossSpace) return {ok: true, reason: "", crossSpace};
 
     if (destination.directoryId === drag.parentId) return {ok: false, reason: "", crossSpace};

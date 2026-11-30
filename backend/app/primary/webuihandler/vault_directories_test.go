@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"strings"
 	"testing"
@@ -143,54 +144,90 @@ func TestMoveSecretAndPlainValueBetweenDirectories(t *testing.T) {
 	}
 }
 
-// Items move across spaces when nothing outside the destination references
-// them (an unreferenced item trivially qualifies). Directories still refuse:
-// a subtree move needs per-item reference checks and stays unsupported.
+// A secret or a plain value moves to another space as a clone under a new id
+// that holds the current value at version 1. One commit holds the clone and
+// the delete of the old object. Directories still refuse.
 func TestCrossSpaceValueMove(t *testing.T) {
 	h, user := newAuthTestHandler(t)
+	ctx := testCtx(user)
+	other := mustSpace(t, h, "other")
 	dir := mustCreateDir(t, h, user, 1, 0, "app")
 	nested := mustCreateDir(t, h, user, 1, dir.ID, "conf")
+	target := mustCreateDir(t, h, user, other.ID, 0, "in")
 
-	secret, err := h.secretsCreate(testCtx(user), &apigen.SecretCreateRequest{
+	secret, err := h.secretsCreate(ctx, &apigen.SecretCreateRequest{
 		Key: "token", Value: []byte("v"), SpaceID: 1, VaultDirectoryID: optID(dir.ID),
 	})
 	if err != nil {
 		t.Fatalf("PostV1SecretsCreate: %v", err)
 	}
-	plainValue, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
+	if _, err := h.secretsSet(ctx, &apigen.SecretSetRequest{SecretID: secret.SecretID, Value: []byte("v2")}); err != nil {
+		t.Fatalf("PostV1SecretsSet: %v", err)
+	}
+	plainValue, err := h.plainValuesCreate(ctx, &apigen.PlainValueCreateRequest{
 		Key: "level", Value: "info", SpaceID: 1, VaultDirectoryID: optID(dir.ID),
 	})
 	if err != nil {
 		t.Fatalf("PostV1PlainValuesCreate: %v", err)
 	}
 
-	movedSecret, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: secret.SecretID, VaultDirectoryID: optID(0), SpaceID: optID(2),
+	next := watchCommits(t, h)
+	movedSecret, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{
+		SecretID: secret.SecretID, VaultDirectoryID: optID(target.ID), SpaceID: optID(other.ID),
 	})
 	if err != nil {
 		t.Fatalf("cross-space secret move: %v", err)
 	}
-	if movedSecret.SpaceID() != 2 || idOf(movedSecret.Value.Fs.DirectoryID) != 0 {
-		t.Fatalf("moved secret = space %d dir %d, want space 2 dir 0", movedSecret.SpaceID(), idOf(movedSecret.Value.Fs.DirectoryID))
+	assertMoveCommit(t, h, next(), secretType, secret.SecretID, movedSecret.SecretID)
+	if movedSecret.SecretID == secret.SecretID || movedSecret.SpaceID() != other.ID || idOf(movedSecret.Value.Fs.DirectoryID) != target.ID ||
+		movedSecret.Value.Fs.Key != "token" || movedSecret.ValueVersion != 1 {
+		t.Fatalf("moved secret = %d %q in space %d dir %d at version %d, want a new id in space %d dir %d at version 1",
+			movedSecret.SecretID, movedSecret.Value.Fs.Key, movedSecret.SpaceID(), idOf(movedSecret.Value.Fs.DirectoryID), movedSecret.ValueVersion, other.ID, target.ID)
 	}
-	// The version index survives the move untouched: deployment specs pin
-	// version row ids.
-	if len(statetest.ValueVersions(h.Store, movedSecret)) != 1 || statetest.ValueVersions(h.Store, movedSecret)[0].Ref != statetest.ValueVersions(h.Store, secret)[0].Ref {
-		t.Fatalf("versions changed across the move: %+v vs %+v", statetest.ValueVersions(h.Store, movedSecret), statetest.ValueVersions(h.Store, secret))
+	if _, ok := secrets.Get(h.Store.Queries(), secret.SecretID); ok {
+		t.Fatal("the old secret is still live after the move")
+	}
+	if versions := statetest.ValueVersions(h.Store, movedSecret); len(versions) != 1 {
+		t.Fatalf("the clone holds %d versions, want the current value alone", len(versions))
+	}
+	// The clone is sealed under its own id, and the manager serves it and no
+	// longer serves the old id.
+	if revealed, err := h.PostV1SecretsReveal(ctx, &apigen.SecretRevealRequest{SecretID: movedSecret.SecretID, Version: 1}); err != nil || string(revealed.Value) != "v2" {
+		t.Fatalf("reveal of the clone = %v, %v, want the current value", revealed, err)
+	}
+	if _, err := h.PostV1SecretsReveal(ctx, &apigen.SecretRevealRequest{SecretID: secret.SecretID, Version: 2}); !errors.Is(err, SecretNotFoundErr) {
+		t.Fatalf("reveal of the old secret err = %v, want SecretNotFoundErr", err)
+	}
+	if meta, ok := h.Secrets.MetaByRef(apigen.ValueRef{ID: movedSecret.SecretID, Version: 1}); !ok || meta.SpaceID != other.ID {
+		t.Fatalf("manager meta of the clone = %+v ok=%v, want space %d", meta, ok, other.ID)
+	}
+	for version := uint32(1); version <= 2; version++ {
+		if _, ok := h.Secrets.MetaByRef(apigen.ValueRef{ID: secret.SecretID, Version: version}); ok {
+			t.Fatalf("the manager still serves version %d of the old secret", version)
+		}
 	}
 
-	movedCfg, err := h.plainValuesMove(testCtx(user), &apigen.PlainValueMoveRequest{
-		PlainValueID: plainValue.PlainValueID, VaultDirectoryID: optID(0), SpaceID: optID(2),
+	next = watchCommits(t, h)
+	movedValue, err := h.plainValuesMove(ctx, &apigen.PlainValueMoveRequest{
+		PlainValueID: plainValue.PlainValueID, VaultDirectoryID: optID(0), SpaceID: optID(other.ID),
 	})
 	if err != nil {
-		t.Fatalf("cross-space config move: %v", err)
+		t.Fatalf("cross-space plain value move: %v", err)
 	}
-	if movedCfg.SpaceID() != 2 || idOf(movedCfg.Value.Fs.DirectoryID) != 0 {
-		t.Fatalf("moved config = space %d dir %d, want space 2 dir 0", movedCfg.SpaceID(), idOf(movedCfg.Value.Fs.DirectoryID))
+	assertMoveCommit(t, h, next(), plainValueType, plainValue.PlainValueID, movedValue.PlainValueID)
+	if movedValue.PlainValueID == plainValue.PlainValueID || movedValue.SpaceID() != other.ID || idOf(movedValue.Value.Fs.DirectoryID) != 0 || movedValue.ValueVersion != 1 {
+		t.Fatalf("moved plain value = %d in space %d dir %d at version %d, want a new id in space %d dir 0 at version 1",
+			movedValue.PlainValueID, movedValue.SpaceID(), idOf(movedValue.Value.Fs.DirectoryID), movedValue.ValueVersion, other.ID)
+	}
+	if version, ok := values.GetPlainValueVersion(h.Store.Queries(), apigen.ValueRef{ID: movedValue.PlainValueID, Version: 1}); !ok || version.Value != "info" {
+		t.Fatalf("the clone's value = %+v ok=%v, want info", version, ok)
+	}
+	if _, ok := values.GetPlainValue(h.Store.Queries(), plainValue.PlainValueID); ok {
+		t.Fatal("the old plain value is still live after the move")
 	}
 
-	if _, err := h.PostV1VaultDirectoriesMove(testCtx(user), &apigen.VaultDirectoryMoveRequest{
-		DirectoryID: nested.ID, NewParentID: optID(0), SpaceID: optID(2),
+	if _, err := h.PostV1VaultDirectoriesMove(ctx, &apigen.VaultDirectoryMoveRequest{
+		DirectoryID: nested.ID, NewParentID: optID(0), SpaceID: optID(other.ID),
 	}); !errors.Is(err, ValueSpaceMoveUnsupportedErr) {
 		t.Fatalf("cross-space directory move err = %v, want ValueSpaceMoveUnsupportedErr", err)
 	}
@@ -198,128 +235,168 @@ func TestCrossSpaceValueMove(t *testing.T) {
 		t.Fatalf("directory = %+v after a rejected move, want space 1 parent %d", meta, dir.ID)
 	}
 
-	// Naming the row's own space is a no-op, not a rejection: the explorer sends
-	// the target space on every drop, including same-space ones.
-	if _, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: secret.SecretID, VaultDirectoryID: optID(0), SpaceID: optID(2),
-	}); err != nil {
-		t.Fatalf("same-space move with an explicit space: %v", err)
-	}
-
-	// The moved secret's value is still reachable through its new space —
-	// the Manager's denormalized space follows the identity row.
-	if revealed, err := h.PostV1SecretsReveal(testCtx(user), &apigen.SecretRevealRequest{
-		SecretID: secret.SecretID, Version: statetest.ValueVersions(h.Store, secret)[0].Version,
-	}); err != nil || string(revealed.Value) != "v" {
-		t.Fatalf("reveal after move = %v, %v", revealed, err)
-	}
-	if meta, ok := h.Secrets.MetaByRef(statetest.ValueVersions(h.Store, secret)[0].Ref); !ok || meta.SpaceID != 2 {
-		t.Fatalf("manager meta after move = %+v ok=%v, want space 2", meta, ok)
+	// Naming the row's own space is a directory move of the same secret: the
+	// explorer sends the target space on every drop.
+	same, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{
+		SecretID: movedSecret.SecretID, VaultDirectoryID: optID(0), SpaceID: optID(other.ID),
+	})
+	if err != nil || same.SecretID != movedSecret.SecretID || idOf(same.Value.Fs.DirectoryID) != 0 || same.ValueVersion != 1 {
+		t.Fatalf("same-space move with an explicit space = %+v, %v, want the same secret in the root", same, err)
 	}
 }
 
-// A cross-space move is refused while anything outside the destination space
-// pins the value: deployments elsewhere, or cluster settings (which pin the
-// value to the global space).
-func TestCrossSpaceValueMoveBlockedByReferences(t *testing.T) {
+// A move rewrites every pin of the value to the clone at version 1, in the
+// env vars and in an ingress certificate, and each rewritten deployment gets
+// a new version. It is refused while a referrer could not follow, while a
+// referrer pins an older version, when the key is taken in the destination,
+// and for a value a cluster setting names. A refusal writes nothing.
+func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 	h, user := newAuthTestHandler(t)
+	ctx := testCtx(user)
+	team, other := mustSpace(t, h, "team"), mustSpace(t, h, "other")
+	seedDefaultDomainPolicy(t, h.Store)
 
-	secret, err := h.secretsCreate(testCtx(user), &apigen.SecretCreateRequest{
-		Key: "token", Value: []byte("v"), SpaceID: 1,
-	})
-	if err != nil {
-		t.Fatalf("PostV1SecretsCreate: %v", err)
+	create := func(key string) *pq.SecretEvent {
+		t.Helper()
+		created, err := h.secretsCreate(ctx, &apigen.SecretCreateRequest{Key: key, Value: []byte(key), SpaceID: team.ID})
+		if err != nil {
+			t.Fatalf("PostV1SecretsCreate: %v", err)
+		}
+		return created
 	}
-	plainValue, err := h.plainValuesCreate(testCtx(user), &apigen.PlainValueCreateRequest{
-		Key: "level", Value: "info", SpaceID: 1,
-	})
+	secret, certSecret := create("token"), create("cert")
+	plainValue, err := h.plainValuesCreate(ctx, &apigen.PlainValueCreateRequest{Key: "level", Value: "info", SpaceID: team.ID})
 	if err != nil {
 		t.Fatalf("PostV1PlainValuesCreate: %v", err)
 	}
-	certSecret, err := h.secretsCreate(testCtx(user), &apigen.SecretCreateRequest{
-		Key: "cert", Value: []byte("pem"), SpaceID: 1,
-	})
-	if err != nil {
-		t.Fatalf("PostV1SecretsCreate: %v", err)
-	}
+	ref := func(id uint64) apigen.ValueRef { return apigen.ValueRef{ID: id, Version: 1} }
 
 	spec := remoteDeploymentSpec("registry/web", virtualNetworking())
 	spec.Workload.Value.Container.Runtime.EnvVars = map[string]apigen.EnvVar{
-		"TOKEN": secretEnv(statetest.ValueVersions(h.Store, secret)[0].Ref),
-		"LEVEL": plainValueEnv(statetest.ValueVersions(h.Store, plainValue)[0].Ref),
+		"TOKEN": secretEnv(ref(secret.SecretID)),
+		"LEVEL": plainValueEnv(ref(plainValue.PlainValueID)),
 	}
-	spec.Networking.Ingress = []apigen.Ingress{httpsIngress("web.test", 8080, secretCertSource(statetest.ValueVersions(h.Store, certSecret)[0].Ref))}
-	createTestDeployment(h.Store, "node1", 1, "web", &spec)
+	spec.Networking.Ingress = []apigen.Ingress{httpsIngress("web.test", 8080, secretCertSource(ref(certSecret.SecretID)))}
+	web := createTestDeployment(h.Store, "node1", team.ID, "web", &spec)
+	certOnly := remoteDeploymentSpec("registry/edge", virtualNetworking())
+	certOnly.Networking.Ingress = []apigen.Ingress{httpsIngress("edge.test", 8080, secretCertSource(ref(certSecret.SecretID)))}
+	edge := createTestDeployment(h.Store, "node1", team.ID, "edge", &certOnly)
 
-	// All three pins live in space 1, so nothing may leave it.
-	if _, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: secret.SecretID, SpaceID: optID(2),
-	}); !errors.Is(err, deployments.MoveReferencesOutsideSpaceErr) {
-		t.Fatalf("referenced secret move err = %v, want deployments.MoveReferencesOutsideSpaceErr", err)
-	}
-	if _, err := h.plainValuesMove(testCtx(user), &apigen.PlainValueMoveRequest{
-		PlainValueID: plainValue.PlainValueID, SpaceID: optID(2),
-	}); !errors.Is(err, deployments.MoveReferencesOutsideSpaceErr) {
-		t.Fatalf("referenced config move err = %v, want deployments.MoveReferencesOutsideSpaceErr", err)
-	}
-	// The ingress cert pin counts even though no env var names the secret.
-	if _, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: certSecret.SecretID, SpaceID: optID(2),
-	}); !errors.Is(err, deployments.MoveReferencesOutsideSpaceErr) {
-		t.Fatalf("cert-referenced secret move err = %v, want deployments.MoveReferencesOutsideSpaceErr", err)
-	}
-	// It blocks deletion too, exactly like an env pin — and the refusal names
-	// the pinning deployment so the UI can say what to detach first.
-	if err := h.PostV1SecretsDelete(testCtx(user), &apigen.SecretDeleteRequest{
-		SecretID: certSecret.SecretID,
-	}); !errors.Is(err, deployments.ReferenceInUseErr) {
-		t.Fatalf("cert-referenced secret delete err = %v, want deployments.ReferenceInUseErr", err)
-	} else {
-		var apiErr apigen.ApiErr
-		if !errors.As(err, &apiErr) || !strings.HasSuffix(apiErr.DisplayErr, "/ web") {
-			t.Fatalf("cert-referenced secret delete display = %q, want referencing deployment named", apiErr.DisplayErr)
+	// Every pin is held from the team space, so nothing may move to another
+	// team's space. The refusal names the deployments.
+	before := globalSeq(t, h)
+	for _, c := range []struct {
+		typ       apigen.CoreEntityType
+		id        uint64
+		referrers []uint64
+	}{
+		{secretType, secret.SecretID, []uint64{web.Deployment.ID}},
+		{plainValueType, plainValue.PlainValueID, []uint64{web.Deployment.ID}},
+		{secretType, certSecret.SecretID, []uint64{web.Deployment.ID, edge.Deployment.ID}},
+	} {
+		preview := previewOf(t, h, ctx, c.typ, c.id, other.ID)
+		refusedWith(t, preview, values.MoveReferencesOutsideSpaceErr, c.referrers...)
+		var err error
+		if c.typ == secretType {
+			_, err = h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: c.id, SpaceID: optID(other.ID), ReferencingDeployments: preview.ReferencingDeployments})
+		} else {
+			_, err = h.plainValuesMove(ctx, &apigen.PlainValueMoveRequest{PlainValueID: c.id, SpaceID: optID(other.ID), ReferencingDeployments: preview.ReferencingDeployments})
+		}
+		if !errors.Is(err, values.MoveReferencesOutsideSpaceErr) || !strings.Contains(displayOf(err), `"web"`) {
+			t.Fatalf("%v %d: move err = %v (%q), want %v naming the deployment", c.typ, c.id, err, displayOf(err), values.MoveReferencesOutsideSpaceErr)
 		}
 	}
+	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: optID(1)}); !errors.Is(err, ReferencingDeploymentsChangedErr) {
+		t.Fatalf("a move without its referrer list: err = %v, want %v", err, ReferencingDeploymentsChangedErr)
+	}
+	if after := globalSeq(t, h); after != before {
+		t.Fatalf("refused moves wrote: seq %d, was %d", after, before)
+	}
+	// A pinned value blocks deletion, and the refusal names the deployment.
+	if err := h.PostV1SecretsDelete(ctx, &apigen.SecretDeleteRequest{SecretID: certSecret.SecretID}); !errors.Is(err, deployments.ReferenceInUseErr) {
+		t.Fatalf("cert-referenced secret delete err = %v, want deployments.ReferenceInUseErr", err)
+	}
 
-	// A value whose only references live in the destination space may move
-	// there: this secret sits in space 2 but is pinned from space 1.
-	stray, err := h.secretsCreate(testCtx(user), &apigen.SecretCreateRequest{
-		Key: "stray", Value: []byte("s"), SpaceID: 2,
-	})
+	// Into the global space every referrer can follow.
+	preview := previewOf(t, h, ctx, secretType, certSecret.SecretID, 1)
+	if len(preview.Refusals) != 0 || len(preview.ReferencingDeployments) != 2 {
+		t.Fatalf("preview of the certificate move = %+v", preview)
+	}
+	next := watchCommits(t, h)
+	movedCert, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: certSecret.SecretID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments})
 	if err != nil {
+		t.Fatalf("certificate move to the global space: %v", err)
+	}
+	assertMoveCommit(t, h, next(), secretType, certSecret.SecretID, movedCert.SecretID,
+		entityRef(deploymentType, web.Deployment.ID), entityRef(deploymentType, edge.Deployment.ID))
+	for _, referrer := range []*apigen.DeploymentRecord{web, edge} {
+		now := h.deploymentByID(referrer.Deployment.ID)
+		cert := now.Deployment.Spec.Networking.Ingress[0].Config.Value.Https.CertSource.Value.Value.Secret.Secret
+		if cert.SecretID != movedCert.SecretID || cert.Version != 1 {
+			t.Fatalf("%s: certificate pin = %+v, want the clone %d at version 1", referrer.Deployment.Name, cert, movedCert.SecretID)
+		}
+		if now.Meta.Version != referrer.Meta.Version+1 || now.Meta.SpecVersion != referrer.Meta.SpecVersion+1 {
+			t.Fatalf("%s: rewritten to v%d specV%d, want v%d specV%d", referrer.Deployment.Name, now.Meta.Version, now.Meta.SpecVersion, referrer.Meta.Version+1, referrer.Meta.SpecVersion+1)
+		}
+	}
+	if token := h.deploymentByID(web.Deployment.ID).Deployment.Spec.Container().Runtime.EnvVars["TOKEN"].Value.Secret.Secret; token.SecretID != secret.SecretID {
+		t.Fatalf("the move of one secret rewrote the pin of another: %+v", token)
+	}
+
+	preview = previewOf(t, h, ctx, plainValueType, plainValue.PlainValueID, 1)
+	next = watchCommits(t, h)
+	movedValue, err := h.plainValuesMove(ctx, &apigen.PlainValueMoveRequest{PlainValueID: plainValue.PlainValueID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments})
+	if err != nil {
+		t.Fatalf("plain value move to the global space: %v", err)
+	}
+	assertMoveCommit(t, h, next(), plainValueType, plainValue.PlainValueID, movedValue.PlainValueID, entityRef(deploymentType, web.Deployment.ID))
+	if level := h.deploymentByID(web.Deployment.ID).Deployment.Spec.Container().Runtime.EnvVars["LEVEL"].Value.PlainValue.PlainValue; level.PlainValueID != movedValue.PlainValueID || level.Version != 1 {
+		t.Fatalf("plain value pin = %+v, want the clone %d at version 1", level, movedValue.PlainValueID)
+	}
+
+	// A pin on a version that is not the current one cannot be rewritten.
+	if _, err := h.secretsSet(ctx, &apigen.SecretSetRequest{SecretID: secret.SecretID, Value: []byte("next")}); err != nil {
+		t.Fatalf("PostV1SecretsSet: %v", err)
+	}
+	preview = previewOf(t, h, ctx, secretType, secret.SecretID, 1)
+	refusedWith(t, preview, values.MovePinsOldVersionErr, web.Deployment.ID)
+	before = globalSeq(t, h)
+	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, values.MovePinsOldVersionErr) {
+		t.Fatalf("move with a pin on an old version: err = %v, want %v", err, values.MovePinsOldVersionErr)
+	}
+	// The key is taken in the destination directory.
+	if _, err := h.secretsCreate(ctx, &apigen.SecretCreateRequest{Key: "cert", Value: []byte("x"), SpaceID: team.ID}); err != nil {
 		t.Fatalf("PostV1SecretsCreate: %v", err)
 	}
-	straySpec := remoteDeploymentSpec("registry/secondary", virtualNetworking())
-	straySpec.Workload.Value.Container.Runtime.EnvVars = map[string]apigen.EnvVar{
-		"STRAY": secretEnv(statetest.ValueVersions(h.Store, stray)[0].Ref),
+	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: movedCert.SecretID, SpaceID: optID(team.ID), ReferencingDeployments: previewOf(t, h, ctx, secretType, movedCert.SecretID, team.ID).ReferencingDeployments}); !errors.Is(err, SecretAlreadyExistsErr) {
+		t.Fatalf("move onto a taken key: err = %v, want %v", err, SecretAlreadyExistsErr)
 	}
-	createTestDeployment(h.Store, "node1", 1, "secondary", &straySpec)
-	moved, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: stray.SecretID, SpaceID: optID(1),
-	})
-	if err != nil {
-		t.Fatalf("move toward the referencing space: %v", err)
-	}
-	if moved.SpaceID() != 1 {
-		t.Fatalf("moved secret space = %d, want 1", moved.SpaceID())
+	// A directory of another space is not a destination.
+	foreign := mustCreateDir(t, h, user, other.ID, 0, "foreign")
+	if _, err := h.plainValuesMove(ctx, &apigen.PlainValueMoveRequest{
+		PlainValueID: movedValue.PlainValueID, VaultDirectoryID: optID(foreign.ID), SpaceID: optID(team.ID),
+		ReferencingDeployments: previewOf(t, h, ctx, plainValueType, movedValue.PlainValueID, team.ID).ReferencingDeployments,
+	}); !errors.Is(err, VaultDirectoryNotFoundErr) {
+		t.Fatalf("move into a directory of another space: err = %v, want %v", err, VaultDirectoryNotFoundErr)
 	}
 
-	// A settings reference pins the value to the global space.
-	pinned, err := h.secretsCreate(testCtx(user), &apigen.SecretCreateRequest{
-		Key: "gh-token", Value: []byte("t"), SpaceID: 1,
-	})
+	// A value that a cluster setting names stays in the global space.
+	pinned, err := h.secretsCreate(ctx, &apigen.SecretCreateRequest{Key: "gh-token", Value: []byte("t"), SpaceID: 1})
 	if err != nil {
 		t.Fatalf("PostV1SecretsCreate: %v", err)
 	}
 	settings := h.SystemConfig.Snapshot().Settings
-	settings.Repo.GithubToken = apigen.Some(secretRefOf(statetest.ValueVersions(h.Store, pinned)[0].Ref))
+	settings.Repo.GithubToken = apigen.Some(secretRefOf(ref(pinned.SecretID)))
 	if err := h.SystemConfig.UpdateSettingsInternal(settings); err != nil {
 		t.Fatalf("UpdateSettingsInternal: %v", err)
 	}
-	if _, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: pinned.SecretID, SpaceID: optID(2),
-	}); !errors.Is(err, deployments.MoveReferencesOutsideSpaceErr) {
-		t.Fatalf("settings-referenced secret move err = %v, want deployments.MoveReferencesOutsideSpaceErr", err)
+	before = globalSeq(t, h)
+	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: pinned.SecretID, SpaceID: optID(team.ID)}); !errors.Is(err, MoveReferencedBySettingsErr) || !strings.Contains(displayOf(err), "GitHub token") {
+		t.Fatalf("settings-referenced secret move err = %v (%q), want %v naming the setting", err, displayOf(err), MoveReferencedBySettingsErr)
+	}
+	refusedWith(t, previewOf(t, h, ctx, secretType, pinned.SecretID, team.ID), MoveReferencedBySettingsErr)
+	if after := globalSeq(t, h); after != before {
+		t.Fatalf("refused moves wrote: seq %d, was %d", after, before)
 	}
 }
 

@@ -37,6 +37,7 @@ import {
   decodeLoginResponse,
   decodeMetricsLatestResponse,
   decodeMetricsQueryResponse,
+  decodeMovePreview,
   decodeMsgToSecondary,
   decodeNodeEnrollmentInfo,
   decodeNodeExposure,
@@ -86,6 +87,7 @@ import {
   encodeDeploymentDeleteRequest,
   encodeDeploymentGetRequest,
   encodeDeploymentHistoryRequest,
+  encodeDeploymentMoveRequest,
   encodeDeploymentRunReportRequest,
   encodeDeploymentUpdateRequest,
   encodeDeploymentVersionsRequest,
@@ -99,6 +101,7 @@ import {
   encodeMasterPasswordVerifyRequest,
   encodeMetricsLatestRequest,
   encodeMetricsQueryRequest,
+  encodeMovePreviewRequest,
   encodeMsgToPrimary,
   encodeNetworkPolicyCreateRequest,
   encodeNetworkPolicyDeleteRequest,
@@ -854,6 +857,19 @@ export class Capi {
   }
 
   /**
+   * @param {DeploymentMoveRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<CoreWriteUpdate>}
+   */
+  async postV1DeploymentsMove(payload, options = {}) {
+    const response = await this.#request("/v1/deployments/move", { method: 'POST', body: encodeDeploymentMoveRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    return decodeCoreWriteUpdate(await response.arrayBuffer());
+  }
+
+  /**
    * @param {DeploymentDeleteRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<void>}
@@ -864,6 +880,19 @@ export class Capi {
       return this.errorHandler(response);
     }
     await response.arrayBuffer();
+  }
+
+  /**
+   * @param {MovePreviewRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<MovePreview>}
+   */
+  async postV1MovesPreview(payload, options = {}) {
+    const response = await this.#request("/v1/moves/preview", { method: 'POST', body: encodeMovePreviewRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    return decodeMovePreview(await response.arrayBuffer());
   }
 
   /**
@@ -1393,7 +1422,7 @@ export class Capi {
    * @returns {Promise<CoreWriteUpdate>}
    */
   async postV1PlainValuesCreate(payload, options = {}) {
-    const response = await this.#request("/v1/plain/values/create", { method: 'POST', body: encodePlainValueCreateRequest(payload), signal: options.signal });
+    const response = await this.#request("/v1/plain-values/create", { method: 'POST', body: encodePlainValueCreateRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1406,7 +1435,7 @@ export class Capi {
    * @returns {Promise<CoreWriteUpdate>}
    */
   async postV1PlainValuesSet(payload, options = {}) {
-    const response = await this.#request("/v1/plain/values/set", { method: 'POST', body: encodePlainValueSetRequest(payload), signal: options.signal });
+    const response = await this.#request("/v1/plain-values/set", { method: 'POST', body: encodePlainValueSetRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1419,7 +1448,7 @@ export class Capi {
    * @returns {Promise<CoreWriteUpdate>}
    */
   async postV1PlainValuesRename(payload, options = {}) {
-    const response = await this.#request("/v1/plain/values/rename", { method: 'POST', body: encodePlainValueRenameRequest(payload), signal: options.signal });
+    const response = await this.#request("/v1/plain-values/rename", { method: 'POST', body: encodePlainValueRenameRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1432,7 +1461,7 @@ export class Capi {
    * @returns {Promise<void>}
    */
   async postV1PlainValuesDelete(payload, options = {}) {
-    const response = await this.#request("/v1/plain/values/delete", { method: 'POST', body: encodePlainValueDeleteRequest(payload), signal: options.signal });
+    const response = await this.#request("/v1/plain-values/delete", { method: 'POST', body: encodePlainValueDeleteRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1445,7 +1474,7 @@ export class Capi {
    * @returns {Promise<CoreWriteUpdate>}
    */
   async postV1PlainValuesMove(payload, options = {}) {
-    const response = await this.#request("/v1/plain/values/move", { method: 'POST', body: encodePlainValueMoveRequest(payload), signal: options.signal });
+    const response = await this.#request("/v1/plain-values/move", { method: 'POST', body: encodePlainValueMoveRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }

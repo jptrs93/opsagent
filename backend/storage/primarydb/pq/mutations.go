@@ -15,9 +15,13 @@ type Mutation struct {
 	Type   apigen.CoreEntityType
 	ID     uint64
 	Entity apigen.CoreEntity
+	source apigen.Maybe[uint64]
 }
 
 func (m Mutation) Wire() apigen.CoreMutation {
+	if m.source.Present {
+		return apigen.CloneMutationOf(m.Type, m.ID, m.source.Value, m.Entity)
+	}
 	switch m.EventType {
 	case apigen.AuthzVerb_AUTHZ_VERB_DELETE:
 		return apigen.DeleteMutationOf(m.Type, m.ID)
@@ -26,6 +30,16 @@ func (m Mutation) Wire() apigen.CoreMutation {
 	default:
 		return apigen.UpdateMutationOf(m.Type, m.ID, m.Entity)
 	}
+}
+
+func CloneMutation(create Mutation, source uint64) Mutation {
+	create.EventType = apigen.AuthzVerb_AUTHZ_VERB_CREATE
+	create.source = apigen.Some(source)
+	return create
+}
+
+func (m Mutation) SourceID() (id uint64, ok bool) {
+	return m.source.Value, m.source.Present
 }
 
 // NewUpdate builds an event from mutations without materialising them. The

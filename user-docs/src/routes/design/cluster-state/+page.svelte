@@ -22,6 +22,10 @@
                     replaces: ?u64
                 } | type Append {
                     payload: bytes
+                } | type Clone {
+                    entity_id: u64
+                    source_id: u64
+                    payload: bytes
                 }
                 author_signature: ?bytes
             }

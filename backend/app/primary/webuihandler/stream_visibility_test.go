@@ -2,6 +2,7 @@ package webuihandler
 
 import (
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -9,7 +10,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -226,8 +226,9 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 	}
 }
 
-func TestOpeningDecidesAnEntityByItsNewestRow(t *testing.T) {
+func TestAMoveReachesEachViewerAsTheCreateOrTheDeleteItMaySee(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
+	admin := enforceCtx(1, false)
 	secret, err := h.Secrets.Create("moved", []byte("s"), 1, staging.ID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -235,44 +236,48 @@ func TestOpeningDecidesAnEntityByItsNewestRow(t *testing.T) {
 	if _, err := h.Secrets.SetWithDeploymentUpdates(secret.SecretID, []byte("s2"), 1, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	id := secret.SecretID
-	noop := func(*pq.Queries) error { return nil }
-	rows := func(msg *apigen.EventStreamMsg) int {
-		n := 0
-		for _, e := range msg.Snapshot.Value.Entities {
-			if e.EntityType == apigen.CoreEntityType_CORE_ENTITY_SECRET && e.EntityID == id {
-				n++
-			}
+	const create, remove = apigen.AuthzVerb_AUTHZ_VERB_CREATE, apigen.AuthzVerb_AUTHZ_VERB_DELETE
+	scoped, all := startTestEventStream(t, h, 2), startTestEventStream(t, h, 1)
+	expect := func(who string, stream <-chan *apigen.EventStreamMsg, want map[uint64]apigen.AuthzVerb) {
+		t.Helper()
+		msg := recvMsg(t, stream)
+		if msg.Snapshot.Present || len(msg.Events) != 1 {
+			t.Fatalf("%s: a move sent a snapshot or %d events, want one live event", who, len(msg.Events))
 		}
-		return n
+		got := map[uint64]apigen.AuthzVerb{}
+		for _, m := range mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_SECRET) {
+			if m.Value.Clone != nil {
+				t.Fatalf("%s: the stream sent a clone mutation: %+v", who, m)
+			}
+			got[m.EntityID()] = m.Kind()
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: secret mutations = %v, want %v", who, got, want)
+		}
 	}
-	if err := h.Secrets.MoveSpace(secret.SecretID, nodes.DefaultSpaceID, 0, 1, noop); err != nil {
+
+	in, err := h.secretsMove(admin, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: apigen.Some(nodes.DefaultSpaceID)})
+	if err != nil {
 		t.Fatal(err)
 	}
+	if in.SecretID == secret.SecretID || in.SpaceID() != nodes.DefaultSpaceID || in.ValueVersion != 1 {
+		t.Fatalf("receipt = secret %d in space %d at version %d, want a new id in space %d at version 1", in.SecretID, in.SpaceID(), in.ValueVersion, nodes.DefaultSpaceID)
+	}
+	expect("viewer of the destination", scoped, map[uint64]apigen.AuthzVerb{in.SecretID: create})
+	expect("viewer of both", all, map[uint64]apigen.AuthzVerb{in.SecretID: create, secret.SecretID: remove})
+
+	out, err := h.secretsMove(admin, &apigen.SecretMoveRequest{SecretID: in.SecretID, SpaceID: apigen.Some(staging.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect("viewer of the source", scoped, map[uint64]apigen.AuthzVerb{in.SecretID: remove})
+	expect("viewer of both", all, map[uint64]apigen.AuthzVerb{out.SecretID: create, in.SecretID: remove})
+
 	opening, err := h.PostV1GlobalEvents(enforceCtx(2, false), &apigen.EventStreamRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := rows(opening); got != 2 {
-		t.Fatalf("secret moved into the visible space shipped %d entries, want both versions", got)
-	}
-
-	stream := startTestEventStream(t, h, 2)
-	if err := h.Secrets.MoveSpace(secret.SecretID, staging.ID, 0, 1, noop); err != nil {
-		t.Fatal(err)
-	}
-	reset := recvMsg(t, stream)
-	if !reset.Snapshot.Present {
-		t.Fatalf("space move did not send a fresh snapshot: %+v", reset)
-	}
-	if got := rows(reset); got != 0 {
-		t.Fatalf("secret moved out of the visible space still shipped %d entries", got)
-	}
-	opening, err = h.PostV1GlobalEvents(enforceCtx(2, false), &apigen.EventStreamRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := rows(opening); got != 0 {
-		t.Fatalf("one-shot opening shipped %d entries of a hidden secret", got)
+	if held := foldOpening(opening)[apigen.CoreEntityType_CORE_ENTITY_SECRET]; len(held) != 0 {
+		t.Fatalf("an opening for the viewer of the source alone holds secrets %v", held)
 	}
 }

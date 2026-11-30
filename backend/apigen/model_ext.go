@@ -12,8 +12,10 @@ import (
 // wire shape changed, so an older node must be refused at the hello. Bumped
 // to 16 when NodeProjection lost its instances, net_map and deployments
 // sections: a node on 15 reads a projection with none of them as a node with
-// no instances.
-const ClusterProtocolVersion uint32 = 16
+// no instances. Bumped to 17 when the live leaf of a node's branch became a
+// list of deployment and volume pairs: a node on 16 reads it as an empty list
+// and removes every volume.
+const ClusterProtocolVersion uint32 = 17
 
 // WantsRunning reports whether a node should be running this placement. The
 // three RUN_* states are deliberately indistinguishable here: they differ only
@@ -107,6 +109,16 @@ func (d *Deployment) PlacementNodeID() uint64 {
 		return 0
 	}
 	return nodes.Nodes[0]
+}
+
+// ResolvedVolumeID is the volume of the deployment. Read it and not the
+// VolumeID field, which is absent when the volume is named by the deployment's
+// own id. It needs ID to be set.
+func (d *Deployment) ResolvedVolumeID() uint64 {
+	if d.VolumeID.Present {
+		return d.VolumeID.Value
+	}
+	return d.ID
 }
 
 func (d *Deployment) Running() bool {
@@ -303,18 +315,20 @@ func (u *CoreWriteUpdate) IsEmpty() bool {
 	return u == nil || len(u.Mutations) == 0
 }
 
-// Kind returns the mutation kind as the matching AuthzVerb.
+// Kind returns the mutation kind as the matching AuthzVerb. A clone is a
+// create. A mutation with no alternative set has no kind.
 func (m *CoreMutation) Kind() AuthzVerb {
 	switch {
 	case m == nil:
 		return AuthzVerb_AUTHZ_VERB_UNSPECIFIED
 	case m.Value.Delete != nil:
 		return AuthzVerb_AUTHZ_VERB_DELETE
-	case m.Value.Create != nil:
+	case m.Value.Create != nil, m.Value.Clone != nil:
 		return AuthzVerb_AUTHZ_VERB_CREATE
-	default:
+	case m.Value.Update != nil:
 		return AuthzVerb_AUTHZ_VERB_UPDATE
 	}
+	return AuthzVerb_AUTHZ_VERB_UNSPECIFIED
 }
 
 func (m *CoreMutation) Type() CoreEntityType {
@@ -323,6 +337,8 @@ func (m *CoreMutation) Type() CoreEntityType {
 		return CoreEntityType_CORE_ENTITY_UNSPECIFIED
 	case m.Value.Create != nil:
 		return m.Value.Create.EntityType
+	case m.Value.Clone != nil:
+		return m.Value.Clone.EntityType
 	case m.Value.Update != nil:
 		return m.Value.Update.EntityType
 	case m.Value.Delete != nil:
@@ -337,6 +353,8 @@ func (m *CoreMutation) EntityID() uint64 {
 		return 0
 	case m.Value.Create != nil:
 		return m.Value.Create.EntityID
+	case m.Value.Clone != nil:
+		return m.Value.Clone.EntityID
 	case m.Value.Update != nil:
 		return m.Value.Update.EntityID
 	case m.Value.Delete != nil:
@@ -345,21 +363,31 @@ func (m *CoreMutation) EntityID() uint64 {
 	return 0
 }
 
-// Entity returns the payload of a create or update, and nil for a delete.
+func (m *CoreMutation) SourceID() (id uint64, ok bool) {
+	if m == nil || m.Value.Clone == nil {
+		return 0, false
+	}
+	return m.Value.Clone.SourceID, true
+}
+
+// Entity returns the payload of a create, clone or update, and nil for a
+// delete.
 func (m *CoreMutation) Entity() *CoreEntity {
 	switch {
 	case m == nil:
 		return nil
 	case m.Value.Create != nil:
 		return &m.Value.Create.Entity
+	case m.Value.Clone != nil:
+		return &m.Value.Clone.Entity
 	case m.Value.Update != nil:
 		return &m.Value.Update.Entity
 	}
 	return nil
 }
 
-// Meta returns what the log says about the entity after a create or update,
-// and nil for a delete or before the reducer stamped it.
+// Meta returns what the log says about the entity after a create, clone or
+// update, and nil for a delete or before the reducer stamped it.
 func (m *CoreMutation) Meta() *EntityMeta {
 	var meta *Maybe[EntityMeta]
 	switch {
@@ -367,6 +395,8 @@ func (m *CoreMutation) Meta() *EntityMeta {
 		return nil
 	case m.Value.Create != nil:
 		meta = &m.Value.Create.Meta
+	case m.Value.Clone != nil:
+		meta = &m.Value.Clone.Meta
 	case m.Value.Update != nil:
 		meta = &m.Value.Update.Meta
 	default:
@@ -383,6 +413,8 @@ func (m *CoreMutation) SetMeta(meta EntityMeta) {
 	case m == nil:
 	case m.Value.Create != nil:
 		m.Value.Create.Meta = Maybe[EntityMeta]{Value: meta, Present: true}
+	case m.Value.Clone != nil:
+		m.Value.Clone.Meta = Maybe[EntityMeta]{Value: meta, Present: true}
 	case m.Value.Update != nil:
 		m.Value.Update.Meta = Maybe[EntityMeta]{Value: meta, Present: true}
 	}
@@ -390,6 +422,10 @@ func (m *CoreMutation) SetMeta(meta EntityMeta) {
 
 func CreateMutationOf(t CoreEntityType, id uint64, entity CoreEntity) CoreMutation {
 	return CoreMutation{Value: CoreMutationValueOneof{Create: &CreateMutation{EntityType: t, EntityID: id, Entity: entity}}}
+}
+
+func CloneMutationOf(t CoreEntityType, id, source uint64, entity CoreEntity) CoreMutation {
+	return CoreMutation{Value: CoreMutationValueOneof{Clone: &CloneMutation{EntityType: t, EntityID: id, Entity: entity, SourceID: source}}}
 }
 
 func UpdateMutationOf(t CoreEntityType, id uint64, entity CoreEntity) CoreMutation {

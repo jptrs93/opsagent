@@ -16,7 +16,6 @@ type Instance@2 root {
             Terminate -> Finalized
         }
     }
-    space_id@5: Space.id [mutable = false]
     deployment@6: type DeploymentRef {
         deployment_id@1: Deployment.id
         version@2: u32 [min = 1]

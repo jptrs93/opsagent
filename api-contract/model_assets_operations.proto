@@ -17,8 +17,14 @@ message AssetDeleteRequest {
   uint64 asset_id = 1 [(cp.js_type) = "number"];
 }
 
+// AssetMoveRequest moves an asset to another directory of its space. With a
+// space_id other than the current space it moves it to that space: a clone
+// under a new id, a rewrite of every pin and a delete of the old object, in
+// one commit. referencing_deployments is read for a move to another space
+// alone and names every deployment whose pins the move rewrites.
 message AssetMoveRequest {
   uint64 asset_id = 1 [(cp.js_type) = "number"];
   optional uint64 asset_directory_id = 2 [(cp.js_type) = "number"]; // absent = the root of the target space
   optional uint64 space_id = 3 [(cp.js_type) = "number"];           // absent = the current space
+  repeated DeploymentExpectedSeq referencing_deployments = 4;
 }

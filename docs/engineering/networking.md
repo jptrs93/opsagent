@@ -27,7 +27,7 @@ Implemented today:
 - ROLLOVER in virtual mode starts a candidate with both addresses and promotes it by flipping the stable inbound-address host route. Promotion does not change source-address preference: `O` remains preferred for the promoted run's full lifetime.
 - A placement claims the stable inbound address only when its target state is `RUN_SERVING`, so a replacement warming up on another node cannot hold the same address as the placement it is replacing.
 - Endpoints are derived, not reported, and health-free. A placement's inbound address is a pure function of its space, deployment, and ordinal, and it is published exactly when the placement is target-`RUN_SERVING` — the same condition that emits the instance's `/100` route — so DNS and ingress never read runner status. A crashed workload keeps its records. Health is never distributed: node reachability is decided by the connecting node's own probes and an unready instance rejects connections, both planned (see `docs/future-work/networking.md`, Endpoint selection and health).
-- The space in that function is the placement's own pin, captured at scheduling time as a space snapshot on the instance's row (`scheduled_instances.space_id`) and overlaid onto the config identity every derivation reads. A deployment space move therefore never mutates live network state: the scheduler replaces placements through the rollover path, and old-space and new-space placements coexist (each self-consistently addressed, named, and certified for its own space) until the flip.
+- The space in that function is the space of the deployment version the placement pins. An instance row holds no space of its own. A deployment keeps one space for life, so every version it has carries the same space. A move to another space creates a new deployment under a new id and deletes the old one, which must be stopped (see [Space moves](api.md#space-moves)).
 - A per-machine internal netproxy deployment runs the built-in DNS process and answers `.internal` AAAA records for the whole cluster from the map's DNS catalog.
 - Virtual-mode deployments can declare `TLS_PASSTHROUGH` and `HTTPS` ingress routes. The local agent renders them and their catalog-derived IPv6 backends into `netstate.pb`, derives netproxy TCP forwarding from their host-port set, and netproxy forwards TLS streams by SNI without termination or terminates HTTPS itself (see Ingress Shape).
 - The logical network policy boundary: per-attachment source anti-spoofing, destination-side default connectivity rules (same-space, global-space, DNS, `_system` egress paths), explicit cross-space override policies stored as global entities and distributed via the cluster network map, and the machine-local IPv4 close (see Network Policy).
@@ -370,8 +370,8 @@ Override policies are global first-class entities (`network_policies` table)
 with per-row optimistic-concurrency versions, an append-only version log
 carrying the acting user, and soft delete; they are not part of any deployment
 spec, HCL form, or config history. Peers are single-id anchors — a whole space,
-or a deployment whose space resolves at render time so space moves follow
-automatically. Every write advances the global write sequence in its own
+or a deployment whose space resolves at render time. A space move rewrites
+a peer that names the moved deployment to its clone in the same commit. Every write advances the global write sequence in its own
 transaction because policies are netmap render inputs. Writes require update
 access on the destination's space (destination consent); naming a cross-space
 source requires view access on that space; rules whose source and destination
@@ -741,7 +741,8 @@ publish time, kept by two checks under the write lock:
 - A deployment create or update is refused with `403
   ingress_domain_not_allowed` when its space is not allowed one of the
   hostnames in `networking.ingress` (`validateIngressDomains`). The check runs
-  on every update kind, so a space move is checked against the destination.
+  on every update kind, and on the clone of a space move against the
+  destination space.
   Host-mode specs publish nothing and are not checked.
 - A policy create, update, or delete is refused with `409
   space_domain_policy_routes_in_use` when the resulting set would refuse a

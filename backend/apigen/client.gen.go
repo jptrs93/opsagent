@@ -1034,6 +1034,28 @@ func (c *ApiServerCapi) PostV1DeploymentsUpdate(ctx context.Context, req *Deploy
 	return DecodeCoreWriteUpdate(body)
 }
 
+func (c *ApiServerCapi) PostV1DeploymentsMove(ctx context.Context, req *DeploymentMoveRequest) (*CoreWriteUpdate, error) {
+	if req == nil {
+		return nil, fmt.Errorf("PostV1DeploymentsMove request is nil")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	resp, err := c.do(ctx, "POST", "/v1/deployments/move", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, c.ErrorHandler(ctx, resp)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeCoreWriteUpdate(body)
+}
+
 func (c *ApiServerCapi) PostV1DeploymentsDelete(ctx context.Context, req *DeploymentDeleteRequest) error {
 	if req == nil {
 		return fmt.Errorf("PostV1DeploymentsDelete request is nil")
@@ -1050,6 +1072,28 @@ func (c *ApiServerCapi) PostV1DeploymentsDelete(ctx context.Context, req *Deploy
 		return c.ErrorHandler(ctx, resp)
 	}
 	return nil
+}
+
+func (c *ApiServerCapi) PostV1MovesPreview(ctx context.Context, req *MovePreviewRequest) (*MovePreview, error) {
+	if req == nil {
+		return nil, fmt.Errorf("PostV1MovesPreview request is nil")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	resp, err := c.do(ctx, "POST", "/v1/moves/preview", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, c.ErrorHandler(ctx, resp)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeMovePreview(body)
 }
 
 func (c *ApiServerCapi) PostV1DeploymentsRecentlyDeleted(ctx context.Context, req *RecentlyDeletedDeploymentsRequest) (*RecentlyDeletedDeployments, error) {
@@ -1915,7 +1959,7 @@ func (c *ApiServerCapi) PostV1PlainValuesCreate(ctx context.Context, req *PlainV
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	resp, err := c.do(ctx, "POST", "/v1/plain/values/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	resp, err := c.do(ctx, "POST", "/v1/plain-values/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
 	if err != nil {
 		return nil, err
 	}
@@ -1937,7 +1981,7 @@ func (c *ApiServerCapi) PostV1PlainValuesSet(ctx context.Context, req *PlainValu
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	resp, err := c.do(ctx, "POST", "/v1/plain/values/set", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	resp, err := c.do(ctx, "POST", "/v1/plain-values/set", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
 	if err != nil {
 		return nil, err
 	}
@@ -1959,7 +2003,7 @@ func (c *ApiServerCapi) PostV1PlainValuesRename(ctx context.Context, req *PlainV
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	resp, err := c.do(ctx, "POST", "/v1/plain/values/rename", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	resp, err := c.do(ctx, "POST", "/v1/plain-values/rename", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
 	if err != nil {
 		return nil, err
 	}
@@ -1981,7 +2025,7 @@ func (c *ApiServerCapi) PostV1PlainValuesDelete(ctx context.Context, req *PlainV
 	if err := req.Validate(); err != nil {
 		return err
 	}
-	resp, err := c.do(ctx, "POST", "/v1/plain/values/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	resp, err := c.do(ctx, "POST", "/v1/plain-values/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
 	if err != nil {
 		return err
 	}
@@ -1999,7 +2043,7 @@ func (c *ApiServerCapi) PostV1PlainValuesMove(ctx context.Context, req *PlainVal
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	resp, err := c.do(ctx, "POST", "/v1/plain/values/move", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	resp, err := c.do(ctx, "POST", "/v1/plain-values/move", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
 	if err != nil {
 		return nil, err
 	}

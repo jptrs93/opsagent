@@ -49,7 +49,10 @@ type NodeProjectionTree mat {
             instance@2: core.Instance
             config@3: core.Deployment
         }
-        live@5: leaf []core.Deployment.id
+        live@5: leaf []type LiveDeployment {
+            deployment_id@1: core.Deployment.id
+            volume_id@2: u64
+        }
         // every path the node takes, in path order, with no path under another
         scope@6: leaf []type Path {
             elements@1: []u64

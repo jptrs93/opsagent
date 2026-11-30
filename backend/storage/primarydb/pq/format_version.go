@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const DataModelFormatVersion = 3
+const DataModelFormatVersion = 4
 
 const convertedFromFormat = 2
 

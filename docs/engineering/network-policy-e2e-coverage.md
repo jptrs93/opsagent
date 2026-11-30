@@ -133,13 +133,14 @@ unrelated reconcile rebuilds the chain before the audit tick lands.
 | `network-policy-port-forward-external-open` | externally DNATed traffic reaches a workload in a non-global space: non-cluster sources fall through the cluster-prefix drop |
 | `network-policy-ingress-into-isolated-space` | the netproxy dials a backend across a space boundary — the only end-to-end exercise of the system-space default, which every other ingress case masks by living in global |
 | `network-policy-rollover-continuity` | an allowed peer sees no denial across a promotion, where old and candidate attachments share `I` and the destination chain is shared per deployment |
-| `network-policy-follows-space-move` | a deployment-anchored rule keeps applying after its source moves space, because the peer stores the id alone and its space resolves at render time |
+| `network-policy-follows-space-move` | a move of the source deployment to another space rewrites a deployment-anchored rule to the clone in the same write: the rule keeps its id, its row is not dangling, and it allows the clone once the clone is started |
 | `network-policy-established-survives-revoke` | enforcement is stateful: after a revoke, an established SSE stream keeps ticking while fresh connections time out |
 
-The space-move case asserts fresh successes after the move rather than
-uninterrupted ones: a space move is a connection-breaking security-domain
-migration that replaces the placement, so the claim under test is that the rule
-follows, not that nothing drops.
+The space-move case stops the source first, because only a stopped deployment
+moves, and starts the clone afterwards, because a clone starts stopped. The
+clone is a new deployment with its own id, addresses, DNS name and output, so
+the successes it asserts are the clone's. The claim under test is that the rule
+names the clone, not that nothing drops.
 
 ## Authorization
 

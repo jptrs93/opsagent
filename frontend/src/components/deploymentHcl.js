@@ -1442,6 +1442,12 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
     if (immutableName !== undefined && immutableName !== null && name !== null && name !== String(immutableName)) {
         diagnostics.push(diagnostic(text, nameAttr?.value || nameAttr, `Deployment name is immutable and must remain ${quote(immutableName)}.`));
     }
+    const immutableSpaceId = unwrap(constraints?.immutableSpaceId);
+    if (immutableSpaceId !== undefined && immutableSpaceId !== null && spaceId !== null && Number(spaceId) !== Number(immutableSpaceId)) {
+        const current = (catalogs.spaces || []).find(item => Number(item.id) === Number(immutableSpaceId));
+        diagnostics.push(diagnostic(text, spaceAttr?.value || spaceAttr,
+            `Deployment space is immutable and must remain ${quote(current?.name || `space ${immutableSpaceId}`)}. To move the deployment to another space, stop it and use Move in its inspector.`));
+    }
     const immutableNodeId = unwrap(constraints?.immutableNodeId);
     if (immutableNodeId !== undefined && immutableNodeId !== null && nodeId !== null && Number(nodeId) !== Number(immutableNodeId)) {
         diagnostics.push(diagnostic(text, nodesAttr?.value || nodesAttr, "Deployment node placement is immutable."));

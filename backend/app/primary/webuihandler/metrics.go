@@ -19,14 +19,17 @@ import (
 
 const metricsLatestTimeout = 5 * time.Second
 
-func (h *Handler) metricsNodes(cfg *apigen.DeploymentRecord) []uint64 {
+func (h *Handler) metricsNodes(ctx context.Context, cfg *apigen.DeploymentRecord) ([]uint64, error) {
+	if cfg.Deleted() {
+		return h.deletedDeploymentNodes(ctx, cfg)
+	}
 	nodes := []uint64{cfg.Deployment.PlacementNodeID()}
 	for _, st := range h.Store.FetchScheduledSnapshot(nil) {
 		if st.Instance.Deployment.DeploymentID == cfg.Deployment.ID && st.Instance.NodeID > 0 && !slices.Contains(nodes, st.Instance.NodeID) {
 			nodes = append(nodes, st.Instance.NodeID)
 		}
 	}
-	return nodes
+	return nodes, nil
 }
 
 func (h *Handler) PostV1MetricsQuery(ctx apigen.Context, req *apigen.MetricsQueryRequest) (*apigen.MetricsQueryResponse, error) {
@@ -36,7 +39,7 @@ func (h *Handler) PostV1MetricsQuery(ctx apigen.Context, req *apigen.MetricsQuer
 	if req.Run < 0 || req.StepMs < 0 {
 		return nil, deployments.InvalidConfigErrf("scope values must not be negative")
 	}
-	cfg := h.findConfigByID(req.DeploymentID)
+	cfg := h.readableDeployment(req.DeploymentID)
 	if cfg == nil {
 		return nil, deployments.NotFoundErr
 	}
@@ -53,7 +56,10 @@ func (h *Handler) PostV1MetricsQuery(ctx apigen.Context, req *apigen.MetricsQuer
 		from, to, _ := metricstore.ResolveRange(req.TimeStart, req.TimeEnd, time.Now())
 		req.StepMs = metricstore.ChooseStep(from, to, metricstore.DefaultMaxPoints).Milliseconds()
 	}
-	nodes := h.metricsNodes(cfg)
+	nodes, err := h.metricsNodes(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
 	if req.TargetNodeID > 0 {
 		nodes = []uint64{req.TargetNodeID}
 	}

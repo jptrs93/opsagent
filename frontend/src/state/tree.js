@@ -206,15 +206,24 @@ const sweepOrphans = tree => {
     return changed;
 };
 
+// An unknown kind throws: a skipped mutation would leave the tree behind the
+// server with no sign of it. The stream reconnects and its snapshot replaces
+// the tree.
+const mutationKind = mutation => {
+    const value = mutation?.value || {};
+    if (value.create) return [CREATE, value.create];
+    if (value.clone) return [CREATE, value.clone];
+    if (value.update) return [UPDATE, value.update];
+    if (value.delete) return [DELETE, value.delete];
+    throw new Error('unknown mutation kind');
+};
+
 const applyEvent = (tree, event, changed) => {
     const seq = Number(event.seq || 0);
     if (seq && seq <= tree.seq) return;
     const env = {seq, time: Number(event.time || 0), actor: Number(event.actor || 0)};
     for (const mutation of event.mutations || []) {
-        const value = mutation.value || {};
-        const op = value.create ? CREATE : value.update ? UPDATE : value.delete ? DELETE : 0;
-        if (!op) continue;
-        const body = value.create || value.update || value.delete;
+        const [op, body] = mutationKind(mutation);
         const type = Number(body.entityType || 0);
         const entity = op === DELETE ? undefined : entityOf(body.entity, type);
         if (op !== DELETE && !entity) continue;
@@ -268,12 +277,11 @@ export function applyMessage(tree, message) {
 
 export function written(update, type) {
     for (const mutation of update?.mutations || []) {
-        const value = mutation.value || {};
-        const body = value.create || value.update;
-        if (!body || Number(body.entityType || 0) !== type) continue;
+        const [op, body] = mutationKind(mutation);
+        if (op === DELETE || Number(body.entityType || 0) !== type) continue;
         return {
             id: Number(body.entityId), seq: Number(update.seq || 0), time: Number(update.time || 0), actor: Number(update.actor || 0),
-            created: Boolean(value.create), entity: entityOf(body.entity, type), meta: body.meta,
+            created: op === CREATE, entity: entityOf(body.entity, type), meta: body.meta,
         };
     }
     return undefined;

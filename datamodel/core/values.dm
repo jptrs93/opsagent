@@ -10,7 +10,7 @@ type Secret@4 root {
             }
         }
     }
-    space_id@3: Space.id
+    space_id@3: Space.id [mutable = false]
     sealed@4: ?type SealedSecret {
         smk_version@1: u32 [min = 1]
         ciphertext@2: bytes [min_length = 1]
@@ -38,7 +38,7 @@ type PlainValue@5 root {
             }
         }
     }
-    space_id@3: Space.id
+    space_id@3: Space.id [mutable = false]
     value@4: string
     laws {
         directory_in_space {

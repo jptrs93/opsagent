@@ -18,15 +18,18 @@ CREATE TABLE IF NOT EXISTS write_event_mutations (
     payload     BLOB,              -- encoded CoreEntity, NULL for a delete
     version      INTEGER,          -- deployment counters carried over from before the reducer derived them
     spec_version INTEGER,          -- NULL on every row written since
+    source_id    INTEGER,          -- on a create row: the entity a clone is made from. NULL on every other row
     PRIMARY KEY (seq, idx)
 );
 
 CREATE INDEX IF NOT EXISTS idx_write_event_mutations_entity ON write_event_mutations (entity_type, entity_id, seq);
 
 -- The payload format of the log. 3 is the contract in which a grant selects
--- its users and a global rule is a grant. pq.Open converts a format 2 log
--- once and refuses anything older: 1 was the v0.0.615 log, converted by the
--- v0.0.616 open, and that code is gone.
+-- its users and a global rule is a grant. 4 is the contract in which a
+-- deployment, a secret, a plain value and an asset keep one space in every
+-- logged payload and an instance carries no space. pq.Open converts a format
+-- 2 or 3 log once and refuses anything older: 1 was the v0.0.615 log,
+-- converted by the v0.0.616 open, and that code is gone.
 CREATE TABLE IF NOT EXISTS format_version (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     version INTEGER NOT NULL

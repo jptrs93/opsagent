@@ -100,37 +100,45 @@ func TestBrowserMutationStripsOnlySensitiveFieldsOfEveryEntity(t *testing.T) {
 			t.Fatalf("%s: sensitive field expectation does not match the fill", name)
 		}
 		typ := apigen.CoreEntityType(i + 1)
-		for _, tc := range []struct {
-			kind  string
-			input *apigen.CoreMutation
-		}{
-			{"create", &apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Create: &apigen.CreateMutation{EntityType: typ, EntityID: 42, Entity: *filledEntity(i)}}}},
-			{"update", &apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Update: &apigen.UpdateMutation{EntityType: typ, EntityID: 42, Entity: *filledEntity(i)}}}},
+		meta := apigen.Some(apigen.EntityMeta{CreatedTime: 5, UpdatedSeq: 7})
+		for kind, build := range map[string]func() *apigen.CoreMutation{
+			"create": func() *apigen.CoreMutation {
+				return &apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Create: &apigen.CreateMutation{EntityType: typ, EntityID: 42, Entity: *filledEntity(i), Meta: meta}}}
+			},
+			"update": func() *apigen.CoreMutation {
+				return &apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Update: &apigen.UpdateMutation{EntityType: typ, EntityID: 42, Entity: *filledEntity(i), Meta: meta}}}
+			},
+			"clone": func() *apigen.CoreMutation {
+				return &apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Clone: &apigen.CloneMutation{EntityType: typ, EntityID: 42, Entity: *filledEntity(i), Meta: meta, SourceID: 41}}}
+			},
 		} {
-			original := &apigen.CoreMutation{}
-			if tc.input.Value.Create != nil {
-				c := *tc.input.Value.Create
-				c.Entity = *filledEntity(i)
-				original.Value.Create = &c
-			} else {
-				u := *tc.input.Value.Update
-				u.Entity = *filledEntity(i)
-				original.Value.Update = &u
+			input, original := build(), build()
+			got, ok := browserMutation(input)
+			if !ok {
+				t.Fatalf("%s %s: browserMutation dropped the mutation", name, kind)
 			}
-			got := browserMutation(tc.input)
-			if !reflect.DeepEqual(tc.input, original) {
-				t.Fatalf("%s %s: browserMutation modified its input", name, tc.kind)
+			if !reflect.DeepEqual(input, original) {
+				t.Fatalf("%s %s: browserMutation modified its input", name, kind)
 			}
-			if got.Kind() != tc.input.Kind() || got.Type() != typ || got.EntityID() != 42 {
-				t.Fatalf("%s %s: envelope changed: %+v", name, tc.kind, got)
+			if got.Kind() != input.Kind() || got.Type() != typ || got.EntityID() != 42 {
+				t.Fatalf("%s %s: envelope changed: %+v", name, kind, got)
+			}
+			if got.Meta() == nil || !reflect.DeepEqual(*got.Meta(), meta.Value) {
+				t.Fatalf("%s %s: meta changed: %+v", name, kind, got.Meta())
 			}
 			if !reflect.DeepEqual(got.Entity(), want) {
-				t.Fatalf("%s %s: browser entity = %+v, want %+v", name, tc.kind, got.Entity(), want)
+				t.Fatalf("%s %s: browser entity = %+v, want %+v", name, kind, got.Entity(), want)
+			}
+			if _, named := got.SourceID(); named || got.Value.Clone != nil || (kind == "update") != (got.Value.Update != nil) || (kind != "update") != (got.Value.Create != nil) {
+				t.Fatalf("%s %s: a browser receives %+v", name, kind, got)
 			}
 		}
 		del := &apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Delete: &apigen.DeleteMutation{EntityType: typ, EntityID: 42}}}
-		if got := browserMutation(del); !reflect.DeepEqual(got, *del) {
+		if got, ok := browserMutation(del); !ok || !reflect.DeepEqual(got, *del) {
 			t.Fatalf("%s delete: browserMutation changed a delete: %+v", name, got)
+		}
+		if got, ok := browserMutation(&apigen.CoreMutation{}); ok || !reflect.DeepEqual(got, apigen.CoreMutation{}) {
+			t.Fatalf("%s: a mutation with no kind reaches a browser as %+v", name, got)
 		}
 	}
 }
