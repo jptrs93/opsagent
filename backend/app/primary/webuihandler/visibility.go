@@ -3,8 +3,10 @@ package webuihandler
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -19,8 +21,8 @@ func filterVisible[T any](items []T, keep func(T) bool) []T {
 	return out
 }
 
-func (h *Handler) filterValueDirectories(ctx apigen.Context, items []*apigen.ValueDirectory) []*apigen.ValueDirectory {
-	return filterVisible(items, func(d *apigen.ValueDirectory) bool {
+func (h *Handler) filterVaultDirectories(ctx apigen.Context, items []*apigen.VaultDirectory) []*apigen.VaultDirectory {
+	return filterVisible(items, func(d *apigen.VaultDirectory) bool {
 		return h.canAccessAny(ctx, vView, eValues, d.SpaceID, 0)
 	})
 }
@@ -55,21 +57,21 @@ type entityKey struct {
 }
 
 // streamVisibility is one connection's view of the event stream. It keeps
-// the parent identities and spaces it has seen, so filtering an observed
-// status or a delete never depends on a lookup racing the write, and the set
-// of entities it has forwarded, so a delete reaches the browser exactly when
-// the browser holds the entity.
+// the deployment of each instance and the space of each deployment it has
+// seen, so filtering an observed status or a delete never depends on a lookup
+// racing the write, and the set of entities it has forwarded, so a delete
+// reaches the browser exactly when the browser holds the entity. The space of
+// a deployment never changes, so an entry is never replaced.
 type streamVisibility struct {
-	h                        *Handler
-	ctx                      apigen.Context
-	deployments              map[uint64]uint64
-	instances                map[uint64]uint64
-	nodeAccess               *nodeAccessView
-	secrets, configs, assets map[uint64]uint64
-	policies                 map[uint64]*apigen.NetworkPolicy
-	policyVisibility         map[uint64]bool
-	grants                   map[uint64]uint64
-	sent                     map[entityKey]bool
+	h                *Handler
+	ctx              apigen.Context
+	deployments      map[uint64]uint64
+	instances        map[uint64]uint64
+	nodeAccess       *nodeAccessView
+	policies         map[uint64]*apigen.NetworkPolicy
+	policyVisibility map[uint64]bool
+	grants           map[uint64]bool
+	sent             map[entityKey]bool
 }
 
 func newStreamVisibility(h *Handler, ctx apigen.Context) *streamVisibility {
@@ -82,12 +84,9 @@ func (v *streamVisibility) reset() {
 	v.deployments = map[uint64]uint64{}
 	v.instances = map[uint64]uint64{}
 	v.nodeAccess = nil
-	v.secrets = map[uint64]uint64{}
-	v.configs = map[uint64]uint64{}
-	v.assets = map[uint64]uint64{}
 	v.policies = map[uint64]*apigen.NetworkPolicy{}
 	v.policyVisibility = map[uint64]bool{}
-	v.grants = map[uint64]uint64{}
+	v.grants = map[uint64]bool{}
 	v.sent = map[entityKey]bool{}
 }
 
@@ -126,7 +125,7 @@ func (v *streamVisibility) nodeVisible(id uint64) bool {
 func (v *streamVisibility) instanceVisible(id uint64) bool {
 	deployment, ok := v.instances[id]
 	if !ok {
-		event, err := v.h.Queries.GetScheduledInstance(context.Background(), id)
+		event, err := v.h.Queries.GetInstance(context.Background(), id)
 		if err != nil {
 			return false
 		}
@@ -137,8 +136,8 @@ func (v *streamVisibility) instanceVisible(id uint64) bool {
 }
 
 // needsReset reports whether the commit can change what this viewer may see:
-// authorization changes, a space move, a node access policy change, or a
-// network policy whose visibility flips. The stream answers with the compacted
+// authorization changes, a node access policy change, or a network policy
+// whose visibility flips. The stream answers with the compacted
 // history rather than forwarding the commit.
 func (v *streamVisibility) needsReset(u *state.WriteUpdate) bool {
 	for i := range u.Mutations {
@@ -146,24 +145,20 @@ func (v *streamVisibility) needsReset(u *state.WriteUpdate) bool {
 		e := m.Entity()
 		id := m.EntityID()
 		switch m.Type() {
-		case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE, apigen.CoreEntityType_CORE_ENTITY_SPACE,
+		case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, apigen.CoreEntityType_CORE_ENTITY_SPACE,
 			apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY:
 			return true
 		case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT:
+			selected, seen := v.grants[id]
 			if e != nil && e.Value.AuthzGrant != nil {
-				if e.Value.AuthzGrant.UserID == v.userID() {
+				created := m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_CREATE
+				if authz.GrantSelects(e.Value.AuthzGrant, v.userID()) || selected || (!seen && !created) {
 					return true
 				}
 				continue
 			}
-			if user, ok := v.grants[id]; !ok || user == v.userID() {
+			if !seen || selected {
 				return true
-			}
-		case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
-			if e != nil && e.Value.Deployment != nil {
-				if old, ok := v.deployments[id]; ok && old != e.Value.Deployment.SpaceID {
-					return true
-				}
 			}
 		case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
 			if e != nil && e.Value.NetworkPolicy != nil {
@@ -171,27 +166,10 @@ func (v *streamVisibility) needsReset(u *state.WriteUpdate) bool {
 					return true
 				}
 			}
-		case apigen.CoreEntityType_CORE_ENTITY_SECRET:
-			if e != nil && e.Value.Secret != nil {
-				if old, ok := v.secrets[id]; ok && old != e.Value.Secret.SpaceID {
-					return true
-				}
-			}
-		case apigen.CoreEntityType_CORE_ENTITY_CONFIG:
-			if e != nil && e.Value.Config != nil {
-				if old, ok := v.configs[id]; ok && old != e.Value.Config.SpaceID {
-					return true
-				}
-			}
-		case apigen.CoreEntityType_CORE_ENTITY_ASSET:
-			if e != nil && e.Value.Asset != nil {
-				if old, ok := v.assets[id]; ok && old != e.Value.Asset.SpaceID {
-					return true
-				}
-			}
 		}
 	}
-	// A policy scoped to a deployment follows that deployment's space.
+	// A policy that names a deployment loses that peer when the deployment is
+	// deleted.
 	if u.Has(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT) {
 		for id, policy := range v.policies {
 			if v.policyVisibility[id] != v.h.networkPolicyVisible(v.ctx, policy) {
@@ -213,21 +191,9 @@ func (v *streamVisibility) observe(t apigen.CoreEntityType, id uint64, e *apigen
 		if e.Value.Deployment != nil {
 			v.deployments[id] = e.Value.Deployment.SpaceID
 		}
-	case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:
-		if e.Value.ScheduledInstance != nil {
-			v.instances[id] = e.Value.ScheduledInstance.Deployment.DeploymentID
-		}
-	case apigen.CoreEntityType_CORE_ENTITY_SECRET:
-		if e.Value.Secret != nil {
-			v.secrets[id] = e.Value.Secret.SpaceID
-		}
-	case apigen.CoreEntityType_CORE_ENTITY_CONFIG:
-		if e.Value.Config != nil {
-			v.configs[id] = e.Value.Config.SpaceID
-		}
-	case apigen.CoreEntityType_CORE_ENTITY_ASSET:
-		if e.Value.Asset != nil {
-			v.assets[id] = e.Value.Asset.SpaceID
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
+		if e.Value.Instance != nil {
+			v.instances[id] = e.Value.Instance.Deployment.DeploymentID
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
 		if e.Value.NetworkPolicy != nil {
@@ -236,7 +202,7 @@ func (v *streamVisibility) observe(t apigen.CoreEntityType, id uint64, e *apigen
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT:
 		if e.Value.AuthzGrant != nil {
-			v.grants[id] = e.Value.AuthzGrant.UserID
+			v.grants[id] = authz.GrantSelects(e.Value.AuthzGrant, v.userID())
 		}
 	}
 }
@@ -267,14 +233,14 @@ func (v *streamVisibility) entityVisible(t apigen.CoreEntityType, id uint64, e *
 	switch t {
 	case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
 		return p.Deployment != nil && h.canAccess(ctx, vView, eDeployment, p.Deployment.SpaceID, id)
-	case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:
-		return p.ScheduledInstance != nil && v.deploymentVisible(p.ScheduledInstance.Deployment.DeploymentID)
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
+		return p.Instance != nil && v.deploymentVisible(p.Instance.Deployment.DeploymentID)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE:
 		return p.Node != nil && v.nodeVisible(id)
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET:
 		return p.Secret != nil && h.canAccess(ctx, vView, eSecret, p.Secret.SpaceID, id)
-	case apigen.CoreEntityType_CORE_ENTITY_CONFIG:
-		return p.Config != nil && h.canAccess(ctx, vView, eConfig, p.Config.SpaceID, id)
+	case apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:
+		return p.PlainValue != nil && h.canAccess(ctx, vView, ePlainValue, p.PlainValue.SpaceID, id)
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET:
 		return p.Asset != nil && h.canAccess(ctx, vView, eAsset, p.Asset.SpaceID, id)
 	case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
@@ -283,23 +249,21 @@ func (v *streamVisibility) entityVisible(t apigen.CoreEntityType, id uint64, e *
 		return h.spaceVisible(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_USER:
 		return id == v.userID() || h.canAccess(ctx, vView, eUser, 0, id)
-	case apigen.CoreEntityType_CORE_ENTITY_VALUE_DIRECTORY:
-		return p.ValueDirectory != nil && h.canAccessAny(ctx, vView, eValues, p.ValueDirectory.SpaceID, 0)
+	case apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY:
+		return p.VaultDirectory != nil && h.canAccessAny(ctx, vView, eValues, p.VaultDirectory.SpaceID, 0)
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY:
 		return p.AssetDirectory != nil && h.canAccess(ctx, vView, eAsset, p.AssetDirectory.SpaceID, 0)
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE:
 		return true
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT:
-		return p.AuthzGrant != nil && (p.AuthzGrant.UserID == v.userID() || h.canAccess(ctx, vView, eAccess, 0, 0))
-	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE:
-		return h.canAccess(ctx, vView, eAccess, 0, 0)
+		return p.AuthzGrant != nil && (authz.GrantSelects(p.AuthzGrant, v.userID()) || h.canAccess(ctx, vView, eAccess, 0, 0))
 	case apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY:
 		return h.canAccess(ctx, vView, eDomain, 0, id)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY:
 		return h.canAccess(ctx, vView, eAccess, 0, id)
 	case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG, apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET:
 		return h.canAccess(ctx, vView, eCluster, 0, 0)
-	case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS:
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 		return v.instanceVisible(id)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
 		return v.nodeVisible(id)
@@ -315,17 +279,21 @@ func (v *streamVisibility) entityVisible(t apigen.CoreEntityType, id uint64, e *
 }
 
 // visible decides one live mutation and updates the forwarded set. The
-// mutation's own payload decides a create or update. A delete is forwarded
-// exactly when this connection forwarded the entity, in the snapshot or in a
-// later commit.
+// mutation's own payload decides a create, clone or update. A delete is
+// forwarded exactly when this connection forwarded the entity, in the
+// snapshot or in a later commit. A mutation with no kind is never forwarded.
 func (v *streamVisibility) visible(m *apigen.CoreMutation) bool {
 	key := entityKey{m.Type(), m.EntityID()}
-	if m.Value.Delete != nil {
+	switch m.Kind() {
+	case apigen.AuthzVerb_AUTHZ_VERB_DELETE:
 		defer v.forget(m)
 		if v.sent[key] {
 			delete(v.sent, key)
 			return true
 		}
+		return false
+	case apigen.AuthzVerb_AUTHZ_VERB_CREATE, apigen.AuthzVerb_AUTHZ_VERB_UPDATE:
+	default:
 		return false
 	}
 	ok := v.entityVisible(key.t, key.id, m.Entity())
@@ -353,8 +321,9 @@ func (v *streamVisibility) visibleUpdate(u *state.WriteUpdate) *state.WriteUpdat
 		if !v.visible(m) {
 			continue
 		}
-		out.Mutations = append(out.Mutations, browserMutation(m))
+		out.Mutations = append(out.Mutations, *m)
 	}
+	browserUpdate(v.ctx, out)
 	if len(out.Mutations) == 0 {
 		return nil
 	}
@@ -406,22 +375,42 @@ func rootVisible(t apigen.CoreEntityType) bool {
 	return false
 }
 
-// browserMutation copies a mutation with the fields a browser never receives
-// cleared: sealed secret bytes, credential blobs, token hashes, and the
-// master password hash. Keyslots never reach a browser at all, but the
-// visibility switch already drops them.
-func browserMutation(m *apigen.CoreMutation) apigen.CoreMutation {
-	switch {
-	case m.Value.Create != nil:
-		c := *m.Value.Create
-		c.Entity = browserEntity(c.Entity)
-		return apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Create: &c}}
-	case m.Value.Update != nil:
-		u := *m.Value.Update
-		u.Entity = browserEntity(u.Entity)
-		return apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Update: &u}}
+// browserMutation rebuilds a mutation with the fields a browser never
+// receives cleared: sealed secret bytes, credential blobs, token hashes, and
+// the master password hash. Keyslots never reach a browser at all, but the
+// visibility switch already drops them. A clone becomes a create.
+//
+// The result is built from the fields named here and not copied from the
+// input, so the source of a clone, which may be in a space the viewer cannot
+// see, is never sent.
+func browserMutation(m *apigen.CoreMutation) (out apigen.CoreMutation, ok bool) {
+	switch m.Kind() {
+	case apigen.AuthzVerb_AUTHZ_VERB_DELETE:
+		return apigen.DeleteMutationOf(m.Type(), m.EntityID()), true
+	case apigen.AuthzVerb_AUTHZ_VERB_CREATE:
+		out = apigen.CreateMutationOf(m.Type(), m.EntityID(), browserEntity(*m.Entity()))
+	case apigen.AuthzVerb_AUTHZ_VERB_UPDATE:
+		out = apigen.UpdateMutationOf(m.Type(), m.EntityID(), browserEntity(*m.Entity()))
+	default:
+		return apigen.CoreMutation{}, false
 	}
-	return *m
+	if meta := m.Meta(); meta != nil {
+		out.SetMeta(*meta)
+	}
+	return out, true
+}
+
+func browserUpdate(ctx context.Context, u *apigen.CoreWriteUpdate) {
+	kept := u.Mutations[:0]
+	for i := range u.Mutations {
+		m, ok := browserMutation(&u.Mutations[i])
+		if !ok {
+			slog.ErrorContext(ctx, fmt.Sprintf("dropped a mutation with no kind from the browser update seq=%d idx=%d", u.Seq, i))
+			continue
+		}
+		kept = append(kept, m)
+	}
+	u.Mutations = kept
 }
 
 func browserEntity(e apigen.CoreEntity) apigen.CoreEntity {
@@ -467,9 +456,7 @@ func (h *Handler) writtenToWriter(ctx apigen.Context, m pq.Mutation) *apigen.Cor
 	if err := h.Queries.StampMeta(ctx, u); err != nil {
 		panic(fmt.Sprintf("stamp receipt meta: %v", err))
 	}
-	for i := range u.Mutations {
-		u.Mutations[i] = browserMutation(&u.Mutations[i])
-	}
+	browserUpdate(ctx, u)
 	return u
 }
 

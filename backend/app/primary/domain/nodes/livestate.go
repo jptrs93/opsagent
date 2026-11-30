@@ -8,14 +8,14 @@ import (
 )
 
 type LiveState struct {
-	Scheduled   map[uint64]*apigen.ScheduledInstanceState
+	Scheduled   map[uint64]*apigen.InstanceState
 	Deployments map[uint64]*apigen.DeploymentRecord
 	Nodes       map[uint64]*Node
 }
 
 func ReadLiveState(ctx context.Context, q *pq.Queries) (LiveState, error) {
 	live := LiveState{
-		Scheduled:   map[uint64]*apigen.ScheduledInstanceState{},
+		Scheduled:   map[uint64]*apigen.InstanceState{},
 		Deployments: map[uint64]*apigen.DeploymentRecord{},
 		Nodes:       map[uint64]*Node{},
 	}
@@ -34,7 +34,7 @@ func ReadLiveState(ctx context.Context, q *pq.Queries) (LiveState, error) {
 		node := nodeRowToNode(row)
 		live.Nodes[node.ID] = node
 	}
-	states, err := q.ListLiveScheduledInstanceStates(ctx)
+	states, err := q.ListLiveInstanceStates(ctx)
 	if err != nil {
 		return LiveState{}, err
 	}

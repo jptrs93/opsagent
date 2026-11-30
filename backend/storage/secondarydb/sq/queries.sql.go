@@ -10,6 +10,15 @@ import (
 	"database/sql"
 )
 
+const deleteLocalInstanceCache = `-- name: DeleteLocalInstanceCache :exec
+DELETE FROM local_scheduled_instance_cache WHERE instance_id = ?
+`
+
+func (q *Queries) DeleteLocalInstanceCache(ctx context.Context, instanceID int64) error {
+	_, err := q.db.ExecContext(ctx, deleteLocalInstanceCache, instanceID)
+	return err
+}
+
 const deleteLocalRuntimeInput = `-- name: DeleteLocalRuntimeInput :exec
 DELETE FROM local_runtime_inputs WHERE kind = ? AND ref_id = ? AND ref_version = ?
 `
@@ -25,15 +34,6 @@ func (q *Queries) DeleteLocalRuntimeInput(ctx context.Context, arg DeleteLocalRu
 	return err
 }
 
-const deleteLocalScheduledInstanceCache = `-- name: DeleteLocalScheduledInstanceCache :exec
-DELETE FROM local_scheduled_instance_cache WHERE instance_id = ?
-`
-
-func (q *Queries) DeleteLocalScheduledInstanceCache(ctx context.Context, instanceID int64) error {
-	_, err := q.db.ExecContext(ctx, deleteLocalScheduledInstanceCache, instanceID)
-	return err
-}
-
 const getLocalKV = `-- name: GetLocalKV :one
 SELECT value FROM local_kv WHERE key = ?
 `
@@ -45,21 +45,19 @@ func (q *Queries) GetLocalKV(ctx context.Context, key string) ([]byte, error) {
 	return value, err
 }
 
-const insertScheduledInstanceStatus = `-- name: InsertScheduledInstanceStatus :exec
+const insertInstanceStatus = `-- name: InsertInstanceStatus :exec
 INSERT INTO scheduled_instance_status (
     scheduled_instance_id, updated_at,
-    preparer_spec_version, preparer_artifact,
+    preparer_artifact,
     preparer_inputs_status, preparer_image_status,
-    runner_spec_version, runner_pid, runner_artifact, runner_status,
+    runner_pid, runner_artifact, runner_status,
     runner_num_restarts, runner_last_restart_at, runner_extra_blob,
     runner_exit_code
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(scheduled_instance_id, updated_at) DO UPDATE SET
-    preparer_spec_version = excluded.preparer_spec_version,
     preparer_artifact = excluded.preparer_artifact,
     preparer_inputs_status = excluded.preparer_inputs_status,
     preparer_image_status = excluded.preparer_image_status,
-    runner_spec_version = excluded.runner_spec_version,
     runner_pid = excluded.runner_pid,
     runner_artifact = excluded.runner_artifact,
     runner_status = excluded.runner_status,
@@ -69,14 +67,12 @@ ON CONFLICT(scheduled_instance_id, updated_at) DO UPDATE SET
     runner_exit_code = excluded.runner_exit_code
 `
 
-type InsertScheduledInstanceStatusParams struct {
-	ScheduledInstanceID  int64
+type InsertInstanceStatusParams struct {
+	InstanceID           int64
 	UpdatedAt            int64
-	PreparerSpecVersion  sql.NullInt64
 	PreparerArtifact     sql.NullString
 	PreparerInputsStatus int64
 	PreparerImageStatus  int64
-	RunnerSpecVersion    sql.NullInt64
 	RunnerPid            sql.NullInt64
 	RunnerArtifact       sql.NullString
 	RunnerStatus         sql.NullInt64
@@ -86,15 +82,13 @@ type InsertScheduledInstanceStatusParams struct {
 	RunnerExitCode       sql.NullInt64
 }
 
-func (q *Queries) InsertScheduledInstanceStatus(ctx context.Context, arg InsertScheduledInstanceStatusParams) error {
-	_, err := q.db.ExecContext(ctx, insertScheduledInstanceStatus,
-		arg.ScheduledInstanceID,
+func (q *Queries) InsertInstanceStatus(ctx context.Context, arg InsertInstanceStatusParams) error {
+	_, err := q.db.ExecContext(ctx, insertInstanceStatus,
+		arg.InstanceID,
 		arg.UpdatedAt,
-		arg.PreparerSpecVersion,
 		arg.PreparerArtifact,
 		arg.PreparerInputsStatus,
 		arg.PreparerImageStatus,
-		arg.RunnerSpecVersion,
 		arg.RunnerPid,
 		arg.RunnerArtifact,
 		arg.RunnerStatus,
@@ -106,11 +100,64 @@ func (q *Queries) InsertScheduledInstanceStatus(ctx context.Context, arg InsertS
 	return err
 }
 
-const listLatestScheduledInstanceStatuses = `-- name: ListLatestScheduledInstanceStatuses :many
+const listInstanceStatusHistorySince = `-- name: ListInstanceStatusHistorySince :many
+SELECT scheduled_instance_id, updated_at,
+       preparer_artifact,
+       preparer_inputs_status, preparer_image_status,
+       runner_pid, runner_artifact, runner_status,
+       runner_num_restarts, runner_last_restart_at, runner_extra_blob,
+       runner_exit_code
+FROM scheduled_instance_status
+WHERE scheduled_instance_id = ? AND updated_at > ?
+ORDER BY updated_at ASC
+`
+
+type ListInstanceStatusHistorySinceParams struct {
+	InstanceID int64
+	UpdatedAt  int64
+}
+
+func (q *Queries) ListInstanceStatusHistorySince(ctx context.Context, arg ListInstanceStatusHistorySinceParams) ([]InstanceStatus, error) {
+	rows, err := q.db.QueryContext(ctx, listInstanceStatusHistorySince, arg.InstanceID, arg.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InstanceStatus
+	for rows.Next() {
+		var i InstanceStatus
+		if err := rows.Scan(
+			&i.InstanceID,
+			&i.UpdatedAt,
+			&i.PreparerArtifact,
+			&i.PreparerInputsStatus,
+			&i.PreparerImageStatus,
+			&i.RunnerPid,
+			&i.RunnerArtifact,
+			&i.RunnerStatus,
+			&i.RunnerNumRestarts,
+			&i.RunnerLastRestartAt,
+			&i.RunnerExtraBlob,
+			&i.RunnerExitCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLatestInstanceStatuses = `-- name: ListLatestInstanceStatuses :many
 SELECT s.scheduled_instance_id, s.updated_at,
-       s.preparer_spec_version, s.preparer_artifact,
+       s.preparer_artifact,
        s.preparer_inputs_status, s.preparer_image_status,
-       s.runner_spec_version, s.runner_pid, s.runner_artifact, s.runner_status,
+       s.runner_pid, s.runner_artifact, s.runner_status,
        s.runner_num_restarts, s.runner_last_restart_at, s.runner_extra_blob,
        s.runner_exit_code
 FROM scheduled_instance_status s
@@ -121,23 +168,21 @@ JOIN (
 ) latest ON latest.scheduled_instance_id = s.scheduled_instance_id AND latest.updated_at = s.updated_at
 `
 
-func (q *Queries) ListLatestScheduledInstanceStatuses(ctx context.Context) ([]ScheduledInstanceStatus, error) {
-	rows, err := q.db.QueryContext(ctx, listLatestScheduledInstanceStatuses)
+func (q *Queries) ListLatestInstanceStatuses(ctx context.Context) ([]InstanceStatus, error) {
+	rows, err := q.db.QueryContext(ctx, listLatestInstanceStatuses)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ScheduledInstanceStatus
+	var items []InstanceStatus
 	for rows.Next() {
-		var i ScheduledInstanceStatus
+		var i InstanceStatus
 		if err := rows.Scan(
-			&i.ScheduledInstanceID,
+			&i.InstanceID,
 			&i.UpdatedAt,
-			&i.PreparerSpecVersion,
 			&i.PreparerArtifact,
 			&i.PreparerInputsStatus,
 			&i.PreparerImageStatus,
-			&i.RunnerSpecVersion,
 			&i.RunnerPid,
 			&i.RunnerArtifact,
 			&i.RunnerStatus,
@@ -146,6 +191,33 @@ func (q *Queries) ListLatestScheduledInstanceStatuses(ctx context.Context) ([]Sc
 			&i.RunnerExtraBlob,
 			&i.RunnerExitCode,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLocalInstanceCache = `-- name: ListLocalInstanceCache :many
+SELECT instance_id, blob FROM local_scheduled_instance_cache
+`
+
+func (q *Queries) ListLocalInstanceCache(ctx context.Context) ([]LocalInstanceCache, error) {
+	rows, err := q.db.QueryContext(ctx, listLocalInstanceCache)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LocalInstanceCache
+	for rows.Next() {
+		var i LocalInstanceCache
+		if err := rows.Scan(&i.InstanceID, &i.Blob); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -193,86 +265,20 @@ func (q *Queries) ListLocalRuntimeInputs(ctx context.Context) ([]LocalRuntimeInp
 	return items, nil
 }
 
-const listLocalScheduledInstanceCache = `-- name: ListLocalScheduledInstanceCache :many
-SELECT instance_id, blob FROM local_scheduled_instance_cache
+const upsertLocalInstanceCache = `-- name: UpsertLocalInstanceCache :exec
+INSERT INTO local_scheduled_instance_cache (instance_id, blob)
+VALUES (?, ?)
+ON CONFLICT(instance_id) DO UPDATE SET blob = excluded.blob
 `
 
-func (q *Queries) ListLocalScheduledInstanceCache(ctx context.Context) ([]LocalScheduledInstanceCache, error) {
-	rows, err := q.db.QueryContext(ctx, listLocalScheduledInstanceCache)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []LocalScheduledInstanceCache
-	for rows.Next() {
-		var i LocalScheduledInstanceCache
-		if err := rows.Scan(&i.InstanceID, &i.Blob); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+type UpsertLocalInstanceCacheParams struct {
+	InstanceID int64
+	Blob       []byte
 }
 
-const listScheduledInstanceStatusHistorySince = `-- name: ListScheduledInstanceStatusHistorySince :many
-SELECT scheduled_instance_id, updated_at,
-       preparer_spec_version, preparer_artifact,
-       preparer_inputs_status, preparer_image_status,
-       runner_spec_version, runner_pid, runner_artifact, runner_status,
-       runner_num_restarts, runner_last_restart_at, runner_extra_blob,
-       runner_exit_code
-FROM scheduled_instance_status
-WHERE scheduled_instance_id = ? AND updated_at > ?
-ORDER BY updated_at ASC
-`
-
-type ListScheduledInstanceStatusHistorySinceParams struct {
-	ScheduledInstanceID int64
-	UpdatedAt           int64
-}
-
-func (q *Queries) ListScheduledInstanceStatusHistorySince(ctx context.Context, arg ListScheduledInstanceStatusHistorySinceParams) ([]ScheduledInstanceStatus, error) {
-	rows, err := q.db.QueryContext(ctx, listScheduledInstanceStatusHistorySince, arg.ScheduledInstanceID, arg.UpdatedAt)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ScheduledInstanceStatus
-	for rows.Next() {
-		var i ScheduledInstanceStatus
-		if err := rows.Scan(
-			&i.ScheduledInstanceID,
-			&i.UpdatedAt,
-			&i.PreparerSpecVersion,
-			&i.PreparerArtifact,
-			&i.PreparerInputsStatus,
-			&i.PreparerImageStatus,
-			&i.RunnerSpecVersion,
-			&i.RunnerPid,
-			&i.RunnerArtifact,
-			&i.RunnerStatus,
-			&i.RunnerNumRestarts,
-			&i.RunnerLastRestartAt,
-			&i.RunnerExtraBlob,
-			&i.RunnerExitCode,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) UpsertLocalInstanceCache(ctx context.Context, arg UpsertLocalInstanceCacheParams) error {
+	_, err := q.db.ExecContext(ctx, upsertLocalInstanceCache, arg.InstanceID, arg.Blob)
+	return err
 }
 
 const upsertLocalKV = `-- name: UpsertLocalKV :exec
@@ -317,21 +323,5 @@ func (q *Queries) UpsertLocalRuntimeInput(ctx context.Context, arg UpsertLocalRu
 		arg.Nonce,
 		arg.FetchedAt,
 	)
-	return err
-}
-
-const upsertLocalScheduledInstanceCache = `-- name: UpsertLocalScheduledInstanceCache :exec
-INSERT INTO local_scheduled_instance_cache (instance_id, blob)
-VALUES (?, ?)
-ON CONFLICT(instance_id) DO UPDATE SET blob = excluded.blob
-`
-
-type UpsertLocalScheduledInstanceCacheParams struct {
-	InstanceID int64
-	Blob       []byte
-}
-
-func (q *Queries) UpsertLocalScheduledInstanceCache(ctx context.Context, arg UpsertLocalScheduledInstanceCacheParams) error {
-	_, err := q.db.ExecContext(ctx, upsertLocalScheduledInstanceCache, arg.InstanceID, arg.Blob)
 	return err
 }

@@ -431,7 +431,7 @@ follows accepted state.
 
 - The leader holds the primary's key and can remove the outer layer alone.
 - A node unseals only what accepted state permits. A worker may fetch a secret
-  because a scheduled instance on it pins that secret, and that placement is
+  because an instance on it pins that secret, and that placement is
   an accepted write.
 - The standby holds the key in advance. The elector holds no secrets, so an
   automatic promotion cannot hand the key over. A spare receives the key when

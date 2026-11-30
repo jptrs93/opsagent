@@ -26,7 +26,7 @@ enum AuthzEntityKind {
   AUTHZ_ENTITY_KIND_SPACE = 1;
   AUTHZ_ENTITY_KIND_DEPLOYMENT = 2;
   AUTHZ_ENTITY_KIND_SECRET = 3;
-  AUTHZ_ENTITY_KIND_CONFIG = 4;
+  AUTHZ_ENTITY_KIND_PLAIN_VALUE = 4;
   AUTHZ_ENTITY_KIND_ASSET = 5;
   AUTHZ_ENTITY_KIND_NODE = 6;
   AUTHZ_ENTITY_KIND_CLUSTER = 7;
@@ -54,14 +54,14 @@ message AuthzEntityRefTarget {
     uint64 space = 1 [(cp.js_type) = "number"];
     uint64 deployment = 2 [(cp.js_type) = "number"];
     uint64 secret = 3 [(cp.js_type) = "number"];
-    uint64 config = 4 [(cp.js_type) = "number"];
+    uint64 plain_value = 4 [(cp.js_type) = "number"];
     uint64 asset = 5 [(cp.js_type) = "number"];
     uint64 node = 6 [(cp.js_type) = "number"];
     uint64 system_config = 7 [(cp.js_type) = "number"];
     uint64 user = 8 [(cp.js_type) = "number"];
     uint64 authz_grant_template = 9 [(cp.js_type) = "number"];
     uint64 authz_grant = 10 [(cp.js_type) = "number"];
-    uint64 authz_global_rule = 11 [(cp.js_type) = "number"];
+    // 11 was authz_global_rule, converted to authz_grant by the format 3 open.
     uint64 space_domain_policy = 12 [(cp.js_type) = "number"];
     uint64 node_access_policy = 13 [(cp.js_type) = "number"];
   }
@@ -245,14 +245,30 @@ message AuthzGrantSource {
   }
 }
 
-message AuthzGrant {
-  uint64 id = 1 [(cp.js_type) = "number"];
-  uint64 user_id = 2 [(cp.js_type) = "number"];
-  AuthzGrantSource grant = 3 [(cp.go_value) = true];
+enum AuthzGrantBuiltin {
+  AUTHZ_GRANT_BUILTIN_NONE = 0;
+  AUTHZ_GRANT_BUILTIN_USER_VISIBILITY = 1;  // every user may view every user; may be disabled
 }
 
-message AuthzGlobalRule {
+// AuthzUserSelector names the users a grant applies to, in the form of the
+// other selectors: exact_users lists them, all_users_excluding is every user
+// but the listed ones, and an empty list there is every user.
+message AuthzUserSelector {
+  UserIdList exact_users = 1;
+  UserIdList all_users_excluding = 2;
+}
+
+message UserIdList {
+  repeated uint64 values = 1 [(cp.js_type) = "number"];
+}
+
+// AuthzGrant applies a rule or a template to the users it selects. A disabled
+// grant gives and denies nothing.
+message AuthzGrant {
   uint64 id = 1 [(cp.js_type) = "number"];
-  string name = 2 [(buf.validate.field).string = {min_len: 1, max_len: 64}];
-  AuthzRule rule = 3 [(cp.go_value) = true];
+  optional string name = 2 [(buf.validate.field).string = {min_len: 1, max_len: 64}];
+  bool disabled = 3;
+  AuthzGrantBuiltin builtin = 4 [(buf.validate.field).enum.defined_only = true];
+  AuthzUserSelector users = 5 [(cp.go_value) = true];
+  AuthzGrantSource grant = 6 [(cp.go_value) = true];
 }

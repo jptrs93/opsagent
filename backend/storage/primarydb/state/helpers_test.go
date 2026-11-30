@@ -108,13 +108,6 @@ func updateDeploymentSpec(s *Service, ctx apigen.Context, deploymentID uint64, s
 	})
 }
 
-func moveDeploymentSpace(s *Service, ctx apigen.Context, deploymentID, spaceID uint64) *apigen.DeploymentRecord {
-	return updateDeploymentForTest(s, ctx, deploymentID, func(def *apigen.Deployment, _ *apigen.DeploymentRecord) error {
-		def.SpaceID = spaceID
-		return nil
-	})
-}
-
 func deleteDeployment(s *Service, ctx apigen.Context, deploymentID uint64) *apigen.DeploymentRecord {
 	var record *apigen.DeploymentRecord
 	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
@@ -159,33 +152,31 @@ func fetchDeploymentForTest(s *Service, deploymentID uint64) *apigen.DeploymentR
 	return erru.Must(record, err)
 }
 
-func createScheduledInstanceForTest(s *Service, deploymentID uint64, deploymentVersion uint32, nodeID uint64, instanceOrdinal uint32, target apigen.ScheduledInstanceTarget) *apigen.ScheduledInstance {
+func createInstanceForTest(s *Service, deploymentID uint64, deploymentVersion uint32, nodeID uint64, instanceOrdinal uint32, target apigen.InstanceTarget) *apigen.Instance {
 	ctx := context.Background()
 	now := time.Now()
-	inst := &apigen.ScheduledInstance{
+	inst := &apigen.Instance{
 		Deployment:      apigen.DeploymentRef{DeploymentID: deploymentID, Version: deploymentVersion},
 		NodeID:          nodeID,
 		InstanceOrdinal: instanceOrdinal,
 		State:           target,
 	}
 	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
-		cfg, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion)
-		if err != nil {
+		if _, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion); err != nil {
 			return err
 		}
-		inst.SpaceID = cfg.Deployment.SpaceID
-		inst.ID = erru.Must(q.NextScheduledInstanceID(ctx))
-		event := pq.NewScheduledInstanceEvent(u.Seq, inst, target, now)
-		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
+		inst.ID = erru.Must(q.NextInstanceID(ctx))
+		event := pq.NewInstanceEvent(u.Seq, inst, target, now)
+		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
 	}))
 	return inst
 }
 
-func setScheduledInstanceState(s *Service, instanceID uint64, target apigen.ScheduledInstanceTarget) {
+func setInstanceState(s *Service, instanceID uint64, target apigen.InstanceTarget) {
 	ctx := context.Background()
 	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
-		current, err := q.GetScheduledInstance(ctx, instanceID)
-		if errors.Is(err, sql.ErrNoRows) && target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
+		current, err := q.GetInstance(ctx, instanceID)
+		if errors.Is(err, sql.ErrNoRows) && target == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 			return nil
 		}
 		if err != nil {
@@ -194,26 +185,26 @@ func setScheduledInstanceState(s *Service, instanceID uint64, target apigen.Sche
 		if current.Value.State == target {
 			return nil
 		}
-		event := pq.ScheduledInstanceTransition(u.Seq, current, target, time.Now())
-		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event))
+		event := pq.InstanceTransition(u.Seq, current, target, time.Now())
+		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event))
 	}))
 }
 
-func writeInstanceStatusForTest(s *Service, instanceID uint64, f func(*apigen.ScheduledInstanceStatus)) {
+func writeInstanceStatusForTest(s *Service, instanceID uint64, f func(*apigen.InstanceStatus)) {
 	ctx := context.Background()
 	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
-		if _, err := q.GetScheduledInstance(ctx, instanceID); err != nil {
+		if _, err := q.GetInstance(ctx, instanceID); err != nil {
 			return err
 		}
-		current, err := q.GetLatestScheduledInstanceStatus(ctx, instanceID)
+		current, err := q.GetLatestInstanceStatus(ctx, instanceID)
 		if errors.Is(err, sql.ErrNoRows) {
-			current = &apigen.ScheduledInstanceStatus{}
+			current = &apigen.InstanceStatus{}
 		} else if err != nil {
 			return err
 		}
-		current.ScheduledInstanceID = instanceID
+		current.InstanceID = instanceID
 		f(current)
-		return q.Apply(ctx, u, pq.ScheduledInstanceStatusMutation(u.Seq, time.Now().UnixMilli(), pq.CanonicalScheduledInstanceStatus(current)))
+		return q.Apply(ctx, u, pq.InstanceStatusMutation(u.Seq, time.Now().UnixMilli(), pq.CanonicalInstanceStatus(current)))
 	}))
 }
 
@@ -229,7 +220,7 @@ func envRefSpec(configs map[string]apigen.ValueRef, secrets map[string]apigen.Va
 	spec := testSpecWithVersion("v1")
 	env := make(map[string]apigen.EnvVar, len(configs)+len(secrets))
 	for key, ref := range configs {
-		env[key] = apigen.EnvVar{Value: apigen.EnvVarValueOneof{Config: &apigen.ConfigEnv{Config: apigen.ConfigRef{ConfigID: ref.ID, Version: ref.Version}}}}
+		env[key] = apigen.EnvVar{Value: apigen.EnvVarValueOneof{PlainValue: &apigen.PlainValueEnv{PlainValue: apigen.PlainValueRef{PlainValueID: ref.ID, Version: ref.Version}}}}
 	}
 	for key, ref := range secrets {
 		env[key] = apigen.EnvVar{Value: apigen.EnvVarValueOneof{Secret: &apigen.SecretEnv{Secret: apigen.SecretRef{SecretID: ref.ID, Version: ref.Version}}}}

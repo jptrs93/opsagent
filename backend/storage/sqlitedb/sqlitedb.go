@@ -36,9 +36,13 @@ func mustOpen(dbPath, options string) *sql.DB {
 	return db
 }
 
+type Execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
 // ApplySchema executes every embedded schema file matching glob. Tables must
 // have no cross-file dependencies, so the (sorted) glob order is enough.
-func ApplySchema(db *sql.DB, schemaFiles embed.FS, glob string) {
+func ApplySchema(db Execer, schemaFiles embed.FS, glob string) {
 	names, err := fs.Glob(schemaFiles, glob)
 	if err != nil {
 		panic(fmt.Sprintf("glob schema files: %v", err))
@@ -54,7 +58,7 @@ func ApplySchema(db *sql.DB, schemaFiles embed.FS, glob string) {
 	}
 }
 
-func ApplyMigrations(db *sql.DB, migrations string) {
+func ApplyMigrations(db Execer, migrations string) {
 	for _, stmt := range strings.Split(migrations, ";") {
 		if !hasExecutableSQL(stmt) {
 			continue

@@ -104,11 +104,11 @@ func run(ctx context.Context, cfg runtimeConfig) {
 
 	assetProvider := NewPrimaryAssetProvider(primaryURL, primaryHTTPClient)
 	secretProvider := NewPrimarySecretProvider(primaryURL, primaryHTTPClient)
-	configProvider := NewSystemConfigProvider(primaryURL, primaryHTTPClient)
+	plainValueProvider := NewPrimaryPlainValueProvider(primaryURL, primaryHTTPClient)
 
 	// Runtime inputs are loaded from local storage before the operator starts, so
 	// a secondary that reboots while the primary is unreachable can still resolve
-	// every secret and config its workloads need. Failures here are not fatal:
+	// every secret and plain value its workloads need. Failures here are not fatal:
 	// NewPersistent still returns a usable RuntimeInputs, it just starts empty and
 	// refetches, which is the pre-persistence behaviour.
 	var inputPersistence runtimeinputs.Persistence
@@ -118,7 +118,7 @@ func run(ctx context.Context, cfg runtimeConfig) {
 	} else {
 		inputPersistence = localInputs
 	}
-	runtimeInputs, err := runtimeinputs.NewPersistent(assetProvider, secretProvider, configProvider, inputPersistence)
+	runtimeInputs, err := runtimeinputs.NewPersistent(assetProvider, secretProvider, plainValueProvider, inputPersistence)
 	if err != nil {
 		slog.WarnContext(ctx, "loading persisted runtime inputs failed; they will be refetched from the primary", "err", err)
 	}
@@ -136,24 +136,25 @@ func run(ctx context.Context, cfg runtimeConfig) {
 			acmeHolder.Set(persisted)
 		}
 	}
-	go netproxy.RunNetStateWriter(ctx, store, scheduledInstancePredicateForNode(cfg.NodeID), cfg.NodeIdentifier, cfg.NetproxyStatePath, runtimeInputs, acmeHolder, netMapHolder, runtimeInputs.EnsureSecretRefs)
+	go netproxy.RunNetStateWriter(ctx, store, instancePredicateForNode(cfg.NodeID), cfg.NodeIdentifier, cfg.NetproxyStatePath, runtimeInputs, acmeHolder, netMapHolder, runtimeInputs.EnsureSecretRefs)
 	go netaudit.Run(ctx, network.Default, netaudit.DefaultInterval)
 	go nixDockerPreparer.RunMaintenance(ctx)
+	volumeSweeper := runner.NewVolumeSweeper(store, instancePredicateForNode(cfg.NodeID))
+	runner.DefaultVolumes = volumeSweeper
 	metricstore.Default = metricstore.Start(ctx, ainit.StaticConfig.MetricsDir, int32(cfg.NodeID))
 	metricstore.Default.Volumes = metrics.Default.Volumes
 	go metrics.Default.Run(ctx, metrics.DefaultInterval, metricstore.Default)
-	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir)
+	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir, volumeSweeper.Holders)
 	metricstore.DefaultNode = metricstore.StartNode(ctx, metricstore.NodeDir(ainit.StaticConfig.MetricsDir), int32(cfg.NodeID))
 	go metrics.RunNode(ctx, metrics.DefaultInterval, metrics.OpenDeployRoots(), metricstore.DefaultNode)
-	logManager = logmanager.StartManager(ctx, store, scheduledInstancePredicateForNode(cfg.NodeID))
+	logManager = logmanager.StartManager(ctx, store, instancePredicateForNode(cfg.NodeID))
 	go (&chunkarchive.Archiver{
 		NodeID:     int32(cfg.NodeID),
 		MetricsDir: ainit.StaticConfig.MetricsDir,
 		Logs:       logManager,
 		Registry:   newPrimaryChunkRegistry(primaryURL, primaryHTTPClient),
 	}).Run(ctx)
-	go runRuntimeInputRetention(ctx, store, runtimeInputs, scheduledInstancePredicateForNode(cfg.NodeID), acmeHolder)
-	volumeSweeper := runner.NewVolumeSweeper(store, scheduledInstancePredicateForNode(cfg.NodeID))
+	go runRuntimeInputRetention(ctx, store, runtimeInputs, instancePredicateForNode(cfg.NodeID), acmeHolder)
 	go volumeSweeper.Run(ctx)
 
 	// Boot sync gate: hold the operator until the primary's first snapshot has
@@ -170,14 +171,14 @@ func run(ctx context.Context, cfg runtimeConfig) {
 		case <-ctx.Done():
 			return
 		}
-		runner.SweepForeignContainers(ctx, store, scheduledInstancePredicateForNode(cfg.NodeID))
+		runner.SweepForeignContainers(ctx, store, instancePredicateForNode(cfg.NodeID))
 		engine.DeploymentOperator{
 			GithubCredentials: githubCredentials,
 			Store:             store,
 			OpendeployRelease: opendeployReleasePreparer,
 			NixDocker:         nixDockerPreparer,
 			RuntimeInputs:     runtimeInputs,
-		}.RunAll(scheduledInstancePredicateForNode(cfg.NodeID))
+		}.RunAll(instancePredicateForNode(cfg.NodeID))
 	}()
 
 	runPrimaryConnLoop(ctx, cfg, store, primaryHTTPClient, acmeHolder, netMapHolder, volumeSweeper, notifySynced)

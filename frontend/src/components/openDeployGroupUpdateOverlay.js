@@ -89,12 +89,12 @@ export function openDeployGroupUpdateOverlay(group, onClose) {
     const findLive = (deploymentId) => (deploymentsS.rawVal || [])
         .find(d => deploymentIdOf(d.config) === Number(deploymentId)) || null;
 
-    // waitForConvergence watches the state stream until the member's runner
-    // reports RUNNING at the target version for the applied spec version, or
-    // the prepare/run of that config fails. The stream survives the primary's
+    // waitForConvergence watches the state stream until the runner of an
+    // instance of the applied deployment version reports RUNNING at the target
+    // version, or the prepare/run of that instance fails. The stream survives the primary's
     // own restart via its reconnect loop, so the primary-last step resolves
     // once the restarted agent reattaches and reports in.
-    const waitForConvergence = async (deploymentId, targetVersion, appliedSpecVersion) => {
+    const waitForConvergence = async (deploymentId, targetVersion, appliedVersion) => {
         const deadline = Date.now() + CONVERGENCE_TIMEOUT_MS;
         while (Date.now() < deadline) {
             if (aborted.val) return {ok: false, detail: 'cancelled'};
@@ -102,15 +102,14 @@ export function openDeployGroupUpdateOverlay(group, onClose) {
             if (live) {
                 const runner = live.status?.runner || {};
                 const preparer = live.status?.preparer || {};
-                const runnerCurrent = Number(runner.deploymentSpecVersion || 0) >= appliedSpecVersion;
-                if (runnerCurrent && runner.status === RUNNER_RUNNING && (runner.runningVersion || '') === targetVersion) {
+                const current = Number(live.instance?.deployment?.version || 0) >= appliedVersion;
+                if (current && runner.status === RUNNER_RUNNING && (runner.runningVersion || '') === targetVersion) {
                     return {ok: true};
                 }
-                if (runnerCurrent && runner.status === RUNNER_CRASHED) {
+                if (current && runner.status === RUNNER_CRASHED) {
                     return {ok: false, detail: 'runner crashed on the new version'};
                 }
-                if (Number(preparer.deploymentSpecVersion || 0) >= appliedSpecVersion
-                    && preparerPhase(preparer)?.tone === 'failed') {
+                if (current && preparerPhase(preparer)?.tone === 'failed') {
                     return {ok: false, detail: 'prepare failed for the new version'};
                 }
             }
@@ -162,7 +161,7 @@ export function openDeployGroupUpdateOverlay(group, onClose) {
                     return;
                 }
                 phase.val = {state: 'waiting', detail: ''};
-                const result = await waitForConvergence(member.id, target, Number(written(applied, DEPLOYMENT)?.meta?.specVersion || 0));
+                const result = await waitForConvergence(member.id, target, Number(written(applied, DEPLOYMENT)?.meta?.version || 0));
                 if (!result.ok) {
                     phase.val = {state: 'failed', detail: result.detail};
                     updateError.val = `Upgrade halted: ${member.node} did not reach ${target} (${result.detail}).`;

@@ -5,8 +5,9 @@ import (
 	"errors"
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/scheduledinstances"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -40,8 +41,8 @@ func findSystemDeployment(t *testing.T, store *state.Service, nodeID uint64) *ap
 }
 
 func seedInstanceRunnerStatus(store *state.Service, deploymentID uint64, version uint32, nodeID uint64, status apigen.RunningStatus) {
-	inst := statetest.CreateScheduledInstance(store, deploymentID, version, nodeID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	scheduledinstances.WriteStatus(store, inst.ID, func(s *apigen.ScheduledInstanceStatus) bool {
+	inst := statetest.CreateInstance(store, deploymentID, version, nodeID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	instances.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
 		s.BumpUpdatedAt()
 		runner := s.Runner.Value
 		runner.Status = status
@@ -51,7 +52,7 @@ func seedInstanceRunnerStatus(store *state.Service, deploymentID uint64, version
 }
 
 func seedDeploymentRunnerStatus(store *state.Service, cfg *apigen.DeploymentRecord, status apigen.RunningStatus) {
-	seedInstanceRunnerStatus(store, cfg.Deployment.ID, cfg.Meta.SpecVersion, cfg.Deployment.PlacementNodeID(), status)
+	seedInstanceRunnerStatus(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), status)
 }
 
 func createTestDeployment(store *state.Service, nodeIdentifier string, spaceID uint64, name string, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
@@ -407,13 +408,9 @@ func TestDeploymentAddressEnvRefsValidateAndBlockTargetChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	_, err = h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: target.Deployment.ID,
-		ExpectedSeq:  target.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: nextSpace.ID}},
-	})
-	if !errors.Is(err, deployments.AddressReferencedErr) {
-		t.Fatalf("err = %v, want %v", err, deployments.AddressReferencedErr)
+	refusals := moveRefusals(t, h, apigen.Context{}, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, target.Deployment.ID, nextSpace.ID)
+	if got := refusals[values.MoveReferencesOutsideSpaceErr.InternalErr]; len(got) == 0 {
+		t.Fatalf("refusals = %v, want %s naming the deployments that hold the address", refusals, values.MoveReferencesOutsideSpaceErr.InternalErr)
 	}
 
 	_, err = h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
@@ -449,8 +446,8 @@ func TestDeploymentCreatePersistsInitialStoppedWorkloadState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostV1DeploymentsCreate failed: %v", err)
 	}
-	if cfg.Meta.SpecVersion != 1 {
-		t.Fatalf("version = %d, want initial spec version 1", cfg.Meta.SpecVersion)
+	if cfg.Meta.Version != 1 {
+		t.Fatalf("version = %d, want initial version 1", cfg.Meta.Version)
 	}
 	if cfg.WorkloadVersion() != "1.25" || cfg.WorkloadRunning() {
 		t.Fatalf("workload state = %+v, want stopped 1.25", cfg.Deployment.Spec.Workload.Value.Container)
@@ -599,12 +596,9 @@ func TestDeploymentIdentityIsScopedByNodeID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create deployment in another space: %v", err)
 	}
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: otherSpace.Deployment.ID,
-		ExpectedSeq:  otherSpace.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: 1}},
-	}); !errors.Is(err, deployments.DuplicateErr) {
-		t.Fatalf("space move err = %v, want %v", err, deployments.DuplicateErr)
+	refusals := moveRefusals(t, h, apigen.Context{}, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, otherSpace.Deployment.ID, 1)
+	if _, refused := refusals[deployments.DuplicateErr.InternalErr]; !refused {
+		t.Fatalf("refusals = %v, want %s", refusals, deployments.DuplicateErr.InternalErr)
 	}
 }
 
@@ -816,12 +810,12 @@ func TestDeploymentDeleteRejectedWhileOlderRolloverInstanceRuns(t *testing.T) {
 	initial := remoteDeploymentSpec("nginx", hostNetworking())
 	initial.Workload.Value.Container.Version = "1.25"
 	created := createTestDeployment(store, "primary", 1, "web", &initial)
-	seedInstanceRunnerStatus(store, created.Deployment.ID, created.Meta.SpecVersion, created.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_RUNNING)
+	seedInstanceRunnerStatus(store, created.Deployment.ID, created.Meta.Version, created.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 
 	next := remoteDeploymentSpec("nginx", hostNetworking())
 	next.Workload.Value.Container.Version = "1.27"
 	updated := statetest.UpdateDeploymentSpec(store, apigen.Context{}, created.Deployment.ID, &next)
-	seedInstanceRunnerStatus(store, updated.Deployment.ID, updated.Meta.SpecVersion, updated.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_STOPPED)
+	seedInstanceRunnerStatus(store, updated.Deployment.ID, updated.Meta.Version, updated.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_STOPPED)
 
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: created.Deployment.PlacementNodeID()}
 	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{
@@ -834,10 +828,10 @@ func TestDeploymentDeleteRejectedWhileOlderRolloverInstanceRuns(t *testing.T) {
 
 	// Once the older instance stops too, deletion is allowed again.
 	for _, state := range store.FetchScheduledSnapshot(nil) {
-		if state.Instance.Deployment.Version != created.Meta.SpecVersion {
+		if state.Instance.Deployment.Version != created.Meta.Version {
 			continue
 		}
-		scheduledinstances.WriteStatus(store, state.Instance.ID, func(s *apigen.ScheduledInstanceStatus) bool {
+		instances.WriteStatus(store, state.Instance.ID, func(s *apigen.InstanceStatus) bool {
 			s.BumpUpdatedAt()
 			runner := s.Runner.Value
 			runner.Status = apigen.RunningStatus_RUNNING_STATUS_STOPPED
@@ -910,8 +904,8 @@ func TestDeploymentCreateWithDeletedIdentityCreatesIndependentDeployment(t *test
 	if second.Deployment.ID == first.Deployment.ID {
 		t.Fatalf("new deployment reused deleted deployment ID %d", first.Deployment.ID)
 	}
-	if second.Meta.SpecVersion != 1 {
-		t.Fatalf("new deployment version = %d, want 1", second.Meta.SpecVersion)
+	if second.Meta.Version != 1 {
+		t.Fatalf("new deployment version = %d, want 1", second.Meta.Version)
 	}
 	if second.WorkloadVersion() != "1.26" {
 		t.Fatalf("new deployment workload state = %+v", second.Deployment.Spec.Workload.Value.Container)
@@ -922,7 +916,7 @@ func TestDeploymentCreateWithDeletedIdentityCreatesIndependentDeployment(t *test
 		t.Fatalf("deleted deployment history = %+v, want independent two-entry history", firstHistory)
 	}
 	secondHistory := erru.Must(store.Queries().ListDeploymentHistory(context.Background(), second.Deployment.ID))
-	if len(secondHistory) != 1 || secondHistory[0].Deleted() || secondHistory[0].Meta.SpecVersion != 1 {
+	if len(secondHistory) != 1 || secondHistory[0].Deleted() || secondHistory[0].Meta.Version != 1 {
 		t.Fatalf("new deployment history = %+v, want independent initial history", secondHistory)
 	}
 	active := erru.Must(store.Queries().ListActiveDeployments(context.Background()))

@@ -43,7 +43,7 @@ export const deploymentHclCompletionOptions = [
     {label: "space", type: "function", info: "Resolve a space by name"},
     {label: "node", type: "function", info: "Resolve a node by name"},
     {label: "secret", type: "function", info: 'Resolve a secret: secret("space", "folder/name"[, version])'},
-    {label: "config", type: "function", info: 'Resolve a config: config("space", "folder/name"[, version])'},
+    {label: "plain_value", type: "function", info: 'Resolve a plain value: plain_value("space", "folder/name"[, version])'},
     {label: "asset", type: "function", info: 'Resolve an asset: asset("space", "folder/key"[, version])'},
     {label: "address", type: "function", info: "Resolve an address by space and deployment name"},
     {label: "mount", type: "function", info: "Mount a typed source"},
@@ -303,9 +303,9 @@ function normalizedCatalogs(catalogs) {
         nodes: list("nodes"),
         assets: expandAssetVersions(list("assets")),
         secretRefs: list("secretRefs"),
-        configRefs: list("configRefs"),
+        plainValueRefs: list("plainValueRefs"),
         deployments: list("deployments"),
-        valueDirectories: list("valueDirectories"),
+        vaultDirectories: list("vaultDirectories"),
         assetDirectories: list("assetDirectories"),
     };
 }
@@ -334,14 +334,14 @@ function itemID(item, type) {
 
 function versionedCollection(catalogs, type) {
     return type === "asset" ? catalogs.assets
-        : type === "secret" ? catalogs.secretRefs : catalogs.configRefs;
+        : type === "secret" ? catalogs.secretRefs : catalogs.plainValueRefs;
 }
 
 // Values and assets are unique per folder, so a reference names an item by
 // its folder path within a space. Directory ids are global; the walk stops
 // at the space root (parent 0) or at a folder the catalog does not carry.
 export function itemPath(catalogs, type, item) {
-    const dirs = (type === "asset" ? catalogs.assetDirectories : catalogs.valueDirectories) || [];
+    const dirs = (type === "asset" ? catalogs.assetDirectories : catalogs.vaultDirectories) || [];
     const byId = new Map(dirs.map(dir => [Number(dir?.id), dir]));
     const segments = [itemName(item, type) || ""];
     const seen = new Set();
@@ -350,7 +350,7 @@ export function itemPath(catalogs, type, item) {
         seen.add(current);
         const dir = byId.get(current);
         if (!dir) break;
-        segments.unshift((type === "asset" ? dir.key : dir.name) || "");
+        segments.unshift(dir.key || "");
         current = Number(dir.parentId || 0);
     }
     return segments.join("/");
@@ -375,6 +375,9 @@ function findByID(items, type, id, spaceId) {
     return scopedItems(items, type, spaceId).find(item => String(itemID(item, type)) === String(id));
 }
 
+const referenceFunction = type => type === "plainValue" ? "plain_value" : type;
+const referenceLabel = type => type === "plainValue" ? "plain value" : type;
+
 function placeholder(type, id) {
     const suffix = id === undefined || id === null || id === "" ? "missing" : String(id);
     return `__unresolved_${type}_${suffix}`;
@@ -389,20 +392,20 @@ function nameForID(catalogs, type, id, spaceId) {
         : type === "node" ? catalogs.nodes
             : type === "asset" ? catalogs.assets
                 : type === "secret" ? catalogs.secretRefs
-                    : type === "config" ? catalogs.configRefs
+                    : type === "plainValue" ? catalogs.plainValueRefs
                         : catalogs.deployments;
     const item = findByID(collection, type, id, type === "deployment" ? spaceId : undefined);
     return itemName(item, type) || placeholder(type, id);
 }
 
-// typedRef builds the SecretRef, ConfigRef, or AssetRef pinning one catalog
+// typedRef builds the SecretRef, PlainValueRef, or AssetRef pinning one catalog
 // entry: the entity id under its typed key plus the value version.
 function typedRef(type, item) {
     return {[`${type}Id`]: Number(item.stableId), version: Number(item.version || 0)};
 }
 
 // versionedReferenceForRef renders secret("space", "folder/name"[, version])
-// and the config and asset forms. The version is omitted only when it is the
+// and the plain_value and asset forms. The version is omitted only when it is the
 // latest and the caller allows unpinned references.
 function versionedReferenceForRef(catalogs, type, ref, pinVersions) {
     const collection = versionedCollection(catalogs, type);
@@ -410,7 +413,7 @@ function versionedReferenceForRef(catalogs, type, ref, pinVersions) {
     const refVersion = Number(ref?.version || 0);
     const item = id && refVersion ? scopedItems(collection, type).find(candidate =>
         Number(candidate?.stableId) === id && Number(candidate?.version || 0) === refVersion) : undefined;
-    const path = item ? itemPath(catalogs, type, item) : placeholder(type, id ? `${id}_v${refVersion}` : "");
+    const path = item ? itemPath(catalogs, type, item) : placeholder(referenceFunction(type), id ? `${id}_v${refVersion}` : "");
     const referenceSpaceId = itemSpace(item, type);
     const space = item ? nameForID(catalogs, "space", referenceSpaceId) : placeholder("space", "");
     const version = Number(item?.version || 0);
@@ -418,7 +421,7 @@ function versionedReferenceForRef(catalogs, type, ref, pinVersions) {
         .filter(candidate => itemPath(catalogs, type, candidate) === path)
         .reduce((latest, candidate) => Math.max(latest, Number(candidate?.version || 0)), 0);
     const suffix = version > 0 && (pinVersions || version < latestVersion) ? `, ${version}` : "";
-    return `${type}(${quote(space)}, ${quote(path)}${suffix})`;
+    return `${referenceFunction(type)}(${quote(space)}, ${quote(path)}${suffix})`;
 }
 
 function deploymentReferenceForID(catalogs, functionName, id) {
@@ -434,8 +437,8 @@ function envValueToHcl(envVar, catalogs, pinVersions) {
     if (value.secret) {
         return versionedReferenceForRef(catalogs, "secret", value.secret.secret, pinVersions);
     }
-    if (value.config) {
-        return versionedReferenceForRef(catalogs, "config", value.config.config, pinVersions);
+    if (value.plainValue) {
+        return versionedReferenceForRef(catalogs, "plainValue", value.plainValue.plainValue, pinVersions);
     }
     if (value.address) {
         return deploymentReferenceForID(catalogs, "address", value.address.deploymentId);
@@ -827,16 +830,16 @@ function optionBoolean(text, diagnostics, options, name) {
 const capitalize = word => `${word[0].toUpperCase()}${word.slice(1)}`;
 
 function referenceShape(type) {
-    return `${type}("space", "${type === "asset" ? "folder/key" : "folder/name"}"[, version])`;
+    return `${referenceFunction(type)}("space", "${type === "asset" ? "folder/key" : "folder/name"}"[, version])`;
 }
 
 // versionedReference resolves secret("space", "folder/name"[, version]) and
-// the config and asset forms. The space is explicit and must be the
+// the plain_value and asset forms. The space is explicit and must be the
 // deployment's own or the global space; the path is the item's folder path
 // within that space; an omitted version selects the latest.
 function versionedReference(text, diagnostics, expression, type, catalogs, spaceId) {
     const args = expression?.args || [];
-    const label = `${capitalize(type)} references`;
+    const label = `${capitalize(referenceLabel(type))} references`;
     if (args.length === 1 || (args.length === 2 && args[1].kind === "object")) {
         diagnostics.push(diagnostic(text, expression, `${label} are ${referenceShape(type)}; the { version, space } options object is gone.`));
         return null;
@@ -849,14 +852,14 @@ function versionedReference(text, diagnostics, expression, type, catalogs, space
     let version = null;
     if (args.length === 3) {
         if (args[2].kind !== "number" || !Number.isInteger(args[2].value) || args[2].value < 1) {
-            diagnostics.push(diagnostic(text, args[2], `${capitalize(type)} version must be a positive integer.`));
+            diagnostics.push(diagnostic(text, args[2], `${capitalize(referenceLabel(type))} version must be a positive integer.`));
             return null;
         }
         version = args[2].value;
     }
     const space = resolveNamed(text, diagnostics, args[0], "space", args[0].value, catalogs);
     if (!space) return null;
-    // Reference locality: a deployment may pin secrets, configs, and assets
+    // Reference locality: a deployment may pin secrets, plain values, and assets
     // only from its own space or the global space.
     if (spaceId !== undefined && spaceId !== null
         && Number(space.id) !== Number(spaceId) && Number(space.id) !== GLOBAL_SPACE_ID) {
@@ -875,11 +878,11 @@ function versionedReference(text, diagnostics, expression, type, catalogs, space
     matches = uniqueByID(matches, type);
     if (matches.length === 0) {
         const suffix = version !== null ? ` version ${version}` : "";
-        diagnostics.push(diagnostic(text, expression, `No ${type} at ${quote(path)}${suffix} exists in space ${quote(args[0].value)}.`));
+        diagnostics.push(diagnostic(text, expression, `No ${referenceLabel(type)} at ${quote(path)}${suffix} exists in space ${quote(args[0].value)}.`));
         return null;
     }
     if (matches.length > 1) {
-        diagnostics.push(diagnostic(text, expression, `${capitalize(type)} reference ${quote(path)} is ambiguous.`));
+        diagnostics.push(diagnostic(text, expression, `${capitalize(referenceLabel(type))} reference ${quote(path)} is ambiguous.`));
         return null;
     }
     return matches[0];
@@ -1022,11 +1025,15 @@ function parseEnvVars(text, diagnostics, block, attr, catalogs, spaceId, nodeId,
             setEnv(entry.name, {value: {literal: {value: value.value}}});
             continue;
         }
-        if (value.kind !== "call" || !["secret", "config", "asset", "address"].includes(value.name)) {
+        if (value.kind === "call" && value.name === "config") {
+            diagnostics.push(diagnostic(text, value, PLAIN_VALUE_RENAME_HINT));
+            continue;
+        }
+        if (value.kind !== "call" || !["secret", "plain_value", "asset", "address"].includes(value.name)) {
             diagnostics.push(diagnostic(text, value, 'Environment values must be strings or typed references such as secret("space", "folder/name", 1) or address("space", "deployment").'));
             continue;
         }
-        const type = value.name === "address" ? "deployment" : value.name;
+        const type = value.name === "address" ? "deployment" : value.name === "plain_value" ? "plainValue" : value.name;
         let item;
         if (value.name === "address") {
             // Address references may target deployments on any node, unlike
@@ -1037,7 +1044,7 @@ function parseEnvVars(text, diagnostics, block, attr, catalogs, spaceId, nodeId,
         }
         if (!item) continue;
         if (value.name === "secret") setEnv(entry.name, {value: {secret: {secret: typedRef("secret", item)}}});
-        if (value.name === "config") setEnv(entry.name, {value: {config: {config: typedRef("config", item)}}});
+        if (value.name === "plain_value") setEnv(entry.name, {value: {plainValue: {plainValue: typedRef("plainValue", item)}}});
         if (value.name === "asset") setEnv(entry.name, {value: {asset: {key: item.key, asset: typedRef("asset", item)}}});
         if (value.name === "address") {
             const record = recordOf(item);
@@ -1047,6 +1054,7 @@ function parseEnvVars(text, diagnostics, block, attr, catalogs, spaceId, nodeId,
     container.envVars = envVars;
 }
 
+const PLAIN_VALUE_RENAME_HINT = 'Plain value references are plain_value("space", "folder/name"[, version]); config is the previous name of plain_value.';
 const INGRESS_BLOCK_HINT = "Ingress routes are declared as blocks: ingress { https { ... } tls_passthrough { ... } port_forward { ... } }.";
 const SCHEDULING_BLOCK_HINT = 'Placement and desired state live in the scheduling block: scheduling { running = true dedicated_nodes { nodes = [node("name")] } }.';
 const SOURCE_VERSION_HINT = 'version is declared inside the source block: nix_image_build { version = "…" }, or the tag of remote_image { image = "repository:tag" }.';
@@ -1433,6 +1441,12 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
     const immutableName = unwrap(constraints?.immutableName);
     if (immutableName !== undefined && immutableName !== null && name !== null && name !== String(immutableName)) {
         diagnostics.push(diagnostic(text, nameAttr?.value || nameAttr, `Deployment name is immutable and must remain ${quote(immutableName)}.`));
+    }
+    const immutableSpaceId = unwrap(constraints?.immutableSpaceId);
+    if (immutableSpaceId !== undefined && immutableSpaceId !== null && spaceId !== null && Number(spaceId) !== Number(immutableSpaceId)) {
+        const current = (catalogs.spaces || []).find(item => Number(item.id) === Number(immutableSpaceId));
+        diagnostics.push(diagnostic(text, spaceAttr?.value || spaceAttr,
+            `Deployment space is immutable and must remain ${quote(current?.name || `space ${immutableSpaceId}`)}. To move the deployment to another space, stop it and use Move in its inspector.`));
     }
     const immutableNodeId = unwrap(constraints?.immutableNodeId);
     if (immutableNodeId !== undefined && immutableNodeId !== null && nodeId !== null && Number(nodeId) !== Number(immutableNodeId)) {

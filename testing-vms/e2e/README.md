@@ -45,10 +45,15 @@ visibility (its space, the node/user directory, no default-space content), the
 cluster settings withheld on a fresh stream (the settings check reloads first,
 because `config_snapshot` is only sent when the caller may view cluster state
 and an already-delivered snapshot is not cleared by the live re-emit), the
-full create/manage lifecycle for deployments, secrets, configs, folders, and
+full create/manage lifecycle for deployments, secrets, plain values, folders, and
 assets inside its space, and access-denied errors on cluster-level actions
 (space creation, grant management, node rename). The restricted deployment and
 values are deleted before the flow continues; the extra user and space remain.
+Right after that delete, `deleted-deployment-readable` opens the deployment
+from the Deleted deployments dialog as the cluster admin, checks that its
+history ends in the delete and offers no revert, and reads its last log lines
+on the Logs page. The space admin then finds it in its own deleted list. The
+case only reads.
 
 `cases/https-headers.js`, `cases/proto-stream.js`, and `cases/websocket.js`
 extend the HTTPS ingress coverage. The header cases drive the existing
@@ -86,15 +91,39 @@ exclusion).
 
 `cases/space-moves.js` runs inside that window, while the restricted
 deployment and values still pin references and the restricted session is a
-live second observer. It moves an unreferenced secret and asset between
-global and the restricted space through the Move dialog's space picker,
-verifying the restricted session sees rows appear and vanish live (the
-tombstone path) and can reveal a secret just moved into its space; verifies
-referenced values refuse to move away from their referencing space in both
-directions, and that a value referenced only from another space may move
-toward it; verifies a mounted asset also refuses delete; and checks the
-restricted user's Move dialog offers only its visible spaces while folder
-moves offer no space picker at all.
+live second observer. A move to another space is a clone: the object is
+deleted and a new one is created in the destination under a new id, with
+every reference rewritten, in one write. The cases go through the one move
+dialog (`space-move-overlay`), which previews a move before it is sent.
+
+- `space-move-value-cross-space` moves an unreferenced secret from global
+  into the restricted space and back. Each move leaves a secret with a new id
+  and one row. The restricted session sees the clone appear live, reveals its
+  value, and sees it vanish on the way back.
+- `space-move-blocked-by-references` checks that the dialog refuses to move a
+  secret a global deployment pins into the restricted space
+  (`move_references_outside_space`, Move disabled). It then moves the secret
+  the restricted deployment pins into global and back: the dialog lists the
+  deployment, the secret's usage names it again afterwards, and the deployment
+  gains one config version for each move and keeps running.
+- `space-move-toward-references` does the same for a global plain value that
+  only a restricted-space deployment references.
+- `space-move-asset` checks that a mounted asset refuses the move and the
+  delete, and moves a fresh asset in and back.
+- `space-move-deployment-volume` runs `testexamples/nixdockercrasher`, which
+  keeps its crash count on the default volume. Running, it is refused the
+  move (`deployment_move_not_stopped`). Stopped, it moves into the restricted
+  space: the clone has a new id and is stopped, the old deployment is in the
+  deleted list, and the restricted session sees the clone appear. The started
+  clone logs `crash count=3; staying alive` and never counts again, which
+  shows it runs on the volume of the old deployment. It then moves back and
+  the restricted session sees it leave.
+- `space-move-restricted-scope` checks that the restricted user's Move dialog
+  offers only its visible spaces and that a folder Move dialog has no space
+  picker.
+
+`network-policy-follows-space-move` in `cases/network-policy-interactions.js`
+covers the rewrite of a network policy peer by a deployment move.
 
 `cases/network-policy.js`, `cases/network-policy-cross-node.js`, and
 `cases/network-policy-interactions.js` cover the logical network policy

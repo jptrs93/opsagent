@@ -62,7 +62,7 @@ func TestRootCreatesUserWithGrantsInOneCommit(t *testing.T) {
 	if err != nil || created.Name.Value != "alice" || !created.PasswordHash.Present || created.ActivatedAt.Present {
 		t.Fatalf("created user = %+v, %v; want named, with a password, pending", created, err)
 	}
-	if grants := h.Authz.GrantsForUser(id); len(grants) != 1 || grants[0].Grant.Value.Template.TemplateID != authz.ClusterAdminTemplateID {
+	if grants := exactGrantsOf(h, id); len(grants) != 1 || grants[0].Grant.Value.Template.TemplateID != authz.ClusterAdminTemplateID {
 		t.Fatalf("grants = %+v", grants)
 	}
 	// The receipt never carries the hash.
@@ -101,7 +101,7 @@ func TestRootCreatesUserWithGrantsInOneCommit(t *testing.T) {
 func TestEnrolRoutesNeedRootOrGrants(t *testing.T) {
 	h, admin := newAuthTestHandler(t)
 	setupAuth(t, h, admin)
-	if _, err := h.Authz.CreateGrant(&apigen.AuthzGrant{UserID: admin.ID, Grant: adminGrantSource()}, 0); err != nil {
+	if _, err := h.Authz.CreateGrant(&apigen.AuthzGrant{Users: authz.ExactUsers(admin.ID), Grant: adminGrantSource()}, 0); err != nil {
 		t.Fatal(err)
 	}
 	users.Write(h.Store, &apigen.User{ID: 2, Name: apigen.Some("plain")})
@@ -250,7 +250,7 @@ func TestLinkRedeemsOnce(t *testing.T) {
 func TestIssuerSeesAndCancelsItsLinks(t *testing.T) {
 	h, admin := newAuthTestHandler(t)
 	setupAuth(t, h, admin)
-	if _, err := h.Authz.CreateGrant(&apigen.AuthzGrant{UserID: admin.ID, Grant: adminGrantSource()}, 0); err != nil {
+	if _, err := h.Authz.CreateGrant(&apigen.AuthzGrant{Users: authz.ExactUsers(admin.ID), Grant: adminGrantSource()}, 0); err != nil {
 		t.Fatal(err)
 	}
 	adminCtx := h.operatorCtx(t, admin)
@@ -444,4 +444,14 @@ func TestActivateExistingMarksSignedInUsers(t *testing.T) {
 			t.Fatalf("user %d activated = %v, want %v", id, u.ActivatedAt.Present, want)
 		}
 	}
+}
+
+func exactGrantsOf(h *Handler, userID uint64) []*apigen.AuthzGrant {
+	var out []*apigen.AuthzGrant
+	for _, g := range h.Authz.GrantsForUser(userID) {
+		if g.Users.ExactUsers.Present {
+			out = append(out, g)
+		}
+	}
+	return out
 }

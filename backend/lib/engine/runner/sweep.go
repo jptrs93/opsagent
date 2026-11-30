@@ -13,17 +13,17 @@ import (
 )
 
 // SweepForeignContainers removes containers in the opendeploy containerd
-// namespace that belong to no scheduled instance this node knows about: ids
+// namespace that belong to no instance this node knows about: ids
 // that do not follow the opendeploy-<dep>-<version>-<si>-<run> form, and ids
-// whose deployment and scheduled instance are not in the store. Placement is
-// the key rather than the full family so a rollover's previous spec version,
+// whose deployment and instance are not in the store. Placement is
+// the key rather than the full family so a rollover's previous version,
 // which is live and owned by a known placement, is never touched. A foreign
 // container whose task is still running is reported and left alone; only
 // exited leftovers are deleted.
 //
 // Call it once the node's placements are known and before the deployment
 // operator starts creating runners.
-func SweepForeignContainers(ctx context.Context, store storage.OperatorStore, predicate storage.ScheduledInstancePredicate) {
+func SweepForeignContainers(ctx context.Context, store storage.OperatorStore, predicate storage.InstancePredicate) {
 	ctx = logu.AddTag(ctx, "ContainerSweep")
 	states, _, unsubscribe := store.MustFetchScheduledSnapshotAndSubscribe(predicate)
 	unsubscribe()

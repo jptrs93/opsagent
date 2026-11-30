@@ -11,14 +11,14 @@ import (
 // opposed to attempted: the mutator returning false is the signal that a write
 // was dropped.
 type countingStore struct {
-	status apigen.ScheduledInstanceStatus
+	status apigen.InstanceStatus
 	writes int
 }
 
-func (s *countingStore) MustWriteScheduledInstanceStatus(instanceID uint64, f func(*apigen.ScheduledInstanceStatus) bool) {
+func (s *countingStore) MustWriteInstanceStatus(instanceID uint64, f func(*apigen.InstanceStatus) bool) {
 	current := s.status
-	if current.ScheduledInstanceID == 0 {
-		current.ScheduledInstanceID = instanceID
+	if current.InstanceID == 0 {
+		current.InstanceID = instanceID
 	}
 	if !f(&current) {
 		return
@@ -27,7 +27,7 @@ func (s *countingStore) MustWriteScheduledInstanceStatus(instanceID uint64, f fu
 	s.writes++
 }
 
-func (s *countingStore) MustFetchScheduledSnapshotAndSubscribe(storage.ScheduledInstancePredicate) ([]apigen.ScheduledInstanceState, chan []apigen.ScheduledInstanceState, func()) {
+func (s *countingStore) MustFetchScheduledSnapshotAndSubscribe(storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func()) {
 	return nil, nil, func() {}
 }
 
@@ -37,7 +37,7 @@ func (s *countingStore) MustFetchScheduledSnapshotAndSubscribe(storage.Scheduled
 // pushes a no-op to the primary, so it must be dropped.
 func TestWriteStatusDropsUnchangedPreparerStatus(t *testing.T) {
 	store := &countingStore{}
-	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Meta: apigen.EntityMeta{SpecVersion: 4}}
+	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Meta: apigen.EntityMeta{Version: 4}}
 
 	ready := StatusUpdate{
 		Artifact: "example/app:v1",
@@ -129,7 +129,7 @@ func TestInProgress(t *testing.T) {
 // very first write for an instance, whose stored status is still zero.
 func TestWriteStatusAlwaysPublishesFirstStatus(t *testing.T) {
 	store := &countingStore{}
-	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Meta: apigen.EntityMeta{SpecVersion: 4}}
+	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Meta: apigen.EntityMeta{Version: 4}}
 
 	WriteStatus(store, 42, dep, StatusUpdate{Inputs: apigen.InputsStatus_INPUTS_STATUS_RESOLVING})
 	if store.writes != 1 {
@@ -144,7 +144,7 @@ func TestWriteStatusAlwaysPublishesFirstStatus(t *testing.T) {
 }
 
 func TestHandleCancelWaitsForCompletion(t *testing.T) {
-	handle, ctx := NewHandle(7)
+	handle, ctx := NewHandle()
 	cancelled := make(chan struct{})
 	go func() {
 		handle.Cancel()
@@ -160,18 +160,12 @@ func TestHandleCancelWaitsForCompletion(t *testing.T) {
 
 	handle.Complete()
 	<-cancelled
-	if handle.SpecVersion() != 7 {
-		t.Fatalf("Version() = %d, want 7", handle.SpecVersion())
-	}
 
 	// Completion is intentionally idempotent for deferred cleanup paths.
 	handle.Complete()
 }
 
 func TestFinishedHandleCancelReturns(t *testing.T) {
-	handle := Finished(9)
+	handle := Finished()
 	handle.Cancel()
-	if handle.SpecVersion() != 9 {
-		t.Fatalf("Version() = %d, want 9", handle.SpecVersion())
-	}
 }

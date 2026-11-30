@@ -21,41 +21,41 @@ import (
 
 type fakeInstanceStore struct {
 	mu    sync.Mutex
-	items []apigen.ScheduledInstanceState
-	subs  []chan []apigen.ScheduledInstanceState
+	items []apigen.InstanceState
+	subs  []chan []apigen.InstanceState
 }
 
-func (f *fakeInstanceStore) FetchScheduledSnapshot(storage.ScheduledInstancePredicate) []apigen.ScheduledInstanceState {
+func (f *fakeInstanceStore) FetchScheduledSnapshot(storage.InstancePredicate) []apigen.InstanceState {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.items)
 }
 
-func (f *fakeInstanceStore) MustFetchScheduledSnapshotAndSubscribe(storage.ScheduledInstancePredicate) ([]apigen.ScheduledInstanceState, chan []apigen.ScheduledInstanceState, func()) {
+func (f *fakeInstanceStore) MustFetchScheduledSnapshotAndSubscribe(storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	ch := make(chan []apigen.ScheduledInstanceState, 16)
+	ch := make(chan []apigen.InstanceState, 16)
 	f.subs = append(f.subs, ch)
 	return slices.Clone(f.items), ch, func() {}
 }
 
-func (f *fakeInstanceStore) set(items ...apigen.ScheduledInstanceState) {
+func (f *fakeInstanceStore) set(items ...apigen.InstanceState) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.items = items
 	for _, ch := range f.subs {
 		select {
-		case ch <- []apigen.ScheduledInstanceState{{}}:
+		case ch <- []apigen.InstanceState{{}}:
 		default:
 		}
 	}
 }
 
-func instanceState(instanceID, deploymentID uint64, status apigen.RunningStatus, opendeploy bool) apigen.ScheduledInstanceState {
-	var st apigen.ScheduledInstanceState
+func instanceState(instanceID, deploymentID uint64, status apigen.RunningStatus, opendeploy bool) apigen.InstanceState {
+	var st apigen.InstanceState
 	st.Instance.ID = instanceID
 	st.Instance.Deployment.DeploymentID = deploymentID
-	st.Status = apigen.Some(apigen.ScheduledInstanceStatus{Runner: apigen.Some(apigen.RunnerStatus{Status: status})})
+	st.Status = apigen.Some(apigen.InstanceStatus{Runner: apigen.Some(apigen.RunnerStatus{Status: status})})
 	if opendeploy {
 		st.Config.Deployment.SpaceID = internaldeploy.SpaceID
 		st.Config.Deployment.Name = internaldeploy.SelfName

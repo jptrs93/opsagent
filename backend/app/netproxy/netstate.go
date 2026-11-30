@@ -22,9 +22,9 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage"
 )
 
-type scheduledInstanceStore interface {
-	FetchScheduledSnapshot(predicate storage.ScheduledInstancePredicate) []apigen.ScheduledInstanceState
-	MustFetchScheduledSnapshotAndSubscribe(predicate storage.ScheduledInstancePredicate) ([]apigen.ScheduledInstanceState, chan []apigen.ScheduledInstanceState, func())
+type instanceStore interface {
+	FetchScheduledSnapshot(predicate storage.InstancePredicate) []apigen.InstanceState
+	MustFetchScheduledSnapshotAndSubscribe(predicate storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func())
 }
 
 type CertSecretResolver interface {
@@ -51,7 +51,7 @@ func (f ClusterNetMapSourceFunc) SnapshotAndSubscribe() (*apigen.ClusterNetMap, 
 // content changed. Host-port forwarding to netproxy is not derived here: the
 // primary evaluates each route's listen selectors and distributes the publish
 // set in the cluster network map.
-func RunNetStateWriter(ctx context.Context, store scheduledInstanceStore, predicate storage.ScheduledInstancePredicate, nodeIdentifier, path string, certs CertSecretResolver, acme *acmestate.Holder, netMaps ClusterNetMapSource, ensureSecrets func(context.Context, []apigen.ValueRef) error) {
+func RunNetStateWriter(ctx context.Context, store instanceStore, predicate storage.InstancePredicate, nodeIdentifier, path string, certs CertSecretResolver, acme *acmestate.Holder, netMaps ClusterNetMapSource, ensureSecrets func(context.Context, []apigen.ValueRef) error) {
 	ctx = logu.AddTag(ctx, "NetStateWriter")
 	bundlePath := filepath.Join(filepath.Dir(path), CertBundleFileName)
 	netSeq := initialArtifactSequence(ctx, path, func(b []byte) (int64, error) {
@@ -82,7 +82,7 @@ func RunNetStateWriter(ctx context.Context, store scheduledInstanceStore, predic
 		clusterMap, netMapUpdates, unsubNetMaps = netMaps.SnapshotAndSubscribe()
 		defer unsubNetMaps()
 	}
-	write := func(items []apigen.ScheduledInstanceState) {
+	write := func(items []apigen.InstanceState) {
 		if clusterMap == nil {
 			return
 		}
@@ -121,7 +121,7 @@ func RunNetStateWriter(ctx context.Context, store scheduledInstanceStore, predic
 		case _, ok := <-updates:
 			if !ok {
 				unsub()
-				slog.WarnContext(ctx, "scheduled instance subscription closed; resubscribing")
+				slog.WarnContext(ctx, "instance subscription closed; resubscribing")
 				snapshot, updates, unsub = store.MustFetchScheduledSnapshotAndSubscribe(predicate)
 				write(snapshot)
 				continue
@@ -174,9 +174,9 @@ func initialArtifactSequence(ctx context.Context, path string, seqOf func([]byte
 // contributes its DNS name, so the DNS server can answer authoritatively for a
 // service that exists but has no established ordinal instead of leaking the
 // lookup upstream.
-func RenderNetState(seq int64, nodeIdentifier string, items []apigen.ScheduledInstanceState, acme *apigen.AcmeState, clusterMap *apigen.ClusterNetMap) *apigen.NetState {
+func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceState, acme *apigen.AcmeState, clusterMap *apigen.ClusterNetMap) *apigen.NetState {
 	prefix, _ := network.Default.PrefixValue()
-	virtual := make([]apigen.ScheduledInstanceState, 0, len(items))
+	virtual := make([]apigen.InstanceState, 0, len(items))
 	for _, item := range items {
 		if item.Config.Deployment.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL {
 			continue
@@ -285,7 +285,7 @@ func RenderNetState(seq int64, nodeIdentifier string, items []apigen.ScheduledIn
 	return state
 }
 
-func renderIngress(item apigen.ScheduledInstanceState, endpoints []apigen.Endpoint) []*apigen.NetIngress {
+func renderIngress(item apigen.InstanceState, endpoints []apigen.Endpoint) []*apigen.NetIngress {
 	var out []*apigen.NetIngress
 	for _, route := range item.Config.Deployment.Spec.Networking.Ingress {
 		hostname := route.Hostname
@@ -404,7 +404,7 @@ func HTTPSCertID(cfg *apigen.HttpsConfig, hostname string) string {
 
 const CertBundleFileName = "certbundle.pb"
 
-func RenderCertBundle(ctx context.Context, seq int64, items []apigen.ScheduledInstanceState, certs CertSecretResolver, acmeBindings map[string]apigen.ValueRef, ensureSecrets func(context.Context, []apigen.ValueRef) error) *apigen.CertBundle {
+func RenderCertBundle(ctx context.Context, seq int64, items []apigen.InstanceState, certs CertSecretResolver, acmeBindings map[string]apigen.ValueRef, ensureSecrets func(context.Context, []apigen.ValueRef) error) *apigen.CertBundle {
 	wanted := map[string]apigen.ValueRef{}
 	for _, item := range items {
 		if item.Config.Deployment.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL {

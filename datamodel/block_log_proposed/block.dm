@@ -18,8 +18,13 @@
 //   block the streams have no order between them. The bytes of a stream block
 //   depend on its stream alone.
 // - An event holds no request id. A repeat is refused by the request itself:
-//   an update or a delete names the write it replaces, and that write is no
-//   longer the current one once the first attempt was applied.
+//   an update or a delete states the version it makes, and the entity is no
+//   longer at the version before once the first attempt was applied. A create
+//   makes version 1.
+// - The author states the time of the write and signs it. The signature of a
+//   mutation is over the version, the author's time and the canonical
+//   encoding of the entity, with the fields the prune rules of the protocol
+//   name left out: the id at version 1.
 // - A stream block does not state its write_seq. The first event of a stream
 //   block takes the number after the head of the stream in the seal of the
 //   block before, and each event takes the next. The last number is the head
@@ -37,9 +42,12 @@
 
 type StreamBlock {
     events@1: []type WriteEvent {
+        // the leader's clock
         time@1: i64
         // 0 = the primary, negative = the agent of user -author
         author@2: i64
+        // the author's clock at the write
+        author_time@4: i64
         // all of one stream
         mutations@3: []type Mutation {
             // the tag of a root type of the core module
@@ -49,17 +57,23 @@ type StreamBlock {
                 payload@2: bytes
             } | type Update@2 {
                 entity_id@1: u64
-                // the write_seq of the write it replaces; required in core
-                replaces@2: ?u64
+                // the version the write makes; required in core
+                version@2: ?u32
                 payload@3: bytes
             } | type Delete@3 {
                 entity_id@1: u64
-                // the write_seq of the write it removes; required in core
-                replaces@2: ?u64
+                // the version the write makes; required in core
+                version@2: ?u32
             } | type Append@4 {
                 payload@1: bytes
+            } | type Clone@5 {
+                entity_id@1: u64
+                // the entity it is made from; the same write deletes it
+                source_id@2: u64
+                payload@3: bytes
             }
-            // the author's, over the change; absent until mutations are signed
+            // the author's, over the version, author_time and the entity;
+            // absent until mutations are signed
             author_signature@3: ?bytes
         } [min_items = 1]
     } [min_items = 1]

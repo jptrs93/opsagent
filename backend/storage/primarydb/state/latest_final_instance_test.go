@@ -11,7 +11,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage"
 )
 
-func instanceIDs(states []apigen.ScheduledInstanceState) []uint64 {
+func instanceIDs(states []apigen.InstanceState) []uint64 {
 	out := make([]uint64, 0, len(states))
 	for _, state := range states {
 		out = append(out, state.Instance.ID)
@@ -19,7 +19,7 @@ func instanceIDs(states []apigen.ScheduledInstanceState) []uint64 {
 	return out
 }
 
-func onlyInstance(t *testing.T, states []apigen.ScheduledInstanceState) apigen.ScheduledInstanceState {
+func onlyInstance(t *testing.T, states []apigen.InstanceState) apigen.InstanceState {
 	t.Helper()
 	if len(states) != 1 {
 		t.Fatalf("instances = %v, want exactly one", instanceIDs(states))
@@ -39,7 +39,7 @@ func seedDeployment(t *testing.T, store *Service, name string) *apigen.Deploymen
 
 func writeRunnerStatus(t *testing.T, store *Service, instanceID uint64, status apigen.RunningStatus) {
 	t.Helper()
-	writeInstanceStatusForTest(store, instanceID, func(st *apigen.ScheduledInstanceStatus) {
+	writeInstanceStatusForTest(store, instanceID, func(st *apigen.InstanceStatus) {
 		st.BumpUpdatedAt()
 		st.Runner = runnerStatus(status, 4242)
 	})
@@ -54,9 +54,9 @@ func TestFinalizedInstanceIsRetainedForDisplay(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	cfg := seedDeployment(t, store, "app")
 
-	inst := createScheduledInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := createInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeRunnerStatus(t, store, inst.ID, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
-	setScheduledInstanceState(store, inst.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	setInstanceState(store, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 
 	if live := store.FetchScheduledSnapshot(nil); len(live) != 0 {
 		t.Fatalf("reconciliation snapshot = %v, want empty", instanceIDs(live))
@@ -70,7 +70,7 @@ func TestFinalizedInstanceIsRetainedForDisplay(t *testing.T) {
 		t.Fatalf("displayed status = %v, want the STOPPED it ended on", shown.Status.Value.Runner.Value.Status)
 	}
 	if shown.Config.Deployment.ID != cfg.Deployment.ID {
-		t.Fatal("displayed instance lost the spec version it was pinned to")
+		t.Fatal("displayed instance lost the version it was pinned to")
 	}
 }
 
@@ -81,9 +81,9 @@ func TestRetainedFinalInstanceSurvivesRestart(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	store := Open(dbPath)
 	cfg := seedDeployment(t, store, "app")
-	inst := createScheduledInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := createInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeRunnerStatus(t, store, inst.ID, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
-	setScheduledInstanceState(store, inst.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	setInstanceState(store, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	if err := store.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -111,9 +111,9 @@ func TestNewInstanceEvictsTheRetainedRun(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	cfg := seedDeployment(t, store, "app")
 
-	older := createScheduledInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	setScheduledInstanceState(store, older.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
-	newer := createScheduledInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	older := createInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	setInstanceState(store, older.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+	newer := createInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
 	shown := onlyInstance(t, snapshotInstances(store, nil))
 	if shown.Instance.ID != newer.ID {
@@ -123,7 +123,7 @@ func TestNewInstanceEvictsTheRetainedRun(t *testing.T) {
 	// Finalizing the run a live instance already replaced must not resurrect it
 	// into the ordinal's slot: RECREATE creates the replacement in the same pass
 	// that retires the placement it supersedes, so this ordering is the norm.
-	setScheduledInstanceState(store, older.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	setInstanceState(store, older.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	shown = onlyInstance(t, snapshotInstances(store, nil))
 	if shown.Instance.ID != newer.ID {
 		t.Fatalf("displayed instance = %d, want the live %d", shown.Instance.ID, newer.ID)
@@ -137,10 +137,10 @@ func TestRetainedRunIsPerOrdinal(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	cfg := seedDeployment(t, store, "app")
 
-	first := createScheduledInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	second := createScheduledInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 1, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	setScheduledInstanceState(store, first.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
-	setScheduledInstanceState(store, second.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	first := createInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	second := createInstanceForTest(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 1, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	setInstanceState(store, first.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+	setInstanceState(store, second.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 
 	shown := snapshotInstances(store, nil)
 	if len(shown) != 2 {
@@ -156,12 +156,12 @@ func TestDisplaySnapshotAppliesPredicate(t *testing.T) {
 	visible := seedDeployment(t, store, "visible")
 	hidden := seedDeployment(t, store, "hidden")
 
-	shownInst := createScheduledInstanceForTest(store, visible.Deployment.ID, visible.Meta.Version, visible.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	hiddenInst := createScheduledInstanceForTest(store, hidden.Deployment.ID, hidden.Meta.Version, hidden.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	setScheduledInstanceState(store, shownInst.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
-	setScheduledInstanceState(store, hiddenInst.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	shownInst := createInstanceForTest(store, visible.Deployment.ID, visible.Meta.Version, visible.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	hiddenInst := createInstanceForTest(store, hidden.Deployment.ID, hidden.Meta.Version, hidden.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	setInstanceState(store, shownInst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+	setInstanceState(store, hiddenInst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 
-	predicate := storage.ScheduledInstancePredicate(func(state apigen.ScheduledInstanceState) bool {
+	predicate := storage.InstancePredicate(func(state apigen.InstanceState) bool {
 		return state.Instance.Deployment.DeploymentID == visible.Deployment.ID
 	})
 	got := onlyInstance(t, snapshotInstances(store, predicate))
@@ -170,34 +170,34 @@ func TestDisplaySnapshotAppliesPredicate(t *testing.T) {
 	}
 }
 
-func snapshotInstances(store *Service, predicate storage.ScheduledInstancePredicate) []apigen.ScheduledInstanceState {
+func snapshotInstances(store *Service, predicate storage.InstancePredicate) []apigen.InstanceState {
 	entries := erru.Must(store.q.Snapshot(context.Background()))
 	type pin struct {
 		deployment uint64
 		version    uint32
 	}
 	deployments := map[pin]*apigen.DeploymentRecord{}
-	instances := map[uint64]*apigen.ScheduledInstance{}
-	statuses := map[uint64]*apigen.ScheduledInstanceStatus{}
+	instances := map[uint64]*apigen.Instance{}
+	statuses := map[uint64]*apigen.InstanceStatus{}
 	var order []uint64
 	for _, e := range entries {
 		entity, meta := e.Entity.Value, e.Meta
 		switch {
 		case entity.Deployment != nil:
 			deployments[pin{e.EntityID, meta.Version}] = &apigen.DeploymentRecord{Deployment: *entity.Deployment, Meta: meta}
-		case entity.ScheduledInstance != nil:
+		case entity.Instance != nil:
 			if _, seen := instances[e.EntityID]; !seen {
 				order = append(order, e.EntityID)
 			}
-			instances[e.EntityID] = entity.ScheduledInstance
-		case entity.ScheduledInstanceStatus != nil:
-			statuses[e.EntityID] = entity.ScheduledInstanceStatus
+			instances[e.EntityID] = entity.Instance
+		case entity.InstanceStatus != nil:
+			statuses[e.EntityID] = entity.InstanceStatus
 		}
 	}
-	out := []apigen.ScheduledInstanceState{}
+	out := []apigen.InstanceState{}
 	for _, id := range order {
 		inst := instances[id]
-		st := apigen.ScheduledInstanceState{Instance: *inst}
+		st := apigen.InstanceState{Instance: *inst}
 		if d := deployments[pin{inst.Deployment.DeploymentID, inst.Deployment.Version}]; d != nil {
 			st.Config = *d
 		}

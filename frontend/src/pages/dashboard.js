@@ -19,6 +19,7 @@ import {userEnrolOverlay} from "../components/userEnrol.js";
 import {enrolActions, enrolData} from "../state/enrol.js";
 import {accountActions, accountSelf, loadAccount} from "../state/account.js";
 import {isRootSession} from "../lib/userSessions.js";
+import {rememberDeletedDeployment} from "../state/deletedDeployments.js";
 
 const { div, h1, span } = van.tags;
 
@@ -35,9 +36,17 @@ export function dashboard() {
     const activePage = van.state('status');
     const selectedLogDeploymentId = van.state(0);
 
-    const openLogsForDeployment = (deploymentId) => {
+    const openLogsForDeployment = (deploymentId, {deleted = null} = {}) => {
+        if (deleted) rememberDeletedDeployment(deleted);
         selectedLogDeploymentId.val = deploymentId;
         activePage.val = 'logs';
+    };
+
+    const metricsOpenRequest = van.state(null);
+    const openMetricsForDeployment = ({deploymentId, name, spaceId, deleted = null}) => {
+        if (deleted) rememberDeletedDeployment(deleted);
+        metricsOpenRequest.val = {deploymentId, name, spaceId, deleted};
+        activePage.val = 'metrics';
     };
 
     requestAnimationFrame(() => {
@@ -52,7 +61,7 @@ export function dashboard() {
     // the child is replaced, which would freeze the table after a detour.
     const deploymentsHost = div(
         {class: () => activePage.val === 'status' ? 'h-full' : 'hidden'},
-        deploymentsPage(openLogsForDeployment),
+        deploymentsPage(openLogsForDeployment, {onOpenMetrics: openMetricsForDeployment}),
     );
     // The settings page is kept the same way: it reads its draft while building
     // its rows, so inside the binding every edit would rebuild the page.
@@ -62,7 +71,7 @@ export function dashboard() {
     );
     const metricsHost = div(
         {class: () => activePage.val === 'metrics' ? 'h-full' : 'hidden'},
-        metricsPage({active: () => activePage.val === 'metrics'}),
+        metricsPage({active: () => activePage.val === 'metrics', openS: metricsOpenRequest}),
     );
 
     return div(
@@ -78,7 +87,7 @@ export function dashboard() {
                 if (activePage.val === 'logs') return logsPage(selectedLogDeploymentId);
                 if (activePage.val === 'metrics') return '';
                 if (activePage.val === 'secrets') return secretsPage();
-                if (activePage.val === 'configs') return secretsPage();
+                if (activePage.val === 'plainValues') return secretsPage();
                 if (activePage.val === 'assets') return assetsPage();
                 if (activePage.val === 'spaces') return spacesPage();
                 if (activePage.val === 'policies') return policiesPage();

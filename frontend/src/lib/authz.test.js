@@ -2,20 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
     allExcludingSelector,
+    allUsersExcludingSelector,
     allowEffect,
     argumentBinding,
     argumentSelector,
     bindingValues,
     denyEffect,
     describeGrant,
+    describeGrantUsers,
     describeSelector,
     entityRef,
     entityTypePlural,
     exactSelector,
+    exactUsersSelector,
     formatRef,
     formatRule,
     formatSelector,
+    grantExcludedUserIds,
+    grantFields,
+    grantForAllUsers,
     grantRevokeBlock,
+    grantSelectsUser,
+    grantUserIds,
+    grantsHeldBy,
     groupGrantsByUser,
     isClusterAdminGrant,
     parseEntityRefs,
@@ -93,6 +102,9 @@ test("entity refs format, parse, and resolve their target", () => {
     assert.deepEqual(parseEntityRefs("domain_policy#3"), [entityRef("spaceDomainPolicy", 3)]);
     assert.equal(formatRef(entityRef("nodeAccessPolicy", 4)), "node_access_policy#4");
     assert.deepEqual(parseEntityRefs("node_access_policy#4"), [entityRef("nodeAccessPolicy", 4)]);
+    assert.equal(formatRef(entityRef("plainValue", 5)), "plain_value#5");
+    assert.deepEqual(parseEntityRefs("plain_value#5"), [entityRef("plainValue", 5)]);
+    assert.equal(refTargetForEntityType(4).key, "plainValue");
     assert.equal(refTargetForEntityType(10).key, "spaceDomainPolicy");
 });
 
@@ -175,7 +187,7 @@ test("describeGrant fills template arguments with bound values", () => {
     const templates = new Map([[2, spaceAdminTemplate]]);
     const chip = describeGrant({
         id: 10,
-        userId: 7,
+        users: exactUsersSelector([7]),
         grant: templateGrantSource(2, [argumentBinding(1, "spaces", [2, 3])]),
     }, templates, SPACES);
     assert.equal(chip.template, true);
@@ -188,7 +200,7 @@ test("describeGrant fills template arguments with bound values", () => {
 test("describeGrant renders a direct rule naturally", () => {
     const chip = describeGrant({
         id: 11,
-        userId: 7,
+        users: exactUsersSelector([7]),
         grant: ruleGrantSource(rule({
             permissions: list("permissions", 4),
             spaces: list("spaces", 3),
@@ -204,43 +216,99 @@ test("describeGrant renders a direct rule naturally", () => {
 });
 
 test("describeGrant survives a missing template", () => {
-    const chip = describeGrant({id: 12, userId: 7, grant: templateGrantSource(99, [])}, new Map(), SPACES);
+    const chip = describeGrant({id: 12, users: exactUsersSelector([7]), grant: templateGrantSource(99, [])}, new Map(), SPACES);
     assert.equal(chip.label, "role 99");
 });
 
 const clusterAdminTemplate = {id: 1, name: "cluster_admin", builtin: true, spec: {rules: []}};
 const TEMPLATES = new Map([[1, clusterAdminTemplate], [2, spaceAdminTemplate]]);
-const adminGrant = (id, userId) => ({id, userId, grant: templateGrantSource(1, [])});
+const adminGrant = (id, ...userIds) => ({id, users: exactUsersSelector(userIds), grant: templateGrantSource(1, [])});
 
 test("isClusterAdminGrant identifies the builtin role, id-only when unresolved", () => {
     assert.equal(isClusterAdminGrant(adminGrant(1, 7), TEMPLATES), true);
-    assert.equal(isClusterAdminGrant({id: 2, userId: 7, grant: templateGrantSource(2, [])}, TEMPLATES), false);
-    assert.equal(isClusterAdminGrant({id: 3, userId: 7, grant: ruleGrantSource(rule({}))}, TEMPLATES), false);
+    assert.equal(isClusterAdminGrant({id: 2, users: exactUsersSelector([7]), grant: templateGrantSource(2, [])}, TEMPLATES), false);
+    assert.equal(isClusterAdminGrant({id: 3, users: exactUsersSelector([7]), grant: ruleGrantSource(rule({}))}, TEMPLATES), false);
     assert.equal(isClusterAdminGrant(adminGrant(4, 7), new Map()), true);
     // A non-builtin role that merely borrows the name is not the real thing.
     const impostor = new Map([[5, {id: 5, name: "cluster_admin", builtin: false}]]);
-    assert.equal(isClusterAdminGrant({id: 6, userId: 7, grant: templateGrantSource(5, [])}, impostor), false);
+    assert.equal(isClusterAdminGrant({id: 6, users: exactUsersSelector([7]), grant: templateGrantSource(5, [])}, impostor), false);
+});
+
+test("describeGrant marks a deny rule", () => {
+    const chip = describeGrant({
+        id: 13,
+        users: allUsersExcludingSelector(),
+        grant: ruleGrantSource({effect: denyEffect(false), selector: {
+            permissions: list("permissions", 3),
+            spaces: all("spaces"),
+            entityTypes: all("entityTypes"),
+            entityRefs: all("entityRefs"),
+        }}),
+    }, new Map(), SPACES);
+    assert.equal(chip.deny, true);
+    assert.equal(chip.label, "deny delete");
 });
 
 test("grantRevokeBlock protects your own and the last cluster_admin", () => {
     const grants = [adminGrant(1, 7), adminGrant(2, 8)];
     const opts = {grants, templatesById: TEMPLATES, selfUserId: 7};
     assert.match(grantRevokeBlock(grants[0], opts), /your own/);
+    assert.match(grantRevokeBlock(grants[0], {...opts, userId: 7}), /your own/);
     assert.equal(grantRevokeBlock(grants[1], opts), null);
     assert.match(grantRevokeBlock(grants[1], {...opts, grants: [grants[1]]}), /last cluster_admin/);
     // Other roles are never blocked, even as the only grant a user holds.
-    const other = {id: 3, userId: 8, grant: templateGrantSource(2, [])};
+    const other = {id: 3, users: exactUsersSelector([8]), grant: templateGrantSource(2, [])};
     assert.equal(grantRevokeBlock(other, {grants: [other], templatesById: TEMPLATES, selfUserId: 8}), null);
 });
 
-test("groupGrantsByUser partitions by userId", () => {
+test("grantRevokeBlock reads a grant that lists several users by the user it is taken from", () => {
+    const shared = adminGrant(1, 7, 8, 9);
+    const opts = {grants: [shared], templatesById: TEMPLATES, selfUserId: 7};
+    assert.equal(grantRevokeBlock(shared, {...opts, userId: 8}), null);
+    assert.match(grantRevokeBlock(shared, {...opts, userId: 7}), /your own/);
+    assert.match(grantRevokeBlock(shared, opts), /your own/);
+    assert.match(grantRevokeBlock(shared, {...opts, selfUserId: 4}), /last cluster_admin/);
+    // A disabled admin grant gives nothing, so it protects nothing and is not protected.
+    const disabled = {...adminGrant(2, 8), disabled: true};
+    assert.equal(grantRevokeBlock(disabled, {...opts, grants: [shared, disabled]}), null);
+    const single = adminGrant(3, 8);
+    assert.match(grantRevokeBlock(single, {grants: [single, disabled], templatesById: TEMPLATES, selfUserId: 4, userId: 8}), /last cluster_admin/);
+});
+
+test("a grant selects the users it lists, or all but the ones it lists", () => {
+    const exact = {id: 1, users: exactUsersSelector([7, 8])};
+    const all = {id: 2, users: allUsersExcludingSelector([8])};
+    const everyone = {id: 3, users: allUsersExcludingSelector()};
+    assert.equal(grantForAllUsers(exact), false);
+    assert.equal(grantForAllUsers(everyone), true);
+    assert.deepEqual([7, 8, 9].map((id) => grantSelectsUser(exact, id)), [true, true, false]);
+    assert.deepEqual([7, 8, 9].map((id) => grantSelectsUser(all, id)), [true, false, true]);
+    assert.equal(grantSelectsUser(everyone, 0), false);
+    assert.deepEqual(grantUserIds(exact), [7, 8]);
+    assert.deepEqual(grantExcludedUserIds(all), [8]);
+    const names = (id) => ({7: "ana", 8: "ben"}[id] || `user ${id}`);
+    assert.equal(describeGrantUsers(exact, names), "ana, ben");
+    assert.equal(describeGrantUsers(all, names), "all users except ben");
+    assert.equal(describeGrantUsers(everyone, names), "all users");
+    assert.deepEqual(grantsHeldBy([exact, all, {...everyone, disabled: true}], 7).map((g) => g.id), [1, 2]);
+    assert.deepEqual(grantsHeldBy([exact, all, everyone], 8).map((g) => g.id), [1, 3]);
+});
+
+test("grantFields carries a grant unchanged into an update", () => {
+    const grant = {id: 4, seq: 12, name: undefined, disabled: false, builtin: 0, users: exactUsersSelector([7]), grant: templateGrantSource(1, []), author: 2};
+    assert.deepEqual(grantFields(grant), {id: 4, expectedSeq: 12, name: undefined, disabled: false, users: grant.users, grant: grant.grant});
+    assert.equal(grantFields({...grant, name: "ops", disabled: true}).name, "ops");
+});
+
+test("groupGrantsByUser indexes the grants that list users by each user", () => {
     const grants = [
-        {id: 1, userId: 7},
-        {id: 2, userId: 8},
-        {id: 3, userId: 7},
+        {id: 1, users: exactUsersSelector([7])},
+        {id: 2, users: exactUsersSelector([8, 7])},
+        {id: 3, users: allUsersExcludingSelector()},
     ];
     const byUser = groupGrantsByUser(grants);
     assert.deepEqual([...byUser.keys()], [7, 8]);
-    assert.equal(byUser.get(7).length, 2);
+    assert.deepEqual(byUser.get(7).map((g) => g.id), [1, 2]);
+    assert.deepEqual(byUser.get(8).map((g) => g.id), [2]);
     assert.equal(groupGrantsByUser(null).size, 0);
 });

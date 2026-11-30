@@ -8,8 +8,8 @@ func (h *Handler) settingsUseSecretID(ids map[uint64]struct{}) bool {
 	return len(h.settingsSecretRefDetails(ids)) > 0
 }
 
-func (h *Handler) settingsUseConfigID(ids map[uint64]struct{}) bool {
-	return len(h.settingsConfigRefDetails(ids)) > 0
+func (h *Handler) settingsUsePlainValueID(ids map[uint64]struct{}) bool {
+	return len(h.settingsPlainValueRefDetails(ids)) > 0
 }
 
 // settingsSecretRefDetails renders "cluster settings (<field>)" lines for
@@ -44,8 +44,8 @@ func (h *Handler) settingsSecretRefDetails(ids map[uint64]struct{}) []string {
 	return out
 }
 
-// settingsConfigRefDetails is settingsSecretRefDetails for config references.
-func (h *Handler) settingsConfigRefDetails(ids map[uint64]struct{}) []string {
+// settingsPlainValueRefDetails is settingsSecretRefDetails for plain value references.
+func (h *Handler) settingsPlainValueRefDetails(ids map[uint64]struct{}) []string {
 	if h.SystemConfig == nil {
 		return nil
 	}
@@ -54,40 +54,40 @@ func (h *Handler) settingsConfigRefDetails(ids map[uint64]struct{}) []string {
 	for _, settings := range []apigen.ClusterSettings{h.SystemConfig.Snapshot().Settings} {
 		refs := []struct {
 			field string
-			ref   *apigen.ConfigRef
+			ref   *apigen.PlainValueRef
 		}{
-			{"HTTP web enabled", settings.HttpWeb.Enabled.Value.Value.ConfigRef},
-			{"HTTP web listen", settings.HttpWeb.Listen.Value.Value.ConfigRef},
-			{"HTTPS web enabled", settings.HttpsWeb.Enabled.Value.Value.ConfigRef},
-			{"HTTPS web listen", settings.HttpsWeb.Listen.Value.Value.ConfigRef},
-			{"HTTPS web self-managed TLS", settings.HttpsWeb.TlsSelfManaged.Value.Value.ConfigRef},
-			{"HTTPS web ACME hosts", settings.HttpsWeb.AcmeHosts.Value.Value.ConfigRef},
-			{"HTTPS web ACME email", settings.HttpsWeb.AcmeEmail.Value.Value.ConfigRef},
-			{"password login enabled", settings.Auth.PasswordLoginEnabled.Value.Value.ConfigRef},
-			{"require passkey sign-in", settings.Auth.RequirePasskey.Value.Value.ConfigRef},
-			{"cluster listen", settings.Cluster.Listen.Value.Value.ConfigRef},
-			{"cluster enrollment listen", settings.Cluster.EnrollmentListen.Value.Value.ConfigRef},
-			{"backup enabled", settings.Backup.Enabled.Value.Value.ConfigRef},
-			{"backup S3 access key id", settings.Backup.S3AccessKeyID.Value.Value.ConfigRef},
-			{"backup S3 bucket", settings.Backup.S3Bucket.Value.Value.ConfigRef},
-			{"backup S3 path", settings.Backup.S3Path.Value.Value.ConfigRef},
-			{"backup S3 region", settings.Backup.S3Region.Value.Value.ConfigRef},
-			{"backup S3 endpoint", settings.Backup.S3Endpoint.Value.Value.ConfigRef},
-			{"large-assets separate S3", settings.LargeAssets.UseSeparateS3.Value.Value.ConfigRef},
-			{"large-assets S3 access key id", settings.LargeAssets.S3AccessKeyID.Value.Value.ConfigRef},
-			{"large-assets S3 bucket", settings.LargeAssets.S3Bucket.Value.Value.ConfigRef},
-			{"large-assets S3 path", settings.LargeAssets.S3Path.Value.Value.ConfigRef},
-			{"large-assets S3 region", settings.LargeAssets.S3Region.Value.Value.ConfigRef},
-			{"large-assets S3 endpoint", settings.LargeAssets.S3Endpoint.Value.Value.ConfigRef},
-			{"large-assets keep local copy", settings.LargeAssets.KeepLocalCopy.Value.Value.ConfigRef},
-			{"archive logs and metrics", settings.Archive.Enabled.Value.Value.ConfigRef},
-			{"archive S3 path", settings.Archive.S3Path.Value.Value.ConfigRef},
+			{"HTTP web enabled", settings.HttpWeb.Enabled.Value.Value.PlainValueRef},
+			{"HTTP web listen", settings.HttpWeb.Listen.Value.Value.PlainValueRef},
+			{"HTTPS web enabled", settings.HttpsWeb.Enabled.Value.Value.PlainValueRef},
+			{"HTTPS web listen", settings.HttpsWeb.Listen.Value.Value.PlainValueRef},
+			{"HTTPS web self-managed TLS", settings.HttpsWeb.TlsSelfManaged.Value.Value.PlainValueRef},
+			{"HTTPS web ACME hosts", settings.HttpsWeb.AcmeHosts.Value.Value.PlainValueRef},
+			{"HTTPS web ACME email", settings.HttpsWeb.AcmeEmail.Value.Value.PlainValueRef},
+			{"password login enabled", settings.Auth.PasswordLoginEnabled.Value.Value.PlainValueRef},
+			{"require passkey sign-in", settings.Auth.RequirePasskey.Value.Value.PlainValueRef},
+			{"cluster listen", settings.Cluster.Listen.Value.Value.PlainValueRef},
+			{"cluster enrollment listen", settings.Cluster.EnrollmentListen.Value.Value.PlainValueRef},
+			{"backup enabled", settings.Backup.Enabled.Value.Value.PlainValueRef},
+			{"backup S3 access key id", settings.Backup.S3AccessKeyID.Value.Value.PlainValueRef},
+			{"backup S3 bucket", settings.Backup.S3Bucket.Value.Value.PlainValueRef},
+			{"backup S3 path", settings.Backup.S3Path.Value.Value.PlainValueRef},
+			{"backup S3 region", settings.Backup.S3Region.Value.Value.PlainValueRef},
+			{"backup S3 endpoint", settings.Backup.S3Endpoint.Value.Value.PlainValueRef},
+			{"large-assets separate S3", settings.LargeAssets.UseSeparateS3.Value.Value.PlainValueRef},
+			{"large-assets S3 access key id", settings.LargeAssets.S3AccessKeyID.Value.Value.PlainValueRef},
+			{"large-assets S3 bucket", settings.LargeAssets.S3Bucket.Value.Value.PlainValueRef},
+			{"large-assets S3 path", settings.LargeAssets.S3Path.Value.Value.PlainValueRef},
+			{"large-assets S3 region", settings.LargeAssets.S3Region.Value.Value.PlainValueRef},
+			{"large-assets S3 endpoint", settings.LargeAssets.S3Endpoint.Value.Value.PlainValueRef},
+			{"large-assets keep local copy", settings.LargeAssets.KeepLocalCopy.Value.Value.PlainValueRef},
+			{"archive logs and metrics", settings.Archive.Enabled.Value.Value.PlainValueRef},
+			{"archive S3 path", settings.Archive.S3Path.Value.Value.PlainValueRef},
 		}
 		for _, ref := range refs {
 			if ref.ref == nil || !ref.ref.Valid() {
 				continue
 			}
-			if _, ok := ids[ref.ref.ConfigID]; ok && !seen[ref.field] {
+			if _, ok := ids[ref.ref.PlainValueID]; ok && !seen[ref.field] {
 				seen[ref.field] = true
 				out = append(out, "cluster settings ("+ref.field+")")
 			}

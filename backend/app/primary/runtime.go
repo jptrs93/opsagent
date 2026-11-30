@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nixstores"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/scheduledinstances"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -34,7 +34,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/webuihandler"
 	"github.com/jptrs93/opsagent/backend/lib/acmestate"
 	"github.com/jptrs93/opsagent/backend/lib/engine"
-	"github.com/jptrs93/opsagent/backend/lib/engine/configdist"
+	"github.com/jptrs93/opsagent/backend/lib/engine/plainvaluedist"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixdocker"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/opendeployrelease"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
@@ -110,17 +110,12 @@ func newRuntime() (*runtime, error) {
 	}
 
 	secretProvider := secretsMgr
-	configProvider := configdist.NewPrimaryProvider(func(refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
-		return values.ResolveConfigs(store.Queries(), refs)
+	plainValueProvider := plainvaluedist.NewPrimaryProvider(func(refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
+		return values.ResolvePlainValues(store.Queries(), refs)
 	})
-	runtimeInputs := runtimeinputs.New(localAssetProvider{assetStore}, secretProvider, configProvider)
+	runtimeInputs := runtimeinputs.New(localAssetProvider{assetStore}, secretProvider, plainValueProvider)
 	tlsIssuer := &pki.Issuer{Secrets: secretsMgr}
-	runtimeInputs.SetIssuedTLSProvider(&pki.IssuedTLSProvider{
-		Issuer: tlsIssuer,
-		Snapshot: func() []apigen.DeploymentRecord {
-			return deployments.Active(store.Queries(), nil)
-		},
-	})
+	runtimeInputs.SetIssuedTLSProvider(&pki.IssuedTLSProvider{Issuer: tlsIssuer})
 	gitManager := repogit.NewManager(ainit.StaticConfig.GitCacheDir, githubCredentials)
 	githubClient := githubrepo.NewClient(githubrepo.WithTokenSource(func(ctx context.Context) string {
 		creds, err := githubCredentials.LoadCredentials(ctx)
@@ -150,7 +145,7 @@ func newRuntime() (*runtime, error) {
 		secrets:               secretsMgr,
 		operator: engine.DeploymentOperator{
 			GithubCredentials: githubCredentials,
-			Store:             scheduledinstances.Store{Service: store},
+			Store:             instances.Store{Service: store},
 			OpendeployRelease: opendeployrelease.New(ainit.StaticConfig.ReleasesDir, githubClient),
 			NixDocker:         nixDocker,
 			RuntimeInputs:     runtimeInputs,
@@ -201,7 +196,7 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 		}
 	}
 
-	predicate := storage.ScheduledInstancePredicate(func(state apigen.ScheduledInstanceState) bool {
+	predicate := storage.InstancePredicate(func(state apigen.InstanceState) bool {
 		return state.Instance.NodeID == nodeID
 	})
 	scheduling := scheduler.New(r.store, projection)
@@ -216,16 +211,17 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 	go netproxy.RunNetStateWriter(ctx, r.store, predicate, nodeIdentifier, ainit.StaticConfig.NetproxyStatePath, netproxy.CertSecretResolverFunc(r.secrets.Resolve), r.acmeHolder, netMapSource, nil)
 	go netaudit.Run(ctx, network.Default, netaudit.DefaultInterval)
 	go r.nixDocker.RunMaintenance(ctx)
+	volumeSweeper := runner.NewVolumeSweeper(instances.Store{Service: r.store}, predicate)
+	runner.DefaultVolumes = volumeSweeper
 	metricstore.Default = metricstore.Start(ctx, ainit.StaticConfig.MetricsDir, int32(nodeID))
 	metricstore.Default.Volumes = metrics.Default.Volumes
 	go metrics.Default.Run(ctx, metrics.DefaultInterval, metricstore.Default)
-	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir)
+	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir, volumeSweeper.Holders)
 	metricstore.DefaultNode = metricstore.StartNode(ctx, metricstore.NodeDir(ainit.StaticConfig.MetricsDir), int32(nodeID))
 	go metrics.RunNode(ctx, metrics.DefaultInterval, metrics.OpenDeployRoots(), metricstore.DefaultNode)
-	volumeSweeper := runner.NewVolumeSweeper(scheduledinstances.Store{Service: r.store}, predicate)
 	if err := projection.WatchNode(nodeID, func(update *nodeprojection.Derived) {
 		if update.Live != nil {
-			volumeSweeper.SetLive(update.Live.LiveIds)
+			volumeSweeper.SetLive(update.Live.Live)
 		} else if len(update.Instances) > 0 {
 			volumeSweeper.Kick()
 		}
@@ -234,7 +230,7 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 	}
 	go volumeSweeper.Run(ctx)
 	go func() {
-		runner.SweepForeignContainers(ctx, scheduledinstances.Store{Service: r.store}, predicate)
+		runner.SweepForeignContainers(ctx, instances.Store{Service: r.store}, predicate)
 		r.operator.RunAll(predicate)
 	}()
 }

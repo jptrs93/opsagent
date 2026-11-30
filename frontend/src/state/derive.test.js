@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createTree, applyMessage} from './tree.js';
 import {deriveDeploymentRows} from './deploymentMerge.js';
-import {deriveEnrollments, configViewModel, authzGrantViewModel, machinesS, nodeAccessPoliciesS, nodesS, nodeViewModel, publishDerived, spaceDomainPoliciesS} from './derive.js';
+import {deriveEnrollments, plainValueViewModel, authzGrantViewModel, machinesS, nodeAccessPoliciesS, nodesS, nodeViewModel, publishDerived, spaceDomainPoliciesS} from './derive.js';
 
-const DEPLOYMENT = 1, SCHEDULED_INSTANCE = 2, NODE = 3, SCHEDULED_INSTANCE_STATUS = 16, NODE_STATUS = 17, SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23;
-const fields = {[DEPLOYMENT]: 'deployment', [SCHEDULED_INSTANCE]: 'scheduledInstance', [NODE]: 'node', [SCHEDULED_INSTANCE_STATUS]: 'scheduledInstanceStatus', [NODE_STATUS]: 'nodeStatus',
+const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, INSTANCE_STATUS = 16, NODE_STATUS = 17, SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23;
+const fields = {[DEPLOYMENT]: 'deployment', [INSTANCE]: 'instance', [NODE]: 'node', [INSTANCE_STATUS]: 'instanceStatus', [NODE_STATUS]: 'nodeStatus',
     [SPACE_DOMAIN_POLICY]: 'spaceDomainPolicy', [NODE_ACCESS_POLICY]: 'nodeAccessPolicy'};
 const create = (type, id, entity, meta) => ({value: {create: {entityType: type, entityId: id, entity: {value: {[fields[type]]: entity}}, ...(meta ? {meta} : {})}}});
 const deployment = version => ({spec: {workload: {value: {container: {version: `sha-${version}`}}}}});
-const deploymentMeta = version => ({version, specVersion: version});
+const deploymentMeta = version => ({version});
 const instance = (id, version = 1, state = 0, ordinal = 0) => ({id, deployment: {deploymentId: 7, version}, state, instanceOrdinal: ordinal});
 const fold = (mutations, seq = 1) => {
     const tree = createTree();
@@ -18,37 +18,41 @@ const fold = (mutations, seq = 1) => {
 };
 const rows = (versions, instances = [], statuses = []) => deriveDeploymentRows(fold([
     ...versions.map(v => create(DEPLOYMENT, 7, deployment(v), deploymentMeta(v))),
-    ...instances.map(i => create(SCHEDULED_INSTANCE, i.id, i)),
-    ...statuses.map(s => create(SCHEDULED_INSTANCE_STATUS, s.scheduledInstanceId, s)),
+    ...instances.map(i => create(INSTANCE, i.id, i)),
+    ...statuses.map(s => create(INSTANCE_STATUS, s.instanceId, s)),
 ]));
 
 test('stopped desired deployment remains without assignments', () => {
     const [row] = rows([2]);
     assert.equal(row.config.meta.version, 2);
-    assert.deepEqual(row.scheduledInstances, []);
+    assert.deepEqual(row.instances, []);
     assert.equal(row.instance, undefined);
 });
 
 test('latest desired config and every live pinned config retain distinct versions', () => {
     const [row] = rows([1, 2, 3], [instance(11, 2), instance(10, 1), instance(12, 3, 2)]);
     assert.equal(row.config.meta.version, 3);
-    assert.deepEqual(row.scheduledInstances.map(s => s.instance.id), [10, 11]);
-    assert.deepEqual(row.scheduledInstances.map(s => s.config.meta.version), [1, 2]);
+    assert.deepEqual(row.instances.map(s => s.instance.id), [10, 11]);
+    assert.deepEqual(row.instances.map(s => s.config.meta.version), [1, 2]);
     assert.equal(row.instance.id, 11);
     assert.equal(row.pinnedConfig.meta.version, 2);
 });
 
 test('each ordinal selects live instances or its newest finalized incarnation', () => {
     const [row] = rows([1], [instance(10, 1, 2), instance(11, 1, 2), instance(12, 1, 2, 1), instance(13, 1, 0, 1)]);
-    assert.deepEqual(row.scheduledInstances.map(s => s.instance.id), [11, 13]);
+    assert.deepEqual(row.instances.map(s => s.instance.id), [11, 13]);
 });
 
-test('the running version is read off the pinned config the runner reports against', () => {
-    const status = (id, specVersion) => ({scheduledInstanceId: id, updatedAt: new Date(10), runner: {status: 2, deploymentSpecVersion: specVersion}});
-    const [row] = rows([1, 2], [instance(10, 1), instance(11, 2)], [status(10, 1), status(11, 1)]);
-    assert.equal(row.scheduledInstances[0].status.runner.runningVersion, 'sha-1');
-    assert.equal(row.scheduledInstances[1].status.runner.runningVersion, undefined, 'a runner still on an older spec version has no version for the new pin');
-    assert.equal(row.status.runner.runningVersion, undefined);
+test('the running version of a runner is the workload version its instance pins', () => {
+    const status = id => ({instanceId: id, updatedAt: new Date(10), runner: {status: 2}});
+    const [row] = rows([1, 2], [instance(10, 1), instance(11, 2)], [status(10), status(11)]);
+    assert.equal(row.instances[0].status.runner.runningVersion, 'sha-1');
+    assert.equal(row.instances[1].status.runner.runningVersion, 'sha-2');
+    assert.equal(row.status.runner.runningVersion, 'sha-2');
+    const [unpinned] = rows([2], [instance(10, 1)], [status(10)]);
+    assert.equal(unpinned.instances[0].status.runner.runningVersion, undefined, 'a runner whose pinned version is not held has no version');
+    const [preparing] = rows([1], [instance(10, 1)], [{instanceId: 10, updatedAt: new Date(10), preparer: {inputs: 1}}]);
+    assert.equal(preparing.instances[0].status.runner, undefined, 'a status with no runner is left as it is');
 });
 
 test('enrollments derive pending members without changing their membership status', () => {
@@ -98,11 +102,11 @@ test('node views render reported addresses in their text form', () => {
 
 test('rename and move history preserve the value versions that can be pinned', () => {
     const history = [
-        {configId: 1, seq: 10, eventTime: 100, author: 3, valueVersion: 1, value: {fs: {key: 'old'}, spaceId: 1, value: 'a'}},
-        {configId: 1, seq: 11, eventTime: 200, author: 3, valueVersion: 2, value: {fs: {key: 'old'}, spaceId: 1, value: 'b'}},
-        {configId: 1, seq: 12, eventTime: 300, author: 4, valueVersion: 2, value: {fs: {key: 'new'}, spaceId: 2, value: 'b'}},
+        {plainValueId: 1, seq: 10, eventTime: 100, author: 3, valueVersion: 1, value: {fs: {key: 'old'}, spaceId: 1, value: 'a'}},
+        {plainValueId: 1, seq: 11, eventTime: 200, author: 3, valueVersion: 2, value: {fs: {key: 'old'}, spaceId: 1, value: 'b'}},
+        {plainValueId: 1, seq: 12, eventTime: 300, author: 4, valueVersion: 2, value: {fs: {key: 'new'}, spaceId: 2, value: 'b'}},
     ];
-    const model = configViewModel(history);
+    const model = plainValueViewModel(history);
     assert.equal(model.key, 'new');
     assert.equal(model.name, 'new');
     assert.equal(model.spaceId, 2);
@@ -113,10 +117,10 @@ test('rename and move history preserve the value versions that can be pinned', (
     assert.deepEqual(model.valueVersions.map(v => v.createdAt.getTime()), [200, 100]);
 });
 
-test('grant view preserves subject, bindings and attribution from the event', () => {
-    const value = {id: 10, userId: 7, grant: {value: {template: {templateId: 2, args: [{argumentId: 1, values: {value: {spaces: {values: [3]}}}}]}}}};
-    assert.deepEqual(authzGrantViewModel({authzGrantId: 10, author: 4, createdTime: 123, value}), {
-        ...value, id: 10, author: 4, createdAt: 123,
+test('grant view preserves users, bindings, attribution and the seq an update expects', () => {
+    const value = {id: 10, name: 'ops', disabled: true, users: {allUsersExcluding: {values: [7]}}, grant: {value: {template: {templateId: 2, args: [{argumentId: 1, values: {value: {spaces: {values: [3]}}}}]}}}};
+    assert.deepEqual(authzGrantViewModel({authzGrantId: 10, seq: 9, author: 4, createdTime: 123, value}), {
+        ...value, id: 10, seq: 9, author: 4, createdAt: 123,
     });
 });
 

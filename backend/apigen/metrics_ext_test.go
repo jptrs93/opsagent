@@ -14,10 +14,10 @@ func TestMetricsSeriesJSONRoundTripsMissingBuckets(t *testing.T) {
 		StepMs:  30000,
 		Buckets: 3,
 		Series: []MetricsSeries{{
-			ScheduledInstanceID: 807,
-			Run:                 1,
-			Field:               "cpu_usage_usec",
-			Values:              []float64{1.5, math.NaN(), 2},
+			InstanceID: 807,
+			Run:        1,
+			Field:      "cpu_usage_usec",
+			Values:     []float64{1.5, math.NaN(), 2},
 		}},
 	}
 
@@ -26,7 +26,7 @@ func TestMetricsSeriesJSONRoundTripsMissingBuckets(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	body := string(b)
-	for _, want := range []string{`"values":[1.5,null,2]`, `"scheduled_instance_id":807`, `"field":"cpu_usage_usec"`, `"run":1`} {
+	for _, want := range []string{`"values":[1.5,null,2]`, `"instance_id":807`, `"field":"cpu_usage_usec"`, `"run":1`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("json %s lacks %s", body, want)
 		}
@@ -40,7 +40,7 @@ func TestMetricsSeriesJSONRoundTripsMissingBuckets(t *testing.T) {
 		t.Fatalf("series = %d, want 1", len(back.Series))
 	}
 	got := back.Series[0]
-	if got.ScheduledInstanceID != 807 || got.Run != 1 || got.Field != "cpu_usage_usec" {
+	if got.InstanceID != 807 || got.Run != 1 || got.Field != "cpu_usage_usec" {
 		t.Fatalf("scalar fields lost: %+v", got)
 	}
 	if len(got.Values) != 3 || got.Values[0] != 1.5 || !math.IsNaN(got.Values[1]) || got.Values[2] != 2 {

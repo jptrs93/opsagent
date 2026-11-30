@@ -37,8 +37,8 @@ func projectValue(value any) valueEvent {
 	switch e := value.(type) {
 	case *pq.SecretEvent:
 		return valueEvent{id: e.SecretID, valueVersion: e.ValueVersion, author: e.Author, spaceID: e.Value.SpaceID, seq: e.Seq, eventTime: e.EventTime}
-	case *pq.ConfigEvent:
-		return valueEvent{id: e.ConfigID, valueVersion: e.ValueVersion, author: e.Author, spaceID: e.Value.SpaceID, seq: e.Seq, eventTime: e.EventTime, value: e.Value.Value}
+	case *pq.PlainValueEvent:
+		return valueEvent{id: e.PlainValueID, valueVersion: e.ValueVersion, author: e.Author, spaceID: e.Value.SpaceID, seq: e.Seq, eventTime: e.EventTime, value: e.Value.Value}
 	case *pq.AssetEvent:
 		return projectValue(*e)
 	case pq.AssetEvent:
@@ -68,9 +68,9 @@ func valueHistory(s *state.Service, value any) []valueEvent {
 		for _, v := range erru.Must(q.ListSecretVersions(ctx)) {
 			add(valueEvent{id: v.SecretID, valueVersion: v.ValueVersion, author: v.Author, spaceID: target.spaceID, seq: v.Seq, eventTime: v.EventTime})
 		}
-	case *pq.ConfigEvent:
-		for _, v := range erru.Must(q.ListConfigVersions(ctx)) {
-			add(valueEvent{id: v.ConfigID, valueVersion: v.ValueVersion, author: v.Author, spaceID: target.spaceID, seq: v.Seq, eventTime: v.EventTime, value: v.Value})
+	case *pq.PlainValueEvent:
+		for _, v := range erru.Must(q.ListPlainValueVersions(ctx)) {
+			add(valueEvent{id: v.PlainValueID, valueVersion: v.ValueVersion, author: v.Author, spaceID: target.spaceID, seq: v.Seq, eventTime: v.EventTime, value: v.Value})
 		}
 	default:
 		for _, v := range erru.Must(q.ListAssetVersions(ctx)) {
@@ -84,7 +84,7 @@ func valueHistory(s *state.Service, value any) []valueEvent {
 	return events
 }
 
-// ValueVersions returns the value versions of a secret, config, or asset as
+// ValueVersions returns the value versions of a secret, plain value, or asset as
 // of the given event, newest first. Ref is the (entity id, value version)
 // pair; SpaceID is the entity's current space.
 func ValueVersions(s *state.Service, value any) []*ValueVersion {

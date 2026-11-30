@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func TestCommitRollbackPreservesIDsAndPublishesWriterUpdate(t *testing.T) {
 		t.Fatalf("incorrect writer sequence: %+v", got)
 	}
 	m := &got.Mutations[0]
-	if m.Type() != apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT || m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_CREATE || m.EntityID() != firstID || m.Meta() == nil || m.Meta().Version != 1 || m.Meta().SpecVersion != 1 {
+	if m.Type() != apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT || m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_CREATE || m.EntityID() != firstID || m.Meta() == nil || m.Meta().Version != 1 {
 		t.Fatalf("writer mutation: %+v", m)
 	}
 	if !reflect.DeepEqual(got, *returned) {
@@ -102,7 +103,7 @@ func TestGrantEventsMatchRowsAndBootstrapReplay(t *testing.T) {
 	}
 	first := insertGrantForTest(t, s, 7, 3, 123)
 	created := check(apigen.AuthzVerb_AUTHZ_VERB_CREATE, first)
-	if created == nil || created.UserID != 7 || created.Grant.Value.Template == nil || created.Grant.Value.Template.TemplateID != 2 {
+	if created == nil || !slices.Equal(created.Users.ExactUsers.Value.Values, []uint64{7}) || created.Grant.Value.Template == nil || created.Grant.Value.Template.TemplateID != 2 {
 		t.Fatalf("grant payload lost its facts: %+v", created)
 	}
 	second := insertGrantForTest(t, s, 8, 0, 124)
@@ -143,7 +144,7 @@ func insertGrantForTest(t *testing.T, s *Service, userID uint64, author, created
 			return err
 		}
 		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: createdAt, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		value := apigen.AuthzGrant{UserID: userID, Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Template: &apigen.AuthzTemplateGrant{TemplateID: 2}}}}
+		value := apigen.AuthzGrant{Users: apigen.AuthzUserSelector{ExactUsers: apigen.Some(apigen.UserIdList{Values: []uint64{userID}})}, Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Template: &apigen.AuthzTemplateGrant{TemplateID: 2}}}}
 		return q.Apply(ctx, u, pq.AuthzGrantMutation(meta, id, value))
 	}); err != nil {
 		t.Fatal(err)

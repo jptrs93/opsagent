@@ -11,7 +11,7 @@ import (
 type row struct {
 	Time                int64    `parquet:"time,timestamp(millisecond)"`
 	DeploymentID        int32    `parquet:"deployment_id"`
-	ScheduledInstanceID int32    `parquet:"scheduled_instance_id"`
+	InstanceID          int32    `parquet:"scheduled_instance_id"`
 	Ordinal             int32    `parquet:"ordinal"`
 	DeploymentVersion   int32    `parquet:"spec_version"` // column name kept for files written before the value became the top-level deployment version
 	Run                 int32    `parquet:"run"`
@@ -104,11 +104,11 @@ var runTable = &table[apigen.MetricsSample, row]{
 
 func Key(s *apigen.MetricsSample) metrics.TargetKey {
 	return metrics.TargetKey{
-		DeploymentID:        s.DeploymentID,
-		ScheduledInstanceID: s.ScheduledInstanceID,
-		Ordinal:             s.Ordinal,
-		DeploymentVersion:   s.DeploymentVersion,
-		Run:                 s.Run,
+		DeploymentID:      s.DeploymentID,
+		InstanceID:        s.InstanceID,
+		Ordinal:           s.Ordinal,
+		DeploymentVersion: s.DeploymentVersion,
+		Run:               s.Run,
 	}
 }
 
@@ -116,7 +116,7 @@ func CompareKey(a, b metrics.TargetKey) int {
 	if c := cmp.Compare(a.DeploymentID, b.DeploymentID); c != 0 {
 		return c
 	}
-	if c := cmp.Compare(a.ScheduledInstanceID, b.ScheduledInstanceID); c != 0 {
+	if c := cmp.Compare(a.InstanceID, b.InstanceID); c != 0 {
 		return c
 	}
 	if c := cmp.Compare(a.Ordinal, b.Ordinal); c != 0 {
@@ -137,14 +137,14 @@ func compareKeyTime(a, b *apigen.MetricsSample) int {
 
 func toSample(s *metrics.Sample, nodeID int32) *apigen.MetricsSample {
 	out := &apigen.MetricsSample{
-		Time:                s.Time.UnixMilli(),
-		DeploymentID:        s.Key.DeploymentID,
-		ScheduledInstanceID: s.Key.ScheduledInstanceID,
-		Ordinal:             s.Key.Ordinal,
-		DeploymentVersion:   s.Key.DeploymentVersion,
-		Run:                 s.Key.Run,
-		NodeID:              nodeID,
-		Terminal:            s.Terminal,
+		Time:              s.Time.UnixMilli(),
+		DeploymentID:      s.Key.DeploymentID,
+		InstanceID:        s.Key.InstanceID,
+		Ordinal:           s.Key.Ordinal,
+		DeploymentVersion: s.Key.DeploymentVersion,
+		Run:               s.Key.Run,
+		NodeID:            nodeID,
+		Terminal:          s.Terminal,
 	}
 	if c := s.Cgroup.CPU; c != nil {
 		out.CpuUsageUsec = i64(c.UsageUsec)

@@ -76,18 +76,6 @@ func (h *Handler) PostV1DeploymentsUpdate(ctx apigen.Context, req *apigen.Deploy
 	if err := h.requireDeploymentHostAccess(ctx, &cfg.Deployment.Spec, proposed, cfg.Deployment.SpaceID, cfg.Deployment.ID); err != nil {
 		return nil, err
 	}
-	if move := req.Update.AssignedSpace; move != nil {
-		if move.SpaceID == internaldeploy.SpaceID {
-			return nil, deployments.SystemSpaceErr()
-		}
-		if err := h.requireAccess(ctx, vCreate, eDeployment, move.SpaceID, 0); err != nil {
-			return nil, err
-		}
-		if err := h.requireDeploymentHostAccess(ctx, &cfg.Deployment.Spec, nil, move.SpaceID, cfg.Deployment.ID); err != nil {
-			return nil, err
-		}
-	}
-
 	event, err := h.deploymentService().Update(ctx, cfg, req)
 	if err != nil {
 		return nil, err
@@ -177,10 +165,15 @@ func (h *Handler) PostV1DeploymentsRecentlyDeleted(ctx apigen.Context, req *apig
 		limit = recentlyDeletedDefaultLimit
 	}
 	configs := deployments.Deleted(h.Queries, func(cfg apigen.DeploymentRecord) bool {
+		if req.SpaceID.Present && cfg.Deployment.SpaceID != req.SpaceID.Value {
+			return false
+		}
 		return !internaldeploy.IsInternalConfig(&cfg) &&
 			h.canAccess(ctx, vView, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID)
-	}, limit)
-	return &apigen.RecentlyDeletedDeployments{Items: configs}, nil
+	}, 0)
+	total := len(configs)
+	from := min(max(int(req.Offset), 0), total)
+	return &apigen.RecentlyDeletedDeployments{Items: configs[from:min(from+limit, total)], Total: int32(total)}, nil
 }
 
 func (h *Handler) PostV1DeploymentsVersions(ctx apigen.Context, req *apigen.DeploymentVersionsRequest) (*apigen.DeploymentVersions, error) {
@@ -188,7 +181,7 @@ func (h *Handler) PostV1DeploymentsVersions(ctx apigen.Context, req *apigen.Depl
 		return nil, MissingKeyErr
 	}
 
-	cfg := h.findConfigByID(req.DeploymentID)
+	cfg := h.readableDeployment(req.DeploymentID)
 	if cfg == nil || cfg.Deployment.Spec.IsZero() {
 		return nil, deployments.NotFoundErr
 	}
@@ -257,8 +250,9 @@ func githubReleaseVersionsErr(err error) apigen.ApiErr {
 }
 
 // logQueryTargetNode authorizes a log query and resolves the node hosting the
-// requested logs: the deployment's node, or target_node_id for the node's
-// system log (deployment_id = 0). That log belongs to the opendeploy system
+// requested logs: the deployment's node, the node of the newest instance of a
+// deleted deployment, or target_node_id for the node's system log
+// (deployment_id = 0). That log belongs to the opendeploy system
 // deployment on the node, so it is gated on view_logs for that deployment in
 // the system space, the same permission that reads any other deployment's
 // logs; nodes themselves carry no log permission.
@@ -276,12 +270,19 @@ func (h *Handler) logQueryTargetNode(ctx apigen.Context, deploymentID, targetNod
 		}
 		return targetNodeID, nil
 	}
-	cfg := h.findConfigByID(deploymentID)
+	cfg := h.readableDeployment(deploymentID)
 	if cfg == nil {
 		return 0, deployments.NotFoundErr
 	}
 	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
 		return 0, err
+	}
+	if cfg.Deleted() {
+		nodes, err := h.deletedDeploymentNodes(ctx, cfg)
+		if err != nil {
+			return 0, err
+		}
+		return nodes[0], nil
 	}
 	return cfg.Deployment.PlacementNodeID(), nil
 }
@@ -346,13 +347,13 @@ func (h *Handler) PostV1DeploymentsPrepareOutput(ctx apigen.Context, req *apigen
 		}
 
 		localReq := *req
-		if localReq.SpecVersion == 0 {
-			localReq.SpecVersion = preparerOutputVersion(h.deploymentStatuses(localReq.DeploymentID))
-			if localReq.SpecVersion == 0 {
-				localReq.SpecVersion = cfg.Meta.SpecVersion
+		if localReq.Version == 0 {
+			localReq.Version = preparerOutputVersion(h.deploymentInstances(localReq.DeploymentID))
+			if localReq.Version == 0 {
+				localReq.Version = cfg.Meta.Version
 			}
 		}
-		if localReq.SpecVersion == 0 {
+		if localReq.Version == 0 {
 			yield(nil, NoPrepareOutputErr)
 			return
 		}
@@ -423,7 +424,7 @@ func streamLocalPrepareOutput(ctx apigen.Context, h *Handler, req *apigen.Prepar
 			if !drain() {
 				return
 			}
-			if !preparingVersion(h.deploymentStatuses(req.DeploymentID), req.SpecVersion) {
+			if !preparingVersion(h.deploymentInstances(req.DeploymentID), req.Version) {
 				_ = drain()
 				return
 			}
@@ -460,8 +461,6 @@ func waitForPrepareOutputFile(ctx context.Context, path string) (*os.File, error
 	}
 }
 
-// findConfigByID resolves a live deployment, hiding deleted tombstones from
-// callers that treat existence as "queryable" (history, logs, versions).
 // systemDeploymentForNode finds the live opendeploy system deployment of a
 // node, or nil when the node has none yet.
 func (h *Handler) systemDeploymentForNode(nodeID uint64) *apigen.DeploymentRecord {
@@ -477,12 +476,47 @@ func (h *Handler) systemDeploymentForNode(nodeID uint64) *apigen.DeploymentRecor
 	return nil
 }
 
+// findConfigByID resolves a live deployment and answers nil for a deleted one.
+// The write endpoints and the live views use it.
 func (h *Handler) findConfigByID(deploymentID uint64) *apigen.DeploymentRecord {
 	cfg := h.deploymentByID(deploymentID)
 	if cfg == nil || cfg.Deleted() {
 		return nil
 	}
 	return cfg
+}
+
+// readableDeployment also answers for a deleted deployment, with its last
+// logged record. Only a read endpoint may use it: a write endpoint must keep
+// findConfigByID, which answers nil for a deleted deployment.
+func (h *Handler) readableDeployment(deploymentID uint64) *apigen.DeploymentRecord {
+	if cfg := h.findConfigByID(deploymentID); cfg != nil {
+		return cfg
+	}
+	cfg, err := h.Queries.GetDeletedDeployment(context.Background(), deploymentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return erru.Must(cfg, err)
+}
+
+// deletedDeploymentNodes never returns an empty list: the log query reads
+// its first entry, the node of the newest logged instance.
+func (h *Handler) deletedDeploymentNodes(ctx context.Context, cfg *apigen.DeploymentRecord) ([]uint64, error) {
+	instances, err := h.Queries.ListLoggedInstancesForDeployment(ctx, cfg.Deployment.ID)
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]uint64, 0, 2)
+	for i := len(instances) - 1; i >= 0; i-- {
+		if node := instances[i].NodeID; node > 0 && !slices.Contains(nodes, node) {
+			nodes = append(nodes, node)
+		}
+	}
+	if node := cfg.Deployment.PlacementNodeID(); len(nodes) == 0 || node > 0 && !slices.Contains(nodes, node) {
+		nodes = append(nodes, node)
+	}
+	return nodes, nil
 }
 
 func (h *Handler) deploymentByID(deploymentID uint64) *apigen.DeploymentRecord {
@@ -493,57 +527,52 @@ func (h *Handler) deploymentByID(deploymentID uint64) *apigen.DeploymentRecord {
 	return erru.Must(event, err)
 }
 
-// deploymentStatuses returns the observed status of every live scheduled
-// instance for a deployment, newest instance first, falling back to the last
+// deploymentInstances returns every live scheduled instance of a deployment
+// that has reported a status, newest instance first, falling back to the last
 // instance an ordinal ran once it has none. A deployment mid-rollover has more
 // than one, so callers must not treat the newest as speaking for all of them: it
 // can be STOPPED or STARTING while an older instance still serves. The retained
 // entries are what keep prepare output and logs reachable after a stop.
-func (h *Handler) deploymentStatuses(deploymentID uint64) []apigen.ScheduledInstanceStatus {
-	states := make([]apigen.ScheduledInstanceState, 0, 2)
+func (h *Handler) deploymentInstances(deploymentID uint64) []apigen.InstanceState {
+	states := make([]apigen.InstanceState, 0, 2)
 	for _, state := range h.Store.FetchScheduledSnapshot(nil) {
 		if state.Instance.Deployment.DeploymentID != deploymentID {
 			continue
 		}
 		states = append(states, state)
 	}
-	slices.SortFunc(states, func(a, b apigen.ScheduledInstanceState) int {
+	slices.SortFunc(states, func(a, b apigen.InstanceState) int {
 		return cmp.Compare(b.Instance.ID, a.Instance.ID)
 	})
-	out := make([]apigen.ScheduledInstanceStatus, 0, len(states))
-	for _, state := range states {
-		if state.Status.Present {
-			out = append(out, state.Status.Value)
-		}
-	}
-	return out
+	return slices.DeleteFunc(states, func(s apigen.InstanceState) bool { return !s.Status.Present })
 }
 
-// preparerOutputVersion picks the spec version a caller asking for the
-// "latest" prepare output wants: an in-flight prepare if there is one, else the
-// newest instance that has prepared anything. Returns 0 when none has.
-func preparerOutputVersion(statuses []apigen.ScheduledInstanceStatus) uint32 {
-	for i := range statuses {
-		if p := statuses[i].Preparer; p.Present && prepare.InProgress(p.Value) {
-			return p.Value.DeploymentSpecVersion
+// preparerOutputVersion picks the deployment version a caller asking for the
+// "latest" prepare output wants: the version of an instance with an in-flight
+// prepare if there is one, else of the newest instance that has prepared
+// anything. Returns 0 when none has.
+func preparerOutputVersion(instances []apigen.InstanceState) uint32 {
+	for i := range instances {
+		if p := instances[i].Status.Value.Preparer; p.Present && prepare.InProgress(p.Value) {
+			return instances[i].Instance.Deployment.Version
 		}
 	}
-	for i := range statuses {
-		if p := statuses[i].Preparer; p.Present {
-			return p.Value.DeploymentSpecVersion
+	for i := range instances {
+		if instances[i].Status.Value.Preparer.Present {
+			return instances[i].Instance.Deployment.Version
 		}
 	}
 	return 0
 }
 
 // preparingVersion reports whether any live instance is still preparing the
-// given spec version. An output stream follows one version, not one instance,
-// so a rollover starting or finishing a different instance's prepare must not
-// terminate it.
-func preparingVersion(statuses []apigen.ScheduledInstanceStatus, version uint32) bool {
-	for i := range statuses {
-		p := statuses[i].Preparer
-		if p.Present && p.Value.DeploymentSpecVersion == version && prepare.InProgress(p.Value) {
+// given deployment version. An output stream follows one version, so a
+// rollover starting or finishing the prepare of another version's instance
+// must not terminate it.
+func preparingVersion(instances []apigen.InstanceState, version uint32) bool {
+	for i := range instances {
+		p := instances[i].Status.Value.Preparer
+		if instances[i].Instance.Deployment.Version == version && p.Present && prepare.InProgress(p.Value) {
 			return true
 		}
 	}

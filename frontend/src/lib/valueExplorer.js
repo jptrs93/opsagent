@@ -1,4 +1,4 @@
-// Pure helpers for the secrets/configs explorer: tree building, filtering,
+// Pure helpers for the secrets/plain values explorer: tree building, filtering,
 // sorting, and folder paths. Kept free of van and capi imports so they can be
 // unit tested outside a browser.
 
@@ -13,7 +13,7 @@ export const ALL_COLUMNS = [
     {key: "actions", label: "", min: 96, noSort: true, fixed: true},
 ];
 
-export const DEFAULT_TYPES = ["secret", "config"];
+export const DEFAULT_TYPES = ["secret", "plainValue"];
 export const DEFAULT_COLUMNS = ["name", "version", "created", "uses", "actions"];
 export const DEFAULT_COLUMN_WIDTHS = {name: 340, version: 90, created: 150, uses: 100, value: 220, actions: 96};
 
@@ -28,15 +28,19 @@ export function flexColumnKey(shownColumns, columns = ALL_COLUMNS) {
 
 export const itemKey = (item) => `${item.kind}:${item.id}`;
 
-// metaVersions is the newest-first version log of a secret or config view
+export const kindLabel = (kind) => kind === "plainValue" ? "plain value" : kind;
+export const kindTitle = (kind) => kind === "plainValue" ? "Plain value" : "Secret";
+export const kindSlug = (kind) => kind === "plainValue" ? "plain-value" : kind;
+
+// metaVersions is the newest-first version log of a secret or plain value view
 // model, whichever kind it is.
 export const metaVersions = (meta) => meta?.valueVersions || meta?.versions || [];
 
-// makeItems flattens secret/config view models into the one row shape the
+// makeItems flattens secret/plain value view models into the one row shape the
 // explorer renders. Latest version facts come from the newest log entry. When
 // the secrets store is locked, secrets are left out entirely rather than shown
 // unreadable.
-export function makeItems(secretMetas, userConfigs, secretsUnlocked) {
+export function makeItems(secretMetas, plainValues, secretsUnlocked) {
     const fromMeta = (kind, meta) => {
         const latest = metaVersions(meta)[0];
         if (!latest) return [];
@@ -45,16 +49,16 @@ export function makeItems(secretMetas, userConfigs, secretsUnlocked) {
             id: Number(meta.id),
             name: meta.key || "",
             spaceId: Number(meta.spaceId || 0),
-            directoryId: Number(meta.valueDirectoryId || 0),
+            directoryId: Number(meta.vaultDirectoryId || 0),
             version: Number(latest.version || 0),
             createdAt: latest.createdAt instanceof Date ? latest.createdAt : null,
-            value: kind === "config" ? String(latest.value ?? "") : "",
+            value: kind === "plainValue" ? String(latest.value ?? "") : "",
             meta,
         }];
     };
     return [
         ...(secretsUnlocked ? (secretMetas || []).flatMap((meta) => fromMeta("secret", meta)) : []),
-        ...(userConfigs || []).flatMap((meta) => fromMeta("config", meta)),
+        ...(plainValues || []).flatMap((meta) => fromMeta("plainValue", meta)),
     ];
 }
 
@@ -125,7 +129,7 @@ const compareBy = (sort, usesByKey) => {
 //     folders whose subtree has no survivors: a folder that expands to nothing
 //     is worse than a folder that is not there. Unnarrowed, empty folders stay
 //     visible with a count of 0 (you just created one; it has to be reachable).
-//   - query matches item names and config values, and folder names. A folder
+//   - query matches item names and plain values, and folder names. A folder
 //     whose own name matches is a result in its own right: it survives on that
 //     alone, even when it is empty or holds nothing else that matches, and it
 //     keeps its whole subtree. An active query force-expands whatever survives,
@@ -160,7 +164,7 @@ export function buildRows({spaces, dirs, items, hiddenSpaceIds, types = null, qu
 
     const matchesQuery = (item) => !q ||
         item.name.toLowerCase().includes(q) ||
-        (item.kind === "config" && item.value.toLowerCase().includes(q));
+        (item.kind === "plainValue" && item.value.toLowerCase().includes(q));
 
     const visited = new Set();
     // `kept` reports whether the subtree produced any row at all, which is not
@@ -267,7 +271,7 @@ export function dragSource(row) {
         };
     }
     if (row?.type === "item") {
-        // kind ("asset" | "secret" | "config") picks the move endpoint; the drop
+        // kind ("asset" | "secret" | "plainValue") picks the move endpoint; the drop
         // rules themselves treat every item the same.
         return {
             type: "item", kind: row.item.kind, key: row.key, id: Number(row.item.id), name: row.item.name,
@@ -280,11 +284,13 @@ export function dragSource(row) {
 // checkDrop decides whether a drag may land on a destination, and why not when
 // it may not.
 //
-// Cross-space drops are deliberately allowed through: the server owns that
-// answer (it currently refuses), and letting the drop happen surfaces its error
-// instead of silently doing nothing under the cursor. Everything a client can
-// know for certain — a folder swallowing itself, a name already taken, a move
-// that changes nothing — is settled here so the drag shows it live.
+// Cross-space drops are deliberately allowed through. An item dropped on
+// another space opens the move-to-another-space dialog, which asks the server
+// what the move would do. A folder cannot change space, and letting the drop
+// happen surfaces the server's refusal instead of silently doing nothing under
+// the cursor. Everything a client can know for certain — a folder swallowing
+// itself, a name already taken, a move that changes nothing — is settled here
+// so the drag shows it live.
 //
 // Returns {ok, reason, crossSpace}. reason is "" when ok, or when the drop is a
 // no-op that needs no explanation.
@@ -299,8 +305,8 @@ export function checkDrop({dirs, items, drag, destination}) {
             return {ok: false, reason: "A folder cannot be moved inside itself.", crossSpace};
         }
     }
-    // Left to the server, which knows whether cross-space moves are supported
-    // yet. Checking names across the boundary would report the wrong reason.
+    // Left to the server: the preview of a move reports a taken name with
+    // every other reason the move would be refused.
     if (crossSpace) return {ok: true, reason: "", crossSpace};
 
     if (destination.directoryId === drag.parentId) return {ok: false, reason: "", crossSpace};

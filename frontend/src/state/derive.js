@@ -3,7 +3,7 @@ import {deriveDeploymentRows} from './deploymentMerge.js';
 import {formatIpAddress} from '../lib/ipaddr.js';
 
 // deploymentsS is the one-row-per-desired-deployment UI view. Each row merges
-// the latest desired config with all non-final scheduled instances and keeps
+// the latest desired config with all non-final instances and keeps
 // newest-instance aliases for consumers that only need one runtime.
 export const deploymentsS = van.state([]);
 // usersMapS holds a Map<userId, {name, createdAt}> for resolving
@@ -18,14 +18,14 @@ export const enrollmentsS = van.state([]);
 export const agentSessionsS = van.state([]);
 export const userSessionsS = van.state([]);
 export const secretRefsS = van.state([]);
-export const userConfigRefsS = van.state([]);
+export const plainValueRefsS = van.state([]);
 export const secretsStatusS = van.state(null);
 export const backupStatusS = van.state(null);
 export const secretMetasS = van.state([]);
-export const userConfigsS = van.state([]);
-// valueDirectoriesS holds the shared secrets/configs folder tree across all
+export const plainValuesS = van.state([]);
+// vaultDirectoriesS holds the shared secrets/plain values folder tree across all
 // spaces; parentId 0 is a space's implicit root.
-export const valueDirectoriesS = van.state([]);
+export const vaultDirectoriesS = van.state([]);
 export const assetMetasS = van.state([]);
 // assetDirectoriesS holds the asset folder tree across all spaces; parentId 0
 // is a space's implicit root. Directories carry `key`, not `name`.
@@ -33,7 +33,6 @@ export const assetDirectoriesS = van.state([]);
 export const systemConfigS = van.state(null);
 export const authzTemplatesS = van.state([]);
 export const authzGrantsS = van.state([]);
-export const authzGlobalRulesS = van.state([]);
 // Network policy rows derive the latest live event per policy.
 export const networkPoliciesS = van.state([]);
 // Space domain policy rows carry the seq of their last write, the
@@ -65,15 +64,15 @@ const valueViewModel = (history, idField) => {
         id: event[idField], version: event.valueVersion, seq: event.seq, fs: event.value.fs,
         spaceId: event.value.spaceId,
         name: event.value.fs?.key || '', key: event.value.fs?.key || '',
-        valueDirectoryId: Number(event.value.fs?.directoryId || 0), directoryId: Number(event.value.fs?.directoryId || 0),
+        vaultDirectoryId: Number(event.value.fs?.directoryId || 0), directoryId: Number(event.value.fs?.directoryId || 0),
     };
 };
 export const secretViewModel = history => ({...valueViewModel(history, 'secretId'), versions: valueVersions(history)});
-export const configViewModel = history => ({...valueViewModel(history, 'configId'), valueVersions: valueVersions(history)});
+export const plainValueViewModel = history => ({...valueViewModel(history, 'plainValueId'), valueVersions: valueVersions(history)});
 export const assetViewModel = history => ({...valueViewModel(history, 'assetId'), contentVersions: valueVersions(history)});
 
 export const expandValueVersionRefs = metas => (metas || []).flatMap(meta => (meta.valueVersions || meta.versions || []).map(ref => ({
-    stableId: meta.id, name: meta.name, spaceId: meta.spaceId, directoryId: Number(meta.valueDirectoryId || 0),
+    stableId: meta.id, name: meta.name, spaceId: meta.spaceId, directoryId: Number(meta.vaultDirectoryId || 0),
     version: ref.version, value: ref.value, createdAt: ref.createdAt, author: ref.author,
 })));
 
@@ -92,7 +91,7 @@ export const nodeViewModel = (event, runSpaces) => ({
 });
 
 export const authzGrantViewModel = event => ({
-    ...event.value, id: event.authzGrantId, author: event.author, createdAt: event.createdTime,
+    ...event.value, id: event.authzGrantId, seq: event.seq, author: event.author, createdAt: event.createdTime,
 });
 
 export function deriveEnrollments(tree) {
@@ -115,7 +114,7 @@ export function deriveEnrollments(tree) {
 export function publishDerived(tree, changed) {
     const any = (...names) => names.some(name => changed.has(name));
     seqS.val = tree.seq;
-    if (any('deployments', 'scheduledInstances', 'instanceStatuses')) deploymentsS.val = deriveDeploymentRows(tree);
+    if (any('deployments', 'instances', 'instanceStatuses')) deploymentsS.val = deriveDeploymentRows(tree);
     if (any('nodes', 'nodeStatuses', 'nodeAccess')) {
         const events = [...tree.nodes.values()];
         const runSpaces = runSpacesByNode(tree);
@@ -133,17 +132,16 @@ export function publishDerived(tree, changed) {
     if (any('agentSessions')) agentSessionsS.val = newestFirst(tree.agentSessions);
     if (any('userSessions')) userSessionsS.val = newestFirst(tree.userSessions);
     if (any('secrets')) {secretMetasS.val = sortByName([...tree.secrets.values()].map(secretViewModel)); secretRefsS.val = expandValueVersionRefs(secretMetasS.val);}
-    if (any('configs')) {userConfigsS.val = sortByName([...tree.configs.values()].map(configViewModel)); userConfigRefsS.val = expandValueVersionRefs(userConfigsS.val);}
+    if (any('plainValues')) {plainValuesS.val = sortByName([...tree.plainValues.values()].map(plainValueViewModel)); plainValueRefsS.val = expandValueVersionRefs(plainValuesS.val);}
     if (any('assets')) assetMetasS.val = sortAssets([...tree.assets.values()].map(assetViewModel));
     if (any('spaces')) spacesS.val = [...tree.spaces.values()].sort((a, b) => a.id - b.id);
-    if (any('valueDirectories')) valueDirectoriesS.val = sortByName([...tree.valueDirectories.values()]);
+    if (any('vaultDirectories')) vaultDirectoriesS.val = sortByName([...tree.vaultDirectories.values()]);
     if (any('assetDirectories')) assetDirectoriesS.val = sortAssets([...tree.assetDirectories.values()]);
     if (any('networkPolicies')) networkPoliciesS.val = [...tree.networkPolicies.values()].map(e => ({...e.value, id: e.networkPolicyId, seq: e.seq})).sort((a, b) => a.id - b.id);
     if (any('nodeAccessPolicies')) nodeAccessPoliciesS.val = [...tree.nodeAccessPolicies.values()].map(e => ({...e.value, id: e.nodeAccessPolicyId, seq: e.seq})).sort((a, b) => a.id - b.id);
     if (any('spaceDomainPolicies')) spaceDomainPoliciesS.val = [...tree.spaceDomainPolicies.values()].map(e => ({...e.value, id: e.spaceDomainPolicyId, seq: e.seq})).sort((a, b) => a.id - b.id);
     if (any('authzGrants')) authzGrantsS.val = [...tree.authzGrants.values()].map(authzGrantViewModel).sort((a, b) => a.id - b.id);
     if (any('authzGrantTemplates')) authzTemplatesS.val = [...tree.authzGrantTemplates.values()].sort((a, b) => a.id - b.id);
-    if (any('authzGlobalRules')) authzGlobalRulesS.val = [...tree.authzGlobalRules.values()].sort((a, b) => a.id - b.id);
     if (any('ingressDiagnostics')) ingressDiagnosticsS.val = tree.ingressDiagnostics?.items || [];
     for (const [field, state] of [['secretsStatus', secretsStatusS], ['backupStatus', backupStatusS], ['systemConfig', systemConfigS]]) {
         if (any(field)) state.val = tree[field] || null;

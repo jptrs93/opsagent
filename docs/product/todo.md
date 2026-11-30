@@ -5,9 +5,9 @@
 - Consider splitting Git discovery and exact source validation into dedicated API contracts; the current implementation keeps the existing flag-based endpoint for compatibility.
 - Improve validation on resource create and update operations so the system strictly controls data validity at all times.
 - Add a log housekeeper that compresses and backs up workload logs. Show total log space used.
-- Define the behavior for auto-upgrading deployments that depend on changed assets, configs, or secrets.
-- Decide whether deployment writes should require view access on referenced secrets (a pin by guessed id in an invisible space still works within the own-or-global bound now enforced for secrets, configs, and assets).
-- Add "used by" information for spaces, showing how many deployments each space contains and which deployments they are (assets, configs, and secrets already have usage overlays).
+- Define the behavior for auto-upgrading deployments that depend on changed assets, plain values, or secrets.
+- Decide whether deployment writes should require view access on referenced secrets (a pin by guessed id in an invisible space still works within the own-or-global bound now enforced for secrets, plain values, and assets).
+- Add "used by" information for spaces, showing how many deployments each space contains and which deployments they are (assets, plain values, and secrets already have usage overlays).
 - Expand the machines page to show more machine details, including network interfaces, IP addresses, CPU cores, architecture, RAM, and disk space.
 - Continue the built-in networking layer. Machine-local virtual networking, cluster-wide fixed-tunnel routing (workers and the primary), node-local DNS, node-local ingress, and the network policy boundary with anti-spoofing exist; remaining work includes cross-node DNS, multi-node ingress, and service load balancing. Design in [future-work/networking.md](../future-work/networking.md).
 - Honour `readinessSignal` for every upgrade strategy and for first starts: make the inbound address reachable only after readiness and withdraw it on task exit, so connections to an unready, crashed, or backing-off instance fail fast with an ICMPv6 error. Design in [future-work/networking.md](../future-work/networking.md), Endpoint selection and health.
@@ -27,5 +27,5 @@
 - Log and metrics archive (`docs/engineering/chunk-archive.md`): read logs and metrics from the bucket; drop a local file once the bucket holds it, with a shorter local retention; delete bucket objects whose record is gone; records for the system log; multipart upload; keep the prefix a chunk was archived under on its record, so the archive path can change.
 - Node metrics: chart the `extra_filesystems` entries (the rollup needs a field that carries a label), and fill that map from the host-mount paths of deployments as well as the OpenDeploy roots (`docs/engineering/metrics.md`).
 - Event stream: a retention floor for observed status history (nothing prunes today; clients below the floor would get the compacted form); delta encoding of large deployment specs as a per-connection encoder in the handler; `User` as a document with typed passkeys instead of the opaque blob.
-- Materialised tables: decide whether `deployment_versions` keeps a per-version `scheduling` snapshot or only the def, and whether `scheduled_instances.space_id` and `deployment_spec_version` stay denormalised for the scheduler's hot reads or join `deployment_versions`.
+- Materialised tables: decide whether `deployment_versions` keeps a per-version `scheduling` snapshot or only the def.
 - Value references: a floating reference (version zero) if a use case appears, and moving the worker asset cache to content addressing by sha.

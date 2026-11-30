@@ -9,10 +9,13 @@ import {
   expectDeploymentOutput,
   expectHTTPText,
   expectNetworkPolicyCount,
+  expectNetworkPolicyResolved,
   moveDeploymentToSpace,
   readDeploymentOutputMatch,
   httpsRouteBlock,
   setDeploymentHttpsRoutes,
+  startDeployment,
+  stopDeployment,
   updateNixDockerDeployment,
   writeNetworkPolicyState,
   UPGRADE_ROLLOVER,
@@ -33,8 +36,8 @@ import {REMOTE_PEER_HOST_PORT, REMOTE_PEER_NAME} from './network-policy-cross-no
 
 // How the boundary interacts with the rest of the system: traffic that is not
 // workload-to-workload (external DNAT, terminated ingress), a rollover under
-// an active rule, a peer that moves space, and the flow-scoped meaning of a
-// revoke.
+// an active rule, a peer that is moved to another space, and the flow-scoped
+// meaning of a revoke.
 
 const SOURCE_SPACE = 'e2e-netpol-src';
 const INGRESS_HOST = 'netpol.ingress.opendeploy.test';
@@ -123,8 +126,8 @@ export const networkPolicyInteractionCases = [
   },
   {
     id: 'network-policy-follows-space-move',
-    title: 'verify a deployment-anchored rule follows a space move',
-    description: 'A rule anchored to the source deployment keeps allowing it after it moves to another space, because a deployment peer stores the id alone and its space resolves at render time. A space-anchored rule would stop applying instead.',
+    title: 'verify a deployment-anchored rule is rewritten by a space move',
+    description: 'A move to another space deletes the deployment and creates a clone under a new id. A rule anchored to the source deployment is rewritten to the clone in the same write, so it allows the clone once it is started. A space-anchored rule would stop applying instead.',
     requires: ['network-policy-revoked'],
     async run(ctx) {
       const policyId = await createNetworkPolicy(ctx.page, {
@@ -137,12 +140,20 @@ export const networkPolicyInteractionCases = [
       await expectProbeAllowed(ctx.page, {deployment: PROBE_B, label: 'p8080'});
 
       ctx.netpolSourceSpaceId = await createSpaceViaUI(ctx.page, SOURCE_SPACE);
-      await moveDeploymentToSpace(ctx.page, {name: PROBE_B, machine: WORKER, space: SOURCE_SPACE});
+      // Only a stopped deployment moves, and the clone starts stopped.
+      await stopDeployment(ctx.page, {name: PROBE_B, machine: WORKER});
+      const moved = await moveDeploymentToSpace(ctx.page, {
+        name: PROBE_B, machine: WORKER, space: SOURCE_SPACE, referrers: [], referrerPolicies: [policyId],
+      });
+      expect(moved.spaceId).toBe(ctx.netpolSourceSpaceId);
+      // The rule keeps its id and names the clone: a peer left on the deleted
+      // deployment would show as dangling.
+      await expectNetworkPolicyResolved(ctx.page, policyId, {text: [PROBE_B]});
+      await startDeployment(ctx.page, {name: PROBE_B, machine: WORKER});
 
-      // The move replaces the placement — new space, new addresses, new DNS
-      // name — so this asserts fresh successes after the replacement rather
-      // than uninterrupted ones: the rule following the move is the claim, not
-      // zero downtime across a security-domain migration.
+      // The clone is a new deployment (new id, new space, new addresses, new
+      // DNS name) with output of its own, so these are successes of the clone
+      // under the rewritten rule.
       await expectProbeAllowed(ctx.page, {deployment: PROBE_B, label: 'p8080'});
       // Nothing else was opened: the global-space probe is still denied.
       await expectProbeDenied(ctx.page, {deployment: PROBE, label: 'p8080'});

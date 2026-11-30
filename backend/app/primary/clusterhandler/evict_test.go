@@ -39,7 +39,7 @@ func TestEvictedNodeIsForbiddenAndItsSessionEnds(t *testing.T) {
 	node := acceptTestSecondary(t, store, "secondary-id")
 	handler := New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil, nil)
 	peerCtx := context.WithValue(context.Background(), machineCtxKey{}, node.Identifier)
-	if _, err := handler.requireScheduledInstancePredicate(peerCtx); err != nil {
+	if _, err := handler.requireInstancePredicate(peerCtx); err != nil {
 		t.Fatalf("member predicate: %v", err)
 	}
 
@@ -48,7 +48,7 @@ func TestEvictedNodeIsForbiddenAndItsSessionEnds(t *testing.T) {
 	go handler.RunEvictionWatch(watchCtx)
 	sessCtx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	sess := newSession(sessCtx, cancel, node.ID, node.Identifier, scheduledInstancePredicateForNode(node.ID), store, &sessionNetMapProvider{})
+	sess := newSession(sessCtx, cancel, node.ID, node.Identifier, instancePredicateForNode(node.ID), store, &sessionNetMapProvider{})
 	handler.registerSession(node.ID, node.Identifier, sess)
 	time.Sleep(50 * time.Millisecond)
 
@@ -63,7 +63,7 @@ func TestEvictedNodeIsForbiddenAndItsSessionEnds(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("evicted node's session never received the evicted frame")
 	}
-	if _, err := handler.requireScheduledInstancePredicate(peerCtx); !errors.Is(err, clusterForbiddenErr) {
+	if _, err := handler.requireInstancePredicate(peerCtx); !errors.Is(err, clusterForbiddenErr) {
 		t.Fatalf("evicted predicate: got %v, want clusterForbiddenErr", err)
 	}
 	if !nodes.IsEvictedIdentifier(store.Queries(), node.Identifier) {

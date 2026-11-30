@@ -22,12 +22,12 @@ export const ENTITY_GLOSS = {
     space: "spaces themselves: creating, renaming and deleting a space",
     deployment: "deployments",
     secret: "secrets; reading a value needs reveal",
-    config: "configs",
+    plain_value: "plain values",
     asset: "assets",
     node: "nodes",
     cluster: "cluster settings, backup and export",
     user: "the user roster: adding users and issuing their sign-in links",
-    access: "roles, grants, global rules and node access policies",
+    access: "roles, grants and node access policies",
     domain_policy: "space domain policies: which spaces may publish which ingress hostnames",
 };
 
@@ -52,10 +52,10 @@ export const PAIR_GLOSS = {
     "secret:delete": "delete a secret",
     "secret:view": "see that a secret exists, not its value",
     "secret:reveal": "read a secret's value in plain text",
-    "config:create": "make new configs",
-    "config:update": "set a config's value, rename or move it",
-    "config:delete": "delete a config",
-    "config:view": "see a config and its value",
+    "plain_value:create": "make new plain values",
+    "plain_value:update": "change a plain value, rename or move it",
+    "plain_value:delete": "delete a plain value",
+    "plain_value:view": "see a plain value and what it holds",
     "asset:create": "upload assets and make directories",
     "asset:update": "rename or move assets and directories",
     "asset:delete": "delete assets and directories",
@@ -68,10 +68,10 @@ export const PAIR_GLOSS = {
     "cluster:view": "read cluster settings and the exported config",
     "user:create": "add users and issue their enrol and recovery links; both also need create on access",
     "user:view": "see the user roster",
-    "access:create": "make roles, grants, global rules and node access policies",
+    "access:create": "make roles, grants and node access policies",
     "access:update": "edit roles and node access policies",
-    "access:delete": "delete roles, grants, global rules and node access policies",
-    "access:view": "list roles, grants, global rules and node access policies",
+    "access:delete": "delete roles, grants and node access policies",
+    "access:view": "list roles, grants and node access policies",
     "domain_policy:create": "make space domain policies",
     "domain_policy:update": "edit, enable and disable space domain policies",
     "domain_policy:delete": "delete space domain policies",
@@ -184,7 +184,7 @@ export const APPLICABLE = {
     space: ["create", "update", "delete", "view"],
     deployment: ["create", "update", "delete", "view", "view_logs", "use_host_mounts", "use_host_network", "use_privileged_ports"],
     secret: ["create", "update", "delete", "view", "reveal"],
-    config: ["create", "update", "delete", "view"],
+    plain_value: ["create", "update", "delete", "view"],
     asset: ["create", "update", "delete", "view"],
     node: ["create", "update", "delete", "view"],
     cluster: ["update", "view"],
@@ -201,7 +201,7 @@ export const APPLICABLE = {
 // Updating a deployment re-checks the host permissions its saved spec uses,
 // and the system deployments use host networking and host mounts, so those
 // two apply there as well; they claim no host port, so use_privileged_ports
-// does not. Secrets, configs and assets never live in space 0
+// does not. Secrets, plain values and assets never live in space 0
 // (the API folds it into the default space) and _system itself cannot be
 // renamed or deleted.
 export const SYSTEM_APPLICABLE = {
@@ -219,7 +219,7 @@ export const SPACE_APPLICABLE = {
     space: ["update", "delete", "view"],
     deployment: APPLICABLE.deployment,
     secret: APPLICABLE.secret,
-    config: APPLICABLE.config,
+    plain_value: APPLICABLE.plain_value,
     asset: APPLICABLE.asset,
 };
 
@@ -231,7 +231,7 @@ export const VERB_SHORT = {
     use_privileged_ports: "low ports",
 };
 export const ENTITY_SHORT = {
-    space: "space", deployment: "deploy", secret: "secret", config: "config", asset: "asset",
+    space: "space", deployment: "deploy", secret: "secret", plain_value: "plain value", asset: "asset",
     node: "node", cluster: "cluster", user: "user", access: "access", domain_policy: "domains",
 };
 
@@ -288,10 +288,10 @@ const refsScope = (refs) => {
 };
 
 // SYSTEM_DESCRIPTION heads the System tab.
-export const SYSTEM_DESCRIPTION = "System is a built-in space that owns special resources, such as users, nodes and access grants, which are cluster-wide and not part of standard spaces. The deployments powering the cluster itself also live in this space. No one can create user-defined workload resources, such as deployments or configs, in this space.";
+export const SYSTEM_DESCRIPTION = "System is a built-in space that owns special resources, such as users, nodes and access grants, which are cluster-wide and not part of standard spaces. The deployments powering the cluster itself also live in this space. No one can create user-defined workload resources, such as deployments or plain values, in this space.";
 
 // explainMatrix(rules, opts) folds one or more rules (a role's, a grant's
-// bound ones, or a single global rule) into one verb × entity grid per space,
+// bound ones, or the single rule of a grant) into one verb × entity grid per space,
 // each grid two blocks: the user in person and their agent sessions. Spaces
 // whose grids are identical share a tab ("Any space" when that is every real
 // space); System gets its own tab when any cluster-level cell is covered,

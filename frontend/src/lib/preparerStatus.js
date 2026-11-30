@@ -1,11 +1,11 @@
 // Preparer status values and the shared phrasing for them.
 //
 // The model generator emits typedefs and wire codecs but no enum constants, so
-// these mirror the enums in api-contract/model/scheduled_instances.proto by hand and must
+// these mirror the enums in api-contract/model/instances.proto by hand and must
 // be kept in step with it.
 //
 // Preparation runs in two stages: resolving runtime inputs (assets, secrets,
-// configs), then producing the image. PreparerStatus carries only those two —
+// plain values), then producing the image. PreparerStatus carries only those two —
 // the rollup that the backend gates runner start on is derived from the pair by
 // rollupOf() below, mirroring apigen.PreparerStatus.Rollup(). Keep the two in
 // step.

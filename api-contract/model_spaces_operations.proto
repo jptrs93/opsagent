@@ -20,3 +20,40 @@ message SpaceSetRequest {
 message SpaceDeleteRequest {
   uint64 id = 1 [(cp.js_type) = "number"];
 }
+
+// EntityRef names one entity by its type and id.
+message EntityRef {
+  CoreEntityType entity_type = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  uint64 entity_id = 2 [(cp.js_type) = "number"];
+}
+
+// MovePreviewRequest asks what a move to another space would do. entity_type
+// is a deployment, a secret, a plain value or an asset.
+message MovePreviewRequest {
+  CoreEntityType entity_type = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  uint64 entity_id = 2 [(cp.js_type) = "number"];
+  uint64 space_id = 3 [(cp.js_type) = "number"];               // the destination space
+  optional uint64 directory_id = 4 [(cp.js_type) = "number"];  // a value or an asset: the destination directory; absent = the root
+}
+
+// MoveRefusal is one reason the move would be refused now. code is the stable
+// code of the error the move endpoint answers with. entities are the entities
+// the refusal concerns, and is empty when it concerns the move as a whole.
+message MoveRefusal {
+  string code = 1;
+  string message = 2;
+  repeated EntityRef entities = 3;
+}
+
+// MovePreview is what a move would do and what stops it. The two referrer
+// lists are the lists the move request takes, with the current seq of each
+// referrer. grant_ids are the grants that name the old object and that the
+// caller may view; hidden_grants counts the ones it may not. No grant is
+// carried to the clone.
+message MovePreview {
+  repeated DeploymentExpectedSeq referencing_deployments = 1;
+  repeated NetworkPolicyExpectedSeq referencing_network_policies = 2;
+  repeated MoveRefusal refusals = 3;
+  repeated uint64 grant_ids = 4 [(cp.js_type) = "number"];
+  uint32 hidden_grants = 5;
+}

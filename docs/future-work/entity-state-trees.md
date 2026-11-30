@@ -7,7 +7,9 @@ browser stream, and its root is the state root of the stream.
 
 ## Status
 
-Nothing in this note is built. It records a discussion held on 2026-11-28.
+Nothing in this note is built. It records a discussion held on 2026-11-28,
+with the form of the definition and the deployment branch from 2026-11-29
+and the grant model from 2026-11-30.
 
 | Topic | Section | Standing |
 |---|---|---|
@@ -17,11 +19,20 @@ Nothing in this note is built. It records a discussion held on 2026-11-28.
 | The shape is designed from scratch and is not tied to what the browser stream sends today | [Shape](#shape) | Direction from the user |
 | The first shape is a direct translation of the entities, grouped by space | [Shape](#shape) | Direction from the user. The translation here is proposed |
 | The trees carry none of the derived counts and flags of `EntityMeta` | [Entity meta](#entity-meta) | Suspected by the user. Supported here |
-| The author and the write of an entity are special data that belong to the entity and are under its hash | [The write facts of an entity](#the-write-facts-of-an-entity) | Preferred by the user, who holds a special field and a wrapper to be interchangeable. The data model files use a wrapper type for each entity, as the user asked |
-| The author's signature is over the entity without the write facts | [What the leader's signature covers](#what-the-leaders-signature-covers) | Agreed |
+| A definition states the structure: the nesting and where a leaf is. How a path is resolved, what is hashed and what is sent are not part of it | [How a tree is written](#how-a-tree-is-written) | The `leaf` keyword was asked for by the user. On 2026-11-30 the user removed a `tree` keyword, asked for lists and no maps, and asked that `[key]` gain no meaning in a tree |
+| Every entity belongs to one space for life. A space move deletes the object and clones it into the new space from version 1 | [An entity belongs to one space for life](#an-entity-belongs-to-one-space-for-life) | Agreed 2026-11-30. The clone does not record its origin in state. The plan is in [space-move-as-clone.md](space-move-as-clone.md) |
+| The author and the write of an entity are special data that belong to the entity and are under its hash | [The write facts of an entity](#the-write-facts-of-an-entity) | Preferred by the user. On 2026-11-30 the user chose a wrapper type for every entity, written in the data model files |
+| The author's signature is over the version, the author's time and the canonical encoding of the entity. The leader's facts are outside it | [What the author signs](event-log-storage.md#what-the-author-signs) | Agreed. The leader's facts on 2026-11-28, the version, the author's time and the canonical encoding on 2026-11-30 |
+| The author states the time of a write. It is in `authorship`, and `acceptance.time - authorship.time` is the lag of the write | [The write facts of an entity](#the-write-facts-of-an-entity) | Agreed 2026-11-30 |
+| `EntityMeta` is retired, and the implementation follows the data model | [Entity meta](#entity-meta) | Stated by the user 2026-11-30. Not built |
+| `spec_version` is removed | [The spec version](#the-spec-version) | Decided by the user 2026-11-30. Built on the same day |
+| The assignment leaf of the node projection tree carries the write metadata of the entities it embeds, as sibling fields | [The pair and the node projection tree](#the-pair-and-the-node-projection-tree) | Raised by the user 2026-11-30. A field for each embedded entity is proposed. Not built |
 | A deployment version is retained while it is current or a retained instance pins it | [Retained versions and history](#retained-versions-and-history) | Agreed. It is the rule in force today |
-| Retained versions and the full history as two branches | [Retained versions and history](#retained-versions-and-history) | Raised by the user, who is open to it being redundant. Recommended here |
-| History is not sent with the tree. It is held behind a handle and read on request, and its store may be compressed and columnar | [History behind a handle](#history-behind-a-handle) | Direction from the user. The details are proposed |
+| A deployment is an element with its id, a `live_versions` leaf of version numbers, and a leaf for each version | [Retained versions and history](#retained-versions-and-history) | Shape given by the user on 2026-11-30. It replaces the two leaves `live` and `history` of 2026-11-29 |
+| The version of an entity is in its write metadata, counts its writes, and takes the place of `replaces` | [The write facts of an entity](#the-write-facts-of-an-entity) | Agreed 2026-11-30. A delete as the next version is proposed |
+| A user does not take the versions of a deployment that are not live. The store of old versions may be compressed and columnar | [Old versions](#old-versions) | Direction from the user for the store. The rest is proposed and follows the shape of 2026-11-30 |
+| A grant is an entity under `cluster` that selects its users. There are no global rules and no branch for each user in the core tree. A user's scope takes the grants that select it | [Grants select users](#grants-select-users) | Agreed 2026-11-30. The grant entity is built; the tree is not |
+| Groups are deferred. Users are not placed under groups | [Grants select users](#grants-select-users) | Agreed 2026-11-30 |
 | The scope of a user is what its grants allow. A narrower scope by interest comes later | [Scope](#scope) | Proposed; not confirmed |
 | Where the direct translation is not enough | [Pressure on the direct translation](#pressure-on-the-direct-translation) | Open. Each point lists candidates and no choice |
 
@@ -42,7 +53,8 @@ structure (`webuihandler/visibility.go`).
 | `entityVisible` decides each mutation. Each connection keeps a map from deployment to space and from instance to deployment | The path of a leaf holds its space. The delta of a user is the dirty set of the commit within its scope |
 | `needsReset` finds a commit that changes what the viewer may see, and the stream sends a fresh snapshot | The scope of the user changed, and a snapshot follows |
 | A delete is forwarded only if the connection sent the entity. Each connection keeps the set it sent | A removed path within the scope |
-| Sessions and a user's own grants reach only their owner | A branch for each user |
+| Sessions reach only their owner | A branch for each user in the session tree |
+| A grant reaches the users it selects and a viewer with View on Access | The scope of a user holds the path of each grant that selects it |
 | The `node_access` sidecar is derived for each viewer | Open. See [Visibility through a relation](#visibility-through-a-relation) |
 | `browserEntity` clears the fields a browser may not read | Open. See [Entities with parts of different visibility](#entities-with-parts-of-different-visibility) |
 
@@ -109,9 +121,9 @@ of the core module.
 
 | Rule | Statement |
 |---|---|
-| A leaf is an entity | A leaf is one entity, or one version of a versioned entity, as the core module defines it. It is held in a wrapper with the facts of its write (see [The write facts of an entity](#the-write-facts-of-an-entity)). Nothing is added to the entity |
-| An entity is under its owner | The space or the user it names. An entity that names neither is under `cluster` |
-| A path is a function of the leaf | The fold reads the entity alone to place it. A status is the exception: it is under the space of its instance |
+| A leaf is an entity | A leaf is one entity, or one version of a versioned entity, as the core module defines it, in a wrapper with the facts of its write (see [The write facts of an entity](#the-write-facts-of-an-entity)). Nothing is added to the entity |
+| An entity is under its owner | The space it names. An entity that names none is under `cluster`. A grant selects users and is under `cluster` (see [Grants select users](#grants-select-users)). A user is an element of `users`. An instance is under its deployment, and its status likewise in the reported tree: the user stated on 2026-11-30 that a grant works at the level of a deployment and that an instance is never granted apart from it |
+| A path is a function of the leaf | The fold reads the entity alone to place it, from fields that do not change (see [An entity belongs to one space for life](#an-entity-belongs-to-one-space-for-life)). A status is placed as its instance is |
 | Nothing is derived | A state tree holds no value that the fold computes from other entities |
 
 ```
@@ -123,26 +135,27 @@ CoreStateTree
     space_domain_policies[policy]
     node_access_policies[policy]
     grant_templates[template]
-    global_rules[rule]
+    grants[grant]
     nix_store_resets[reset]
     keyslots[keyslot]
   spaces[space]
     space
-    deployments[deployment][version]         the retained versions
-    instances[instance]
+    deployments[deployment]
+      id
+      live_versions                          the numbers of the retained versions
+      versions[version]
+      instances[instance]
     secrets[secret][version]
-    configs[config][version]
-    value_directories[directory]
+    plain_values[plain_value][version]
+    vault_directories[directory]
     assets[asset][version]
     asset_directories[directory]
-    deployment_history[deployment][version]  every version
   users[user]
-    user
-    grants[grant]
 
 ReportedStateTree
   spaces[space]
-    instance_statuses[instance]
+    deployments[deployment]
+      instance_statuses[instance]
   node_statuses[node]
   log_chunks[chunk]
   deployment_metrics_chunks[chunk]
@@ -155,25 +168,171 @@ SessionStateTree
   unowned[session]
 ```
 
-The hash and path conventions are those of the node projection tree: a hash
-that covers content alone, keyed arrays in key order, and paths as lists of
-integers.
+The node projection tree has built conventions for hashes and paths: a hash
+that covers content alone, lists in the order of the id of their elements,
+and paths as lists of integers. Whether the state trees take them as they are
+is not settled (see [How a tree is written](#how-a-tree-is-written)).
 
-### A version is under the space it names
+### How a tree is written
 
-A deployment can move to another space. Each version names one space, and it
-is placed under that space.
+The files first listed every level as a type: a `...Branch` or a `...Leaf`
+with a `hash` field, the key of an element beside it, and a wrapper type for
+each entity. That was a picture of the generic structure drawn by hand. The
+code in `lib/projection` has one node type for every level, and a path already
+skips the wrapper levels. The key of a leaf was also stated twice, beside the
+entity and inside it, with no law that tied the two.
 
-- A move adds a version under the new space. The versions under the old space
-  stay where they are.
-- A version that an instance still pins after a move is retained under the
-  old space, beside that instance, whose space does not change.
-- A user reads the versions that were written in a space it may see.
+A definition now states the structure and nothing more.
 
-This differs from the stream today, where the newest version decides for all
-of them: a deployment moved into a viewer's space ships its whole history and
-one moved out ships none. The same holds for the versions of a secret, a
-config and an asset. This change of rule is not confirmed.
+| Stated | How |
+|---|---|
+| The nesting | A record type is a level. A list is a level of elements |
+| Where a leaf is | `leaf T` on the field. The value is held whole from there down |
+| The write facts | Each entity is in a wrapper type, `{ metadata, entity }` |
+
+```text
+type DeploymentWrapper {
+    metadata@1: WriteMetadata
+    deployment@2: core.Deployment
+}
+
+type CoreStateTree mat {
+    cluster@1: type Cluster {
+        system_config@1: leaf SystemConfigWrapper
+        nodes@2: []leaf NodeWrapper
+        ...
+    }
+    spaces@2: []type SpaceState {
+        space@1: leaf SpaceWrapper
+        deployments@2: []type DeploymentState {
+            id@1: leaf core.Deployment.id
+            live_versions@2: leaf []u32
+            versions@3: []leaf DeploymentWrapper
+            instances@4: []leaf InstanceWrapper
+        }
+        secrets@3: []type SecretState {
+            id@1: leaf core.Secret.id
+            versions@2: []leaf SecretWrapper
+        }
+        ...
+    }
+    users@3: []leaf UserWrapper
+}
+```
+
+The user's directions of 2026-11-30:
+
+- There is no keyword for a tree. The top type is a `mat`. A `tree` modifier
+  was built and removed the same day. What such keywords are for, beyond
+  `root` deciding what the view mode shows, is not settled.
+- The trees use lists and no maps. A map is mostly a way to look an element
+  up, and the list is the thing to reason about. The language allows a map in
+  a tree. These files do not use one.
+- The files hold no laws.
+- `[key]` has no meaning of its own in a tree. Its meaning is the identifier
+  of an entity instance, the one a mutation names as its `entity_id`. No
+  field of a tree level is marked as a key.
+- The definition is the structure. How the dirty paths of a write are
+  resolved is open, and so is what is hashed and what is sent.
+- Every entity is in a wrapper type.
+
+What the language checks is one rule: a leaf holds no leaf. An earlier form
+of 2026-11-30 checked more: that every field beside a leaf is a leaf or a
+level, and that the element of a list states one `[key]` field. Those checks
+were removed.
+
+How an element of a list is identified is stated in the header of the file
+and not in the language:
+
+| Element | Identified by |
+|---|---|
+| A wrapped entity | The id of the entity |
+| A version of a deployment, secret, plain value or asset | `metadata.authorship.version` |
+| `DeploymentState`, `SecretState`, `PlainValueState`, `AssetState` | Its `id` leaf |
+| `SpaceState` | The id of the entity in its `space` leaf |
+
+Chosen while writing and not confirmed:
+
+- `SpaceState` has no id field of its own, since the leaf
+  beside it holds the id. `ReportedSpace` and `UserSessions` have one, since
+  they hold no such leaf.
+- `SecretState`, `PlainValueState` and `AssetState` follow the shape of
+  `DeploymentState` without `live_versions`, since every version of a live
+  value is retained.
+- The node projection tree is written the same way, with the id of an element
+  as a plain first field or a leaf. Its paths are built and are stated in the
+  header of its file.
+
+### An entity belongs to one space for life
+
+Agreed on 2026-11-30: every entity belongs to one space for its whole
+lifetime. The plan to build it, with the volume of a deployment and the
+conversion of existing history, is in
+[space-move-as-clone.md](space-move-as-clone.md).
+
+| Point | Statement |
+|---|---|
+| A move stays an operation | A user moves an object to another space as easily as today |
+| What a move does | It deletes the object and creates a clone with the same value in the new space, with a new id |
+| The clone | It starts from version 1 |
+| References | Every reference to the old object is changed to the clone |
+| Atomic | The delete, the create and the reference changes are validated and written as one transaction |
+| The cost | A move restarts containers in some cases |
+| The origin | The state of the clone does not name the old object. The mutation in the log that creates it does |
+
+The reason is that permissions and history are unclear when an object changes
+space. With a fixed space:
+
+- The path of an entity is a function of fields that never change.
+- The versions of an object are all under one space. A deployment is not an
+  exception.
+- The old object stays under the old space as a deleted object, with its
+  versions. Its history is not carried to the clone.
+
+Before this, each version of a value was placed under the space that version
+named, and a deployment was under the space of its current version. Those
+rules are replaced.
+
+The core module still allows the space of a deployment, a value and an asset
+to change. It is not changed yet.
+
+### Grants select users
+
+Agreed on 2026-11-30. The grant entity and its API are built (see
+[auth.md](../engineering/auth.md)). The tree is not.
+
+| Point | Statement |
+|---|---|
+| A grant is an entity of its own | It applies a rule or a template to a user selector: `exact_users`, or `all_users_excluding`. It has the shape of a policy: an optional `name`, `disabled`, and `builtin` |
+| No global rules | A rule for everyone is a grant for all users |
+| Where it sits | One list, `cluster.grants`. `users` is a list of user leaves with nothing under a user |
+| What a user sees | The grants that select it. Its scope holds the path of each. A viewer with View on Access takes the whole list |
+| Groups | Deferred. A group would be an entity in a `groups` list beside `grants`, holding the ids of its members, and a selector would gain a field that names groups |
+
+A grant is not copied under each user it selects. A grant for all users would
+be one copy for each user, and one edit would dirty every copy.
+
+Users are not placed under groups with a copy in each group, as the node
+projection tree places peers under spaces. The user raised it on 2026-11-30
+and it was not taken, for these reasons:
+
+- The visibility of users is not by group. Every user may view every user by
+  default, so a scope takes `users` as one path.
+- A state tree holds each entity once and nothing derived. Copies would need
+  a rule that keeps them equal.
+- A user entity changes at each login, which would dirty one path for each
+  group of the user.
+- Users number in the hundreds or thousands.
+
+If visibility of users became strictly by team and teams became large, the
+grouping would be a derived tree beside the state tree, as the node
+projection tree is beside the core state.
+
+Two effects of the selector on what a user sees:
+
+- A former global rule needed View on Access to be seen. As a grant for all
+  users it selects every user, and every user sees it.
+- A grant that lists several users shows each of them the ids of the others.
 
 ## Entity meta
 
@@ -184,12 +343,51 @@ fact.
 |---|---|---|---|
 | `updated_time`, `updated_seq`, `updated_actor` | The write that produced the entity | Shown in lists and pages. `updated_seq` is the token a write names as `expected_seq` | See [The write facts of an entity](#the-write-facts-of-an-entity) |
 | `created_time` | The first write | Shown | For a versioned entity, the write facts of version 1. For the others it is read from history, or kept as a second write fact. Not decided |
-| `version` | A count | Counts the writes of a deployment | The key of the version leaf |
-| `spec_version` | A count | Counts the spec changes of a deployment. The preparer status names it | A count over every version, which a holder of the retained versions cannot compute. Candidates: the hash of the spec, or a field of the entity |
-| `value_version` | A count | Counts the value changes of a secret, config or asset apart from renames | As `spec_version`. An asset already holds its `sha256` |
+| `version` | A count | Counts the writes of a deployment | `metadata.authorship.version` of every entity (see [The write facts of an entity](#the-write-facts-of-an-entity)) |
+| `spec_version` | A count | Counted the spec changes of a deployment. The preparer status named it | Removed (see [The spec version](#the-spec-version)) |
+| `value_version` | A count | Counts the value changes of a secret, plain value or asset apart from renames | A count over every version, which a holder of the retained versions cannot compute. Candidates: the hash of the value, or a field of the entity. An asset already holds its `sha256` |
 | `deleted` | A flag | Marks a retained version of a deleted deployment | Open. See [A deleted deployment with pinned versions](#a-deleted-deployment-with-pinned-versions) |
 
 The counts and the flag are not carried.
+
+Stated by the user on 2026-11-30: `EntityMeta` is retired, and the
+implementation is aligned with the data model. The write metadata of an
+entity takes its place.
+
+### The spec version
+
+`spec_version` advanced when the spec of a deployment changed, and `version`
+advances on every write. The user suspected on 2026-11-30 that it was
+redundant now that a space move is a clone. The code was read on that day.
+
+- The scheduler replaces an instance whenever the version it pins differs
+  from the current one. Every version is a new instance and a new container,
+  whatever changed. `spec_version` avoided no restart.
+- `version` moved without `spec_version` on a stop, a start and a forced
+  restart. Each of the three intends a change of container. Placement nodes
+  are fixed and a space no longer changes, so no other case exists.
+- An instance pins one version for its life, so the spec version of an
+  instance never changed. A status belongs to one instance.
+
+| Use | Without it |
+|---|---|
+| A label on the preparer and runner status | None. The status belongs to an instance, and the instance names its version |
+| "Is prepare done for this config" in the worker | The status of the instance is present |
+| Reuse of an issued certificate across a stop, a start and a restart | Nothing. A certificate is issued for each version. This was the one saving, and it is given up |
+| The wording of history and the run report | A comparison of the spec of a version with the one before |
+| The request for prepare output | The version |
+
+Decided by the user on 2026-11-30: `spec_version` is removed, in the release
+that makes a space fixed. It was built on the same day. Chosen while
+building and not confirmed by the user: a certificate is issued for each
+version, so a restart issues a new one. A key over what the
+certificate is issued from was built first and set aside: a mount that was
+removed and restored was handed the old certificate or a new one, depending
+on whether the node had dropped the old one yet.
+[deployments.md](../product/deployments.md) describes the one version. An adoption of a running container by a new
+version, when the inputs of the container are the same, was raised by the
+user as the way to save a restart and judged not worth its complexity. No
+case would use it today.
 
 ### The write facts of an entity
 
@@ -214,34 +412,40 @@ event, and they are under the hash of the entity. Two forms were raised.
 The recommendation is the wrapper as the shape of the bytes and of the hash,
 with the special field as the way the data model language reads it.
 
-- Two parties state different things. The author states the fields and the
-  write the entity replaces. The leader states the number and the time. The
-  author cannot sign what the leader assigns, so the author's signature
+- Two parties state different things. The author states the fields, the
+  version and its own time. The leader states the numbers and its own time.
+  The author cannot sign what the leader assigns, so the author's signature
   covers the entity without the leader's facts in either form.
 - A signature cannot be inside what it signs. The author's signature is a
   write fact too, and it travels with the entity to a node that checks it.
-- The logged payload is never encoded again (see
-  [What is signed](user-signed-mutations-and-two-key-secrets.md#what-is-signed)).
-  The wrapper holds those bytes whole. A field placed inside them changes
-  them.
-- A leaf of a state tree is already the wrapper: a key, a hash, the entity
-  and the write facts. No type is added for each entity.
+- The wrapper holds the entity as it is, with the write facts beside it and
+  not among its fields. Until 2026-11-30 the rule was that the logged payload
+  is never encoded again and the wrapper holds those bytes whole. The
+  author's signature is now checked against the canonical encoding of the
+  entity under the prune rules of the protocol, so the bytes need not be kept
+  whole (see
+  [What the author signs](event-log-storage.md#what-the-author-signs)).
+- An entity in a leaf of a state tree is already the wrapper: the entity and
+  the write facts. No type is added for each entity.
 - An entity embedded in another leaf, such as the deployment in an assignment
   of the node projection tree, is embedded with or without its write facts by
-  choice.
+  choice. The assignment carries them (see
+  [The pair and the node projection tree](#the-pair-and-the-node-projection-tree)).
 - In the data model language every `root` type has the write facts as an
   implicit member, so a law or a query reads `entity._written.author`. It is
   not declared on each type.
 
 In the data model files the write facts are the type `WriteMetadata`, with
-the leader's part as `acceptance` and the author's part as `authorship`. Each
-entity of the core tree and the session tree has a wrapper type, such as
-`DeploymentWrapper { metadata, entity }`, and a leaf holds the wrapper.
+the leader's part as `acceptance` and the author's part as `authorship`.
+Every entity of the core tree and the session tree has a wrapper type, such
+as `DeploymentWrapper { metadata, deployment }`, and a leaf holds the
+wrapper. The files held such wrappers at first, dropped them on 2026-11-29 in
+favour of a rule, and hold them again since 2026-11-30 at the user's choice.
 
-The leaves of the reported tree have no wrapper. A status is reported by a
-node and holds that node's clock in `updated_at`, and no user reads a chunk
-record. This exception was chosen while writing the files and is not
-confirmed.
+The entities of the reported tree are held without write facts. A status is
+reported by a node and holds that node's clock in `updated_at`, and no user
+reads a chunk record. This exception was chosen while writing the files and is
+not confirmed.
 
 Proposed content, which is the header of the event that wrote the leaf:
 
@@ -249,17 +453,32 @@ Proposed content, which is the header of the event that wrote the leaf:
 |---|---|---|
 | `block_seq` | The tenant block | The block that wrote the entity (see [Numbers](event-log-storage.md#numbers)). It places the entity in the order of the tenant's state |
 | `write_seq` | The stream block | The number of the write in the entity's stream. It names the write, and it is the write token |
-| `time` | The write | Kept in the leaf, because a pruned stream no longer holds the write |
+| `acceptance.time` | The write | The leader's clock. Kept in the leaf, because a pruned stream no longer holds the write |
+| `authorship.time` | The write event | The author's clock at the write, inside the author's signature. Agreed 2026-11-30. `acceptance.time - authorship.time` is the lag of the write |
 | `author` | The write event | An event has one author. A reaction of the primary, such as the scheduler, is an event of its own, authored by the primary (see [Streams and writes](event-log-storage.md#streams-and-writes)) |
-| `replaces` | The mutation | The `write_seq` of the write this one replaced. Absent on a create. The author states it and signs it with the entity (see [Idempotency](event-log-storage.md#idempotency)). Proposed 2026-11-29 |
-| The author's signature | The mutation | When signed mutations exist. It covers the entity and `replaces` |
+| `version` | The mutation | Counts the writes of the entity. Version 1 is the create. The author states it and signs it with the entity. The leader accepts version n only when the current version is n - 1. Agreed 2026-11-30 |
+| The author's signature | The mutation | When signed mutations exist. It covers `version`, `authorship.time` and the canonical encoding of the entity, with the id left out at version 1 |
+
+`version` takes the place of `replaces`, the `write_seq` of the replaced
+write, which was the proposal of 2026-11-29 (see
+[Idempotency](event-log-storage.md#idempotency)). It does the same three jobs:
+a write on a stale base is refused, a repeat is refused, and a signed write
+cannot be applied twice or on another base.
+
+- The token is a count for one entity and no longer a position in the stream.
+  `write_seq` stays as the leader's order of the stream.
+- Every entity has a version, not only a deployment, a secret, a plain value and
+  an asset.
+- Proposed and not confirmed: a delete is the next version with no content,
+  so that a signed delete cannot be replayed.
 
 ### What the leader's signature covers
 
 The leader signs once for a block, over the chain head of each stream and the
 roots. It does not sign an entity. The discussion of 2026-11-28 agreed that
-the author's signature is over the entity without the write facts. The rest
-of this section is proposed.
+the author's signature is over the entity without the leader's facts. Since
+2026-11-30 it also covers the version and the author's time, which the
+author states. The rest of this section is proposed.
 
 | Holder | How it checks the write facts of an entity |
 |---|---|
@@ -274,10 +493,12 @@ leaf hash = H(write facts, H(payload bytes))
 
 - The leader's signature covers the root, and through the path it covers the
   write facts of every leaf.
-- The author's signature is checked against the payload bytes, which the
-  inner hash keeps whole.
-- The entity id and the version are not write facts. The path of the leaf
-  holds them, and the path is under the root.
+- The author's signature is checked against the signed input, which a holder
+  builds from the entity: the canonical encoding under the prune rules, with
+  the version and the author's time.
+- The entity id is not a write fact. The path of the leaf holds it, and the
+  path is under the root. The version is in `authorship`. For a versioned
+  entity it is also an element of the path.
 - A holder can be given the write facts and the inner hash without the
   payload.
 
@@ -289,12 +510,14 @@ payload's hash. Raised by the user on 2026-11-28; the split below is proposed.
 | Part | Stated by | Hash | Read by |
 |---|---|---|---|
 | Payload | The author | `H(payload bytes)` | Nodes and users |
-| Authorship: the author and the author's signature | The author | With the payload wherever a reader checks it | Nodes and users, once mutations are signed |
+| Authorship: the author, the version, the author's time and the author's signature | The author | With the payload wherever a reader checks it | Nodes and users, once mutations are signed |
 | Acceptance: `block_seq`, `write_seq` and `time` | The leader | In the leaf of a state tree only | Users |
 
-- The node projection tree embeds payloads and no acceptance facts. It keeps
-  no sequence number, and a write that changes the acceptance facts of an
-  entity and not its payload sends a node nothing.
+- The node projection tree was built with payloads and no write facts. Raised
+  by the user on 2026-11-30: a node needs the write metadata of an entity to
+  check the author's signature, so the assignment leaf carries it as a
+  sibling field of the entity (see
+  [Write metadata in the assignment](#write-metadata-in-the-assignment)).
 - A state tree binds the pair in one leaf. A user that takes the leaf has
   both.
 - `H(payload bytes)` is the same value in both trees. It is the handle of the
@@ -323,6 +546,34 @@ What each fact amounts to under the signature:
   for a renamed value goes.
 - A delete leaves no leaf. Its write facts are in the log alone.
 
+### Write metadata in the assignment
+
+Raised by the user on 2026-11-30. Not built. The leaf embeds two entities
+from two writes, so a field for each is proposed here.
+
+```
+assigned: []leaf type Assignment {
+    instance_id: core.Instance.id
+    instance: core.Instance
+    instance_metadata: WriteMetadata
+    config: core.Deployment
+    config_metadata: WriteMetadata
+}
+```
+
+| Point | Statement | Standing |
+|---|---|---|
+| `config_metadata` | The deployment version is what a user signs. Its `authorship` is the input of the check a node makes | Follows from the request |
+| `instance_metadata` | An instance is written by the primary, author 0. There is no user signature to check, and the leader's signature over the projection root covers it. It is carried for one form of every embedded entity and for the lag of a write | Proposed |
+| Change of the leaf | The metadata of a write changes only when the entity does, and the metadata of a pinned version never changes. The leaf changes no more often than before | |
+| The version | The path of the leaf ends at the instance id, so the version of the config is in the leaf, as `authorship.version` | |
+| The config in the leaf | A typed value. The node builds the signed input from it with the canonical encoding and the prune rules | Agreed 2026-11-30, as part of [What the author signs](event-log-storage.md#what-the-author-signs) |
+| `acceptance` in the leaf | The leaf then holds the block and write numbers of the two writes. The tree holds no stamp of its own, and these numbers do not change while the leaf stands. Authorship alone would be enough for the check | Open |
+| The built leaf | It holds a `DeploymentRecord`: the deployment and `EntityMeta`. `WriteMetadata` takes the place of `EntityMeta` there | Follows from the retirement of `EntityMeta` |
+
+The wrappers of the state tree, `config: DeploymentWrapper`, are the other
+form. The content is the same. The user asked for sibling fields.
+
 ## Retained versions and history
 
 The rule in force stays: a deployment version is retained while it is the
@@ -330,62 +581,61 @@ current one or a retained instance pins it. It is a derived rule of the fold
 (see
 [Retention](write-log-state-hash-and-protocol-version.md#retention)).
 
-The proposal holds versions in two branches of a space.
+A deployment is an element of `deployments` in its space.
 
-| Branch | Holds | Changes |
+| Part | Holds | Changes |
 |---|---|---|
-| `deployments` | The versions the rule keeps | A version is added when written and removed when nothing pins it |
-| `deployment_history` | Every version that named the space | A version is added. Nothing is changed or removed |
+| `id` | The id of the deployment | Never |
+| `live_versions` | The numbers of the versions the rule keeps | A number is added when a version is written and removed when nothing pins it |
+| `versions` | A leaf for each version: the deployment in its wrapper | A leaf is added. Nothing is changed or removed |
 
-A retained version is in both. Its body is held once (see
-[History behind a handle](#history-behind-a-handle)).
+The user gave this shape on 2026-11-30. It replaces the two leaves `live` and
+`history` of 2026-11-29, which each held whole versions.
 
-### Whether the split is redundant
+- A new version is one new leaf and a change to the small `live_versions`
+  leaf. It can be sent as a delta.
+- A version is held once. It was in both leaves before.
+- The versions of one deployment are in one place.
+- The element stays when the deployment is deleted, with its versions.
+  `live_versions` then names the versions that instances still pin.
+- Secrets, plain values and assets have the same shape without `live_versions`.
+  Every version of a live value is retained, and a delete removes the
+  versions with the identity.
 
-The retained set can be derived from one branch of all versions: the newest
-version and the versions the retained instances pin. The split adds no fact.
-It is kept for what a branch boundary gives.
-
-- A scope takes branches. With one branch of versions, a scope that takes the
-  retained ones lists them one by one, and changes with every rollout.
-- `deployment_history` is never changed, so it can be held cold and stored in
-  a form that only appends.
-- A holder can drop the body of `deployment_history` and keep its hash. The
-  root still verifies. A start from a snapshot needs the retained versions and
-  not the history.
-
-Values differ. Every version of a live secret, config or asset is retained,
-and a delete removes the versions with the identity. They have one branch and
-no history.
+`live_versions` adds no fact. It can be derived from the newest version and
+the versions the retained instances pin. It is there so that a reader of one
+deployment knows which versions to take.
 
 Instances have no history in the tree. A finalised instance that retention
 removes is in the log alone.
 
-## History behind a handle
+## Old versions
 
 The agreed direction for leaf bodies is a handle into a pool, hot in memory
 and cold on disk, with no change to the logical model (see
-[Bodies behind handles](node-projection-tree.md#bodies-behind-handles)). This
-section applies it to a branch.
+[Bodies behind handles](node-projection-tree.md#bodies-behind-handles)). A
+version of a deployment that is not live is the main case for it.
 
-- A pruned tree already holds what it does not take as a hash. A user takes
-  `deployments` of a space and not `deployment_history`, which reaches it as
-  one hash.
-- A read of history is a request for the path of one deployment at the root
-  the client holds. The answer is that branch with the hashes that connect it
-  to the hash the client has.
-- A read is one answer and not a subscription. Versions are only added, and a
-  new version in `deployments` tells the client that the history grew.
-- The leader holds a history branch as a hash and a handle. It holds no trie
-  node for a version. The retained versions stay in memory, since the node
-  projection tree reads them.
+The form of 2026-11-29 made history one leaf behind a handle, which needed a
+special case in the definition. With a leaf for each version there is none.
+What follows is proposed and not confirmed.
+
+- A user takes the versions that `live_versions` names. The other versions
+  are in the tree and are not sent.
+- A read of an old version is a request for one deployment. It is one answer
+  and not a subscription.
+- The leader holds the body of a version that is not live cold. The live
+  versions stay in memory, since the node projection tree reads them.
+- This makes what a user takes depend on the content of a leaf,
+  `live_versions`. How that is expressed belongs with the open question of
+  how paths and scopes are resolved.
 
 ### The store
 
 | Point | Statement | Standing |
 |---|---|---|
 | Columns | The versions of one deployment differ little, so a columnar store with compression fits them | Direction from the user |
-| A column of leaf hashes | The hash of a branch and the proof of one version are computed from the hashes alone, with no body read. The hash of the branch keeps the definition of the tree | Proposed |
+| A column of version hashes | A hash over the versions of a deployment and the proof of one version are computed from the hashes alone, with no body read | Proposed |
 | One copy | A version is a logged payload. The store is the compacted file of the core stream with an index by entity, or it replaces the `deployment_versions` table. It is not a third copy | Proposed |
 | Status history | The history of a status is the log of the node-reported stream, which is pruned as a prefix. It is not under a root. It is the larger and more uniform data, and the same store serves it | Proposed |
 
@@ -394,7 +644,7 @@ section applies it to a branch.
 ### By permission
 
 The scope of a user is the list of paths its grants allow. It is derived from
-grants, templates, global rules and the node access policies. A commit that
+the grants that select the user, templates and the node access policies. A commit that
 changes it sends the user a snapshot, as the stream does today.
 
 The layout follows the selectors of a rule: space, then entity type, then
@@ -498,10 +748,14 @@ A deployment that is deleted keeps the versions that retained instances pin.
 The stream marks them with `meta.deleted`. With no meta, a reader cannot tell
 them from the versions of a live deployment.
 
+The element of a deployment stays after the delete, with its versions.
+`live_versions` then names no current version. A reader of `live_versions`
+alone still cannot tell that, so the point stays open.
+
 | Candidate | Statement |
 |---|---|
-| A delete is a version | The last version of a deployment states that it is deleted. The fact is in the entity |
-| A marker in the tree | A leaf beside the versions. The tree is no longer a translation |
+| A delete is a version | The last version of a deployment states that it is deleted. This fits the proposal that a delete is the next version (see [The write facts of an entity](#the-write-facts-of-an-entity)) |
+| A marker in the tree | A leaf beside `live_versions`. The tree is no longer a translation |
 
 ### Where a scope is held
 
@@ -530,7 +784,7 @@ matters once scope follows interest. No candidate is proposed before then.
 | Scope | Decided by the leader alone, and held in the tree | Permission, and later interest. Not in a state tree |
 | Receivers | Nodes, which stay connected | Browsers, agents and scripts, which come and go |
 | Root | One | One for each stream |
-| A subtree held as a hash by the leader | None | `deployment_history` |
+| A part held cold by the leader | None | The versions of a deployment that are not live |
 
 ## Wire and frontend
 
@@ -555,10 +809,13 @@ matters once scope follows interest. No candidate is proposed before then.
 
 ## Open questions
 
-- Is a version under the space it names, or under the space of the newest
-  version as the stream decides today?
+- How is the path of a write resolved in a state tree, and does the
+  definition ever state how an element of a list is identified?
+- Is a delete the next version of an entity, with no content?
 - Are the time and the author of a write shown in lists, and from where?
-- What replaces `spec_version` and `value_version`: a hash, or a field?
+- What replaces `value_version`: a hash, or a field? `spec_version` is
+  removed.
+- Does the assignment leaf carry `acceptance`, or `authorship` alone?
 - An agent session acts for its user with fewer rights (`Delegated`). Is its
   scope computed apart from the user's?
 - Are the values the leader signs kept as a list, or named as one hash that
@@ -568,8 +825,8 @@ matters once scope follows interest. No candidate is proposed before then.
   or only the paths gained?
 - Is the status history given a root at a checkpoint when the node-reported
   stream is pruned?
-- Does `deployment_history` have a counterpart for secrets, configs and
-  assets that were deleted? Today a delete removes their versions from the
+- Do the old versions of a deployment have a counterpart for secrets, plain values
+  and assets that were deleted? Today a delete removes their versions from the
   state.
 - The order of this work against the readers of a worker's stored tree and
   the scheduler work in the mutation.

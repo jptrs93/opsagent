@@ -27,8 +27,8 @@ export const deploymentTypeDefinition = `type Deployment root {
                     value: string
                 } | type SecretEnv {
                     secret: SecretRef
-                } | type ConfigEnv {
-                    config: ConfigRef
+                } | type PlainValueEnv {
+                    plain_value: PlainValueRef
                 } | type AssetEnv {
                     key: string
                     asset: AssetRef
@@ -165,8 +165,8 @@ type SecretRef {
     version: u32
 }
 
-type ConfigRef {
-    config_id: Config.id
+type PlainValueRef {
+    plain_value_id: PlainValue.id
     version: u32
 }
 
@@ -192,7 +192,7 @@ type Secret root {
     id: u64
 }
 
-type Config root {
+type PlainValue root {
     id: u64
 }
 
@@ -222,7 +222,7 @@ function normalizeCatalog(catalog = {}) {
         nodes: list(catalog.nodes),
         deployments: list(catalog.deployments).map(item => ({...item, spaceId: Number(item.spaceId)})),
         secrets: list(catalog.secrets).map(item => ({...item, spaceId: Number(item.spaceId), version: Number(item.version)})),
-        configs: list(catalog.configs).map(item => ({...item, spaceId: Number(item.spaceId), version: Number(item.version)})),
+        plainValues: list(catalog.plainValues).map(item => ({...item, spaceId: Number(item.spaceId), version: Number(item.version)})),
         assets: list(catalog.assets).map(item => ({...item, spaceId: Number(item.spaceId), version: Number(item.version)})),
     };
 }
@@ -298,7 +298,7 @@ export function deploymentFunctions(catalog) {
             },
         },
         secret: {signature: "(space: string, path: string, version: ?u32) -> SecretRef", impl: versioned(refs.secrets, "secret", "secret_id")},
-        config: {signature: "(space: string, path: string, version: ?u32) -> ConfigRef", impl: versioned(refs.configs, "config", "config_id")},
+        plain_value: {signature: "(space: string, path: string, version: ?u32) -> PlainValueRef", impl: versioned(refs.plainValues, "plain value", "plain_value_id")},
         asset: {signature: "(space: string, path: string, version: ?u32) -> AssetRef", impl: versioned(refs.assets, "asset", "asset_id")},
         acme: {signature: "() -> AcmeCertSource", impl: () => ({challenge: "Http01"})},
         any_node: {signature: "() -> AnyNode", impl: () => ({})},
@@ -339,7 +339,7 @@ export function deploymentPrinters(catalog) {
             return `deployment(${quote(row ? spaceName(row.spaceId) : "?")}, ${quote(deploymentName(id))})`;
         },
         SecretRef: versioned("secret", refs.secrets, "secret_id"),
-        ConfigRef: versioned("config", refs.configs, "config_id"),
+        PlainValueRef: versioned("plain_value", refs.plainValues, "plain_value_id"),
         AssetRef: versioned("asset", refs.assets, "asset_id"),
         AddressEnv: value => `address(${quote(spaceName(value.space_id))}, ${quote(deploymentName(value.deployment_id))})`,
         AcmeCertSource: () => "acme()",

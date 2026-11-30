@@ -107,7 +107,7 @@ func TestRecentlyDeletedRetainsForkableSpec(t *testing.T) {
 	if cfg.Name != "web" || cfg.PlacementNodeID() != nodeID || cfg.ID != created.Deployment.ID {
 		t.Fatalf("identity = %q/%d/%d, want web/%d/%d", cfg.Name, cfg.PlacementNodeID(), cfg.ID, nodeID, created.Deployment.ID)
 	}
-	if meta := items[0].Meta; !meta.Deleted || meta.Version != created.Meta.Version || meta.SpecVersion != created.Meta.SpecVersion || meta.UpdatedSeq <= created.Meta.UpdatedSeq {
+	if meta := items[0].Meta; !meta.Deleted || meta.Version != created.Meta.Version || meta.UpdatedSeq <= created.Meta.UpdatedSeq {
 		t.Fatalf("tombstone meta = %+v, want deleted at version %d after seq %d", items[0].Meta, created.Meta.Version, created.Meta.UpdatedSeq)
 	}
 }

@@ -1,5 +1,7 @@
 import van from "vanjs-core";
-import {written, SECRET, CONFIG} from "../state/tree.js";
+import {written, SECRET, PLAIN_VALUE} from "../state/tree.js";
+import {spaceMoveOverlay} from "../components/spaceMoveOverlay.js";
+import {movedSelectionKey} from "../lib/spaceMove.js";
 import {capi} from "../capi/index.js";
 import {referenceUsageOverlay} from "../components/referenceUsageOverlay.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
@@ -7,7 +9,7 @@ import {valueOverlay} from "../components/valueOverlay.js";
 import {formatDate, formatDateTime} from "../lib/date.js";
 import {containerWorkload, deploymentDeleted, deploymentId, deploymentSeq} from "../lib/deployment.js";
 import {
-    caretRightIcon, checkIcon, chevronDownIcon, closeIcon, columnsIcon, configSlidersIcon,
+    caretRightIcon, checkIcon, chevronDownIcon, closeIcon, columnsIcon, plainValueSlidersIcon,
     copyIcon, editIcon, eyeOpenIcon, folderIcon, plusIcon, searchIcon, secretKeyIcon,
     sortArrowIcon,
 } from "../lib/icons.js";
@@ -16,12 +18,12 @@ import {deploymentUsages} from "../lib/referenceUsage.js";
 import {
     ALL_COLUMNS, DEFAULT_COLUMNS, DEFAULT_COLUMN_WIDTHS, DEFAULT_TYPES,
     buildRows, checkDrop, dirIdForWire, dirsById, dirPathSegments, dragSource, dropDestination,
-    emptySpaceIds, flexColumnKey, folderOptions, itemKey, itemPathSegments, makeItems,
+    emptySpaceIds, flexColumnKey, folderOptions, itemKey, itemPathSegments, kindLabel, kindSlug, kindTitle, makeItems,
     metaVersions, sameSet,
 } from "../lib/valueExplorer.js";
 import {
     deploymentsS, machinesS, systemConfigS, secretMetasS, secretsStatusS, spacesS,
-    userConfigsS, valueDirectoriesS,
+    plainValuesS, vaultDirectoriesS,
 } from "../state/deployments.js";
 import {resolveUserDisplayName} from "../lib/users.js";
 import {spaceDot, spacesFilter} from "../components/spacesFilter.js";
@@ -43,32 +45,32 @@ const loadView = () => {
 };
 
 // Settings references, labelled for the usage overlay. These mirror the typed
-// secret/config refs the primary configuration can pin.
-const settingConfigRefs = (settings) => [
-    ["Web UI HTTP enabled", settings?.httpWeb?.enabled?.value?.value?.configRef?.configId],
-    ["Web UI HTTP listen", settings?.httpWeb?.listen?.value?.value?.configRef?.configId],
-    ["Web UI HTTPS enabled", settings?.httpsWeb?.enabled?.value?.value?.configRef?.configId],
-    ["Web UI HTTPS listen", settings?.httpsWeb?.listen?.value?.value?.configRef?.configId],
-    ["Web UI use self managed TLS cert", settings?.httpsWeb?.tlsSelfManaged?.value?.value?.configRef?.configId],
-    ["Web UI ACME hosts", settings?.httpsWeb?.acmeHosts?.value?.value?.configRef?.configId],
-    ["Web UI ACME email", settings?.httpsWeb?.acmeEmail?.value?.value?.configRef?.configId],
-    ["Cluster listen", settings?.cluster?.listen?.value?.value?.configRef?.configId],
-    ["Cluster enrollment listen", settings?.cluster?.enrollmentListen?.value?.value?.configRef?.configId],
-    ["Backup enabled", settings?.backup?.enabled?.value?.value?.configRef?.configId],
-    ["Backup S3 access key ID", settings?.backup?.s3AccessKeyId?.value?.value?.configRef?.configId],
-    ["Backup S3 bucket", settings?.backup?.s3Bucket?.value?.value?.configRef?.configId],
-    ["Backup S3 path", settings?.backup?.s3Path?.value?.value?.configRef?.configId],
-    ["Backup S3 region", settings?.backup?.s3Region?.value?.value?.configRef?.configId],
-    ["Backup S3 endpoint", settings?.backup?.s3Endpoint?.value?.value?.configRef?.configId],
-    ["Use separate large assets S3", settings?.largeAssets?.useSeparateS3?.value?.value?.configRef?.configId],
-    ["Large asset S3 access key ID", settings?.largeAssets?.s3AccessKeyId?.value?.value?.configRef?.configId],
-    ["Large asset S3 bucket", settings?.largeAssets?.s3Bucket?.value?.value?.configRef?.configId],
-    ["Large asset S3 path", settings?.largeAssets?.s3Path?.value?.value?.configRef?.configId],
-    ["Large asset S3 region", settings?.largeAssets?.s3Region?.value?.value?.configRef?.configId],
-    ["Large asset S3 endpoint", settings?.largeAssets?.s3Endpoint?.value?.value?.configRef?.configId],
-    ["Keep local copies of large assets", settings?.largeAssets?.keepLocalCopy?.value?.value?.configRef?.configId],
-    ["Archive logs and metrics", settings?.archive?.enabled?.value?.value?.configRef?.configId],
-    ["Archive S3 path", settings?.archive?.s3Path?.value?.value?.configRef?.configId],
+// secret/plain value refs the primary configuration can pin.
+const settingPlainValueRefs = (settings) => [
+    ["Web UI HTTP enabled", settings?.httpWeb?.enabled?.value?.value?.plainValueRef?.plainValueId],
+    ["Web UI HTTP listen", settings?.httpWeb?.listen?.value?.value?.plainValueRef?.plainValueId],
+    ["Web UI HTTPS enabled", settings?.httpsWeb?.enabled?.value?.value?.plainValueRef?.plainValueId],
+    ["Web UI HTTPS listen", settings?.httpsWeb?.listen?.value?.value?.plainValueRef?.plainValueId],
+    ["Web UI use self managed TLS cert", settings?.httpsWeb?.tlsSelfManaged?.value?.value?.plainValueRef?.plainValueId],
+    ["Web UI ACME hosts", settings?.httpsWeb?.acmeHosts?.value?.value?.plainValueRef?.plainValueId],
+    ["Web UI ACME email", settings?.httpsWeb?.acmeEmail?.value?.value?.plainValueRef?.plainValueId],
+    ["Cluster listen", settings?.cluster?.listen?.value?.value?.plainValueRef?.plainValueId],
+    ["Cluster enrollment listen", settings?.cluster?.enrollmentListen?.value?.value?.plainValueRef?.plainValueId],
+    ["Backup enabled", settings?.backup?.enabled?.value?.value?.plainValueRef?.plainValueId],
+    ["Backup S3 access key ID", settings?.backup?.s3AccessKeyId?.value?.value?.plainValueRef?.plainValueId],
+    ["Backup S3 bucket", settings?.backup?.s3Bucket?.value?.value?.plainValueRef?.plainValueId],
+    ["Backup S3 path", settings?.backup?.s3Path?.value?.value?.plainValueRef?.plainValueId],
+    ["Backup S3 region", settings?.backup?.s3Region?.value?.value?.plainValueRef?.plainValueId],
+    ["Backup S3 endpoint", settings?.backup?.s3Endpoint?.value?.value?.plainValueRef?.plainValueId],
+    ["Use separate large assets S3", settings?.largeAssets?.useSeparateS3?.value?.value?.plainValueRef?.plainValueId],
+    ["Large asset S3 access key ID", settings?.largeAssets?.s3AccessKeyId?.value?.value?.plainValueRef?.plainValueId],
+    ["Large asset S3 bucket", settings?.largeAssets?.s3Bucket?.value?.value?.plainValueRef?.plainValueId],
+    ["Large asset S3 path", settings?.largeAssets?.s3Path?.value?.value?.plainValueRef?.plainValueId],
+    ["Large asset S3 region", settings?.largeAssets?.s3Region?.value?.value?.plainValueRef?.plainValueId],
+    ["Large asset S3 endpoint", settings?.largeAssets?.s3Endpoint?.value?.value?.plainValueRef?.plainValueId],
+    ["Keep local copies of large assets", settings?.largeAssets?.keepLocalCopy?.value?.value?.plainValueRef?.plainValueId],
+    ["Archive logs and metrics", settings?.archive?.enabled?.value?.value?.plainValueRef?.plainValueId],
+    ["Archive S3 path", settings?.archive?.s3Path?.value?.value?.plainValueRef?.plainValueId],
 ].map(([label, id]) => ({label, id: Number(id || 0)})).filter((ref) => ref.id);
 
 const settingSecretRefs = (settings) => [
@@ -78,12 +80,12 @@ const settingSecretRefs = (settings) => [
     ["Large asset S3 secret access key", settings?.largeAssets?.s3SecretAccessKey?.secretId],
 ].map(([label, id]) => ({label, id: Number(id || 0)})).filter((ref) => ref.id);
 
-// envReferenceId reads the secret or config id an env var points at, across
-// the typed `secret: {secret: SecretRef}` / `config: {config: ConfigRef}`
+// envReferenceId reads the secret or plain value id an env var points at, across
+// the typed `secret: {secret: SecretRef}` / `plainValue: {plainValue: PlainValueRef}`
 // alternatives; 0 for any other kind of value.
 const envReferenceId = (envVar, kind) => Number((kind === "secret"
     ? envVar?.value?.secret?.secret?.secretId
-    : envVar?.value?.config?.config?.configId) || 0);
+    : envVar?.value?.plainValue?.plainValue?.plainValueId) || 0);
 
 const deploymentReferences = (cfg, kind, entityID) => Object.values(containerWorkload(cfg)?.runtime?.envVars || {})
     .some((envVar) => envReferenceId(envVar, kind) === Number(entityID));
@@ -97,7 +99,7 @@ export function secretsPage() {
     // from the default again.
     const hiddenSpaces = van.state(new Set(Array.isArray(saved.hiddenSpaces) ? saved.hiddenSpaces : []));
     const shownEmptySpaces = van.state(new Set());
-    const types = van.state(new Set(Array.isArray(saved.types) ? saved.types : DEFAULT_TYPES));
+    const types = van.state(new Set(Array.isArray(saved.types) ? saved.types.map((type) => type === "config" ? "plainValue" : type) : DEFAULT_TYPES));
     const shownCols = van.state(new Set(Array.isArray(saved.cols) ? saved.cols : DEFAULT_COLUMNS));
     const colWidths = van.state({...DEFAULT_COLUMN_WIDTHS, ...(saved.colWidths || {})});
     const sort = van.state(saved.sort?.key ? saved.sort : {key: "name", dir: "asc"});
@@ -126,6 +128,7 @@ export function secretsPage() {
     const createDest = van.state({spaceId: 0, directoryId: 0});
     const moveDialog = van.state(null);    // {label, options(), currentId(), apply, spaceId?: van.state}
     const moveError = van.state(null);     // {name, message} from a refused drop
+    const spaceMove = van.state(null);     // the open move-to-another-space dialog
     const deleteTarget = van.state(null);  // {label, apply}
     const dialogSaving = van.state(false);
 
@@ -147,8 +150,8 @@ export function secretsPage() {
 
 
     const secretsUnlocked = () => secretsStatusS.val?.unlocked === true;
-    const currentItems = () => makeItems(secretMetasS.val, userConfigsS.val, secretsUnlocked());
-    const currentDirs = () => valueDirectoriesS.val || [];
+    const currentItems = () => makeItems(secretMetasS.val, plainValuesS.val, secretsUnlocked());
+    const currentDirs = () => vaultDirectoriesS.val || [];
     // listedSpaces is the page's whole notion of "the spaces": the opendeploy
     // space is dropped once here so it stays out of the tree, the filter menu
     // and every destination picker without each of them re-testing for it.
@@ -173,7 +176,7 @@ export function secretsPage() {
         const entityID = Number(item.meta.id);
         const settings = (item.kind === "secret"
             ? settingSecretRefs(systemConfigS.val?.settings)
-            : settingConfigRefs(systemConfigS.val?.settings)
+            : settingPlainValueRefs(systemConfigS.val?.settings)
         ).filter((ref) => ref.id === entityID);
         const deployments = deploymentUsages(deploymentsS.val, spacesS.val, machinesS.val, (deployment) => {
             const cfg = deployment?.config;
@@ -314,8 +317,8 @@ export function secretsPage() {
                 referencingDeployments: updateReferencedDeployments ? referencingDeployments : [],
             });
         } else {
-            await capi.postV1ConfigsSet({
-                configId: item.id,
+            await capi.postV1PlainValuesSet({
+                plainValueId: item.id,
                 value,
                 updateReferencingDeployments: updateReferencedDeployments,
                 referencingDeployments: updateReferencedDeployments ? referencingDeployments : [],
@@ -340,10 +343,10 @@ export function secretsPage() {
     const createResource = async (type, value, name) => {
         const {spaceId, directoryId} = createDest.val;
         error.val = null;
-        const request = {key: name, spaceId, valueDirectoryId: dirIdForWire(directoryId)};
+        const request = {key: name, spaceId, vaultDirectoryId: dirIdForWire(directoryId)};
         const meta = type === "secret"
             ? await capi.postV1SecretsCreate({...request, value: new TextEncoder().encode(value)})
-            : await capi.postV1ConfigsCreate({...request, value});
+            : await capi.postV1PlainValuesCreate({...request, value});
         // A create while the filter hides its type would vanish on save, so the
         // filter opens back up and the tree walks to the new row.
         if (!types.val.has(type)) {
@@ -351,7 +354,7 @@ export function secretsPage() {
             persistView();
         }
         expandTo(spaceId, directoryId);
-        selectedKey.val = `${type}:${written(meta, type === "secret" ? SECRET : CONFIG)?.id}`;
+        selectedKey.val = `${type}:${written(meta, type === "secret" ? SECRET : PLAIN_VALUE)?.id}`;
     };
 
     const openNewFolder = () => {
@@ -367,7 +370,7 @@ export function secretsPage() {
         dialogSaving.val = true;
         try {
             error.val = null;
-            const dir = await capi.postV1ValueDirectoriesCreate({spaceId, parentId: dirIdForWire(directoryId), key: name});
+            const dir = await capi.postV1VaultDirectoriesCreate({spaceId, parentId: dirIdForWire(directoryId), key: name});
             folderDialog.val = null;
             expandTo(spaceId, dir.id);
             selectedKey.val = `dir:${dir.id}`;
@@ -393,11 +396,11 @@ export function secretsPage() {
         try {
             error.val = null;
             if (sel.type === "dir") {
-                await capi.postV1ValueDirectoriesRename({directoryId: Number(sel.dir.id), newKey: name});
+                await capi.postV1VaultDirectoriesRename({directoryId: Number(sel.dir.id), newKey: name});
             } else if (sel.type === "item" && sel.item.kind === "secret") {
                 await capi.postV1SecretsRename({secretId: sel.item.id, newKey: name});
             } else if (sel.type === "item") {
-                await capi.postV1ConfigsRename({configId: sel.item.id, newKey: name});
+                await capi.postV1PlainValuesRename({plainValueId: sel.item.id, newKey: name});
             }
             renameState.val = null;
         } catch (e) {
@@ -417,15 +420,15 @@ export function secretsPage() {
                 options: () => folderOptions(currentDirs(), dir.spaceId, Number(dir.id)),
                 currentId: () => Number(dir.parentId || 0),
                 apply: async (destination) => {
-                    await capi.postV1ValueDirectoriesMove({directoryId: Number(dir.id), newParentId: dirIdForWire(destination)});
+                    await capi.postV1VaultDirectoriesMove({directoryId: Number(dir.id), newParentId: dirIdForWire(destination)});
                     expandTo(Number(dir.spaceId), destination);
                 },
             };
             return;
         }
-        // Items can change space: the picker swaps the folder list to the chosen
-        // space's tree, and a changed space rides the move request. The server
-        // refuses if anything outside the destination still references the item.
+        // The picker swaps the folder list to the chosen space's tree. A folder
+        // of the item's own space is a directory move; a folder of another
+        // space hands over to the move-to-another-space dialog.
         const item = sel.item;
         const spaceId = van.state(Number(item.spaceId));
         moveDialog.val = {
@@ -434,13 +437,41 @@ export function secretsPage() {
             options: () => folderOptions(currentDirs(), spaceId.val),
             currentId: () => (spaceId.val === Number(item.spaceId) ? item.directoryId : null),
             apply: async (destination) => {
-                const request = {valueDirectoryId: dirIdForWire(destination)};
-                if (spaceId.val !== Number(item.spaceId)) request.spaceId = spaceId.val;
+                if (spaceId.val !== Number(item.spaceId)) {
+                    openSpaceMove(item, {spaceId: spaceId.val, directoryId: destination});
+                    return;
+                }
+                const request = {vaultDirectoryId: dirIdForWire(destination)};
                 if (item.kind === "secret") await capi.postV1SecretsMove({secretId: item.id, ...request});
-                else await capi.postV1ConfigsMove({configId: item.id, ...request});
+                else await capi.postV1PlainValuesMove({plainValueId: item.id, ...request});
                 expandTo(spaceId.val, destination);
             },
         };
+    };
+
+    // A move to another space is a clone and a delete, so it goes through the
+    // shared dialog and the selection follows the id of the clone.
+    const openSpaceMove = (source, destination) => {
+        const directoryId = Number(destination.directoryId || 0);
+        const folder = directoryId ? `/${dirPathSegments(dirsById(currentDirs()), directoryId).join("/")}` : "";
+        spaceMove.val = spaceMoveOverlay({
+            kind: source.kind,
+            id: Number(source.id),
+            name: source.name,
+            spaceId: Number(source.spaceId),
+            destination: {spaceId: Number(destination.spaceId), directoryId, folder},
+            onMoved: (newId) => {
+                if (hiddenSpaces.val.has(Number(destination.spaceId))) {
+                    const next = new Set(hiddenSpaces.val);
+                    next.delete(Number(destination.spaceId));
+                    hiddenSpaces.val = next;
+                    persistView();
+                }
+                expandTo(Number(destination.spaceId), directoryId);
+                selectedKey.val = movedSelectionKey(source.kind, newId);
+            },
+            onClose: () => { spaceMove.val = null; },
+        });
     };
 
     const applyMove = async (destination) => {
@@ -463,7 +494,7 @@ export function secretsPage() {
             deleteTarget.val = {
                 label: `folder ${sel.dir.key}`,
                 apply: async () => {
-                    await capi.postV1ValueDirectoriesDelete({directoryId: Number(sel.dir.id)});
+                    await capi.postV1VaultDirectoriesDelete({directoryId: Number(sel.dir.id)});
                     selectedKey.val = null;
                 },
             };
@@ -471,10 +502,10 @@ export function secretsPage() {
         }
         const item = sel.item;
         deleteTarget.val = {
-            label: `${item.kind} ${item.name}`,
+            label: `${kindLabel(item.kind)} ${item.name}`,
             apply: async () => {
                 if (item.kind === "secret") await capi.postV1SecretsDelete({secretId: item.id});
-                else await capi.postV1ConfigsDelete({configId: item.id});
+                else await capi.postV1PlainValuesDelete({plainValueId: item.id});
                 selectedKey.val = null;
             },
         };
@@ -555,7 +586,7 @@ export function secretsPage() {
 
     const typeIcon = (kind, extra = "") => kind === "secret"
         ? secretKeyIcon({class: `explorer-ico-secret w-[13px] h-[13px] flex-none ${extra}`, role: "img", "aria-label": "Secret"})
-        : configSlidersIcon({class: `explorer-ico-config w-[13px] h-[13px] flex-none ${extra}`, role: "img", "aria-label": "Config"});
+        : plainValueSlidersIcon({class: `explorer-ico-plain-value w-[13px] h-[13px] flex-none ${extra}`, role: "img", "aria-label": "Plain value"});
 
     const destFolderLabel = () => {
         const segments = dirPathSegments(dirsById(currentDirs()), createDest.val.directoryId);
@@ -688,7 +719,7 @@ export function secretsPage() {
             },
             menuCheck(types.val.has(kind)),
             typeIcon(kind),
-            kind === "secret" ? "Secrets" : "Configs",
+            kind === "secret" ? "Secrets" : "Plain values",
             menuTail(String(counts.get(kind) || 0)),
             )),
             ...(typesDirty() ? resetRow(() => {
@@ -719,7 +750,7 @@ export function secretsPage() {
     const typesButtonLabel = () => {
         if (types.val.size === 0) return "No types";
         if (types.val.size === DEFAULT_TYPES.length) return "All types";
-        return types.val.has("secret") ? "Secrets" : "Configs";
+        return types.val.has("secret") ? "Secrets" : "Plain values";
     };
 
     const toolbar = () => div(
@@ -729,8 +760,8 @@ export function secretsPage() {
             input({
                 class: "text-input search-input search-input-iconed toolbar-input",
                 type: "search",
-                placeholder: "Search secrets / configs",
-                "aria-label": "Search secrets and configs",
+                placeholder: "Search secrets / plain values",
+                "aria-label": "Search secrets and plain values",
                 value: search,
                 oninput: (e) => { search.val = e.target.value; },
             })),
@@ -741,7 +772,7 @@ export function secretsPage() {
                 ariaLabel: "Filter types",
                 label: () => [
                     typeIcon("secret", types.val.has("secret") ? "" : "opacity-25"),
-                    typeIcon("config", types.val.has("config") ? "" : "opacity-25"),
+                    typeIcon("plainValue", types.val.has("plainValue") ? "" : "opacity-25"),
                     typesButtonLabel(),
                     chevronDownIcon({class: "w-3 h-3"}),
                 ],
@@ -763,8 +794,8 @@ export function secretsPage() {
         button({
             type: "button",
             class: "toolbar-button",
-            onclick: () => openCreate("config"),
-        }, plusIcon({class: "w-3.5 h-3.5"}), "New config"),
+            onclick: () => openCreate("plainValue"),
+        }, plusIcon({class: "w-3.5 h-3.5"}), "New plain value"),
         button({
             type: "button",
             disabled: () => !secretsUnlocked(),
@@ -863,25 +894,29 @@ export function secretsPage() {
     });
 
     const performDrop = async (drag, destination) => {
+        if (drag.type === "item" && destination.spaceId !== drag.spaceId) {
+            openSpaceMove(drag, destination);
+            return;
+        }
         try {
             if (drag.type === "dir") {
-                await capi.postV1ValueDirectoriesMove({
+                await capi.postV1VaultDirectoriesMove({
                     directoryId: drag.id, newParentId: dirIdForWire(destination.directoryId), spaceId: destination.spaceId,
                 });
             } else if (drag.kind === "secret") {
                 await capi.postV1SecretsMove({
-                    secretId: drag.id, valueDirectoryId: dirIdForWire(destination.directoryId), spaceId: destination.spaceId,
+                    secretId: drag.id, vaultDirectoryId: dirIdForWire(destination.directoryId), spaceId: destination.spaceId,
                 });
             } else {
-                await capi.postV1ConfigsMove({
-                    configId: drag.id, valueDirectoryId: dirIdForWire(destination.directoryId), spaceId: destination.spaceId,
+                await capi.postV1PlainValuesMove({
+                    plainValueId: drag.id, vaultDirectoryId: dirIdForWire(destination.directoryId), spaceId: destination.spaceId,
                 });
             }
             expandTo(destination.spaceId, destination.directoryId);
             selectedKey.val = drag.key;
         } catch (e) {
-            // Cross-space drops land here until the server supports them. The
-            // reason is whatever the server said, not a guess made up front.
+            // A folder dropped on another space lands here: the server refuses
+            // it, and the reason shown is the server's.
             moveError.val = {name: drag.name, message: e.message};
         }
     };
@@ -993,7 +1028,7 @@ export function secretsPage() {
         return button({
             type: "button",
             class: "cursor-pointer text-brand hover:text-blue-300 hover:underline",
-            "aria-label": `Show usage for ${item.kind} ${item.name}`,
+            "aria-label": `Show usage for ${kindLabel(item.kind)} ${item.name}`,
             onclick: (e) => {
                 e.stopPropagation();
                 usageTarget.val = {resourceType: item.kind, resourceName: item.name, ...usageForItem(item)};
@@ -1007,7 +1042,7 @@ export function secretsPage() {
         if (column.key === "created") return td({class: base, title: formatDateTime(item.createdAt, "")}, formatDate(item.createdAt, "-"));
         if (column.key === "uses") return td({class: `${base} text-right tabular-nums`}, usesCell(item, usesMap));
         if (column.key === "value") {
-            return td({class: `${base} font-mono text-ellipsis`, title: item.kind === "config" ? item.value : "Secret value"},
+            return td({class: `${base} font-mono text-ellipsis`, title: item.kind === "plainValue" ? item.value : "Secret value"},
                 item.kind === "secret" ? span({class: "text-gray-600 tracking-widest"}, SECRET_MASK) : item.value);
         }
         if (column.key === "actions") return itemActionsCell(item);
@@ -1028,7 +1063,7 @@ export function secretsPage() {
 
     const tableArea = () => {
         if (types.val.size === 0) {
-            return emptyState("Neither secrets nor configs are shown. Turn one back on from the Type filter.");
+            return emptyState("Neither secrets nor plain values are shown. Turn one back on from the Type filter.");
         }
         const spaces = visibleSpaces();
         if (!spaces.length) {
@@ -1151,7 +1186,7 @@ export function secretsPage() {
         return p({class: "break-all font-mono text-xs text-white"}, path);
     };
 
-    const badge = (text, kind) => span({class: `explorer-badge explorer-badge-${kind}`}, text);
+    const badge = (text, kind) => span({class: `explorer-badge explorer-badge-${kindSlug(kind)}`}, text);
 
     const inspectorSpaceTag = (spaceId) => span(
         {class: "inline-flex items-center gap-1.5 font-mono text-[11px] text-gray-400"},
@@ -1185,7 +1220,7 @@ export function secretsPage() {
 
     const inspectorValue = (item) => {
         const shown = revealed.val?.key === itemKey(item) ? revealed.val.value : null;
-        if (item.kind === "config") {
+        if (item.kind === "plainValue") {
             return div({class: "explorer-value max-h-24 overflow-y-auto app-scroll break-all font-mono text-xs text-gray-300"}, item.value);
         }
         if (shown !== null) {
@@ -1209,7 +1244,7 @@ export function secretsPage() {
             div({class: "explorer-insp-head"},
                 inspectorTitle(sel, item.name),
                 div({class: "flex items-center gap-2"},
-                    badge(item.kind === "secret" ? "Secret" : "Config", item.kind),
+                    badge(kindTitle(item.kind), item.kind),
                     inspectorSpaceTag(item.spaceId))),
             div({class: "app-scroll flex-1 min-h-0 overflow-y-auto px-3 py-2.5 flex flex-col gap-2.5"},
                 dl({class: "m-0 grid grid-cols-[76px_1fr] items-baseline gap-x-2 gap-y-1.5"},
@@ -1278,12 +1313,12 @@ export function secretsPage() {
                 dl({class: "m-0 grid grid-cols-[76px_1fr] items-baseline gap-x-2 gap-y-1.5"},
                     ...kvRow("Contains", `${stats.inScope.length} item${stats.inScope.length === 1 ? "" : "s"}${hidden ? ` · ${stats.shown.length} shown` : ""}`),
                     ...kvRow("Secrets", String(stats.secrets)),
-                    ...kvRow("Configs", String(stats.inScope.length - stats.secrets)),
+                    ...kvRow("Plain values", String(stats.inScope.length - stats.secrets)),
                     ...(folderCount !== null ? kvRow("Folders", String(folderCount)) : []),
                     ...kvRow("Newest", span({title: formatDateTime(stats.newest, "")}, formatDate(stats.newest, "-"))))),
             div({class: "explorer-insp-foot"},
                 actionButton("New secret here", () => { if (secretsUnlocked()) openCreate("secret"); }, "", {disabledWhen: () => !secretsUnlocked()}),
-                actionButton("New config here", () => openCreate("config")),
+                actionButton("New plain value here", () => openCreate("plainValue")),
                 ...(isSpace ? [actionButton("New folder here", openNewFolder)] : [
                     actionButton("Rename", () => startRename(selectedKey.val, sel.dir.key)),
                     actionButton("Move", () => openMoveDialog(sel)),
@@ -1295,7 +1330,7 @@ export function secretsPage() {
     const inspector = () => {
         const sel = resolveSelection();
         return div(
-            {class: "explorer-inspector", style: () => `width:${inspectorWidth.val}px`},
+            {class: "explorer-inspector", style: () => `width:${inspectorWidth.val}px`, "data-testid": "explorer-inspector", "data-selection": sel ? selectedKey.val : ""},
             span({
                 class: "vgrip",
                 tabindex: "0",
@@ -1339,7 +1374,7 @@ export function secretsPage() {
     const lockedBanner = () => secretsStatusS.val && !secretsStatusS.val.unlocked ? div(
         {class: "explorer-alert explorer-locked"},
         p({class: "explorer-locked-title"}, "Secrets store is locked"),
-        p({class: "text-xs text-gray-400"}, "Configs remain available. Enter the recovery code to unlock secret listing, editing, and reveal."),
+        p({class: "text-xs text-gray-400"}, "Plain values remain available. Enter the recovery code to unlock secret listing, editing, and reveal."),
         div({class: "flex items-center gap-2"},
             input({
                 class: "input font-mono text-xs w-56",
@@ -1510,6 +1545,7 @@ export function secretsPage() {
         moveDialogEl,
         deleteDialogEl,
         moveErrorEl,
+        () => spaceMove.val || "",
         usageOverlayEl,
         valueOverlayEl,
         createOverlayEl,

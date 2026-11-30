@@ -9,12 +9,17 @@ import {
     POSITIONS,
     VERBS,
     allExcludingSelector,
+    allUsersExcludingSelector,
     allowEffect,
     argumentBinding,
     argumentSelector,
     denyEffect,
     exactSelector,
+    exactUsersSelector,
     formatRef,
+    grantExcludedUserIds,
+    grantForAllUsers,
+    grantUserIds,
     parseEntityRefs,
     positionValueName,
     readSelector,
@@ -217,7 +222,7 @@ const positionEditor = ({st, label, allowArgument, spaces, spaceNames, openMenu,
 };
 
 // A labelled on/off control sitting in the same row as the position editors:
-// grant rules use it for delegability, global rules for who the deny hits.
+// an allow rule uses it for delegability, a deny rule for who the deny hits.
 const toggleEditor = ({label, state, onText, offText, title}) => div({class: "flex w-36 flex-none flex-col gap-1"},
     fieldLabel(label),
     button({
@@ -301,6 +306,14 @@ const overlayActions = ({error, saveLabel, onSave, onClose, saving, disabled}) =
 const menuBackdrop = (openMenu) => () => openMenu.val
     ? div({class: "fixed inset-0 z-[55]", onclick: () => { openMenu.val = null; }})
     : "";
+
+const choiceButton = (state, value, text, attrs = {}) => button({
+    type: "button",
+    class: () => `rounded px-2.5 py-1 text-xs border cursor-pointer transition-colors ` +
+        (state.val === value ? "border-brand text-gray-100 bg-brand/15" : "border-gray-600 text-gray-400 hover:bg-surface-hover"),
+    onclick: () => { state.val = value; },
+    ...attrs,
+}, text);
 
 const nameField = (name, placeholder) => div({class: "flex items-center gap-3"},
     fieldLabel("Name"),
@@ -421,12 +434,20 @@ const previewPanel = (label, ...children) => div(
 );
 
 // One grant's editor: build() returns the grant source or throws when no role is chosen.
-export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix = "direct"}) {
+// With allowDeny the direct rule may also be a deny.
+export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix = "direct", allowDeny = false}) {
     const usable = () => (templates() || []).filter((t) => t && !t.deleted);
     const mode = van.state("template");
     const templateId = van.state(usable()[0]?.id || 0);
     const bindingStates = new Map();
     const directRule = newRuleState(null);
+    const effect = van.state("allow");
+    const delegatedOnly = van.state(false);
+
+    const buildDirectRule = () => {
+        const rule = ruleFromState(directRule);
+        return effect.val === "deny" ? {effect: denyEffect(delegatedOnly.val), selector: rule.selector} : rule;
+    };
 
     const selectedTemplate = () => usable().find((t) => Number(t.id) === Number(templateId.val)) || null;
 
@@ -439,7 +460,7 @@ export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix
     };
 
     const build = () => {
-        if (mode.val !== "template") return ruleGrantSource(ruleFromState(directRule));
+        if (mode.val !== "template") return ruleGrantSource(buildDirectRule());
         const template = selectedTemplate();
         if (!template) throw new Error("Choose a role");
         const args = templateArguments(template.spec).map((arg) => {
@@ -450,12 +471,51 @@ export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix
         return templateGrantSource(template.id, args);
     };
 
-    const modeButton = (value, text) => button({
-        type: "button",
-        class: () => `rounded px-2.5 py-1 text-xs border cursor-pointer transition-colors ` +
-            (mode.val === value ? "border-brand text-gray-100 bg-brand/15" : "border-gray-600 text-gray-400 hover:bg-surface-hover"),
-        onclick: () => { mode.val = value; },
-    }, text);
+    const modeButton = (value, text) => choiceButton(mode, value, text);
+
+    const directEditor = () => allowDeny
+        ? div({class: "flex flex-col gap-3"},
+            div({class: "flex items-center gap-2"}, choiceButton(effect, "allow", "Allow"), choiceButton(effect, "deny", "Deny")),
+            () => ruleEditorCard({
+                heading: effect.val === "deny" ? "Denies" : "Allows",
+                positions: POSITIONS.map(({key, label}) => positionEditor({
+                    st: directRule.positions[key],
+                    label,
+                    allowArgument: false,
+                    spaces,
+                    spaceNames,
+                    openMenu,
+                    menuKey: `${menuPrefix}:${key}`,
+                })),
+                toggle: effect.val === "deny"
+                    ? toggleEditor({
+                        label: "Applies to",
+                        state: delegatedOnly,
+                        onText: "agents only ✓",
+                        offText: "agents only ✗",
+                        title: "Only deny delegated agent sessions",
+                    })
+                    : toggleEditor({
+                        label: "Agents",
+                        state: directRule.delegation,
+                        onText: "agents ✓",
+                        offText: "agents ✗",
+                        title: "Whether an agent session inherits this rule",
+                    }),
+                preview: () => ruleDisplay(buildDirectRule(), {spaceNames: spaceNames()}),
+                onRemove: null,
+            }))
+        : ruleEditorRow({
+            rs: directRule,
+            index: 0,
+            heading: "Rule",
+            menuPrefix,
+            allowArgument: false,
+            spaces,
+            spaceNames,
+            openMenu,
+            onRemove: null,
+        });
 
     // The rules of the chosen role, so a grant is never made blind: bound
     // arguments still read as ${name} here since the binding applies per user.
@@ -490,34 +550,80 @@ export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix
                             : p({class: "text-sm text-gray-400"}, "This role takes no arguments."),
                         templateRules(template));
                 })
-            : ruleEditorRow({
-                rs: directRule,
-                index: 0,
-                heading: "Rule",
-                menuPrefix,
-                allowArgument: false,
-                spaces,
-                spaceNames,
-                openMenu,
-                onRemove: null,
-            }));
+            : directEditor());
     return {node, build};
 }
 
-// grantOverlay assigns a template (with argument bindings) or a direct rule
-// to one user.
-export function grantOverlay({user, templates, spaces, spaceNames, onClose}) {
+// The users of a grant: the ones picked, or everyone but the ones picked.
+const userSelectorEditor = ({mode, picked, users}) => {
+    const toggle = (id) => {
+        const next = new Set(picked.val);
+        next.has(id) ? next.delete(id) : next.add(id);
+        picked.val = [...next];
+    };
+    // Switching between the picked and the left-out reading starts from an
+    // empty list, so a pick never turns into an exclusion by accident.
+    const choose = (value) => () => {
+        if (mode.val === value) return;
+        mode.val = value;
+        picked.val = [];
+    };
+    return div({class: "flex flex-col gap-2"},
+        div({class: "flex items-center gap-3"},
+            fieldLabel("Users"),
+            choiceButton(mode, "exact", "Selected users", {"data-testid": "grant-users-exact", onclick: choose("exact")}),
+            choiceButton(mode, "all", "All users", {"data-testid": "grant-users-all", onclick: choose("all")})),
+        () => div({class: "flex flex-col gap-1.5"},
+            p({class: "text-xs text-gray-500"}, mode.val === "all"
+                ? "Applies to every user, including ones created later. Pick users to leave out."
+                : "Applies to the users picked here."),
+            div({class: "flex flex-wrap items-center gap-1.5"},
+                ...(users() || []).map((user) => button({
+                    type: "button",
+                    "data-testid": `grant-user-${user.id}`,
+                    class: () => `rounded px-2 py-0.5 text-xs border cursor-pointer transition-colors ` +
+                        (!picked.val.includes(user.id) ? "border-gray-600 text-gray-400 hover:bg-surface-hover"
+                            : mode.val === "all" ? "border-red-500/60 text-red-300 bg-red-500/10 line-through"
+                                : "border-brand text-gray-100 bg-brand/15"),
+                    onclick: () => toggle(user.id),
+                }, user.name || `user ${user.id}`)))));
+};
+
+// grantOverlay creates a grant, or edits `record` when given. A grant applies
+// a role (with argument bindings) or one rule to the users it selects. `user`
+// starts a new grant with that one user picked.
+export function grantOverlay({record, user, users, templates, spaces, spaceNames, onClose}) {
+    const editing = Boolean(record);
     const error = van.state(null);
     const saving = van.state(false);
     const openMenu = van.state(null);
-    const editor = grantEditor({templates, spaces, spaceNames, openMenu});
+    const name = van.state(record?.name || "");
+    const enabled = van.state(!record?.disabled);
+    const userMode = van.state(grantForAllUsers(record) ? "all" : "exact");
+    const picked = van.state(editing
+        ? (grantForAllUsers(record) ? grantExcludedUserIds(record) : grantUserIds(record))
+        : user ? [Number(user.id)] : []);
+    // An existing grant keeps what it grants unless the editor is opened:
+    // the editor cannot show every rule a grant may hold.
+    const replacing = van.state(!editing);
+    const editor = grantEditor({templates, spaces, spaceNames, openMenu, allowDeny: true});
 
     const save = async () => {
         if (saving.val) return;
         try {
             saving.val = true;
             error.val = null;
-            await capi.postV1AccessGrantsCreate({userId: Number(user.id), grant: editor.build()});
+            const payload = {
+                name: name.val.trim() || undefined,
+                disabled: !enabled.val,
+                users: userMode.val === "all" ? allUsersExcludingSelector(picked.val) : exactUsersSelector(picked.val),
+                grant: replacing.val ? editor.build() : record.grant,
+            };
+            if (editing) {
+                await capi.postV1AccessGrantsUpdate({id: Number(record.id), expectedSeq: Number(record.seq || 0), ...payload});
+            } else {
+                await capi.postV1AccessGrantsCreate(payload);
+            }
             onClose();
         } catch (e) {
             error.val = e.message;
@@ -526,102 +632,48 @@ export function grantOverlay({user, templates, spaces, spaceNames, onClose}) {
         }
     };
 
+    const current = () => {
+        const templateId = Number(record?.grant?.value?.template?.templateId || 0);
+        const template = templateId ? (templates() || []).find((t) => Number(t.id) === templateId) : null;
+        const rule = record?.grant?.value?.rule;
+        return previewPanel("Grants",
+            rule ? ruleDisplay(rule, {spaceNames: spaceNames()})
+                : p({class: "text-sm text-gray-300"}, `Role ${template?.name || templateId}`),
+            div({class: "flex items-center"},
+                button({
+                    type: "button",
+                    "data-testid": "grant-replace-source",
+                    class: "text-xs px-2 py-1 rounded-md border border-gray-600 text-gray-300 hover:bg-surface-hover cursor-pointer",
+                    onclick: () => { replacing.val = true; },
+                }, "Replace what it grants")));
+    };
+
+    const title = editing ? `Edit grant ${record.name || record.id}`
+        : user ? `Grant access to ${user.name || `user ${user.id}`}` : "New grant";
+
     return overlayShell({
-        title: `Grant access to ${user.name || `user ${user.id}`}`,
-        body: [editor.node],
-        actions: overlayActions({error, saveLabel: "Grant", onSave: save, onClose, saving}),
+        title,
+        subtitle: "A grant applies a role or one rule to the users it selects. A deny beats every allow, except for managing access.",
+        body: [
+            div({class: "flex flex-wrap items-center gap-x-6 gap-y-3"},
+                nameField(name, "optional_name"),
+                div({class: "flex items-center gap-3"},
+                    fieldLabel("Status"),
+                    choiceButton(enabled, true, "Enabled", {"data-testid": "grant-enabled"}),
+                    choiceButton(enabled, false, "Disabled", {"data-testid": "grant-disabled"}))),
+            userSelectorEditor({mode: userMode, picked, users}),
+            () => replacing.val ? editor.node : current(),
+        ],
+        actions: overlayActions({
+            error,
+            saveLabel: editing ? "Save grant" : "Grant",
+            onSave: save,
+            onClose,
+            saving,
+            disabled: () => userMode.val === "exact" && !picked.val.length,
+        }),
         backdrop: menuBackdrop(openMenu),
     });
 }
 
 export {menuBackdrop};
-
-// globalRuleOverlay creates a global rule: a deny evaluated before every
-// grant, or an allow evaluated alongside grants as if every user held it.
-export function globalRuleOverlay({spaces, spaceNames, onClose}) {
-    const name = van.state("");
-    const rs = newRuleState(null);
-    const mode = van.state("deny");
-    const delegatedOnly = van.state(false);
-    const error = van.state(null);
-    const saving = van.state(false);
-    const openMenu = van.state(null);
-
-    const buildRule = () => {
-        const {selector} = ruleFromState(rs);
-        const deny = mode.val === "deny";
-        return {
-            effect: deny ? denyEffect(delegatedOnly.val) : allowEffect(rs.delegation.val),
-            selector,
-        };
-    };
-
-    const save = async () => {
-        if (saving.val) return;
-        try {
-            saving.val = true;
-            error.val = null;
-            await capi.postV1AccessGlobalRulesCreate({name: name.val.trim(), rule: buildRule()});
-            onClose();
-        } catch (e) {
-            error.val = e.message;
-        } finally {
-            saving.val = false;
-        }
-    };
-
-    const modeButton = (value, text) => button({
-        type: "button",
-        class: () => `rounded px-2.5 py-1 text-xs border cursor-pointer transition-colors ` +
-            (mode.val === value ? "border-brand text-gray-100 bg-brand/15" : "border-gray-600 text-gray-400 hover:bg-surface-hover"),
-        onclick: () => { mode.val = value; },
-    }, text);
-
-    return overlayShell({
-        title: "New global rule",
-        subtitle: "A deny rule blocks matching requests before any user grant is considered; " +
-            "an allow rule grants matching requests to every user, though denies still beat it.",
-        body: [
-            nameField(name, "rule_name"),
-            div({class: "flex items-center gap-2"}, modeButton("deny", "Deny"), modeButton("allow", "Allow")),
-            () => ruleEditorCard({
-                heading: mode.val === "allow" ? "Allows" : "Denies",
-                positions: POSITIONS.map(({key, label}) => positionEditor({
-                    st: rs.positions[key],
-                    label,
-                    allowArgument: false,
-                    spaces,
-                    spaceNames,
-                    openMenu,
-                    menuKey: `global:${key}`,
-                })),
-                toggle: mode.val === "allow"
-                    ? toggleEditor({
-                        label: "Agents",
-                        state: rs.delegation,
-                        onText: "agents ✓",
-                        offText: "agents ✗",
-                        title: "Whether delegated agent sessions also receive this rule",
-                    })
-                    : toggleEditor({
-                        label: "Applies to",
-                        state: delegatedOnly,
-                        onText: "agents only ✓",
-                        offText: "agents only ✗",
-                        title: "Only deny delegated agent sessions",
-                    }),
-                preview: () => ruleDisplay(buildRule(), {spaceNames: spaceNames()}),
-                onRemove: null,
-            }),
-        ],
-        actions: overlayActions({
-            error,
-            saveLabel: "Create rule",
-            onSave: save,
-            onClose,
-            saving,
-            disabled: () => !name.val.trim(),
-        }),
-        backdrop: menuBackdrop(openMenu),
-    });
-}

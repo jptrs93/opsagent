@@ -33,23 +33,18 @@ func ReferenceInUseDetailErr(subject string, details []string) error {
 	)
 }
 
-// MoveReferencesOutsideSpaceErr refuses a cross-space move while the value is
-// pinned from outside the destination space — by a deployment in another
-// space, or by cluster settings (which pin the value to the global space).
-var MoveReferencesOutsideSpaceErr = apigen.NewApiErr("Value is referenced from outside the destination space", "move_references_outside_space", 400)
-
 // The deployment-side scans below extract the referenced entity ids with the
 // same collectors the engine uses to fetch runtime inputs (plus AddressRefIDs,
-// which has no engine collector because addresses are not fetched). Delete and
-// move protection therefore cannot lag behind what a runner would actually
+// which has no engine collector because addresses are not fetched). Delete
+// protection therefore cannot lag behind what a runner would actually
 // resolve — the env-only scan this replaced missed ingress cert secrets.
 
 func SecretRefIDs(cfg *apigen.DeploymentRecord) []uint64 {
 	return valueRefIDs(runtimeinputs.SecretRefs(cfg))
 }
 
-func ConfigRefIDs(cfg *apigen.DeploymentRecord) []uint64 {
-	return valueRefIDs(runtimeinputs.ConfigRefs(cfg))
+func PlainValueRefIDs(cfg *apigen.DeploymentRecord) []uint64 {
+	return valueRefIDs(runtimeinputs.PlainValueRefs(cfg))
 }
 
 func AssetRefIDs(cfg *apigen.DeploymentRecord) []uint64 {
@@ -108,17 +103,6 @@ func Referencing(live nodes.LiveState, ids map[uint64]struct{}, refs func(*apige
 		}
 	}
 	return out
-}
-
-// ReferencesOutsideSpace reports whether any non-deleted deployment outside
-// spaceID pins one of ids — the veto for cross-space moves.
-func ReferencesOutsideSpace(live nodes.LiveState, ids map[uint64]struct{}, refs func(*apigen.DeploymentRecord) []uint64, spaceID uint64) bool {
-	for _, cfg := range Referencing(live, ids, refs) {
-		if cfg.Deployment.SpaceID != spaceID {
-			return true
-		}
-	}
-	return false
 }
 
 func UsesAddressID(live nodes.LiveState, ids map[uint64]struct{}) bool {

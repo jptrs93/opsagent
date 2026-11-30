@@ -63,9 +63,9 @@ export function deploymentEditorWidget(opts) {
     const deployments = catalogs.deployments || [];
     const assets = catalogs.assets || [];
     const secretRefs = catalogs.secretRefs || [];
-    const configRefs = catalogs.configRefs || [];
+    const plainValueRefs = catalogs.plainValueRefs || [];
     // Folder trees the HCL resolves reference paths against.
-    const valueDirectories = catalogs.valueDirectories || [];
+    const vaultDirectories = catalogs.vaultDirectories || [];
     const assetDirectories = catalogs.assetDirectories || [];
     const nodes = asState(catalogs.nodes, []);
     const nodesLoaded = asState(catalogs.nodesLoaded, true);
@@ -180,11 +180,8 @@ export function deploymentEditorWidget(opts) {
         const payload = mode === 'create'
             ? deploymentUpdate.toCreatePayload()
             : deploymentUpdate.toUpdatePayload();
-        const movePayload = mode === 'create' ? null : deploymentUpdate.toMovePayload();
         try {
-            // Move first so spec validation runs against the destination space.
-            const moved = movePayload ? await actions.updateDeployment(movePayload) : null;
-            let result = moved;
+            let result = null;
             if (mode === 'create') {
                 result = await actions.createDeployment(payload);
                 if (!written(result, DEPLOYMENT)?.id) throw new Error('Create response did not include a deployment ID');
@@ -264,7 +261,7 @@ export function deploymentEditorWidget(opts) {
         nodesLoaded,
         assets,
         secretRefs,
-        configRefs,
+        plainValueRefs,
         deployments,
         loadAsset: actions.loadAsset,
         createAsset: request => withRequest('Saving asset.', async () => {
@@ -293,10 +290,11 @@ export function deploymentEditorWidget(opts) {
             const deploymentCodeWidget = await loadDeploymentCodeWidget();
             codeWidget = deploymentCodeWidget({
                 document: deploymentUpdate.document,
-                catalogs: {spaces, nodes, assets, secretRefs, configRefs, deployments, valueDirectories, assetDirectories},
+                catalogs: {spaces, nodes, assets, secretRefs, plainValueRefs, deployments, vaultDirectories, assetDirectories},
                 versionCompletions: () => deploymentUpdate.versionOptions(),
                 constraints: mode === 'update' ? {
                     immutableName: form.name.val,
+                    immutableSpaceId: form.spaceId.val,
                     immutableNodeId: form.nodeId.val,
                     updateMode: true,
                 } : {},

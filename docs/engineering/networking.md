@@ -16,7 +16,7 @@ Implemented today:
 - OpenDeploy-owned host routes use a dedicated route-protocol tag, and an `unreachable` cluster ULA `/48` route prevents unknown logical destinations from reaching the host default route.
 - Each node records one underlay address. The primary uses `--underlay-address` or derives it from its cluster listener; a worker uses the flag or derives the source address selected for its primary cluster connection and includes it in enrollment.
 - The primary holds one projection tree for the cluster. Each node receives the tree pruned to the paths it takes and assembles its own deterministic network map from it, containing the underlay addresses of the node's peers and the virtual-workload routes within the node's reachability scope. A map is stamped with `node_changed_seq`, the global write sequence of the projection frame it was assembled from. The tree is derived state, rebuilt from the tables on every boot, and nothing of it is persisted on the primary: its hashes cover content alone, so a rebuilt tree has the same root. The pruned tree travels inside the node projection (`app/primary/nodepublisher`): a snapshot at the head of every session, then one update per commit that changed a path the node takes, with the node's ACME subset beside it when that changed. A node takes its instance rows, its live deployments and its map from the tree. Enrollment includes the node's id and its snapshot, and fails if the map the node assembles from it is not accepted.
-- Cluster routes are prefixes, not addresses, and are derived from scheduled instance assignments alone. No runner status is read, so container restarts and crashes never move a route or republish the map.
+- Cluster routes are prefixes, not addresses, and are derived from instance assignments alone. No runner status is read, so container restarts and crashes never move a route or republish the map.
 - Workers validate and persist accepted maps before exposing their prefix to runtime networking. Acceptance is session-based: the first map accepted after connect replaces the cache unconditionally; a later in-session map with a lower stamp is refused and one with an equal stamp is a no-op. Wrong targets, mixed underlay families, and invalid route layouts are rejected; cached maps survive primary outages and agent restarts.
 - Cross-node traffic rides a single managed WireGuard device per node (`odwg0`, alias `opendeploy:wg`, MTU 1420, fixed listen port 51833). Each node mints a static Curve25519 keypair at first boot (`<DataDir>/wireguard.key`, 0600); the private key never leaves the machine, and the public key is registered on the node row — carried in enrollment and re-reported in every cluster hello. A key that fails to load or parse blocks boot: WireGuard is the only cross-node transport, and every member node must be keyed. Enrollment and the session hello reject a node without a valid key, and the primary loads its own key before it writes its node row, so the render never sees a keyless member and does not check for one. The same holds for the underlay address family: the cluster has one, enrollment and the hello reject a node of the other family, and the primary refuses to boot when its own underlay address differs from the enrolled nodes. Worker map validation and topology conversion hard-error on a keyless or mixed-family map.
 - Workers reconcile the WireGuard device, one peer per remote node, and remote routed prefixes from accepted maps, then report the applied stamp. Each peer's allowed-ips are exactly the routed prefixes the map assigns to that node, so cryptokey routing enforces node-level source attribution: the kernel drops decrypted packets whose source lies outside the sending node's routed prefixes.
@@ -27,7 +27,7 @@ Implemented today:
 - ROLLOVER in virtual mode starts a candidate with both addresses and promotes it by flipping the stable inbound-address host route. Promotion does not change source-address preference: `O` remains preferred for the promoted run's full lifetime.
 - A placement claims the stable inbound address only when its target state is `RUN_SERVING`, so a replacement warming up on another node cannot hold the same address as the placement it is replacing.
 - Endpoints are derived, not reported, and health-free. A placement's inbound address is a pure function of its space, deployment, and ordinal, and it is published exactly when the placement is target-`RUN_SERVING` — the same condition that emits the instance's `/100` route — so DNS and ingress never read runner status. A crashed workload keeps its records. Health is never distributed: node reachability is decided by the connecting node's own probes and an unready instance rejects connections, both planned (see `docs/future-work/networking.md`, Endpoint selection and health).
-- The space in that function is the placement's own pin, captured at scheduling time as a space snapshot on the instance's row (`scheduled_instances.space_id`) and overlaid onto the config identity every derivation reads. A deployment space move therefore never mutates live network state: the scheduler replaces placements through the rollover path, and old-space and new-space placements coexist (each self-consistently addressed, named, and certified for its own space) until the flip.
+- The space in that function is the space of the deployment version the placement pins. An instance row holds no space of its own. A deployment keeps one space for life, so every version it has carries the same space. A move to another space creates a new deployment under a new id and deletes the old one, which must be stopped (see [Space moves](api.md#space-moves)).
 - A per-machine internal netproxy deployment runs the built-in DNS process and answers `.internal` AAAA records for the whole cluster from the map's DNS catalog.
 - Virtual-mode deployments can declare `TLS_PASSTHROUGH` and `HTTPS` ingress routes. The local agent renders them and their catalog-derived IPv6 backends into `netstate.pb`, derives netproxy TCP forwarding from their host-port set, and netproxy forwards TLS streams by SNI without termination or terminates HTTPS itself (see Ingress Shape).
 - The logical network policy boundary: per-attachment source anti-spoofing, destination-side default connectivity rules (same-space, global-space, DNS, `_system` egress paths), explicit cross-space override policies stored as global entities and distributed via the cluster network map, and the machine-local IPv4 close (see Network Policy).
@@ -104,11 +104,10 @@ This layout replaces the prior address ABI outright. Old-layout addresses are
 invalid; there is no compatibility decoder, migration route, or dual-layout
 operation.
 
-The placement slot identifies one **scheduled instance** — the placement
-incarnation that owns a node assignment — not a spec version. Two live
-placements can share a spec version, which happens whenever an instance moves
-node without a version change, and a version-keyed slot would give them the same
-address and the same route. The scheduled instance id is exactly the identity a
+The placement slot identifies one **instance** — the placement
+incarnation that owns a node assignment — not a deployment version. A
+version-keyed slot would give two placements that pin one version the same
+address and the same route. The instance id is exactly the identity a
 route must be keyed on, so it is what the slot is derived from.
 
 For a cluster prefix `prefix` and instance `(space, deployment, ordinal)`:
@@ -127,13 +126,13 @@ both addresses before its process starts: `I` is assigned with
 `O`; initial activation or rollover promotion installs or flips the host route
 for `I` to the current run.
 
-Full deployment spec versions and run numbers remain full-width in desired
+Full deployment versions and run numbers remain full-width in desired
 state, status, logs, and container IDs. Only their address slots are normalized
 to nonzero values:
 
 ```text
 slot(n, max)  = ((n - 1) % max) + 1
-placementSlot = slot(scheduledInstanceID, 2^20 - 1)
+placementSlot = slot(instanceID, 2^20 - 1)
 runSlot       = slot(runNumber, 2^8 - 1)
 ```
 
@@ -147,7 +146,7 @@ The resulting logical prefix hierarchy is:
 - Space: `/64`.
 - Deployment: `/88`.
 - Instance `(deployment, ordinal)`: `/100`.
-- Placement `(instance, scheduled instance)`: `/120`.
+- Placement `(instance, instance)`: `/120`.
 - Individual address: `/128`.
 
 The hard address-layout capacities are 65,536 spaces, 16,777,216 deployment
@@ -156,7 +155,7 @@ is reserved for the future service address, leaving 4,095 instance ordinals;
 the reservation is not yet enforced), 1,048,575 nonzero
 placement slots, and 255 nonzero run slots. Ordinals do not wrap. Placement and
 run slots wrap only through the normalization above; the raw values do not wrap.
-A placement-slot collision requires 1,048,575 intervening scheduled instances
+A placement-slot collision requires 1,048,575 intervening instances
 between two placements of one ordinal that are live at the same time;
 `SetupContainerNet` rejects a live outbound collision rather than allowing two
 runs to share `O`.
@@ -181,7 +180,7 @@ group, the routes by space and deployment, the DNS catalog by space, and the
 policy rules by source and by destination. The tree is built from the tables
 at start. From then on `q.Apply` folds the mutations of every commit into it
 inside the transaction, with no table reads. The fold keeps a cache of member
-nodes, live scheduled instances, the deployment versions that are current or
+nodes, live instances, the deployment versions that are current or
 pinned by a live instance, network policies, and the status watermarks, and
 rewrites the leaves a mutation affects. The ingress plan is recomputed only
 when a plan input changed.
@@ -267,7 +266,7 @@ stored. Node host addresses are canonicalised, deduplicated, and sorted by the
 node write path, and a listen setting with a 4in6 host is rejected, so the
 evaluator takes addresses as stored too.
 
-Routes are derived from scheduled instance assignments and nothing else. Every
+Routes are derived from instance assignments and nothing else. Every
 live placement contributes the `/120` covering its runs, pointed at its own
 node, for the placement's whole life. The placement whose target state is
 `RUN_SERVING` additionally gives its node the `/100` covering the instance,
@@ -370,8 +369,8 @@ Override policies are global first-class entities (`network_policies` table)
 with per-row optimistic-concurrency versions, an append-only version log
 carrying the acting user, and soft delete; they are not part of any deployment
 spec, HCL form, or config history. Peers are single-id anchors — a whole space,
-or a deployment whose space resolves at render time so space moves follow
-automatically. Every write advances the global write sequence in its own
+or a deployment whose space resolves at render time. A space move rewrites
+a peer that names the moved deployment to its clone in the same commit. Every write advances the global write sequence in its own
 transaction because policies are netmap render inputs. Writes require update
 access on the destination's space (destination consent); naming a cross-space
 source requires view access on that space; rules whose source and destination
@@ -415,7 +414,7 @@ place and fails container setup rather than running an attachment unfiltered.
 Node-local network state is deliberately separate from the cluster map, but
 the map is now its DNS input. The node's map carries cross-node routing plus
 the DNS catalog for the node's reachability scope: one entry per virtual-mode
-deployment with a scheduled instance (name, space, deployment id) that a
+deployment with an instance (name, space, deployment id) that a
 workload on the node may initiate toward, listing its established ordinals. A
 name outside the scope misses upstream, which is accepted. An ordinal is established when it has a target-`RUN_SERVING`
 placement, or when a standby+draining pair exists. The promotion commits
@@ -464,9 +463,9 @@ Names are normalized to lowercase DNS labels, with underscores converted to dash
 
 ### Target state
 
-`ScheduledInstanceTarget` has three runnable states. The node's operator treats
+`InstanceTarget` has three runnable states. The node's operator treats
 all three identically — they all mean "run this placement" — and every
-target-state check in the engine goes through `ScheduledInstanceTarget.WantsRunning`
+target-state check in the engine goes through `InstanceTarget.WantsRunning`
 rather than comparing against one constant. They differ only in what network
 state derives from them:
 
@@ -504,7 +503,7 @@ A replacement on another node is an ordinary placement running a full runner
 there, not a rollover candidate. The handoff is driven centrally:
 
 1. The standby starts on the new node. It owns its `/120` immediately, so its outbound traffic is routable, but it does **not** claim `I`.
-2. It reports `RUNNING`. The scheduler moves the old placement to `RUN_DRAINING` and the standby to `RUN_SERVING` in one atomic store commit (`FlipScheduledInstanceServing`: one lock hold, one transaction, per-row sequence numbers), which re-renders the map with `/100` pointing at the new node. No snapshot fetched from the store can observe the flip half-applied, so no rendered map ever transiently drops the ordinal's `/100` or its DNS record.
+2. It reports `RUNNING`. The scheduler moves the old placement to `RUN_DRAINING` and the standby to `RUN_SERVING` in one atomic store commit (`FlipInstanceServing`: one lock hold, one transaction, per-row sequence numbers), which re-renders the map with `/100` pointing at the new node. No snapshot fetched from the store can observe the flip half-applied, so no rendered map ever transiently drops the ordinal's `/100` or its DNS record.
 3. The scheduler waits for its own decision's write sequence to be in force — rendered, and the resulting map applied by every node holding network state — then tells the drained placement to terminate. A timeout backstops a node that is connected but wedged. The barrier gates only the termination, never the flip: every node sends to the new placement as soon as it applies the map, and a node that fires the backstop early costs stale clients a fast ICMP unreachable on new connections until they catch up (same-node senders only today: the host has no address inside the cluster prefix, so a cross-node error is dropped by the sender's cryptokey routing and the client times out instead; the node address in `docs/future-work/networking.md`, Endpoint selection and health, closes this). Planned refinements for large clusters (membership by apply progress rather than a fixed clock, membership scoped by policy-derived reachability) are recorded in `docs/future-work/networking.md`.
 
 Snapshot atomicity ends at the store: the cluster stream re-serializes state as
@@ -741,7 +740,8 @@ publish time, kept by two checks under the write lock:
 - A deployment create or update is refused with `403
   ingress_domain_not_allowed` when its space is not allowed one of the
   hostnames in `networking.ingress` (`validateIngressDomains`). The check runs
-  on every update kind, so a space move is checked against the destination.
+  on every update kind, and on the clone of a space move against the
+  destination space.
   Host-mode specs publish nothing and are not checked.
 - A policy create, update, or delete is refused with `409
   space_domain_policy_routes_in_use` when the resulting set would refuse a

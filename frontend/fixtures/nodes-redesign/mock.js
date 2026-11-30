@@ -5,7 +5,7 @@
 // stores, so rename, node access policies, drain, evict and enrollment accept
 // all work end to end and the tables update live. A node's allowedSpaces is
 // derived from the policies, as the server derives it.
-import {backupStatusS, deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, spacesS, systemConfigS, userConfigRefsS} from "/src/state/deployments.js";
+import {backupStatusS, deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, spacesS, systemConfigS, plainValueRefsS} from "/src/state/deployments.js";
 import {denyEffect, exactNodes, runPermission} from "/src/lib/nodeAccessPolicies.js";
 import {builtinPolicies, runSpaces, writePolicies} from "/fixtures/nodeAccess.js";
 
@@ -244,7 +244,7 @@ export function populate(name) {
     deploymentsS.val = data.deployments;
     backupStatusS.val = data.backup;
     systemConfigS.val = systemConfig();
-    userConfigRefsS.val = [];
+    plainValueRefsS.val = [];
     deploymentsStreamS.val = {status: "connected", sentence: "connected", lastError: ""};
     return data;
 }
@@ -332,7 +332,7 @@ export function installMockApi(capi, {delayMs = 300} = {}) {
             return {
                 deployments: held.map((row, i) => ({id: 100 + i, name: row.config.deployment.name, version: 3})),
                 secrets: held.length ? [{id: 7, name: "db_password", version: 2}] : [],
-                configs: [],
+                plainValues: [],
                 issuedTlsDeployments: [],
                 acmeHostnames: [],
                 githubToken: held.length > 0,

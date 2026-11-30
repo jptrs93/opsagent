@@ -3,8 +3,8 @@ package clusterhandler
 import (
 	"context"
 	"fmt"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/scheduledinstances"
 	"io"
 	"iter"
 	"log/slog"
@@ -41,7 +41,7 @@ type Session struct {
 	cancel        context.CancelFunc
 	NodeID        uint64
 	identifier    string
-	predicate     storage.ScheduledInstancePredicate
+	predicate     storage.InstancePredicate
 	store         *state.Service
 	networkPrefix network.Prefix
 	projection    nodeProjectionProvider
@@ -67,7 +67,7 @@ type logChunk struct {
 	end         bool
 }
 
-func newSession(sessCtx context.Context, cancel context.CancelFunc, nodeID uint64, identifier string, predicate storage.ScheduledInstancePredicate, store *state.Service, projection nodeProjectionProvider) *Session {
+func newSession(sessCtx context.Context, cancel context.CancelFunc, nodeID uint64, identifier string, predicate storage.InstancePredicate, store *state.Service, projection nodeProjectionProvider) *Session {
 	return &Session{
 		sessCtx:    sessCtx,
 		cancel:     cancel,
@@ -287,15 +287,15 @@ func (s *Session) closeAllLogStreams() {
 // idempotent upsert, so reconnect re-pushes do not create duplicate history
 // rows. If the primary has drifted above the secondary's latest clock, the extra
 // rows are deleted so the primary converges to the secondary's view.
-func (s *Session) handleStatusWrite(st *apigen.ScheduledInstanceStatus) {
-	if st == nil || st.ScheduledInstanceID == 0 {
+func (s *Session) handleStatusWrite(st *apigen.InstanceStatus) {
+	if st == nil || st.InstanceID == 0 {
 		return
 	}
-	if !buildAllowedRefs(s.store.FetchScheduledSnapshot(s.predicate)).scheduledInstanceAllowed(st.ScheduledInstanceID) {
-		slog.WarnContext(s.sessCtx, "rejecting cross-machine secondary status write", "scheduled_instance", st.ScheduledInstanceID)
+	if !buildAllowedRefs(s.store.FetchScheduledSnapshot(s.predicate)).instanceAllowed(st.InstanceID) {
+		slog.WarnContext(s.sessCtx, "rejecting cross-machine secondary status write", "instance_id", st.InstanceID)
 		return
 	}
-	scheduledinstances.WriteReplicatedStatus(s.store, st)
+	instances.WriteReplicatedStatus(s.store, st)
 }
 
 // requestLogs sends a log request to the secondary and returns a reader that yields

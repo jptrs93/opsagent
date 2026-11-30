@@ -181,15 +181,24 @@ func validateRule(r *apigen.AuthzRule) error {
 	return nil
 }
 
-func validateGlobalRule(name string, r *apigen.AuthzRule) error {
-	if r == nil {
-		return invalidf("authz: global rule is empty")
-	}
+func validateGrantName(name string) error {
 	if name == "" || len(name) > maxNameLen || !nameRe.MatchString(name) {
-		return invalidf("authz: invalid global rule name %q", name)
+		return invalidf("authz: invalid grant name %q", name)
 	}
-	if err := validateRule(r); err != nil {
-		return fmt.Errorf("authz: global rule: %w", err)
+	return nil
+}
+
+func validateUserSelector(sel apigen.AuthzUserSelector) error {
+	if err := oneOfTwo(sel.ExactUsers.Present, sel.AllUsersExcluding.Present, len(sel.ExactUsers.Value.Values)); err != nil {
+		return fmt.Errorf("authz: grant users: %w", err)
+	}
+	ids := append(slices.Clone(sel.ExactUsers.Value.Values), sel.AllUsersExcluding.Value.Values...)
+	seen := map[uint64]bool{}
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			return invalidf("authz: grant users: invalid or repeated user id %d", id)
+		}
+		seen[id] = true
 	}
 	return nil
 }

@@ -25,7 +25,7 @@ export function deploymentUsages(deployments, spaces, machines, usesDeployment) 
 
 const ENV_REFERENCE_ID = {
     secret: envVar => envVar?.value?.secret?.secret?.secretId,
-    config: envVar => envVar?.value?.config?.config?.configId,
+    plainValue: envVar => envVar?.value?.plainValue?.plainValue?.plainValueId,
     asset: envVar => envVar?.value?.asset?.asset?.assetId,
     address: envVar => envVar?.value?.address?.deploymentId,
 };

@@ -8,6 +8,26 @@ import (
 	"database/sql"
 )
 
+type InstanceStatus struct {
+	InstanceID           int64
+	UpdatedAt            int64
+	PreparerArtifact     sql.NullString
+	PreparerInputsStatus int64
+	PreparerImageStatus  int64
+	RunnerPid            sql.NullInt64
+	RunnerArtifact       sql.NullString
+	RunnerStatus         sql.NullInt64
+	RunnerNumRestarts    sql.NullInt64
+	RunnerLastRestartAt  sql.NullInt64
+	RunnerExtraBlob      []byte
+	RunnerExitCode       sql.NullInt64
+}
+
+type LocalInstanceCache struct {
+	InstanceID int64
+	Blob       []byte
+}
+
 type LocalKv struct {
 	Key   string
 	Value []byte
@@ -22,24 +42,8 @@ type LocalRuntimeInput struct {
 	FetchedAt  int64
 }
 
-type LocalScheduledInstanceCache struct {
-	InstanceID int64
-	Blob       []byte
-}
-
-type ScheduledInstanceStatus struct {
-	ScheduledInstanceID  int64
-	UpdatedAt            int64
-	PreparerSpecVersion  sql.NullInt64
-	PreparerArtifact     sql.NullString
-	PreparerInputsStatus int64
-	PreparerImageStatus  int64
-	RunnerSpecVersion    sql.NullInt64
-	RunnerPid            sql.NullInt64
-	RunnerArtifact       sql.NullString
-	RunnerStatus         sql.NullInt64
-	RunnerNumRestarts    sql.NullInt64
-	RunnerLastRestartAt  sql.NullInt64
-	RunnerExtraBlob      []byte
-	RunnerExitCode       sql.NullInt64
+type ProjectionTree struct {
+	Path []byte
+	Kind int64
+	Leaf []byte
 }

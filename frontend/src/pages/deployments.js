@@ -1,6 +1,6 @@
 // Deployments page: a top tab bar with the status table pinned as "Overview"
 // and one full-page editor tab per deployment being updated, forked,
-// restored, or created. Panels stay mounted while hidden so drafts survive
+// or created. Panels stay mounted while hidden so drafts survive
 // switching tabs.
 
 import van from "vanjs-core";
@@ -15,8 +15,8 @@ import {
     nodesS,
     secretRefsS,
     spacesS,
-    userConfigRefsS,
-    valueDirectoriesS,
+    plainValueRefsS,
+    vaultDirectoriesS,
 } from "../state/deployments.js";
 import {editIcon, plusIcon} from "../lib/icons.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
@@ -36,8 +36,9 @@ const defaultEditorActions = () => ({
     updateDeployment: request => capi.postV1DeploymentsUpdate(request),
 });
 
-// deploymentsPage(onOpenLogs, {actions}) — actions override the editor's API
-// calls (the fixture passes in-memory ones); everything else reads the live
+// deploymentsPage(onOpenLogs, {actions, onOpenMetrics}) — actions override the
+// editor's API calls (the fixture passes in-memory ones); onOpenMetrics opens
+// the Metrics page on a deleted deployment; everything else reads the live
 // state stores.
 export function deploymentsPage(onOpenLogs = () => {}, options = {}) {
     const actions = {...defaultEditorActions(), ...(options.actions || {})};
@@ -48,8 +49,8 @@ export function deploymentsPage(onOpenLogs = () => {}, options = {}) {
         deployments: deploymentsS,
         assets: assetMetasS,
         secretRefs: secretRefsS,
-        configRefs: userConfigRefsS,
-        valueDirectories: valueDirectoriesS,
+        plainValueRefs: plainValueRefsS,
+        vaultDirectories: vaultDirectoriesS,
         assetDirectories: assetDirectoriesS,
     });
 
@@ -83,10 +84,10 @@ export function deploymentsPage(onOpenLogs = () => {}, options = {}) {
         removeTab(tab);
     };
 
-    const openEditTab = (row, rawConfig) => {
+    const openEditTab = (row, rawConfig, {activate = true} = {}) => {
         const id = `edit-${row.id}`;
         if (tabs.val.some(item => item.id === id)) {
-            activeTab.val = id;
+            if (activate) activeTab.val = id;
             return;
         }
         if (!rawConfig) return;
@@ -104,10 +105,19 @@ export function deploymentsPage(onOpenLogs = () => {}, options = {}) {
         });
         const panel = mountPanel(id, editor);
         tabs.val = [...tabs.val, {id, title: row.name, spaceId: row.spaceId, dirty, panel}];
-        activeTab.val = id;
+        if (activate) activeTab.val = id;
     };
 
-    // Add deployment, Fork, and restoring a recently deleted deployment all
+    // A move to another space deletes the deployment a tab edits. The tab is
+    // closed, and the status page reopens the editor on the clone.
+    const closeMovedTab = (oldId) => {
+        const tab = tabs.val.find(item => item.id === `edit-${oldId}`);
+        if (!tab) return false;
+        removeTab(tab);
+        return true;
+    };
+
+    // Add deployment, Fork, and forking a deleted deployment all
     // land here with the status page's create options. Each opens its own
     // tab; there is nothing to de-duplicate on.
     const openCreateTab = (opts = {}) => {
@@ -160,7 +170,7 @@ export function deploymentsPage(onOpenLogs = () => {}, options = {}) {
         }))),
     );
 
-    mountPanel(OVERVIEW, statusPage(onOpenLogs, {onUpdate: openEditTab, onCreate: openCreateTab}));
+    mountPanel(OVERVIEW, statusPage(onOpenLogs, {onUpdate: openEditTab, onCreate: openCreateTab, onMoved: closeMovedTab, onOpenMetrics: options.onOpenMetrics}));
 
     return div(
         {class: "page", "data-testid": "deployments-page"},

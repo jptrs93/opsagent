@@ -82,6 +82,50 @@ func PeerSpace(q *pq.Queries, peer *apigen.NetworkPolicyPeer) (uint64, bool) {
 	return 0, false
 }
 
+// ValidateContent checks a policy against the spaces its peers resolve to:
+// both peers exist and they are in different spaces. It returns the two
+// spaces.
+func ValidateContent(policy *apigen.NetworkPolicy, peerSpace func(*apigen.NetworkPolicyPeer) (uint64, bool)) (sourceSpace, destinationSpace uint64, err error) {
+	if err := ValidateShape(policy); err != nil {
+		return 0, 0, err
+	}
+	sourceSpace, ok := peerSpace(&policy.Source)
+	if !ok {
+		return 0, 0, PeerNotFoundErr
+	}
+	destinationSpace, ok = peerSpace(&policy.Destination)
+	if !ok {
+		return 0, 0, PeerNotFoundErr
+	}
+	if sourceSpace == destinationSpace {
+		return 0, 0, RedundantErr
+	}
+	return sourceSpace, destinationSpace, nil
+}
+
+func PeerNamesDeployment(peer *apigen.NetworkPolicyPeer, deploymentID uint64) bool {
+	return peer.Target.Value.Deployment != nil && peer.Target.Value.Deployment.DeploymentID == deploymentID
+}
+
+func NamesDeployment(policy *apigen.NetworkPolicy, deploymentID uint64) bool {
+	return PeerNamesDeployment(&policy.Source, deploymentID) || PeerNamesDeployment(&policy.Destination, deploymentID)
+}
+
+// RewriteDeployment returns the policy with every deployment peer that names
+// from changed to name to.
+func RewriteDeployment(policy apigen.NetworkPolicy, from, to uint64) apigen.NetworkPolicy {
+	for _, peer := range []*apigen.NetworkPolicyPeer{&policy.Source, &policy.Destination} {
+		if PeerNamesDeployment(peer, from) {
+			peer.Target.Value.Deployment = &apigen.DeploymentPeer{DeploymentID: to}
+		}
+	}
+	return policy
+}
+
+func UpdateMutation(prev *pq.NetworkPolicyEvent, seq, now, author int64, policy apigen.NetworkPolicy) pq.Mutation {
+	return mutation(view(seq, now, prev.CreatedTime, author, prev.NetworkPolicyID, policy), apigen.AuthzVerb_AUTHZ_VERB_UPDATE)
+}
+
 func view(seq, now, createdTime, author int64, id uint64, policy apigen.NetworkPolicy) *pq.NetworkPolicyEvent {
 	policy.ID = id
 	return &pq.NetworkPolicyEvent{NetworkPolicyID: id, Seq: seq, Author: author, CreatedTime: createdTime, EventTime: now, Value: policy}

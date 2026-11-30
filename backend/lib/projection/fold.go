@@ -54,7 +54,7 @@ type Inputs struct {
 	Prefix      []byte
 	Nodes       []*apigen.Node
 	Deployments []*apigen.DeploymentRecord
-	Instances   []apigen.ScheduledInstanceState
+	Instances   []apigen.InstanceState
 	Policies    []*apigen.NetworkPolicy
 }
 
@@ -98,7 +98,7 @@ type Fold struct {
 	seq  int64
 
 	nodes      map[uint64]*apigen.Node
-	instances  map[uint64]*apigen.ScheduledInstance
+	instances  map[uint64]*apigen.Instance
 	versions   map[versionKey]*versionEntry
 	current    map[uint64]*apigen.DeploymentRecord
 	policies   map[uint64]*apigen.NetworkPolicy
@@ -108,8 +108,8 @@ type Fold struct {
 	routes       map[uint64]routeRef
 	routesByNode map[uint64]map[uint64]struct{}
 	routeSpaces  map[uint64]int
-	depRoutes    map[uint64]map[uint64]int
-	dns          map[uint64]uint64
+	depRoutes    map[uint64]int
+	dns          map[uint64]struct{}
 	rules        map[uint64]ruleRef
 	edges        map[[2]uint64]int
 
@@ -143,7 +143,7 @@ func (f *Fold) reset() {
 	*f = Fold{
 		tree:         NewTree(),
 		nodes:        make(map[uint64]*apigen.Node),
-		instances:    make(map[uint64]*apigen.ScheduledInstance),
+		instances:    make(map[uint64]*apigen.Instance),
 		versions:     make(map[versionKey]*versionEntry),
 		current:      make(map[uint64]*apigen.DeploymentRecord),
 		policies:     make(map[uint64]*apigen.NetworkPolicy),
@@ -152,8 +152,8 @@ func (f *Fold) reset() {
 		routes:       make(map[uint64]routeRef),
 		routesByNode: make(map[uint64]map[uint64]struct{}),
 		routeSpaces:  make(map[uint64]int),
-		depRoutes:    make(map[uint64]map[uint64]int),
-		dns:          make(map[uint64]uint64),
+		depRoutes:    make(map[uint64]int),
+		dns:          make(map[uint64]struct{}),
 		rules:        make(map[uint64]ruleRef),
 		edges:        make(map[[2]uint64]int),
 		plan:         Plan{Diagnostics: &apigen.IngressDiagnosticList{Items: []apigen.IngressDiagnostic{}}},
@@ -366,7 +366,9 @@ func (f *Fold) Seed(seq int64, in Inputs) {
 		f.refreshRoute(inst.ID)
 	}
 	for deploymentID := range f.byDeployment {
-		f.refreshDns(deploymentID)
+		if space, ok := f.spaceOf(deploymentID); ok {
+			f.refreshDns(deploymentID, space)
+		}
 	}
 	for _, policy := range in.Policies {
 		f.policies[policy.ID] = policy
@@ -385,12 +387,12 @@ func (f *Fold) Seed(seq int64, in Inputs) {
 }
 
 var mutationOrder = map[apigen.CoreEntityType]int{
-	apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:             1,
-	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:                2,
-	apigen.CoreEntityType_CORE_ENTITY_NODE:                      3,
-	apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:            4,
-	apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:        5,
-	apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS: 6,
+	apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:   1,
+	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:      2,
+	apigen.CoreEntityType_CORE_ENTITY_NODE:            3,
+	apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:  4,
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE:        5,
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS: 6,
 }
 
 // Apply folds the mutations of one write into the tree. On ErrInconsistent
@@ -421,11 +423,11 @@ func (f *Fold) Apply(seq int64, mutations []apigen.CoreMutation) error {
 			f.applyNode(m)
 		case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
 			f.applyPolicy(m)
-		case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:
+		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
 			if err := f.applyInstance(m); err != nil {
 				return err
 			}
-		case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS:
+		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 			f.applyStatus(m)
 		}
 	}
@@ -490,7 +492,7 @@ func (f *Fold) applyDeployment(m *apigen.CoreMutation) {
 	switch {
 	case prev == nil && next == nil:
 		return
-	case prev == nil || next == nil || prev.Deployment.SpaceID != next.Deployment.SpaceID:
+	case prev == nil || next == nil:
 		f.planDirty, f.rulesDirty = true, true
 	case !reflect.DeepEqual(ingressInput(prev), ingressInput(next)):
 		f.planDirty = true
@@ -566,7 +568,7 @@ func (f *Fold) applyStatus(m *apigen.CoreMutation) {
 	if _, live := f.instances[id]; !live {
 		return
 	}
-	f.watermarks[id] = m.Entity().Value.ScheduledInstanceStatus.UpdatedAt.Value
+	f.watermarks[id] = m.Entity().Value.InstanceStatus.UpdatedAt.Value
 }
 
 func (f *Fold) unpin(key versionKey) {
@@ -580,7 +582,7 @@ func (f *Fold) unpin(key versionKey) {
 	}
 }
 
-func assignmentLeaf(inst *apigen.ScheduledInstance, record *apigen.DeploymentRecord) []byte {
+func assignmentLeaf(inst *apigen.Instance, record *apigen.DeploymentRecord) []byte {
 	row := apigen.NodeInstance{Instance: *inst, Config: *record}
 	return row.Encode()
 }
@@ -588,12 +590,12 @@ func assignmentLeaf(inst *apigen.ScheduledInstance, record *apigen.DeploymentRec
 func (f *Fold) applyInstance(m *apigen.CoreMutation) error {
 	id := m.EntityID()
 	prev := f.instances[id]
-	var inst apigen.ScheduledInstance
+	var inst apigen.Instance
 	final := m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE
 	if !final {
-		inst = *m.Entity().Value.ScheduledInstance
+		inst = *m.Entity().Value.Instance
 		inst.ID = id
-		final = inst.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED
+		final = inst.State == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
 	}
 	key := versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}
 	var prevKey versionKey
@@ -609,13 +611,13 @@ func (f *Fold) applyInstance(m *apigen.CoreMutation) error {
 		removeFrom(f.byDeployment, prevKey.id, id)
 		f.del(Path{BranchNodeExclusive, prev.NodeID, NodeAssigned, id})
 		f.refreshRoute(id)
-		f.refreshDns(prevKey.id)
+		f.refreshDns(prevKey.id, f.configOf(prev).Deployment.SpaceID)
 		f.unpin(prevKey)
 		return nil
 	}
 	entry := f.versions[key]
 	if entry == nil {
-		return fmt.Errorf("%w: scheduled instance %d pins deployment %d version %d, which is not held", ErrInconsistent, id, key.id, key.version)
+		return fmt.Errorf("%w: instance %d pins deployment %d version %d, which is not held", ErrInconsistent, id, key.id, key.version)
 	}
 	entry.pins++
 	f.instances[id] = &inst
@@ -629,16 +631,16 @@ func (f *Fold) applyInstance(m *apigen.CoreMutation) error {
 	f.put(Path{BranchNodeExclusive, inst.NodeID, NodeAssigned, id}, assignmentLeaf(&inst, entry.record))
 	f.refreshRoute(id)
 	if prev != nil && prevKey.id != key.id {
-		f.refreshDns(prevKey.id)
+		f.refreshDns(prevKey.id, f.configOf(prev).Deployment.SpaceID)
 	}
-	f.refreshDns(key.id)
+	f.refreshDns(key.id, entry.record.Deployment.SpaceID)
 	if prev != nil {
 		f.unpin(prevKey)
 	}
 	return nil
 }
 
-func (f *Fold) configOf(inst *apigen.ScheduledInstance) *apigen.DeploymentRecord {
+func (f *Fold) configOf(inst *apigen.Instance) *apigen.DeploymentRecord {
 	return f.versions[versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}].record
 }
 
@@ -685,10 +687,7 @@ func (f *Fold) refreshRoute(instanceID uint64) {
 		if f.routeSpaces[space]++; f.routeSpaces[space] == 1 {
 			f.scopeAll = true
 		}
-		if f.depRoutes[deployment] == nil {
-			f.depRoutes[deployment] = make(map[uint64]int)
-		}
-		if f.depRoutes[deployment][space]++; f.depRoutes[deployment][space] == 1 {
+		if f.depRoutes[deployment]++; f.depRoutes[deployment] == 1 {
 			for publisher := range f.publishers[deployment] {
 				f.scopeNodes[publisher] = struct{}{}
 			}
@@ -712,13 +711,13 @@ func (f *Fold) refreshServing(space, deployment uint64, ordinal uint32) {
 	for id := range f.byDeployment[deployment] {
 		ref, routed := f.routes[id]
 		inst := f.instances[id]
-		if !routed || inst == nil || ref.ordinal != ordinal || ref.path[1] != space {
+		if !routed || inst == nil || ref.ordinal != ordinal {
 			continue
 		}
 		switch inst.State {
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY:
 			standby = true
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING:
 			draining[ref.node] = struct{}{}
 		default:
 			serving[ref.node] = struct{}{}
@@ -759,11 +758,8 @@ func (f *Fold) dropRoute(instanceID uint64, old routeRef) {
 		delete(f.routeSpaces, space)
 		f.scopeAll = true
 	}
-	if f.depRoutes[deployment][space]--; f.depRoutes[deployment][space] == 0 {
-		delete(f.depRoutes[deployment], space)
-		if len(f.depRoutes[deployment]) == 0 {
-			delete(f.depRoutes, deployment)
-		}
+	if f.depRoutes[deployment]--; f.depRoutes[deployment] == 0 {
+		delete(f.depRoutes, deployment)
 		for publisher := range f.publishers[deployment] {
 			f.scopeNodes[publisher] = struct{}{}
 		}
@@ -778,7 +774,10 @@ func (f *Fold) dropRoute(instanceID uint64, old routeRef) {
 // exist together. The promotion commits atomically, so no state shows that
 // pair without a serving placement; this keeps the leaf correct against a
 // writer that is not routed through the atomic flip.
-func (f *Fold) refreshDns(deploymentID uint64) {
+//
+// space is the space of the deployment, which is the same for every version
+// of it, so the leaf of a deployment has one path for life.
+func (f *Fold) refreshDns(deploymentID, space uint64) {
 	ids := slices.Sorted(maps.Keys(f.byDeployment[deploymentID]))
 	type ordinalStates struct{ serving, standby, draining bool }
 	states := make(map[uint32]*ordinalStates)
@@ -790,7 +789,7 @@ func (f *Fold) refreshDns(deploymentID uint64) {
 			continue
 		}
 		if service == nil {
-			service = &apigen.ClusterNetMapService{Name: network.DNSLabel(record.Deployment.Name), SpaceID: record.Deployment.SpaceID, DeploymentID: deploymentID}
+			service = &apigen.ClusterNetMapService{Name: network.DNSLabel(record.Deployment.Name), SpaceID: space, DeploymentID: deploymentID}
 		}
 		if !inst.State.WantsRunning() {
 			continue
@@ -801,20 +800,20 @@ func (f *Fold) refreshDns(deploymentID uint64) {
 			states[inst.InstanceOrdinal] = st
 		}
 		switch inst.State {
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY:
 			st.standby = true
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING:
 			st.draining = true
 		default:
 			st.serving = true
 		}
 	}
-	oldSpace, had := f.dns[deploymentID]
-	if had && (service == nil || service.SpaceID != oldSpace) {
-		f.del(Path{BranchDns, oldSpace, deploymentID})
+	_, had := f.dns[deploymentID]
+	if had && service == nil {
+		f.del(Path{BranchDns, space, deploymentID})
 		delete(f.dns, deploymentID)
 	}
-	if service == nil || !had || service.SpaceID != oldSpace {
+	if service == nil || !had {
 		for id := range f.byDeployment[deploymentID] {
 			if route, ok := f.routes[id]; ok {
 				f.scopeNodes[route.node] = struct{}{}
@@ -838,8 +837,15 @@ func (f *Fold) refreshDns(deploymentID uint64) {
 		}
 	}
 	slices.SortFunc(service.Ordinals, func(a, b apigen.ClusterNetMapServiceOrdinal) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
-	f.dns[deploymentID] = service.SpaceID
-	f.put(Path{BranchDns, service.SpaceID, deploymentID}, service.Encode())
+	f.dns[deploymentID] = struct{}{}
+	f.put(Path{BranchDns, space, deploymentID}, service.Encode())
+}
+
+func (f *Fold) spaceOf(deploymentID uint64) (uint64, bool) {
+	for id := range f.byDeployment[deploymentID] {
+		return f.configOf(f.instances[id]).Deployment.SpaceID, true
+	}
+	return 0, false
 }
 
 func (f *Fold) hostsOf(deploymentID uint64) []uint64 {
@@ -927,13 +933,13 @@ func (f *Fold) refreshLive(nodeID uint64) {
 	if _, member := f.nodes[nodeID]; !member {
 		return
 	}
-	live := apigen.NodeDeployments{LiveIds: []uint64{}}
+	live := apigen.NodeDeployments{Live: []apigen.LiveDeployment{}}
 	for id, record := range f.current {
 		if record.Deployment.PlacementNodeID() == nodeID {
-			live.LiveIds = append(live.LiveIds, id)
+			live.Live = append(live.Live, apigen.LiveDeployment{DeploymentID: id, VolumeID: record.Deployment.ResolvedVolumeID()})
 		}
 	}
-	slices.Sort(live.LiveIds)
+	slices.SortFunc(live.Live, func(a, b apigen.LiveDeployment) int { return cmp.Compare(a.DeploymentID, b.DeploymentID) })
 	f.put(Path{BranchNodeExclusive, nodeID, NodeLive}, live.Encode())
 }
 
@@ -1089,8 +1095,8 @@ func (f *Fold) computeScope(nodeID uint64) []Path {
 			continue
 		}
 		own[space] = struct{}{}
-		if dnsSpace, ok := f.dns[deployment]; ok {
-			paths = append(paths, Path{BranchDns, dnsSpace, deployment})
+		if _, ok := f.dns[deployment]; ok {
+			paths = append(paths, Path{BranchDns, space, deployment})
 		}
 	}
 	forward := make(map[uint64]struct{}, len(own))
@@ -1129,10 +1135,14 @@ func (f *Fold) computeScope(nodeID uint64) []Path {
 	}
 	for _, deployment := range f.plan.Published[nodeID] {
 		paths = append(paths, Path{BranchPeers, PeersByIngress, deployment})
-		if dnsSpace, ok := f.dns[deployment]; ok {
-			paths = append(paths, Path{BranchDns, dnsSpace, deployment})
+		space, ok := f.spaceOf(deployment)
+		if !ok {
+			continue
 		}
-		for space := range f.depRoutes[deployment] {
+		if _, ok := f.dns[deployment]; ok {
+			paths = append(paths, Path{BranchDns, space, deployment})
+		}
+		if f.depRoutes[deployment] > 0 {
 			paths = append(paths, Path{BranchRoutes, space, deployment})
 		}
 	}

@@ -45,7 +45,7 @@ func TestEvictNodeRefusesPinnedDeploymentsWithoutForce(t *testing.T) {
 	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, DefaultSpaceID, "web", node.ID, statetest.SpecWithVersion("v1"))
-	statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
 	_, err := EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Seq, false)
 	var hasDeployments *ErrNodeHasDeployments
@@ -67,13 +67,13 @@ func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
 	web := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "web", node.ID, statetest.SpecWithVersion("v1"))
-	webInst := statetest.CreateScheduledInstance(store, web.Deployment.ID, web.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	webInst := statetest.CreateInstance(store, web.Deployment.ID, web.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	netproxy := statetest.MustCreateDeploymentForNode(store, ctx, internaldeploy.SpaceID, internaldeploy.NetproxyName, node.ID, internaldeploy.NetproxySpec())
-	statetest.CreateScheduledInstance(store, netproxy.Deployment.ID, netproxy.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	statetest.CreateInstance(store, netproxy.Deployment.ID, netproxy.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		st := &apigen.ScheduledInstanceStatus{ScheduledInstanceID: webInst.ID, Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})}
+		st := &apigen.InstanceStatus{InstanceID: webInst.ID, Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})}
 		st.BumpUpdatedAt()
-		return q.Apply(ctx, u, pq.ScheduledInstanceStatusMutation(u.Seq, time.Now().UnixMilli(), st))
+		return q.Apply(ctx, u, pq.InstanceStatusMutation(u.Seq, time.Now().UnixMilli(), st))
 	}); err != nil {
 		t.Fatalf("seed instance status: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing
 	if !webActive || netproxyActive {
 		t.Fatalf("active after eviction: web=%v netproxy=%v, want web kept and netproxy deleted", webActive, netproxyActive)
 	}
-	if status, err := store.Queries().GetLatestScheduledInstanceStatus(context.Background(), webInst.ID); err != nil || status.Runner.Present {
+	if status, err := store.Queries().GetLatestInstanceStatus(context.Background(), webInst.ID); err != nil || status.Runner.Present {
 		t.Fatalf("instance status after eviction = %+v (%v), want tombstone", status, err)
 	}
 	if status, err := store.Queries().GetLatestNodeStatus(context.Background(), node.ID); err != nil || status.IsConnected {
@@ -189,9 +189,9 @@ func TestNodeExposureListsDeliveredData(t *testing.T) {
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
 	cfg := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "web", node.ID, statetest.EnvRefSpec(map[string]apigen.ValueRef{"CONF": {ID: 9, Version: 2}}, map[string]apigen.ValueRef{"SECRET": {ID: 7, Version: 3}}))
-	statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	other := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "elsewhere", node.ID+1, statetest.EnvRefSpec(map[string]apigen.ValueRef{"CONF": {ID: 10, Version: 1}}, nil))
-	statetest.CreateScheduledInstance(store, other.Deployment.ID, other.Meta.Version, node.ID+1, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	statetest.CreateInstance(store, other.Deployment.ID, other.Meta.Version, node.ID+1, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	if _, err := EvictNode(ctx, store, node.Identifier, node.Seq, true); err != nil {
 		t.Fatalf("EvictNode: %v", err)
 	}

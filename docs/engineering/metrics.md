@@ -32,7 +32,7 @@ second table; everything before it is about the per-container table.
   including exited processes. The registered PID is used per tick only for
   the netns-scoped procfs reads.
 - **One cgroup per run, from the container id.** Container ids are
-  `opendeploy-{deploymentID}-{specVersion}-{scheduledInstanceID}-{run}`, and
+  `opendeploy-{deploymentID}-{version}-{instanceID}-{run}`, and
   containerd's default OCI `cgroupsPath` is `/{namespace}/{id}`, so every
   run a node ever creates has its own cgroup under `/sys/fs/cgroup/opendeploy`
   without the runner setting a path: a respawn is a new directory, never a
@@ -44,7 +44,7 @@ second table; everything before it is about the per-container table.
 - **Placement in the key.** Container IDs, volume dirs, and log dirs are
   keyed on deployment ID alone and would collide if two placements of one
   deployment landed on a node. The metrics key carries
-  `ScheduledInstanceID` and `Ordinal` so the sampler does not inherit that
+  `InstanceID` and `Ordinal` so the sampler does not inherit that
   limitation.
 - **cgroup v2 only.** The sampler checks for `cgroup.controllers` at the
   mount root on start and disables itself with a warning otherwise.
@@ -78,7 +78,7 @@ register a target and hold the returned `Registration`, whose `Close`
 deregisters:
 
 ```
-TargetKey  {DeploymentID, ScheduledInstanceID, Ordinal, DeploymentVersion, Run}
+TargetKey  {DeploymentID, InstanceID, Ordinal, DeploymentVersion, Run}
 TargetSpec {Key, PID, CgroupsPath, HostNetwork}
 ```
 
@@ -136,7 +136,7 @@ out of scope. The sampler records the omission rather than host-wide numbers.
 
 | Metric | Source | Kind |
 | --- | --- | --- |
-| `volume_bytes` | walk of `{dataDir}-volumes/{deploymentID}`, the sum of allocated blocks | held |
+| `volume_bytes` | walk of `{dataDir}-volumes/{volumeID}`, the sum of allocated blocks | held |
 | `volume_inodes` | the same walk, a count of entries | held |
 
 A volume is a plain host directory bind-mounted into the container, so
@@ -154,13 +154,33 @@ mount inside the volume) is skipped. An entry that vanishes during the walk
 is skipped.
 
 **Which directories.** Every directory in the volume root whose name is a
-deployment id, listed every 30 seconds. That includes a stopped deployment's
-volume and one left on a node the deployment has moved away from. A
-directory the volume sweep has removed drops out at the next listing.
+volume id, listed every 30 seconds. That includes a stopped deployment's
+volume. A directory the volume sweep has removed drops out at the next
+listing. A volume id is the id of the deployment that first held the volume.
+For a deployment with no `volume_id` it is the deployment's own id (see
+[The volume id](engine.md#the-volume-id)).
+
+**Whose reading it is.** A walk belongs to a volume directory. Its reading is
+given to the deployment that holds the volume when the reading is used, not
+to the deployment whose id is the directory name. The sampler asks
+`runner.VolumeSweeper.Holders` for the holder of each volume
+(`metrics.VolumeHolders`, passed to `RunVolumes`):
+
+- Once the node has its live list, the holder of a volume is the live
+  deployment the list pairs with it.
+- Until then, the holder is a deployment with an instance on the node whose
+  pinned config resolves to the volume.
+- A volume with no holder has no reading. Its directory is one the sweep is
+  about to remove, or one of a stopped deployment on a node that has not
+  reached the primary since it started.
+
+A volume that passes to another deployment keeps its last reading. The live
+answer lists the reading under the new holder at once, and the sampler writes
+it once more on a row of the new holder.
 
 **When.** A new directory is measured at the listing that finds it. After
 that each volume is measured every 30 minutes (`metrics.VolumeInterval`) on
-its own slot: the 30 minutes are offset by a spread of the deployment id, so
+its own slot: the 30 minutes are offset by a spread of the volume id, so
 the walks of different volumes do not land together. The first listing runs
 one minute after the agent starts, and measures every volume once in id
 order. The slot that follows a measurement is always at least 15 minutes
@@ -174,8 +194,8 @@ and the next slot tries again.
 
 **How a reading is stored.** A reading is not a row of its own. On the tick
 after a walk, the sampler writes the reading on the sample of one run of
-that deployment (the lowest key when several are registered), and on no
-other row. Almost every row therefore has no volume. A deployment with no
+the deployment that holds the volume (the lowest key when several are
+registered), and on no other row. Almost every row therefore has no volume. A deployment with no
 running container has no row to carry a reading, so its history has a gap
 while it is stopped; the live answer below still lists it.
 
@@ -390,7 +410,7 @@ complete because a WAL is deleted only after its parquet is committed. The
 query primitives in `metricstore` (no endpoints yet):
 
 - `Scan(ctx, dir, node, Query, yield)` streams matching samples in file
-  order over the days a `Query{From, To, DeploymentID, ScheduledInstanceID}`
+  order over the days a `Query{From, To, DeploymentID, InstanceID}`
   covers (`[From, To)`, zero bounds open, zero ids match all). Per day it
   reads every parquet file in the day directory (any node's, so a later
   bucket sync can drop other nodes' files in) and then the WAL, unless a
@@ -414,9 +434,10 @@ query primitives in `metricstore` (no endpoints yet):
   sample before it, so `LatestEntry` can report a per-second rate for every
   counter without touching disk.
 - `Store.LatestResponse` also returns `volumes`: the last reading of every
-  volume directory on the node, with when it was taken and how long the walk
-  took. It comes from the sampler through `Store.Volumes`, not from the
-  rows, so it lists a volume whose deployment is stopped.
+  volume directory on the node that a deployment holds, under the id of that
+  deployment, with when it was taken and how long the walk took. It comes
+  from the sampler through `Store.Volumes`, not from the rows, so it lists a
+  volume whose deployment is stopped.
 - `Rollup(ctx, dir, node, RollupRequest)` is the query-time engine behind
   the API: it aligns the range to the step (`ChooseStep` picks from a 10 s
   to 24 h ladder for about 300 points when none is given; `AlignRange`
@@ -442,7 +463,7 @@ query primitives in `metricstore` (no endpoints yet):
   and the deployment has a row at or after the bucket's start. The scan
   reaches 75 minutes before the range for these fields, so a short range
   still shows the reading that was current. The series key carries the
-  deployment only. The `scheduled_instance_id`, `deployment_version` and
+  deployment only. The `instance_id`, `deployment_version` and
   `run` scopes of a query do not apply: a reading sits on whichever run was
   there to carry it.
 
@@ -600,8 +621,8 @@ and filesystem figures, that a node's charts carry data, and that the Disk
 column fills in.
 
 Volume usage is wired in: primary and secondary run
-`metrics.Default.RunVolumes` on `ainit.StaticConfig.VolumesDir` and hand
-`metrics.Default.Volumes` to the store. `POST /v1/metrics/latest` returns the
+`metrics.Default.RunVolumes` on `ainit.StaticConfig.VolumesDir` with the
+volume sweeper's `Holders`, and hand `metrics.Default.Volumes` to the store. `POST /v1/metrics/latest` returns the
 last reading of every volume, `POST /v1/metrics/query` serves `volume_bytes`
 and `volume_inodes`, and the Metrics page shows a Volume column and chart.
 The e2e metrics flow checks both load generators report a measured volume in

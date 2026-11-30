@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package opsagent.v1;
+
+import "api-contract/options.proto";
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/jptrs93/opsagent/backend/apigen";
+
+message PlainValueCreateRequest {
+  string key = 1;
+  string value = 2;
+  uint64 space_id = 3 [(cp.js_type) = "number"];
+  optional uint64 vault_directory_id = 4 [(cp.js_type) = "number"]; // absent = the space root
+}
+
+// PlainValueSetRequest appends the next version of an existing plain value.
+message PlainValueSetRequest {
+  uint64 plain_value_id = 1 [(cp.js_type) = "number"];
+  string value = 2;
+  bool update_referencing_deployments = 3;
+  repeated DeploymentExpectedSeq referencing_deployments = 4;
+}
+
+message PlainValueRenameRequest {
+  uint64 plain_value_id = 1 [(cp.js_type) = "number"];
+  string new_key = 2;
+}
+
+message PlainValueDeleteRequest {
+  uint64 plain_value_id = 1 [(cp.js_type) = "number"];
+}
+
+// PlainValueMoveRequest moves a plain value to another directory of its space. With a
+// space_id other than the current space it moves it to that space: a clone
+// under a new id, a rewrite of every pin and a delete of the old object, in
+// one commit. referencing_deployments is read for a move to another space
+// alone and names every deployment whose pins the move rewrites.
+message PlainValueMoveRequest {
+  uint64 plain_value_id = 1 [(cp.js_type) = "number"];
+  optional uint64 vault_directory_id = 2 [(cp.js_type) = "number"]; // absent = the root of the target space
+  optional uint64 space_id = 3 [(cp.js_type) = "number"];           // absent = the current space
+  repeated DeploymentExpectedSeq referencing_deployments = 4;
+}

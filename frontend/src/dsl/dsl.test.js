@@ -25,7 +25,7 @@ const catalog = {
         {id: 12, spaceId: 3, path: "db/password", version: 1},
         {id: 13, spaceId: 2, path: "tls/api", version: 1},
     ],
-    configs: [{id: 20, spaceId: 1, path: "api/log-level", version: 1}, {id: 20, spaceId: 1, path: "api/log-level", version: 2}],
+    plainValues: [{id: 20, spaceId: 1, path: "api/log-level", version: 1}, {id: 20, spaceId: 1, path: "api/log-level", version: 2}],
     assets: [{id: 31, spaceId: 2, path: "google/sa.json", version: 1}],
 };
 
@@ -44,7 +44,7 @@ const example = `deployment {
       runtime {
         env_vars = {
           "DATABASE_PASSWORD" = secret("prod", "db/password")
-          "LOG_LEVEL"         = config("global", "api/log-level", 1)
+          "LOG_LEVEL"         = plain_value("global", "api/log-level", 1)
           "REDIS_HOST"        = address("prod", "redis")
           "PORT"              = "8080"
         }
@@ -120,7 +120,7 @@ const expectedInstance = {
                 user: "",
                 env_vars: {
                     DATABASE_PASSWORD: {secret_env: {secret: {secret_id: 11, version: 3}}},
-                    LOG_LEVEL: {config_env: {config: {config_id: 20, version: 1}}},
+                    LOG_LEVEL: {plain_value_env: {plain_value: {plain_value_id: 20, version: 1}}},
                     REDIS_HOST: {address_env: {deployment_id: 7, space_id: 2}},
                     PORT: {literal_env: {value: "8080"}},
                 },
@@ -186,7 +186,7 @@ test("the deployment type definition compiles into a nested schema", () => {
     assert.deepEqual(source.alternatives.map(alt => alt.codeName), ["nix_image_build", "remote_image"]);
     const envVars = workload.nested.get("ContainerRuntime").fieldMap.get("env_vars").type;
     assert.equal(envVars.kind, "map");
-    assert.deepEqual(envVars.value.alternatives.map(alt => alt.codeName), ["literal_env", "secret_env", "config_env", "asset_env", "address_env"]);
+    assert.deepEqual(envVars.value.alternatives.map(alt => alt.codeName), ["literal_env", "secret_env", "plain_value_env", "asset_env", "address_env"]);
     assert.equal(schema.types.get("IPv4Address").fieldMap.get("octets").type.kind, "array");
     assert.equal(schema.types.get("IPv4Address").fieldMap.get("octets").type.length, 4);
     assert.deepEqual(schema.types.get("Deployment.DeploymentSpec.NetworkingConfig.Ingress.HttpsConfig.HttpBackendProtocol").cases, ["Http1", "H2c"]);
@@ -265,7 +265,7 @@ test("printing uses current names and pins a version only when it is no longer n
     const printed = printDeployment(expectedInstance, renamed);
     assert.match(printed, /"REDIS_HOST"\s+= address\("prod", "cache"\)/);
     assert.match(printed, /"DATABASE_PASSWORD" = secret\("prod", "db\/password", 3\)/);
-    assert.match(printed, /"LOG_LEVEL"\s+= config\("global", "api\/log-level", 1\)/);
+    assert.match(printed, /"LOG_LEVEL"\s+= plain_value\("global", "api\/log-level", 1\)/);
 });
 
 test("union alternatives are chosen by value type, and wrapped records print back inline", () => {

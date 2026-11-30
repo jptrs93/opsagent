@@ -18,9 +18,10 @@ message DeploymentUpdateRequest {
     VersionOnlyUpdate version_only = 3;
     RunningOnlyUpdate running_only = 4;
     SpecUpdate spec = 5;
-    AssignedSpaceUpdate assigned_space = 6;
     RestartUpdate restart = 7;
   }
+  reserved 6;
+  reserved "assigned_space";
 }
 
 // VersionOnlyUpdate deploys target_version: the workload version is set and
@@ -40,12 +41,6 @@ message SpecUpdate {
   DeploymentSpec spec = 1 [(cp.go_value) = true];
 }
 
-// AssignedSpaceUpdate moves the deployment to another space. Validated like a
-// create into the destination space.
-message AssignedSpaceUpdate {
-  uint64 space_id = 1 [(cp.js_type) = "number"];
-}
-
 // RestartUpdate replaces the running placement without changing anything:
 // only the restart generation advances. Rejected for a stopped workload.
 message RestartUpdate {}
@@ -55,6 +50,19 @@ message DeploymentCreateRequest {
   uint64 space_id = 2 [(cp.js_type) = "number"];
   DeploymentSpec spec = 3 [(cp.go_value) = true];
   Scheduling scheduling = 4 [(cp.go_value) = true];
+}
+
+// DeploymentMoveRequest moves a stopped deployment to another space. The move
+// creates a clone under a new id in space_id, rewrites every reference to the
+// deployment and deletes it, in one commit. The two lists name every referrer
+// the move rewrites with the seq the caller saw; the move is refused when
+// they differ from the referrers the server derives.
+message DeploymentMoveRequest {
+  uint64 deployment_id = 1 [(cp.js_type) = "number"];
+  int64 expected_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
+  uint64 space_id = 3 [(cp.js_type) = "number"];    // the destination space
+  repeated DeploymentExpectedSeq referencing_deployments = 4;
+  repeated NetworkPolicyExpectedSeq referencing_network_policies = 5;
 }
 
 message DeploymentGetRequest {
@@ -71,8 +79,8 @@ message DeploymentRecord {
 
 message DeploymentGetResponse {
   DeploymentRecord deployment = 1 [(cp.go_value) = true];
-  repeated ScheduledInstance scheduled_instances = 2;
-  repeated ScheduledInstanceStatus instance_statuses = 3;
+  repeated Instance instances = 2;
+  repeated InstanceStatus instance_statuses = 3;
 }
 
 message DeploymentDeleteRequest {
@@ -90,23 +98,27 @@ message DeploymentHistoryEntry {
   oneof value {
     option (buf.validate.oneof).required = true;
     DeploymentRecord deployment = 1;
-    ScheduledInstanceStatus status = 2;
+    InstanceStatus status = 2;
   }
 }
 
 message DeploymentHistory {
   repeated DeploymentHistoryEntry entries = 1;
+  repeated Instance instances = 2; // every instance the deployment had, oldest first, each as its last logged write left it
 }
 
 message RecentlyDeletedDeploymentsRequest {
-  int32 limit = 1; // 0 or out of range = the server default
+  int32 limit = 1; // page size; 0 or out of range = the server default
+  optional uint64 space_id = 2 [(cp.js_type) = "number"]; // absent = every space the caller may view
+  int32 offset = 3; // deployments to skip from the newest delete; below 0 = 0
 }
 
-// RecentlyDeletedDeployments lists the final version of each deleted
-// deployment, most recently deleted first. The spec is intact so a client can
-// seed a new deployment from one.
+// RecentlyDeletedDeployments is one page of the deleted deployments the
+// caller may view: the final version of each, most recently deleted first.
+// The spec is intact so a client can seed a new deployment from one.
 message RecentlyDeletedDeployments {
   repeated DeploymentRecord items = 1;
+  int32 total = 2; // deleted deployments the caller may view under the space filter, over all pages
 }
 
 // Version is the display shape for a deployable source item: a git commit, a
@@ -222,14 +234,13 @@ message AvailableCommits {
 }
 
 message DeploymentRunReportRequest {
-  uint64 scheduled_instance_id = 1 [(cp.js_type) = "number"];
+  uint64 instance_id = 1 [(cp.js_type) = "number"];
   int32 run = 2;
 }
 
 message DeploymentRunReport {
   uint64 deployment_id = 1 [(cp.js_type) = "number"];
   uint32 deployment_version = 2;
-  uint32 deployment_spec_version = 3;
   uint64 node_id = 4 [(cp.js_type) = "number"];
   uint32 instance_ordinal = 5;
   int32 run = 6;
@@ -241,4 +252,6 @@ message DeploymentRunReport {
   repeated string warnings = 12;
   RunningStatus status = 13;
   CrashReason crash_reason = 14;
+  reserved 3;
+  reserved "deployment_spec_version";
 }

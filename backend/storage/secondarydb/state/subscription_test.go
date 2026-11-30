@@ -10,7 +10,7 @@ import (
 func TestOverflowClosesSubscriberAndResubscribeOmitsRemovedInstance(t *testing.T) {
 	s := Open(filepath.Join(t.TempDir(), "secondary.db"))
 	defer s.Close()
-	state := apigen.ScheduledInstanceState{Instance: apigen.ScheduledInstance{ID: 1}}
+	state := apigen.InstanceState{Instance: apigen.Instance{ID: 1}}
 	s.scheduled[1] = &state
 	_, updates, unsubscribe := s.MustFetchScheduledSnapshotAndSubscribe(nil)
 	defer unsubscribe()

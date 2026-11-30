@@ -13,7 +13,7 @@ type fakeSecretProvider struct {
 	values map[apigen.ValueRef]string
 }
 
-type fakeConfigProvider struct {
+type fakePlainValueProvider struct {
 	refs   []apigen.ValueRef
 	values map[apigen.ValueRef]string
 }
@@ -30,7 +30,7 @@ func (f *fakeSecretProvider) FetchSecrets(ctx context.Context, refs []apigen.Val
 	return values, nil
 }
 
-func (f *fakeConfigProvider) FetchConfigs(ctx context.Context, refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
+func (f *fakePlainValueProvider) FetchPlainValues(ctx context.Context, refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
 	f.refs = append([]apigen.ValueRef(nil), refs...)
 	if f.values != nil {
 		return f.values, nil
@@ -43,7 +43,7 @@ func (f *fakeConfigProvider) FetchConfigs(ctx context.Context, refs []apigen.Val
 }
 
 func TestSecretRefsFindsUniqueSortedEnvRefs(t *testing.T) {
-	dep := containerDeployment(apigen.ContainerRuntime{EnvVars: map[string]apigen.EnvVar{"DB": secretEnv(6, 1), "MIX": configEnv(3, 1), "TOKEN": secretEnv(2, 1), "DUP": secretEnv(6, 1)}})
+	dep := containerDeployment(apigen.ContainerRuntime{EnvVars: map[string]apigen.EnvVar{"DB": secretEnv(6, 1), "MIX": plainValueEnv(3, 1), "TOKEN": secretEnv(2, 1), "DUP": secretEnv(6, 1)}})
 
 	want := []apigen.ValueRef{vr(2), vr(6)}
 	if got := SecretRefs(dep); !reflect.DeepEqual(got, want) {
@@ -51,12 +51,12 @@ func TestSecretRefsFindsUniqueSortedEnvRefs(t *testing.T) {
 	}
 }
 
-func TestConfigRefsFindsUniqueSortedEnvRefs(t *testing.T) {
-	dep := containerDeployment(apigen.ContainerRuntime{EnvVars: map[string]apigen.EnvVar{"URL": configEnv(18, 1), "DUP": configEnv(18, 1), "OTHER": configEnv(2, 1), "SECRET": secretEnv(9, 1)}})
+func TestPlainValueRefsFindsUniqueSortedEnvRefs(t *testing.T) {
+	dep := containerDeployment(apigen.ContainerRuntime{EnvVars: map[string]apigen.EnvVar{"URL": plainValueEnv(18, 1), "DUP": plainValueEnv(18, 1), "OTHER": plainValueEnv(2, 1), "SECRET": secretEnv(9, 1)}})
 
 	want := []apigen.ValueRef{vr(2), vr(18)}
-	if got := ConfigRefs(dep); !reflect.DeepEqual(got, want) {
-		t.Fatalf("ConfigRefs() = %#v; want %#v", got, want)
+	if got := PlainValueRefs(dep); !reflect.DeepEqual(got, want) {
+		t.Fatalf("PlainValueRefs() = %#v; want %#v", got, want)
 	}
 }
 
@@ -107,21 +107,21 @@ func TestEnsureSecretsReadyFetchesBatch(t *testing.T) {
 	}
 }
 
-func TestEnsureConfigsReadyFetchesBatch(t *testing.T) {
-	fake := &fakeConfigProvider{}
+func TestEnsurePlainValuesReadyFetchesBatch(t *testing.T) {
+	fake := &fakePlainValueProvider{}
 	inputs := New(nil, nil, fake)
 
-	dep := containerDeployment(apigen.ContainerRuntime{EnvVars: map[string]apigen.EnvVar{"A": configEnv(1, 1), "B": configEnv(2, 1)}})
+	dep := containerDeployment(apigen.ContainerRuntime{EnvVars: map[string]apigen.EnvVar{"A": plainValueEnv(1, 1), "B": plainValueEnv(2, 1)}})
 
-	if err := inputs.EnsureConfigsReady(context.Background(), dep); err != nil {
-		t.Fatalf("EnsureConfigsReady: %v", err)
+	if err := inputs.EnsurePlainValuesReady(context.Background(), dep); err != nil {
+		t.Fatalf("EnsurePlainValuesReady: %v", err)
 	}
 	want := []apigen.ValueRef{vr(1), vr(2)}
 	if !reflect.DeepEqual(fake.refs, want) {
 		t.Fatalf("fetched refs = %#v; want %#v", fake.refs, want)
 	}
-	if value, ok := inputs.ResolveConfig(vr(2)); !ok || value != "value" {
-		t.Fatalf("ResolveConfig(2) = %q, %t; want value, true", value, ok)
+	if value, ok := inputs.ResolvePlainValue(vr(2)); !ok || value != "value" {
+		t.Fatalf("ResolvePlainValue(2) = %q, %t; want value, true", value, ok)
 	}
 }
 
@@ -141,13 +141,13 @@ func TestEnsureSecretsReadyDoesNotCacheIncompleteBatch(t *testing.T) {
 // fakePersistence records what was written so tests can assert the durable side
 // independently of the in-memory maps.
 type fakePersistence struct {
-	secrets map[apigen.ValueRef]string
-	configs map[apigen.ValueRef]string
-	loadErr error
+	secrets     map[apigen.ValueRef]string
+	plainValues map[apigen.ValueRef]string
+	loadErr     error
 }
 
 func newFakePersistence() *fakePersistence {
-	return &fakePersistence{secrets: map[apigen.ValueRef]string{}, configs: map[apigen.ValueRef]string{}}
+	return &fakePersistence{secrets: map[apigen.ValueRef]string{}, plainValues: map[apigen.ValueRef]string{}}
 }
 
 func (f *fakePersistence) LoadRuntimeInputs() (map[apigen.ValueRef]string, map[apigen.ValueRef]string, error) {
@@ -155,27 +155,27 @@ func (f *fakePersistence) LoadRuntimeInputs() (map[apigen.ValueRef]string, map[a
 		return nil, nil, f.loadErr
 	}
 	secrets := map[apigen.ValueRef]string{}
-	configs := map[apigen.ValueRef]string{}
+	plainValues := map[apigen.ValueRef]string{}
 	for ref, v := range f.secrets {
 		secrets[ref] = v
 	}
-	for ref, v := range f.configs {
-		configs[ref] = v
+	for ref, v := range f.plainValues {
+		plainValues[ref] = v
 	}
-	return secrets, configs, nil
+	return secrets, plainValues, nil
 }
 
-func (f *fakePersistence) StoreRuntimeInputs(secrets, configs map[apigen.ValueRef]string) error {
+func (f *fakePersistence) StoreRuntimeInputs(secrets, plainValues map[apigen.ValueRef]string) error {
 	for ref, v := range secrets {
 		f.secrets[ref] = v
 	}
-	for ref, v := range configs {
-		f.configs[ref] = v
+	for ref, v := range plainValues {
+		f.plainValues[ref] = v
 	}
 	return nil
 }
 
-func (f *fakePersistence) RetainRuntimeInputs(secrets, configs map[apigen.ValueRef]struct{}) (int, error) {
+func (f *fakePersistence) RetainRuntimeInputs(secrets, plainValues map[apigen.ValueRef]struct{}) (int, error) {
 	removed := 0
 	for ref := range f.secrets {
 		if _, ok := secrets[ref]; !ok {
@@ -183,9 +183,9 @@ func (f *fakePersistence) RetainRuntimeInputs(secrets, configs map[apigen.ValueR
 			removed++
 		}
 	}
-	for ref := range f.configs {
-		if _, ok := configs[ref]; !ok {
-			delete(f.configs, ref)
+	for ref := range f.plainValues {
+		if _, ok := plainValues[ref]; !ok {
+			delete(f.plainValues, ref)
 			removed++
 		}
 	}
@@ -288,7 +288,7 @@ func TestNewPersistentStaysUsableWhenLoadFails(t *testing.T) {
 
 func TestRetainDropsUnreferencedValuesFromMemoryAndPersistence(t *testing.T) {
 	persistence := newFakePersistence()
-	inputs, err := NewPersistent(nil, &fakeSecretProvider{}, &fakeConfigProvider{}, persistence)
+	inputs, err := NewPersistent(nil, &fakeSecretProvider{}, &fakePlainValueProvider{}, persistence)
 	if err != nil {
 		t.Fatalf("NewPersistent: %v", err)
 	}
@@ -316,8 +316,8 @@ func secretEnv(id uint64, version uint32) apigen.EnvVar {
 	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Secret: &apigen.SecretEnv{Secret: apigen.SecretRef{SecretID: id, Version: version}}}}
 }
 
-func configEnv(id uint64, version uint32) apigen.EnvVar {
-	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Config: &apigen.ConfigEnv{Config: apigen.ConfigRef{ConfigID: id, Version: version}}}}
+func plainValueEnv(id uint64, version uint32) apigen.EnvVar {
+	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{PlainValue: &apigen.PlainValueEnv{PlainValue: apigen.PlainValueRef{PlainValueID: id, Version: version}}}}
 }
 
 func assetEnv(key string, id uint64, version uint32) apigen.EnvVar {

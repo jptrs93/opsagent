@@ -10,6 +10,8 @@ import {
 } from "../lib/icons.js";
 import {loginS} from "../state/login.js";
 import {deploymentsS} from "../state/deployments.js";
+import {deletedScopeItems, openedDeletedS} from "../state/deletedDeployments.js";
+import {deletedLine, deletedTag} from "../components/deletedDeployment.js";
 import {deploymentDeleted, placementNodeId} from "../lib/deployment.js";
 import {LOG_LEVELS as LEVELS, LOG_NAMED_LEVELS, logLevelFilters, logLevelMeta as levelMeta} from "../lib/logLevels.js";
 import {logLevelPicker} from "../components/logLevelPicker.js";
@@ -42,7 +44,7 @@ const COLUMN_DEFS = {
     version: {label: 'Version', px: 76},
     node: {label: 'Node', px: 52, num: true},
     run: {label: 'Run', px: 46, num: true},
-    instance: {label: 'Inst', px: 46, num: true},
+    instance_ordinal: {label: 'Inst', px: 46, num: true},
     stream: {label: 'Stream', px: 60},
     logger: {label: 'Logger', px: 100},
     method: {label: 'Method', px: 68},
@@ -53,7 +55,7 @@ const COLUMN_DEFS = {
     err: {label: 'Err', px: 130, mono: true},
 };
 
-const META_FIELDS = new Set(['version', 'node', 'run', 'instance', 'stream']);
+const META_FIELDS = new Set(['version', 'node', 'run', 'instance_ordinal', 'stream']);
 
 const DEFAULT_PRESET = '12h';
 
@@ -185,7 +187,7 @@ function recordField(rec, key) {
     if (key === 'version') return rec.version ? `v${rec.version}` : '';
     if (key === 'node') return rec.node ? String(rec.node) : '';
     if (key === 'run') return rec.run ? String(rec.run) : '';
-    if (key === 'instance') return String(rec.instance);
+    if (key === 'instance_ordinal') return String(rec.instance);
     if (key === 'stream') return rec.stream;
     return rec.fields[key];
 }
@@ -195,10 +197,10 @@ function recordJson(rec) {
     if (rec.level) obj.level = rec.level;
     obj.msg = rec.msg;
     for (const [k, v] of Object.entries(rec.fields)) obj[k] = v;
-    if (rec.version) obj.spec_version = rec.version;
+    if (rec.version) obj.deployment_version = rec.version;
     if (rec.node) obj.node = rec.node;
     if (rec.run) obj.run = rec.run;
-    obj.instance = rec.instance;
+    obj.instance_ordinal = rec.instance;
     obj.stream = rec.stream;
     if (rec.seq) obj.seq = rec.seq;
     return JSON.stringify(obj, null, 2);
@@ -292,10 +294,17 @@ export function logsPage(selectedDeploymentId) {
 
     const liveDeployments = () => (deploymentsS.val || []).filter(item => item.config?.deployment?.id && !deploymentDeleted(item.config));
 
+    const scopeDeployments = () => [...liveDeployments(), ...deletedScopeItems()];
+    const selectedDeleted = () => {
+        const selected = selectedDeployment(scopeDeployments(), Number(deploymentId.val || 0));
+        return deploymentDeleted(selected?.config) ? selected.config : null;
+    };
+
     // scopePayload resolves the deployment scope for a request: the system
     // deployment queries as deployment 0 on its node.
     const scopePayload = () => {
-        const selected = selectedDeployment(liveDeployments(), Number(deploymentId.val || 0));
+        const selected = selectedDeployment(scopeDeployments(), Number(deploymentId.val || 0));
+        if (deploymentDeleted(selected?.config)) return {deploymentId: Number(deploymentId.val || 0), targetNodeId: 0};
         return {
             deploymentId: isSystemDeployment(selected) ? 0 : Number(deploymentId.val || 0),
             targetNodeId: placementNodeId(selected?.config),
@@ -307,7 +316,7 @@ export function logsPage(selectedDeploymentId) {
     const currentRequest = () => {
         const {filters, deploymentVersion} = tokensToRequest(parseQuery(queryText.val));
         const scope = workloadScope.val;
-        if (scope.instance != null) filters.push({field: 'instance', op: 'eq', value: String(scope.instance)});
+        if (scope.instance != null) filters.push({field: 'instance_ordinal', op: 'eq', value: String(scope.instance)});
         if (scope.run) filters.push({field: 'run', op: 'eq', value: String(scope.run)});
         filters.push(...logLevelFilters(levelOn.val));
         // An explicit version:N token in the query text outranks the picker.
@@ -425,7 +434,7 @@ export function logsPage(selectedDeploymentId) {
         buttonClass: "logs-ctl inline-flex items-center gap-1.5 cursor-pointer",
     });
 
-    const shownDeployments = () => liveDeployments().filter(item => !hiddenSpaces.val.has(deploymentSpaceID(item)));
+    const shownDeployments = () => scopeDeployments().filter(item => !hiddenSpaces.val.has(deploymentSpaceID(item)));
 
     const deploymentPicker = deploymentSelect({
         deployments: shownDeployments,
@@ -445,7 +454,7 @@ export function logsPage(selectedDeploymentId) {
     van.derive(() => {
         if (selectedDeploymentId.val && selectedDeploymentId.val !== deploymentId.rawVal) {
             deploymentId.val = selectedDeploymentId.val;
-            const item = selectedDeployment((deploymentsS.rawVal || []), selectedDeploymentId.val);
+            const item = selectedDeployment([...(deploymentsS.rawVal || []), ...deletedScopeItems(openedDeletedS.rawVal)], selectedDeploymentId.val);
             const sid = deploymentSpaceID(item);
             if (item && hiddenSpaces.rawVal.has(sid)) {
                 const next = new Set(hiddenSpaces.rawVal);
@@ -460,7 +469,7 @@ export function logsPage(selectedDeploymentId) {
 
     const workloadOrdinals = van.derive(() => {
         const item = selectedDeployment(liveDeployments(), Number(deploymentId.val || 0));
-        const ordinals = [...new Set((item?.scheduledInstances || []).map(s => Number(s.instance?.instanceOrdinal || 0)))].sort((a, b) => a - b);
+        const ordinals = [...new Set((item?.instances || []).map(s => Number(s.instance?.instanceOrdinal || 0)))].sort((a, b) => a - b);
         return ordinals.length ? ordinals : [0];
     });
 
@@ -490,7 +499,7 @@ export function logsPage(selectedDeploymentId) {
     const fetchWorkloadRuns = async (version, instance) => {
         const {startTs, endTs} = resolveRange();
         const filters = [];
-        if (instance != null) filters.push({field: 'instance', op: 'eq', value: String(instance)});
+        if (instance != null) filters.push({field: 'instance_ordinal', op: 'eq', value: String(instance)});
         const resp = await capi.postV1DeploymentsLogQuery({
             ...scopePayload(),
             deploymentVersion: Number(version || 0),
@@ -764,6 +773,13 @@ export function logsPage(selectedDeploymentId) {
         {class: "logs-hist"},
         div(
             {class: "flex items-center gap-3 pb-1"},
+            () => {
+                const deleted = selectedDeleted();
+                return deleted
+                    ? span({class: "inline-flex flex-none items-center gap-1.5 text-[11px] text-gray-400", "data-testid": "logs-deleted-note"},
+                        deletedTag(), `This deployment was ${deletedLine(deleted)}.`)
+                    : '';
+            },
             p({class: () => `min-w-0 flex-1 truncate text-[11px] text-gray-500 ${errorMsg.val ? 'slate:text-red-400 graphite:text-red-400' : ''}`, "aria-live": "polite", "data-testid": "logs-status"}, statusLine),
             () => range.val.kind !== 'custom' ? '' : button({
                 type: "button",
@@ -1028,7 +1044,7 @@ export function logsPage(selectedDeploymentId) {
             ['version', rec.version ? String(rec.version) : ''],
             ['node', rec.node ? String(rec.node) : ''],
             ['run', rec.run ? String(rec.run) : ''],
-            ['instance', String(rec.instance)],
+            ['instance_ordinal', String(rec.instance)],
             ['stream', rec.stream],
             ...Object.entries(rec.fields).filter(([k]) => !META_FIELDS.has(k)),
             ['msg', rec.msg],

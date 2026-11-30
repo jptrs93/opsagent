@@ -1,5 +1,6 @@
 import van from "vanjs-core";
 import {checkIcon, closeIcon, copyIcon} from "../lib/icons.js";
+import {kindLabel, kindSlug, kindTitle} from "../lib/valueExplorer.js";
 import {secretGenerator} from "./secretGenerator.js";
 
 const {button, div, h2, input, p, span} = van.tags;
@@ -75,11 +76,11 @@ export function valueOverlay({name = "", type, value = "", version = 0, createdA
         if (saving.val) return;
         const resourceName = creating ? nameDraft.val.trim() : name;
         if (!resourceName) {
-            saveError.val = `${type === "secret" ? "Secret" : "Config"} name is required`;
+            saveError.val = `${kindTitle(type)} name is required`;
             return;
         }
         if (isEmpty()) {
-            saveError.val = `${type === "secret" ? "Secret" : "Config"} cannot be empty.`;
+            saveError.val = `${kindTitle(type)} cannot be empty.`;
             return;
         }
         saving.val = true;
@@ -106,7 +107,7 @@ export function valueOverlay({name = "", type, value = "", version = 0, createdA
         div(
             {
                 class: "fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 pointer-events-none",
-                "data-testid": creating ? `create-${type}-overlay` : "resource-value-overlay",
+                "data-testid": creating ? `create-${kindSlug(type)}-overlay` : "resource-value-overlay",
             },
             div(
                 {
@@ -119,10 +120,10 @@ export function valueOverlay({name = "", type, value = "", version = 0, createdA
                 div(
                     {class: "flex items-center justify-between gap-4 border-b border-gray-700 px-4 py-3"},
                     creating
-                        ? h2({id: "resource-value-title", class: "text-base font-semibold"}, `Add ${type}`)
+                        ? h2({id: "resource-value-title", class: "text-base font-semibold"}, `Add ${kindLabel(type)}`)
                         : h2({
                             id: "resource-value-title",
-                            class: `min-w-0 truncate font-mono text-sm font-normal ${type === "secret" ? "explorer-ico-secret" : "explorer-ico-config"}`,
+                            class: `min-w-0 truncate font-mono text-sm font-normal ${type === "secret" ? "explorer-ico-secret" : "explorer-ico-plain-value"}`,
                         }, name),
                     div({class: "flex shrink-0 items-center gap-3"},
                         creating ? "" : p({class: "text-xs text-gray-400 whitespace-nowrap"}, `Version ${version} created ${formatDate(createdAt)}.`),
@@ -151,12 +152,12 @@ export function valueOverlay({name = "", type, value = "", version = 0, createdA
                         || (location ? span({class: "shrink-0 max-w-56 truncate font-mono text-xs text-gray-500", title: location}, location) : ""),
                     input({
                         class: "text-input min-w-0 flex-1 py-1 font-mono text-sm",
-                        placeholder: `${type} name`,
+                        placeholder: `${kindLabel(type)} name`,
                         autocomplete: "off",
                         value: nameDraft,
                         disabled: saving,
                         oninput: event => nameDraft.val = event.target.value,
-                        "aria-label": `${type === "secret" ? "Secret" : "Config"} name`,
+                        "aria-label": `${kindTitle(type)} name`,
                     }),
                 ) : "",
                 type === "secret" ? secretGenerator({
@@ -167,7 +168,7 @@ export function valueOverlay({name = "", type, value = "", version = 0, createdA
                 lazyCodeEditor({
                     value: stagedValue,
                     disabled: saving,
-                    ariaLabel: creating ? `Value for new ${type}` : `Value for ${name}`,
+                    ariaLabel: creating ? `Value for new ${kindLabel(type)}` : `Value for ${name}`,
                     bare: true,
                 }),
                 div(
@@ -191,7 +192,7 @@ export function valueOverlay({name = "", type, value = "", version = 0, createdA
                         `Update ${deploymentCount} referencing deployment${deploymentCount === 1 ? "" : "s"}.`) : "",
                         () => saveError.val ? p({class: "text-sm text-red-400"}, saveError.val) : "",
                         () => isEmpty() ? p({class: "text-xs text-orange-300"},
-                            `${type === "secret" ? "Secret" : "Config"} cannot be empty.`) : "",
+                            `${kindTitle(type)} cannot be empty.`) : "",
                     ),
                     div({class: "flex shrink-0 items-center gap-2"},
                         creating ? button({
@@ -216,7 +217,7 @@ export function valueOverlay({name = "", type, value = "", version = 0, createdA
                                 ? "cursor-not-allowed bg-gray-700 text-gray-400 opacity-50"
                                 : "cursor-pointer bg-brand text-white hover:bg-blue-600"}`,
                             onclick: () => { void save(); },
-                        }, () => saving.val ? "Saving..." : creating ? `Add ${type}` : `Save version ${version + 1}`),
+                        }, () => saving.val ? "Saving..." : creating ? `Add ${kindLabel(type)}` : `Save version ${version + 1}`),
                     ),
                 ),
             ),

@@ -144,9 +144,9 @@ func TestDeploymentHostAccessChecksEveryUpdateKind(t *testing.T) {
 	}{
 		{"use_host_mounts", true, false}, {"use_host_network", false, true},
 	} {
-		for _, kind := range []string{"version", "start", "stop", "spec", "remove_host_access", "space"} {
+		for _, kind := range []string{"version", "start", "stop", "spec", "remove_host_access"} {
 			t.Run(feature.name+"/"+kind, func(t *testing.T) {
-				h, staging := newEnforcementTestHandler(t)
+				h, _ := newEnforcementTestHandler(t)
 				node := ensureTestNode(h.Store, "primary", "primary")
 				spec := hostAccessSpec(feature.mounts, feature.network)
 				running := kind == "stop"
@@ -170,9 +170,6 @@ func TestDeploymentHostAccessChecksEveryUpdateKind(t *testing.T) {
 					req.Update = apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: next}}
 				case "remove_host_access":
 					req.Update = apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: hostAccessSpec(false, false)}}
-				case "space":
-					grantDeploymentAccess(t, h, 2, staging.ID, 0, false, vCreate, hostMountPermission, hostNetworkPermission)
-					req.Update = apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: staging.ID}}
 				}
 				for _, ctx := range []apigen.Context{enforceCtx(2, false), enforceCtx(1, true), enforceCtx(2, true)} {
 					_, err := h.deploymentsUpdate(ctx, req)
@@ -229,23 +226,41 @@ func TestDeploymentHostAccessRequiredInDestinationSpace(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
 	grantDeploymentAccess(t, h, 2, nodes.DefaultSpaceID, 0, false, hostMountPermission, hostNetworkPermission)
-	grantDeploymentAccess(t, h, 2, staging.ID, 0, false, vCreate)
+	grantDeploymentAccess(t, h, 2, staging.ID, 0, false, vCreate, vView)
 	created, err := h.deploymentsCreate(enforceCtx(2, false), &apigen.DeploymentCreateRequest{
 		Name: "web", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: hostAccessSpec(true, true),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq,
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: staging.ID}}}
-	_, err = h.deploymentsUpdate(enforceCtx(2, false), req)
-	requireHostAccessDenied(t, err, "use_host_mounts")
-	grantDeploymentAccess(t, h, 2, staging.ID, created.Deployment.ID, false, hostMountPermission)
-	_, err = h.deploymentsUpdate(enforceCtx(2, false), req)
-	requireHostAccessDenied(t, err, "use_host_network")
-	grantDeploymentAccess(t, h, 2, staging.ID, created.Deployment.ID, false, hostNetworkPermission)
-	if _, err := h.deploymentsUpdate(enforceCtx(2, false), req); err != nil {
+	req := &apigen.DeploymentMoveRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq, SpaceID: staging.ID}
+	denied := func(permission string) {
+		t.Helper()
+		_, err := h.deploymentsMove(enforceCtx(2, false), req)
+		var apiErr apigen.ApiErr
+		if !errors.Is(err, MoveHostAccessDeniedErr) || !errors.As(err, &apiErr) || !strings.Contains(apiErr.DisplayErr, permission) {
+			t.Fatalf("move err = %v, want %v naming %s", err, MoveHostAccessDeniedErr, permission)
+		}
+		preview, err := h.PostV1MovesPreview(enforceCtx(2, false), &apigen.MovePreviewRequest{
+			EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, EntityID: created.Deployment.ID, SpaceID: staging.ID,
+		})
+		if err != nil || len(preview.Refusals) != 1 || preview.Refusals[0].Code != MoveHostAccessDeniedErr.InternalErr || !strings.Contains(preview.Refusals[0].Message, permission) {
+			t.Fatalf("preview = %+v, %v, want one %s refusal naming %s", preview, err, MoveHostAccessDeniedErr.InternalErr, permission)
+		}
+	}
+	denied("use_host_mounts")
+	// A grant on the old deployment does not reach the clone, which has a new id.
+	grantDeploymentAccess(t, h, 2, staging.ID, created.Deployment.ID, false, hostMountPermission, hostNetworkPermission)
+	denied("use_host_mounts")
+	grantDeploymentAccess(t, h, 2, staging.ID, 0, false, hostMountPermission)
+	denied("use_host_network")
+	grantDeploymentAccess(t, h, 2, staging.ID, 0, false, hostNetworkPermission)
+	moved, err := h.deploymentsMove(enforceCtx(2, false), req)
+	if err != nil {
 		t.Fatalf("move with both destination permissions: %v", err)
+	}
+	if moved.Deployment.ID == created.Deployment.ID || moved.Deployment.SpaceID != staging.ID {
+		t.Fatalf("moved = deployment %d in space %d, want a new id in space %d", moved.Deployment.ID, moved.Deployment.SpaceID, staging.ID)
 	}
 }
 
@@ -263,7 +278,7 @@ func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 	if _, err := h.deploymentsUpdate(enforceCtx(2, false), req); !errors.Is(err, deployments.NotFoundErr) {
 		t.Fatalf("hidden deployment: %v", err)
 	}
-	_, err = h.Authz.CreateGlobalRule("deny_host_mounts", &apigen.AuthzRule{
+	_, err = h.Authz.CreateGrant(grantForAll("deny_host_mounts", &apigen.AuthzRule{
 		Effect: denyEffect(false),
 		Selector: apigen.AuthzSelector{
 			Permissions: exactVerbs(hostMountPermission),
@@ -271,7 +286,7 @@ func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 			EntityTypes: exactEntityTypes(eDeployment),
 			EntityRefs:  allEntityRefs(),
 		},
-	}, 1)
+	}), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,9 +400,9 @@ func TestPrivilegedPortsDefaultsAndGrant(t *testing.T) {
 
 func TestPrivilegedPortsCheckedOnEveryUpdateKind(t *testing.T) {
 	tcp := apigen.PortForwardProtocol_PORT_FORWARD_PROTOCOL_TCP
-	for _, kind := range []string{"version", "start", "stop", "spec", "remove_port", "add_port", "space"} {
+	for _, kind := range []string{"version", "start", "stop", "spec", "remove_port", "add_port"} {
 		t.Run(kind, func(t *testing.T) {
-			h, staging := newEnforcementTestHandler(t)
+			h, _ := newEnforcementTestHandler(t)
 			node := ensureTestNode(h.Store, "worker", "worker")
 			spec := forwardSpec(tcp, 53)
 			if kind == "add_port" {
@@ -415,9 +430,6 @@ func TestPrivilegedPortsCheckedOnEveryUpdateKind(t *testing.T) {
 				req.Update = apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: hostAccessSpec(false, false)}}
 			case "add_port":
 				req.Update = apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: forwardSpec(tcp, 53)}}
-			case "space":
-				grantDeploymentAccess(t, h, 2, staging.ID, 0, false, vCreate)
-				req.Update = apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: staging.ID}}
 			}
 			for _, ctx := range []apigen.Context{enforceCtx(2, false), enforceCtx(1, true), enforceCtx(2, true)} {
 				_, err := h.deploymentsUpdate(ctx, req)

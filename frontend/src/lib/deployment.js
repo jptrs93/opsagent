@@ -1,3 +1,5 @@
+import {encodeDeploymentSpec} from "../capi/model.js";
+
 // Readers over a DeploymentRecord {deployment, meta}: the shape the state
 // stream, the get, history, and recently-deleted responses all hand out.
 
@@ -57,13 +59,58 @@ export function restartGeneration(record) {
     return Number(record?.deployment?.scheduling?.restartGeneration || 0);
 }
 
+// The encoding writes map entries in key order, so two specs with the same
+// content encode to the same bytes.
+export function deploymentSpecsEqual(record, prevRecord) {
+    const a = encodeDeploymentSpec(record?.deployment?.spec || {});
+    const b = encodeDeploymentSpec(prevRecord?.deployment?.spec || {});
+    return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}
+
+// The status of an instance says nothing of a version: the instance pins one.
+// The workload version a runner stands for is read off that pinned config and
+// exposed as runner.runningVersion for the views.
+export function statusWithRunningVersion(config, instance, status) {
+    const runner = status?.runner;
+    const pinned = Number(instance?.deployment?.version || 0);
+    if (!runner || !config || !pinned || pinned !== Number(config.meta?.version || 0)) return status;
+    const runningVersion = deploymentWorkload(config)?.version || '';
+    return runner.runningVersion === runningVersion ? status : {...status, runner: {...runner, runningVersion}};
+}
+
 export function deploymentRestartEvent(record, prevRecord) {
     if (!record || !prevRecord) return false;
     if (deploymentDeleted(record) || deploymentDeleted(prevRecord)) return false;
     return restartGeneration(record) !== restartGeneration(prevRecord)
-        && Number(record.meta?.specVersion || 0) === Number(prevRecord.meta?.specVersion || 0)
+        && deploymentSpecsEqual(record, prevRecord)
         && (record.deployment?.name || '') === (prevRecord.deployment?.name || '')
         && Number(record.deployment?.spaceId || 0) === Number(prevRecord.deployment?.spaceId || 0)
         && desiredRunning(record) === desiredRunning(prevRecord)
         && placementNodeId(record) === placementNodeId(prevRecord);
+}
+
+// The wording of one history row: what a version changed from the version
+// before it. A restart is a version that only advances the restart generation,
+// so its spec is the spec of the version before it.
+export function describeDeploymentChange(record, prevRecord) {
+    if (!prevRecord) return 'created';
+    const parts = [];
+    const desired = deploymentWorkload(record) || {};
+    const prevDesired = deploymentWorkload(prevRecord) || {};
+    if (desired.version !== prevDesired.version && desired.version) {
+        parts.push(`version=${desired.version.substring(0, 7)}`);
+    }
+    if (desiredRunning(record) !== desiredRunning(prevRecord)) {
+        parts.push(desiredRunning(record) ? 'running=true' : 'running=false');
+    }
+    if (deploymentDeleted(record) && !deploymentDeleted(prevRecord)) {
+        parts.push('deleted');
+    }
+    if (!deploymentDeleted(record) && deploymentDeleted(prevRecord)) {
+        parts.push('restored');
+    }
+    if (parts.length === 0 && deploymentRestartEvent(record, prevRecord)) {
+        parts.push('restarted');
+    }
+    return parts.length > 0 ? parts.join(', ') : 'config update';
 }

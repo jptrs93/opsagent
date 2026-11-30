@@ -2,6 +2,7 @@ package webuihandler
 
 import (
 	"fmt"
+	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -49,13 +50,13 @@ func secretOf(u *apigen.CoreWriteUpdate) *pq.SecretEvent {
 	return &pq.SecretEvent{SecretID: m.EntityID(), Seq: u.Seq, Author: u.Actor, CreatedTime: meta.CreatedTime, EventTime: u.Time, ValueVersion: meta.ValueVersion, Value: s}
 }
 
-func configOf(u *apigen.CoreWriteUpdate) *pq.ConfigEvent {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_CONFIG)
-	if m == nil || m.Entity().Value.Config == nil {
+func configOf(u *apigen.CoreWriteUpdate) *pq.PlainValueEvent {
+	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)
+	if m == nil || m.Entity().Value.PlainValue == nil {
 		return nil
 	}
-	c, meta := *m.Entity().Value.Config, m.Meta()
-	return &pq.ConfigEvent{ConfigID: m.EntityID(), Seq: u.Seq, Author: u.Actor, CreatedTime: meta.CreatedTime, EventTime: u.Time, ValueVersion: meta.ValueVersion, Value: c}
+	c, meta := *m.Entity().Value.PlainValue, m.Meta()
+	return &pq.PlainValueEvent{PlainValueID: m.EntityID(), Seq: u.Seq, Author: u.Actor, CreatedTime: meta.CreatedTime, EventTime: u.Time, ValueVersion: meta.ValueVersion, Value: c}
 }
 
 func assetOf(u *apigen.CoreWriteUpdate) *pq.AssetEvent {
@@ -101,14 +102,6 @@ func grantOf(u *apigen.CoreWriteUpdate) *apigen.AuthzGrant {
 	return m.Entity().Value.AuthzGrant
 }
 
-func globalRuleOf(u *apigen.CoreWriteUpdate) *apigen.AuthzGlobalRule {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GLOBAL_RULE)
-	if m == nil {
-		return nil
-	}
-	return m.Entity().Value.AuthzGlobalRule
-}
-
 func (h *Handler) deploymentsCreate(ctx apigen.Context, req *apigen.DeploymentCreateRequest) (*apigen.DeploymentRecord, error) {
 	u, err := h.PostV1DeploymentsCreate(ctx, req)
 	if err != nil {
@@ -123,6 +116,44 @@ func (h *Handler) deploymentsUpdate(ctx apigen.Context, req *apigen.DeploymentUp
 		return nil, err
 	}
 	return deploymentOf(u), nil
+}
+
+func (h *Handler) deploymentsMove(ctx apigen.Context, req *apigen.DeploymentMoveRequest) (*apigen.DeploymentRecord, error) {
+	u, err := h.PostV1DeploymentsMove(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return deploymentOf(u), nil
+}
+
+// moveRefusals is what a move preview refuses, as the ids each refusal code
+// names.
+func moveRefusals(t *testing.T, h *Handler, ctx apigen.Context, entityType apigen.CoreEntityType, id, spaceID uint64) map[string][]uint64 {
+	t.Helper()
+	preview, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: entityType, EntityID: id, SpaceID: spaceID})
+	if err != nil {
+		t.Fatalf("move preview: %v", err)
+	}
+	out := map[string][]uint64{}
+	for _, refusal := range preview.Refusals {
+		ids := []uint64{}
+		for _, entity := range refusal.Entities {
+			ids = append(ids, entity.EntityID)
+		}
+		out[refusal.Code] = ids
+	}
+	return out
+}
+
+// moveReferrers is the referrer list a move must carry, as the preview
+// answers it.
+func moveReferrers(t *testing.T, h *Handler, ctx apigen.Context, entityType apigen.CoreEntityType, id, spaceID uint64) ([]apigen.DeploymentExpectedSeq, []apigen.NetworkPolicyExpectedSeq) {
+	t.Helper()
+	preview, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: entityType, EntityID: id, SpaceID: spaceID})
+	if err != nil {
+		t.Fatalf("move preview: %v", err)
+	}
+	return preview.ReferencingDeployments, preview.ReferencingNetworkPolicies
 }
 
 func (h *Handler) nodesRename(ctx apigen.Context, req *apigen.NodeRenameRequest) (*pq.NodeEvent, error) {
@@ -197,24 +228,24 @@ func (h *Handler) secretsMove(ctx apigen.Context, req *apigen.SecretMoveRequest)
 	return secretOf(u), nil
 }
 
-func (h *Handler) configsCreate(ctx apigen.Context, req *apigen.ConfigCreateRequest) (*pq.ConfigEvent, error) {
-	u, err := h.PostV1ConfigsCreate(ctx, req)
+func (h *Handler) plainValuesCreate(ctx apigen.Context, req *apigen.PlainValueCreateRequest) (*pq.PlainValueEvent, error) {
+	u, err := h.PostV1PlainValuesCreate(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	return configOf(u), nil
 }
 
-func (h *Handler) configsRename(ctx apigen.Context, req *apigen.ConfigRenameRequest) (*pq.ConfigEvent, error) {
-	u, err := h.PostV1ConfigsRename(ctx, req)
+func (h *Handler) plainValuesRename(ctx apigen.Context, req *apigen.PlainValueRenameRequest) (*pq.PlainValueEvent, error) {
+	u, err := h.PostV1PlainValuesRename(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	return configOf(u), nil
 }
 
-func (h *Handler) configsMove(ctx apigen.Context, req *apigen.ConfigMoveRequest) (*pq.ConfigEvent, error) {
-	u, err := h.PostV1ConfigsMove(ctx, req)
+func (h *Handler) plainValuesMove(ctx apigen.Context, req *apigen.PlainValueMoveRequest) (*pq.PlainValueEvent, error) {
+	u, err := h.PostV1PlainValuesMove(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -251,12 +282,4 @@ func (h *Handler) accessGrantsCreate(ctx apigen.Context, req *apigen.AuthzGrantC
 		return nil, err
 	}
 	return grantOf(u), nil
-}
-
-func (h *Handler) accessGlobalRulesCreate(ctx apigen.Context, req *apigen.AuthzGlobalRuleCreateRequest) (*apigen.AuthzGlobalRule, error) {
-	u, err := h.PostV1AccessGlobalRulesCreate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return globalRuleOf(u), nil
 }

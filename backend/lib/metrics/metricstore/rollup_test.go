@@ -11,14 +11,14 @@ import (
 
 func rollupSample(t time.Time, key int32, cpu int64, mem int64) *apigen.MetricsSample {
 	return &apigen.MetricsSample{
-		Time:                t.UnixMilli(),
-		DeploymentID:        7,
-		ScheduledInstanceID: key,
-		DeploymentVersion:   1,
-		Run:                 1,
-		NodeID:              3,
-		CpuUsageUsec:        apigen.Some(cpu),
-		MemCurrent:          apigen.Some(mem),
+		Time:              t.UnixMilli(),
+		DeploymentID:      7,
+		InstanceID:        key,
+		DeploymentVersion: 1,
+		Run:               1,
+		NodeID:            3,
+		CpuUsageUsec:      apigen.Some(cpu),
+		MemCurrent:        apigen.Some(mem),
 	}
 }
 
@@ -91,7 +91,7 @@ func TestRollupRatesAndMeans(t *testing.T) {
 	}
 	find := func(key int32, name string) Series {
 		for _, s := range res.Series {
-			if s.Key.ScheduledInstanceID == key && s.Field.Name == name {
+			if s.Key.InstanceID == key && s.Field.Name == name {
 				return s
 			}
 		}
@@ -120,7 +120,7 @@ func TestRollupRatesAndMeans(t *testing.T) {
 	}
 
 	res, err = Rollup(context.Background(), dir, 3, RollupRequest{
-		Query:  Query{From: start, To: start.Add(2 * time.Minute), DeploymentID: 7, ScheduledInstanceID: 1},
+		Query:  Query{From: start, To: start.Add(2 * time.Minute), DeploymentID: 7, InstanceID: 1},
 		Step:   30 * time.Second,
 		Fields: []Field{mem},
 	})
@@ -145,7 +145,7 @@ func TestPeekSample(t *testing.T) {
 	if pt, dep := peekSample(s.Encode()); pt != base.UnixMilli() || dep != 7 {
 		t.Fatalf("peek = %d %d", pt, dep)
 	}
-	zero := &apigen.MetricsSample{ScheduledInstanceID: 4}
+	zero := &apigen.MetricsSample{InstanceID: 4}
 	if pt, dep := peekSample(zero.Encode()); pt != 0 || dep != 0 {
 		t.Fatalf("peek zero = %d %d", pt, dep)
 	}

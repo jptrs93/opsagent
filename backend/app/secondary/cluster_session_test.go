@@ -13,9 +13,9 @@ import (
 
 func testAssignment(id, deploymentID, nodeID uint64) apigen.NodeInstance {
 	return apigen.NodeInstance{
-		Instance: apigen.ScheduledInstance{
+		Instance: apigen.Instance{
 			ID: id, NodeID: nodeID, Deployment: apigen.DeploymentRef{DeploymentID: deploymentID, Version: 1},
-			State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+			State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 		},
 		Config: apigen.DeploymentRecord{
 			Deployment: apigen.Deployment{
@@ -31,7 +31,7 @@ func testAssignment(id, deploymentID, nodeID uint64) apigen.NodeInstance {
 					Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_HOST},
 				},
 			},
-			Meta: apigen.EntityMeta{Version: 1, SpecVersion: 1},
+			Meta: apigen.EntityMeta{Version: 1},
 		},
 	}
 }
@@ -41,7 +41,7 @@ func applySnapshotFrame(ctx context.Context, out *outbox, store *state.Service, 
 	applyProjectionFrame(ctx, out, store, nodeID, projectionFrame{instances: items, snapshot: true}, sess, nil, nil, nil, nil)
 }
 
-func instanceIDs(states []apigen.ScheduledInstanceState) []uint64 {
+func instanceIDs(states []apigen.InstanceState) []uint64 {
 	out := make([]uint64, 0, len(states))
 	for _, s := range states {
 		out = append(out, s.Instance.ID)
@@ -116,12 +116,14 @@ func TestApplyProjectionIsAtomic(t *testing.T) {
 }
 
 type recordingLiveDeployments struct {
-	sets  [][]uint64
+	sets  [][]apigen.LiveDeployment
 	kicks int
 }
 
-func (r *recordingLiveDeployments) SetLive(ids []uint64) { r.sets = append(r.sets, ids) }
-func (r *recordingLiveDeployments) Kick()                { r.kicks++ }
+func (r *recordingLiveDeployments) SetLive(live []apigen.LiveDeployment) {
+	r.sets = append(r.sets, live)
+}
+func (r *recordingLiveDeployments) Kick() { r.kicks++ }
 
 func TestProjectionFrameRecordsLiveDeployments(t *testing.T) {
 	const nodeID uint64 = 1
@@ -156,12 +158,12 @@ func TestProjectionFrameRecordsLiveDeployments(t *testing.T) {
 		seq:         3,
 		instances:   []apigen.NodeInstance{testAssignment(42, 9, nodeID)},
 		netMap:      invalid,
-		deployments: &apigen.NodeDeployments{LiveIds: []uint64{8, 9}},
+		deployments: &apigen.NodeDeployments{Live: []apigen.LiveDeployment{{DeploymentID: 8, VolumeID: 8}, {DeploymentID: 9, VolumeID: 5}}},
 	})
 	if got := instanceIDs(store.FetchScheduledSnapshot(nil)); len(got) != 1 || got[0] != 41 {
 		t.Fatalf("instances after a refused frame = %v, want [41]", got)
 	}
-	if len(live.sets) != 2 || len(live.sets[1]) != 2 || live.sets[1][0] != 8 || live.sets[1][1] != 9 {
+	if len(live.sets) != 2 || len(live.sets[1]) != 2 || live.sets[1][0].DeploymentID != 8 || live.sets[1][0].VolumeID != 8 || live.sets[1][1].DeploymentID != 9 || live.sets[1][1].VolumeID != 5 {
 		t.Fatalf("a refused frame dropped its live deployments: sets=%v", live.sets)
 	}
 	if live.kicks != 1 {

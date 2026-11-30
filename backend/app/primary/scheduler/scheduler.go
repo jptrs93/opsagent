@@ -46,7 +46,7 @@ func (s *Scheduler) Start(ctx context.Context) error {
 			if err != nil {
 				return nil, err
 			}
-			instances, err := q.ListNonFinalScheduledInstances(ctx)
+			instances, err := q.ListNonFinalInstances(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -100,12 +100,12 @@ func (s *Scheduler) reconcile(ctx context.Context, q *pq.Queries, update *state.
 		switch m.Type() {
 		case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
 			affected[m.EntityID()] = true
-		case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE:
-			if e := m.Entity(); e != nil && e.Value.ScheduledInstance != nil {
-				affected[e.Value.ScheduledInstance.Deployment.DeploymentID] = true
+		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
+			if e := m.Entity(); e != nil && e.Value.Instance != nil {
+				affected[e.Value.Instance.Deployment.DeploymentID] = true
 			}
-		case apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE_STATUS:
-			inst, err := q.GetScheduledInstance(ctx, m.EntityID())
+		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
+			inst, err := q.GetInstance(ctx, m.EntityID())
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
@@ -192,16 +192,16 @@ func evictedNodeIDs(ctx context.Context, q *pq.Queries) (map[uint64]bool, error)
 	return out, nil
 }
 
-func (tx *transaction) publish(verb apigen.AuthzVerb, event *pq.ScheduledInstanceEvent) error {
+func (tx *transaction) publish(verb apigen.AuthzVerb, event *pq.InstanceEvent) error {
 	tx.changed = true
-	return tx.q.Apply(tx.ctx, tx.update, pq.ScheduledInstanceMutation(verb, event))
+	return tx.q.Apply(tx.ctx, tx.update, pq.InstanceMutation(verb, event))
 }
 
-func (tx *transaction) set(instance *schedulingInstance, target apigen.ScheduledInstanceTarget) error {
+func (tx *transaction) set(instance *schedulingInstance, target apigen.InstanceTarget) error {
 	if instance.Event.Value.State == target {
 		return nil
 	}
-	event := pq.ScheduledInstanceTransition(tx.seq, &instance.Event, target, tx.now)
+	event := pq.InstanceTransition(tx.seq, &instance.Event, target, tx.now)
 	instance.Event = *event
 	return tx.publish(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event)
 }
@@ -212,9 +212,9 @@ func (tx *transaction) step(cfg *apigen.DeploymentRecord, instances []scheduling
 		entry := &instances[i]
 		inst := entry.Event.Value
 		obsolete := cfg != nil && inst.Deployment.Version != cfg.Meta.Version && inst.InstanceOrdinal == defaultInstanceOrdinal
-		retire := !running || obsolete && (cfg.EffectiveUpgradeStrategy() == apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE || inst.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY)
+		retire := !running || obsolete && (cfg.EffectiveUpgradeStrategy() == apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE || inst.State == apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
 		if retire && inst.State.WantsRunning() {
-			if err := tx.set(entry, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE); err != nil {
+			if err := tx.set(entry, apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE); err != nil {
 				return err
 			}
 		}
@@ -231,20 +231,20 @@ func (tx *transaction) step(cfg *apigen.DeploymentRecord, instances []scheduling
 			if inst.InstanceOrdinal != defaultInstanceOrdinal {
 				continue
 			}
-			if inst.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING {
+			if inst.State == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 				serving = true
 			}
 			if inst.Deployment.Version == cfg.Meta.Version && inst.State.WantsRunning() {
 				exact = entry
 			}
-			if cfg.EffectiveUpgradeStrategy() == apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE && inst.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE {
+			if cfg.EffectiveUpgradeStrategy() == apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE && inst.State == apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 				blocked = true
 			}
 		}
 		if exact == nil && !blocked {
-			target := apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
+			target := apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
 			if serving {
-				target = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY
+				target = apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 			}
 			event, err := newInstance(tx.ctx, tx.q, tx.seq, cfg, defaultInstanceOrdinal, target, tx.now)
 			if err != nil {
@@ -256,15 +256,15 @@ func (tx *transaction) step(cfg *apigen.DeploymentRecord, instances []scheduling
 		}
 		if exact != nil {
 			target := exact.Event.Value.State
-			ready := exact.Status.Runner.Present && exact.Status.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_RUNNING && exact.Status.Runner.Value.DeploymentSpecVersion == exact.Config.Meta.SpecVersion
-			if ready && (target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY || target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING) {
+			ready := exact.Status.Runner.Present && exact.Status.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_RUNNING
+			if ready && (target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY || target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING) {
 				if err := tx.promote(exact, instances); err != nil {
 					return err
 				}
-			} else if target == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY {
+			} else if target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY {
 				for i := range instances {
 					old := &instances[i]
-					if old.Event.Value.ID < exact.Event.Value.ID && old.Event.Value.InstanceOrdinal == exact.Event.Value.InstanceOrdinal && old.Event.Value.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING && terminalRunnerStatus(old.Status.Runner) {
+					if old.Event.Value.ID < exact.Event.Value.ID && old.Event.Value.InstanceOrdinal == exact.Event.Value.InstanceOrdinal && old.Event.Value.State == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING && terminalRunnerStatus(old.Status.Runner) {
 						if err := tx.promote(exact, instances); err != nil {
 							return err
 						}
@@ -276,7 +276,7 @@ func (tx *transaction) step(cfg *apigen.DeploymentRecord, instances []scheduling
 	}
 	for i := range instances {
 		entry := &instances[i]
-		if entry.Event.Value.State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+		if entry.Event.Value.State != apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 			continue
 		}
 		if entry.Event.Seq >= tx.seq {
@@ -291,7 +291,7 @@ func (tx *transaction) step(cfg *apigen.DeploymentRecord, instances []scheduling
 		if !applied && tx.now.Before(deadline) {
 			continue
 		}
-		if err := tx.set(entry, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE); err != nil {
+		if err := tx.set(entry, apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE); err != nil {
 			return err
 		}
 		if err := tx.finalizeStopped(entry); err != nil {
@@ -305,14 +305,14 @@ func (tx *transaction) promote(current *schedulingInstance, instances []scheduli
 	for i := range instances {
 		old := &instances[i]
 		inst := old.Event.Value
-		if inst.ID >= current.Event.Value.ID || inst.InstanceOrdinal != current.Event.Value.InstanceOrdinal || !inst.State.WantsRunning() || inst.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING {
+		if inst.ID >= current.Event.Value.ID || inst.InstanceOrdinal != current.Event.Value.InstanceOrdinal || !inst.State.WantsRunning() || inst.State == apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 			continue
 		}
-		if err := tx.set(old, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING); err != nil {
+		if err := tx.set(old, apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING); err != nil {
 			return err
 		}
 	}
-	return tx.set(current, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	return tx.set(current, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 }
 
 func terminalRunnerStatus(runner apigen.Maybe[apigen.RunnerStatus]) bool {
@@ -324,8 +324,8 @@ func terminalRunnerStatus(runner apigen.Maybe[apigen.RunnerStatus]) bool {
 }
 
 func (tx *transaction) finalizeStopped(instance *schedulingInstance) error {
-	if instance.Event.Value.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE && terminalRunnerStatus(instance.Status.Runner) {
-		return tx.set(instance, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	if instance.Event.Value.State == apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE && terminalRunnerStatus(instance.Status.Runner) {
+		return tx.set(instance, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	}
 	return nil
 }

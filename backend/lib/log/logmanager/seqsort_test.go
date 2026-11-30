@@ -171,7 +171,7 @@ func TestQueryMetaFieldFiltersAndStats(t *testing.T) {
 			{Field: "node", Op: "eq", Value: "7"},
 			{Field: "version", Op: "eq", Value: "1"},
 			{Field: "run", Op: "eq", Value: "1"},
-			{Field: "instance", Op: "eq", Value: "0"},
+			{Field: "instance_ordinal", Op: "eq", Value: "0"},
 		},
 	}))
 	if len(got) != 5 {
@@ -198,7 +198,7 @@ func TestQueryMetaFieldFiltersAndStats(t *testing.T) {
 	if s := stats["run"]; s == nil || len(s.Top) != 1 || s.Top[0].Value != "1" {
 		t.Fatalf("run stats = %+v", s)
 	}
-	if s := stats["instance"]; s == nil || len(s.Top) != 1 || s.Top[0].Value != "0" {
+	if s := stats["instance_ordinal"]; s == nil || len(s.Top) != 1 || s.Top[0].Value != "0" {
 		t.Fatalf("instance stats = %+v", s)
 	}
 	if s := stats["version"]; s == nil || len(s.Top) != 1 || s.Top[0].Value != "1" {

@@ -2,6 +2,7 @@ package webuihandler
 
 import (
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -9,21 +10,20 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 type spaceEntities struct {
-	deployment, instance, secret, config, asset uint64
+	deployment, instance, secret, plainValue, asset uint64
 }
 
 func (e spaceEntities) byType() map[apigen.CoreEntityType]uint64 {
 	return map[apigen.CoreEntityType]uint64{
-		apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:         e.deployment,
-		apigen.CoreEntityType_CORE_ENTITY_SCHEDULED_INSTANCE: e.instance,
-		apigen.CoreEntityType_CORE_ENTITY_SECRET:             e.secret,
-		apigen.CoreEntityType_CORE_ENTITY_CONFIG:             e.config,
-		apigen.CoreEntityType_CORE_ENTITY_ASSET:              e.asset,
+		apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:  e.deployment,
+		apigen.CoreEntityType_CORE_ENTITY_INSTANCE:    e.instance,
+		apigen.CoreEntityType_CORE_ENTITY_SECRET:      e.secret,
+		apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE: e.plainValue,
+		apigen.CoreEntityType_CORE_ENTITY_ASSET:       e.asset,
 	}
 }
 
@@ -32,12 +32,12 @@ func seedSpaceEntities(t *testing.T, h *Handler, spaceID uint64, tag string) spa
 	admin := enforceCtx(1, false)
 	node := ensureTestNode(h.Store, "node-"+tag, "node-"+tag)
 	dep := createTestDeployment(h.Store, "node-"+tag, spaceID, "dep-"+tag, ptr(remoteDeploymentSpec("nginx", hostNetworking())))
-	inst := statetest.CreateScheduledInstance(h.Store, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(h.Store, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	secret, err := h.Secrets.Create("secret-"+tag, []byte("s"), 1, spaceID, 0)
 	if err != nil {
 		t.Fatalf("create secret: %v", err)
 	}
-	config, err := values.CreateConfig(h.Store, "config-"+tag, spaceID, 0, 1, "c")
+	plainValue, err := values.CreatePlainValue(h.Store, "config-"+tag, spaceID, 0, 1, "c")
 	if err != nil {
 		t.Fatalf("create config: %v", err)
 	}
@@ -45,7 +45,7 @@ func seedSpaceEntities(t *testing.T, h *Handler, spaceID uint64, tag string) spa
 	if err != nil {
 		t.Fatalf("create asset: %v", err)
 	}
-	return spaceEntities{dep.Deployment.ID, inst.ID, secret.SecretID, config.ConfigID, asset.AssetID}
+	return spaceEntities{dep.Deployment.ID, inst.ID, secret.SecretID, plainValue.PlainValueID, asset.AssetID}
 }
 
 func assertFoldHasOnly(t *testing.T, fold map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity, present, absent spaceEntities) {
@@ -92,7 +92,7 @@ func TestSpaceScopedStreamSeesOnlyItsSpace(t *testing.T) {
 	}
 
 	statetest.DeleteDeployment(h.Store, apigen.Context{}, hidden.deployment)
-	marker, err := values.CreateConfig(h.Store, "marker", nodes.DefaultSpaceID, 0, 1, "ready")
+	marker, err := values.CreatePlainValue(h.Store, "marker", nodes.DefaultSpaceID, 0, 1, "ready")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestSpaceScopedStreamSeesOnlyItsSpace(t *testing.T) {
 				t.Fatalf("delete of a never-sent deployment was forwarded: %+v", m)
 			}
 		}
-		if configs := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_CONFIG); len(configs) == 1 && configs[0].EntityID() == marker.ConfigID {
+		if plainValues := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) == 1 && plainValues[0].EntityID() == marker.PlainValueID {
 			break
 		}
 	}
@@ -146,13 +146,13 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 			defer wg.Done()
 			<-start
 			for i := range perWriter {
-				event, err := values.CreateConfig(h.Store, fmt.Sprintf("c-%d-%d", w, i), nodes.DefaultSpaceID, 0, 1, "v")
+				event, err := values.CreatePlainValue(h.Store, fmt.Sprintf("c-%d-%d", w, i), nodes.DefaultSpaceID, 0, 1, "v")
 				if err != nil {
 					t.Error(err)
 					return
 				}
 				mu.Lock()
-				created[event.ConfigID] = event.Seq
+				created[event.PlainValueID] = event.Seq
 				mu.Unlock()
 			}
 		}()
@@ -171,7 +171,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 		streams = append(streams, stream{ch, opening})
 	}
 	wg.Wait()
-	marker, err := values.CreateConfig(h.Store, "marker", nodes.DefaultSpaceID, 0, 1, "ready")
+	marker, err := values.CreatePlainValue(h.Store, "marker", nodes.DefaultSpaceID, 0, 1, "ready")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 		record := func(events []apigen.CoreWriteUpdate) {
 			for _, e := range events {
 				for _, m := range e.Mutations {
-					if m.Type() != apigen.CoreEntityType_CORE_ENTITY_CONFIG {
+					if m.Type() != apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE {
 						continue
 					}
 					if prev, dup := seen[m.EntityID()]; dup {
@@ -191,7 +191,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 			}
 		}
 		for _, e := range s.opening.Snapshot.Value.Entities {
-			if e.EntityType != apigen.CoreEntityType_CORE_ENTITY_CONFIG {
+			if e.EntityType != apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE {
 				continue
 			}
 			if e.Meta.UpdatedSeq > s.opening.Seq {
@@ -200,7 +200,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 			seen[e.EntityID] = e.Meta.UpdatedSeq
 		}
 		last := s.opening.Seq
-		for seen[marker.ConfigID] == 0 {
+		for seen[marker.PlainValueID] == 0 {
 			msg := recvMsg(t, s.ch)
 			if msg.Snapshot.Present {
 				t.Fatalf("stream %d reset without a visibility change", k)
@@ -211,7 +211,7 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 			last = msg.Seq
 			record(msg.Events)
 		}
-		delete(seen, marker.ConfigID)
+		delete(seen, marker.PlainValueID)
 		for id, seq := range created {
 			got, ok := seen[id]
 			if !ok || got != seq {
@@ -220,14 +220,15 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 		}
 		for id := range seen {
 			if _, ok := created[id]; !ok {
-				t.Fatalf("stream %d: unknown config %d delivered", k, id)
+				t.Fatalf("stream %d: unknown plain value %d delivered", k, id)
 			}
 		}
 	}
 }
 
-func TestOpeningDecidesAnEntityByItsNewestRow(t *testing.T) {
+func TestAMoveReachesEachViewerAsTheCreateOrTheDeleteItMaySee(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
+	admin := enforceCtx(1, false)
 	secret, err := h.Secrets.Create("moved", []byte("s"), 1, staging.ID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -235,44 +236,48 @@ func TestOpeningDecidesAnEntityByItsNewestRow(t *testing.T) {
 	if _, err := h.Secrets.SetWithDeploymentUpdates(secret.SecretID, []byte("s2"), 1, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	id := secret.SecretID
-	noop := func(*pq.Queries) error { return nil }
-	rows := func(msg *apigen.EventStreamMsg) int {
-		n := 0
-		for _, e := range msg.Snapshot.Value.Entities {
-			if e.EntityType == apigen.CoreEntityType_CORE_ENTITY_SECRET && e.EntityID == id {
-				n++
-			}
+	const create, remove = apigen.AuthzVerb_AUTHZ_VERB_CREATE, apigen.AuthzVerb_AUTHZ_VERB_DELETE
+	scoped, all := startTestEventStream(t, h, 2), startTestEventStream(t, h, 1)
+	expect := func(who string, stream <-chan *apigen.EventStreamMsg, want map[uint64]apigen.AuthzVerb) {
+		t.Helper()
+		msg := recvMsg(t, stream)
+		if msg.Snapshot.Present || len(msg.Events) != 1 {
+			t.Fatalf("%s: a move sent a snapshot or %d events, want one live event", who, len(msg.Events))
 		}
-		return n
+		got := map[uint64]apigen.AuthzVerb{}
+		for _, m := range mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_SECRET) {
+			if m.Value.Clone != nil {
+				t.Fatalf("%s: the stream sent a clone mutation: %+v", who, m)
+			}
+			got[m.EntityID()] = m.Kind()
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: secret mutations = %v, want %v", who, got, want)
+		}
 	}
-	if err := h.Secrets.MoveSpace(secret.SecretID, nodes.DefaultSpaceID, 0, 1, noop); err != nil {
+
+	in, err := h.secretsMove(admin, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: apigen.Some(nodes.DefaultSpaceID)})
+	if err != nil {
 		t.Fatal(err)
 	}
+	if in.SecretID == secret.SecretID || in.SpaceID() != nodes.DefaultSpaceID || in.ValueVersion != 1 {
+		t.Fatalf("receipt = secret %d in space %d at version %d, want a new id in space %d at version 1", in.SecretID, in.SpaceID(), in.ValueVersion, nodes.DefaultSpaceID)
+	}
+	expect("viewer of the destination", scoped, map[uint64]apigen.AuthzVerb{in.SecretID: create})
+	expect("viewer of both", all, map[uint64]apigen.AuthzVerb{in.SecretID: create, secret.SecretID: remove})
+
+	out, err := h.secretsMove(admin, &apigen.SecretMoveRequest{SecretID: in.SecretID, SpaceID: apigen.Some(staging.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect("viewer of the source", scoped, map[uint64]apigen.AuthzVerb{in.SecretID: remove})
+	expect("viewer of both", all, map[uint64]apigen.AuthzVerb{out.SecretID: create, in.SecretID: remove})
+
 	opening, err := h.PostV1GlobalEvents(enforceCtx(2, false), &apigen.EventStreamRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := rows(opening); got != 2 {
-		t.Fatalf("secret moved into the visible space shipped %d entries, want both versions", got)
-	}
-
-	stream := startTestEventStream(t, h, 2)
-	if err := h.Secrets.MoveSpace(secret.SecretID, staging.ID, 0, 1, noop); err != nil {
-		t.Fatal(err)
-	}
-	reset := recvMsg(t, stream)
-	if !reset.Snapshot.Present {
-		t.Fatalf("space move did not send a fresh snapshot: %+v", reset)
-	}
-	if got := rows(reset); got != 0 {
-		t.Fatalf("secret moved out of the visible space still shipped %d entries", got)
-	}
-	opening, err = h.PostV1GlobalEvents(enforceCtx(2, false), &apigen.EventStreamRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := rows(opening); got != 0 {
-		t.Fatalf("one-shot opening shipped %d entries of a hidden secret", got)
+	if held := foldOpening(opening)[apigen.CoreEntityType_CORE_ENTITY_SECRET]; len(held) != 0 {
+		t.Fatalf("an opening for the viewer of the source alone holds secrets %v", held)
 	}
 }

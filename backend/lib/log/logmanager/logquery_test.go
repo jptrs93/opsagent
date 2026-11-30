@@ -224,7 +224,7 @@ func TestQueryHistogramAndFieldNames(t *testing.T) {
 	check("INFO", []int64{0, 1, 1, 0})
 	check("DEBUG", []int64{0, 0, 0, 0})
 	check("", []int64{0, 0, 1, 0})
-	wantNames := []string{"duration_ms", "err", "instance", "level", "node", "run", "service", "status", "stream", "version"}
+	wantNames := []string{"duration_ms", "err", "instance_ordinal", "level", "node", "run", "service", "status", "stream", "version"}
 	names := make([]string, 0, len(resp.Fields))
 	for _, f := range resp.Fields {
 		names = append(names, f.Field)
@@ -535,7 +535,7 @@ func TestTwoPassMatchesFullScan(t *testing.T) {
 		{"asc", searchFixture, func(t *testing.T) *apigen.LogQueryRequest {
 			return wideRange(t, &apigen.LogQueryRequest{DeploymentID: testDeploymentID, Limit: 2, Order: "asc"})
 		}},
-		{"specVersion", searchFixture, func(t *testing.T) *apigen.LogQueryRequest {
+		{"deploymentVersion", searchFixture, func(t *testing.T) *apigen.LogQueryRequest {
 			return wideRange(t, &apigen.LogQueryRequest{DeploymentID: testDeploymentID, DeploymentVersion: 1})
 		}},
 		{"metaFilter", searchFixture, func(t *testing.T) *apigen.LogQueryRequest {

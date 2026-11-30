@@ -58,7 +58,7 @@ function configLanguage(name: 'hcl' | 'smithy' | 'typedef') {
       if (stream.match(/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/)) return 'number';
       if (stream.match(/^[@$][A-Za-z_][\w.#]*/)) return 'meta';
       if (name === 'typedef') {
-        if (stream.match(/^(?:type|enum|id|root|mat|map)\b/)) return 'keyword';
+        if (stream.match(/^(?:type|enum|id|root|mat|leaf|map)\b/)) return 'keyword';
         if (stream.match(/^(?:bool|string|bytes|uuid|i32|i64|u8|u32|u64|f32|f64)\b/)) return 'typeName';
         if (stream.match(/^(?:->|\||\?|\[\d*\])/)) return 'operator';
         if (stream.match(/^[A-Z][\w]*/)) return 'typeName';

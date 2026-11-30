@@ -4,6 +4,8 @@ import (
 	"errors"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"path/filepath"
 	"testing"
 
@@ -176,19 +178,18 @@ func TestSecretMoveToGlobalAllowedWithOutsideRefs(t *testing.T) {
 
 	// The referencing deployment lives in prod: a move to the global space is
 	// reference-safe, a move to any other space is not.
-	if _, err := h.secretsMove(apigen.Context{}, &apigen.SecretMoveRequest{
-		SecretID: secret.SecretID, SpaceID: apigen.Some(nodes.DefaultSpaceID),
-	}); err != nil {
+	move := func(secretID, spaceID uint64) (*pq.SecretEvent, error) {
+		referrers, _ := moveReferrers(t, h, apigen.Context{}, apigen.CoreEntityType_CORE_ENTITY_SECRET, secretID, spaceID)
+		return h.secretsMove(apigen.Context{}, &apigen.SecretMoveRequest{SecretID: secretID, SpaceID: apigen.Some(spaceID), ReferencingDeployments: referrers})
+	}
+	global, err := move(secret.SecretID, nodes.DefaultSpaceID)
+	if err != nil {
 		t.Fatalf("move to global with outside refs: %v", err)
 	}
-	if _, err := h.secretsMove(apigen.Context{}, &apigen.SecretMoveRequest{
-		SecretID: secret.SecretID, SpaceID: apigen.Some(staging.ID),
-	}); !errors.Is(err, deployments.MoveReferencesOutsideSpaceErr) {
-		t.Fatalf("move out of global to staging err = %v, want %v", err, deployments.MoveReferencesOutsideSpaceErr)
+	if _, err := move(global.SecretID, staging.ID); !errors.Is(err, values.MoveReferencesOutsideSpaceErr) {
+		t.Fatalf("move out of global to staging err = %v, want %v", err, values.MoveReferencesOutsideSpaceErr)
 	}
-	if _, err := h.secretsMove(apigen.Context{}, &apigen.SecretMoveRequest{
-		SecretID: secret.SecretID, SpaceID: apigen.Some(prod.ID),
-	}); err != nil {
+	if _, err := move(global.SecretID, prod.ID); err != nil {
 		t.Fatalf("move back to the referencing space: %v", err)
 	}
 }

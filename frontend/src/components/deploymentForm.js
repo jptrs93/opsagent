@@ -189,13 +189,23 @@ export function deploymentForm(form, opts = {}) {
                     }),
                     identityField("Space", () => {
                         const spaceOptions = publicSpaceOptions(stateValue(opts.spaceOptions) || [], form.spaceId.val);
+                        if (identityLocked) {
+                            const current = spaceOptions.find(space => Number(space.id) === Number(form.spaceId.val));
+                            return input({
+                                type: "text",
+                                "data-testid": "deployment-space-fixed",
+                                value: current?.name || `space ${form.spaceId.val ?? DEFAULT_SPACE_ID}`,
+                                disabled: true,
+                                class: textInputClass(false, true),
+                            });
+                        }
                         return select({
                             "data-testid": "deployment-space-select",
                             value: String(form.spaceId.val ?? DEFAULT_SPACE_ID),
                             class: textInputClass(false, false),
                             onchange: e => { form.spaceId.val = Number(e.target.value || 0); },
                         }, ...spaceOptions.map(space => option({value: String(space.id), selected: Number(space.id) === Number(form.spaceId.val)}, space.name || `space ${space.id}`)));
-                    }, false, () => {}),
+                    }, identityLocked, () => showIdentityLockedNotice("A deployment keeps its space. To move it to another space, stop it and use Move in its inspector on the Overview tab.")),
                     identityField("Node", () => nodeSelect(form, {
                         identityLocked,
                         nodeOptionsLoaded: stateValue(opts.nodeOptionsLoaded) !== false,
@@ -1580,7 +1590,7 @@ const envControlFocusClass = "focus:outline-none focus:bg-gray-800 slate:focus:b
 const envTextInputClass = `h-6 w-full bg-transparent px-1.5 text-gray-100 font-mono ${envControlFocusClass}`;
 const envPickerInputClass = `h-6 w-full bg-transparent px-1.5 ${envControlFocusClass}`;
 const envSelectClass = `h-6 w-full bg-transparent px-1 text-gray-100 cursor-pointer ${envControlFocusClass}`;
-const envRefValueTextClass = {secret: 'text-purple-300', config: 'text-blue-300', asset: 'text-asset', address: 'text-gray-100'};
+const envRefValueTextClass = {secret: 'text-purple-300', plainValue: 'text-blue-300', asset: 'text-asset', address: 'text-gray-100'};
 
 function envSwitchPill(checked) {
     return span(
@@ -1641,7 +1651,7 @@ function saveEnvToggles(deploymentId, values) {
 export function envVarsPane(form, opts = {}) {
     const assets = () => stateValue(opts.assets) || [];
     const secretRefs = () => stateValue(opts.secretRefs) || [];
-    const configRefs = () => stateValue(opts.configRefs) || [];
+    const plainValueRefs = () => stateValue(opts.plainValueRefs) || [];
     const deployments = () => stateValue(opts.deployments) || [];
     const spaces = () => stateValue(opts.spaces) || [];
     const storedToggles = loadEnvToggles(opts.deploymentId);
@@ -1667,9 +1677,9 @@ export function envVarsPane(form, opts = {}) {
         const groups = groupByPrefix.val ? groupEnvRows(rows) : [{prefix: null, rows}];
         const signature = [
             JSON.stringify([toggles, [...collapsed].sort(), groups.map(group => [group.prefix, group.rows.map(row =>
-                `${row.id}:${row.type || 'value'}:${toggles && isBooleanRow(row) ? 1 : 0}:${row.addressDeploymentId || 0}:${row.addressSpaceId || 0}:${row.secretId || 0}:${row.configId || 0}:${row.asset || ''}:${row.assetId || 0}:${row.version || 0}`)])]),
+                `${row.id}:${row.type || 'value'}:${toggles && isBooleanRow(row) ? 1 : 0}:${row.addressDeploymentId || 0}:${row.addressSpaceId || 0}:${row.secretId || 0}:${row.plainValueId || 0}:${row.asset || ''}:${row.assetId || 0}:${row.version || 0}`)])]),
             secretRefs().map(ref => `${ref.stableId}:${ref.version}:${ref.name}`).join('|'),
-            configRefs().map(ref => `${ref.stableId}:${ref.version}:${ref.name}`).join('|'),
+            plainValueRefs().map(ref => `${ref.stableId}:${ref.version}:${ref.name}`).join('|'),
             `${form.nodeId.val}:${deployments().map(item => `${deploymentId(item.config)}:${placementNodeId(item.config)}:${deploymentOf(item.config)?.spaceId ?? 0}:${deploymentOf(item.config)?.name || ''}:${deploymentOf(item.config)?.spec?.networking?.mode || 0}:${deploymentDeleted(item.config) ? 1 : 0}`).join('|')}`,
             assets().map(asset => `${asset.id}:${asset.key}:${asset.version}`).join('|'),
             `${form.spaceId.val}:${spaces().map(space => `${space.id}:${space.name || ''}`).join('|')}`,
@@ -1679,7 +1689,7 @@ export function envVarsPane(form, opts = {}) {
         const catalogs = {
             assets: assets(),
             secretRefs: secretRefs(),
-            configRefs: configRefs(),
+            plainValueRefs: plainValueRefs(),
             deployments: deployments(),
             spaces: spaces(),
             previewAsset: opts.previewAsset,
@@ -1760,7 +1770,7 @@ function envVarRow(form, row, catalogs, toggles) {
                 onchange: e => updateEnvRow(form, row.id, envTypePatch(row, e.target.value)),
             },
                 option({value: "value", selected: type === 'value'}, "Value"),
-                option({value: "config", selected: type === 'config'}, "Config"),
+                option({value: "plainValue", selected: type === 'plainValue'}, "Plain value"),
                 option({value: "secret", selected: type === 'secret'}, "Secret"),
                 option({value: "address", selected: type === 'address'}, "Address"),
                 option({value: "asset", selected: type === 'asset'}, "Asset"),
@@ -1835,7 +1845,7 @@ function updateEnvAssetRow(form, row, option) {
 }
 
 // localValueRefs applies reference locality: a deployment may pin secrets,
-// configs, and assets only from its own space or the global space
+// plain values, and assets only from its own space or the global space
 // (DEFAULT_SPACE_ID). Same-named items in both spaces stay listed — the
 // space-prefixed option label disambiguates them.
 function localValueRefs(refs, spaceId) {
@@ -1850,23 +1860,23 @@ function spaceNameForID(spaces, spaceId) {
 
 function envReferenceAutocomplete(form, row, catalogs) {
     const isSecret = row.type === 'secret';
-    const selectedKey = van.state(valueRefKey(isSecret ? row.secretId : row.configId, row.version));
-    const allRefs = () => stateValue(isSecret ? catalogs.secretRefs : catalogs.configRefs);
+    const selectedKey = van.state(valueRefKey(isSecret ? row.secretId : row.plainValueId, row.version));
+    const allRefs = () => stateValue(isSecret ? catalogs.secretRefs : catalogs.plainValueRefs);
     const options = () => versionedRefOptions(localValueRefs(allRefs(), form.spaceId.val), selectedKey.val, allRefs());
     return referencePicker({
         refs: options,
         selectedKey,
-        inputClass: `${envPickerInputClass} ${isSecret ? envRefValueTextClass.secret : envRefValueTextClass.config}`,
-        placeholder: isSecret ? "Search secrets" : "Search configs",
-        noMatchesLabel: `No matching ${isSecret ? 'secrets' : 'configs'}`,
-        emptyLabel: `No ${isSecret ? 'secrets' : 'configs'} available`,
+        inputClass: `${envPickerInputClass} ${isSecret ? envRefValueTextClass.secret : envRefValueTextClass.plainValue}`,
+        placeholder: isSecret ? "Search secrets" : "Search plain values",
+        noMatchesLabel: `No matching ${isSecret ? 'secrets' : 'plain values'}`,
+        emptyLabel: `No ${isSecret ? 'secrets' : 'plain values'} available`,
         getKey: catalogRefKey,
         getLabel: ref => `${spaceNameForID(stateValue(catalogs.spaces), ref.spaceId)} / ${ref.name} v${ref.version || 0}`,
         onSelect: ref => {
             selectedKey.val = catalogRefKey(ref);
             updateEnvRow(form, row.id, isSecret
                 ? {secretId: Number(ref.stableId), version: Number(ref.version || 0)}
-                : {configId: Number(ref.stableId), version: Number(ref.version || 0)});
+                : {plainValueId: Number(ref.stableId), version: Number(ref.version || 0)});
         },
     });
 }
@@ -1951,7 +1961,7 @@ function versionedRefOptions(refs, selectedKey, allRefs = refs) {
 }
 
 function newEnvRow(values = {}) {
-    return {id: nextEnvID++, key: '', type: 'value', value: '', secretId: 0, configId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, ...values};
+    return {id: nextEnvID++, key: '', type: 'value', value: '', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, ...values};
 }
 
 function updateEnvRow(form, id, patch) {
@@ -1959,11 +1969,11 @@ function updateEnvRow(form, id, patch) {
 }
 
 function envTypePatch(row, type) {
-    if (type === 'secret') return {type, value: '', secretId: 0, configId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
-    if (type === 'config') return {type, value: '', secretId: 0, configId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
-    if (type === 'address') return {type, value: '', secretId: 0, configId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
-    if (type === 'asset') return {type, value: '', secretId: 0, configId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
-    return {type: 'value', secretId: 0, configId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: '', value: row.value || ''};
+    if (type === 'secret') return {type, value: '', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
+    if (type === 'plainValue') return {type, value: '', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
+    if (type === 'address') return {type, value: '', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
+    if (type === 'asset') return {type, value: '', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: ''};
+    return {type: 'value', secretId: 0, plainValueId: 0, addressDeploymentId: 0, addressSpaceId: 0, asset: '', assetId: 0, version: 0, refSearch: '', value: row.value || ''};
 }
 
 function envVarCount(arr) {
@@ -1976,7 +1986,7 @@ function formEnvVars(form) {
             const key = (v.key || '').trim();
             if (!key) return null;
             if (v.type === 'secret') return valueRefKey(v.secretId, v.version) ? [key, {value: {secret: {secret: {secretId: Number(v.secretId), version: Number(v.version)}}}}] : null;
-            if (v.type === 'config') return valueRefKey(v.configId, v.version) ? [key, {value: {config: {config: {configId: Number(v.configId), version: Number(v.version)}}}}] : null;
+            if (v.type === 'plainValue') return valueRefKey(v.plainValueId, v.version) ? [key, {value: {plainValue: {plainValue: {plainValueId: Number(v.plainValueId), version: Number(v.version)}}}}] : null;
             if (v.type === 'address') return Number(v.addressDeploymentId || 0) ? [key, {value: {address: {deploymentId: Number(v.addressDeploymentId), spaceId: Number(v.addressSpaceId || 0)}}}] : null;
             if (v.type === 'asset') return valueRefKey(v.assetId, v.version) ? [key, {value: {asset: {key: (v.asset || '').trim(), asset: {assetId: Number(v.assetId), version: Number(v.version)}}}}] : null;
             return [key, {value: {literal: {value: v.value || ''}}}];
@@ -2184,8 +2194,8 @@ function invalidEnvVarsReason(form) {
             if (!valueRefKey(row.secretId, row.version)) return `Select a secret for environment variable "${key}".`;
             continue;
         }
-        if (row.type === 'config') {
-            if (!valueRefKey(row.configId, row.version)) return `Select a config for environment variable "${key}".`;
+        if (row.type === 'plainValue') {
+            if (!valueRefKey(row.plainValueId, row.version)) return `Select a plain value for environment variable "${key}".`;
             continue;
         }
         if (row.type === 'asset') {
@@ -2209,7 +2219,7 @@ function envVarsToFormRows(envVars) {
         .map(({key, value: envVar}) => {
         const value = envVar?.value || {};
         if (value.secret) return newEnvRow({key, type: 'secret', secretId: Number(value.secret.secret?.secretId || 0), version: Number(value.secret.secret?.version || 0)});
-        if (value.config) return newEnvRow({key, type: 'config', configId: Number(value.config.config?.configId || 0), version: Number(value.config.config?.version || 0)});
+        if (value.plainValue) return newEnvRow({key, type: 'plainValue', plainValueId: Number(value.plainValue.plainValue?.plainValueId || 0), version: Number(value.plainValue.plainValue?.version || 0)});
         if (value.asset) return newEnvRow({key, type: 'asset', asset: value.asset.key || '', assetId: Number(value.asset.asset?.assetId || 0), version: Number(value.asset.asset?.version || 0)});
         if (value.address) return newEnvRow({key, type: 'address', addressDeploymentId: Number(value.address.deploymentId || 0), addressSpaceId: Number(value.address.spaceId || 0)});
         return newEnvRow({key, type: 'value', value: value.literal?.value || ''});

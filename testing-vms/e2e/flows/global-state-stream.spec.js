@@ -5,8 +5,8 @@ import {runCases} from '../cases/runner.js';
 // Run the complete baseline suite, bringing the changed value/asset UI paths
 // forward so regressions are caught before the slower networking scenarios.
 const earlyIDs = new Set([
-  'config-created', 'secret-created', 'small-asset-created',
-  'value-directories-explorer-verified', 'asset-directories-explorer-verified',
+  'plain-value-created', 'secret-created', 'small-asset-created',
+  'vault-directories-explorer-verified', 'asset-directories-explorer-verified',
   'asset-backed-nix-docker-deployment', 'reference-usage-overlays-verified',
   'asset-backed-output-verified',
 ]);

@@ -40,36 +40,50 @@ type VolumeReading struct {
 }
 
 type volumeState struct {
-	reading VolumeReading
-	seq     uint64
-	emitted uint64
-	next    time.Time
-	failing bool
+	reading   VolumeReading
+	seq       uint64
+	emitted   uint64
+	emittedTo int32
+	next      time.Time
+	failing   bool
 }
+
+// VolumeHolders maps a volume id to the deployment that holds the volume.
+type VolumeHolders func() map[uint64]uint64
 
 type volumes struct {
 	root     string
 	interval time.Duration
 	now      func() time.Time
 	walk     func(ctx context.Context, dir string) (VolumeUsage, error)
+	holders  VolumeHolders
 
 	mu    sync.Mutex
 	state map[int32]*volumeState
 }
 
-func newVolumes(root string) *volumes {
+func newVolumes(root string, holders VolumeHolders) *volumes {
 	return &volumes{
 		root:     root,
 		interval: VolumeInterval,
 		now:      time.Now,
 		walk:     walkVolume,
+		holders:  holders,
 		state:    make(map[int32]*volumeState),
 	}
 }
 
-func (s *Sampler) RunVolumes(ctx context.Context, root string) {
+func volumeHolder(holders map[uint64]uint64, volume int32) (int32, bool) {
+	id, ok := holders[uint64(volume)]
+	if !ok || id == 0 || id > math.MaxInt32 {
+		return 0, false
+	}
+	return int32(id), true
+}
+
+func (s *Sampler) RunVolumes(ctx context.Context, root string, holders VolumeHolders) {
 	ctx = logu.AddTag(ctx, "Metrics")
-	v := newVolumes(root)
+	v := newVolumes(root, holders)
 	s.mu.Lock()
 	s.volumes = v
 	s.mu.Unlock()
@@ -105,7 +119,7 @@ func (v *volumes) pass(ctx context.Context) {
 	}
 	present := make(map[int32]struct{}, len(entries))
 	for _, e := range entries {
-		if id, ok := volumeDirDeployment(e.Name()); ok && e.IsDir() {
+		if id, ok := volumeDirID(e.Name()); ok && e.IsDir() {
 			present[id] = struct{}{}
 		}
 	}
@@ -158,24 +172,30 @@ func (v *volumes) measure(ctx context.Context, id int32) {
 	case err == nil:
 		st.failing = false
 		st.seq++
-		st.reading = VolumeReading{DeploymentID: id, Time: end, Usage: usage, Walk: end.Sub(start)}
+		st.reading = VolumeReading{Time: end, Usage: usage, Walk: end.Sub(start)}
 	case errors.Is(err, os.ErrNotExist):
 	case !st.failing:
 		st.failing = true
 		if errors.Is(err, context.DeadlineExceeded) {
-			slog.WarnContext(ctx, fmt.Sprintf("measuring the volume of deployment %d took longer than %s; it has no reading", id, volumeWalkTimeout))
+			slog.WarnContext(ctx, fmt.Sprintf("measuring volume %d took longer than %s; it has no reading", id, volumeWalkTimeout))
 		} else {
-			slog.WarnContext(ctx, fmt.Sprintf("measuring the volume of deployment %d failed", id), "err", err)
+			slog.WarnContext(ctx, fmt.Sprintf("measuring volume %d failed", id), "err", err)
 		}
 	}
 }
 
 func (v *volumes) latest() []VolumeReading {
+	holders := v.holders()
 	v.mu.Lock()
 	out := make([]VolumeReading, 0, len(v.state))
-	for _, st := range v.state {
-		if st.seq > 0 {
-			out = append(out, st.reading)
+	for volume, st := range v.state {
+		if st.seq == 0 {
+			continue
+		}
+		if id, ok := volumeHolder(holders, volume); ok {
+			reading := st.reading
+			reading.DeploymentID = id
+			out = append(out, reading)
 		}
 	}
 	v.mu.Unlock()
@@ -184,13 +204,22 @@ func (v *volumes) latest() []VolumeReading {
 }
 
 func (v *volumes) attach(samples []Sample) {
+	if len(samples) == 0 {
+		return
+	}
+	holders := v.holders()
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	held := make(map[int32]*volumeState, len(v.state))
+	for volume, st := range v.state {
+		if id, ok := volumeHolder(holders, volume); ok && (st.seq != st.emitted || st.emittedTo != id) && st.seq > 0 {
+			held[id] = st
+		}
+	}
 	chosen := map[int32]int{}
 	for i := range samples {
 		id := samples[i].Key.DeploymentID
-		st := v.state[id]
-		if st == nil || st.seq == st.emitted {
+		if held[id] == nil {
 			continue
 		}
 		if j, ok := chosen[id]; !ok || keyLess(samples[i].Key, samples[j].Key) {
@@ -198,16 +227,16 @@ func (v *volumes) attach(samples []Sample) {
 		}
 	}
 	for id, i := range chosen {
-		st := v.state[id]
+		st := held[id]
 		usage := st.reading.Usage
 		samples[i].Volume = &usage
-		st.emitted = st.seq
+		st.emitted, st.emittedTo = st.seq, id
 	}
 }
 
 func keyLess(a, b TargetKey) bool {
-	if a.ScheduledInstanceID != b.ScheduledInstanceID {
-		return a.ScheduledInstanceID < b.ScheduledInstanceID
+	if a.InstanceID != b.InstanceID {
+		return a.InstanceID < b.InstanceID
 	}
 	if a.Ordinal != b.Ordinal {
 		return a.Ordinal < b.Ordinal
@@ -218,7 +247,7 @@ func keyLess(a, b TargetKey) bool {
 	return a.Run < b.Run
 }
 
-func volumeDirDeployment(name string) (int32, bool) {
+func volumeDirID(name string) (int32, bool) {
 	id, err := strconv.ParseUint(name, 10, 64)
 	if err != nil || id == 0 || id > math.MaxInt32 || strconv.FormatUint(id, 10) != name {
 		return 0, false

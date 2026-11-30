@@ -145,7 +145,7 @@ This section is kept as a record. The projection tree replaced it on
 2026-11-27. Scopes as key prefixes, one commitment for each source, and
 distributor nodes carry over. Base entities as the leaves do not: a
 `Deployment` holds the workload spec beside the name and ingress that a peer
-needs, and a scheduled instance was needed under two keys. The reasons are in
+needs, and an instance was needed under two keys. The reasons are in
 [Two roots](node-projection-tree.md#two-roots).
 
 The state hash is one ordered Merkle tree whose keys follow the hierarchy of
@@ -218,7 +218,12 @@ The committed state holds the base state only.
 - It is a map from an entity key to the hash of the latest logged payload
   bytes and its sequence.
 - The leaves are hashes of stored bytes. The bytes are never re-encoded, so a
-  payload schema can change without changing the definition.
+  payload schema can change without changing the definition. Since
+  2026-11-30 the author's signature is over a canonical encoding and no
+  longer over the stored bytes (see
+  [What the author signs](event-log-storage.md#what-the-author-signs)), which
+  makes the encoding part of the protocol. Whether a leaf hash then follows
+  the canonical encoding is not decided.
 - Derived facts stay out: `EntityMeta`, the node projection, and the network
   map. Committing them would fix their render logic into the hash.
 - The node projection has a root of its own, signed beside the chain heads
@@ -257,7 +262,7 @@ The test is whether other live state refers to a specific version.
 | Shape | Key | Used when | Entity types |
 |---|---|---|---|
 | Latest-only | The entity id | Nothing pins an old version | Spaces, users, policies, grants |
-| Versioned | The entity id and the version. A version is immutable. A current pointer names the newest | Something pins a version | Secret and config values, assets, deployment versions |
+| Versioned | The entity id and the version. A version is immutable. A current pointer names the newest | Something pins a version | Secret values, plain values, assets, deployment versions |
 
 For the versioned shape an update holds two facts: a new immutable version
 exists, and the current pointer moved. Semantics that differ per entity type
@@ -325,7 +330,7 @@ The protocol version is an entity in the write log. It names the rules that
 interpret the events after it. One number covers the whole fold:
 
 - Retention.
-- Derived counters, such as `spec_version` from `DeploymentSpecsEqual`.
+- Derived counters, such as the `value_version` of a secret.
 - Delete cascades.
 - The definition and encoding of the state hash.
 

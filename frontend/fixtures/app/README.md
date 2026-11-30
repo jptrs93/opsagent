@@ -50,9 +50,19 @@ errors, and exits non-zero if a shot failed.
 Shots:
 
 - `status`, `status-inspector`, `status-history`, `status-editor`, `status-create`,
-  `dialog-recently-deleted` and `dialog-run-report` are the Deployments page.
+  `dialog-deleted-deployments` and `dialog-run-report` are the Deployments page.
+  `dialog-deleted-deployments-space` is the deleted list filtered to one space on its second page.
+  `status-deleted` and `status-deleted-history` open the deleted `checkout-v1` from that list,
+  `dialog-deleted-run-report` opens the run report of its last instance,
+  and `logs-deleted` and `metrics-deleted` follow its links to the Logs and Metrics pages.
   `status-crash-reason` and `dialog-run-report-reason` open the staging `api`,
   whose rollover candidate the agent gave up on.
+- `dialog-move-deployment` and `dialog-move-deployment-refused` are the move dialog of a deployment:
+  the stopped staging `reports` to global, with a referencing deployment, a network policy and grants that are not carried,
+  and the running prod `postgres` to staging, which is refused.
+  `dialog-move-value` and `dialog-move-value-refused` are the same dialog opened from Vault:
+  the plain value `log_level` to global, and the secret `postgres_password` to global,
+  refused because `worker` pins an older version.
 - `secrets`, `secrets-inspector` and `dialog-secret-value` are Vault.
 - `assets` and `assets-inspector` are Assets.
 - `logs`, `metrics`, `metrics-deployment`, `metrics-nodes` and `metrics-node` are Logs and Metrics.
@@ -88,10 +98,24 @@ updated deployment goes through building, starting and running.
 The data is built in `data.js`: spaces `_system`, global, prod, staging and
 dev; five nodes (worker-c draining, edge-1 disconnected), a pending enrolment
 and an evicted node; about 15 deployments in different states plus the system
-deployments; secrets, configs and assets in folders with versions; six users
-(sam pending), roles, grants and global rules; agent and user sessions;
+deployments (the stopped staging `reports` is referenced by the staging `api`,
+by network policy 5 and by the grant `reports_readers`); secrets, plain values and assets in folders with versions; six users
+(sam pending), roles and grants; agent and user sessions;
 network, domain and node access policies; and backup, secrets and ingress status. Logs,
 metrics, run reports, prepare output and version lists are generated.
+
+A move to another space is mocked as the server does it. `postV1MovesPreview`
+derives the referencing deployments and network policies, the grants that name
+the object (with a count of hidden ones from `hiddenGrants` in `data.js`) and
+the refusals: a deployment that is not stopped, a node that may not run the
+destination space, a name that is taken, a referrer outside the destination, a
+referrer that pins an older version, a value a cluster setting names. The four
+move methods answer the first refusal as an error, and a `409` when the
+referrer lists of the request differ from the derived ones. Otherwise they
+create the clone under a new id that no object has had, rewrite the
+references, delete the old object (a deployment is added to the deleted list)
+and return a receipt that holds the create alone. A move of a value or an
+asset inside its space is still the directory move and keeps the id.
 
 Asset content and uploads go through a patched `fetch` and `XMLHttpRequest`.
 

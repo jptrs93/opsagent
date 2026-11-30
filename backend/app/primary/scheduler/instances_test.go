@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/scheduledinstances"
 	"path/filepath"
 	"reflect"
 	"sync"
@@ -22,8 +22,8 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func latestStatus(s *state.Service, instanceID uint64) *apigen.ScheduledInstanceStatus {
-	st, err := s.Queries().GetLatestScheduledInstanceStatus(context.Background(), instanceID)
+func latestStatus(s *state.Service, instanceID uint64) *apigen.InstanceStatus {
+	st, err := s.Queries().GetLatestInstanceStatus(context.Background(), instanceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -45,12 +45,12 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 	secondary := create(secondaryNode.ID, "app", containerSpec)
 	system := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, internaldeploy.SpaceID, internaldeploy.SelfName, primaryNode.ID, testSystemSpecWithVersion("v1"))
 
-	seedStatus := func(cfg *apigen.DeploymentRecord, artifact string) *apigen.ScheduledInstance {
-		inst := statetest.CreateScheduledInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-		scheduledinstances.WriteStatus(store, inst.ID, func(status *apigen.ScheduledInstanceStatus) bool {
+	seedStatus := func(cfg *apigen.DeploymentRecord, artifact string) *apigen.Instance {
+		inst := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+		instances.WriteStatus(store, inst.ID, func(status *apigen.InstanceStatus) bool {
 			status.BumpUpdatedAt()
-			status.Preparer = apigen.Some(apigen.PreparerStatus{DeploymentSpecVersion: cfg.Meta.SpecVersion, Artifact: artifact, Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)})
-			status.Runner = apigen.Some(apigen.RunnerStatus{DeploymentSpecVersion: cfg.Meta.SpecVersion, RunningArtifact: artifact, Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
+			status.Preparer = apigen.Some(apigen.PreparerStatus{Artifact: artifact, Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)})
+			status.Runner = apigen.Some(apigen.RunnerStatus{RunningArtifact: artifact, Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
 			return true
 		})
 		return inst
@@ -60,7 +60,7 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 	seedStatus(system, "/var/lib/opendeploy/releases/v1/opendeploy")
 
 	primaryConfigHistoryCount := len(erru.Must(store.Queries().ListDeploymentHistory(context.Background(), primary.Deployment.ID)))
-	primaryConfigVersion := primary.Meta.SpecVersion
+	primaryConfigVersion := primary.Meta.Version
 
 	count, err := nodes.InvalidateNodeRuntimeState(store, primaryNode.ID)
 	if err != nil {
@@ -85,8 +85,8 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 		t.Fatal("primary system deployment runtime status was cleared")
 	}
 	for _, cfg := range erru.Must(store.Queries().ListActiveDeployments(context.Background())) {
-		if cfg.Deployment.ID == primary.Deployment.ID && cfg.Meta.SpecVersion != primaryConfigVersion {
-			t.Fatalf("primary spec version = %d, want %d", cfg.Meta.SpecVersion, primaryConfigVersion)
+		if cfg.Deployment.ID == primary.Deployment.ID && cfg.Meta.Version != primaryConfigVersion {
+			t.Fatalf("primary version = %d, want %d", cfg.Meta.Version, primaryConfigVersion)
 		}
 	}
 	if err := store.Close(); err != nil {
@@ -99,7 +99,7 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 	}
 }
 
-func TestEnsureRunScheduledInstanceIsConcurrentAndIdempotent(t *testing.T) {
+func TestEnsureRunInstanceIsConcurrentAndIdempotent(t *testing.T) {
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
@@ -112,7 +112,7 @@ func TestEnsureRunScheduledInstanceIsConcurrentAndIdempotent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			inst, _ := EnsureRunInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+			inst, _ := EnsureRunInstance(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 			ids <- inst.ID
 		}()
 	}
@@ -124,7 +124,7 @@ func TestEnsureRunScheduledInstanceIsConcurrentAndIdempotent(t *testing.T) {
 			want = id
 		}
 		if id != want {
-			t.Fatalf("EnsureRunScheduledInstance returned ids %d and %d", want, id)
+			t.Fatalf("EnsureRunInstance returned ids %d and %d", want, id)
 		}
 	}
 	active := statetest.NonFinalInstances(store, cfg.Deployment.ID)
@@ -147,16 +147,16 @@ func TestInvalidationPublishesTombstonesAndRetainsAllHistory(t *testing.T) {
 	ctx := context.Background()
 	node := nodes.EnsurePrimaryNode(s, "primary", "primary", testUnderlay, "")
 	dep := statetest.MustCreateDeploymentForNode(s, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, statetest.SpecWithVersion("v1"))
-	inst := statetest.CreateScheduledInstance(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	nodes.SetNodeStatusByIdentifier(s, node.Identifier, true, time.Now())
-	scheduledinstances.WriteStatus(s, inst.ID, func(st *apigen.ScheduledInstanceStatus) bool {
+	instances.WriteStatus(s, inst.ID, func(st *apigen.InstanceStatus) bool {
 		st.BumpUpdatedAt()
-		st.Runner = apigen.Some(apigen.RunnerStatus{DeploymentSpecVersion: dep.Meta.SpecVersion, Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
+		st.Runner = apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})
 		return true
 	})
 	beforeSeq := globalSeq(t, s)
 	beforeNode := erru.Must(s.Queries().GetLatestNodeStatus(ctx, node.ID))
-	beforeInst := erru.Must(s.Queries().GetLatestScheduledInstanceStatus(ctx, inst.ID))
+	beforeInst := erru.Must(s.Queries().GetLatestInstanceStatus(ctx, inst.ID))
 	sub, unsub := s.SubscribeUpdates()
 	defer unsub()
 	if count, err := nodes.InvalidateNodeRuntimeState(s, node.ID); err != nil || count != 1 {
@@ -177,28 +177,28 @@ func TestInvalidationPublishesTombstonesAndRetainsAllHistory(t *testing.T) {
 	if len(nodeStatuses) != 1 || len(instanceStatuses) != 1 {
 		t.Fatalf("tombstones = %+v", update)
 	}
-	n, i := nodeStatuses[0].Entity().Value.NodeStatus, instanceStatuses[0].Entity().Value.ScheduledInstanceStatus
+	n, i := nodeStatuses[0].Entity().Value.NodeStatus, instanceStatuses[0].Entity().Value.InstanceStatus
 	if n.IsConnected || n.LastConnectedAt.Present || n.RemoteAddress != "" || n.OpendeployVersion != "" || !n.UpdatedAtTime().After(beforeNode.UpdatedAtTime()) {
 		t.Fatalf("node tombstone = %+v", n)
 	}
 	if i.Preparer.Present || i.Runner.Present || !i.UpdatedAtTime().After(beforeInst.UpdatedAtTime()) {
 		t.Fatalf("instance tombstone = %+v", i)
 	}
-	if globalSeq(t, s) != beforeSeq+1 || !bytes.Equal(liveEntity(t, s, nodeStatusType, node.ID).Value.NodeStatus.Encode(), n.Encode()) || !bytes.Equal(liveEntity(t, s, instanceStatusType, inst.ID).Value.ScheduledInstanceStatus.Encode(), i.Encode()) {
+	if globalSeq(t, s) != beforeSeq+1 || !bytes.Equal(liveEntity(t, s, nodeStatusType, node.ID).Value.NodeStatus.Encode(), n.Encode()) || !bytes.Equal(liveEntity(t, s, instanceStatusType, inst.ID).Value.InstanceStatus.Encode(), i.Encode()) {
 		t.Fatal("reconnect bootstrap disagrees with live tombstones")
 	}
 	// A delayed worker status remains available in history without replacing
 	// the tombstone in either the live view or a reconnect bootstrap.
-	scheduledinstances.WriteReplicatedStatus(s, beforeInst)
-	if !bytes.Equal(liveEntity(t, s, instanceStatusType, inst.ID).Value.ScheduledInstanceStatus.Encode(), i.Encode()) || !bytes.Equal(latestStatus(s, inst.ID).Encode(), i.Encode()) {
+	instances.WriteReplicatedStatus(s, beforeInst)
+	if !bytes.Equal(liveEntity(t, s, instanceStatusType, inst.ID).Value.InstanceStatus.Encode(), i.Encode()) || !bytes.Equal(latestStatus(s, inst.ID).Encode(), i.Encode()) {
 		t.Fatal("late observation resurrected cleared status")
 	}
-	if len(erru.Must(s.Queries().ListScheduledInstanceStatusHistorySince(ctx, inst.ID, time.Time{}))) != 2 || len(erru.Must(s.Queries().ListNodeStatusHistorySince(ctx, node.ID, time.Time{}))) != 2 {
+	if len(erru.Must(s.Queries().ListInstanceStatusHistorySince(ctx, inst.ID, time.Time{}))) != 2 || len(erru.Must(s.Queries().ListNodeStatusHistorySince(ctx, node.ID, time.Time{}))) != 2 {
 		t.Fatal("invalidation deleted history")
 	}
-	scheduledinstances.WriteStatus(s, inst.ID, func(st *apigen.ScheduledInstanceStatus) bool {
+	instances.WriteStatus(s, inst.ID, func(st *apigen.InstanceStatus) bool {
 		st.BumpUpdatedAt()
-		st.Preparer = apigen.Some(apigen.PreparerStatus{DeploymentSpecVersion: dep.Meta.SpecVersion, Inputs: apigen.InputsStatus_INPUTS_STATUS_RESOLVING})
+		st.Preparer = apigen.Some(apigen.PreparerStatus{Inputs: apigen.InputsStatus_INPUTS_STATUS_RESOLVING})
 		return true
 	})
 	if !latestStatus(s, inst.ID).UpdatedAtTime().After(i.UpdatedAtTime()) {
@@ -215,11 +215,11 @@ func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
 	ctx := context.Background()
 	node := nodes.EnsurePrimaryNode(s, "primary", "primary", testUnderlay, "")
 	dep := statetest.MustCreateDeploymentForNode(s, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, statetest.SpecWithVersion("v1"))
-	inst := statetest.CreateScheduledInstance(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	scheduledinstances.WriteStatus(s, inst.ID, func(st *apigen.ScheduledInstanceStatus) bool {
+	inst := statetest.CreateInstance(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	instances.WriteStatus(s, inst.ID, func(st *apigen.InstanceStatus) bool {
 		st.BumpUpdatedAt()
 		code := int32(1)
-		st.Runner = apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING, DeploymentSpecVersion: dep.Meta.SpecVersion, ExitCode: apigen.Some(code)})
+		st.Runner = apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING, ExitCode: apigen.Some(code)})
 		return true
 	})
 	sub, unsub := s.SubscribeUpdates()
@@ -227,7 +227,7 @@ func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
 	before := fingerprint(t, s)
 	beforeSeq := globalSeq(t, s)
 	beforeCache := s.FetchScheduledSnapshot(nil)
-	beforeHistory := erru.Must(s.Queries().ListScheduledInstanceStatusHistorySince(context.Background(), inst.ID, time.Time{}))
+	beforeHistory := erru.Must(s.Queries().ListInstanceStatusHistorySince(context.Background(), inst.ID, time.Time{}))
 	fail := errors.New("scheduler rejected transaction")
 	reject := true
 	calls := 0
@@ -237,19 +237,19 @@ func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
 			return nil
 		}
 		calls++
-		status, err := q.GetLatestScheduledInstanceStatus(ctx, inst.ID)
+		status, err := q.GetLatestInstanceStatus(ctx, inst.ID)
 		if err != nil {
 			return err
 		}
 		if !status.Runner.Value.ExitCode.Present || status.Runner.Value.ExitCode.Value != 2 {
 			return fmt.Errorf("hook did not see triggering status")
 		}
-		current, err := q.GetScheduledInstance(ctx, inst.ID)
+		current, err := q.GetInstance(ctx, inst.ID)
 		if err != nil {
 			return err
 		}
-		event := pq.ScheduledInstanceTransition(seq, current, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED, time.UnixMilli(update.Time))
-		if err := q.Apply(ctx, update, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event)); err != nil {
+		event := pq.InstanceTransition(seq, current, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED, time.UnixMilli(update.Time))
+		if err := q.Apply(ctx, update, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event)); err != nil {
 			return err
 		}
 		if reject {
@@ -259,7 +259,7 @@ func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
 	}
 	s.RegisterUpdateTrigger(trigger)
 	write := func() {
-		scheduledinstances.WriteStatus(s, inst.ID, func(st *apigen.ScheduledInstanceStatus) bool {
+		instances.WriteStatus(s, inst.ID, func(st *apigen.InstanceStatus) bool {
 			st.BumpUpdatedAt()
 			st.Runner.Value.ExitCode = apigen.Some(int32(2))
 			st.Runner.Value.Status = apigen.RunningStatus_RUNNING_STATUS_STOPPED
@@ -277,7 +277,7 @@ func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("callback calls = %d, want one without retries", calls)
 	}
-	if !bytes.Equal(before, fingerprint(t, s)) || !reflect.DeepEqual(beforeCache, s.FetchScheduledSnapshot(nil)) || !reflect.DeepEqual(beforeHistory, erru.Must(s.Queries().ListScheduledInstanceStatusHistorySince(context.Background(), inst.ID, time.Time{}))) {
+	if !bytes.Equal(before, fingerprint(t, s)) || !reflect.DeepEqual(beforeCache, s.FetchScheduledSnapshot(nil)) || !reflect.DeepEqual(beforeHistory, erru.Must(s.Queries().ListInstanceStatusHistorySince(context.Background(), inst.ID, time.Time{}))) {
 		t.Fatal("rollback changed rows, sequence, history, or shared cache")
 	}
 	select {
@@ -304,13 +304,13 @@ func TestMergedCommitFinalCacheAndRollback(t *testing.T) {
 	update := <-sub
 	statetest.AssertUpdateMatchesRows(t, s, update)
 	statuses := mutationsOf(update, instanceStatusType)
-	if update.Seq != beforeSeq+1 || len(mutationsOf(update, instanceType)) != 1 || len(statuses) != 1 || statuses[0].Entity().Value.ScheduledInstanceStatus.Runner.Value.Status != apigen.RunningStatus_RUNNING_STATUS_STOPPED {
+	if update.Seq != beforeSeq+1 || len(mutationsOf(update, instanceType)) != 1 || len(statuses) != 1 || statuses[0].Entity().Value.InstanceStatus.Runner.Value.Status != apigen.RunningStatus_RUNNING_STATUS_STOPPED {
 		t.Fatalf("merged publication: %+v", update)
 	}
-	if erru.Must(s.Queries().GetScheduledInstance(ctx, inst.ID)).Value.State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
+	if erru.Must(s.Queries().GetInstance(ctx, inst.ID)).Value.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 		t.Fatal("triggering writer restored finalized cache entry")
 	}
-	if got := len(erru.Must(s.Queries().ListScheduledInstanceStatusHistorySince(context.Background(), inst.ID, time.Time{}))); got != len(beforeHistory)+1 {
+	if got := len(erru.Must(s.Queries().ListInstanceStatusHistorySince(context.Background(), inst.ID, time.Time{}))); got != len(beforeHistory)+1 {
 		t.Fatalf("history length = %d", got)
 	}
 }

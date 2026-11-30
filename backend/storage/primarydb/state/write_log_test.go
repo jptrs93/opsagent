@@ -20,7 +20,7 @@ import (
 var materialisedTablesForTest = []string{
 	"entity_ids", "value_keys", "secrets", "secret_versions", "configs", "config_versions", "value_directories",
 	"asset_keys", "assets", "asset_versions", "asset_directories",
-	"spaces", "users", "network_policies", "authz_grant_templates", "authz_grants", "authz_global_rules",
+	"spaces", "users", "network_policies", "authz_grant_templates", "authz_grants",
 	"agent_sessions", "user_sessions", "nix_store_resets", "secret_keyslots", "system_config",
 	"deployments", "deployment_versions", "scheduled_instances", "scheduled_instance_status", "nodes", "node_status",
 }
@@ -81,19 +81,19 @@ func seedValueHistory(t *testing.T, s *Service) {
 	insertGrantTemplateForTest(t, s, "ops", 1)
 	deleteGrantForTest(t, s, insertGrantForTest(t, s, 1, 1, 10))
 	insertGrantForTest(t, s, 1, 1, 11)
-	insertGlobalRuleForTest(t, s, "lockdown", 1)
+	insertNamedGrantForTest(t, s, "lockdown", 1)
 	seedLatestOnlyHistory(t, s)
 	dep := mustCreateDeploymentForNode(s, ctx, space.ID, "web", node.ID, testSpecWithVersion("v1"))
-	pinned := createScheduledInstanceForTest(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	writeInstanceStatusForTest(s, pinned.ID, func(st *apigen.ScheduledInstanceStatus) {
+	pinned := createInstanceForTest(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	writeInstanceStatusForTest(s, pinned.ID, func(st *apigen.InstanceStatus) {
 		st.BumpUpdatedAt()
 		st.Runner = runnerStatus(apigen.RunningStatus_RUNNING_STATUS_RUNNING, 7)
 	})
 	kept := mustCreateDeploymentForNode(s, ctx, space.ID, "kept", node.ID, testSpecWithVersion("v1"))
-	retired := createScheduledInstanceForTest(s, kept.Deployment.ID, kept.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
-	setScheduledInstanceState(s, retired.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	retired := createInstanceForTest(s, kept.Deployment.ID, kept.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	setInstanceState(s, retired.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	updateDeploymentSpec(s, ctx, kept.Deployment.ID, testSpecWithVersion("v2"))
-	createScheduledInstanceForTest(s, kept.Deployment.ID, kept.Meta.Version+1, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	createInstanceForTest(s, kept.Deployment.ID, kept.Meta.Version+1, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	setNodeStatusForTest(s, "node-a", true, time.Now())
 	asset := setAssetByKeyForTest(s, "bundle", []byte("x"))
 	setAssetByKeyForTest(s, "bundle", []byte("xy"))
@@ -104,12 +104,12 @@ func seedValueHistory(t *testing.T, s *Service) {
 	appendSecretVersionForTest(s, secret, []byte{5})
 	carrySecretForTest(s, secret, "token-renamed", apigen.AuthzVerb_AUTHZ_VERB_UPDATE)
 	carrySecretForTest(s, createSecretForTest(s, "doomed"), "doomed", apigen.AuthzVerb_AUTHZ_VERB_DELETE)
-	config := createConfigForTest(s, "level", "one")
-	writeConfigForTest(s, config, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, "two")
-	renameConfigForTest(s, config, "level-renamed")
-	writeConfigForTest(s, createConfigForTest(s, "stale", "one"), apigen.AuthzVerb_AUTHZ_VERB_DELETE, "")
-	folder := createValueDirectoryForTest(s, 1, 0, "folder", 1)
-	deleteValueDirectoryForTest(s, createValueDirectoryForTest(s, 1, folder.ID, "nested", 1).ID)
+	plainValue := createPlainValueForTest(s, "level", "one")
+	writePlainValueForTest(s, plainValue, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, "two")
+	renamePlainValueForTest(s, plainValue, "level-renamed")
+	writePlainValueForTest(s, createPlainValueForTest(s, "stale", "one"), apigen.AuthzVerb_AUTHZ_VERB_DELETE, "")
+	folder := createVaultDirectoryForTest(s, 1, 0, "folder", 1)
+	deleteVaultDirectoryForTest(s, createVaultDirectoryForTest(s, 1, folder.ID, "nested", 1).ID)
 	updateDeploymentSpec(s, ctx, dep.Deployment.ID, testSpecWithVersion("v2"))
 	deleteDeployment(s, ctx, dep.Deployment.ID)
 	if asset.AssetID == 0 {

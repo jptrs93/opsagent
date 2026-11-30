@@ -336,6 +336,11 @@
         @apply inline-flex min-w-0 max-w-32 items-center gap-1.5 text-[11px] font-normal text-gray-400;
     }
 
+    .deleted-tag {
+        @apply inline-flex flex-none items-center rounded bg-red-500/10 px-1 py-px font-sans text-[10px] font-medium uppercase
+        tracking-wide text-red-300 graphite:bg-white/[0.06] graphite:text-gray-400;
+    }
+
     .select-menu-trigger {
         @apply inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded border border-gray-600 px-2 text-xs
         text-gray-300 transition-colors hover:bg-surface-hover hover:text-gray-100;
@@ -892,7 +897,7 @@ textarea::-webkit-scrollbar-thumb:hover {
     background: var(--color-gray-500);
 }
 
-/* Secrets/configs explorer: column and inspector resize grips. The visible
+/* Secrets/plain values explorer: column and inspector resize grips. The visible
    line is an ::after so the hit target can be wider than 1px. */
 .colgrip {
     position: absolute;

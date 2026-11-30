@@ -29,7 +29,7 @@ var InvalidConfigErr = apigen.NewApiErr("", "invalid_config", http.StatusBadRequ
 // outside the deployment's own space and the global space.
 var SecretRefOutsideSpaceErr = apigen.NewApiErr("Deployment references a secret outside its own or the global space", "secret_reference_outside_space", http.StatusBadRequest)
 
-var ConfigRefOutsideSpaceErr = apigen.NewApiErr("Deployment references a config outside its own or the global space", "config_reference_outside_space", http.StatusBadRequest)
+var PlainValueRefOutsideSpaceErr = apigen.NewApiErr("Deployment references a plain value outside its own or the global space", "plain_value_reference_outside_space", http.StatusBadRequest)
 
 var AssetRefOutsideSpaceErr = apigen.NewApiErr("Deployment references an asset outside its own or the global space", "asset_reference_outside_space", http.StatusBadRequest)
 
@@ -44,7 +44,7 @@ func canDeleteStaleDisconnectedSystemDeployment(cluster NodeConnectivity, primar
 // canDeleteDeployment reports whether every live assignment for the deployment
 // permits deletion. Checking only the newest is not enough: mid-rollover it can
 // be STOPPED while an older instance is still RUNNING.
-func canDeleteDeployment(cluster NodeConnectivity, primaryNodeID uint64, cfg *apigen.DeploymentRecord, statuses []apigen.ScheduledInstanceStatus) bool {
+func canDeleteDeployment(cluster NodeConnectivity, primaryNodeID uint64, cfg *apigen.DeploymentRecord, statuses []apigen.InstanceStatus) bool {
 	if len(statuses) == 0 {
 		return !cfg.WorkloadRunning()
 	}
@@ -56,7 +56,7 @@ func canDeleteDeployment(cluster NodeConnectivity, primaryNodeID uint64, cfg *ap
 	return true
 }
 
-func instancePermitsDelete(cluster NodeConnectivity, primaryNodeID uint64, cfg *apigen.DeploymentRecord, status apigen.ScheduledInstanceStatus) bool {
+func instancePermitsDelete(cluster NodeConnectivity, primaryNodeID uint64, cfg *apigen.DeploymentRecord, status apigen.InstanceStatus) bool {
 	running := status.Runner.Value.Status
 	if running == apigen.RunningStatus_RUNNING_STATUS_STOPPED {
 		return true
@@ -84,8 +84,8 @@ type SecretResolver interface {
 	MetaByRef(ref apigen.ValueRef) (secrets.Meta, bool)
 }
 
-type ConfigResolver interface {
-	ResolveConfig(ref apigen.ValueRef) (string, bool)
+type PlainValueResolver interface {
+	ResolvePlainValue(ref apigen.ValueRef) (string, bool)
 }
 
 type queryResolver struct{ q *pq.Queries }
@@ -94,8 +94,8 @@ func (r queryResolver) GetAssetVersionRef(ref apigen.ValueRef) (assets.AssetVers
 	return assets.GetAssetVersionRef(r.q, ref)
 }
 
-func (r queryResolver) ResolveConfig(ref apigen.ValueRef) (string, bool) {
-	version, ok := values.GetConfigVersion(r.q, ref)
+func (r queryResolver) ResolvePlainValue(ref apigen.ValueRef) (string, bool) {
+	version, ok := values.GetPlainValueVersion(r.q, ref)
 	if !ok {
 		return "", false
 	}
@@ -107,7 +107,7 @@ func ValidateSpec(q *pq.Queries, secretStore *secrets.Manager, spec *apigen.Depl
 	return ValidateSpecWithResolvers(spec, resolver, secretStore, resolver)
 }
 
-func ValidateSpecWithResolvers(spec *apigen.DeploymentSpec, assets AssetResolver, secretStore SecretResolver, configs ConfigResolver) (*apigen.DeploymentSpec, error) {
+func ValidateSpecWithResolvers(spec *apigen.DeploymentSpec, assets AssetResolver, secretStore SecretResolver, plainValues PlainValueResolver) (*apigen.DeploymentSpec, error) {
 	if spec == nil {
 		return nil, InvalidConfigErrf("spec is required")
 	}
@@ -128,7 +128,7 @@ func ValidateSpecWithResolvers(spec *apigen.DeploymentSpec, assets AssetResolver
 	if err := validateNetworkingConfig(&out.Networking, secretStore); err != nil {
 		return nil, err
 	}
-	if err := validateRuntimeEnvRefs(out, secretStore, configs); err != nil {
+	if err := validateRuntimeEnvRefs(out, secretStore, plainValues); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -459,7 +459,7 @@ func portForwardProtocolName(protocol apigen.PortForwardProtocol) string {
 	}
 }
 
-func validateRuntimeEnvRefs(spec *apigen.DeploymentSpec, secretStore SecretResolver, configs ConfigResolver) error {
+func validateRuntimeEnvRefs(spec *apigen.DeploymentSpec, secretStore SecretResolver, plainValues PlainValueResolver) error {
 	if spec == nil || spec.Container() == nil || len(spec.Container().Runtime.EnvVars) == 0 {
 		return nil
 	}
@@ -472,12 +472,12 @@ func validateRuntimeEnvRefs(spec *apigen.DeploymentSpec, secretStore SecretResol
 				return InvalidConfigErrf("container1Spec.runtime.envVars: unknown secret %s", secret.Secret)
 			}
 		}
-		if config := value.Value.Config; config != nil {
-			if configs == nil {
+		if plainValue := value.Value.PlainValue; plainValue != nil {
+			if plainValues == nil {
 				return InvalidConfigErrf("container1Spec.runtime.envVars: configs cannot be resolved here")
 			}
-			if _, ok := configs.ResolveConfig(config.Config.Ref()); !ok {
-				return InvalidConfigErrf("container1Spec.runtime.envVars: unknown config %s", config.Config)
+			if _, ok := plainValues.ResolvePlainValue(plainValue.PlainValue.Ref()); !ok {
+				return InvalidConfigErrf("container1Spec.runtime.envVars: unknown plain value %s", plainValue.PlainValue)
 			}
 		}
 	}
@@ -986,9 +986,9 @@ func validateEnvVars(scope string, in map[string]apigen.EnvVar) error {
 				return InvalidConfigErrf("%s.%s: secret id and version must be positive", scope, key)
 			}
 		}
-		if config := value.Value.Config; config != nil {
+		if plainValue := value.Value.PlainValue; plainValue != nil {
 			set++
-			if !config.Config.Valid() {
+			if !plainValue.PlainValue.Valid() {
 				return InvalidConfigErrf("%s.%s: config id and version must be positive", scope, key)
 			}
 		}

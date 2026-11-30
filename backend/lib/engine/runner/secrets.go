@@ -37,7 +37,7 @@ func resolveEnvValue(inputs *runtimeinputs.RuntimeInputs, key string, v apigen.E
 	if v.Value.Secret != nil {
 		set++
 	}
-	if v.Value.Config != nil {
+	if v.Value.PlainValue != nil {
 		set++
 	}
 	if v.Value.Asset != nil {
@@ -47,7 +47,7 @@ func resolveEnvValue(inputs *runtimeinputs.RuntimeInputs, key string, v apigen.E
 		set++
 	}
 	if set != 1 {
-		return "", fmt.Errorf("exactly one of literal, secret, config, asset, or address is required")
+		return "", fmt.Errorf("exactly one of literal, secret, plain value, asset, or address is required")
 	}
 	switch {
 	case v.Value.Literal != nil:
@@ -62,7 +62,7 @@ func resolveEnvValue(inputs *runtimeinputs.RuntimeInputs, key string, v apigen.E
 	case v.Value.Address != nil:
 		return resolveAddressRef(v.Value.Address)
 	default:
-		return resolveConfigRef(inputs, v.Value.Config.Config.Ref())
+		return resolvePlainValueRef(inputs, v.Value.PlainValue.PlainValue.Ref())
 	}
 }
 
@@ -93,10 +93,10 @@ func resolveSecretRef(inputs *runtimeinputs.RuntimeInputs, ref apigen.ValueRef) 
 	return val, nil
 }
 
-func resolveConfigRef(inputs *runtimeinputs.RuntimeInputs, ref apigen.ValueRef) (string, error) {
-	val, ok := inputs.ResolveConfig(ref)
+func resolvePlainValueRef(inputs *runtimeinputs.RuntimeInputs, ref apigen.ValueRef) (string, error) {
+	val, ok := inputs.ResolvePlainValue(ref)
 	if !ok {
-		return "", fmt.Errorf("unknown config %s", ref)
+		return "", fmt.Errorf("unknown plain value %s", ref)
 	}
 	return val, nil
 }

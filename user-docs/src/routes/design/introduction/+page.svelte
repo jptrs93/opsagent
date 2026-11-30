@@ -27,7 +27,7 @@
 <section id="state" class="page">
 <h2>Cluster state</h2>
 
-<p>The cluster state consists of instances of the resources described in the <a href="{base}/reference/deployment/">reference</a>: deployments, spaces, nodes, secrets, config values, assets, network policies, users, and access rules. Changes are appended to an immutable event log, where one event holds a batch of atomic changes. The log has the full version history of every resource and is designed to be the source of truth and version control for your deployment configuration.</p>
+<p>The cluster state consists of instances of the resources described in the <a href="{base}/reference/deployment/">reference</a>: deployments, spaces, nodes, secrets, plain values, assets, network policies, users, and access rules. Changes are appended to an immutable event log, where one event holds a batch of atomic changes. The log has the full version history of every resource and is designed to be the source of truth and version control for your deployment configuration.</p>
 
 <p>Changes are made by identities, which are nodes or human users, and the primary node decides whether each is valid for the identity making it. The primary is the only identity that stores the whole log; it appends the accepted events and pushes what changed to every identity it is relevant to.</p>
 
@@ -41,7 +41,7 @@
 
 <p>Each node's agent runs a reconciliation loop: comparing its projection with what is actually running on the machine, closing the gap, and reporting its status. The projection is cached on the node, so if the primary is unreachable the node carries on from its last copy.</p>
 
-<p>The agent does this by programming standard components. Containers run through containerd, with cgroups for resource limits, bind mounts for volumes and assets, and environment variables for secrets and config values. Networking uses Linux kernel features: a network namespace and veth pair per container, routes, a WireGuard device, and nftables rules, as <a href="{base}/design/networking/">Networking</a> describes. The agent is on neither the packet path nor a container's execution path: if it stops, containers keep running and the kernel keeps forwarding.</p>
+<p>The agent does this by programming standard components. Containers run through containerd, with cgroups for resource limits, bind mounts for volumes and assets, and environment variables for secrets and plain values. Networking uses Linux kernel features: a network namespace and veth pair per container, routes, a WireGuard device, and nftables rules, as <a href="{base}/design/networking/">Networking</a> describes. The agent is on neither the packet path nor a container's execution path: if it stops, containers keep running and the kernel keeps forwarding.</p>
 
 <p>Nodes never coordinate with each other directly. Features that span the cluster, such as the private cluster network, emerge from every node's local work fitting together, and anything that needs ordering across nodes goes through the cluster state. Moving an instance to another node without downtime shows the pattern. The new node starts a standby and reports it running. The primary switches which placement is serving in a single change, which updates the network map of every node that can reach the instance. Once those nodes confirm the new map is applied, the primary tells the old node to stop its container.</p>
 

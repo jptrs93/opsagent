@@ -20,8 +20,8 @@ export const groups: Group[] = [
     { slug: 'guides/connect-two-deployments', title: 'Connect two deployments', sections: [
       ['reference', 'Reference the address'], ['dns', 'When a name is needed'], ['spaces', 'Across spaces'],
     ] },
-    { slug: 'guides/manage-secrets-and-config', title: 'Manage secrets and config', sections: [
-      ['create', 'Create a value'], ['reference', 'Use it in a deployment'], ['rotate', 'Change a value'], ['locked', 'If the store is locked'],
+    { slug: 'guides/manage-secrets-and-config', title: 'Manage secrets and plain values', sections: [
+      ['create', 'Create a value'], ['reference', 'Use it in a deployment'], ['rotate', 'Change a value'], ['move', 'Move a value'], ['locked', 'If the store is locked'],
     ] },
     { slug: 'guides/deploy-from-nix-flake', title: 'Deploy from a Nix flake', sections: [
       ['flake', 'What the flake must provide'], ['deployment', 'The deployment'], ['private', 'Private repositories'], ['build', 'What happens on the node'],
@@ -54,13 +54,13 @@ export const groups: Group[] = [
       ['type', 'Type definition'], ['code', 'Configuration code'], ['identity', 'Identity'], ['source', 'container.source'], ['process', 'container.process'],
       ['env-vars', 'container.env_vars'], ['mounts', 'container.mounts'], ['resources', 'container.resources'],
       ['upgrade', 'container.upgrade'], ['network', 'network'], ['ingress', 'network.ingress'],
-      ['scheduling', 'scheduling'], ['functions', 'Functions'], ['related', 'Related design'],
+      ['scheduling', 'scheduling'], ['space-move', 'Move to another space'], ['functions', 'Functions'], ['related', 'Related design'],
     ] },
     { slug: 'reference/space', title: 'Space', sections: [] },
     { slug: 'reference/network-policy', title: 'Network policy', sections: [] },
     { slug: 'reference/domain-policy', title: 'Domain policy', sections: [] },
     { slug: 'reference/secret', title: 'Secret', sections: [] },
-    { slug: 'reference/config-value', title: 'Config value', sections: [] },
+    { slug: 'reference/config-value', title: 'Plain value', sections: [] },
     { slug: 'reference/asset', title: 'Asset', sections: [] },
     { slug: 'reference/node', title: 'Node', sections: [] },
     { slug: 'reference/node-access-policy', title: 'Node access policy', sections: [] },

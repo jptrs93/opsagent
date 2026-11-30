@@ -6,7 +6,9 @@ import (
 	"fmt"
 )
 
-const DataModelFormatVersion = 2
+const DataModelFormatVersion = 4
+
+const convertedFromFormat = 2
 
 const formatRefusal = "this database predates the data model contract: start it on v0.0.616 once before upgrading (a database from before v0.0.615 has to start on v0.0.615 first)"
 
@@ -31,7 +33,7 @@ func requireDataModelFormat(db *sql.DB) {
 		panic(formatRefusal)
 	case err != nil:
 		panic(fmt.Errorf("format check: %w", err))
-	case version < DataModelFormatVersion:
+	case version < convertedFromFormat:
 		panic(formatRefusal)
 	case version > DataModelFormatVersion:
 		panic(fmt.Sprintf("this database was written by a newer release (format %d, this binary reads %d)", version, DataModelFormatVersion))

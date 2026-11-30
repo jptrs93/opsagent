@@ -28,9 +28,9 @@
 
   const identities: Identity[] = [
     { id: 'B', name: 'Node B', role: 'secondary node', kind: 'node', x: 60, port: -60,
-      holds: ['its scheduled instances', 'its network map'], tags: ['node', 'B', 'flow:update', 'flow:status'] },
+      holds: ['its instances', 'its network map'], tags: ['node', 'B', 'flow:update', 'flow:status'] },
     { id: 'C', name: 'Node C', role: 'secondary node', kind: 'node', x: 290, port: -20,
-      holds: ['its scheduled instances', 'its network map'], tags: ['node', 'C', 'flow:status'] },
+      holds: ['its instances', 'its network map'], tags: ['node', 'C', 'flow:status'] },
     { id: 'alice', name: 'Alice', role: 'user · browser', kind: 'user', x: 536, port: 20,
       holds: ['everything in spaces 1 and 2', 'her grants allow both'], tags: ['user', 'alice', 'flow:update', 'flow:status'] },
     { id: 'bob', name: 'Bob', role: 'user · browser', kind: 'user', x: 766, port: 60,
@@ -131,8 +131,8 @@
     primary: { title: 'Primary node', body: ['The one identity that stores the whole log. Every change from any identity arrives here, is checked against that identity\'s permissions and the current state, and is appended in order.', 'It pushes each connected identity the part of the state relevant to it, and every later change to that part as it is committed.'] },
     session: { title: 'Sessions', body: ['Every identity holds one long-lived session with the primary.', 'Changes travel up a session and projections are pushed down it. A dropped session is reopened with a fresh projection.'] },
     node: { title: 'Secondary node', body: ['A machine that runs workloads. It holds only its projection: the instances scheduled on it, the configuration those instances need, and its network map.', 'It never stores the log. A node also makes changes, reporting the status of its instances, within what its role allows.'] },
-    B: { title: 'Node B', body: ['A secondary node holding only its own projection: its scheduled instances and its network map.', 'It runs Alice\'s deployment, so a change to that deployment is pushed to it, as is anything that changes its network map.'] },
-    C: { title: 'Node C', body: ['A secondary node holding only its own projection: its scheduled instances and its network map.', 'It reports the status of the instances it runs, and those reports are changes to the state like any other.'] },
+    B: { title: 'Node B', body: ['A secondary node holding only its own projection: its instances and its network map.', 'It runs Alice\'s deployment, so a change to that deployment is pushed to it, as is anything that changes its network map.'] },
+    C: { title: 'Node C', body: ['A secondary node holding only its own projection: its instances and its network map.', 'It reports the status of the instances it runs, and those reports are changes to the state like any other.'] },
     user: { title: 'User', body: ['A person using the web UI or the API. Their browser holds the entities their grants allow them to view and is pushed each later change to those entities as it happens.', 'Changes they make go to the primary and are accepted only when their grants allow them.'] },
     alice: { title: 'Alice', body: ['Her grants cover spaces 1 and 2, so her browser holds everything in both and hears every change to them.'] },
     bob: { title: 'Bob', body: ['His grants cover space 2 only. His browser holds nothing from space 1 and hears nothing about it, and a change he tries to make there is refused.'] },

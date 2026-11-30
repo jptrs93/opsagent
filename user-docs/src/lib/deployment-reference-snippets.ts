@@ -25,7 +25,7 @@ export const fullExample = `deployment {
     env_vars = {
       "LOG_LEVEL"   = "info"                                 # literal
       "DB_PASSWORD" = secret("prod", "db/password")          # latest version of the secret
-      "DB_URL"      = config("prod", "db/url", 3)            # pinned to version 3
+      "DB_URL"      = plain_value("prod", "db/url", 3)       # pinned to version 3
       "RULES_FILE"  = asset("prod", "payments/rules.json")   # path of the asset inside the container
       "LEDGER_ADDR" = address("prod", "ledger")              # inbound address of another deployment
     }
@@ -136,8 +136,8 @@ export const deploymentType = `type Deployment root {
                     value: string
                 } | type SecretEnv {
                     secret: SecretRef
-                } | type ConfigEnv {
-                    config: ConfigRef
+                } | type PlainValueEnv {
+                    plain_value: PlainValueRef
                 } | type AssetEnv {
                     key: string
                     asset: AssetRef
@@ -166,8 +166,8 @@ export const deploymentType = `type Deployment root {
                     container_path: string
                     permission: FilePermission
                 }
-                dev_shm_size_kb: ?i32
-                file_descriptor_limit: ?i32
+                dev_shm_size_kb: ?u32
+                file_descriptor_limit: ?u32
                 issued_tls_mount: ?type IssuedTLSMount {
                     container_path: string
                     extra_names: []string
@@ -180,7 +180,7 @@ export const deploymentType = `type Deployment root {
                 Rollover
             }
             readiness_signal: ?type ContainerReadinessSignal {
-                timeout_seconds: ?i32
+                timeout_seconds: ?u32
             }
         }
         networking: type NetworkingConfig {
@@ -193,8 +193,8 @@ export const deploymentType = `type Deployment root {
                     Tcp
                     Udp
                 }
-                host_port: i32
-                container_port: i32
+                host_port: u32
+                container_port: u32
                 ip_filter: []type IpFilter {
                     mode: enum IpFilterMode {
                         Allow
@@ -213,18 +213,18 @@ export const deploymentType = `type Deployment root {
                     addresses: [](IPv4Prefix | IPv6Prefix)
                 }
                 config: type TlsPassthroughConfig {
-                    host_port: ?i32
-                    container_port: i32
+                    host_port: ?u32
+                    container_port: u32
                 } | type HttpsConfig {
-                    container_port: i32
+                    container_port: u32
                     path_prefix: string
                     strip_prefix: bool
                     backend_protocol: enum HttpBackendProtocol {
                         Http1
                         H2c
                     }
-                    max_request_body_bytes: ?i64
-                    flush_interval_ms: ?i32
+                    max_request_body_bytes: ?u64
+                    flush_interval_ms: ?u32
                     cert_source: ?(type AcmeCertSource {
                         challenge: enum AcmeChallenge {
                             Http01
@@ -243,6 +243,8 @@ export const deploymentType = `type Deployment root {
         }
         restart_generation: u32
     }
+    // absent: the volume is named by this deployment's id
+    volume_id: ?u64
 }
 
 enum FilePermission {
@@ -274,8 +276,8 @@ type SecretRef {
     version: u32
 }
 
-type ConfigRef {
-    config_id: Config.id
+type PlainValueRef {
+    plain_value_id: PlainValue.id
     version: u32
 }
 

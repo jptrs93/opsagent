@@ -172,7 +172,7 @@ func TestPrepareFailsOnContainerdCacheCheckError(t *testing.T) {
 func testNixDeployment() *apigen.DeploymentRecord {
 	return &apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: 987654, Spec: apigen.DeploymentSpec{Workload: apigen.Workload{Value: apigen.WorkloadValueOneof{Container: &apigen.ContainerSpec{Source: apigen.ContainerSource{Value: apigen.ContainerSourceValueOneof{NixImageBuild: &apigen.NixImageBuild{Repo: "github.com/acme/platform", Flake: "services/api/flake.nix", Target: ".#apiImage"}}}, Version: testCommit}}}}},
-		Meta:       apigen.EntityMeta{SpecVersion: 3},
+		Meta:       apigen.EntityMeta{Version: 3},
 	}
 }
 

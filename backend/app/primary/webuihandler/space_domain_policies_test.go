@@ -202,12 +202,9 @@ func TestSpaceMoveChecksTheDestinationSpace(t *testing.T) {
 		t.Fatalf("publishing under the default: %v", err)
 	}
 	createDomainPolicy(t, h, "global-only", domainRule(true, allSpacesBut(nodes.DefaultSpaceID), exactDomains("db.example.com")))
-	_, err = h.deploymentsUpdate(admin, &apigen.DeploymentUpdateRequest{
-		DeploymentID: cfg.Deployment.ID, ExpectedSeq: cfg.Meta.UpdatedSeq,
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: staging.ID}},
-	})
-	if !errors.Is(err, deployments.IngressDomainNotAllowedErr) {
-		t.Fatalf("moving a published hostname into a denied space: err = %v, want IngressDomainNotAllowedErr", err)
+	refusals := moveRefusals(t, h, admin, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID, staging.ID)
+	if _, refused := refusals[deployments.IngressDomainNotAllowedErr.InternalErr]; !refused {
+		t.Fatalf("moving a published hostname into a denied space: refusals = %v, want %s", refusals, deployments.IngressDomainNotAllowedErr.InternalErr)
 	}
 }
 

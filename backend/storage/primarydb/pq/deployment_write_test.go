@@ -55,7 +55,7 @@ func TestDeploymentBuildersPreserveAttributionAndVersionFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Meta.UpdatedActor != -7 || updated.Meta.UpdatedSeq != 101 || updated.Meta.Version != 2 || updated.Meta.SpecVersion != created.Meta.SpecVersion || updated.Deleted() || updated.Meta.CreatedTime != created.Meta.CreatedTime || updated.Meta.UpdatedTime != now.Add(time.Second).UnixMilli() {
+	if updated.Meta.UpdatedActor != -7 || updated.Meta.UpdatedSeq != 101 || updated.Meta.Version != 2 || updated.Deleted() || updated.Meta.CreatedTime != created.Meta.CreatedTime || updated.Meta.UpdatedTime != now.Add(time.Second).UnixMilli() {
 		t.Fatalf("update metadata = %+v", updated)
 	}
 	commit(101, updated)
@@ -69,14 +69,14 @@ func TestDeploymentBuildersPreserveAttributionAndVersionFacts(t *testing.T) {
 	if blob, err := apigen.DecodeDeployment(stored); err != nil || blob.Name != "renamed" || blob.ID != 0 {
 		t.Fatalf("stored blob = %+v %v", blob, err)
 	}
-	if meta, err := q.MetaOf(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, 42); err != nil || meta.Version != 2 || meta.SpecVersion != 1 || meta.CreatedTime != now.UnixMilli() || meta.UpdatedSeq != 101 || meta.UpdatedActor != -7 {
+	if meta, err := q.MetaOf(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, 42); err != nil || meta.Version != 2 || meta.CreatedTime != now.UnixMilli() || meta.UpdatedSeq != 101 || meta.UpdatedActor != -7 {
 		t.Fatalf("row meta = %+v %v", meta, err)
 	}
 	deleted, err := q.DeploymentDeleteRecord(ctx, 42, 102, now.Add(2*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !deleted.Deleted() || deleted.Meta.UpdatedActor != -7 || deleted.Meta.UpdatedSeq != 102 || deleted.Meta.Version != 2 || deleted.Meta.SpecVersion != updated.Meta.SpecVersion || !reflect.DeepEqual(deleted.Deployment, updated.Deployment) {
+	if !deleted.Deleted() || deleted.Meta.UpdatedActor != -7 || deleted.Meta.UpdatedSeq != 102 || deleted.Meta.Version != 2 || !reflect.DeepEqual(deleted.Deployment, updated.Deployment) {
 		t.Fatalf("delete metadata = %+v", deleted)
 	}
 	if m := DeploymentMutation(deleted).Wire(); m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_DELETE {

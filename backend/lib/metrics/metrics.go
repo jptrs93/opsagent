@@ -19,11 +19,11 @@ const (
 )
 
 type TargetKey struct {
-	DeploymentID        int32
-	ScheduledInstanceID int32
-	Ordinal             int32
-	DeploymentVersion   int32
-	Run                 int32
+	DeploymentID      int32
+	InstanceID        int32
+	Ordinal           int32
+	DeploymentVersion int32
+	Run               int32
 }
 
 type TargetSpec struct {

@@ -21,14 +21,14 @@ type SecretEvent struct {
 	Value        apigen.Secret
 }
 
-type ConfigEvent struct {
-	ConfigID     uint64
+type PlainValueEvent struct {
+	PlainValueID uint64
 	Seq          int64
 	Author       int64
 	CreatedTime  int64
 	EventTime    int64
 	ValueVersion uint32
-	Value        apigen.Config
+	Value        apigen.PlainValue
 }
 
 type AssetEvent struct {
@@ -68,13 +68,13 @@ type NodeAccessPolicyEvent struct {
 	Value              apigen.NodeAccessPolicy
 }
 
-type ScheduledInstanceEvent struct {
-	ScheduledInstanceID uint64
-	Seq                 int64
-	Author              int64
-	CreatedTime         int64
-	EventTime           int64
-	Value               apigen.ScheduledInstance
+type InstanceEvent struct {
+	InstanceID  uint64
+	Seq         int64
+	Author      int64
+	CreatedTime int64
+	EventTime   int64
+	Value       apigen.Instance
 }
 
 func (v *SecretEvent) SpaceID() uint64 {
@@ -84,7 +84,7 @@ func (v *SecretEvent) SpaceID() uint64 {
 	return v.Value.SpaceID
 }
 
-func (v *ConfigEvent) SpaceID() uint64 {
+func (v *PlainValueEvent) SpaceID() uint64 {
 	if v == nil {
 		return 0
 	}
@@ -106,8 +106,8 @@ func (v *SecretEvent) Mutation(verb apigen.AuthzVerb) Mutation {
 	return SecretMutation(viewMeta(v.Seq, v.EventTime, v.Author, verb), v.SecretID, v.Value)
 }
 
-func (v *ConfigEvent) Mutation(verb apigen.AuthzVerb) Mutation {
-	return ConfigMutation(viewMeta(v.Seq, v.EventTime, v.Author, verb), v.ConfigID, v.Value)
+func (v *PlainValueEvent) Mutation(verb apigen.AuthzVerb) Mutation {
+	return PlainValueMutation(viewMeta(v.Seq, v.EventTime, v.Author, verb), v.PlainValueID, v.Value)
 }
 
 func (v *AssetEvent) Mutation(verb apigen.AuthzVerb) Mutation {

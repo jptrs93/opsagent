@@ -37,10 +37,39 @@ const rowByText = async (page, text, scope = "table") => {
     await row.click();
 };
 const statusRow = (page, name) => page.getByTestId(`deployment-row-${name}`).first();
+const openDeletedList = async (page) => {
+    await page.getByTestId("deleted-deployments-button").click();
+    await page.locator("[data-testid^='deleted-deployments-row-'][data-deployment-name='legacy-admin']").waitFor();
+};
+const openDeleted = async (page, name) => {
+    await openDeletedList(page);
+    await page.locator(`[data-testid^='deleted-deployments-row-'][data-deployment-name='${name}']`)
+        .locator("[data-testid^='deleted-deployments-open-']").click();
+    await page.getByTestId("deleted-deployment-inspector").waitFor();
+};
 const pickLogsDeployment = async (page, name, space) => {
     await page.getByTestId("logs-deployment-select").click();
     await page.getByTestId("logs-deployment-select-menu").getByRole("menuitemradio")
         .filter({has: page.getByText(name, {exact: true})}).filter({hasText: space}).first().click();
+};
+
+const moveState = (page, state) => page.locator(`[data-testid='space-move-overlay'][data-state='${state}']`).waitFor();
+const openDeploymentMove = async (page, name, spaceId) => {
+    await page.getByTestId("state-filter").click();
+    const stoppedRow = page.getByTestId("state-filter-row-stopped");
+    if (await stoppedRow.getAttribute("aria-checked") !== "true") await stoppedRow.click();
+    await page.mouse.click(2, 2);
+    await statusRow(page, name).locator("td").first().click();
+    await page.getByTestId("deployment-inspector").getByTestId("deployment-move").click();
+    await page.getByTestId("space-move-destination").selectOption(String(spaceId));
+};
+const openValueMove = async (page, name, spaceId) => {
+    await nav(page, "secrets");
+    await rowByText(page, name);
+    await page.getByRole("button", {name: "Move", exact: true}).click();
+    const dialog = page.getByRole("dialog").filter({hasText: `Move ${name}`});
+    await dialog.getByLabel("Destination space", {exact: true}).selectOption(String(spaceId));
+    await dialog.getByRole("button", {name: "/", exact: true}).click();
 };
 
 // Each shot: view (app|login|enrol|landing), steps(page), optional clip.
@@ -66,9 +95,44 @@ const SHOTS = {
         await p.locator("[data-testid^='deployments-tab-']").nth(1).waitFor();
         await p.waitForTimeout(1200);
     }},
-    "dialog-recently-deleted": {steps: async (p) => {
-        await p.getByTestId("recently-deleted-button").click();
-        await p.getByText("legacy-admin").first().waitFor();
+    "dialog-deleted-deployments": {steps: async (p) => {
+        await openDeletedList(p);
+    }},
+    "dialog-deleted-deployments-space": {steps: async (p) => {
+        await openDeletedList(p);
+        await p.getByTestId("deleted-deployments-space").click();
+        await p.getByTestId("deleted-deployments-space-row-4").click();
+        await p.locator("[data-testid^='deleted-deployments-row-'][data-deployment-name='mailhog']").waitFor();
+        await p.getByTestId("deleted-deployments-older").click();
+        await p.getByTestId("deleted-deployments-count").filter({hasText: "26–31 of 31"}).waitFor();
+    }},
+    "status-deleted": {steps: async (p) => {
+        await openDeleted(p, "checkout-v1");
+        await p.getByTestId("deleted-deployment-inspector").getByText("Last instances").waitFor();
+    }},
+    "status-deleted-history": {steps: async (p) => {
+        await openDeleted(p, "checkout-v1");
+        await p.getByTestId("deleted-deployment-inspector").getByRole("button", {name: "History"}).click();
+        await p.waitForTimeout(500);
+    }},
+    "dialog-deleted-run-report": {steps: async (p) => {
+        await openDeleted(p, "checkout-v1");
+        await p.locator("[data-testid^='instance-rst-open-checkout-v1-']").first().click();
+        await p.getByText("connected to database").first().waitFor();
+    }},
+    "logs-deleted": {steps: async (p) => {
+        await openDeleted(p, "checkout-v1");
+        await p.getByTestId("deleted-deployment-logs").click();
+        await p.getByTestId("logs-deleted-note").waitFor();
+        await p.waitForFunction(() => window.__logsResult?.records?.length > 0, null, {timeout: 8000});
+        await p.waitForTimeout(400);
+    }},
+    "metrics-deleted": {steps: async (p) => {
+        await openDeleted(p, "checkout-v1");
+        await p.getByTestId("deleted-deployment-metrics").click();
+        await p.getByTestId("metrics-deleted-note").waitFor();
+        await p.getByTestId("metrics-chart-cpu-svg").waitFor();
+        await p.waitForTimeout(400);
     }},
     "dialog-run-report": {steps: async (p) => {
         await p.getByTestId("deployment-restarts-open-billing-cron").click();
@@ -83,6 +147,22 @@ const SHOTS = {
         await p.locator("[data-testid^='deployment-crash-reason-api-']").waitFor();
         await p.locator("[data-testid^='instance-rst-open-api-']").first().click();
         await p.getByTestId("run-report-crash-reason").waitFor();
+    }},
+    "dialog-move-deployment": {steps: async (p) => {
+        await openDeploymentMove(p, "reports", 1);
+        await moveState(p, "ready");
+    }},
+    "dialog-move-deployment-refused": {steps: async (p) => {
+        await openDeploymentMove(p, "postgres", 3);
+        await moveState(p, "refused");
+    }},
+    "dialog-move-value": {steps: async (p) => {
+        await openValueMove(p, "log_level", 1);
+        await moveState(p, "ready");
+    }},
+    "dialog-move-value-refused": {steps: async (p) => {
+        await openValueMove(p, "postgres_password", 1);
+        await moveState(p, "refused");
     }},
     "secrets": {steps: async (p) => { await nav(p, "secrets"); await p.getByText("session_signing_key").first().waitFor(); }},
     "secrets-inspector": {steps: async (p) => {

@@ -74,7 +74,7 @@ func (h *Handler) PostV1GlobalEvents(ctx apigen.Context, req *apigen.EventStream
 
 // PostV1GlobalEventStream sends the sidecar statuses, the opening snapshot,
 // then every later commit as it happens. A commit that can change what the
-// viewer may see (a grant, a space move) is not forwarded; after a short
+// viewer may see (a grant, a node access policy) is not forwarded; after a short
 // debounce the stream sends a fresh snapshot instead, which the browser
 // applies as its whole state. Every message carries the seq the browser is
 // now at.

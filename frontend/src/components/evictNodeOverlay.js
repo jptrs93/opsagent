@@ -23,7 +23,7 @@ function exposureSummary(exposure) {
     const lines = [
         exposureLine("Deployments", (exposure.deployments || []).map(itemLabel)),
         exposureLine("Secrets", (exposure.secrets || []).map(itemLabel)),
-        exposureLine("Configs", (exposure.configs || []).map(itemLabel)),
+        exposureLine("Plain values", (exposure.plainValues || []).map(itemLabel)),
         exposureLine("Issued TLS certificates", (exposure.issuedTlsDeployments || []).map(itemLabel)),
         exposureLine("ACME certificates", exposure.acmeHostnames || []),
         exposureLine("Credentials", exposure.githubToken ? ["GitHub token"] : []),

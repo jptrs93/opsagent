@@ -20,13 +20,13 @@ func NewPrimaryIssuedTLSProvider(baseURL string, client *http.Client) *PrimaryIs
 	}
 }
 
-func (p *PrimaryIssuedTLSProvider) FetchIssuedTLS(ctx context.Context, deploymentID uint64, specVersion uint32) (*runtimeinputs.IssuedTLSValue, error) {
+func (p *PrimaryIssuedTLSProvider) FetchIssuedTLS(ctx context.Context, cfg *apigen.DeploymentRecord) (*runtimeinputs.IssuedTLSValue, error) {
 	resp, err := p.capi.GetV1ClusterIssuedTls(ctx, &apigen.ClusterIssuedTLSRequest{
-		DeploymentID:          deploymentID,
-		DeploymentSpecVersion: specVersion,
+		DeploymentID:      cfg.Deployment.ID,
+		DeploymentVersion: cfg.Meta.Version,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fetching issued TLS from primary: %w", err)
 	}
-	return issuedtls.ValueFromResponse(resp, specVersion), nil
+	return issuedtls.ValueFromResponse(resp), nil
 }

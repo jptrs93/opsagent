@@ -13,7 +13,7 @@ option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 message MetricsSample {
   int64 time = 1;
   int32 deployment_id = 2;
-  int32 scheduled_instance_id = 3;
+  int32 instance_id = 3;
   int32 ordinal = 4;
   int32 deployment_version = 5;
   int32 run = 6;

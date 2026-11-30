@@ -15,7 +15,7 @@ import (
 
 type renderInputs struct {
 	nodes            []*apigen.Node
-	instances        []apigen.ScheduledInstanceState
+	instances        []apigen.InstanceState
 	deployments      []*apigen.DeploymentRecord
 	policies         []*apigen.NetworkPolicy
 	deploymentSpaces map[uint64]uint64
@@ -100,7 +100,7 @@ func prepareRender(prefix network.Prefix, inputs renderInputs, plan ingressPlan)
 		}
 		placementPrefix, err := prefix.PlacementCIDR(int32(cfg.Deployment.SpaceID), int32(deploymentID), int32(inst.InstanceOrdinal), int32(inst.ID))
 		if err != nil {
-			panic(fmt.Sprintf("deriving placement prefix for scheduled instance %d: %v", inst.ID, err))
+			panic(fmt.Sprintf("deriving placement prefix for instance %d: %v", inst.ID, err))
 		}
 		p := placement{
 			instanceID:   inst.ID,
@@ -117,15 +117,15 @@ func prepareRender(prefix network.Prefix, inputs renderInputs, plan ingressPlan)
 			statesByOrdinal[key] = states
 		}
 		switch inst.State {
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY:
 			states.standby = true
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING:
 			states.draining = true
 		default:
 			states.serving = true
 			instancePrefix, err := prefix.InstanceCIDR(int32(cfg.Deployment.SpaceID), int32(deploymentID), int32(inst.InstanceOrdinal))
 			if err != nil {
-				panic(fmt.Sprintf("deriving instance prefix for scheduled instance %d: %v", inst.ID, err))
+				panic(fmt.Sprintf("deriving instance prefix for instance %d: %v", inst.ID, err))
 			}
 			p.serving = true
 			p.instance = instancePrefix

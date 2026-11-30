@@ -17,10 +17,10 @@ func isRefOutsideSpaceErr(err error, want apigen.ApiErr) bool {
 	return errors.As(err, &apiErr) && apiErr.InternalErr == want.InternalErr
 }
 
-func configEnvSpec(image string, ref apigen.ValueRef) apigen.DeploymentSpec {
+func plainValueEnvSpec(image string, ref apigen.ValueRef) apigen.DeploymentSpec {
 	spec := remoteDeploymentSpec(image, hostNetworking())
 	spec.Workload.Value.Container.Runtime.EnvVars = map[string]apigen.EnvVar{
-		"ENDPOINT": configEnv(ref),
+		"ENDPOINT": plainValueEnv(ref),
 	}
 	return spec
 }
@@ -55,11 +55,11 @@ func TestDeploymentRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	globalConfig, err := values.CreateConfig(h.Store, "global-endpoint", nodes.DefaultSpaceID, 0, 0, "https://global")
+	globalConfig, err := values.CreatePlainValue(h.Store, "global-endpoint", nodes.DefaultSpaceID, 0, 0, "https://global")
 	if err != nil {
 		t.Fatalf("creating global config: %v", err)
 	}
-	prodConfig, err := values.CreateConfig(h.Store, "prod-endpoint", prod.ID, 0, 0, "https://prod")
+	prodConfig, err := values.CreatePlainValue(h.Store, "prod-endpoint", prod.ID, 0, 0, "https://prod")
 	if err != nil {
 		t.Fatalf("creating prod config: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestDeploymentRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 		return h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
 			SpaceID: spaceID, Name: name,
 			Scheduling: apigen.DedicatedScheduling(false, node.ID),
-			Spec:       configEnvSpec("nginx", ref),
+			Spec:       plainValueEnvSpec("nginx", ref),
 		})
 	}
 
@@ -78,8 +78,8 @@ func TestDeploymentRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	if _, err := create("global-ref", prod.ID, statetest.ValueVersions(h.Store, globalConfig)[0].Ref); err != nil {
 		t.Fatalf("global config ref rejected: %v", err)
 	}
-	if _, err := create("global-deploy", nodes.DefaultSpaceID, statetest.ValueVersions(h.Store, prodConfig)[0].Ref); !isRefOutsideSpaceErr(err, deployments.ConfigRefOutsideSpaceErr) {
-		t.Fatalf("global deployment with prod config err = %v, want %v", err, deployments.ConfigRefOutsideSpaceErr)
+	if _, err := create("global-deploy", nodes.DefaultSpaceID, statetest.ValueVersions(h.Store, prodConfig)[0].Ref); !isRefOutsideSpaceErr(err, deployments.PlainValueRefOutsideSpaceErr) {
+		t.Fatalf("global deployment with prod config err = %v, want %v", err, deployments.PlainValueRefOutsideSpaceErr)
 	}
 }
 
@@ -196,40 +196,46 @@ func TestDeploymentSpaceMoveRevalidatesRefLocality(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	prodConfig, err := values.CreateConfig(h.Store, "prod-endpoint", prod.ID, 0, 0, "https://prod")
+	prodConfig, err := values.CreatePlainValue(h.Store, "prod-endpoint", prod.ID, 0, 0, "https://prod")
 	if err != nil {
 		t.Fatalf("creating prod config: %v", err)
 	}
 	referrer, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
 		SpaceID: prod.ID, Name: "web",
 		Scheduling: apigen.DedicatedScheduling(false, node.ID),
-		Spec:       configEnvSpec("nginx", statetest.ValueVersions(h.Store, prodConfig)[0].Ref),
+		Spec:       plainValueEnvSpec("nginx", statetest.ValueVersions(h.Store, prodConfig)[0].Ref),
 	})
 	if err != nil {
 		t.Fatalf("creating referencing deployment: %v", err)
 	}
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: referrer.Deployment.ID, ExpectedSeq: referrer.Meta.UpdatedSeq,
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: staging.ID}},
-	}); !isRefOutsideSpaceErr(err, deployments.ConfigRefOutsideSpaceErr) {
-		t.Fatalf("move with prod config ref err = %v, want %v", err, deployments.ConfigRefOutsideSpaceErr)
+	if _, err := h.deploymentsMove(apigen.Context{}, &apigen.DeploymentMoveRequest{
+		DeploymentID: referrer.Deployment.ID, ExpectedSeq: referrer.Meta.UpdatedSeq, SpaceID: staging.ID,
+	}); !isRefOutsideSpaceErr(err, deployments.PlainValueRefOutsideSpaceErr) {
+		t.Fatalf("move with prod config ref err = %v, want %v", err, deployments.PlainValueRefOutsideSpaceErr)
 	}
 
 	sourceSpec := remoteDeploymentSpec("db", hostNetworking())
 	source := createTestDeployment(h.Store, "primary", prod.ID, "db", &sourceSpec)
 	mounterSpec := crossMountSpec("nginx", source.Deployment.ID)
-	createTestDeployment(h.Store, "primary", prod.ID, "mounter", &mounterSpec)
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: source.Deployment.ID, ExpectedSeq: source.Meta.UpdatedSeq,
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: staging.ID}},
-	}); !errors.Is(err, deployments.MoveReferencesOutsideSpaceErr) {
-		t.Fatalf("mounted source move to staging err = %v, want %v", err, deployments.MoveReferencesOutsideSpaceErr)
+	mounter := createTestDeployment(h.Store, "primary", prod.ID, "mounter", &mounterSpec)
+	mounters, _ := moveReferrers(t, h, apigen.Context{}, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, source.Deployment.ID, staging.ID)
+	if len(mounters) != 1 || mounters[0].DeploymentID != mounter.Deployment.ID {
+		t.Fatalf("referrers = %+v, want the mounter %d", mounters, mounter.Deployment.ID)
 	}
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: source.Deployment.ID, ExpectedSeq: source.Meta.UpdatedSeq,
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{AssignedSpace: &apigen.AssignedSpaceUpdate{SpaceID: nodes.DefaultSpaceID}},
-	}); err != nil {
+	if _, err := h.deploymentsMove(apigen.Context{}, &apigen.DeploymentMoveRequest{
+		DeploymentID: source.Deployment.ID, ExpectedSeq: source.Meta.UpdatedSeq, SpaceID: staging.ID, ReferencingDeployments: mounters,
+	}); !errors.Is(err, values.MoveReferencesOutsideSpaceErr) {
+		t.Fatalf("mounted source move to staging err = %v, want %v", err, values.MoveReferencesOutsideSpaceErr)
+	}
+	moved, err := h.deploymentsMove(apigen.Context{}, &apigen.DeploymentMoveRequest{
+		DeploymentID: source.Deployment.ID, ExpectedSeq: source.Meta.UpdatedSeq, SpaceID: nodes.DefaultSpaceID, ReferencingDeployments: mounters,
+	})
+	if err != nil {
 		t.Fatalf("mounted source move to global: %v", err)
+	}
+	mounts := h.deploymentByID(mounter.Deployment.ID).Deployment.Spec.Container().Runtime.CrossDeploymentMounts
+	if len(mounts) != 1 || mounts[0].DeploymentID != moved.Deployment.ID {
+		t.Fatalf("mounts after the move = %+v, want the clone %d", mounts, moved.Deployment.ID)
 	}
 }
 

@@ -214,8 +214,8 @@ func Live(t *Tree, nodeID uint64) (apigen.NodeDeployments, error) {
 	if err != nil {
 		return apigen.NodeDeployments{}, err
 	}
-	if live.LiveIds == nil {
-		live.LiveIds = []uint64{}
+	if live.Live == nil {
+		live.Live = []apigen.LiveDeployment{}
 	}
 	return *live, nil
 }
@@ -325,7 +325,7 @@ func (f *Follower) apply(in *apigen.ProjectionFrame) (*Derived, error) {
 			continue
 		}
 		row := before[id]
-		row.Instance.State = apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED
+		row.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
 		out.Instances = append(out.Instances, row)
 	}
 	if liveChanged {

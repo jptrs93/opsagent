@@ -12,6 +12,7 @@ import {latestByNode, nodeOverviewRow, usageTone} from "../lib/nodeMetrics.js";
 import {sortArrowIcon} from "../lib/icons.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {infoTip} from "../components/infoTip.js";
+import {deletedLine, deletedTag} from "../components/deletedDeployment.js";
 
 const {button, div, p, span, table, tbody, td, th, thead, tr} = van.tags;
 const {svg, rect} = van.tags("http://www.w3.org/2000/svg");
@@ -624,7 +625,7 @@ function nodeView({nodeId, isVisible}) {
     };
 }
 
-function deploymentView({deploymentId, isVisible}) {
+function deploymentView({deploymentId, isVisible, deleted = null}) {
     const range = van.state({kind: 'preset', key: DEFAULT_PRESET});
     const split = van.state(false);
     const result = van.state(null);
@@ -693,6 +694,11 @@ function deploymentView({deploymentId, isVisible}) {
         {"data-testid": `metrics-panel-${deploymentId}`, class: "flex h-full min-h-0 flex-col"},
         div({class: "page-toolbar"},
             splitToggle,
+            deleted
+                ? span({class: "inline-flex min-w-0 items-center gap-1.5 text-[11px] text-gray-400", "data-testid": "metrics-deleted-note"},
+                    deletedTag(),
+                    span({class: "truncate"}, () => `This deployment was ${deletedLine(deleted)}.`))
+                : '',
             div({class: "flex-1"}),
             area.columns,
             timeRangePicker({rangeS: range, testid: "metrics", onChange: refresh}),
@@ -706,7 +712,7 @@ function deploymentView({deploymentId, isVisible}) {
     };
 }
 
-export function metricsPage({active = () => true} = {}) {
+export function metricsPage({active = () => true, openS = null} = {}) {
     const hiddenSpaces = van.state(loadHiddenSpaces());
     const tabs = van.state([]);
     const activeTab = van.state(OVERVIEW);
@@ -732,14 +738,23 @@ export function metricsPage({active = () => true} = {}) {
         }
     };
 
-    const openDeployment = ({deploymentId, name, spaceId}) => {
+    const openDeployment = ({deploymentId, name, spaceId, deleted = null}) => {
         const id = String(deploymentId);
         if (!views.has(id)) {
-            mountPanel(id, deploymentView({deploymentId, isVisible: () => shown === id}));
-            tabs.val = [...tabs.val, {id, title: name, spaceId}];
+            mountPanel(id, deploymentView({deploymentId, isVisible: () => shown === id, deleted}));
+            tabs.val = [...tabs.val, {id, title: name, spaceId, deleted: Boolean(deleted)}];
         }
         activeTab.val = id;
     };
+
+    // Deferred: opening a tab reads the tab list, and a derive that read it
+    // would open the tab again each time the list changed.
+    if (openS) {
+        van.derive(() => {
+            const request = openS.val;
+            if (request) setTimeout(() => openDeployment(request), 0);
+        });
+    }
 
     const openNode = ({nodeId, name}) => {
         const id = nodeTabId(nodeId);
@@ -772,6 +787,7 @@ export function metricsPage({active = () => true} = {}) {
             title: item.title,
             testid: `metrics-tab-${item.id}`,
             lead: item.spaceId === null ? null : spaceDot(item.spaceId),
+            trailing: item.deleted ? deletedTag() : null,
             mono: true,
             onClose: () => closeTab(item.id),
         }))),

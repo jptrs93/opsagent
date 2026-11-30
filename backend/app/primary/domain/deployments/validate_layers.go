@@ -2,11 +2,13 @@ package deployments
 
 import (
 	"context"
+	"fmt"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"net/http"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
 	"github.com/jptrs93/opsagent/backend/lib/network"
@@ -176,22 +178,91 @@ func validateNoDuplicateIdentity(live nodes.LiveState, updated *apigen.Deploymen
 	return nil
 }
 
-func inLockValidateDeploymentCreate(ctx context.Context, q *pq.Queries, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord) error {
+// validateVolumeHolder is the backstop of the rule that no two live
+// deployments resolve to one volume. live must not hold a deployment the same
+// commit deletes.
+func validateVolumeHolder(live nodes.LiveState, deploymentID, volumeID uint64) error {
+	for _, other := range live.Deployments {
+		if other.Deployment.ID == deploymentID || other.Deleted() || other.Deployment.ResolvedVolumeID() != volumeID {
+			continue
+		}
+		e := VolumeHeldErr
+		e.DisplayErr = fmt.Sprintf("Volume %d is held by deployment %d", volumeID, other.Deployment.ID)
+		return e
+	}
+	return nil
+}
+
+func deploymentCreateChecks(ctx context.Context, q *pq.Queries, live nodes.LiveState, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord) []func() error {
+	dep := &updated.Deployment
+	return []func() error{
+		func() error {
+			if internaldeploy.IsInternalIdentity(dep.SpaceID, dep.Name) {
+				return InvalidConfigErrf("opendeploy system deployment identity is internal-only")
+			}
+			return nil
+		},
+		func() error { return validateNoDuplicateIdentity(live, updated) },
+		func() error { return validateNodeAllowsSpace(ctx, q, live, dep.PlacementNodeID(), dep.SpaceID) },
+		func() error { return validateNodeNotDraining(live, updated, nil) },
+		func() error {
+			return ValidateNodeNetworkingClaims(live, reservations, dep.PlacementNodeID(), dep.ID, &dep.Spec)
+		},
+		func() error {
+			return validateAddressEnvRefs(live, dep.PlacementNodeID(), dep.ID, dep.SpaceID, &dep.Spec)
+		},
+		func() error {
+			return validateCrossDeploymentMountSources(live, &dep.Spec, dep.PlacementNodeID(), dep.ID, dep.SpaceID)
+		},
+		func() error { return validateIssuedTLSNames(&dep.Spec, dep.ID, dep.SpaceID) },
+		func() error { return validateIngressDomains(ctx, q, dep) },
+		func() error { return validateRefSpaces(ctx, q, &dep.Spec, dep.SpaceID, nil) },
+	}
+}
+
+func inLockValidateDeploymentCreate(ctx context.Context, q *pq.Queries, live nodes.LiveState, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord) error {
+	for _, check := range deploymentCreateChecks(ctx, q, live, reservations, updated) {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func inLockValidateDeploymentUpdate(ctx context.Context, q *pq.Queries, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord, expectedSeq int64) error {
 	live, err := nodes.ReadLiveState(ctx, q)
 	if err != nil {
 		return err
 	}
-	if internaldeploy.IsInternalIdentity(updated.Deployment.SpaceID, updated.Deployment.Name) {
-		return InvalidConfigErrf("opendeploy system deployment identity is internal-only")
+	return validateDeploymentUpdate(ctx, q, live, reservations, updated, expectedSeq, nil)
+}
+
+func validateDeploymentUpdate(ctx context.Context, q *pq.Queries, live nodes.LiveState, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord, expectedSeq int64, staged *values.StagedClone) error {
+	existing := live.Deployments[updated.Deployment.ID]
+	if existing == nil || existing.Deleted() {
+		return NotFoundErr
 	}
-	if err := validateNoDuplicateIdentity(live, updated); err != nil {
+	if expectedSeq != 0 && existing.Meta.UpdatedSeq > expectedSeq {
+		return InvalidConfigErrf("deployment %d changed since it was loaded", existing.Deployment.ID)
+	}
+	if updated.Deployment.VolumeID != existing.Deployment.VolumeID {
+		return VolumeIDFixedErr
+	}
+	if updated.Deployment.SpaceID != existing.Deployment.SpaceID {
+		return SpaceFixedErr
+	}
+	if err := validateNodeNotDraining(live, updated, existing); err != nil {
 		return err
 	}
-	if err := validateNodeAllowsSpace(ctx, q, live, updated.Deployment.PlacementNodeID(), updated.Deployment.SpaceID); err != nil {
+	if err := validateInternalSpecUnchanged(existing, updated); err != nil {
 		return err
 	}
-	if err := validateNodeNotDraining(live, updated, nil); err != nil {
-		return err
+	if internaldeploy.IsSelfConfig(existing) && !updated.WorkloadRunning() {
+		return InvalidConfigErrf("the opendeploy system deployment cannot be stopped")
+	}
+	if updated.Deployment.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL &&
+		UsesAddressID(live, IDSet([]uint64{existing.Deployment.ID})) {
+		return InvalidConfigErrf("deployment networking cannot leave virtual mode while address references exist")
 	}
 	if err := ValidateNodeNetworkingClaims(live, reservations, updated.Deployment.PlacementNodeID(), updated.Deployment.ID, &updated.Deployment.Spec); err != nil {
 		return err
@@ -208,75 +279,7 @@ func inLockValidateDeploymentCreate(ctx context.Context, q *pq.Queries, reservat
 	if err := validateIngressDomains(ctx, q, &updated.Deployment); err != nil {
 		return err
 	}
-	return validateRefSpaces(ctx, q, &updated.Deployment.Spec, updated.Deployment.SpaceID)
-}
-
-func inLockValidateDeploymentUpdate(ctx context.Context, q *pq.Queries, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord, expectedSeq int64) error {
-	live, err := nodes.ReadLiveState(ctx, q)
-	if err != nil {
-		return err
-	}
-	existing := live.Deployments[updated.Deployment.ID]
-	if existing == nil || existing.Deleted() {
-		return NotFoundErr
-	}
-	if expectedSeq != 0 && existing.Meta.UpdatedSeq > expectedSeq {
-		return InvalidConfigErrf("deployment %d changed since it was loaded", existing.Deployment.ID)
-	}
-	if err := validateNodeNotDraining(live, updated, existing); err != nil {
-		return err
-	}
-	if existing.Deployment.SpaceID != updated.Deployment.SpaceID {
-		if internaldeploy.IsInternalConfig(existing) {
-			return InvalidConfigErrf("opendeploy system deployment identity and spec are internal-only")
-		}
-		if existing.Deployment.SpaceID == 0 {
-			return InvalidConfigErrf("deployments in space 0 cannot be moved")
-		}
-		if updated.Deployment.SpaceID < 1 || updated.Deployment.SpaceID > uint64(network.MaxSpaceID) {
-			return SystemSpaceErr()
-		}
-		if err := validateNoDuplicateIdentity(live, updated); err != nil {
-			return err
-		}
-		if err := validateNodeAllowsSpace(ctx, q, live, updated.Deployment.PlacementNodeID(), updated.Deployment.SpaceID); err != nil {
-			return err
-		}
-		ids := IDSet([]uint64{existing.Deployment.ID})
-		if UsesAddressID(live, ids) {
-			return AddressReferencedErr
-		}
-		if updated.Deployment.SpaceID != nodes.DefaultSpaceID && ReferencesOutsideSpace(live, ids, CrossDeploymentMountSourceIDs, updated.Deployment.SpaceID) {
-			return MoveReferencesOutsideSpaceErr
-		}
-	} else {
-		if err := validateInternalSpecUnchanged(existing, updated); err != nil {
-			return err
-		}
-		if internaldeploy.IsSelfConfig(existing) && !updated.WorkloadRunning() {
-			return InvalidConfigErrf("the opendeploy system deployment cannot be stopped")
-		}
-		if updated.Deployment.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL &&
-			UsesAddressID(live, IDSet([]uint64{existing.Deployment.ID})) {
-			return InvalidConfigErrf("deployment networking cannot leave virtual mode while address references exist")
-		}
-		if err := ValidateNodeNetworkingClaims(live, reservations, updated.Deployment.PlacementNodeID(), updated.Deployment.ID, &updated.Deployment.Spec); err != nil {
-			return err
-		}
-	}
-	if err := validateAddressEnvRefs(live, updated.Deployment.PlacementNodeID(), updated.Deployment.ID, updated.Deployment.SpaceID, &updated.Deployment.Spec); err != nil {
-		return err
-	}
-	if err := validateCrossDeploymentMountSources(live, &updated.Deployment.Spec, updated.Deployment.PlacementNodeID(), updated.Deployment.ID, updated.Deployment.SpaceID); err != nil {
-		return err
-	}
-	if err := validateIssuedTLSNames(&updated.Deployment.Spec, updated.Deployment.ID, updated.Deployment.SpaceID); err != nil {
-		return err
-	}
-	if err := validateIngressDomains(ctx, q, &updated.Deployment); err != nil {
-		return err
-	}
-	return validateRefSpaces(ctx, q, &updated.Deployment.Spec, updated.Deployment.SpaceID)
+	return validateRefSpaces(ctx, q, &updated.Deployment.Spec, updated.Deployment.SpaceID, staged)
 }
 
 func inLockValidateDeploymentDelete(ctx context.Context, q *pq.Queries, cluster NodeConnectivity, primaryNodeID, deploymentID uint64, expectedSeq int64) error {
@@ -291,7 +294,7 @@ func inLockValidateDeploymentDelete(ctx context.Context, q *pq.Queries, cluster 
 	if expectedSeq != 0 && existing.Meta.UpdatedSeq > expectedSeq {
 		return InvalidConfigErrf("deployment %d changed since it was loaded", existing.Deployment.ID)
 	}
-	statuses := []apigen.ScheduledInstanceStatus{}
+	statuses := []apigen.InstanceStatus{}
 	for _, entry := range live.Scheduled {
 		if entry.Instance.Deployment.DeploymentID == existing.Deployment.ID {
 			statuses = append(statuses, entry.Status.Value)

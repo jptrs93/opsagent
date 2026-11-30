@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,40 +44,43 @@ const (
 	containerInstanceOrdinal int32 = 0
 )
 
-// containerRunner owns the create/start/monitor/respawn/backoff lifecycle of a
-// single deployment spec version's container. The deterministic id includes
-// the version so reattach can find the exact task after an opendeploy restart.
+// containerRunner owns the create/start/monitor/respawn/backoff lifecycle of
+// one placement's container. The id names the deployment, its version, the
+// instance and the run, so reattach can find the task after an opendeploy
+// restart.
 type containerRunner struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	store               storage.OperatorStore
-	runtimeInputs       *runtimeinputs.RuntimeInputs
-	scheduledInstanceID uint64
-	deploymentID        uint64
-	spaceID             uint64
-	deploymentName      string
-	nodeID              uint64
-	containerFamily     string
-	containerID         string
+	store          storage.OperatorStore
+	runtimeInputs  *runtimeinputs.RuntimeInputs
+	instanceID     uint64
+	deploymentID   uint64
+	spaceID        uint64
+	deploymentName string
+	nodeID         uint64
+	containerID    string
 
-	// derived from the deployment spec version; not part of RunnerStatus.
+	// derived from the deployment version; not part of RunnerStatus.
 	user              string
 	envVars           map[string]apigen.EnvVar // resolved to "KEY=VALUE" entries at start
 	command           []string                 // argv override; empty = image default
 	cwd               string                   // process cwd; empty = image default
 	mounts            []ctrd.Mount
+	crossMounts       []crossMount
 	issuedTLSMount    *apigen.IssuedTLSMount
 	devShmSizeKB      int64
 	fileDescLimit     int64
-	configVersion     uint32
 	deploymentVersion uint32
-	latestVersion     uint32
-	dataVolumeHost    string // host dir of the default data volume ("" = disabled)
-	readiness         *readinessConfig
-	startupMode       containerStartupMode
-	networking        apigen.NetworkingConfig
+	// familyVersion is the version in this placement's container ids and in
+	// the paths of its readiness and resolv.conf directories: the deployment
+	// version, or the number an adopted container already carries.
+	familyVersion  uint32
+	dataVolumeHost string // host dir of the default data volume ("" = disabled)
+	readiness      *readinessConfig
+	startupMode    containerStartupMode
+	networking     apigen.NetworkingConfig
 
 	status apigen.RunnerStatus
 
@@ -84,7 +88,7 @@ type containerRunner struct {
 
 	// readinessPending marks a rollover candidate that has not reported ready
 	// yet. It gates promotion, never status publication: a candidate publishes to
-	// its own scheduled instance row like any other runner. An instance's config
+	// its own instance row like any other runner. An instance's config
 	// is pinned to its version, so a candidate is only ever created when nothing
 	// else is running for that instance and there is no incumbent status to
 	// clobber.
@@ -123,11 +127,11 @@ const (
 	containerStartupReattachStopped
 )
 
-// containerFamily names every container a placement of one deployment spec
-// version creates on this node; containerID appends the run number, so each
-// run (and, through containerd's default cgroup path, each cgroup) is unique.
-func containerFamily(deploymentID uint64, configVersion uint32, instanceID uint64) string {
-	return fmt.Sprintf("%s%d-%d", deploymentContainerPrefix(deploymentID), configVersion, instanceID)
+// containerFamily names every container a placement creates on this node;
+// containerID appends the run number, so each run (and, through containerd's
+// default cgroup path, each cgroup) is unique.
+func containerFamily(deploymentID uint64, version uint32, instanceID uint64) string {
+	return fmt.Sprintf("%s%d-%d", deploymentContainerPrefix(deploymentID), version, instanceID)
 }
 
 // deploymentContainerPrefix starts the id of every container of a deployment,
@@ -140,22 +144,32 @@ func containerID(family string, runNumber uint32) string {
 	return fmt.Sprintf("%s-%d", family, runNumber)
 }
 
-func parseContainerRun(id, family string) (uint32, bool) {
-	rest, ok := strings.CutPrefix(id, family+"-")
-	if !ok || rest == "" || rest[0] == '+' || rest[0] == '-' {
-		return 0, false
+// placementContainers splits the ids of a deployment's containers into the
+// newest run of one placement, the placement's other runs, and the version
+// its newest id carries. The version in an id is never matched: releases up to
+// v0.0.635 put the spec version there, which nothing else records, so a
+// placement is found by its deployment and instance alone.
+func placementContainers(ids []string, deploymentID, instanceID uint64) (newest string, version, run uint32, older []string) {
+	for _, id := range ids {
+		dep, v, instance, n, ok := parseContainerID(id)
+		if !ok || dep != deploymentID || instance != instanceID {
+			continue
+		}
+		if n > run {
+			if newest != "" {
+				older = append(older, newest)
+			}
+			newest, version, run = id, v, n
+			continue
+		}
+		older = append(older, id)
 	}
-	n, err := strconv.ParseUint(rest, 10, 32)
-	if err != nil || n == 0 {
-		return 0, false
-	}
-	return uint32(n), true
+	return newest, version, run, older
 }
 
 func newContainerRunner(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, preparerStatus apigen.PreparerStatus) *containerRunner {
 	ctx, cancel := context.WithCancel(deploymentLogContext(instanceID, dep))
-	configVersion := preparerStatus.DeploymentSpecVersion
-	r := buildContainerRunner(ctx, cancel, store, inputs, instanceID, nodeID, dep, configVersion)
+	r := buildContainerRunner(ctx, cancel, store, inputs, instanceID, nodeID, dep)
 	r.initFreshRun(dep, preparerStatus, false)
 	go r.run()
 	return r
@@ -163,8 +177,7 @@ func newContainerRunner(store storage.OperatorStore, inputs *runtimeinputs.Runti
 
 func newRolloverContainerRunner(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, preparerStatus apigen.PreparerStatus) *containerRunner {
 	ctx, cancel := context.WithCancel(deploymentLogContext(instanceID, dep))
-	configVersion := preparerStatus.DeploymentSpecVersion
-	r := buildContainerRunner(ctx, cancel, store, inputs, instanceID, nodeID, dep, configVersion)
+	r := buildContainerRunner(ctx, cancel, store, inputs, instanceID, nodeID, dep)
 	r.initFreshRun(dep, preparerStatus, true)
 	go r.run()
 	return r
@@ -183,10 +196,9 @@ func (r *containerRunner) initFreshRun(dep *apigen.DeploymentRecord, preparerSta
 		r.gateOnReadiness(dep)
 	}
 	r.status = apigen.RunnerStatus{
-		DeploymentSpecVersion: preparerStatus.DeploymentSpecVersion,
-		RunningArtifact:       preparerStatus.Artifact,
-		Status:                apigen.RunningStatus_RUNNING_STATUS_STARTING,
-		LastRestartAt:         apigen.Some(time.Now()),
+		RunningArtifact: preparerStatus.Artifact,
+		Status:          apigen.RunningStatus_RUNNING_STATUS_STARTING,
+		LastRestartAt:   apigen.Some(time.Now()),
 	}
 	r.writeStatus()
 }
@@ -217,7 +229,7 @@ func reAttachRolloverCandidate(store storage.OperatorStore, inputs *runtimeinput
 
 func buildReAttachedContainerRunner(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, prev apigen.RunnerStatus, mode containerStartupMode) *containerRunner {
 	ctx, cancel := context.WithCancel(deploymentLogContext(instanceID, dep))
-	r := buildContainerRunner(ctx, cancel, store, inputs, instanceID, nodeID, dep, prev.DeploymentSpecVersion)
+	r := buildContainerRunner(ctx, cancel, store, inputs, instanceID, nodeID, dep)
 	r.status = prev
 	r.startupMode = mode
 	return r
@@ -230,35 +242,32 @@ func containerReadinessTimeout(sig apigen.Maybe[apigen.ContainerReadinessSignal]
 	return containerReadinessDefaultTimeout
 }
 
-func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, configVersion uint32) *containerRunner {
+func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord) *containerRunner {
 	cfg := dep.Deployment.Spec.Container().Runtime
-	family := containerFamily(dep.Deployment.ID, configVersion, instanceID)
 	// Layering the container family onto the cancellation context keeps it on
 	// every log line without repeating it per call; cancel() still reaches the child.
-	ctx = logu.AddKV(ctx, "container", family)
+	ctx = logu.AddKV(ctx, "container", containerFamily(dep.Deployment.ID, dep.Meta.Version, instanceID))
 	r := &containerRunner{
-		ctx:                 ctx,
-		cancel:              cancel,
-		done:                make(chan struct{}),
-		artifactMissing:     make(chan struct{}, 1),
-		store:               store,
-		runtimeInputs:       inputs,
-		scheduledInstanceID: instanceID,
-		deploymentID:        dep.Deployment.ID,
-		spaceID:             dep.Deployment.SpaceID,
-		deploymentName:      containerDeploymentName(dep),
-		nodeID:              nodeID,
-		containerFamily:     family,
-		configVersion:       configVersion,
-		deploymentVersion:   dep.Meta.Version,
-		user:                cfg.User,
-		envVars:             cfg.EnvVars,
-		command:             cfg.OverrideCommand,
-		cwd:                 cfg.OverrideWorkingDir,
-		networking:          dep.Deployment.Spec.Networking,
-		latestVersion:       dep.Meta.SpecVersion,
+		ctx:               ctx,
+		cancel:            cancel,
+		done:              make(chan struct{}),
+		artifactMissing:   make(chan struct{}, 1),
+		store:             store,
+		runtimeInputs:     inputs,
+		instanceID:        instanceID,
+		deploymentID:      dep.Deployment.ID,
+		spaceID:           dep.Deployment.SpaceID,
+		deploymentName:    containerDeploymentName(dep),
+		nodeID:            nodeID,
+		deploymentVersion: dep.Meta.Version,
+		familyVersion:     dep.Meta.Version,
+		user:              cfg.User,
+		envVars:           cfg.EnvVars,
+		command:           cfg.OverrideCommand,
+		cwd:               cfg.OverrideWorkingDir,
+		networking:        dep.Deployment.Spec.Networking,
 	}
-	r.mounts, r.dataVolumeHost = containerMounts(dep)
+	r.mounts, r.dataVolumeHost, r.crossMounts = containerMounts(dep)
 	if cfg.IssuedTlsMount.Present {
 		mount := cfg.IssuedTlsMount.Value
 		r.issuedTLSMount = &mount
@@ -281,8 +290,6 @@ func containerDeploymentName(dep *apigen.DeploymentRecord) string {
 	}
 	return fmt.Sprintf("id=%d", dep.Deployment.ID)
 }
-
-func (r *containerRunner) SpecVersion() uint32 { return r.status.DeploymentSpecVersion }
 
 func (r *containerRunner) ArtifactMissing() <-chan struct{} { return r.artifactMissing }
 
@@ -311,7 +318,7 @@ func (r *containerRunner) Serve() error {
 // claim against the placement's current target. Both role stores provide it
 // through the shared instance cache; test fakes without it skip the check.
 type instanceTargetReader interface {
-	FetchScheduledInstance(instanceID uint64) *apigen.ScheduledInstance
+	FetchInstance(instanceID uint64) *apigen.Instance
 }
 
 // placementIsServing re-reads this placement's target at claim time. The
@@ -324,8 +331,8 @@ func (r *containerRunner) placementIsServing() bool {
 	if !ok {
 		return true
 	}
-	inst := reader.FetchScheduledInstance(r.scheduledInstanceID)
-	return inst != nil && inst.State == apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
+	inst := reader.FetchInstance(r.instanceID)
+	return inst != nil && inst.State == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
 }
 
 // claimInboundAddressLocked installs the host route for the stable inbound
@@ -333,12 +340,6 @@ func (r *containerRunner) placementIsServing() bool {
 // hold servingMu.
 func (r *containerRunner) claimInboundAddressLocked(cn *network.ContainerNet) error {
 	if !r.serving || cn == nil || !r.virtualNetwork() {
-		return nil
-	}
-	// An older application run must not take the address or the host ports back
-	// from the replacement that superseded it, even though both belong to the
-	// same serving placement.
-	if !r.usesLatestNetworkConfig() {
 		return nil
 	}
 	if !r.placementIsServing() {
@@ -463,7 +464,7 @@ func (r *containerRunner) run() {
 					if finished {
 						return
 					}
-				} else if r.usesLatestNetworkConfig() {
+				} else {
 					r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_RUNNING, int(task.Pid()))
 				}
 				hadProcess = true
@@ -527,7 +528,7 @@ func (r *containerRunner) run() {
 			continue
 		}
 		runNumber := r.status.NumberOfRestarts + 1
-		r.containerID = containerID(r.containerFamily, runNumber)
+		r.containerID = r.runContainerID(runNumber)
 		r.removeStaleContainers()
 		logDir := apigen.LogWALDeploymentDir(r.deploymentID)
 		if mkdirErr := os.MkdirAll(logDir, 0o750); mkdirErr != nil {
@@ -541,7 +542,7 @@ func (r *containerRunner) run() {
 			continue
 		}
 
-		mounts := r.mounts
+		mounts := r.startMounts()
 		var cn *network.ContainerNet
 		var resolvConfPath string
 		readinessActive := r.readiness != nil && r.readinessPending.Load()
@@ -829,10 +830,10 @@ func (r *containerRunner) shouldPublishStopped() bool {
 func (r *containerRunner) logContainerEvent(action string, runNumber uint32, mounts []ctrd.Mount) {
 	counts := countEnvVars(r.envVars)
 	slog.InfoContext(r.ctx, fmt.Sprintf(
-		"container %s deployment='%s' config_version=%d run_number=%d mount_paths='%s' dev_shm_size_kb=%d file_descriptor_limit=%d env_plain_count=%d env_config_count=%d env_secret_count=%d env_asset_count=%d",
+		"container %s deployment='%s' version=%d run_number=%d mount_paths='%s' dev_shm_size_kb=%d file_descriptor_limit=%d env_plain_count=%d env_config_count=%d env_secret_count=%d env_asset_count=%d",
 		action,
 		r.deploymentName,
-		r.configVersion,
+		r.deploymentVersion,
 		runNumber,
 		formatMountPaths(mounts),
 		r.effectiveDevShmSizeKB(),
@@ -848,30 +849,29 @@ func (r *containerRunner) currentRunNumber() uint32 {
 	return r.status.NumberOfRestarts + 1
 }
 
+func (r *containerRunner) runContainerID(runNumber uint32) string {
+	return containerID(containerFamily(r.deploymentID, r.familyVersion, r.instanceID), runNumber)
+}
+
 // adoptTask finds the container a previous agent process left running for this
-// placement. Ids carry the run number, so the family prefix is listed rather
-// than an exact name: the restart counter is only persisted after the task is
-// created, and a crash in between leaves the container one run ahead of the
-// status. The newest run wins, its number is written back, and any older
-// leftovers are removed.
+// placement. Ids carry the run number, so the placement's containers are
+// listed rather than an exact name: the restart counter is only persisted
+// after the task is created, and a crash in between leaves the container one
+// run ahead of the status. The newest run wins, its number is written back,
+// the placement keeps the version its id carries, and any older leftovers are
+// removed.
 func (r *containerRunner) adoptTask() (*ctrd.Task, error) {
-	ids, err := ctrd.Default.ListContainerIDs(r.ctx, r.containerFamily+"-")
+	ids, err := ctrd.Default.ListContainerIDs(r.ctx, deploymentContainerPrefix(r.deploymentID))
 	if err != nil {
 		slog.WarnContext(r.ctx, "listing containers for adoption failed", "err", err)
 	}
-	best, bestRun := "", uint32(0)
-	for _, id := range ids {
-		if run, ok := parseContainerRun(id, r.containerFamily); ok && run > bestRun {
-			best, bestRun = id, run
-		}
-	}
-	for _, id := range ids {
-		if id != best {
-			slog.WarnContext(r.ctx, fmt.Sprintf("removing leftover container %s", id))
-			_ = ctrd.Default.Remove(r.ctx, id)
-		}
+	best, version, bestRun, older := placementContainers(ids, r.deploymentID, r.instanceID)
+	for _, id := range older {
+		slog.WarnContext(r.ctx, fmt.Sprintf("removing leftover container %s", id))
+		_ = ctrd.Default.Remove(r.ctx, id)
 	}
 	if best != "" {
+		r.familyVersion = version
 		task, err := ctrd.Default.LoadTask(r.ctx, best)
 		if err == nil {
 			r.status.NumberOfRestarts = bestRun - 1
@@ -882,20 +882,21 @@ func (r *containerRunner) adoptTask() (*ctrd.Task, error) {
 		// watching); its number must not be reused for the fresh start.
 		r.status.NumberOfRestarts = max(r.status.NumberOfRestarts, bestRun)
 	}
-	r.containerID = containerID(r.containerFamily, r.currentRunNumber())
+	r.containerID = r.runContainerID(r.currentRunNumber())
 	return nil, ctrd.ErrNotFound
 }
 
-// removeStaleContainers deletes every container of this placement's family
-// other than the one about to start, so a crash between a task delete and
-// the next create never leaves a run behind.
+// removeStaleContainers deletes every container of this placement other than
+// the one about to start, so a crash between a task delete and the next
+// create never leaves a run behind.
 func (r *containerRunner) removeStaleContainers() {
-	ids, err := ctrd.Default.ListContainerIDs(r.ctx, r.containerFamily+"-")
+	ids, err := ctrd.Default.ListContainerIDs(r.ctx, deploymentContainerPrefix(r.deploymentID))
 	if err != nil {
 		slog.WarnContext(r.ctx, "listing stale containers failed", "err", err)
 	}
-	for _, id := range ids {
-		if id != r.containerID {
+	newest, _, _, older := placementContainers(ids, r.deploymentID, r.instanceID)
+	for _, id := range append(older, newest) {
+		if id != "" && id != r.containerID {
 			_ = ctrd.Default.Remove(r.ctx, id)
 		}
 	}
@@ -904,11 +905,11 @@ func (r *containerRunner) removeStaleContainers() {
 func (r *containerRunner) registerSampling(task *ctrd.Task, runNumber uint32) {
 	reg := metrics.Default.Register(r.ctx, metrics.TargetSpec{
 		Key: metrics.TargetKey{
-			DeploymentID:        int32(r.deploymentID),
-			ScheduledInstanceID: int32(r.scheduledInstanceID),
-			Ordinal:             containerInstanceOrdinal,
-			DeploymentVersion:   int32(r.deploymentVersion),
-			Run:                 int32(runNumber),
+			DeploymentID:      int32(r.deploymentID),
+			InstanceID:        int32(r.instanceID),
+			Ordinal:           containerInstanceOrdinal,
+			DeploymentVersion: int32(r.deploymentVersion),
+			Run:               int32(runNumber),
 		},
 		PID:         task.Pid(),
 		CgroupsPath: task.CgroupsPath(),
@@ -954,7 +955,7 @@ func countEnvVars(env map[string]apigen.EnvVar) envVarCounts {
 		if value.Value.Literal != nil {
 			counts.plain++
 		}
-		if value.Value.Config != nil {
+		if value.Value.PlainValue != nil {
 			counts.config++
 		}
 		if value.Value.Secret != nil {
@@ -1000,7 +1001,7 @@ type readinessListener struct {
 }
 
 func (r *containerRunner) readinessDir(runNumber uint32) string {
-	return filepath.Join(ainit.StaticConfig.ReadinessDir, strconv.FormatUint(r.deploymentID, 10), strconv.FormatUint(uint64(r.status.DeploymentSpecVersion), 10), strconv.FormatUint(uint64(runNumber), 10))
+	return filepath.Join(ainit.StaticConfig.ReadinessDir, strconv.FormatUint(r.deploymentID, 10), strconv.FormatUint(uint64(r.familyVersion), 10), strconv.FormatUint(uint64(runNumber), 10))
 }
 
 func (r *containerRunner) startReadinessListener(runNumber uint32) (*readinessListener, error) {
@@ -1185,7 +1186,7 @@ func (r *containerRunner) resumeReadiness(task *ctrd.Task, exitDone <-chan struc
 }
 
 // failReadiness abandons a rollover candidate. It releases the operator, which
-// is waiting on WaitReady, and records the failure so the scheduled instance
+// is waiting on WaitReady, and records the failure so the instance
 // shows a failed rollover rather than sitting at whatever it last published.
 func (r *containerRunner) failReadiness(err error, reason apigen.CrashReason) {
 	r.readinessPending.Store(false)
@@ -1345,7 +1346,7 @@ func (r *containerRunner) setupContainerNet(runNumber uint32) (*network.Containe
 	if !ok {
 		return nil, "", fmt.Errorf("virtual network prefix is not known")
 	}
-	inboundAddr, outboundAddr, err := containerNetAddresses(prefix, r.spaceID, r.deploymentID, r.scheduledInstanceID, runNumber)
+	inboundAddr, outboundAddr, err := containerNetAddresses(prefix, r.spaceID, r.deploymentID, r.instanceID, runNumber)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1372,7 +1373,7 @@ func (r *containerRunner) setupContainerNet(runNumber uint32) (*network.Containe
 // recoverContainerNet rebuilds the network state of a task that outlived the
 // agent. Both addresses are derived rather than read back from status: the
 // inbound address is a pure function of space, deployment, and ordinal, and the
-// outbound one of the scheduled instance and run number, all of which this
+// outbound one of the instance and run number, all of which this
 // runner already holds. Nothing about a surviving task needs to be reported for
 // its addresses to be reconstructed.
 func (r *containerRunner) recoverContainerNet() error {
@@ -1397,7 +1398,7 @@ func (r *containerRunner) recoverContainerNet() error {
 	if uint64(identity.DeploymentID) != r.deploymentID {
 		return fmt.Errorf("derived inbound address %s belongs to deployment %d, not %d", inboundAddr, identity.DeploymentID, r.deploymentID)
 	}
-	outboundAddr, err := prefix.OutboundAddr(identity.SpaceID, int32(r.deploymentID), identity.Ordinal, int32(r.scheduledInstanceID), int32(r.currentRunNumber()))
+	outboundAddr, err := prefix.OutboundAddr(identity.SpaceID, int32(r.deploymentID), identity.Ordinal, int32(r.instanceID), int32(r.currentRunNumber()))
 	if err != nil {
 		return err
 	}
@@ -1416,20 +1417,16 @@ func (r *containerRunner) recoverContainerNet() error {
 	return nil
 }
 
-func (r *containerRunner) usesLatestNetworkConfig() bool {
-	return r.configVersion == r.latestVersion || r.isNetproxy()
-}
-
 func (r *containerRunner) isNetproxy() bool {
 	return network.Default.IsNetproxyDeployment(int32(r.deploymentID))
 }
 
-func containerNetAddresses(prefix network.Prefix, spaceID, deploymentID, scheduledInstanceID uint64, runNumber uint32) (netip.Addr, netip.Addr, error) {
+func containerNetAddresses(prefix network.Prefix, spaceID, deploymentID, instanceID uint64, runNumber uint32) (netip.Addr, netip.Addr, error) {
 	inboundAddr, err := prefix.InboundAddr(int32(spaceID), int32(deploymentID), 0)
 	if err != nil {
 		return netip.Addr{}, netip.Addr{}, err
 	}
-	outboundAddr, err := prefix.OutboundAddr(int32(spaceID), int32(deploymentID), 0, int32(scheduledInstanceID), int32(runNumber))
+	outboundAddr, err := prefix.OutboundAddr(int32(spaceID), int32(deploymentID), 0, int32(instanceID), int32(runNumber))
 	if err != nil {
 		return netip.Addr{}, netip.Addr{}, err
 	}
@@ -1444,7 +1441,7 @@ func (r *containerRunner) writeResolvConf(runNumber uint32) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("netproxy DNS address is not known")
 	}
-	dir := filepath.Join(ainit.StaticConfig.ResolvConfDir, strconv.FormatUint(r.deploymentID, 10), strconv.FormatUint(uint64(r.configVersion), 10))
+	dir := filepath.Join(ainit.StaticConfig.ResolvConfDir, strconv.FormatUint(r.deploymentID, 10), strconv.FormatUint(uint64(r.familyVersion), 10))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -1576,13 +1573,13 @@ func (r *containerRunner) sweepDeploymentNets() {
 		slog.WarnContext(r.ctx, "listing containers failed, leaving stale network state in place", "err", err)
 		return
 	}
-	network.Default.CleanupContainerNets(int32(r.deploymentID), otherPlacementContainers(ids, r.containerFamily))
+	network.Default.CleanupContainerNets(int32(r.deploymentID), otherPlacementContainers(ids, r.deploymentID, r.instanceID))
 }
 
-func otherPlacementContainers(ids []string, family string) []string {
+func otherPlacementContainers(ids []string, deploymentID, instanceID uint64) []string {
 	var others []string
 	for _, id := range ids {
-		if !strings.HasPrefix(id, family+"-") {
+		if dep, _, instance, _, ok := parseContainerID(id); !ok || dep != deploymentID || instance != instanceID {
 			others = append(others, id)
 		}
 	}
@@ -1616,36 +1613,61 @@ func (r *containerRunner) crashed(reason apigen.CrashReason) {
 }
 
 func (r *containerRunner) writeStatus() {
-	r.store.MustWriteScheduledInstanceStatus(r.scheduledInstanceID, func(s *apigen.ScheduledInstanceStatus) bool {
-		if s.Runner.Present && s.Runner.Value.DeploymentSpecVersion > r.status.DeploymentSpecVersion {
-			slog.InfoContext(r.ctx, "discarding status update from superseded container runner")
-			return false
-		}
+	r.store.MustWriteInstanceStatus(r.instanceID, func(s *apigen.InstanceStatus) bool {
 		s.BumpUpdatedAt()
-		s.ScheduledInstanceID = r.scheduledInstanceID
+		s.InstanceID = r.instanceID
 		s.Runner = apigen.Some(r.status)
 		return true
 	})
 }
 
+type crossMount struct {
+	index        int
+	deploymentID uint64
+}
+
+func crossMountVolume(deploymentID uint64) uint64 {
+	if DefaultVolumes == nil {
+		return deploymentID
+	}
+	return DefaultVolumes.VolumeOf(deploymentID)
+}
+
+// The runner is built once and starts its container many times. The live list
+// that names a source's volume can arrive after the runner was built, so the
+// source of a cross-deployment mount is resolved again at every start.
+func (r *containerRunner) startMounts() []ctrd.Mount {
+	if len(r.crossMounts) == 0 {
+		return r.mounts
+	}
+	mounts := slices.Clone(r.mounts)
+	for _, cross := range r.crossMounts {
+		mounts[cross.index].Source = defaultVolumeHostDir(crossMountVolume(cross.deploymentID))
+	}
+	return mounts
+}
+
 // containerMounts builds the container's bind mounts: the default per-deployment
 // data volume (unless disabled) followed by any configured mounts. It also
 // returns the default volume's host path (empty when disabled) so the runner can
-// create it and set its owner before the container starts.
-func containerMounts(dep *apigen.DeploymentRecord) ([]ctrd.Mount, string) {
+// create it and set its owner before the container starts, and where each
+// cross-deployment mount is in the list.
+func containerMounts(dep *apigen.DeploymentRecord) ([]ctrd.Mount, string, []crossMount) {
 	cfg := dep.Deployment.Spec.Container().Runtime
 	var mounts []ctrd.Mount
+	var cross []crossMount
 	var dataHost string
 	if !cfg.DefaultVolume.Disabled {
-		dataHost = defaultVolumeHostDir(dep.Deployment.ID)
+		dataHost = defaultVolumeHostDir(dep.Deployment.ResolvedVolumeID())
 		mounts = append(mounts, ctrd.Mount{
 			Source: dataHost,
 			Dest:   defaultVolumeDest(cfg.DefaultVolume.ContainerPath),
 		})
 	}
 	for _, m := range cfg.CrossDeploymentMounts {
+		cross = append(cross, crossMount{index: len(mounts), deploymentID: m.DeploymentID})
 		mounts = append(mounts, ctrd.Mount{
-			Source:   defaultVolumeHostDir(m.DeploymentID),
+			Source:   defaultVolumeHostDir(crossMountVolume(m.DeploymentID)),
 			Dest:     m.ContainerPath,
 			ReadOnly: m.Permission != apigen.FilePermission_FILE_PERMISSION_READ_WRITE,
 		})
@@ -1687,13 +1709,13 @@ func containerMounts(dep *apigen.DeploymentRecord) ([]ctrd.Mount, string) {
 		implicitMounted[dest] = true
 		mounts = append(mounts, ctrd.Mount{Source: runtimeinputs.AssetCachePath(ref), Dest: dest, ReadOnly: true})
 	}
-	return mounts, dataHost
+	return mounts, dataHost, cross
 }
 
 // defaultVolumeHostDir is the host directory bind-mounted as the
 // container's default data volume.
-func defaultVolumeHostDir(deploymentID uint64) string {
-	return filepath.Join(ainit.StaticConfig.VolumesDir, strconv.FormatUint(deploymentID, 10), "default")
+func defaultVolumeHostDir(volumeID uint64) string {
+	return filepath.Join(ainit.StaticConfig.VolumesDir, strconv.FormatUint(volumeID, 10), "default")
 }
 
 func defaultVolumeDest(override string) string {

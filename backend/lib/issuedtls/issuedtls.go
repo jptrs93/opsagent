@@ -9,13 +9,12 @@ import (
 
 const Validity = 10 * 365 * 24 * time.Hour
 
-func ValueFromResponse(res *apigen.ClusterIssuedTLSResponse, specVersion uint32) *runtimeinputs.IssuedTLSValue {
+func ValueFromResponse(res *apigen.ClusterIssuedTLSResponse) *runtimeinputs.IssuedTLSValue {
 	return &runtimeinputs.IssuedTLSValue{
-		CertPEM:     res.CertPem,
-		KeyPEM:      res.KeyPem,
-		CACertPEM:   res.CaCertPem,
-		IssuedAt:    time.UnixMilli(res.IssuedAt),
-		NotAfter:    time.UnixMilli(res.NotAfter),
-		SpecVersion: specVersion,
+		CertPEM:   res.CertPem,
+		KeyPEM:    res.KeyPem,
+		CACertPEM: res.CaCertPem,
+		IssuedAt:  time.UnixMilli(res.IssuedAt),
+		NotAfter:  time.UnixMilli(res.NotAfter),
 	}
 }

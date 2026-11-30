@@ -97,7 +97,7 @@ Two values are distinct.
   [State tree keyed by source](write-log-state-hash-and-protocol-version.md#state-tree-keyed-by-source)).
   It did not fit the model: a `Deployment` holds the workload spec beside the
   name and ingress that a peer needs, a `Node` holds the operator fields
-  beside the address and key, and a scheduled instance was needed under two
+  beside the address and key, and an instance was needed under two
   keys.
 
 ### One tree for nodes and users
@@ -146,16 +146,22 @@ The items are the ones the old render (`prepareRender`) produced. No item
 depends on the node that views it. A node's projection is a selection of them.
 
 The full definition is
-`datamodel/materialised_projection_tree/node_projection_tree.dm`. It lists
-every level with its hash. The listing below leaves the hashes and the wrapper
-of each level out.
+`datamodel/materialised_projection_tree/node_projection_tree.dm`. Since
+2026-11-30 it is written with the `leaf` keyword of the data model language:
+it states the nesting and where a leaf is. The hash of each level is not
+written (see
+[How a tree is written](entity-state-trees.md#how-a-tree-is-written)). The id
+of an element of a list is its first field, with no `[key]` mark. The code
+holds the id beside the element as its key, and the bytes of a leaf do not
+repeat it. The tags are those of the built paths. The listing below is the same shape
+in short form.
 
 ```text
 type NodeProjectionTree mat {
     cluster@2:        { ula_prefix }
     node_exclusive@3: []{ node_id
-        assigned@4:   []{ instance_id, instance: core.ScheduledInstance, config: core.Deployment }
-        live@5:       { deployment_ids }
+        assigned@4:   []{ instance_id, instance: core.Instance, config: core.Deployment }
+        live@5:       []{ deployment_id, volume_id }
         scope@6:      { paths }
         self@7:       { peer_node, ingress_publish }
     }
@@ -178,12 +184,12 @@ type NodeProjectionTree mat {
 | Branch | Item in a network map or a projection | Derived from |
 |---|---|---|
 | `cluster` | `ClusterNetMap.ula_prefix` | The cluster prefix |
-| `node_exclusive.assigned` | `NodeInstance`, without `status_watermark` | A scheduled instance and the deployment version it pins |
-| `node_exclusive.live` | `NodeDeployments.live_ids` | The deployments placed on the node and not deleted |
+| `node_exclusive.assigned` | `NodeInstance`, without `status_watermark` | An instance and the deployment version it pins |
+| `node_exclusive.live` | `NodeDeployments.live` | The deployments placed on the node and not deleted, each with the id of the volume it holds |
 | `node_exclusive.scope` | None. It says what the node takes | The rules in [Who takes a path](#who-takes-a-path) |
 | `node_exclusive.self` | The node's own `ClusterNetMapNode`, with `ingress_publish` | The node and the ingress plan |
 | `peers` | `ClusterNetMapNode`, without `ingress_publish` | A node |
-| `routes` | One or two `ClusterNetMapRoute` for an instance | A scheduled instance and the networking mode of its deployment |
+| `routes` | One or two `ClusterNetMapRoute` for an instance | An instance and the networking mode of its deployment |
 | `dns` | `ClusterNetMapService` | A deployment and the states of its instances |
 | `rules` | `NetPolicyRule` | A network policy |
 
@@ -498,10 +504,10 @@ A write that changes the own part of a node and not its shared part:
 
 | Write | Data model | Projection of the node |
 |---|---|---|
-| Promotion on one node | Two `ScheduledInstance` updates in one commit. `state` of the old placement goes from `RUN_SERVING` to `RUN_DRAINING`, and of the new one from `RUN_STANDBY` to `RUN_SERVING` | The `instance.state` field of two `assigned` leaves. The placement leaves, the serving leaf and the `dns` leaf keep their bytes |
-| A drained placement is finalised while its successor runs | One `ScheduledInstance` update, `state` from `TERMINATE` to `FINALIZED` | One `assigned` leaf is removed. Its placement leaf was removed by the earlier write to `TERMINATE`, which changed the map |
-| Any write to an instance of a deployment with host networking | A `ScheduledInstance` create or an update of `state` | One `assigned` leaf is put or removed. The deployment has no leaf under `routes` or `dns` |
-| A deployment with no instance is created, deleted or moved to another node | A `Deployment` create, delete or update of `scheduling.placement` | The `live_ids` of the `live` leaf of the placement node, or of both nodes for a move. No other leaf changes if the spec publishes no ingress address and no network policy names the deployment |
+| Promotion on one node | Two `Instance` updates in one commit. `state` of the old placement goes from `RUN_SERVING` to `RUN_DRAINING`, and of the new one from `RUN_STANDBY` to `RUN_SERVING` | The `instance.state` field of two `assigned` leaves. The placement leaves, the serving leaf and the `dns` leaf keep their bytes |
+| A drained placement is finalised while its successor runs | One `Instance` update, `state` from `TERMINATE` to `FINALIZED` | One `assigned` leaf is removed. Its placement leaf was removed by the earlier write to `TERMINATE`, which changed the map |
+| Any write to an instance of a deployment with host networking | An `Instance` create or an update of `state` | One `assigned` leaf is put or removed. The deployment has no leaf under `routes` or `dns` |
+| A deployment with no instance is created, deleted or moved to another node | A `Deployment` create, delete or update of `scheduling.placement` | The `live` leaf of the placement node, or of both nodes for a move. No other leaf changes if the spec publishes no ingress address and no network policy names the deployment |
 
 ### Set aside
 
@@ -530,7 +536,7 @@ has a rule into space 3. The cluster has other nodes and other spaces.
       "elements": [
         { "node_id": 12,
           "assigned": [ { "instance_id": 88, "instance": { … }, "config": { … } } ],
-          "live": [31],
+          "live": [ { "deployment_id": 31, "volume_id": 31 } ],
           "scope": [ [2], [3, 12], [4, 4, 1], [4, 4, 3], [4, 4, 5], [5, 1], … ],
           "self": { "underlay_address": "…", "wg_public_key": "…", "ingress_publish": [] } }
       ],
@@ -755,7 +761,7 @@ The scheduler registers one update trigger. The following was read from
 `app/primary/scheduler` on 2026-11-28.
 
 - `reconcile` runs in every commit. It takes the deployments that the
-  mutations of the commit name: a deployment, a scheduled instance, or the
+  mutations of the commit name: a deployment, an instance, or the
   status of an instance. It does nothing further for a commit that names none.
 - For a commit that names one, it lists the evicted nodes with a filter on
   `nodes.status`, which has no index. Every status report of an instance is
@@ -868,7 +874,7 @@ primary.
 |---|---|
 | `[2]` | The six bytes of the cluster prefix |
 | `[3, node, 4, instance]` | `NodeInstance` without `status_watermark` |
-| `[3, node, 5]` | `NodeDeployments` |
+| `[3, node, 5]` | `NodeDeployments`: a `LiveDeployment` for each live deployment of the node, in deployment id order |
 | `[3, node, 6]` | `ProjectionScope`: the paths of the node's scope |
 | `[3, node, 7]` | `ClusterNetMapNode` of the node itself, with `ingress_publish` |
 | `[4, 4, space, node]` | `ClusterNetMapNode` without `ingress_publish` |
@@ -950,7 +956,7 @@ A node then derives, through `Follower.Apply`:
 |---|---|
 | A snapshot | Every assigned instance, the live deployments, and a map |
 | A change under `assigned` | The instance row. An instance that is no longer assigned becomes a row in state `FINALIZED`, built from the leaf the node held |
-| A change of `live` | The live deployments |
+| A change of `live` | The live deployments, each with its volume |
 | Any other change | A map, assembled from the whole tree the node holds and stamped with the sequence of the frame |
 
 The map lists the node itself, from `self`, and every node that hosts a route
@@ -970,10 +976,10 @@ was removed later the same day.
   and an update with neither, end the session.
 - `EnrollmentAccepted.node_id` gives an enrolling worker its node id. It reads
   the snapshot of the response through a `Follower`, as a session does.
-- `apigen.ClusterProtocolVersion` is 16. A worker on 15 would read a snapshot
-  with no `instances` section as a node with no instances and stop its
-  workloads. It refuses the session at the version marker instead, before it
-  applies anything, and keeps running what it has.
+- `apigen.ClusterProtocolVersion` became 16. A worker on 15 would read a
+  snapshot with no `instances` section as a node with no instances and stop
+  its workloads. It refuses the session at the version marker instead, before
+  it applies anything, and keeps running what it has.
 - The primary cannot upgrade a worker on protocol 15, because the instance of
   the self-deployment that upgrades it travels in the projection. Each worker
   is upgraded on the node with `opendeploy upgrade`, as for the earlier
@@ -981,6 +987,34 @@ was removed later the same day.
 - `ClusterNetMap.derived_from_seq` is renamed `node_changed_seq` and keeps its
   tag. The map is no longer a wire message. It is what a node assembles and
   stores.
+
+### The live leaf with volumes
+
+Built on 2026-11-30 as phase 1 of
+[space-move-as-clone.md](space-move-as-clone.md).
+
+- The `live` leaf is a list of `LiveDeployment` pairs: a deployment id and
+  the id of the volume the deployment holds. The volume is
+  `Deployment.ResolvedVolumeID()`: the deployment's `volume_id`, or its own id
+  when it has none. It is always present in the leaf.
+- `refreshLive` in `fold.go` writes the pairs in deployment id order. The
+  hash of the leaf is the hash of its bytes, as for every leaf.
+- `NodeDeployments.live` has tag 2. Tag 1, the old `live_ids`, is reserved.
+- The leaf changes when a deployment placed on the node is created or
+  deleted. `volume_id` is fixed, so an update of a deployment does not change
+  it.
+- A commit that deletes one deployment and creates another with the same
+  volume changes the leaf once. The frame of that commit holds the new pair
+  and no frame holds the volume without a deployment.
+- `apigen.ClusterProtocolVersion` is 17. A worker on 16 would read the new
+  leaf as a list that is present and empty, and its sweep would remove the
+  volume of every deployment with no instance on the node. It refuses the
+  session at the version marker instead.
+- A tree a worker stored under protocol 16 holds the old leaf. Nothing reads
+  the stored tree, and the first session replaces it with a snapshot.
+
+What a node does with the pairs is in
+[engine.md](../engineering/engine.md#volume-removal).
 
 ### The stored tree of a worker
 
@@ -1264,6 +1298,11 @@ The figures below are estimates.
   entry `(path, removed)` in the dirty set. See [Deltas](#deltas).
 - Does `assigned` carry the pinned deployment version in full, or a reference
   that the node fetches once?
+- Does the assignment leaf carry the write metadata of the instance and of
+  the pinned deployment version? Raised by the user on 2026-11-30, so that a
+  node can check the author's signature. A field for each is proposed in
+  [entity-state-trees.md](entity-state-trees.md#write-metadata-in-the-assignment).
+  Not built: the leaf holds a `DeploymentRecord` with `EntityMeta` today.
 - Is `live` one list for a node or one element for each deployment?
 - Does a stopped deployment keep a stopped instance on its node, with its
   route, so that the instance retains the volume and the `live` leaf goes?

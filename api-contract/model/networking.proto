@@ -91,7 +91,7 @@ message IngressDiagnosticList {
 }
 
 // ClusterNetMapRoute points one routed prefix at the node hosting it: the /100
-// of a (deployment, ordinal) instance or the /120 of one scheduled instance.
+// of a (deployment, ordinal) instance or the /120 of one instance.
 message ClusterNetMapRoute {
   string logical_prefix = 1;
   uint64 hosting_node_id = 2 [(cp.js_type) = "number"];

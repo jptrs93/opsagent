@@ -1,18 +1,16 @@
--- name: InsertScheduledInstanceStatus :exec
+-- name: InsertInstanceStatus :exec
 INSERT INTO scheduled_instance_status (
     scheduled_instance_id, updated_at,
-    preparer_spec_version, preparer_artifact,
+    preparer_artifact,
     preparer_inputs_status, preparer_image_status,
-    runner_spec_version, runner_pid, runner_artifact, runner_status,
+    runner_pid, runner_artifact, runner_status,
     runner_num_restarts, runner_last_restart_at, runner_extra_blob,
     runner_exit_code
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(scheduled_instance_id, updated_at) DO UPDATE SET
-    preparer_spec_version = excluded.preparer_spec_version,
     preparer_artifact = excluded.preparer_artifact,
     preparer_inputs_status = excluded.preparer_inputs_status,
     preparer_image_status = excluded.preparer_image_status,
-    runner_spec_version = excluded.runner_spec_version,
     runner_pid = excluded.runner_pid,
     runner_artifact = excluded.runner_artifact,
     runner_status = excluded.runner_status,
@@ -21,11 +19,11 @@ ON CONFLICT(scheduled_instance_id, updated_at) DO UPDATE SET
     runner_extra_blob = excluded.runner_extra_blob,
     runner_exit_code = excluded.runner_exit_code;
 
--- name: ListLatestScheduledInstanceStatuses :many
+-- name: ListLatestInstanceStatuses :many
 SELECT s.scheduled_instance_id, s.updated_at,
-       s.preparer_spec_version, s.preparer_artifact,
+       s.preparer_artifact,
        s.preparer_inputs_status, s.preparer_image_status,
-       s.runner_spec_version, s.runner_pid, s.runner_artifact, s.runner_status,
+       s.runner_pid, s.runner_artifact, s.runner_status,
        s.runner_num_restarts, s.runner_last_restart_at, s.runner_extra_blob,
        s.runner_exit_code
 FROM scheduled_instance_status s
@@ -35,26 +33,26 @@ JOIN (
     GROUP BY scheduled_instance_id
 ) latest ON latest.scheduled_instance_id = s.scheduled_instance_id AND latest.updated_at = s.updated_at;
 
--- name: ListScheduledInstanceStatusHistorySince :many
+-- name: ListInstanceStatusHistorySince :many
 SELECT scheduled_instance_id, updated_at,
-       preparer_spec_version, preparer_artifact,
+       preparer_artifact,
        preparer_inputs_status, preparer_image_status,
-       runner_spec_version, runner_pid, runner_artifact, runner_status,
+       runner_pid, runner_artifact, runner_status,
        runner_num_restarts, runner_last_restart_at, runner_extra_blob,
        runner_exit_code
 FROM scheduled_instance_status
 WHERE scheduled_instance_id = ? AND updated_at > ?
 ORDER BY updated_at ASC;
 
--- name: UpsertLocalScheduledInstanceCache :exec
+-- name: UpsertLocalInstanceCache :exec
 INSERT INTO local_scheduled_instance_cache (instance_id, blob)
 VALUES (?, ?)
 ON CONFLICT(instance_id) DO UPDATE SET blob = excluded.blob;
 
--- name: DeleteLocalScheduledInstanceCache :exec
+-- name: DeleteLocalInstanceCache :exec
 DELETE FROM local_scheduled_instance_cache WHERE instance_id = ?;
 
--- name: ListLocalScheduledInstanceCache :many
+-- name: ListLocalInstanceCache :many
 SELECT instance_id, blob FROM local_scheduled_instance_cache;
 
 -- name: GetLocalKV :one

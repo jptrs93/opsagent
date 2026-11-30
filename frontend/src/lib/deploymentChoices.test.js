@@ -38,7 +38,9 @@ test("a choice carries its space and the names of its nodes", () => {
         spaceId: 1,
         spaceName: "prod",
         nodeNames: ["worker-a", "worker-b (evicted)", "node 7"],
+        deleted: false,
         sharesName: false,
+        detail: "",
     });
 });
 
@@ -55,6 +57,37 @@ test("deployments with one name in one space are marked and ordered by node", ()
         [20, true],
         [21, true],
         [23, false],
+    ]);
+});
+
+test("twins show their node as the detail", () => {
+    const choices = deploymentChoices([
+        deployment(20, "opendeploy", 0, [5]),
+        deployment(21, "opendeploy", 0, [6]),
+        deployment(22, "opendeploy-net", 0, [5]),
+    ], spaces, [{id: 5, name: "primary"}, {id: 6, name: "worker-a"}]);
+
+    assert.deepEqual(choices.map((c) => [c.id, c.detail]), [[20, "primary"], [21, "worker-a"], [22, ""]]);
+});
+
+test("a deleted deployment is marked, and is no twin of a live one with its name", () => {
+    const deleted = (id, name, spaceId, nodes) => {
+        const item = deployment(id, name, spaceId, nodes);
+        item.config.meta = {deleted: true};
+        return item;
+    };
+    const choices = deploymentChoices([
+        deleted(30, "api", 1, [5]),
+        deployment(31, "api", 1, [5]),
+        deleted(32, "old", 2, [5]),
+        deleted(33, "old", 2, [5]),
+    ], spaces, machines);
+
+    assert.deepEqual(choices.map((c) => [c.id, c.deleted, c.sharesName, c.detail]), [
+        [31, false, false, ""],
+        [30, true, false, "deleted"],
+        [32, true, true, "#32 · deleted"],
+        [33, true, true, "#33 · deleted"],
     ]);
 });
 

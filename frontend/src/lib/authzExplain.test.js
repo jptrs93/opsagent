@@ -182,12 +182,12 @@ test("an argument in another position shows as depending on it", () => {
 });
 
 test("an agent-only deny reaches agents and not the person", () => {
-    const m = explainMatrix([rule(list(V.delete), list(2), list(E.secret, E.config), all(), {deny: true, delegatedOnly: true})], opts);
+    const m = explainMatrix([rule(list(V.delete), list(2), list(E.secret, E.plain_value), all(), {deny: true, delegatedOnly: true})], opts);
     assert.equal(m.deny, true);
     assert.deepEqual(tabKeys(m), ["2"]);
     const cells = cellsOf(tab(m, "2"));
     assert.equal(cells["secret:delete"].state, "agents");
-    assert.equal(cells["config:delete"].state, "agents");
+    assert.equal(cells["plain_value:delete"].state, "agents");
     assert.equal(cells["deployment:delete"].state, "none");
 });
 

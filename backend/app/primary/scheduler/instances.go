@@ -14,9 +14,9 @@ import (
 )
 
 type schedulingInstance struct {
-	Event  pq.ScheduledInstanceEvent
+	Event  pq.InstanceEvent
 	Config apigen.DeploymentRecord
-	Status apigen.ScheduledInstanceStatus
+	Status apigen.InstanceStatus
 }
 
 func readSchedulingState(ctx context.Context, q *pq.Queries, deploymentID uint64) (*apigen.DeploymentRecord, []schedulingInstance, error) {
@@ -26,7 +26,7 @@ func readSchedulingState(ctx context.Context, q *pq.Queries, deploymentID uint64
 	} else if err != nil {
 		return nil, nil, err
 	}
-	events, err := q.ListNonFinalScheduledInstancesForDeployment(ctx, deploymentID)
+	events, err := q.ListNonFinalInstancesForDeployment(ctx, deploymentID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -37,7 +37,7 @@ func readSchedulingState(ctx context.Context, q *pq.Queries, deploymentID uint64
 			return nil, nil, err
 		}
 		entry := schedulingInstance{Event: *event, Config: *pinned}
-		status, err := q.GetLatestScheduledInstanceStatus(ctx, event.ScheduledInstanceID)
+		status, err := q.GetLatestInstanceStatus(ctx, event.InstanceID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, err
 		}
@@ -49,36 +49,35 @@ func readSchedulingState(ctx context.Context, q *pq.Queries, deploymentID uint64
 	return cfg, out, nil
 }
 
-func newInstance(ctx context.Context, q *pq.Queries, seq int64, cfg *apigen.DeploymentRecord, ordinal uint32, target apigen.ScheduledInstanceTarget, at time.Time) (*pq.ScheduledInstanceEvent, error) {
-	id, err := q.NextScheduledInstanceID(ctx)
+func newInstance(ctx context.Context, q *pq.Queries, seq int64, cfg *apigen.DeploymentRecord, ordinal uint32, target apigen.InstanceTarget, at time.Time) (*pq.InstanceEvent, error) {
+	id, err := q.NextInstanceID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	inst := &apigen.ScheduledInstance{
+	inst := &apigen.Instance{
 		ID:              id,
 		Deployment:      apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Meta.Version},
 		NodeID:          cfg.Deployment.PlacementNodeID(),
 		InstanceOrdinal: ordinal,
-		SpaceID:         cfg.Deployment.SpaceID,
 	}
-	return pq.NewScheduledInstanceEvent(seq, inst, target, at), nil
+	return pq.NewInstanceEvent(seq, inst, target, at), nil
 }
 
-func EnsureRunInstance(store *state.Service, deploymentID uint64, deploymentVersion uint32, nodeID uint64, instanceOrdinal uint32, initial apigen.ScheduledInstanceTarget) (*apigen.ScheduledInstance, bool) {
+func EnsureRunInstance(store *state.Service, deploymentID uint64, deploymentVersion uint32, nodeID uint64, instanceOrdinal uint32, initial apigen.InstanceTarget) (*apigen.Instance, bool) {
 	ctx := context.Background()
 	if !initial.WantsRunning() {
 		panic(fmt.Sprintf("EnsureRunInstance: initial state %v is not runnable", initial))
 	}
-	var existing *apigen.ScheduledInstance
+	var existing *apigen.Instance
 	now := time.Now()
-	inst := &apigen.ScheduledInstance{
+	inst := &apigen.Instance{
 		Deployment:      apigen.DeploymentRef{DeploymentID: deploymentID, Version: deploymentVersion},
 		NodeID:          nodeID,
 		InstanceOrdinal: instanceOrdinal,
 		State:           initial,
 	}
 	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		events, err := q.ListNonFinalScheduledInstancesForDeployment(ctx, deploymentID)
+		events, err := q.ListNonFinalInstancesForDeployment(ctx, deploymentID)
 		if err != nil {
 			return err
 		}
@@ -89,14 +88,12 @@ func EnsureRunInstance(store *state.Service, deploymentID uint64, deploymentVers
 				return nil
 			}
 		}
-		cfg, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion)
-		if err != nil {
+		if _, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion); err != nil {
 			return err
 		}
-		inst.SpaceID = cfg.Deployment.SpaceID
-		inst.ID = erru.Must(q.NextScheduledInstanceID(ctx))
-		event := pq.NewScheduledInstanceEvent(u.Seq, inst, initial, now)
-		return q.Apply(ctx, u, pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
+		inst.ID = erru.Must(q.NextInstanceID(ctx))
+		event := pq.NewInstanceEvent(u.Seq, inst, initial, now)
+		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
 	}); err != nil {
 		panic(fmt.Sprintf("EnsureRunInstance: %v", err))
 	}

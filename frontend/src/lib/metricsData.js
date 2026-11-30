@@ -48,7 +48,7 @@ export const CHARTS = [
 export const QUERY_FIELDS = [...new Set(CHARTS.flatMap(c => c.lines.map(l => l.field)))];
 
 export const runLabel = (s) => `v${s.deploymentVersion} i${s.ordinal} r${s.run}`;
-export const runKey = (s) => `${s.scheduledInstanceId}|${s.deploymentVersion}|${s.run}`;
+export const runKey = (s) => `${s.instanceId}|${s.deploymentVersion}|${s.run}`;
 
 export const HELD_KIND = 3;
 const isHeld = (s) => Number(s.kind) === HELD_KIND;

@@ -1,6 +1,7 @@
 // The Users & roles page: a top tab strip in the Deployments page's style
-// with two pinned tabs, Users and Roles & rules, each with a toolbar on the
-// 30px baseline. Every rule pill, role name and grant chip opens the rule
+// with two pinned tabs, Users and Roles & grants, each with a toolbar on the
+// 30px baseline. A user's row carries the grants that list it; the Grants
+// table carries every grant, the ones for all users included. Every rule pill, role name and grant chip opens the rule
 // explainer (components/ruleExplainer.js). Users come into existence through
 // the Enrol or recover dialog here or on the login page; a user is pending
 // until a session is first opened for it. The You tab is the signed-in
@@ -8,13 +9,16 @@
 import van from "vanjs-core";
 import {capi} from "../capi/index.js";
 import {loginS} from "../state/login.js";
-import {authzGlobalRulesS, authzGrantsS, authzTemplatesS, spacesS, usersMapS} from "../state/deployments.js";
-import {describeGrant, grantRevokeBlock, grantTemplateId, groupGrantsByUser, isClusterAdminGrant, ruleEffect, templateArguments} from "../lib/authz.js";
+import {authzGrantsS, authzTemplatesS, spacesS, usersMapS} from "../state/deployments.js";
+import {
+    describeGrant, describeGrantUsers, exactUsersSelector, grantFields, grantForAllUsers, grantRevokeBlock, grantRule, grantTemplateId,
+    grantUserIds, groupGrantsByUser, isClusterAdminGrant, templateArguments,
+} from "../lib/authz.js";
 import {grantSubject} from "../lib/authzExplain.js";
-import {globalRuleOverlay, grantOverlay, grantTemplateOverlay} from "../components/accessEditors.js";
+import {grantOverlay, grantTemplateOverlay} from "../components/accessEditors.js";
 import {accountPanel} from "../components/accountPanel.js";
 import {formatDate} from "../lib/date.js";
-import {globalRuleDisplay, ruleDisplay} from "../components/ruleDisplay.js";
+import {ruleDisplay} from "../components/ruleDisplay.js";
 import {explorerBand} from "../components/sectionBand.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {closeExplainer, explainable, explainerWidth, mountExplainerLayer, renderExplainer} from "../components/ruleExplainer.js";
@@ -46,10 +50,11 @@ export function usersPage({enrol, account} = {}) {
     const userSearch = van.state("");
     const ruleSearch = van.state("");
     const error = van.state(null);
-    // One overlay at a time: {type: "template", record} | {type: "grant", user}
-    // | {type: "globalRule"} | {type: "newUser"} | {type: "confirm", ...}.
+    // One overlay at a time: {type: "template", record} | {type: "grant", user, record}
+    // | {type: "newUser"} | {type: "confirm", ...}.
     const overlayS = van.state(null);
-    const open = {templates: van.state(true), global: van.state(true)};
+    const open = {templates: van.state(true), grants: van.state(true)};
+    const userName = (id) => usersMapS.val.get(Number(id))?.name || `user ${id}`;
 
     // A dialog opened from a chip (revoke, grant) takes the pointer with it,
     // so an explanation that is open, or about to open on hover, goes away.
@@ -91,9 +96,9 @@ export function usersPage({enrol, account} = {}) {
             argNames: argNamesOf(record.spec),
         }));
 
-    const globalRulePill = (record) => explainPill(
-        globalRuleDisplay(record.rule, {spaceNames: spaceNameMap(), titles: false}),
-        () => ({kind: "global", subtitle: `Global rule ${record.name || record.id}`, rules: [record.rule], spaceNames: spaceNameMap(), spaces: liveSpaces()}));
+    const grantRulePill = (grant) => explainPill(
+        ruleDisplay(grantRule(grant), {spaceNames: spaceNameMap(), titles: false}),
+        () => grantSubject(grant, {templatesById: templatesById(), spaceNames: spaceNameMap(), spaces: liveSpaces()}));
 
     // A role's name explains the whole role: every rule together, so the
     // access table is their union with a Rule tab per rule on the left.
@@ -153,8 +158,7 @@ export function usersPage({enrol, account} = {}) {
         const close = () => { overlayS.val = null; };
         const shared = {spaces: liveSpaces, spaceNames: spaceNameMap, onClose: close};
         if (active.type === "template") return grantTemplateOverlay({record: active.record, ...shared});
-        if (active.type === "grant") return grantOverlay({user: active.user, templates: () => authzTemplatesS.val, ...shared});
-        if (active.type === "globalRule") return globalRuleOverlay(shared);
+        if (active.type === "grant") return grantOverlay({record: active.record, user: active.user, users: sortedUsers, templates: () => authzTemplatesS.val, ...shared});
         if (active.type === "newUser") return enrol ? enrol({onClose: close}) : newUserOverlay();
         if (active.type === "confirm") return confirmOverlay(active);
         return "";
@@ -222,6 +226,7 @@ export function usersPage({enrol, account} = {}) {
             grants: authzGrantsS.val,
             templatesById: templates,
             selfUserId: Number(loginS.val?.userId || 0),
+            userId: user.id,
         });
         const who = user.name || `user ${user.id}`;
         if (blocked) {
@@ -232,10 +237,14 @@ export function usersPage({enrol, account} = {}) {
                 onclick: (e) => e.stopPropagation(),
             }, lockIcon({class: "w-2.5 h-2.5"}));
         }
-        const revoke = () => capi.postV1AccessGrantsDelete({userId: user.id, id: grant.id});
+        // A grant that lists other users too stays, without this user.
+        const remaining = grantUserIds(grant).filter((id) => id !== user.id);
+        const revoke = () => remaining.length
+            ? capi.postV1AccessGrantsUpdate({...grantFields(grant), users: exactUsersSelector(remaining)})
+            : capi.postV1AccessGrantsDelete({id: grant.id});
         return button({
             type: "button",
-            title: "Revoke grant",
+            title: remaining.length ? `Remove ${who} from this grant` : "Revoke grant",
             "aria-label": `Revoke ${chip.label} from ${who}`,
             class: "inline-flex h-3.5 w-3.5 items-center justify-center rounded text-gray-500 hover:text-red-400 cursor-pointer",
             onclick: (e) => {
@@ -259,8 +268,10 @@ export function usersPage({enrol, account} = {}) {
     const grantChip = (user, grant) => {
         const chip = describeGrant(grant, templatesById(), spaceNameMap());
         const el = span(
-            {class: `access-chip ${chip.template ? "access-chip-role" : "access-chip-direct"}`},
-            span({class: "access-chip-label"}, chip.label),
+            {class: `access-chip ${chip.template ? "access-chip-role" : "access-chip-direct"} ${grant.disabled ? "opacity-50" : ""}`,
+                "data-testid": `grant-chip-${grant.id}`},
+            span({class: "access-chip-label"}, grant.name ? `${grant.name}: ${chip.label}` : chip.label),
+            grant.disabled ? span({class: "access-chip-detail"}, "disabled") : "",
             chip.detail ? span({class: "access-chip-detail"}, chip.template ? `(${chip.detail})` : chip.detail) : "",
             revokeControl(user, grant, chip),
         );
@@ -318,7 +329,7 @@ export function usersPage({enrol, account} = {}) {
         div({class: "app-scroll flex flex-1 min-h-0 flex-col overflow-y-auto"}, readingHint("permission"), usersTable),
     );
 
-    // --- roles & rules tab ------------------------------------------------------
+    // --- roles & grants tab ------------------------------------------------------
 
     const matchesRuleSearch = (name) => {
         const query = ruleSearch.val.trim().toLowerCase();
@@ -329,8 +340,8 @@ export function usersPage({enrol, account} = {}) {
         const names = new Set();
         for (const grant of authzGrantsS.val || []) {
             if (grantTemplateId(grant) !== Number(templateId)) continue;
-            const user = usersMapS.val.get(Number(grant.userId));
-            names.add(user?.name || `user ${grant.userId}`);
+            if (grantForAllUsers(grant)) names.add("all users");
+            for (const id of grantUserIds(grant)) names.add(userName(id));
         }
         return [...names];
     };
@@ -382,59 +393,120 @@ export function usersPage({enrol, account} = {}) {
                 tbody(...templates.map(templateRow))));
     };
 
-    const globalRuleRow = (record) => tr(
-        {class: "access-row align-middle", "data-testid": `global-rule-row-${record.id}`},
-        td({class: "min-w-0"},
-            div({class: "truncate text-gray-200", title: record.name || ""}, record.name || `rule ${record.id}`)),
-        td({class: "min-w-0"}, globalRulePill(record)),
-        td({class: "pl-2 text-right whitespace-nowrap w-px classic:pr-0"},
-            iconButton(trashIcon({class: "w-3.5 h-3.5"}), `Delete global rule ${record.name || record.id}`,
-                () => {
-                    overlayS.val = {
-                        type: "confirm",
-                        title: "Delete global rule",
-                        body: ruleEffect(record.rule).deny
-                            ? `Delete the global rule ${record.name || record.id}? Requests it denied become subject to user grants again.`
-                            : `Delete the global rule ${record.name || record.id}? Everyone loses what it allowed unless their own grants cover it.`,
-                        onConfirm: () => capi.postV1AccessGlobalRulesDelete({id: record.id}),
-                    };
-                }, "hover:text-red-400")),
-    );
+    const grantName = (grant) => grant.name || `grant ${grant.id}`;
 
-    const globalRulesSection = () => {
-        if (!open.global.val) return "";
-        const rules = (authzGlobalRulesS.val || []).filter((r) => matchesRuleSearch(r.name));
-        if (!rules.length) {
-            return emptyLine(ruleSearch.val.trim() ? "No global rules match your search."
-                : "No global rules. A global rule denies matching requests for everyone before any grant applies, or allows them for everyone alongside grants.");
+    const setDisabled = (grant, disabled) => capi.postV1AccessGrantsUpdate({...grantFields(grant), disabled});
+
+    // A grant's status is a switch: a disabled grant stays in the table and
+    // gives nothing.
+    const statusControl = (grant) => {
+        const blocked = grant.disabled ? null : grantRevokeBlock(grant, {
+            grants: authzGrantsS.val,
+            templatesById: templatesById(),
+            selfUserId: Number(loginS.val?.userId || 0),
+        });
+        return button({
+            type: "button",
+            "data-testid": `grant-status-${grant.id}`,
+            disabled: Boolean(blocked),
+            title: blocked || (grant.disabled ? "Enable this grant" : "Disable this grant"),
+            "aria-label": `${grant.disabled ? "Enable" : "Disable"} ${grantName(grant)}`,
+            class: `access-badge ${blocked ? "cursor-not-allowed" : "cursor-pointer"} ` +
+                (grant.disabled ? "bg-gray-500/15 text-gray-400" : "bg-green-500/15 text-green-300"),
+            onclick: () => run(() => setDisabled(grant, !grant.disabled)),
+        }, grant.disabled ? "disabled" : "enabled");
+    };
+
+    const grantWhat = (grant) => {
+        if (grantRule(grant)) return grantRulePill(grant);
+        const chip = describeGrant(grant, templatesById(), spaceNameMap());
+        const el = span(
+            {class: "access-chip access-chip-role"},
+            span({class: "access-chip-label"}, chip.label),
+            chip.detail ? span({class: "access-chip-detail"}, `(${chip.detail})`) : "");
+        const subject = () => grantSubject(grant, {templatesById: templatesById(), spaceNames: spaceNameMap(), spaces: liveSpaces()});
+        return explainable(el, (openState) => renderExplainer(subject(), openState), {
+            width: () => explainerWidth(subject()),
+            label: `Explain ${grantName(grant)}`,
+        });
+    };
+
+    const grantRow = (grant) => {
+        const blocked = grantRevokeBlock(grant, {
+            grants: authzGrantsS.val,
+            templatesById: templatesById(),
+            selfUserId: Number(loginS.val?.userId || 0),
+        });
+        const users = describeGrantUsers(grant, userName);
+        return tr(
+            {class: `access-row align-middle ${grant.disabled ? "opacity-60" : ""}`, "data-testid": `grant-row-${grant.id}`},
+            td({class: "min-w-0"},
+                div({class: "flex items-center gap-2 min-w-0"},
+                    span({class: `truncate ${grant.name ? "text-gray-200" : "text-gray-500"}`, title: grant.name || ""}, grantName(grant)),
+                    grant.builtin ? span({class: "access-badge access-badge-quiet"}, "built in") : "")),
+            td({class: "min-w-0"}, div({class: "truncate text-gray-300", title: users}, users)),
+            td({class: "min-w-0"}, grantWhat(grant)),
+            td({class: "whitespace-nowrap"}, statusControl(grant)),
+            td({class: "pl-2 text-right whitespace-nowrap w-px classic:pr-0"},
+                grant.builtin ? "" : div({class: "flex items-center justify-end gap-0.5"},
+                    iconButton(editIcon({class: "w-3.5 h-3.5"}), `Edit ${grantName(grant)}`,
+                        () => { overlayS.val = {type: "grant", record: grant}; }),
+                    blocked
+                        ? span({title: blocked, class: "inline-flex h-6 w-6 items-center justify-center text-gray-600 cursor-not-allowed"},
+                            lockIcon({class: "w-3 h-3"}))
+                        : iconButton(trashIcon({class: "w-3.5 h-3.5"}), `Delete ${grantName(grant)}`,
+                            () => {
+                                overlayS.val = {
+                                    type: "confirm",
+                                    title: "Delete grant",
+                                    body: `Delete ${grantName(grant)}? It applies to ${users}.`,
+                                    onConfirm: () => capi.postV1AccessGrantsDelete({id: grant.id}),
+                                };
+                            }, "hover:text-red-400"))),
+        );
+    };
+
+    const matchesGrantSearch = (grant) => {
+        const query = ruleSearch.val.trim().toLowerCase();
+        if (!query) return true;
+        const chip = describeGrant(grant, templatesById(), spaceNameMap());
+        return [grant.name || "", describeGrantUsers(grant, userName), chip.label].some((text) => text.toLowerCase().includes(query));
+    };
+
+    const grantsSection = () => {
+        if (!open.grants.val) return "";
+        const grants = (authzGrantsS.val || []).filter(matchesGrantSearch);
+        if (!grants.length) {
+            return emptyLine(ruleSearch.val.trim() ? "No grants match your search."
+                : "No grants. A grant applies a role or one rule to the users it selects.");
         }
         return div({class: "access-table-wrap"},
             table({class: "w-full table-fixed text-[13px]"},
-                colgroup(col({style: "width:16%"}), col({style: "width:77%"}), col({style: "width:7%"})),
-                headerRow(["Name"], ["Rule"], ["", "w-px"]),
-                tbody(...rules.map(globalRuleRow))));
+                colgroup(col({style: "width:15%"}), col({style: "width:19%"}), col({style: "width:52%"}), col({style: "width:8%"}), col({style: "width:6%"})),
+                headerRow(["Name"], ["Users"], ["Grants"], ["Status"], ["", "w-px"]),
+                tbody(...grants.map(grantRow))));
     };
 
     const rulesPanel = div(
         {class: "flex h-full min-h-0 flex-col", "data-testid": "rules-tab-panel"},
         toolbar(
-            searchBox(ruleSearch, "Search roles and rules"),
+            searchBox(ruleSearch, "Search roles and grants"),
             div({class: "flex-1"}),
             toolbarButton("New role", () => { overlayS.val = {type: "template", record: null}; }, {"data-testid": "new-role-button"}, true),
-            toolbarButton("New global rule", () => { overlayS.val = {type: "globalRule"}; }, {"data-testid": "new-global-rule-button"})),
+            toolbarButton("New grant", () => { overlayS.val = {type: "grant"}; }, {"data-testid": "new-grant-button"})),
         div({class: "app-scroll flex flex-1 min-h-0 flex-col overflow-y-auto"},
             readingHint("rule or role name"),
             explorerBand(open.templates, "Roles", () => String((authzTemplatesS.val || []).length)),
             templatesSection,
-            explorerBand(open.global, "Global rules", () => String((authzGlobalRulesS.val || []).length)),
-            globalRulesSection),
+            explorerBand(open.grants, "Grants", () => String((authzGrantsS.val || []).length)),
+            grantsSection),
     );
 
     // --- tab strip ----------------------------------------------------------------
 
     const strip = tabStrip({label: "Users and roles"},
         tabButton({id: USERS, activeTab, title: "Users", testid: `users-tab-${USERS}`, count: () => String(sortedUsers().length)}),
-        tabButton({id: RULES, activeTab, title: "Roles & rules", testid: `users-tab-${RULES}`, count: () => String((authzTemplatesS.val || []).length + (authzGlobalRulesS.val || []).length)}),
+        tabButton({id: RULES, activeTab, title: "Roles & grants", testid: `users-tab-${RULES}`, count: () => String((authzTemplatesS.val || []).length + (authzGrantsS.val || []).length)}),
         account ? tabButton({id: YOU, activeTab, title: "You", testid: `users-tab-${YOU}`}) : "",
     );
 

@@ -20,7 +20,7 @@ func (h *Handler) PostV1DeploymentsGet(ctx apigen.Context, req *apigen.Deploymen
 		return nil, err
 	}
 	q := h.Store.Queries()
-	instances, err := q.ListRetainedScheduledInstances(ctx)
+	instances, err := q.ListRetainedInstances(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -29,8 +29,8 @@ func (h *Handler) PostV1DeploymentsGet(ctx apigen.Context, req *apigen.Deploymen
 		if e.Value.Deployment.DeploymentID != req.ID {
 			continue
 		}
-		out.ScheduledInstances = append(out.ScheduledInstances, e.Value)
-		status, err := q.GetLatestScheduledInstanceStatus(ctx, e.ScheduledInstanceID)
+		out.Instances = append(out.Instances, e.Value)
+		status, err := q.GetLatestInstanceStatus(ctx, e.InstanceID)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

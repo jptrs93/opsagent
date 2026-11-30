@@ -9,8 +9,7 @@ CREATE TABLE IF NOT EXISTS scheduled_instances (
     deployment_version      INTEGER NOT NULL,  -- pinned deployment_versions row
     node_id                 INTEGER NOT NULL,
     instance_ordinal        INTEGER NOT NULL,
-    space_id                INTEGER NOT NULL,
-    state                   INTEGER NOT NULL,  -- ScheduledInstanceTarget
+    state                   INTEGER NOT NULL,  -- InstanceTarget
     created_time            INTEGER NOT NULL,  -- epoch ms
     seq                     INTEGER NOT NULL,
     event_time              INTEGER NOT NULL,  -- epoch ms
@@ -26,11 +25,9 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_instances_deployment_ordinal
 CREATE TABLE IF NOT EXISTS scheduled_instance_status (
     scheduled_instance_id   INTEGER PRIMARY KEY,
     updated_at              INTEGER NOT NULL,
-    preparer_spec_version   INTEGER,
-    preparer_artifact       TEXT,
-    preparer_inputs_status  INTEGER NOT NULL DEFAULT 0,  -- stage 1: assets/secrets/configs
+    preparer_artifact       TEXT,     -- NULL while no preparer status is recorded
+    preparer_inputs_status  INTEGER NOT NULL DEFAULT 0,  -- stage 1: assets/secrets/plain values
     preparer_image_status   INTEGER NOT NULL DEFAULT 0,  -- stage 2: build, pull, or download
-    runner_spec_version     INTEGER,
     runner_pid              INTEGER,
     runner_artifact         TEXT,
     runner_status           INTEGER,

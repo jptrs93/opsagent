@@ -15,25 +15,25 @@ import (
 )
 
 type netStateWriterStore struct {
-	initial []apigen.ScheduledInstanceState
+	initial []apigen.InstanceState
 	mu      sync.Mutex
-	current []apigen.ScheduledInstanceState
-	updates chan []apigen.ScheduledInstanceState
+	current []apigen.InstanceState
+	updates chan []apigen.InstanceState
 }
 
-func (s *netStateWriterStore) FetchScheduledSnapshot(storage.ScheduledInstancePredicate) []apigen.ScheduledInstanceState {
+func (s *netStateWriterStore) FetchScheduledSnapshot(storage.InstancePredicate) []apigen.InstanceState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.current
 }
 
-func (s *netStateWriterStore) setCurrent(items []apigen.ScheduledInstanceState) {
+func (s *netStateWriterStore) setCurrent(items []apigen.InstanceState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.current = items
 }
 
-func (s *netStateWriterStore) MustFetchScheduledSnapshotAndSubscribe(storage.ScheduledInstancePredicate) ([]apigen.ScheduledInstanceState, chan []apigen.ScheduledInstanceState, func()) {
+func (s *netStateWriterStore) MustFetchScheduledSnapshotAndSubscribe(storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func()) {
 	return s.initial, s.updates, func() {}
 }
 
@@ -78,10 +78,10 @@ func TestRunNetStateWriterProcessesUpdateQueuedWithInitialSnapshot(t *testing.T)
 	network.SetDefault(network.New(network.GeneratePrefix(), 99))
 	t.Cleanup(func() { network.SetDefault(previousNetwork) })
 
-	route := apigen.ScheduledInstanceState{Config: apigen.DeploymentRecord{Deployment: apigen.Deployment{Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{tlsIngress("queued.example.com", 8443, 443)}}}}}}
-	updates := make(chan []apigen.ScheduledInstanceState, 1)
-	updates <- []apigen.ScheduledInstanceState{route}
-	store := &netStateWriterStore{current: []apigen.ScheduledInstanceState{route}, updates: updates}
+	route := apigen.InstanceState{Config: apigen.DeploymentRecord{Deployment: apigen.Deployment{Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{tlsIngress("queued.example.com", 8443, 443)}}}}}}
+	updates := make(chan []apigen.InstanceState, 1)
+	updates <- []apigen.InstanceState{route}
+	store := &netStateWriterStore{current: []apigen.InstanceState{route}, updates: updates}
 	path := filepath.Join(t.TempDir(), "netstate.pb")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -133,13 +133,13 @@ func TestRunNetStateWriterSkipsRewriteWhenContentUnchanged(t *testing.T) {
 	network.SetDefault(network.New(network.GeneratePrefix(), 99))
 	t.Cleanup(func() { network.SetDefault(previousNetwork) })
 
-	route := func(hostname string) apigen.ScheduledInstanceState {
-		return apigen.ScheduledInstanceState{Config: apigen.DeploymentRecord{Deployment: apigen.Deployment{Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{tlsIngress(hostname, 8443, 443)}}}}}}
+	route := func(hostname string) apigen.InstanceState {
+		return apigen.InstanceState{Config: apigen.DeploymentRecord{Deployment: apigen.Deployment{Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{tlsIngress(hostname, 8443, 443)}}}}}}
 	}
 	first := route("first.example.com")
-	updates := make(chan []apigen.ScheduledInstanceState, 2)
-	store := &netStateWriterStore{initial: []apigen.ScheduledInstanceState{first}, updates: updates}
-	store.setCurrent([]apigen.ScheduledInstanceState{first})
+	updates := make(chan []apigen.InstanceState, 2)
+	store := &netStateWriterStore{initial: []apigen.InstanceState{first}, updates: updates}
+	store.setCurrent([]apigen.InstanceState{first})
 	path := filepath.Join(t.TempDir(), "netstate.pb")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -155,9 +155,9 @@ func TestRunNetStateWriterSkipsRewriteWhenContentUnchanged(t *testing.T) {
 	// Whichever order the writer interleaves these with setCurrent, exactly one
 	// of the two updates changes the rendered content, so the sequence must
 	// advance by exactly one.
-	updates <- []apigen.ScheduledInstanceState{first}
-	store.setCurrent([]apigen.ScheduledInstanceState{first, route("second.example.com")})
-	updates <- []apigen.ScheduledInstanceState{first}
+	updates <- []apigen.InstanceState{first}
+	store.setCurrent([]apigen.InstanceState{first, route("second.example.com")})
+	updates <- []apigen.InstanceState{first}
 
 	finalSeq := waitForNetState(t, path, func(s *apigen.NetState) bool { return len(s.Ingress) == 2 })
 	if finalSeq != initialSeq+1 {
@@ -174,7 +174,7 @@ func TestRunNetStateWriterSkipsRewriteWhenContentUnchanged(t *testing.T) {
 // catalogFor builds the DNS catalog the primary would render for these
 // placements: every virtual deployment, with the ordinals held by a serving
 // placement or by a standby+draining pair.
-func catalogFor(items ...apigen.ScheduledInstanceState) *apigen.ClusterNetMap {
+func catalogFor(items ...apigen.InstanceState) *apigen.ClusterNetMap {
 	type key struct {
 		deploymentID uint64
 		ordinal      uint32
@@ -197,11 +197,11 @@ func catalogFor(items ...apigen.ScheduledInstanceState) *apigen.ClusterNetMap {
 			byOrdinal[k] = &states{}
 		}
 		switch item.Instance.State {
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING:
 			byOrdinal[k].serving = true
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY:
 			byOrdinal[k].standby = true
-		case apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING:
+		case apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING:
 			byOrdinal[k].draining = true
 		}
 	}
@@ -220,12 +220,12 @@ func catalogFor(items ...apigen.ScheduledInstanceState) *apigen.ClusterNetMap {
 func TestRenderNetStateRendersTlsPassthroughIngress(t *testing.T) {
 	prefix := network.GeneratePrefix()
 	network.SetDefault(network.New(prefix, 99))
-	database := apigen.ScheduledInstanceState{
+	database := apigen.InstanceState{
 		Config:   apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 42, SpaceID: 1, Name: "database", Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{tlsIngress("db.example.com", 0, 5432)}}}}},
-		Instance: apigen.ScheduledInstance{ID: 5, NodeID: 1, State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, Deployment: apigen.DeploymentRef{DeploymentID: 42}},
+		Instance: apigen.Instance{ID: 5, NodeID: 1, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, Deployment: apigen.DeploymentRef{DeploymentID: 42}},
 		Status:   runnerStatus(apigen.RunningStatus_RUNNING_STATUS_RUNNING),
 	}
-	state := RenderNetState(7, "node-a", []apigen.ScheduledInstanceState{database}, nil, catalogFor(database))
+	state := RenderNetState(7, "node-a", []apigen.InstanceState{database}, nil, catalogFor(database))
 
 	backendAddr, err := prefix.InboundAddr(1, 42, 0)
 	if err != nil {
@@ -260,9 +260,9 @@ func TestRenderNetStateDerivesEndpointsFromPlacement(t *testing.T) {
 	network.SetDefault(network.New(prefix, 99))
 	t.Cleanup(func() { network.SetDefault(previousNetwork) })
 
-	item := func(state apigen.ScheduledInstanceTarget, running apigen.RunningStatus) apigen.ScheduledInstanceState {
-		return apigen.ScheduledInstanceState{
-			Instance: apigen.ScheduledInstance{ID: 5, NodeID: 1, State: state, Deployment: apigen.DeploymentRef{DeploymentID: 42}},
+	item := func(state apigen.InstanceTarget, running apigen.RunningStatus) apigen.InstanceState {
+		return apigen.InstanceState{
+			Instance: apigen.Instance{ID: 5, NodeID: 1, State: state, Deployment: apigen.DeploymentRef{DeploymentID: 42}},
 			Config:   apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 42, SpaceID: 1, Name: "database", Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL}}}},
 			Status:   runnerStatus(running),
 		}
@@ -272,8 +272,8 @@ func TestRenderNetStateDerivesEndpointsFromPlacement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	servingItem := item(apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
-	serving := RenderNetState(1, "node-a", []apigen.ScheduledInstanceState{servingItem}, nil, catalogFor(servingItem))
+	servingItem := item(apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
+	serving := RenderNetState(1, "node-a", []apigen.InstanceState{servingItem}, nil, catalogFor(servingItem))
 	if len(serving.DnsServices) != 1 || len(serving.DnsServices[0].Endpoints) != 1 {
 		t.Fatalf("dns services = %+v, want one endpoint", serving.DnsServices)
 	}
@@ -283,11 +283,11 @@ func TestRenderNetStateDerivesEndpointsFromPlacement(t *testing.T) {
 
 	// A serving placement publishes its endpoint regardless of runner status;
 	// crashing does not change the record.
-	for name, up := range map[string]apigen.ScheduledInstanceState{
-		"crashed":  item(apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, apigen.RunningStatus_RUNNING_STATUS_CRASHED),
-		"starting": item(apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, apigen.RunningStatus_RUNNING_STATUS_STARTING),
+	for name, up := range map[string]apigen.InstanceState{
+		"crashed":  item(apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, apigen.RunningStatus_RUNNING_STATUS_CRASHED),
+		"starting": item(apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, apigen.RunningStatus_RUNNING_STATUS_STARTING),
 	} {
-		got := RenderNetState(1, "node-a", []apigen.ScheduledInstanceState{up}, nil, catalogFor(up))
+		got := RenderNetState(1, "node-a", []apigen.InstanceState{up}, nil, catalogFor(up))
 		if len(got.DnsServices) != 1 || len(got.DnsServices[0].Endpoints) != 1 {
 			t.Errorf("%s: dns services = %+v, want the service with one endpoint", name, got.DnsServices)
 		}
@@ -297,11 +297,11 @@ func TestRenderNetStateDerivesEndpointsFromPlacement(t *testing.T) {
 	// server answers authoritatively for a service that exists but has no
 	// established ordinal instead of leaking the lookup upstream — but
 	// publishes no endpoint, since its address does not route yet.
-	for name, down := range map[string]apigen.ScheduledInstanceState{
-		"standby":  item(apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY, apigen.RunningStatus_RUNNING_STATUS_RUNNING),
-		"draining": item(apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING, apigen.RunningStatus_RUNNING_STATUS_RUNNING),
+	for name, down := range map[string]apigen.InstanceState{
+		"standby":  item(apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY, apigen.RunningStatus_RUNNING_STATUS_RUNNING),
+		"draining": item(apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING, apigen.RunningStatus_RUNNING_STATUS_RUNNING),
 	} {
-		got := RenderNetState(1, "node-a", []apigen.ScheduledInstanceState{down}, nil, catalogFor(down))
+		got := RenderNetState(1, "node-a", []apigen.InstanceState{down}, nil, catalogFor(down))
 		if len(got.DnsServices) != 1 || len(got.DnsServices[0].Endpoints) != 0 {
 			t.Errorf("%s: dns services = %+v, want the service with no endpoints", name, got.DnsServices)
 		}
@@ -314,9 +314,9 @@ func TestRenderNetStateEndpointFollowsServingPlacement(t *testing.T) {
 	network.SetDefault(network.New(prefix, 99))
 	t.Cleanup(func() { network.SetDefault(previousNetwork) })
 
-	item := func(id uint64, state apigen.ScheduledInstanceTarget, running apigen.RunningStatus) apigen.ScheduledInstanceState {
-		return apigen.ScheduledInstanceState{
-			Instance: apigen.ScheduledInstance{ID: id, NodeID: 1, State: state, Deployment: apigen.DeploymentRef{DeploymentID: 42}},
+	item := func(id uint64, state apigen.InstanceTarget, running apigen.RunningStatus) apigen.InstanceState {
+		return apigen.InstanceState{
+			Instance: apigen.Instance{ID: id, NodeID: 1, State: state, Deployment: apigen.DeploymentRef{DeploymentID: 42}},
 			Config:   apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 42, SpaceID: 1, Name: "webapp", Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{httpsIngress("app.example.com", 8080)}}}}},
 			Status:   runnerStatus(running),
 		}
@@ -325,40 +325,40 @@ func TestRenderNetStateEndpointFollowsServingPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serving := apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
-	draining := apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_DRAINING
-	standby := apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY
+	serving := apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
+	draining := apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING
+	standby := apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 
 	for name, tc := range map[string]struct {
-		items         []apigen.ScheduledInstanceState
+		items         []apigen.InstanceState
 		wantEndpoints int
 	}{
 		"serving with ready standby": {
-			items:         []apigen.ScheduledInstanceState{item(6, standby, apigen.RunningStatus_RUNNING_STATUS_RUNNING), item(5, serving, apigen.RunningStatus_RUNNING_STATUS_RUNNING)},
+			items:         []apigen.InstanceState{item(6, standby, apigen.RunningStatus_RUNNING_STATUS_RUNNING), item(5, serving, apigen.RunningStatus_RUNNING_STATUS_RUNNING)},
 			wantEndpoints: 1,
 		},
 		"serving with warming standby": {
-			items:         []apigen.ScheduledInstanceState{item(6, standby, apigen.RunningStatus_RUNNING_STATUS_STARTING), item(5, serving, apigen.RunningStatus_RUNNING_STATUS_RUNNING)},
+			items:         []apigen.InstanceState{item(6, standby, apigen.RunningStatus_RUNNING_STATUS_STARTING), item(5, serving, apigen.RunningStatus_RUNNING_STATUS_RUNNING)},
 			wantEndpoints: 1,
 		},
 		"crashed serving": {
-			items:         []apigen.ScheduledInstanceState{item(5, serving, apigen.RunningStatus_RUNNING_STATUS_CRASHED)},
+			items:         []apigen.InstanceState{item(5, serving, apigen.RunningStatus_RUNNING_STATUS_CRASHED)},
 			wantEndpoints: 1,
 		},
 		"lone ready standby": {
-			items:         []apigen.ScheduledInstanceState{item(6, standby, apigen.RunningStatus_RUNNING_STATUS_RUNNING)},
+			items:         []apigen.InstanceState{item(6, standby, apigen.RunningStatus_RUNNING_STATUS_RUNNING)},
 			wantEndpoints: 0,
 		},
 		"lone draining": {
-			items:         []apigen.ScheduledInstanceState{item(5, draining, apigen.RunningStatus_RUNNING_STATUS_RUNNING)},
+			items:         []apigen.InstanceState{item(5, draining, apigen.RunningStatus_RUNNING_STATUS_RUNNING)},
 			wantEndpoints: 0,
 		},
 		"draining with ready standby": {
-			items:         []apigen.ScheduledInstanceState{item(5, draining, apigen.RunningStatus_RUNNING_STATUS_RUNNING), item(6, standby, apigen.RunningStatus_RUNNING_STATUS_RUNNING)},
+			items:         []apigen.InstanceState{item(5, draining, apigen.RunningStatus_RUNNING_STATUS_RUNNING), item(6, standby, apigen.RunningStatus_RUNNING_STATUS_RUNNING)},
 			wantEndpoints: 1,
 		},
 		"draining with warming standby": {
-			items:         []apigen.ScheduledInstanceState{item(5, draining, apigen.RunningStatus_RUNNING_STATUS_RUNNING), item(6, standby, apigen.RunningStatus_RUNNING_STATUS_STARTING)},
+			items:         []apigen.InstanceState{item(5, draining, apigen.RunningStatus_RUNNING_STATUS_RUNNING), item(6, standby, apigen.RunningStatus_RUNNING_STATUS_STARTING)},
 			wantEndpoints: 1,
 		},
 	} {
@@ -394,15 +394,15 @@ func TestRenderNetStateUsesClusterMapCatalog(t *testing.T) {
 	network.SetDefault(network.New(prefix, 99))
 	t.Cleanup(func() { network.SetDefault(previousNetwork) })
 
-	local := apigen.ScheduledInstanceState{
-		Instance: apigen.ScheduledInstance{ID: 6, NodeID: 1, State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY, Deployment: apigen.DeploymentRef{DeploymentID: 43}},
+	local := apigen.InstanceState{
+		Instance: apigen.Instance{ID: 6, NodeID: 1, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY, Deployment: apigen.DeploymentRef{DeploymentID: 43}},
 		Config:   apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 43, SpaceID: 1, Name: "webapp", Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{httpsIngress("app.example.com", 8080)}}}}},
 	}
 	clusterMap := &apigen.ClusterNetMap{DnsServices: []apigen.ClusterNetMapService{
 		{Name: "database", SpaceID: 1, DeploymentID: 42, Ordinals: []apigen.ClusterNetMapServiceOrdinal{{Ordinal: 0}}},
 		{Name: "webapp", SpaceID: 1, DeploymentID: 43, Ordinals: []apigen.ClusterNetMapServiceOrdinal{{Ordinal: 0}}},
 	}}
-	state := RenderNetState(1, "node-a", []apigen.ScheduledInstanceState{local}, nil, clusterMap)
+	state := RenderNetState(1, "node-a", []apigen.InstanceState{local}, nil, clusterMap)
 
 	databaseAddr, err := prefix.InboundAddr(1, 42, 0)
 	if err != nil {
@@ -438,11 +438,11 @@ func TestRenderNetStateEmptyCatalogPublishesNoService(t *testing.T) {
 	network.SetDefault(network.New(prefix, 99))
 	t.Cleanup(func() { network.SetDefault(previousNetwork) })
 
-	local := apigen.ScheduledInstanceState{
-		Instance: apigen.ScheduledInstance{ID: 5, NodeID: 1, State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, Deployment: apigen.DeploymentRef{DeploymentID: 42}},
+	local := apigen.InstanceState{
+		Instance: apigen.Instance{ID: 5, NodeID: 1, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, Deployment: apigen.DeploymentRef{DeploymentID: 42}},
 		Config:   apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 42, SpaceID: 1, Name: "database", Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL}}}},
 	}
-	state := RenderNetState(1, "node-a", []apigen.ScheduledInstanceState{local}, nil, &apigen.ClusterNetMap{})
+	state := RenderNetState(1, "node-a", []apigen.InstanceState{local}, nil, &apigen.ClusterNetMap{})
 	if len(state.DnsServices) != 0 {
 		t.Fatalf("dns services = %+v, want none: the catalog is the only source of DNS records", state.DnsServices)
 	}
@@ -454,21 +454,21 @@ func TestRenderNetStateIsDeterministicAcrossItemOrder(t *testing.T) {
 	network.SetDefault(network.New(prefix, 99))
 	t.Cleanup(func() { network.SetDefault(previousNetwork) })
 
-	item := func(id, deploymentID uint64, name string, state apigen.ScheduledInstanceTarget) apigen.ScheduledInstanceState {
-		return apigen.ScheduledInstanceState{
-			Instance: apigen.ScheduledInstance{ID: id, NodeID: 1, State: state, Deployment: apigen.DeploymentRef{DeploymentID: deploymentID}},
+	item := func(id, deploymentID uint64, name string, state apigen.InstanceTarget) apigen.InstanceState {
+		return apigen.InstanceState{
+			Instance: apigen.Instance{ID: id, NodeID: 1, State: state, Deployment: apigen.DeploymentRef{DeploymentID: deploymentID}},
 			Config:   apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: deploymentID, SpaceID: 1, Name: name, Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{tlsIngress(name+".example.com", 8443, 5432)}}}}},
 			Status:   runnerStatus(apigen.RunningStatus_RUNNING_STATUS_RUNNING),
 		}
 	}
-	serving := apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING
-	standby := apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_STANDBY
+	serving := apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
+	standby := apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 	a := item(5, 42, "alpha", serving)
 	b := item(6, 42, "alpha", standby)
 	c := item(7, 43, "beta", serving)
 
-	first := RenderNetState(1, "node-a", []apigen.ScheduledInstanceState{a, b, c}, nil, catalogFor(a, b, c)).Encode()
-	second := RenderNetState(1, "node-a", []apigen.ScheduledInstanceState{c, b, a}, nil, catalogFor(a, b, c)).Encode()
+	first := RenderNetState(1, "node-a", []apigen.InstanceState{a, b, c}, nil, catalogFor(a, b, c)).Encode()
+	second := RenderNetState(1, "node-a", []apigen.InstanceState{c, b, a}, nil, catalogFor(a, b, c)).Encode()
 	if !slices.Equal(first, second) {
 		t.Fatal("rendered netstate bytes depend on snapshot item order")
 	}
@@ -483,19 +483,19 @@ func TestRenderNetStateNeverMergesAcrossDeployments(t *testing.T) {
 	network.SetDefault(network.New(prefix, 99))
 	t.Cleanup(func() { network.SetDefault(previousNetwork) })
 
-	item := func(id, deploymentID uint64, spaceID uint64, routes ...apigen.Ingress) apigen.ScheduledInstanceState {
-		return apigen.ScheduledInstanceState{
-			Instance: apigen.ScheduledInstance{ID: id, NodeID: 1, State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, Deployment: apigen.DeploymentRef{DeploymentID: deploymentID}},
+	item := func(id, deploymentID uint64, spaceID uint64, routes ...apigen.Ingress) apigen.InstanceState {
+		return apigen.InstanceState{
+			Instance: apigen.Instance{ID: id, NodeID: 1, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, Deployment: apigen.DeploymentRef{DeploymentID: deploymentID}},
 			Config:   apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: deploymentID, SpaceID: spaceID, Name: "app", Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: routes}}}},
 			Status:   runnerStatus(apigen.RunningStatus_RUNNING_STATUS_RUNNING),
 		}
 	}
-	// The newer deployment has the older scheduled instance, so instance
+	// The newer deployment has the older instance, so instance
 	// order would favour it.
 	owner := item(9, 42, 2, httpsIngress("app.example.com", 8080))
 	sameRoute := item(5, 43, 3, httpsIngress("app.example.com", 9090))
 	shadow := item(6, 44, 3, tlsIngress("app.example.com", 0, 8443))
-	items := []apigen.ScheduledInstanceState{sameRoute, shadow, owner}
+	items := []apigen.InstanceState{sameRoute, shadow, owner}
 
 	state := RenderNetState(1, "node-a", items, nil, catalogFor(items...))
 
@@ -512,7 +512,7 @@ func TestRenderNetStateNeverMergesAcrossDeployments(t *testing.T) {
 }
 
 func TestRenderNetStateKeepsIngressWithoutReadyBackend(t *testing.T) {
-	state := RenderNetState(1, "node-a", []apigen.ScheduledInstanceState{{
+	state := RenderNetState(1, "node-a", []apigen.InstanceState{{
 		Config: apigen.DeploymentRecord{Deployment: apigen.Deployment{Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{tlsIngress("db.example.com", 8443, 5432)}}}}},
 	}}, nil, &apigen.ClusterNetMap{})
 
@@ -570,6 +570,6 @@ func httpsIngress(hostname string, containerPort uint32) apigen.Ingress {
 	return apigen.Ingress{Hostname: hostname, Config: apigen.IngressConfig{Value: apigen.IngressConfigValueOneof{Https: &apigen.HttpsConfig{ContainerPort: containerPort}}}}
 }
 
-func runnerStatus(status apigen.RunningStatus) apigen.Maybe[apigen.ScheduledInstanceStatus] {
-	return apigen.Some(apigen.ScheduledInstanceStatus{Runner: apigen.Some(apigen.RunnerStatus{Status: status})})
+func runnerStatus(status apigen.RunningStatus) apigen.Maybe[apigen.InstanceStatus] {
+	return apigen.Some(apigen.InstanceStatus{Runner: apigen.Some(apigen.RunnerStatus{Status: status})})
 }

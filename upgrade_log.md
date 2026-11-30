@@ -4,6 +4,239 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.636 (released 2026-11-30)
+
+### What changed
+
+- **A grant is an entity of its own and selects its users.** A grant no
+  longer belongs to one user. It applies a role or one rule to the users it
+  selects: a list of users, or all users with a list left out. A grant has an
+  optional name, can be disabled without being deleted, and can be edited.
+- **Global rules are removed.** Each one becomes a grant for all users with
+  the same name and rule. A deny still beats every allow, and a deny now
+  applies only to the users its grant selects.
+- **`default_user_visibility` is a built-in grant.** It lets every user see
+  the user list. It can be disabled and enabled, and cannot be edited or
+  deleted. The primary writes it again in its shipped form at each start,
+  keeping whether it is disabled.
+- **A user sees the grants that select it.** That includes the grants for
+  all users. Until now a user saw its own grants and no global rule without
+  View on Access.
+- **The API changes.** `/v1/access/global-rules/list`, `/create` and
+  `/delete` are removed. `/v1/access/grants/create` takes `name`, `disabled`,
+  `users` and `grant` in place of `user_id` and `grant`.
+  `/v1/access/grants/update` and `/v1/access/grants/list` are new. Entity
+  type 14 (`authz_global_rule`) no longer appears on the event stream.
+- **The primary database moves to format 3.** The first start on this
+  release rewrites the grant and global rule entries of the write log in one
+  transaction and rebuilds the `authz_grants` table. The `authz_global_rules`
+  table is dropped. The secondary database does not change, and the cluster
+  protocol stays at 16.
+- **The Users page lists grants.** The second tab is Roles & grants. It
+  lists every grant with its users and a status that can be clicked to
+  disable or enable it.
+- **A config is now a plain value.** The vault entity `Config` is renamed
+  `PlainValue`, and `ValueDirectory`, the folder that holds secrets and plain
+  values, is renamed `VaultDirectory`. Nothing stored changes: the entity
+  type numbers 5 and 10 and every field number stay, so the write log is
+  read as before and no value, version or reference moves.
+- **The plain value API changes.** `/v1/configs/*` is `/v1/plain-values/*`
+  and `/v1/value-directories/*` is `/v1/vault-directories/*`. Request fields
+  `config_id` and `value_directory_id` are `plain_value_id` and
+  `vault_directory_id`. In JSON the entity fields `config` and
+  `value_directory` are `plain_value` and `vault_directory`, an env var that
+  names a plain value is `plain_value: {plain_value_id, version}`, a setting
+  that reads one is `plain_value_ref`, and the access rule kind `config` is
+  `plain_value`. The error codes `user_config_*`,
+  `config_reference_outside_space` and `value_directory_*` are
+  `plain_value_*`, `plain_value_reference_outside_space` and
+  `vault_directory_*`. The exported bundle lists plain values under
+  `plain_values`.
+- **The editor function `config(...)` is `plain_value(...)`.** A deployment
+  that references a plain value shows `plain_value("space", "folder/name")`
+  in the code editor. The editor refuses `config(...)` and names the new
+  function. Stored deployments are not affected, since a deployment stores
+  the reference and not the text.
+- **The Web UI says "plain value".** Vault, the deployment form, Settings
+  and the rule explainer use the new name.
+- **A scheduled instance is now an instance.** `ScheduledInstance`,
+  `ScheduledInstanceStatus` and `ScheduledInstanceTarget` are renamed
+  `Instance`, `InstanceStatus` and `InstanceTarget`. The entity type numbers
+  2 and 16 and every field number stay, so the write log and the messages
+  between the primary and its nodes are read as before, and the cluster
+  protocol version does not change. In JSON the entity fields
+  `scheduled_instance` and `scheduled_instance_status` are `instance` and
+  `instance_status`, `scheduled_instances` in a deployment response is
+  `instances`, and `scheduled_instance_id` is `instance_id` in a status, in
+  `/v1/deployments/run-report` and in the metrics queries and their series.
+- **Stored names are unchanged.** The SQL tables keep their names
+  (`configs`, `config_versions`, `value_directories`, `scheduled_instances`,
+  `scheduled_instance_status`, and `local_scheduled_instance_cache` on a
+  node), so neither rename converts a database. The metrics files keep the
+  column `scheduled_instance_id`. The worker endpoint keeps the path
+  `/v1/cluster/configs`.
+- **Two log names change.** A log query filters on the ordinal of an
+  instance with the field `instance_ordinal`, which was `instance`. The
+  stored column already had that name, so every log file is read as before.
+  The agent's own log lines carry the instance id under the key
+  `instance_id`, which was `scheduled_instance`. Lines written before the
+  upgrade keep the old key until they are 30 days old.
+
+- **A deployment, secret, plain value and asset keeps one space for life.**
+  A move to another space is a new operation. It creates a copy in the
+  destination under a new id, rewrites the references to the old object so
+  they name the copy, and deletes the old object, in one write. The copy
+  starts at version 1. A moved deployment keeps its volume.
+- **A deployment is stopped for its move.** A move is refused while the
+  deployment runs. The copy is created stopped. Deployments that reference
+  a moved object get a new version and restart through their upgrade
+  strategy.
+- **What a move does not carry.** The history, logs and metrics of the old
+  object stay on the deleted object in the old space. Grants that name the
+  old object are not carried. A move is refused while a deployment pins a
+  version of a value or asset that is not the current one, and a secret
+  move needs the secrets store unlocked.
+- **A move needs three permissions.** `delete` on the old object, `create`
+  in the destination, and `update` on every deployment or network policy it
+  rewrites. A move needed `update` before.
+- **Deleted deployments can be opened.** The Deployments page lists the
+  deleted deployments of each space in pages. A deleted deployment opens
+  read-only with its history, run reports, logs and metrics. Logs are what
+  the nodes still hold, 30 days.
+- **The move API changes.** The `assigned_space` kind of
+  `/v1/deployments/update` is removed, and an update that names another
+  space is refused with `deployment_space_fixed`. A deployment is moved with
+  `POST /v1/deployments/move`. `/v1/secrets/move`, `/v1/plain-values/move`
+  and `/v1/assets/move` with another `space_id` create the copy and answer
+  with its create, and take the list of referencing deployments.
+  `POST /v1/moves/preview` answers what a move would rewrite, what would
+  refuse it and which grants are not carried. A move inside one space is
+  unchanged.
+- **The deleted list is paged.** `/v1/deployments/recently-deleted` takes
+  `space_id` and `offset` and answers a `total`. `/v1/deployments/history`,
+  `versions`, `log-query`, `run-report` and `/v1/metrics/query` answer for a
+  deleted deployment.
+- **A deployment has an optional `volume_id`.** It names the volume
+  directory on the node. It is absent on every deployment that was created,
+  which keeps the directory named by its own id, and set on a copy made by a
+  move. No directory is renamed by the upgrade.
+- **A deployment has one version.** `spec_version` is removed. `version`
+  advances on every write, and every version is a new instance, as before. A
+  status carries no version label: it belongs to an instance, and the
+  instance names the version it runs. Nothing restarts more or less often
+  than before.
+- **Removed and changed fields.** `meta.spec_version` of a deployment,
+  `deployment_spec_version` of a preparer status, of a runner status and of a
+  run report are removed. Use `meta.version` and
+  `instance.deployment.version`. The prepare output request takes `version`,
+  the deployment version, where it took `spec_version`; 0 is still the
+  latest.
+- **The primary database is converted to format 4.** History is rewritten
+  once so every object has only the space it is in now, and the space field
+  is removed from every logged instance. The write log gains a `Clone`
+  mutation, stored as a create with the id of its source.
+- **The cluster protocol is 17.** A node's list of live deployments carries
+  the volume of each.
+
+### Before upgrading
+
+- **The primary must be on v0.0.635.** The conversion is written for the
+  database that release leaves. A primary from before v0.0.616 still refuses
+  to start, as before.
+- **Let every space move finish first.** A deployment moved to another
+  space on v0.0.635 is replaced through a rollover. Upgrade once the old
+  instance has stopped.
+- Take the usual backup of the primary database. The first start also writes
+  its own copies beside the database before it changes anything:
+  `primary.db.pre-format-3`, then `primary.db.pre-format-4`. It needs free
+  space for two more copies of the database.
+- An API client or script that moves a deployment between spaces with
+  `assigned_space` must call `/v1/deployments/move`, and must stop the
+  deployment first. Anything that holds the id of an object across a move
+  must read the new id from the answer.
+- An API client or script that creates grants or global rules must be
+  changed. A grant for one user is `users: {exact_users: {values: [id]}}`.
+  What was a global rule is a grant with `users: {all_users_excluding:
+  {values: []}}`.
+- An API client, script or agent that reads or writes configs or value
+  folders, or that reads instances, statuses, run reports or metrics, must
+  move to the new paths and field names. A log query that filters on
+  `instance` must filter on `instance_ordinal`. An agent working from
+  an older copy of the instructions page has to fetch it again.
+- Deployment text kept outside OpenDeploy, for example in a repository,
+  must say `plain_value(...)` where it said `config(...)` before it is
+  pasted into the editor.
+
+### Rollout
+
+- Secondaries first, primary last, as the group upgrade orders it. The
+  cluster protocol changes, so a secondary on this release reads a protocol
+  mismatch against a v0.0.635 primary and retries until the primary follows.
+  Its workloads keep running from the local cache.
+- A worker left on v0.0.635 after the primary has moved receives nothing,
+  its own upgrade included. Upgrade it on the node:
+
+  ```sh
+  sudo /var/lib/opendeploy/bin/opendeploy upgrade
+  ```
+
+- The conversions run when the primary starts, format 3 and then format 4.
+  The primary serves nothing until they are done. On a database of 7,400
+  writes both took under a second.
+- The format 4 conversion sets the space of every logged version of an
+  object to the space the object is in now. A running workload takes its
+  address from the space of the version it pins. That space changes only
+  for an instance still running a version from before a space move, which
+  is the case while the move's rollover has not finished.
+- The format 4 conversion also drops the spec version columns. A worker
+  drops its two columns when the agent starts.
+- Running containers are adopted across the upgrade and are not restarted.
+  An agent on this release finds a container by its deployment and
+  instance. A container started by v0.0.635 keeps its name, which holds the
+  old spec version. A container of a new instance holds the deployment
+  version in its name.
+- An issued TLS certificate is issued for each deployment version. A stop
+  and start or a restart is a new version, so its container starts with a
+  new certificate and key; v0.0.635 kept the certificate until the spec
+  changed. The names in it and the CA do not change. As before, an agent
+  that restarts fetches a new one from the primary, and the files of a
+  running container change at its next start.
+- Prepare output written before the upgrade is no longer shown. The files
+  stay on the node under the build logs directory.
+- **A conversion that cannot finish changes nothing.** The primary stops at
+  start with `format 4 conversion: the database is left at format 3:` and
+  the cause. The one expected cause is two objects that would hold the same
+  name at the root of one space in the rewritten history. The message names
+  them. The database is as v0.0.635 left it apart from the format 3 step,
+  and `primary.db.pre-format-3` is the database v0.0.635 opens. Report the
+  message before retrying.
+- Each grant keeps its id and becomes a grant for the one user it belonged
+  to. Each global rule receives a new grant id and keeps its name.
+- A `default_user_visibility` rule that was deleted becomes the built-in
+  grant, disabled.
+- A rule that an operator created under the name `default_user_visibility`
+  after deleting the shipped one is kept as an ordinary grant named
+  `default_user_visibility_<id>`, with its own rule. The built-in grant
+  stays disabled beside it.
+- A rule or role that named a global rule as an instance names the grant it
+  became.
+- **There is no rollback by reinstalling.** v0.0.635 refuses to open a
+  format 3 or format 4 database. To go back, stop the primary, put
+  `primary.db.pre-format-3` in place of `primary.db`, and start v0.0.635 on
+  every node. Every write made after the upgrade is lost.
+
+### After upgrading
+
+- Open Users & roles, then Roles & grants. Every former global rule is in
+  the Grants table with "all users" in the Users column.
+- Check that a user who is not an admin still sees what it saw before.
+- A stopped deployment that has never run reads "Stopped" on the Deployments
+  page. It read "Unknown" before.
+- Open Deployments, then Deleted deployments, and open one. Its history is
+  shown.
+- `primary.db.pre-format-3` and `primary.db.pre-format-4` can be deleted
+  once the cluster has run this release.
+
 ## v0.0.635 (released 2026-11-29)
 
 ### What changed

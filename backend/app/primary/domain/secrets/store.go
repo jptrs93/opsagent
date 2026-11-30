@@ -283,39 +283,38 @@ func MoveDirectory(store *state.Service, secretID, newDirectoryID uint64) error 
 	})
 }
 
-func moveSpace(store *state.Service, secretID, newSpaceID, newDirectoryID uint64, author int64, inlockValidate func(*pq.Queries) error) error {
-	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		if inlockValidate != nil {
-			if err := inlockValidate(q); err != nil {
-				return err
-			}
-		}
-		cur, err := currentSecret(ctx, q, secretID)
+func moveSecret(store *state.Service, move values.ValueMove, directoryID uint64, unlocked bool, reseal func(cur current, cloneID uint64) (SealedValue, error), committed *Record) (*values.MovePlan, error) {
+	move.Type = values.SecretReference
+	return values.MoveValue(store, move, func(ctx context.Context, q *pq.Queries) (*values.ValueSource, error) {
+		cur, err := currentSecret(ctx, q, move.SourceID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		spaceID := nodes.NormalizedUserSpaceID(newSpaceID)
-		if spaceID == cur.Secret.SpaceID && newDirectoryID == cur.Secret.DirectoryID {
-			return nil
+		src := &values.ValueSource{SpaceID: cur.Secret.SpaceID, Version: cur.Version.ValueVersion, Key: cur.Secret.Key}
+		if isReservedInternalName(cur.Secret.Key) {
+			src.Refusals = append(src.Refusals, values.Refusal{Err: ErrReservedName})
 		}
-		if newDirectoryID != 0 {
-			dir, err := values.GetDirectory(ctx, q, newDirectoryID)
+		if !unlocked {
+			src.Refusals = append(src.Refusals, values.Refusal{Err: ErrLocked})
+		}
+		refusals, err := values.DestinationRefusals(ctx, q, move.DestSpace, directoryID, cur.Secret.Key)
+		if err != nil {
+			return nil, err
+		}
+		src.Refusals = append(src.Refusals, refusals...)
+		src.Clone = func(cloneID uint64, meta pq.EventMeta) (pq.Mutation, error) {
+			sealed, err := reseal(cur, cloneID)
 			if err != nil {
-				return err
+				return pq.Mutation{}, err
 			}
-			if dir.SpaceID != spaceID {
-				return values.ErrDirectoryNotFound
+			*committed = Record{
+				SecretID: cloneID, Key: cur.Secret.Key, Version: 1, SpaceID: move.DestSpace,
+				SMKVersion: sealed.SMKVersion, Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce, CreatedAt: meta.EventTime, Author: meta.Author,
 			}
+			entity := sealedEntity(apigen.Secret{Fs: apigen.SecretFs{Key: cur.Secret.Key, DirectoryID: values.DirectoryRef(directoryID)}, SpaceID: move.DestSpace}, sealed)
+			return pq.SecretMutation(meta, cloneID, entity), nil
 		}
-		if taken, err := values.NameTaken(ctx, q, spaceID, newDirectoryID, cur.Secret.Key, apigen.CoreEntityType_CORE_ENTITY_SECRET, cur.Secret.ID); err != nil {
-			return err
-		} else if taken {
-			return values.ErrAlreadyExists
-		}
-		entity := cur.entity()
-		entity.Fs.DirectoryID, entity.SpaceID = values.DirectoryRef(newDirectoryID), spaceID
-		return q.Apply(ctx, u, secretMutation(u.Seq, time.Now().UnixMilli(), author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, cur.Secret.ID, entity))
+		return src, nil
 	})
 }
 

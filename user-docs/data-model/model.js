@@ -125,7 +125,7 @@
       f('seq', 'int64', { srv: true, note: 'one sequence per transaction' }),
       f('value', obj('Deployment', [
       f('name', 'string', { versioned: true }),
-      f('spaceId', 'int32', { ref: 'Space.id', versioned: true }),
+      f('spaceId', 'int32', { ref: 'Space.id', note: 'fixed at create' }),
       f('scheduling', obj('Scheduling', [
         f('running', 'bool', { note: 'applies to every scheduling variant' }),
         f('dedicatedNodes', obj('DedicatedNodesScheduling', [
@@ -249,7 +249,7 @@
     tone: 'user',
     versioned: true,
     x: 80, y: 2720, w: 400,
-    desc: 'One global override connectivity rule: the source peer may initiate connections toward the destination peer. Policies are first-class entities with their own history — not part of any deployment spec. Peers are single-id anchors: a deployment peer’s space resolves at render time, so space moves follow automatically.',
+    desc: 'One global override connectivity rule: the source peer may initiate connections toward the destination peer. Policies are first-class entities with their own history — not part of any deployment spec. Peers are single-id anchors: a deployment peer’s space resolves at render time. A deployment keeps its space for life; a move to another space creates a new deployment and rewrites the peer to name it.',
     schema: [
       f('networkPolicyId', 'int32', { key: true, srv: true }),
       f('eventId', 'int64', { srv: true }),
@@ -294,10 +294,8 @@
       f('value', obj('ScheduledInstance', [
         f('deploymentId', 'int32', { ref: 'DeploymentEvent.deploymentId' }),
         f('deploymentVersion', 'int32', { note: 'pins one immutable deployment version' }),
-        f('deploymentSpecVersion', 'int32', { note: 'denormalised from the pinned version; keys prepared artifacts' }),
         f('nodeId', 'int32', { ref: 'NodeEvent.nodeId' }),
         f('instanceOrdinal', 'int32'),
-        f('spaceId', 'int32', { ref: 'Space.id', note: 'denormalised from the pinned version' }),
         f('state', en('ScheduledInstanceTarget', [
           v('RUN_SERVING', 'owns the stable inbound address'),
           v('RUN_STANDBY', 'warming replacement, not yet serving'),

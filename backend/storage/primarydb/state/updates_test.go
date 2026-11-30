@@ -63,16 +63,16 @@ func TestScheduledSubscriberDeliversCommittedStates(t *testing.T) {
 	defer s.Close()
 	node := testNode(s, "primary")
 	dep := mustCreateDeploymentForNode(s, apigen.Context{}, defaultSpaceID, "instances", node.ID, envRefSpec(nil, nil))
-	inst := createScheduledInstanceForTest(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	inst := createInstanceForTest(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	initial, updates, unsubscribe := s.MustFetchScheduledSnapshotAndSubscribe(nil)
 	defer unsubscribe()
 	if len(initial) != 1 || initial[0].Instance.ID != inst.ID {
 		t.Fatalf("initial snapshot = %+v", initial)
 	}
-	setScheduledInstanceState(s, inst.ID, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED)
+	setInstanceState(s, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	select {
 	case got, ok := <-updates:
-		if !ok || len(got) != 1 || got[0].Instance.ID != inst.ID || got[0].Instance.State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
+		if !ok || len(got) != 1 || got[0].Instance.ID != inst.ID || got[0].Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 			t.Fatalf("post-commit update = %+v (open=%v)", got, ok)
 		}
 	case <-time.After(3 * time.Second):
@@ -93,7 +93,7 @@ func TestScheduledSubscriberDeliversAnInstancePrunedByItsFinalizingCommit(t *tes
 	ctx := context.Background()
 	node := testNode(s, "primary")
 	dep := mustCreateDeploymentForNode(s, apigen.Context{}, defaultSpaceID, "rollover", node.ID, envRefSpec(nil, nil))
-	old := createScheduledInstanceForTest(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+	old := createInstanceForTest(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeRunnerStatus(t, s, old.ID, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
 	next := updateDeploymentSpec(s, apigen.Context{}, dep.Deployment.ID, nonEmptySpec())
 	if next.Meta.Version == dep.Meta.Version {
@@ -103,7 +103,7 @@ func TestScheduledSubscriberDeliversAnInstancePrunedByItsFinalizingCommit(t *tes
 	defer unsubscribe()
 	var created uint64
 	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
-		current, err := q.GetScheduledInstance(ctx, old.ID)
+		current, err := q.GetInstance(ctx, old.ID)
 		if err != nil {
 			return err
 		}
@@ -111,17 +111,17 @@ func TestScheduledSubscriberDeliversAnInstancePrunedByItsFinalizingCommit(t *tes
 		if err != nil {
 			return err
 		}
-		created, err = q.NextScheduledInstanceID(ctx)
+		created, err = q.NextInstanceID(ctx)
 		if err != nil {
 			return err
 		}
-		inst := &apigen.ScheduledInstance{ID: created, Deployment: apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Meta.Version}, NodeID: node.ID, SpaceID: cfg.Deployment.SpaceID}
+		inst := &apigen.Instance{ID: created, Deployment: apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Meta.Version}, NodeID: node.ID}
 		return q.Apply(ctx, u,
-			pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, pq.ScheduledInstanceTransition(u.Seq, current, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED, time.Now())),
-			pq.ScheduledInstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, pq.NewScheduledInstanceEvent(u.Seq, inst, apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING, time.Now())),
+			pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, pq.InstanceTransition(u.Seq, current, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED, time.Now())),
+			pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, pq.NewInstanceEvent(u.Seq, inst, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, time.Now())),
 		)
 	}))
-	if _, err := s.q.GetScheduledInstance(ctx, old.ID); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := s.q.GetInstance(ctx, old.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("finalized instance row survived its replacement: %v", err)
 	}
 	if _, err := s.q.GetDeploymentVersion(ctx, dep.Deployment.ID, dep.Meta.Version); !errors.Is(err, sql.ErrNoRows) {
@@ -132,12 +132,12 @@ func TestScheduledSubscriberDeliversAnInstancePrunedByItsFinalizingCommit(t *tes
 		if !ok || len(got) != 2 {
 			t.Fatalf("post-commit update = %+v (open=%v), want the finalized and the new instance", got, ok)
 		}
-		byID := map[uint64]apigen.ScheduledInstanceState{}
+		byID := map[uint64]apigen.InstanceState{}
 		for _, st := range got {
 			byID[st.Instance.ID] = st
 		}
 		gone, ok := byID[old.ID]
-		if !ok || gone.Instance.State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
+		if !ok || gone.Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 			t.Fatalf("pruned instance %d not delivered as finalized: %+v", old.ID, got)
 		}
 		if gone.Config.Deployment.ID != dep.Deployment.ID || gone.Config.Meta.Version != dep.Meta.Version || gone.Config.Deployment.Name != "rollover" {
@@ -147,7 +147,7 @@ func TestScheduledSubscriberDeliversAnInstancePrunedByItsFinalizingCommit(t *tes
 			t.Fatalf("pruned instance status = %+v, want the STOPPED it ended on", gone.Status)
 		}
 		fresh, ok := byID[created]
-		if !ok || fresh.Instance.State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING || fresh.Config.Meta.Version != next.Meta.Version {
+		if !ok || fresh.Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING || fresh.Config.Meta.Version != next.Meta.Version {
 			t.Fatalf("new instance %d = %+v", created, fresh)
 		}
 	case <-time.After(3 * time.Second):

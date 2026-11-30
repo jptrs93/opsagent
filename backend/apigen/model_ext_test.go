@@ -5,9 +5,9 @@ import (
 	"time"
 )
 
-func TestScheduledInstanceStatusBumpUpdatedAtUsesWallClock(t *testing.T) {
+func TestInstanceStatusBumpUpdatedAtUsesWallClock(t *testing.T) {
 	previous := time.Now().Add(time.Hour)
-	status := ScheduledInstanceStatus{UpdatedAt: Some(previous)}
+	status := InstanceStatus{UpdatedAt: Some(previous)}
 
 	status.BumpUpdatedAt()
 
@@ -48,5 +48,62 @@ func TestPreparerStatusRollup(t *testing.T) {
 				t.Fatalf("Rollup() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestACloneMutationReadsAsACreateWithASource(t *testing.T) {
+	const typ = CoreEntityType_CORE_ENTITY_PLAIN_VALUE
+	entity := CoreEntity{Value: CoreEntityValueOneof{PlainValue: &PlainValue{ID: 9, SpaceID: 2, Fs: PlainValueFs{Key: "level"}, Value: "one"}}}
+	clone := CloneMutationOf(typ, 9, 4, entity)
+	if clone.Kind() != AuthzVerb_AUTHZ_VERB_CREATE || clone.Type() != typ || clone.EntityID() != 9 {
+		t.Fatalf("clone envelope: kind %v type %v id %d", clone.Kind(), clone.Type(), clone.EntityID())
+	}
+	if id, ok := clone.SourceID(); !ok || id != 4 {
+		t.Fatalf("clone source = %d, %v", id, ok)
+	}
+	if e := clone.Entity(); e == nil || e.Value.PlainValue == nil || e.Value.PlainValue.Value != "one" {
+		t.Fatalf("clone payload = %+v", e)
+	}
+	if clone.Meta() != nil {
+		t.Fatal("a clone carries meta before the reducer stamped it")
+	}
+	clone.SetMeta(EntityMeta{CreatedTime: 5, ValueVersion: 1})
+	if meta := clone.Meta(); meta == nil || meta.CreatedTime != 5 || meta.ValueVersion != 1 {
+		t.Fatalf("clone meta = %+v", meta)
+	}
+	decoded, err := DecodeCoreMutation(clone.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := decoded.SourceID(); decoded.Value.Clone == nil || !ok || id != 4 || decoded.Kind() != AuthzVerb_AUTHZ_VERB_CREATE || decoded.Meta() == nil {
+		t.Fatalf("decoded clone = %+v", decoded)
+	}
+	if err := decoded.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&CoreMutation{Value: CoreMutationValueOneof{Clone: &CloneMutation{EntityType: typ, EntityID: 9, Entity: entity}}}).Validate(); err == nil {
+		t.Fatal("a clone that names no source is valid")
+	}
+	for name, m := range map[string]CoreMutation{
+		"create": CreateMutationOf(typ, 9, entity),
+		"update": UpdateMutationOf(typ, 9, entity),
+		"delete": DeleteMutationOf(typ, 9),
+		"empty":  {},
+	} {
+		if id, ok := m.SourceID(); ok || id != 0 {
+			t.Fatalf("%s names source %d", name, id)
+		}
+	}
+	var none *CoreMutation
+	if _, ok := none.SourceID(); ok {
+		t.Fatal("a nil mutation names a source")
+	}
+	empty := &CoreMutation{}
+	if empty.Kind() != AuthzVerb_AUTHZ_VERB_UNSPECIFIED || empty.Entity() != nil || empty.Meta() != nil {
+		t.Fatalf("a mutation with no alternative reads as kind %v", empty.Kind())
+	}
+	updated, deleted := UpdateMutationOf(typ, 9, entity), DeleteMutationOf(typ, 9)
+	if updated.Kind() != AuthzVerb_AUTHZ_VERB_UPDATE || deleted.Kind() != AuthzVerb_AUTHZ_VERB_DELETE {
+		t.Fatal("update and delete lost their kind")
 	}
 }

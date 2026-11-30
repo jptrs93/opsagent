@@ -74,9 +74,9 @@ type NixStoreReset@20 root {
 }
 
 type StringSetting {
-    value@1: string@1 | ConfigRef@2
+    value@1: string@1 | PlainValueRef@2
 }
 
 type BoolSetting {
-    value@1: bool@1 | ConfigRef@2
+    value@1: bool@1 | PlainValueRef@2
 }

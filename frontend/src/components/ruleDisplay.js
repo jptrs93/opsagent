@@ -346,5 +346,3 @@ export const ruleDisplay = (rule, {spaceNames, argNames, titles = true} = {}) =>
         chipWord("by"),
         effect.deny ? delegatedOnlyChip(effect.delegatedOnly, titles) : delegationChip(effect.delegationAllowed, titles));
 };
-
-export const globalRuleDisplay = ruleDisplay;

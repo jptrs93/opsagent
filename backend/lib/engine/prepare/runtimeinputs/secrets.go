@@ -14,8 +14,8 @@ type SecretProvider interface {
 	FetchSecrets(ctx context.Context, refs []apigen.ValueRef) (map[apigen.ValueRef]string, error)
 }
 
-type ConfigProvider interface {
-	FetchConfigs(ctx context.Context, refs []apigen.ValueRef) (map[apigen.ValueRef]string, error)
+type PlainValueProvider interface {
+	FetchPlainValues(ctx context.Context, refs []apigen.ValueRef) (map[apigen.ValueRef]string, error)
 }
 
 // Persistence durably stores fetched values so a node can resolve them again
@@ -23,32 +23,32 @@ type ConfigProvider interface {
 // Persistence the values live in process memory only, which is what the primary
 // wants — it already holds the authoritative copy.
 type Persistence interface {
-	LoadRuntimeInputs() (secrets, configs map[apigen.ValueRef]string, err error)
-	StoreRuntimeInputs(secrets, configs map[apigen.ValueRef]string) error
-	RetainRuntimeInputs(secrets, configs map[apigen.ValueRef]struct{}) (int, error)
+	LoadRuntimeInputs() (secrets, plainValues map[apigen.ValueRef]string, err error)
+	StoreRuntimeInputs(secrets, plainValues map[apigen.ValueRef]string) error
+	RetainRuntimeInputs(secrets, plainValues map[apigen.ValueRef]struct{}) (int, error)
 }
 
 type RuntimeInputs struct {
-	assets      AssetProvider
-	secrets     SecretProvider
-	configs     ConfigProvider
-	issuedTLS   IssuedTLSProvider
-	persistence Persistence
+	assets             AssetProvider
+	secrets            SecretProvider
+	plainValueProvider PlainValueProvider
+	issuedTLS          IssuedTLSProvider
+	persistence        Persistence
 
 	mu              sync.RWMutex
 	secretValues    map[apigen.ValueRef]string
-	configValues    map[apigen.ValueRef]string
+	plainValues     map[apigen.ValueRef]string
 	issuedTLSValues map[uint64]*IssuedTLSValue
 }
 
-func New(assets AssetProvider, secrets SecretProvider, configs ConfigProvider) *RuntimeInputs {
+func New(assets AssetProvider, secrets SecretProvider, plainValueProvider PlainValueProvider) *RuntimeInputs {
 	return &RuntimeInputs{
-		assets:          assets,
-		secrets:         secrets,
-		configs:         configs,
-		secretValues:    make(map[apigen.ValueRef]string),
-		configValues:    make(map[apigen.ValueRef]string),
-		issuedTLSValues: make(map[uint64]*IssuedTLSValue),
+		assets:             assets,
+		secrets:            secrets,
+		plainValueProvider: plainValueProvider,
+		secretValues:       make(map[apigen.ValueRef]string),
+		plainValues:        make(map[apigen.ValueRef]string),
+		issuedTLSValues:    make(map[uint64]*IssuedTLSValue),
 	}
 }
 
@@ -57,13 +57,13 @@ func New(assets AssetProvider, secrets SecretProvider, configs ConfigProvider) *
 //
 // On error the returned RuntimeInputs is still usable — it just starts empty and
 // refetches — so a caller that only logs the error stays correct.
-func NewPersistent(assets AssetProvider, secrets SecretProvider, configs ConfigProvider, p Persistence) (*RuntimeInputs, error) {
-	r := New(assets, secrets, configs)
+func NewPersistent(assets AssetProvider, secrets SecretProvider, plainValueProvider PlainValueProvider, p Persistence) (*RuntimeInputs, error) {
+	r := New(assets, secrets, plainValueProvider)
 	if p == nil {
 		return r, nil
 	}
 	r.persistence = p
-	secretValues, configValues, err := p.LoadRuntimeInputs()
+	secretValues, plainValues, err := p.LoadRuntimeInputs()
 	if err != nil {
 		return r, fmt.Errorf("loading persisted runtime inputs: %w", err)
 	}
@@ -71,8 +71,8 @@ func NewPersistent(assets AssetProvider, secrets SecretProvider, configs ConfigP
 	for ref, value := range secretValues {
 		r.secretValues[ref] = value
 	}
-	for ref, value := range configValues {
-		r.configValues[ref] = value
+	for ref, value := range plainValues {
+		r.plainValues[ref] = value
 	}
 	r.mu.Unlock()
 	if tp, ok := p.(IssuedTLSPersistence); ok {
@@ -91,23 +91,23 @@ func NewPersistent(assets AssetProvider, secrets SecretProvider, configs ConfigP
 
 // Retain drops every value, in memory and in persistence, whose ref is absent
 // from the keep sets. It returns the number of persisted rows removed.
-func (r *RuntimeInputs) Retain(secrets, configs map[apigen.ValueRef]struct{}) (int, error) {
+func (r *RuntimeInputs) Retain(secrets, plainValues map[apigen.ValueRef]struct{}) (int, error) {
 	r.mu.Lock()
 	for ref := range r.secretValues {
 		if _, ok := secrets[ref]; !ok {
 			delete(r.secretValues, ref)
 		}
 	}
-	for ref := range r.configValues {
-		if _, ok := configs[ref]; !ok {
-			delete(r.configValues, ref)
+	for ref := range r.plainValues {
+		if _, ok := plainValues[ref]; !ok {
+			delete(r.plainValues, ref)
 		}
 	}
 	r.mu.Unlock()
 	if r.persistence == nil {
 		return 0, nil
 	}
-	return r.persistence.RetainRuntimeInputs(secrets, configs)
+	return r.persistence.RetainRuntimeInputs(secrets, plainValues)
 }
 
 func (r *RuntimeInputs) missingRefs(refs []apigen.ValueRef, have map[apigen.ValueRef]string) []apigen.ValueRef {
@@ -127,11 +127,11 @@ func (r *RuntimeInputs) missingRefs(refs []apigen.ValueRef, have map[apigen.Valu
 // The values are already in memory and the deployment can run on them, so a
 // local write failure must not fail preparation — it only costs a refetch on the
 // next restart, which is exactly the behaviour of a node with no persistence.
-func (r *RuntimeInputs) persist(ctx context.Context, secrets, configs map[apigen.ValueRef]string) {
+func (r *RuntimeInputs) persist(ctx context.Context, secrets, plainValues map[apigen.ValueRef]string) {
 	if r.persistence == nil {
 		return
 	}
-	if err := r.persistence.StoreRuntimeInputs(secrets, configs); err != nil {
+	if err := r.persistence.StoreRuntimeInputs(secrets, plainValues); err != nil {
 		slog.WarnContext(ctx, "runtimeinputs: persisting values locally failed; they will be refetched after a restart", "err", err)
 	}
 }
@@ -141,7 +141,7 @@ func (r *RuntimeInputs) persist(ctx context.Context, secrets, configs map[apigen
 //
 // Skipping refs already held is safe because secret values are immutable: a
 // (secret id, value version) pair always denotes the same value, and rotation
-// mints a new value version that arrives here as a new deployment spec version. Combined with Persistence this is what
+// mints a new value version that arrives here as a new deployment version. Combined with Persistence this is what
 // lets a restarted secondary start its workloads without reaching the primary at
 // all.
 func (r *RuntimeInputs) EnsureSecretsReady(ctx context.Context, cfg *apigen.DeploymentRecord) error {
@@ -185,36 +185,36 @@ func (r *RuntimeInputs) EnsureReady(ctx context.Context, cfg *apigen.DeploymentR
 	if err := r.EnsureSecretsReady(ctx, cfg); err != nil {
 		return err
 	}
-	if err := r.EnsureConfigsReady(ctx, cfg); err != nil {
+	if err := r.EnsurePlainValuesReady(ctx, cfg); err != nil {
 		return err
 	}
 	return r.EnsureIssuedTLSReady(ctx, cfg)
 }
 
-// EnsureConfigsReady is EnsureSecretsReady for plain config values, which share
+// EnsurePlainValuesReady is EnsureSecretsReady for plain values, which share
 // the same immutable-versioned row model.
-func (r *RuntimeInputs) EnsureConfigsReady(ctx context.Context, cfg *apigen.DeploymentRecord) error {
-	refs := ConfigRefs(cfg)
+func (r *RuntimeInputs) EnsurePlainValuesReady(ctx context.Context, cfg *apigen.DeploymentRecord) error {
+	refs := PlainValueRefs(cfg)
 	if len(refs) == 0 {
 		return nil
 	}
-	missing := r.missingRefs(refs, r.configValues)
+	missing := r.missingRefs(refs, r.plainValues)
 	if len(missing) == 0 {
 		return nil
 	}
-	values, err := r.configs.FetchConfigs(ctx, missing)
+	values, err := r.plainValueProvider.FetchPlainValues(ctx, missing)
 	if err != nil {
-		return fmt.Errorf("fetching configs: %w", err)
+		return fmt.Errorf("fetching plain values: %w", err)
 	}
 	for _, ref := range missing {
 		if _, ok := values[ref]; !ok {
-			return fmt.Errorf("config provider did not return config %s", ref)
+			return fmt.Errorf("plain value provider did not return plain value %s", ref)
 		}
 	}
 	fetched := make(map[apigen.ValueRef]string, len(missing))
 	r.mu.Lock()
 	for _, ref := range missing {
-		r.configValues[ref] = values[ref]
+		r.plainValues[ref] = values[ref]
 		fetched[ref] = values[ref]
 	}
 	r.mu.Unlock()
@@ -229,10 +229,10 @@ func (r *RuntimeInputs) ResolveSecret(ref apigen.ValueRef) (string, bool) {
 	return value, ok
 }
 
-func (r *RuntimeInputs) ResolveConfig(ref apigen.ValueRef) (string, bool) {
+func (r *RuntimeInputs) ResolvePlainValue(ref apigen.ValueRef) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	value, ok := r.configValues[ref]
+	value, ok := r.plainValues[ref]
 	return value, ok
 }
 
@@ -261,7 +261,7 @@ func SecretRefs(cfg *apigen.DeploymentRecord) []apigen.ValueRef {
 	return sortedRefs(seen)
 }
 
-func ConfigRefs(cfg *apigen.DeploymentRecord) []apigen.ValueRef {
+func PlainValueRefs(cfg *apigen.DeploymentRecord) []apigen.ValueRef {
 	if cfg == nil {
 		return nil
 	}
@@ -271,10 +271,10 @@ func ConfigRefs(cfg *apigen.DeploymentRecord) []apigen.ValueRef {
 	}
 	seen := map[apigen.ValueRef]bool{}
 	for _, item := range container.Runtime.EnvVars {
-		if item.Value.Config == nil || !item.Value.Config.Config.Valid() {
+		if item.Value.PlainValue == nil || !item.Value.PlainValue.PlainValue.Valid() {
 			continue
 		}
-		seen[item.Value.Config.Config.Ref()] = true
+		seen[item.Value.PlainValue.PlainValue.Ref()] = true
 	}
 	return sortedRefs(seen)
 }

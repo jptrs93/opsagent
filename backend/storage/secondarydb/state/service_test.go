@@ -6,10 +6,11 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/storage/secondarydb/sq"
 )
 
 // TestSecondaryFreshBootAndRoundTrip initialises a secondary store from scratch,
-// writes a scheduled instance assignment + status, reopens it, and verifies
+// writes an instance assignment + status, reopens it, and verifies
 // everything reads back.
 func TestSecondaryFreshBootAndRoundTrip(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "secondary.db")
@@ -17,30 +18,28 @@ func TestSecondaryFreshBootAndRoundTrip(t *testing.T) {
 
 	cfg := apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: 7, Scheduling: apigen.DedicatedScheduling(true, 23), SpaceID: 1, Name: "api", Spec: *testSpecWithVersion("v3")},
-		Meta:       apigen.EntityMeta{Version: 3, SpecVersion: 3, UpdatedTime: 1000},
+		Meta:       apigen.EntityMeta{Version: 3, UpdatedTime: 1000},
 	}
 	const instanceID uint64 = 11
-	store.MustApplyAssignments([]apigen.ScheduledInstanceState{{
-		Instance: apigen.ScheduledInstance{
+	store.MustApplyAssignments([]apigen.InstanceState{{
+		Instance: apigen.Instance{
 			ID:         instanceID,
 			NodeID:     23,
 			Deployment: apigen.DeploymentRef{DeploymentID: 7, Version: 3},
-			State:      apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+			State:      apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 		},
 		Config: cfg,
 	}}, nil, nil, nil)
-	store.MustWriteScheduledInstanceStatus(instanceID, func(s *apigen.ScheduledInstanceStatus) bool {
+	store.MustWriteInstanceStatus(instanceID, func(s *apigen.InstanceStatus) bool {
 		s.BumpUpdatedAt()
 		s.Preparer = apigen.Some(apigen.PreparerStatus{
-			DeploymentSpecVersion: 3,
-			Artifact:              "art",
-			Inputs:                apigen.InputsStatus_INPUTS_STATUS_READY,
-			Image:                 apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY),
+			Artifact: "art",
+			Inputs:   apigen.InputsStatus_INPUTS_STATUS_READY,
+			Image:    apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY),
 		})
 		s.Runner = apigen.Some(apigen.RunnerStatus{
-			DeploymentSpecVersion: 3,
-			Status:                apigen.RunningStatus_RUNNING_STATUS_RUNNING,
-			NetworkDiagnostics:    []string{"listener is IPv4-only"},
+			Status:             apigen.RunningStatus_RUNNING_STATUS_RUNNING,
+			NetworkDiagnostics: []string{"listener is IPv4-only"},
 		})
 		return true
 	})
@@ -50,10 +49,10 @@ func TestSecondaryFreshBootAndRoundTrip(t *testing.T) {
 	got, _, unsub := store2.MustFetchScheduledSnapshotAndSubscribe(nil)
 	defer unsub()
 	if len(got) != 1 {
-		t.Fatalf("expected 1 scheduled instance, got %d", len(got))
+		t.Fatalf("expected 1 instance, got %d", len(got))
 	}
 	rc := got[0].Config
-	if rc.Deployment.PlacementNodeID() != 23 || rc.Meta.SpecVersion != 3 || rc.Deployment.SpaceID != 1 || rc.Deployment.Name != "api" {
+	if rc.Deployment.PlacementNodeID() != 23 || rc.Meta.Version != 3 || rc.Deployment.SpaceID != 1 || rc.Deployment.Name != "api" {
 		t.Fatalf("config not round-tripped: %+v", rc)
 	}
 	if !got[0].Status.Present {
@@ -76,8 +75,8 @@ func TestSecondaryFreshBootAndRoundTrip(t *testing.T) {
 }
 
 // TestSecondaryOlderAssignmentDoesNotStompPinnedConfig ensures a TERMINATE
-// assignment for an older spec version cannot replace the pinned config of a
-// newer scheduled instance for the same deployment.
+// assignment for an older version cannot replace the pinned config of a
+// newer instance for the same deployment.
 func TestSecondaryOlderAssignmentDoesNotStompPinnedConfig(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "secondary.db")
 	store := Open(dbPath)
@@ -86,33 +85,33 @@ func TestSecondaryOlderAssignmentDoesNotStompPinnedConfig(t *testing.T) {
 	v1Spec.Networking.Mode = apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL
 	v1 := apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: 12, Scheduling: apigen.DedicatedScheduling(false, 3), SpaceID: 1, Name: "tls-ingress-one", Spec: v1Spec},
-		Meta:       apigen.EntityMeta{Version: 1, SpecVersion: 1},
+		Meta:       apigen.EntityMeta{Version: 1},
 	}
 	v2 := v1
-	v2.Meta.Version, v2.Meta.SpecVersion = 2, 2
+	v2.Meta.Version = 2
 	v2.Deployment.Spec.Networking.Ingress = []apigen.Ingress{{
 		Hostname: "one.ingress.opendeploy.test",
 		Config:   apigen.IngressConfig{Value: apigen.IngressConfigValueOneof{TlsPassthrough: &apigen.TlsPassthroughConfig{ContainerPort: 8443}}},
 	}}
 
-	store.MustApplyAssignments([]apigen.ScheduledInstanceState{{
-		Instance: apigen.ScheduledInstance{
+	store.MustApplyAssignments([]apigen.InstanceState{{
+		Instance: apigen.Instance{
 			ID: 14, Deployment: apigen.DeploymentRef{DeploymentID: 12, Version: 1}, NodeID: 3,
-			State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+			State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 		},
 		Config: v1,
 	}}, nil, nil, nil)
-	store.MustApplyAssignments([]apigen.ScheduledInstanceState{{
-		Instance: apigen.ScheduledInstance{
+	store.MustApplyAssignments([]apigen.InstanceState{{
+		Instance: apigen.Instance{
 			ID: 17, Deployment: apigen.DeploymentRef{DeploymentID: 12, Version: 2}, NodeID: 3,
-			State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+			State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 		},
 		Config: v2,
 	}}, nil, nil, nil)
-	store.MustApplyAssignments([]apigen.ScheduledInstanceState{{
-		Instance: apigen.ScheduledInstance{
+	store.MustApplyAssignments([]apigen.InstanceState{{
+		Instance: apigen.Instance{
 			ID: 14, Deployment: apigen.DeploymentRef{DeploymentID: 12, Version: 1}, NodeID: 3,
-			State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_TERMINATE,
+			State: apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE,
 		},
 		Config: v1,
 	}}, nil, nil, nil)
@@ -126,23 +125,23 @@ func TestSecondaryOlderAssignmentDoesNotStompPinnedConfig(t *testing.T) {
 	assertPinnedAssignmentConfigs(t, store.FetchScheduledSnapshot(nil))
 }
 
-func assertPinnedAssignmentConfigs(t *testing.T, snapshot []apigen.ScheduledInstanceState) {
+func assertPinnedAssignmentConfigs(t *testing.T, snapshot []apigen.InstanceState) {
 	t.Helper()
-	byID := map[uint64]apigen.ScheduledInstanceState{}
+	byID := map[uint64]apigen.InstanceState{}
 	for _, item := range snapshot {
 		byID[item.Instance.ID] = item
 	}
 	newer := byID[17]
-	if newer.Config.Meta.SpecVersion != 2 {
-		t.Fatalf("newer instance spec version = %d, want 2", newer.Config.Meta.SpecVersion)
+	if newer.Config.Meta.Version != 2 {
+		t.Fatalf("newer instance version = %d, want 2", newer.Config.Meta.Version)
 	}
 	if got := len(newer.Config.Deployment.Spec.Networking.Ingress); got != 1 {
 		t.Fatalf("newer instance ingress count = %d, want 1 (older TERMINATE stomped pinned config)", got)
 	}
 	older := byID[14]
-	if older.Config.Meta.SpecVersion != 1 || len(older.Config.Deployment.Spec.Networking.Ingress) != 0 {
+	if older.Config.Meta.Version != 1 || len(older.Config.Deployment.Spec.Networking.Ingress) != 0 {
 		t.Fatalf("older terminate instance config = ver %d ingress %d, want v1 with no ingress",
-			older.Config.Meta.SpecVersion, len(older.Config.Deployment.Spec.Networking.Ingress))
+			older.Config.Meta.Version, len(older.Config.Deployment.Spec.Networking.Ingress))
 	}
 }
 
@@ -155,14 +154,14 @@ func TestSecondaryFinalizeAbsentDropsInstanceDurably(t *testing.T) {
 	store := Open(dbPath)
 
 	write := func(id, deploymentID uint64) {
-		store.MustApplyAssignments([]apigen.ScheduledInstanceState{{
-			Instance: apigen.ScheduledInstance{
+		store.MustApplyAssignments([]apigen.InstanceState{{
+			Instance: apigen.Instance{
 				ID: id, Deployment: apigen.DeploymentRef{DeploymentID: deploymentID, Version: 1}, NodeID: 5,
-				State: apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING,
+				State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
 			},
 			Config: apigen.DeploymentRecord{
 				Deployment: apigen.Deployment{ID: deploymentID, Name: "app", Scheduling: apigen.DedicatedScheduling(false, 5), Spec: *nonEmptySpec()},
-				Meta:       apigen.EntityMeta{Version: 1, SpecVersion: 1},
+				Meta:       apigen.EntityMeta{Version: 1},
 			},
 		}}, nil, nil, nil)
 	}
@@ -173,7 +172,7 @@ func TestSecondaryFinalizeAbsentDropsInstanceDurably(t *testing.T) {
 	defer unsub()
 
 	// The primary knows about 41 only.
-	pruned := store.MustFinalizeScheduledInstancesAbsent(map[uint64]struct{}{41: {}})
+	pruned := store.MustFinalizeInstancesAbsent(map[uint64]struct{}{41: {}})
 	if len(pruned) != 1 || pruned[0] != 42 {
 		t.Fatalf("pruned = %v, want [42]", pruned)
 	}
@@ -185,7 +184,7 @@ func TestSecondaryFinalizeAbsentDropsInstanceDurably(t *testing.T) {
 		if len(batch) != 1 || batch[0].Instance.ID != 42 {
 			t.Fatalf("notified batch = %+v, want instance 42", batch)
 		}
-		if batch[0].Instance.State != apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_FINALIZED {
+		if batch[0].Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 			t.Fatalf("notified state = %v, want FINALIZED", batch[0].Instance.State)
 		}
 	case <-time.After(2 * time.Second):
@@ -225,4 +224,47 @@ func testSpecWithVersion(version string) *apigen.DeploymentSpec {
 		panic(err)
 	}
 	return spec
+}
+
+func TestSecondaryLoadsACachedInstanceThatStillCarriesItsSpace(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "secondary.db")
+	store := Open(dbPath)
+	held := apigen.InstanceState{
+		Instance: apigen.Instance{ID: 11, NodeID: 23, Deployment: apigen.DeploymentRef{DeploymentID: 7, Version: 3}, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING},
+		Config: apigen.DeploymentRecord{
+			Deployment: apigen.Deployment{ID: 7, Scheduling: apigen.DedicatedScheduling(true, 23), SpaceID: 4, Name: "api", Spec: *testSpecWithVersion("v3")},
+			Meta:       apigen.EntityMeta{Version: 3},
+		},
+	}
+	const removedSpaceField = 5
+	legacyInstance := apigen.AppendUint64Field(held.Instance.Encode(), 4, removedSpaceField)
+	blob := apigen.AppendBytes(apigen.AppendTag(nil, 1, apigen.BytesType), legacyInstance)
+	blob = apigen.AppendBytes(apigen.AppendTag(blob, 2, apigen.BytesType), held.Config.Encode())
+	if err := store.q.UpsertLocalInstanceCache(t.Context(), sq.UpsertLocalInstanceCacheParams{InstanceID: 11, Blob: blob}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store = Open(dbPath)
+	defer store.Close()
+	got := store.FetchScheduledSnapshot(nil)
+	if len(got) != 1 {
+		t.Fatalf("instances loaded from the cache: %d", len(got))
+	}
+	inst := got[0].Instance
+	if inst.ID != 11 || inst.NodeID != 23 || inst.Deployment.DeploymentID != 7 || inst.Deployment.Version != 3 || inst.State != held.Instance.State {
+		t.Fatalf("the cached instance reads as %+v", inst)
+	}
+	if len(inst.UnknownFields()) == 0 {
+		t.Fatal("the cached blob did not carry the removed field")
+	}
+	if got[0].Config.Deployment.SpaceID != 4 {
+		t.Fatalf("the space of the pinned version: %d", got[0].Config.Deployment.SpaceID)
+	}
+	store.MustApplyAssignments([]apigen.InstanceState{held}, nil, nil, nil)
+	if again := store.FetchScheduledSnapshot(nil); len(again) != 1 || len(again[0].Instance.UnknownFields()) != 0 {
+		t.Fatalf("the instance after the primary sent it again: %+v", again)
+	}
 }

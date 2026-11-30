@@ -15,9 +15,9 @@ var (
 	ErrNotFound             = errors.New("value not found")
 	ErrAlreadyExists        = errors.New("value key already exists")
 	ErrNameInvalid          = errors.New("value key is not a valid file name")
-	ErrDirectoryNotFound    = errors.New("value directory not found")
-	ErrDirectoryNotEmpty    = errors.New("value directory is not empty")
-	ErrDirectoryCycle       = errors.New("value directory cannot be moved inside itself")
+	ErrDirectoryNotFound    = errors.New("vault directory not found")
+	ErrDirectoryNotEmpty    = errors.New("vault directory is not empty")
+	ErrDirectoryCycle       = errors.New("vault directory cannot be moved inside itself")
 	ErrSpaceMoveUnsupported = errors.New("moving between spaces is not supported")
 )
 
@@ -29,7 +29,7 @@ func ValidName(name string) bool {
 }
 
 // NameTaken reports whether key under a directory belongs to a secret,
-// config, or directory other than the entity given by self and selfID.
+// plain value, or directory other than the entity given by self and selfID.
 func NameTaken(ctx context.Context, q *pq.Queries, spaceID, directoryID uint64, key string, self apigen.CoreEntityType, selfID uint64) (bool, error) {
 	return q.ValueKeyTaken(ctx, spaceID, directoryID, key, self, selfID)
 }
@@ -68,8 +68,8 @@ func DirectoryID(ref apigen.Maybe[uint64]) uint64 {
 	return ref.Value
 }
 
-func GetDirectory(ctx context.Context, q *pq.Queries, id uint64) (*apigen.ValueDirectory, error) {
-	d, err := q.GetValueDirectoryByID(ctx, id)
+func GetDirectory(ctx context.Context, q *pq.Queries, id uint64) (*apigen.VaultDirectory, error) {
+	d, err := q.GetVaultDirectoryByID(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrDirectoryNotFound
 	}

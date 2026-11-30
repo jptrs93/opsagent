@@ -10,7 +10,9 @@ option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
 message PrepareOutputRequest {
   uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  uint32 spec_version = 2;  // spec version whose prepare log to stream (0 = latest)
+  uint32 version = 3;  // deployment version whose prepare log to stream (0 = latest)
+  reserved 2;
+  reserved "spec_version";
 }
 
 message PrepareOutputChunk {

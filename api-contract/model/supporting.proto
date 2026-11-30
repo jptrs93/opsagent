@@ -9,7 +9,7 @@ import "google/protobuf/timestamp.proto";
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
 // Helper types shared by the entity models: addresses, prefixes, and the
-// typed references to one version of a secret, config, or asset.
+// typed references to one version of a secret, plain value, or asset.
 
 message IPv4Address {
   bytes octets = 1 [(buf.validate.field).bytes.len = 4];
@@ -46,14 +46,14 @@ message IpPrefix {
 }
 
 // SecretRef pins one immutable value of a secret: the entity id and the value
-// version of the write that set it. ConfigRef and AssetRef do the same.
+// version of the write that set it. PlainValueRef and AssetRef do the same.
 message SecretRef {
   uint64 secret_id = 1 [(cp.js_type) = "number"];
   uint32 version = 2 [(buf.validate.field).uint32.gte = 1];
 }
 
-message ConfigRef {
-  uint64 config_id = 1 [(cp.js_type) = "number"];
+message PlainValueRef {
+  uint64 plain_value_id = 1 [(cp.js_type) = "number"];
   uint32 version = 2 [(buf.validate.field).uint32.gte = 1];
 }
 

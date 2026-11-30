@@ -130,8 +130,8 @@ func TestRotationIgnoresDeletedDeploymentReferences(t *testing.T) {
 	if got := statetest.DeploymentEnvRef(t, tombstone, "POSTGRES_PASSWORD", true); got != first.ref() {
 		t.Fatalf("tombstone secret ref = %v, want it left at %v", got, first.ref())
 	}
-	if tombstone.Meta.SpecVersion != original.Meta.SpecVersion || tombstone.Meta.Version != original.Meta.Version {
-		t.Fatalf("tombstone = v%d specV%d, want v%d specV%d", tombstone.Meta.Version, tombstone.Meta.SpecVersion, original.Meta.Version, original.Meta.SpecVersion)
+	if tombstone.Meta.Version != original.Meta.Version {
+		t.Fatalf("tombstone = v%d, want v%d", tombstone.Meta.Version, original.Meta.Version)
 	}
 }
 
@@ -177,7 +177,7 @@ func TestRotationChecksExpectedSeqsBeforeSealingAndPreservesRenames(t *testing.T
 		t.Fatalf("valid rotation: err=%v, sealed=%v, ids=%v", err, sealed, ids)
 	}
 	current := latestDeploymentEvent(t, store, second.Deployment.ID)
-	if current.Deployment.Name != "renamed" || current.Meta.Version != renamed.Meta.Version+1 || current.Meta.SpecVersion != second.Meta.SpecVersion+1 || statetest.DeploymentEnvRef(t, current, "TOKEN", true) != rotated.ref() {
+	if current.Deployment.Name != "renamed" || current.Meta.Version != renamed.Meta.Version+1 || statetest.DeploymentEnvRef(t, current, "TOKEN", true) != rotated.ref() {
 		t.Fatalf("rotation lost the latest deployment state: %+v", current)
 	}
 	statetest.AssertUpdateMatchesRows(t, store, <-sub)

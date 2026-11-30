@@ -60,10 +60,10 @@ func (s *Store) QueryResponse(ctx context.Context, req *apigen.MetricsQueryReque
 	}
 	res, err := s.Rollup(ctx, RollupRequest{
 		Query: Query{
-			From:                from,
-			To:                  to,
-			DeploymentID:        int32(req.DeploymentID),
-			ScheduledInstanceID: int32(req.ScheduledInstanceID),
+			From:         from,
+			To:           to,
+			DeploymentID: int32(req.DeploymentID),
+			InstanceID:   int32(req.InstanceID),
 		},
 		Step:              time.Duration(req.StepMs) * time.Millisecond,
 		Fields:            fields,
@@ -82,14 +82,14 @@ func (s *Store) QueryResponse(ctx context.Context, req *apigen.MetricsQueryReque
 	}
 	for _, ser := range res.Series {
 		out.Series = append(out.Series, apigen.MetricsSeries{
-			ScheduledInstanceID: uint64(ser.Key.ScheduledInstanceID),
-			Ordinal:             ser.Key.Ordinal,
-			DeploymentVersion:   uint32(ser.Key.DeploymentVersion),
-			Run:                 ser.Key.Run,
-			NodeID:              uint64(ser.NodeID),
-			Field:               ser.Field.Name,
-			Kind:                int32(ser.Field.Kind),
-			Values:              ser.Values,
+			InstanceID:        uint64(ser.Key.InstanceID),
+			Ordinal:           ser.Key.Ordinal,
+			DeploymentVersion: uint32(ser.Key.DeploymentVersion),
+			Run:               ser.Key.Run,
+			NodeID:            uint64(ser.NodeID),
+			Field:             ser.Field.Name,
+			Kind:              int32(ser.Field.Kind),
+			Values:            ser.Values,
 		})
 	}
 	return out, nil

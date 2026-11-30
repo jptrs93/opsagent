@@ -79,11 +79,11 @@ func TestWalkVolumeStopsWhenCancelled(t *testing.T) {
 	}
 }
 
-func TestVolumeDirDeployment(t *testing.T) {
+func TestVolumeDirID(t *testing.T) {
 	for name, want := range map[string]int32{"7": 7, "120": 120, "0": 0, "07": 0, "7.deleting": 0, "abc": 0, "-3": 0, "99999999999": 0} {
-		got, ok := volumeDirDeployment(name)
+		got, ok := volumeDirID(name)
 		if got != want || ok != (want != 0) {
-			t.Fatalf("volumeDirDeployment(%q) = %d, %v", name, got, ok)
+			t.Fatalf("volumeDirID(%q) = %d, %v", name, got, ok)
 		}
 	}
 }
@@ -116,16 +116,18 @@ type fakeVolumes struct {
 	walks []int32
 	usage map[int32]VolumeUsage
 	fail  map[int32]error
+	held  map[uint64]uint64
 }
 
 func newFakeVolumes(t *testing.T, ids ...int32) *fakeVolumes {
 	t.Helper()
 	f := &fakeVolumes{
-		volumes: newVolumes(t.TempDir()),
-		clock:   time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC),
-		usage:   map[int32]VolumeUsage{},
-		fail:    map[int32]error{},
+		clock: time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC),
+		usage: map[int32]VolumeUsage{},
+		fail:  map[int32]error{},
+		held:  map[uint64]uint64{},
 	}
+	f.volumes = newVolumes(t.TempDir(), func() map[uint64]uint64 { return f.held })
 	f.now = func() time.Time { return f.clock }
 	f.walk = func(_ context.Context, dir string) (VolumeUsage, error) {
 		id64, _ := strconv.ParseInt(filepath.Base(dir), 10, 32)
@@ -141,6 +143,7 @@ func newFakeVolumes(t *testing.T, ids ...int32) *fakeVolumes {
 
 func (f *fakeVolumes) addDir(t *testing.T, id int32) {
 	t.Helper()
+	f.held[uint64(id)] = uint64(id)
 	if err := os.MkdirAll(filepath.Join(f.root, strconv.Itoa(int(id))), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -219,9 +222,9 @@ func TestAReadingGoesOnOneRunOfTheDeploymentOnce(t *testing.T) {
 	f.usage[3] = VolumeUsage{Bytes: 300, Inodes: 3}
 	tick := func() []Sample {
 		samples := []Sample{
-			{Key: TargetKey{DeploymentID: 3, ScheduledInstanceID: 20, Run: 1}},
-			{Key: TargetKey{DeploymentID: 3, ScheduledInstanceID: 10, Run: 4}},
-			{Key: TargetKey{DeploymentID: 8, ScheduledInstanceID: 30, Run: 1}},
+			{Key: TargetKey{DeploymentID: 3, InstanceID: 20, Run: 1}},
+			{Key: TargetKey{DeploymentID: 3, InstanceID: 10, Run: 4}},
+			{Key: TargetKey{DeploymentID: 8, InstanceID: 30, Run: 1}},
 		}
 		f.attach(samples)
 		return samples
@@ -263,5 +266,38 @@ func TestAReadingWaitsForARunOfItsDeployment(t *testing.T) {
 	f.attach(started)
 	if started[0].Volume == nil || started[0].Volume.Bytes != 300 {
 		t.Fatalf("the reading was not written once a run of the deployment appeared: %+v", started[0].Volume)
+	}
+}
+
+func TestAReadingGoesToTheDeploymentThatHoldsTheVolume(t *testing.T) {
+	f := newFakeVolumes(t, 3, 5)
+	f.held = map[uint64]uint64{3: 9}
+	f.usage[3] = VolumeUsage{Bytes: 300, Inodes: 3}
+	f.usage[5] = VolumeUsage{Bytes: 500, Inodes: 5}
+	f.pass(context.Background())
+
+	got := f.latest()
+	if len(got) != 1 || got[0].DeploymentID != 9 || got[0].Usage.Bytes != 300 {
+		t.Fatalf("latest = %+v, want the reading of volume 3 under deployment 9 and none for volume 5, which no deployment holds", got)
+	}
+	samples := []Sample{{Key: TargetKey{DeploymentID: 3, Run: 1}}, {Key: TargetKey{DeploymentID: 9, Run: 1}}}
+	f.attach(samples)
+	if samples[0].Volume != nil || samples[1].Volume == nil || samples[1].Volume.Bytes != 300 {
+		t.Fatalf("the reading of volume 3 went to %+v, want deployment 9 alone", samples)
+	}
+	again := []Sample{{Key: TargetKey{DeploymentID: 9, Run: 1}}}
+	f.attach(again)
+	if again[0].Volume != nil {
+		t.Fatal("the reading was written twice for one holder")
+	}
+
+	f.held = map[uint64]uint64{3: 12}
+	if got := f.latest(); len(got) != 1 || got[0].DeploymentID != 12 {
+		t.Fatalf("latest after the volume passed to deployment 12 = %+v", got)
+	}
+	next := []Sample{{Key: TargetKey{DeploymentID: 9, Run: 1}}, {Key: TargetKey{DeploymentID: 12, Run: 1}}}
+	f.attach(next)
+	if next[0].Volume != nil || next[1].Volume == nil || next[1].Volume.Bytes != 300 {
+		t.Fatalf("after the volume passed to deployment 12 the reading went to %+v", next)
 	}
 }

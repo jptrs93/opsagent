@@ -53,11 +53,15 @@ func TestBuiltinHostAccessUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, old := range []GrantRow{
-		{UserID: 1, Blob: sourceBlob(templateSource(ClusterAdminTemplateID))},
-		{UserID: 2, Blob: sourceBlob(templateSource(SpaceAdminTemplateID, spaceBinding(1, 2)))},
+	seedUsers(t, store, 1, 2)
+	if err := ensureBuiltinGrants(store); err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range []*apigen.AuthzGrant{
+		{Users: ExactUsers(1), Grant: templateSource(ClusterAdminTemplateID)},
+		{Users: ExactUsers(2), Grant: templateSource(SpaceAdminTemplateID, spaceBinding(1, 2))},
 	} {
-		if _, err := insertGrant(store, old); err != nil {
+		if _, err := insertGrant(store, old, 0, 1000); err != nil {
 			t.Fatal(err)
 		}
 	}

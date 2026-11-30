@@ -1,7 +1,7 @@
 type Deployment@1 root {
     id@1: u64 [key]
     name@2: string [min_length = 1]
-    space_id@3: Space.id
+    space_id@3: Space.id [mutable = false]
     spec@4: type DeploymentSpec {
         workload@1: type ContainerSpec@1 {
             source@1: type NixImageBuild@1 {
@@ -17,8 +17,8 @@ type Deployment@1 root {
                     value@1: string
                 } | type SecretEnv@2 {
                     secret@1: SecretRef
-                } | type ConfigEnv@3 {
-                    config@1: ConfigRef
+                } | type PlainValueEnv@3 {
+                    plain_value@1: PlainValueRef
                 } | type AssetEnv@4 {
                     key@1: string
                     asset@2: AssetRef
@@ -137,6 +137,8 @@ type Deployment@1 root {
         }
         restart_generation@3: u32
     }
+    // absent: the volume is named by this deployment's id
+    volume_id@6: ?u64 [mutable = false]
     laws {
         placement_nodes_are_members where scheduling.placement is DedicatedNodesScheduling p {
             assert all n in p.nodes : n->status in [MemberNormal, MemberUnhealthy, MemberDraining, MemberMissing]

@@ -113,7 +113,7 @@ export const secretKeyIcon = (attrs) => svg(iconAttrs(attrs),
     path({d: "m14 8 2 2"}),
 );
 
-export const configSlidersIcon = (attrs) => svg(iconAttrs(attrs),
+export const plainValueSlidersIcon = (attrs) => svg(iconAttrs(attrs),
     path({d: "M5 6h14"}),
     path({d: "M5 12h14"}),
     path({d: "M5 18h14"}),

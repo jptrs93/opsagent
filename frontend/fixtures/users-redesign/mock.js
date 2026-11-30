@@ -1,18 +1,21 @@
 // In-memory backend for the users fixture. The datasets are written straight
 // into the real state stores (usersMapS, spacesS, authzTemplatesS,
-// authzGrantsS, authzGlobalRulesS), and installMockApi() replaces the seven
+// authzGrantsS), and installMockApi() replaces the seven
 // /v1/access/* methods on the generated capi object with functions that
 // mutate those stores, so the page and the real editor dialogs all run
 // unchanged against the same data.
-import {authzGlobalRulesS, authzGrantsS, authzTemplatesS, spacesS, usersMapS} from "/src/state/deployments.js";
+import {authzGrantsS, authzTemplatesS, spacesS, usersMapS} from "/src/state/deployments.js";
 import {
     allExcludingSelector,
+    allUsersExcludingSelector,
     allowEffect,
     argumentBinding,
     argumentSelector,
     denyEffect,
     entityRef,
     exactSelector,
+    exactUsersSelector,
+    grantRule,
     grantTemplateId,
     readSelector,
     ruleEffect,
@@ -32,7 +35,7 @@ const arg = (id) => () => argumentSelector(id);
 
 // Verb and entity ids mirror AuthzVerb / AuthzEntityKind in api-contract/model/authz.proto.
 const V = {create: 1, update: 2, delete: 3, view: 4, view_logs: 5, reveal: 6, use_host_mounts: 7, use_host_network: 8, use_privileged_ports: 9};
-const E = {space: 1, deployment: 2, secret: 3, config: 4, asset: 5, node: 6, cluster: 7, user: 8, access: 9};
+const E = {space: 1, deployment: 2, secret: 3, plainValue: 4, asset: 5, node: 6, cluster: 7, user: 8, access: 9};
 const SPACES_ARG_KIND = 2;
 const REFS_ARG_KIND = 4;
 
@@ -90,7 +93,7 @@ const customTemplates = () => [
         spec: {
             arguments: [{id: UI_ARG.spaces, name: "spaces", kind: SPACES_ARG_KIND}],
             rules: [
-                templateRule(list(V.view, V.create, V.update), arg(UI_ARG.spaces), list(E.deployment, E.config, E.asset), all(), true),
+                templateRule(list(V.view, V.create, V.update), arg(UI_ARG.spaces), list(E.deployment, E.plainValue, E.asset), all(), true),
                 templateRule(list(V.view), arg(UI_ARG.spaces), list(E.secret), all(), true),
             ],
         },
@@ -115,11 +118,15 @@ const customTemplates = () => [
 const spacesBinding = (argumentId, spaces) => argumentBinding(argumentId, "spaces", spaces);
 
 const templateGrant = (id, userId, templateId, args = [], author = 1, createdAt = day("2026-06-01T09:00:00Z")) =>
-    ({id, userId, author, createdAt, grant: templateGrantSource(templateId, args)});
+    ({id, seq: id, disabled: false, builtin: 0, users: exactUsersSelector([userId]), author, createdAt, grant: templateGrantSource(templateId, args)});
 const directGrant = (id, userId, r, author = 1, createdAt = day("2026-06-01T09:00:00Z")) =>
-    ({id, userId, author, createdAt, grant: ruleGrantSource(r)});
+    ({id, seq: id, disabled: false, builtin: 0, users: exactUsersSelector([userId]), author, createdAt, grant: ruleGrantSource(r)});
 
-const globalRule = (id, name, r, author = 1, createdAt = day("2026-03-02T09:00:00Z")) => ({id, name, author, createdAt, rule: r});
+const allUsersGrant = (id, name, r, author = 1, createdAt = day("2026-03-02T09:00:00Z"), extra = {}) =>
+    ({id, seq: id, name, disabled: false, builtin: 0, users: allUsersExcludingSelector(extra.except || []), author, createdAt, grant: ruleGrantSource(r), ...extra.fields});
+
+const userVisibilityGrant = (id, createdAt) => allUsersGrant(id, "default_user_visibility",
+    rule(list(V.view), list(0), list(E.user), all(), true), 0, createdAt, {fields: {builtin: 1}});
 
 // --- datasets -----------------------------------------------------------------
 
@@ -145,17 +152,15 @@ const typical = () => ({
         directGrant(6, 5, rule(list(V.view, V.update), list(2), list(E.deployment), list(entityRef("deployment", 12), entityRef("deployment", 14)), true), 4, day("2026-07-15T12:05:00Z")),
         templateGrant(7, 6, 5, [spacesBinding(UI_ARG.spaces, [3])], 4, day("2026-08-30T16:25:00Z")),
         templateGrant(8, 6, 6, [], 1, day("2026-08-30T16:26:00Z")),
-    ],
-    globalRules: [
-        globalRule(1, "default_user_visibility",
-            rule(list(V.view), list(0), list(E.user), all(), true),
-            0, day("2026-03-02T09:00:00Z")),
-        globalRule(2, "no_agent_deletes_in_prod",
-            deny(list(V.delete), list(2), list(E.deployment, E.secret, E.config), all(), true),
+        userVisibilityGrant(9, day("2026-03-02T09:00:00Z")),
+        allUsersGrant(10, "no_agent_deletes_in_prod",
+            deny(list(V.delete), list(2), list(E.deployment, E.secret, E.plainValue), all(), true),
             1, day("2026-06-20T14:00:00Z")),
-        globalRule(3, "no_host_network",
+        allUsersGrant(11, "no_host_network",
             deny(list(V.use_host_network), all(), list(E.deployment), all(), false),
-            1, day("2026-07-01T09:30:00Z")),
+            1, day("2026-07-01T09:30:00Z"), {except: [1]}),
+        {...templateGrant(12, 2, 5, [spacesBinding(UI_ARG.spaces, [4])], 1, day("2026-09-10T10:00:00Z")),
+            name: "dev_team", users: exactUsersSelector([2, 3])},
     ],
 });
 
@@ -190,7 +195,7 @@ const busy = () => {
                 arguments: [{id: UI_ARG.spaces, name: "spaces", kind: SPACES_ARG_KIND}, {id: UI_ARG.entityRefs, name: "entity_refs", kind: REFS_ARG_KIND}],
                 rules: [
                     templateRule(list(V.view, V.update), arg(UI_ARG.spaces), list(E.deployment), arg(UI_ARG.entityRefs), true),
-                    templateRule(list(V.view), arg(UI_ARG.spaces), list(E.config, E.asset, E.secret), all(), true),
+                    templateRule(list(V.view), arg(UI_ARG.spaces), list(E.plainValue, E.asset, E.secret), all(), true),
                 ],
             },
         },
@@ -203,13 +208,13 @@ const busy = () => {
             spec: {arguments: [], rules: [templateRule(list(V.use_host_mounts, V.use_host_network), list(2), list(E.deployment), all(), false)]},
         },
     );
-    base.globalRules.push(
-        globalRule(4, "freeze_customer_a",
+    grants.push(
+        allUsersGrant(grantId++, "freeze_customer_a",
             deny(list(V.update, V.delete, V.create), list(7), all(), all(), false),
             1, day("2026-09-01T09:00:00Z")),
-        globalRule(5, "everyone_sees_sandbox",
+        {...allUsersGrant(grantId++, "everyone_sees_sandbox",
             rule(list(V.view, V.view_logs), list(5), allExcept(E.secret), all(), true),
-            1, day("2026-09-03T09:00:00Z")),
+            1, day("2026-09-03T09:00:00Z")), disabled: true},
     );
     return {...base, users, grants};
 };
@@ -219,12 +224,7 @@ const empty = () => ({
     spaces: [{id: 0, name: "_system"}, {id: 1, name: "global"}],
     users: [{id: 1, name: "joss", createdAt: day("2026-09-14T08:00:00Z"), activatedAt: day("2026-09-14T08:00:00Z")}],
     templates: builtinTemplates(),
-    grants: [templateGrant(1, 1, 1, [], 0, day("2026-09-14T08:00:00Z"))],
-    globalRules: [
-        globalRule(1, "default_user_visibility",
-            rule(list(V.view), list(0), list(E.user), all(), true),
-            0, day("2026-09-14T08:00:00Z")),
-    ],
+    grants: [templateGrant(1, 1, 1, [], 0, day("2026-09-14T08:00:00Z")), userVisibilityGrant(2, day("2026-09-14T08:00:00Z"))],
 });
 
 export const DATASETS = {typical, busy, empty};
@@ -237,7 +237,6 @@ export function populate(datasetKey) {
     usersMapS.val = new Map(data.users.map((u) => [u.id, {id: u.id, name: u.name, createdAt: u.createdAt, activatedAt: u.activatedAt}]));
     authzTemplatesS.val = data.templates;
     authzGrantsS.val = data.grants;
-    authzGlobalRulesS.val = data.globalRules;
     return data;
 }
 
@@ -253,7 +252,20 @@ const fail = (status, code, message) => {
 // Only cluster_admin counts as access-managing here, which is narrower than
 // the backend guard (any grant conferring create on access) but enough for the
 // datasets above.
-const managesAccess = (grant) => grantTemplateId(grant) === 1;
+const managesAccess = (grant) => !grant.disabled && grantTemplateId(grant) === 1;
+
+let seq = 1000;
+
+const checkGrant = ({id, name, users, grant}) => {
+    const listed = [...(users?.exactUsers?.values || []), ...(users?.allUsersExcluding?.values || [])];
+    if (Boolean(users?.exactUsers) === Boolean(users?.allUsersExcluding)) throw fail(400, "invalid", "a grant selects listed users or all users");
+    if (users?.exactUsers && !listed.length) throw fail(400, "invalid", "a grant must select somebody");
+    for (const userId of listed) if (!usersMapS.val.has(Number(userId))) throw fail(400, "invalid", `user ${userId} does not exist`);
+    if (name && authzGrantsS.val.some((g) => g.name === name && Number(g.id) !== Number(id || 0))) throw fail(409, "access_grant_name_taken", "grant name already in use");
+    const templateId = Number(grant?.value?.template?.templateId || 0);
+    if (templateId && !authzTemplatesS.val.some((t) => Number(t.id) === templateId)) throw fail(404, "not_found", "no such role");
+    if (denyTargetsAccess(grantRule({grant}))) throw fail(400, "deny_targets_access", "a deny rule cannot target access control");
+};
 
 // A deny whose entity types cover access control is refused, as the backend does.
 const denyTargetsAccess = (r) => {
@@ -296,38 +308,41 @@ export function installMockApi(capi, {author = () => 1, delayMs = 300} = {}) {
             authzTemplatesS.val = authzTemplatesS.val.filter((t) => t !== existing);
             return {};
         },
-        async postV1AccessGrantsCreate({userId, grant}) {
+        async postV1AccessGrantsCreate({name, disabled, users, grant}) {
             await delay(delayMs);
-            if (!usersMapS.val.has(Number(userId))) throw fail(404, "not_found", "no such user");
-            const templateId = Number(grant?.value?.template?.templateId || 0);
-            if (templateId && !authzTemplatesS.val.some((t) => Number(t.id) === templateId)) throw fail(404, "not_found", "no such role");
-            const record = {id: nextId(authzGrantsS.val), userId: Number(userId), author: author(), createdAt: Date.now(), grant};
+            checkGrant({name, users, grant});
+            const id = nextId(authzGrantsS.val);
+            const record = {id, seq: ++seq, name: name || undefined, disabled: Boolean(disabled), builtin: 0, users, author: author(), createdAt: Date.now(), grant};
             authzGrantsS.val = [...authzGrantsS.val, record];
             return record;
+        },
+        async postV1AccessGrantsUpdate({id, expectedSeq, name, disabled, users, grant}) {
+            await delay(delayMs);
+            const existing = authzGrantsS.val.find((g) => Number(g.id) === Number(id));
+            if (!existing) throw fail(404, "not_found", "no such grant");
+            if (expectedSeq && Number(existing.seq) > Number(expectedSeq)) throw fail(409, "access_grant_version_conflict", "grant was modified concurrently");
+            const next = {...existing, seq: ++seq, name: name || undefined, disabled: Boolean(disabled), users, grant};
+            const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+            if (existing.builtin && !(same(existing.name, next.name) && same(existing.users, next.users) && same(existing.grant, next.grant))) {
+                throw fail(409, "access_builtin_grant", "a built-in grant can only be enabled or disabled");
+            }
+            checkGrant({id: existing.id, name, users, grant});
+            const others = authzGrantsS.val.filter((g) => g !== existing);
+            if (managesAccess(existing) && !managesAccess(next) && !others.some(managesAccess)) {
+                throw fail(409, "access_last_admin", "this is the last grant able to manage access");
+            }
+            authzGrantsS.val = authzGrantsS.val.map((g) => g === existing ? next : g);
+            return next;
         },
         async postV1AccessGrantsDelete({id}) {
             await delay(delayMs);
             const existing = authzGrantsS.val.find((g) => Number(g.id) === Number(id));
             if (!existing) throw fail(404, "not_found", "no such grant");
+            if (existing.builtin) throw fail(409, "access_builtin_grant", "a built-in grant can only be enabled or disabled");
             if (managesAccess(existing) && !authzGrantsS.val.some((g) => g !== existing && managesAccess(g))) {
                 throw fail(409, "access_last_admin", "this is the last grant able to manage access");
             }
             authzGrantsS.val = authzGrantsS.val.filter((g) => g !== existing);
-            return {};
-        },
-        async postV1AccessGlobalRulesCreate({name, rule: r}) {
-            await delay(delayMs);
-            if (!name?.trim()) throw fail(400, "invalid_name", "a rule needs a name");
-            if (denyTargetsAccess(r)) throw fail(400, "deny_targets_access", "a deny rule cannot target access control");
-            const record = {id: nextId(authzGlobalRulesS.val), name, author: author(), createdAt: Date.now(), rule: r};
-            authzGlobalRulesS.val = [...authzGlobalRulesS.val, record];
-            return record;
-        },
-        async postV1AccessGlobalRulesDelete({id}) {
-            await delay(delayMs);
-            const existing = authzGlobalRulesS.val.find((g) => Number(g.id) === Number(id));
-            if (!existing) throw fail(404, "not_found", "no such rule");
-            authzGlobalRulesS.val = authzGlobalRulesS.val.filter((g) => g !== existing);
             return {};
         },
     });

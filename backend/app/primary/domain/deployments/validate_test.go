@@ -152,9 +152,9 @@ func (r fakeSecretResolver) MetaByRef(ref apigen.ValueRef) (secrets.Meta, bool) 
 	return secrets.Meta{SecretID: ref.ID, Version: ref.Version}, ok
 }
 
-type fakeConfigResolver map[apigen.ValueRef]string
+type fakePlainValueResolver map[apigen.ValueRef]string
 
-func (r fakeConfigResolver) ResolveConfig(ref apigen.ValueRef) (string, bool) {
+func (r fakePlainValueResolver) ResolvePlainValue(ref apigen.ValueRef) (string, bool) {
 	v, ok := r[ref]
 	return v, ok
 }
@@ -382,9 +382,9 @@ func TestValidateDeploymentSpecAcceptsKnownEnvRefs(t *testing.T) {
 	input := remoteDeploymentSpec("postgres:16", hostNetworking())
 	input.Container().Runtime.EnvVars = map[string]apigen.EnvVar{
 		"PGUSER":     {Value: apigen.EnvVarValueOneof{Secret: &apigen.SecretEnv{Secret: apigen.SecretRef{SecretID: 6, Version: 2}}}},
-		"PGDATABASE": {Value: apigen.EnvVarValueOneof{Config: &apigen.ConfigEnv{Config: apigen.ConfigRef{ConfigID: 18, Version: 1}}}},
+		"PGDATABASE": {Value: apigen.EnvVarValueOneof{PlainValue: &apigen.PlainValueEnv{PlainValue: apigen.PlainValueRef{PlainValueID: 18, Version: 1}}}},
 	}
-	_, err := ValidateSpecWithResolvers(&input, nil, fakeSecretResolver{{ID: 6, Version: 2}: "postgres"}, fakeConfigResolver{{ID: 18, Version: 1}: "postgres"})
+	_, err := ValidateSpecWithResolvers(&input, nil, fakeSecretResolver{{ID: 6, Version: 2}: "postgres"}, fakePlainValueResolver{{ID: 18, Version: 1}: "postgres"})
 	if err != nil {
 		t.Fatalf("ValidateSpecWithResolvers failed: %v", err)
 	}
@@ -648,18 +648,18 @@ func TestValidateDeploymentSpecRejectsNetproxyImage(t *testing.T) {
 func TestValidateDeploymentSpecRejectsUnknownSecretRef(t *testing.T) {
 	input := remoteDeploymentSpec("postgres:16", hostNetworking())
 	input.Container().Runtime.EnvVars = map[string]apigen.EnvVar{"PGPASSWORD": {Value: apigen.EnvVarValueOneof{Secret: &apigen.SecretEnv{Secret: apigen.SecretRef{SecretID: 6, Version: 99}}}}}
-	_, err := ValidateSpecWithResolvers(&input, nil, fakeSecretResolver{{ID: 6, Version: 2}: "postgres"}, fakeConfigResolver{})
+	_, err := ValidateSpecWithResolvers(&input, nil, fakeSecretResolver{{ID: 6, Version: 2}: "postgres"}, fakePlainValueResolver{})
 	if err == nil || !strings.Contains(err.Error(), "unknown secret 6@99") {
 		t.Fatalf("err = %v, want unknown secret", err)
 	}
 }
 
-func TestValidateDeploymentSpecRejectsUnknownConfigRef(t *testing.T) {
+func TestValidateDeploymentSpecRejectsUnknownPlainValueRef(t *testing.T) {
 	input := remoteDeploymentSpec("postgres:16", hostNetworking())
-	input.Container().Runtime.EnvVars = map[string]apigen.EnvVar{"PGDATABASE": {Value: apigen.EnvVarValueOneof{Config: &apigen.ConfigEnv{Config: apigen.ConfigRef{ConfigID: 99, Version: 1}}}}}
-	_, err := ValidateSpecWithResolvers(&input, nil, fakeSecretResolver{}, fakeConfigResolver{})
-	if err == nil || !strings.Contains(err.Error(), "unknown config 99@1") {
-		t.Fatalf("err = %v, want unknown config", err)
+	input.Container().Runtime.EnvVars = map[string]apigen.EnvVar{"PGDATABASE": {Value: apigen.EnvVarValueOneof{PlainValue: &apigen.PlainValueEnv{PlainValue: apigen.PlainValueRef{PlainValueID: 99, Version: 1}}}}}
+	_, err := ValidateSpecWithResolvers(&input, nil, fakeSecretResolver{}, fakePlainValueResolver{})
+	if err == nil || !strings.Contains(err.Error(), "unknown plain value 99@1") {
+		t.Fatalf("err = %v, want unknown plain value", err)
 	}
 }
 
@@ -668,7 +668,7 @@ func TestValidateDeploymentSpecAcceptsLiteralEnvValues(t *testing.T) {
 	input.Container().Runtime.EnvVars = map[string]apigen.EnvVar{
 		"LITERAL": {Value: apigen.EnvVarValueOneof{Literal: &apigen.LiteralEnv{Value: "${s:not.real} and ${c:not.real}"}}},
 	}
-	_, err := ValidateSpecWithResolvers(&input, nil, fakeSecretResolver{}, fakeConfigResolver{})
+	_, err := ValidateSpecWithResolvers(&input, nil, fakeSecretResolver{}, fakePlainValueResolver{})
 	if err != nil {
 		t.Fatalf("ValidateSpecWithResolvers failed: %v", err)
 	}

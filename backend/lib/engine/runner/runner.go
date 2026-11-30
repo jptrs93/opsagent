@@ -23,7 +23,6 @@ import (
 // its terminal state to the store. Stop is idempotent.
 type Runner interface {
 	Stop()
-	SpecVersion() uint32
 	ArtifactMissing() <-chan struct{}
 	// Serve claims the instance's stable inbound address for this placement:
 	// its host route and its published host ports. It is idempotent and safe to
@@ -53,28 +52,27 @@ type RolloverCandidate interface {
 
 // Create picks the correct runner variant for the deployment and starts it.
 // The artifact to execute is taken from status.Preparer.Artifact — the
-// operator only calls Create once the preparer has reached READY for
-// dep.Version.
-func Create(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, status *apigen.ScheduledInstanceStatus) Runner {
+// operator only calls Create once the instance's preparer has reached READY.
+func Create(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, status *apigen.InstanceStatus) Runner {
 	var preparer apigen.PreparerStatus
 	if status != nil {
 		preparer = status.Preparer.Value
 	}
-	slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf("runner.Create artifact=%q specVersion=%d opendeploy=%v",
-		preparer.Artifact, preparer.DeploymentSpecVersion, isOpendeploy(dep)))
+	slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf("runner.Create artifact=%q version=%d opendeploy=%v",
+		preparer.Artifact, dep.Meta.Version, isOpendeploy(dep)))
 	if isOpendeploy(dep) {
 		return newOpendeployRunnerWithRestart(store, instanceID, dep, preparer)
 	}
 	return newContainerRunner(store, inputs, instanceID, nodeID, dep, preparer)
 }
 
-func CreateRolloverCandidate(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, status *apigen.ScheduledInstanceStatus) RolloverCandidate {
+func CreateRolloverCandidate(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, status *apigen.InstanceStatus) RolloverCandidate {
 	var preparer apigen.PreparerStatus
 	if status != nil {
 		preparer = status.Preparer.Value
 	}
-	slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf("runner.CreateRolloverCandidate artifact=%q specVersion=%d",
-		preparer.Artifact, preparer.DeploymentSpecVersion))
+	slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf("runner.CreateRolloverCandidate artifact=%q version=%d",
+		preparer.Artifact, dep.Meta.Version))
 	return newRolloverContainerRunner(store, inputs, instanceID, nodeID, dep, preparer)
 }
 
@@ -134,10 +132,16 @@ func ReAttachStopped(store storage.OperatorStore, inputs *runtimeinputs.RuntimeI
 // Stopped returns a no-op Runner sentinel used when no process is running.
 func Stopped() Runner { return stoppedRunner{} }
 
+// IsStopped reports whether r is the Stopped sentinel: nothing has been
+// started or reattached for the instance, so a ready preparation may start it.
+func IsStopped(r Runner) bool {
+	_, stopped := r.(stoppedRunner)
+	return stopped
+}
+
 type stoppedRunner struct{}
 
 func (stoppedRunner) Stop()                            {}
-func (stoppedRunner) SpecVersion() uint32              { return 0 }
 func (stoppedRunner) ArtifactMissing() <-chan struct{} { return nil }
 func (stoppedRunner) Serve() error                     { return nil }
 
@@ -149,7 +153,7 @@ func fmtRunnerStatus(r apigen.Maybe[apigen.RunnerStatus]) string {
 	if !r.Present {
 		return "<nil>"
 	}
-	return fmt.Sprintf("seqNo=%d status=%v pid=%d artifact=%q", r.Value.DeploymentSpecVersion, r.Value.Status, r.Value.RunningPid.Value, r.Value.RunningArtifact)
+	return fmt.Sprintf("status=%v pid=%d artifact=%q", r.Value.Status, r.Value.RunningPid.Value, r.Value.RunningArtifact)
 }
 
 func runningPid(pid int) apigen.Maybe[uint32] {
@@ -163,6 +167,6 @@ func runningPid(pid int) apigen.Maybe[uint32] {
 // the component tag plus the instance/deployment identity keys.
 func deploymentLogContext(instanceID uint64, dep *apigen.DeploymentRecord) context.Context {
 	ctx := logu.AddTag(context.Background(), "Runner")
-	ctx = logu.AddKV(ctx, "scheduled_instance", instanceID)
+	ctx = logu.AddKV(ctx, "instance_id", instanceID)
 	return logu.AddKV(ctx, "dep", dep.Deployment.ID)
 }

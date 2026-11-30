@@ -9,14 +9,14 @@ function currentDeployment(id) {
     return (deploymentsS.val || []).find(item => deploymentId(item.config) === id)?.config || null;
 }
 
-function deploymentJson(deploymentId) {
-    const config = currentDeployment(deploymentId);
+function deploymentJson(deploymentId, record) {
+    const config = record || currentDeployment(deploymentId);
     const cleaned = cleanDeployment(config);
     return JSON.stringify(cleaned ? orderDeployment(cleaned) : {error: "deployment config not found", deploymentId}, null, 2);
 }
 
-function deploymentYaml(deploymentId) {
-    const config = currentDeployment(deploymentId);
+function deploymentYaml(deploymentId, record) {
+    const config = record || currentDeployment(deploymentId);
     return deploymentToYaml(config) || deploymentToYaml({error: "deployment config not found", deploymentId});
 }
 
@@ -38,14 +38,14 @@ function modeButton(label, mode, selectedMode) {
     }, label);
 }
 
-export function deploymentOverlay(deploymentRow, onClose) {
+export function deploymentOverlay(deploymentRow, onClose, record = null) {
     const copied = van.state(false);
     const selectedMode = van.state('yaml');
     const deploymentId = deploymentRow.id;
 
     const outputText = () => selectedMode.val === 'yaml'
-        ? deploymentYaml(deploymentId)
-        : deploymentJson(deploymentId);
+        ? deploymentYaml(deploymentId, record)
+        : deploymentJson(deploymentId, record);
 
     const copyConfig = async () => {
         await navigator.clipboard.writeText(outputText());

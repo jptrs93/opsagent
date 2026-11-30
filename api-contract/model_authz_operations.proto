@@ -27,25 +27,26 @@ message AuthzGrantTemplateDeleteRequest {
   uint64 id = 1 [(cp.js_type) = "number"];
 }
 
+message AuthzGrantList {
+  repeated AuthzGrant items = 1;
+}
+
 message AuthzGrantCreateRequest {
-  uint64 user_id = 1 [(cp.js_type) = "number"];
-  AuthzGrantSource grant = 2 [(cp.go_value) = true];
+  optional string name = 1;
+  bool disabled = 2;
+  AuthzUserSelector users = 3 [(cp.go_value) = true];
+  AuthzGrantSource grant = 4 [(cp.go_value) = true];
+}
+
+message AuthzGrantUpdateRequest {
+  uint64 id = 1 [(cp.js_type) = "number"];
+  int64 expected_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
+  optional string name = 3;
+  bool disabled = 4;
+  AuthzUserSelector users = 5 [(cp.go_value) = true];
+  AuthzGrantSource grant = 6 [(cp.go_value) = true];
 }
 
 message AuthzGrantDeleteRequest {
-  uint64 user_id = 1 [(cp.js_type) = "number"];
-  uint64 id = 2 [(cp.js_type) = "number"];
-}
-
-message AuthzGlobalRuleList {
-  repeated AuthzGlobalRule items = 1;
-}
-
-message AuthzGlobalRuleCreateRequest {
-  string name = 1;
-  AuthzRule rule = 2 [(cp.go_value) = true];
-}
-
-message AuthzGlobalRuleDeleteRequest {
   uint64 id = 1 [(cp.js_type) = "number"];
 }

@@ -16,36 +16,24 @@ import (
 var RunNotFoundErr = apigen.NewApiErr("Run not found", "run_not_found", http.StatusNotFound)
 
 func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.DeploymentRunReportRequest) (*apigen.DeploymentRunReport, error) {
-	if req.ScheduledInstanceID == 0 || req.Run <= 0 {
+	if req.InstanceID == 0 || req.Run <= 0 {
 		return nil, MissingKeyErr
 	}
-	event, err := h.Queries.GetScheduledInstance(ctx, req.ScheduledInstanceID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, deployments.NotFoundErr
-	}
+	inst, cfg, err := h.runReportInstance(ctx, req.InstanceID)
 	if err != nil {
 		return nil, err
 	}
-	inst := event.Value
-	history, err := h.Queries.ListScheduledInstanceStatusHistorySince(ctx, inst.ID, time.Time{})
+	history, err := h.Queries.ListInstanceStatusHistorySince(ctx, inst.ID, time.Time{})
 	if err != nil {
 		return nil, err
 	}
-	var current apigen.ScheduledInstanceStatus
+	var current apigen.InstanceStatus
 	if len(history) > 0 {
 		current = *history[len(history)-1]
 	}
 
-	cfg := h.findConfigByID(inst.Deployment.DeploymentID)
-	if cfg == nil {
-		return nil, deployments.NotFoundErr
-	}
 	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
 		return nil, err
-	}
-	specVersion := cfg.Meta.SpecVersion
-	if pinned, err := h.Queries.GetDeploymentVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version); err == nil {
-		specVersion = pinned.Meta.SpecVersion
 	}
 
 	latest := current.Runner
@@ -85,18 +73,17 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 	}
 
 	report := &apigen.DeploymentRunReport{
-		DeploymentID:          inst.Deployment.DeploymentID,
-		DeploymentSpecVersion: specVersion,
-		DeploymentVersion:     inst.Deployment.Version,
-		NodeID:                inst.NodeID,
-		InstanceOrdinal:       inst.InstanceOrdinal,
-		Run:                   req.Run,
-		Running:               running,
-		StartedAt:             startedAt,
-		StoppedAt:             stoppedAt,
-		ExitCode:              exitCode,
-		Status:                finalStatus,
-		CrashReason:           crashReason,
+		DeploymentID:      inst.Deployment.DeploymentID,
+		DeploymentVersion: inst.Deployment.Version,
+		NodeID:            inst.NodeID,
+		InstanceOrdinal:   inst.InstanceOrdinal,
+		Run:               req.Run,
+		Running:           running,
+		StartedAt:         startedAt,
+		StoppedAt:         stoppedAt,
+		ExitCode:          exitCode,
+		Status:            finalStatus,
+		CrashReason:       crashReason,
 	}
 	if running {
 		report.Status = latest.Value.Status
@@ -115,7 +102,7 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 		TimeEnd:           apigen.TimeOf(stoppedAt.Value.Add(time.Minute)),
 		Filters: []apigen.LogFilter{
 			{Field: "run", Op: "eq", Value: strconv.Itoa(int(req.Run))},
-			{Field: "instance", Op: "eq", Value: strconv.Itoa(int(inst.InstanceOrdinal))},
+			{Field: "instance_ordinal", Op: "eq", Value: strconv.Itoa(int(inst.InstanceOrdinal))},
 		},
 		Limit:      20,
 		Order:      "desc",
@@ -148,4 +135,30 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 		report.LogLines = append(report.LogLines, strings.TrimRight(line, "\r\n"))
 	}
 	return report, nil
+}
+
+func (h *Handler) runReportInstance(ctx apigen.Context, instanceID uint64) (apigen.Instance, *apigen.DeploymentRecord, error) {
+	event, err := h.Queries.GetInstance(ctx, instanceID)
+	if err == nil {
+		if cfg := h.findConfigByID(event.Value.Deployment.DeploymentID); cfg != nil {
+			return event.Value, cfg, nil
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return apigen.Instance{}, nil, err
+	}
+	logged, err := h.Queries.GetLoggedInstance(ctx, instanceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apigen.Instance{}, nil, deployments.NotFoundErr
+	}
+	if err != nil {
+		return apigen.Instance{}, nil, err
+	}
+	cfg, err := h.Queries.GetDeletedDeployment(ctx, logged.Deployment.DeploymentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apigen.Instance{}, nil, deployments.NotFoundErr
+	}
+	if err != nil {
+		return apigen.Instance{}, nil, err
+	}
+	return *logged, cfg, nil
 }

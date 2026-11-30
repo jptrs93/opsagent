@@ -276,7 +276,7 @@ func (h *Handler) ensureEnrollmentBootstrapInstances(nodeID uint64) {
 		// A node being enrolled has no placements yet, so its system deployments
 		// start out serving rather than warming up behind something.
 		scheduler.EnsureRunInstance(h.store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
-			apigen.ScheduledInstanceTarget_SCHEDULED_INSTANCE_TARGET_RUN_SERVING)
+			apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	}
 }
 

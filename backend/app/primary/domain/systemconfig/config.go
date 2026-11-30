@@ -60,7 +60,7 @@ func DefaultInitial() Initial {
 }
 
 // StringLiteral and BoolLiteral are settings holding a literal value;
-// StringConfigRef and BoolConfigRef are settings resolved through a config.
+// StringPlainValueRef and BoolPlainValueRef are settings resolved through a plain value.
 func StringLiteral(v string) apigen.StringSetting {
 	return apigen.StringSetting{Value: apigen.StringSettingValue{Value: apigen.StringSettingValueValueOneof{Literal: &v}}}
 }
@@ -69,12 +69,12 @@ func BoolLiteral(v bool) apigen.BoolSetting {
 	return apigen.BoolSetting{Value: apigen.BoolSettingValue{Value: apigen.BoolSettingValueValueOneof{Literal: &v}}}
 }
 
-func StringConfigRef(ref apigen.ConfigRef) apigen.StringSetting {
-	return apigen.StringSetting{Value: apigen.StringSettingValue{Value: apigen.StringSettingValueValueOneof{ConfigRef: &ref}}}
+func StringPlainValueRef(ref apigen.PlainValueRef) apigen.StringSetting {
+	return apigen.StringSetting{Value: apigen.StringSettingValue{Value: apigen.StringSettingValueValueOneof{PlainValueRef: &ref}}}
 }
 
-func BoolConfigRef(ref apigen.ConfigRef) apigen.BoolSetting {
-	return apigen.BoolSetting{Value: apigen.BoolSettingValue{Value: apigen.BoolSettingValueValueOneof{ConfigRef: &ref}}}
+func BoolPlainValueRef(ref apigen.PlainValueRef) apigen.BoolSetting {
+	return apigen.BoolSetting{Value: apigen.BoolSettingValue{Value: apigen.BoolSettingValueValueOneof{PlainValueRef: &ref}}}
 }
 
 func DefaultSettings(initial Initial) *apigen.ClusterSettings {
@@ -301,7 +301,7 @@ func (s *Service) MustLoadBoolSetting(v apigen.BoolSetting) bool {
 }
 
 func (s *Service) LoadStringSetting(v apigen.StringSetting) (string, error) {
-	ref := v.Value.Value.ConfigRef
+	ref := v.Value.Value.PlainValueRef
 	if ref == nil || !ref.Valid() {
 		if literal := v.Value.Value.Literal; literal != nil {
 			return *literal, nil
@@ -311,28 +311,28 @@ func (s *Service) LoadStringSetting(v apigen.StringSetting) (string, error) {
 	if s == nil || s.Storage == nil {
 		return "", fmt.Errorf("config storage is not configured")
 	}
-	version, ok := values.GetConfigVersion(s.Storage.Queries(), ref.Ref())
+	version, ok := values.GetPlainValueVersion(s.Storage.Queries(), ref.Ref())
 	if !ok {
-		return "", fmt.Errorf("config ref %s was not found", ref.Ref())
+		return "", fmt.Errorf("plain value ref %s was not found", ref.Ref())
 	}
 	return version.Value, nil
 }
 
 func (s *Service) LoadBoolSetting(v apigen.BoolSetting) (bool, error) {
-	ref := v.Value.Value.ConfigRef
+	ref := v.Value.Value.PlainValueRef
 	if ref == nil || !ref.Valid() {
 		if literal := v.Value.Value.Literal; literal != nil {
 			return *literal, nil
 		}
 		return false, nil
 	}
-	value, err := s.LoadStringSetting(StringConfigRef(*ref))
+	value, err := s.LoadStringSetting(StringPlainValueRef(*ref))
 	if err != nil {
 		return false, err
 	}
 	parsed, err := strconv.ParseBool(strings.TrimSpace(value))
 	if err != nil {
-		return false, fmt.Errorf("config ref %s must resolve to true or false", ref.Ref())
+		return false, fmt.Errorf("plain value ref %s must resolve to true or false", ref.Ref())
 	}
 	return parsed, nil
 }

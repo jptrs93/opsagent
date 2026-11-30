@@ -8,6 +8,10 @@ sql:
       go:
         package: "sq"
         out: "storage/secondarydb/sq"
+        rename:
+          scheduled_instance_status: "InstanceStatus"
+          local_scheduled_instance_cache: "LocalInstanceCache"
+          scheduled_instance_id: "InstanceID"
   - engine: "sqlite"
     queries: "storage/logdb/sql/queries.sql"
     schema:

@@ -6,7 +6,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-// EntityRefTarget returns the kind and id an entity ref names. The four
+// EntityRefTarget returns the kind and id an entity ref names. The three
 // access-management targets all report the ACCESS kind, and the system
 // config target reports CLUSTER.
 func EntityRefTarget(ref apigen.AuthzEntityRef) (apigen.AuthzEntityKind, uint64, bool) {
@@ -18,8 +18,8 @@ func EntityRefTarget(ref apigen.AuthzEntityRef) (apigen.AuthzEntityKind, uint64,
 		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, *v.Deployment, true
 	case v.Secret != nil:
 		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, *v.Secret, true
-	case v.Config != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CONFIG, *v.Config, true
+	case v.PlainValue != nil:
+		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, *v.PlainValue, true
 	case v.Asset != nil:
 		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET, *v.Asset, true
 	case v.Node != nil:
@@ -32,8 +32,6 @@ func EntityRefTarget(ref apigen.AuthzEntityRef) (apigen.AuthzEntityKind, uint64,
 		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS, *v.AuthzGrantTemplate, true
 	case v.AuthzGrant != nil:
 		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS, *v.AuthzGrant, true
-	case v.AuthzGlobalRule != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS, *v.AuthzGlobalRule, true
 	case v.SpaceDomainPolicy != nil:
 		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DOMAIN_POLICY, *v.SpaceDomainPolicy, true
 	case v.NodeAccessPolicy != nil:
@@ -168,7 +166,7 @@ func SystemSpaceAllows(req RequestedAccess) bool {
 		return true
 	}
 	switch req.EntityType {
-	case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CONFIG, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET:
+	case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET:
 		return false
 	case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT:
 		return req.Verb != apigen.AuthzVerb_AUTHZ_VERB_CREATE
@@ -214,20 +212,6 @@ func (s *Service) grantTouchesSpaceLocked(g *apigen.AuthzGrant, spaceID uint64, 
 		rule := &t.Spec.Rules[i]
 		if allowTouchesSpace(rule.Effect, delegated) && templateSpaceMatches(rule.Selector.Spaces, tg.Args, spaceID) {
 			return true
-		}
-	}
-	return false
-}
-
-func (s *Service) otherAdminGrantExistsLocked(excludeGrantID uint64) bool {
-	for _, grants := range s.grantsByUser {
-		for _, g := range grants {
-			if g.ID == excludeGrantID {
-				continue
-			}
-			if s.grantMatchesLocked(g, adminAccess, false) {
-				return true
-			}
 		}
 	}
 	return false

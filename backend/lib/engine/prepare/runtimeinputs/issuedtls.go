@@ -14,16 +14,16 @@ import (
 )
 
 type IssuedTLSValue struct {
-	CertPEM     []byte    `json:"cert_pem"`
-	KeyPEM      []byte    `json:"key_pem"`
-	CACertPEM   []byte    `json:"ca_cert_pem"`
-	IssuedAt    time.Time `json:"issued_at"`
-	NotAfter    time.Time `json:"not_after"`
-	SpecVersion uint32    `json:"spec_version"`
+	CertPEM   []byte    `json:"cert_pem"`
+	KeyPEM    []byte    `json:"key_pem"`
+	CACertPEM []byte    `json:"ca_cert_pem"`
+	IssuedAt  time.Time `json:"issued_at"`
+	NotAfter  time.Time `json:"not_after"`
+	Version   uint32    `json:"version"`
 }
 
 type IssuedTLSProvider interface {
-	FetchIssuedTLS(ctx context.Context, deploymentID uint64, specVersion uint32) (*IssuedTLSValue, error)
+	FetchIssuedTLS(ctx context.Context, cfg *apigen.DeploymentRecord) (*IssuedTLSValue, error)
 }
 
 type IssuedTLSPersistence interface {
@@ -55,7 +55,8 @@ func (r *RuntimeInputs) EnsureIssuedTLSReady(ctx context.Context, cfg *apigen.De
 	r.mu.RLock()
 	held := r.issuedTLSValues[cfg.Deployment.ID]
 	r.mu.RUnlock()
-	if held != nil && held.SpecVersion == cfg.Meta.SpecVersion {
+	valid := held != nil && time.Now().Before(held.NotAfter)
+	if valid && held.Version == cfg.Meta.Version {
 		return nil
 	}
 	if r.issuedTLS == nil {
@@ -64,9 +65,9 @@ func (r *RuntimeInputs) EnsureIssuedTLSReady(ctx context.Context, cfg *apigen.De
 		}
 		return fmt.Errorf("no issued TLS provider configured")
 	}
-	value, err := r.issuedTLS.FetchIssuedTLS(ctx, cfg.Deployment.ID, cfg.Meta.SpecVersion)
+	value, err := r.issuedTLS.FetchIssuedTLS(ctx, cfg)
 	if err != nil {
-		if held != nil && time.Now().Before(held.NotAfter) {
+		if valid {
 			return nil
 		}
 		return fmt.Errorf("fetching issued TLS: %w", err)
@@ -77,6 +78,7 @@ func (r *RuntimeInputs) EnsureIssuedTLSReady(ctx context.Context, cfg *apigen.De
 	if !mount.CaOnly && (len(value.CertPEM) == 0 || len(value.KeyPEM) == 0) {
 		return fmt.Errorf("issued TLS provider returned empty material")
 	}
+	value.Version = cfg.Meta.Version
 	r.mu.Lock()
 	r.issuedTLSValues[cfg.Deployment.ID] = value
 	r.mu.Unlock()
