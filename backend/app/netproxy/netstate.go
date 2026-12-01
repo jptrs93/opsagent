@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,8 +19,9 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/acmestate"
+	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage"
 )
 
@@ -35,24 +38,40 @@ type CertSecretResolverFunc func(ref apigen.ValueRef) (string, bool)
 
 func (f CertSecretResolverFunc) ResolveSecret(ref apigen.ValueRef) (string, bool) { return f(ref) }
 
-type ClusterNetMapSource interface {
-	SnapshotAndSubscribe() (*apigen.ClusterNetMap, <-chan *apigen.ClusterNetMap, func())
+type NetSource interface {
+	SnapshotAndSubscribe() (*projection.Net, <-chan *projection.Net, func())
 }
 
-type ClusterNetMapSourceFunc func() (*apigen.ClusterNetMap, <-chan *apigen.ClusterNetMap, func())
+type NetSourceFunc func() (*projection.Net, <-chan *projection.Net, func())
 
-func (f ClusterNetMapSourceFunc) SnapshotAndSubscribe() (*apigen.ClusterNetMap, <-chan *apigen.ClusterNetMap, func()) {
+func (f NetSourceFunc) SnapshotAndSubscribe() (*projection.Net, <-chan *projection.Net, func()) {
 	return f()
 }
 
-// RunNetStateWriter writes full protobuf netstate snapshots for the local
+// NetStateWriter writes full protobuf netstate snapshots for the local
 // netproxy process. It is intentionally full-state and idempotent. Each output
 // file carries its own sequence and is rewritten only when its rendered
 // content changed. Host-port forwarding to netproxy is not derived here: the
 // primary evaluates each route's listen selectors and distributes the publish
-// set in the cluster network map.
-func RunNetStateWriter(ctx context.Context, store instanceStore, predicate storage.InstancePredicate, nodeIdentifier, path string, certs CertSecretResolver, acme *acmestate.Holder, netMaps ClusterNetMapSource, ensureSecrets func(context.Context, []apigen.ValueRef) error) {
+// set in the node's projection.
+type NetStateWriter struct {
+	Store          instanceStore
+	Predicate      storage.InstancePredicate
+	NodeIdentifier string
+	Path           string
+	Certs          CertSecretResolver
+	Acme           *acmenode.Holder
+	Nets           NetSource
+	// CertsHeld signals that the node now holds a certificate secret it
+	// lacked.
+	CertsHeld <-chan struct{}
+	// Served is called with the attempts whose answers netstate.pb holds.
+	Served func([]uint64)
+}
+
+func (w NetStateWriter) Run(ctx context.Context) {
 	ctx = logu.AddTag(ctx, "NetStateWriter")
+	store, predicate, path := w.Store, w.Predicate, w.Path
 	bundlePath := filepath.Join(filepath.Dir(path), CertBundleFileName)
 	netSeq := initialArtifactSequence(ctx, path, func(b []byte) (int64, error) {
 		state, err := apigen.DecodeNetState(b)
@@ -61,46 +80,48 @@ func RunNetStateWriter(ctx context.Context, store instanceStore, predicate stora
 		}
 		return state.Seq, nil
 	})
+	held := &apigen.CertBundle{}
 	bundleSeq := initialArtifactSequence(ctx, bundlePath, func(b []byte) (int64, error) {
 		bundle, err := apigen.DecodeCertBundle(b)
 		if err != nil {
 			return 0, err
 		}
+		held = bundle
 		return bundle.Seq, nil
 	})
-	var lastState, lastBundle []byte
-	var acmeUpdates <-chan *apigen.AcmeState
-	if acme != nil {
+	var lastState []byte
+	var acmeUpdates <-chan struct{}
+	if w.Acme != nil {
 		var unsubAcme func()
-		_, acmeUpdates, unsubAcme = acme.SnapshotAndSubscribe()
+		acmeUpdates, unsubAcme = w.Acme.Subscribe()
 		defer unsubAcme()
 	}
-	clusterMap := &apigen.ClusterNetMap{}
-	var netMapUpdates <-chan *apigen.ClusterNetMap
-	if netMaps != nil {
-		var unsubNetMaps func()
-		clusterMap, netMapUpdates, unsubNetMaps = netMaps.SnapshotAndSubscribe()
-		defer unsubNetMaps()
+	net := &projection.Net{}
+	var netUpdates <-chan *projection.Net
+	if w.Nets != nil {
+		var unsubNets func()
+		net, netUpdates, unsubNets = w.Nets.SnapshotAndSubscribe()
+		defer unsubNets()
 	}
 	write := func(items []apigen.InstanceState) {
-		if clusterMap == nil {
+		if net == nil {
 			return
 		}
-		var acmeState *apigen.AcmeState
-		if acme != nil {
-			acmeState = acme.Get()
+		var attempts []apigen.AcmeIssuanceAttempt
+		if w.Acme != nil {
+			attempts = w.Acme.Get().Attempts
 		}
-		bundle := RenderCertBundle(ctx, 0, items, certs, acmestate.Bindings(acmeState), ensureSecrets)
-		if b := bundle.Encode(); !bytes.Equal(b, lastBundle) {
+		bundle := RenderCertBundle(ctx, held, items, w.Certs, acmenode.Bindings(attempts))
+		if !sameCerts(bundle, held) {
 			bundleSeq++
 			bundle.Seq = bundleSeq
 			if err := WriteCertBundle(bundlePath, bundle); err != nil {
 				slog.WarnContext(ctx, fmt.Sprintf("writing netproxy cert bundle %s failed", bundlePath), "err", err)
 			} else {
-				lastBundle = b
+				held = bundle
 			}
 		}
-		state := RenderNetState(0, nodeIdentifier, items, acmeState, clusterMap)
+		state := RenderNetState(0, w.NodeIdentifier, items, acmenode.Answers(attempts), net.Services)
 		if b := state.Encode(); !bytes.Equal(b, lastState) {
 			netSeq++
 			state.Seq = netSeq
@@ -109,6 +130,9 @@ func RunNetStateWriter(ctx context.Context, store instanceStore, predicate stora
 				return
 			}
 			lastState = b
+		}
+		if w.Served != nil {
+			w.Served(acmenode.Answered(attempts))
 		}
 	}
 	snapshot, updates, unsub := store.MustFetchScheduledSnapshotAndSubscribe(predicate)
@@ -127,21 +151,25 @@ func RunNetStateWriter(ctx context.Context, store instanceStore, predicate stora
 				continue
 			}
 			write(store.FetchScheduledSnapshot(predicate))
-		case _, ok := <-acmeUpdates:
-			if !ok {
-				acmeUpdates = nil
-				continue
-			}
+		case <-acmeUpdates:
 			write(store.FetchScheduledSnapshot(predicate))
-		case next, ok := <-netMapUpdates:
+		case <-w.CertsHeld:
+			write(store.FetchScheduledSnapshot(predicate))
+		case next, ok := <-netUpdates:
 			if !ok {
-				netMapUpdates = nil
+				netUpdates = nil
 				continue
 			}
-			clusterMap = next
+			net = next
 			write(store.FetchScheduledSnapshot(predicate))
 		}
 	}
+}
+
+func sameCerts(a, b *apigen.CertBundle) bool {
+	return slices.EqualFunc(a.Certs, b.Certs, func(x, y apigen.CertBundleEntry) bool {
+		return x.CertID == y.CertID && bytes.Equal(x.Pem, y.Pem)
+	})
 }
 
 // initialArtifactSequence floors the sequence at the current unix
@@ -169,12 +197,12 @@ func initialArtifactSequence(ctx context.Context, path string, seqOf func([]byte
 
 // RenderNetState derives DNS and ingress as a pure function of target state:
 // an endpoint is published for every ordinal that is supposed to be serving,
-// whether or not its workload is currently up. The cluster map's catalog is
-// scoped to the services this node may reach. Every catalogued service
+// whether or not its workload is currently up. The catalog of the node's
+// projection is scoped to the services this node may reach. Every catalogued service
 // contributes its DNS name, so the DNS server can answer authoritatively for a
 // service that exists but has no established ordinal instead of leaking the
 // lookup upstream.
-func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceState, acme *apigen.AcmeState, clusterMap *apigen.ClusterNetMap) *apigen.NetState {
+func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceState, challenges []apigen.AcmeHttpChallenge, catalog []apigen.ProjectionDnsService) *apigen.NetState {
 	prefix, _ := network.Default.PrefixValue()
 	virtual := make([]apigen.InstanceState, 0, len(items))
 	for _, item := range items {
@@ -202,8 +230,8 @@ func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceSta
 		svc.Endpoints = appendNewEndpoints(svc.Endpoints, endpoints)
 	}
 	endpointsByDeployment := make(map[uint64][]apigen.Endpoint)
-	for i := range clusterMap.DnsServices {
-		service := &clusterMap.DnsServices[i]
+	for i := range catalog {
+		service := &catalog[i]
 		spaceID, deploymentID := int32(service.SpaceID), int32(service.DeploymentID)
 		endpoints := make([]apigen.Endpoint, 0, len(service.Ordinals))
 		for _, ordinal := range service.Ordinals {
@@ -263,10 +291,6 @@ func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceSta
 		return services[i].Name < services[j].Name
 	})
 	sort.Slice(ingress, func(i, j int) bool { return ingressRouteKey(ingress[i]) < ingressRouteKey(ingress[j]) })
-	var challenges []apigen.AcmeHttpChallenge
-	if acme != nil {
-		challenges = acme.Challenges
-	}
 	state := &apigen.NetState{
 		Seq:               seq,
 		UlaPrefix:         prefix.Bytes(),
@@ -404,8 +428,11 @@ func HTTPSCertID(cfg *apigen.HttpsConfig, hostname string) string {
 
 const CertBundleFileName = "certbundle.pb"
 
-func RenderCertBundle(ctx context.Context, seq int64, items []apigen.InstanceState, certs CertSecretResolver, acmeBindings map[string]apigen.ValueRef, ensureSecrets func(context.Context, []apigen.ValueRef) error) *apigen.CertBundle {
-	wanted := map[string]apigen.ValueRef{}
+// CertRefs gives the secret of each certificate the routes of a node's
+// instances serve, by the id opendeploy-net knows it under. A route whose
+// hostname has no issued attempt has an id and no reference.
+func CertRefs(items []apigen.InstanceState, acmeBindings map[string]apigen.ValueRef) map[string]apigen.Maybe[apigen.ValueRef] {
+	wanted := map[string]apigen.Maybe[apigen.ValueRef]{}
 	for _, item := range items {
 		if item.Config.Deployment.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL {
 			continue
@@ -420,39 +447,42 @@ func RenderCertBundle(ctx context.Context, seq int64, items []apigen.InstanceSta
 				continue
 			}
 			if https.CertSource.Present && https.CertSource.Value.Value.Secret != nil {
-				wanted[id] = https.CertSource.Value.Value.Secret.Secret.Ref()
+				wanted[id] = apigen.Some(https.CertSource.Value.Value.Secret.Secret.Ref())
 				continue
 			}
+			wanted[id] = apigen.Maybe[apigen.ValueRef]{}
 			if ref, ok := acmeBindings[route.Hostname]; ok {
-				wanted[id] = ref
+				wanted[id] = apigen.Some(ref)
 			}
 		}
 	}
-	if len(wanted) > 0 && ensureSecrets != nil {
-		refs := make([]apigen.ValueRef, 0, len(wanted))
-		for _, ref := range wanted {
-			refs = append(refs, ref)
-		}
-		if err := ensureSecrets(ctx, refs); err != nil {
-			slog.WarnContext(ctx, "fetching netproxy cert secrets failed", "err", err)
+	return wanted
+}
+
+// RenderCertBundle gives the bundle that follows held. The entry of a
+// certificate is replaced when the node holds its secret. Until then the
+// entry stays as it is, so a certificate is served until its successor can
+// be. An entry no route serves is removed.
+func RenderCertBundle(ctx context.Context, held *apigen.CertBundle, items []apigen.InstanceState, certs CertSecretResolver, acmeBindings map[string]apigen.ValueRef) *apigen.CertBundle {
+	wanted := CertRefs(items, acmeBindings)
+	kept := make(map[string][]byte)
+	if held != nil {
+		for _, entry := range held.Certs {
+			kept[entry.CertID] = entry.Pem
 		}
 	}
-	bundle := &apigen.CertBundle{Seq: seq}
-	ids := make([]string, 0, len(wanted))
-	for id := range wanted {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		if certs == nil {
-			continue
+	bundle := &apigen.CertBundle{}
+	for _, id := range slices.Sorted(maps.Keys(wanted)) {
+		if ref := wanted[id]; ref.Present && certs != nil {
+			if value, ok := certs.ResolveSecret(ref.Value); ok {
+				bundle.Certs = append(bundle.Certs, apigen.CertBundleEntry{CertID: id, Pem: []byte(value)})
+				continue
+			}
+			slog.DebugContext(ctx, fmt.Sprintf("netproxy cert secret %s is not held yet", id))
 		}
-		value, ok := certs.ResolveSecret(wanted[id])
-		if !ok {
-			slog.WarnContext(ctx, fmt.Sprintf("netproxy cert secret %s is not resolvable yet", id))
-			continue
+		if pem, ok := kept[id]; ok {
+			bundle.Certs = append(bundle.Certs, apigen.CertBundleEntry{CertID: id, Pem: pem})
 		}
-		bundle.Certs = append(bundle.Certs, apigen.CertBundleEntry{CertID: id, Pem: []byte(value)})
 	}
 	return bundle
 }

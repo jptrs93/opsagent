@@ -196,7 +196,7 @@ test("a rule that covers nothing gets no tabs", () => {
     assert.deepEqual(explainMatrix([rule(all(), list(9), all(), all())], opts).tabs, []);
 });
 
-test("a role's rules fold into one table per space", () => {
+test("a grant template's rules fold into one table per space", () => {
     const rules = [
         rule(all(), all(), all(), all()),
         rule(allExcept(V.view_logs, V.reveal), allExcept(0), allExcept(E.secret), all(), {delegationAllowed: true}),
@@ -210,7 +210,7 @@ test("a role's rules fold into one table per space", () => {
     assert.equal(cellsOf(tab(m, "system"))["node:view"].state, "user");
 });
 
-test("grantSubject binds a role grant and names a direct rule", () => {
+test("grantSubject binds a grant of a template and names a direct rule", () => {
     const wrap = (r) => ({
         effect: r.effect,
         selector: Object.fromEntries(Object.entries(r.selector).map(([key, sel]) => [key, sel.value ? sel : templateSelector(sel)])),
@@ -221,13 +221,13 @@ test("grantSubject binds a role grant and names a direct rule", () => {
     };
     const templatesById = new Map([[2, template]]);
     const bound = grantSubject({grant: templateGrantSource(2, [argumentBinding(1, "spaces", [2])])}, {templatesById, spaceNames, spaces: SPACES});
-    assert.equal(bound.subtitle, "Role space_admin with ${spaces} = prod");
+    assert.equal(bound.subtitle, "Grant template space_admin with ${spaces} = prod");
     assert.deepEqual([...bound.bindings.entries()], [[1, [2]]]);
     assert.equal(bound.argNames.get(1), "spaces");
     assert.equal(bound.rules.length, 1);
 
     const direct = grantSubject({grant: ruleGrantSource(rule(list(V.view), all(), all(), all()))}, {templatesById, spaceNames, spaces: SPACES});
-    assert.equal(direct.subtitle, "A single rule granted directly, not through a role.");
+    assert.equal(direct.subtitle, "A single rule granted directly, not through a grant template.");
     assert.equal(direct.rules.length, 1);
 
     const gone = grantSubject({grant: templateGrantSource(9, [])}, {templatesById, spaceNames, spaces: SPACES});

@@ -53,6 +53,7 @@ var reducedTypes = []apigen.CoreEntityType{
 	apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK,
 	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK,
 	apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK,
+	apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT,
 }
 
 var materialisedTables = []string{
@@ -62,6 +63,7 @@ var materialisedTables = []string{
 	"agent_sessions", "user_sessions", "nix_store_resets", "secret_keyslots", "system_config",
 	"deployments", "deployment_versions", "scheduled_instances", "scheduled_instance_status", "nodes", "node_status",
 	"log_chunks", "deployment_metrics_chunks", "node_metrics_chunks",
+	"acme_issuance_attempts",
 }
 
 const rebuildPageSeqs = 2_000
@@ -255,6 +257,11 @@ func (q *Queries) reduce(ctx context.Context, env rowEnvelope, m *apigen.CoreMut
 			return q.deleteNodeAccessPolicyRow(ctx, id)
 		}
 		err = q.reduceNodeAccessPolicy(ctx, env, meta, id, v.NodeAccessPolicy)
+	case apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT:
+		if deleted {
+			return q.deleteAcmeIssuanceAttemptRow(ctx, id)
+		}
+		err = q.reduceAcmeIssuanceAttempt(ctx, env, meta, id, v.AcmeIssuanceAttempt)
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE:
 		if deleted {
 			return q.deleteAuthzGrantTemplateRow(ctx, id)

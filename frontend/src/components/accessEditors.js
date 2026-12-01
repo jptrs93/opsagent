@@ -367,10 +367,10 @@ export function grantTemplateOverlay({record, spaces, spaceNames, onClose}) {
     };
 
     return overlayShell({
-        title: editing ? `Edit role ${record.name}` : "New role",
-        subtitle: "A role is a named set of rules. Positions set to an argument are filled in when the role is granted.",
+        title: editing ? `Edit grant template ${record.name}` : "New grant template",
+        subtitle: "A grant template is a named set of rules. Positions set to an argument are filled in when the template is granted.",
         body: [
-            nameField(name, "role_name"),
+            nameField(name, "template_name"),
             () => div({class: "flex flex-col gap-3"},
                 ...ruleStates.val.map((rs, i) => ruleEditorRow({
                     rs,
@@ -392,7 +392,7 @@ export function grantTemplateOverlay({record, spaces, spaceNames, onClose}) {
         ],
         actions: overlayActions({
             error,
-            saveLabel: editing ? "Save role" : "Create role",
+            saveLabel: editing ? "Save grant template" : "Create grant template",
             onSave: save,
             onClose,
             saving,
@@ -433,7 +433,7 @@ const previewPanel = (label, ...children) => div(
     ...children,
 );
 
-// One grant's editor: build() returns the grant source or throws when no role is chosen.
+// One grant's editor: build() returns the grant source or throws when no grant template is chosen.
 // With allowDeny the direct rule may also be a deny.
 export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix = "direct", allowDeny = false}) {
     const usable = () => (templates() || []).filter((t) => t && !t.deleted);
@@ -462,7 +462,7 @@ export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix
     const build = () => {
         if (mode.val !== "template") return ruleGrantSource(buildDirectRule());
         const template = selectedTemplate();
-        if (!template) throw new Error("Choose a role");
+        if (!template) throw new Error("Choose a grant template");
         const args = templateArguments(template.spec).map((arg) => {
             const st = bindingState(arg);
             const values = arg.kind === "entityRefs" ? parseEntityRefs(st.refsText.val) : [...st.values.val];
@@ -517,7 +517,7 @@ export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix
             onRemove: null,
         });
 
-    // The rules of the chosen role, so a grant is never made blind: bound
+    // The rules of the chosen template, so a grant is never made blind: bound
     // arguments still read as ${name} here since the binding applies per user.
     const templateRules = (template) => {
         const argNames = new Map(templateArguments(template.spec).map((a) => [a.id, a.name]));
@@ -528,18 +528,18 @@ export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix
     };
 
     const node = div({class: "flex flex-col gap-4"},
-        div({class: "flex items-center gap-2"}, modeButton("template", "From role"), modeButton("direct", "Direct rule")),
+        div({class: "flex items-center gap-2"}, modeButton("template", "From grant template"), modeButton("direct", "Direct rule")),
         () => mode.val === "template"
             ? div({class: "flex flex-col gap-3"},
                 div({class: "flex items-center gap-3"},
-                    fieldLabel("Role"),
+                    fieldLabel("Grant template"),
                     select({
                         class: "input min-w-56 text-sm",
                         onchange: (e) => { templateId.val = Number(e.target.value); },
                     }, ...usable().map((t) => option({value: t.id, selected: Number(t.id) === Number(templateId.val)}, t.name)))),
                 () => {
                     const template = selectedTemplate();
-                    if (!template) return p({class: "text-sm text-gray-400"}, "No roles available.");
+                    if (!template) return p({class: "text-sm text-gray-400"}, "No grant templates available.");
                     const args = templateArguments(template.spec);
                     return div({class: "flex flex-col gap-3"},
                         args.length
@@ -547,7 +547,7 @@ export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix
                                 ...args.map((arg) => div({class: "flex flex-col gap-1"},
                                     fieldLabel("${" + arg.name + "}"),
                                     bindingValueChips(arg.kind, bindingState(arg), spaces, spaceNames))))
-                            : p({class: "text-sm text-gray-400"}, "This role takes no arguments."),
+                            : p({class: "text-sm text-gray-400"}, "This grant template takes no arguments."),
                         templateRules(template));
                 })
             : directEditor());
@@ -590,7 +590,7 @@ const userSelectorEditor = ({mode, picked, users}) => {
 };
 
 // grantOverlay creates a grant, or edits `record` when given. A grant applies
-// a role (with argument bindings) or one rule to the users it selects. `user`
+// a grant template (with argument bindings) or one rule to the users it selects. `user`
 // starts a new grant with that one user picked.
 export function grantOverlay({record, user, users, templates, spaces, spaceNames, onClose}) {
     const editing = Boolean(record);
@@ -638,7 +638,7 @@ export function grantOverlay({record, user, users, templates, spaces, spaceNames
         const rule = record?.grant?.value?.rule;
         return previewPanel("Grants",
             rule ? ruleDisplay(rule, {spaceNames: spaceNames()})
-                : p({class: "text-sm text-gray-300"}, `Role ${template?.name || templateId}`),
+                : p({class: "text-sm text-gray-300"}, `Grant template ${template?.name || templateId}`),
             div({class: "flex items-center"},
                 button({
                     type: "button",
@@ -653,7 +653,7 @@ export function grantOverlay({record, user, users, templates, spaces, spaceNames
 
     return overlayShell({
         title,
-        subtitle: "A grant applies a role or one rule to the users it selects. A deny beats every allow, except for managing access.",
+        subtitle: "A grant applies a grant template or one rule to the users it selects. A deny beats every allow, except for managing access.",
         body: [
             div({class: "flex flex-wrap items-center gap-x-6 gap-y-3"},
                 nameField(name, "optional_name"),

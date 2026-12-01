@@ -946,6 +946,7 @@
  * @property {Uint8Array} value
  * @property {number} spaceId
  * @property {number} vaultDirectoryId
+ * @property {boolean} systemSpace
  */
 /**
  * @typedef {Object} SecretSetRequest
@@ -969,6 +970,7 @@
  * @property {number} spaceId
  * @property {number} vaultDirectoryId
  * @property {SecretGenerateRequestSpecOneof} spec
+ * @property {boolean} systemSpace
  */
 /**
  * @typedef {Object} SecretRenameRequest
@@ -1738,35 +1740,14 @@
  * @property {string} repo
  */
 /**
- * @typedef {Object} AcmeState
- * @property {number} seq
- * @property {AcmeCertBinding[]} certBindings
- * @property {AcmeHttpChallenge[]} challenges
- */
-/**
- * @typedef {Object} AcmeCertBinding
- * @property {string} hostname
- * @property {SecretRef} secret
- */
-/**
- * @typedef {Object} ClusterNetMap
- * @property {number} targetNodeId
- * @property {Uint8Array} ulaPrefix
- * @property {ClusterNetMapNode[]} nodes
- * @property {ClusterNetMapRoute[]} routes
- * @property {number} nodeChangedSeq
- * @property {NetPolicyRule[]} policyRules
- * @property {ClusterNetMapService[]} dnsServices
- */
-/**
- * @typedef {Object} ClusterNetMapService
+ * @typedef {Object} ProjectionDnsService
  * @property {string} name
  * @property {number} spaceId
  * @property {number} deploymentId
- * @property {ClusterNetMapServiceOrdinal[]} ordinals
+ * @property {ProjectionDnsOrdinal[]} ordinals
  */
 /**
- * @typedef {Object} ClusterNetMapServiceOrdinal
+ * @typedef {Object} ProjectionDnsOrdinal
  * @property {number} ordinal
  */
 /**
@@ -1781,7 +1762,7 @@
  * @property {number} deploymentId
  */
 /**
- * @typedef {Object} ClusterNetMapNode
+ * @typedef {Object} ProjectionPeer
  * @property {number} nodeId
  * @property {string} underlayAddress
  * @property {string} wgPublicKey
@@ -1801,11 +1782,6 @@
 /**
  * @typedef {Object} IngressDiagnosticList
  * @property {IngressDiagnostic[]} items
- */
-/**
- * @typedef {Object} ClusterNetMapRoute
- * @property {string} logicalPrefix
- * @property {number} hostingNodeId
  */
 /**
  * @typedef {Object} ProjectionRoute
@@ -1872,6 +1848,7 @@
  * @property {string} token
  * @property {string} keyAuthorization
  * @property {string} hostname
+ * @property {number} method
  */
 /**
  * @typedef {Object} DnsService
@@ -2270,6 +2247,41 @@
  * @property {ArchiveNodeStatus[]} nodes
  */
 /**
+ * @typedef {Object} AcmeIssuanceAttempt
+ * @property {number} id
+ * @property {string} hostname
+ * @property {number} attempt
+ * @property {number} method
+ * @property {number} initiator
+ * @property {number[]} answeringNodes
+ * @property {number} state
+ * @property {AcmeChallengeAnswer} challenge
+ * @property {AcmeIssuedCertificate} certificate
+ * @property {AcmeIssuanceFailure} failure
+ * @property {AcmeChallengeReadyReport[]} readyReports
+ */
+/**
+ * @typedef {Object} AcmeChallengeAnswer
+ * @property {string} token
+ * @property {string} keyAuthorization
+ */
+/**
+ * @typedef {Object} AcmeIssuedCertificate
+ * @property {SecretRef} secret
+ * @property {Date} notAfter
+ * @property {Date} notBefore
+ */
+/**
+ * @typedef {Object} AcmeIssuanceFailure
+ * @property {string} reason
+ * @property {Date} retryAfter
+ */
+/**
+ * @typedef {Object} AcmeChallengeReadyReport
+ * @property {number} node
+ * @property {Date} time
+ */
+/**
  * @typedef {Object} GithubCredentials
  * @property {string} token
  * @property {Date} changedAt
@@ -2344,8 +2356,28 @@
 /**
  * @typedef {Object} NodeProjection
  * @property {number} seq
- * @property {AcmeState} acme
  * @property {ProjectionFrame} tree
+ */
+/**
+ * @typedef {Object} ClusterAcmeChallengeRequest
+ * @property {number} attemptId
+ * @property {string} token
+ * @property {string} keyAuthorization
+ */
+/**
+ * @typedef {Object} ClusterAcmeReadyRequest
+ * @property {number} attemptId
+ */
+/**
+ * @typedef {Object} ClusterAcmeCertificateRequest
+ * @property {number} attemptId
+ * @property {Uint8Array} chainPem
+ * @property {Uint8Array} keyPem
+ */
+/**
+ * @typedef {Object} ClusterAcmeFailureRequest
+ * @property {number} attemptId
+ * @property {string} reason
  */
 /**
  * @typedef {Object} ClusterSecretsRequest
@@ -2644,6 +2676,7 @@
  * @property {LogChunk} [logChunk]
  * @property {DeploymentMetricsChunk} [deploymentMetricsChunk]
  * @property {NodeMetricsChunk} [nodeMetricsChunk]
+ * @property {AcmeIssuanceAttempt} [acmeIssuanceAttempt]
  */
 /**
  * @typedef {Object} CoreEntity
@@ -12872,6 +12905,9 @@ export function writeSecretCreateRequest(message, writer) {
     if (message.vaultDirectoryId !== undefined && message.vaultDirectoryId !== null) {
         writer.uint32(tag(4, WIRE.VARINT)).uint64(Math.trunc(message.vaultDirectoryId));
     }
+    if (message.systemSpace === true) {
+        writer.uint32(tag(5, WIRE.VARINT)).bool(message.systemSpace);
+    }
 }
 
 
@@ -12893,7 +12929,7 @@ export function encodeSecretCreateRequest(message) {
  */
 function decodeSecretCreateRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {key: "", value: new Uint8Array(0), spaceId: 0, vaultDirectoryId: undefined };
+    const message = {key: "", value: new Uint8Array(0), spaceId: 0, vaultDirectoryId: undefined, systemSpace: false };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -12911,6 +12947,10 @@ function decodeSecretCreateRequestMessage(reader, length) {
             }
             case 4: {
                 message.vaultDirectoryId = readInt64(reader, "uint64");
+                break;
+            }
+            case 5: {
+                message.systemSpace = reader.bool();
                 break;
             }
             default:
@@ -13103,6 +13143,9 @@ export function writeSecretGenerateRequest(message, writer) {
     } else {
         throw new Error("SecretGenerateRequest.spec: expected exactly one alternative, got none");
     }
+    if (message.systemSpace === true) {
+        writer.uint32(tag(5, WIRE.VARINT)).bool(message.systemSpace);
+    }
 }
 
 
@@ -13124,7 +13167,7 @@ export function encodeSecretGenerateRequest(message) {
  */
 function decodeSecretGenerateRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {key: "", spaceId: 0, vaultDirectoryId: undefined, spec: {} };
+    const message = {key: "", spaceId: 0, vaultDirectoryId: undefined, spec: {}, systemSpace: false };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -13142,6 +13185,10 @@ function decodeSecretGenerateRequestMessage(reader, length) {
             }
             case 4: {
                 message.spec = { password: decodeSecretPasswordSpecMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 5: {
+                message.systemSpace = reader.bool();
                 break;
             }
             default:
@@ -22354,267 +22401,10 @@ export function decodeNixStoreResetRequest(buffer) {
 
 
 /**
- * @param {AcmeState} message
+ * @param {ProjectionDnsService} message
  * @param {Writer} writer
  */
-export function writeAcmeState(message, writer) {
-    if (message.seq !== undefined && message.seq !== null && message.seq !== 0) {
-        writer.uint32(tag(1, WIRE.VARINT)).int64(Math.trunc(message.seq));
-    }
-    if (message.certBindings && message.certBindings.length > 0) {
-        for (const item of message.certBindings) {
-            writer.uint32(tag(2, WIRE.LDELIM)).fork();
-            writeAcmeCertBinding(item, writer);
-            writer.ldelim();
-        }
-    }
-    if (message.challenges && message.challenges.length > 0) {
-        for (const item of message.challenges) {
-            writer.uint32(tag(3, WIRE.LDELIM)).fork();
-            writeAcmeHttpChallenge(item, writer);
-            writer.ldelim();
-        }
-    }
-}
-
-
-/**
- * @param {AcmeState} message
- * @returns {Uint8Array}
- */
-export function encodeAcmeState(message) {
-    const writer = Writer.create();
-    writeAcmeState(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AcmeState}
- */
-function decodeAcmeStateMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {seq: 0, certBindings: [], challenges: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.seq = readInt64(reader, "int64");
-                break;
-            }
-            case 2: {
-                message.certBindings.push(decodeAcmeCertBindingMessage(reader, reader.uint32()));
-                break;
-            }
-            case 3: {
-                message.challenges.push(decodeAcmeHttpChallengeMessage(reader, reader.uint32()));
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AcmeState}
- */
-export function decodeAcmeState(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAcmeStateMessage(reader);
-}
-
-
-
-/**
- * @param {AcmeCertBinding} message
- * @param {Writer} writer
- */
-export function writeAcmeCertBinding(message, writer) {
-    if (message.hostname !== undefined && message.hostname !== null && message.hostname !== "") {
-        writer.uint32(tag(1, WIRE.LDELIM)).string(message.hostname);
-    }
-    if (message.secret !== undefined && message.secret !== null) {
-        writer.uint32(tag(2, WIRE.LDELIM)).fork();
-        writeSecretRef(message.secret, writer);
-        writer.ldelim();
-    }
-}
-
-
-/**
- * @param {AcmeCertBinding} message
- * @returns {Uint8Array}
- */
-export function encodeAcmeCertBinding(message) {
-    const writer = Writer.create();
-    writeAcmeCertBinding(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {AcmeCertBinding}
- */
-function decodeAcmeCertBindingMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {hostname: "", secret: undefined };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.hostname = reader.string();
-                break;
-            }
-            case 2: {
-                message.secret = decodeSecretRefMessage(reader, reader.uint32());
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {AcmeCertBinding}
- */
-export function decodeAcmeCertBinding(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeAcmeCertBindingMessage(reader);
-}
-
-
-
-/**
- * @param {ClusterNetMap} message
- * @param {Writer} writer
- */
-export function writeClusterNetMap(message, writer) {
-    if (message.targetNodeId !== undefined && message.targetNodeId !== null && message.targetNodeId !== 0) {
-        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.targetNodeId));
-    }
-    if (message.ulaPrefix && message.ulaPrefix.length > 0) {
-        writer.uint32(tag(2, WIRE.LDELIM)).bytes(message.ulaPrefix);
-    }
-    if (message.nodes && message.nodes.length > 0) {
-        for (const item of message.nodes) {
-            writer.uint32(tag(3, WIRE.LDELIM)).fork();
-            writeClusterNetMapNode(item, writer);
-            writer.ldelim();
-        }
-    }
-    if (message.routes && message.routes.length > 0) {
-        for (const item of message.routes) {
-            writer.uint32(tag(4, WIRE.LDELIM)).fork();
-            writeClusterNetMapRoute(item, writer);
-            writer.ldelim();
-        }
-    }
-    if (message.nodeChangedSeq !== undefined && message.nodeChangedSeq !== null && message.nodeChangedSeq !== 0) {
-        writer.uint32(tag(5, WIRE.VARINT)).int64(Math.trunc(message.nodeChangedSeq));
-    }
-    if (message.policyRules && message.policyRules.length > 0) {
-        for (const item of message.policyRules) {
-            writer.uint32(tag(6, WIRE.LDELIM)).fork();
-            writeNetPolicyRule(item, writer);
-            writer.ldelim();
-        }
-    }
-    if (message.dnsServices && message.dnsServices.length > 0) {
-        for (const item of message.dnsServices) {
-            writer.uint32(tag(7, WIRE.LDELIM)).fork();
-            writeClusterNetMapService(item, writer);
-            writer.ldelim();
-        }
-    }
-}
-
-
-/**
- * @param {ClusterNetMap} message
- * @returns {Uint8Array}
- */
-export function encodeClusterNetMap(message) {
-    const writer = Writer.create();
-    writeClusterNetMap(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {ClusterNetMap}
- */
-function decodeClusterNetMapMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {targetNodeId: 0, ulaPrefix: new Uint8Array(0), nodes: [], routes: [], nodeChangedSeq: 0, policyRules: [], dnsServices: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.targetNodeId = readInt64(reader, "uint64");
-                break;
-            }
-            case 2: {
-                message.ulaPrefix = reader.bytes();
-                break;
-            }
-            case 3: {
-                message.nodes.push(decodeClusterNetMapNodeMessage(reader, reader.uint32()));
-                break;
-            }
-            case 4: {
-                message.routes.push(decodeClusterNetMapRouteMessage(reader, reader.uint32()));
-                break;
-            }
-            case 5: {
-                message.nodeChangedSeq = readInt64(reader, "int64");
-                break;
-            }
-            case 6: {
-                message.policyRules.push(decodeNetPolicyRuleMessage(reader, reader.uint32()));
-                break;
-            }
-            case 7: {
-                message.dnsServices.push(decodeClusterNetMapServiceMessage(reader, reader.uint32()));
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {ClusterNetMap}
- */
-export function decodeClusterNetMap(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterNetMapMessage(reader);
-}
-
-
-
-/**
- * @param {ClusterNetMapService} message
- * @param {Writer} writer
- */
-export function writeClusterNetMapService(message, writer) {
+export function writeProjectionDnsService(message, writer) {
     if (message.name !== undefined && message.name !== null && message.name !== "") {
         writer.uint32(tag(1, WIRE.LDELIM)).string(message.name);
     }
@@ -22627,7 +22417,7 @@ export function writeClusterNetMapService(message, writer) {
     if (message.ordinals && message.ordinals.length > 0) {
         for (const item of message.ordinals) {
             writer.uint32(tag(4, WIRE.LDELIM)).fork();
-            writeClusterNetMapServiceOrdinal(item, writer);
+            writeProjectionDnsOrdinal(item, writer);
             writer.ldelim();
         }
     }
@@ -22635,12 +22425,12 @@ export function writeClusterNetMapService(message, writer) {
 
 
 /**
- * @param {ClusterNetMapService} message
+ * @param {ProjectionDnsService} message
  * @returns {Uint8Array}
  */
-export function encodeClusterNetMapService(message) {
+export function encodeProjectionDnsService(message) {
     const writer = Writer.create();
-    writeClusterNetMapService(message, writer);
+    writeProjectionDnsService(message, writer);
     return writer.finish();
 }
 
@@ -22648,9 +22438,9 @@ export function encodeClusterNetMapService(message) {
 /**
  * @param {Reader} reader
  * @param {number} [length]
- * @returns {ClusterNetMapService}
+ * @returns {ProjectionDnsService}
  */
-function decodeClusterNetMapServiceMessage(reader, length) {
+function decodeProjectionDnsServiceMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
     const message = {name: "", spaceId: 0, deploymentId: 0, ordinals: [] };
     while (reader.pos < end) {
@@ -22669,7 +22459,7 @@ function decodeClusterNetMapServiceMessage(reader, length) {
                 break;
             }
             case 4: {
-                message.ordinals.push(decodeClusterNetMapServiceOrdinalMessage(reader, reader.uint32()));
+                message.ordinals.push(decodeProjectionDnsOrdinalMessage(reader, reader.uint32()));
                 break;
             }
             default:
@@ -22682,20 +22472,20 @@ function decodeClusterNetMapServiceMessage(reader, length) {
 
 /**
  * @param {ArrayBuffer} buffer
- * @returns {ClusterNetMapService}
+ * @returns {ProjectionDnsService}
  */
-export function decodeClusterNetMapService(buffer) {
+export function decodeProjectionDnsService(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterNetMapServiceMessage(reader);
+    return decodeProjectionDnsServiceMessage(reader);
 }
 
 
 
 /**
- * @param {ClusterNetMapServiceOrdinal} message
+ * @param {ProjectionDnsOrdinal} message
  * @param {Writer} writer
  */
-export function writeClusterNetMapServiceOrdinal(message, writer) {
+export function writeProjectionDnsOrdinal(message, writer) {
     if (message.ordinal !== undefined && message.ordinal !== null && message.ordinal !== 0) {
         writer.uint32(tag(1, WIRE.VARINT)).uint32(message.ordinal);
     }
@@ -22703,12 +22493,12 @@ export function writeClusterNetMapServiceOrdinal(message, writer) {
 
 
 /**
- * @param {ClusterNetMapServiceOrdinal} message
+ * @param {ProjectionDnsOrdinal} message
  * @returns {Uint8Array}
  */
-export function encodeClusterNetMapServiceOrdinal(message) {
+export function encodeProjectionDnsOrdinal(message) {
     const writer = Writer.create();
-    writeClusterNetMapServiceOrdinal(message, writer);
+    writeProjectionDnsOrdinal(message, writer);
     return writer.finish();
 }
 
@@ -22716,9 +22506,9 @@ export function encodeClusterNetMapServiceOrdinal(message) {
 /**
  * @param {Reader} reader
  * @param {number} [length]
- * @returns {ClusterNetMapServiceOrdinal}
+ * @returns {ProjectionDnsOrdinal}
  */
-function decodeClusterNetMapServiceOrdinalMessage(reader, length) {
+function decodeProjectionDnsOrdinalMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
     const message = {ordinal: 0 };
     while (reader.pos < end) {
@@ -22738,11 +22528,11 @@ function decodeClusterNetMapServiceOrdinalMessage(reader, length) {
 
 /**
  * @param {ArrayBuffer} buffer
- * @returns {ClusterNetMapServiceOrdinal}
+ * @returns {ProjectionDnsOrdinal}
  */
-export function decodeClusterNetMapServiceOrdinal(buffer) {
+export function decodeProjectionDnsOrdinal(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterNetMapServiceOrdinalMessage(reader);
+    return decodeProjectionDnsOrdinalMessage(reader);
 }
 
 
@@ -22889,10 +22679,10 @@ export function decodeNetPolicyPeer(buffer) {
 
 
 /**
- * @param {ClusterNetMapNode} message
+ * @param {ProjectionPeer} message
  * @param {Writer} writer
  */
-export function writeClusterNetMapNode(message, writer) {
+export function writeProjectionPeer(message, writer) {
     if (message.nodeId !== undefined && message.nodeId !== null && message.nodeId !== 0) {
         writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.nodeId));
     }
@@ -22916,12 +22706,12 @@ export function writeClusterNetMapNode(message, writer) {
 
 
 /**
- * @param {ClusterNetMapNode} message
+ * @param {ProjectionPeer} message
  * @returns {Uint8Array}
  */
-export function encodeClusterNetMapNode(message) {
+export function encodeProjectionPeer(message) {
     const writer = Writer.create();
-    writeClusterNetMapNode(message, writer);
+    writeProjectionPeer(message, writer);
     return writer.finish();
 }
 
@@ -22929,9 +22719,9 @@ export function encodeClusterNetMapNode(message) {
 /**
  * @param {Reader} reader
  * @param {number} [length]
- * @returns {ClusterNetMapNode}
+ * @returns {ProjectionPeer}
  */
-function decodeClusterNetMapNodeMessage(reader, length) {
+function decodeProjectionPeerMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
     const message = {nodeId: 0, underlayAddress: "", wgPublicKey: "", wgListenPort: 0, ingressPublish: [] };
     while (reader.pos < end) {
@@ -22967,11 +22757,11 @@ function decodeClusterNetMapNodeMessage(reader, length) {
 
 /**
  * @param {ArrayBuffer} buffer
- * @returns {ClusterNetMapNode}
+ * @returns {ProjectionPeer}
  */
-export function decodeClusterNetMapNode(buffer) {
+export function decodeProjectionPeer(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterNetMapNodeMessage(reader);
+    return decodeProjectionPeerMessage(reader);
 }
 
 
@@ -23158,69 +22948,6 @@ function decodeIngressDiagnosticListMessage(reader, length) {
 export function decodeIngressDiagnosticList(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeIngressDiagnosticListMessage(reader);
-}
-
-
-
-/**
- * @param {ClusterNetMapRoute} message
- * @param {Writer} writer
- */
-export function writeClusterNetMapRoute(message, writer) {
-    if (message.logicalPrefix !== undefined && message.logicalPrefix !== null && message.logicalPrefix !== "") {
-        writer.uint32(tag(1, WIRE.LDELIM)).string(message.logicalPrefix);
-    }
-    if (message.hostingNodeId !== undefined && message.hostingNodeId !== null && message.hostingNodeId !== 0) {
-        writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.hostingNodeId));
-    }
-}
-
-
-/**
- * @param {ClusterNetMapRoute} message
- * @returns {Uint8Array}
- */
-export function encodeClusterNetMapRoute(message) {
-    const writer = Writer.create();
-    writeClusterNetMapRoute(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {ClusterNetMapRoute}
- */
-function decodeClusterNetMapRouteMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {logicalPrefix: "", hostingNodeId: 0 };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.logicalPrefix = reader.string();
-                break;
-            }
-            case 2: {
-                message.hostingNodeId = readInt64(reader, "uint64");
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {ClusterNetMapRoute}
- */
-export function decodeClusterNetMapRoute(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterNetMapRouteMessage(reader);
 }
 
 
@@ -23960,6 +23687,9 @@ export function writeAcmeHttpChallenge(message, writer) {
     if (message.hostname !== undefined && message.hostname !== null && message.hostname !== "") {
         writer.uint32(tag(3, WIRE.LDELIM)).string(message.hostname);
     }
+    if (message.method !== undefined && message.method !== null && message.method !== 0) {
+        writer.uint32(tag(4, WIRE.VARINT)).int32(message.method);
+    }
 }
 
 
@@ -23981,7 +23711,7 @@ export function encodeAcmeHttpChallenge(message) {
  */
 function decodeAcmeHttpChallengeMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {token: "", keyAuthorization: "", hostname: "" };
+    const message = {token: "", keyAuthorization: "", hostname: "", method: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -23995,6 +23725,10 @@ function decodeAcmeHttpChallengeMessage(reader, length) {
             }
             case 3: {
                 message.hostname = reader.string();
+                break;
+            }
+            case 4: {
+                message.method = reader.int32();
                 break;
             }
             default:
@@ -28761,6 +28495,412 @@ export function decodeArchiveStatusResponse(buffer) {
 
 
 /**
+ * @param {AcmeIssuanceAttempt} message
+ * @param {Writer} writer
+ */
+export function writeAcmeIssuanceAttempt(message, writer) {
+    if (message.id !== undefined && message.id !== null && message.id !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.id));
+    }
+    if (message.hostname !== undefined && message.hostname !== null && message.hostname !== "") {
+        writer.uint32(tag(2, WIRE.LDELIM)).string(message.hostname);
+    }
+    if (message.attempt !== undefined && message.attempt !== null && message.attempt !== 0) {
+        writer.uint32(tag(3, WIRE.VARINT)).uint32(message.attempt);
+    }
+    if (message.method !== undefined && message.method !== null && message.method !== 0) {
+        writer.uint32(tag(4, WIRE.VARINT)).int32(message.method);
+    }
+    if (message.initiator !== undefined && message.initiator !== null && message.initiator !== 0) {
+        writer.uint32(tag(5, WIRE.VARINT)).uint64(Math.trunc(message.initiator));
+    }
+    if (message.answeringNodes) {
+        const packedWriter = Writer.create();
+        for (const item of message.answeringNodes) {
+            packedWriter.uint64(item);
+        }
+        if (packedWriter.len > 0) {
+            writer.uint32(tag(6, WIRE.LDELIM)).bytes(packedWriter.finish());
+        }
+    }
+    if (message.state !== undefined && message.state !== null && message.state !== 0) {
+        writer.uint32(tag(7, WIRE.VARINT)).int32(message.state);
+    }
+    if (message.challenge !== undefined && message.challenge !== null) {
+        writer.uint32(tag(8, WIRE.LDELIM)).fork();
+        writeAcmeChallengeAnswer(message.challenge, writer);
+        writer.ldelim();
+    }
+    if (message.certificate !== undefined && message.certificate !== null) {
+        writer.uint32(tag(9, WIRE.LDELIM)).fork();
+        writeAcmeIssuedCertificate(message.certificate, writer);
+        writer.ldelim();
+    }
+    if (message.failure !== undefined && message.failure !== null) {
+        writer.uint32(tag(10, WIRE.LDELIM)).fork();
+        writeAcmeIssuanceFailure(message.failure, writer);
+        writer.ldelim();
+    }
+    if (message.readyReports && message.readyReports.length > 0) {
+        for (const item of message.readyReports) {
+            writer.uint32(tag(11, WIRE.LDELIM)).fork();
+            writeAcmeChallengeReadyReport(item, writer);
+            writer.ldelim();
+        }
+    }
+}
+
+
+/**
+ * @param {AcmeIssuanceAttempt} message
+ * @returns {Uint8Array}
+ */
+export function encodeAcmeIssuanceAttempt(message) {
+    const writer = Writer.create();
+    writeAcmeIssuanceAttempt(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AcmeIssuanceAttempt}
+ */
+function decodeAcmeIssuanceAttemptMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {id: 0, hostname: "", attempt: 0, method: 0, initiator: 0, answeringNodes: [], state: 0, challenge: undefined, certificate: undefined, failure: undefined, readyReports: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.id = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.hostname = reader.string();
+                break;
+            }
+            case 3: {
+                message.attempt = reader.uint32();
+                break;
+            }
+            case 4: {
+                message.method = reader.int32();
+                break;
+            }
+            case 5: {
+                message.initiator = readInt64(reader, "uint64");
+                break;
+            }
+            case 6: {
+                const end2 = reader.uint32() + reader.pos;
+                while (reader.pos < end2) {
+                    message.answeringNodes.push(readInt64(reader, "uint64"));
+                }
+                break;
+            }
+            case 7: {
+                message.state = reader.int32();
+                break;
+            }
+            case 8: {
+                message.challenge = decodeAcmeChallengeAnswerMessage(reader, reader.uint32());
+                break;
+            }
+            case 9: {
+                message.certificate = decodeAcmeIssuedCertificateMessage(reader, reader.uint32());
+                break;
+            }
+            case 10: {
+                message.failure = decodeAcmeIssuanceFailureMessage(reader, reader.uint32());
+                break;
+            }
+            case 11: {
+                message.readyReports.push(decodeAcmeChallengeReadyReportMessage(reader, reader.uint32()));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AcmeIssuanceAttempt}
+ */
+export function decodeAcmeIssuanceAttempt(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAcmeIssuanceAttemptMessage(reader);
+}
+
+
+
+/**
+ * @param {AcmeChallengeAnswer} message
+ * @param {Writer} writer
+ */
+export function writeAcmeChallengeAnswer(message, writer) {
+    if (message.token !== undefined && message.token !== null && message.token !== "") {
+        writer.uint32(tag(1, WIRE.LDELIM)).string(message.token);
+    }
+    if (message.keyAuthorization !== undefined && message.keyAuthorization !== null && message.keyAuthorization !== "") {
+        writer.uint32(tag(2, WIRE.LDELIM)).string(message.keyAuthorization);
+    }
+}
+
+
+/**
+ * @param {AcmeChallengeAnswer} message
+ * @returns {Uint8Array}
+ */
+export function encodeAcmeChallengeAnswer(message) {
+    const writer = Writer.create();
+    writeAcmeChallengeAnswer(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AcmeChallengeAnswer}
+ */
+function decodeAcmeChallengeAnswerMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {token: "", keyAuthorization: "" };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.token = reader.string();
+                break;
+            }
+            case 2: {
+                message.keyAuthorization = reader.string();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AcmeChallengeAnswer}
+ */
+export function decodeAcmeChallengeAnswer(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAcmeChallengeAnswerMessage(reader);
+}
+
+
+
+/**
+ * @param {AcmeIssuedCertificate} message
+ * @param {Writer} writer
+ */
+export function writeAcmeIssuedCertificate(message, writer) {
+    if (message.secret !== undefined && message.secret !== null) {
+        writer.uint32(tag(1, WIRE.LDELIM)).fork();
+        writeSecretRef(message.secret, writer);
+        writer.ldelim();
+    }
+    if (message.notAfter instanceof Date && message.notAfter.getTime() !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).int64(Math.trunc(message.notAfter.getTime()));
+    }
+    if (message.notBefore instanceof Date && message.notBefore.getTime() !== 0) {
+        writer.uint32(tag(3, WIRE.VARINT)).int64(Math.trunc(message.notBefore.getTime()));
+    }
+}
+
+
+/**
+ * @param {AcmeIssuedCertificate} message
+ * @returns {Uint8Array}
+ */
+export function encodeAcmeIssuedCertificate(message) {
+    const writer = Writer.create();
+    writeAcmeIssuedCertificate(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AcmeIssuedCertificate}
+ */
+function decodeAcmeIssuedCertificateMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {secret: undefined, notAfter: new Date(0), notBefore: new Date(0) };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.secret = decodeSecretRefMessage(reader, reader.uint32());
+                break;
+            }
+            case 2: {
+                message.notAfter = new Date(readInt64(reader, "int64"));
+                break;
+            }
+            case 3: {
+                message.notBefore = new Date(readInt64(reader, "int64"));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AcmeIssuedCertificate}
+ */
+export function decodeAcmeIssuedCertificate(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAcmeIssuedCertificateMessage(reader);
+}
+
+
+
+/**
+ * @param {AcmeIssuanceFailure} message
+ * @param {Writer} writer
+ */
+export function writeAcmeIssuanceFailure(message, writer) {
+    if (message.reason !== undefined && message.reason !== null && message.reason !== "") {
+        writer.uint32(tag(1, WIRE.LDELIM)).string(message.reason);
+    }
+    if (message.retryAfter instanceof Date && message.retryAfter.getTime() !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).int64(Math.trunc(message.retryAfter.getTime()));
+    }
+}
+
+
+/**
+ * @param {AcmeIssuanceFailure} message
+ * @returns {Uint8Array}
+ */
+export function encodeAcmeIssuanceFailure(message) {
+    const writer = Writer.create();
+    writeAcmeIssuanceFailure(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AcmeIssuanceFailure}
+ */
+function decodeAcmeIssuanceFailureMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {reason: "", retryAfter: new Date(0) };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.reason = reader.string();
+                break;
+            }
+            case 2: {
+                message.retryAfter = new Date(readInt64(reader, "int64"));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AcmeIssuanceFailure}
+ */
+export function decodeAcmeIssuanceFailure(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAcmeIssuanceFailureMessage(reader);
+}
+
+
+
+/**
+ * @param {AcmeChallengeReadyReport} message
+ * @param {Writer} writer
+ */
+export function writeAcmeChallengeReadyReport(message, writer) {
+    if (message.node !== undefined && message.node !== null && message.node !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.node));
+    }
+    if (message.time instanceof Date && message.time.getTime() !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).int64(Math.trunc(message.time.getTime()));
+    }
+}
+
+
+/**
+ * @param {AcmeChallengeReadyReport} message
+ * @returns {Uint8Array}
+ */
+export function encodeAcmeChallengeReadyReport(message) {
+    const writer = Writer.create();
+    writeAcmeChallengeReadyReport(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {AcmeChallengeReadyReport}
+ */
+function decodeAcmeChallengeReadyReportMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {node: 0, time: new Date(0) };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.node = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.time = new Date(readInt64(reader, "int64"));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {AcmeChallengeReadyReport}
+ */
+export function decodeAcmeChallengeReadyReport(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeAcmeChallengeReadyReportMessage(reader);
+}
+
+
+
+/**
  * @param {GithubCredentials} message
  * @param {Writer} writer
  */
@@ -29608,11 +29748,6 @@ export function writeNodeProjection(message, writer) {
     if (message.seq !== undefined && message.seq !== null && message.seq !== 0) {
         writer.uint32(tag(1, WIRE.VARINT)).int64(Math.trunc(message.seq));
     }
-    if (message.acme !== undefined && message.acme !== null) {
-        writer.uint32(tag(4, WIRE.LDELIM)).fork();
-        writeAcmeState(message.acme, writer);
-        writer.ldelim();
-    }
     if (message.tree !== undefined && message.tree !== null) {
         writer.uint32(tag(6, WIRE.LDELIM)).fork();
         writeProjectionFrame(message.tree, writer);
@@ -29639,16 +29774,12 @@ export function encodeNodeProjection(message) {
  */
 function decodeNodeProjectionMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {seq: 0, acme: undefined, tree: undefined };
+    const message = {seq: 0, tree: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
             case 1: {
                 message.seq = readInt64(reader, "int64");
-                break;
-            }
-            case 4: {
-                message.acme = decodeAcmeStateMessage(reader, reader.uint32());
                 break;
             }
             case 6: {
@@ -29670,6 +29801,265 @@ function decodeNodeProjectionMessage(reader, length) {
 export function decodeNodeProjection(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeNodeProjectionMessage(reader);
+}
+
+
+
+/**
+ * @param {ClusterAcmeChallengeRequest} message
+ * @param {Writer} writer
+ */
+export function writeClusterAcmeChallengeRequest(message, writer) {
+    if (message.attemptId !== undefined && message.attemptId !== null && message.attemptId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.attemptId));
+    }
+    if (message.token !== undefined && message.token !== null && message.token !== "") {
+        writer.uint32(tag(2, WIRE.LDELIM)).string(message.token);
+    }
+    if (message.keyAuthorization !== undefined && message.keyAuthorization !== null && message.keyAuthorization !== "") {
+        writer.uint32(tag(3, WIRE.LDELIM)).string(message.keyAuthorization);
+    }
+}
+
+
+/**
+ * @param {ClusterAcmeChallengeRequest} message
+ * @returns {Uint8Array}
+ */
+export function encodeClusterAcmeChallengeRequest(message) {
+    const writer = Writer.create();
+    writeClusterAcmeChallengeRequest(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ClusterAcmeChallengeRequest}
+ */
+function decodeClusterAcmeChallengeRequestMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {attemptId: 0, token: "", keyAuthorization: "" };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.attemptId = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.token = reader.string();
+                break;
+            }
+            case 3: {
+                message.keyAuthorization = reader.string();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ClusterAcmeChallengeRequest}
+ */
+export function decodeClusterAcmeChallengeRequest(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeClusterAcmeChallengeRequestMessage(reader);
+}
+
+
+
+/**
+ * @param {ClusterAcmeReadyRequest} message
+ * @param {Writer} writer
+ */
+export function writeClusterAcmeReadyRequest(message, writer) {
+    if (message.attemptId !== undefined && message.attemptId !== null && message.attemptId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.attemptId));
+    }
+}
+
+
+/**
+ * @param {ClusterAcmeReadyRequest} message
+ * @returns {Uint8Array}
+ */
+export function encodeClusterAcmeReadyRequest(message) {
+    const writer = Writer.create();
+    writeClusterAcmeReadyRequest(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ClusterAcmeReadyRequest}
+ */
+function decodeClusterAcmeReadyRequestMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {attemptId: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.attemptId = readInt64(reader, "uint64");
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ClusterAcmeReadyRequest}
+ */
+export function decodeClusterAcmeReadyRequest(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeClusterAcmeReadyRequestMessage(reader);
+}
+
+
+
+/**
+ * @param {ClusterAcmeCertificateRequest} message
+ * @param {Writer} writer
+ */
+export function writeClusterAcmeCertificateRequest(message, writer) {
+    if (message.attemptId !== undefined && message.attemptId !== null && message.attemptId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.attemptId));
+    }
+    if (message.chainPem && message.chainPem.length > 0) {
+        writer.uint32(tag(2, WIRE.LDELIM)).bytes(message.chainPem);
+    }
+    if (message.keyPem && message.keyPem.length > 0) {
+        writer.uint32(tag(3, WIRE.LDELIM)).bytes(message.keyPem);
+    }
+}
+
+
+/**
+ * @param {ClusterAcmeCertificateRequest} message
+ * @returns {Uint8Array}
+ */
+export function encodeClusterAcmeCertificateRequest(message) {
+    const writer = Writer.create();
+    writeClusterAcmeCertificateRequest(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ClusterAcmeCertificateRequest}
+ */
+function decodeClusterAcmeCertificateRequestMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {attemptId: 0, chainPem: new Uint8Array(0), keyPem: new Uint8Array(0) };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.attemptId = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.chainPem = reader.bytes();
+                break;
+            }
+            case 3: {
+                message.keyPem = reader.bytes();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ClusterAcmeCertificateRequest}
+ */
+export function decodeClusterAcmeCertificateRequest(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeClusterAcmeCertificateRequestMessage(reader);
+}
+
+
+
+/**
+ * @param {ClusterAcmeFailureRequest} message
+ * @param {Writer} writer
+ */
+export function writeClusterAcmeFailureRequest(message, writer) {
+    if (message.attemptId !== undefined && message.attemptId !== null && message.attemptId !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.attemptId));
+    }
+    if (message.reason !== undefined && message.reason !== null && message.reason !== "") {
+        writer.uint32(tag(2, WIRE.LDELIM)).string(message.reason);
+    }
+}
+
+
+/**
+ * @param {ClusterAcmeFailureRequest} message
+ * @returns {Uint8Array}
+ */
+export function encodeClusterAcmeFailureRequest(message) {
+    const writer = Writer.create();
+    writeClusterAcmeFailureRequest(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ClusterAcmeFailureRequest}
+ */
+function decodeClusterAcmeFailureRequestMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {attemptId: 0, reason: "" };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.attemptId = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.reason = reader.string();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ClusterAcmeFailureRequest}
+ */
+export function decodeClusterAcmeFailureRequest(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeClusterAcmeFailureRequestMessage(reader);
 }
 
 
@@ -32810,7 +33200,7 @@ export function decodeCoreSnapshot(buffer) {
  */
 export function writeCoreEntity(message, writer) {
     if (message.value !== undefined && message.value !== null) {
-        const selected = [message.value.deployment, message.value.instance, message.value.node, message.value.secret, message.value.plainValue, message.value.asset, message.value.networkPolicy, message.value.space, message.value.user, message.value.vaultDirectory, message.value.assetDirectory, message.value.authzGrantTemplate, message.value.authzGrant, message.value.systemConfig, message.value.instanceStatus, message.value.nodeStatus, message.value.agentSession, message.value.userSession, message.value.nixStoreReset, message.value.secretKeyslot, message.value.spaceDomainPolicy, message.value.nodeAccessPolicy, message.value.logChunk, message.value.deploymentMetricsChunk, message.value.nodeMetricsChunk].filter((v) => v !== undefined && v !== null).length;
+        const selected = [message.value.deployment, message.value.instance, message.value.node, message.value.secret, message.value.plainValue, message.value.asset, message.value.networkPolicy, message.value.space, message.value.user, message.value.vaultDirectory, message.value.assetDirectory, message.value.authzGrantTemplate, message.value.authzGrant, message.value.systemConfig, message.value.instanceStatus, message.value.nodeStatus, message.value.agentSession, message.value.userSession, message.value.nixStoreReset, message.value.secretKeyslot, message.value.spaceDomainPolicy, message.value.nodeAccessPolicy, message.value.logChunk, message.value.deploymentMetricsChunk, message.value.nodeMetricsChunk, message.value.acmeIssuanceAttempt].filter((v) => v !== undefined && v !== null).length;
         if (selected !== 1) {
             throw new Error("CoreEntity.value: expected exactly one alternative, got " + selected);
         }
@@ -32939,6 +33329,11 @@ export function writeCoreEntity(message, writer) {
             writeNodeMetricsChunk(message.value.nodeMetricsChunk, writer);
             writer.ldelim();
         }
+        if (message.value.acmeIssuanceAttempt !== undefined && message.value.acmeIssuanceAttempt !== null) {
+            writer.uint32(tag(27, WIRE.LDELIM)).fork();
+            writeAcmeIssuanceAttempt(message.value.acmeIssuanceAttempt, writer);
+            writer.ldelim();
+        }
     } else {
         throw new Error("CoreEntity.value: expected exactly one alternative, got none");
     }
@@ -33065,6 +33460,10 @@ function decodeCoreEntityMessage(reader, length) {
             }
             case 26: {
                 message.value = { nodeMetricsChunk: decodeNodeMetricsChunkMessage(reader, reader.uint32()) };
+                break;
+            }
+            case 27: {
+                message.value = { acmeIssuanceAttempt: decodeAcmeIssuanceAttemptMessage(reader, reader.uint32()) };
                 break;
             }
             default:

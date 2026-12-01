@@ -170,21 +170,32 @@
     disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent;
 }
 
-/* Trigger states of the rule explainer (components/ruleExplainer.js): the
-   pill or chip whose explanation is open, and the one whose card is pinned. */
+/* A trigger of the rule explainer (components/ruleExplainer.js): a pill, a
+   chip or a name that opens an explanation on click. Hover and keyboard focus
+   colour its border; the one whose card is open also carries a ring. */
+.explain-trigger {
+    cursor: pointer;
+    outline: none;
+    transition: border-color 150ms, box-shadow 150ms;
+}
+
+.explain-trigger:hover,
+.explain-trigger:focus-visible,
 .explain-open {
     border-color: rgb(96 165 250 / 0.6) !important;
 }
 
-.explain-pinned {
+.explain-open {
     box-shadow: 0 0 0 1px rgb(96 165 250 / 0.45);
 }
 
+:root[data-theme="graphite"] .explain-trigger:hover,
+:root[data-theme="graphite"] .explain-trigger:focus-visible,
 :root[data-theme="graphite"] .explain-open {
     border-color: rgb(135 146 234 / 0.7) !important;
 }
 
-:root[data-theme="graphite"] .explain-pinned {
+:root[data-theme="graphite"] .explain-open {
     box-shadow: 0 0 0 1px rgb(135 146 234 / 0.5);
 }
 

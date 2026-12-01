@@ -104,6 +104,7 @@ type config struct {
 
 	SelfBin                   string
 	RepoMirrorBin             string
+	AcmeTestBin               string
 	MockReleaseBinDir         string
 	RepoMirrorRefresh         bool
 	PrepareArtifacts          bool
@@ -308,6 +309,7 @@ func loadConfig(resolveLatestRelease bool) (*config, error) {
 
 	c.SelfBin = filepath.Join(c.StateDir, "opendeploy-linux-"+c.Goarch)
 	c.RepoMirrorBin = filepath.Join(c.StateDir, "repo-mirror-linux-"+c.Goarch)
+	c.AcmeTestBin = filepath.Join(c.StateDir, "acmetestd-linux-"+c.Goarch)
 	c.MockReleaseBinDir = filepath.Join(c.StateDir, "mock-releases")
 	c.RepoMirrorRefresh = envBool("OPD_REPO_MIRROR_REFRESH", false)
 	c.PrepareArtifacts = envBool("OPD_PREPARE_MOCK_ARTIFACTS", false)
@@ -440,6 +442,7 @@ func (c *config) run() error {
 		{"vms", "starting primary and secondary Lima VMs", c.startAllVMs},
 		{"hosts", "syncing VM /etc/hosts entries", c.syncHostsAll},
 		{"ca", "installing test CA into cluster VMs", c.installTestCAAll},
+		{"acme", "starting the ACME test CA on the repo mirror", c.startAcmeTestCA},
 		{"cluster", "installing primary and secondary services", c.installCluster},
 		{"cli upgrade", "verifying opendeploy upgrade is a no-op on freshly installed nodes", c.verifyUpgradeNoop},
 		{"IPv4 egress listener", "starting receiver on the second worker", c.startIPv4EgressListener},
@@ -2043,6 +2046,78 @@ func (c *config) configureNixBuild(name string) error {
 	}, script)
 }
 
+// The ACME test CA runs on the repo mirror VM. It validates a challenge over
+// the network at the node each test hostname is given to, and signs with the
+// harness CA, so the e2e HTTPS client verifies what it issues.
+const acmeTestPort = "14000"
+
+var acmeTestHostnames = []string{"acme-http.ingress.opendeploy.test", "acme-alpn.ingress.opendeploy.test"}
+
+func (c *config) acmeDirectoryURL() string {
+	return "http://" + c.RepoMirrorName + ":" + acmeTestPort + "/dir"
+}
+
+func (c *config) startAcmeTestCA() error {
+	if !c.repoMirrorEnabled() {
+		return nil
+	}
+	logf("Building acmetestd for linux/%s", c.Goarch)
+	if err := os.MkdirAll(filepath.Dir(c.AcmeTestBin), 0o755); err != nil {
+		return err
+	}
+	cmd := exec.Command("go", "build", "-trimpath", "-o", c.AcmeTestBin, "./lib/acmenode/acmetest/cmd/acmetestd")
+	cmd.Dir = filepath.Join(c.RepoRoot, "backend")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+c.Goarch)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	for _, cp := range []struct{ src, dst string }{
+		{c.AcmeTestBin, "/tmp/acmetestd"},
+		{c.CACert, "/tmp/acmetest-ca.crt"},
+		{c.CAKey, "/tmp/acmetest-ca.key"},
+	} {
+		if err := run("limactl", "copy", cp.src, c.RepoMirrorName+":"+cp.dst); err != nil {
+			return err
+		}
+	}
+	resolves := ""
+	for _, hostname := range acmeTestHostnames {
+		resolves += " -resolve " + hostname + "=" + c.Secondary2Name
+	}
+	script := `set -euo pipefail
+install -m 0755 /tmp/acmetestd /usr/local/bin/acmetestd
+install -d -m 0700 /etc/opendeploy-acmetest
+install -m 0600 /tmp/acmetest-ca.crt /etc/opendeploy-acmetest/ca.crt
+install -m 0600 /tmp/acmetest-ca.key /etc/opendeploy-acmetest/ca.key
+rm -f /tmp/acmetestd /tmp/acmetest-ca.crt /tmp/acmetest-ca.key
+systemctl stop opendeploy-acmetest.service 2>/dev/null || true
+systemctl reset-failed opendeploy-acmetest.service 2>/dev/null || true
+systemd-run --unit=opendeploy-acmetest --collect /usr/local/bin/acmetestd -listen ":$OPD_ACME_PORT" -base-url "$OPD_ACME_BASE_URL" -ca-cert /etc/opendeploy-acmetest/ca.crt -ca-key /etc/opendeploy-acmetest/ca.key $OPD_ACME_RESOLVES
+for _ in $(seq 1 30); do
+  if curl -fsS "http://127.0.0.1:$OPD_ACME_PORT/dir" >/dev/null; then exit 0; fi
+  sleep 1
+done
+journalctl -u opendeploy-acmetest.service --no-pager | tail -20
+exit 1
+`
+	return c.vmEnvSudoScript(c.RepoMirrorName, map[string]string{
+		"OPD_ACME_PORT":     acmeTestPort,
+		"OPD_ACME_BASE_URL": strings.TrimSuffix(c.acmeDirectoryURL(), "/dir"),
+		"OPD_ACME_RESOLVES": strings.TrimSpace(resolves),
+	}, script)
+}
+
+// configureAcmeDirectory points a node's ACME client at the test CA.
+func (c *config) configureAcmeDirectory(name string) error {
+	if !c.repoMirrorEnabled() {
+		return nil
+	}
+	script := `printf "\nOPENDEPLOY_ACME_DIRECTORY=%q\n" "$OPENDEPLOY_ACME_DIRECTORY" >> /etc/opendeploy/env`
+	return c.vmEnvSudoScript(name, map[string]string{"OPENDEPLOY_ACME_DIRECTORY": c.acmeDirectoryURL()}, script)
+}
+
 func (c *config) primaryEnrollmentFingerprint() (string, error) {
 	script := `set -euo pipefail
 hex=$(openssl s_client -connect 127.0.0.1:9444 -servername primary </dev/null 2>/dev/null \
@@ -2100,6 +2175,9 @@ func (c *config) installPrimary() error {
 	if err := c.configureNixBuild(c.PrimaryName); err != nil {
 		return err
 	}
+	if err := c.configureAcmeDirectory(c.PrimaryName); err != nil {
+		return err
+	}
 	if err := c.vmRun(c.PrimaryName, "sudo", "systemctl", "restart", "opendeploy.service"); err != nil {
 		return err
 	}
@@ -2142,6 +2220,9 @@ func (c *config) installWorker(name string) error {
 		return err
 	}
 	if err := c.configureNixBuild(name); err != nil {
+		return err
+	}
+	if err := c.configureAcmeDirectory(name); err != nil {
 		return err
 	}
 	if err := c.vmRun(name, "sudo", "systemctl", "restart", "opendeploy.service"); err != nil {
@@ -2856,7 +2937,10 @@ func (c *config) backupRestore() error {
 		if err := c.configureGithubToken(c.PrimaryName); err != nil {
 			return err
 		}
-		return c.configureNixBuild(c.PrimaryName)
+		if err := c.configureNixBuild(c.PrimaryName); err != nil {
+			return err
+		}
+		return c.configureAcmeDirectory(c.PrimaryName)
 	}); err != nil {
 		return err
 	}

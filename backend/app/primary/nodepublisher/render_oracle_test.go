@@ -39,13 +39,13 @@ type placement struct {
 
 type renderContext struct {
 	prefix       network.Prefix
-	nodes        map[uint64]apigen.ClusterNetMapNode
+	nodes        map[uint64]apigen.ProjectionPeer
 	nodeIDs      []uint64
 	placements   []placement
 	byNode       map[uint64][]int
 	bySpace      map[uint64][]int
 	byDeployment map[uint64][]int
-	services     []apigen.ClusterNetMapService
+	services     []apigen.ProjectionDnsService
 	serviceIndex map[uint64]int
 	policyRules  []apigen.NetPolicyRule
 	out          map[uint64]map[uint64]struct{}
@@ -57,7 +57,7 @@ type renderContext struct {
 func prepareRender(prefix network.Prefix, inputs renderInputs, plan ingressPlan) *renderContext {
 	rc := &renderContext{
 		prefix:       prefix,
-		nodes:        make(map[uint64]apigen.ClusterNetMapNode, len(inputs.nodes)),
+		nodes:        make(map[uint64]apigen.ProjectionPeer, len(inputs.nodes)),
 		byNode:       make(map[uint64][]int),
 		bySpace:      make(map[uint64][]int),
 		byDeployment: make(map[uint64][]int),
@@ -74,7 +74,7 @@ func prepareRender(prefix network.Prefix, inputs renderInputs, plan ingressPlan)
 		if addr := node.Reported.UnderlayAddress.Addr(); addr.IsValid() {
 			underlay = addr.Unmap().String()
 		}
-		rc.nodes[node.ID] = apigen.ClusterNetMapNode{NodeID: node.ID, UnderlayAddress: underlay, WgPublicKey: node.Reported.WgPublicKey, WgListenPort: uint32(network.DefaultWGListenPort), IngressPublish: plan.publish[node.ID]}
+		rc.nodes[node.ID] = apigen.ProjectionPeer{NodeID: node.ID, UnderlayAddress: underlay, WgPublicKey: node.Reported.WgPublicKey, WgListenPort: uint32(network.DefaultWGListenPort), IngressPublish: plan.publish[node.ID]}
 		rc.nodeIDs = append(rc.nodeIDs, node.ID)
 	}
 
@@ -93,7 +93,7 @@ func prepareRender(prefix network.Prefix, inputs renderInputs, plan ingressPlan)
 		}
 		if _, ok := rc.serviceIndex[deploymentID]; !ok {
 			rc.serviceIndex[deploymentID] = len(rc.services)
-			rc.services = append(rc.services, apigen.ClusterNetMapService{Name: network.DNSLabel(cfg.Deployment.Name), SpaceID: cfg.Deployment.SpaceID, DeploymentID: deploymentID})
+			rc.services = append(rc.services, apigen.ProjectionDnsService{Name: network.DNSLabel(cfg.Deployment.Name), SpaceID: cfg.Deployment.SpaceID, DeploymentID: deploymentID})
 		}
 		if !inst.State.WantsRunning() {
 			continue
@@ -145,10 +145,10 @@ func prepareRender(prefix network.Prefix, inputs renderInputs, plan ingressPlan)
 			continue
 		}
 		service := &rc.services[rc.serviceIndex[key.deploymentID]]
-		service.Ordinals = append(service.Ordinals, apigen.ClusterNetMapServiceOrdinal{Ordinal: key.ordinal})
+		service.Ordinals = append(service.Ordinals, apigen.ProjectionDnsOrdinal{Ordinal: key.ordinal})
 	}
 	for i := range rc.services {
-		slices.SortFunc(rc.services[i].Ordinals, func(a, b apigen.ClusterNetMapServiceOrdinal) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
+		slices.SortFunc(rc.services[i].Ordinals, func(a, b apigen.ProjectionDnsOrdinal) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
 	}
 
 	rc.policyRules = renderPolicyRules(inputs.policies, inputs.deploymentSpaces)
@@ -166,7 +166,7 @@ func addEdge(adjacency map[uint64]map[uint64]struct{}, from, to uint64) {
 	adjacency[from][to] = struct{}{}
 }
 
-func (rc *renderContext) renderNode(nodeID uint64) *apigen.ClusterNetMap {
+func (rc *renderContext) renderNode(nodeID uint64) *oracleMap {
 	scope := rc.scope(nodeID)
 	selected := make([]int, 0, len(scope.placements))
 	for index := range scope.placements {
@@ -179,7 +179,7 @@ func (rc *renderContext) renderNode(nodeID uint64) *apigen.ClusterNetMap {
 	return rc.assemble(nodeID, selected, peers, scope.catalog, scope.spaces)
 }
 
-func (rc *renderContext) renderGlobal() *apigen.ClusterNetMap {
+func (rc *renderContext) renderGlobal() *oracleMap {
 	selected := make([]int, len(rc.placements))
 	peers := make(map[uint64]struct{}, len(rc.nodes))
 	for i := range rc.placements {
@@ -191,31 +191,31 @@ func (rc *renderContext) renderGlobal() *apigen.ClusterNetMap {
 	return rc.assemble(0, selected, peers, nil, nil)
 }
 
-func (rc *renderContext) assemble(targetNodeID uint64, selected []int, peers map[uint64]struct{}, catalog map[uint64]struct{}, spaces map[uint64]struct{}) *apigen.ClusterNetMap {
-	netNodes := make([]apigen.ClusterNetMapNode, 0, len(peers))
+func (rc *renderContext) assemble(targetNodeID uint64, selected []int, peers map[uint64]struct{}, catalog map[uint64]struct{}, spaces map[uint64]struct{}) *oracleMap {
+	netNodes := make([]apigen.ProjectionPeer, 0, len(peers))
 	for id := range peers {
 		node := rc.nodes[id]
 		node.IngressPublish = slices.Clone(node.IngressPublish)
 		netNodes = append(netNodes, node)
 	}
-	slices.SortFunc(netNodes, func(a, b apigen.ClusterNetMapNode) int { return cmp.Compare(a.NodeID, b.NodeID) })
+	slices.SortFunc(netNodes, func(a, b apigen.ProjectionPeer) int { return cmp.Compare(a.NodeID, b.NodeID) })
 
-	routes := make([]apigen.ClusterNetMapRoute, 0, len(selected)*2)
+	routes := make([]oracleRoute, 0, len(selected)*2)
 	for _, index := range selected {
 		p := &rc.placements[index]
-		routes = append(routes, apigen.ClusterNetMapRoute{LogicalPrefix: p.placement.String(), HostingNodeID: p.nodeID})
+		routes = append(routes, oracleRoute{LogicalPrefix: p.placement.String(), HostingNodeID: p.nodeID})
 		if p.serving {
-			routes = append(routes, apigen.ClusterNetMapRoute{LogicalPrefix: p.instance.String(), HostingNodeID: p.nodeID})
+			routes = append(routes, oracleRoute{LogicalPrefix: p.instance.String(), HostingNodeID: p.nodeID})
 		}
 	}
-	slices.SortFunc(routes, func(a, b apigen.ClusterNetMapRoute) int {
+	slices.SortFunc(routes, func(a, b oracleRoute) int {
 		if c := strings.Compare(a.LogicalPrefix, b.LogicalPrefix); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.HostingNodeID, b.HostingNodeID)
 	})
 
-	services := make([]apigen.ClusterNetMapService, 0, len(rc.services))
+	services := make([]apigen.ProjectionDnsService, 0, len(rc.services))
 	for i := range rc.services {
 		if catalog != nil {
 			if _, ok := catalog[rc.services[i].DeploymentID]; !ok {
@@ -226,7 +226,7 @@ func (rc *renderContext) assemble(targetNodeID uint64, selected []int, peers map
 		service.Ordinals = slices.Clone(service.Ordinals)
 		services = append(services, service)
 	}
-	slices.SortFunc(services, func(a, b apigen.ClusterNetMapService) int {
+	slices.SortFunc(services, func(a, b apigen.ProjectionDnsService) int {
 		if c := cmp.Compare(a.SpaceID, b.SpaceID); c != 0 {
 			return c
 		}
@@ -249,7 +249,7 @@ func (rc *renderContext) assemble(targetNodeID uint64, selected []int, peers map
 		rules = append(rules, rule)
 	}
 
-	return &apigen.ClusterNetMap{
+	return &oracleMap{
 		TargetNodeID: targetNodeID,
 		UlaPrefix:    rc.prefix.Bytes(),
 		Nodes:        netNodes,
@@ -259,7 +259,7 @@ func (rc *renderContext) assemble(targetNodeID uint64, selected []int, peers map
 	}
 }
 
-func render(prefix network.Prefix, inputs renderInputs) (*apigen.ClusterNetMap, *apigen.IngressDiagnosticList) {
+func render(prefix network.Prefix, inputs renderInputs) (*oracleMap, *apigen.IngressDiagnosticList) {
 	rc := prepareRender(prefix, inputs, renderIngressPlan(inputs))
 	return rc.renderGlobal(), rc.diagnostics
 }
@@ -309,10 +309,10 @@ func renderIngressPlan(inputs renderInputs) ingressPlan {
 	return plan
 }
 
-func canonicalContent(source *apigen.ClusterNetMap) []byte {
+func canonicalContent(source *oracleMap) []byte {
 	canonical := *source
 	canonical.NodeChangedSeq = 0
-	return canonical.Encode()
+	return canonical.encode()
 }
 
 // renderPolicyRules resolves stored single-id peer anchors to wire tuples: a

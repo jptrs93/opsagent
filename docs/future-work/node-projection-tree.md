@@ -44,7 +44,8 @@ which choices were made while writing the code.
 | A node takes its instances, its live deployments and its map from the tree | [Implementation](#implementation) | Agreed 2026-11-28; built |
 | The tree is the only form on the wire. The sections for a node on an earlier release are removed, with a new cluster protocol version | [The one wire form](#the-one-wire-form) | Agreed 2026-11-28; built |
 | A worker stores its pruned tree. Nothing reads it yet | [The stored tree of a worker](#the-stored-tree-of-a-worker) | Agreed 2026-11-28; built. The stored form was chosen while building |
-| A node's kernel topology, policy and `NetState` read the tree, and the assembled map goes | [The stored tree of a worker](#the-stored-tree-of-a-worker) | Agreed as the direction; not built |
+| A node's kernel topology, policy and `NetState` read the tree, and the assembled map goes | [The stored tree of a worker](#the-stored-tree-of-a-worker) | Built 2026-12-01 |
+| The ACME attempts of a node are in the `acme` branch of the tree. `NodeProjection.acme` is removed, with cluster protocol 18 | [The acme branch](#the-acme-branch) | Built 2026-12-01 |
 | A stopped instance that keeps its route and replaces the `live` leaf | [Open questions](#open-questions) | Deferred |
 | Pruning a node from a peer group that another group covers | [Peer groups](#peer-groups) | Deferred; a separate thread |
 | A peer keeps one leaf in each group. Content that repeats is sent once, below the tree | [Repeated peer entries](#repeated-peer-entries) | Agreed 2026-11-28; not built. The form of the table is proposed |
@@ -192,6 +193,7 @@ type NodeProjectionTree mat {
 | `routes` | One or two `ClusterNetMapRoute` for an instance | An instance and the networking mode of its deployment |
 | `dns` | `ClusterNetMapService` | A deployment and the states of its instances |
 | `rules` | `NetPolicyRule` | A network policy |
+| `acme` | `AcmeIssuanceAttempt`, under the key of its hostname | An ACME attempt. Added on 2026-12-01 |
 
 - Every array is ordered by its key.
 - `node_exclusive` groups what one node alone takes, so that node needs one
@@ -208,12 +210,14 @@ type NodeProjectionTree mat {
 - A DNS name or a route derived from a signed entity does not carry the
   author's signature.
 
-Two things stay outside the tree.
+One thing stays outside the tree.
 
 - `status_watermark` changes with each status report. A snapshot carries the
   newest status time of each instance beside the tree.
-- ACME state is written by the ACME manager and not by a commit. It is sent
-  beside the tree. See [Open questions](#open-questions).
+
+ACME state was outside the tree until 2026-12-01, because the ACME manager
+wrote it and no commit did. Each try is now an entity the primary writes in a
+commit, and it is in the tree. See [The acme branch](#the-acme-branch).
 
 ## Paths
 
@@ -463,9 +467,10 @@ beside the tree, and stores it with what it derives.
 - A decision at sequence S is in force once the publisher has handled the
   commit at S, and every reporting node whose routes changed at or after S has
   applied a map stamped at or after that change.
-- A node reports the stamp of the map it applied. It assembles and applies a
-  map for every frame that changes a path the map reads, so a frame with a
-  route change always leads to a report at that sequence.
+- A node reports the sequence of the frame whose network it applied. It reads
+  and applies its network for every frame that changes a path the network
+  reads, so a frame with a route change always leads to a report at that
+  sequence.
 - A promotion on one node changes no leaf under `routes`. It is in force at
   once, with no special case.
 - The publisher's memory of the last route change is lost on a restart. It
@@ -492,7 +497,7 @@ The projection of a node has two parts.
   row becomes `RUN_SERVING`. It must not count as a route change, because the
   barrier would then wait on a write that moved no route.
 - A node holds its previous tree and can work out by itself which parts
-  changed. It assembles a map only for a frame that changes the shared part.
+  changed. It reads its network only for a frame that changes the shared part.
   Skipping work on an unchanged part is local to the node and needs no number
   in the protocol.
 - The barrier is the one use that crosses nodes. It is narrower than the
@@ -834,7 +839,8 @@ primary.
 | The tree, the trie and the hashes | `backend/lib/projection/tree.go` |
 | The fold from entities to leaves, the scopes, `takers`, the peer groups, the dirty set | `backend/lib/projection/fold.go` |
 | Frames: the spine, snapshots, updates, and the check and merge on receipt | `backend/lib/projection/frame.go` |
-| Assembly of a network map, and the `Follower` that turns frames into instances, live deployments and a map | `backend/lib/projection/assemble.go` |
+| The `Follower` that turns frames into instances and live deployments and says when the network changed | `backend/lib/projection/assemble.go` |
+| The network of a node read from the tree it holds: kernel topology, policy rules, publish set, DNS catalog | `backend/lib/projection/net.go` |
 | The instance of the tree, the hook from `q.Apply`, the rebuild at start | `backend/storage/primarydb/state/projection.go` |
 | The stop on an error after `mutate` | `backend/storage/primarydb/state/commit.go` |
 | Frames for each node, the last route change of each node, the barrier | `backend/app/primary/nodepublisher` |
@@ -876,12 +882,12 @@ primary.
 | `[3, node, 4, instance]` | `NodeInstance` without `status_watermark` |
 | `[3, node, 5]` | `NodeDeployments`: a `LiveDeployment` for each live deployment of the node, in deployment id order |
 | `[3, node, 6]` | `ProjectionScope`: the paths of the node's scope |
-| `[3, node, 7]` | `ClusterNetMapNode` of the node itself, with `ingress_publish` |
-| `[4, 4, space, node]` | `ClusterNetMapNode` without `ingress_publish` |
+| `[3, node, 7]` | `ProjectionPeer` of the node itself, with `ingress_publish` |
+| `[4, 4, space, node]` | `ProjectionPeer` without `ingress_publish` |
 | `[4, 5, deployment, node]` | The same |
 | `[5, space, deployment, 4, instance]` | `ProjectionRoute { hosting_node_id, ordinal }`: a placement and its `/120` |
 | `[5, space, deployment, 5, ordinal, node]` | `ProjectionRoute { hosting_node_id, ordinal, serving }`: the node that serves the ordinal and its `/100` |
-| `[6, space, deployment]` | `ClusterNetMapService` |
+| `[6, space, deployment]` | `ProjectionDnsService` |
 | `[7, 1 or 2, space, deployment, policy]` | `NetPolicyRule` |
 
 A promotion is two writes in one commit: the old placement to draining, then
@@ -912,12 +918,10 @@ where two keys differ.
   entries described in [Deltas](#deltas). It then gives each entry to the
   nodes that take a prefix of its path, through `takers`.
 - A rebuild of the tree from the tables marks every node for a snapshot.
-- `Take` also lists the nodes whose ACME subset may have changed. ACME state is
-  outside the tree, so that list is kept beside the dirty set.
 
 ### Wire
 
-`NodeProjection` is `{ seq, tree, acme }`. `tree` is a `ProjectionFrame { seq, root, snapshot, tree, changes,
+`NodeProjection` is `{ seq, tree }`. `tree` is a `ProjectionFrame { seq, root, snapshot, tree, changes,
 status_watermarks }`. A level is a `ProjectionNode { key, kind, hash, leaf,
 children, skeleton, siblings }`. An entry of `changes` is a
 `ProjectionChange { path, removed, node }`.
@@ -970,10 +974,11 @@ The first build of 2026-11-28 kept the old form for one release: the
 primary that derived the sections for a worker that read no tree. All of it
 was removed later the same day.
 
-- `NodeProjection` holds `seq`, `tree` and `acme`. Tags 2, 3 and 5 are
-  reserved.
-- An update with no tree carries ACME state alone. A snapshot with no tree,
-  and an update with neither, end the session.
+- `NodeProjection` held `seq`, `tree` and `acme` with tags 2, 3 and 5
+  reserved. Since protocol 18 it holds `seq` and `tree`, and tag 4 is
+  reserved too.
+- A projection with no tree ends the session. Until protocol 18 an update
+  with no tree carried ACME state alone.
 - `EnrollmentAccepted.node_id` gives an enrolling worker its node id. It reads
   the snapshot of the response through a `Follower`, as a session does.
 - `apigen.ClusterProtocolVersion` became 16. A worker on 15 would read a
@@ -1016,11 +1021,40 @@ Built on 2026-11-30 as phase 1 of
 What a node does with the pairs is in
 [engine.md](../engineering/engine.md#volume-removal).
 
+### The acme branch
+
+Built on 2026-12-01 as part of
+[acme-issuance-attempts.md](acme-issuance-attempts.md).
+
+- `BranchAcme` has tag 8. An attempt is the leaf at
+  `{acme, hostname key, attempts (2), attempt id}`, and its body is the
+  `AcmeIssuanceAttempt`.
+- The hostname key is the first 8 bytes of the SHA-256 of the hostname, read
+  as a big-endian integer (`projection.AcmeHostnameKey`). Chosen while
+  building. Two hostnames with one key would share a branch, and each node
+  that takes either would receive the attempts of both.
+- A node takes the branch of each hostname it publishes
+  (`Fold.AcmeHostnames`): the ACME routes of the deployment versions assigned
+  to it, and of the deployments whose ingress it publishes. The fold marks
+  the scope of a node when its instances, a pinned version or a published
+  deployment change.
+- The fold applies an attempt after the other types of a commit, so the scope
+  of the commit is settled first.
+- `Derived.AcmeChanged` is set by a snapshot and by a change under `acme`,
+  and `Derived.Acme` then holds every attempt of the node's tree
+  (`projection.ReadAcme`). Such a change does not set `NetChanged`.
+- `Fold.AcmeClaims` gives the ACME manager each claimed hostname with its
+  method and its publishing nodes. `Fold.Hostnames` is removed.
+- `apigen.ClusterProtocolVersion` is 18. A worker on 17 would ignore the
+  branch and wait for `NodeProjection.acme`, which is no longer sent.
+- A worker reads the attempts of its stored tree at agent start
+  (`applyStoredProjection`). They are marked as not delivered by a session,
+  so the node serves from them and opens no order.
+
 ### The stored tree of a worker
 
-A worker stores the pruned tree it holds. Nothing reads it yet. The agreed
-direction is that the node's consumers read the tree, and the stored tree is
-then what a node starts from before it reaches the primary.
+A worker stores the pruned tree it holds and reads its network from it. The
+stored tree is what a node starts from before it reaches the primary.
 
 | Stored | Where |
 |---|---|
@@ -1035,17 +1069,45 @@ then what a node starts from before it reaches the primary.
 - A branch with no child is a row because a held branch changes the root. An
   update also clears and rewrites the marker of each level above a changed
   path, so the rows are exactly what a full write would give.
-- A frame whose map the node refuses writes nothing. The next frame the node
-  applies writes every row.
+- Every frame that verifies is written. A tree whose network cannot be read
+  is stored like any other, and the node reports the error.
 - `StoredProjectionTree` reads the rows and the spine back through `Restore`,
   which builds a snapshot from them and gives it to `Receive`. A stored tree
-  that does not hash to its root is refused. Only tests call it.
+  that does not hash to its root is refused.
 - The enrolment response is stored the same way.
 
-The node still assembles a `ClusterNetMap`, stores it, and reads its kernel
-topology, its policy rules and `NetState` from it. Reading those from the tree
-is not built. The data model files mark the map as deprecated
-(`datamodel/materialised_node_local_deprecated`).
+Built on 2026-12-01: the assembled `ClusterNetMap` is removed.
+
+- `projection.ReadNet` reads the kernel topology, the policy rules, the
+  node's publish set and the DNS catalog from a tree and its scope. It is the
+  one place that checks what the tree states: the keys and ports of the node
+  and of each remote host, the underlay addresses and their family, a remote
+  host in a peer group the node takes, one host for a routed prefix, and the
+  rules. An error gives nothing.
+- A worker applies a frame in two steps. It stores the rows and the tree in
+  one transaction. It then reads the network from the tree it holds and
+  programs the kernel. A read or a kernel error leaves the kernel as it was
+  and is reported in `NetMapStatus.reconciliation_error`.
+- At agent start a worker reads the stored tree for the cluster prefix
+  (`storedClusterPrefix`) and programs its network from it
+  (`applyStoredNet`).
+- The primary's own node follows its frames in process and reads its network
+  the same way (`Publisher.SnapshotAndSubscribeNet`).
+- Removed: the `ClusterNetMap` and `ClusterNetMapRoute` messages, the
+  `worker_cluster_net_map` key as a cache, the check of a map's stamp against
+  the cached one, and the pass that validated and normalised a map. The peer
+  and DNS leaves keep their bytes under the names `ProjectionPeer` and
+  `ProjectionDnsService`.
+- A worker last run by a release before v0.0.634 has no stored tree. It reads
+  the cluster prefix from the `worker_cluster_net_map` value that release
+  left, and the key is deleted once a tree is stored.
+- Not changed: a worker's instances are still read from its instance rows.
+- Chosen while building and not discussed: a tree whose network cannot be
+  read no longer refuses the frame. The frame's rows and tree are stored and
+  the error is reported. Before, a map the node could not accept left the
+  whole frame unwritten. Enrolment likewise refuses a snapshot that does not
+  verify or has no cluster prefix, and no longer one whose network cannot be
+  read.
 
 ### Chosen while building
 
@@ -1064,7 +1126,7 @@ These were chosen while writing the code and were not discussed.
 | A snapshot in the middle of a session is treated as one at its start: instances that are absent are finalised and statuses are sent again from the watermark | The same code path. A scope change is rare |
 | An instance that leaves `assigned` reaches the worker as a `FINALIZED` row built from the leaf it held, and no longer as the row of the write | The tree is the payload. The worker reads only the state of such a row |
 | A node that is evicted receives no frame for the commit that evicts it | It is not a member and has no scope. Its session is ended by the eviction message |
-| ACME state stays outside the tree | It has a writer outside any commit. See [Open questions](#open-questions) |
+| ACME state stays outside the tree | It had a writer outside any commit. Changed on 2026-12-01: see [The acme branch](#the-acme-branch) |
 | The stored form of a worker's tree: a row for each leaf and each childless branch, and the spine as one value | A write follows the size of the change. One value for the whole tree would be written whole on every frame |
 | A frame that the node refuses to apply writes no part of the tree, and the next applied frame writes all of it | The tree is written in the transaction of the frame's rows and map |
 | The fold is seeded again from the tables inside the transaction if it reports an inconsistency | An instance that pins a deployment version the fold does not hold. It was not seen in tests |
@@ -1081,9 +1143,8 @@ These were chosen while writing the code and were not discussed.
   decision in place of the sweep.
 - Pruning of group membership by priority.
 - Distributors.
-- A reader of the tree a worker stores: the kernel topology, the policy rules
-  and `NetState` from the tree, a start from the stored tree, and a new
-  session that compares roots before it asks for a snapshot.
+- A new session that compares roots before it asks for a snapshot, and a
+  worker's instances read from the stored tree.
 
 ### Limits found
 
@@ -1122,8 +1183,8 @@ These were chosen while writing the code and were not discussed.
   promotion to another node holds the barrier until both report.
 - `secondary`: a worker's rows, live deployments and map from a snapshot and
   from updates, and the `FINALIZED` row of an instance that is no longer
-  assigned; a projection with ACME state alone, and the refusal of one with
-  no tree; an enrolment response read from its tree, and the refusal of one
+  assigned; the refusal of a projection with no tree, and the attempts of
+  the tree held after a projection is stored; an enrolment response read from its tree, and the refusal of one
   with no node id, with a map the node cannot accept, or with a tree that
   does not hash to its root.
 - The stored tree: in `lib/projection`, over random edits and scope changes,
@@ -1255,8 +1316,8 @@ publish to nodes
   returns storage errors and "scheduler did not stabilize deployment". Either
   stops the process, so a defect in the scheduler that one request triggers
   restarts the primary on each retry of that request.
-- ACME state has a writer outside any commit and no sequence. It keeps its
-  side channel in step 1.
+- ACME state had a writer outside any commit and no sequence, and kept its
+  side channel in step 1. It is in the tree since 2026-12-01.
 - A worker that merges updates must be told that an element is gone. A whole
   map never needed that.
 - Pruning runs under the write lock, as rendering does today. Sends that do
@@ -1293,7 +1354,8 @@ The figures below are estimates.
 ## Open questions
 
 - Is ACME state a function of the log, so that the `acme` branch can be part
-  of the signed tree?
+  of the signed tree? Answered on 2026-12-01: each try is an entity in the
+  log and a leaf of the tree. See [The acme branch](#the-acme-branch).
 - What marks a removed element in an update? Answered on 2026-11-28: an
   entry `(path, removed)` in the dirty set. See [Deltas](#deltas).
 - Does `assigned` carry the pinned deployment version in full, or a reference

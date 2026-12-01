@@ -1,0 +1,6 @@
+# RR-16 closure check against e9bc9afc (PASS = closed)
+=== RUN   TestRecheckDataRootsAreClosedToLocalUsers
+    security_recheck_20261129_fix_test.go:31: CLOSED: an agent start sets the volume, asset cache and Nix store roots to 0700, including roots an earlier release left at 0755, so a local user cannot list the asset cache or enter a volume directory (RR-16)
+--- PASS: TestRecheckDataRootsAreClosedToLocalUsers (0.00s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/ainit	0.267s

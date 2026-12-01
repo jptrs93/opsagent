@@ -58,7 +58,7 @@ export const fullExample = `deployment {
         path_prefix    = "/v1"        # default "/"
         strip_prefix   = false        # default false
         backend        = "http1"      # or "h2c"; default "http1"
-        cert           = acme()       # default; or secret("prod", "tls/api")
+        cert           = acme()       # default; or acme("tls-alpn-01"), or secret("prod", "tls/api")
         listen {
           node    = scheduled_node()  # default; or any_node(); node("name") must be the scheduled node today
           address = any_address()     # default; or ipv4(), ipv6(), "203.0.113.10", ["..."]
@@ -228,6 +228,7 @@ export const deploymentType = `type Deployment root {
                     cert_source: ?(type AcmeCertSource {
                         challenge: enum AcmeChallenge {
                             Http01
+                            TlsAlpn01
                         }
                     } | type SecretCertSource {
                         secret: SecretRef

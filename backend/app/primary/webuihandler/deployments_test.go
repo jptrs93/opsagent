@@ -771,7 +771,7 @@ func TestDeploymentDeleteAllowsStaleDisconnectedSystemDeployment(t *testing.T) {
 	h := &Handler{SystemConfig: testConfigService(t, store),
 		Store: store, Queries: store.Queries(),
 		NodeID:  primary.ID,
-		Cluster: clusterhandler.New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil, nil),
+		Cluster: clusterhandler.New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil),
 	}
 
 	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: system.Deployment.ID, ExpectedSeq: system.Meta.UpdatedSeq})
@@ -792,7 +792,7 @@ func TestDeploymentDeleteRejectsPrimarySystemDeployment(t *testing.T) {
 	h := &Handler{SystemConfig: testConfigService(t, store),
 		Store: store, Queries: store.Queries(),
 		NodeID:  primary.ID,
-		Cluster: clusterhandler.New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil, nil),
+		Cluster: clusterhandler.New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil),
 	}
 
 	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: system.Deployment.ID, ExpectedSeq: system.Meta.UpdatedSeq})

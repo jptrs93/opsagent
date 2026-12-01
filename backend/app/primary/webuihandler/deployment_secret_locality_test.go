@@ -193,3 +193,25 @@ func TestSecretMoveToGlobalAllowedWithOutsideRefs(t *testing.T) {
 		t.Fatalf("move back to the referencing space: %v", err)
 	}
 }
+
+func TestNoDeploymentBindsASpaceZeroSecret(t *testing.T) {
+	h, node := newSecretLocalityHandler(t)
+	own, err := h.Secrets.CreateInSystemSpace("bucket.key", []byte("k"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Secrets.SetInternal("internal.cluster.ca.key", []byte("ca-key")); err != nil {
+		t.Fatal(err)
+	}
+	internalID, _ := secrets.IDByNameInSpace(h.Store.Queries(), 0, "internal.cluster.ca.key")
+	for name, ref := range map[string]apigen.ValueRef{"admin": own.Ref(), "internal": {ID: internalID, Version: 1}} {
+		_, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+			SpaceID: nodes.DefaultSpaceID, Name: "binds-" + name,
+			Scheduling: apigen.DedicatedScheduling(false, node.ID),
+			Spec:       secretEnvSpec("nginx", ref),
+		})
+		if !isSecretRefOutsideSpaceErr(err) {
+			t.Fatalf("a deployment that binds the %s secret of space 0: err = %v, want %v", name, err, deployments.SecretRefOutsideSpaceErr)
+		}
+	}
+}

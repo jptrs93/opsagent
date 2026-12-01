@@ -139,7 +139,6 @@ func reconcileWGDevice(privateKey wgtypes.Key, listenPort uint16, peers map[int3
 		audit.Peers = append(audit.Peers, WGAuditPeer{
 			NodeID:     nodeID,
 			PublicKey:  publicKey.String(),
-			Endpoint:   netip.AddrPortFrom(peer.Endpoint, peer.WGPort),
 			AllowedIPs: prefixes,
 		})
 	}

@@ -99,7 +99,7 @@ func (s *ingressState) wantedTLSPorts() map[uint16]struct{} {
 	for port := range s.routes {
 		ports[port] = struct{}{}
 	}
-	if s.https != nil && len(s.https.hosts) > 0 {
+	if s.https != nil && (len(s.https.hosts) > 0 || len(s.https.alpn) > 0) {
 		ports[443] = struct{}{}
 	}
 	return ports
@@ -283,6 +283,13 @@ func (s *ingressServer) handle(port uint16, client net.Conn) {
 	if state == nil {
 		return
 	}
+	if port == 443 && state.https != nil {
+		if cert := state.https.alpn[hostname]; cert != nil && clientHelloOffers(preface, acmeTLSProtocol) {
+			handedOff = true
+			s.https.answerChallenge(client, preface, cert)
+			return
+		}
+	}
 	route := state.routes[port][hostname]
 	if route == nil {
 		if port == 443 && state.https != nil && state.https.hosts[hostname] != nil {
@@ -430,49 +437,96 @@ func readClientHelloBytes(r io.Reader, raw *[]byte, target []byte) error {
 }
 
 func tlsServerName(hello []byte) (string, error) {
+	extension, found, err := tlsExtension(hello, 0)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", errors.New("TLS ClientHello has no SNI")
+	}
+	return serverNameFromExtension(extension)
+}
+
+// clientHelloOffers reports whether the ClientHello in the records of preface
+// offers an ALPN protocol.
+func clientHelloOffers(preface []byte, protocol string) bool {
+	var handshake []byte
+	for len(preface) >= 5 {
+		length := int(binary.BigEndian.Uint16(preface[3:]))
+		if 5+length > len(preface) {
+			return false
+		}
+		handshake = append(handshake, preface[5:5+length]...)
+		preface = preface[5+length:]
+	}
+	if len(handshake) < 4 {
+		return false
+	}
+	extension, found, err := tlsExtension(handshake[4:], 16)
+	if err != nil || !found || len(extension) < 2 {
+		return false
+	}
+	list := extension[2:]
+	if int(binary.BigEndian.Uint16(extension)) != len(list) {
+		return false
+	}
+	for len(list) > 0 {
+		n := int(list[0])
+		if 1+n > len(list) {
+			return false
+		}
+		if string(list[1:1+n]) == protocol {
+			return true
+		}
+		list = list[1+n:]
+	}
+	return false
+}
+
+func tlsExtension(hello []byte, want uint16) ([]byte, bool, error) {
 	if len(hello) < 35 { // legacy_version, random, and session ID length
-		return "", errors.New("short TLS ClientHello")
+		return nil, false, errors.New("short TLS ClientHello")
 	}
 	offset := 34
 	sessionIDLength := int(hello[offset])
 	offset++
 	if offset+sessionIDLength+2 > len(hello) {
-		return "", errors.New("invalid TLS session ID")
+		return nil, false, errors.New("invalid TLS session ID")
 	}
 	offset += sessionIDLength
 	cipherSuitesLength := int(binary.BigEndian.Uint16(hello[offset:]))
 	offset += 2
 	if cipherSuitesLength == 0 || cipherSuitesLength%2 != 0 || offset+cipherSuitesLength+1 > len(hello) {
-		return "", errors.New("invalid TLS cipher suites")
+		return nil, false, errors.New("invalid TLS cipher suites")
 	}
 	offset += cipherSuitesLength
 	compressionLength := int(hello[offset])
 	offset++
 	if compressionLength == 0 || offset+compressionLength+2 > len(hello) {
-		return "", errors.New("invalid TLS compression methods")
+		return nil, false, errors.New("invalid TLS compression methods")
 	}
 	offset += compressionLength
 	extensionsLength := int(binary.BigEndian.Uint16(hello[offset:]))
 	offset += 2
 	if offset+extensionsLength != len(hello) {
-		return "", errors.New("invalid TLS extensions")
+		return nil, false, errors.New("invalid TLS extensions")
 	}
 	for end := offset + extensionsLength; offset < end; {
 		if offset+4 > end {
-			return "", errors.New("invalid TLS extension")
+			return nil, false, errors.New("invalid TLS extension")
 		}
 		extensionType := binary.BigEndian.Uint16(hello[offset:])
 		extensionLength := int(binary.BigEndian.Uint16(hello[offset+2:]))
 		offset += 4
 		if offset+extensionLength > end {
-			return "", errors.New("invalid TLS extension length")
+			return nil, false, errors.New("invalid TLS extension length")
 		}
-		if extensionType == 0 {
-			return serverNameFromExtension(hello[offset : offset+extensionLength])
+		if extensionType == want {
+			return hello[offset : offset+extensionLength], true, nil
 		}
 		offset += extensionLength
 	}
-	return "", errors.New("TLS ClientHello has no SNI")
+	return nil, false, nil
 }
 
 func serverNameFromExtension(extension []byte) (string, error) {

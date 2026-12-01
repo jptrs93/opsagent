@@ -41,7 +41,9 @@ type KernelState struct {
 
 // KernelWGState reduces the live WireGuard device to the shape the manager
 // installs. Handshake and traffic counters are deliberately absent — sessions
-// are traffic-driven and an idle peer legitimately has none.
+// are traffic-driven and an idle peer legitimately has none. A peer's endpoint
+// is absent too: the kernel moves it to the source of the peer's last
+// authenticated packet, so it legitimately differs from the installed one.
 type KernelWGState struct {
 	PublicKey  string
 	ListenPort uint16
@@ -49,7 +51,6 @@ type KernelWGState struct {
 }
 
 type KernelWGPeer struct {
-	Endpoint   string
 	AllowedIPs string // canonical sorted comma-joined prefixes
 }
 
@@ -78,9 +79,8 @@ type Diff struct {
 	// WGDeviceDrift covers local key and listen port mismatches.
 	WGDeviceDrift []string
 	// MissingWGPeers/UnexpectedWGPeers report peer set membership by public
-	// key; WGPeerDrift reports endpoint or allowed-ips divergence on peers
-	// present on both sides. Allowed-ips drift is the one that weakens the
-	// node-level source check, so it is reported distinctly.
+	// key; WGPeerDrift reports allowed-ips divergence on peers present on
+	// both sides, which weakens the node-level source check.
 	MissingWGPeers    []string
 	UnexpectedWGPeers []string
 	WGPeerDrift       []string
@@ -182,9 +182,6 @@ func compareWG(d *Diff, desired *network.WGAuditState, kernel *KernelWGState) {
 		if !ok {
 			d.MissingWGPeers = append(d.MissingWGPeers, fmt.Sprintf("node %d %s", peer.NodeID, peer.PublicKey))
 			continue
-		}
-		if live.Endpoint != peer.Endpoint.String() {
-			d.WGPeerDrift = append(d.WGPeerDrift, fmt.Sprintf("node %d endpoint %s want %s", peer.NodeID, live.Endpoint, peer.Endpoint))
 		}
 		if want := joinPrefixes(peer.AllowedIPs); live.AllowedIPs != want {
 			d.WGPeerDrift = append(d.WGPeerDrift, fmt.Sprintf("node %d allowed-ips [%s] want [%s]", peer.NodeID, live.AllowedIPs, want))

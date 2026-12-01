@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -58,9 +59,9 @@ func TestCreateResolveRoundTrip(t *testing.T) {
 	if meta.SecretID == 0 || meta.Version != 1 || meta.Author != 7 {
 		t.Fatalf("meta = %+v", meta)
 	}
-	got, ok := mgr.Resolve(meta.Ref())
-	if !ok || got != "hunter2" {
-		t.Fatalf("Resolve = %q, %v; want hunter2, true", got, ok)
+	got, err := mgr.RevealByRef(meta.Ref())
+	if err != nil || string(got) != "hunter2" {
+		t.Fatalf("RevealByRef = %q, %v; want hunter2", got, err)
 	}
 	if m, ok := mgr.MetaByRef(meta.Ref()); !ok || m.Key != "staging.db.password" || m.SecretID != meta.SecretID {
 		t.Fatalf("MetaByRef = %+v, %v", m, ok)
@@ -86,7 +87,7 @@ func TestReopenWithMachineKeyUnlocks(t *testing.T) {
 	if unlocked, _ := mgr2.Status(); !unlocked {
 		t.Fatal("expected reopened store to be unlocked")
 	}
-	if got, ok := mgr2.Resolve(meta.Ref()); !ok || got != "v" {
+	if got, ok := resolveForTest(mgr2, meta.Ref()); !ok || got != "v" {
 		t.Fatalf("Resolve after reopen = %q, %v", got, ok)
 	}
 }
@@ -142,14 +143,14 @@ func TestRenameIsMetadataOnly(t *testing.T) {
 	if got := string(recordByRef(t, store, first.Ref()).Ciphertext); got != beforeCiphertext {
 		t.Fatal("rename re-encrypted a version; the id-bound AAD makes that unnecessary")
 	}
-	if got, ok := mgr.Resolve(first.Ref()); !ok || got != "one" {
+	if got, ok := resolveForTest(mgr, first.Ref()); !ok || got != "one" {
 		t.Fatalf("Resolve first after rename = %q, %v; want one, true", got, ok)
 	}
-	if got, ok := mgr.Resolve(second.Ref()); !ok || got != "two" {
+	if got, ok := resolveForTest(mgr, second.Ref()); !ok || got != "two" {
 		t.Fatalf("Resolve second after rename = %q, %v; want two, true", got, ok)
 	}
 	mgr2 := mustOpen(t, dir, store)
-	if got, ok := mgr2.Resolve(first.Ref()); !ok || got != "one" {
+	if got, ok := resolveForTest(mgr2, first.Ref()); !ok || got != "one" {
 		t.Fatalf("Resolve first after reopen = %q, %v; want one, true", got, ok)
 	}
 	if m, ok := mgr2.MetaByRef(second.Ref()); !ok || m.Key != "prod.db.password" || m.Ref() != second.Ref() {
@@ -157,48 +158,105 @@ func TestRenameIsMetadataOnly(t *testing.T) {
 	}
 }
 
-func TestSystemSecretsLiveInSpaceZero(t *testing.T) {
+func TestInternalSecretsLiveInSpaceZeroUnderTheirPrefix(t *testing.T) {
 	store := openTestStore(t)
 	mgr := mustOpen(t, t.TempDir(), store)
 
-	if err := mgr.SetInternal("opendeploy.cluster.ca.key", []byte("ca-key")); err != nil {
+	if err := mgr.SetInternal("internal.cluster.ca.key", []byte("ca-key")); err != nil {
 		t.Fatalf("SetInternal: %v", err)
 	}
+	if err := mgr.SetInternal("cluster.ca.key", []byte("ca-key")); err == nil {
+		t.Fatal("SetInternal wrote a name outside the internal prefix")
+	}
 	records := ListVersionRecords(store.Queries())
-	if len(records) != 1 || records[0].SpaceID != 0 || records[0].Author != 0 || records[0].Key != "opendeploy.cluster.ca.key" {
-		t.Fatalf("system secret rows = %+v, want one space 0 row authored by the system", records)
+	if len(records) != 1 || records[0].SpaceID != 0 || records[0].Author != 0 || records[0].Key != "internal.cluster.ca.key" {
+		t.Fatalf("internal secret rows = %+v, want one space 0 row authored by the system", records)
 	}
 	ref := apigen.ValueRef{ID: records[0].SecretID, Version: 1}
-	if _, ok := mgr.Resolve(ref); ok {
-		t.Fatal("Resolve exposed a space 0 secret")
+	if m, ok := mgr.MetaByRef(ref); !ok || !IsInternal(m.SpaceID, m.Key) {
+		t.Fatalf("MetaByRef = %+v, %v; want the internal secret, which each path then refuses by its name", m, ok)
 	}
-	if _, err := mgr.RevealByRef(ref); err != ErrNotFound {
-		t.Fatalf("RevealByRef on a space 0 secret err = %v; want ErrNotFound", err)
-	}
-	if _, ok := mgr.MetaByRef(ref); ok {
-		t.Fatal("MetaByRef exposed a space 0 secret")
-	}
-	got, err := mgr.RevealInternal("opendeploy.cluster.ca.key")
+	got, err := mgr.RevealInternal("internal.cluster.ca.key")
 	if err != nil || string(got) != "ca-key" {
 		t.Fatalf("RevealInternal = %q, %v; want ca-key, nil", got, err)
 	}
-	if err := mgr.SetInternal("opendeploy.cluster.ca.key", []byte("ca-key-2")); err != nil {
+	if err := mgr.SetInternal("internal.cluster.ca.key", []byte("ca-key-2")); err != nil {
 		t.Fatalf("SetInternal again: %v", err)
 	}
-	if got, err := mgr.RevealInternal("opendeploy.cluster.ca.key"); err != nil || string(got) != "ca-key-2" {
+	if got, err := mgr.RevealInternal("internal.cluster.ca.key"); err != nil || string(got) != "ca-key-2" {
 		t.Fatalf("RevealInternal after second write = %q, %v", got, err)
 	}
 	if records := ListVersionRecords(store.Queries()); len(records) != 2 {
 		t.Fatalf("second SetInternal did not append a version: %+v", records)
 	}
-	if _, err := mgr.Create("opendeploy.cluster.ca.key", []byte("user"), 0, 0, 0); err != ErrReservedName {
-		t.Fatalf("Create reserved name err = %v; want ErrReservedName", err)
+
+	for _, name := range []string{"internal.mine", "opendeploy.mine"} {
+		if _, err := mgr.CreateInSystemSpace(name, []byte("user"), 1); err != ErrReservedName {
+			t.Fatalf("CreateInSystemSpace(%q) err = %v; want ErrReservedName", name, err)
+		}
 	}
-	if _, err := mgr.Create("opendeploy.config.github_token", []byte("user"), 0, 0, 0); err != nil {
-		t.Fatalf("Create opendeploy config secret err = %v; want nil", err)
+	admin, err := mgr.CreateInSystemSpace("bucket.key", []byte("k"), 1)
+	if err != nil || admin.SpaceID != 0 || IsInternal(admin.SpaceID, admin.Key) {
+		t.Fatalf("CreateInSystemSpace = %+v, %v; want an admin's secret in space 0", admin, err)
 	}
-	if _, err := mgr.Create("opendeploy.tls.pem", []byte("tls"), 0, 0, 0); err != nil {
-		t.Fatalf("Create initial TLS cert secret err = %v; want nil", err)
+	if got, err := mgr.RevealByRef(admin.Ref()); err != nil || string(got) != "k" {
+		t.Fatalf("RevealByRef of an admin's space 0 secret = %q, %v", got, err)
+	}
+	if err := mgr.Rename(admin.SecretID, "internal.bucket.key"); err != ErrReservedName {
+		t.Fatalf("renaming an admin's secret into the internal prefix err = %v; want ErrReservedName", err)
+	}
+	if err := mgr.Rename(admin.SecretID, "bucket.key.2"); err != nil {
+		t.Fatalf("renaming an admin's secret: %v", err)
+	}
+	for _, name := range []string{"internal.mine", "opendeploy.cluster.ca.key"} {
+		if _, err := mgr.Create(name, []byte("user"), 0, 0, 0); err != nil {
+			t.Fatalf("Create(%q) in a user space err = %v; the prefix is reserved in space 0 alone", name, err)
+		}
+	}
+}
+
+func TestOpenRenamesTheInternalSecretsOfAnEarlierRelease(t *testing.T) {
+	dir := t.TempDir()
+	store := openTestStore(t)
+	mgr := mustOpen(t, dir, store)
+	if err := mgr.SetInternal("internal.cluster.ca.key", []byte("ca-key")); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SetInternal("internal.account", []byte("account")); err != nil {
+		t.Fatal(err)
+	}
+	caID, _ := IDByNameInSpace(store.Queries(), 0, "internal.cluster.ca.key")
+	accountID, _ := IDByNameInSpace(store.Queries(), 0, "internal.account")
+	if err := renameSecret(store, caID, "opendeploy.cluster.ca.key", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameSecret(store, accountID, "acme_account_key", false); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened := mustOpen(t, dir, store)
+	if got, ok := IDByNameInSpace(store.Queries(), 0, "internal.cluster.ca.key"); !ok || got != caID {
+		t.Fatalf("the secret of an earlier release is under id %d (found=%v), want the same id %d under the internal prefix", got, ok, caID)
+	}
+	if _, ok := IDByNameInSpace(store.Queries(), 0, "opendeploy.cluster.ca.key"); ok {
+		t.Fatal("the old name is still held")
+	}
+	if got, err := reopened.RevealInternal("internal.cluster.ca.key"); err != nil || string(got) != "ca-key" {
+		t.Fatalf("RevealInternal after the rename = %q, %v; a rename seals nothing again", got, err)
+	}
+	if got, ok := IDByNameInSpace(store.Queries(), 0, LegacyAcmeAccount); !ok || got != accountID {
+		t.Fatalf("the primary's ACME account key is under id %d (found=%v), want id %d under the internal prefix", got, ok, accountID)
+	}
+	if _, err := reopened.CreateInSystemSpace("acme_account_key", []byte("planted"), 1); !errors.Is(err, ErrReservedName) {
+		t.Fatalf("a user created a secret under the old name of the account key: err = %v, want ErrReservedName", err)
+	}
+	seq, err := store.Queries().GetGlobalSeq(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustOpen(t, dir, store)
+	if after, _ := store.Queries().GetGlobalSeq(t.Context()); after != seq {
+		t.Fatalf("a second open wrote: seq %d, was %d", after, seq)
 	}
 }
 
@@ -206,11 +264,11 @@ func TestRevealInternalLoadsFromStoreAfterReopen(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestStore(t)
 	mgr := mustOpen(t, dir, store)
-	if err := mgr.SetInternal("opendeploy.cluster.primary.key", []byte("primary-key")); err != nil {
+	if err := mgr.SetInternal("internal.cluster.primary.key", []byte("primary-key")); err != nil {
 		t.Fatalf("SetInternal: %v", err)
 	}
 	mgr2 := mustOpen(t, dir, store)
-	got, err := mgr2.RevealInternal("opendeploy.cluster.primary.key")
+	got, err := mgr2.RevealInternal("internal.cluster.primary.key")
 	if err != nil || string(got) != "primary-key" {
 		t.Fatalf("RevealInternal after reopen = %q, %v; want primary-key, nil", got, err)
 	}
@@ -236,7 +294,7 @@ func TestRecoveryUnlockOnFreshMachine(t *testing.T) {
 	if unlocked, _ := mgr2.Status(); unlocked {
 		t.Fatal("fresh machine without machine.key should be locked")
 	}
-	if _, ok := mgr2.Resolve(meta.Ref()); ok {
+	if _, ok := resolveForTest(mgr2, meta.Ref()); ok {
 		t.Fatal("locked store must not resolve secrets")
 	}
 	if _, err := mgr2.Create("x", []byte("y"), 0, 0, 0); err == nil {
@@ -251,7 +309,7 @@ func TestRecoveryUnlockOnFreshMachine(t *testing.T) {
 	if err := mgr2.Unlock(code, 0); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
-	if got, ok := mgr2.Resolve(meta.Ref()); !ok || got != "v" {
+	if got, ok := resolveForTest(mgr2, meta.Ref()); !ok || got != "v" {
 		t.Fatalf("Resolve after recovery = %q, %v", got, ok)
 	}
 	if _, err := os.Stat(filepath.Join(freshDir, machinekey.FileName)); err != nil {
@@ -350,4 +408,9 @@ func TestKeyslotsAreNodeKeyedEvents(t *testing.T) {
 	if _, err := Open(dir, store); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
+}
+
+func resolveForTest(m *Manager, ref apigen.ValueRef) (string, bool) {
+	value, err := m.RevealByRef(ref)
+	return string(value), err == nil
 }

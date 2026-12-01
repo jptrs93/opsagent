@@ -6,6 +6,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"net/http"
 	"strings"
@@ -66,15 +67,16 @@ func (h *Handler) PostV1SecretsCreate(ctx apigen.Context, req *apigen.SecretCrea
 	if strings.TrimSpace(req.Key) == "" {
 		return nil, SecretNameRequiredErr
 	}
-	if err := h.requireAccess(ctx, vCreate, eSecret, valueSpace(req.SpaceID), 0); err != nil {
+	space := secretCreateSpace(req.SpaceID, req.SystemSpace)
+	if err := h.requireAccess(ctx, vCreate, eSecret, space, 0); err != nil {
 		return nil, err
 	}
 	// A caller supplying the value knows it, so this path also demands reveal;
 	// create alone only covers Generate, where the value never leaves the server.
-	if err := h.requireAccess(ctx, vReveal, eSecret, valueSpace(req.SpaceID), 0); err != nil {
+	if err := h.requireAccess(ctx, vReveal, eSecret, space, 0); err != nil {
 		return nil, err
 	}
-	meta, err := h.Secrets.Create(req.Key, req.Value, requestUserID(ctx), req.SpaceID, values.DirectoryID(req.VaultDirectoryID))
+	meta, err := h.createSecret(ctx, req.Key, req.Value, space, values.DirectoryID(req.VaultDirectoryID))
 	if err != nil {
 		return nil, mapSecretErr(err)
 	}
@@ -90,9 +92,7 @@ func (h *Handler) PostV1SecretsSet(ctx apigen.Context, req *apigen.SecretSetRequ
 	if req.SecretID == 0 {
 		return nil, SecretIDRequiredErr
 	}
-	if existing, ok := secrets.Get(h.Store.Queries(), req.SecretID); !ok {
-		return nil, SecretNotFoundErr
-	} else if err := h.requireEntityAccess(ctx, vUpdate, eSecret, existing.SpaceID(), existing.SecretID, SecretNotFoundErr); err != nil {
+	if _, err := h.userSecret(ctx, vUpdate, req.SecretID); err != nil {
 		return nil, err
 	}
 	expected, err := requestedDeploymentVersions(req.UpdateReferencingDeployments, req.ReferencingDeployments)
@@ -131,7 +131,8 @@ func (h *Handler) PostV1SecretsGenerate(ctx apigen.Context, req *apigen.SecretGe
 	if name == "" {
 		return nil, SecretNameRequiredErr
 	}
-	if err := h.requireAccess(ctx, vCreate, eSecret, valueSpace(req.SpaceID), 0); err != nil {
+	space := secretCreateSpace(req.SpaceID, req.SystemSpace)
+	if err := h.requireAccess(ctx, vCreate, eSecret, space, 0); err != nil {
 		return nil, err
 	}
 	// Create-only. Set appends an immutable version rather than replacing one,
@@ -139,7 +140,7 @@ func (h *Handler) PostV1SecretsGenerate(ctx apigen.Context, req *apigen.SecretGe
 	// value that neither of them can read back. Rotation stays a browser action.
 	// The storage create enforces the namespace law; this early check just maps
 	// the common case to a clearer error before generating a value.
-	if _, exists := secrets.IDByName(h.Store.Queries(), req.SpaceID, name); exists {
+	if _, exists := secrets.IDByNameInSpace(h.Store.Queries(), space, name); exists {
 		return nil, SecretAlreadyExistsErr
 	}
 	value, err := generateSecretValue(req)
@@ -148,7 +149,7 @@ func (h *Handler) PostV1SecretsGenerate(ctx apigen.Context, req *apigen.SecretGe
 	}
 	defer secrets.Zero(value)
 
-	meta, err := h.Secrets.Create(name, value, requestUserID(ctx), req.SpaceID, values.DirectoryID(req.VaultDirectoryID))
+	meta, err := h.createSecret(ctx, name, value, space, values.DirectoryID(req.VaultDirectoryID))
 	if err != nil {
 		return nil, mapSecretErr(err)
 	}
@@ -187,9 +188,7 @@ func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRena
 	if strings.TrimSpace(req.NewKey) == "" {
 		return nil, SecretNameRequiredErr
 	}
-	if existing, ok := secrets.Get(h.Store.Queries(), req.SecretID); !ok {
-		return nil, SecretNotFoundErr
-	} else if err := h.requireEntityAccess(ctx, vUpdate, eSecret, existing.SpaceID(), existing.SecretID, SecretNotFoundErr); err != nil {
+	if _, err := h.userSecret(ctx, vUpdate, req.SecretID); err != nil {
 		return nil, err
 	}
 	if err := h.Secrets.Rename(req.SecretID, req.NewKey); err != nil {
@@ -206,8 +205,8 @@ func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRena
 // PostV1SecretsMove relocates a secret within its space's folder tree. When
 // space_id names another space it moves the secret there as a clone under a
 // new id, sealed again, with every pin rewritten and the old secret deleted.
-// Reserved opendeploy secrets stay put: install and restore flows find them
-// by name in the space root.
+// A secret of space 0 stays in space 0, and an internal one is not moved at
+// all.
 func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRequest) (*apigen.CoreWriteUpdate, error) {
 	if req.SecretID == 0 {
 		return nil, SecretIDRequiredErr
@@ -219,15 +218,8 @@ func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRe
 	if req.SpaceID.Present && s.destSpace != s.spaceID {
 		return h.moveValue(ctx, s, values.DirectoryID(req.VaultDirectoryID), req.ReferencingDeployments)
 	}
-	if err := h.requireAccess(ctx, vUpdate, eSecret, s.spaceID, s.id); err != nil {
+	if _, err := h.userSecret(ctx, vUpdate, req.SecretID); err != nil {
 		return nil, err
-	}
-	sec, ok := secrets.Get(h.Store.Queries(), req.SecretID)
-	if !ok {
-		return nil, SecretNotFoundErr
-	}
-	if isReservedSecretMetaName(sec.Value.Fs.Key) {
-		return nil, SecretReservedNameErr
 	}
 	if err := secrets.MoveDirectory(h.Store, req.SecretID, values.DirectoryID(req.VaultDirectoryID)); err != nil {
 		return nil, mapSecretErr(err)
@@ -244,11 +236,7 @@ func (h *Handler) PostV1SecretsReveal(ctx apigen.Context, req *apigen.SecretReve
 	if req.SecretID == 0 || req.Version == 0 {
 		return nil, SecretIDRequiredErr
 	}
-	sec, ok := secrets.Get(h.Store.Queries(), req.SecretID)
-	if !ok {
-		return nil, SecretNotFoundErr
-	}
-	if err := h.requireEntityAccess(ctx, vReveal, eSecret, sec.SpaceID(), sec.SecretID, SecretNotFoundErr); err != nil {
+	if _, err := h.userSecret(ctx, vReveal, req.SecretID); err != nil {
 		return nil, err
 	}
 	value, err := h.Secrets.RevealByRef(apigen.ValueRef{ID: req.SecretID, Version: req.Version})
@@ -262,15 +250,8 @@ func (h *Handler) PostV1SecretsDelete(ctx apigen.Context, req *apigen.SecretDele
 	if req.SecretID == 0 {
 		return SecretIDRequiredErr
 	}
-	sec, ok := secrets.Get(h.Store.Queries(), req.SecretID)
-	if !ok {
-		return SecretNotFoundErr
-	}
-	if err := h.requireEntityAccess(ctx, vDelete, eSecret, sec.SpaceID(), sec.SecretID, SecretNotFoundErr); err != nil {
+	if _, err := h.userSecret(ctx, vDelete, req.SecretID); err != nil {
 		return err
-	}
-	if isReservedSecretMetaName(sec.Value.Fs.Key) {
-		return SecretReservedNameErr
 	}
 	validate := func(q *pq.Queries) error {
 		ids := deployments.IDSet([]uint64{req.SecretID})
@@ -291,14 +272,35 @@ func (h *Handler) PostV1SecretsDelete(ctx apigen.Context, req *apigen.SecretDele
 	return nil
 }
 
-// isReservedSecretMetaName mirrors the Manager's reserved-namespace guard for
-// the delete path, which no longer flows through a name-based Manager call.
-func isReservedSecretMetaName(name string) bool {
-	name = strings.TrimSpace(name)
-	if name == secrets.TLSCertPEMSecretName {
-		return false
+// userSecret reads a secret for a user's request and is the one check of the
+// user path. The grants decide the verb in the secret's space, where space 0
+// is the cluster level. An internal secret may be listed and nothing else.
+func (h *Handler) userSecret(ctx apigen.Context, verb apigen.AuthzVerb, secretID uint64) (*pq.SecretEvent, error) {
+	sec, ok := secrets.Get(h.Store.Queries(), secretID)
+	if !ok {
+		return nil, SecretNotFoundErr
 	}
-	return strings.HasPrefix(name, "opendeploy.") && !strings.HasPrefix(name, "opendeploy.config.")
+	if err := h.requireEntityAccess(ctx, verb, eSecret, sec.SpaceID(), sec.SecretID, SecretNotFoundErr); err != nil {
+		return nil, err
+	}
+	if verb != vView && secrets.IsInternal(sec.SpaceID(), sec.Value.Fs.Key) {
+		return nil, SecretReservedNameErr
+	}
+	return sec, nil
+}
+
+func secretCreateSpace(spaceID uint64, systemSpace bool) uint64 {
+	if systemSpace {
+		return internaldeploy.SpaceID
+	}
+	return valueSpace(spaceID)
+}
+
+func (h *Handler) createSecret(ctx apigen.Context, name string, value []byte, space, directoryID uint64) (secrets.Meta, error) {
+	if space == internaldeploy.SpaceID {
+		return h.Secrets.CreateInSystemSpace(name, value, requestUserID(ctx))
+	}
+	return h.Secrets.Create(name, value, requestUserID(ctx), space, directoryID)
 }
 
 func (h *Handler) PostV1SecretsStatus(ctx apigen.Context) (*apigen.SecretsStatusResponse, error) {

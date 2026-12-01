@@ -69,13 +69,14 @@ export async function enrolMasterPassword(page, {password = SETUP_PASSWORD} = {}
   await expect(page.getByTestId('enrol-choose-new')).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
 
-// addEnrolGrant adds a role grant in the open enrol widget; the grant editor
-// opens on "From role" with the role select beside it.
-export async function addEnrolGrant(root, roleName) {
+// addEnrolGrant adds a grant of a grant template in the open enrol widget; the
+// grant editor opens on "From grant template" with the template select beside
+// it.
+export async function addEnrolGrant(root, templateName) {
   await root.getByTestId('enrol-add-grant-open').click();
   const editor = root.getByTestId('enrol-add-grant');
   await expect(editor).toBeVisible();
-  await editor.getByRole('combobox').first().selectOption({label: roleName});
+  await editor.getByRole('combobox').first().selectOption({label: templateName});
   await editor.getByTestId('enrol-add-grant-confirm').click();
   await expect(editor).toBeHidden();
 }
@@ -948,6 +949,25 @@ export async function expectDeploymentHttpsIngressRows(page, {name, machine = 'w
   await selectEditorMode(dialog, 'ui');
   const pane = await openDeploymentNetworkingPane(dialog);
   await expect(pane.getByTestId('deployment-https-ingress-row')).toHaveCount(count, {timeout: LONG_UI_TIMEOUT});
+  await pane.getByTitle('Close').click();
+  await dialog.getByRole('button', {name: 'Cancel'}).click();
+  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
+}
+
+// Opens the deployment's networking pane and waits until the certificate
+// status line of each hostname contains the given text.
+export async function expectDeploymentAcmeStatus(page, {name, machine = 'worker-2', hostnames = [], text, timeout = LONG_UI_TIMEOUT} = {}) {
+  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
+  const row = deploymentRow(page, {name, machine});
+  await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await row.getByRole('button', {name: 'Update'}).click();
+  const dialog = editorPanel(page, 'update-deployment-dialog');
+  await expect(dialog).toBeVisible();
+  await selectEditorMode(dialog, 'ui');
+  const pane = await openDeploymentNetworkingPane(dialog);
+  for (const hostname of hostnames) {
+    await expect(pane.getByTestId('deployment-acme-status-row').filter({hasText: hostname})).toContainText(text, {timeout});
+  }
   await pane.getByTitle('Close').click();
   await dialog.getByRole('button', {name: 'Cancel'}).click();
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});

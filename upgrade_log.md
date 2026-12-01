@@ -4,6 +4,116 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.637 (released 2026-12-01)
+
+### What changed
+
+- **A node obtains ingress certificates.** A node that publishes a hostname
+  orders its certificate from the ACME CA with an account key of its own,
+  kept in `acme_account.key` in the node's data directory. The primary opens
+  no order and holds no ACME account. Each try is recorded as an attempt:
+  which node ran it, which nodes answered the challenge, and why it failed.
+- **A deployment shows its certificates.** The networking pane lists each
+  hostname of the deployment's ACME routes with the expiry of its
+  certificate, what the last attempt waits for, or its failure and the time
+  of the next attempt.
+- **A failed issuance is retried with a growing delay.** 1 minute, 5 minutes,
+  30 minutes, 2 hours, 6 hours, then 24 hours. Until now a failure was
+  retried on every deployment change.
+- **Renewal starts when a third of the certificate's lifetime is left.** It
+  was 30 days before expiry.
+- **A route can state `tls-alpn-01`.** `cert = acme("tls-alpn-01")` in the
+  editor, or `certSource.acme.challenge: TLS_ALPN_01`. The challenge is
+  answered on port 443, so port 80 need not be reachable. HTTP-01 stays the
+  default. Every route of a hostname states the same method across the
+  cluster, and a save that would break this is refused.
+- **ACME certificates are internal secrets.** The certificate of a hostname
+  is `internal.acme.cert.<hostname>` in the `_system` space. No deployment
+  can bind it. It was `acme.cert.<hostname>` in the default space, where a
+  deployment of any space could read the key.
+- **A node keeps a certificate until it holds the next one.** A renewal whose
+  secret cannot be fetched no longer removes the certificate the node
+  serves. A node fetches certificate secrets when it stores a projection,
+  not when it writes the bundle, and tries a failed fetch again after 30
+  seconds.
+- **The `_system` space is the cluster admin's space.** A user with secret
+  permissions at the cluster level sees the secrets of `_system` in the
+  vault and can create secrets there. A cluster setting can name such a
+  secret. No deployment can bind one. Plain values, assets and folders are
+  still not allowed in `_system`.
+- **The system's own secrets are listed and closed.** They are the secrets of
+  `_system` under the name prefix `internal.`. A cluster admin sees their
+  names and versions. No user reveals, sets, renames, moves or deletes one.
+- **Internal secrets are renamed.** Each secret under `opendeploy.` in
+  `_system` is renamed to the same name under `internal.` at the first start.
+  The secret ids do not change and nothing is sealed again.
+- **A domain policy change is refused while an instance still serves the
+  hostname.** A change to the space domain policies was refused when it left
+  the current version of a deployment holding a hostname its space was no
+  longer allowed. It is now also refused while an instance runs an older
+  version that routes the hostname. The message names the version. Replace
+  or stop that instance, then make the change.
+- **A node reads its network from the projection tree it holds.** The
+  assembled network map and its cache on a worker are removed. A worker
+  programs its network from the stored tree when the agent starts.
+- **The cluster protocol is 18.** The ACME state beside the projection tree
+  is removed. The attempts of a node are in the tree.
+- **The API changes.** `/v1/secrets/create` and `/v1/secrets/generate` take
+  `system_space`. Entity type 27 (`acme_issuance_attempt`) appears on the
+  event stream. `/v1/nodes/exposure` lists a hostname only when it has an
+  issued certificate.
+
+### Before upgrading
+
+- The primary must be on v0.0.636.
+- **Port 443 or port 80 of every node that publishes a hostname must be
+  reachable from the CA.** The CA may connect to any address the hostname
+  resolves to. A hostname published on two nodes is answered by both, and the
+  attempt waits until each has reported that it serves the answer.
+- A firewall that allowed the ACME CA to reach the primary alone must allow
+  it to reach the publishing nodes.
+- Each node needs outbound HTTPS to the ACME directory. Until now only the
+  primary did.
+- An API client or script that read `acme.cert.<hostname>` from the default
+  space must stop. The certificate is no longer readable by a user.
+
+### Rollout
+
+- Secondaries first, primary last. The cluster protocol changes, so a
+  secondary on this release retries against a v0.0.636 primary until the
+  primary follows. Its workloads keep running, and it keeps serving the
+  certificates in its bundle.
+- A worker left on v0.0.636 after the primary has moved receives nothing.
+  Upgrade it on the node with `sudo /var/lib/opendeploy/bin/opendeploy
+  upgrade`.
+- **No certificate is issued again by the upgrade.** Once the secrets store
+  is unlocked, the primary copies each valid `acme.cert.<hostname>` of a
+  claimed hostname into `internal.acme.cert.<hostname>` and records an issued
+  attempt for it. The old secret is deleted in the same write unless a
+  deployment or a cluster setting binds it. One that is bound stays and is
+  no longer updated.
+- A node takes no step of its own. It leaves its bundle as it is until it
+  holds the internal secret of a hostname, then replaces that entry with the
+  same certificate.
+- The primary's ACME account key (`acme_account_key`) is deleted once the
+  certificates are carried over. The first renewal of each hostname is made
+  under the account of a node. After that a secret named
+  `acme.cert.<hostname>` is never read as a certificate.
+- A hostname with no valid certificate gets an attempt in the ordinary way.
+- With the secrets store locked, the primary creates no attempt and carries
+  no certificate over. It looks again each minute.
+- A worker deletes its stored `acme_state` when the agent starts.
+- There is no format conversion of the primary database.
+
+### After upgrading
+
+- Open a deployment with an HTTPS route. Each ACME hostname shows
+  "certificate valid until" with the date it had before the upgrade.
+- Open the vault as a cluster admin. The `_system` space lists the internal
+  secrets, `internal.acme.cert.<hostname>` among them.
+- A secret named `acme.cert.<hostname>` that is still in the default space is
+  bound by a deployment or a setting. Unbind it and delete it.
+
 ## v0.0.636 (released 2026-11-30)
 
 ### What changed

@@ -73,7 +73,7 @@ export const REF_TARGETS = [
     {key: "node", name: "node", entityType: 6},
     {key: "systemConfig", name: "cluster", entityType: 7},
     {key: "user", name: "user", entityType: 8},
-    {key: "authzGrantTemplate", name: "role", entityType: 9},
+    {key: "authzGrantTemplate", name: "grant_template", entityType: 9},
     {key: "authzGrant", name: "grant", entityType: 9},
     {key: "nodeAccessPolicy", name: "node_access_policy", entityType: 9},
     {key: "spaceDomainPolicy", name: "domain_policy", entityType: 10},
@@ -259,7 +259,7 @@ export function describeGrant(record, templatesById, spaceNames) {
     const template = templateId ? templatesById?.get?.(templateId) : null;
     if (templateId) {
         if (!template) {
-            return {template: true, label: `role ${templateId}`, detail: "", title: "", delegable: false};
+            return {template: true, label: `grant template ${templateId}`, detail: "", title: "", delegable: false};
         }
         const args = templateArguments(template.spec);
         const bindings = new Map((record?.grant?.value?.template?.args || []).map((b) => [Number(b.argumentId), bindingValues(b)]));
@@ -289,7 +289,7 @@ export function describeGrant(record, templatesById, spaceNames) {
     };
 }
 
-// The builtin role every user starts with. Its id is fixed by the backend
+// The builtin grant template every user starts with. Its id is fixed by the backend
 // (authz.ClusterAdminTemplateID); the name is the identity the UI trusts, with
 // the id only as a fallback when the template record itself is not to hand.
 export const CLUSTER_ADMIN_TEMPLATE_ID = 1;
@@ -351,19 +351,19 @@ export const grantFields = (grant) => ({
 // grant is deleted or disabled. Only cluster_admin is protected, in the two
 // cases that lock somebody out: taking it off yourself, and taking the last
 // one off the cluster. The backend guard behind this is broader: it refuses to
-// remove the last enabled grant that can manage access, whatever role it came
-// from, so a custom access-managing role does not unlock the last
-// cluster_admin here.
+// remove the last enabled grant that can manage access, whatever grant
+// template it came from, so a custom access-managing template does not unlock
+// the last cluster_admin here.
 export function grantRevokeBlock(grant, {grants, templatesById, selfUserId, userId} = {}) {
     if (!isClusterAdminGrant(grant, templatesById) || grant?.disabled) return null;
     const self = Number(selfUserId || 0);
     const losesSelf = userId ? Number(userId) === self : grantSelectsUser(grant, self);
-    if (self && losesSelf) return "You cannot remove your own cluster_admin role.";
+    if (self && losesSelf) return "You cannot remove your own cluster_admin grant.";
     const whole = !userId || (!grantForAllUsers(grant) && grantUserIds(grant).length <= 1);
     if (!whole) return null;
     const others = (grants || []).filter((g) =>
         Number(g?.id || 0) !== Number(grant?.id || 0) && !g?.disabled && isClusterAdminGrant(g, templatesById));
-    if (!others.length) return "This is the last cluster_admin role and cannot be removed.";
+    if (!others.length) return "This is the last cluster_admin grant and cannot be removed.";
     return null;
 }
 

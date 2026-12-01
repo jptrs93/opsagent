@@ -30,7 +30,7 @@ func netproxyInstance(instanceID, deploymentID, nodeID uint64) apigen.InstanceSt
 	return item
 }
 
-func routeSet(m *apigen.ClusterNetMap) map[string]uint64 {
+func routeSet(m *oracleMap) map[string]uint64 {
 	out := make(map[string]uint64, len(m.Routes))
 	for _, route := range m.Routes {
 		out[route.LogicalPrefix] = route.HostingNodeID
@@ -38,7 +38,7 @@ func routeSet(m *apigen.ClusterNetMap) map[string]uint64 {
 	return out
 }
 
-func nodeSet(m *apigen.ClusterNetMap) map[uint64]struct{} {
+func nodeSet(m *oracleMap) map[uint64]struct{} {
 	out := make(map[uint64]struct{}, len(m.Nodes))
 	for _, node := range m.Nodes {
 		out[node.NodeID] = struct{}{}
@@ -46,7 +46,7 @@ func nodeSet(m *apigen.ClusterNetMap) map[uint64]struct{} {
 	return out
 }
 
-func catalogSet(m *apigen.ClusterNetMap) map[uint64]struct{} {
+func catalogSet(m *oracleMap) map[uint64]struct{} {
 	out := make(map[uint64]struct{}, len(m.DnsServices))
 	for _, service := range m.DnsServices {
 		out[service.DeploymentID] = struct{}{}
@@ -222,7 +222,7 @@ func TestScopeClosureProperty(t *testing.T) {
 		global := rc.renderGlobal()
 		globalRoutes := routeSet(global)
 		globalCatalog := catalogSet(global)
-		maps := make(map[uint64]*apigen.ClusterNetMap)
+		maps := make(map[uint64]*oracleMap)
 		for i := 1; i <= nodeCount; i++ {
 			maps[uint64(i)] = rc.renderNode(uint64(i))
 			if maps[uint64(i)] == nil {

@@ -11,15 +11,15 @@ import (
 )
 
 const (
-	secretCACert           = "opendeploy.cluster.ca.cert"
-	secretCAKey            = "opendeploy.cluster.ca.key"
-	secretWorkloadCACert   = "opendeploy.workload.ca.cert"
-	secretWorkloadCAKey    = "opendeploy.workload.ca.key"
-	secretPrimaryCert      = "opendeploy.cluster.primary.cert"
-	secretPrimaryKey       = "opendeploy.cluster.primary.key"
-	secretWebUILocalCACert = "opendeploy.webui.local_ca.cert"
-	secretWebUILocalCAKey  = "opendeploy.webui.local_ca.key"
-	secretWebUILocalTLS    = "opendeploy.webui.local_tls_bundle"
+	secretCACert           = "internal.cluster.ca.cert"
+	secretCAKey            = "internal.cluster.ca.key"
+	secretWorkloadCACert   = "internal.workload.ca.cert"
+	secretWorkloadCAKey    = "internal.workload.ca.key"
+	secretPrimaryCert      = "internal.cluster.primary.cert"
+	secretPrimaryKey       = "internal.cluster.primary.key"
+	secretWebUILocalCACert = "internal.webui.local_ca.cert"
+	secretWebUILocalCAKey  = "internal.webui.local_ca.key"
+	secretWebUILocalTLS    = "internal.webui.local_tls_bundle"
 )
 
 type Material struct {

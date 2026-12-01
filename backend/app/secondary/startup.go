@@ -2,6 +2,7 @@ package secondary
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -10,7 +11,9 @@ import (
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/lib/runtimebin"
+	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 	"github.com/jptrs93/opsagent/backend/util/version"
@@ -57,12 +60,12 @@ func Run(ctx context.Context) {
 			panic(fmt.Sprintf("secondary enrollment: %v", err))
 		}
 	}
-	runtimeCfg := MustLoadRuntimeConfig(ctx, cfg, caPath, certPath, keyPath)
+	runtimeCfg := MustLoadRuntimeConfig(cfg, caPath, certPath, keyPath)
 	slog.InfoContext(ctx, fmt.Sprintf("opendeploy starting secondary version=%v nodeIdentifier=%v clusterAddr=%v", version.Version, runtimeCfg.NodeIdentifier, runtimeCfg.PrimaryClusterAddr))
 	run(ctx, runtimeCfg)
 }
 
-func MustLoadRuntimeConfig(ctx context.Context, cfg ainit.StaticConfiguration, caPath, certPath, keyPath string) runtimeConfig {
+func MustLoadRuntimeConfig(cfg ainit.StaticConfiguration, caPath, certPath, keyPath string) runtimeConfig {
 	tlsCfg := certu.MustLoadTLSConfig(caPath, certPath, keyPath)
 	nodeIdentifier := certu.MustCertLoadCommonName(certPath)
 	dbPath := filepath.Join(cfg.DataDir, "secondary.db")
@@ -84,12 +87,9 @@ func MustLoadRuntimeConfig(ctx context.Context, cfg ainit.StaticConfiguration, c
 			version.Version, dbPath, cached))
 	}
 
-	_, prefix, ok, err := cachedClusterNetMap(ctx, store, nodeID, network.Prefix{})
+	prefix, err := storedClusterPrefix(store, nodeID)
 	if err != nil {
-		panic(err)
-	}
-	if !ok {
-		panic("cached cluster network map is missing")
+		panic(fmt.Sprintf("reading the cluster prefix: %v", err))
 	}
 
 	return runtimeConfig{
@@ -107,4 +107,42 @@ func MustLoadRuntimeConfig(ctx context.Context, cfg ainit.StaticConfiguration, c
 		ClusterPrefix:      prefix,
 		NetDeploymentID:    netDeploymentID,
 	}
+}
+
+// storedClusterPrefix reads the cluster prefix from the stored projection. A
+// node last run by a release that stored no projection tree (before v0.0.634)
+// has only the network map that release cached, and its prefix is read from
+// there. The key is deleted once a tree is stored.
+func storedClusterPrefix(store *state.Service, nodeID uint64) (network.Prefix, error) {
+	held, ok, err := store.StoredProjectionTree(nodeID)
+	if err != nil {
+		return network.Prefix{}, err
+	}
+	if ok {
+		if err := store.DeleteLocalKV(storage.LocalKVLegacyClusterNetMap); err != nil {
+			return network.Prefix{}, err
+		}
+		return projection.ClusterPrefix(held.Tree)
+	}
+	legacy, ok := store.FetchLocalKV(storage.LocalKVLegacyClusterNetMap)
+	if !ok {
+		return network.Prefix{}, fmt.Errorf("no projection is stored")
+	}
+	return legacyNetMapPrefix(legacy)
+}
+
+// The cached map was a protobuf message with the node id as field 1 and the
+// six bytes of the prefix as field 2.
+func legacyNetMapPrefix(b []byte) (network.Prefix, error) {
+	if len(b) > 0 && b[0] == 0x08 {
+		_, n := binary.Uvarint(b[1:])
+		if n <= 0 {
+			return network.Prefix{}, fmt.Errorf("the network map cached by an earlier release does not decode")
+		}
+		b = b[1+n:]
+	}
+	if len(b) < 8 || b[0] != 0x12 || b[1] != 6 {
+		return network.Prefix{}, fmt.Errorf("the network map cached by an earlier release holds no cluster prefix")
+	}
+	return network.ParsePrefix(b[2:8])
 }

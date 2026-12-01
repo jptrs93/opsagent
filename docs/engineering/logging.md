@@ -104,6 +104,8 @@ One tag per component boundary; PascalCase. Current tags:
 | `Network` | `lib/network` |
 | `NetAudit` | `lib/netaudit` |
 | `AcmeIssue` | `app/primary/domain/acmeissue` |
+| `AcmeNode` | `lib/acmenode` |
+| `CertFetch` | `app/secondary` (certificate secret fetch) |
 | `LogCollector` | `lib/log/logmanager` |
 | `Metrics` | `lib/metrics` (`Sampler.Run`), `lib/metrics/metricstore` (`Start`) |
 | `LocalInputs` | `app/secondary/localinputs` (`Open`, tags the worker run ctx) |

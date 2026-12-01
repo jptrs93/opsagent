@@ -76,22 +76,21 @@ func TestEnrollReturnsWhenContextCanceled(t *testing.T) {
 	}
 }
 
-func TestCacheEnrollmentBootstrapStateRejectsInvalidNetworkMap(t *testing.T) {
+func TestCacheEnrollmentBootstrapStateRejectsATreeItCannotStartFrom(t *testing.T) {
 	accepted, _ := enrollmentAcceptedWithBootstrap(t, "secondary-1", func(f *treeFixture) {
-		f.self.WgPublicKey = "not a key"
-		f.setSelf()
+		f.tree.Put(projection.Path{projection.BranchCluster}, []byte{1, 2, 3})
 	})
-	if err := cacheEnrollmentBootstrapState(context.Background(), EnrollmentConfig{DataDir: t.TempDir()}, accepted); err == nil {
-		t.Fatal("cacheEnrollmentBootstrapState succeeded with a map it cannot accept")
+	if err := cacheEnrollmentBootstrapState(EnrollmentConfig{DataDir: t.TempDir()}, accepted); err == nil {
+		t.Fatal("cacheEnrollmentBootstrapState succeeded with a tree that holds no cluster prefix")
 	}
 	accepted, _ = enrollmentAcceptedWithBootstrap(t, "secondary-1", nil)
 	accepted.NodeID = 0
-	if err := cacheEnrollmentBootstrapState(context.Background(), EnrollmentConfig{DataDir: t.TempDir()}, accepted); err == nil {
+	if err := cacheEnrollmentBootstrapState(EnrollmentConfig{DataDir: t.TempDir()}, accepted); err == nil {
 		t.Fatal("cacheEnrollmentBootstrapState succeeded without a node id")
 	}
 	accepted, _ = enrollmentAcceptedWithBootstrap(t, "secondary-1", nil)
 	accepted.NodeSnapshot.Tree.Value.Root[0] ^= 1
-	if err := cacheEnrollmentBootstrapState(context.Background(), EnrollmentConfig{DataDir: t.TempDir()}, accepted); err == nil {
+	if err := cacheEnrollmentBootstrapState(EnrollmentConfig{DataDir: t.TempDir()}, accepted); err == nil {
 		t.Fatal("cacheEnrollmentBootstrapState succeeded with a tree that does not hash to its root")
 	}
 }
@@ -100,11 +99,11 @@ func TestMustLoadRuntimeConfigLoadsCachedBootstrapState(t *testing.T) {
 	dataDir := t.TempDir()
 	accepted, wantPrefix := enrollmentAcceptedWithBootstrap(t, "secondary-1", nil)
 
-	if err := cacheEnrollmentBootstrapState(context.Background(), EnrollmentConfig{DataDir: dataDir}, accepted); err != nil {
+	if err := cacheEnrollmentBootstrapState(EnrollmentConfig{DataDir: dataDir}, accepted); err != nil {
 		t.Fatalf("cacheEnrollmentBootstrapState: %v", err)
 	}
 	caPath, certPath, keyPath := writeRuntimeTLS(t, dataDir, "secondary-1")
-	cfg := MustLoadRuntimeConfig(context.Background(), ainit.StaticConfiguration{
+	cfg := MustLoadRuntimeConfig(ainit.StaticConfiguration{
 		DataDir:            dataDir,
 		GitCacheDir:        filepath.Join(dataDir, "git-cache"),
 		ReleasesDir:        dataDir + "-releases",
@@ -117,24 +116,27 @@ func TestMustLoadRuntimeConfigLoadsCachedBootstrapState(t *testing.T) {
 	}
 }
 
-func TestCacheEnrollmentBootstrapStatePersistsNetworkMap(t *testing.T) {
+func TestCacheEnrollmentBootstrapStateStoresTheTreeTheNodeStartsFrom(t *testing.T) {
 	dataDir := t.TempDir()
-	accepted, _ := enrollmentAcceptedWithBootstrap(t, "secondary-1", nil)
-	if err := cacheEnrollmentBootstrapState(context.Background(), EnrollmentConfig{DataDir: dataDir}, accepted); err != nil {
+	accepted, wantPrefix := enrollmentAcceptedWithBootstrap(t, "secondary-1", nil)
+	if err := cacheEnrollmentBootstrapState(EnrollmentConfig{DataDir: dataDir}, accepted); err != nil {
 		t.Fatal(err)
 	}
 	store := state.Open(filepath.Join(dataDir, "secondary.db"))
 	defer store.Close()
-	cached, _, ok, err := cachedClusterNetMap(context.Background(), store, 2, network.Prefix{})
-	if err != nil || !ok {
-		t.Fatalf("cached map: ok=%v err=%v", ok, err)
-	}
-	if cached.NodeChangedSeq != accepted.NodeSnapshot.Seq || cached.TargetNodeID != 2 {
-		t.Fatalf("cached map = %+v", cached)
-	}
 	stored, ok, err := store.StoredProjectionTree(2)
 	if err != nil || !ok || stored.Seq != accepted.NodeSnapshot.Seq || !bytes.Equal(rootOf(stored), accepted.NodeSnapshot.Tree.Value.Root) {
 		t.Fatalf("stored tree: ok=%v err=%v", ok, err)
+	}
+	net, err := projection.ReadNet(stored.Tree, 2, stored.Scope, stored.Seq)
+	if err != nil {
+		t.Fatalf("the network of the stored tree: %v", err)
+	}
+	if net.Seq != accepted.NodeSnapshot.Seq || net.Remote.Topology.LocalNodeID != 2 || net.Prefix != wantPrefix {
+		t.Fatalf("the network of the stored tree = %+v", net)
+	}
+	if got := instanceIDs(store.FetchScheduledSnapshot(nil)); len(got) != 2 {
+		t.Fatalf("instances stored by the enrollment = %v, want the two system instances", got)
 	}
 }
 
@@ -151,7 +153,7 @@ func TestMustLoadRuntimeConfigRequiresCachedBootstrapState(t *testing.T) {
 			t.Fatal("MustLoadRuntimeConfig did not panic without cached bootstrap state")
 		}
 	}()
-	MustLoadRuntimeConfig(context.Background(), ainit.StaticConfiguration{DataDir: dataDir}, caPath, certPath, keyPath)
+	MustLoadRuntimeConfig(ainit.StaticConfiguration{DataDir: dataDir}, caPath, certPath, keyPath)
 }
 
 func enrollmentAcceptedWithBootstrap(t *testing.T, machine string, mutate func(*treeFixture)) (*apigen.EnrollmentAccepted, network.Prefix) {

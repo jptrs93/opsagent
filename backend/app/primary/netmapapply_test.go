@@ -3,27 +3,28 @@ package primary
 import (
 	"context"
 	"errors"
+	"net/netip"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/projection"
 )
 
-func testNetMapApplier(t *testing.T, reconcile func(network.Topology) error) (*netMapApplier, chan *apigen.ClusterNetMap, chan int64) {
+func testNetApplier(t *testing.T, reconcile func(network.Topology) error) (*netApplier, network.Prefix, chan *projection.Net, chan int64) {
 	t.Helper()
-	updates := make(chan *apigen.ClusterNetMap, 4)
+	updates := make(chan *projection.Net, 4)
 	applied := make(chan int64, 16)
 	prefix := network.GeneratePrefix()
-	return &netMapApplier{
+	return &netApplier{
 		nodeID: 1,
-		prefix: prefix,
-		snapshotAndSubscribe: func(nodeID uint64) (*apigen.ClusterNetMap, <-chan *apigen.ClusterNetMap, func()) {
+		snapshotAndSubscribe: func(nodeID uint64) (*projection.Net, <-chan *projection.Net, func()) {
 			if nodeID != 1 {
 				t.Errorf("subscribed as node %d, want 1", nodeID)
 			}
-			return targetedNetMap(prefix, 1, 5), updates, func() {}
+			return targetedNet(prefix, 1, 5), updates, func() {}
 		},
 		recordApplied: func(nodeID uint64, appliedSeq int64) {
 			if nodeID != 1 {
@@ -35,15 +36,14 @@ func testNetMapApplier(t *testing.T, reconcile func(network.Topology) error) (*n
 		setPolicyRules:     func([]network.PolicyRule) error { return nil },
 		setNetproxyPublish: func([]network.IngressPublish) error { return nil },
 		retryDelay:         5 * time.Millisecond,
-	}, updates, applied
+	}, prefix, updates, applied
 }
 
-func targetedNetMap(prefix network.Prefix, nodeID uint64, seq int64) *apigen.ClusterNetMap {
-	return &apigen.ClusterNetMap{
-		TargetNodeID:   nodeID,
-		UlaPrefix:      prefix.Bytes(),
-		Nodes:          []apigen.ClusterNetMapNode{{NodeID: nodeID, UnderlayAddress: "192.0.2.1", WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=", WgListenPort: 51833}},
-		NodeChangedSeq: seq,
+func targetedNet(prefix network.Prefix, nodeID uint64, seq int64) *projection.Net {
+	return &projection.Net{
+		Seq:    seq,
+		Prefix: prefix,
+		Remote: network.Remote{Topology: network.Topology{Prefix: prefix, LocalNodeID: int32(nodeID), LocalWGPort: 51833}},
 	}
 }
 
@@ -59,9 +59,9 @@ func waitApplied(t *testing.T, applied chan int64, want int64) {
 	}
 }
 
-func TestNetMapApplierAppliesSnapshotAndUpdates(t *testing.T) {
+func TestNetApplierAppliesSnapshotAndUpdates(t *testing.T) {
 	var topologies []network.Topology
-	applier, updates, applied := testNetMapApplier(t, func(topology network.Topology) error {
+	applier, prefix, updates, applied := testNetApplier(t, func(topology network.Topology) error {
 		topologies = append(topologies, topology)
 		return nil
 	})
@@ -74,7 +74,7 @@ func TestNetMapApplierAppliesSnapshotAndUpdates(t *testing.T) {
 	}()
 
 	waitApplied(t, applied, 5)
-	updates <- targetedNetMap(applier.prefix, 1, 9)
+	updates <- targetedNet(prefix, 1, 9)
 	waitApplied(t, applied, 9)
 	cancel()
 	<-done
@@ -83,17 +83,28 @@ func TestNetMapApplierAppliesSnapshotAndUpdates(t *testing.T) {
 		t.Fatalf("reconciled %d topologies, want 2", len(topologies))
 	}
 	for _, topology := range topologies {
-		if topology.LocalNodeID != 1 || topology.Prefix != applier.prefix {
+		if topology.LocalNodeID != 1 || topology.Prefix != prefix {
 			t.Fatalf("topology = %+v", topology)
 		}
 	}
 }
 
-func TestNetMapApplierAppliesPolicyRules(t *testing.T) {
+func TestNetApplierAppliesPolicyRulesAndPublishAfterTheTopology(t *testing.T) {
 	var rules [][]network.PolicyRule
-	applier, updates, applied := testNetMapApplier(t, func(network.Topology) error { return nil })
+	var publishes [][]network.IngressPublish
+	var order []string
+	applier, prefix, updates, applied := testNetApplier(t, func(network.Topology) error {
+		order = append(order, "topology")
+		return nil
+	})
 	applier.setPolicyRules = func(r []network.PolicyRule) error {
+		order = append(order, "rules")
 		rules = append(rules, r)
+		return nil
+	}
+	applier.setNetproxyPublish = func(p []network.IngressPublish) error {
+		order = append(order, "publish")
+		publishes = append(publishes, p)
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -105,12 +116,15 @@ func TestNetMapApplierAppliesPolicyRules(t *testing.T) {
 	}()
 
 	waitApplied(t, applied, 5)
-	next := targetedNetMap(applier.prefix, 1, 9)
-	next.PolicyRules = []apigen.NetPolicyRule{{
-		Source:      apigen.NetPolicyPeer{SpaceID: 2},
-		Destination: apigen.NetPolicyPeer{SpaceID: 3, DeploymentID: 7},
-		Ports:       []apigen.NetPortMatch{{Protocol: apigen.NetProtocol_NET_PROTOCOL_TCP, Range: apigen.PortRange{Start: 443, End: 443}}},
-	}}
+	want := network.PolicyRule{
+		Source:      network.PolicyPeer{SpaceID: 2},
+		Destination: network.PolicyPeer{SpaceID: 3, DeploymentID: 7},
+		Ports:       []network.PortMatch{{Protocol: 6, Port: 443}},
+	}
+	wantPublish := network.IngressPublish{Address: netip.MustParseAddr("203.0.113.10"), Port: 443}
+	next := targetedNet(prefix, 1, 9)
+	next.Remote.Rules = []network.PolicyRule{want}
+	next.Remote.Publish = []network.IngressPublish{wantPublish}
 	updates <- next
 	waitApplied(t, applied, 9)
 	cancel()
@@ -120,19 +134,20 @@ func TestNetMapApplierAppliesPolicyRules(t *testing.T) {
 		t.Fatalf("policy rule applications = %v", rules)
 	}
 	got := rules[1][0]
-	want := network.PolicyRule{
-		Source:      network.PolicyPeer{SpaceID: 2},
-		Destination: network.PolicyPeer{SpaceID: 3, DeploymentID: 7},
-		Ports:       []network.PortMatch{{Protocol: 6, Port: 443}},
-	}
 	if got.Source != want.Source || got.Destination != want.Destination || len(got.Ports) != 1 || got.Ports[0] != want.Ports[0] {
 		t.Fatalf("applied rule = %+v, want %+v", got, want)
 	}
+	if len(publishes) != 2 || len(publishes[0]) != 0 || len(publishes[1]) != 1 || publishes[1][0] != wantPublish {
+		t.Fatalf("publish applications = %v", publishes)
+	}
+	if !slices.Equal(order, []string{"topology", "rules", "publish", "topology", "rules", "publish"}) {
+		t.Fatalf("applied in the order %v, want the topology, then the rules, then the publish set", order)
+	}
 }
 
-func TestNetMapApplierRetriesFailedReconcile(t *testing.T) {
+func TestNetApplierRetriesFailedReconcile(t *testing.T) {
 	fails := 2
-	applier, _, applied := testNetMapApplier(t, func(network.Topology) error {
+	applier, _, _, applied := testNetApplier(t, func(network.Topology) error {
 		if fails > 0 {
 			fails--
 			return errors.New("kernel says no")
@@ -161,10 +176,10 @@ func TestNetMapApplierRetriesFailedReconcile(t *testing.T) {
 	}
 }
 
-func TestNetMapApplierReplacesPendingMapWhileRetrying(t *testing.T) {
+func TestNetApplierReplacesPendingNetWhileRetrying(t *testing.T) {
 	var allow atomic.Bool
 	failures := make(chan struct{}, 16)
-	applier, updates, applied := testNetMapApplier(t, func(network.Topology) error {
+	applier, prefix, updates, applied := testNetApplier(t, func(network.Topology) error {
 		if !allow.Load() {
 			failures <- struct{}{}
 			return errors.New("kernel says no")
@@ -186,7 +201,7 @@ func TestNetMapApplierReplacesPendingMapWhileRetrying(t *testing.T) {
 		t.Fatal("timed out waiting for first reconcile failure")
 	}
 	allow.Store(true)
-	updates <- targetedNetMap(applier.prefix, 1, 9)
+	updates <- targetedNet(prefix, 1, 9)
 	waitApplied(t, applied, 9)
 	cancel()
 	<-done

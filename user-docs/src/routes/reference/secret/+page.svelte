@@ -40,6 +40,17 @@ type VaultDirectory root {
 
 <p>Renaming a secret or moving it to another folder of its space keeps its id, so references keep working. Deleting a referenced secret is refused. While the secrets store is locked, for example after a restore onto a new machine, deployments that reference secrets fail to start rather than start without them, until the store is unlocked with the recovery code. See <a href="{base}/guides/manage-secrets-and-config/">manage secrets and plain values</a> for the workflow.</p>
 
+<h3 id="system-space">Secrets of the system space</h3>
+
+<p>The system space holds two kinds of secret, and the vault lists both to a user who holds secret permissions at the cluster level.</p>
+
+<ul>
+  <li>A secret whose name starts with <code class="inl">internal.</code> is the cluster's own: its CA keys, its mTLS material, and the certificate of each hostname with an automatic certificate. The primary alone writes these. They are listed with their versions, and no user reveals, sets, renames, moves, or deletes one.</li>
+  <li>Any other secret of the system space belongs to the cluster admins. A <a href="{base}/reference/system-settings/">system setting</a> can name one, which keeps a credential such as a backup key out of every user space. It is created in the vault with the system space as its destination.</li>
+</ul>
+
+<p>No deployment can reference a secret of the system space, and no secret moves into or out of it. The system space holds no plain values, assets, or folders.</p>
+
 <h3 id="space-move">Move to another space</h3>
 
 <p>A secret keeps one space for life, and so does a folder. A move to another space is one write that does three things.</p>
@@ -59,7 +70,7 @@ type VaultDirectory root {
   <li>A deployment that references the secret is not in the destination space, unless the destination is the global space.</li>
   <li>A <a href="{base}/reference/system-settings/">system setting</a> names the secret.</li>
   <li>The destination folder already holds a secret, plain value, or folder with the same key.</li>
-  <li>The secret has a reserved <code class="inl">opendeploy.</code> name, or the secrets store is locked.</li>
+  <li>The secret is in the system space, or the secrets store is locked.</li>
   <li>The user may not delete the secret, create a secret in the destination, or update one of the deployments that is rewritten.</li>
 </ul>
 

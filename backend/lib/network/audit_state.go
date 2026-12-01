@@ -17,7 +17,6 @@ type AuditRoute struct {
 type WGAuditPeer struct {
 	NodeID     int32
 	PublicKey  string
-	Endpoint   netip.AddrPort
 	AllowedIPs []netip.Prefix
 }
 

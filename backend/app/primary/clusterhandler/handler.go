@@ -9,6 +9,7 @@ package clusterhandler
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
@@ -23,7 +24,6 @@ import (
 	"time"
 
 	"github.com/jptrs93/goutil/logu"
-	"github.com/jptrs93/opsagent/backend/lib/acmestate"
 	"github.com/jptrs93/opsagent/backend/lib/engine/imageref"
 	"github.com/jptrs93/opsagent/backend/lib/enrollment"
 	"github.com/jptrs93/opsagent/backend/lib/network"
@@ -87,14 +87,22 @@ func instancePredicateForNode(nodeID uint64) storage.InstancePredicate {
 	}
 }
 
-func (p *Handler) requireInstancePredicate(ctx context.Context) (storage.InstancePredicate, error) {
+func (p *Handler) requireNodeID(ctx context.Context) (uint64, error) {
 	machine, err := requireMachine(ctx)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	nodeID, err := nodes.MemberNodeIDByIdentifier(p.store.Queries(), machine)
 	if err != nil {
-		return nil, clusterForbiddenErr
+		return 0, clusterForbiddenErr
+	}
+	return nodeID, nil
+}
+
+func (p *Handler) requireInstancePredicate(ctx context.Context) (storage.InstancePredicate, error) {
+	nodeID, err := p.requireNodeID(ctx)
+	if err != nil {
+		return nil, err
 	}
 	return instancePredicateForNode(nodeID), nil
 }
@@ -109,7 +117,6 @@ type Handler struct {
 	secrets           *secrets.Manager
 	networkPrefix     network.Prefix
 	projection        nodeProjectionProvider
-	acme              *acmestate.Holder
 	nixStores         nixStoreResetProvider
 	issuedTLS         *pki.Issuer
 
@@ -143,7 +150,7 @@ type nodeProjectionProvider interface {
 	ForgetNode(nodeID uint64)
 }
 
-func New(store *state.Service, assets assetProvider, githubCredentials githubcredentials.Provider, secretsMgr *secrets.Manager, networkPrefix network.Prefix, projection nodeProjectionProvider, acme *acmestate.Holder, nixStores nixStoreResetProvider, issuedTLS *pki.Issuer) *Handler {
+func New(store *state.Service, assets assetProvider, githubCredentials githubcredentials.Provider, secretsMgr *secrets.Manager, networkPrefix network.Prefix, projection nodeProjectionProvider, nixStores nixStoreResetProvider, issuedTLS *pki.Issuer) *Handler {
 	return &Handler{
 		store:             store,
 		assets:            assets,
@@ -151,7 +158,6 @@ func New(store *state.Service, assets assetProvider, githubCredentials githubcre
 		secrets:           secretsMgr,
 		networkPrefix:     networkPrefix,
 		projection:        projection,
-		acme:              acme,
 		nixStores:         nixStores,
 		issuedTLS:         issuedTLS,
 		sessions:          make(map[uint64]*Session),
@@ -220,49 +226,19 @@ func uintQueryParam(r *http.Request, name string, bits int) (uint64, error) {
 type clusterAllowedRefs struct {
 	instanceIDs   map[uint64]struct{}
 	deploymentIDs map[uint64]struct{}
-	secrets       map[apigen.ValueRef]struct{}
 	plainValues   map[apigen.ValueRef]struct{}
 	assets        map[apigen.ValueRef]struct{}
 	usesGithub    bool
 }
 
 func (p *Handler) allowedRefs(predicate storage.InstancePredicate) clusterAllowedRefs {
-	snapshot := p.store.FetchScheduledSnapshot(predicate)
-	refs := buildAllowedRefs(snapshot)
-	var bindings map[string]apigen.ValueRef
-	if p.acme != nil {
-		bindings = acmestate.Bindings(p.acme.Get())
-	}
-	addIngressCertRefs(refs, snapshot, bindings)
-	return refs
-}
-
-func addIngressCertRefs(refs clusterAllowedRefs, snapshot []apigen.InstanceState, bindings map[string]apigen.ValueRef) {
-	for _, state := range snapshot {
-		for _, route := range state.Config.Deployment.Spec.Networking.Ingress {
-			https := route.Config.Value.Https
-			if https == nil {
-				continue
-			}
-			if source := https.CertSource; source.Present && source.Value.Value.Secret != nil {
-				if ref := source.Value.Value.Secret.Secret.Ref(); ref.Valid() {
-					refs.secrets[ref] = struct{}{}
-				}
-				continue
-			}
-			hostname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(route.Hostname)), ".")
-			if ref, ok := bindings[hostname]; ok {
-				refs.secrets[ref] = struct{}{}
-			}
-		}
-	}
+	return buildAllowedRefs(p.store.FetchScheduledSnapshot(predicate))
 }
 
 func buildAllowedRefs(snapshot []apigen.InstanceState) clusterAllowedRefs {
 	refs := clusterAllowedRefs{
 		instanceIDs:   make(map[uint64]struct{}),
 		deploymentIDs: make(map[uint64]struct{}),
-		secrets:       make(map[apigen.ValueRef]struct{}),
 		plainValues:   make(map[apigen.ValueRef]struct{}),
 		assets:        make(map[apigen.ValueRef]struct{}),
 	}
@@ -288,10 +264,6 @@ func buildAllowedRefs(snapshot []apigen.InstanceState) clusterAllowedRefs {
 		}
 		for _, value := range container.Runtime.EnvVars {
 			switch v := value.Value; {
-			case v.Secret != nil:
-				if ref := v.Secret.Secret.Ref(); ref.Valid() {
-					refs.secrets[ref] = struct{}{}
-				}
 			case v.PlainValue != nil:
 				if ref := v.PlainValue.PlainValue.Ref(); ref.Valid() {
 					refs.plainValues[ref] = struct{}{}
@@ -319,10 +291,6 @@ func (r clusterAllowedRefs) instanceAllowed(id uint64) bool {
 func (r clusterAllowedRefs) deploymentAllowed(id uint64) bool {
 	_, ok := r.deploymentIDs[id]
 	return ok
-}
-
-func (r clusterAllowedRefs) allSecretsAllowed(refs []apigen.ValueRef) bool {
-	return allValueRefsAllowed(refs, r.secrets)
 }
 
 func (r clusterAllowedRefs) allPlainValuesAllowed(refs []apigen.ValueRef) bool {
@@ -369,15 +337,14 @@ func (p *Handler) GetV1ClusterSecrets(authCtx apigen.Context, req *apigen.Cluste
 	if req == nil || len(req.Refs) == 0 {
 		return nil, fmt.Errorf("at least one secret ref is required")
 	}
-	predicate, err := p.requireInstancePredicate(authCtx)
+	nodeID, err := p.requireNodeID(authCtx)
 	if err != nil {
 		return nil, err
 	}
-	refs := secretValueRefs(req.Refs)
-	if !p.allowedRefs(predicate).allSecretsAllowed(refs) {
+	values, err := p.secrets.ResolveForNode(authCtx, nodeID, secretValueRefs(req.Refs))
+	if errors.Is(err, secrets.ErrNotNodeDependent) {
 		return nil, clusterForbiddenErr
 	}
-	values, err := p.secrets.ResolveMany(refs)
 	if err != nil {
 		return nil, err
 	}

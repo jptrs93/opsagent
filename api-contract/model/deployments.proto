@@ -258,6 +258,7 @@ message SecretCertSource {
 enum AcmeChallenge {
   ACME_CHALLENGE_UNSPECIFIED = 0;
   ACME_CHALLENGE_HTTP_01 = 1;
+  ACME_CHALLENGE_TLS_ALPN_01 = 2;
 }
 
 // Scheduling is where and whether a deployment runs. restart_generation

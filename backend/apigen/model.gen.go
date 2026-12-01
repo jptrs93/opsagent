@@ -61,6 +61,7 @@ type AcmeChallenge int32
 const (
 	AcmeChallenge_ACME_CHALLENGE_UNSPECIFIED AcmeChallenge = 0
 	AcmeChallenge_ACME_CHALLENGE_HTTP_01     AcmeChallenge = 1
+	AcmeChallenge_ACME_CHALLENGE_TLS_ALPN_01 AcmeChallenge = 2
 )
 
 type RunningStatus int32
@@ -283,6 +284,17 @@ const (
 	NodeAccessBuiltin_NODE_ACCESS_BUILTIN_DEFAULT NodeAccessBuiltin = 2
 )
 
+type AcmeIssuanceState int32
+
+const (
+	AcmeIssuanceState_ACME_ISSUANCE_STATE_UNSPECIFIED      AcmeIssuanceState = 0
+	AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED        AcmeIssuanceState = 1
+	AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_POSTED AcmeIssuanceState = 2
+	AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_READY  AcmeIssuanceState = 3
+	AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED           AcmeIssuanceState = 4
+	AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED           AcmeIssuanceState = 5
+)
+
 type CoreEntityType int32
 
 const (
@@ -313,6 +325,7 @@ const (
 	CoreEntityType_CORE_ENTITY_LOG_CHUNK                CoreEntityType = 24
 	CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK CoreEntityType = 25
 	CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK       CoreEntityType = 26
+	CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT    CoreEntityType = 27
 )
 
 type AccessPolicyType int32
@@ -1391,6 +1404,7 @@ type SecretCreateRequest struct {
 	Value            []byte        `json:"value"`
 	SpaceID          uint64        `json:"space_id"`
 	VaultDirectoryID Maybe[uint64] `json:"vault_directory_id,omitzero"`
+	SystemSpace      bool          `json:"system_space"`
 }
 
 // SecretSetRequest appends the next version of an existing secret.
@@ -1417,6 +1431,7 @@ type SecretGenerateRequest struct {
 	Key              string                         `json:"key,omitempty"`
 	SpaceID          uint64                         `json:"space_id"`
 	VaultDirectoryID Maybe[uint64]                  `json:"vault_directory_id,omitzero"`
+	SystemSpace      bool                           `json:"system_space"`
 	Spec             SecretGenerateRequestSpecOneof `json:"spec"`
 }
 
@@ -2327,49 +2342,17 @@ type NixStoreResetRequest struct {
 	Repo          string `json:"repo,omitempty"`
 }
 
-// AcmeState is the ACME manager's output on the primary and, scoped to the
-// hostnames a node publishes or hosts, the acme section of that node's
-// NodeProjection.
-type AcmeState struct {
+// ProjectionDnsService is a dns leaf of the projection tree: one service a
+// node may resolve, with the ordinals that serve it.
+type ProjectionDnsService struct {
 	unknownFields []byte
-	Seq           int64               `json:"seq"`
-	CertBindings  []AcmeCertBinding   `json:"cert_bindings,omitempty"`
-	Challenges    []AcmeHttpChallenge `json:"challenges,omitempty"`
+	Name          string                 `json:"name,omitempty"`
+	SpaceID       uint64                 `json:"space_id"`
+	DeploymentID  uint64                 `json:"deployment_id"`
+	Ordinals      []ProjectionDnsOrdinal `json:"ordinals,omitempty"`
 }
 
-type AcmeCertBinding struct {
-	unknownFields []byte
-	Hostname      string    `json:"hostname,omitempty"`
-	Secret        SecretRef `json:"secret"`
-}
-
-// ClusterNetMap is the placement and underlay snapshot one node needs: the
-// routes, peers, DNS catalog and policy rules within the node's reachability
-// scope. ula_prefix is the cluster-wide /48 every address is a pure function
-// of, so the map is the only distributed IPAM state. node_changed_seq is the
-// seq of the projection frame the map was assembled from; the first map
-// accepted in a session replaces the node's cache; a later one with a lower
-// stamp is refused and one with an equal stamp is a no-op.
-type ClusterNetMap struct {
-	unknownFields  []byte
-	TargetNodeID   uint64                 `json:"target_node_id"`
-	UlaPrefix      []byte                 `json:"ula_prefix"`
-	Nodes          []ClusterNetMapNode    `json:"nodes,omitempty"`
-	Routes         []ClusterNetMapRoute   `json:"routes,omitempty"`
-	NodeChangedSeq int64                  `json:"node_changed_seq"`
-	PolicyRules    []NetPolicyRule        `json:"policy_rules,omitempty"`
-	DnsServices    []ClusterNetMapService `json:"dns_services,omitempty"`
-}
-
-type ClusterNetMapService struct {
-	unknownFields []byte
-	Name          string                        `json:"name,omitempty"`
-	SpaceID       uint64                        `json:"space_id"`
-	DeploymentID  uint64                        `json:"deployment_id"`
-	Ordinals      []ClusterNetMapServiceOrdinal `json:"ordinals,omitempty"`
-}
-
-type ClusterNetMapServiceOrdinal struct {
+type ProjectionDnsOrdinal struct {
 	unknownFields []byte
 	Ordinal       uint32 `json:"ordinal"`
 }
@@ -2389,7 +2372,9 @@ type NetPolicyPeer struct {
 	DeploymentID  uint64 `json:"deployment_id"`
 }
 
-type ClusterNetMapNode struct {
+// ProjectionPeer is a peers leaf of the projection tree and the self leaf of
+// a node: the transport of one node, and for the self leaf its publish set.
+type ProjectionPeer struct {
 	unknownFields   []byte
 	NodeID          uint64           `json:"node_id"`
 	UnderlayAddress string           `json:"underlay_address,omitempty"`
@@ -2418,14 +2403,6 @@ type IngressDiagnostic struct {
 type IngressDiagnosticList struct {
 	unknownFields []byte
 	Items         []IngressDiagnostic `json:"items,omitempty"`
-}
-
-// ClusterNetMapRoute points one routed prefix at the node hosting it: the /100
-// of a (deployment, ordinal) instance or the /120 of one instance.
-type ClusterNetMapRoute struct {
-	unknownFields []byte
-	LogicalPrefix string `json:"logical_prefix,omitempty"`
-	HostingNodeID uint64 `json:"hosting_node_id"`
 }
 
 // ProjectionRoute is a routes leaf of the projection tree. A placement leaf
@@ -2524,11 +2501,15 @@ type NetState struct {
 	AcmeChallenges    []AcmeHttpChallenge `json:"acme_challenges,omitempty"`
 }
 
+// AcmeHttpChallenge is the answer of one open ACME attempt that the proxy
+// serves: the body of the HTTP-01 response, or the key authorisation the
+// certificate of the TLS-ALPN-01 handshake is built from.
 type AcmeHttpChallenge struct {
 	unknownFields    []byte
-	Token            string `json:"token,omitempty"`
-	KeyAuthorization string `json:"key_authorization,omitempty"`
-	Hostname         string `json:"hostname,omitempty"`
+	Token            string        `json:"token,omitempty"`
+	KeyAuthorization string        `json:"key_authorization,omitempty"`
+	Hostname         string        `json:"hostname,omitempty"`
+	Method           AcmeChallenge `json:"method"`
 }
 
 // DnsService is one deployment's discovery record set:
@@ -3007,6 +2988,49 @@ type ArchiveStatusResponse struct {
 	Nodes         []ArchiveNodeStatus `json:"nodes,omitempty"`
 }
 
+// AcmeIssuanceAttempt is one try to obtain a certificate for one hostname.
+// Every field but state, challenge, ready_reports, certificate and failure is
+// fixed at creation.
+type AcmeIssuanceAttempt struct {
+	unknownFields  []byte
+	ID             uint64                       `json:"id"`
+	Hostname       string                       `json:"hostname,omitempty"`
+	Attempt        uint32                       `json:"attempt"`
+	Method         AcmeChallenge                `json:"method"`
+	Initiator      uint64                       `json:"initiator"`
+	AnsweringNodes []uint64                     `json:"answering_nodes,omitempty"`
+	State          AcmeIssuanceState            `json:"state"`
+	Challenge      Maybe[AcmeChallengeAnswer]   `json:"challenge,omitzero"`
+	Certificate    Maybe[AcmeIssuedCertificate] `json:"certificate,omitzero"`
+	Failure        Maybe[AcmeIssuanceFailure]   `json:"failure,omitzero"`
+	ReadyReports   []AcmeChallengeReadyReport   `json:"ready_reports,omitempty"`
+}
+
+type AcmeChallengeAnswer struct {
+	unknownFields    []byte
+	Token            string `json:"token,omitempty"`
+	KeyAuthorization string `json:"key_authorization,omitempty"`
+}
+
+type AcmeIssuedCertificate struct {
+	unknownFields []byte
+	Secret        SecretRef `json:"secret"`
+	NotAfter      time.Time `json:"not_after"`
+	NotBefore     time.Time `json:"not_before"`
+}
+
+type AcmeIssuanceFailure struct {
+	unknownFields []byte
+	Reason        string    `json:"reason,omitempty"`
+	RetryAfter    time.Time `json:"retry_after"`
+}
+
+type AcmeChallengeReadyReport struct {
+	unknownFields []byte
+	Node          uint64    `json:"node"`
+	Time          time.Time `json:"time"`
+}
+
 type GithubCredentials struct {
 	unknownFields []byte
 	Token         string    `json:"token,omitempty"`
@@ -3108,12 +3132,39 @@ type NodeDeployments struct {
 
 // NodeProjection is what the primary sends one node. tree is the node's
 // pruned projection tree, from which the node takes its instances, its live
-// deployments and its network map. acme is sent beside it.
+// deployments, its network map and the ACME attempts of its hostnames.
 type NodeProjection struct {
 	unknownFields []byte
 	Seq           int64                  `json:"seq"`
-	Acme          Maybe[AcmeState]       `json:"acme,omitzero"`
 	Tree          Maybe[ProjectionFrame] `json:"tree,omitzero"`
+}
+
+// The four reports of a node on an ACME issuance attempt. The first, the
+// third and the fourth come from the initiator of the attempt, the second
+// from an answering node.
+type ClusterAcmeChallengeRequest struct {
+	unknownFields    []byte
+	AttemptID        uint64 `json:"attempt_id"`
+	Token            string `json:"token,omitempty"`
+	KeyAuthorization string `json:"key_authorization,omitempty"`
+}
+
+type ClusterAcmeReadyRequest struct {
+	unknownFields []byte
+	AttemptID     uint64 `json:"attempt_id"`
+}
+
+type ClusterAcmeCertificateRequest struct {
+	unknownFields []byte
+	AttemptID     uint64 `json:"attempt_id"`
+	ChainPem      []byte `json:"chain_pem"`
+	KeyPem        []byte `json:"key_pem"`
+}
+
+type ClusterAcmeFailureRequest struct {
+	unknownFields []byte
+	AttemptID     uint64 `json:"attempt_id"`
+	Reason        string `json:"reason,omitempty"`
 }
 
 type ClusterSecretsRequest struct {
@@ -4734,6 +4785,7 @@ type CoreEntityValueOneof struct {
 	LogChunk               *LogChunk               `json:"log_chunk,omitempty"`
 	DeploymentMetricsChunk *DeploymentMetricsChunk `json:"deployment_metrics_chunk,omitempty"`
 	NodeMetricsChunk       *NodeMetricsChunk       `json:"node_metrics_chunk,omitempty"`
+	AcmeIssuanceAttempt    *AcmeIssuanceAttempt    `json:"acme_issuance_attempt,omitempty"`
 }
 
 func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
@@ -4865,6 +4917,11 @@ func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+	if v.AcmeIssuanceAttempt != nil {
+		if err := v.AcmeIssuanceAttempt.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	type jsonValue CoreEntityValueOneof
 	return json.Marshal(jsonValue(v))
 }
@@ -4943,6 +5000,9 @@ func (v CoreEntityValueOneof) Validate() error {
 		selected++
 	}
 	if v.NodeMetricsChunk != nil {
+		selected++
+	}
+	if v.AcmeIssuanceAttempt != nil {
 		selected++
 	}
 	if selected != 1 {

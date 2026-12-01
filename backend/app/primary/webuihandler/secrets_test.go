@@ -114,7 +114,7 @@ func TestGenerateSecretRejectsBadRequests(t *testing.T) {
 		{"too short", &apigen.SecretGenerateRequest{Key: "a", Spec: apigen.SecretGenerateRequestSpecOneof{Password: &apigen.SecretPasswordSpec{Length: 15}}}, SecretPasswordLengthErr},
 		{"too long", &apigen.SecretGenerateRequest{Key: "a", Spec: apigen.SecretGenerateRequestSpecOneof{Password: &apigen.SecretPasswordSpec{Length: 4097}}}, SecretPasswordLengthErr},
 		{"negative", &apigen.SecretGenerateRequest{Key: "a", Spec: apigen.SecretGenerateRequestSpecOneof{Password: &apigen.SecretPasswordSpec{Length: -1}}}, SecretPasswordLengthErr},
-		{"reserved name", &apigen.SecretGenerateRequest{Key: "opendeploy.internal", Spec: apigen.SecretGenerateRequestSpecOneof{Password: &apigen.SecretPasswordSpec{}}}, SecretReservedNameErr},
+		{"reserved name", &apigen.SecretGenerateRequest{Key: "internal.mine", SystemSpace: true, Spec: apigen.SecretGenerateRequestSpecOneof{Password: &apigen.SecretPasswordSpec{}}}, SecretReservedNameErr},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

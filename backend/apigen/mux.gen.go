@@ -1784,6 +1784,10 @@ type OpsagentClusterV1Handler interface {
 	PostV1ClusterChunksSync(Context, *ClusterChunksSyncRequest) (*ClusterChunksSyncResponse, error)
 	PostV1ClusterChunksUploadWork(Context, *ClusterChunksUploadWorkRequest) (*ClusterChunksUploadWorkResponse, error)
 	PostV1ClusterChunksUploaded(Context, *ClusterChunksUploadedRequest) (*ClusterChunksUploadedResponse, error)
+	PostV1ClusterAcmeChallenge(Context, *ClusterAcmeChallengeRequest) error
+	PostV1ClusterAcmeReady(Context, *ClusterAcmeReadyRequest) error
+	PostV1ClusterAcmeCertificate(Context, *ClusterAcmeCertificateRequest) error
+	PostV1ClusterAcmeFailure(Context, *ClusterAcmeFailureRequest) error
 	PostV1ClusterConnect(Context, iter.Seq2[*MsgToPrimary, error]) iter.Seq2[*MsgToSecondary, error]
 }
 
@@ -1910,6 +1914,82 @@ func CreateOpsagentClusterV1Mux(h OpsagentClusterV1Handler, config *MuxConfig) *
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("POST /v1/cluster/chunks/uploaded", buildHandlerFunc(config, verifyAuth, postV1ClusterChunksUploadedAccessPolicy, postAuthHandlerPostV1ClusterChunksUploaded, compressionModeAuto, false))
+	postV1ClusterAcmeChallengeAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_NO_AUTH}
+	postAuthHandlerPostV1ClusterAcmeChallenge := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
+		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeClusterAcmeChallengeRequest)
+		if err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		if err := req.Validate(); err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		err = h.PostV1ClusterAcmeChallenge(authCtx, req)
+		if err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+	m.HandleFunc("POST /v1/cluster/acme/challenge", buildHandlerFunc(config, verifyAuth, postV1ClusterAcmeChallengeAccessPolicy, postAuthHandlerPostV1ClusterAcmeChallenge, compressionModeAuto, false))
+	postV1ClusterAcmeReadyAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_NO_AUTH}
+	postAuthHandlerPostV1ClusterAcmeReady := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
+		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeClusterAcmeReadyRequest)
+		if err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		if err := req.Validate(); err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		err = h.PostV1ClusterAcmeReady(authCtx, req)
+		if err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+	m.HandleFunc("POST /v1/cluster/acme/ready", buildHandlerFunc(config, verifyAuth, postV1ClusterAcmeReadyAccessPolicy, postAuthHandlerPostV1ClusterAcmeReady, compressionModeAuto, false))
+	postV1ClusterAcmeCertificateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_NO_AUTH}
+	postAuthHandlerPostV1ClusterAcmeCertificate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
+		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeClusterAcmeCertificateRequest)
+		if err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		if err := req.Validate(); err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		err = h.PostV1ClusterAcmeCertificate(authCtx, req)
+		if err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+	m.HandleFunc("POST /v1/cluster/acme/certificate", buildHandlerFunc(config, verifyAuth, postV1ClusterAcmeCertificateAccessPolicy, postAuthHandlerPostV1ClusterAcmeCertificate, compressionModeAuto, false))
+	postV1ClusterAcmeFailureAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_NO_AUTH}
+	postAuthHandlerPostV1ClusterAcmeFailure := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
+		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeClusterAcmeFailureRequest)
+		if err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		if err := req.Validate(); err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		err = h.PostV1ClusterAcmeFailure(authCtx, req)
+		if err != nil {
+			HandleReqErr(authCtx, err, r, w)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+	m.HandleFunc("POST /v1/cluster/acme/failure", buildHandlerFunc(config, verifyAuth, postV1ClusterAcmeFailureAccessPolicy, postAuthHandlerPostV1ClusterAcmeFailure, compressionModeAuto, false))
 	postV1ClusterConnectAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_NO_AUTH}
 	postAuthHandlerPostV1ClusterConnect := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		sr := NewStreamReader(r.Body, config.MaxRequestBodySize)

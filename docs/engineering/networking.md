@@ -2,22 +2,22 @@
 
 ## Overview
 
-OpenDeploy implements virtual networking for container deployments in-process in the agent, with the Linux kernel as the dataplane. All nodes, including the primary, reconcile the WireGuard node transport and remote workload routes from their own cluster network map, and enforce the logical network policy boundary (source anti-spoofing and destination-side default rules plus explicit override policies) through nftables filter chains. Each node's map is scoped to what its workloads may reach, and carries the DNS catalog for that scope.
+OpenDeploy implements virtual networking for container deployments in-process in the agent, with the Linux kernel as the dataplane. All nodes, including the primary, reconcile the WireGuard node transport and remote workload routes from the projection tree they hold, and enforce the logical network policy boundary (source anti-spoofing and destination-side default rules plus explicit override policies) through nftables filter chains. Each node's tree is scoped to what its workloads may reach, and carries the DNS catalog for that scope.
 
 ## Current Scope
 
 Implemented today:
 
 - A cluster-wide RFC 4193 ULA `/48` prefix is generated once on the primary and persisted in config.
-- Workers receive the ULA prefix inside their network map, which arrives in the node projection over the primary-to-worker cluster stream, and cache it locally.
+- Workers receive the ULA prefix as the `cluster` leaf of their projection tree, which arrives over the primary-to-worker cluster stream, and read it from the stored tree at agent start.
 - Virtual-mode containers run in a dedicated Linux network namespace with a veth pair.
 - Each virtual-mode container run receives a stable inbound IPv6 address `I`, a run-scoped preferred outbound IPv6 address `O`, and a machine-local IPv4 address for egress.
 - The host routes `O` to the run for its full lifetime and routes `I` only to the current run.
 - OpenDeploy-owned host routes use a dedicated route-protocol tag, and an `unreachable` cluster ULA `/48` route prevents unknown logical destinations from reaching the host default route.
 - Each node records one underlay address. The primary uses `--underlay-address` or derives it from its cluster listener; a worker uses the flag or derives the source address selected for its primary cluster connection and includes it in enrollment.
-- The primary holds one projection tree for the cluster. Each node receives the tree pruned to the paths it takes and assembles its own deterministic network map from it, containing the underlay addresses of the node's peers and the virtual-workload routes within the node's reachability scope. A map is stamped with `node_changed_seq`, the global write sequence of the projection frame it was assembled from. The tree is derived state, rebuilt from the tables on every boot, and nothing of it is persisted on the primary: its hashes cover content alone, so a rebuilt tree has the same root. The pruned tree travels inside the node projection (`app/primary/nodepublisher`): a snapshot at the head of every session, then one update per commit that changed a path the node takes, with the node's ACME subset beside it when that changed. A node takes its instance rows, its live deployments and its map from the tree. Enrollment includes the node's id and its snapshot, and fails if the map the node assembles from it is not accepted.
+- The primary holds one projection tree for the cluster. Each node receives the tree pruned to the paths it takes and reads its network from it (`projection.ReadNet`): the remote routes and WireGuard peers of the node's reachability scope, the policy rules, the node's ingress publish set and the DNS catalog. There is no network map between the tree and the kernel. What a node reports as applied is the sequence of the frame it read. The tree is derived state, rebuilt from the tables on every boot, and nothing of it is persisted on the primary: its hashes cover content alone, so a rebuilt tree has the same root. The pruned tree travels inside the node projection (`app/primary/nodepublisher`): a snapshot at the head of every session, then one update per commit that changed a path the node takes, with the node's ACME subset beside it when that changed. A node takes its instance rows, its live deployments and its network from the tree. Enrollment includes the node's id and its snapshot, and fails if the snapshot does not verify or holds no cluster prefix.
 - Cluster routes are prefixes, not addresses, and are derived from instance assignments alone. No runner status is read, so container restarts and crashes never move a route or republish the map.
-- Workers validate and persist accepted maps before exposing their prefix to runtime networking. Acceptance is session-based: the first map accepted after connect replaces the cache unconditionally; a later in-session map with a lower stamp is refused and one with an equal stamp is a no-op. Wrong targets, mixed underlay families, and invalid route layouts are rejected; cached maps survive primary outages and agent restarts.
+- A worker stores every frame that verifies, with its instance rows, in one local transaction. It then reads the network from the tree it holds and programs the kernel. A tree whose network cannot be read (an invalid WireGuard key, a remote host with no underlay address or in no peer group, mixed underlay families, a prefix routed twice, another cluster prefix) programs nothing: the kernel keeps what it had and the node reports the error in `NetMapStatus`. At agent start the worker reads the stored tree and programs its network from it, so routing survives primary outages and agent restarts. A worker last run by a release before v0.0.634 has no stored tree; it reads the cluster prefix from the map that release cached (`worker_cluster_net_map`) and programs its network when the primary sends a snapshot.
 - Cross-node traffic rides a single managed WireGuard device per node (`odwg0`, alias `opendeploy:wg`, MTU 1420, fixed listen port 51833). Each node mints a static Curve25519 keypair at first boot (`<DataDir>/wireguard.key`, 0600); the private key never leaves the machine, and the public key is registered on the node row — carried in enrollment and re-reported in every cluster hello. A key that fails to load or parse blocks boot: WireGuard is the only cross-node transport, and every member node must be keyed. Enrollment and the session hello reject a node without a valid key, and the primary loads its own key before it writes its node row, so the render never sees a keyless member and does not check for one. The same holds for the underlay address family: the cluster has one, enrollment and the hello reject a node of the other family, and the primary refuses to boot when its own underlay address differs from the enrolled nodes. Worker map validation and topology conversion hard-error on a keyless or mixed-family map.
 - Workers reconcile the WireGuard device, one peer per remote node, and remote routed prefixes from accepted maps, then report the applied stamp. Each peer's allowed-ips are exactly the routed prefixes the map assigns to that node, so cryptokey routing enforces node-level source attribution: the kernel drops decrypted packets whose source lies outside the sending node's routed prefixes.
 - The primary applies its own map through an in-process applier: it subscribes to the node publisher's map feed, reconciles the same WireGuard peers and remote routes as workers, retries failed reconciliation on a timer (there is no session reconnect to redeliver a map in-process), and records its applied stamp into the same barrier only after a successful kernel apply. It never persists maps — the primary re-renders from its database on every boot.
@@ -168,7 +168,7 @@ For virtual-mode containers, the runner asks `backend/lib/network` to create net
 
 When an agent restarts, containerd tasks and their network namespaces can remain running. Reattachment opens the surviving named namespace and identifies its deterministic host veth by the mutual peer indexes of namespace `eth0` and the host link. Veth aliases are not used for ownership. Recovery restores the run's `O` route and, for the current run, its `I` route, then records the host ifindex before the runner sweeps the deployment's unretained namespaces and slots, so a current task is never deleted as stale and delayed teardown cannot delete a link whose name has since been reused. The sweep retains the networks the new process has recovered and those of every container the runner names as still existing for another placement of the deployment (`CleanupContainerNets(deploymentID, inUse)`), resolving each one's host veth through its namespace: two placements reattach at once during a rollover, and the first to recover must not remove the other's network before that runner has recovered it. A task on the current config republishes its host-port state; the internal netproxy also republishes across its version-only upgrades. Older application tasks retain recovered metadata for safe teardown but wait for their prepared replacement before using a newer networking config. If required reconstruction fails, the adopted task is replaced rather than left running without its forwarding rules.
 
-Kernel state is written event-wise and assumed to persist, so `backend/lib/netaudit` audits it every 60 seconds: it compares the manager's desired DNAT/masquerade rules, filter rules, set/map elements, and `/128` workload routes against the live nftables ruleset and protocol-200 route table, rechecking once after 2 seconds before reporting. It is strictly log-only (`netaudit: kernel network state in sync` / `diverged`) — divergence is evidence of a bug or external interference and must stay visible, not be silently repaired.
+Kernel state is written event-wise and assumed to persist, so `backend/lib/netaudit` audits it every 60 seconds: it compares the manager's desired DNAT/masquerade rules, filter rules, set/map elements, and `/128` workload routes against the live nftables ruleset and protocol-200 route table, rechecking once after 2 seconds before reporting. It also compares the WireGuard device: the local key, the listen port, the set of peers by public key, and each peer's allowed IPs. A peer's endpoint is not compared. WireGuard moves a peer's endpoint to the source address of that peer's last authenticated packet, so on a node with several addresses the live endpoint can differ from the registered underlay address while the tunnel is healthy. It is strictly log-only (`netaudit: kernel network state in sync` / `diverged`) — divergence is evidence of a bug or external interference and must stay visible, not be silently repaired.
 
 The map is a pure derivation and is not persisted on the primary. The store
 (`storage/primarydb/state`) holds one projection tree for the cluster
@@ -223,8 +223,10 @@ The tree is the only form of a node's projection on the wire. A worker also
 stores the pruned tree it holds, in the transaction that applies each frame:
 one row of `projection_tree` in `secondary.db` for each leaf and each branch
 with no child under its scope, and the levels above the scope as one
-`local_kv` value. Nothing reads the stored tree yet. The kernel topology, the
-policy rules and `NetState` are still read from the assembled map. The
+`local_kv` value. The worker reads the stored tree at agent start for the
+cluster prefix and for its network (`applyStoredNet`). The kernel topology,
+the policy rules and the DNS catalog of `NetState` are read from the tree a
+node holds, on a worker and on the primary's own node. The
 design, the wire format and what is not built are in
 [../future-work/node-projection-tree.md](../future-work/node-projection-tree.md).
 
@@ -257,8 +259,8 @@ own row, eviction finalizes a node's placements in the commit that removes
 its membership, and the scheduler flips an ordinal atomically. The fold
 copies the rows as they are and carries no assertions of its own; it is
 checked by the oracles in its tests, not at runtime. The
-same holds for the spec fields the map, the ACME subset, and the node-local
-netstate are rendered from: deployment validation stores the canonical
+same holds for the spec fields the map, the node's ACME hostnames, and the
+node-local netstate are rendered from: deployment validation stores the canonical
 hostname (trimmed, lowercased, no trailing dot) and the normalised path
 prefix, rejects a TLS passthrough port on the netproxy DNS port and a cert
 secret reference that does not resolve, and the readers use the fields as
@@ -283,13 +285,13 @@ cannot divert its traffic.
 
 Session delivery sends the mTLS-authenticated node's own projection at the
 head of every session as one complete `NodeProjection` (its pruned tree with
-the status watermark the primary holds for each instance, and its ACME subset,
-at one sequence), then one `NodeProjection` per later commit that changed a
+the status watermark the primary holds for each instance, at one sequence),
+then one `NodeProjection` per later commit that changed a
 path the node takes, carrying only what changed, from a bounded per-session queue; a session that cannot drain
 the queue is dropped and reconnects to a fresh snapshot. The map carries the
 cluster ULA prefix, which is the only place the secondary learns it. The
 secondary applies a snapshot or an update atomically: the map is validated
-first and the rows, the map, and the ACME subset are written in one
+first and the rows, the map, and the pruned tree are written in one
 transaction, so a rejected map leaves the rows unwritten too. The live deployments are the exception: they are held in memory and recorded even from a rejected frame (see [Volume removal](engine.md#volume-removal)). Worker acceptance is session-based: the
 snapshot served at connect replaces the persisted map unconditionally — a
 primary restored from backup republishes with a rolled-back counter, and its
@@ -384,10 +386,10 @@ The FE presents policies globally on the Network tab of the Policies page (the e
 also flags dangling rules referencing deleted entities) and as a derived
 read-only view on the deployment inspector.
 
-Rules are distributed as resolved-identity tuples (`policy_rules` on
-`ClusterNetMap`): the node publisher folds policy mutations into its cache and renders
+Rules are distributed as resolved-identity tuples (the `rules` leaves of the
+projection tree): the fold renders
 each stored peer to `(space, deployment)` wire form, with `deployment = 0`
-meaning the whole space. Workers validate the rules during map acceptance and
+meaning the whole space. Workers convert the rules when they read the network from the tree and
 apply them via `Manager.SetPolicyRules` after topology reconciliation; the
 primary's in-process applier does the same. The manager merges the rules
 matching each locally attached destination into that deployment's `wl_dst`
@@ -701,11 +703,11 @@ keeps the lower deployment id's claim, leaves the other unpublished with a
 warning on it, and refuses a save of either until one gives the hostname up.
 
 The publisher distributes each node's concrete set as
-`ClusterNetMapNode.ingress_publish` (`[(address, port)]`, empty address =
-every local address). Secondaries normalise it on acceptance and apply it
+`ingress_publish` of the node's `self` leaf (`[(address, port)]`, empty address =
+every local address). A node normalises it when it reads the tree and applies it
 with `network.Manager.SetNetproxyPublish`, which renders one `HostPortRule`
 per port with `Dest` set to that port's addresses; the primary applies its
-own entry through the same map path. `netaudit` parses the `daddr` match
+own entry through the same path. `netaudit` parses the `daddr` match
 into its DNAT keys so restricted rules audit clean. Warnings and exclusions
 are published on the state stream (`ingress_diagnostics` in `Snapshot` / `Update`) and shown
 in the deployment editor's networking pane.
@@ -745,12 +747,30 @@ publish time, kept by two checks under the write lock:
   Host-mode specs publish nothing and are not checked.
 - A policy create, update, or delete is refused with `409
   space_domain_policy_routes_in_use` when the resulting set would refuse a
-  hostname that a stored deployment publishes, running or stopped
-  (`spacedomainpolicies.requireRoutesAllowed`). The message lists up to five
-  of them. Disabling a policy is an update and is checked the same way.
+  hostname that a deployment holds (`spacedomainpolicies.requireRoutesAllowed`).
+  A deployment holds the hostnames of its current version, running or stopped,
+  and of every version that an instance which is not final still runs. The
+  message lists up to five of them and names the version when it is not the
+  current one. Disabling a policy is an update and is checked the same way.
 
 Because both run inside `Commit`, neither can slip past the other, and the
-node publisher does not evaluate policies: every stored route is allowed.
+node publisher does not evaluate policies: every route of a current version
+and of a version an instance runs is allowed.
+
+Until 2026-12-01 the policy write read current versions only, so a policy
+that took a hostname away was accepted while an instance ran an older version
+that routed it. That was the last open part of RR-11 in the security
+re-review of 2026-11-29.
+
+The policies also decide which node holds the certificate of a hostname. A
+node is given the certificate only while it publishes a route of the hostname
+(see [ACME certificates](#acme-certificates)), and the certificate is an
+internal secret that no user reveals and no deployment binds. Two spaces that
+the policies both allow a hostname can publish it on different nodes or under
+different path prefixes, and each of those nodes then holds its certificate.
+This is accepted position AP-3 in [auth.md](auth.md#accepted-positions). An
+administrator who wants the certificate of a hostname kept to one space gives
+the hostname to that space.
 
 A cluster starts with `default_ingress_domains`, an enabled allow for every
 space and every hostname, so nothing needs configuring before the first
@@ -774,6 +794,8 @@ HTTPS routes are terminated by netproxy and claim TCP 443 plus 80 (HTTP→HTTPS
 redirect and ACME HTTP-01 answers). The 443 listener is shared with TLS
 passthrough: the ClientHello is peeked once, the SNI hostname selects the kind,
 and terminated connections replay the peeked bytes into the local TLS server.
+A hello that offers `acme-tls/1` for a hostname with a TLS-ALPN-01 answer is
+answered before a route is chosen (see [ACME certificates](#acme-certificates)).
 Requests are routed per request on `Host`/`:authority` with
 longest-prefix-match — deterministic, no priorities, no regex. Overlapping
 prefixes are composition, not collision; exact `(hostname, pathPrefix)`
@@ -796,14 +818,135 @@ uninterruptible read on the inbound body). Covered by
 `TestH2CBidiServerHalfClose` and the `proto-stream` e2e cases.
 
 Certificate private keys never enter `netstate.pb`. The agent renders a
-separate `certbundle.pb` (0600, atomic write-rename) beside it, resolving
-secret-arm refs and ACME bindings from locally persisted secrets; netproxy
-watches and serves from the last loaded bundle, so TLS survives agent restarts.
-ACME issuance runs on the primary only (`app/primary/domain/acmeissue`): eager issuance on
-config save plus a 12-hour renewal loop (30 days before expiry), storing issued
-certs as versioned secrets named `acme.cert.<hostname>`. Hostname→secret
-bindings and pending HTTP-01 tokens are distributed to workers over the cluster
-stream (`AcmeState`), persisted in the worker's local KV, and rendered into
-netstate — netproxy answers `/.well-known/acme-challenge/` on port 80 without
-the worker ever holding ACME account credentials. `OPENDEPLOY_ACME_DIRECTORY`
-overrides the directory endpoint (e.g. pebble in tests).
+separate `certbundle.pb` (0600, atomic write-rename) beside it. netproxy
+watches the file and serves from the last bundle it loaded, so TLS survives
+agent restarts.
+
+### ACME certificates
+
+A node obtains the certificate of a hostname from the ACME CA. The primary
+opens no order and holds no ACME account. The reasoning, the options set aside
+and the open points are in
+[acme-issuance-attempts.md](../future-work/acme-issuance-attempts.md).
+
+**The attempt.** Each try is an `AcmeIssuanceAttempt` entity (type 27,
+`api-contract/model/acme.proto`, `datamodel/core/acme_issuance_attempt.dm`).
+It names the hostname, the attempt number, the method, the initiator node and
+the answering nodes. Its states are `Requested`, `ChallengePosted`,
+`ChallengeReady`, `Issued` and `Failed`. The primary is the only writer
+(`app/primary/domain/acmeissue`). The primary keeps the last issued attempt and
+the last attempt of a hostname, and deletes the older ones in the commit that
+makes them old.
+
+**The manager.** `acmeissue.Manager` runs on the primary. It wakes on a commit
+that touches a deployment, an instance, an attempt, a node or a node status,
+and at the next due time. For each hostname an ACME route claims
+(`Fold.AcmeClaims`):
+
+- It creates an attempt when the hostname has no certificate, or when a third
+  of the lifetime of its certificate is left. The answering nodes are the
+  nodes that publish the hostname. The initiator is one of those that are
+  connected: the initiator of the last certificate for a renewal, and the next
+  node in order of id after a failure.
+- It fails an open attempt that has had no write for 5 minutes, and one whose
+  method the routes no longer state.
+- After a failure it waits 1 minute, 5 minutes, 30 minutes, 2 hours, 6 hours,
+  then 24 hours, by attempt number.
+- It creates no attempt while the secrets store is locked, and looks again
+  each minute.
+- It deletes the attempts and the certificate of a hostname that no route
+  claims.
+
+**The method.** A route states `http-01` (the default) or `tls-alpn-01` in its
+`cert_source`. Deployment validation refuses a hostname whose routes state two
+methods, in one deployment or across the cluster.
+
+**The node.** `lib/acmenode.Node` runs on every node, the primary's own
+included. It acts on the attempts of the node's projection and starts nothing
+of its own.
+
+- The initiator of a `Requested` attempt opens an order with its own account
+  key, `acme_account.key` in the node's data directory (0600). The key is
+  generated at first use and sent nowhere.
+- It reports the token and the key authorisation
+  (`/v1/cluster/acme/challenge`). The attempt becomes `ChallengePosted` and
+  every answering node receives it in its projection.
+- An answering node reports ready (`/v1/cluster/acme/ready`) once the net
+  state file with the answer is written. The mutation that applies the last
+  report sets `ChallengeReady`. The write of a node's disconnect runs the same
+  evaluation (`acmeissue.DisconnectTrigger`): an attempt whose initiator
+  disconnected fails, and an attempt that waited for that node alone becomes
+  ready.
+- The initiator asks the CA to validate, generates the certificate key,
+  finalises the order and registers the chain and the key
+  (`/v1/cluster/acme/certificate`). It reports a failure with
+  `/v1/cluster/acme/failure`.
+- A node acts only on attempts an open session delivered. A stored projection
+  read at agent start opens no order.
+
+Each of the four endpoints takes the node from the mTLS identity of the
+connection. A report from a node that is not the initiator, or not an
+answering node, is refused.
+
+**The answer.** netproxy serves an HTTP-01 answer at
+`/.well-known/acme-challenge/<token>` on port 80. For TLS-ALPN-01 it builds a
+self-signed certificate for the hostname with the SHA-256 of the key
+authorisation in the critical `acmeIdentifier` extension, and serves it to a
+hello on port 443 that offers `acme-tls/1`. An answering node needs no account
+key for either.
+
+**The certificate.** The primary checks that the registered chain is for the
+hostname and matches the key, and stores both as a version of the internal
+secret `internal.acme.cert.<hostname>` in space 0. The same commit sets the
+attempt to `Issued` with a reference to that version. A node finds the
+certificate of a hostname through its last issued attempt, never by name.
+See [secrets.md](secrets.md#space-0) for who may read it.
+
+**The projection.** The attempts are in the `acme` branch of the projection
+tree, at `{acme, hostname key, attempts, attempt id}`. The hostname key is the
+first 8 bytes of the SHA-256 of the hostname. A node takes the branch of each
+hostname it publishes (`Fold.AcmeHostnames`): the ACME routes of the
+deployment versions assigned to it and of the deployments whose ingress it
+publishes. A write under `acme` changes no network state.
+
+**A node without the primary.** A node serves its hostnames from what it holds
+on disk.
+
+1. It stores the projection (the pruned tree, in the transaction that applies
+   it).
+2. It fetches the certificate secrets the projection names and it lacks, one
+   request for each, after a projection is stored and when a session opens. A
+   failed fetch is tried again after 30 seconds. `RenderCertBundle` fetches
+   nothing.
+3. It replaces the bundle entry of a hostname once it holds the secret of the
+   hostname's last issued attempt. Until then the entry stays as it is, and
+   the agent reads the bundle at start. An entry no route serves is removed.
+4. The retention sweep drops no secret while the node lacks a certificate
+   secret the projection names.
+
+A supplied certificate (`cert_source: secret`) takes steps 2 and 3 as well.
+
+**Upgrade.** A hostname whose certificate the primary obtained before this
+design (`acme.cert.<hostname>` in the default space) is carried over by the
+manager once the secrets store is unlocked: one commit writes the internal
+secret with the same value and an `Issued` attempt, and deletes the old secret
+when no deployment and no setting binds it. No certificate is issued again.
+
+The carry-over runs only while the primary's old ACME account key exists, as
+the internal secret `internal.acme_account_key`. The manager deletes that key
+at the end of the first pass that carried over every certificate it tried.
+After that a secret named `acme.cert.<hostname>` is an ordinary secret and is
+never read as a certificate. The old secret is in the default space, where a
+user can create one, so without this bound a user could plant a certificate
+for a hostname that has no attempt yet. A cluster that held no account key
+carries nothing over.
+
+`OPENDEPLOY_ACME_DIRECTORY` overrides the directory endpoint on a node.
+`lib/acmenode/acmetest` is an in-process CA for tests.
+
+The VM harness runs `acmetestd`, the same CA as a command, on the repo mirror
+VM. It validates a challenge over the network at the node a hostname is given
+to and signs with the harness CA. `testing-vms/e2e/cases/acme.js` orders one
+certificate by each method on one node and checks the served chain and the
+status in the Web UI. A hostname published on two nodes is covered by the unit
+tests of `lib/acmenode` and not by the harness.

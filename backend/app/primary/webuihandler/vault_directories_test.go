@@ -400,23 +400,21 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 	}
 }
 
-func TestMoveReservedSecretIsRejected(t *testing.T) {
+func TestMoveInternalSecretIsRejected(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 	dir := mustCreateDir(t, h, user, 1, 0, "misc")
 
-	// Reserved names cannot be created through the Manager at all, so seed one
-	// directly at the storage layer the way install/restore-era rows exist.
-	rec, err := secrets.CreateWithVersion(h.Store, "opendeploy.cluster-ca", 1, 0, 0,
-		func(uint64) (secrets.SealedValue, error) {
-			return secrets.SealedValue{SMKVersion: 1, Ciphertext: []byte{1}, Nonce: []byte{2}}, nil
-		})
-	if err != nil {
-		t.Fatalf("seeding reserved secret: %v", err)
+	if err := h.Secrets.SetInternal("internal.cluster-ca", []byte("ca")); err != nil {
+		t.Fatalf("seeding internal secret: %v", err)
+	}
+	id, ok := secrets.IDByNameInSpace(h.Store.Queries(), 0, "internal.cluster-ca")
+	if !ok {
+		t.Fatal("internal secret missing")
 	}
 	if _, err := h.secretsMove(testCtx(user), &apigen.SecretMoveRequest{
-		SecretID: rec.SecretID, VaultDirectoryID: optID(dir.ID),
+		SecretID: id, VaultDirectoryID: optID(dir.ID),
 	}); !errors.Is(err, SecretReservedNameErr) {
-		t.Fatalf("moving reserved secret err = %v, want SecretReservedNameErr", err)
+		t.Fatalf("moving an internal secret err = %v, want SecretReservedNameErr", err)
 	}
 }
 

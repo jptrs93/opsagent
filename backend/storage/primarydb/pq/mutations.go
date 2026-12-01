@@ -139,6 +139,11 @@ func NodeAccessPolicyMutation(meta EventMeta, id uint64, p apigen.NodeAccessPoli
 	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{NodeAccessPolicy: &p})}
 }
 
+func AcmeIssuanceAttemptMutation(meta EventMeta, id uint64, a apigen.AcmeIssuanceAttempt) Mutation {
+	a.ID = id
+	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{AcmeIssuanceAttempt: &a})}
+}
+
 func SpaceMutation(meta EventMeta, space apigen.Space) Mutation {
 	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_SPACE, ID: space.ID, Entity: entityOf(apigen.CoreEntityValueOneof{Space: &space})}
 }
@@ -278,5 +283,7 @@ func StampEntityID(e *apigen.CoreEntity, id uint64) {
 		v.DeploymentMetricsChunk.ID = id
 	case v.NodeMetricsChunk != nil:
 		v.NodeMetricsChunk.ID = id
+	case v.AcmeIssuanceAttempt != nil:
+		v.AcmeIssuanceAttempt.ID = id
 	}
 }

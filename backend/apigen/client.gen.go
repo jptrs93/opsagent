@@ -2593,6 +2593,78 @@ func (c *OpsagentClusterV1Capi) PostV1ClusterChunksUploaded(ctx context.Context,
 	return DecodeClusterChunksUploadedResponse(body)
 }
 
+func (c *OpsagentClusterV1Capi) PostV1ClusterAcmeChallenge(ctx context.Context, req *ClusterAcmeChallengeRequest) error {
+	if req == nil {
+		return fmt.Errorf("PostV1ClusterAcmeChallenge request is nil")
+	}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, "POST", "/v1/cluster/acme/challenge", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return c.ErrorHandler(ctx, resp)
+	}
+	return nil
+}
+
+func (c *OpsagentClusterV1Capi) PostV1ClusterAcmeReady(ctx context.Context, req *ClusterAcmeReadyRequest) error {
+	if req == nil {
+		return fmt.Errorf("PostV1ClusterAcmeReady request is nil")
+	}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, "POST", "/v1/cluster/acme/ready", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return c.ErrorHandler(ctx, resp)
+	}
+	return nil
+}
+
+func (c *OpsagentClusterV1Capi) PostV1ClusterAcmeCertificate(ctx context.Context, req *ClusterAcmeCertificateRequest) error {
+	if req == nil {
+		return fmt.Errorf("PostV1ClusterAcmeCertificate request is nil")
+	}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, "POST", "/v1/cluster/acme/certificate", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return c.ErrorHandler(ctx, resp)
+	}
+	return nil
+}
+
+func (c *OpsagentClusterV1Capi) PostV1ClusterAcmeFailure(ctx context.Context, req *ClusterAcmeFailureRequest) error {
+	if req == nil {
+		return fmt.Errorf("PostV1ClusterAcmeFailure request is nil")
+	}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, "POST", "/v1/cluster/acme/failure", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return c.ErrorHandler(ctx, resp)
+	}
+	return nil
+}
+
 func (c *OpsagentClusterV1Capi) PostV1ClusterConnect(ctx context.Context, reqs iter.Seq2[*MsgToPrimary, error]) iter.Seq2[*MsgToSecondary, error] {
 	return func(yield func(*MsgToSecondary, error) bool) {
 		resp, err := c.do(ctx, "POST", "/v1/cluster/connect", writeGoCapiClientStream(reqs), "application/protobuf-stream", "application/protobuf-stream")

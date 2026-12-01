@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package opsagent.v1;
+
+import "api-contract/options.proto";
+import "buf/validate/validate.proto";
+
+option go_package = "github.com/jptrs93/opsagent/backend/apigen";
+
+enum AcmeIssuanceState {
+  ACME_ISSUANCE_STATE_UNSPECIFIED = 0;
+  ACME_ISSUANCE_STATE_REQUESTED = 1;
+  ACME_ISSUANCE_STATE_CHALLENGE_POSTED = 2;
+  ACME_ISSUANCE_STATE_CHALLENGE_READY = 3;
+  ACME_ISSUANCE_STATE_ISSUED = 4;
+  ACME_ISSUANCE_STATE_FAILED = 5;
+}
+
+// AcmeIssuanceAttempt is one try to obtain a certificate for one hostname.
+// Every field but state, challenge, ready_reports, certificate and failure is
+// fixed at creation.
+message AcmeIssuanceAttempt {
+  uint64 id = 1 [(cp.js_type) = "number"];
+  string hostname = 2 [(buf.validate.field).string = {min_len: 1, max_len: 253}];
+  uint32 attempt = 3 [(buf.validate.field).uint32.gte = 1];
+  AcmeChallenge method = 4 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  uint64 initiator = 5 [(cp.js_type) = "number"];
+  repeated uint64 answering_nodes = 6 [(cp.js_type) = "number", (buf.validate.field).repeated.min_items = 1];
+  AcmeIssuanceState state = 7 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  AcmeChallengeAnswer challenge = 8;
+  AcmeIssuedCertificate certificate = 9;
+  AcmeIssuanceFailure failure = 10;
+  repeated AcmeChallengeReadyReport ready_reports = 11;
+}
+
+message AcmeChallengeAnswer {
+  string token = 1 [(buf.validate.field).string.min_len = 1];
+  string key_authorization = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+message AcmeIssuedCertificate {
+  SecretRef secret = 1 [(cp.go_value) = true];
+  int64 not_after = 2 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  int64 not_before = 3 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+}
+
+message AcmeIssuanceFailure {
+  string reason = 1;
+  int64 retry_after = 2 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+}
+
+message AcmeChallengeReadyReport {
+  uint64 node = 1 [(cp.js_type) = "number"];
+  int64 time = 2 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+}

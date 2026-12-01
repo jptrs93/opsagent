@@ -355,7 +355,7 @@ func validateHTTPSConfig(cfg *apigen.HttpsConfig, hostname string, secretStore S
 	}
 	if hasAcme {
 		switch source.Acme.Challenge {
-		case apigen.AcmeChallenge_ACME_CHALLENGE_UNSPECIFIED, apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01:
+		case apigen.AcmeChallenge_ACME_CHALLENGE_UNSPECIFIED, apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, apigen.AcmeChallenge_ACME_CHALLENGE_TLS_ALPN_01:
 		default:
 			return InvalidConfigErrf("networking.ingress.httpsConfig.certSource.acme.challenge: unsupported value %d", source.Acme.Challenge)
 		}

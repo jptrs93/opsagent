@@ -17,7 +17,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/networkpolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
-	"github.com/jptrs93/opsagent/backend/lib/acmestate"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -142,7 +141,7 @@ func describeInputs(in renderInputs) string {
 	return fmt.Sprint(ids)
 }
 
-func withoutPeerPublish(m *apigen.ClusterNetMap, nodeID uint64) *apigen.ClusterNetMap {
+func withoutPeerPublish(m *oracleMap, nodeID uint64) *oracleMap {
 	out := *m
 	out.Nodes = slices.Clone(m.Nodes)
 	for i := range out.Nodes {
@@ -156,7 +155,7 @@ func withoutPeerPublish(m *apigen.ClusterNetMap, nodeID uint64) *apigen.ClusterN
 // assertMapsMatchFullRender is the assembly oracle: the map assembled for
 // every node from its pruned tree equals the map the per-node render over the
 // tables produces, and is stamped with the applied seq.
-func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uint64]*apigen.ClusterNetMap {
+func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uint64]*oracleMap {
 	t.Helper()
 	tables, _, err := seedCache(context.Background(), p.store.Queries())
 	if err != nil {
@@ -169,7 +168,7 @@ func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uin
 	inputs := tables.inputs()
 	rc := prepareRender(prefix, inputs, renderIngressPlan(inputs))
 	applied := p.AppliedSeq()
-	contents := make(map[uint64]*apigen.ClusterNetMap)
+	contents := make(map[uint64]*oracleMap)
 	for _, nodeID := range rc.nodeIDs {
 		want := withoutPeerPublish(rc.renderNode(nodeID), nodeID)
 		snapshot, err := p.SnapshotForNode(nodeID)
@@ -179,6 +178,13 @@ func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uin
 		got := *derivedOf(t, snapshot, nodeID).Map
 		if !bytes.Equal(canonicalContent(&got), canonicalContent(want)) {
 			t.Fatalf("%s: node %d map differs from a full render\n got: %+v\nwant: %+v", stage, nodeID, got, want)
+		}
+		held, err := projection.Receive(nil, nodeID, &snapshot.Tree.Value)
+		if err != nil {
+			t.Fatalf("%s: node %d snapshot tree refused: %v", stage, nodeID, err)
+		}
+		if diff := netsAgree(held.Tree, held.Scope, nodeID, want); diff != "" {
+			t.Fatalf("%s: node %d: the network read from the tree differs from the old pipeline over the full render: %s", stage, nodeID, diff)
 		}
 		if got.NodeChangedSeq != applied {
 			t.Fatalf("%s: node %d snapshot map stamped %d, the applied seq is %d", stage, nodeID, got.NodeChangedSeq, applied)
@@ -206,9 +212,9 @@ func routeChangedOf(p *Publisher, nodeID uint64) int64 {
 	return p.nodeRouteChangedSeq[nodeID]
 }
 
-func routesOf(m *apigen.ClusterNetMap) []byte {
-	routes := apigen.ClusterNetMap{UlaPrefix: m.UlaPrefix, Routes: m.Routes}
-	return routes.Encode()
+func routesOf(m *oracleMap) []byte {
+	routes := oracleMap{UlaPrefix: m.UlaPrefix, Routes: m.Routes}
+	return routes.encode()
 }
 
 type followed struct {
@@ -217,10 +223,10 @@ type followed struct {
 	updates  <-chan *apigen.NodeProjection
 }
 
-func (f *followed) derive(t testing.TB, update *apigen.NodeProjection) *projection.Derived {
+func (f *followed) derive(t testing.TB, update *apigen.NodeProjection) *derivedMap {
 	t.Helper()
 	if !update.Tree.Present {
-		return &projection.Derived{Seq: update.Seq}
+		return &derivedMap{Derived: &projection.Derived{Seq: update.Seq}}
 	}
 	decoded, err := apigen.DecodeProjectionFrame(update.Tree.Value.Encode())
 	if err != nil {
@@ -230,17 +236,21 @@ func (f *followed) derive(t testing.TB, update *apigen.NodeProjection) *projecti
 	if err != nil {
 		t.Fatalf("node %d refused a frame at seq %d (snapshot=%v): %v", f.nodeID, decoded.Seq, decoded.Snapshot, err)
 	}
-	return derived
+	out, err := derivedWithMap(f.follower, f.nodeID, derived)
+	if err != nil {
+		t.Fatalf("node %d: the map of the frame at seq %d does not assemble: %v", f.nodeID, decoded.Seq, err)
+	}
+	return out
 }
 
-func follow(t *testing.T, p *Publisher, nodeID uint64) (*followed, apigen.NodeProjection, *projection.Derived, func()) {
+func follow(t *testing.T, p *Publisher, nodeID uint64) (*followed, apigen.NodeProjection, *derivedMap, func()) {
 	t.Helper()
 	snapshot, updates, unsubscribe := mustSubscribe(t, p, nodeID)
 	f := &followed{nodeID: nodeID, follower: projection.NewFollower(nodeID), updates: updates}
 	return f, snapshot, f.derive(t, &snapshot), unsubscribe
 }
 
-func (f *followed) next(t *testing.T, stage string) (*apigen.NodeProjection, *projection.Derived) {
+func (f *followed) next(t *testing.T, stage string) (*apigen.NodeProjection, *derivedMap) {
 	t.Helper()
 	update := drainOne(t, f.updates, f.nodeID, stage)
 	if update == nil {
@@ -252,9 +262,46 @@ func (f *followed) next(t *testing.T, stage string) (*apigen.NodeProjection, *pr
 type shadow struct {
 	*followed
 	instances   map[uint64]apigen.NodeInstance
-	netMap      *apigen.ClusterNetMap
-	acme        *apigen.AcmeState
+	netMap      *oracleMap
+	acme        []apigen.AcmeIssuanceAttempt
 	deployments [][2]uint64
+}
+
+func encodeAttempts(attempts []apigen.AcmeIssuanceAttempt) []byte {
+	var out []byte
+	for i := range attempts {
+		out = append(out, attempts[i].Encode()...)
+	}
+	return out
+}
+
+func writeAttempt(t *testing.T, store *state.Service, id uint64, hostname string, issuanceState apigen.AcmeIssuanceState) uint64 {
+	t.Helper()
+	ctx := context.Background()
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		verb := apigen.AuthzVerb_AUTHZ_VERB_UPDATE
+		if id == 0 {
+			verb = apigen.AuthzVerb_AUTHZ_VERB_CREATE
+			id = erru.Must(q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT))
+		}
+		attempt := apigen.AcmeIssuanceAttempt{ID: id, Hostname: hostname, Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: 1, AnsweringNodes: []uint64{1}, State: issuanceState}
+		return q.Apply(ctx, u, pq.AcmeIssuanceAttemptMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: verb}, id, attempt))
+	})
+	if err != nil {
+		t.Fatalf("writing attempt for %s: %v", hostname, err)
+	}
+	return id
+}
+
+func deleteAttempt(t *testing.T, store *state.Service, id uint64) {
+	t.Helper()
+	ctx := context.Background()
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		return q.Apply(ctx, u, pq.DeleteMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_DELETE}, apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, id))
+	})
+	if err != nil {
+		t.Fatalf("deleting attempt %d: %v", id, err)
+	}
 }
 
 func livePairs(live *apigen.NodeDeployments) [][2]uint64 {
@@ -276,7 +323,7 @@ func ownVolumes(ids ...uint64) [][2]uint64 {
 	return pairs
 }
 
-func (s *shadow) fold(derived *projection.Derived, update *apigen.NodeProjection) {
+func (s *shadow) fold(derived *derivedMap, update *apigen.NodeProjection) {
 	if derived.Snapshot {
 		s.instances = make(map[uint64]apigen.NodeInstance)
 	}
@@ -293,9 +340,8 @@ func (s *shadow) fold(derived *projection.Derived, update *apigen.NodeProjection
 	if derived.Live != nil {
 		s.deployments = livePairs(derived.Live)
 	}
-	if update.Acme.Present {
-		a := update.Acme.Value
-		s.acme = &a
+	if derived.AcmeChanged {
+		s.acme = derived.Acme
 	}
 }
 
@@ -320,6 +366,9 @@ func (s *shadow) assertEquals(t *testing.T, snapshot apigen.NodeProjection, node
 	}
 	if derived.Live == nil || !slices.Equal(s.deployments, livePairs(derived.Live)) {
 		t.Fatalf("node %d: folded live deployments %v, snapshot %+v", nodeID, s.deployments, derived.Live)
+	}
+	if !bytes.Equal(encodeAttempts(s.acme), encodeAttempts(derived.Acme)) {
+		t.Fatalf("node %d: folded attempts %+v, snapshot %+v", nodeID, s.acme, derived.Acme)
 	}
 	held := s.follower.Held()
 	fresh, err := projection.Receive(nil, nodeID, &snapshot.Tree.Value)
@@ -347,16 +396,21 @@ func mustSnapshot(t *testing.T, p *Publisher, nodeID uint64) apigen.NodeProjecti
 	return snapshot
 }
 
-func derivedOf(t *testing.T, snapshot apigen.NodeProjection, nodeID uint64) *projection.Derived {
+func derivedOf(t *testing.T, snapshot apigen.NodeProjection, nodeID uint64) *derivedMap {
 	t.Helper()
-	derived, err := projection.NewFollower(nodeID).Apply(&snapshot.Tree.Value)
-	if err != nil || derived.Map == nil || derived.Live == nil {
+	follower := projection.NewFollower(nodeID)
+	derived, err := follower.Apply(&snapshot.Tree.Value)
+	if err != nil {
 		t.Fatalf("the snapshot of node %d does not read back: %v", nodeID, err)
 	}
-	return derived
+	out, err := derivedWithMap(follower, nodeID, derived)
+	if err != nil || out.Map == nil || out.Live == nil {
+		t.Fatalf("the snapshot of node %d does not read back: %v", nodeID, err)
+	}
+	return out
 }
 
-func mustDerived(t *testing.T, p *Publisher, nodeID uint64) *projection.Derived {
+func mustDerived(t *testing.T, p *Publisher, nodeID uint64) *derivedMap {
 	t.Helper()
 	return derivedOf(t, mustSnapshot(t, p, nodeID), nodeID)
 }
@@ -401,8 +455,7 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 	c := newTestCluster(t, filepath.Join(t.TempDir(), "primary.db"))
 	third := c.enroll("third", "third-id", "192.0.2.30", testWGKeyC)
 	c.nodes = append(c.nodes, third)
-	holder := acmestate.NewHolder()
-	p, err := New(c.store, holder)
+	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,6 +480,8 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 		state apigen.InstanceTarget
 	}
 	var deployments []uint64
+	var hostnames []string
+	var attempts []uint64
 	nextOrdinal := make(map[uint64]uint32)
 	var created []*instance
 	var policies []uint64
@@ -475,12 +530,24 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 	}
 
 	for i := 0; i < 160; i++ {
-		switch choice := rng.Intn(14); {
+		switch choice := rng.Intn(16); {
+		case choice == 14 && len(hostnames) > 0:
+			run("write attempt", func() {
+				states := []apigen.AcmeIssuanceState{apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED, apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED}
+				attempts = append(attempts, writeAttempt(t, c.store, 0, hostnames[rng.Intn(len(hostnames))], states[rng.Intn(len(states))]))
+			})
+		case choice == 15 && len(attempts) > 0:
+			run("delete attempt", func() {
+				index := rng.Intn(len(attempts))
+				deleteAttempt(t, c.store, attempts[index])
+				attempts = slices.Delete(attempts, index, index+1)
+			})
 		case choice <= 1 || len(deployments) == 0:
 			run("create deployment", func() {
 				hostname := ""
 				if rng.Intn(3) == 0 {
 					hostname = fmt.Sprintf("app%d.example.test", step)
+					hostnames = append(hostnames, hostname)
 				}
 				record := statetest.MustCreateDeploymentForNode(c.store, ctx, spaces[rng.Intn(len(spaces))], fmt.Sprintf("d%d", step), pickNode().ID, virtualSpec(hostname))
 				deployments = append(deployments, record.Deployment.ID)
@@ -488,6 +555,7 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 		case choice == 2:
 			run("update spec", func() {
 				id := deployments[rng.Intn(len(deployments))]
+				hostnames = append(hostnames, fmt.Sprintf("v%d.example.test", step))
 				statetest.UpdateDeploymentSpec(c.store, ctx, id, virtualSpec(fmt.Sprintf("v%d.example.test", step)))
 			})
 		case choice == 3:
@@ -602,7 +670,7 @@ func TestPublisherStatusWritesProduceNoUpdate(t *testing.T) {
 	node := c.nodes[0]
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "api", node.ID, virtualSpec(""))
 	inst := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	p, err := New(c.store, acmestate.NewHolder())
+	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,7 +697,7 @@ func TestPublisherStatusWritesProduceNoUpdate(t *testing.T) {
 func TestPublisherSnapshotThenUpdatesAreContiguous(t *testing.T) {
 	c := newTestCluster(t, filepath.Join(t.TempDir(), "primary.db"))
 	node := c.nodes[0]
-	p, err := New(c.store, acmestate.NewHolder())
+	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +709,7 @@ func TestPublisherSnapshotThenUpdatesAreContiguous(t *testing.T) {
 	}
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "api", node.ID, virtualSpec(""))
 	created, derived := f.next(t, "deployment create")
-	if created == nil || len(derived.Instances) != 0 || derived.Map != nil || created.Acme.Present || derived.Live == nil || !slices.Equal(livePairs(derived.Live), ownVolumes(record.Deployment.ID)) {
+	if created == nil || len(derived.Instances) != 0 || derived.Map != nil || derived.Live == nil || !slices.Equal(livePairs(derived.Live), ownVolumes(record.Deployment.ID)) {
 		t.Fatalf("a deployment without placements changed more than the node's live deployments: %+v", derived)
 	}
 	statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
@@ -660,7 +728,7 @@ func TestPublisherSnapshotThenUpdatesAreContiguous(t *testing.T) {
 func TestPublisherQueueOverflowDropsTheSession(t *testing.T) {
 	c := newTestCluster(t, filepath.Join(t.TempDir(), "primary.db"))
 	node := c.nodes[0]
-	p, err := New(c.store, acmestate.NewHolder())
+	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -692,7 +760,7 @@ func TestPublisherRestartCountsEveryRouteAsChangedAtTheCurrentSeq(t *testing.T) 
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	c := newTestCluster(t, dbPath)
 	node := c.nodes[0]
-	p, err := New(c.store, acmestate.NewHolder())
+	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,7 +781,7 @@ func TestPublisherRestartCountsEveryRouteAsChangedAtTheCurrentSeq(t *testing.T) 
 
 	store := state.Open(dbPath)
 	defer store.Close()
-	restarted, err := New(store, acmestate.NewHolder())
+	restarted, err := New(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -742,70 +810,64 @@ func TestPublisherScopesAcmeByNode(t *testing.T) {
 	hosting, other := c.nodes[0], c.nodes[1]
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "web", hosting.ID, virtualSpec("app.example.test"))
 	inst := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, hosting.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	holder := acmestate.NewHolder()
-	p, err := New(c.store, holder)
+	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	hostingNode, _, _, unsubscribeHosting := follow(t, p, hosting.ID)
+	hostingNode, _, initial, unsubscribeHosting := follow(t, p, hosting.ID)
 	defer unsubscribeHosting()
-	hostingUpdates := hostingNode.updates
-	_, otherUpdates, unsubscribeOther := mustSubscribe(t, p, other.ID)
+	otherNode, _, _, unsubscribeOther := follow(t, p, other.ID)
 	defer unsubscribeOther()
-
-	app := apigen.AcmeCertBinding{Hostname: "app.example.test", Secret: apigen.SecretRef{SecretID: 1, Version: 1}}
-	unrelated := apigen.AcmeCertBinding{Hostname: "unrelated.example.test", Secret: apigen.SecretRef{SecretID: 2, Version: 1}}
-	p.SetAcme(&apigen.AcmeState{Seq: 1, CertBindings: []apigen.AcmeCertBinding{app, unrelated}, Challenges: []apigen.AcmeHttpChallenge{
-		{Token: "a", KeyAuthorization: "a.k", Hostname: "app.example.test"},
-		{Token: "u", KeyAuthorization: "u.k", Hostname: "unrelated.example.test"},
-		{Token: "legacy", KeyAuthorization: "legacy.k"},
-	}})
-
-	update := <-hostingUpdates
-	if !update.Acme.Present || len(update.Acme.Value.CertBindings) != 1 || update.Acme.Value.CertBindings[0].Hostname != "app.example.test" {
-		t.Fatalf("hosting node ACME update = %+v", update)
-	}
-	tokens := make([]string, 0, 2)
-	for _, challenge := range update.Acme.Value.Challenges {
-		tokens = append(tokens, challenge.Token)
-	}
-	if !slices.Equal(tokens, []string{"a", "legacy"}) {
-		t.Fatalf("hosting node challenges = %v, want its hostname plus the hostname-less one", tokens)
-	}
-	if update.Seq != p.AppliedSeq() || update.Tree.Present {
-		t.Fatalf("ACME update carried more than the subset: %+v", update)
-	}
-	select {
-	case got := <-otherUpdates:
-		if got.Acme.Present && len(got.Acme.Value.CertBindings) != 0 {
-			t.Fatalf("other node received bindings: %+v", got.Acme.Value)
-		}
-		if got.Acme.Present && len(got.Acme.Value.Challenges) != 1 {
-			t.Fatalf("other node challenges = %+v, want the hostname-less one only", got.Acme.Value.Challenges)
-		}
-	default:
-	}
-	snapshot := mustSnapshot(t, p, other.ID)
-	if len(snapshot.Acme.Value.CertBindings) != 0 {
-		t.Fatalf("other node snapshot bindings = %+v", snapshot.Acme.Value.CertBindings)
-	}
-	if hostingSnapshot := mustSnapshot(t, p, hosting.ID); hostingSnapshot.Acme.Value.Seq != update.Acme.Value.Seq {
-		t.Fatalf("hosting node snapshot ACME seq %d, update carried %d", hostingSnapshot.Acme.Value.Seq, update.Acme.Value.Seq)
+	if !initial.AcmeChanged || len(initial.Acme) != 0 {
+		t.Fatalf("snapshot attempts = %+v, want none", initial.Acme)
 	}
 
-	drainOne(t, hostingUpdates, hosting.ID, "before finalize")
-	drainOne(t, otherUpdates, other.ID, "before finalize")
+	app := writeAttempt(t, c.store, 0, "app.example.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED)
+	update, derived := hostingNode.next(t, "attempt")
+	if update == nil || derived.Snapshot || !derived.AcmeChanged || derived.NetChanged || len(derived.Instances) != 0 {
+		t.Fatalf("attempt update = %+v, want the attempt and nothing else", derived)
+	}
+	if len(derived.Acme) != 1 || derived.Acme[0].ID != app || derived.Acme[0].Hostname != "app.example.test" {
+		t.Fatalf("hosting node attempts = %+v", derived.Acme)
+	}
+	if got, _ := otherNode.next(t, "attempt"); got != nil {
+		t.Fatalf("a node that does not publish the hostname received %+v", got)
+	}
+
+	writeAttempt(t, c.store, 0, "unrelated.example.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED)
+	if got, _ := hostingNode.next(t, "unrelated attempt"); got != nil {
+		t.Fatalf("the attempt of a hostname no node publishes reached the hosting node: %+v", got)
+	}
+	if got, _ := otherNode.next(t, "unrelated attempt"); got != nil {
+		t.Fatalf("the attempt of a hostname no node publishes reached the other node: %+v", got)
+	}
+
+	writeAttempt(t, c.store, app, "app.example.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED)
+	if _, derived := hostingNode.next(t, "attempt state"); derived == nil || len(derived.Acme) != 1 || derived.Acme[0].State != apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED {
+		t.Fatalf("attempt state update = %+v", derived)
+	}
+	if snapshot := mustDerived(t, p, hosting.ID); len(snapshot.Acme) != 1 || snapshot.Acme[0].ID != app {
+		t.Fatalf("hosting node snapshot attempts = %+v", snapshot.Acme)
+	}
+	if snapshot := mustDerived(t, p, other.ID); len(snapshot.Acme) != 0 {
+		t.Fatalf("other node snapshot attempts = %+v", snapshot.Acme)
+	}
+	assertCacheMatchesTables(t, p, "attempts")
+
 	statetest.SetInstanceState(c.store, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
-	finalized, derived := hostingNode.next(t, "finalize")
-	if finalized == nil || !derived.Snapshot || len(derived.Instances) != 0 || finalized.Acme.Present {
-		t.Fatalf("finalize update = %+v, want a snapshot with no instance, since the node left the space, and no ACME change while the deployment still publishes on the node", derived)
+	if _, derived := hostingNode.next(t, "finalize"); derived == nil || len(derived.Instances) != 0 {
+		t.Fatalf("finalize update = %+v", derived)
+	}
+	if snapshot := mustDerived(t, p, hosting.ID); len(snapshot.Acme) != 1 {
+		t.Fatalf("attempts after the instance left = %+v, want the attempt while the deployment still publishes on the node", snapshot.Acme)
 	}
 	statetest.DeleteDeployment(c.store, apigen.Context{}, record.Deployment.ID)
-	deleted := drainOne(t, hostingUpdates, hosting.ID, "delete")
-	if deleted == nil || !deleted.Acme.Present || len(deleted.Acme.Value.CertBindings) != 0 || deleted.Acme.Value.Seq <= update.Acme.Value.Seq {
-		t.Fatalf("delete update = %+v, want the binding withdrawn with a newer ACME seq", deleted)
+	hostingNode.next(t, "delete")
+	if snapshot := mustDerived(t, p, hosting.ID); len(snapshot.Acme) != 0 {
+		t.Fatalf("attempts after the deployment was deleted = %+v, want none", snapshot.Acme)
 	}
+	assertCacheMatchesTables(t, p, "deleted")
 }
 
 func TestPublisherListsLiveDeploymentsByNode(t *testing.T) {
@@ -815,7 +877,7 @@ func TestPublisherListsLiveDeploymentsByNode(t *testing.T) {
 	running := statetest.MustCreateDeploymentForNode(c.store, ctx, nodes.DefaultSpaceID, "running", node.ID, virtualSpec(""))
 	stopped := statetest.MustCreateStoppedDeploymentForNode(c.store, ctx, nodes.DefaultSpaceID, "stopped", node.ID, virtualSpec(""))
 	elsewhere := statetest.MustCreateStoppedDeploymentForNode(c.store, ctx, nodes.DefaultSpaceID, "elsewhere", other.ID, virtualSpec(""))
-	p, err := New(c.store, acmestate.NewHolder())
+	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -875,7 +937,7 @@ func TestLiveDeploymentsCarryTheResolvedVolume(t *testing.T) {
 	plain := statetest.MustCreateStoppedDeploymentForNode(c.store, ctx, nodes.DefaultSpaceID, "plain", node.ID, virtualSpec(""))
 	const volume uint64 = 900
 	moved := statetest.MustCreateStoppedDeploymentHoldingVolume(c.store, ctx, nodes.DefaultSpaceID, "moved", node.ID, volume, virtualSpec(""))
-	p, err := New(c.store, acmestate.NewHolder())
+	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -954,7 +1016,7 @@ func promote(t *testing.T, s *state.Service, old, next uint64) {
 
 func TestPromotionOnOneNodeChangesNoRoute(t *testing.T) {
 	c := newTestCluster(t, filepath.Join(t.TempDir(), "primary.db"))
-	p, err := New(c.store, acmestate.NewHolder())
+	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
 	}

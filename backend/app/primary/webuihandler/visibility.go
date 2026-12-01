@@ -7,6 +7,8 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -71,6 +73,7 @@ type streamVisibility struct {
 	policies         map[uint64]*apigen.NetworkPolicy
 	policyVisibility map[uint64]bool
 	grants           map[uint64]bool
+	acmeHostnames    map[string]struct{}
 	sent             map[entityKey]bool
 }
 
@@ -87,6 +90,7 @@ func (v *streamVisibility) reset() {
 	v.policies = map[uint64]*apigen.NetworkPolicy{}
 	v.policyVisibility = map[uint64]bool{}
 	v.grants = map[uint64]bool{}
+	v.acmeHostnames = nil
 	v.sent = map[entityKey]bool{}
 }
 
@@ -120,6 +124,31 @@ func (v *streamVisibility) nodeVisible(id uint64) bool {
 		v.nodeAccess = v.h.readNodeAccess()
 	}
 	return v.h.nodeVisibleIn(v.ctx, v.nodeAccess, id)
+}
+
+// attemptVisible reports whether the viewer sees a deployment with an ACME
+// route for the hostname. The hostnames are read once and read again after a
+// deployment write, so an attempt is decided against the routes of its own
+// commit.
+func (v *streamVisibility) attemptVisible(hostname string) bool {
+	if v.acmeHostnames == nil {
+		v.acmeHostnames = map[string]struct{}{}
+		live, err := nodes.ReadLiveState(context.Background(), v.h.Queries)
+		if err != nil {
+			slog.ErrorContext(v.ctx, "reading the deployments to decide the visibility of an ACME attempt failed", "err", err)
+			return false
+		}
+		for id, record := range live.Deployments {
+			if !v.h.canAccess(v.ctx, vView, eDeployment, record.Deployment.SpaceID, id) {
+				continue
+			}
+			for claimed := range ingressplan.AcmeRoutes(&record.Deployment.Spec) {
+				v.acmeHostnames[claimed] = struct{}{}
+			}
+		}
+	}
+	_, ok := v.acmeHostnames[hostname]
+	return ok
 }
 
 func (v *streamVisibility) instanceVisible(id uint64) bool {
@@ -190,6 +219,7 @@ func (v *streamVisibility) observe(t apigen.CoreEntityType, id uint64, e *apigen
 	case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
 		if e.Value.Deployment != nil {
 			v.deployments[id] = e.Value.Deployment.SpaceID
+			v.acmeHostnames = nil
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
 		if e.Value.Instance != nil {
@@ -263,6 +293,8 @@ func (v *streamVisibility) entityVisible(t apigen.CoreEntityType, id uint64, e *
 		return h.canAccess(ctx, vView, eAccess, 0, id)
 	case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG, apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET:
 		return h.canAccess(ctx, vView, eCluster, 0, 0)
+	case apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT:
+		return p.AcmeIssuanceAttempt != nil && v.attemptVisible(p.AcmeIssuanceAttempt.Hostname)
 	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 		return v.instanceVisible(id)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:

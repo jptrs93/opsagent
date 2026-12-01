@@ -37,7 +37,7 @@ func TestEvictedNodeIsForbiddenAndItsSessionEnds(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	nodes.EnsurePrimaryNode(store, "primary", "primary-id", netip.MustParseAddr("10.0.0.1"), "")
 	node := acceptTestSecondary(t, store, "secondary-id")
-	handler := New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil, nil)
+	handler := New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil)
 	peerCtx := context.WithValue(context.Background(), machineCtxKey{}, node.Identifier)
 	if _, err := handler.requireInstancePredicate(peerCtx); err != nil {
 		t.Fatalf("member predicate: %v", err)

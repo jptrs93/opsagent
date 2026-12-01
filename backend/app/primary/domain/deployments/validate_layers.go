@@ -216,6 +216,7 @@ func deploymentCreateChecks(ctx context.Context, q *pq.Queries, live nodes.LiveS
 		},
 		func() error { return validateIssuedTLSNames(&dep.Spec, dep.ID, dep.SpaceID) },
 		func() error { return validateIngressDomains(ctx, q, dep) },
+		func() error { return validateAcmeMethods(live, dep) },
 		func() error { return validateRefSpaces(ctx, q, &dep.Spec, dep.SpaceID, nil) },
 	}
 }
@@ -277,6 +278,9 @@ func validateDeploymentUpdate(ctx context.Context, q *pq.Queries, live nodes.Liv
 		return err
 	}
 	if err := validateIngressDomains(ctx, q, &updated.Deployment); err != nil {
+		return err
+	}
+	if err := validateAcmeMethods(live, &updated.Deployment); err != nil {
 		return err
 	}
 	return validateRefSpaces(ctx, q, &updated.Deployment.Spec, updated.Deployment.SpaceID, staged)

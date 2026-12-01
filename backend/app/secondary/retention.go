@@ -9,7 +9,7 @@ import (
 	"github.com/jptrs93/goutil/contextu"
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/acmestate"
+	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
 	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
@@ -27,7 +27,7 @@ var retentionInterval = 5 * time.Minute
 // restarts is only acceptable if a node also stops holding what it no longer
 // needs, so that removing a deployment from a node eventually removes its
 // credentials from that node's disk too.
-func runRuntimeInputRetention(ctx context.Context, store *state.Service, inputs *runtimeinputs.RuntimeInputs, predicate storage.InstancePredicate, acme *acmestate.Holder) {
+func runRuntimeInputRetention(ctx context.Context, store *state.Service, inputs *runtimeinputs.RuntimeInputs, predicate storage.InstancePredicate, acme *acmenode.Holder) {
 	ctx = logu.AddTag(ctx, "Retention")
 	for {
 		contextu.Sleep(ctx, retentionInterval)
@@ -38,7 +38,7 @@ func runRuntimeInputRetention(ctx context.Context, store *state.Service, inputs 
 	}
 }
 
-func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runtimeinputs.RuntimeInputs, predicate storage.InstancePredicate, acme *acmestate.Holder) {
+func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runtimeinputs.RuntimeInputs, predicate storage.InstancePredicate, acme *acmenode.Holder) {
 	states := store.FetchScheduledSnapshot(predicate)
 
 	// The sweep waits while an instance that should run has not finished
@@ -72,13 +72,22 @@ func sweepRuntimeInputs(ctx context.Context, store *state.Service, inputs *runti
 			issued[cfg.Deployment.ID] = struct{}{}
 		}
 	}
+	// A certificate the bundle still serves may be under a secret the
+	// projection no longer names. It is dropped once the node holds every
+	// certificate secret the projection names, so the bundle has moved on.
+	certsHeld := true
 	if acme != nil {
-		for _, ref := range acmestate.Bindings(acme.Get()) {
+		for _, ref := range acmenode.Bindings(acme.Get().Attempts) {
 			secrets[ref] = struct{}{}
+			if _, held := inputs.ResolveSecret(ref); !held {
+				certsHeld = false
+			}
 		}
 	}
 
-	if removed, err := inputs.Retain(secrets, plainValues); err != nil {
+	if !certsHeld {
+		slog.DebugContext(ctx, "retention: keeping every secret, a certificate secret of the projection is not held yet")
+	} else if removed, err := inputs.Retain(secrets, plainValues); err != nil {
 		slog.WarnContext(ctx, "retention: dropping unreferenced runtime inputs failed", "err", err)
 	} else if removed > 0 {
 		slog.InfoContext(ctx, fmt.Sprintf("retention: dropped %d unreferenced runtime inputs", removed))

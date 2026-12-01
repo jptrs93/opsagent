@@ -241,10 +241,17 @@ func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, 
 		out.IssuedTLSDeployments = append(out.IssuedTLSDeployments, cfg)
 	}
 	slices.SortFunc(out.IssuedTLSDeployments, func(a, b *apigen.DeploymentRecord) int { return cmp.Compare(a.Deployment.ID, b.Deployment.ID) })
-	for hostname := range hostnames {
-		out.AcmeHostnames = append(out.AcmeHostnames, hostname)
+	attempts, err := q.ListAcmeIssuanceAttempts(ctx)
+	if err != nil {
+		return out, err
+	}
+	for _, attempt := range attempts {
+		if _, published := hostnames[attempt.Value.Hostname]; published && attempt.Value.Certificate.Present {
+			out.AcmeHostnames = append(out.AcmeHostnames, attempt.Value.Hostname)
+		}
 	}
 	slices.Sort(out.AcmeHostnames)
+	out.AcmeHostnames = slices.Compact(out.AcmeHostnames)
 	return out, nil
 }
 

@@ -18,8 +18,8 @@ import {deploymentUsages} from "../lib/referenceUsage.js";
 import {
     ALL_COLUMNS, DEFAULT_COLUMNS, DEFAULT_COLUMN_WIDTHS, DEFAULT_TYPES,
     buildRows, checkDrop, dirIdForWire, dirsById, dirPathSegments, dragSource, dropDestination,
-    emptySpaceIds, flexColumnKey, folderOptions, itemKey, itemPathSegments, kindLabel, kindSlug, kindTitle, makeItems,
-    metaVersions, sameSet,
+    emptySpaceIds, flexColumnKey, folderOptions, isInternalSecret, itemKey, itemPathSegments, kindLabel, kindSlug, kindTitle, makeItems,
+    metaVersions, sameSet, SYSTEM_SPACE_ID, vaultSpaces,
 } from "../lib/valueExplorer.js";
 import {
     deploymentsS, machinesS, systemConfigS, secretMetasS, secretsStatusS, spacesS,
@@ -152,10 +152,20 @@ export function secretsPage() {
     const secretsUnlocked = () => secretsStatusS.val?.unlocked === true;
     const currentItems = () => makeItems(secretMetasS.val, plainValuesS.val, secretsUnlocked());
     const currentDirs = () => vaultDirectoriesS.val || [];
-    // listedSpaces is the page's whole notion of "the spaces": the opendeploy
-    // space is dropped once here so it stays out of the tree, the filter menu
-    // and every destination picker without each of them re-testing for it.
-    const listedSpaces = () => selectableSpaces(spacesS.val);
+    // listedSpaces is what the tree and the filter menu show: every space but
+    // _system, and _system for a viewer who was sent a secret in it.
+    // destinationSpaces is what a folder, a plain value or a move may name:
+    // _system holds secrets alone, with no folder, and nothing moves into it.
+    const listedSpaces = () => vaultSpaces(spacesS.val, currentItems());
+    const destinationSpaces = () => selectableSpaces(spacesS.val);
+    const inSystemSpace = (spaceId) => Number(spaceId) === SYSTEM_SPACE_ID;
+    const createSpaces = () => createTarget.val?.type === "secret" ? listedSpaces() : destinationSpaces();
+    const createDestFor = (type) => {
+        const dest = createContext();
+        if (!inSystemSpace(dest.spaceId)) return dest;
+        if (type === "secret") return {spaceId: SYSTEM_SPACE_ID, directoryId: 0};
+        return {spaceId: Number(destinationSpaces()[0]?.id || 1), directoryId: 0};
+    };
     const spaceName = (id) => (spacesS.val || []).find((s) => Number(s.id) === Number(id))?.name || `space ${id}`;
 
     // Derived, not latched at mount: a space that gains its first value — or
@@ -336,14 +346,16 @@ export function secretsPage() {
     };
 
     const openCreate = (type) => {
-        createDest.val = createContext();
+        createDest.val = createDestFor(type);
         createTarget.val = {type};
     };
 
     const createResource = async (type, value, name) => {
         const {spaceId, directoryId} = createDest.val;
         error.val = null;
-        const request = {key: name, spaceId, vaultDirectoryId: dirIdForWire(directoryId)};
+        const request = type === "secret" && inSystemSpace(spaceId)
+            ? {key: name, systemSpace: true}
+            : {key: name, spaceId, vaultDirectoryId: dirIdForWire(directoryId)};
         const meta = type === "secret"
             ? await capi.postV1SecretsCreate({...request, value: new TextEncoder().encode(value)})
             : await capi.postV1PlainValuesCreate({...request, value});
@@ -358,7 +370,7 @@ export function secretsPage() {
     };
 
     const openNewFolder = () => {
-        createDest.val = createContext();
+        createDest.val = createDestFor("folder");
         folderName.val = "";
         folderDialog.val = true;
     };
@@ -601,7 +613,7 @@ export function secretsPage() {
             class: "input py-0.5 text-xs",
             "aria-label": "Destination space",
             onchange: (e) => { createDest.val = {spaceId: Number(e.target.value), directoryId: 0}; },
-        }, ...listedSpaces().map((space) => option({value: String(space.id)}, space.name)));
+        }, ...createSpaces().map((space) => option({value: String(space.id)}, space.name)));
         // Assigned after the options exist: a value set on an empty select is
         // discarded rather than remembered.
         spaces.value = String(createDest.val.spaceId);
@@ -1003,7 +1015,7 @@ export function secretsPage() {
                 span({class: "band-rule"}))),
     );
 
-    const itemActionsCell = (item) => td(
+    const itemActionsCell = (item) => isInternalSecret(item) ? td({class: "explorer-td px-1 classic:py-0.5"}) : td(
         {class: "explorer-td px-1 classic:py-0.5 text-right overflow-visible"},
         span({class: () => `inline-flex justify-end gap-0.5 transition-opacity ${selectedKey.val === itemKey(item) ? "opacity-100" : "opacity-40 group-hover:opacity-100"}`},
             iconButton(eyeOpenIcon({class: "w-3.5 h-3.5"}), () => { void revealItem(item); }, {
@@ -1223,6 +1235,9 @@ export function secretsPage() {
         if (item.kind === "plainValue") {
             return div({class: "explorer-value max-h-24 overflow-y-auto app-scroll break-all font-mono text-xs text-gray-300"}, item.value);
         }
+        if (isInternalSecret(item)) {
+            return span({class: "text-xs text-gray-500", "data-testid": "secret-internal-note"}, "Written by OpenDeploy. It is listed here and never revealed.");
+        }
         if (shown !== null) {
             return div({class: "flex items-start gap-1.5 min-w-0"},
                 div({class: "explorer-value max-h-24 overflow-y-auto app-scroll break-all font-mono text-xs text-gray-300 min-w-0 flex-1"}, shown),
@@ -1260,7 +1275,7 @@ export function secretsPage() {
                     ...kvRow("Value", inspectorValue(item))),
                 p({class: "explorer-section"}, "Versions"),
                 versionsList(item.meta)),
-            div({class: "explorer-insp-foot"},
+            isInternalSecret(item) ? "" : div({class: "explorer-insp-foot"},
                 actionButton("Edit", () => editItem(item), "explorer-btn-primary"),
                 // Secret copies round-trip to the reveal endpoint, so the label
                 // acknowledges the write the same way the row's copy icon does.
@@ -1268,7 +1283,7 @@ export function secretsPage() {
                     ? span({class: "text-green-400"}, "Copied")
                     : "Copy", () => copyItemValue(item)),
                 actionButton("Rename", () => startRename(itemKey(item), item.name)),
-                actionButton("Move", () => openMoveDialog(sel)),
+                inSystemSpace(item.spaceId) ? "" : actionButton("Move", () => openMoveDialog(sel)),
                 actionButton("Delete", () => openDelete(sel), "explorer-btn-delete")),
         ];
     };
@@ -1436,7 +1451,7 @@ export function secretsPage() {
                 class: "input py-0.5 text-xs",
                 "aria-label": "Destination space",
                 onchange: (e) => { dialog.spaceId.val = Number(e.target.value); },
-            }, ...listedSpaces().map((space) => option({value: String(space.id)}, space.name)));
+            }, ...destinationSpaces().map((space) => option({value: String(space.id)}, space.name)));
             // Assigned after the options exist: a value set on an empty select is
             // discarded rather than remembered.
             spaces.value = String(dialog.spaceId.val);

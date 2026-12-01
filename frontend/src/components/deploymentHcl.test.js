@@ -145,6 +145,47 @@ test("rejects host_port on https, the call form, and bad selectors", () => {
     }
 });
 
+test("the acme cert carries its challenge method as an optional argument", () => {
+    const acmeNetworking = acme => ({mode: 1, ingress: [{hostname: "api.example.test", config: {value: {https: {containerPort: 8080, backendProtocol: 2, certSource: {value: {acme}}}}}}]});
+    const acmeOf = networking => networking.ingress[0].config.value.https.certSource.value.acme;
+
+    const http = roundTrip(acmeNetworking({challenge: 1}));
+    assert.match(http.text, /\n {8}cert = acme\(\)\n/);
+    assert.deepEqual(http.networking, acmeNetworking({challenge: 1}));
+
+    const alpn = roundTrip(acmeNetworking({challenge: 2}));
+    assert.match(alpn.text, /\n {8}cert = acme\("tls-alpn-01"\)\n/);
+    assert.deepEqual(alpn.networking, acmeNetworking({challenge: 2}));
+
+    for (const unspecified of [{}, {challenge: 0}]) {
+        const {text, networking} = roundTrip(acmeNetworking(unspecified));
+        assert.match(text, /\n {8}cert = acme\(\)\n/);
+        assert.deepEqual(acmeOf(networking), {challenge: 1});
+    }
+
+    const base = deploymentDocumentToHcl(document({mode: 1}), catalogs);
+    const route = cert => withNetwork(base, `ingress {\n      https {\n        hostname = "api.example.test"\n        container_port = 8080\n        cert = ${cert}\n      }\n    }`);
+    for (const [cert, challenge, rendered] of [
+        ["acme()", 1, "acme()"],
+        ['acme("http-01")', 1, "acme()"],
+        ['acme("tls-alpn-01")', 2, 'acme("tls-alpn-01")'],
+    ]) {
+        const {document: parsed, diagnostics} = parseDeploymentHcl(route(cert), catalogs);
+        assert.deepEqual(diagnostics, [], cert);
+        assert.deepEqual(acmeOf(parsed.spec.networking), {challenge}, cert);
+        assert.ok(deploymentDocumentToHcl(parsed, catalogs).includes(`\n        cert = ${rendered}\n`), cert);
+    }
+
+    for (const cert of ['acme("dns-01")', 'acme("TLS-ALPN-01")', 'acme("")', "acme(2)", 'acme(["tls-alpn-01"])', 'acme("tls-alpn-01", "http-01")', 'acme("http-01", 1)']) {
+        const {diagnostics} = parseDeploymentHcl(route(cert), catalogs);
+        assert.deepEqual(diagnostics.map(item => item.message), ['HTTPS cert acme() takes one optional method: "http-01" or "tls-alpn-01".'], cert);
+    }
+    for (const cert of ['"acme"', 'letsencrypt("tls-alpn-01")']) {
+        const {diagnostics} = parseDeploymentHcl(route(cert), catalogs);
+        assert.deepEqual(diagnostics.map(item => item.message), ['HTTPS cert must be acme([method]) or secret("space", "folder/name"[, version]).'], cert);
+    }
+});
+
 test("renders identity, source version, and scheduling in their blocks and round-trips both source kinds", () => {
     const nix = document({mode: 2});
     containerOf(nix).source = {value: {nixImageBuild: {repo: "github.com/acme/app", flake: "app/flake.nix"}}};

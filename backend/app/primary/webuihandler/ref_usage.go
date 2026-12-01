@@ -21,24 +21,14 @@ func (h *Handler) settingsSecretRefDetails(ids map[uint64]struct{}) []string {
 	}
 	var out []string
 	seen := map[string]bool{}
-	for _, settings := range []apigen.ClusterSettings{h.SystemConfig.Snapshot().Settings} {
-		refs := []struct {
-			field string
-			ref   apigen.Maybe[apigen.SecretRef]
-		}{
-			{"HTTPS web TLS certificate", settings.HttpsWeb.TlsCertPem},
-			{"GitHub token", settings.Repo.GithubToken},
-			{"backup S3 secret access key", settings.Backup.S3SecretAccessKey},
-			{"large-assets S3 secret access key", settings.LargeAssets.S3SecretAccessKey},
+	settings := h.SystemConfig.Snapshot().Settings
+	for _, ref := range settings.SecretRefs() {
+		if !ref.Ref.Present || !ref.Ref.Value.Valid() {
+			continue
 		}
-		for _, ref := range refs {
-			if !ref.ref.Present || !ref.ref.Value.Valid() {
-				continue
-			}
-			if _, ok := ids[ref.ref.Value.SecretID]; ok && !seen[ref.field] {
-				seen[ref.field] = true
-				out = append(out, "cluster settings ("+ref.field+")")
-			}
+		if _, ok := ids[ref.Ref.Value.SecretID]; ok && !seen[ref.Field] {
+			seen[ref.Field] = true
+			out = append(out, "cluster settings ("+ref.Field+")")
 		}
 	}
 	return out

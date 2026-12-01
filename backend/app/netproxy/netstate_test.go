@@ -86,7 +86,7 @@ func TestRunNetStateWriterProcessesUpdateQueuedWithInitialSnapshot(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		RunNetStateWriter(ctx, store, nil, "node-a", path, nil, nil, nil, nil)
+		NetStateWriter{Store: store, NodeIdentifier: "node-a", Path: path}.Run(ctx)
 		close(done)
 	}()
 
@@ -144,7 +144,7 @@ func TestRunNetStateWriterSkipsRewriteWhenContentUnchanged(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		RunNetStateWriter(ctx, store, nil, "node-a", path, nil, nil, nil, nil)
+		NetStateWriter{Store: store, NodeIdentifier: "node-a", Path: path}.Run(ctx)
 		close(done)
 	}()
 
@@ -174,14 +174,14 @@ func TestRunNetStateWriterSkipsRewriteWhenContentUnchanged(t *testing.T) {
 // catalogFor builds the DNS catalog the primary would render for these
 // placements: every virtual deployment, with the ordinals held by a serving
 // placement or by a standby+draining pair.
-func catalogFor(items ...apigen.InstanceState) *apigen.ClusterNetMap {
+func catalogFor(items ...apigen.InstanceState) []apigen.ProjectionDnsService {
 	type key struct {
 		deploymentID uint64
 		ordinal      uint32
 	}
 	type states struct{ serving, standby, draining bool }
 	byOrdinal := make(map[key]*states)
-	services := make(map[uint64]*apigen.ClusterNetMapService)
+	services := make(map[uint64]*apigen.ProjectionDnsService)
 	var order []uint64
 	for _, item := range items {
 		dep := item.Config.Deployment
@@ -189,7 +189,7 @@ func catalogFor(items ...apigen.InstanceState) *apigen.ClusterNetMap {
 			continue
 		}
 		if services[dep.ID] == nil {
-			services[dep.ID] = &apigen.ClusterNetMapService{Name: network.DNSLabel(dep.Name), SpaceID: dep.SpaceID, DeploymentID: dep.ID}
+			services[dep.ID] = &apigen.ProjectionDnsService{Name: network.DNSLabel(dep.Name), SpaceID: dep.SpaceID, DeploymentID: dep.ID}
 			order = append(order, dep.ID)
 		}
 		k := key{dep.ID, item.Instance.InstanceOrdinal}
@@ -207,12 +207,12 @@ func catalogFor(items ...apigen.InstanceState) *apigen.ClusterNetMap {
 	}
 	for k, st := range byOrdinal {
 		if st.serving || (st.standby && st.draining) {
-			services[k.deploymentID].Ordinals = append(services[k.deploymentID].Ordinals, apigen.ClusterNetMapServiceOrdinal{Ordinal: k.ordinal})
+			services[k.deploymentID].Ordinals = append(services[k.deploymentID].Ordinals, apigen.ProjectionDnsOrdinal{Ordinal: k.ordinal})
 		}
 	}
-	out := &apigen.ClusterNetMap{}
+	var out []apigen.ProjectionDnsService
 	for _, id := range order {
-		out.DnsServices = append(out.DnsServices, *services[id])
+		out = append(out, *services[id])
 	}
 	return out
 }
@@ -398,11 +398,11 @@ func TestRenderNetStateUsesClusterMapCatalog(t *testing.T) {
 		Instance: apigen.Instance{ID: 6, NodeID: 1, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY, Deployment: apigen.DeploymentRef{DeploymentID: 43}},
 		Config:   apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 43, SpaceID: 1, Name: "webapp", Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{httpsIngress("app.example.com", 8080)}}}}},
 	}
-	clusterMap := &apigen.ClusterNetMap{DnsServices: []apigen.ClusterNetMapService{
-		{Name: "database", SpaceID: 1, DeploymentID: 42, Ordinals: []apigen.ClusterNetMapServiceOrdinal{{Ordinal: 0}}},
-		{Name: "webapp", SpaceID: 1, DeploymentID: 43, Ordinals: []apigen.ClusterNetMapServiceOrdinal{{Ordinal: 0}}},
-	}}
-	state := RenderNetState(1, "node-a", []apigen.InstanceState{local}, nil, clusterMap)
+	catalog := []apigen.ProjectionDnsService{
+		{Name: "database", SpaceID: 1, DeploymentID: 42, Ordinals: []apigen.ProjectionDnsOrdinal{{Ordinal: 0}}},
+		{Name: "webapp", SpaceID: 1, DeploymentID: 43, Ordinals: []apigen.ProjectionDnsOrdinal{{Ordinal: 0}}},
+	}
+	state := RenderNetState(1, "node-a", []apigen.InstanceState{local}, nil, catalog)
 
 	databaseAddr, err := prefix.InboundAddr(1, 42, 0)
 	if err != nil {
@@ -442,7 +442,7 @@ func TestRenderNetStateEmptyCatalogPublishesNoService(t *testing.T) {
 		Instance: apigen.Instance{ID: 5, NodeID: 1, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING, Deployment: apigen.DeploymentRef{DeploymentID: 42}},
 		Config:   apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 42, SpaceID: 1, Name: "database", Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL}}}},
 	}
-	state := RenderNetState(1, "node-a", []apigen.InstanceState{local}, nil, &apigen.ClusterNetMap{})
+	state := RenderNetState(1, "node-a", []apigen.InstanceState{local}, nil, nil)
 	if len(state.DnsServices) != 0 {
 		t.Fatalf("dns services = %+v, want none: the catalog is the only source of DNS records", state.DnsServices)
 	}
@@ -514,7 +514,7 @@ func TestRenderNetStateNeverMergesAcrossDeployments(t *testing.T) {
 func TestRenderNetStateKeepsIngressWithoutReadyBackend(t *testing.T) {
 	state := RenderNetState(1, "node-a", []apigen.InstanceState{{
 		Config: apigen.DeploymentRecord{Deployment: apigen.Deployment{Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{tlsIngress("db.example.com", 8443, 5432)}}}}},
-	}}, nil, &apigen.ClusterNetMap{})
+	}}, nil, nil)
 
 	if got := len(state.Ingress); got != 1 {
 		t.Fatalf("ingress count = %d, want 1", got)

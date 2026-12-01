@@ -107,6 +107,17 @@ By default, unknown GitHub paths return 404 except the `NixOS/nixpkgs` and `nlew
 
 The repo mirror also handles `cache.nixos.org` for worker Nix builds. `OPD_NIX_CACHE_MODE=proxy-cache` is the default: cached paths are served locally and misses are fetched from real `https://cache.nixos.org`, stored under `/srv/nix-cache`, and logged as warnings. Set `OPD_NIX_CACHE_MODE=strict` to fail on misses, or `OPD_NIX_CACHE_MODE=off` to disable the Nix cache proxy.
 
+### ACME test CA
+
+In mock mode the `acme` step of a run builds `backend/lib/acmenode/acmetest/cmd/acmetestd` and starts it on the repo mirror VM as the transient unit `opendeploy-acmetest`, on port 14000. Each node gets `OPENDEPLOY_ACME_DIRECTORY=http://<repo mirror>:14000/dir` in `/etc/opendeploy/env`, so a node orders its ingress certificates there.
+
+- The CA signs with the harness CA in `testing-vms/.test-ca`, so the E2E HTTPS client verifies what it issues.
+- It validates a challenge over the network: HTTP-01 on port 80 and TLS-ALPN-01 on port 443, at every address of the node a hostname is given to.
+- `acme-http.ingress.opendeploy.test` and `acme-alpn.ingress.opendeploy.test` are given to the second worker. The cases are in `e2e/cases/acme.js`.
+- It checks no request signature. It is a test fixture and nothing else.
+
+Its log is `journalctl -u opendeploy-acmetest` on the repo mirror VM, with one line for each validation.
+
 ## Docker Playwright
 
 The harness uses `mcr.microsoft.com/playwright:v1.57.0-noble` by default. Override it with `OPD_PLAYWRIGHT_DOCKER_IMAGE`.

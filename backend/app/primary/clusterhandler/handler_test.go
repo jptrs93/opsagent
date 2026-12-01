@@ -38,9 +38,6 @@ func TestBuildAllowedRefs(t *testing.T) {
 	if !refs.deploymentAllowed(42) {
 		t.Fatal("deployment id should be allowed")
 	}
-	if !refs.allSecretsAllowed([]apigen.ValueRef{secret}) || refs.allSecretsAllowed([]apigen.ValueRef{{ID: 7, Version: 1}}) || refs.allSecretsAllowed([]apigen.ValueRef{{ID: 8, Version: 2}}) {
-		t.Fatal("secret refs not scoped correctly")
-	}
 	if !refs.allPlainValuesAllowed([]apigen.ValueRef{config}) || refs.allPlainValuesAllowed([]apigen.ValueRef{{ID: 10, Version: 1}}) {
 		t.Fatal("config refs not scoped correctly")
 	}
@@ -88,7 +85,7 @@ func TestSessionRejectsCrossMachineStatusWrite(t *testing.T) {
 func TestSessionRoutingUsesNodeID(t *testing.T) {
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	node := nodes.EnsurePrimaryNode(store, "secondary", "secondary-cn", netip.MustParseAddr("10.0.0.2"), "")
-	handler := New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil, nil)
+	handler := New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil)
 	sess := newSession(context.Background(), func() {}, node.ID, "secondary-cn", instancePredicateForNode(node.ID), store, &sessionNetMapProvider{})
 	handler.registerSession(node.ID, "secondary-cn", sess)
 	t.Cleanup(func() { handler.unregisterSession(node.ID, "secondary-cn", sess) })

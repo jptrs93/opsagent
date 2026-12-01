@@ -13,6 +13,7 @@ import {
     SOURCE_NIX_IMAGE_BUILD,
     validateLocalFlakePath,
 } from "./deploymentSource.js";
+import {acmeHostnamesOfRoutes, acmeStatusOf, describeAcmeStatus} from "../lib/acmeAttempts.js";
 
 const { div, h3, label, input, select, option, button, p, span, textarea, table, thead, tbody, tfoot, tr, th, td } = van.tags;
 
@@ -688,8 +689,9 @@ function networkingSummaryText(form) {
 }
 
 // opts.nodes lists cluster nodes for listen summaries; opts.ingressDiagnostics
-// is the per-deployment warning list from the state stream. Both may be van
-// states or plain arrays.
+// is the per-deployment warning list from the state stream; opts.acmeAttempts
+// is the list of ACME attempts the viewer sees. Each may be a van state or a
+// plain array.
 export function networkingPane(form, opts = {}) {
     return div(
         {class: () => configurationPaneClass(form.networkingPaneOpen.val)},
@@ -820,6 +822,8 @@ const unwrapState = (value) => value && typeof value === 'object' && 'val' in va
 function ingressSection(form, opts = {}) {
     const nodes = () => unwrapState(opts.nodes) || [];
     const diagnostics = () => unwrapState(opts.ingressDiagnostics) || [];
+    const attempts = () => unwrapState(opts.acmeAttempts) || [];
+    const nodeName = id => nodes().find(node => Number(node.id) === Number(id))?.name || `node ${id}`;
     const rows = () => form.ingress.val || [];
     const update = (row, patch) => {
         form.ingress.val = rows().map(route => route.id === row.id ? {...route, ...patch} : route);
@@ -907,6 +911,19 @@ function ingressSection(form, opts = {}) {
             if (!items.length) return '';
             return div({class: "flex flex-col gap-0.5", "data-testid": "deployment-ingress-warnings"},
                 ...items.map(item => p({class: "editor-attention text-[11px] leading-tight", "data-testid": "deployment-ingress-warning"}, item.message)));
+        },
+        () => {
+            if (!Number(form.deploymentId?.val || 0)) return '';
+            const hostnames = acmeHostnamesOfRoutes(httpsRoutes());
+            if (!hostnames.length) return '';
+            return div({class: "flex flex-col gap-0.5", "data-testid": "deployment-acme-status"},
+                ...hostnames.map(hostname => {
+                    const status = describeAcmeStatus(acmeStatusOf(attempts(), hostname), {nodeName});
+                    return p({
+                        class: status.tone === 'attention' ? "editor-attention text-[11px] leading-tight" : "text-[11px] leading-tight text-gray-500",
+                        "data-testid": "deployment-acme-status-row",
+                    }, span({class: "text-gray-300"}, hostname), ` ${status.text}`);
+                }));
         },
         table(
             {class: () => rows().length === 0 && httpsRoutes().length === 0 ? "hidden" : "w-full text-xs"},

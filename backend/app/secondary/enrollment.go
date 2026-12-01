@@ -16,7 +16,6 @@ import (
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/enrollment"
-	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/lib/wgkey"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
@@ -122,7 +121,7 @@ func runEnrollmentSession(ctx context.Context, capi *apigen.EnrollmentV1Capi, ma
 		}
 		if msg.Accepted.Present {
 			accepted := &msg.Accepted.Value
-			if err := cacheEnrollmentBootstrapState(ctx, cfg, accepted); err != nil {
+			if err := cacheEnrollmentBootstrapState(cfg, accepted); err != nil {
 				return err
 			}
 			if err := writeEnrollmentTLSBundle(cfg, accepted, keyPEM); err != nil {
@@ -135,27 +134,22 @@ func runEnrollmentSession(ctx context.Context, capi *apigen.EnrollmentV1Capi, ma
 	return fmt.Errorf("enrollment stream ended before acceptance")
 }
 
-func cacheEnrollmentBootstrapState(ctx context.Context, cfg EnrollmentConfig, accepted *apigen.EnrollmentAccepted) error {
+func cacheEnrollmentBootstrapState(cfg EnrollmentConfig, accepted *apigen.EnrollmentAccepted) error {
 	nodeID := accepted.NodeID
 	if nodeID == 0 || !accepted.NodeSnapshot.Tree.Present {
 		return fmt.Errorf("accepted enrollment response carries no node id or no projection tree")
 	}
-	frame, err := followFrame(projection.NewFollower(nodeID), &accepted.NodeSnapshot, true)
+	follower := projection.NewFollower(nodeID)
+	frame, err := followFrame(follower, &accepted.NodeSnapshot)
 	if err != nil {
 		return fmt.Errorf("reading the enrollment projection tree: %w", err)
 	}
-	if frame.netMap == nil {
-		return fmt.Errorf("enrollment projection tree yields no cluster network map")
-	}
-	prefix, err := network.ParsePrefix(frame.netMap.UlaPrefix)
-	if err != nil {
-		return fmt.Errorf("parsing enrollment cluster network map prefix: %w", err)
+	if _, err := projection.ClusterPrefix(follower.Held().Tree); err != nil {
+		return fmt.Errorf("reading the cluster prefix of the enrollment projection tree: %w", err)
 	}
 	store := state.Open(filepath.Join(cfg.DataDir, "secondary.db"))
 	defer store.Close()
-	if _, _, err := applyProjection(ctx, store, nodeID, frame, prefix, true, nil, nil); err != nil {
-		return fmt.Errorf("accepting enrollment cluster network map: %w", err)
-	}
+	applyProjection(store, frame, nil)
 	return nil
 }
 

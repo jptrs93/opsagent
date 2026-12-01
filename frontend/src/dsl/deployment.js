@@ -119,6 +119,7 @@ export const deploymentTypeDefinition = `type Deployment root {
                     cert_source: ?(type AcmeCertSource {
                         challenge: enum AcmeChallenge {
                             Http01
+                            TlsAlpn01
                         }
                     } | type SecretCertSource {
                         secret: SecretRef
@@ -300,7 +301,14 @@ export function deploymentFunctions(catalog) {
         secret: {signature: "(space: string, path: string, version: ?u32) -> SecretRef", impl: versioned(refs.secrets, "secret", "secret_id")},
         plain_value: {signature: "(space: string, path: string, version: ?u32) -> PlainValueRef", impl: versioned(refs.plainValues, "plain value", "plain_value_id")},
         asset: {signature: "(space: string, path: string, version: ?u32) -> AssetRef", impl: versioned(refs.assets, "asset", "asset_id")},
-        acme: {signature: "() -> AcmeCertSource", impl: () => ({challenge: "Http01"})},
+        acme: {
+            signature: "(method: ?string) -> AcmeCertSource",
+            impl: ([method], ctx) => {
+                if (method === undefined || method === "http-01") return {challenge: "Http01"};
+                if (method === "tls-alpn-01") return {challenge: "TlsAlpn01"};
+                return ctx.report(`${quote(method)} is not an ACME method; expected "http-01" or "tls-alpn-01".`, ctx.args[0]);
+            },
+        },
         any_node: {signature: "() -> AnyNode", impl: () => ({})},
         prefix: {
             signature: "(cidr: string) -> IPv4Prefix | IPv6Prefix",
@@ -342,7 +350,7 @@ export function deploymentPrinters(catalog) {
         PlainValueRef: versioned("plain_value", refs.plainValues, "plain_value_id"),
         AssetRef: versioned("asset", refs.assets, "asset_id"),
         AddressEnv: value => `address(${quote(spaceName(value.space_id))}, ${quote(deploymentName(value.deployment_id))})`,
-        AcmeCertSource: () => "acme()",
+        AcmeCertSource: value => value.challenge === "TlsAlpn01" ? 'acme("tls-alpn-01")' : "acme()",
         AnyNode: () => "any_node()",
         IPv4Prefix: prefix("ipv4"),
         IPv6Prefix: prefix("ipv6"),

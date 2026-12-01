@@ -50,8 +50,8 @@ func (h *Handler) PostV1ClusterSettingsUpdate(ctx apigen.Context, req *apigen.Cl
 	if err != nil {
 		return nil, apigen.NewApiErr(err.Error(), "settings_invalid", http.StatusBadRequest)
 	}
-	for _, ref := range settingsSecretRefs(stored) {
-		if err := h.validateSecretRef(ref); err != nil {
+	for _, ref := range stored.SecretRefs() {
+		if err := h.validateSecretRef(ref.Ref); err != nil {
 			return nil, err
 		}
 	}
@@ -293,21 +293,16 @@ func (h *Handler) validateWebTLSCert(settings *apigen.ClusterSettings) error {
 	return nil
 }
 
-func settingsSecretRefs(settings *apigen.ClusterSettings) []apigen.Maybe[apigen.SecretRef] {
-	return []apigen.Maybe[apigen.SecretRef]{
-		settings.HttpsWeb.TlsCertPem,
-		settings.Repo.GithubToken,
-		settings.Backup.S3SecretAccessKey,
-		settings.LargeAssets.S3SecretAccessKey,
-	}
-}
-
 func (h *Handler) validateSecretRef(ref apigen.Maybe[apigen.SecretRef]) error {
 	if !ref.Present || !ref.Value.Valid() {
 		return nil
 	}
-	if _, ok := h.Secrets.MetaByRef(ref.Value.Ref()); !ok {
+	meta, ok := h.Secrets.MetaByRef(ref.Value.Ref())
+	if !ok {
 		return SecretNotFoundErr
+	}
+	if secrets.IsInternal(meta.SpaceID, meta.Key) {
+		return SecretReservedNameErr
 	}
 	return nil
 }

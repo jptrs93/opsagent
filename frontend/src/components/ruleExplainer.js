@@ -1,11 +1,11 @@
-// The rule explainer: a popover that opens from a rule pill, a role name or a
-// grant chip on the Users & roles page and shows the rule as written beside
-// what it allows, one table per space, each cell saying who reaches it: the
-// person, their agent sessions, both, or nobody.
+// The rule explainer: a popover that opens from a rule pill, a grant template
+// name or a grant chip on the Users & roles page and shows the rule as written
+// beside what it allows, one table per space, each cell saying who reaches it:
+// the person, their agent sessions, both, or nobody.
 //
 // Two halves. The popover machinery keeps one card open at a time, opens it
-// on hover and pins it on click, places it under its anchor (above when short
-// of room) and keeps it there while the table scrolls. The rendering turns a
+// on click, places it under its anchor (above when short of room) and keeps
+// it there while the table scrolls. The rendering turns a
 // subject ({rules, spaceNames, spaces, argNames, bindings, subtitle})
 // into space tabs over the icon table through explainMatrix.
 import van from "vanjs-core";
@@ -17,29 +17,11 @@ const {svg, path, circle, rect} = van.tags("http://www.w3.org/2000/svg");
 
 // --- popover state -----------------------------------------------------------
 
-// open: {anchor, width, render, pinned}
+// open: {anchor, width, render}
 const openS = van.state(null);
-let hoverTimer = 0;
-let leaveTimer = 0;
 let popoverEl = null;
 
-// After Esc closes a card the pointer is often resting on another pill (the
-// card covered it), and the browser reports that pill as entered without the
-// mouse moving. Hover stays off until the pointer really moves.
-let hoverArmed = true;
-let hoverLock = {x: NaN, y: NaN};
-let lastMouse = {x: NaN, y: NaN};
-// anchor → its hover starter, so re-arming can open the pill under the pointer
-// (its enter event fired while hover was off).
-const hoverStarts = new WeakMap();
-
-const cancelTimers = () => { clearTimeout(hoverTimer); clearTimeout(leaveTimer); };
-export const closeExplainer = () => { cancelTimers(); openS.val = null; };
-
-const scheduleClose = () => {
-    clearTimeout(leaveTimer);
-    leaveTimer = setTimeout(() => { if (openS.val && !openS.val.pinned) openS.val = null; }, 180);
-};
+export const closeExplainer = () => { openS.val = null; };
 
 // anchorVisible says whether the anchor is on screen and inside every
 // scrolling or clipping ancestor, so a card whose row has scrolled out of
@@ -59,8 +41,8 @@ const anchorVisible = (anchor) => {
 // place puts the popover under its anchor, flipping above when the room below
 // is short, and keeps it inside the viewport horizontally. The card's natural
 // height is read from scrollHeight, so a card scrolled inside keeps its
-// position, and a side is kept while the card still fits there, so a pinned
-// card following a scrolling row does not jump across it.
+// position, and a side is kept while the card still fits there, so a card
+// following a scrolling row does not jump across it.
 const place = (el, open) => {
     const margin = 8;
     const rect = open.anchor.getBoundingClientRect();
@@ -94,8 +76,6 @@ const layer = () => {
         role: "dialog",
         "aria-label": "Rule explanation",
         "data-testid": "rule-explainer",
-        onmouseenter: () => clearTimeout(leaveTimer),
-        onmouseleave: scheduleClose,
         onclick: (e) => e.stopPropagation(),
         // The wheel over a card scrolls the card, never the page under it:
         // a card with nothing left to scroll swallows the event.
@@ -121,33 +101,23 @@ export const mountExplainerLayer = () => {
     document.addEventListener("keydown", (e) => {
         if (e.key !== "Escape" || !openS.val) return;
         closeExplainer();
-        hoverArmed = false;
-        hoverLock = lastMouse;
     });
-    document.addEventListener("mousemove", (e) => {
-        lastMouse = {x: e.clientX, y: e.clientY};
-        if (hoverArmed || (Math.abs(e.clientX - hoverLock.x) <= 2 && Math.abs(e.clientY - hoverLock.y) <= 2)) return;
-        hoverArmed = true;
-        const anchor = e.target.closest?.("[data-explain]");
-        if (anchor) hoverStarts.get(anchor)?.();
-    }, {passive: true});
     document.addEventListener("mousedown", (e) => {
         const open = openS.val;
         if (!open) return;
         if (popoverEl?.contains(e.target) || open.anchor.contains(e.target)) return;
         closeExplainer();
     }, true);
-    // A scroll moves the anchor: hover popovers close, pinned ones follow.
-    // Scrolling inside the card itself moves nothing under it.
+    // A scroll moves the anchor and the card follows it. Scrolling inside
+    // the card itself moves nothing under it.
     document.addEventListener("scroll", (e) => {
         const open = openS.val;
-        if (!open || popoverEl?.contains(e.target)) return;
-        if (!open.pinned) { closeExplainer(); return; }
-        if (popoverEl) place(popoverEl, open);
+        if (!open || !popoverEl || popoverEl.contains(e.target)) return;
+        place(popoverEl, open);
     }, true);
     window.addEventListener("resize", () => { if (openS.val && popoverEl) place(popoverEl, openS.val); });
-    // A revoke or delete re-renders the row, so the anchor leaves the document
-    // without a mouseleave: close rather than float over a chip that is gone.
+    // A revoke or delete re-renders the row, so the anchor leaves the
+    // document: close rather than float over a chip that is gone.
     new MutationObserver(() => {
         if (openS.val && !openS.val.anchor.isConnected) closeExplainer();
     }).observe(document.body, {childList: true, subtree: true});
@@ -156,53 +126,36 @@ export const mountExplainerLayer = () => {
 // --- trigger -----------------------------------------------------------------
 
 // explainable(anchor, render, {width, label}) wires an element as the trigger
-// of an explanation: hover opens it after a short delay, click pins it until
-// Esc, a click elsewhere or a second click. `render(open)` builds the popover
+// of an explanation: a click opens it and it stays until Esc, the × in its
+// corner, a click elsewhere or a second click. Hover only highlights the
+// trigger (`.explain-trigger` in style.css). `render(open)` builds the popover
 // body; `width` is a number or a function of the anchor.
 export const explainable = (anchor, render, {width, label = "Explain this rule"}) => {
     const widthOf = () => typeof width === "function" ? width(anchor) : width;
     const isOpenHere = () => openS.val?.anchor === anchor;
-    const open = (pinned) => {
-        cancelTimers();
-        openS.val = {anchor, width: widthOf(), render, pinned};
+    const toggle = () => {
+        if (isOpenHere()) closeExplainer();
+        else openS.val = {anchor, width: widthOf(), render};
     };
 
     anchor.setAttribute("tabindex", "0");
     anchor.setAttribute("role", "button");
     anchor.setAttribute("aria-haspopup", "dialog");
     anchor.setAttribute("aria-label", label);
-    anchor.classList.add("cursor-pointer", "outline-none", "focus-visible:ring-1", "focus-visible:ring-blue-400/60");
+    anchor.classList.add("explain-trigger");
 
-    const startHover = () => {
-        if (!hoverArmed || openS.val?.pinned) return;
-        clearTimeout(leaveTimer);
-        clearTimeout(hoverTimer);
-        hoverTimer = setTimeout(() => { if (!openS.val?.pinned) open(false); }, 220);
-    };
-    anchor.addEventListener("mouseenter", startHover);
-    anchor.setAttribute("data-explain", "");
-    hoverStarts.set(anchor, startHover);
-    anchor.addEventListener("mouseleave", () => {
-        clearTimeout(hoverTimer);
-        if (isOpenHere() && !openS.val.pinned) scheduleClose();
-    });
     anchor.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (isOpenHere() && openS.val.pinned) { closeExplainer(); return; }
-        open(true);
+        toggle();
     });
     anchor.addEventListener("keydown", (e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault();
-        if (isOpenHere()) closeExplainer(); else open(true);
+        toggle();
     });
-    // Pinned state shows on the anchor so the reader knows which row the
-    // pinned card belongs to.
-    van.derive(() => {
-        const here = isOpenHere();
-        anchor.classList.toggle("explain-open", here);
-        anchor.classList.toggle("explain-pinned", here && !!openS.val.pinned);
-    });
+    // The open state shows on the anchor so the reader knows which row the
+    // card belongs to.
+    van.derive(() => { anchor.classList.toggle("explain-open", isOpenHere()); });
     return anchor;
 };
 
@@ -345,7 +298,7 @@ const key = (deny, hasArg) => div(
 // effect, then every value in the position's universe as a token (covered or
 // not; an explicit exclusion reads the same as a value never selected) or
 // the open argument, the instance ids, and the sessions the rule reaches as
-// two badges, Users and Agents. A role or a role grant gets one tab per rule;
+// two badges, Users and Agents. A grant template or a grant of one gets one tab per rule;
 // a grant's rules show the bound values.
 const TOKEN_CLASS = {
     on: "access-token-on",
@@ -417,7 +370,7 @@ const definitionPane = (subject) => {
         subject.rules.length > 1 ? ruleTabs(subject.rules.length, active) : "",
         () => {
             const rule = subject.rules[active.val];
-            if (!rule) return p({class: "px-3 py-3 text-[11px] text-gray-400"}, "This role has no rules.");
+            if (!rule) return p({class: "px-3 py-3 text-[11px] text-gray-400"}, "This grant template has no rules.");
             const def = define(rule);
             return div({class: "flex flex-col gap-2.5 px-3 py-2"},
                 section("effect", "Effect", effectBadge(def.deny)),
@@ -475,7 +428,7 @@ export const renderExplainer = (subject, open) => {
         div({class: "flex min-h-0"},
             definitionPane(subject),
             div({class: "flex min-w-0 flex-1 flex-col", "data-testid": "access-table"},
-                // A role or grant with several rules: the table is their union.
+                // A grant template or grant with several rules: the table is their union.
                 paneTitle(subject.rules.length > 1 ? "Access table (All rules)" : "Access table"),
                 m.tabs.length ? spaceTabs(m, active) : "",
                 !m.tabs.length

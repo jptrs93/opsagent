@@ -3,6 +3,5 @@ module block_log_proposed
 module core
 module materialised_node
 module materialised_node_local
-module materialised_node_local_deprecated
 module materialised_projection_tree
 module materialised_state_trees_proposed

@@ -76,6 +76,10 @@ import {
   encodeAuthzGrantTemplateDeleteRequest,
   encodeAuthzGrantTemplateUpdateRequest,
   encodeAuthzGrantUpdateRequest,
+  encodeClusterAcmeCertificateRequest,
+  encodeClusterAcmeChallengeRequest,
+  encodeClusterAcmeFailureRequest,
+  encodeClusterAcmeReadyRequest,
   encodeClusterChunksSyncRequest,
   encodeClusterChunksUploadWorkRequest,
   encodeClusterChunksUploadedRequest,
@@ -1784,6 +1788,58 @@ export class Capi {
       return this.errorHandler(response);
     }
     return decodeClusterChunksUploadedResponse(await response.arrayBuffer());
+  }
+
+  /**
+   * @param {ClusterAcmeChallengeRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<void>}
+   */
+  async postV1ClusterAcmeChallenge(payload, options = {}) {
+    const response = await this.#request("/v1/cluster/acme/challenge", { method: 'POST', body: encodeClusterAcmeChallengeRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    await response.arrayBuffer();
+  }
+
+  /**
+   * @param {ClusterAcmeReadyRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<void>}
+   */
+  async postV1ClusterAcmeReady(payload, options = {}) {
+    const response = await this.#request("/v1/cluster/acme/ready", { method: 'POST', body: encodeClusterAcmeReadyRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    await response.arrayBuffer();
+  }
+
+  /**
+   * @param {ClusterAcmeCertificateRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<void>}
+   */
+  async postV1ClusterAcmeCertificate(payload, options = {}) {
+    const response = await this.#request("/v1/cluster/acme/certificate", { method: 'POST', body: encodeClusterAcmeCertificateRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    await response.arrayBuffer();
+  }
+
+  /**
+   * @param {ClusterAcmeFailureRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<void>}
+   */
+  async postV1ClusterAcmeFailure(payload, options = {}) {
+    const response = await this.#request("/v1/cluster/acme/failure", { method: 'POST', body: encodeClusterAcmeFailureRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    await response.arrayBuffer();
   }
 
   /**

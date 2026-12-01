@@ -8,45 +8,16 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-// AcmeState is the ACME manager's output on the primary and, scoped to the
-// hostnames a node publishes or hosts, the acme section of that node's
-// NodeProjection.
-message AcmeState {
-  int64 seq = 1 [(cp.js_type) = "number"];
-  repeated AcmeCertBinding cert_bindings = 2;
-  repeated AcmeHttpChallenge challenges = 3;
-}
-
-message AcmeCertBinding {
-  string hostname = 1;
-  SecretRef secret = 2 [(cp.go_value) = true];
-}
-
-// ClusterNetMap is the placement and underlay snapshot one node needs: the
-// routes, peers, DNS catalog and policy rules within the node's reachability
-// scope. ula_prefix is the cluster-wide /48 every address is a pure function
-// of, so the map is the only distributed IPAM state. node_changed_seq is the
-// seq of the projection frame the map was assembled from; the first map
-// accepted in a session replaces the node's cache; a later one with a lower
-// stamp is refused and one with an equal stamp is a no-op.
-message ClusterNetMap {
-  uint64 target_node_id = 1 [(cp.js_type) = "number"];
-  bytes ula_prefix = 2 [(buf.validate.field).bytes.len = 6];
-  repeated ClusterNetMapNode nodes = 3;
-  repeated ClusterNetMapRoute routes = 4;
-  int64 node_changed_seq = 5 [(cp.js_type) = "number"];
-  repeated NetPolicyRule policy_rules = 6;
-  repeated ClusterNetMapService dns_services = 7;
-}
-
-message ClusterNetMapService {
+// ProjectionDnsService is a dns leaf of the projection tree: one service a
+// node may resolve, with the ordinals that serve it.
+message ProjectionDnsService {
   string name = 1;
   uint64 space_id = 2 [(cp.js_type) = "number"];
   uint64 deployment_id = 3 [(cp.js_type) = "number"];
-  repeated ClusterNetMapServiceOrdinal ordinals = 4;
+  repeated ProjectionDnsOrdinal ordinals = 4;
 }
 
-message ClusterNetMapServiceOrdinal {
+message ProjectionDnsOrdinal {
   uint32 ordinal = 1;
 }
 
@@ -63,7 +34,9 @@ message NetPolicyPeer {
   uint64 deployment_id = 2 [(cp.js_type) = "number"]; // 0 = the whole space
 }
 
-message ClusterNetMapNode {
+// ProjectionPeer is a peers leaf of the projection tree and the self leaf of
+// a node: the transport of one node, and for the self leaf its publish set.
+message ProjectionPeer {
   uint64 node_id = 1 [(cp.js_type) = "number"];
   string underlay_address = 2;
   string wg_public_key = 3;  // base64 Curve25519 key; WireGuard is the only cross-node transport
@@ -88,13 +61,6 @@ message IngressDiagnostic {
 
 message IngressDiagnosticList {
   repeated IngressDiagnostic items = 1;
-}
-
-// ClusterNetMapRoute points one routed prefix at the node hosting it: the /100
-// of a (deployment, ordinal) instance or the /120 of one instance.
-message ClusterNetMapRoute {
-  string logical_prefix = 1;
-  uint64 hosting_node_id = 2 [(cp.js_type) = "number"];
 }
 
 // ProjectionRoute is a routes leaf of the projection tree. A placement leaf
@@ -191,10 +157,14 @@ message NetState {
   repeated AcmeHttpChallenge acme_challenges = 7;
 }
 
+// AcmeHttpChallenge is the answer of one open ACME attempt that the proxy
+// serves: the body of the HTTP-01 response, or the key authorisation the
+// certificate of the TLS-ALPN-01 handshake is built from.
 message AcmeHttpChallenge {
   string token = 1;
   string key_authorization = 2;
-  string hostname = 3; // the hostname under authorization; scopes the challenge to the nodes publishing it
+  string hostname = 3;
+  AcmeChallenge method = 4; // unspecified reads as HTTP-01
 }
 
 // DnsService is one deployment's discovery record set:

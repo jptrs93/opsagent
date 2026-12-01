@@ -3,11 +3,11 @@ import test from 'node:test';
 import {applyMessage, createTree, observedClock, resetTree, written} from './tree.js';
 
 const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, NETWORK_POLICY = 7, SPACE = 8, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13,
-    SYSTEM_CONFIG = 15, INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19, NIX_STORE_RESET = 20, SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23;
+    SYSTEM_CONFIG = 15, INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19, NIX_STORE_RESET = 20, SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27;
 const fields = {[DEPLOYMENT]: 'deployment', [INSTANCE]: 'instance', [NODE]: 'node', [SECRET]: 'secret', [PLAIN_VALUE]: 'plainValue',
     [NETWORK_POLICY]: 'networkPolicy', [SPACE]: 'space', [AUTHZ_GRANT_TEMPLATE]: 'authzGrantTemplate', [AUTHZ_GRANT]: 'authzGrant', [SYSTEM_CONFIG]: 'systemConfig',
     [INSTANCE_STATUS]: 'instanceStatus', [NODE_STATUS]: 'nodeStatus', [AGENT_SESSION]: 'agentSession', [USER_SESSION]: 'userSession',
-    [NIX_STORE_RESET]: 'nixStoreReset', [SPACE_DOMAIN_POLICY]: 'spaceDomainPolicy', [NODE_ACCESS_POLICY]: 'nodeAccessPolicy'};
+    [NIX_STORE_RESET]: 'nixStoreReset', [SPACE_DOMAIN_POLICY]: 'spaceDomainPolicy', [NODE_ACCESS_POLICY]: 'nodeAccessPolicy', [ACME_ISSUANCE_ATTEMPT]: 'acmeIssuanceAttempt'};
 
 const coreEntity = (type, entity) => ({value: {[fields[type]]: entity}});
 export const create = (type, id, entity, meta) => ({value: {create: {entityType: type, entityId: id, entity: coreEntity(type, entity), ...(meta ? {meta} : {})}}});
@@ -313,4 +313,17 @@ test('written reads a clone as a create and passes over a delete', () => {
     assert.deepEqual(written(response, PLAIN_VALUE), {id: 3, seq: 9, time: 9000, actor: 4, created: true,
         entity: plainValue('one'), meta: {valueVersion: 1}});
     assert.equal(written(event(9, [remove(PLAIN_VALUE, 2)]), PLAIN_VALUE), undefined);
+});
+
+test('an ACME attempt is kept by id with the envelope of its last write, and leaves on its delete', () => {
+    const tree = createTree();
+    const attempt = state => ({id: 4, hostname: 'app.test', attempt: 1, method: 1, initiator: 2, answeringNodes: [2], state});
+    assert.deepEqual([...applyMessage(tree, message([event(3, [create(ACME_ISSUANCE_ATTEMPT, 4, attempt(1))])]))], ['acmeAttempts']);
+    applyMessage(tree, message([event(5, [update(ACME_ISSUANCE_ATTEMPT, 4, attempt(5))])]));
+    assert.deepEqual(tree.acmeAttempts.get(4), {attemptId: 4, seq: 5, eventTime: 5000, value: attempt(5)});
+    const reconnected = createTree();
+    applyMessage(reconnected, snapshot(9, [entry(ACME_ISSUANCE_ATTEMPT, 4, attempt(5), {updatedSeq: 5})]));
+    assert.deepEqual(reconnected.acmeAttempts.get(4), tree.acmeAttempts.get(4));
+    applyMessage(tree, message([event(6, [remove(ACME_ISSUANCE_ATTEMPT, 4)])]));
+    assert.equal(tree.acmeAttempts.size, 0);
 });

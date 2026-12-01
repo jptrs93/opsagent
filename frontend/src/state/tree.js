@@ -7,14 +7,15 @@ export const DELETE = 3;
 export const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7, SPACE = 8, USER = 9,
     VAULT_DIRECTORY = 10, ASSET_DIRECTORY = 11, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 15,
     INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19, SPACE_DOMAIN_POLICY = 22,
-    NODE_ACCESS_POLICY = 23;
+    NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27;
 
 const fields = [undefined, 'deployment', 'instance', 'node', 'secret', 'plainValue', 'asset', 'networkPolicy', 'space', 'user',
     'vaultDirectory', 'assetDirectory', 'authzGrantTemplate', 'authzGrant', undefined, 'systemConfig',
     'instanceStatus', 'nodeStatus', 'agentSession', 'userSession',
     // 14 was the global rule, now a grant. 20 (nix store reset) and 21
-    // (secret keyslot) are not folded here.
-    undefined, undefined, 'spaceDomainPolicy', 'nodeAccessPolicy'];
+    // (secret keyslot) are not folded here. 24 to 26 (chunk records) never
+    // reach a browser.
+    undefined, undefined, 'spaceDomainPolicy', 'nodeAccessPolicy', undefined, undefined, undefined, 'acmeIssuanceAttempt'];
 const entityOf = (entity, type) => entity?.value?.[fields[type]];
 
 const documents = {
@@ -25,7 +26,7 @@ const documents = {
 const histories = {[SECRET]: ['secrets', 'secretId'], [PLAIN_VALUE]: ['plainValues', 'plainValueId'], [ASSET]: ['assets', 'assetId']};
 const sidecars = ['secretsStatus', 'backupStatus', 'ingressDiagnostics', 'nodeAccess'];
 const maps = ['deployments', 'instances', 'instanceStatuses', 'nodes', 'nodeStatuses', 'secrets', 'plainValues', 'assets',
-    'networkPolicies', 'spaceDomainPolicies', 'nodeAccessPolicies', 'authzGrants', ...Object.values(documents)];
+    'networkPolicies', 'spaceDomainPolicies', 'nodeAccessPolicies', 'authzGrants', 'acmeAttempts', ...Object.values(documents)];
 
 export const createTree = () => ({
     seq: 0,
@@ -123,6 +124,11 @@ const reducers = {
         if (op === DELETE) tree.nodeAccessPolicies.delete(id);
         else tree.nodeAccessPolicies.set(id, {nodeAccessPolicyId: id, seq: env.seq, value: entity});
         return 'nodeAccessPolicies';
+    },
+    [ACME_ISSUANCE_ATTEMPT](tree, op, id, entity, env) {
+        if (op === DELETE) tree.acmeAttempts.delete(id);
+        else tree.acmeAttempts.set(id, {attemptId: id, seq: env.seq, eventTime: env.time, value: entity});
+        return 'acmeAttempts';
     },
     [AUTHZ_GRANT](tree, op, id, entity, env, meta) {
         if (op === DELETE) tree.authzGrants.delete(id);

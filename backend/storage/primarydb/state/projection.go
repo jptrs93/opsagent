@@ -81,6 +81,14 @@ func seedProjection(ctx context.Context, q *pq.Queries, fold *projection.Fold, s
 		policy.ID = event.NetworkPolicyID
 		in.Policies = append(in.Policies, &policy)
 	}
+	attempts, err := q.ListAcmeIssuanceAttempts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, event := range attempts {
+		attempt := event.Value
+		in.Attempts = append(in.Attempts, &attempt)
+	}
 	fold.Seed(seq, in)
 	return nil
 }
