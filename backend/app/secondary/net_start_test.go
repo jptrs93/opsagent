@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -204,7 +205,7 @@ func TestANodeStartsItsNetworkFromTheStoredTree(t *testing.T) {
 	defer cancel()
 
 	empty := netmapstate.NewHolder()
-	applyStoredNet(ctx, store, nodeID, empty)
+	applyStoredProjection(ctx, store, nodeID, empty, acmenode.NewHolder())
 	if empty.Get() != nil {
 		t.Fatalf("a node that stored no tree started with a network: %+v", empty.Get())
 	}
@@ -236,7 +237,7 @@ func TestANodeStartsItsNetworkFromTheStoredTree(t *testing.T) {
 	store.Close()
 	store = state.Open(dbPath)
 	started := netmapstate.NewHolder()
-	applyStoredNet(ctx, store, nodeID, started)
+	applyStoredProjection(ctx, store, nodeID, started, acmenode.NewHolder())
 	if got := started.Get(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("a restarted node reads %+v from its stored tree, the session held %+v", got, want)
 	}

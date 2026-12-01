@@ -1,6 +1,7 @@
 // Package spacedomainpolicies stores the cluster's space domain policies and
 // keeps them consistent with the ingress routes deployments already hold: a
-// policy write that would leave a stored route unpermitted is refused.
+// policy write that would leave a route unpermitted is refused, for the
+// current version of a deployment and for a version an instance still runs.
 package spacedomainpolicies
 
 import (
@@ -205,12 +206,39 @@ func validateWrite(ctx context.Context, q *pq.Queries, current []apigen.SpaceDom
 	return requireRoutesAllowed(ctx, q, append(others, next))
 }
 
-// requireRoutesAllowed refuses a policy set under which a hostname some
-// deployment already publishes would no longer be allowed.
+// requireRoutesAllowed refuses a policy set under which a hostname would no
+// longer be allowed to a deployment that holds it: the current version of
+// every deployment, and the version every instance that is not final runs.
 func requireRoutesAllowed(ctx context.Context, q *pq.Queries, policies []apigen.SpaceDomainPolicy) error {
 	deployments, err := q.ListActiveDeployments(ctx)
 	if err != nil {
 		return err
+	}
+	type versionKey struct {
+		deploymentID uint64
+		version      uint32
+	}
+	seen := make(map[versionKey]struct{}, len(deployments))
+	for _, record := range deployments {
+		seen[versionKey{record.Deployment.ID, record.Meta.Version}] = struct{}{}
+	}
+	pinned := map[versionKey]struct{}{}
+	instances, err := q.ListNonFinalInstances(ctx)
+	if err != nil {
+		return err
+	}
+	for _, instance := range instances {
+		key := versionKey{instance.Value.Deployment.DeploymentID, instance.Value.Deployment.Version}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		pinned[key] = struct{}{}
+		record, err := q.GetDeploymentVersion(ctx, key.deploymentID, key.version)
+		if err != nil {
+			return err
+		}
+		deployments = append(deployments, record)
 	}
 	spaceNames := map[uint64]string{}
 	var stranded []string
@@ -233,7 +261,11 @@ func requireRoutesAllowed(ctx context.Context, q *pq.Queries, policies []apigen.
 				name = space.Name
 				spaceNames[dep.SpaceID] = name
 			}
-			stranded = append(stranded, fmt.Sprintf("%s of deployment %q in space %q", hostname, dep.Name, name))
+			held := fmt.Sprintf("%s of deployment %q in space %q", hostname, dep.Name, name)
+			if _, ok := pinned[versionKey{dep.ID, record.Meta.Version}]; ok {
+				held += fmt.Sprintf(" (version %d, which an instance still runs)", record.Meta.Version)
+			}
+			stranded = append(stranded, held)
 		}
 	}
 	if len(stranded) == 0 {

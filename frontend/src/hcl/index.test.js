@@ -132,6 +132,9 @@ test("parses function calls in object-value position", () => {
 
 test("parses zero-argument and nested calls", () => {
     assert.deepEqual(errors('cert = acme()'), []);
+    assert.deepEqual(errors('cert = acme("tls-alpn-01")'), []);
+    assert.deepEqual(errors('cert = acme("http-01")'), []);
+    assert.deepEqual(errors('a = { b = acme("tls-alpn-01") }'), []);
     assert.deepEqual(errors('m = mount(default_volume(), "/data")'), []);
     assert.deepEqual(errors('m = mount(host_path("/x"), "/y", { read_only = true })'), []);
 });

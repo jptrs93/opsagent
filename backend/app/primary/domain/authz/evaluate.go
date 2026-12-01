@@ -156,17 +156,19 @@ func templateSelectorMatches(sel apigen.AuthzTemplateSelector, bindings []apigen
 		templateEntityRefMatches(sel.EntityRefs, bindings, req.EntityType, req.EntityID)
 }
 
-// SystemSpaceAllows is the fence in front of every grant: space 0 holds
-// OpenDeploy's own values, which no caller may see, touch, or reference, and
-// its deployments are created by the primary alone. Cluster-scope checks for
-// nodes, users, settings, and access management also name space 0 and are
-// unaffected.
+// SystemSpaceAllows is the fence in front of every grant: space 0 holds no
+// plain value and no asset a caller may see, touch, or reference, and its
+// deployments are created by the primary alone. A secret of space 0 is left
+// to the grants: a cluster admin holds the secret permissions there, and the
+// secrets handlers refuse an internal secret by its name. Cluster-scope
+// checks for nodes, users, settings, and access management also name space 0
+// and are unaffected.
 func SystemSpaceAllows(req RequestedAccess) bool {
 	if req.SpaceID != 0 {
 		return true
 	}
 	switch req.EntityType {
-	case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET:
+	case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET:
 		return false
 	case apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT:
 		return req.Verb != apigen.AuthzVerb_AUTHZ_VERB_CREATE

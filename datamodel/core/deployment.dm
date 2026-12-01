@@ -114,6 +114,7 @@ type Deployment@1 root {
                     cert_source@7: ?(type AcmeCertSource@1 {
                         challenge@1: enum AcmeChallenge {
                             Http01@1
+                            TlsAlpn01@2
                         }
                     } | type SecretCertSource@2 {
                         secret@1: SecretRef

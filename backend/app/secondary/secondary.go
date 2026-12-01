@@ -12,10 +12,9 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/ainit"
-	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/netproxy"
 	"github.com/jptrs93/opsagent/backend/app/secondary/localinputs"
-	"github.com/jptrs93/opsagent/backend/lib/acmestate"
+	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/chunkarchive"
 	"github.com/jptrs93/opsagent/backend/lib/engine"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixdocker"
@@ -94,7 +93,11 @@ func run(ctx context.Context, cfg runtimeConfig) {
 	network.Default.SetWGPrivateKey(nodeKey.Private)
 	cfg.WGPublicKey = nodeKey.PublicBase64()
 	netMapHolder := netmapstate.NewHolder()
-	applyStoredNet(ctx, store, cfg.NodeID, netMapHolder)
+	acmeHolder := acmenode.NewHolder()
+	applyStoredProjection(ctx, store, cfg.NodeID, netMapHolder, acmeHolder)
+	if err := store.DeleteLocalKV(storage.LocalKVLegacyAcmeState); err != nil {
+		slog.WarnContext(ctx, "deleting the ACME state of an earlier release failed", "err", err)
+	}
 
 	assetProvider := NewPrimaryAssetProvider(primaryURL, primaryHTTPClient)
 	secretProvider := NewPrimarySecretProvider(primaryURL, primaryHTTPClient)
@@ -122,15 +125,27 @@ func run(ctx context.Context, cfg runtimeConfig) {
 	opendeployReleasePreparer := opendeployrelease.New(cfg.ReleasesDir, githubClient)
 	nixDockerPreparer := nixdocker.New(gitManager)
 
-	acmeHolder := acmestate.NewHolder()
-	if b, ok := store.FetchLocalKV(storage.LocalKVAcmeState); ok {
-		if persisted, err := apigen.DecodeAcmeState(b); err != nil {
-			slog.WarnContext(ctx, "decoding persisted ACME state failed", "err", err)
-		} else {
-			acmeHolder.Set(persisted)
-		}
+	acmeNode := &acmenode.Node{
+		NodeID:         cfg.NodeID,
+		Holder:         acmeHolder,
+		Primary:        newPrimaryAcme(primaryURL, primaryHTTPClient),
+		DirectoryURL:   acmenode.DirectoryURL(),
+		AccountKeyPath: filepath.Join(cfg.DataDir, acmenode.AccountKeyFileName),
 	}
-	go netproxy.RunNetStateWriter(ctx, store, instancePredicateForNode(cfg.NodeID), cfg.NodeIdentifier, cfg.NetproxyStatePath, runtimeInputs, acmeHolder, netMapHolder, runtimeInputs.EnsureSecretRefs)
+	go acmeNode.Run(ctx)
+	certsHeld := make(chan struct{}, 1)
+	go runCertSecretFetch(ctx, store, runtimeInputs, instancePredicateForNode(cfg.NodeID), acmeHolder, certsHeld)
+	go netproxy.NetStateWriter{
+		Store:          store,
+		Predicate:      instancePredicateForNode(cfg.NodeID),
+		NodeIdentifier: cfg.NodeIdentifier,
+		Path:           cfg.NetproxyStatePath,
+		Certs:          runtimeInputs,
+		Acme:           acmeHolder,
+		Nets:           netMapHolder,
+		CertsHeld:      certsHeld,
+		Served:         acmeNode.Served,
+	}.Run(ctx)
 	go netaudit.Run(ctx, network.Default, netaudit.DefaultInterval)
 	go nixDockerPreparer.RunMaintenance(ctx)
 	volumeSweeper := runner.NewVolumeSweeper(store, instancePredicateForNode(cfg.NodeID))
@@ -178,9 +193,11 @@ func run(ctx context.Context, cfg runtimeConfig) {
 	runPrimaryConnLoop(ctx, cfg, store, primaryHTTPClient, acmeHolder, netMapHolder, volumeSweeper, notifySynced)
 }
 
-// applyStoredNet programs the network of the projection the node last stored,
-// so a node that starts with the primary away routes as it did.
-func applyStoredNet(ctx context.Context, store *state.Service, nodeID uint64, netMaps *netmapstate.Holder) {
+// applyStoredProjection reads the projection the node last stored, so a node
+// that starts with the primary away routes as it did and serves the
+// certificates and challenge answers it served. No session delivered these
+// attempts, so the node runs no order for them.
+func applyStoredProjection(ctx context.Context, store *state.Service, nodeID uint64, netMaps *netmapstate.Holder, acme *acmenode.Holder) {
 	held, ok, err := store.StoredProjectionTree(nodeID)
 	if err != nil {
 		slog.WarnContext(ctx, "reading the stored projection failed; the network waits for the primary", "err", err)
@@ -188,6 +205,11 @@ func applyStoredNet(ctx context.Context, store *state.Service, nodeID uint64, ne
 	}
 	if !ok {
 		return
+	}
+	if attempts, err := projection.ReadAcme(held.Tree); err != nil {
+		slog.WarnContext(ctx, "reading the ACME attempts of the stored projection failed", "err", err)
+	} else {
+		acme.Set(attempts, false)
 	}
 	net, err := projection.ReadNet(held.Tree, nodeID, held.Scope, held.Seq)
 	if err != nil {

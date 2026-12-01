@@ -102,12 +102,35 @@ message NodeDeployments {
 
 // NodeProjection is what the primary sends one node. tree is the node's
 // pruned projection tree, from which the node takes its instances, its live
-// deployments and its network map. acme is sent beside it.
+// deployments, its network map and the ACME attempts of its hostnames.
 message NodeProjection {
-  int64 seq = 1 [(cp.js_type) = "number"];         // non-decreasing per session; an acme-only update repeats the last seq
-  reserved 2, 3, 5;
-  AcmeState acme = 4;                              // snapshot: always; update: when the node's acme subset changed
-  ProjectionFrame tree = 6;                        // snapshot: always; update: when a path the node takes changed
+  int64 seq = 1 [(cp.js_type) = "number"];         // non-decreasing per session
+  reserved 2, 3, 4, 5;
+  ProjectionFrame tree = 6;                        // always present
+}
+
+// The four reports of a node on an ACME issuance attempt. The first, the
+// third and the fourth come from the initiator of the attempt, the second
+// from an answering node.
+message ClusterAcmeChallengeRequest {
+  uint64 attempt_id = 1 [(cp.js_type) = "number"];
+  string token = 2 [(buf.validate.field).string.min_len = 1];
+  string key_authorization = 3 [(buf.validate.field).string.min_len = 1];
+}
+
+message ClusterAcmeReadyRequest {
+  uint64 attempt_id = 1 [(cp.js_type) = "number"];
+}
+
+message ClusterAcmeCertificateRequest {
+  uint64 attempt_id = 1 [(cp.js_type) = "number"];
+  bytes chain_pem = 2;  // the leaf first
+  bytes key_pem = 3;    // the key of the leaf
+}
+
+message ClusterAcmeFailureRequest {
+  uint64 attempt_id = 1 [(cp.js_type) = "number"];
+  string reason = 2;
 }
 
 message ClusterSecretsRequest {

@@ -12,6 +12,7 @@ const IP_FILTER_DENY = 2;
 const HTTP_BACKEND_H2C = 1;
 const HTTP_BACKEND_HTTP1 = 2;
 const ACME_CHALLENGE_HTTP01 = 1;
+const ACME_CHALLENGE_TLS_ALPN01 = 2;
 const UPGRADE_RECREATE = 1;
 const UPGRADE_ROLLOVER = 2;
 const PERMISSION_READ_WRITE = 1;
@@ -51,7 +52,7 @@ export const deploymentHclCompletionOptions = [
     {label: "deployment", type: "function", info: "Resolve a default volume by space and deployment name"},
     {label: "host_path", type: "function", info: "A host bind-mount path"},
     {label: "issued_tls", type: "function", info: "Platform-issued TLS cert/key files for this deployment; ca_only = true mounts only the workload CA certificate"},
-    {label: "acme", type: "function", info: "Obtain the route certificate via ACME HTTP-01"},
+    {label: "acme", type: "function", info: 'Obtain the route certificate via ACME: acme() answers HTTP-01, acme("tls-alpn-01") answers TLS-ALPN-01'},
     {label: "scheduled_node", type: "function", info: "listen node selector: the node the deployment is scheduled on (the default)"},
     {label: "any_node", type: "function", info: "listen node selector: every node that can reach the backend"},
     {label: "any_address", type: "function", info: "listen address selector: every host address"},
@@ -623,7 +624,7 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
             if (certSource.secret) {
                 lines.push(`cert = ${versionedReferenceForRef(refs, "secret", certSource.secret.secret, pinVersions)}`);
             } else if (certSource.acme) {
-                lines.push("cert = acme()");
+                lines.push(certSource.acme.challenge === ACME_CHALLENGE_TLS_ALPN01 ? 'cert = acme("tls-alpn-01")' : "cert = acme()");
             }
             routeBlocks.push({name: "https", lines, listen: route?.listen || []});
             continue;
@@ -1214,13 +1215,18 @@ function parseIngressBlock(text, diagnostics, block, networking, catalogs, space
             const certAttr = firstAttribute(route, "cert");
             if (certAttr) {
                 const value = certAttr.value;
-                if (value.kind === "call" && value.name === "acme" && value.args.length === 0) {
-                    httpsConfig.certSource = {value: {acme: {challenge: ACME_CHALLENGE_HTTP01}}};
+                if (value.kind === "call" && value.name === "acme") {
+                    const challenge = acmeChallenge(value.args);
+                    if (challenge) {
+                        httpsConfig.certSource = {value: {acme: {challenge}}};
+                    } else {
+                        diagnostics.push(diagnostic(text, value, 'HTTPS cert acme() takes one optional method: "http-01" or "tls-alpn-01".'));
+                    }
                 } else if (value.kind === "call" && value.name === "secret") {
                     const item = versionedReference(text, diagnostics, value, "secret", catalogs, spaceId);
                     if (item) httpsConfig.certSource = {value: {secret: {secret: typedRef("secret", item)}}};
                 } else {
-                    diagnostics.push(diagnostic(text, value, 'HTTPS cert must be acme() or secret("space", "folder/name"[, version]).'));
+                    diagnostics.push(diagnostic(text, value, 'HTTPS cert must be acme([method]) or secret("space", "folder/name"[, version]).'));
                 }
             }
             const listen = parseListenBlocks(text, diagnostics, route, catalogs, nodeId);
@@ -1233,6 +1239,14 @@ function parseIngressBlock(text, diagnostics, block, networking, catalogs, space
     if (portForwarding.length) networking.portForwarding = portForwarding;
     if (ingress.length) networking.ingress = ingress;
     return count;
+}
+
+function acmeChallenge(args) {
+    if (args.length === 0) return ACME_CHALLENGE_HTTP01;
+    if (args.length !== 1 || args[0].kind !== "string") return 0;
+    if (args[0].value === "http-01") return ACME_CHALLENGE_HTTP01;
+    if (args[0].value === "tls-alpn-01") return ACME_CHALLENGE_TLS_ALPN01;
+    return 0;
 }
 
 function ipPrefixList(text, diagnostics, entry, description) {

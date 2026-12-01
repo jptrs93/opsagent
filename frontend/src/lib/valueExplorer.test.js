@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
     buildRows,
     checkDrop,
+    isInternalSecret,
+    vaultSpaces,
     descendantDirIds,
     dirIdForWire,
     dirPathSegments,
@@ -277,4 +279,26 @@ test("a drag with no source or no destination never drops", () => {
     assert.equal(drop(null, {spaceId: 1, directoryId: 0}).ok, false);
     assert.equal(drop(dragItem(1), null).ok, false);
     assert.equal(dragSource({type: "space", space: {id: 1}}), null);
+});
+
+test("the vault lists the _system space last, and only for a viewer who was sent a secret in it", () => {
+    const spaces = [{id: 0, name: "_system"}, {id: 1, name: "global"}, {id: 2, name: "staging"}];
+    assert.deepEqual(vaultSpaces(spaces, [{kind: "secret", spaceId: 1, name: "a"}]).map((s) => s.id), [1, 2]);
+    assert.deepEqual(vaultSpaces(spaces, [{kind: "secret", spaceId: 0, name: "internal.cluster.ca.key"}]).map((s) => s.id), [1, 2, 0]);
+    assert.deepEqual(vaultSpaces([{id: 1, name: "global"}], [{kind: "secret", spaceId: 0, name: "bucket.key"}]), [{id: 1, name: "global"}, {id: 0, name: "_system"}]);
+    assert.deepEqual(vaultSpaces(undefined, undefined), []);
+});
+
+test("an internal secret is a _system secret under the internal prefix", () => {
+    assert.equal(isInternalSecret({kind: "secret", spaceId: 0, name: "internal.acme.cert.app.test"}), true);
+    assert.equal(isInternalSecret({kind: "secret", spaceId: 0, name: "bucket.key"}), false);
+    assert.equal(isInternalSecret({kind: "secret", spaceId: 1, name: "internal.mine"}), false);
+    assert.equal(isInternalSecret({kind: "plainValue", spaceId: 0, name: "internal.x"}), false);
+});
+
+test("nothing is dropped into or out of the _system space", () => {
+    const secret = (spaceId) => ({type: "item", kind: "secret", key: "secret:9", id: 9, name: "bucket.key", spaceId, parentId: 0});
+    assert.deepEqual(drop(secret(0), {spaceId: 1, directoryId: 0}), {ok: false, reason: "Nothing moves into or out of the _system space.", crossSpace: true});
+    assert.equal(drop(secret(1), {spaceId: 0, directoryId: 0}).ok, false);
+    assert.equal(drop(secret(0), {spaceId: 0, directoryId: 0}).ok, false);
 });

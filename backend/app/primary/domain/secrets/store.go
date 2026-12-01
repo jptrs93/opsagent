@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
@@ -103,6 +104,10 @@ func Get(q *pq.Queries, secretID uint64) (*pq.SecretEvent, bool) {
 
 func IDByName(q *pq.Queries, spaceID uint64, name string) (uint64, bool) {
 	return idByNameInSpace(q, nodes.NormalizedUserSpaceID(spaceID), name)
+}
+
+func IDByNameInSpace(q *pq.Queries, spaceID uint64, name string) (uint64, bool) {
+	return idByNameInSpace(q, spaceID, name)
 }
 
 func idByNameInSpace(q *pq.Queries, spaceID uint64, name string) (uint64, bool) {
@@ -229,7 +234,119 @@ func appendVersionWithDeploymentUpdates(store *state.Service, secretID uint64, a
 	return record, updatedDeployments, nil
 }
 
-func renameSecret(store *state.Service, secretID uint64, newName string) error {
+// InternalWrite is a write that rides in the commit of an internal secret.
+// Check runs under the write lock before anything is written. Apply runs
+// after the secret is written and receives its reference, which is zero when
+// a delete found no secret.
+type InternalWrite struct {
+	Check func(ctx context.Context, q *pq.Queries) error
+	Apply func(ctx context.Context, q *pq.Queries, u *state.WriteUpdate, ref apigen.ValueRef, now time.Time) error
+}
+
+func setInternal(store *state.Service, name string, seal SealFunc, w InternalWrite) (Record, error) {
+	if !values.ValidName(name) {
+		return Record{}, values.ErrNameInvalid
+	}
+	ctx := context.Background()
+	now := time.Now()
+	var record Record
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		if w.Check != nil {
+			if err := w.Check(ctx, q); err != nil {
+				return err
+			}
+		}
+		entity := apigen.Secret{Fs: apigen.SecretFs{Key: name}, SpaceID: systemSpaceID}
+		verb := apigen.AuthzVerb_AUTHZ_VERB_CREATE
+		version := uint32(1)
+		id, exists := idByNameInSpace(q, systemSpaceID, name)
+		if exists {
+			cur, err := currentSecret(ctx, q, id)
+			if err != nil {
+				return err
+			}
+			entity, verb, version = cur.entity(), apigen.AuthzVerb_AUTHZ_VERB_UPDATE, cur.Version.ValueVersion+1
+		} else {
+			var err error
+			if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SECRET); err != nil {
+				return err
+			}
+		}
+		sealed, err := seal(id)
+		if err != nil {
+			return err
+		}
+		record = Record{
+			SecretID: id, Key: name, Version: version, SpaceID: systemSpaceID,
+			SMKVersion: sealed.SMKVersion, Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce, CreatedAt: now.UnixMilli(),
+		}
+		if err := q.Apply(ctx, u, secretMutation(u.Seq, now.UnixMilli(), 0, verb, id, sealedEntity(entity, sealed))); err != nil {
+			return err
+		}
+		if w.Apply != nil {
+			return w.Apply(ctx, q, u, record.ref(), now)
+		}
+		return nil
+	})
+	return record, err
+}
+
+func deleteInternal(store *state.Service, name string, w InternalWrite) (uint64, error) {
+	ctx := context.Background()
+	now := time.Now()
+	var id uint64
+	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		if w.Check != nil {
+			if err := w.Check(ctx, q); err != nil {
+				return err
+			}
+		}
+		var ref apigen.ValueRef
+		var exists bool
+		if id, exists = idByNameInSpace(q, systemSpaceID, name); exists {
+			cur, err := currentSecret(ctx, q, id)
+			if err != nil {
+				return err
+			}
+			ref = apigen.ValueRef{ID: id, Version: cur.Version.ValueVersion}
+			if err := q.Apply(ctx, u, pq.DeleteMutation(values.WriteMeta(u.Seq, now.UnixMilli(), 0, apigen.AuthzVerb_AUTHZ_VERB_DELETE), apigen.CoreEntityType_CORE_ENTITY_SECRET, id)); err != nil {
+				return err
+			}
+		}
+		if w.Apply != nil {
+			return w.Apply(ctx, q, u, ref, now)
+		}
+		return nil
+	})
+	return id, err
+}
+
+// renameLegacyInternal moves the internal secrets of a store written before
+// the reserved prefix was internal. to that prefix. A rename keeps the secret
+// id, so no value is sealed again and the store may be locked.
+func renameLegacyInternal(store *state.Service) error {
+	for _, secret := range List(store.Queries()) {
+		if secret.SpaceID() != systemSpaceID {
+			continue
+		}
+		name := secret.Value.Fs.Key
+		switch {
+		case name == legacyAcmeAccountKey:
+			if err := renameSecret(store, secret.SecretID, LegacyAcmeAccount, false); err != nil {
+				return err
+			}
+		case strings.HasPrefix(name, legacyInternalPrefix):
+			if err := renameSecret(store, secret.SecretID, InternalPrefix+strings.TrimPrefix(name, legacyInternalPrefix), false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// renameSecret renames a secret. byUser refuses a new name that is reserved
+// in the secret's space.
+func renameSecret(store *state.Service, secretID uint64, newName string, byUser bool) error {
 	if !values.ValidName(newName) {
 		return values.ErrNameInvalid
 	}
@@ -241,6 +358,9 @@ func renameSecret(store *state.Service, secretID uint64, newName string) error {
 		}
 		if cur.Secret.Key == newName {
 			return nil
+		}
+		if byUser && IsInternal(cur.Secret.SpaceID, newName) {
+			return ErrReservedName
 		}
 		if taken, err := values.NameTaken(ctx, q, cur.Secret.SpaceID, cur.Secret.DirectoryID, newName, apigen.CoreEntityType_CORE_ENTITY_SECRET, cur.Secret.ID); err != nil {
 			return err
@@ -291,8 +411,8 @@ func moveSecret(store *state.Service, move values.ValueMove, directoryID uint64,
 			return nil, err
 		}
 		src := &values.ValueSource{SpaceID: cur.Secret.SpaceID, Version: cur.Version.ValueVersion, Key: cur.Secret.Key}
-		if isReservedInternalName(cur.Secret.Key) {
-			src.Refusals = append(src.Refusals, values.Refusal{Err: ErrReservedName})
+		if cur.Secret.SpaceID == systemSpaceID {
+			src.Refusals = append(src.Refusals, values.Refusal{Err: values.ErrSpaceMoveUnsupported})
 		}
 		if !unlocked {
 			src.Refusals = append(src.Refusals, values.Refusal{Err: ErrLocked})
@@ -326,10 +446,16 @@ func deleteSecret(store *state.Service, secretID uint64, inlockValidate func(*pq
 				return err
 			}
 		}
-		cur, err := currentSecret(ctx, q, secretID)
-		if err != nil {
-			return err
-		}
-		return q.Apply(ctx, u, pq.DeleteMutation(values.WriteMeta(u.Seq, time.Now().UnixMilli(), 0, apigen.AuthzVerb_AUTHZ_VERB_DELETE), apigen.CoreEntityType_CORE_ENTITY_SECRET, cur.Secret.ID))
+		return DeleteInCommit(ctx, q, u, time.Now(), secretID)
 	})
+}
+
+// DeleteInCommit deletes a secret inside a commit of the caller. The manager
+// that caches the secret is told with Forget once the commit has returned.
+func DeleteInCommit(ctx context.Context, q *pq.Queries, u *state.WriteUpdate, now time.Time, secretID uint64) error {
+	cur, err := currentSecret(ctx, q, secretID)
+	if err != nil {
+		return err
+	}
+	return q.Apply(ctx, u, pq.DeleteMutation(values.WriteMeta(u.Seq, now.UnixMilli(), 0, apigen.AuthzVerb_AUTHZ_VERB_DELETE), apigen.CoreEntityType_CORE_ENTITY_SECRET, cur.Secret.ID))
 }

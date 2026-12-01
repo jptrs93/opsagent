@@ -20,7 +20,7 @@ issued_tls(options: ?IssuedTlsOptions) -> MountSource
 mount(source: MountSource, path: string, options: ?MountOptions) -> Mount
 
 // Ingress
-acme() -> AcmeCertSource
+acme(challenge: ?string) -> AcmeCertSource
 scheduled_node() -> ListenNode
 any_node() -> ListenNode
 any_address() -> ListenAddress
@@ -220,7 +220,7 @@ ipv6() -> ListenAddress
     <tr><td class="mono">backend</td><td><code class="inl">"http1"</code> or <code class="inl">"h2c"</code></td><td><code class="inl">"http1"</code></td><td>The protocol spoken to the container.</td></tr>
     <tr><td class="mono">max_request_body_bytes</td><td>integer ≥ 1</td><td>unlimited</td><td>Requests with a larger body are rejected.</td></tr>
     <tr><td class="mono">flush_interval_ms</td><td>1 to 60000</td><td>the proxy's default</td><td>How often buffered response bytes are flushed to the client. Set it low for streaming responses.</td></tr>
-    <tr><td class="mono">cert</td><td><code class="inl">acme()</code> or <code class="inl">secret("space", "folder/name"[, version])</code></td><td><code class="inl">acme()</code></td><td>Where the certificate comes from. ACME issues and renews one through the HTTP-01 challenge. A secret must hold a PEM certificate and key valid for the hostname.</td></tr>
+    <tr><td class="mono">cert</td><td><code class="inl">acme()</code>, <code class="inl">acme("tls-alpn-01")</code>, or <code class="inl">secret("space", "folder/name"[, version])</code></td><td><code class="inl">acme()</code></td><td>Where the certificate comes from. With <code class="inl">acme()</code> a node that publishes the hostname orders a certificate from the ACME CA and renews it. The challenge is HTTP-01, answered on port 80, unless the route states <code class="inl">"tls-alpn-01"</code>, which is answered on port 443. Every route of a hostname must state the same challenge, in every deployment, and a save that breaks this is refused. A secret must hold a PEM certificate and key valid for the hostname.</td></tr>
     <tr><td class="mono">listen</td><td>block, repeatable</td><td>the scheduled node, every address</td><td>Where the route is published. See listen below.</td></tr>
   </tbody>
 </table>

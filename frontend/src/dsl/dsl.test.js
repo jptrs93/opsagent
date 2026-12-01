@@ -339,6 +339,35 @@ test("union alternatives are chosen by value type, and wrapped records print bac
     assert.deepEqual(evaluateDeployment(printed, catalog).instance, result.instance);
 });
 
+test("acme() carries the challenge method as an optional argument", () => {
+    const text = cert => `deployment {\n  name = "x"\n  space_id = space("prod")\n  spec { workload { source = "ghcr.io/acme/edge:2" } networking { ingress { hostname = "h.example.com" config { https_config { container_port = 8443 cert_source = ${cert} } } } } }\n  scheduling { placement { nodes = [node("primary")] } }\n}`;
+    const certSource = instance => instance.spec.networking.ingress[0].config.https_config.cert_source;
+    for (const [cert, challenge, rendered] of [
+        ["acme()", "Http01", "acme()"],
+        ['acme("http-01")', "Http01", "acme()"],
+        ['acme("tls-alpn-01")', "TlsAlpn01", 'acme("tls-alpn-01")'],
+    ]) {
+        const result = evaluateDeployment(text(cert), catalog);
+        assert.deepEqual(messages(result), [], cert);
+        assert.deepEqual(certSource(result.instance), {acme_cert_source: {challenge}}, cert);
+        const printed = printDeployment(result.instance, catalog);
+        assert.ok(printed.includes(`cert_source    = ${rendered}\n`), printed);
+        assert.deepEqual(evaluateDeployment(printed, catalog).instance, result.instance, cert);
+    }
+    for (const [cert, pattern, highlight] of [
+        ['acme("dns-01")', /"dns-01" is not an ACME method; expected "http-01" or "tls-alpn-01"/, '"dns-01"'],
+        ['acme("TLS-ALPN-01")', /"TLS-ALPN-01" is not an ACME method/, '"TLS-ALPN-01"'],
+        ['acme("tls-alpn-01", "http-01")', /acme\(\[method\]\) takes 0 to 1 argument\./],
+        ["acme(2)", /Expected a quoted string/, "2"],
+    ]) {
+        const source = text(cert);
+        const result = evaluateDeployment(source, catalog);
+        assert.equal(result.instance, null, cert);
+        assert.match(messages(result)[0], pattern, cert);
+        if (highlight) assert.equal(errorAt(source, result)[0], highlight, cert);
+    }
+});
+
 test("structural errors name the field, the type, and the accepted forms", () => {
     const check = (body, pattern, highlight) => {
         const text = `deployment {\n  name = "x"\n  space_id = space("prod")\n${body}\n  scheduling { placement { nodes = [node("primary")] } }\n}`;

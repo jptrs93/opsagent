@@ -117,6 +117,7 @@ enum CoreEntityType { // numbers equal the CoreEntity field numbers
   CORE_ENTITY_LOG_CHUNK = 24;                // never in the browser class
   CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK = 25; // never in the browser class
   CORE_ENTITY_NODE_METRICS_CHUNK = 26;       // never in the browser class
+  CORE_ENTITY_ACME_ISSUANCE_ATTEMPT = 27;
 }
 
 message CoreEntity {
@@ -147,6 +148,7 @@ message CoreEntity {
     LogChunk log_chunk = 24;
     DeploymentMetricsChunk deployment_metrics_chunk = 25;
     NodeMetricsChunk node_metrics_chunk = 26;
+    AcmeIssuanceAttempt acme_issuance_attempt = 27;
   }
 }
 

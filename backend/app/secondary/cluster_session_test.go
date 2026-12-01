@@ -6,8 +6,7 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/acmestate"
-	"github.com/jptrs93/opsagent/backend/storage"
+	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 )
 
@@ -75,36 +74,34 @@ func TestApplySnapshotPrunesInstancesMissingFromSnapshot(t *testing.T) {
 	}
 }
 
-func TestApplyProjectionStoresRowsAndAcmeState(t *testing.T) {
+func TestApplyProjectionStoresRowsAndHoldsAttempts(t *testing.T) {
 	const nodeID uint64 = 1
 	store := state.Open(filepath.Join(t.TempDir(), "secondary.db"))
 	defer store.Close()
-	holder := acmestate.NewHolder()
+	holder := acmenode.NewHolder()
 
-	frame := projectionFrame{instances: []apigen.NodeInstance{testAssignment(41, 8, nodeID), testAssignment(42, 9, nodeID)}, snapshot: true, acme: &apigen.AcmeState{Seq: 1}}
+	attempts := []apigen.AcmeIssuanceAttempt{{ID: 5, Hostname: "app.example.test", State: apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED}}
+	frame := projectionFrame{instances: []apigen.NodeInstance{testAssignment(41, 8, nodeID), testAssignment(42, 9, nodeID)}, snapshot: true, acmeChanged: true, acme: attempts}
 	if pruned := applyProjection(store, frame, holder); len(pruned) != 0 {
 		t.Fatalf("the first snapshot finalized %v", pruned)
 	}
 	if got := instanceIDs(store.FetchScheduledSnapshot(nil)); len(got) != 2 {
 		t.Fatalf("instances after the frame = %v, want 41 and 42", got)
 	}
-	encoded, ok := store.FetchLocalKV(storage.LocalKVAcmeState)
-	if !ok {
-		t.Fatal("ACME state missing after the frame")
-	}
-	if stored, err := apigen.DecodeAcmeState(encoded); err != nil || stored.Seq != 1 {
-		t.Fatalf("stored ACME state = %+v err=%v", stored, err)
-	}
-	if held := holder.Get(); held == nil || held.Seq != 1 {
-		t.Fatalf("held ACME state = %+v", held)
+	if held := holder.Get(); !held.Live || len(held.Attempts) != 1 || held.Attempts[0].ID != 5 {
+		t.Fatalf("held attempts = %+v, want the attempt of the frame as delivered by a session", held)
 	}
 
 	frame = projectionFrame{instances: []apigen.NodeInstance{testAssignment(41, 8, nodeID)}, snapshot: true}
 	if pruned := applyProjection(store, frame, holder); len(pruned) != 1 || pruned[0] != 42 {
 		t.Fatalf("a snapshot without instance 42 finalized %v", pruned)
 	}
-	if _, ok := store.FetchLocalKV(storage.LocalKVAcmeState); !ok {
-		t.Fatal("a frame with no ACME state removed the stored one")
+	if held := holder.Get(); len(held.Attempts) != 1 {
+		t.Fatalf("a frame that changed no attempt replaced the held ones: %+v", held)
+	}
+	holder.EndSession()
+	if held := holder.Get(); held.Live || len(held.Attempts) != 1 {
+		t.Fatalf("held attempts after the session ended = %+v, want the same attempts and no session", held)
 	}
 }
 

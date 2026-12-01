@@ -954,6 +954,25 @@ export async function expectDeploymentHttpsIngressRows(page, {name, machine = 'w
   await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
 }
 
+// Opens the deployment's networking pane and waits until the certificate
+// status line of each hostname contains the given text.
+export async function expectDeploymentAcmeStatus(page, {name, machine = 'worker-2', hostnames = [], text, timeout = LONG_UI_TIMEOUT} = {}) {
+  await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
+  const row = deploymentRow(page, {name, machine});
+  await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await row.getByRole('button', {name: 'Update'}).click();
+  const dialog = editorPanel(page, 'update-deployment-dialog');
+  await expect(dialog).toBeVisible();
+  await selectEditorMode(dialog, 'ui');
+  const pane = await openDeploymentNetworkingPane(dialog);
+  for (const hostname of hostnames) {
+    await expect(pane.getByTestId('deployment-acme-status-row').filter({hasText: hostname})).toContainText(text, {timeout});
+  }
+  await pane.getByTitle('Close').click();
+  await dialog.getByRole('button', {name: 'Cancel'}).click();
+  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
+}
+
 export async function createNixDockerCrasherDeployment(page, {
   name = 'nixdockercrasher',
   machine = 'worker-1',

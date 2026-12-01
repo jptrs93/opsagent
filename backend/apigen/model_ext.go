@@ -15,7 +15,7 @@ import (
 // no instances. Bumped to 17 when the live leaf of a node's branch became a
 // list of deployment and volume pairs: a node on 16 reads it as an empty list
 // and removes every volume.
-const ClusterProtocolVersion uint32 = 17
+const ClusterProtocolVersion uint32 = 18
 
 // WantsRunning reports whether a node should be running this placement. The
 // three RUN_* states are deliberately indistinguishable here: they differ only
@@ -470,3 +470,30 @@ func FillClusterSettingDefaults(s *ClusterSettings) {
 }
 
 const DefaultArchiveS3Path = "opendeploy/archive"
+
+func (s AcmeIssuanceState) Open() bool {
+	switch s {
+	case AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED, AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_POSTED, AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_READY:
+		return true
+	}
+	return false
+}
+
+func (s AcmeIssuanceState) ServesAnswer() bool {
+	return s == AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_POSTED || s == AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_READY
+}
+
+// SettingSecretRef is a secret a cluster setting names.
+type SettingSecretRef struct {
+	Field string
+	Ref   Maybe[SecretRef]
+}
+
+func (s *ClusterSettings) SecretRefs() []SettingSecretRef {
+	return []SettingSecretRef{
+		{"HTTPS web TLS certificate", s.HttpsWeb.TlsCertPem},
+		{"GitHub token", s.Repo.GithubToken},
+		{"backup S3 secret access key", s.Backup.S3SecretAccessKey},
+		{"large-assets S3 secret access key", s.LargeAssets.S3SecretAccessKey},
+	}
+}

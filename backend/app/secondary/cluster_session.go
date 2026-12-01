@@ -13,7 +13,7 @@ import (
 
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/acmestate"
+	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixstore"
 	"github.com/jptrs93/opsagent/backend/lib/enrollment"
 	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
@@ -42,7 +42,7 @@ func (o *outbox) Send(msg *apigen.MsgToPrimary) bool {
 // notifySynced (optional) is signalled once the first snapshot from the
 // primary has been applied to the store; the boot sync gate releases the
 // deployment operator on it.
-func runPrimaryConnLoop(ctx context.Context, cfg runtimeConfig, store *state.Service, primaryHTTPClient *http.Client, acme *acmestate.Holder, netMaps *netmapstate.Holder, volumes liveDeploymentSink, notifySynced func()) {
+func runPrimaryConnLoop(ctx context.Context, cfg runtimeConfig, store *state.Service, primaryHTTPClient *http.Client, acme *acmenode.Holder, netMaps *netmapstate.Holder, volumes liveDeploymentSink, notifySynced func()) {
 	ctx = logu.AddTag(ctx, "ClusterSession")
 	capi := apigen.NewOpsagentClusterV1Capi(
 		"https://"+cfg.PrimaryClusterAddr,
@@ -60,6 +60,9 @@ func runPrimaryConnLoop(ctx context.Context, cfg runtimeConfig, store *state.Ser
 		}
 		if err == nil {
 			err = runSession(ctx, capi, store, cfg.NodeID, underlayAddress, cfg.WGPublicKey, acme, netMaps, volumes, notifySynced, cfg.NodeIdentifier)
+			if acme != nil {
+				acme.EndSession()
+			}
 		}
 		if ctx.Err() != nil {
 			return
@@ -129,7 +132,7 @@ func instancePredicateForNode(nodeID uint64) storage.InstancePredicate {
 	}
 }
 
-func runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Capi, store *state.Service, nodeID uint64, underlayAddress, wgPublicKey string, acme *acmestate.Holder, netMaps *netmapstate.Holder, volumes liveDeploymentSink, notifySynced func(), identifiers ...string) error {
+func runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Capi, store *state.Service, nodeID uint64, underlayAddress, wgPublicKey string, acme *acmenode.Holder, netMaps *netmapstate.Holder, volumes liveDeploymentSink, notifySynced func(), identifiers ...string) error {
 	underlay, err := apigen.ParseAddr(underlayAddress)
 	if err != nil {
 		return fmt.Errorf("parsing underlay address %q: %w", underlayAddress, err)
@@ -214,7 +217,7 @@ type primarySessionState struct {
 	treeErr  error
 }
 
-func dispatchFromPrimary(ctx context.Context, out *outbox, store *state.Service, tracker *logStreamTracker, sess *primarySessionState, msg *apigen.MsgToSecondary, nodeID uint64, acme *acmestate.Holder, netMaps *netmapstate.Holder, volumes liveDeploymentSink, notifySynced func()) {
+func dispatchFromPrimary(ctx context.Context, out *outbox, store *state.Service, tracker *logStreamTracker, sess *primarySessionState, msg *apigen.MsgToSecondary, nodeID uint64, acme *acmenode.Holder, netMaps *netmapstate.Holder, volumes liveDeploymentSink, notifySynced func()) {
 	msgType := "heartbeat"
 	switch {
 	case msg.NodeSnapshot.Present:
@@ -386,20 +389,17 @@ type projectionFrame struct {
 	instances   []apigen.NodeInstance
 	snapshot    bool
 	netChanged  bool
-	acme        *apigen.AcmeState
+	acmeChanged bool
+	acme        []apigen.AcmeIssuanceAttempt
 	deployments *apigen.NodeDeployments
 	tree        *projection.Stored
 }
 
-// A projection with no tree carries only ACME state.
 func sessionFrame(ctx context.Context, sess *primarySessionState, nodeID uint64, p *apigen.NodeProjection, snapshot bool) (projectionFrame, bool) {
 	if !p.Tree.Present {
-		if snapshot || !p.Acme.Present {
-			sess.treeErr = fmt.Errorf("node projection from the primary at seq %d has no tree", p.Seq)
-			slog.ErrorContext(ctx, "node projection has no tree; ending the session to resync", "err", sess.treeErr)
-			return projectionFrame{}, false
-		}
-		return projectionFrame{seq: p.Seq, acme: &p.Acme.Value}, true
+		sess.treeErr = fmt.Errorf("node projection from the primary at seq %d has no tree", p.Seq)
+		slog.ErrorContext(ctx, "node projection has no tree; ending the session to resync", "err", sess.treeErr)
+		return projectionFrame{}, false
 	}
 	if sess.follower == nil {
 		sess.follower = projection.NewFollower(nodeID)
@@ -422,16 +422,12 @@ func followFrame(follower *projection.Follower, p *apigen.NodeProjection) (proje
 	if err != nil {
 		return projectionFrame{}, err
 	}
-	frame := projectionFrame{seq: derived.Seq, instances: derived.Instances, snapshot: derived.Snapshot, netChanged: derived.NetChanged, deployments: derived.Live, tree: stored}
-	if p.Acme.Present {
-		frame.acme = &p.Acme.Value
-	}
-	return frame, nil
+	return projectionFrame{seq: derived.Seq, instances: derived.Instances, snapshot: derived.Snapshot, netChanged: derived.NetChanged, acmeChanged: derived.AcmeChanged, acme: derived.Acme, deployments: derived.Live, tree: stored}, nil
 }
 
-// applyProjection writes a frame's rows, tree and ACME subset in one
-// transaction.
-func applyProjection(store *state.Service, frame projectionFrame, acme *acmestate.Holder) []uint64 {
+// applyProjection writes a frame's rows and tree in one transaction. The
+// attempts of the frame are given to the holder once they are stored.
+func applyProjection(store *state.Service, frame projectionFrame, acme *acmenode.Holder) []uint64 {
 	rows := make([]apigen.InstanceState, len(frame.instances))
 	for i := range frame.instances {
 		rows[i] = apigen.InstanceState{Instance: frame.instances[i].Instance, Config: frame.instances[i].Config}
@@ -443,13 +439,9 @@ func applyProjection(store *state.Service, frame projectionFrame, acme *acmestat
 			present[rows[i].Instance.ID] = struct{}{}
 		}
 	}
-	kvs := make(map[string][]byte)
-	if frame.acme != nil {
-		kvs[storage.LocalKVAcmeState] = frame.acme.Encode()
-	}
-	pruned := store.MustApplyAssignments(rows, present, kvs, frame.tree)
-	if frame.acme != nil && acme != nil {
-		acme.Set(frame.acme)
+	pruned := store.MustApplyAssignments(rows, present, nil, frame.tree)
+	if frame.acmeChanged && acme != nil {
+		acme.Set(frame.acme, true)
 	}
 	return pruned
 }
@@ -480,7 +472,7 @@ func applyNet(ctx context.Context, follower *projection.Follower, seq int64, net
 	return status
 }
 
-func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service, frame projectionFrame, sess *primarySessionState, netMaps *netmapstate.Holder, acme *acmestate.Holder, volumes liveDeploymentSink, notifySynced func()) {
+func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service, frame projectionFrame, sess *primarySessionState, netMaps *netmapstate.Holder, acme *acmenode.Holder, volumes liveDeploymentSink, notifySynced func()) {
 	if frame.snapshot {
 		slog.InfoContext(ctx, fmt.Sprintf("applying node snapshot from primary seq=%d instances=%d", frame.seq, len(frame.instances)))
 	} else {

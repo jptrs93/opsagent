@@ -2,6 +2,7 @@ package webuihandler
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/spacedomainpolicies"
 	"github.com/jptrs93/opsagent/backend/lib/domainpolicy"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func newDomainPolicyHandler(t *testing.T) (*Handler, *apigen.Space, *nodes.Node) {
@@ -191,6 +193,32 @@ func TestDomainPolicyWritesKeepStoredRoutesAllowed(t *testing.T) {
 	}
 	if _, err := h.deploymentsCreate(admin, publishRequest(nodes.DefaultSpaceID, node.ID, "other", "other.example.com")); !errors.Is(err, deployments.IngressDomainNotAllowedErr) {
 		t.Fatalf("a name outside the remaining allow: err = %v, want IngressDomainNotAllowedErr", err)
+	}
+}
+
+func TestDomainPolicyWriteReadsTheVersionAnInstanceStillRuns(t *testing.T) {
+	h, staging, node := newDomainPolicyHandler(t)
+	admin := enforceCtx(1, false)
+	record, err := h.deploymentsCreate(admin, publishRequest(nodes.DefaultSpaceID, node.ID, "db", "db.example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := statetest.CreateInstance(h.Store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	withoutRoute := remoteDeploymentSpec("nginx", apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL})
+	statetest.UpdateDeploymentSpec(h.Store, apigen.Context{}, record.Deployment.ID, &withoutRoute)
+
+	lock := &apigen.SpaceDomainPolicyCreateRequest{Name: "lock", Rule: domainRule(true, allSpacesBut(staging.ID), exactDomains("db.example.com"))}
+	_, err = h.PostV1SpaceDomainPoliciesCreate(admin, lock)
+	if !errors.Is(err, spacedomainpolicies.RoutesInUseErr) {
+		t.Fatalf("a deny over a hostname an instance still serves: err = %v, want RoutesInUseErr", err)
+	}
+	if msg := displayOf(err); !strings.Contains(msg, "db.example.com") || !strings.Contains(msg, fmt.Sprintf("version %d", record.Meta.Version)) {
+		t.Fatalf("refusal %q does not name the hostname and the version the instance runs", msg)
+	}
+
+	statetest.SetInstanceState(h.Store, old.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+	if _, err := h.PostV1SpaceDomainPoliciesCreate(admin, lock); err != nil {
+		t.Fatalf("the deny once no instance runs the version: %v", err)
 	}
 }
 

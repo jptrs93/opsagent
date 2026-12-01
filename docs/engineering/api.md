@@ -43,7 +43,7 @@ conversion](#data-model-conversion)). `MsgToSecondary.cluster_protocol_version`
 (tag 9) and `MsgToPrimary.cluster_hello` (tag 6) keep their tags, so a
 secondary on the wrong release reads a protocol mismatch rather than a
 decode failure, and `EnrollmentHello.cluster_protocol_version` is checked
-against `apigen.ClusterProtocolVersion` (17) with `enrollment_protocol_mismatch`
+against `apigen.ClusterProtocolVersion` (18) with `enrollment_protocol_mismatch`
 (400) on a mismatch. The four node-local formats that outlive an agent
 upgrade (`NetState`, `CertBundle`, `MetricsSample`, `RawLogLine`) keep every
 tag.
@@ -384,11 +384,21 @@ inside the transaction; pruning, map assembly and network delivery remain outsid
 
 #### Snapshot and observed state
 
-Space 0 values never reach a client: `authz.SystemSpaceAllows` refuses every
-secret, plain value, and asset request in space 0, so the list filters and the
-stream's `entityVisible` drop those rows for every user, and a deployment can
-neither be created in space 0 nor reference a space 0 value. That is where
-OpenDeploy keeps its own key material, as ordinary secret rows.
+Space 0 plain values and assets never reach a client:
+`authz.SystemSpaceAllows` refuses every plain value and asset request in
+space 0, so the list filters and the stream's `entityVisible` drop those rows
+for every user, and a deployment can neither be created in space 0 nor
+reference a space 0 value. A secret of space 0 is sent to a user with
+`secret:view` at the cluster level, without its value. That is where
+OpenDeploy keeps its own key material, under the name prefix `internal.`,
+beside the cluster admin's own secrets (see [secrets.md](secrets.md#space-0)).
+
+An `AcmeIssuanceAttempt` (type 27) is under no space. A user sees an attempt
+when the user sees a deployment whose current version has an ACME route for
+its hostname (`streamVisibility.attemptVisible`). The hostnames are read from
+the deployments once for a connection and again after a deployment write. A
+user who gains a route for a hostname sees its attempt at the attempt's next
+write or at the next snapshot.
 
 Pins are typed pairs of the stable entity id and `value_version`
 (`SecretRef`, `PlainValueRef`, `AssetRef`); reveal and content download address
@@ -656,7 +666,7 @@ deployment version while any live instance pins it and removes the instance's
 leaf from the node's branch of the projection tree. The node derives a
 `FINALIZED` row from the leaf it held, so the worker hears that the instance ended and drops
 its ingress routes. A session receives one `NodeProjection` at its head, complete, and one
-per commit that changed a path of the tree its node takes or its ACME subset,
+per commit that changed a path of the tree its node takes,
 carrying only what changed; a status write advances the publisher's applied sequence and
 the instance watermarks and sends nothing. `pq.InstanceEvent` is the backend's row view (envelope plus
 `Instance`); the message of that name is gone.
@@ -926,7 +936,7 @@ All three need the matching verb on the `access` kind. Update takes the policy's
 
 `/v1/nodes/evict` (`node:delete`) removes a secondary from the cluster in one commit: the node moves straight from any member status to `EVICTED`, every non-final instance on it is finalized with a status tombstone, its per-node system deployments (`opendeploy`, `opendeploy-net`) are deleted, and its observed status is tombstoned. The request carries the node version the operator reviewed (`node_version_changed` on mismatch). User deployments pinned to the node are not moved or deleted; without `force` their presence rejects the eviction with `node_has_deployments` (`409 Conflict`), with `force` they stop and stay pinned until the operator retargets them. The primary cannot be drained or evicted (`node_is_primary`). The scheduler never places on an evicted node, the netmap omits it, and every cluster endpoint authorizes only member statuses, so an evicted node's still-valid client certificate buys it nothing. Eviction is irreversible: the identifier is refused at enrollment forever (`enrollment_identifier_evicted`, `409 Conflict`), and the only way back is a reinstall, which generates a new key and therefore a new identifier.
 
-`/v1/nodes/exposure` (`node:delete`) reports what an evicted or member node has ever been given, computed from its instance history: the deployments that ran on it, the secret and plain value versions their env referenced, the deployments whose issued TLS material it held, the ACME hostnames whose certificates it served, and whether it was handed the GitHub token. It is the rotation checklist for a machine that is no longer trusted.
+`/v1/nodes/exposure` (`node:delete`) reports what an evicted or member node has ever been given, computed from its instance history: the deployments that ran on it, the secret and plain value versions their env referenced, the deployments whose issued TLS material it held, the hostnames it published that have an issued ACME certificate (read from the issued attempts), and whether it was handed the GitHub token. It is the rotation checklist for a machine that is no longer trusted.
 
 The `Node` payload splits lifecycle (`status`, `enrollment_requested_at`),
 operator fields (`operator`), and reported facts (`reported`: `identifier`,
@@ -1113,6 +1123,8 @@ Plain values and encrypted secrets are immutable versioned rows. Setting an exis
 
 `POST /v1/secrets/reveal` is the only user-facing API that returns decrypted secret plaintext. It takes `SecretRevealRequest{secret_id, version}`, the same pair a reference pins, for exact-version reveal; list/state APIs return metadata only.
 
+`SecretCreateRequest` and `SecretGenerateRequest` carry `system_space`. When it is set the secret is created in the root of space 0 and `space_id` and the directory are not read. It needs `secret:create` at the cluster level, and a name under `internal.` or `opendeploy.` is refused with `secret_reserved_name`. Every other secret endpoint refuses an internal secret with the same code, after the access check in space 0 (see [secrets.md](secrets.md#space-0)).
+
 `POST /v1/secrets/generate` writes a secret value the caller never sees. It supplies a key and a generator specification, never a value, and receives only metadata, so a caller holding `secret : create` and nothing more — an agent session, under the builtin templates — can wire a fresh credential into a deployment without the plaintext reaching anywhere it can observe. It is create-only: an existing key is rejected, so it can never bury a value the caller cannot read back.
 
 ### Plain values
@@ -1169,11 +1181,29 @@ The per-space asset folder tree; see [Assets](assets.md).
 | POST | `/v1/cluster/chunks/sync` | `ClusterChunksSyncRequest` | `ClusterChunksSyncResponse` | NO_AUTH |
 | POST | `/v1/cluster/chunks/upload-work` | `ClusterChunksUploadWorkRequest` | `ClusterChunksUploadWorkResponse` | NO_AUTH |
 | POST | `/v1/cluster/chunks/uploaded` | `ClusterChunksUploadedRequest` | `ClusterChunksUploadedResponse` | NO_AUTH |
+| POST | `/v1/cluster/acme/challenge` | `ClusterAcmeChallengeRequest` | — | NO_AUTH |
+| POST | `/v1/cluster/acme/ready` | `ClusterAcmeReadyRequest` | — | NO_AUTH |
+| POST | `/v1/cluster/acme/certificate` | `ClusterAcmeCertificateRequest` | — | NO_AUTH |
+| POST | `/v1/cluster/acme/failure` | `ClusterAcmeFailureRequest` | — | NO_AUTH |
 | POST | `/v1/cluster/connect` | stream `MsgToPrimary` | stream `MsgToSecondary` | NO_AUTH |
+
+The four ACME calls are a node's reports on an `AcmeIssuanceAttempt` (see [ACME certificates](networking.md#acme-certificates)). The primary takes the node from the certificate of the connection. The initiator of the attempt posts the challenge, the certificate and a failure; an answering node posts ready.
+
+| Code | Status | Meaning |
+|---|---|---|
+| `acme_attempt_not_found` | 404 | No attempt has the id |
+| `cluster_request_not_authorized` | 403 | The node is not the initiator, or not an answering node, of the attempt |
+| `acme_attempt_closed` | 409 | The attempt is `Issued` or `Failed` |
+| `acme_attempt_wrong_state` | 409 | The attempt is open and its state does not take the report |
+| `acme_challenge_invalid` | 400 | The challenge has no token or no key authorisation |
+| `acme_certificate_invalid` | 400 | The chain is not for the hostname of the attempt, or does not match the key |
+| `secrets_locked` | 503 | The secrets store is locked, so the certificate cannot be sealed |
+
+A challenge report that repeats the posted answer and a ready report that repeats an earlier one are accepted and write nothing.
 
 The three chunk calls are unary. A node lists its sealed log and metrics files, asks which to send to the archive bucket, and reports what it sent; the primary identifies the node from its certificate and touches only that node's records ([chunk-archive.md](chunk-archive.md)). They did not change `apigen.ClusterProtocolVersion`: a primary that predates them answers 404 and the node tries again an hour later.
 
-Cluster secrets and plain values requests carry `SecretRef` and `PlainValueRef` lists. The primary authorizes those pairs against the deployment refs allowed for the requesting worker, decrypts/fetches only those values, and the worker keeps the plaintext values in memory and in its encrypted `local_runtime_inputs` cache.
+Cluster secrets and plain values requests carry `SecretRef` and `PlainValueRef` lists. The primary authorizes a secret pair against the dependents of the requesting node's projection (`secrets.NodeRefs`: the secrets of the deployments assigned to the node and the certificate of the last issued attempt of each hostname it publishes) and a plain value pair against the deployment refs allowed for the worker. It decrypts/fetches only those values, and the worker keeps the plaintext values in memory and in its encrypted `local_runtime_inputs` cache.
 
 `/v1/cluster/connect` is the long-lived bidirectional worker session. HTTP/2
 request and response bodies contain unsigned-varint-length-prefixed protobuf
@@ -1191,8 +1221,8 @@ meaning (`ApiErr.internal_err` never crosses the wire), so the worker treats an
 `evicted` frame or a 410 on connect, and nothing else, as eviction: it writes an
 `evicted` marker in its data directory, finalizes every cached instance so the operator tears the workloads down, force-removes any container
 still running after a grace period, then deletes its cached database, machine
-key, cluster TLS material, issued TLS material, WireGuard key and rendered net
-state, and exits. Volumes and logs stay on disk. With the marker present the
+key, cluster TLS material, issued TLS material, WireGuard key, ACME account
+key, rendered net state and ingress certificate bundle, and exits. Volumes and logs stay on disk. With the marker present the
 secondary refuses to start until it is reinstalled. Any other failure, including
 a plain 403, keeps the normal reconnect loop and never wipes anything.
 
@@ -1210,7 +1240,12 @@ and `deployments` sections of `NodeProjection`: a node takes all three from
 the pruned tree in `tree`. Version 17 changed the `live` leaf of that tree
 from a list of deployment ids to a list of `LiveDeployment` pairs, a
 deployment id and the id of the volume it holds (see
-[Volume removal](engine.md#volume-removal)).
+[Volume removal](engine.md#volume-removal)). Version 18 removed
+`NodeProjection.acme` (`AcmeState`, with its tag reserved): the ACME attempts
+of a node are in the `acme` branch of the pruned tree, and `tree` is the only
+field beside `seq`. A projection with no tree ends the session. Version 18
+also added the four `/v1/cluster/acme/` calls and the method of an
+`AcmeHttpChallenge` in `NetState`.
 
 ### Enrollment bootstrap (enrollment listener)
 | Method | Path | Request | Response | Policy |

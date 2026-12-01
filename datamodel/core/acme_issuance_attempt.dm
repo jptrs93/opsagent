@@ -1,13 +1,9 @@
-// Proposed. Not built. From the discussion of 2026-11-30. The plan is
+// From the discussion of 2026-11-30 and 2026-12-01. The plan is
 // docs/future-work/acme-issuance-attempts.md.
 //
-// One attempt to obtain a certificate for one hostname from an ACME CA. It
-// replaces the ACME state the primary holds in memory today: the pending
-// challenges and the hostname to certificate bindings. The primary opens no
-// order and holds no ACME account.
+// One attempt to obtain a certificate for one hostname from an ACME CA. The
+// primary opens no order and holds no ACME account.
 //
-// - The root has no tag while it is a proposal. It takes the next free root
-//   tag of core when it is built.
 // - The primary creates an attempt when a hostname needs a certificate or a
 //   renewal. It names the initiator, the answering nodes and the method, and
 //   none of them changes afterwards. A retry or a change of initiator is a
@@ -92,9 +88,8 @@
 // - A Domain entity with an id. hostname would become a reference to it, and
 //   attempt and retry_after would move there. It would also be the place for
 //   the spaces of a hostname and for a key of its own.
-// - TlsAlpn01 is not a case of the method enum of a route yet.
 
-type AcmeIssuanceAttempt root {
+type AcmeIssuanceAttempt@27 root {
     id@1: u64 [key]
     hostname@2: string [max_length = 253, min_length = 1, mutable = false]
     attempt@3: u32 [min = 1, mutable = false]

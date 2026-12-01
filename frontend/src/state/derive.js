@@ -39,6 +39,7 @@ export const networkPoliciesS = van.state([]);
 // expectedSeq of an update.
 export const spaceDomainPoliciesS = van.state([]);
 export const nodeAccessPoliciesS = van.state([]);
+export const acmeAttemptsS = van.state([]);
 // ingressDiagnosticsS arrives as a full snapshot whenever the primary
 // re-renders the cluster network map: per-deployment ingress warnings.
 export const ingressDiagnosticsS = van.state([]);
@@ -140,6 +141,7 @@ export function publishDerived(tree, changed) {
     if (any('networkPolicies')) networkPoliciesS.val = [...tree.networkPolicies.values()].map(e => ({...e.value, id: e.networkPolicyId, seq: e.seq})).sort((a, b) => a.id - b.id);
     if (any('nodeAccessPolicies')) nodeAccessPoliciesS.val = [...tree.nodeAccessPolicies.values()].map(e => ({...e.value, id: e.nodeAccessPolicyId, seq: e.seq})).sort((a, b) => a.id - b.id);
     if (any('spaceDomainPolicies')) spaceDomainPoliciesS.val = [...tree.spaceDomainPolicies.values()].map(e => ({...e.value, id: e.spaceDomainPolicyId, seq: e.seq})).sort((a, b) => a.id - b.id);
+    if (any('acmeAttempts')) acmeAttemptsS.val = [...tree.acmeAttempts.values()].map(e => ({...e.value, id: e.attemptId, seq: e.seq, eventTime: e.eventTime})).sort((a, b) => a.id - b.id);
     if (any('authzGrants')) authzGrantsS.val = [...tree.authzGrants.values()].map(authzGrantViewModel).sort((a, b) => a.id - b.id);
     if (any('authzGrantTemplates')) authzTemplatesS.val = [...tree.authzGrantTemplates.values()].sort((a, b) => a.id - b.id);
     if (any('ingressDiagnostics')) ingressDiagnosticsS.val = tree.ingressDiagnostics?.items || [];

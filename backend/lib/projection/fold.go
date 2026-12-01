@@ -56,6 +56,7 @@ type Inputs struct {
 	Deployments []*apigen.DeploymentRecord
 	Instances   []apigen.InstanceState
 	Policies    []*apigen.NetworkPolicy
+	Attempts    []*apigen.AcmeIssuanceAttempt
 }
 
 // A removed path is the highest one that ceased to exist.
@@ -105,6 +106,8 @@ type Fold struct {
 	watermarks map[uint64]time.Time
 
 	byDeployment map[uint64]map[uint64]struct{}
+	byNode       map[uint64]map[uint64]struct{}
+	attempts     map[uint64]string
 	routes       map[uint64]routeRef
 	routesByNode map[uint64]map[uint64]struct{}
 	routeSpaces  map[uint64]int
@@ -149,6 +152,8 @@ func (f *Fold) reset() {
 		policies:     make(map[uint64]*apigen.NetworkPolicy),
 		watermarks:   make(map[uint64]time.Time),
 		byDeployment: make(map[uint64]map[uint64]struct{}),
+		byNode:       make(map[uint64]map[uint64]struct{}),
+		attempts:     make(map[uint64]string),
 		routes:       make(map[uint64]routeRef),
 		routesByNode: make(map[uint64]map[uint64]struct{}),
 		routeSpaces:  make(map[uint64]int),
@@ -362,8 +367,12 @@ func (f *Fold) Seed(seq int64, in Inputs) {
 			f.watermarks[inst.ID] = st.Status.Value.UpdatedAt.Value
 		}
 		addTo(f.byDeployment, inst.Deployment.DeploymentID, inst.ID)
+		addTo(f.byNode, inst.NodeID, inst.ID)
 		f.put(Path{BranchNodeExclusive, inst.NodeID, NodeAssigned, inst.ID}, assignmentLeaf(&inst, entry.record))
 		f.refreshRoute(inst.ID)
+	}
+	for _, attempt := range in.Attempts {
+		f.putAttempt(attempt)
 	}
 	for deploymentID := range f.byDeployment {
 		if space, ok := f.spaceOf(deploymentID); ok {
@@ -393,6 +402,8 @@ var mutationOrder = map[apigen.CoreEntityType]int{
 	apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:  4,
 	apigen.CoreEntityType_CORE_ENTITY_INSTANCE:        5,
 	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS: 6,
+
+	apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT: 7,
 }
 
 // Apply folds the mutations of one write into the tree. On ErrInconsistent
@@ -429,6 +440,8 @@ func (f *Fold) Apply(seq int64, mutations []apigen.CoreMutation) error {
 			}
 		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 			f.applyStatus(m)
+		case apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT:
+			f.applyAttempt(m)
 		}
 	}
 	f.finish()
@@ -499,6 +512,7 @@ func (f *Fold) applyDeployment(m *apigen.CoreMutation) {
 	}
 	for publisher := range f.publishers[id] {
 		f.dirty[publisher] = struct{}{}
+		f.scopeNodes[publisher] = struct{}{}
 	}
 	var from, to uint64
 	if prev != nil {
@@ -609,6 +623,8 @@ func (f *Fold) applyInstance(m *apigen.CoreMutation) error {
 		delete(f.instances, id)
 		delete(f.watermarks, id)
 		removeFrom(f.byDeployment, prevKey.id, id)
+		removeFrom(f.byNode, prev.NodeID, id)
+		f.scopeNodes[prev.NodeID] = struct{}{}
 		f.del(Path{BranchNodeExclusive, prev.NodeID, NodeAssigned, id})
 		f.refreshRoute(id)
 		f.refreshDns(prevKey.id, f.configOf(prev).Deployment.SpaceID)
@@ -624,10 +640,16 @@ func (f *Fold) applyInstance(m *apigen.CoreMutation) error {
 	if prev != nil {
 		removeFrom(f.byDeployment, prevKey.id, id)
 		if prev.NodeID != inst.NodeID {
+			removeFrom(f.byNode, prev.NodeID, id)
+			f.scopeNodes[prev.NodeID] = struct{}{}
 			f.del(Path{BranchNodeExclusive, prev.NodeID, NodeAssigned, id})
 		}
 	}
+	if prev == nil || prev.NodeID != inst.NodeID || prevKey != key {
+		f.scopeNodes[inst.NodeID] = struct{}{}
+	}
 	addTo(f.byDeployment, key.id, id)
+	addTo(f.byNode, inst.NodeID, id)
 	f.put(Path{BranchNodeExclusive, inst.NodeID, NodeAssigned, id}, assignmentLeaf(&inst, entry.record))
 	f.refreshRoute(id)
 	if prev != nil && prevKey.id != key.id {
@@ -1133,6 +1155,9 @@ func (f *Fold) computeScope(nodeID uint64) []Path {
 			}
 		}
 	}
+	for _, hostname := range f.AcmeHostnames(nodeID) {
+		paths = append(paths, AcmeHostnamePath(hostname))
+	}
 	for _, deployment := range f.plan.Published[nodeID] {
 		paths = append(paths, Path{BranchPeers, PeersByIngress, deployment})
 		space, ok := f.spaceOf(deployment)
@@ -1257,27 +1282,58 @@ func (f *Fold) Watermarks(nodeID uint64) []apigen.ProjectionWatermark {
 	return out
 }
 
-func (f *Fold) Hostnames() map[uint64]map[string]struct{} {
-	out := make(map[uint64]map[string]struct{}, len(f.nodes))
-	add := func(nodeID uint64, record *apigen.DeploymentRecord) {
-		for _, route := range record.Deployment.Spec.Networking.Ingress {
-			if route.Hostname == "" {
-				continue
-			}
-			if out[nodeID] == nil {
-				out[nodeID] = make(map[string]struct{})
-			}
-			out[nodeID][route.Hostname] = struct{}{}
+// AcmeHostnames lists the hostnames a node publishes with a certificate
+// obtained by ACME: the ACME routes of the deployment versions assigned to
+// the node, and of the deployments whose ingress the node publishes.
+func (f *Fold) AcmeHostnames(nodeID uint64) []string {
+	seen := make(map[string]struct{})
+	add := func(record *apigen.DeploymentRecord) {
+		for hostname := range ingressplan.AcmeRoutes(&record.Deployment.Spec) {
+			seen[hostname] = struct{}{}
 		}
 	}
-	for _, inst := range f.instances {
-		add(inst.NodeID, f.configOf(inst))
+	for instanceID := range f.byNode[nodeID] {
+		add(f.configOf(f.instances[instanceID]))
 	}
-	for nodeID, deployments := range f.plan.Published {
-		for _, deploymentID := range deployments {
-			if record := f.current[deploymentID]; record != nil {
-				add(nodeID, record)
-			}
+	for _, deploymentID := range f.plan.Published[nodeID] {
+		if record := f.current[deploymentID]; record != nil {
+			add(record)
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+// AcmeClaim is a hostname that a route claims with a certificate obtained by
+// ACME: the method its routes state and the nodes that publish it, in order
+// of id.
+type AcmeClaim struct {
+	Method     apigen.AcmeChallenge
+	Publishers []uint64
+}
+
+// AcmeClaims lists the claimed hostnames. The method is the one of the
+// current version of a deployment, and of a version an instance still pins
+// when no current version claims the hostname.
+func (f *Fold) AcmeClaims() map[string]AcmeClaim {
+	out := make(map[string]AcmeClaim)
+	for _, inst := range f.instances {
+		for hostname, method := range ingressplan.AcmeRoutes(&f.configOf(inst).Deployment.Spec) {
+			out[hostname] = AcmeClaim{Method: method}
+		}
+	}
+	for _, record := range f.current {
+		if internaldeploy.IsInternalConfig(record) {
+			continue
+		}
+		for hostname, method := range ingressplan.AcmeRoutes(&record.Deployment.Spec) {
+			out[hostname] = AcmeClaim{Method: method}
+		}
+	}
+	for _, nodeID := range slices.Sorted(maps.Keys(f.nodes)) {
+		for _, hostname := range f.AcmeHostnames(nodeID) {
+			claim := out[hostname]
+			claim.Publishers = append(claim.Publishers, nodeID)
+			out[hostname] = claim
 		}
 	}
 	return out

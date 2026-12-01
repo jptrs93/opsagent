@@ -1,6 +1,7 @@
 # Security audit severity guidance
 
-Methodology version: 1.
+Methodology version: 2. The changes between versions are listed under
+[Methodology history](#methodology-history).
 
 This document defines the severity scale for OpenDeploy security audits. It
 distinguishes the damage an exploit causes from the access required to attempt
@@ -201,6 +202,48 @@ Record the old vulnerable behavior, the implemented controls, their verification
 and the remaining assumptions separately. Do not silently replace the historical
 finding with a lower severity or mark it closed solely because a policy changed.
 
+## Policies an administrator configures
+
+Some boundaries are set by a policy that a cluster administrator writes. The
+space domain policies say which space may publish which hostname. The node
+access policies say which node may run which space. Rate a finding about such a
+boundary on what the policy enforces. Do not rate it on the value the policy
+starts with.
+
+Behaviour that a policy allows is documented authority when all three of these
+hold:
+
+- The policy and what its default allows are documented for the administrator.
+- An administrator can write a policy that forbids the behaviour.
+- Everything the behaviour reaches follows from the policy. No second path
+  leads to the same resource.
+
+Such behaviour is Informational. Where [auth.md](auth.md#accepted-positions)
+records a position for the policy, the entry cites it.
+
+A default is a product decision. It weighs security against what suits most
+installations, and security is one interest among several. A default that is
+not the strictest one is not a finding, and it does not raise the rating of a
+finding. A reviewer who thinks a default is wrong says so as a hardening
+observation, outside the matrix, and argues against the default.
+
+What a policy does not cover is a finding, rated under the matrix:
+
+- A caller gets around a policy that an administrator wrote.
+- A resource the policy governs is reachable by a path the policy does not
+  check.
+- A policy write is accepted and leaves in place something the new policy
+  forbids, without telling the administrator.
+
+These are cases of the rule under
+[Intentional privileged access](#intentional-privileged-access): a restriction
+promised within an authority must hold.
+
+The baseline assumes privately granted membership. An installation that admits
+untrusted tenants is a stated deviation. For that installation the report names
+the policies its operator must write. The rating of the behaviour does not
+change.
+
 ## Evidence, priority, and reporting
 
 Keep evidence labels distinct from severity:
@@ -240,3 +283,10 @@ Status, mitigation/fix, and closure evidence:
 Preserve dated assessment history when changing ratings. Identify whether a
 change reflects a revised methodology, new evidence, a different deployment
 environment, or a verified fix. These are different reasons for change.
+
+## Methodology history
+
+| Version | Date | Change |
+| --- | --- | --- |
+| 1 | September 2026 | The scale, the baseline and the reporting rules. |
+| 2 | 1 December 2026 | Added [Policies an administrator configures](#policies-an-administrator-configures). Version 1 did not say how the default of a policy bears on a rating. The re-review of 29 November 2026 read it as "a control that is off by default does not lower the rating" and kept RR-11 at High on that reading. Version 2 replaces that reading: a finding is rated on what a policy enforces, and a default is a product decision. |

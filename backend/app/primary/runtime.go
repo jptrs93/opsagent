@@ -32,7 +32,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/scheduler"
 	"github.com/jptrs93/opsagent/backend/app/primary/webui"
 	"github.com/jptrs93/opsagent/backend/app/primary/webuihandler"
-	"github.com/jptrs93/opsagent/backend/lib/acmestate"
+	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/engine"
 	"github.com/jptrs93/opsagent/backend/lib/engine/plainvaluedist"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixdocker"
@@ -63,9 +63,8 @@ type runtime struct {
 	gitVersions           *versionprovider.GitVersionProvider
 	githubReleaseVersions *versionprovider.GithubReleaseVersionProvider
 	secrets               *secrets.Manager
+	nodeSecrets           *secrets.NodeProvider
 	operator              engine.DeploymentOperator
-	acmeHolder            *acmestate.Holder
-	acmeIssuer            *acmeissue.Manager
 	issuedTLS             *pki.Issuer
 	nixDocker             *nixdocker.Preparer
 	nixStores             *nixstores.Service
@@ -109,7 +108,7 @@ func newRuntime() (*runtime, error) {
 		},
 	}
 
-	secretProvider := secretsMgr
+	secretProvider := &secrets.NodeProvider{Secrets: secretsMgr}
 	plainValueProvider := plainvaluedist.NewPrimaryProvider(func(refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
 		return values.ResolvePlainValues(store.Queries(), refs)
 	})
@@ -129,11 +128,6 @@ func newRuntime() (*runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("loading nix store resets: %w", err)
 	}
-	acmeHolder := acmestate.NewHolder()
-	acmeIssuer := acmeissue.New(secretsMgr, func() []apigen.DeploymentRecord {
-		return deployments.Active(store.Queries(), nil)
-	}, store, acmeHolder)
-
 	return &runtime{
 		backupStatus:          &backup.StatusPublisher{},
 		store:                 store,
@@ -143,6 +137,7 @@ func newRuntime() (*runtime, error) {
 		gitVersions:           versionprovider.NewGitVersionProvider(gitManager),
 		githubReleaseVersions: versionprovider.NewGithubReleaseVersionProvider(githubClient),
 		secrets:               secretsMgr,
+		nodeSecrets:           secretProvider,
 		operator: engine.DeploymentOperator{
 			GithubCredentials: githubCredentials,
 			Store:             instances.Store{Service: store},
@@ -150,11 +145,9 @@ func newRuntime() (*runtime, error) {
 			NixDocker:         nixDocker,
 			RuntimeInputs:     runtimeInputs,
 		},
-		acmeHolder: acmeHolder,
-		acmeIssuer: acmeIssuer,
-		issuedTLS:  tlsIssuer,
-		nixDocker:  nixDocker,
-		nixStores:  nixStores,
+		issuedTLS: tlsIssuer,
+		nixDocker: nixDocker,
+		nixStores: nixStores,
 		chunks: &chunks.Service{
 			DB:      store,
 			Secrets: secretsMgr,
@@ -184,8 +177,20 @@ func (r *runtime) webUIHandlerDependencies() webuihandler.Dependencies {
 }
 
 func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier string, projection *nodepublisher.Publisher) {
+	r.nodeSecrets.NodeID.Store(nodeID)
+	r.store.RegisterUpdateTrigger(acmeissue.DisconnectTrigger)
 	deployments.EnsureSystem(r.store, nodeID, version.Version)
 	nodes.SetNodeStatusByIdentifier(r.store, nodeIdentifier, true, time.Now())
+	// No session of a worker outlives the primary's process, and a process
+	// that stopped wrote no disconnect.
+	for _, node := range nodes.ListNodes(r.store.Queries()) {
+		if node.ID == nodeID {
+			continue
+		}
+		if status, err := r.store.Queries().GetLatestNodeStatus(ctx, node.ID); err == nil && status.IsConnected {
+			nodes.SetNodeStatusByIdentifier(r.store, node.Identifier, false, time.Time{})
+		}
+	}
 	nodes.UpdateNodeObservedMeta(r.store, nodeIdentifier, "", version.Version, runtimebin.InstalledSummary())
 	go r.runHostAddressInventory(ctx, nodeIdentifier)
 	netproxyCfg := deployments.EnsureNetproxy(r.store, nodeID, version.Version)
@@ -204,11 +209,34 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 		panic(fmt.Sprintf("start scheduler: %v", err))
 	}
 	go scheduling.Run(ctx)
-	go r.acmeIssuer.Run(ctx)
+	go (&acmeissue.Manager{
+		Store:    r.store,
+		Secrets:  r.secrets,
+		NodeID:   nodeID,
+		Settings: func() apigen.ClusterSettings { return r.configService.Snapshot().Settings },
+	}).Run(ctx)
+	acmeHolder := acmenode.NewHolder()
+	acmeNode := &acmenode.Node{
+		NodeID:         nodeID,
+		Holder:         acmeHolder,
+		Primary:        acmeissue.Local{Store: r.store, Secrets: r.secrets, NodeID: nodeID},
+		DirectoryURL:   acmenode.DirectoryURL(),
+		AccountKeyPath: filepath.Join(ainit.StaticConfig.DataDir, acmenode.AccountKeyFileName),
+	}
+	go acmeNode.Run(ctx)
 	netSource := netproxy.NetSourceFunc(func() (*nodeprojection.Net, <-chan *nodeprojection.Net, func()) {
 		return projection.SnapshotAndSubscribeNet(nodeID)
 	})
-	go netproxy.RunNetStateWriter(ctx, r.store, predicate, nodeIdentifier, ainit.StaticConfig.NetproxyStatePath, netproxy.CertSecretResolverFunc(r.secrets.Resolve), r.acmeHolder, netSource, nil)
+	go netproxy.NetStateWriter{
+		Store:          r.store,
+		Predicate:      predicate,
+		NodeIdentifier: nodeIdentifier,
+		Path:           ainit.StaticConfig.NetproxyStatePath,
+		Certs:          r.nodeSecrets,
+		Acme:           acmeHolder,
+		Nets:           netSource,
+		Served:         acmeNode.Served,
+	}.Run(ctx)
 	go netaudit.Run(ctx, network.Default, netaudit.DefaultInterval)
 	go r.nixDocker.RunMaintenance(ctx)
 	volumeSweeper := runner.NewVolumeSweeper(instances.Store{Service: r.store}, predicate)
@@ -220,6 +248,9 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 	metricstore.DefaultNode = metricstore.StartNode(ctx, metricstore.NodeDir(ainit.StaticConfig.MetricsDir), int32(nodeID))
 	go metrics.RunNode(ctx, metrics.DefaultInterval, metrics.OpenDeployRoots(), metricstore.DefaultNode)
 	if err := projection.WatchNode(nodeID, func(update *nodeprojection.Derived) {
+		if update.AcmeChanged {
+			acmeHolder.Set(update.Acme, true)
+		}
 		if update.Live != nil {
 			volumeSweeper.SetLive(update.Live.Live)
 		} else if len(update.Instances) > 0 {

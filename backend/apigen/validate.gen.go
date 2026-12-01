@@ -1208,7 +1208,7 @@ func (m *AcmeCertSource) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.Challenge) {
-	case 0, 1:
+	case 0, 1, 2:
 	default:
 		return newValidationError([]string{"challenge"}, "must be a defined enum value")
 	}
@@ -4733,7 +4733,7 @@ func (m *EntityRef) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -4754,7 +4754,7 @@ func (m *MovePreviewRequest) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -7169,53 +7169,6 @@ func (m *NixStoreResetRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *AcmeState) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AcmeState) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	for i, item := range m.CertBindings {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("cert_bindings[%d]", i))
-		}
-	}
-	for i, item := range m.Challenges {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("challenges[%d]", i))
-		}
-	}
-	return nil
-}
-
-func (m *AcmeCertBinding) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AcmeCertBinding) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Secret
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "secret")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
 func (m *ProjectionDnsService) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *ProjectionDnsService) validate(seen map[any]bool) error {
 	if m == nil {
@@ -8931,7 +8884,7 @@ func (m *ChunkRef) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -9191,6 +9144,159 @@ func (m *ArchiveStatusResponse) validate(seen map[any]bool) error {
 			return wrapValidationError(err, fmt.Sprintf("nodes[%d]", i))
 		}
 	}
+	return nil
+}
+
+func (m *AcmeIssuanceAttempt) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AcmeIssuanceAttempt) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if utf8.RuneCountInString(m.Hostname) < 1 {
+		return newValidationError([]string{"hostname"}, "must be at least 1 character")
+	}
+	if utf8.RuneCountInString(m.Hostname) > 253 {
+		return newValidationError([]string{"hostname"}, "must be at most 253 characters")
+	}
+	if !(m.Attempt >= 1) {
+		return newValidationError([]string{"attempt"}, "must be at least 1")
+	}
+	switch int32(m.Method) {
+	case 0, 1, 2:
+	default:
+		return newValidationError([]string{"method"}, "must be a defined enum value")
+	}
+	if slices.Contains([]int32{0}, int32(m.Method)) {
+		return newValidationError([]string{"method"}, "must not be one of the disallowed values")
+	}
+	if len(m.AnsweringNodes) < 1 {
+		return newValidationError([]string{"answering_nodes"}, "must contain at least 1 item")
+	}
+	switch int32(m.State) {
+	case 0, 1, 2, 3, 4, 5:
+	default:
+		return newValidationError([]string{"state"}, "must be a defined enum value")
+	}
+	if slices.Contains([]int32{0}, int32(m.State)) {
+		return newValidationError([]string{"state"}, "must not be one of the disallowed values")
+	}
+	{
+		v, present := m.Challenge.Value, m.Challenge.Present
+		var value *AcmeChallengeAnswer
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "challenge")
+			}
+		}
+		_ = value
+	}
+	{
+		v, present := m.Certificate.Value, m.Certificate.Present
+		var value *AcmeIssuedCertificate
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "certificate")
+			}
+		}
+		_ = value
+	}
+	{
+		v, present := m.Failure.Value, m.Failure.Present
+		var value *AcmeIssuanceFailure
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "failure")
+			}
+		}
+		_ = value
+	}
+	for i, item := range m.ReadyReports {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("ready_reports[%d]", i))
+		}
+	}
+	return nil
+}
+
+func (m *AcmeChallengeAnswer) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AcmeChallengeAnswer) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if utf8.RuneCountInString(m.Token) < 1 {
+		return newValidationError([]string{"token"}, "must be at least 1 character")
+	}
+	if utf8.RuneCountInString(m.KeyAuthorization) < 1 {
+		return newValidationError([]string{"key_authorization"}, "must be at least 1 character")
+	}
+	return nil
+}
+
+func (m *AcmeIssuedCertificate) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AcmeIssuedCertificate) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		value := &m.Secret
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "secret")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *AcmeIssuanceFailure) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AcmeIssuanceFailure) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *AcmeChallengeReadyReport) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *AcmeChallengeReadyReport) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
 	return nil
 }
 
@@ -9682,19 +9788,6 @@ func (m *NodeProjection) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	{
-		v, present := m.Acme.Value, m.Acme.Present
-		var value *AcmeState
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "acme")
-			}
-		}
-		_ = value
-	}
-	{
 		v, present := m.Tree.Value, m.Tree.Present
 		var value *ProjectionFrame
 		if present {
@@ -9707,6 +9800,64 @@ func (m *NodeProjection) validate(seen map[any]bool) error {
 		}
 		_ = value
 	}
+	return nil
+}
+
+func (m *ClusterAcmeChallengeRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ClusterAcmeChallengeRequest) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if utf8.RuneCountInString(m.Token) < 1 {
+		return newValidationError([]string{"token"}, "must be at least 1 character")
+	}
+	if utf8.RuneCountInString(m.KeyAuthorization) < 1 {
+		return newValidationError([]string{"key_authorization"}, "must be at least 1 character")
+	}
+	return nil
+}
+
+func (m *ClusterAcmeReadyRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ClusterAcmeReadyRequest) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *ClusterAcmeCertificateRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ClusterAcmeCertificateRequest) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *ClusterAcmeFailureRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ClusterAcmeFailureRequest) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
 	return nil
 }
 
@@ -10772,7 +10923,7 @@ func (m *CreateMutation) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -10815,7 +10966,7 @@ func (m *UpdateMutation) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -10858,7 +11009,7 @@ func (m *DeleteMutation) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -10879,7 +11030,7 @@ func (m *CloneMutation) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -10938,7 +11089,7 @@ func (m *MaterialisedEntity) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.EntityType) {
-	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26:
+	case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27:
 	default:
 		return newValidationError([]string{"entity_type"}, "must be a defined enum value")
 	}
@@ -11219,6 +11370,15 @@ func (m *CoreEntity) validate(seen map[any]bool) error {
 		if value != nil {
 			if err := value.validate(seen); err != nil {
 				return wrapValidationError(err, "node_metrics_chunk")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.AcmeIssuanceAttempt
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "acme_issuance_attempt")
 			}
 		}
 		_ = value

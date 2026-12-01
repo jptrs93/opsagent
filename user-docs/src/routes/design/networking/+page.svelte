@@ -353,7 +353,7 @@
   </tbody>
 </table>
 
-<p>Certificates for terminated routes are issued centrally on the primary and stored as versioned secrets. Private keys reach a node in a separate, restricted bundle beside the proxy's state and never enter the state file itself. Challenge answers are distributed so that any node can answer them without holding the account credentials.</p>
+<p>A certificate for a terminated route is ordered by one of the nodes that publish its hostname, with an ACME account that belongs to that node. The primary opens no order. It records each attempt, names the node that runs it, and passes the challenge answer to every node that publishes the hostname, so that the CA can validate against any of them. The node asks the CA to validate only after each of those nodes has reported that it serves the answer. The certificate is then stored by the primary as a versioned secret that no user and no deployment can read, and each publishing node fetches it. Private keys reach a node's proxy in a separate, restricted bundle beside the proxy's state and never enter the state file itself. A node keeps serving the certificate it holds until it holds the next one, with or without a connection to the primary.</p>
 
 <h3>Listen selectors</h3>
 

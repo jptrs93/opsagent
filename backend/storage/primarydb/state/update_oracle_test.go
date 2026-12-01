@@ -339,6 +339,7 @@ var oracleTypes = []apigen.CoreEntityType{
 	apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG,
 	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS,
 	apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK, apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK,
+	apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT,
 }
 
 // assertFoldMatchesLiveTables checks a fold of the full event range, under
@@ -399,6 +400,9 @@ func assertFoldMatchesLiveTables(t *testing.T, s *Service, fold foldState) {
 	}
 	for _, e := range erru.Must(q.ListNodeAccessPolicies(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, e.NodeAccessPolicyID, entity(pq.NodeAccessPolicyMutation(pq.EventMeta{}, e.NodeAccessPolicyID, e.Value)))
+	}
+	for _, e := range erru.Must(q.ListAcmeIssuanceAttempts(ctx)) {
+		put(apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, e.AttemptID, entity(pq.AcmeIssuanceAttemptMutation(pq.EventMeta{}, e.AttemptID, e.Value)))
 	}
 	for _, sp := range erru.Must(q.ListSpaces(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_SPACE, sp.ID, entity(pq.SpaceMutation(pq.EventMeta{}, sp)))
@@ -533,6 +537,33 @@ func deleteNodeAccessPolicyForTest(s *Service, id uint64) {
 		}
 		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
 		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, id))
+	}))
+}
+
+func writeAcmeAttemptForTest(s *Service, id uint64, hostname string, attemptState apigen.AcmeIssuanceState) uint64 {
+	ctx := context.Background()
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+		verb := apigen.AuthzVerb_AUTHZ_VERB_UPDATE
+		if id == 0 {
+			var err error
+			id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT)
+			if err != nil {
+				return err
+			}
+			verb = apigen.AuthzVerb_AUTHZ_VERB_CREATE
+		}
+		attempt := apigen.AcmeIssuanceAttempt{Hostname: hostname, Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: 1, AnsweringNodes: []uint64{1}, State: attemptState}
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: verb}
+		return q.Apply(ctx, u, pq.AcmeIssuanceAttemptMutation(meta, id, attempt))
+	}))
+	return id
+}
+
+func deleteAcmeAttemptForTest(s *Service, id uint64) {
+	ctx := context.Background()
+	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
+		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, id))
 	}))
 }
 
@@ -719,6 +750,9 @@ func seedEquivalenceScenario(t *testing.T, s *Service) equivalenceScenario {
 	deleteSpaceDomainPolicyForTest(s, createSpaceDomainPolicyForTest(s, "gone", 2))
 	createNodeAccessPolicyForTest(s, "kept", 1)
 	deleteNodeAccessPolicyForTest(s, createNodeAccessPolicyForTest(s, "gone", 2))
+	writeAcmeAttemptForTest(s, writeAcmeAttemptForTest(s, 0, "kept.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED), "kept.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED)
+	writeAcmeAttemptForTest(s, 0, "kept.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED)
+	deleteAcmeAttemptForTest(s, writeAcmeAttemptForTest(s, 0, "gone.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED))
 	createSpaceForTest(s, "kept")
 	deleteSpaceForTest(s, createSpaceForTest(s, "gone").ID)
 	createUserForTest(s, "alice")

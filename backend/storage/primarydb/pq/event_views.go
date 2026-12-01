@@ -59,6 +59,15 @@ type SpaceDomainPolicyEvent struct {
 	Value               apigen.SpaceDomainPolicy
 }
 
+type AcmeIssuanceAttemptEvent struct {
+	AttemptID   uint64
+	Seq         int64
+	Author      int64
+	CreatedTime int64
+	EventTime   int64
+	Value       apigen.AcmeIssuanceAttempt
+}
+
 type NodeAccessPolicyEvent struct {
 	NodeAccessPolicyID uint64
 	Seq                int64
@@ -124,6 +133,10 @@ func (v *SpaceDomainPolicyEvent) Mutation(verb apigen.AuthzVerb) Mutation {
 
 func (v *NodeAccessPolicyEvent) Mutation(verb apigen.AuthzVerb) Mutation {
 	return NodeAccessPolicyMutation(viewMeta(v.Seq, v.EventTime, v.Author, verb), v.NodeAccessPolicyID, v.Value)
+}
+
+func (v *AcmeIssuanceAttemptEvent) Mutation(verb apigen.AuthzVerb) Mutation {
+	return AcmeIssuanceAttemptMutation(viewMeta(v.Seq, v.EventTime, v.Author, verb), v.AttemptID, v.Value)
 }
 
 func Written(m Mutation) *apigen.CoreWriteUpdate {

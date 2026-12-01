@@ -1,14 +1,14 @@
 {
   "report": "2026-11-29-opendeploy-security-re-review.html",
   "previous_report": "2026-09-13-opendeploy-security-re-review.html",
-  "review_date": "2026-11-29",
+  "review_date": "2026-12-01",
   "timezone": "Australia/Sydney",
   "commit": "5738fcdc7b3ef48274da8a76b3fd348343aafe83",
   "release": "v0.0.633",
   "previous_recheck_commit": "ef1f3508acdb7478f13fa695e7f02a3de8e4046f",
   "fix_commit": "e9bc9afc58fb2970c0a20c020d9c267f91f3f8dd",
   "fix_release": "v0.0.635",
-  "tree_note": "The re-check ran in a separate git worktree at v0.0.633. v0.0.634 was not reviewed. The fix of RR-16 is v0.0.635; its closure check and the VM harness volume checks were run on that commit.",
+  "tree_note": "The re-check ran in a separate git worktree at v0.0.633. v0.0.634 was not reviewed. The fix of RR-16 is v0.0.635; its closure check and the VM harness volume checks were run on that commit. The RR-11 checks of 1 December 2026 were run on a working tree that is not committed. RR-11 is rated on that tree under methodology version 2 of security-severity.md; in v0.0.636 it is High.",
   "release_binary_toolchain": "go1.27.4",
   "release_binary_sha256_linux_amd64": "866b2785ffbd3d2de4bba891c18bcb85605a95a94228fe662bc21cb42ae2d1ba",
   "platform": "macOS-15.6.1-arm64-arm-64bit",
@@ -24,6 +24,7 @@
     "release_toolchain": "gh release download v0.0.633 (linux-amd64 asset and sha256sums.txt); shasum -a 256; go version -m <binary>",
     "reproductions": "python3 docs/security-reviews/2026-11-29-evidence/reproduce.py",
     "fix_closure_check": "python3 docs/security-reviews/2026-11-29-evidence/reproduce_fix.py (in a checkout of the fix)",
+    "rr11_checks": "python3 docs/security-reviews/2026-11-29-evidence/reproduce_rr11.py (in a checkout that holds the ACME work)",
     "fix_vm_harness": "bash testing-vms/run.sh (full wipe); test-results/volume-owner-checks/*.txt",
     "report": "python3 docs/security-reviews/2026-11-29-evidence/build_report.py",
     "validation": "node docs/security-reviews/2026-11-29-evidence/validate_report.cjs"
@@ -62,9 +63,9 @@
   "files": {
     "_script.js": "a34705c2634bbce8c80463f65ff1d1c8e37bc284e828c1105d9c8d572cfa7fec",
     "_style.css": "375d9133c8b62c52cd253a5b5323a6fc410d43abc6aa7a700b6bfe50c85e62c6",
-    "build_report.py": "30ad2860a892ad02623c1b6799a6d9efdf3b62436f944faf4eee847322de833a",
-    "findings.json": "d81a9e05d819bb68cf2b5bd75be1c2c3982f3a5ac302cb3c2a7e4e0e38bc3c3c",
-    "findings_data.py": "264a7c8b97e4a6e5af4cbf07be2e7bb4fb433527870350a96363f4fdc8d63a5e",
+    "build_report.py": "00245f6ec6c2daec6a049510efcb1236828eaddb6a4b003c5e36ddde80f59f01",
+    "findings.json": "96d2b801b8479740483f8c8ed3ee223f54f2da95b3766c9faab8b901b02b1450",
+    "findings_data.py": "62dbe6db4103ea0c7b65966b2c271175be0188e9bd8f32238db83beff1c15e12",
     "frontend-tests.txt": "e5ccf58bed2dbb34bec58447b734d694987f159eae7a90f86e2a52b54a06f963",
     "go-tests.txt": "b0abc4c791d8ed84ba1c0be2eb6dd021847b4d0dc7b65e970273f99d33858117",
     "govulncheck-host-summary.json": "326730947a5ce42efa5e696a1d4412ecd8883b1fac0039353e05c934daa78a63",
@@ -75,15 +76,17 @@
     "govulncheck-linux-arm64.json.gz": "24ecb951a0bfb8b80c6b692d4193ac186acb342fe2cbcf19e4ded7c1f113243a",
     "html-validation.json": "e590fe2a12795c425f94efa25cf4d43e63f52b9fa2fe107febbf737dcf2bb40e",
     "pnpm-audit.json": "2d0cb4d58a4a38874e4c0d4dd00058442b59ad444a3b9b8f4b24318f177e20da",
-    "report-desktop.png": "2671961ef899dca1709f41215c35e94bdaf19f27f7f6f68a2516528ab845112d",
-    "report-mobile.png": "592f8c9209218a6bb5f3424a11c74c1635d6eb491394fed32bd0556e9d08b232",
+    "report-desktop.png": "f4e6baf1bbdd2582f0c9cd705ddc8ff87c3b3c1f48c0ecb75488a358df405a41",
+    "report-mobile.png": "d94766fcf9a12b76eb0052de444135bc3bb28dd4f6e6660be82b182b23bd7769",
     "reproduce.py": "9f0b4fe716fa5fa3e276846ddc33e64d055af895b4602b9c9740f875b8808eb6",
     "reproduce_fix.py": "2f8cfabb3b63cc746823331b65381dc6fe66dad33544f1c74b4f23a8992543d2",
+    "reproduce_rr11.py": "dc5b0fac92436898cfbba44d9fb85fa7e62ea6e4ebce29d4bb05d17e472e3309",
     "reproduction-results.txt": "1e5571bd0e4868312e0c69b17167ef4586b18c26ac8e3dca679fdbdd9686f0f0",
+    "rr11-checks.txt": "35334b72b181c02f58a4ecdafedd0d1707926a9bb7badb02e2d7904c9a81b0fb",
     "rr16-closure-check.txt": "2d98b132c295e1621fc006c2465d691cdec75485f47f6ba0b09392420c319e3a",
     "rr16-vm-volume-checks.txt": "a1f7295ec5e6cef0474a7533c42b307ff9c1b40295e3e34fb7c630fc8171b3ae",
     "summarize_govulncheck.py": "51d1faf7e85caade64a5b266376c73e0f68a7143ab4269c95cd55c9c016a67f0",
     "validate_report.cjs": "2aea24dd306e719207348fba6d3e60dcb4ff1f5af5f24d04878c51ba8ceafec1",
-    "write_manifest.py": "00f5ca01a69a43a175c6833d60114121fcf3ebe186397fed0003017a40b0b4cd"
+    "write_manifest.py": "e16826884b5dfa24dfd7efccab105f8a87455434ea50dcdddb917e26fab4a99b"
   }
 }

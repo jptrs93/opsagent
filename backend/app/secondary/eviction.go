@@ -11,6 +11,8 @@ import (
 
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/ainit"
+	"github.com/jptrs93/opsagent/backend/app/netproxy"
+	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/engine/ctrd"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
 	"github.com/jptrs93/opsagent/backend/lib/machinekey"
@@ -97,6 +99,10 @@ func wipeClusterData(ctx context.Context, cfg runtimeConfig) {
 		caPath, certPath, keyPath,
 		cfg.ClusterCertPath, cfg.ClusterKeyPath,
 		cfg.NetproxyStatePath,
+		filepath.Join(cfg.DataDir, acmenode.AccountKeyFileName),
+	}
+	if cfg.NetproxyStatePath != "" {
+		files = append(files, filepath.Join(filepath.Dir(cfg.NetproxyStatePath), netproxy.CertBundleFileName))
 	}
 	for _, path := range files {
 		if path == "" {

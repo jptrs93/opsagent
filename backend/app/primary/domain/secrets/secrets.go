@@ -81,9 +81,34 @@ var ErrInvalidRecoveryCode = errors.New("invalid recovery code")
 
 var ErrNotFound = errors.New("secret not found")
 
-// ErrReservedName is returned when user-facing APIs try to mutate OpenDeploy's
-// reserved internal secret namespace.
+// ErrReservedName is returned when a user-facing API names an internal
+// secret of space 0.
 var ErrReservedName = errors.New("secret name is reserved for internal use")
+
+// ErrNotNodeDependent is returned when a node asks for a secret that is not
+// a dependent of its projection.
+var ErrNotNodeDependent = errors.New("secret is not a dependent of the node's projection")
+
+// InternalPrefix is reserved in space 0 for the secrets the primary writes.
+// legacyInternalPrefix and legacyAcmeAccountKey named them before the rename
+// at Open and stay reserved, so that the rename never takes a secret an admin
+// wrote.
+const (
+	InternalPrefix       = "internal."
+	legacyInternalPrefix = "opendeploy."
+	legacyAcmeAccountKey = "acme_account_key"
+)
+
+// LegacyAcmeAccount is the ACME account key of a primary that obtained
+// certificates itself. It exists until those certificates are carried over.
+const LegacyAcmeAccount = InternalPrefix + legacyAcmeAccountKey
+
+// IsInternal reports whether a secret is one of the primary's own: a secret
+// of space 0 whose name is under the reserved prefix. No user writes or
+// reveals one. Every other secret of space 0 is a cluster admin's.
+func IsInternal(spaceID uint64, name string) bool {
+	return spaceID == systemSpaceID && (strings.HasPrefix(name, InternalPrefix) || strings.HasPrefix(name, legacyInternalPrefix) || name == legacyAcmeAccountKey)
+}
 
 // Keyslot is a wrapped copy of the SMK as persisted in secret_keyslots. ID is
 // the keyslot entity id, 0 before the slot is first written.
@@ -176,6 +201,9 @@ func Initialize(dataDir string, store *state.Service) (*Manager, error) {
 // the store locked so it can be recovered with a configured recovery code.
 func Open(dataDir string, store *state.Service) (*Manager, error) {
 	m := newManager(dataDir, store)
+	if err := renameLegacyInternal(store); err != nil {
+		return nil, fmt.Errorf("renaming internal secrets: %w", err)
+	}
 	for _, r := range ListVersionRecords(m.q) {
 		m.cacheLocked(r)
 	}
@@ -219,53 +247,23 @@ func (m *Manager) cacheLocked(rec Record) {
 	m.cache[rec.ref()] = rec
 }
 
-// recordByRefLocked and userRecordLocked resolve rows for user-facing and
-// workload paths. Space 0 rows are OpenDeploy's own material and are only
-// reachable through RevealInternal, whatever the caller's grants say.
-func (m *Manager) recordByRefLocked(ref apigen.ValueRef) (Record, bool) {
-	rec, ok := m.cache[ref]
-	if !ok || rec.SpaceID == systemSpaceID {
-		return Record{}, false
-	}
-	return rec, true
-}
-
 // openRecordLocked decrypts one cached version row. Caller must hold m.mu
 // (read) with m.smk set.
 func (m *Manager) openRecordLocked(rec Record) ([]byte, error) {
 	return aeadOpen(m.smk, rec.Ciphertext, rec.Nonce, secretAAD(rec.SecretID))
 }
 
-// Resolve returns the plaintext value for a secret value ref. It implements
-// the runner's secret resolver. Returns ("", false) when locked or unknown.
-func (m *Manager) Resolve(ref apigen.ValueRef) (string, bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.smk == nil {
-		return "", false
-	}
-	rec, ok := m.recordByRefLocked(ref)
-	if !ok {
-		return "", false
-	}
-	pt, err := m.openRecordLocked(rec)
-	if err != nil {
-		slog.ErrorContext(m.ctx, fmt.Sprintf("decrypting secret %s key=%s failed", ref, rec.Key), "err", err)
-		return "", false
-	}
-	return string(pt), true
-}
-
 // RevealByRef returns the decrypted value of a single secret value on
 // explicit request. ErrLocked when the store is locked, ErrNotFound when no
-// such value exists.
+// such value exists. The space of the secret plays no part: the caller's
+// path has decided that the reference may be read.
 func (m *Manager) RevealByRef(ref apigen.ValueRef) ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.smk == nil {
 		return nil, ErrLocked
 	}
-	rec, ok := m.recordByRefLocked(ref)
+	rec, ok := m.cache[ref]
 	if !ok {
 		return nil, ErrNotFound
 	}
@@ -276,10 +274,8 @@ func (m *Manager) RevealByRef(ref apigen.ValueRef) ([]byte, error) {
 	return pt, nil
 }
 
-// ResolveMany decrypts the requested user secrets as one batch. It is used by
-// deployment preparation so secondaries can fetch all referenced secrets in a
-// single cluster request and keep plaintext only in memory for runner startup.
-func (m *Manager) ResolveMany(refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
+// resolveMany decrypts the requested secrets as one batch.
+func (m *Manager) resolveMany(refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.smk == nil {
@@ -293,7 +289,7 @@ func (m *Manager) ResolveMany(refs []apigen.ValueRef) (map[apigen.ValueRef]strin
 		if _, ok := out[ref]; ok {
 			continue
 		}
-		rec, ok := m.recordByRefLocked(ref)
+		rec, ok := m.cache[ref]
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrNotFound, ref)
 		}
@@ -311,7 +307,7 @@ func (m *Manager) ResolveMany(refs []apigen.ValueRef) (map[apigen.ValueRef]strin
 func (m *Manager) MetaByRef(ref apigen.ValueRef) (Meta, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	rec, ok := m.recordByRefLocked(ref)
+	rec, ok := m.cache[ref]
 	if !ok {
 		return Meta{}, false
 	}
@@ -357,12 +353,26 @@ func (m *Manager) createLocked(name string, value []byte, author int64, spaceID,
 	if name == "" {
 		return Meta{}, errors.New("secret name is required")
 	}
-	if isReservedInternalName(name) {
-		return Meta{}, ErrReservedName
-	}
 	if spaceID == 0 {
 		spaceID = defaultUserSpaceID
 	}
+	return m.createInSpace(name, value, author, spaceID, directoryID)
+}
+
+// CreateInSystemSpace creates a cluster admin's secret in the root of space
+// 0. A name under the reserved prefix is refused.
+func (m *Manager) CreateInSystemSpace(name string, value []byte, author int64) (Meta, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Meta{}, errors.New("secret name is required")
+	}
+	if IsInternal(systemSpaceID, name) {
+		return Meta{}, ErrReservedName
+	}
+	return m.createInSpace(name, value, author, systemSpaceID, 0)
+}
+
+func (m *Manager) createInSpace(name string, value []byte, author int64, spaceID, directoryID uint64) (Meta, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.smk == nil {
@@ -424,33 +434,47 @@ func (m *Manager) sealFuncLocked(value []byte) SealFunc {
 	}
 }
 
-// SetInternal creates or appends a version of an OpenDeploy-managed secret in
-// the root of space 0, authored by the system.
+// SetInternal creates or appends a version of an internal secret in the root
+// of space 0, authored by the system.
 func (m *Manager) SetInternal(name string, value []byte) error {
+	_, err := m.SetInternalWith(name, value, InternalWrite{})
+	return err
+}
+
+// SetInternalWith is SetInternal with a write of the caller's in the same
+// commit.
+func (m *Manager) SetInternalWith(name string, value []byte, w InternalWrite) (Meta, error) {
 	name = strings.TrimSpace(name)
-	if name == "" {
-		return errors.New("secret name is required")
+	if !strings.HasPrefix(name, InternalPrefix) {
+		return Meta{}, fmt.Errorf("internal secret name %q is not under %s", name, InternalPrefix)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.setInternalLocked(name, value)
+	if m.smk == nil {
+		return Meta{}, ErrLocked
+	}
+	rec, err := setInternal(m.store, name, m.sealFuncLocked(value), w)
+	if err != nil {
+		return Meta{}, err
+	}
+	m.cacheLocked(rec)
+	return rec.meta(), nil
 }
 
-func (m *Manager) setInternalLocked(name string, value []byte) error {
-	if m.smk == nil {
-		return ErrLocked
-	}
-	if id, ok := idByNameInSpace(m.q, systemSpaceID, name); ok {
-		_, _, err := appendVersionWithDeploymentUpdates(m.store, id, 0, m.sealFuncLocked(value), false, nil, func(committed Record) {
-			m.cacheLocked(committed)
-		})
-		return err
-	}
-	rec, err := CreateWithVersion(m.store, name, systemSpaceID, 0, 0, m.sealFuncLocked(value))
+// DeleteInternalWith deletes an internal secret with all its versions, when
+// it exists, and runs a write of the caller's in the same commit.
+func (m *Manager) DeleteInternalWith(name string, w InternalWrite) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, err := deleteInternal(m.store, name, w)
 	if err != nil {
 		return err
 	}
-	m.cacheLocked(rec)
+	for ref, rec := range m.cache {
+		if rec.SecretID == id {
+			delete(m.cache, ref)
+		}
+	}
 	return nil
 }
 
@@ -461,15 +485,12 @@ func (m *Manager) Rename(secretID uint64, newName string) error {
 	if newName == "" {
 		return errors.New("secret name is required")
 	}
-	if isReservedInternalName(newName) {
-		return ErrReservedName
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.smk == nil {
 		return ErrLocked
 	}
-	if err := renameSecret(m.store, secretID, newName); err != nil {
+	if err := renameSecret(m.store, secretID, newName, true); err != nil {
 		return err
 	}
 	for ref, rec := range m.cache {
@@ -546,6 +567,17 @@ func (m *Manager) Delete(secretID uint64, inlockValidate func(*pq.Queries) error
 		}
 	}
 	return nil
+}
+
+// Forget drops a secret that a commit outside the manager deleted.
+func (m *Manager) Forget(secretID uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for ref, rec := range m.cache {
+		if rec.SecretID == secretID {
+			delete(m.cache, ref)
+		}
+	}
 }
 
 func (m *Manager) Status() (unlocked, recoveryConfigured bool) {
@@ -685,14 +717,6 @@ func secretAAD(secretID uint64) []byte {
 	return []byte(fmt.Sprintf("opendeploy-secret:s%d", secretID))
 }
 
-func isReservedInternalName(name string) bool {
-	name = strings.TrimSpace(name)
-	if name == TLSCertPEMSecretName {
-		return false
-	}
-	return strings.HasPrefix(name, "opendeploy.") && !strings.HasPrefix(name, "opendeploy.config.")
-}
-
 func generateRecoveryCode() (string, error) {
 	raw := make([]byte, recoveryEntropyBytes)
 	if _, err := rand.Read(raw); err != nil {
@@ -747,8 +771,4 @@ func (r Record) meta() Meta {
 		CreatedAt: time.UnixMilli(r.CreatedAt),
 		Author:    r.Author,
 	}
-}
-
-func (m *Manager) FetchSecrets(_ context.Context, refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
-	return m.ResolveMany(refs)
 }

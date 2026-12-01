@@ -62,6 +62,24 @@ export function makeItems(secretMetas, plainValues, secretsUnlocked) {
     ];
 }
 
+export const SYSTEM_SPACE_ID = 0;
+const INTERNAL_PREFIX = "internal.";
+
+// A secret of the _system space under the internal prefix is written by the
+// primary. A cluster admin sees it listed and nothing reveals or changes it.
+export const isInternalSecret = (item) => item?.kind === "secret" && Number(item.spaceId) === SYSTEM_SPACE_ID
+    && String(item.name || "").startsWith(INTERNAL_PREFIX);
+
+// vaultSpaces lists the spaces of the vault tree: every space but _system,
+// and _system last when the viewer was sent a secret in it. The server sends
+// those to a cluster admin alone.
+export function vaultSpaces(spaces, items) {
+    const system = (items || []).some((item) => Number(item.spaceId) === SYSTEM_SPACE_ID);
+    const listed = (spaces || []).filter((space) => Number(space.id) !== SYSTEM_SPACE_ID);
+    const own = (spaces || []).find((space) => Number(space.id) === SYSTEM_SPACE_ID);
+    return system ? [...listed, own || {id: SYSTEM_SPACE_ID, name: "_system"}] : listed;
+}
+
 export const dirsById = (dirs) => new Map((dirs || []).map((d) => [Number(d.id), d]));
 
 // Directory ids are optional on the wire: a space's root is the absence of a
@@ -304,6 +322,9 @@ export function checkDrop({dirs, items, drag, destination}) {
         if (descendantDirIds(dirs, drag.id).has(destination.directoryId)) {
             return {ok: false, reason: "A folder cannot be moved inside itself.", crossSpace};
         }
+    }
+    if (crossSpace && (drag.spaceId === SYSTEM_SPACE_ID || destination.spaceId === SYSTEM_SPACE_ID)) {
+        return {ok: false, reason: "Nothing moves into or out of the _system space.", crossSpace};
     }
     // Left to the server: the preview of a move reports a taken name with
     // every other reason the move would be refused.

@@ -34,6 +34,9 @@ const (
 type httpsState struct {
 	hosts      map[string]*httpsHost
 	challenges map[string]string
+	// alpn holds the certificate of the TLS-ALPN-01 handshake of each
+	// hostname with an open attempt of that method.
+	alpn map[string]*tls.Certificate
 }
 
 type httpsHost struct {
@@ -90,6 +93,7 @@ type httpsServer struct {
 	server      *http.Server
 	h1Transport http.RoundTripper
 	h2Transport http.RoundTripper
+	alpnCerts   alpnCertCache
 }
 
 func newHTTPSServer(ctx context.Context, certs *certStore, currentState func() *httpsState, warningLimiter interface{ Allow() bool }) *httpsServer {
@@ -143,6 +147,24 @@ func (s *httpsServer) terminate(client net.Conn, preface []byte) {
 	if !s.connections.push(tlsConn) {
 		_ = client.Close()
 	}
+}
+
+// answerChallenge completes the TLS-ALPN-01 handshake of RFC 8737 and closes
+// the connection. No request is read from it.
+func (s *httpsServer) answerChallenge(client net.Conn, preface []byte, cert *tls.Certificate) {
+	defer client.Close()
+	conn := tls.Server(&prefixConn{Conn: client, reader: io.MultiReader(bytes.NewReader(preface), client)}, &tls.Config{
+		Certificates: []tls.Certificate{*cert},
+		NextProtos:   []string{acmeTLSProtocol},
+		MinVersion:   tls.VersionTLS12,
+	})
+	ctx, cancel := context.WithTimeout(s.ctx, clientHelloTimeout)
+	defer cancel()
+	if err := conn.HandshakeContext(ctx); err != nil {
+		slog.DebugContext(s.ctx, "TLS-ALPN-01 handshake failed", "err", err)
+		return
+	}
+	_ = conn.Close()
 }
 
 func (s *httpsServer) certificateForHello(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -272,13 +294,28 @@ func (s *httpsServer) buildState(snapshot *apigen.NetState) *httpsState {
 	state := &httpsState{
 		hosts:      map[string]*httpsHost{},
 		challenges: map[string]string{},
+		alpn:       map[string]*tls.Certificate{},
 	}
 	for _, challenge := range snapshot.AcmeChallenges {
 		if challenge.Token == "" {
 			continue
 		}
-		state.challenges[challenge.Token] = challenge.KeyAuthorization
+		if challenge.Method != apigen.AcmeChallenge_ACME_CHALLENGE_TLS_ALPN_01 {
+			state.challenges[challenge.Token] = challenge.KeyAuthorization
+			continue
+		}
+		hostname, ok := ingressHostnameForProxy(challenge.Hostname)
+		if !ok {
+			continue
+		}
+		cert, err := s.alpnCerts.get(hostname, challenge.KeyAuthorization)
+		if err != nil {
+			slog.WarnContext(s.ctx, fmt.Sprintf("building the TLS-ALPN-01 certificate of %s failed", hostname), "err", err)
+			continue
+		}
+		state.alpn[hostname] = cert
 	}
+	s.alpnCerts.keep(state.alpn)
 	for _, ingress := range snapshot.Ingress {
 		if ingress.Kind != apigen.IngressKind_INGRESS_KIND_HTTPS || !ingress.Https.Present {
 			continue
@@ -305,7 +342,7 @@ func (s *httpsServer) buildState(snapshot *apigen.NetState) *httpsState {
 		}
 		host.routes = append(host.routes, route)
 	}
-	if len(state.hosts) == 0 && len(state.challenges) == 0 {
+	if len(state.hosts) == 0 && len(state.challenges) == 0 && len(state.alpn) == 0 {
 		return nil
 	}
 	for _, host := range state.hosts {

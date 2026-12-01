@@ -259,8 +259,8 @@ own row, eviction finalizes a node's placements in the commit that removes
 its membership, and the scheduler flips an ordinal atomically. The fold
 copies the rows as they are and carries no assertions of its own; it is
 checked by the oracles in its tests, not at runtime. The
-same holds for the spec fields the map, the ACME subset, and the node-local
-netstate are rendered from: deployment validation stores the canonical
+same holds for the spec fields the map, the node's ACME hostnames, and the
+node-local netstate are rendered from: deployment validation stores the canonical
 hostname (trimmed, lowercased, no trailing dot) and the normalised path
 prefix, rejects a TLS passthrough port on the netproxy DNS port and a cert
 secret reference that does not resolve, and the readers use the fields as
@@ -285,13 +285,13 @@ cannot divert its traffic.
 
 Session delivery sends the mTLS-authenticated node's own projection at the
 head of every session as one complete `NodeProjection` (its pruned tree with
-the status watermark the primary holds for each instance, and its ACME subset,
-at one sequence), then one `NodeProjection` per later commit that changed a
+the status watermark the primary holds for each instance, at one sequence),
+then one `NodeProjection` per later commit that changed a
 path the node takes, carrying only what changed, from a bounded per-session queue; a session that cannot drain
 the queue is dropped and reconnects to a fresh snapshot. The map carries the
 cluster ULA prefix, which is the only place the secondary learns it. The
 secondary applies a snapshot or an update atomically: the map is validated
-first and the rows, the map, and the ACME subset are written in one
+first and the rows, the map, and the pruned tree are written in one
 transaction, so a rejected map leaves the rows unwritten too. The live deployments are the exception: they are held in memory and recorded even from a rejected frame (see [Volume removal](engine.md#volume-removal)). Worker acceptance is session-based: the
 snapshot served at connect replaces the persisted map unconditionally — a
 primary restored from backup republishes with a rolled-back counter, and its
@@ -747,12 +747,30 @@ publish time, kept by two checks under the write lock:
   Host-mode specs publish nothing and are not checked.
 - A policy create, update, or delete is refused with `409
   space_domain_policy_routes_in_use` when the resulting set would refuse a
-  hostname that a stored deployment publishes, running or stopped
-  (`spacedomainpolicies.requireRoutesAllowed`). The message lists up to five
-  of them. Disabling a policy is an update and is checked the same way.
+  hostname that a deployment holds (`spacedomainpolicies.requireRoutesAllowed`).
+  A deployment holds the hostnames of its current version, running or stopped,
+  and of every version that an instance which is not final still runs. The
+  message lists up to five of them and names the version when it is not the
+  current one. Disabling a policy is an update and is checked the same way.
 
 Because both run inside `Commit`, neither can slip past the other, and the
-node publisher does not evaluate policies: every stored route is allowed.
+node publisher does not evaluate policies: every route of a current version
+and of a version an instance runs is allowed.
+
+Until 2026-12-01 the policy write read current versions only, so a policy
+that took a hostname away was accepted while an instance ran an older version
+that routed it. That was the last open part of RR-11 in the security
+re-review of 2026-11-29.
+
+The policies also decide which node holds the certificate of a hostname. A
+node is given the certificate only while it publishes a route of the hostname
+(see [ACME certificates](#acme-certificates)), and the certificate is an
+internal secret that no user reveals and no deployment binds. Two spaces that
+the policies both allow a hostname can publish it on different nodes or under
+different path prefixes, and each of those nodes then holds its certificate.
+This is accepted position AP-3 in [auth.md](auth.md#accepted-positions). An
+administrator who wants the certificate of a hostname kept to one space gives
+the hostname to that space.
 
 A cluster starts with `default_ingress_domains`, an enabled allow for every
 space and every hostname, so nothing needs configuring before the first
@@ -776,6 +794,8 @@ HTTPS routes are terminated by netproxy and claim TCP 443 plus 80 (HTTP→HTTPS
 redirect and ACME HTTP-01 answers). The 443 listener is shared with TLS
 passthrough: the ClientHello is peeked once, the SNI hostname selects the kind,
 and terminated connections replay the peeked bytes into the local TLS server.
+A hello that offers `acme-tls/1` for a hostname with a TLS-ALPN-01 answer is
+answered before a route is chosen (see [ACME certificates](#acme-certificates)).
 Requests are routed per request on `Host`/`:authority` with
 longest-prefix-match — deterministic, no priorities, no regex. Overlapping
 prefixes are composition, not collision; exact `(hostname, pathPrefix)`
@@ -798,14 +818,135 @@ uninterruptible read on the inbound body). Covered by
 `TestH2CBidiServerHalfClose` and the `proto-stream` e2e cases.
 
 Certificate private keys never enter `netstate.pb`. The agent renders a
-separate `certbundle.pb` (0600, atomic write-rename) beside it, resolving
-secret-arm refs and ACME bindings from locally persisted secrets; netproxy
-watches and serves from the last loaded bundle, so TLS survives agent restarts.
-ACME issuance runs on the primary only (`app/primary/domain/acmeissue`): eager issuance on
-config save plus a 12-hour renewal loop (30 days before expiry), storing issued
-certs as versioned secrets named `acme.cert.<hostname>`. Hostname→secret
-bindings and pending HTTP-01 tokens are distributed to workers over the cluster
-stream (`AcmeState`), persisted in the worker's local KV, and rendered into
-netstate — netproxy answers `/.well-known/acme-challenge/` on port 80 without
-the worker ever holding ACME account credentials. `OPENDEPLOY_ACME_DIRECTORY`
-overrides the directory endpoint (e.g. pebble in tests).
+separate `certbundle.pb` (0600, atomic write-rename) beside it. netproxy
+watches the file and serves from the last bundle it loaded, so TLS survives
+agent restarts.
+
+### ACME certificates
+
+A node obtains the certificate of a hostname from the ACME CA. The primary
+opens no order and holds no ACME account. The reasoning, the options set aside
+and the open points are in
+[acme-issuance-attempts.md](../future-work/acme-issuance-attempts.md).
+
+**The attempt.** Each try is an `AcmeIssuanceAttempt` entity (type 27,
+`api-contract/model/acme.proto`, `datamodel/core/acme_issuance_attempt.dm`).
+It names the hostname, the attempt number, the method, the initiator node and
+the answering nodes. Its states are `Requested`, `ChallengePosted`,
+`ChallengeReady`, `Issued` and `Failed`. The primary is the only writer
+(`app/primary/domain/acmeissue`). The primary keeps the last issued attempt and
+the last attempt of a hostname, and deletes the older ones in the commit that
+makes them old.
+
+**The manager.** `acmeissue.Manager` runs on the primary. It wakes on a commit
+that touches a deployment, an instance, an attempt, a node or a node status,
+and at the next due time. For each hostname an ACME route claims
+(`Fold.AcmeClaims`):
+
+- It creates an attempt when the hostname has no certificate, or when a third
+  of the lifetime of its certificate is left. The answering nodes are the
+  nodes that publish the hostname. The initiator is one of those that are
+  connected: the initiator of the last certificate for a renewal, and the next
+  node in order of id after a failure.
+- It fails an open attempt that has had no write for 5 minutes, and one whose
+  method the routes no longer state.
+- After a failure it waits 1 minute, 5 minutes, 30 minutes, 2 hours, 6 hours,
+  then 24 hours, by attempt number.
+- It creates no attempt while the secrets store is locked, and looks again
+  each minute.
+- It deletes the attempts and the certificate of a hostname that no route
+  claims.
+
+**The method.** A route states `http-01` (the default) or `tls-alpn-01` in its
+`cert_source`. Deployment validation refuses a hostname whose routes state two
+methods, in one deployment or across the cluster.
+
+**The node.** `lib/acmenode.Node` runs on every node, the primary's own
+included. It acts on the attempts of the node's projection and starts nothing
+of its own.
+
+- The initiator of a `Requested` attempt opens an order with its own account
+  key, `acme_account.key` in the node's data directory (0600). The key is
+  generated at first use and sent nowhere.
+- It reports the token and the key authorisation
+  (`/v1/cluster/acme/challenge`). The attempt becomes `ChallengePosted` and
+  every answering node receives it in its projection.
+- An answering node reports ready (`/v1/cluster/acme/ready`) once the net
+  state file with the answer is written. The mutation that applies the last
+  report sets `ChallengeReady`. The write of a node's disconnect runs the same
+  evaluation (`acmeissue.DisconnectTrigger`): an attempt whose initiator
+  disconnected fails, and an attempt that waited for that node alone becomes
+  ready.
+- The initiator asks the CA to validate, generates the certificate key,
+  finalises the order and registers the chain and the key
+  (`/v1/cluster/acme/certificate`). It reports a failure with
+  `/v1/cluster/acme/failure`.
+- A node acts only on attempts an open session delivered. A stored projection
+  read at agent start opens no order.
+
+Each of the four endpoints takes the node from the mTLS identity of the
+connection. A report from a node that is not the initiator, or not an
+answering node, is refused.
+
+**The answer.** netproxy serves an HTTP-01 answer at
+`/.well-known/acme-challenge/<token>` on port 80. For TLS-ALPN-01 it builds a
+self-signed certificate for the hostname with the SHA-256 of the key
+authorisation in the critical `acmeIdentifier` extension, and serves it to a
+hello on port 443 that offers `acme-tls/1`. An answering node needs no account
+key for either.
+
+**The certificate.** The primary checks that the registered chain is for the
+hostname and matches the key, and stores both as a version of the internal
+secret `internal.acme.cert.<hostname>` in space 0. The same commit sets the
+attempt to `Issued` with a reference to that version. A node finds the
+certificate of a hostname through its last issued attempt, never by name.
+See [secrets.md](secrets.md#space-0) for who may read it.
+
+**The projection.** The attempts are in the `acme` branch of the projection
+tree, at `{acme, hostname key, attempts, attempt id}`. The hostname key is the
+first 8 bytes of the SHA-256 of the hostname. A node takes the branch of each
+hostname it publishes (`Fold.AcmeHostnames`): the ACME routes of the
+deployment versions assigned to it and of the deployments whose ingress it
+publishes. A write under `acme` changes no network state.
+
+**A node without the primary.** A node serves its hostnames from what it holds
+on disk.
+
+1. It stores the projection (the pruned tree, in the transaction that applies
+   it).
+2. It fetches the certificate secrets the projection names and it lacks, one
+   request for each, after a projection is stored and when a session opens. A
+   failed fetch is tried again after 30 seconds. `RenderCertBundle` fetches
+   nothing.
+3. It replaces the bundle entry of a hostname once it holds the secret of the
+   hostname's last issued attempt. Until then the entry stays as it is, and
+   the agent reads the bundle at start. An entry no route serves is removed.
+4. The retention sweep drops no secret while the node lacks a certificate
+   secret the projection names.
+
+A supplied certificate (`cert_source: secret`) takes steps 2 and 3 as well.
+
+**Upgrade.** A hostname whose certificate the primary obtained before this
+design (`acme.cert.<hostname>` in the default space) is carried over by the
+manager once the secrets store is unlocked: one commit writes the internal
+secret with the same value and an `Issued` attempt, and deletes the old secret
+when no deployment and no setting binds it. No certificate is issued again.
+
+The carry-over runs only while the primary's old ACME account key exists, as
+the internal secret `internal.acme_account_key`. The manager deletes that key
+at the end of the first pass that carried over every certificate it tried.
+After that a secret named `acme.cert.<hostname>` is an ordinary secret and is
+never read as a certificate. The old secret is in the default space, where a
+user can create one, so without this bound a user could plant a certificate
+for a hostname that has no attempt yet. A cluster that held no account key
+carries nothing over.
+
+`OPENDEPLOY_ACME_DIRECTORY` overrides the directory endpoint on a node.
+`lib/acmenode/acmetest` is an in-process CA for tests.
+
+The VM harness runs `acmetestd`, the same CA as a command, on the repo mirror
+VM. It validates a challenge over the network at the node a hostname is given
+to and signs with the harness CA. `testing-vms/e2e/cases/acme.js` orders one
+certificate by each method on one node and checks the served chain and the
+status in the Web UI. A hostname published on two nodes is covered by the unit
+tests of `lib/acmenode` and not by the harness.

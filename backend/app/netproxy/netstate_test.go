@@ -86,7 +86,7 @@ func TestRunNetStateWriterProcessesUpdateQueuedWithInitialSnapshot(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		RunNetStateWriter(ctx, store, nil, "node-a", path, nil, nil, nil, nil)
+		NetStateWriter{Store: store, NodeIdentifier: "node-a", Path: path}.Run(ctx)
 		close(done)
 	}()
 
@@ -144,7 +144,7 @@ func TestRunNetStateWriterSkipsRewriteWhenContentUnchanged(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		RunNetStateWriter(ctx, store, nil, "node-a", path, nil, nil, nil, nil)
+		NetStateWriter{Store: store, NodeIdentifier: "node-a", Path: path}.Run(ctx)
 		close(done)
 	}()
 

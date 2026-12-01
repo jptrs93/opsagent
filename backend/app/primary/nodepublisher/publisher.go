@@ -15,7 +15,6 @@ import (
 
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/acmestate"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -29,11 +28,6 @@ type subscriber struct {
 	ch     chan *apigen.NodeProjection
 }
 
-type acmeEntry struct {
-	state apigen.AcmeState
-	hash  string
-}
-
 type seqWaiter struct {
 	seq int64
 	ch  chan struct{}
@@ -42,8 +36,7 @@ type seqWaiter struct {
 // Publisher takes the store's write lock before its own. Every method that
 // reads the tree outside a commit goes through store.View.
 type Publisher struct {
-	store      *state.Service
-	acmeHolder *acmestate.Holder
+	store *state.Service
 
 	mu                  sync.Mutex
 	nodeRouteChangedSeq map[uint64]int64
@@ -53,9 +46,6 @@ type Publisher struct {
 	watchers            []*nodeWatcher
 	closed              bool
 	unsubscribe         func()
-
-	acme       *apigen.AcmeState
-	acmeByNode map[uint64]*acmeEntry
 
 	diagnostics     *apigen.IngressDiagnosticList
 	diagnosticsSubs map[chan *apigen.IngressDiagnosticList]struct{}
@@ -69,23 +59,19 @@ type Publisher struct {
 
 type outputs struct {
 	seq    int64
-	acme   map[uint64]*apigen.AcmeState
 	frames map[uint64]*apigen.ProjectionFrame
 }
 
-func New(store *state.Service, acme *acmestate.Holder) (*Publisher, error) {
+func New(store *state.Service) (*Publisher, error) {
 	p := &Publisher{
 		store:               store,
-		acmeHolder:          acme,
 		nodeRouteChangedSeq: make(map[uint64]int64),
 		subscribers:         make(map[*subscriber]struct{}),
-		acmeByNode:          make(map[uint64]*acmeEntry),
 		diagnostics:         &apigen.IngressDiagnosticList{Items: []apigen.IngressDiagnostic{}},
 		diagnosticsSubs:     make(map[chan *apigen.IngressDiagnosticList]struct{}),
 		applied:             make(map[uint64]int64),
 		ackUpdates:          make(chan struct{}, 1),
 	}
-	p.acme = acme.Get()
 	if err := p.seed(); err != nil {
 		return nil, err
 	}
@@ -124,12 +110,10 @@ func (p *Publisher) seedLocked() error {
 	fold.Take()
 	p.appliedSeq = seq
 	p.nodeRouteChangedSeq = make(map[uint64]int64)
-	p.acmeByNode = make(map[uint64]*acmeEntry)
 	for _, nodeID := range fold.Members() {
 		p.nodeRouteChangedSeq[nodeID] = seq
 	}
 	p.publishDiagnosticsLocked(fold.Diagnostics())
-	p.refreshAcmeLocked(nil)
 	p.wakeWaitersLocked()
 	return nil
 }
@@ -153,14 +137,11 @@ func (p *Publisher) applyLocked(u *state.WriteUpdate) outputs {
 	if len(changes.Nodes) == 0 {
 		return out
 	}
-	var members []uint64
 	for _, nodeID := range changes.Nodes {
 		if !fold.IsMember(nodeID) {
 			delete(p.nodeRouteChangedSeq, nodeID)
-			delete(p.acmeByNode, nodeID)
 			continue
 		}
-		members = append(members, nodeID)
 		delta := changes.Deltas[nodeID]
 		if delta == nil {
 			continue
@@ -179,9 +160,6 @@ func (p *Publisher) applyLocked(u *state.WriteUpdate) outputs {
 		out.frames[nodeID] = frame
 	}
 	p.publishDiagnosticsLocked(fold.Diagnostics())
-	if len(members) > 0 {
-		out.acme = p.refreshAcmeLocked(members)
-	}
 	notifyAck(p.ackUpdates)
 	return out
 }
@@ -226,17 +204,11 @@ func (p *Publisher) enqueueLocked(out outputs) {
 }
 
 func (p *Publisher) updateFor(out outputs, nodeID uint64) *apigen.NodeProjection {
-	update := &apigen.NodeProjection{Seq: out.seq}
-	if a := out.acme[nodeID]; a != nil {
-		update.Acme = apigen.Some(*a)
-	}
-	if f := out.frames[nodeID]; f != nil {
-		update.Tree = apigen.Some(*f)
-	}
-	if !update.Acme.Present && !update.Tree.Present {
+	f := out.frames[nodeID]
+	if f == nil {
 		return nil
 	}
-	return update
+	return &apigen.NodeProjection{Seq: out.seq, Tree: apigen.Some(*f)}
 }
 
 func (p *Publisher) snapshotLocked(nodeID uint64) (apigen.NodeProjection, error) {
@@ -246,7 +218,6 @@ func (p *Publisher) snapshotLocked(nodeID uint64) (apigen.NodeProjection, error)
 	}
 	return apigen.NodeProjection{
 		Seq:  p.appliedSeq,
-		Acme: apigen.Some(p.acmeByNode[nodeID].state),
 		Tree: apigen.Some(*p.snapshotFrame(fold, nodeID, p.appliedSeq)),
 	}, nil
 }
@@ -335,19 +306,7 @@ func (p *Publisher) wakeWaitersLocked() {
 func (p *Publisher) Run(ctx context.Context) {
 	ctx = logu.AddTag(ctx, "NodePublisher")
 	defer p.Close()
-	current, updates, unsubscribe := p.acmeHolder.SnapshotAndSubscribe()
-	defer unsubscribe()
-	if current != nil {
-		p.SetAcme(current)
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case next := <-updates:
-			p.SetAcme(next)
-		}
-	}
+	<-ctx.Done()
 }
 
 func (p *Publisher) Close() {

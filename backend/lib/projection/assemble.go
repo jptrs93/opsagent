@@ -46,6 +46,10 @@ type Derived struct {
 	// NetChanged reports that the frame changed a path the node's network
 	// reads. Follower.Net reads it.
 	NetChanged bool
+	// AcmeChanged reports that the frame changed an attempt the node holds.
+	// Acme is then every attempt the node holds, in order of id.
+	AcmeChanged bool
+	Acme        []apigen.AcmeIssuanceAttempt
 }
 
 type Follower struct {
@@ -88,7 +92,7 @@ func (f *Follower) apply(in *apigen.ProjectionFrame) (*Derived, error) {
 	out := &Derived{Seq: in.Seq, Snapshot: in.Snapshot, Instances: []apigen.NodeInstance{}}
 	assigned := Path{BranchNodeExclusive, f.nodeID, NodeAssigned}
 	live := Path{BranchNodeExclusive, f.nodeID, NodeLive}
-	liveChanged, netChanged := in.Snapshot, in.Snapshot
+	liveChanged, netChanged, acmeChanged := in.Snapshot, in.Snapshot, in.Snapshot
 	var regions []Path
 	before := make(map[uint64]apigen.NodeInstance)
 	if !in.Snapshot && f.held != nil {
@@ -102,6 +106,8 @@ func (f *Follower) apply(in *apigen.ProjectionFrame) (*Derived, error) {
 				liveChanged, netChanged = true, true
 			case ComparePaths(at, live) == 0:
 				liveChanged = true
+			case at[0] == BranchAcme:
+				acmeChanged = true
 			default:
 				netChanged = true
 			}
@@ -156,5 +162,12 @@ func (f *Follower) apply(in *apigen.ProjectionFrame) (*Derived, error) {
 		out.Live = &value
 	}
 	out.NetChanged = netChanged
+	if acmeChanged {
+		attempts, err := ReadAcme(held.Tree)
+		if err != nil {
+			return nil, err
+		}
+		out.AcmeChanged, out.Acme = true, attempts
+	}
 	return out, nil
 }

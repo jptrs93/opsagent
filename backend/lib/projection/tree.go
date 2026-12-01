@@ -16,6 +16,7 @@ const (
 	BranchRoutes        = 5
 	BranchDns           = 6
 	BranchRules         = 7
+	BranchAcme          = 8
 
 	NodeAssigned = 4
 	NodeLive     = 5

@@ -249,3 +249,46 @@ func TestEvictNodeReleasesItsChunkRecords(t *testing.T) {
 		t.Fatalf("another node's chunk record changed: %+v (%v)", left, err)
 	}
 }
+
+func TestNodeExposureListsTheHostnamesWithAnIssuedCertificate(t *testing.T) {
+	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	defer store.Close()
+	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	node := acceptSecondary(t, store, "secondary-id")
+	ctx := apigen.Context{Ctx: context.Background()}
+	spec := statetest.NonEmptySpec()
+	spec.Networking.Mode = apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL
+	for _, hostname := range []string{"issued.example.test", "pending.example.test"} {
+		spec.Networking.Ingress = append(spec.Networking.Ingress, apigen.Ingress{Hostname: hostname, Config: apigen.IngressConfig{Value: apigen.IngressConfigValueOneof{Https: &apigen.HttpsConfig{ContainerPort: 8080, PathPrefix: "/", BackendProtocol: apigen.HttpBackendProtocol_HTTP_BACKEND_PROTOCOL_HTTP1}}}})
+	}
+	cfg := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "web", node.ID, spec)
+	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+		for _, a := range []apigen.AcmeIssuanceAttempt{
+			{Hostname: "issued.example.test", Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: node.ID, AnsweringNodes: []uint64{node.ID}, State: apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED,
+				Certificate: apigen.Some(apigen.AcmeIssuedCertificate{Secret: apigen.SecretRef{SecretID: 5, Version: 1}})},
+			{Hostname: "pending.example.test", Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: node.ID, AnsweringNodes: []uint64{node.ID}, State: apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED},
+			{Hostname: "elsewhere.example.test", Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: node.ID + 1, AnsweringNodes: []uint64{node.ID + 1}, State: apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED,
+				Certificate: apigen.Some(apigen.AcmeIssuedCertificate{Secret: apigen.SecretRef{SecretID: 6, Version: 1}})},
+		} {
+			id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT)
+			if err != nil {
+				return err
+			}
+			if err := q.Apply(ctx, u, pq.AcmeIssuanceAttemptMutation(meta, id, a)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	exposure, err := NodeExposure(context.Background(), store.Queries(), node.ID)
+	if err != nil {
+		t.Fatalf("NodeExposure: %v", err)
+	}
+	if len(exposure.AcmeHostnames) != 1 || exposure.AcmeHostnames[0] != "issued.example.test" {
+		t.Fatalf("exposed hostnames = %v, want the one hostname the node publishes that has a certificate", exposure.AcmeHostnames)
+	}
+}

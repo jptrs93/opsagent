@@ -85,7 +85,7 @@
 
 <CodeBlock code={httpsRoute} language="hcl" />
 
-<p>As soon as the route is saved, the primary requests a certificate for the hostname from Let's Encrypt and renews it before it expires. Until it is issued, usually within a minute, connections to the hostname fail their TLS handshake. From then on <code class="inl">https://api.example.com</code> reaches port 8080 in the container, and <code class="inl">http://api.example.com</code> redirects there.</p>
+<p>As soon as the route is saved, a node that publishes the hostname requests a certificate for it from Let's Encrypt and renews it before it expires. Until it is issued, usually within a minute, connections to the hostname fail their TLS handshake. The deployment's networking pane shows the state of the certificate beside the route: its expiry, what the request is waiting for, or why it failed and when it is tried again. From then on <code class="inl">https://api.example.com</code> reaches port 8080 in the container, and <code class="inl">http://api.example.com</code> redirects there.</p>
 
 <p>Several deployments can share a hostname by claiming different path prefixes, and the longest prefix wins. Add <code class="inl">path_prefix = "/admin"</code> to a route, with <code class="inl">strip_prefix = true</code> if the container expects paths without it.</p>
 

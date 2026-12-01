@@ -407,36 +407,142 @@ func TestEnforcementUserRoster(t *testing.T) {
 	}
 }
 
-func TestEnforcementSystemSpaceValuesAreUnreachable(t *testing.T) {
+func spaceZeroSecret(t *testing.T, h *Handler, name string) *pq.SecretEvent {
+	t.Helper()
+	for _, e := range secrets.List(h.Store.Queries()) {
+		if e.Value.SpaceID == 0 && e.Value.Fs.Key == name {
+			return e
+		}
+	}
+	t.Fatalf("space 0 secret %q missing", name)
+	return nil
+}
+
+// Space 0 holds two kinds of secret, told apart by name. An internal one is
+// written by the primary and may be listed by a cluster admin and nothing
+// else. Any other is the admin's, under the permission at the cluster level.
+func TestSpaceZeroSecretsOnTheUserPaths(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
-	if err := h.Secrets.SetInternal("opendeploy.cluster.ca.key", []byte("ca-key")); err != nil {
+	admin, spaceAdmin := enforceCtx(1, false), enforceCtx(2, false)
+	if err := h.Secrets.SetInternal("internal.cluster.ca.key", []byte("ca-key")); err != nil {
 		t.Fatalf("SetInternal: %v", err)
 	}
-	var system *pq.SecretEvent
-	for _, e := range secrets.List(h.Store.Queries()) {
-		if e.Value.SpaceID == 0 {
-			system = e
-		}
+	internal := spaceZeroSecret(t, h, "internal.cluster.ca.key")
+
+	if _, err := h.PostV1SecretsCreate(spaceAdmin, &apigen.SecretCreateRequest{Key: "bucket.key", Value: []byte("k"), SystemSpace: true}); !errors.Is(err, AccessDeniedErr) {
+		t.Fatalf("a space admin created a space 0 secret: err = %v, want %v", err, AccessDeniedErr)
 	}
-	if system == nil {
-		t.Fatal("system secret missing from the event log")
+	if _, err := h.PostV1SecretsCreate(admin, &apigen.SecretCreateRequest{Key: "internal.mine", Value: []byte("k"), SystemSpace: true}); !errors.Is(err, SecretReservedNameErr) {
+		t.Fatalf("a cluster admin created an internal name: err = %v, want %v", err, SecretReservedNameErr)
 	}
-	admin := enforceCtx(1, false)
-	for _, e := range visibleOpening(t, h, admin)[apigen.CoreEntityType_CORE_ENTITY_SECRET] {
+	if _, err := h.PostV1SecretsCreate(admin, &apigen.SecretCreateRequest{Key: "bucket.key", Value: []byte("k"), SystemSpace: true}); err != nil {
+		t.Fatalf("a cluster admin creating a space 0 secret: %v", err)
+	}
+	own := spaceZeroSecret(t, h, "bucket.key")
+
+	seen := visibleOpening(t, h, admin)[apigen.CoreEntityType_CORE_ENTITY_SECRET]
+	if seen[internal.SecretID] == nil || seen[own.SecretID] == nil {
+		t.Fatalf("a cluster admin sees %d secrets, want the internal one and their own listed", len(seen))
+	}
+	for id, e := range visibleOpening(t, h, spaceAdmin)[apigen.CoreEntityType_CORE_ENTITY_SECRET] {
 		if e.Value.Secret.SpaceID == 0 {
-			t.Fatalf("cluster admin sees a space 0 secret: %+v", e)
+			t.Fatalf("a space admin sees space 0 secret %d", id)
 		}
 	}
-	if _, err := h.PostV1SecretsReveal(admin, &apigen.SecretRevealRequest{SecretID: system.SecretID, Version: system.ValueVersion}); err == nil {
-		t.Fatal("cluster admin revealed a space 0 secret")
+
+	refusals := []struct {
+		name string
+		call func(apigen.Context, uint64, uint32) error
+	}{
+		{"reveal", func(ctx apigen.Context, id uint64, version uint32) error {
+			_, err := h.PostV1SecretsReveal(ctx, &apigen.SecretRevealRequest{SecretID: id, Version: version})
+			return err
+		}},
+		{"set", func(ctx apigen.Context, id uint64, _ uint32) error {
+			_, err := h.PostV1SecretsSet(ctx, &apigen.SecretSetRequest{SecretID: id, Value: []byte("next")})
+			return err
+		}},
+		{"rename", func(ctx apigen.Context, id uint64, _ uint32) error {
+			_, err := h.PostV1SecretsRename(ctx, &apigen.SecretRenameRequest{SecretID: id, NewKey: "renamed.key"})
+			return err
+		}},
+		{"delete", func(ctx apigen.Context, id uint64, _ uint32) error {
+			return h.PostV1SecretsDelete(ctx, &apigen.SecretDeleteRequest{SecretID: id})
+		}},
 	}
-	if err := h.PostV1SecretsDelete(admin, &apigen.SecretDeleteRequest{SecretID: system.SecretID}); err == nil {
-		t.Fatal("cluster admin deleted a space 0 secret")
+	for _, r := range refusals {
+		if err := r.call(admin, internal.SecretID, internal.ValueVersion); !errors.Is(err, SecretReservedNameErr) {
+			t.Fatalf("a cluster admin's %s of an internal secret: err = %v, want %v", r.name, err, SecretReservedNameErr)
+		}
+		if err := r.call(spaceAdmin, internal.SecretID, internal.ValueVersion); !errors.Is(err, SecretNotFoundErr) {
+			t.Fatalf("a space admin's %s of an internal secret: err = %v, want %v", r.name, err, SecretNotFoundErr)
+		}
+		if err := r.call(spaceAdmin, own.SecretID, own.ValueVersion); !errors.Is(err, SecretNotFoundErr) {
+			t.Fatalf("a space admin's %s of a cluster admin's secret: err = %v, want %v", r.name, err, SecretNotFoundErr)
+		}
 	}
+	if got, err := h.Secrets.RevealInternal("internal.cluster.ca.key"); err != nil || string(got) != "ca-key" {
+		t.Fatalf("RevealInternal = %q, %v", got, err)
+	}
+
+	if _, err := h.PostV1SecretsRename(admin, &apigen.SecretRenameRequest{SecretID: own.SecretID, NewKey: "internal.bucket.key"}); !errors.Is(err, SecretReservedNameErr) {
+		t.Fatalf("renaming a secret into the internal prefix: err = %v, want %v", err, SecretReservedNameErr)
+	}
+	for _, r := range refusals {
+		own = spaceZeroSecret(t, h, map[bool]string{false: "bucket.key", true: "renamed.key"}[r.name == "delete"])
+		if err := r.call(admin, own.SecretID, own.ValueVersion); err != nil {
+			t.Fatalf("a cluster admin's %s of their space 0 secret: %v", r.name, err)
+		}
+	}
+
 	if _, err := h.deploymentsCreate(admin, &apigen.DeploymentCreateRequest{SpaceID: 0, Name: "rogue", Scheduling: apigen.DedicatedScheduling(false, 1)}); err == nil || !strings.Contains(err.Error(), "spaceId must be between 1") {
 		t.Fatalf("deployment create in space 0 err = %v, want space 0 rejection", err)
 	}
-	if got, err := h.Secrets.RevealInternal("opendeploy.cluster.ca.key"); err != nil || string(got) != "ca-key" {
-		t.Fatalf("RevealInternal = %q, %v", got, err)
+}
+
+func TestAClusterSettingNamesAnySecretButAnInternalOne(t *testing.T) {
+	h, staging := newEnforcementTestHandler(t)
+	if err := h.Secrets.SetInternal("internal.cluster.ca.key", []byte("ca-key")); err != nil {
+		t.Fatalf("SetInternal: %v", err)
+	}
+	internal := spaceZeroSecret(t, h, "internal.cluster.ca.key")
+	own, err := h.Secrets.CreateInSystemSpace("bucket.key", []byte("k"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := h.Secrets.Create("bucket.key", []byte("k"), 1, staging.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.validateSecretRef(apigen.Some(own.Ref().Secret())); err != nil {
+		t.Fatalf("a setting that names a cluster admin's space 0 secret: %v", err)
+	}
+	if err := h.validateSecretRef(apigen.Some(other.Ref().Secret())); err != nil {
+		t.Fatalf("a setting that names a secret of another space: %v", err)
+	}
+	ref := apigen.ValueRef{ID: internal.SecretID, Version: internal.ValueVersion}
+	if err := h.validateSecretRef(apigen.Some(ref.Secret())); !errors.Is(err, SecretReservedNameErr) {
+		t.Fatalf("a setting that names an internal secret: err = %v, want %v", err, SecretReservedNameErr)
+	}
+}
+
+func TestNoSpaceZeroSecretMovesToAnotherSpace(t *testing.T) {
+	h, _ := newEnforcementTestHandler(t)
+	admin := enforceCtx(1, false)
+	if err := h.Secrets.SetInternal("internal.cluster.ca.key", []byte("ca-key")); err != nil {
+		t.Fatalf("SetInternal: %v", err)
+	}
+	if _, err := h.PostV1SecretsCreate(admin, &apigen.SecretCreateRequest{Key: "bucket.key", Value: []byte("k"), SystemSpace: true}); err != nil {
+		t.Fatalf("a cluster admin creating a space 0 secret: %v", err)
+	}
+	for _, name := range []string{"internal.cluster.ca.key", "bucket.key"} {
+		secret := spaceZeroSecret(t, h, name)
+		_, err := h.PostV1SecretsMove(admin, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: apigen.Some(uint64(nodes.DefaultSpaceID))})
+		if err == nil {
+			t.Fatalf("%s moved out of space 0", name)
+		}
+		if after := spaceZeroSecret(t, h, name); after.SecretID != secret.SecretID {
+			t.Fatalf("%s is secret %d after a refused move, was %d", name, after.SecretID, secret.SecretID)
+		}
 	}
 }

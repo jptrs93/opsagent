@@ -116,9 +116,10 @@ type NodeProjectionTree mat {
         }
         by_dest@2: []SpaceRules
     }
-    // Proposed, not built. A node takes the group of every hostname it
-    // publishes. The id of a group is a hostname and a path is a list of
-    // integers, so the path element of a group is open.
+    // Built on 2026-12-01. A node takes the group of every hostname it
+    // publishes. The path element of a group is the first 8 bytes of the
+    // SHA-256 of its hostname, chosen while building. The hostname leaf is
+    // not written: an attempt carries its hostname.
     acme@8: []type AcmeHostname {
         hostname@1: leaf string
         attempts@2: []leaf core.AcmeIssuanceAttempt

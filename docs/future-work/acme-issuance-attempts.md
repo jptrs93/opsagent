@@ -1,17 +1,28 @@
 # ACME issuance by nodes
 
-The plan for ingress certificates, from a discussion on 2026-11-30. It is not
-built. A node obtains the certificate of a hostname from the ACME CA. The
+The plan for ingress certificates, from a discussion on 2026-11-30. It was
+built on 2026-12-01 and is kept for the reasoning. The VM harness orders a
+certificate by each method from a test CA. No certificate has been ordered
+from a real CA, and no live cluster has been read or upgraded. A node
+obtains the certificate of a hostname from the ACME CA. The
 primary decides which node does it and when, and records each try as an
 `AcmeIssuanceAttempt` entity that nodes read from their projection. The
 primary opens no order and holds no ACME account.
 
 ## Status
 
-Nothing is built. The proposed entity is in
-`datamodel/core/acme_issuance_attempt.dm` and the proposed branch of the
-projection tree is in
+Phases 1 to 9 are built. [Implementation](#implementation) records where the
+code is, what was chosen while building without a discussion, what is not
+built and the limits found. The current behaviour is described in
+[networking.md](../engineering/networking.md#acme-certificates) and
+[secrets.md](../engineering/secrets.md#space-0).
+
+The entity is in `datamodel/core/acme_issuance_attempt.dm` and the branch of
+the projection tree is in
 `datamodel/materialised_projection_tree/node_projection_tree.dm`.
+
+The table states what was agreed in the discussion. A row marked Proposed was
+built as proposed and was not confirmed.
 
 A review on 2026-11-30 added
 [A node without the primary](#a-node-without-the-primary) and the node's part
@@ -531,6 +542,138 @@ secret: the CA reads it over plain HTTP.
   adds a second authority over reveal and binding. A certificate has no user
   authority.
 
+## Implementation
+
+Built on 2026-12-01, on top of the change that makes a node read its network
+from the projection tree it holds.
+
+### Where the code is
+
+| Part | Code |
+|---|---|
+| The entity, its table and its queries | `api-contract/model/acme.proto`, `pq/acme_issuance_attempts.go` |
+| The transitions and the disconnect evaluation | `domain/acmeissue/attempts.go` |
+| The manager, the registration of a certificate, the conversion | `domain/acmeissue/manager.go` |
+| The method of a hostname and its check | `lib/ingressplan/acme.go`, `domain/deployments/ingress_acme.go` |
+| The `acme` branch, the scope of a node, the claims | `lib/projection/acme.go`, `lib/projection/fold.go` |
+| A node's access to a secret | `domain/secrets/node_access.go` |
+| The user paths of space 0 | `webuihandler/secrets.go`, `webuihandler/config.go` |
+| The four cluster endpoints | `clusterhandler/acme.go` |
+| What a node does | `lib/acmenode` |
+| The bundle, the net state writer, the TLS-ALPN-01 answer | `app/netproxy/netstate.go`, `alpn.go`, `https.go`, `ingress.go` |
+| The worker's fetch and retention | `app/secondary/acme.go`, `retention.go` |
+| Visibility, the exposure report | `webuihandler/visibility.go`, `domain/nodes/evict.go` |
+| The frontend | `frontend/src/lib/acmeAttempts.js`, `components/deploymentForm.js`, `pages/secrets.js` |
+
+### Chosen while building
+
+None of these was discussed. Each can be changed.
+
+| Choice | Reason |
+|---|---|
+| The deadline of an open attempt is 5 minutes from its last write, not from its creation | Each report of a node moves the attempt, so a slow CA does not fail an attempt that is making progress |
+| A failure by deadline or by a lost initiator takes the ordinary retry delay. A change of method takes none and starts the attempt number at 1 | The method is the developer's change, not a failure of the hostname |
+| The disconnect evaluation is an update trigger of the store | It runs in the commit of the disconnect, as agreed, with no call in each writer of a node status |
+| The primary writes `is_connected = false` for every worker when it starts | A session does not survive a restart of the primary. This answers an open question of the plan |
+| The manager creates no attempt while the secrets store is locked, and looks again each minute | A certificate could not be registered |
+| The conversion runs in the manager's pass, once the store is unlocked. The initiator and the answering node of the converted attempt are the primary's node | The attempt needs a node and the primary obtained the certificate |
+| The old secret is kept when a cluster setting binds it, as when a deployment does | A setting would lose its secret |
+| The conversion runs only while the primary's old account key exists, and the manager deletes the key when the pass is done | A user could otherwise plant `acme.cert.<hostname>` for a hostname with no attempt. See [Conversion](#conversion) |
+| The method of a hostname is the one of the current version of a deployment, and of a version an instance pins when no current version claims the hostname | A hostname is claimed while an instance still serves it |
+| The hostname key in the tree is the first 8 bytes of the SHA-256 of the hostname | A path is a list of integers. See [Open questions](#open-questions) |
+| `opendeploy.` stays reserved in space 0 after the rename | A store that failed to rename one secret still has it treated as internal |
+| A secret of space 0 does not move to another space, and nothing moves into space 0 | A move is a clone under a new id and every reference would break. A destination of 0 already means the default space |
+| `SecretCreateRequest.system_space` and the same field on generate | A space id of 0 already means the default space in a request |
+| A supplied certificate takes the fetch and replace steps | Proposed in the plan, built |
+| A bundle entry whose hostname has no known attempt is kept while a route serves it | An agent that starts with a stored tree from before the upgrade knows no attempt |
+| The retention sweep drops no secret and no plain value while a certificate secret is missing | One rule for the sweep. Assets and issued TLS files are still swept |
+| An initiator cancels its orders when its session ends | The primary fails the attempt at the disconnect |
+| A ready report is sent again after 10 seconds while the attempt stays posted | A report lost with a connection |
+| Port 443 listens on a node that has a TLS-ALPN-01 answer and no route yet | The CA must be able to connect |
+| The proxy reads the ALPN list from the raw ClientHello | The route is chosen before any TLS library sees the hello |
+| A user sees an attempt through the current version of a deployment it can view. The hostnames are read once for a connection and again after a deployment write | The rule of the plan, as a cache on the stream |
+| The exposure report lists a hostname the node publishes only when it has an issued certificate | Without one the node held no certificate |
+| The vault shows `_system` to a viewer who was sent a secret in it | The server sends those to a cluster admin alone |
+| Text form `acme("tls-alpn-01")` in the editor | `acme()` stays the default |
+
+### Not built
+
+- Phase 0. No live cluster was read. The questions of that phase are open for
+  both clusters.
+- An end-to-end case with a hostname published on two nodes. The harness
+  orders one certificate by each method on one node, from `acmetestd` on the
+  repo mirror VM. Readiness across two answering nodes is tested against the
+  in-process CA of `lib/acmenode/acmetest`, which checks no request
+  signature.
+- An order against a real CA, or against Pebble.
+- An end-to-end case of the upgrade: a cluster that holds
+  `acme.cert.<hostname>` and the primary's account key, upgraded to this
+  release.
+- The conversion on a copy of a live database.
+- A "retry now" for a failed attempt.
+
+### Limits found
+
+- An account key on a node can outlive the node's membership. An evicted
+  node that follows the eviction deletes the key and its certificate bundle.
+  One that does not keeps the account, and the CA keeps an authorisation of
+  that account valid for a time. The exposure report lists the hostnames with
+  an issued certificate and not the ones the node holds an authorisation for.
+  Before this work an evicted node kept its certificate bundle.
+- Two hostnames with the same 8-byte key share a branch of the tree. Each
+  node that takes either receives the attempts of both. Nothing detects it.
+- A registration from a node that is not the initiator is refused after the
+  certificate is parsed, so such a node can tell whether a certificate it
+  made up matches the hostname of an attempt.
+- A user who gains a route for a hostname sees its attempt at the attempt's
+  next write or at the next snapshot of the stream.
+- A hostname claimed only by a version that an instance pins is not shown to
+  a user by the visibility rule, since the rule reads current versions.
+- The certificate of a hostname is deleted once no route claims it. A route
+  removed and added again orders a new certificate, which counts against the
+  CA's limit for the same names.
+- The proxy of a node on an earlier release does not answer TLS-ALPN-01. The
+  proxy is a system deployment and may lag the agent.
+- The converted attempt names the primary's node as initiator and answering
+  node, whether or not that node publishes the hostname. The data model
+  states that the initiator is an answering node, and says nothing of a
+  publisher, so the law holds.
+- A deployment save that names a space 0 secret as the certificate of a
+  route may be refused by the certificate check before the space check.
+
+### Tests that ran
+
+`go test ./...` and the frontend tests pass on 2026-12-01. `go build` and
+`go vet` pass for darwin and linux.
+
+- `acmeissue`: each transition and refusal, readiness and the disconnect
+  evaluation, and the manager with a clock (creation, the deadline, the
+  delays, the choice of initiator, renewal, a change of method, a hostname no
+  longer claimed, the conversion with a bound and an unbound old secret, and
+  a node's access to the certificate through `ResolveForNode` and
+  `NodeProvider`).
+- `acmenode`: the issuer for both methods with one node and with two, a CA
+  that holds a valid authorisation, a failed validation, an initiator with no
+  order, and a stored projection that opens no order.
+- `netproxy`: the `acme-tls/1` handshake and a hello for the same hostname
+  without it, the ALPN list of a hello, the method of an answer, the bundle
+  that keeps an entry until its secret is held, and the writer at agent
+  start.
+- `secondary`: the fetch of each certificate secret, and the two retention
+  rules.
+- `webuihandler`: the space 0 user paths, a setting, a bind, the method
+  check, and the visibility of an attempt.
+- `clusterhandler`: the four endpoints and their codes.
+- `nodepublisher`: the scope of a node as its hostnames change, and the
+  random scenario with attempts.
+- `secrets`, `authz`, `nodes`: the internal prefix, the rename at `Open`, the
+  cluster-level secret permissions, the exposure report.
+- The security report: `reproduce_rr11.py` runs two closure checks, a check
+  that a domain policy keeps a hostname to one space, a check of the route
+  under the built-in policy (accepted position AP-3), and a closure check that
+  a policy cannot take away a hostname an instance still serves. RR-11 was
+  closed on 2026-12-01.
+
 ## Implementation plan
 
 Each phase leaves the tree building and the tests passing. The cluster
@@ -709,6 +852,22 @@ An upgrade must not leave a hostname without a certificate.
 - A hostname with no valid certificate gets an attempt in the ordinary way.
 - The step does nothing once every claimed hostname has an issued attempt.
 
+Changed while building, on 2026-12-01, and not discussed. As written above,
+the step would run for any hostname with no attempt, at any time after the
+upgrade. `acme.cert.<hostname>` is an ordinary secret of the default space,
+so a user with `secret:create` there could write one for a hostname that has
+no attempt yet, and the primary would take it as the certificate of the
+hostname. As built:
+
+- `secrets.Open` renames `acme_account_key` to `internal.acme_account_key`
+  and does not delete it.
+- The step runs only while that key exists and the store is unlocked.
+- The manager deletes the key at the end of the first pass in which no
+  carry-over failed. A hostname claimed after that pass gets an attempt in
+  the ordinary way, whatever secret has its old name.
+- The name `acme_account_key` is reserved in space 0, so no user creates the
+  key again.
+
 The cluster protocol changes, so a node has no session until it and the
 primary both run the release.
 
@@ -770,11 +929,21 @@ converted certificates.
 - **The primary still sees every certificate key.** The initiator sends the
   chain and key to the primary, which seals them under its own key. See
   [Deferred](#deferred).
-- **RR-11 is not closed in full.** A second space no longer reads the key as
-  a bound secret, and a planted secret is not served. Under the default
+- **RR-11 was closed with a second change.** A second space no longer reads the key as
+  a bound secret, and a planted secret is not served. Under the built-in
   domain policy a second space can still claim a hostname, and its nodes then
-  receive the certificate. That part is closed by the default of the domain
-  policies, not by this plan.
+  receive the certificate. Since 2026-12-01 that is documented authority and
+  not a finding: the space domain policies decide which space may publish a
+  hostname, and the default of a policy is a product decision (AP-3 in
+  `docs/engineering/auth.md`, methodology version 2 in
+  `docs/engineering/security-severity.md`). Agreed with the user on
+  2026-12-01. One gap was found while the control was checked: a policy write
+  read the current version of each deployment, so a policy that took a
+  hostname away was accepted while an instance still ran an older version that
+  routed it, and the node of that instance kept the certificate. Fixed on
+  2026-12-01, at the user's direction: a policy write is refused while a
+  version that an instance still runs holds the hostname
+  (`spacedomainpolicies.requireRoutesAllowed`).
 - **No ARI.** A renewal counts as an order for the same exact names. It is
   exempt from the limits on orders and on a registered domain, and not from
   the limit of 5 certificates in 7 days for the same names.
@@ -815,10 +984,11 @@ converted certificates.
   container at start.
 - **ARI**, which needs another ACME client.
 - **DNS-01 and wildcard certificates.**
-- **The steps of a node for the rest of its state.** A worker starts from
-  three caches today: its instance rows, the `worker_cluster_net_map` key
-  and the `acme_state` key. This plan moves certificates to the stored
-  projection. Instances and the network map keep their caches. The secrets
+- **The steps of a node for the rest of its state.** A worker started from
+  three caches: its instance rows, the `worker_cluster_net_map` key and the
+  `acme_state` key. This plan moved certificates to the stored projection,
+  and the change before it moved the network there. Instances keep their
+  cache. The secrets
   of a deployment are fetched when the deployment is prepared
   (`EnsureReady`) and swept on a timer, so an instance that is assigned and
   not yet prepared cannot start while the primary is away.
@@ -829,13 +999,19 @@ converted certificates.
 - Is the hash of the hostname acceptable as the path element until a
   `Domain` entity exists?
 - Is `NodeStatus.is_connected` written false for every node when the primary
-  starts? No such write was found. A node that does not return after a
-  restart of the primary would be waited for until the deadline of each
-  attempt.
+  starts? No such write was found. Built on 2026-12-01 without a discussion:
+  the primary writes it for every worker at start.
 - Are the fields a node reports a record of their own?
-- Which users see an attempt of a hostname that two spaces share?
+- Which users see an attempt of a hostname that two spaces share? As built, a
+  user of either space does.
 - Is an attempt of a hostname shown to a user as part of the deployment, or
-  as a list of its own?
+  as a list of its own? As built, as a line for each hostname in the
+  networking pane of the deployment.
+- Does the certificate of a hostname stay for a time after its last route is
+  removed?
+- Does a failed attempt get a "retry now"?
+- Is the account key of an evicted node a concern, and for how long does the
+  CA keep its authorisations?
 - What happens to a hostname whose only publishing nodes cannot reach the CA?
   Today the primary issues for them.
 

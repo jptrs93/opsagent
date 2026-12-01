@@ -10,6 +10,7 @@ import {forcedRestartCases} from './forced-restart.js';
 import {portForwardIpFilterCases} from './port-forward-ipfilter.js';
 import {expectTLSPassthroughRoutes, tlsPassthroughCases} from './tls-passthrough.js';
 import {expectHTTPSIngressRoutes, httpsIngressCases} from './https-ingress.js';
+import {acmeCases} from './acme.js';
 import {rolloverIngressCases} from './rollover-ingress.js';
 import {ingressListenCases} from './ingress-listen.js';
 import {httpsHeaderCases} from './https-headers.js';
@@ -215,6 +216,7 @@ export const orderedCases = [
   ...portForwardIpFilterCases,
   ...tlsPassthroughCases,
   ...httpsIngressCases,
+  ...acmeCases,
   ...ingressListenCases,
   ...rolloverIngressCases,
   ...httpsHeaderCases,

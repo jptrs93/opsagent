@@ -89,7 +89,7 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	// The publisher is created before the runtime starts: the scheduler waits on
 	// its applied-sequence barrier before retiring a drained placement, so it
 	// cannot be started without one.
-	projection, err := nodepublisher.New(primaryRuntime.store, primaryRuntime.acmeHolder)
+	projection, err := nodepublisher.New(primaryRuntime.store)
 	if err != nil {
 		return fmt.Errorf("creating node publisher: %w", err)
 	}
@@ -109,7 +109,7 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	if err != nil {
 		return fmt.Errorf("computing enrollment TLS fingerprint: %w", err)
 	}
-	clusterHandler := clusterhandler.New(primaryRuntime.store, primaryRuntime.assets, primaryRuntime.github, primaryRuntime.secrets, primaryRuntime.configService.NetworkPrefix(), projection, primaryRuntime.acmeHolder, primaryRuntime.nixStores, primaryRuntime.issuedTLS)
+	clusterHandler := clusterhandler.New(primaryRuntime.store, primaryRuntime.assets, primaryRuntime.github, primaryRuntime.secrets, primaryRuntime.configService.NetworkPrefix(), projection, primaryRuntime.nixStores, primaryRuntime.issuedTLS)
 	enrollmentHandler := enrollmenthandler.New(primaryRuntime.store, primaryRuntime.secrets, primaryRuntime.configService, enrollmentFingerprint, projection)
 	go clusterHandler.RunEvictionWatch(ctx)
 	clusterHandler.Chunks = primaryRuntime.chunks

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,7 +22,8 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	tree := projection.NewTree()
 	seq := int64(1)
 	own := projection.Path{projection.BranchNodeExclusive, nodeID}
-	scope := projection.NormalizeScope([]projection.Path{{projection.BranchCluster}, own})
+	acmePath := projection.AcmeHostnamePath("app.example.test")
+	scope := projection.NormalizeScope([]projection.Path{{projection.BranchCluster}, own, acmePath})
 	self := apigen.ProjectionPeer{NodeID: nodeID, WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=", WgListenPort: 51833}
 	selfPath := projection.Path{projection.BranchNodeExclusive, nodeID, projection.NodeSelf}
 	livePath := projection.Path{projection.BranchNodeExclusive, nodeID, projection.NodeLive}
@@ -30,6 +32,7 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	tree.Put(selfPath, self.Encode())
 	tree.Put(projection.Path{projection.BranchNodeExclusive, nodeID, projection.NodeScope}, projection.EncodeScope(scope))
 	tree.Hold(own)
+	tree.Hold(acmePath)
 	setLive := func(pairs ...apigen.LiveDeployment) {
 		live := apigen.NodeDeployments{Live: pairs}
 		tree.Put(livePath, live.Encode())
@@ -117,10 +120,16 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 		t.Fatalf("an instance that is no longer assigned: ok=%v err=%v instances=%+v", ok, sess.treeErr, frame.instances)
 	}
 
-	acmeOnly := &apigen.NodeProjection{Seq: 6, Acme: apigen.Some(apigen.AcmeState{Seq: 2})}
-	frame, ok = sessionFrame(ctx, sess, nodeID, acmeOnly, false)
-	if !ok || frame.acme == nil || frame.tree != nil || frame.netChanged || sess.treeErr != nil {
-		t.Fatalf("a projection with only ACME state: ok=%v frame=%+v err=%v", ok, frame, sess.treeErr)
+	seq = 6
+	attempt := apigen.AcmeIssuanceAttempt{Hostname: "app.example.test", Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: nodeID, AnsweringNodes: []uint64{nodeID}, State: apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED}
+	attemptPath := append(slices.Clone(acmePath), projection.AcmeAttempts, 31)
+	tree.Put(attemptPath, attempt.Encode())
+	frame, ok = sessionFrame(ctx, sess, nodeID, update(projection.Change{Path: attemptPath}), false)
+	if !ok || !frame.acmeChanged || frame.netChanged || len(frame.instances) != 0 || frame.deployments != nil {
+		t.Fatalf("a change of an attempt: ok=%v frame=%+v err=%v", ok, frame, sess.treeErr)
+	}
+	if len(frame.acme) != 1 || frame.acme[0].ID != 31 || frame.acme[0].Hostname != "app.example.test" {
+		t.Fatalf("attempts of the frame = %+v", frame.acme)
 	}
 
 	seq = 7
@@ -133,10 +142,10 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 
 	bare := &primarySessionState{}
 	if _, ok = sessionFrame(ctx, bare, nodeID, &apigen.NodeProjection{Seq: 8}, false); ok || bare.treeErr == nil {
-		t.Fatal("an update with no tree and no ACME state was accepted")
+		t.Fatal("an update with no tree was accepted")
 	}
 	bare = &primarySessionState{}
-	if _, ok = sessionFrame(ctx, bare, nodeID, acmeOnly, true); ok || bare.treeErr == nil {
+	if _, ok = sessionFrame(ctx, bare, nodeID, &apigen.NodeProjection{Seq: 8}, true); ok || bare.treeErr == nil {
 		t.Fatal("a snapshot with no tree was accepted")
 	}
 }
