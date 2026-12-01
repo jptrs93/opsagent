@@ -4,7 +4,7 @@ import {caretRightIcon} from "../lib/icons.js";
 const {button, div, h2, span} = van.tags;
 
 // The space band's style from the Deployments, Assets and Secrets explorers,
-// as the Roles tab and the Settings page use it between their sections: a
+// as the Nodes and Settings pages use it between their sections: a
 // recessed row with a caret, a semibold mono title and a small count, the
 // whole band toggling the section. `count` may be a function for a live
 // number.

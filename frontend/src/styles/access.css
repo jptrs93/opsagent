@@ -33,7 +33,7 @@
     }
 
     .access-chip {
-        @apply inline-flex items-center gap-1.5 rounded border px-1.5 py-px text-[11px] transition-colors hover:border-blue-400/60;
+        @apply inline-flex items-center gap-1.5 rounded border px-1.5 py-px text-[11px];
     }
 
     .access-chip-label {

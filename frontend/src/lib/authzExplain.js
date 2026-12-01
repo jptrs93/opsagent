@@ -27,7 +27,7 @@ export const ENTITY_GLOSS = {
     node: "nodes",
     cluster: "cluster settings, backup and export",
     user: "the user roster: adding users and issuing their sign-in links",
-    access: "roles, grants and node access policies",
+    access: "grant templates, grants and node access policies",
     domain_policy: "space domain policies: which spaces may publish which ingress hostnames",
 };
 
@@ -68,10 +68,10 @@ export const PAIR_GLOSS = {
     "cluster:view": "read cluster settings and the exported config",
     "user:create": "add users and issue their enrol and recovery links; both also need create on access",
     "user:view": "see the user roster",
-    "access:create": "make roles, grants and node access policies",
-    "access:update": "edit roles and node access policies",
-    "access:delete": "delete roles, grants and node access policies",
-    "access:view": "list roles, grants and node access policies",
+    "access:create": "make grant templates, grants and node access policies",
+    "access:update": "edit grant templates and node access policies",
+    "access:delete": "delete grant templates, grants and node access policies",
+    "access:view": "list grant templates, grants and node access policies",
     "domain_policy:create": "make space domain policies",
     "domain_policy:update": "edit, enable and disable space domain policies",
     "domain_policy:delete": "delete space domain policies",
@@ -87,7 +87,7 @@ const SYSTEM_SPACE_ID = 0;
 // the position has a finite universe (verbs, entity types, live spaces), one
 // token per universe value saying whether the rule covers it. A template
 // argument reads as its bound values when bindings are supplied (explaining a
-// grant) and as an open argument otherwise (explaining the role itself).
+// grant) and as an open argument otherwise (explaining the grant template itself).
 export function resolveSelector(sel, kind, {names, universe = null, argNames, bindings} = {}) {
     // Entity refs have no numeric identity of their own, so their display
     // name doubles as the id the matrix compares.
@@ -145,7 +145,7 @@ export function ruleDefinition(rule, {spaceNames, spaces = [], argNames, binding
     };
 }
 
-// grantSubject describes one grant record for the explainer: the role's raw
+// grantSubject describes one grant record for the explainer: the template's raw
 // rules with the bindings to substitute (so a matrix can tell a bound value
 // from an open argument), or the direct rule alone.
 export function grantSubject(record, {templatesById, spaceNames, spaces}) {
@@ -153,14 +153,14 @@ export function grantSubject(record, {templatesById, spaceNames, spaces}) {
     const templateId = grantTemplateId(record);
     if (templateId) {
         const template = templatesById?.get?.(templateId);
-        if (!template) return {...base, subtitle: "This role no longer exists.", rules: []};
+        if (!template) return {...base, subtitle: "This grant template no longer exists.", rules: []};
         const args = templateArguments(template.spec);
         const bindings = new Map((record?.grant?.value?.template?.args || []).map((b) => [Number(b.argumentId), bindingValues(b)]));
         const argNames = new Map(args.map((a) => [a.id, a.name]));
         const bound = args.map((a) => `\${${a.name}} = ${(bindings.get(a.id) || []).map((v) => positionValueName(a.kind, v, spaceNames)).join(", ") || "nothing"}`);
         return {
             ...base,
-            subtitle: bound.length ? `Role ${template.name} with ${bound.join("; ")}` : `Role ${template.name}`,
+            subtitle: bound.length ? `Grant template ${template.name} with ${bound.join("; ")}` : `Grant template ${template.name}`,
             rules: template.spec?.rules || [],
             bindings,
             argNames,
@@ -169,7 +169,7 @@ export function grantSubject(record, {templatesById, spaceNames, spaces}) {
     const rule = grantRule(record);
     return {
         ...base,
-        subtitle: "A single rule granted directly, not through a role.",
+        subtitle: "A single rule granted directly, not through a grant template.",
         rules: rule ? [rule] : [],
     };
 }
@@ -283,14 +283,14 @@ const contributes = (rule, who) => {
 const refsScope = (refs) => {
     if (refs.mode === "list") return `only ${refs.include.map((i) => i.name).join(", ")}`;
     if (refs.mode === "allExcept") return `except ${refs.exclude.map((i) => i.name).join(", ")}`;
-    if (refs.mode === "arg") return `only the items chosen when the role is granted`;
+    if (refs.mode === "arg") return `only the items chosen when the grant template is granted`;
     return "";
 };
 
 // SYSTEM_DESCRIPTION heads the System tab.
 export const SYSTEM_DESCRIPTION = "System is a built-in space that owns special resources, such as users, nodes and access grants, which are cluster-wide and not part of standard spaces. The deployments powering the cluster itself also live in this space. No one can create user-defined workload resources, such as deployments or plain values, in this space.";
 
-// explainMatrix(rules, opts) folds one or more rules (a role's, a grant's
+// explainMatrix(rules, opts) folds one or more rules (a grant template's, a grant's
 // bound ones, or the single rule of a grant) into one verb × entity grid per space,
 // each grid two blocks: the user in person and their agent sessions. Spaces
 // whose grids are identical share a tab ("Any space" when that is every real
@@ -346,7 +346,7 @@ export function explainMatrix(rules, {spaceNames, spaces = [], argNames, binding
                     if (unrestricted || scopes.length) {
                         cells[key] = {state: deny ? "deny" : "yes", scope: unrestricted ? "" : [...new Set(scopes)].join("; or ")};
                     } else if (argDependent) {
-                        cells[key] = {state: "arg", title: `Depends on \${${argDependent}}, chosen when the role is granted.`};
+                        cells[key] = {state: "arg", title: `Depends on \${${argDependent}}, chosen when the grant template is granted.`};
                     } else {
                         cells[key] = {state: "no"};
                     }
@@ -405,7 +405,7 @@ export function explainMatrix(rules, {spaceNames, spaces = [], argNames, binding
     const argRule = resolved.find((r) => r.spacesRes.mode === "arg");
     if (argRule) {
         const argName = argRule.spacesRes.arg.name;
-        tabs.push({key: "arg", label: "${" + argName + "}", subtitle: "in the spaces chosen when the role is granted", grid: gridFor("arg", false)});
+        tabs.push({key: "arg", label: "${" + argName + "}", subtitle: "in the spaces chosen when the grant template is granted", grid: gridFor("arg", false)});
         const argSystem = gridFor("arg", true);
         if (argSystem.any) tabs.unshift({key: "argSystem", label: "System", system: true, lead: `Only applies when _system is one of the \${${argName}} arguments.`, leadArg: argName, subtitle: SYSTEM_DESCRIPTION, grid: argSystem});
     }

@@ -187,10 +187,11 @@ export const accessEnforcementCases = [
         await page.getByTestId('nav-users').click();
         await expect(userRow(page, RESTRICTED_USER)).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await expect(userRow(page, ADMIN_USER)).toBeVisible();
-        // Roles and grants are the page's second tab.
-        await page.getByTestId('users-tab-rules').click();
+        // Grant templates and grants are the page's second and third tabs.
+        await page.getByTestId('users-tab-templates').click();
         await expect(templateRow(page, 'cluster_admin')).toBeVisible();
         await expect(templateRow(page, 'space_admin')).toBeVisible();
+        await page.getByTestId('users-tab-grants').click();
         // A user without access management sees the grants that select it:
         // here the built-in grant for all users, and not the admin's own.
         const grantRows = page.locator('[data-testid^="grant-row-"]');

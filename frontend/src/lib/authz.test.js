@@ -217,19 +217,19 @@ test("describeGrant renders a direct rule naturally", () => {
 
 test("describeGrant survives a missing template", () => {
     const chip = describeGrant({id: 12, users: exactUsersSelector([7]), grant: templateGrantSource(99, [])}, new Map(), SPACES);
-    assert.equal(chip.label, "role 99");
+    assert.equal(chip.label, "grant template 99");
 });
 
 const clusterAdminTemplate = {id: 1, name: "cluster_admin", builtin: true, spec: {rules: []}};
 const TEMPLATES = new Map([[1, clusterAdminTemplate], [2, spaceAdminTemplate]]);
 const adminGrant = (id, ...userIds) => ({id, users: exactUsersSelector(userIds), grant: templateGrantSource(1, [])});
 
-test("isClusterAdminGrant identifies the builtin role, id-only when unresolved", () => {
+test("isClusterAdminGrant identifies the builtin grant template, id-only when unresolved", () => {
     assert.equal(isClusterAdminGrant(adminGrant(1, 7), TEMPLATES), true);
     assert.equal(isClusterAdminGrant({id: 2, users: exactUsersSelector([7]), grant: templateGrantSource(2, [])}, TEMPLATES), false);
     assert.equal(isClusterAdminGrant({id: 3, users: exactUsersSelector([7]), grant: ruleGrantSource(rule({}))}, TEMPLATES), false);
     assert.equal(isClusterAdminGrant(adminGrant(4, 7), new Map()), true);
-    // A non-builtin role that merely borrows the name is not the real thing.
+    // A non-builtin grant template that merely borrows the name is not the real thing.
     const impostor = new Map([[5, {id: 5, name: "cluster_admin", builtin: false}]]);
     assert.equal(isClusterAdminGrant({id: 6, users: exactUsersSelector([7]), grant: templateGrantSource(5, [])}, impostor), false);
 });
@@ -256,7 +256,7 @@ test("grantRevokeBlock protects your own and the last cluster_admin", () => {
     assert.match(grantRevokeBlock(grants[0], {...opts, userId: 7}), /your own/);
     assert.equal(grantRevokeBlock(grants[1], opts), null);
     assert.match(grantRevokeBlock(grants[1], {...opts, grants: [grants[1]]}), /last cluster_admin/);
-    // Other roles are never blocked, even as the only grant a user holds.
+    // Other grant templates are never blocked, even as the only grant a user holds.
     const other = {id: 3, users: exactUsersSelector([8]), grant: templateGrantSource(2, [])};
     assert.equal(grantRevokeBlock(other, {grants: [other], templatesById: TEMPLATES, selfUserId: 8}), null);
 });

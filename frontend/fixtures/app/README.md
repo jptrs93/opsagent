@@ -66,7 +66,7 @@ Shots:
 - `secrets`, `secrets-inspector` and `dialog-secret-value` are Vault.
 - `assets` and `assets-inspector` are Assets.
 - `logs`, `metrics`, `metrics-deployment`, `metrics-nodes` and `metrics-node` are Logs and Metrics.
-- `users`, `users-rules`, `users-you`, `sessions` and `sessions-user` are Users & roles and Sessions.
+- `users`, `users-templates`, `users-grants`, `users-you`, `sessions` and `sessions-user` are Users & roles and Sessions.
 - `spaces`, `spaces-domain`, `dialog-add-space` and `policies` are Spaces and network policies.
 - `cluster`, `cluster-disk-loading`, `cluster-inspector`, `cluster-access`, `dialog-node-access-policy`,
   `cluster-enrollments` and `cluster-replication` are Nodes.

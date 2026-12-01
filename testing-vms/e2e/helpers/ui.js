@@ -69,13 +69,14 @@ export async function enrolMasterPassword(page, {password = SETUP_PASSWORD} = {}
   await expect(page.getByTestId('enrol-choose-new')).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
 
-// addEnrolGrant adds a role grant in the open enrol widget; the grant editor
-// opens on "From role" with the role select beside it.
-export async function addEnrolGrant(root, roleName) {
+// addEnrolGrant adds a grant of a grant template in the open enrol widget; the
+// grant editor opens on "From grant template" with the template select beside
+// it.
+export async function addEnrolGrant(root, templateName) {
   await root.getByTestId('enrol-add-grant-open').click();
   const editor = root.getByTestId('enrol-add-grant');
   await expect(editor).toBeVisible();
-  await editor.getByRole('combobox').first().selectOption({label: roleName});
+  await editor.getByRole('combobox').first().selectOption({label: templateName});
   await editor.getByTestId('enrol-add-grant-confirm').click();
   await expect(editor).toBeHidden();
 }

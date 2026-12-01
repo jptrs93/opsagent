@@ -245,7 +245,8 @@ const SHOTS = {
         await p.waitForTimeout(400);
     }},
     "users": {steps: async (p) => { await nav(p, "users"); await p.getByTestId("user-row-1").waitFor(); }},
-    "users-rules": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-rules"); await p.getByTestId("template-row-1").waitFor(); }},
+    "users-templates": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-templates"); await p.getByTestId("template-row-1").waitFor(); }},
+    "users-grants": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-grants"); await p.locator('[data-testid^="grant-row-"]').first().waitFor(); }},
     "users-you": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-you"); await p.getByText("YubiKey 5C").first().waitFor(); }},
     "sessions": {steps: async (p) => { await nav(p, "sessions"); await p.getByTestId("agent-session-list").waitFor(); }},
     "sessions-user": {steps: async (p) => {

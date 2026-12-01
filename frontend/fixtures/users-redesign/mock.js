@@ -263,7 +263,7 @@ const checkGrant = ({id, name, users, grant}) => {
     for (const userId of listed) if (!usersMapS.val.has(Number(userId))) throw fail(400, "invalid", `user ${userId} does not exist`);
     if (name && authzGrantsS.val.some((g) => g.name === name && Number(g.id) !== Number(id || 0))) throw fail(409, "access_grant_name_taken", "grant name already in use");
     const templateId = Number(grant?.value?.template?.templateId || 0);
-    if (templateId && !authzTemplatesS.val.some((t) => Number(t.id) === templateId)) throw fail(404, "not_found", "no such role");
+    if (templateId && !authzTemplatesS.val.some((t) => Number(t.id) === templateId)) throw fail(404, "not_found", "no such grant template");
     if (denyTargetsAccess(grantRule({grant}))) throw fail(400, "deny_targets_access", "a deny rule cannot target access control");
 };
 
@@ -282,8 +282,8 @@ export function installMockApi(capi, {author = () => 1, delayMs = 300} = {}) {
     Object.assign(capi, {
         async postV1AccessGrantTemplatesCreate({name, spec}) {
             await delay(delayMs);
-            if (!name?.trim()) throw fail(400, "invalid_name", "a role needs a name");
-            if (authzTemplatesS.val.some((t) => t.name === name)) throw fail(409, "duplicate_name", `a role named ${name} already exists`);
+            if (!name?.trim()) throw fail(400, "invalid_name", "a grant template needs a name");
+            if (authzTemplatesS.val.some((t) => t.name === name)) throw fail(409, "duplicate_name", `a grant template named ${name} already exists`);
             const record = {id: nextId(authzTemplatesS.val), name, builtin: false, author: author(), createdAt: Date.now(), spec};
             authzTemplatesS.val = [...authzTemplatesS.val, record];
             return record;
@@ -291,7 +291,7 @@ export function installMockApi(capi, {author = () => 1, delayMs = 300} = {}) {
         async postV1AccessGrantTemplatesUpdate({id, name, spec}) {
             await delay(delayMs);
             const existing = authzTemplatesS.val.find((t) => Number(t.id) === Number(id));
-            if (!existing) throw fail(404, "not_found", "no such role");
+            if (!existing) throw fail(404, "not_found", "no such grant template");
             if (existing.builtin) throw fail(409, "builtin", "built-in roles cannot be changed");
             const record = {...existing, name, spec};
             authzTemplatesS.val = authzTemplatesS.val.map((t) => t === existing ? record : t);
@@ -300,7 +300,7 @@ export function installMockApi(capi, {author = () => 1, delayMs = 300} = {}) {
         async postV1AccessGrantTemplatesDelete({id}) {
             await delay(delayMs);
             const existing = authzTemplatesS.val.find((t) => Number(t.id) === Number(id));
-            if (!existing) throw fail(404, "not_found", "no such role");
+            if (!existing) throw fail(404, "not_found", "no such grant template");
             if (existing.builtin) throw fail(409, "builtin", "built-in roles cannot be deleted");
             if (authzGrantsS.val.some((g) => grantTemplateId(g) === Number(id))) {
                 throw fail(409, "template_in_use", "roles referenced by grants cannot be deleted");
