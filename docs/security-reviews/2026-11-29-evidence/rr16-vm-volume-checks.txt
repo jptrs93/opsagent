@@ -1,0 +1,20 @@
+# Volume owner checks of the VM harness, full wipe run on 29 November 2026 on the working tree that was committed as f0be4472 and merged as e9bc9afc (v0.0.635; the two trees are identical): 1,023 flow steps passed, total 28m13s.
+# testing-vms/test-orchestrator/volumecheck.go runs these as root on each node after the flows; one file per node and check.
+
+== opendeploy-primary-roots.txt
+roots=private
+
+== opendeploy-secondary-2-roots.txt
+roots=private
+
+== opendeploy-secondary-owner.txt
+pid=44810 process=1000:1000 volume=/var/lib/opendeploy-volumes/45/default owner=1000:1000 by_path=denied writable=yes
+
+== opendeploy-secondary-roots.txt
+roots=private
+
+== .last-run.json (Playwright)
+{
+  "status": "passed",
+  "failedTests": []
+}

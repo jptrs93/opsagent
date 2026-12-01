@@ -1,0 +1,58 @@
+# 11 September registry reproductions rerun unchanged against 5738fcdc (PASS = behaviour still present)
+=== RUN   TestAuditRegistryRealmCallsLoopback
+    security_audit_20260911_test.go:17: REPRODUCED: registry bearer realm triggers a GET to a loopback HTTP URL.
+--- PASS: TestAuditRegistryRealmCallsLoopback (0.00s)
+=== RUN   TestAuditRegistryPaginationForwardsBearerToAnotherOrigin
+    security_audit_20260911_test.go:31: REPRODUCED: non-GHCR registry pagination sends bearer token to another origin over HTTP. All traffic stayed on loopback.
+--- PASS: TestAuditRegistryPaginationForwardsBearerToAnotherOrigin (0.00s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/versionprovider	0.281s
+
+# Re-check tests of 22 and 23 November rerun unchanged against 5738fcdc (see each log line: REPRODUCED, CLOSED or HOLDS)
+=== RUN   TestRecheckAgentCanBindDeniedSecret
+    security_recheck_20261122_test.go:37: REPRODUCED: delegated secret reveal denied; the same agent's virtual-network workload with the secret bound into env is accepted. Workload was not run. Accepted by design (AP-1).
+--- PASS: TestRecheckAgentCanBindDeniedSecret (0.02s)
+=== RUN   TestRecheckSpaceAdminHostMountDenied
+    security_recheck_20261122_test.go:49: HOLDS: built-in space_admin cannot submit a custom host mount even for an unprotected path; the gate is the use_host_mounts verb.
+--- PASS: TestRecheckSpaceAdminHostMountDenied (0.01s)
+=== RUN   TestRecheckOtherSpaceCertificateNameRejectedAtCreate
+    security_recheck_20261122_test.go:61: HOLDS: a cluster admin creating in the global space cannot claim another space's .internal name (OD-04 stays closed).
+--- PASS: TestRecheckOtherSpaceCertificateNameRejectedAtCreate (0.02s)
+=== RUN   TestRecheckPasskeySaveReplacesByCredentialID
+    security_recheck_20261122_test.go:92: CLOSED: saving one credential twice through the service callback leaves one row carrying the latest sign counter (OD-12).
+--- PASS: TestRecheckPasskeySaveReplacesByCredentialID (0.01s)
+=== RUN   TestRecheckSpaceIDNotReusedAndDeleteRefusedWhileReferenced
+    security_recheck_20261122_test.go:140: CLOSED: deleting the highest space (5) and creating another yields 6; spaces holding a secret or named by a grant cannot be deleted (RR-13).
+--- PASS: TestRecheckSpaceIDNotReusedAndDeleteRefusedWhileReferenced (0.02s)
+=== RUN   TestRecheckUserUpdateMintsSignInLinkForAnAdmin
+    security_recheck_20261122_test.go:164: link for the admin was refused: access_denied
+--- FAIL: TestRecheckUserUpdateMintsSignInLinkForAnAdmin (0.22s)
+=== RUN   TestRecheckSignInLinkRefusedWithoutAccessCreate
+    security_recheck_20261122_test.go:215: CLOSED: a user holding every verb on the user type and no access:create is refused a sign-in link for a cluster admin; a cluster admin can still issue and the link redeems (RR-27).
+--- PASS: TestRecheckSignInLinkRefusedWithoutAccessCreate (0.21s)
+=== RUN   TestRecheckPortForwardClaimsRejectedAtWriteTime
+    security_recheck_20261122_test.go:260: CLOSED: a second forward on a taken TCP or UDP port and a forward on the WireGuard port are rejected at write time, and a space admin is denied a forward on port 22 (RR-05).
+--- PASS: TestRecheckPortForwardClaimsRejectedAtWriteTime (0.02s)
+=== RUN   TestRecheckEpochStatusClockBreaksTheOpeningSnapshot
+    security_recheck_20261122_test.go:297: REPRODUCED: one status report with an epoch updated_at for the node's own instance passes validation and commits; the admin's opening snapshot then fails to encode: snapshot.entities[3].entity.scheduled_instance_status.updated_at: is required (RR-29).
+--- PASS: TestRecheckEpochStatusClockBreaksTheOpeningSnapshot (0.02s)
+FAIL
+FAIL	github.com/jptrs93/opsagent/backend/app/primary/webuihandler	0.974s
+=== RUN   TestRecheckMountParentRejectedSymlinkAccepted
+    security_recheck_20261122_test.go:25: REPRODUCED: /, /var, /var/lib and /var/lib/opendeploy are rejected, but a symlink that resolves to /var/lib/opendeploy passes the lexical validator (OD-02 residual). Nothing was mounted.
+--- PASS: TestRecheckMountParentRejectedSymlinkAccepted (0.00s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/deployments	0.526s
+FAIL
+
+# Reproductions written on 29 November against 5738fcdc
+=== RUN   TestRecheckChunkSyncIsUnboundedAndAnOversizedRecordBreaksArchiveStatus
+    security_recheck_20261129_test.go:39: REPRODUCED: with the archive off, one sync request of 1465290 bytes from one node created 20000 chunk records in a single commit, with no limit on count or day range; two further records with a size of 2^63-1 then make the archive status fail for every node: SQL logic error: integer overflow (1) (RR-30).
+--- PASS: TestRecheckChunkSyncIsUnboundedAndAnOversizedRecordBreaksArchiveStatus (1.25s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/chunks	1.486s
+=== RUN   TestRecheckReadinessResumeChmodFollowsASwappedSymlink
+    security_recheck_20261129_test.go:88: REPRODUCED: in 3 of 5730 resumes a symlink renamed over readiness.sock after the bind made the agent's chmod set mode 0666 on the file it points at, which started at 0600 outside the run directory (0 resumes failed instead). The loop stops at the third hit. Run as one user on the test machine with a polling goroutine as the container; no container, no root (RR-39).
+--- PASS: TestRecheckReadinessResumeChmodFollowsASwappedSymlink (1.42s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/runner	1.660s
