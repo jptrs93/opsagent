@@ -1,20 +1,20 @@
-# RR-11 checks against 9298c8c4 plus uncommitted changes under backend/ (each line says what a PASS means)
+# RR-11 checks against dbb37411 (each line says what a PASS means)
 === RUN   TestRecheckAcmeCertificateCannotBeBoundAsASecret
     security_recheck_20261201_rr11_test.go:33: CLOSED: the certificate of a hostname is the internal secret internal.acme.cert.app.example.test of space 0, and a deployment that binds it is refused at write time (RR-11, the bound secret)
---- PASS: TestRecheckAcmeCertificateCannotBeBoundAsASecret (0.02s)
+--- PASS: TestRecheckAcmeCertificateCannotBeBoundAsASecret (0.01s)
 === RUN   TestRecheckADomainPolicyKeepsAHostnameToOneSpace
     security_recheck_20261201_rr11_test.go:46: HOLDS: with a policy that denies app.example.test to every space but one, a route for it from another space is refused at write time, so no node takes the hostname or its certificate for that space (AP-3)
---- PASS: TestRecheckADomainPolicyKeepsAHostnameToOneSpace (0.03s)
+--- PASS: TestRecheckADomainPolicyKeepsAHostnameToOneSpace (0.02s)
 PASS
-ok  	github.com/jptrs93/opsagent/backend/app/primary/webuihandler	0.662s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/webuihandler	0.481s
 === RUN   TestRecheckAPlantedCertificateSecretIsNeitherAdoptedNorDelivered
     security_recheck_20261201_rr11_test.go:41: CLOSED: a secret a user writes as acme.cert.<hostname> is not taken as the certificate and is not given to a node; a node receives the certificate the issued attempt names, and only while it publishes the hostname (RR-11, the planted secret)
---- PASS: TestRecheckAPlantedCertificateSecretIsNeitherAdoptedNorDelivered (0.01s)
+--- PASS: TestRecheckAPlantedCertificateSecretIsNeitherAdoptedNorDelivered (0.03s)
 === RUN   TestRecheckASecondSpaceStillReceivesTheCertificateOfAHostname
     security_recheck_20261201_rr11_test.go:61: ACCEPTED (AP-3): a deployment of space 7 routes app.example.test under another path prefix on another node, and that node is given the certificate and key the first space's hostname uses. The domain policies decide this, and this fixture writes none
---- PASS: TestRecheckASecondSpaceStillReceivesTheCertificateOfAHostname (0.01s)
+--- PASS: TestRecheckASecondSpaceStillReceivesTheCertificateOfAHostname (0.02s)
 === RUN   TestRecheckAPolicyCannotTakeAwayAHostnameAnInstanceStillServes
     security_recheck_20261201_rr11_test.go:104: CLOSED: a policy that denies app.example.test is refused while an instance runs the older version that routes it, is accepted once that instance is final, and the node is then refused the certificate (RR-11, the version an instance still runs)
---- PASS: TestRecheckAPolicyCannotTakeAwayAHostnameAnInstanceStillServes (0.04s)
+--- PASS: TestRecheckAPolicyCannotTakeAwayAHostnameAnInstanceStillServes (0.01s)
 PASS
-ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/acmeissue	0.305s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/acmeissue	0.554s

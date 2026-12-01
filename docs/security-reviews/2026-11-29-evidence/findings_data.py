@@ -938,38 +938,30 @@ def _apply_fix():
 _apply_fix()
 
 
-# ================================================================ Change of 1 December 2026, working tree
-# Two changes of one day, recorded apart. The ACME work moves certificate
-# issuance to the nodes and closes two routes of RR-11; it is not committed and
-# not released. Methodology version 2 rates a boundary a policy sets on what the
-# policy enforces, and AP-3 in auth.md makes the route through the default
-# domain policy documented authority. RR-11 is rated on what is left.
-# reproduce_rr11.py runs the checks against the tree.
-FIX3_DATE = "1 December 2026 (working tree)"
-
-FIX3_NOTES = {
-"RR-11": "Re-rated from High to Medium, provisionally, for two reasons that are recorded apart. The rating is of the tree this report sits in. In v0.0.636, the current release, a deployment of any space can still bind the certificate as a secret, the policies do not cover that path, and the finding is High there until this work is released. The first reason is a verified fix. A change in the working tree, not committed and not released, moves certificate issuance to the nodes. The certificate of a hostname is now the internal secret internal.acme.cert.<hostname> of space 0, which the primary alone writes: no user reveals it, and a deployment that binds it is refused at write time. A node is given the certificate that the issued attempt of a hostname names, and only while it publishes a route of that hostname, so a secret a user writes under the old name acme.cert.<hostname> is not served. The primary reads a secret under the old name as a certificate in one case alone: the pass after the upgrade that carries its own certificates over, which runs while its old ACME account key exists and deletes that key when it is done. The second reason is a revised methodology. Version 2 of security-severity.md, of the same day, rates a boundary that an administrator's policy sets on what the policy enforces and not on the value the policy starts with. Accepted position AP-3 in auth.md records that the space domain policies decide which space may publish a hostname, and so which node holds its certificate. Under the built-in policy a second space can claim a hostname on another node or under another path prefix, and its node is then given the certificate and serves the hostname for that deployment. That is documented authority now and not part of this finding: an administrator who wants a hostname kept to one space writes a policy, and a route from another space is then refused at write time. The entry of 29 November cited security-severity.md for the rule that a control that is off by default does not lower the rating. Version 1 did not state that rule; it was the reviewer's reading. What is left is one case the policies do not cover, found while the control was checked. A policy write reads the current version of each deployment and not a version an instance still pins. A policy that takes a hostname away from a space is accepted while an instance of that space runs an older version that routes it, and the node of that instance keeps the certificate. The rating is provisional because how long an instance can pin an older version was not tested. If an operator can hold a pin at will, the opportunity is restricted and the rating is High; if a pin lasts for one rollover, it is Medium or lower. Three facts come with the change. Each node holds an ACME account key of its own in its data directory. An evicted node that follows the eviction deletes that key and its certificate bundle; one that does not keeps an account for which the CA holds authorisations for a time. A certificate secret that a deployment or a cluster setting bound under the old name before the upgrade stays readable by that deployment until it is unbound and deleted; the upgrade log says so. Checked by rr11-checks.txt: two closure checks pass, the check that a policy keeps a hostname to one space passes, the route under the built-in policy behaves as AP-3 says, and the reproduction of what is left passes. The VM harness ordered a certificate by each ACME method from a test CA. No certificate was ordered from a real CA, and no live cluster was read.",
-}
-
-FIX3_FIELDS = {
-"RR-11": dict(
-  severity="Medium", prior="High", status="Reproduced at function level; provisional",
-  impact="What is left after the change of 1 December. A node is given the certificate of a hostname for every deployment version assigned to it that routes the hostname. A domain policy write checks the current version of each deployment and not a version an instance still pins. A policy that takes a hostname away from a space is therefore accepted while an instance of that space runs an older version that routes it. The node of that instance keeps the certificate and the key and keeps serving the hostname for that deployment until the instance ends, and the administrator is not told. In v0.0.636 and earlier the finding is wider: a deployment of any space can bind the certificate as an ordinary secret, whatever the policies say.",
-  trigger="Create or update permission in a space that published the hostname before a policy took it away, and an instance that still pins the version with the route when the policy is written and after it. A rollover in progress is one such state. Whether an operator can hold it at will, for example with a rollover candidate that never reports ready, was not tested.",
-  evidence="requireRoutesAllowed reads ListActiveDeployments, which returns the current version of each live deployment. Fold.AcmeHostnames gives a node the hostnames of the versions its instances pin as well as those of the current versions it publishes. NodeRefs gives a node the certificate that the issued attempt of each of those hostnames names. validateIngressDomains checks a deployment write against the policies, so a new version cannot claim the hostname once the policy is written.",
-  validation="Reproduced at function level on the working tree of 1 December (TestRecheckAPinnedVersionKeepsTheCertificateAfterAPolicyTakesTheHostnameAway in rr11-checks.txt): the current version routes no hostname, an instance pins the version that routes it, a policy that denies the hostname to every space is accepted, and the node is still given the certificate. The same file holds the two closure checks and the check that a policy refuses the route of another space. How long a pin can be held was not tested, which is why the rating is provisional.",
-  fix="Have a domain policy write read the versions that instances pin as well as the current versions, and refuse the write or name what it leaves. The alternative is to stop giving a node a hostname for a deployment whose space the policies no longer allow.",
-  close="A policy that takes a hostname away from a space must be refused while an instance of that space runs a version that routes it, or the node of that instance must stop being given the certificate. No space reaches the key of a hostname except through a route the policies allow.",
-),
-}
+# ================================================================ Fix of 1 December 2026, v0.0.637
+# RR-11 is closed by one commit and one change of methodology, recorded apart
+# in its closure entry. The ACME work moves certificate issuance to the nodes
+# and closes the bound and the planted secret. Methodology version 2 rates a
+# boundary a policy sets on what the policy enforces, and AP-3 in auth.md makes
+# the route through the built-in domain policy documented authority. A policy
+# write that left an older version serving a hostname was found while the
+# control was checked and is fixed in the same commit. reproduce_rr11.py runs
+# the checks against the tree it sits in.
+FIX3_COMMIT = "dbb37411a1559f3211b501c5c5d01eeaf6a6ef97"
+FIX3_TAG = "v0.0.637"
+FIX3_DATE = "1 December 2026 (v0.0.637)"
 
 
 def _apply_fix3():
     by_id = {x["id"]: x for x in FINDINGS}
-    for fid, note in FIX3_NOTES.items():
-        by_id[fid]["history"] = by_id[fid]["history"] + [[FIX3_DATE, note]]
-    for fid, fields in FIX3_FIELDS.items():
-        by_id[fid].update(fields)
+    rr11 = by_id["RR-11"]
+    FINDINGS[:] = [x for x in FINDINGS if x["id"] != "RR-11"]
+    CLOSED.insert(0, dict(
+        id="RR-11", prior="High", title=rr11["title"],
+        how="Closed on 1 December by " + FIX3_COMMIT[:7] + " (" + FIX3_TAG + "), for two reasons that are recorded apart. The first is a fix. Certificate issuance moved to the nodes. The certificate of a hostname is now the internal secret internal.acme.cert.<hostname> of space 0, which the primary alone writes: no user reveals it, and a deployment that binds it is refused at write time. A node is given the certificate that the issued attempt of a hostname names, and only while it publishes a route of that hostname, so a secret a user writes under the old name acme.cert.<hostname> is not served. The primary reads a secret under the old name as a certificate in one case alone: the pass after the upgrade that carries its own certificates over, which runs while its old ACME account key exists and deletes that key when it is done. The second is a revised methodology. Version 2 of security-severity.md, of the same day, rates a boundary that an administrator's policy sets on what the policy enforces and not on the value the policy starts with, and accepted position AP-3 in auth.md records that the space domain policies decide which space may publish a hostname, and so which node holds its certificate. Under the built-in policy a second space can claim a hostname on another node or under another path prefix, and its node is then given the certificate. That is documented authority and no longer part of a finding: an administrator who wants a hostname kept to one space writes a policy, and a route from another space is then refused at write time. The entry of 29 November cited security-severity.md for the rule that a control that is off by default does not lower the rating. Version 1 did not state that rule; it was the reviewer's reading. One gap in the control was found while it was checked and is fixed in the same commit: a policy write read the current version of each deployment, so a policy that took a hostname away was accepted while an instance ran an older version that routed it. A policy write is now refused while any instance that is not final runs a version that holds the hostname. What an operator should know: each node holds an ACME account key of its own; an evicted node that does not follow the eviction keeps an account for which the CA holds authorisations for a time; and a certificate secret that a deployment or a cluster setting bound under the old name before the upgrade stays readable by that deployment, with the key in use, until it is unbound and deleted or the certificate is renewed. The upgrade log says so. Checked by rr11-checks.txt: three closure checks pass, the check that a policy keeps a hostname to one space passes, and the route under the built-in policy behaves as AP-3 says. The VM harness ordered a certificate by each ACME method from a test CA. No certificate was ordered from a real CA, and no live cluster was read.",
+        commit=FIX3_COMMIT,
+        sources=[["backend/app/primary/domain/secrets/secrets.go", 109], ["backend/app/primary/domain/secrets/node_access.go", 18], ["backend/app/primary/domain/acmeissue/manager.go", 154], ["backend/app/primary/domain/spacedomainpolicies/spacedomainpolicies.go", 212]],
+    ))
 
 
 _apply_fix3()

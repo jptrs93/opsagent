@@ -19,7 +19,7 @@ manifest = {
     "previous_recheck_commit": findings["previous_recheck_commit"],
     "fix_commit": findings["fix_commit"],
     "fix_release": findings["fix_release"],
-    "tree_note": "The re-check ran in a separate git worktree at v0.0.633. v0.0.634 was not reviewed. The fix of RR-16 is v0.0.635; its closure check and the VM harness volume checks were run on that commit. The RR-11 checks of 1 December 2026 were run on a working tree that is not committed. RR-11 is rated on that tree under methodology version 2 of security-severity.md; in v0.0.636 it is High.",
+    "tree_note": "The re-check ran in a separate git worktree at v0.0.633. v0.0.634 was not reviewed. The fix of RR-16 is v0.0.635; its closure check and the VM harness volume checks were run on that commit. RR-11 was closed on 1 December 2026 in v0.0.637 (dbb3741), by a fix and under methodology version 2 of security-severity.md; its checks were run on that commit.",
     "release_binary_toolchain": "go1.27.4",
     "release_binary_sha256_linux_amd64": "866b2785ffbd3d2de4bba891c18bcb85605a95a94228fe662bc21cb42ae2d1ba",
     "platform": platform.platform(),
