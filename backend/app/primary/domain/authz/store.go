@@ -179,7 +179,6 @@ func ensureBuiltinGrants(store *state.Service) error {
 			if sameGrantDefinition(prev, &want) {
 				continue
 			}
-			want.Disabled = prev.Disabled
 			ms = append(ms, pq.AuthzGrantMutation(meta(u.Seq, now, 0, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), prev.ID, want))
 		}
 		if len(ms) == 0 {

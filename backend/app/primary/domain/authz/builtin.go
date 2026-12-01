@@ -15,7 +15,7 @@ const spaceAdminSpacesArgID uint32 = 1
 
 // UserVisibilityGrantName names the builtin grant that makes the user roster
 // visible to everyone, so a space-limited operator can resolve names for
-// audit display. An admin opts out by disabling it.
+// audit display. It is always enabled.
 const UserVisibilityGrantName = "default_user_visibility"
 
 func ExactUsers(ids ...uint64) apigen.AuthzUserSelector {
@@ -38,7 +38,6 @@ func builtinGrants() []apigen.AuthzGrant {
 func sameGrantDefinition(a, b *apigen.AuthzGrant) bool {
 	x, y := *a, *b
 	x.ID, y.ID = 0, 0
-	x.Disabled, y.Disabled = false, false
 	return bytes.Equal(x.Encode(), y.Encode())
 }
 

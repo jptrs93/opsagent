@@ -723,7 +723,8 @@ for all users under a new id from the grant id space, and its row moves to
 the grant type. A reference to a global rule in a rule or a template becomes
 a reference to that grant. The seeded `default_user_visibility` rule
 becomes the built-in grant, and its logged delete becomes an update that
-sets `disabled`. A name two live grants would share gains `_<id>`. The
+sets `disabled`. Since v0.0.638 a built-in grant is always
+enabled, and `authz.Open` enables one that the conversion left disabled. A name two live grants would share gains `_<id>`. The
 conversion then drops `authz_global_rules`, rebuilds `authz_grants` from
 the converted log through the reducer, moves the grant id counter past the
 ids it handed out, and sets the row to 3. The log is rewritten in place

@@ -999,7 +999,7 @@ func TestAllowForAllUsersDelegationFlag(t *testing.T) {
 	}
 }
 
-func TestBuiltinGrantOnlyTogglesDisabled(t *testing.T) {
+func TestBuiltinGrantIsReadOnly(t *testing.T) {
 	store := newTestStore(t)
 	s := mustOpen(t, store)
 	builtin := builtinGrant(t, s)
@@ -1021,26 +1021,27 @@ func TestBuiltinGrantOnlyTogglesDisabled(t *testing.T) {
 	}
 	disabled := *builtin
 	disabled.Disabled = true
-	if _, err := s.UpdateGrant(builtin.ID, 0, &disabled, 1); err != nil {
-		t.Fatalf("disabling the builtin grant: %v", err)
+	if _, err := s.UpdateGrant(builtin.ID, 0, &disabled, 1); !errors.Is(err, ErrBuiltinGrant) {
+		t.Fatalf("disabling the builtin grant: got %v, want ErrBuiltinGrant", err)
+	}
+	if !s.HasAccess(9, viewUser(3)) {
+		t.Fatal("the builtin grant should still show the roster")
+	}
+
+	closed := userViewSelector()
+	if _, err := s.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("closed_roster"), Users: ExactUsers(9), Grant: ruleSource(denyRule(false, closed))}, 1); err != nil {
+		t.Fatalf("a deny over the roster: %v", err)
 	}
 	if s.HasAccess(9, viewUser(3)) {
-		t.Fatal("roster access should end when the builtin grant is disabled")
+		t.Fatal("a deny grant should close the roster to the users it selects")
 	}
-	seq, err := store.Queries().GetGlobalSeq(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	if !s.HasAccess(8, viewUser(3)) {
+		t.Fatal("the deny closed the roster to a user it does not select")
 	}
-	reloaded := mustOpen(t, store)
-	if again := builtinGrant(t, reloaded); !again.Disabled || again.ID != builtin.ID {
-		t.Fatalf("a disabled builtin grant must stay disabled on reload: %+v", again)
-	}
-	if reloaded.HasAccess(9, viewUser(3)) {
-		t.Fatal("roster access must stay revoked after reload")
-	}
-	if after, err := store.Queries().GetGlobalSeq(context.Background()); err != nil || after != seq {
-		t.Fatalf("a reload wrote to the log: seq %d after %d, %v", after, seq, err)
-	}
+}
+
+func userViewSelector() apigen.AuthzSelector {
+	return defaultUserVisibilityRule().Selector
 }
 
 func TestGrantUserSelector(t *testing.T) {

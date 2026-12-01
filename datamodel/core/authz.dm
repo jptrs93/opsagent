@@ -87,8 +87,11 @@ type AuthzGrant@13 root {
         authz_grant_name where name is present {
             unique (name)
         }
-        builtin_only_toggles on update {
+        builtin_grant_read_only on update {
             forbid before.builtin != None && (before.name != after.name || before.users != after.users || before.grant != after.grant)
+        }
+        builtin_always_enabled {
+            forbid builtin != None && disabled
         }
         builtin_undeletable on delete {
             forbid before.builtin != None

@@ -247,7 +247,7 @@ message AuthzGrantSource {
 
 enum AuthzGrantBuiltin {
   AUTHZ_GRANT_BUILTIN_NONE = 0;
-  AUTHZ_GRANT_BUILTIN_USER_VISIBILITY = 1;  // every user may view every user; may be disabled
+  AUTHZ_GRANT_BUILTIN_USER_VISIBILITY = 1;  // every user may view every user; always enabled
 }
 
 // AuthzUserSelector names the users a grant applies to, in the form of the

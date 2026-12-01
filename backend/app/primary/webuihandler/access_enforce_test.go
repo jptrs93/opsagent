@@ -390,17 +390,26 @@ func TestEnforcementUserRoster(t *testing.T) {
 		}
 	}
 
-	// Disabling the builtin grant closes the roster to everyone but admins.
+	// The builtin grant cannot be disabled. A deny grant closes the roster
+	// to the users it selects.
 	for _, g := range h.Authz.Grants() {
-		if g.Builtin == apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY {
-			g.Disabled = true
-			if _, err := h.Authz.UpdateGrant(g.ID, 0, g, 0); err != nil {
-				t.Fatalf("UpdateGrant: %v", err)
-			}
+		if g.Builtin != apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY {
+			continue
+		}
+		deny := &apigen.AuthzRule{
+			Effect:   apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}},
+			Selector: g.Grant.Value.Rule.Selector,
+		}
+		if _, err := h.Authz.CreateGrant(&apigen.AuthzGrant{
+			Name:  apigen.Some("closed_roster"),
+			Users: authz.AllUsersExcluding(1),
+			Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: deny}},
+		}, 0); err != nil {
+			t.Fatalf("CreateGrant: %v", err)
 		}
 	}
 	if got := visibleOpening(t, h, enforceCtx(3, false))[apigen.CoreEntityType_CORE_ENTITY_USER]; len(got) != 1 || got[3] == nil {
-		t.Fatalf("without the rule a viewer should see only themself, got %+v", got)
+		t.Fatalf("under the deny a viewer should see only themself, got %+v", got)
 	}
 	if got := visibleOpening(t, h, enforceCtx(1, false))[apigen.CoreEntityType_CORE_ENTITY_USER]; len(got) != 3 {
 		t.Fatalf("cluster_admin should keep the roster, got %+v", got)

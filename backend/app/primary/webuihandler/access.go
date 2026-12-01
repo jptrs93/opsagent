@@ -11,7 +11,7 @@ import (
 
 var AccessNotFoundErr = apigen.NewApiErr("Not found", "access_not_found", http.StatusNotFound)
 var AccessBuiltinErr = apigen.NewApiErr("Builtin grant templates are read-only", "access_builtin", http.StatusConflict)
-var AccessBuiltinGrantErr = apigen.NewApiErr("A built-in grant can only be enabled or disabled", "access_builtin_grant", http.StatusConflict)
+var AccessBuiltinGrantErr = apigen.NewApiErr("A built-in grant cannot be changed", "access_builtin_grant", http.StatusConflict)
 var AccessGrantNameTakenErr = apigen.NewApiErr("Grant name already in use", "access_grant_name_taken", http.StatusConflict)
 var AccessGrantVersionConflictErr = apigen.NewApiErr("Grant was modified concurrently", "access_grant_version_conflict", http.StatusConflict)
 var AccessNameTakenErr = apigen.NewApiErr("Name already in use", "access_name_taken", http.StatusConflict)

@@ -321,11 +321,8 @@ export function installMockApi(capi, {author = () => 1, delayMs = 300} = {}) {
             const existing = authzGrantsS.val.find((g) => Number(g.id) === Number(id));
             if (!existing) throw fail(404, "not_found", "no such grant");
             if (expectedSeq && Number(existing.seq) > Number(expectedSeq)) throw fail(409, "access_grant_version_conflict", "grant was modified concurrently");
+            if (existing.builtin) throw fail(409, "access_builtin_grant", "a built-in grant cannot be changed");
             const next = {...existing, seq: ++seq, name: name || undefined, disabled: Boolean(disabled), users, grant};
-            const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-            if (existing.builtin && !(same(existing.name, next.name) && same(existing.users, next.users) && same(existing.grant, next.grant))) {
-                throw fail(409, "access_builtin_grant", "a built-in grant can only be enabled or disabled");
-            }
             checkGrant({id: existing.id, name, users, grant});
             const others = authzGrantsS.val.filter((g) => g !== existing);
             if (managesAccess(existing) && !managesAccess(next) && !others.some(managesAccess)) {
@@ -338,7 +335,7 @@ export function installMockApi(capi, {author = () => 1, delayMs = 300} = {}) {
             await delay(delayMs);
             const existing = authzGrantsS.val.find((g) => Number(g.id) === Number(id));
             if (!existing) throw fail(404, "not_found", "no such grant");
-            if (existing.builtin) throw fail(409, "access_builtin_grant", "a built-in grant can only be enabled or disabled");
+            if (existing.builtin) throw fail(409, "access_builtin_grant", "a built-in grant cannot be changed");
             if (managesAccess(existing) && !authzGrantsS.val.some((g) => g !== existing && managesAccess(g))) {
                 throw fail(409, "access_last_admin", "this is the last grant able to manage access");
             }

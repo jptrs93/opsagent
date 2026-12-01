@@ -277,8 +277,8 @@ func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 		t.Fatalf("editing the builtin grant: got %v, want AccessBuiltinGrantErr", err)
 	}
 	edit.Users, edit.Disabled = builtin.Users, true
-	if _, err := h.PostV1AccessGrantsUpdate(ctx, edit); err != nil {
-		t.Fatalf("disabling the builtin grant: %v", err)
+	if _, err := h.PostV1AccessGrantsUpdate(ctx, edit); !errors.Is(err, AccessBuiltinGrantErr) {
+		t.Fatalf("disabling the builtin grant: got %v, want AccessBuiltinGrantErr", err)
 	}
 
 	if err := h.PostV1AccessGrantsDelete(ctx, &apigen.AuthzGrantDeleteRequest{ID: rule.ID}); err != nil {

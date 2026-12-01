@@ -21,7 +21,7 @@ var (
 	ErrTemplateInUse   = errors.New("authz: grant template is referenced by grants")
 	ErrInvalid         = errors.New("authz: invalid")
 	ErrLastAdmin       = errors.New("authz: cannot remove the last access-managing grant")
-	ErrBuiltinGrant    = errors.New("authz: builtin grant can only be enabled or disabled")
+	ErrBuiltinGrant    = errors.New("authz: builtin grant is read-only")
 	ErrGrantNameTaken  = errors.New("authz: grant name already in use")
 	ErrVersionConflict = errors.New("authz: grant was modified concurrently")
 )
@@ -369,7 +369,7 @@ func (s *Service) CreateGrant(g *apigen.AuthzGrant, author int64) (*apigen.Authz
 }
 
 // UpdateGrant replaces the grant. expectedSeq 0 skips the version check. A
-// builtin grant accepts a change of disabled and nothing else.
+// builtin grant accepts no change.
 func (s *Service) UpdateGrant(id uint64, expectedSeq int64, g *apigen.AuthzGrant, author int64) (*apigen.AuthzGrant, error) {
 	if g == nil {
 		return nil, invalidf("authz: grant is empty")
@@ -380,15 +380,15 @@ func (s *Service) UpdateGrant(id uint64, expectedSeq int64, g *apigen.AuthzGrant
 	if prev == nil {
 		return nil, ErrNotFound
 	}
+	if prev.Builtin != apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_NONE {
+		return nil, ErrBuiltinGrant
+	}
 	if err := s.validateGrantSourceLocked(&g.Grant); err != nil {
 		return nil, err
 	}
 	rec := cloneGrant(g)
 	rec.ID = id
 	rec.Builtin = prev.Builtin
-	if prev.Builtin != apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_NONE && !sameGrantDefinition(prev, rec) {
-		return nil, ErrBuiltinGrant
-	}
 	if err := s.validateGrantLocked(rec); err != nil {
 		return nil, err
 	}
