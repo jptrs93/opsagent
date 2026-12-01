@@ -1177,10 +1177,11 @@ Cluster secrets and plain values requests carry `SecretRef` and `PlainValueRef` 
 
 `/v1/cluster/connect` is the long-lived bidirectional worker session. HTTP/2
 request and response bodies contain unsigned-varint-length-prefixed protobuf
-frames. The primary sends the cluster network info, the latest targeted
-`ClusterNetMap`, and the deployment snapshot at session start. Later complete
-network maps use latest-value coalescing rather than queueing obsolete versions.
-Workers send durable `NetMapStatus` acknowledgements on the request stream.
+frames. The primary sends the node's pruned projection tree as a snapshot at
+session start and an update for each commit that changes a path the node
+takes. Workers send `NetMapStatus` on the request stream: the sequence of the
+frame they stored, and the sequence whose network they programmed or the
+error that stopped them.
 
 Eviction reaches a connected worker as a final `MsgToSecondary` with `evicted`
 set, after which the primary ends the stream; a worker that reconnects later, or

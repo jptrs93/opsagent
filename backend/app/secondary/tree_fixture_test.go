@@ -14,14 +14,14 @@ type treeFixture struct {
 	tree   *projection.Tree
 	scope  []projection.Path
 	seq    int64
-	self   apigen.ClusterNetMapNode
+	self   apigen.ProjectionPeer
 }
 
 func newTreeFixture(t *testing.T, nodeID uint64, prefix network.Prefix) *treeFixture {
 	t.Helper()
 	f := &treeFixture{t: t, nodeID: nodeID, tree: projection.NewTree()}
 	f.scope = projection.NormalizeScope([]projection.Path{{projection.BranchCluster}, f.own()})
-	f.self = apigen.ClusterNetMapNode{NodeID: nodeID, UnderlayAddress: "192.0.2.1", WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=", WgListenPort: 51833}
+	f.self = apigen.ProjectionPeer{NodeID: nodeID, UnderlayAddress: "192.0.2.1", WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=", WgListenPort: 51833}
 	f.tree.Put(projection.Path{projection.BranchCluster}, prefix.Bytes())
 	f.tree.Put(f.own(projection.NodeScope), projection.EncodeScope(f.scope))
 	f.tree.Hold(f.own())

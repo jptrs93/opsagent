@@ -29,6 +29,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/netaudit"
 	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/lib/repo/git"
 	githubrepo "github.com/jptrs93/opsagent/backend/lib/repo/github"
 	"github.com/jptrs93/opsagent/backend/lib/wgkey"
@@ -82,8 +83,8 @@ func run(ctx context.Context, cfg runtimeConfig) {
 	}
 	githubCredentials := NewPrimaryGithubCredentialsProvider(primaryURL, primaryHTTPClient)
 	network.SetDefault(network.New(cfg.ClusterPrefix, int32(cfg.NetDeploymentID)))
-	// Load-or-generate must precede the cached-map reconcile so peers come
-	// back up directly after an offline reboot. Freshly enrolled secondaries
+	// Load-or-generate must precede the reconcile from the stored projection
+	// so peers come back up directly after an offline reboot. Freshly enrolled secondaries
 	// already hold the file from enrollment. WireGuard is the only cross-node
 	// transport, so a key failure blocks boot.
 	nodeKey, err := wgkey.LoadOrGenerate(cfg.DataDir)
@@ -93,14 +94,7 @@ func run(ctx context.Context, cfg runtimeConfig) {
 	network.Default.SetWGPrivateKey(nodeKey.Private)
 	cfg.WGPublicKey = nodeKey.PublicBase64()
 	netMapHolder := netmapstate.NewHolder()
-	if clusterMap, _, ok, err := cachedClusterNetMap(ctx, store, cfg.NodeID, cfg.ClusterPrefix); err != nil {
-		slog.WarnContext(ctx, "loading cached cluster network map failed", "err", err)
-	} else if ok {
-		netMapHolder.Set(clusterMap)
-		if err := reconcileClusterNetMap(clusterMap, cfg.NodeID, cfg.ClusterPrefix); err != nil {
-			slog.WarnContext(ctx, "reconciling cached cluster network map failed", "err", err)
-		}
-	}
+	applyStoredNet(ctx, store, cfg.NodeID, netMapHolder)
 
 	assetProvider := NewPrimaryAssetProvider(primaryURL, primaryHTTPClient)
 	secretProvider := NewPrimarySecretProvider(primaryURL, primaryHTTPClient)
@@ -182,6 +176,28 @@ func run(ctx context.Context, cfg runtimeConfig) {
 	}()
 
 	runPrimaryConnLoop(ctx, cfg, store, primaryHTTPClient, acmeHolder, netMapHolder, volumeSweeper, notifySynced)
+}
+
+// applyStoredNet programs the network of the projection the node last stored,
+// so a node that starts with the primary away routes as it did.
+func applyStoredNet(ctx context.Context, store *state.Service, nodeID uint64, netMaps *netmapstate.Holder) {
+	held, ok, err := store.StoredProjectionTree(nodeID)
+	if err != nil {
+		slog.WarnContext(ctx, "reading the stored projection failed; the network waits for the primary", "err", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	net, err := projection.ReadNet(held.Tree, nodeID, held.Scope, held.Seq)
+	if err != nil {
+		slog.WarnContext(ctx, "reading the network of the stored projection failed; the network waits for the primary", "err", err)
+		return
+	}
+	netMaps.Set(net)
+	if err := network.Default.ApplyRemote(net.Remote); err != nil {
+		slog.WarnContext(ctx, "programming the network of the stored projection failed", "err", err)
+	}
 }
 
 // newPrimaryHTTPClient builds the HTTP/2-only client a secondary uses to dial the

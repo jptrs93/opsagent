@@ -205,10 +205,10 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 	}
 	go scheduling.Run(ctx)
 	go r.acmeIssuer.Run(ctx)
-	netMapSource := netproxy.ClusterNetMapSourceFunc(func() (*apigen.ClusterNetMap, <-chan *apigen.ClusterNetMap, func()) {
-		return projection.SnapshotAndSubscribeMap(nodeID)
+	netSource := netproxy.NetSourceFunc(func() (*nodeprojection.Net, <-chan *nodeprojection.Net, func()) {
+		return projection.SnapshotAndSubscribeNet(nodeID)
 	})
-	go netproxy.RunNetStateWriter(ctx, r.store, predicate, nodeIdentifier, ainit.StaticConfig.NetproxyStatePath, netproxy.CertSecretResolverFunc(r.secrets.Resolve), r.acmeHolder, netMapSource, nil)
+	go netproxy.RunNetStateWriter(ctx, r.store, predicate, nodeIdentifier, ainit.StaticConfig.NetproxyStatePath, netproxy.CertSecretResolverFunc(r.secrets.Resolve), r.acmeHolder, netSource, nil)
 	go netaudit.Run(ctx, network.Default, netaudit.DefaultInterval)
 	go r.nixDocker.RunMaintenance(ctx)
 	volumeSweeper := runner.NewVolumeSweeper(instances.Store{Service: r.store}, predicate)

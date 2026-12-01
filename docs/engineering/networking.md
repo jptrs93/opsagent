@@ -2,22 +2,22 @@
 
 ## Overview
 
-OpenDeploy implements virtual networking for container deployments in-process in the agent, with the Linux kernel as the dataplane. All nodes, including the primary, reconcile the WireGuard node transport and remote workload routes from their own cluster network map, and enforce the logical network policy boundary (source anti-spoofing and destination-side default rules plus explicit override policies) through nftables filter chains. Each node's map is scoped to what its workloads may reach, and carries the DNS catalog for that scope.
+OpenDeploy implements virtual networking for container deployments in-process in the agent, with the Linux kernel as the dataplane. All nodes, including the primary, reconcile the WireGuard node transport and remote workload routes from the projection tree they hold, and enforce the logical network policy boundary (source anti-spoofing and destination-side default rules plus explicit override policies) through nftables filter chains. Each node's tree is scoped to what its workloads may reach, and carries the DNS catalog for that scope.
 
 ## Current Scope
 
 Implemented today:
 
 - A cluster-wide RFC 4193 ULA `/48` prefix is generated once on the primary and persisted in config.
-- Workers receive the ULA prefix inside their network map, which arrives in the node projection over the primary-to-worker cluster stream, and cache it locally.
+- Workers receive the ULA prefix as the `cluster` leaf of their projection tree, which arrives over the primary-to-worker cluster stream, and read it from the stored tree at agent start.
 - Virtual-mode containers run in a dedicated Linux network namespace with a veth pair.
 - Each virtual-mode container run receives a stable inbound IPv6 address `I`, a run-scoped preferred outbound IPv6 address `O`, and a machine-local IPv4 address for egress.
 - The host routes `O` to the run for its full lifetime and routes `I` only to the current run.
 - OpenDeploy-owned host routes use a dedicated route-protocol tag, and an `unreachable` cluster ULA `/48` route prevents unknown logical destinations from reaching the host default route.
 - Each node records one underlay address. The primary uses `--underlay-address` or derives it from its cluster listener; a worker uses the flag or derives the source address selected for its primary cluster connection and includes it in enrollment.
-- The primary holds one projection tree for the cluster. Each node receives the tree pruned to the paths it takes and assembles its own deterministic network map from it, containing the underlay addresses of the node's peers and the virtual-workload routes within the node's reachability scope. A map is stamped with `node_changed_seq`, the global write sequence of the projection frame it was assembled from. The tree is derived state, rebuilt from the tables on every boot, and nothing of it is persisted on the primary: its hashes cover content alone, so a rebuilt tree has the same root. The pruned tree travels inside the node projection (`app/primary/nodepublisher`): a snapshot at the head of every session, then one update per commit that changed a path the node takes, with the node's ACME subset beside it when that changed. A node takes its instance rows, its live deployments and its map from the tree. Enrollment includes the node's id and its snapshot, and fails if the map the node assembles from it is not accepted.
+- The primary holds one projection tree for the cluster. Each node receives the tree pruned to the paths it takes and reads its network from it (`projection.ReadNet`): the remote routes and WireGuard peers of the node's reachability scope, the policy rules, the node's ingress publish set and the DNS catalog. There is no network map between the tree and the kernel. What a node reports as applied is the sequence of the frame it read. The tree is derived state, rebuilt from the tables on every boot, and nothing of it is persisted on the primary: its hashes cover content alone, so a rebuilt tree has the same root. The pruned tree travels inside the node projection (`app/primary/nodepublisher`): a snapshot at the head of every session, then one update per commit that changed a path the node takes, with the node's ACME subset beside it when that changed. A node takes its instance rows, its live deployments and its network from the tree. Enrollment includes the node's id and its snapshot, and fails if the snapshot does not verify or holds no cluster prefix.
 - Cluster routes are prefixes, not addresses, and are derived from instance assignments alone. No runner status is read, so container restarts and crashes never move a route or republish the map.
-- Workers validate and persist accepted maps before exposing their prefix to runtime networking. Acceptance is session-based: the first map accepted after connect replaces the cache unconditionally; a later in-session map with a lower stamp is refused and one with an equal stamp is a no-op. Wrong targets, mixed underlay families, and invalid route layouts are rejected; cached maps survive primary outages and agent restarts.
+- A worker stores every frame that verifies, with its instance rows, in one local transaction. It then reads the network from the tree it holds and programs the kernel. A tree whose network cannot be read (an invalid WireGuard key, a remote host with no underlay address or in no peer group, mixed underlay families, a prefix routed twice, another cluster prefix) programs nothing: the kernel keeps what it had and the node reports the error in `NetMapStatus`. At agent start the worker reads the stored tree and programs its network from it, so routing survives primary outages and agent restarts. A worker last run by a release before v0.0.634 has no stored tree; it reads the cluster prefix from the map that release cached (`worker_cluster_net_map`) and programs its network when the primary sends a snapshot.
 - Cross-node traffic rides a single managed WireGuard device per node (`odwg0`, alias `opendeploy:wg`, MTU 1420, fixed listen port 51833). Each node mints a static Curve25519 keypair at first boot (`<DataDir>/wireguard.key`, 0600); the private key never leaves the machine, and the public key is registered on the node row — carried in enrollment and re-reported in every cluster hello. A key that fails to load or parse blocks boot: WireGuard is the only cross-node transport, and every member node must be keyed. Enrollment and the session hello reject a node without a valid key, and the primary loads its own key before it writes its node row, so the render never sees a keyless member and does not check for one. The same holds for the underlay address family: the cluster has one, enrollment and the hello reject a node of the other family, and the primary refuses to boot when its own underlay address differs from the enrolled nodes. Worker map validation and topology conversion hard-error on a keyless or mixed-family map.
 - Workers reconcile the WireGuard device, one peer per remote node, and remote routed prefixes from accepted maps, then report the applied stamp. Each peer's allowed-ips are exactly the routed prefixes the map assigns to that node, so cryptokey routing enforces node-level source attribution: the kernel drops decrypted packets whose source lies outside the sending node's routed prefixes.
 - The primary applies its own map through an in-process applier: it subscribes to the node publisher's map feed, reconciles the same WireGuard peers and remote routes as workers, retries failed reconciliation on a timer (there is no session reconnect to redeliver a map in-process), and records its applied stamp into the same barrier only after a successful kernel apply. It never persists maps — the primary re-renders from its database on every boot.
@@ -223,8 +223,10 @@ The tree is the only form of a node's projection on the wire. A worker also
 stores the pruned tree it holds, in the transaction that applies each frame:
 one row of `projection_tree` in `secondary.db` for each leaf and each branch
 with no child under its scope, and the levels above the scope as one
-`local_kv` value. Nothing reads the stored tree yet. The kernel topology, the
-policy rules and `NetState` are still read from the assembled map. The
+`local_kv` value. The worker reads the stored tree at agent start for the
+cluster prefix and for its network (`applyStoredNet`). The kernel topology,
+the policy rules and the DNS catalog of `NetState` are read from the tree a
+node holds, on a worker and on the primary's own node. The
 design, the wire format and what is not built are in
 [../future-work/node-projection-tree.md](../future-work/node-projection-tree.md).
 
@@ -384,10 +386,10 @@ The FE presents policies globally on the Network tab of the Policies page (the e
 also flags dangling rules referencing deleted entities) and as a derived
 read-only view on the deployment inspector.
 
-Rules are distributed as resolved-identity tuples (`policy_rules` on
-`ClusterNetMap`): the node publisher folds policy mutations into its cache and renders
+Rules are distributed as resolved-identity tuples (the `rules` leaves of the
+projection tree): the fold renders
 each stored peer to `(space, deployment)` wire form, with `deployment = 0`
-meaning the whole space. Workers validate the rules during map acceptance and
+meaning the whole space. Workers convert the rules when they read the network from the tree and
 apply them via `Manager.SetPolicyRules` after topology reconciliation; the
 primary's in-process applier does the same. The manager merges the rules
 matching each locally attached destination into that deployment's `wl_dst`
@@ -701,11 +703,11 @@ keeps the lower deployment id's claim, leaves the other unpublished with a
 warning on it, and refuses a save of either until one gives the hostname up.
 
 The publisher distributes each node's concrete set as
-`ClusterNetMapNode.ingress_publish` (`[(address, port)]`, empty address =
-every local address). Secondaries normalise it on acceptance and apply it
+`ingress_publish` of the node's `self` leaf (`[(address, port)]`, empty address =
+every local address). A node normalises it when it reads the tree and applies it
 with `network.Manager.SetNetproxyPublish`, which renders one `HostPortRule`
 per port with `Dest` set to that port's addresses; the primary applies its
-own entry through the same map path. `netaudit` parses the `daddr` match
+own entry through the same path. `netaudit` parses the `daddr` match
 into its DNAT keys so restricted rules audit clean. Warnings and exclusions
 are published on the state stream (`ingress_diagnostics` in `Snapshot` / `Update`) and shown
 in the deployment editor's networking pane.

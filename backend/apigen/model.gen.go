@@ -2343,33 +2343,17 @@ type AcmeCertBinding struct {
 	Secret        SecretRef `json:"secret"`
 }
 
-// ClusterNetMap is the placement and underlay snapshot one node needs: the
-// routes, peers, DNS catalog and policy rules within the node's reachability
-// scope. ula_prefix is the cluster-wide /48 every address is a pure function
-// of, so the map is the only distributed IPAM state. node_changed_seq is the
-// seq of the projection frame the map was assembled from; the first map
-// accepted in a session replaces the node's cache; a later one with a lower
-// stamp is refused and one with an equal stamp is a no-op.
-type ClusterNetMap struct {
-	unknownFields  []byte
-	TargetNodeID   uint64                 `json:"target_node_id"`
-	UlaPrefix      []byte                 `json:"ula_prefix"`
-	Nodes          []ClusterNetMapNode    `json:"nodes,omitempty"`
-	Routes         []ClusterNetMapRoute   `json:"routes,omitempty"`
-	NodeChangedSeq int64                  `json:"node_changed_seq"`
-	PolicyRules    []NetPolicyRule        `json:"policy_rules,omitempty"`
-	DnsServices    []ClusterNetMapService `json:"dns_services,omitempty"`
-}
-
-type ClusterNetMapService struct {
+// ProjectionDnsService is a dns leaf of the projection tree: one service a
+// node may resolve, with the ordinals that serve it.
+type ProjectionDnsService struct {
 	unknownFields []byte
-	Name          string                        `json:"name,omitempty"`
-	SpaceID       uint64                        `json:"space_id"`
-	DeploymentID  uint64                        `json:"deployment_id"`
-	Ordinals      []ClusterNetMapServiceOrdinal `json:"ordinals,omitempty"`
+	Name          string                 `json:"name,omitempty"`
+	SpaceID       uint64                 `json:"space_id"`
+	DeploymentID  uint64                 `json:"deployment_id"`
+	Ordinals      []ProjectionDnsOrdinal `json:"ordinals,omitempty"`
 }
 
-type ClusterNetMapServiceOrdinal struct {
+type ProjectionDnsOrdinal struct {
 	unknownFields []byte
 	Ordinal       uint32 `json:"ordinal"`
 }
@@ -2389,7 +2373,9 @@ type NetPolicyPeer struct {
 	DeploymentID  uint64 `json:"deployment_id"`
 }
 
-type ClusterNetMapNode struct {
+// ProjectionPeer is a peers leaf of the projection tree and the self leaf of
+// a node: the transport of one node, and for the self leaf its publish set.
+type ProjectionPeer struct {
 	unknownFields   []byte
 	NodeID          uint64           `json:"node_id"`
 	UnderlayAddress string           `json:"underlay_address,omitempty"`
@@ -2418,14 +2404,6 @@ type IngressDiagnostic struct {
 type IngressDiagnosticList struct {
 	unknownFields []byte
 	Items         []IngressDiagnostic `json:"items,omitempty"`
-}
-
-// ClusterNetMapRoute points one routed prefix at the node hosting it: the /100
-// of a (deployment, ordinal) instance or the /120 of one instance.
-type ClusterNetMapRoute struct {
-	unknownFields []byte
-	LogicalPrefix string `json:"logical_prefix,omitempty"`
-	HostingNodeID uint64 `json:"hosting_node_id"`
 }
 
 // ProjectionRoute is a routes leaf of the projection tree. A placement leaf

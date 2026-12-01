@@ -23703,7 +23703,7 @@ func mergeAcmeCertBinding(b []byte, m *AcmeCertBinding) (*AcmeCertBinding, error
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterNetMap) Encode() []byte {
+func (m *ProjectionDnsService) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -23711,130 +23711,14 @@ func (m *ClusterNetMap) Encode() []byte {
 	return b
 }
 
-func (m *ClusterNetMap) EncodeChecked() ([]byte, error) {
+func (m *ProjectionDnsService) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *ClusterNetMap) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.TargetNodeID, 1)
-	b = AppendBytesField(b, m.UlaPrefix, 2)
-	for _, item := range m.Nodes {
-		b = AppendTag(b, 3, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	for _, item := range m.Routes {
-		b = AppendTag(b, 4, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	b = AppendInt64Field(b, m.NodeChangedSeq, 5)
-	for _, item := range m.PolicyRules {
-		b = AppendTag(b, 6, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	for _, item := range m.DnsServices {
-		b = AppendTag(b, 7, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *ClusterNetMap) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeClusterNetMap(b []byte) (*ClusterNetMap, error) {
-	return mergeClusterNetMap(b, nil)
-}
-
-func mergeClusterNetMap(b []byte, m *ClusterNetMap) (*ClusterNetMap, error) {
-	if m == nil {
-		m = new(ClusterNetMap)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.TargetNodeID, err = ConsumeVarUint64(b, typ)
-		case 2:
-			b, m.UlaPrefix, err = ConsumeBytesCopy(b, typ)
-		case 3:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *ClusterNetMapNode
-				item, err = DecodeClusterNetMapNode(msgBytes)
-				if err == nil {
-					m.Nodes = append(m.Nodes, *item)
-				}
-			}
-		case 4:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *ClusterNetMapRoute
-				item, err = DecodeClusterNetMapRoute(msgBytes)
-				if err == nil {
-					m.Routes = append(m.Routes, *item)
-				}
-			}
-		case 5:
-			b, m.NodeChangedSeq, err = ConsumeVarInt64(b, typ)
-		case 6:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *NetPolicyRule
-				item, err = DecodeNetPolicyRule(msgBytes)
-				if err == nil {
-					m.PolicyRules = append(m.PolicyRules, *item)
-				}
-			}
-		case 7:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *ClusterNetMapService
-				item, err = DecodeClusterNetMapService(msgBytes)
-				if err == nil {
-					m.DnsServices = append(m.DnsServices, *item)
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterNetMapService) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *ClusterNetMapService) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *ClusterNetMapService) encodeUnchecked() []byte {
+func (m *ProjectionDnsService) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendStringField(b, m.Name, 1)
 	b = AppendUint64Field(b, m.SpaceID, 2)
@@ -23846,15 +23730,15 @@ func (m *ClusterNetMapService) encodeUnchecked() []byte {
 	return append(b, m.unknownFields...)
 }
 
-func (m *ClusterNetMapService) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *ProjectionDnsService) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeClusterNetMapService(b []byte) (*ClusterNetMapService, error) {
-	return mergeClusterNetMapService(b, nil)
+func DecodeProjectionDnsService(b []byte) (*ProjectionDnsService, error) {
+	return mergeProjectionDnsService(b, nil)
 }
 
-func mergeClusterNetMapService(b []byte, m *ClusterNetMapService) (*ClusterNetMapService, error) {
+func mergeProjectionDnsService(b []byte, m *ProjectionDnsService) (*ProjectionDnsService, error) {
 	if m == nil {
-		m = new(ClusterNetMapService)
+		m = new(ProjectionDnsService)
 	}
 	var num Number
 	var typ Type
@@ -23876,8 +23760,8 @@ func mergeClusterNetMapService(b []byte, m *ClusterNetMapService) (*ClusterNetMa
 		case 4:
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *ClusterNetMapServiceOrdinal
-				item, err = DecodeClusterNetMapServiceOrdinal(msgBytes)
+				var item *ProjectionDnsOrdinal
+				item, err = DecodeProjectionDnsOrdinal(msgBytes)
 				if err == nil {
 					m.Ordinals = append(m.Ordinals, *item)
 				}
@@ -23896,7 +23780,7 @@ func mergeClusterNetMapService(b []byte, m *ClusterNetMapService) (*ClusterNetMa
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterNetMapServiceOrdinal) Encode() []byte {
+func (m *ProjectionDnsOrdinal) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -23904,30 +23788,28 @@ func (m *ClusterNetMapServiceOrdinal) Encode() []byte {
 	return b
 }
 
-func (m *ClusterNetMapServiceOrdinal) EncodeChecked() ([]byte, error) {
+func (m *ProjectionDnsOrdinal) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *ClusterNetMapServiceOrdinal) encodeUnchecked() []byte {
+func (m *ProjectionDnsOrdinal) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint32Field(b, m.Ordinal, 1)
 	return append(b, m.unknownFields...)
 }
 
-func (m *ClusterNetMapServiceOrdinal) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
+func (m *ProjectionDnsOrdinal) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeProjectionDnsOrdinal(b []byte) (*ProjectionDnsOrdinal, error) {
+	return mergeProjectionDnsOrdinal(b, nil)
 }
 
-func DecodeClusterNetMapServiceOrdinal(b []byte) (*ClusterNetMapServiceOrdinal, error) {
-	return mergeClusterNetMapServiceOrdinal(b, nil)
-}
-
-func mergeClusterNetMapServiceOrdinal(b []byte, m *ClusterNetMapServiceOrdinal) (*ClusterNetMapServiceOrdinal, error) {
+func mergeProjectionDnsOrdinal(b []byte, m *ProjectionDnsOrdinal) (*ProjectionDnsOrdinal, error) {
 	if m == nil {
-		m = new(ClusterNetMapServiceOrdinal)
+		m = new(ProjectionDnsOrdinal)
 	}
 	var num Number
 	var typ Type
@@ -24131,7 +24013,7 @@ func mergeNetPolicyPeer(b []byte, m *NetPolicyPeer) (*NetPolicyPeer, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterNetMapNode) Encode() []byte {
+func (m *ProjectionPeer) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -24139,14 +24021,14 @@ func (m *ClusterNetMapNode) Encode() []byte {
 	return b
 }
 
-func (m *ClusterNetMapNode) EncodeChecked() ([]byte, error) {
+func (m *ProjectionPeer) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *ClusterNetMapNode) encodeUnchecked() []byte {
+func (m *ProjectionPeer) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.NodeID, 1)
 	b = AppendStringField(b, m.UnderlayAddress, 2)
@@ -24159,15 +24041,15 @@ func (m *ClusterNetMapNode) encodeUnchecked() []byte {
 	return append(b, m.unknownFields...)
 }
 
-func (m *ClusterNetMapNode) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *ProjectionPeer) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeClusterNetMapNode(b []byte) (*ClusterNetMapNode, error) {
-	return mergeClusterNetMapNode(b, nil)
+func DecodeProjectionPeer(b []byte) (*ProjectionPeer, error) {
+	return mergeProjectionPeer(b, nil)
 }
 
-func mergeClusterNetMapNode(b []byte, m *ClusterNetMapNode) (*ClusterNetMapNode, error) {
+func mergeProjectionPeer(b []byte, m *ProjectionPeer) (*ProjectionPeer, error) {
 	if m == nil {
-		m = new(ClusterNetMapNode)
+		m = new(ProjectionPeer)
 	}
 	var num Number
 	var typ Type
@@ -24387,66 +24269,6 @@ func mergeIngressDiagnosticList(b []byte, m *IngressDiagnosticList) (*IngressDia
 					m.Items = append(m.Items, *item)
 				}
 			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterNetMapRoute) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *ClusterNetMapRoute) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *ClusterNetMapRoute) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendStringField(b, m.LogicalPrefix, 1)
-	b = AppendUint64Field(b, m.HostingNodeID, 2)
-	return append(b, m.unknownFields...)
-}
-
-func (m *ClusterNetMapRoute) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeClusterNetMapRoute(b []byte) (*ClusterNetMapRoute, error) {
-	return mergeClusterNetMapRoute(b, nil)
-}
-
-func mergeClusterNetMapRoute(b []byte, m *ClusterNetMapRoute) (*ClusterNetMapRoute, error) {
-	if m == nil {
-		m = new(ClusterNetMapRoute)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.LogicalPrefix, err = ConsumeString(b, typ)
-		case 2:
-			b, m.HostingNodeID, err = ConsumeVarUint64(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {

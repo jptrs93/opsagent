@@ -413,10 +413,13 @@ func publishLatest[T any](ch chan T, next T) {
 	}
 }
 
-func (p *Publisher) SnapshotAndSubscribeMap(nodeID uint64) (*apigen.ClusterNetMap, <-chan *apigen.ClusterNetMap, func()) {
-	out := make(chan *apigen.ClusterNetMap, 1)
+// SnapshotAndSubscribeNet gives the network of a member node's projection and
+// then the network after every frame that changes it. A projection whose
+// network cannot be read is logged and gives nothing.
+func (p *Publisher) SnapshotAndSubscribeNet(nodeID uint64) (*projection.Net, <-chan *projection.Net, func()) {
+	out := make(chan *projection.Net, 1)
 	ctx, cancel := context.WithCancel(context.Background())
-	follow := func(follower *projection.Follower, update *apigen.NodeProjection) *apigen.ClusterNetMap {
+	follow := func(follower *projection.Follower, update *apigen.NodeProjection) *projection.Net {
 		if !update.Tree.Present {
 			return nil
 		}
@@ -424,7 +427,15 @@ func (p *Publisher) SnapshotAndSubscribeMap(nodeID uint64) (*apigen.ClusterNetMa
 		if err != nil {
 			panic(fmt.Sprintf("following the projection of node %d: %v", nodeID, err))
 		}
-		return derived.Map
+		if !derived.NetChanged {
+			return nil
+		}
+		net, err := follower.Net()
+		if err != nil {
+			slog.ErrorContext(ctx, fmt.Sprintf("reading the network of the projection of node %d failed seq=%d", nodeID, derived.Seq), "err", err)
+			return nil
+		}
+		return net
 	}
 	snapshot, updates, unsubscribe := p.subscribeMember(nodeID)
 	follower := projection.NewFollower(nodeID)
@@ -443,7 +454,9 @@ func (p *Publisher) SnapshotAndSubscribeMap(nodeID uint64) (*apigen.ClusterNetMa
 					var next apigen.NodeProjection
 					next, updates, unsubscribe = p.subscribeMember(nodeID)
 					follower = projection.NewFollower(nodeID)
-					publishLatest(out, follow(follower, &next))
+					if net := follow(follower, &next); net != nil {
+						publishLatest(out, net)
+					}
 					continue
 				}
 				if m := follow(follower, update); m != nil {

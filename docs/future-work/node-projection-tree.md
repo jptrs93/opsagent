@@ -44,7 +44,7 @@ which choices were made while writing the code.
 | A node takes its instances, its live deployments and its map from the tree | [Implementation](#implementation) | Agreed 2026-11-28; built |
 | The tree is the only form on the wire. The sections for a node on an earlier release are removed, with a new cluster protocol version | [The one wire form](#the-one-wire-form) | Agreed 2026-11-28; built |
 | A worker stores its pruned tree. Nothing reads it yet | [The stored tree of a worker](#the-stored-tree-of-a-worker) | Agreed 2026-11-28; built. The stored form was chosen while building |
-| A node's kernel topology, policy and `NetState` read the tree, and the assembled map goes | [The stored tree of a worker](#the-stored-tree-of-a-worker) | Agreed as the direction; not built |
+| A node's kernel topology, policy and `NetState` read the tree, and the assembled map goes | [The stored tree of a worker](#the-stored-tree-of-a-worker) | Built 2026-12-01 |
 | A stopped instance that keeps its route and replaces the `live` leaf | [Open questions](#open-questions) | Deferred |
 | Pruning a node from a peer group that another group covers | [Peer groups](#peer-groups) | Deferred; a separate thread |
 | A peer keeps one leaf in each group. Content that repeats is sent once, below the tree | [Repeated peer entries](#repeated-peer-entries) | Agreed 2026-11-28; not built. The form of the table is proposed |
@@ -463,9 +463,10 @@ beside the tree, and stores it with what it derives.
 - A decision at sequence S is in force once the publisher has handled the
   commit at S, and every reporting node whose routes changed at or after S has
   applied a map stamped at or after that change.
-- A node reports the stamp of the map it applied. It assembles and applies a
-  map for every frame that changes a path the map reads, so a frame with a
-  route change always leads to a report at that sequence.
+- A node reports the sequence of the frame whose network it applied. It reads
+  and applies its network for every frame that changes a path the network
+  reads, so a frame with a route change always leads to a report at that
+  sequence.
 - A promotion on one node changes no leaf under `routes`. It is in force at
   once, with no special case.
 - The publisher's memory of the last route change is lost on a restart. It
@@ -492,7 +493,7 @@ The projection of a node has two parts.
   row becomes `RUN_SERVING`. It must not count as a route change, because the
   barrier would then wait on a write that moved no route.
 - A node holds its previous tree and can work out by itself which parts
-  changed. It assembles a map only for a frame that changes the shared part.
+  changed. It reads its network only for a frame that changes the shared part.
   Skipping work on an unchanged part is local to the node and needs no number
   in the protocol.
 - The barrier is the one use that crosses nodes. It is narrower than the
@@ -834,7 +835,8 @@ primary.
 | The tree, the trie and the hashes | `backend/lib/projection/tree.go` |
 | The fold from entities to leaves, the scopes, `takers`, the peer groups, the dirty set | `backend/lib/projection/fold.go` |
 | Frames: the spine, snapshots, updates, and the check and merge on receipt | `backend/lib/projection/frame.go` |
-| Assembly of a network map, and the `Follower` that turns frames into instances, live deployments and a map | `backend/lib/projection/assemble.go` |
+| The `Follower` that turns frames into instances and live deployments and says when the network changed | `backend/lib/projection/assemble.go` |
+| The network of a node read from the tree it holds: kernel topology, policy rules, publish set, DNS catalog | `backend/lib/projection/net.go` |
 | The instance of the tree, the hook from `q.Apply`, the rebuild at start | `backend/storage/primarydb/state/projection.go` |
 | The stop on an error after `mutate` | `backend/storage/primarydb/state/commit.go` |
 | Frames for each node, the last route change of each node, the barrier | `backend/app/primary/nodepublisher` |
@@ -876,12 +878,12 @@ primary.
 | `[3, node, 4, instance]` | `NodeInstance` without `status_watermark` |
 | `[3, node, 5]` | `NodeDeployments`: a `LiveDeployment` for each live deployment of the node, in deployment id order |
 | `[3, node, 6]` | `ProjectionScope`: the paths of the node's scope |
-| `[3, node, 7]` | `ClusterNetMapNode` of the node itself, with `ingress_publish` |
-| `[4, 4, space, node]` | `ClusterNetMapNode` without `ingress_publish` |
+| `[3, node, 7]` | `ProjectionPeer` of the node itself, with `ingress_publish` |
+| `[4, 4, space, node]` | `ProjectionPeer` without `ingress_publish` |
 | `[4, 5, deployment, node]` | The same |
 | `[5, space, deployment, 4, instance]` | `ProjectionRoute { hosting_node_id, ordinal }`: a placement and its `/120` |
 | `[5, space, deployment, 5, ordinal, node]` | `ProjectionRoute { hosting_node_id, ordinal, serving }`: the node that serves the ordinal and its `/100` |
-| `[6, space, deployment]` | `ClusterNetMapService` |
+| `[6, space, deployment]` | `ProjectionDnsService` |
 | `[7, 1 or 2, space, deployment, policy]` | `NetPolicyRule` |
 
 A promotion is two writes in one commit: the old placement to draining, then
@@ -1018,9 +1020,8 @@ What a node does with the pairs is in
 
 ### The stored tree of a worker
 
-A worker stores the pruned tree it holds. Nothing reads it yet. The agreed
-direction is that the node's consumers read the tree, and the stored tree is
-then what a node starts from before it reaches the primary.
+A worker stores the pruned tree it holds and reads its network from it. The
+stored tree is what a node starts from before it reaches the primary.
 
 | Stored | Where |
 |---|---|
@@ -1035,17 +1036,45 @@ then what a node starts from before it reaches the primary.
 - A branch with no child is a row because a held branch changes the root. An
   update also clears and rewrites the marker of each level above a changed
   path, so the rows are exactly what a full write would give.
-- A frame whose map the node refuses writes nothing. The next frame the node
-  applies writes every row.
+- Every frame that verifies is written. A tree whose network cannot be read
+  is stored like any other, and the node reports the error.
 - `StoredProjectionTree` reads the rows and the spine back through `Restore`,
   which builds a snapshot from them and gives it to `Receive`. A stored tree
-  that does not hash to its root is refused. Only tests call it.
+  that does not hash to its root is refused.
 - The enrolment response is stored the same way.
 
-The node still assembles a `ClusterNetMap`, stores it, and reads its kernel
-topology, its policy rules and `NetState` from it. Reading those from the tree
-is not built. The data model files mark the map as deprecated
-(`datamodel/materialised_node_local_deprecated`).
+Built on 2026-12-01: the assembled `ClusterNetMap` is removed.
+
+- `projection.ReadNet` reads the kernel topology, the policy rules, the
+  node's publish set and the DNS catalog from a tree and its scope. It is the
+  one place that checks what the tree states: the keys and ports of the node
+  and of each remote host, the underlay addresses and their family, a remote
+  host in a peer group the node takes, one host for a routed prefix, and the
+  rules. An error gives nothing.
+- A worker applies a frame in two steps. It stores the rows and the tree in
+  one transaction. It then reads the network from the tree it holds and
+  programs the kernel. A read or a kernel error leaves the kernel as it was
+  and is reported in `NetMapStatus.reconciliation_error`.
+- At agent start a worker reads the stored tree for the cluster prefix
+  (`storedClusterPrefix`) and programs its network from it
+  (`applyStoredNet`).
+- The primary's own node follows its frames in process and reads its network
+  the same way (`Publisher.SnapshotAndSubscribeNet`).
+- Removed: the `ClusterNetMap` and `ClusterNetMapRoute` messages, the
+  `worker_cluster_net_map` key as a cache, the check of a map's stamp against
+  the cached one, and the pass that validated and normalised a map. The peer
+  and DNS leaves keep their bytes under the names `ProjectionPeer` and
+  `ProjectionDnsService`.
+- A worker last run by a release before v0.0.634 has no stored tree. It reads
+  the cluster prefix from the `worker_cluster_net_map` value that release
+  left, and the key is deleted once a tree is stored.
+- Not changed: a worker's instances are still read from its instance rows.
+- Chosen while building and not discussed: a tree whose network cannot be
+  read no longer refuses the frame. The frame's rows and tree are stored and
+  the error is reported. Before, a map the node could not accept left the
+  whole frame unwritten. Enrolment likewise refuses a snapshot that does not
+  verify or has no cluster prefix, and no longer one whose network cannot be
+  read.
 
 ### Chosen while building
 
@@ -1081,9 +1110,8 @@ These were chosen while writing the code and were not discussed.
   decision in place of the sweep.
 - Pruning of group membership by priority.
 - Distributors.
-- A reader of the tree a worker stores: the kernel topology, the policy rules
-  and `NetState` from the tree, a start from the stored tree, and a new
-  session that compares roots before it asks for a snapshot.
+- A new session that compares roots before it asks for a snapshot, and a
+  worker's instances read from the stored tree.
 
 ### Limits found
 

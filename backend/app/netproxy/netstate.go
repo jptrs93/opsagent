@@ -19,6 +19,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/acmestate"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage"
 )
 
@@ -35,13 +36,13 @@ type CertSecretResolverFunc func(ref apigen.ValueRef) (string, bool)
 
 func (f CertSecretResolverFunc) ResolveSecret(ref apigen.ValueRef) (string, bool) { return f(ref) }
 
-type ClusterNetMapSource interface {
-	SnapshotAndSubscribe() (*apigen.ClusterNetMap, <-chan *apigen.ClusterNetMap, func())
+type NetSource interface {
+	SnapshotAndSubscribe() (*projection.Net, <-chan *projection.Net, func())
 }
 
-type ClusterNetMapSourceFunc func() (*apigen.ClusterNetMap, <-chan *apigen.ClusterNetMap, func())
+type NetSourceFunc func() (*projection.Net, <-chan *projection.Net, func())
 
-func (f ClusterNetMapSourceFunc) SnapshotAndSubscribe() (*apigen.ClusterNetMap, <-chan *apigen.ClusterNetMap, func()) {
+func (f NetSourceFunc) SnapshotAndSubscribe() (*projection.Net, <-chan *projection.Net, func()) {
 	return f()
 }
 
@@ -50,8 +51,8 @@ func (f ClusterNetMapSourceFunc) SnapshotAndSubscribe() (*apigen.ClusterNetMap, 
 // file carries its own sequence and is rewritten only when its rendered
 // content changed. Host-port forwarding to netproxy is not derived here: the
 // primary evaluates each route's listen selectors and distributes the publish
-// set in the cluster network map.
-func RunNetStateWriter(ctx context.Context, store instanceStore, predicate storage.InstancePredicate, nodeIdentifier, path string, certs CertSecretResolver, acme *acmestate.Holder, netMaps ClusterNetMapSource, ensureSecrets func(context.Context, []apigen.ValueRef) error) {
+// set in the node's projection.
+func RunNetStateWriter(ctx context.Context, store instanceStore, predicate storage.InstancePredicate, nodeIdentifier, path string, certs CertSecretResolver, acme *acmestate.Holder, nets NetSource, ensureSecrets func(context.Context, []apigen.ValueRef) error) {
 	ctx = logu.AddTag(ctx, "NetStateWriter")
 	bundlePath := filepath.Join(filepath.Dir(path), CertBundleFileName)
 	netSeq := initialArtifactSequence(ctx, path, func(b []byte) (int64, error) {
@@ -75,15 +76,15 @@ func RunNetStateWriter(ctx context.Context, store instanceStore, predicate stora
 		_, acmeUpdates, unsubAcme = acme.SnapshotAndSubscribe()
 		defer unsubAcme()
 	}
-	clusterMap := &apigen.ClusterNetMap{}
-	var netMapUpdates <-chan *apigen.ClusterNetMap
-	if netMaps != nil {
-		var unsubNetMaps func()
-		clusterMap, netMapUpdates, unsubNetMaps = netMaps.SnapshotAndSubscribe()
-		defer unsubNetMaps()
+	net := &projection.Net{}
+	var netUpdates <-chan *projection.Net
+	if nets != nil {
+		var unsubNets func()
+		net, netUpdates, unsubNets = nets.SnapshotAndSubscribe()
+		defer unsubNets()
 	}
 	write := func(items []apigen.InstanceState) {
-		if clusterMap == nil {
+		if net == nil {
 			return
 		}
 		var acmeState *apigen.AcmeState
@@ -100,7 +101,7 @@ func RunNetStateWriter(ctx context.Context, store instanceStore, predicate stora
 				lastBundle = b
 			}
 		}
-		state := RenderNetState(0, nodeIdentifier, items, acmeState, clusterMap)
+		state := RenderNetState(0, nodeIdentifier, items, acmeState, net.Services)
 		if b := state.Encode(); !bytes.Equal(b, lastState) {
 			netSeq++
 			state.Seq = netSeq
@@ -133,12 +134,12 @@ func RunNetStateWriter(ctx context.Context, store instanceStore, predicate stora
 				continue
 			}
 			write(store.FetchScheduledSnapshot(predicate))
-		case next, ok := <-netMapUpdates:
+		case next, ok := <-netUpdates:
 			if !ok {
-				netMapUpdates = nil
+				netUpdates = nil
 				continue
 			}
-			clusterMap = next
+			net = next
 			write(store.FetchScheduledSnapshot(predicate))
 		}
 	}
@@ -169,12 +170,12 @@ func initialArtifactSequence(ctx context.Context, path string, seqOf func([]byte
 
 // RenderNetState derives DNS and ingress as a pure function of target state:
 // an endpoint is published for every ordinal that is supposed to be serving,
-// whether or not its workload is currently up. The cluster map's catalog is
-// scoped to the services this node may reach. Every catalogued service
+// whether or not its workload is currently up. The catalog of the node's
+// projection is scoped to the services this node may reach. Every catalogued service
 // contributes its DNS name, so the DNS server can answer authoritatively for a
 // service that exists but has no established ordinal instead of leaking the
 // lookup upstream.
-func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceState, acme *apigen.AcmeState, clusterMap *apigen.ClusterNetMap) *apigen.NetState {
+func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceState, acme *apigen.AcmeState, catalog []apigen.ProjectionDnsService) *apigen.NetState {
 	prefix, _ := network.Default.PrefixValue()
 	virtual := make([]apigen.InstanceState, 0, len(items))
 	for _, item := range items {
@@ -202,8 +203,8 @@ func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceSta
 		svc.Endpoints = appendNewEndpoints(svc.Endpoints, endpoints)
 	}
 	endpointsByDeployment := make(map[uint64][]apigen.Endpoint)
-	for i := range clusterMap.DnsServices {
-		service := &clusterMap.DnsServices[i]
+	for i := range catalog {
+		service := &catalog[i]
 		spaceID, deploymentID := int32(service.SpaceID), int32(service.DeploymentID)
 		endpoints := make([]apigen.Endpoint, 0, len(service.Ordinals))
 		for _, ordinal := range service.Ordinals {

@@ -1749,24 +1749,14 @@
  * @property {SecretRef} secret
  */
 /**
- * @typedef {Object} ClusterNetMap
- * @property {number} targetNodeId
- * @property {Uint8Array} ulaPrefix
- * @property {ClusterNetMapNode[]} nodes
- * @property {ClusterNetMapRoute[]} routes
- * @property {number} nodeChangedSeq
- * @property {NetPolicyRule[]} policyRules
- * @property {ClusterNetMapService[]} dnsServices
- */
-/**
- * @typedef {Object} ClusterNetMapService
+ * @typedef {Object} ProjectionDnsService
  * @property {string} name
  * @property {number} spaceId
  * @property {number} deploymentId
- * @property {ClusterNetMapServiceOrdinal[]} ordinals
+ * @property {ProjectionDnsOrdinal[]} ordinals
  */
 /**
- * @typedef {Object} ClusterNetMapServiceOrdinal
+ * @typedef {Object} ProjectionDnsOrdinal
  * @property {number} ordinal
  */
 /**
@@ -1781,7 +1771,7 @@
  * @property {number} deploymentId
  */
 /**
- * @typedef {Object} ClusterNetMapNode
+ * @typedef {Object} ProjectionPeer
  * @property {number} nodeId
  * @property {string} underlayAddress
  * @property {string} wgPublicKey
@@ -1801,11 +1791,6 @@
 /**
  * @typedef {Object} IngressDiagnosticList
  * @property {IngressDiagnostic[]} items
- */
-/**
- * @typedef {Object} ClusterNetMapRoute
- * @property {string} logicalPrefix
- * @property {number} hostingNodeId
  */
 /**
  * @typedef {Object} ProjectionRoute
@@ -22497,124 +22482,10 @@ export function decodeAcmeCertBinding(buffer) {
 
 
 /**
- * @param {ClusterNetMap} message
+ * @param {ProjectionDnsService} message
  * @param {Writer} writer
  */
-export function writeClusterNetMap(message, writer) {
-    if (message.targetNodeId !== undefined && message.targetNodeId !== null && message.targetNodeId !== 0) {
-        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.targetNodeId));
-    }
-    if (message.ulaPrefix && message.ulaPrefix.length > 0) {
-        writer.uint32(tag(2, WIRE.LDELIM)).bytes(message.ulaPrefix);
-    }
-    if (message.nodes && message.nodes.length > 0) {
-        for (const item of message.nodes) {
-            writer.uint32(tag(3, WIRE.LDELIM)).fork();
-            writeClusterNetMapNode(item, writer);
-            writer.ldelim();
-        }
-    }
-    if (message.routes && message.routes.length > 0) {
-        for (const item of message.routes) {
-            writer.uint32(tag(4, WIRE.LDELIM)).fork();
-            writeClusterNetMapRoute(item, writer);
-            writer.ldelim();
-        }
-    }
-    if (message.nodeChangedSeq !== undefined && message.nodeChangedSeq !== null && message.nodeChangedSeq !== 0) {
-        writer.uint32(tag(5, WIRE.VARINT)).int64(Math.trunc(message.nodeChangedSeq));
-    }
-    if (message.policyRules && message.policyRules.length > 0) {
-        for (const item of message.policyRules) {
-            writer.uint32(tag(6, WIRE.LDELIM)).fork();
-            writeNetPolicyRule(item, writer);
-            writer.ldelim();
-        }
-    }
-    if (message.dnsServices && message.dnsServices.length > 0) {
-        for (const item of message.dnsServices) {
-            writer.uint32(tag(7, WIRE.LDELIM)).fork();
-            writeClusterNetMapService(item, writer);
-            writer.ldelim();
-        }
-    }
-}
-
-
-/**
- * @param {ClusterNetMap} message
- * @returns {Uint8Array}
- */
-export function encodeClusterNetMap(message) {
-    const writer = Writer.create();
-    writeClusterNetMap(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {ClusterNetMap}
- */
-function decodeClusterNetMapMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {targetNodeId: 0, ulaPrefix: new Uint8Array(0), nodes: [], routes: [], nodeChangedSeq: 0, policyRules: [], dnsServices: [] };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.targetNodeId = readInt64(reader, "uint64");
-                break;
-            }
-            case 2: {
-                message.ulaPrefix = reader.bytes();
-                break;
-            }
-            case 3: {
-                message.nodes.push(decodeClusterNetMapNodeMessage(reader, reader.uint32()));
-                break;
-            }
-            case 4: {
-                message.routes.push(decodeClusterNetMapRouteMessage(reader, reader.uint32()));
-                break;
-            }
-            case 5: {
-                message.nodeChangedSeq = readInt64(reader, "int64");
-                break;
-            }
-            case 6: {
-                message.policyRules.push(decodeNetPolicyRuleMessage(reader, reader.uint32()));
-                break;
-            }
-            case 7: {
-                message.dnsServices.push(decodeClusterNetMapServiceMessage(reader, reader.uint32()));
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {ClusterNetMap}
- */
-export function decodeClusterNetMap(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterNetMapMessage(reader);
-}
-
-
-
-/**
- * @param {ClusterNetMapService} message
- * @param {Writer} writer
- */
-export function writeClusterNetMapService(message, writer) {
+export function writeProjectionDnsService(message, writer) {
     if (message.name !== undefined && message.name !== null && message.name !== "") {
         writer.uint32(tag(1, WIRE.LDELIM)).string(message.name);
     }
@@ -22627,7 +22498,7 @@ export function writeClusterNetMapService(message, writer) {
     if (message.ordinals && message.ordinals.length > 0) {
         for (const item of message.ordinals) {
             writer.uint32(tag(4, WIRE.LDELIM)).fork();
-            writeClusterNetMapServiceOrdinal(item, writer);
+            writeProjectionDnsOrdinal(item, writer);
             writer.ldelim();
         }
     }
@@ -22635,12 +22506,12 @@ export function writeClusterNetMapService(message, writer) {
 
 
 /**
- * @param {ClusterNetMapService} message
+ * @param {ProjectionDnsService} message
  * @returns {Uint8Array}
  */
-export function encodeClusterNetMapService(message) {
+export function encodeProjectionDnsService(message) {
     const writer = Writer.create();
-    writeClusterNetMapService(message, writer);
+    writeProjectionDnsService(message, writer);
     return writer.finish();
 }
 
@@ -22648,9 +22519,9 @@ export function encodeClusterNetMapService(message) {
 /**
  * @param {Reader} reader
  * @param {number} [length]
- * @returns {ClusterNetMapService}
+ * @returns {ProjectionDnsService}
  */
-function decodeClusterNetMapServiceMessage(reader, length) {
+function decodeProjectionDnsServiceMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
     const message = {name: "", spaceId: 0, deploymentId: 0, ordinals: [] };
     while (reader.pos < end) {
@@ -22669,7 +22540,7 @@ function decodeClusterNetMapServiceMessage(reader, length) {
                 break;
             }
             case 4: {
-                message.ordinals.push(decodeClusterNetMapServiceOrdinalMessage(reader, reader.uint32()));
+                message.ordinals.push(decodeProjectionDnsOrdinalMessage(reader, reader.uint32()));
                 break;
             }
             default:
@@ -22682,20 +22553,20 @@ function decodeClusterNetMapServiceMessage(reader, length) {
 
 /**
  * @param {ArrayBuffer} buffer
- * @returns {ClusterNetMapService}
+ * @returns {ProjectionDnsService}
  */
-export function decodeClusterNetMapService(buffer) {
+export function decodeProjectionDnsService(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterNetMapServiceMessage(reader);
+    return decodeProjectionDnsServiceMessage(reader);
 }
 
 
 
 /**
- * @param {ClusterNetMapServiceOrdinal} message
+ * @param {ProjectionDnsOrdinal} message
  * @param {Writer} writer
  */
-export function writeClusterNetMapServiceOrdinal(message, writer) {
+export function writeProjectionDnsOrdinal(message, writer) {
     if (message.ordinal !== undefined && message.ordinal !== null && message.ordinal !== 0) {
         writer.uint32(tag(1, WIRE.VARINT)).uint32(message.ordinal);
     }
@@ -22703,12 +22574,12 @@ export function writeClusterNetMapServiceOrdinal(message, writer) {
 
 
 /**
- * @param {ClusterNetMapServiceOrdinal} message
+ * @param {ProjectionDnsOrdinal} message
  * @returns {Uint8Array}
  */
-export function encodeClusterNetMapServiceOrdinal(message) {
+export function encodeProjectionDnsOrdinal(message) {
     const writer = Writer.create();
-    writeClusterNetMapServiceOrdinal(message, writer);
+    writeProjectionDnsOrdinal(message, writer);
     return writer.finish();
 }
 
@@ -22716,9 +22587,9 @@ export function encodeClusterNetMapServiceOrdinal(message) {
 /**
  * @param {Reader} reader
  * @param {number} [length]
- * @returns {ClusterNetMapServiceOrdinal}
+ * @returns {ProjectionDnsOrdinal}
  */
-function decodeClusterNetMapServiceOrdinalMessage(reader, length) {
+function decodeProjectionDnsOrdinalMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
     const message = {ordinal: 0 };
     while (reader.pos < end) {
@@ -22738,11 +22609,11 @@ function decodeClusterNetMapServiceOrdinalMessage(reader, length) {
 
 /**
  * @param {ArrayBuffer} buffer
- * @returns {ClusterNetMapServiceOrdinal}
+ * @returns {ProjectionDnsOrdinal}
  */
-export function decodeClusterNetMapServiceOrdinal(buffer) {
+export function decodeProjectionDnsOrdinal(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterNetMapServiceOrdinalMessage(reader);
+    return decodeProjectionDnsOrdinalMessage(reader);
 }
 
 
@@ -22889,10 +22760,10 @@ export function decodeNetPolicyPeer(buffer) {
 
 
 /**
- * @param {ClusterNetMapNode} message
+ * @param {ProjectionPeer} message
  * @param {Writer} writer
  */
-export function writeClusterNetMapNode(message, writer) {
+export function writeProjectionPeer(message, writer) {
     if (message.nodeId !== undefined && message.nodeId !== null && message.nodeId !== 0) {
         writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.nodeId));
     }
@@ -22916,12 +22787,12 @@ export function writeClusterNetMapNode(message, writer) {
 
 
 /**
- * @param {ClusterNetMapNode} message
+ * @param {ProjectionPeer} message
  * @returns {Uint8Array}
  */
-export function encodeClusterNetMapNode(message) {
+export function encodeProjectionPeer(message) {
     const writer = Writer.create();
-    writeClusterNetMapNode(message, writer);
+    writeProjectionPeer(message, writer);
     return writer.finish();
 }
 
@@ -22929,9 +22800,9 @@ export function encodeClusterNetMapNode(message) {
 /**
  * @param {Reader} reader
  * @param {number} [length]
- * @returns {ClusterNetMapNode}
+ * @returns {ProjectionPeer}
  */
-function decodeClusterNetMapNodeMessage(reader, length) {
+function decodeProjectionPeerMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
     const message = {nodeId: 0, underlayAddress: "", wgPublicKey: "", wgListenPort: 0, ingressPublish: [] };
     while (reader.pos < end) {
@@ -22967,11 +22838,11 @@ function decodeClusterNetMapNodeMessage(reader, length) {
 
 /**
  * @param {ArrayBuffer} buffer
- * @returns {ClusterNetMapNode}
+ * @returns {ProjectionPeer}
  */
-export function decodeClusterNetMapNode(buffer) {
+export function decodeProjectionPeer(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterNetMapNodeMessage(reader);
+    return decodeProjectionPeerMessage(reader);
 }
 
 
@@ -23158,69 +23029,6 @@ function decodeIngressDiagnosticListMessage(reader, length) {
 export function decodeIngressDiagnosticList(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeIngressDiagnosticListMessage(reader);
-}
-
-
-
-/**
- * @param {ClusterNetMapRoute} message
- * @param {Writer} writer
- */
-export function writeClusterNetMapRoute(message, writer) {
-    if (message.logicalPrefix !== undefined && message.logicalPrefix !== null && message.logicalPrefix !== "") {
-        writer.uint32(tag(1, WIRE.LDELIM)).string(message.logicalPrefix);
-    }
-    if (message.hostingNodeId !== undefined && message.hostingNodeId !== null && message.hostingNodeId !== 0) {
-        writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.hostingNodeId));
-    }
-}
-
-
-/**
- * @param {ClusterNetMapRoute} message
- * @returns {Uint8Array}
- */
-export function encodeClusterNetMapRoute(message) {
-    const writer = Writer.create();
-    writeClusterNetMapRoute(message, writer);
-    return writer.finish();
-}
-
-
-/**
- * @param {Reader} reader
- * @param {number} [length]
- * @returns {ClusterNetMapRoute}
- */
-function decodeClusterNetMapRouteMessage(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {logicalPrefix: "", hostingNodeId: 0 };
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        switch (tag >>> 3) {
-            case 1: {
-                message.logicalPrefix = reader.string();
-                break;
-            }
-            case 2: {
-                message.hostingNodeId = readInt64(reader, "uint64");
-                break;
-            }
-            default:
-                reader.skipType(tag & 7);
-        }
-    }
-    return message;
-}
-
-
-/**
- * @param {ArrayBuffer} buffer
- * @returns {ClusterNetMapRoute}
- */
-export function decodeClusterNetMapRoute(buffer) {
-    const reader = Reader.create(new Uint8Array(buffer));
-    return decodeClusterNetMapRouteMessage(reader);
 }
 
 

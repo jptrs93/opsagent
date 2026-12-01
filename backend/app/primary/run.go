@@ -95,7 +95,7 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	}
 	go projection.Run(ctx)
 	if network.TopologySupported {
-		go newNetMapApplier(primaryNode.ID, primaryRuntime.configService.NetworkPrefix(), projection).run(ctx)
+		go newNetApplier(primaryNode.ID, projection).run(ctx)
 	}
 	primaryRuntime.start(ctx, primaryNode.ID, nodeIdentifier, projection)
 	assetReconcileDone := primaryRuntime.assets.StartReconciler(ctx)

@@ -781,7 +781,7 @@ func (f *Fold) refreshDns(deploymentID, space uint64) {
 	ids := slices.Sorted(maps.Keys(f.byDeployment[deploymentID]))
 	type ordinalStates struct{ serving, standby, draining bool }
 	states := make(map[uint32]*ordinalStates)
-	var service *apigen.ClusterNetMapService
+	var service *apigen.ProjectionDnsService
 	for _, id := range ids {
 		inst := f.instances[id]
 		record := f.configOf(inst)
@@ -789,7 +789,7 @@ func (f *Fold) refreshDns(deploymentID, space uint64) {
 			continue
 		}
 		if service == nil {
-			service = &apigen.ClusterNetMapService{Name: network.DNSLabel(record.Deployment.Name), SpaceID: space, DeploymentID: deploymentID}
+			service = &apigen.ProjectionDnsService{Name: network.DNSLabel(record.Deployment.Name), SpaceID: space, DeploymentID: deploymentID}
 		}
 		if !inst.State.WantsRunning() {
 			continue
@@ -833,10 +833,10 @@ func (f *Fold) refreshDns(deploymentID, space uint64) {
 	}
 	for ordinal, st := range states {
 		if st.serving || (st.standby && st.draining) {
-			service.Ordinals = append(service.Ordinals, apigen.ClusterNetMapServiceOrdinal{Ordinal: ordinal})
+			service.Ordinals = append(service.Ordinals, apigen.ProjectionDnsOrdinal{Ordinal: ordinal})
 		}
 	}
-	slices.SortFunc(service.Ordinals, func(a, b apigen.ClusterNetMapServiceOrdinal) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
+	slices.SortFunc(service.Ordinals, func(a, b apigen.ProjectionDnsOrdinal) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
 	f.dns[deploymentID] = struct{}{}
 	f.put(Path{BranchDns, space, deploymentID}, service.Encode())
 }
@@ -943,16 +943,16 @@ func (f *Fold) refreshLive(nodeID uint64) {
 	f.put(Path{BranchNodeExclusive, nodeID, NodeLive}, live.Encode())
 }
 
-func (f *Fold) peerEntry(nodeID uint64) (apigen.ClusterNetMapNode, bool) {
+func (f *Fold) peerEntry(nodeID uint64) (apigen.ProjectionPeer, bool) {
 	node := f.nodes[nodeID]
 	if node == nil {
-		return apigen.ClusterNetMapNode{}, false
+		return apigen.ProjectionPeer{}, false
 	}
 	underlay := ""
 	if addr := node.Reported.UnderlayAddress.Addr(); addr.IsValid() {
 		underlay = addr.Unmap().String()
 	}
-	return apigen.ClusterNetMapNode{NodeID: nodeID, UnderlayAddress: underlay, WgPublicKey: node.Reported.WgPublicKey, WgListenPort: uint32(network.DefaultWGListenPort)}, true
+	return apigen.ProjectionPeer{NodeID: nodeID, UnderlayAddress: underlay, WgPublicKey: node.Reported.WgPublicKey, WgListenPort: uint32(network.DefaultWGListenPort)}, true
 }
 
 func (f *Fold) refreshPeer(nodeID uint64) {

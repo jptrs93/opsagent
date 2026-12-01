@@ -155,12 +155,8 @@ func runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Capi, store *
 	}
 	out.Send(hello(hostAddresses))
 	go hostAddressPushLoop(sessCtx, out, hostAddresses, hello)
-	prefix, _ := network.Default.PrefixValue()
-	status, err := cachedClusterNetMapStatus(sessCtx, store, nodeID, prefix, "")
-	if err != nil {
-		slog.WarnContext(sessCtx, "loading cached network map status failed", "err", err)
-	} else if status != nil {
-		out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(*status)})
+	if held := netMaps.Get(); held != nil {
+		out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(apigen.NetMapStatus{PersistedSeq: held.Seq})})
 	}
 
 	go statusPushLoop(sessCtx, out, store, instancePredicateForNode(nodeID))
@@ -184,7 +180,7 @@ func runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Capi, store *
 
 	connected := false
 	protocolConfirmed := false
-	sess := &primarySessionState{netMapSnapshotPending: true}
+	sess := &primarySessionState{}
 	var sessErr error
 	for msg, err := range capi.PostV1ClusterConnect(sessCtx, reqs) {
 		if err != nil {
@@ -213,13 +209,9 @@ func runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Capi, store *
 	return sessErr
 }
 
-// The first map accepted after connect is the session's snapshot and replaces
-// the secondary's cache unconditionally.
 type primarySessionState struct {
-	netMapSnapshotPending bool
-	follower              *projection.Follower
-	treeStored            bool
-	treeErr               error
+	follower *projection.Follower
+	treeErr  error
 }
 
 func dispatchFromPrimary(ctx context.Context, out *outbox, store *state.Service, tracker *logStreamTracker, sess *primarySessionState, msg *apigen.MsgToSecondary, nodeID uint64, acme *acmestate.Holder, netMaps *netmapstate.Holder, volumes liveDeploymentSink, notifySynced func()) {
@@ -251,11 +243,11 @@ func dispatchFromPrimary(ctx context.Context, out *outbox, store *state.Service,
 	switch {
 	case msg.NodeSnapshot.Present:
 		if frame, ok := sessionFrame(ctx, sess, nodeID, &msg.NodeSnapshot.Value, true); ok {
-			applyProjectionFrame(ctx, out, store, nodeID, frame, sess, netMaps, acme, volumes, notifySynced)
+			applyProjectionFrame(ctx, out, store, frame, sess, netMaps, acme, volumes, notifySynced)
 		}
 	case msg.NodeUpdate.Present:
 		if frame, ok := sessionFrame(ctx, sess, nodeID, &msg.NodeUpdate.Value, false); ok {
-			applyProjectionFrame(ctx, out, store, nodeID, frame, sess, netMaps, acme, volumes, nil)
+			applyProjectionFrame(ctx, out, store, frame, sess, netMaps, acme, volumes, nil)
 		}
 	case msg.NixStoreResets.Present:
 		for _, item := range msg.NixStoreResets.Value.Items {
@@ -393,7 +385,7 @@ type projectionFrame struct {
 	seq         int64
 	instances   []apigen.NodeInstance
 	snapshot    bool
-	netMap      *apigen.ClusterNetMap
+	netChanged  bool
 	acme        *apigen.AcmeState
 	deployments *apigen.NodeDeployments
 	tree        *projection.Stored
@@ -412,7 +404,7 @@ func sessionFrame(ctx context.Context, sess *primarySessionState, nodeID uint64,
 	if sess.follower == nil {
 		sess.follower = projection.NewFollower(nodeID)
 	}
-	frame, err := followFrame(sess.follower, p, !sess.treeStored)
+	frame, err := followFrame(sess.follower, p)
 	if err != nil {
 		sess.treeErr = fmt.Errorf("projection tree from the primary at seq %d refused: %w", p.Seq, err)
 		slog.ErrorContext(ctx, "projection tree refused; ending the session to resync", "err", err)
@@ -421,27 +413,25 @@ func sessionFrame(ctx context.Context, sess *primarySessionState, nodeID uint64,
 	return frame, true
 }
 
-func followFrame(follower *projection.Follower, p *apigen.NodeProjection, fullTree bool) (projectionFrame, error) {
+func followFrame(follower *projection.Follower, p *apigen.NodeProjection) (projectionFrame, error) {
 	derived, err := follower.Apply(&p.Tree.Value)
 	if err != nil {
 		return projectionFrame{}, err
 	}
-	stored, err := follower.Stored(fullTree)
+	stored, err := follower.Stored(false)
 	if err != nil {
 		return projectionFrame{}, err
 	}
-	frame := projectionFrame{seq: derived.Seq, instances: derived.Instances, snapshot: derived.Snapshot, netMap: derived.Map, deployments: derived.Live, tree: stored}
+	frame := projectionFrame{seq: derived.Seq, instances: derived.Instances, snapshot: derived.Snapshot, netChanged: derived.NetChanged, deployments: derived.Live, tree: stored}
 	if p.Acme.Present {
 		frame.acme = &p.Acme.Value
 	}
 	return frame, nil
 }
 
-// applyProjection writes a frame's rows, map and ACME subset in one
-// transaction. A map the secondary cannot accept fails the whole frame and
-// leaves the rows unwritten. The map decision and its commit happen under
-// clusterNetMapMu.
-func applyProjection(ctx context.Context, store *state.Service, nodeID uint64, frame projectionFrame, expectedPrefix network.Prefix, sessionSnapshot bool, netMaps *netmapstate.Holder, acme *acmestate.Holder) (*apigen.NetMapStatus, []uint64, error) {
+// applyProjection writes a frame's rows, tree and ACME subset in one
+// transaction.
+func applyProjection(store *state.Service, frame projectionFrame, acme *acmestate.Holder) []uint64 {
 	rows := make([]apigen.InstanceState, len(frame.instances))
 	for i := range frame.instances {
 		rows[i] = apigen.InstanceState{Instance: frame.instances[i].Instance, Config: frame.instances[i].Config}
@@ -454,35 +444,43 @@ func applyProjection(ctx context.Context, store *state.Service, nodeID uint64, f
 		}
 	}
 	kvs := make(map[string][]byte)
-	var decision netMapDecision
-	if frame.netMap != nil {
-		clusterNetMapMu.Lock()
-		defer clusterNetMapMu.Unlock()
-		var err error
-		decision, err = decideClusterNetMap(ctx, store, frame.netMap, nodeID, expectedPrefix, sessionSnapshot)
-		if err != nil {
-			return nil, nil, err
-		}
-		if decision.persist {
-			kvs[storage.LocalKVClusterNetMap] = decision.next.Encode()
-		}
-	}
 	if frame.acme != nil {
 		kvs[storage.LocalKVAcmeState] = frame.acme.Encode()
 	}
 	pruned := store.MustApplyAssignments(rows, present, kvs, frame.tree)
-	var status *apigen.NetMapStatus
-	if frame.netMap != nil {
-		decision.commit(netMaps)
-		status = decision.status()
-	}
 	if frame.acme != nil && acme != nil {
 		acme.Set(frame.acme)
 	}
-	return status, pruned, nil
+	return pruned
 }
 
-func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service, nodeID uint64, frame projectionFrame, sess *primarySessionState, netMaps *netmapstate.Holder, acme *acmestate.Holder, volumes liveDeploymentSink, notifySynced func()) {
+// applyNet reads the network of the tree the follower holds and programs it.
+// The status it returns is what the node reports for the frame: the sequence
+// it stored, and the sequence it applied or why it applied nothing.
+func applyNet(ctx context.Context, follower *projection.Follower, seq int64, netMaps *netmapstate.Holder, apply func(network.Remote) error) apigen.NetMapStatus {
+	status := apigen.NetMapStatus{PersistedSeq: seq}
+	net, err := follower.Net()
+	if err == nil {
+		if configured, ok := network.Default.PrefixValue(); ok && net.Prefix != configured {
+			err = fmt.Errorf("the cluster prefix %s of the projection does not match the configured prefix %s", net.Prefix, configured)
+		}
+	}
+	if err != nil {
+		slog.WarnContext(ctx, fmt.Sprintf("reading the network of the projection seq=%d failed; the network is left as it was", seq), "err", err)
+		status.ReconciliationError = err.Error()
+		return status
+	}
+	netMaps.Set(net)
+	if err := apply(net.Remote); err != nil {
+		slog.WarnContext(ctx, fmt.Sprintf("programming the network of the projection seq=%d failed", seq), "err", err)
+		status.ReconciliationError = err.Error()
+		return status
+	}
+	status.AppliedSeq = seq
+	return status
+}
+
+func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service, frame projectionFrame, sess *primarySessionState, netMaps *netmapstate.Holder, acme *acmestate.Holder, volumes liveDeploymentSink, notifySynced func()) {
 	if frame.snapshot {
 		slog.InfoContext(ctx, fmt.Sprintf("applying node snapshot from primary seq=%d instances=%d", frame.seq, len(frame.instances)))
 	} else {
@@ -493,42 +491,19 @@ func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service
 				"instance_id", item.Instance.ID, "dep", item.Instance.Deployment.DeploymentID)
 		}
 	}
-	// The live set is recorded before the frame's rows, and kept when the rest
-	// of the frame is refused: a later update omits an unchanged section.
 	if frame.deployments != nil && volumes != nil {
 		volumes.SetLive(frame.deployments.Live)
 	}
-	expectedPrefix, _ := network.Default.PrefixValue()
-	status, pruned, err := applyProjection(ctx, store, nodeID, frame, expectedPrefix, sess.netMapSnapshotPending, netMaps, acme)
-	if frame.tree != nil {
-		sess.treeStored = err == nil
-	}
-	if err != nil {
-		slog.WarnContext(ctx, fmt.Sprintf("applying node projection seq=%d failed; nothing from it was applied", frame.seq), "err", err)
-		if frame.netMap != nil {
-			status, _ = cachedClusterNetMapStatus(ctx, store, nodeID, expectedPrefix, err.Error())
-			if status == nil {
-				status = &apigen.NetMapStatus{ReconciliationError: err.Error()}
-			}
-			out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(*status)})
-		}
-		return
-	}
+	pruned := applyProjection(store, frame, acme)
 	if len(pruned) > 0 {
 		slog.InfoContext(ctx, fmt.Sprintf("finalizing instances absent from the primary snapshot ids=%v", pruned))
 	}
 	if volumes != nil && (frame.snapshot || len(frame.instances) > 0) {
 		volumes.Kick()
 	}
-	if frame.netMap != nil {
-		sess.netMapSnapshotPending = false
-		if err := reconcileClusterNetMap(frame.netMap, nodeID, expectedPrefix); err != nil {
-			slog.WarnContext(ctx, "reconciling cluster network map failed", "err", err)
-			status.ReconciliationError = err.Error()
-		} else {
-			status.AppliedSeq = status.PersistedSeq
-		}
-		out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(*status)})
+	if frame.netChanged {
+		status := applyNet(ctx, sess.follower, frame.seq, netMaps, network.Default.ApplyRemote)
+		out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(status)})
 	}
 	if !frame.snapshot {
 		return

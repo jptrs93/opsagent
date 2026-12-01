@@ -16,7 +16,7 @@ const (
 	testWGKeyB = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
 )
 
-func renderNI(prefix network.Prefix, nodeList []*apigen.Node, instances []apigen.InstanceState) *apigen.ClusterNetMap {
+func renderNI(prefix network.Prefix, nodeList []*apigen.Node, instances []apigen.InstanceState) *oracleMap {
 	got, _ := render(prefix, renderInputs{nodes: nodeList, instances: instances})
 	return got
 }
@@ -50,7 +50,7 @@ func TestRenderDnsCatalog(t *testing.T) {
 	if len(got.DnsServices) != 4 {
 		t.Fatalf("dns services = %+v, want database, webapp, promoting, and the fallback-labelled deployment", got.DnsServices)
 	}
-	byName := map[string]*apigen.ClusterNetMapService{}
+	byName := map[string]*apigen.ProjectionDnsService{}
 	for i := range got.DnsServices {
 		svc := &got.DnsServices[i]
 		byName[svc.Name] = svc
@@ -220,7 +220,7 @@ func TestRenderSameNodeRolloverChangesNothing(t *testing.T) {
 	}
 }
 
-func assertRoutes(t *testing.T, stage string, got *apigen.ClusterNetMap, want map[string]uint64) {
+func assertRoutes(t *testing.T, stage string, got *oracleMap, want map[string]uint64) {
 	t.Helper()
 	actual := make(map[string]uint64, len(got.Routes))
 	for _, route := range got.Routes {

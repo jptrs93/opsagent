@@ -7216,51 +7216,8 @@ func (m *AcmeCertBinding) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ClusterNetMap) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ClusterNetMap) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if len(m.UlaPrefix) < 6 {
-		return newValidationError([]string{"ula_prefix"}, "must be at least 6 bytes")
-	}
-	if len(m.UlaPrefix) > 6 {
-		return newValidationError([]string{"ula_prefix"}, "must be at most 6 bytes")
-	}
-	for i, item := range m.Nodes {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("nodes[%d]", i))
-		}
-	}
-	for i, item := range m.Routes {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("routes[%d]", i))
-		}
-	}
-	for i, item := range m.PolicyRules {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("policy_rules[%d]", i))
-		}
-	}
-	for i, item := range m.DnsServices {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("dns_services[%d]", i))
-		}
-	}
-	return nil
-}
-
-func (m *ClusterNetMapService) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ClusterNetMapService) validate(seen map[any]bool) error {
+func (m *ProjectionDnsService) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ProjectionDnsService) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -7278,8 +7235,8 @@ func (m *ClusterNetMapService) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ClusterNetMapServiceOrdinal) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ClusterNetMapServiceOrdinal) validate(seen map[any]bool) error {
+func (m *ProjectionDnsOrdinal) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ProjectionDnsOrdinal) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -7341,8 +7298,8 @@ func (m *NetPolicyPeer) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *ClusterNetMapNode) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ClusterNetMapNode) validate(seen map[any]bool) error {
+func (m *ProjectionPeer) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ProjectionPeer) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -7402,19 +7359,6 @@ func (m *IngressDiagnosticList) validate(seen map[any]bool) error {
 			return wrapValidationError(err, fmt.Sprintf("items[%d]", i))
 		}
 	}
-	return nil
-}
-
-func (m *ClusterNetMapRoute) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *ClusterNetMapRoute) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
 	return nil
 }
 

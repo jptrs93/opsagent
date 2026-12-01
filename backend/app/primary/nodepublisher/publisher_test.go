@@ -142,7 +142,7 @@ func describeInputs(in renderInputs) string {
 	return fmt.Sprint(ids)
 }
 
-func withoutPeerPublish(m *apigen.ClusterNetMap, nodeID uint64) *apigen.ClusterNetMap {
+func withoutPeerPublish(m *oracleMap, nodeID uint64) *oracleMap {
 	out := *m
 	out.Nodes = slices.Clone(m.Nodes)
 	for i := range out.Nodes {
@@ -156,7 +156,7 @@ func withoutPeerPublish(m *apigen.ClusterNetMap, nodeID uint64) *apigen.ClusterN
 // assertMapsMatchFullRender is the assembly oracle: the map assembled for
 // every node from its pruned tree equals the map the per-node render over the
 // tables produces, and is stamped with the applied seq.
-func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uint64]*apigen.ClusterNetMap {
+func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uint64]*oracleMap {
 	t.Helper()
 	tables, _, err := seedCache(context.Background(), p.store.Queries())
 	if err != nil {
@@ -169,7 +169,7 @@ func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uin
 	inputs := tables.inputs()
 	rc := prepareRender(prefix, inputs, renderIngressPlan(inputs))
 	applied := p.AppliedSeq()
-	contents := make(map[uint64]*apigen.ClusterNetMap)
+	contents := make(map[uint64]*oracleMap)
 	for _, nodeID := range rc.nodeIDs {
 		want := withoutPeerPublish(rc.renderNode(nodeID), nodeID)
 		snapshot, err := p.SnapshotForNode(nodeID)
@@ -179,6 +179,13 @@ func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uin
 		got := *derivedOf(t, snapshot, nodeID).Map
 		if !bytes.Equal(canonicalContent(&got), canonicalContent(want)) {
 			t.Fatalf("%s: node %d map differs from a full render\n got: %+v\nwant: %+v", stage, nodeID, got, want)
+		}
+		held, err := projection.Receive(nil, nodeID, &snapshot.Tree.Value)
+		if err != nil {
+			t.Fatalf("%s: node %d snapshot tree refused: %v", stage, nodeID, err)
+		}
+		if diff := netsAgree(held.Tree, held.Scope, nodeID, want); diff != "" {
+			t.Fatalf("%s: node %d: the network read from the tree differs from the old pipeline over the full render: %s", stage, nodeID, diff)
 		}
 		if got.NodeChangedSeq != applied {
 			t.Fatalf("%s: node %d snapshot map stamped %d, the applied seq is %d", stage, nodeID, got.NodeChangedSeq, applied)
@@ -206,9 +213,9 @@ func routeChangedOf(p *Publisher, nodeID uint64) int64 {
 	return p.nodeRouteChangedSeq[nodeID]
 }
 
-func routesOf(m *apigen.ClusterNetMap) []byte {
-	routes := apigen.ClusterNetMap{UlaPrefix: m.UlaPrefix, Routes: m.Routes}
-	return routes.Encode()
+func routesOf(m *oracleMap) []byte {
+	routes := oracleMap{UlaPrefix: m.UlaPrefix, Routes: m.Routes}
+	return routes.encode()
 }
 
 type followed struct {
@@ -217,10 +224,10 @@ type followed struct {
 	updates  <-chan *apigen.NodeProjection
 }
 
-func (f *followed) derive(t testing.TB, update *apigen.NodeProjection) *projection.Derived {
+func (f *followed) derive(t testing.TB, update *apigen.NodeProjection) *derivedMap {
 	t.Helper()
 	if !update.Tree.Present {
-		return &projection.Derived{Seq: update.Seq}
+		return &derivedMap{Derived: &projection.Derived{Seq: update.Seq}}
 	}
 	decoded, err := apigen.DecodeProjectionFrame(update.Tree.Value.Encode())
 	if err != nil {
@@ -230,17 +237,21 @@ func (f *followed) derive(t testing.TB, update *apigen.NodeProjection) *projecti
 	if err != nil {
 		t.Fatalf("node %d refused a frame at seq %d (snapshot=%v): %v", f.nodeID, decoded.Seq, decoded.Snapshot, err)
 	}
-	return derived
+	out, err := derivedWithMap(f.follower, f.nodeID, derived)
+	if err != nil {
+		t.Fatalf("node %d: the map of the frame at seq %d does not assemble: %v", f.nodeID, decoded.Seq, err)
+	}
+	return out
 }
 
-func follow(t *testing.T, p *Publisher, nodeID uint64) (*followed, apigen.NodeProjection, *projection.Derived, func()) {
+func follow(t *testing.T, p *Publisher, nodeID uint64) (*followed, apigen.NodeProjection, *derivedMap, func()) {
 	t.Helper()
 	snapshot, updates, unsubscribe := mustSubscribe(t, p, nodeID)
 	f := &followed{nodeID: nodeID, follower: projection.NewFollower(nodeID), updates: updates}
 	return f, snapshot, f.derive(t, &snapshot), unsubscribe
 }
 
-func (f *followed) next(t *testing.T, stage string) (*apigen.NodeProjection, *projection.Derived) {
+func (f *followed) next(t *testing.T, stage string) (*apigen.NodeProjection, *derivedMap) {
 	t.Helper()
 	update := drainOne(t, f.updates, f.nodeID, stage)
 	if update == nil {
@@ -252,7 +263,7 @@ func (f *followed) next(t *testing.T, stage string) (*apigen.NodeProjection, *pr
 type shadow struct {
 	*followed
 	instances   map[uint64]apigen.NodeInstance
-	netMap      *apigen.ClusterNetMap
+	netMap      *oracleMap
 	acme        *apigen.AcmeState
 	deployments [][2]uint64
 }
@@ -276,7 +287,7 @@ func ownVolumes(ids ...uint64) [][2]uint64 {
 	return pairs
 }
 
-func (s *shadow) fold(derived *projection.Derived, update *apigen.NodeProjection) {
+func (s *shadow) fold(derived *derivedMap, update *apigen.NodeProjection) {
 	if derived.Snapshot {
 		s.instances = make(map[uint64]apigen.NodeInstance)
 	}
@@ -347,16 +358,21 @@ func mustSnapshot(t *testing.T, p *Publisher, nodeID uint64) apigen.NodeProjecti
 	return snapshot
 }
 
-func derivedOf(t *testing.T, snapshot apigen.NodeProjection, nodeID uint64) *projection.Derived {
+func derivedOf(t *testing.T, snapshot apigen.NodeProjection, nodeID uint64) *derivedMap {
 	t.Helper()
-	derived, err := projection.NewFollower(nodeID).Apply(&snapshot.Tree.Value)
-	if err != nil || derived.Map == nil || derived.Live == nil {
+	follower := projection.NewFollower(nodeID)
+	derived, err := follower.Apply(&snapshot.Tree.Value)
+	if err != nil {
 		t.Fatalf("the snapshot of node %d does not read back: %v", nodeID, err)
 	}
-	return derived
+	out, err := derivedWithMap(follower, nodeID, derived)
+	if err != nil || out.Map == nil || out.Live == nil {
+		t.Fatalf("the snapshot of node %d does not read back: %v", nodeID, err)
+	}
+	return out
 }
 
-func mustDerived(t *testing.T, p *Publisher, nodeID uint64) *projection.Derived {
+func mustDerived(t *testing.T, p *Publisher, nodeID uint64) *derivedMap {
 	t.Helper()
 	return derivedOf(t, mustSnapshot(t, p, nodeID), nodeID)
 }
