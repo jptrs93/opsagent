@@ -123,10 +123,6 @@ func collectWG(kernel *KernelState) error {
 		Peers:      make(map[string]KernelWGPeer, len(device.Peers)),
 	}
 	for _, peer := range device.Peers {
-		endpoint := ""
-		if peer.Endpoint != nil {
-			endpoint = peer.Endpoint.String()
-		}
 		prefixes := make([]string, 0, len(peer.AllowedIPs))
 		for _, allowed := range peer.AllowedIPs {
 			ones, _ := allowed.Mask.Size()
@@ -137,7 +133,7 @@ func collectWG(kernel *KernelState) error {
 			prefixes = append(prefixes, netip.PrefixFrom(addr.Unmap(), ones).String())
 		}
 		sort.Strings(prefixes)
-		state.Peers[peer.PublicKey.String()] = KernelWGPeer{Endpoint: endpoint, AllowedIPs: strings.Join(prefixes, ",")}
+		state.Peers[peer.PublicKey.String()] = KernelWGPeer{AllowedIPs: strings.Join(prefixes, ",")}
 	}
 	kernel.WG = state
 	return nil

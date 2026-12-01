@@ -320,3 +320,43 @@ func TestCompareFallbackRouteOnlyExpectedWithWorkloads(t *testing.T) {
 		t.Fatalf("expected in sync with fallback route present, got %+v", diff)
 	}
 }
+
+func wgStates(desiredAllowed, kernelAllowed string) (network.AuditState, KernelState) {
+	desired := network.AuditState{WG: &network.WGAuditState{
+		PublicKey:  "local-key",
+		ListenPort: 51833,
+		Peers:      []network.WGAuditPeer{{NodeID: 2, PublicKey: "peer-key", AllowedIPs: []netip.Prefix{netip.MustParsePrefix(desiredAllowed)}}},
+	}}
+	kernel := kernelWithRules()
+	kernel.WG = &KernelWGState{
+		PublicKey:  "local-key",
+		ListenPort: 51833,
+		Peers:      map[string]KernelWGPeer{"peer-key": {AllowedIPs: kernelAllowed}},
+	}
+	return desired, kernel
+}
+
+func TestCompareWGInSyncOnKeyPortAndAllowedIPs(t *testing.T) {
+	desired, kernel := wgStates("fd5a:1:0:200::/100", "fd5a:1:0:200::/100")
+	if d := Compare(desired, kernel); !d.InSync() {
+		t.Fatalf("matching WireGuard state reported as diverged: %+v", d)
+	}
+}
+
+func TestCompareWGReportsAllowedIPsDrift(t *testing.T) {
+	desired, kernel := wgStates("fd5a:1:0:200::/100", "fd5a:1:0:300::/100")
+	d := Compare(desired, kernel)
+	if d.InSync() || len(d.WGPeerDrift) != 1 || !strings.Contains(d.WGPeerDrift[0], "node 2 allowed-ips") {
+		t.Fatalf("WGPeerDrift = %v, want one allowed-ips entry for node 2", d.WGPeerDrift)
+	}
+}
+
+func TestCompareWGReportsPeerMembershipAndDeviceDrift(t *testing.T) {
+	desired, kernel := wgStates("fd5a:1:0:200::/100", "fd5a:1:0:200::/100")
+	kernel.WG.Peers = map[string]KernelWGPeer{"other-key": {AllowedIPs: "fd5a:1:0:200::/100"}}
+	kernel.WG.ListenPort = 51834
+	d := Compare(desired, kernel)
+	if len(d.MissingWGPeers) != 1 || len(d.UnexpectedWGPeers) != 1 || len(d.WGDeviceDrift) != 1 {
+		t.Fatalf("missing=%v unexpected=%v device=%v, want one of each", d.MissingWGPeers, d.UnexpectedWGPeers, d.WGDeviceDrift)
+	}
+}
