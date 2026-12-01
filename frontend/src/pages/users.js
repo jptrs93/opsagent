@@ -411,8 +411,15 @@ export function usersPage({enrol, account} = {}) {
     const setDisabled = (grant, disabled) => capi.postV1AccessGrantsUpdate({...grantFields(grant), disabled});
 
     // A grant's status is a switch: a disabled grant stays in the table and
-    // gives nothing.
+    // gives nothing. A built-in grant is always enabled and has no switch.
     const statusControl = (grant) => {
+        if (grant.builtin) {
+            return span({
+                "data-testid": `grant-status-${grant.id}`,
+                title: "A built-in grant is always enabled",
+                class: "access-badge " + (grant.disabled ? "bg-gray-500/15 text-gray-400" : "bg-green-500/15 text-green-300"),
+            }, grant.disabled ? "disabled" : "enabled");
+        }
         const blocked = grant.disabled ? null : grantRevokeBlock(grant, {
             grants: authzGrantsS.val,
             templatesById: templatesById(),

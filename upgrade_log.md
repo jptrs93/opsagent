@@ -4,6 +4,34 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.638 (released 2026-12-01)
+
+### What changed
+
+- **The built-in grant `default_user_visibility` is always enabled.** It lets
+  every user see the user list. It could be disabled; it can no longer be
+  edited, disabled or deleted, and its status on the Users page is not a
+  switch.
+
+### Before upgrading
+
+- **A cluster that disabled the grant has it enabled again at the first
+  start.** Every user then sees the user list. To keep the list closed to
+  some users, add a grant that selects them with a rule that denies `view`
+  on users. A deny beats every allow. Add it before the upgrade, since a deny
+  has no effect on a list that is already closed.
+- The primary must be on v0.0.637.
+
+### Rollout
+
+- Secondaries first, primary last, as for every release. The cluster
+  protocol and the database format do not change.
+
+### After upgrading
+
+- Open Users, then Grants. `default_user_visibility` shows "enabled" and has
+  no switch.
+
 ## v0.0.637 (released 2026-12-01)
 
 ### What changed

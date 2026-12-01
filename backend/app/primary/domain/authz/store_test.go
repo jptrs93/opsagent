@@ -177,7 +177,7 @@ func TestBuiltinGrantIsWrittenOnceAndRepaired(t *testing.T) {
 		t.Fatalf("authz.Open after an edit: %v", err)
 	}
 	repaired := builtinRow()
-	if repaired.ID != seeded.ID || !repaired.Disabled || repaired.CreatedTime != seeded.CreatedTime {
+	if repaired.ID != seeded.ID || repaired.Disabled || repaired.CreatedTime != seeded.CreatedTime {
 		t.Fatalf("repaired builtin grant: %+v after %+v", repaired, seeded)
 	}
 	want := builtinGrants()[0]

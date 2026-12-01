@@ -1081,14 +1081,11 @@ export function installServer(capi, {log = console} = {}) {
         },
         async postV1AccessGrantsUpdate({id, name, disabled, users, grant}) {
             const current = store.get(T.AUTHZ_GRANT, id);
-            const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-            if (current?.builtin && !(same(current.name, name || undefined) && same(current.users, users) && same(current.grant, grant))) {
-                throw refuse(409, "A built-in grant can only be enabled or disabled");
-            }
+            if (current?.builtin) throw refuse(409, "A built-in grant cannot be changed");
             return store.commit(SIGNED_IN_USER, [{op: "update", type: T.AUTHZ_GRANT, id: Number(id), entity: {...current, name: name || undefined, disabled: Boolean(disabled), users, grant}}]);
         },
         async postV1AccessGrantsDelete({id}) {
-            if (store.get(T.AUTHZ_GRANT, id)?.builtin) throw refuse(409, "A built-in grant can only be enabled or disabled");
+            if (store.get(T.AUTHZ_GRANT, id)?.builtin) throw refuse(409, "A built-in grant cannot be changed");
             store.commit(SIGNED_IN_USER, [{op: "delete", type: T.AUTHZ_GRANT, id: Number(id)}]);
         },
 
