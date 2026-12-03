@@ -2,7 +2,7 @@
 // cluster admin approves it. A recovery sets new credentials and locks the
 // user until a cluster admin approves it. A locked user signs in and reaches
 // its own record and credentials, and its grants do not apply. See
-// docs/future-work/user-invites-approval-and-recovery.md.
+// docs/engineering/auth.md.
 //
 // With keys, locked means the user has no approved key. The key of a user is
 // not a field yet.

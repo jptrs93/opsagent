@@ -2,7 +2,7 @@
 // authored by the recovery: it drops every credential and session the user
 // held and makes the user RecoveringLocked until a cluster admin approves.
 // The grants stay on the user throughout. Built on 2026-12-03 without keys.
-// See docs/future-work/user-invites-approval-and-recovery.md.
+// See docs/engineering/auth.md.
 //
 // - A recovery is created by a cluster admin, as an ordinary write.
 // - With keys, token_hash becomes the public key the secret in the link

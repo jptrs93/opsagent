@@ -122,8 +122,8 @@ same kind.
 - **The core exits.** The wrapper restarts it. The reconciler keeps running
   the last desired state. The loss of the core is never read as an empty
   desired state: desired state changes only with a snapshot or a delta. This
-  is the rule of
-  [A node without the primary](acme-issuance-attempts.md#a-node-without-the-primary)
+  is the rule a node follows for certificates today (see "A node without the
+  primary" in [ACME certificates](../engineering/networking.md#acme-certificates))
   applied to the core.
 - Killing both on any exit is acceptable at first. Restarting the process
   that exited costs nothing more, because both sides start from a snapshot.

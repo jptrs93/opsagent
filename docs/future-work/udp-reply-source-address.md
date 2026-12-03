@@ -156,24 +156,6 @@ client with a restrictive inbound policy has its replies dropped at the boundary
 as well. Correcting the source address resolves both: the reply then matches
 `established` and is accepted regardless of the client's inbound rules.
 
-### Effect on the test suite
-
-Two cases in `testing-vms/e2e/cases/network-policy.js` were affected:
-
-- `network-policy-protocol-scoped` asserts the UDP probe succeeds once the
-  override allows `udp/9000`. The assertion could not pass while the reply was
-  discarded, and the case consumed its full timeout.
-- `network-policy-port-scoped` asserts the same probe is denied at
-  `stage=response`. The reply was discarded regardless of policy, so the
-  assertion passed without testing the boundary.
-
-`testexamples/netprobe` used `net.ListenUDP` on the wildcard address with
-`WriteToUDP` for the server role, and `net.DialTimeout` for the probe role, so
-it exhibited both halves. The server role now binds `I`, which satisfies the
-first case and makes the second fail closed on a dropped request rather than a
-discarded reply. The probe role continues to use a connected socket, which is
-what makes it an oracle for this class of defect.
-
 ## Options
 
 | Option | Implemented by | Workload change | Notes |

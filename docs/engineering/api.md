@@ -1050,8 +1050,8 @@ every stream after it. Today a block holds the events of one operation. The
 types are `Block`, `StreamBlock`, `WriteEvent`, `EventHeader`, `Mutation`,
 `StreamHead` and `BlockSeal` of `api-contract/model/events.proto`
 ([A block](#a-block)), which follow `datamodel/block_log_proposed/block.dm`.
-The plan and its decisions are in
-[block-log-tables.md](../future-work/block-log-tables.md).
+The storage that is to replace SQLite is discussed in
+[event-log-storage.md](../future-work/event-log-storage.md).
 
 | Table | Holds |
 |---|---|
@@ -1423,10 +1423,7 @@ v0.0.638. Format 3 made a grant an entity that selects its users and
 removed the global rule (entity type 14 and entity ref target 11 are
 retired). Format 4 gave a deployment, a secret, a plain value and an asset
 one space in every logged payload, removed the space of an instance
-(`Instance.space_id`, field 5) and removed the spec version columns. The
-plan of format 4 is in
-[space-move-as-clone.md](../future-work/space-move-as-clone.md#conversion-to-format-4).
-The `<db>.pre-format-3` and `<db>.pre-format-4` copies those conversions
+(`Instance.space_id`, field 5) and removed the spec version columns. The `<db>.pre-format-3` and `<db>.pre-format-4` copies those conversions
 left beside the file can be deleted.
 
 Format 5 does these things:
@@ -1736,8 +1733,7 @@ event, in this order:
 a [clone](#clone) of the object in the destination under a new id, an update
 of every deployment and network policy that names the old object, and the
 delete of the old object. Each part is validated as the ordinary operation it
-is, and the move is refused as a whole when one part is refused. The reasoning
-is in [space-move-as-clone.md](../future-work/space-move-as-clone.md).
+is, and the move is refused as a whole when one part is refused.
 
 #### What a move writes
 

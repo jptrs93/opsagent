@@ -2,7 +2,7 @@ import "core"
 
 // Proposed. See docs/future-work/event-log-storage.md. Built on SQLite on
 // 2026-12-02 without signatures and state roots, and with the epoch fixed at
-// 1: docs/future-work/block-log-tables.md states what the built log holds.
+// 1: docs/engineering/api.md (The write log) states what the built log holds.
 //
 // The log of a tenant is a sequence of blocks. The design is stated for one
 // tenant. How the blocks of several tenants share one write is in

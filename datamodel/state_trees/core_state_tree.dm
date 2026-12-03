@@ -1,6 +1,8 @@
 import "core"
 
-// Proposed. Not built. See docs/future-work/entity-state-trees.md.
+// Built without hashes, signatures or scope by interest; the built trees are
+// in docs/engineering/api.md and what remains in
+// docs/future-work/entity-state-trees.md.
 //
 // One state tree for each stream of a tenant: CoreStateTree here and
 // ReportedStateTree in the file beside it. The node

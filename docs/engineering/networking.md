@@ -227,9 +227,19 @@ with no child under its scope, and the levels above the scope as one
 `local_kv` value. The worker reads the stored tree at agent start for the
 cluster prefix and for its network (`applyStoredNet`). The kernel topology,
 the policy rules and the DNS catalog of `NetState` are read from the tree a
-node holds, on a worker and on the primary's own node. The
-design, the wire format and what is not built are in
+node holds, on a worker and on the primary's own node. The directions for
+the tree that are not built are in
 [../future-work/node-projection-tree.md](../future-work/node-projection-tree.md).
+
+Limits of the tree as built:
+
+- Every update carries the whole spine. A node with many scope paths
+  receives every level above them in each update.
+- A node in several peer groups has one copy of its entry in each. A node
+  that takes two of those groups receives the entry twice.
+- A scope change sends a snapshot. A rule added between two large spaces
+  sends one to every host of both.
+- The spine of a worker's stored tree is written whole with every frame.
 
 A node's scope is the placement-level "may initiate" relation closed in both
 directions, because replies and anti-spoofing need the reverse routes and
@@ -510,7 +520,7 @@ there, not a rollover candidate. The handoff is driven centrally:
 
 1. The standby starts on the new node. It owns its `/120` immediately, so its outbound traffic is routable, but it does **not** claim `I`.
 2. It reports `RUNNING`. The scheduler moves the old placement to `RUN_DRAINING` and the standby to `RUN_SERVING` in one block (`schedulerPass.promote`: both instance updates are in one event of the primary's node), which points the `/100` route at the new node. No snapshot fetched from the store can observe the flip half-applied, so no node's network ever transiently drops the ordinal's `/100` or its DNS record.
-3. The scheduler waits for the block of its own decision to be in force — the resulting routes applied by every reporting node whose routes the decision changed — then tells the drained placement to terminate. A timeout backstops a node that is connected but wedged. The barrier gates only the termination, never the flip: every node sends to the new placement as soon as it applies the map, and a node that fires the backstop early costs stale clients a fast ICMP unreachable on new connections until they catch up (same-node senders only today: the host has no address inside the cluster prefix, so a cross-node error is dropped by the sender's cryptokey routing and the client times out instead; the node address in `docs/future-work/networking.md`, Endpoint selection and health, closes this). Planned refinements for large clusters (membership by apply progress rather than a fixed clock, membership scoped by policy-derived reachability) are recorded in `docs/future-work/networking.md`.
+3. The scheduler waits for the block of its own decision to be in force — the resulting routes applied by every reporting node whose routes the decision changed — then tells the drained placement to terminate. A timeout backstops a node that is connected but wedged. The barrier gates only the termination, never the flip: every node sends to the new placement as soon as it applies the map, and a node that fires the backstop early costs stale clients a fast ICMP unreachable on new connections until they catch up (same-node senders only today: the host has no address inside the cluster prefix, so a cross-node error is dropped by the sender's cryptokey routing and the client times out instead; the node address in `docs/future-work/networking.md`, Endpoint selection and health, closes this). A planned refinement for large clusters (membership by apply progress rather than a fixed clock) is recorded in `docs/future-work/networking.md`.
 
 Snapshot atomicity ends at the store: the cluster stream re-serializes state as
 per-instance messages, so a worker's local cache still applies the flip as two
@@ -829,9 +839,8 @@ agent restarts.
 ### ACME certificates
 
 A node obtains the certificate of a hostname from the ACME CA. The primary
-opens no order and holds no ACME account. The reasoning, the options set aside
-and the open points are in
-[acme-issuance-attempts.md](../future-work/acme-issuance-attempts.md).
+opens no order and holds no ACME account. No order has been made against a
+real CA; the VM harness orders from a test CA (see the end of this section).
 
 **The attempt.** Each try is an `AcmeIssuanceAttempt` entity (type 27,
 `api-contract/model/acme.proto`, `datamodel/core/acme_issuance_attempt.dm`).
@@ -949,3 +958,27 @@ to and signs with the harness CA. `testing-vms/e2e/cases/acme.js` orders one
 certificate by each method on one node and checks the served chain and the
 status in the Web UI. A hostname published on two nodes is covered by the unit
 tests of `lib/acmenode` and not by the harness.
+
+**Limits.**
+
+- An account key on a node can outlive the node's membership. An evicted node
+  that follows the eviction deletes the key and its certificate bundle. One
+  that does not keeps the account, and the CA keeps an authorisation of that
+  account valid for a time.
+- Two hostnames with the same 8-byte key share a branch of the tree. Each
+  node that takes either receives the attempts of both. Nothing detects it.
+- A registration from a node that is not the initiator is refused after the
+  certificate is parsed, so such a node can tell whether a certificate it
+  made up matches the hostname of an attempt.
+- A user who gains a route for a hostname sees its attempt at the attempt's
+  next write or at the next snapshot of the stream.
+- A hostname claimed only by a version that an instance pins is not shown to
+  a user, since the visibility rule reads current versions.
+- The certificate of a hostname is deleted once no route claims it. A route
+  removed and added again orders a new certificate, which counts against the
+  CA's limit for the same names.
+- netproxy is a system deployment and may lag the agent. A proxy older than
+  v0.0.637 does not answer TLS-ALPN-01.
+- A deployment save that names a space 0 secret as the certificate of a route
+  may be refused by the certificate check before the space check.
+- There is no "retry now" for a failed attempt.

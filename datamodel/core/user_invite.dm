@@ -1,6 +1,6 @@
 // A link that whoever holds it follows to create a user. The user is locked
 // until a cluster admin approves it. Built on 2026-12-03 without keys. See
-// docs/future-work/user-invites-approval-and-recovery.md.
+// docs/engineering/auth.md.
 //
 // - An invite is created by a cluster admin, as an ordinary write.
 // - The create of a user who follows the invite is authored by the invite,

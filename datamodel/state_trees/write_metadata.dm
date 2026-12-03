@@ -1,8 +1,8 @@
 import "block_log_proposed"
 import "core"
 
-// Proposed. Not built. See docs/future-work/entity-state-trees.md and The
-// author of a write in
+// Built without signatures (WriteMetadata, docs/engineering/api.md). What
+// remains is in The author of a write in
 // docs/future-work/user-signed-mutations-and-two-key-secrets.md.
 
 // What is stated about the write that produced an entity. It is stored once

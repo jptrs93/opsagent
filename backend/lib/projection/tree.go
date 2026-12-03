@@ -1,5 +1,5 @@
-// Package projection holds the node projection tree. The design is in
-// docs/future-work/node-projection-tree.md.
+// Package projection holds the node projection tree, described in
+// docs/engineering/networking.md.
 package projection
 
 import (

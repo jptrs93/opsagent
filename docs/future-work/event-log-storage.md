@@ -19,7 +19,7 @@ The projection tree that a write edits, and whose root the leader signs, is in
 
 The storage that replaces SQLite is not implemented, and no decision has been
 made to build it. The write model of this note was built on SQLite on
-2026-12-02 (see [block-log-tables.md](block-log-tables.md)). The note records a discussion held on 2026-11-26 and 2026-11-27. Most of it is
+2026-12-02 (see [The write log](../engineering/api.md#the-write-log)). The note records a discussion held on 2026-11-26 and 2026-11-27. Most of it is
 discussion and not an accepted plan. The end state of the state store was
 added on 2026-11-28. The block number, the sequence of each stream and the
 stream blocks were added on 2026-11-29. The version in place of `replaces`,
@@ -62,9 +62,9 @@ were to run Raft, and was revised on 2026-11-27 for a leader and a standby
 | A block is synced at once. The snapshot of a state tree and the indexes for queries are synced at a slower rate, and a start replays the blocks between | [Slower sync of derived state](#slower-sync-of-derived-state) | Stated by the user 2026-12-02 as a possible pattern |
 | The node state root leaves the seal. The projection tree is a local concern of the node that distributes | [Model](#model) | Stated by the user 2026-12-02 and written in `datamodel/block_log_proposed/block.dm` |
 | Sessions are part of core. A write carries the author's signature and no certificate, since a holder of core holds the sessions | [Streams](#streams) | Decided by the user later on 2026-12-02. It replaces the choice of earlier that day, a certificate of the session key on each write. Built in the code and written in `block.dm` |
-| The log as blocks on SQLite: a table of events for each stream, a seal of stream hashes, and the history converted | [block-log-tables.md](block-log-tables.md) | Built 2026-12-02 without signatures or state roots, and with the epoch fixed at 1. What the user agreed for the build and the choices made while building, which were not discussed, are listed there |
+| The log as blocks on SQLite: a table of events for each stream, a seal of stream hashes, and the history converted | [The write log](../engineering/api.md#the-write-log) | Built 2026-12-02 without signatures or state roots, and with the epoch fixed at 1 |
 | A verifier node consumes the core stream alone, and is not sent a block that writes no core | [Streams](#streams) | Agreed 2026-12-02. `CoreStreamFrame` in `datamodel/wire/core_stream.dm`; its form is proposed |
-| The signed value is a hash over two levels: the header, and the hash of each head | [Streams](#streams) | Agreed 2026-12-02. It was proposed in [entity-state-trees.md](entity-state-trees.md#one-tree-for-each-stream) |
+| The signed value is a hash over two levels: the header, and the hash of each head | [Streams](#streams) | Agreed 2026-12-02 |
 | An event is a header and its mutations, and a mutation is a header and a body. The hash of a stream is over the hash of each event, with the body of a mutation hashed apart from its header. Since later on 2026-12-02 the author's signature of a mutation is a part of its own, hashed apart, so a holder can drop it and keep the chain. An event has no session certificate since sessions are part of core | [Headers and bodies](#headers-and-bodies) | Agreed 2026-12-02 and written in `block.dm`. It keeps open a verifier that is sent some bodies as hashes, which is not designed |
 | A tenant column in that file, and not tables for each tenant, while SQLite is still used | [State store](#state-store) | Agreed for the interim |
 | The leader signs once for each tenant block. The signature covers the chain head of each stream and the node state root | [Model](#model) | Agreed; one signature confirmed 2026-11-29 |
@@ -386,8 +386,7 @@ for each stream it writes.
 - The log built on SQLite on 2026-12-02 follows this. A mutation row holds
   its position in its event, and a replay folds the core events of a block
   and then its reported events. The first build of that day held a position
-  among all the mutations of a block. The second pass removed it (see
-  [block-log-tables.md](block-log-tables.md#choices-made-while-building)).
+  among all the mutations of a block. The second pass removed it.
 - Nothing that builds state read it. The fold needs no order across streams,
   and core is replayed and checked without another stream.
 - It made the bytes of a stream block, and so the hash of the stream, depend
@@ -498,8 +497,7 @@ version. It is not a field.
   user decided that day that they are part of core: every holder of core
   then holds the sessions, and a write needs no certificate of its session
   key. What it costs is that session rows are in the stream kept longest and
-  are not pruned as a prefix (see
-  [Sessions are part of core](block-log-tables.md#sessions-are-part-of-core)).
+  are not pruned as a prefix.
 - Agreed on 2026-12-03 as the final form, not built: the session in core is
   the write session, which holds the key that signs and is created at the
   first write. A sign-in creates a read session, which is in no stream that
@@ -861,7 +859,7 @@ Agreed on 2026-11-30.
 | The encoding | One canonical encoding on every side: the client that signs, the leader, and a node that checks. It is part of the protocol |
 | Prune rules | A few rules name what the server sets, and that is left out of the signed input. The rules are part of the protocol |
 | The id | Left out at version 1. The leader assigns the id of a create. From version 2 the author knows the id and it is inside the signed input |
-| `volume_id` | Inside the signed input. A create leaves it absent, and the author of a clone states it (see [space-move-as-clone.md](space-move-as-clone.md#who-writes-the-payload)) |
+| `volume_id` | Inside the signed input. A create leaves it absent, and the author of a clone states it (see [Clone](../engineering/api.md#clone)) |
 
 - A checker builds the signed input from the entity it holds: it applies the
   prune rules and encodes. The logged bytes are not the signed bytes, and a
@@ -1211,63 +1209,21 @@ call site.
 
 ### The engine and a write operation
 
-Sketched by the user on 2026-12-02 and built the same day on SQLite. The
-engineering reference is [The engine and a write](../engineering/api.md#the-engine-and-a-write).
-
-```go
-type WriteOperation func(q *Queries, b *Block)
-
-func (e *Engine) QueueOperation(author apigen.Author, op WriteOperation) <-chan error
-```
-
-The sketch had no author. Since the second pass of that day every write
-names its author, which the user agreed (see
-[Agreed for the second pass](block-log-tables.md#agreed-for-the-second-pass)).
-
-| Point | Statement | Standing |
-|---|---|---|
-| The engine | `state.Service` is named `state.Engine`. It holds the state trees and what else is held in memory | Stated by the user; built |
-| The queue | A write is detached from the call stack of its request. `QueueOperation` sends the operation over a channel, and one goroutine of the engine runs the operations in order | Stated by the user; built |
-| The return of an operation | An operation returns nothing. The engine reads from the block whether it wrote | Agreed; built |
-| A rejection | It is a variable the caller captured. The engine does not see it | Stated by the user; built |
-| The error on the channel | A failure of the store. It is kept in the signature for a failure that is reported and not fatal, such as a full disk. Today a storage error stops the process, so a caller sees `nil` | Stated by the user; built |
-| The answer | The channel answers once the block is written to disk | Stated by the user; built |
-| The state trees | The contract is that the operation updates the state tree. Operations and the engine are one body of internal code with no boundary of trust between them, so an operation may edit a tree itself. `b.Apply(events...)` is an implementation detail | Stated by the user |
-| A panic in an operation | It is a bug and is not recovered | Stated by the user; built |
-| Where the commit of a block is | A function of the engine or of the queries. Either is acceptable to the user. Built in the engine, first as `Engine.block` and since 2026-12-02 as the body of the loop in `Engine.run`, inlined by the user. The block holds its `*sql.Tx`, opened by its first operation and committed at the cut, in place of a closure handed to `pq.Tx`. The run of one operation in the block is `Engine.processWriteOperation`, extracted at the user's request the same day, and the cut stays in the loop | Chosen while building; the transaction on the block stated by the user on 2026-12-02 |
-| What cuts a block | Stated by the user as an interim: each operation that wrote triggers a commit at once, or the storage answers whether the last sync has finished and at first always answers yes. Built as the first: one operation in a block. Since 2026-12-02 the loop has the shape of a block of several operations: one open block built outside the loop, a question `Block.shouldFinalise` after each operation that answers yes today, and a new block after the cut. Every operation of a block writes at the block's one number, and its events are events of that block. The tests cut a block after several operations through a test seam (`Engine.HoldCut`, which sets `cutAfter`) and check the log, a replay and the trees (`state/multi_operation_block_test.go`). Agreed by the user on 2026-12-02: a block can hold the events of several operations, the one change needed for that in production is the decision in `shouldFinalise`, and it is not turned on. The write mutex is held from the first operation of a block to its cut, and the callers of the operations that wrote are answered at the cut | Built as the interim; the shape stated by the user. `cutAfter` as the test seam is my choice |
-| The helper `state.Write(e, author, op)` | Takes an author and an operation that returns an error, captures the error and waits. The domain functions call it, so their closures did not change shape. It is a helper function in a util file that takes the engine, and not a method of the engine, since its purpose is to reduce duplication | Chosen while building; its place stated by the user |
-| No context | `QueueOperation` takes none, as in the sketch. A queued operation runs whether or not its caller still waits | Chosen while building |
-| The loop | The engine ranges over the queue with no stop case. `Close` closes the channel, and nothing is queued after it. The running primary ends with its process and never closes the engine | Raised by the user on 2026-12-02; built |
-| No error in a block | `Block` holds no error and `Block.Apply` returns none. `pq.BlockWriter.Apply` stops the process for a mutation the reducer refuses | Stated by the user on 2026-12-02; built. The place of the stop is my choice |
-| A block with no write | Its transaction commits and is not rolled back. A move reads the id of its clone without taking it (`q.PeekEntityID`) and the apply of the clone takes it, so a refused move and a preview take no id. The other operations that could fail after taking an id (the create of a deployment, of a secret, of a grant template, the session of a user) read it the same way or take it later, so no operation has an error after it took an id | Built by the user on 2026-12-02; the read of the id was suggested by the user the same day |
-
-What is not built from the sketch:
+Sketched by the user on 2026-12-02 and built the same day on SQLite.
+[The engine and a write](../engineering/api.md#the-engine-and-a-write)
+describes it. Not built from the sketch:
 
 - A block does not hold the writes of several operations in production. The
   decision is `Block.shouldFinalise`, which cuts a block after every
-  operation that wrote.
+  operation that wrote. Agreed by the user on 2026-12-02: a block can hold
+  the events of several operations, and the one change needed for that in
+  production is the decision in `shouldFinalise`. The tests cut a block
+  after several operations through a test seam (`Engine.HoldCut`).
 - An operation still reads through `*pq.Queries` on SQLite and not from the
   trees.
-
-What the second pass of 2026-12-02 changed (see
-[block-log-tables.md](block-log-tables.md)):
-
-- The engine's block writes through a `pq.BlockWriter`, which holds the
-  generated `apigen.Block` with its core and reported stream blocks. The
-  first build held one `CoreWriteUpdate` for an operation, with the
-  mutations of both streams. `CoreWriteUpdate` is deleted.
-- An operation runs as the events of its author, and the scheduler's rules
-  then run as the events of the primary's node. Agreed by the user on
-  2026-12-02. Both state one reading of the engine's clock (`b.Now()`),
-  which was chosen while building.
-- The engine publishes one unit for a block: a `state.Commit` with the
-  block, the changes of the state trees, a mark of a rebuild of the trees,
-  and the changes of the node projection tree. It is handed to every
-  subscriber once, after the block is on disk. `state.Subscribe` is the one
-  subscription. A subscriber reads the trees as the block left them. One
-  `Commit` for a block and one `Subscribe` were agreed by the user on
-  2026-12-02.
+- The error on the channel of `QueueOperation` is kept for a failure of the
+  store that is reported and not fatal, such as a full disk. Today a storage
+  error stops the process.
 
 ### Commit and the block
 
@@ -1280,7 +1236,7 @@ What the second pass of 2026-12-02 changed (see
   [Mutation contract](#mutation-contract)), and the write is left out of the
   block. No savepoint is needed for a write.
 - A write edits the projection tree of its tenant in memory as it writes the
-  tables (see [Commit](node-projection-tree.md#commit)).
+  tables.
 - The bytes of a block are built in memory. Before the append the log has
   nothing to roll back. A block that is abandoned is a rollback of the
   transaction.
@@ -1342,8 +1298,8 @@ triggers are removed, and the scheduler is a step of the engine's cut.
 - The engine has no check that detects a violation, and it does not see a
   rejection. An operation that reports a rejection after it wrote has its
   write kept and published. Until 2026-12-02 the tables rolled back and the
-  trees kept the edit. Tests cover the contract
-  (see [Tests](node-projection-tree.md#tests)).
+  trees kept the edit. Tests cover the contract.
+
 - The scheduler's trigger returned storage errors and "scheduler did not
   stabilize deployment", and either stopped the process. Since 2026-12-02 the
   scheduler returns no error and the guard is removed. The user's reasoning:

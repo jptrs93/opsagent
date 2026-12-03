@@ -119,7 +119,7 @@ to it by any API. The workload it binds the secret into can read its own
 environment, so deployment create or update in a space is itself a path to every
 secret bindable from that space; see accepted position AP-1 in
 [auth.md](auth.md#accepted-positions). The builtin authz templates grant agents
-exactly that and nothing more; see [auth.md](auth.md#authz-layer-backendlibauthz).
+exactly that and nothing more; see [auth.md](auth.md#authz-layer-backendappprimarydomainauthz).
 
 The request nests its specification (`SecretGenerateRequest.password`) rather
 than hanging fields off the request, so further generators — SSH keypairs, API

@@ -1,7 +1,9 @@
 import "core"
 import "reported"
 
-// Proposed. Not built. See docs/future-work/entity-state-trees.md.
+// Built without hashes, signatures or scope by interest; the built trees are
+// in docs/engineering/api.md and what remains in
+// docs/future-work/entity-state-trees.md.
 //
 // The state tree of the node-reported stream: a direct translation of the
 // entities of the reported module. It holds the newest status of

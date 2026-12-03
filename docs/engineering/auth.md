@@ -102,7 +102,7 @@ The token is a first-party credential presented only to the primary that issued 
 
 An agent session is a 6-hour bearer token for command-line, script, and agent use. The lifetime is deliberately shorter than the 2-day browser session because these tokens get pasted into shells and end up in history files and CI logs.
 
-There are no scopes. Nothing is withheld at the token layer: the only thing that narrows an agent is the authz layer, which sees any `a_` token as **delegated** and matches only rules with `delegation_allowed`. Under the builtin templates that means an agent can see and create secrets but not reveal, change, or destroy one, and cannot view logs (which can echo secret values) — see [the authz layer](#authz-layer-backendlibauthz) — and an operator writing custom rules is free to decide otherwise. There is no separate list of things agents may not do.
+There are no scopes. Nothing is withheld at the token layer: the only thing that narrows an agent is the authz layer, which sees any `a_` token as **delegated** and matches only rules with `delegation_allowed`. Under the builtin templates that means an agent can see and create secrets but not reveal, change, or destroy one, and cannot view logs (which can echo secret values) — see [the authz layer](#authz-layer-backendappprimarydomainauthz) — and an operator writing custom rules is free to decide otherwise. There is no separate list of things agents may not do.
 
 All routes live under `/v1/agent-sessions/`, which is also the rate-limit prefix.
 

@@ -295,11 +295,9 @@ The existing plan should eventually be revised in these areas:
 
 - Replace `container` terminology with `workload` where the concept is runtime-neutral.
 - Replace `netns/veth per container` with `workload attachment`, with runc and Kata implementations.
-- Preserve the implemented ROLLOVER invariant: preassign `I` and `O`, keep `O` preferred for the full run, and flip only the `I` route.
 - Mark host networking as unsupported for Kata.
 - Revisit host `cgroup/connect6` service balancing because it does not naturally apply to Kata guests.
 - Consider splitting DNS and ingress proxy placement.
-- Document anti-spoofing as a required host-side enforcement point.
 
 ## Open questions
 

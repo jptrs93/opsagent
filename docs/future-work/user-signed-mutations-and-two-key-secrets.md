@@ -262,9 +262,7 @@ day: the recovery code is the root key, the master password and the root
 session are gone, the installer prints the root key, and the dashboard asks
 the first cluster admin to rotate it. The primary checks the key by opening
 the recovery keyslot. The root key is no entity, signs nothing, and there is
-one. See
-[user-invites-approval-and-recovery.md](user-invites-approval-and-recovery.md#the-recovery-code-as-the-root-secret)
-and [auth.md](../engineering/auth.md#root-key).
+one. See [auth.md](../engineering/auth.md#root-key).
 
 Until 2026-12-03 an install printed one secret and an admin generated a
 second. The master password was checked by the primary against a hash and
@@ -336,6 +334,43 @@ Open:
   is a peer of the admins. If a root key alone can, the loss is permanent.
 - Which stream holds a root key. A worker checks a control entry against it,
   so a worker has to hold it.
+
+### Invites, recoveries and approvals with keys
+
+Invites, recoveries and approvals were built on 2026-12-03 without keys (see
+[auth.md](../engineering/auth.md#invites)). Agreed that day: each step gains
+its key later with no change of flow.
+
+| Step | Built, without keys | With keys |
+|---|---|---|
+| An invite or a recovery | Holds the hash of the token in the link | Holds the public key the link's secret derives |
+| Following a link | The request presents the token. The user sets a password or a passkey | The create is signed by the link's key and carries the user's public key |
+| A locked user's own writes | Checked by the primary | Signed by a write session the user key certified |
+| Approval | Grants and the status | Also the wraps of the space keys, after the fingerprint of the user key is compared |
+| A root key action | The root key, checked by the primary by opening the recovery keyslot | A signature by the root key |
+
+Agreed with the design: one author kind for each entity that signs a write,
+so a `NodeInvite` gets its own kind when node invites are built.
+
+Not built:
+
+- `NodeInvite`. The user stated that node enrolment will require an invite.
+  Node enrolment is unchanged today.
+- The wraps of space keys at an approval, the fingerprint check, and the move
+  of space keys to a new epoch when credentials were stolen.
+- More than one root key, and a root key as an entity.
+- A rule that removes an unapproved user after a time. The user decided on
+  2026-12-03 that an unapproved user stays until an admin rejects it.
+- A wider rule for who may approve or unlock a user: anyone whose permissions
+  are strictly greater than the locked user's. Set aside by the user as more
+  complicated to build. A cluster admin alone approves today.
+
+Open:
+
+- Whether a recovering user may be rejected, and whether a user may be
+  deleted at all.
+- Whether the root key recovery of an admin should lock it for an approval
+  when another admin exists.
 
 ## Two-key secrets
 
@@ -739,6 +774,25 @@ Not listed: attribute-based encryption, whose known weak point is revocation,
 and general multi-party computation or fully-homomorphic encryption, for their
 cost.
 
+### ACME certificates
+
+The certificate of a hostname is an internal secret of space 0, under the
+primary's key alone (see
+[networking.md](../engineering/networking.md#acme-certificates)). With
+two-key secrets the initiator would encrypt the certificate before it
+reaches the primary. Two candidates were discussed on 2026-11-30 for who can
+open it, and neither was chosen:
+
+- A key for each hostname wrapped to the spaces the domain policies allow,
+  with the wraps made when a policy changes.
+- A wrap to the spaces that publish the hostname.
+
+Two points were raised and not settled. The default policy allows every
+space every hostname, so access by policy gives every space every
+certificate. Whoever wraps a key for a space has to hold the key already, so
+a user of the new space cannot do it. A certificate would be a second class
+of space 0 secret beside those under the primary's key alone.
+
 ### Boundaries finer than a space
 
 Inside a space the boundary is policy. Making it cryptographic means sealing
@@ -902,7 +956,7 @@ root secret (the master password until 2026-12-03, the root key since) is
 authored by the root key, with id 0 and no session. Since 2026-12-03 an
 invite and a recovery are author kinds too. The
 author rule of each write site was chosen while building (see
-[Authors](block-log-tables.md#authors)).
+[The author of a write](../engineering/api.md#the-author-of-a-write)).
 
 ```text
 authorship {
@@ -934,8 +988,7 @@ Open:
   the user later on 2026-12-02: sessions are part of core. A holder of core,
   a distributor included, holds the sessions themselves, so a write carries
   the author's signature and no certificate. The session entities do not
-  hold a public key yet. See
-  [Sessions are part of core](block-log-tables.md#sessions-are-part-of-core).
+  hold a public key yet.
 - Set aside the same day: sessions as a stream of their own with the fold
   of core reading core alone, where a write carried the certificate the
   user key gave the session key (`SessionCertificate`, removed from
@@ -1168,13 +1221,13 @@ Open:
 - A user with a password and no passkey types the password at the step-up.
   Whether the page may hold the user key from the sign-in to the first
   write in its place is open.
-- What a sign-in still writes to core. Today it writes the session, and the
-  first sign-in of a pending user writes `User.activated_at`.
+- What a sign-in still writes to core. Today it writes the session.
 - A link session, for an enrolment or a recovery, was redeemed by a user who
   held no user key yet. Agreed on 2026-12-03: a session is no longer a link.
   An invite and a recovery are entities of their own, and following one
   creates or locks a user that an admin then approves (see
-  [user-invites-approval-and-recovery.md](user-invites-approval-and-recovery.md)).
+  [auth.md](../engineering/auth.md#invites) and
+  [Invites, recoveries and approvals with keys](#invites-recoveries-and-approvals-with-keys)).
 - One signature for an event, over the hash of the event, was raised here
   on 2026-12-03 as smaller than a signature for each mutation. It does not
   fit what the author signs as recorded in [What is signed](#what-is-signed):
@@ -1638,7 +1691,7 @@ base case changed. They are kept here as the record of this direction.
 
 What is built toward it: the hashes of the node projection tree and the
 frames that carry them
-([Implementation](node-projection-tree.md#implementation)). The signature over
+([networking.md](../engineering/networking.md#runtime-wiring)). The signature over
 the root is not built.
 
 ### Reasons for the current view
@@ -1680,8 +1733,8 @@ The same points are recorded for a user in
 where they were accepted on 2026-12-01. The user raised them again on
 2026-12-02 as a cost of this direction.
 
-Every frame also carries the whole spine of the node
-([Limits found](node-projection-tree.md#limits-found)).
+Every frame also carries the whole spine of the node (see the limits of the
+tree in [networking.md](../engineering/networking.md#runtime-wiring)).
 
 ### What entity signatures leave open
 
@@ -2297,7 +2350,7 @@ then has nothing to ask for, so the third claim needs no further mechanism.
   stays for a cluster that does not make the third claim.
 - A new device or a lost one is approved by another device, an admin or the
   root key, as in
-  [user-invites-approval-and-recovery.md](user-invites-approval-and-recovery.md).
+  [Invites, recoveries and approvals with keys](#invites-recoveries-and-approvals-with-keys).
 
 ## Recommended order
 

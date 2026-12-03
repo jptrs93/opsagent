@@ -1,5 +1,5 @@
-// From the discussion of 2026-11-30 and 2026-12-01. The plan is
-// docs/future-work/acme-issuance-attempts.md.
+// From the discussion of 2026-11-30 and 2026-12-01. Built; the behaviour is
+// in docs/engineering/networking.md (ACME certificates).
 //
 // One attempt to obtain a certificate for one hostname from an ACME CA. The
 // primary opens no order and holds no ACME account.

@@ -1,6 +1,6 @@
 // Package statetree holds the core and reported state trees of a
-// cluster and what a viewer takes of them. The design is in
-// docs/future-work/entity-state-trees.md.
+// cluster and what a viewer takes of them, described in
+// docs/engineering/api.md.
 package statetree
 
 import (

@@ -29,7 +29,6 @@ not an accepted plan.
 | A protocol version recorded in the log of each cluster | [Protocol version](#protocol-version) | Preferred in the discussion |
 | A live-state root and a projection root as two values, added on 2026-11-27 | [Two roots](node-projection-tree.md#two-roots) | Agreed |
 | Proofs for a holder of partial state, added on 2026-11-27 | [Proofs for partial state](#proofs-for-partial-state) | The projection tree was chosen |
-| One ordered state tree keyed by source, with scopes as prefixes, added on 2026-11-27 | [State tree keyed by source](#state-tree-keyed-by-source) | Replaced by the projection tree |
 | A state tree of entities for each stream, as the form of the live-state root and as what a user receives, added on 2026-11-28 | [entity-state-trees.md](entity-state-trees.md) | Proposed |
 | Which goal needs which commitment: a tree is needed only by a holder of partial state that verifies its part, added on 2026-12-02 | [When a state hash is needed](#when-a-state-hash-is-needed) | Stated by the user. A survey of other systems supports it |
 | A proof for a holder of partial state is no longer the base case, added on 2026-12-02 | [Proofs for partial state](#proofs-for-partial-state) | Stated by the user |
@@ -151,7 +150,7 @@ it is connected to, checked against the control stream, until it is built.
 | A digest of the entities a block changed | The leader's signature for a tenant block covers a list of hashes, one for each changed entity. A worker receives its entity and the other hashes | It proves that a version was accepted once, not that it is current. The proof is kept while the version is live |
 | An acceptance certificate for each entity | The leader signs each entity version that leaves in a projection, after the block is written. The certificate travels beside the entity | The same, and a certificate of a deleted version stays valid |
 | A hash of each node's projection | The leader renders the projections a write affects and puts a list of node and content hash in the tenant block. The sequence of that event is the derived sequence of the projection | The render is in the write path, and a change that reaches every node renders every projection |
-| A state tree keyed by source | See [State tree keyed by source](#state-tree-keyed-by-source) | It needs a general ordered Merkle map, and the base entities do not divide along the scopes |
+| A state tree keyed by source, with scopes as prefixes (2026-11-27, replaced by the projection tree) | One ordered tree of base entities | It needs a general ordered Merkle map, and the base entities do not divide along the scopes |
 | A projection tree | One tree of the items a worker uses, keyed by what each is about. A worker receives it pruned. See [node-projection-tree.md](node-projection-tree.md) | It proves what the leader told workers, and not that the transformation is correct |
 
 A node that rejects a version older than one it has accepted covers a rollback
@@ -169,63 +168,6 @@ a cluster of up to a few thousand nodes. Its list is explicit in the block
 that the leader signs and the standby stores, the state keeps one row for each
 node, and history keeps only the digest. It was set aside for the projection
 tree, which keeps the render of each node out of the write path.
-
-### State tree keyed by source
-
-This section is kept as a record. The projection tree replaced it on
-2026-11-27. Scopes as key prefixes, one commitment for each source, and
-distributor nodes carry over. Base entities as the leaves do not: a
-`Deployment` holds the workload spec beside the name and ingress that a peer
-needs, and an instance was needed under two keys. The reasons are in
-[Two roots](node-projection-tree.md#two-roots).
-
-The state hash is one ordered Merkle tree whose keys follow the hierarchy of
-the sources of state. A scope is a key prefix. The commitment is made once for
-each source and not once for each consumer, so a write updates one path
-whatever the number of nodes.
-
-| Prefix | Contains | Taken by |
-|---|---|---|
-| A space | Every deployment and endpoint of the space | A node that reaches the whole space |
-| A space and a deployment | The endpoints of one deployment | A node allowed to reach that deployment |
-| Assignments and a node | The instances placed on one node | That node |
-| Policies and a destination | Every rule that targets a space or a deployment | The nodes that host the destination |
-| Devices and a space | The devices of a space | The routing nodes of that space |
-
-- A projection is a set of prefixes and a deterministic rule that composes
-  them. The render runs at a distributor or at the worker.
-- A policy that lets one deployment reach a deployment in another space does
-  not change the structure. The node gains one prefix and receives that range
-  with its path to the root.
-- A range proof shows that nothing in a prefix was left out. A destination
-  node receives every rule that targets it, which closes the case of a
-  withheld deny rule in
-  [Deny rules and omission](user-signed-mutations-and-two-key-secrets.md#deny-rules-and-omission).
-- The leaves are base entities. Nothing derived is committed, except that a
-  policy has two index entries, by destination and by source. That rule
-  belongs to the protocol version.
-- Devices, which join the network and run no workload, and routing nodes fit
-  without a change of structure. Adding a device changes one leaf, and only
-  the routing nodes entitled to its prefix receive it.
-- Primaries commit state, and distributor nodes derive and push projections.
-  This is the route to a cluster of the order of 100,000 nodes.
-
-A table of digests in two levels was discussed first and fails when a space
-holds thousands of deployments, because proving one leaf ships every sibling
-hash. A scheme that switches between a hash for each space and a hash for each
-node, depending on which policies exist, was also discussed. The prefix tree
-gives the same mix without a switch.
-
-| Quantity | Estimate |
-|---|---|
-| One hash | 0.1 to 0.2 microseconds |
-| An update of one entity among a million | About 20 hashes |
-| A rebuild of a tenant of 100,000 entities | About 30 milliseconds |
-| Memory for the tree of that tenant | About 6 MB |
-| A proof for one entity | About 640 bytes |
-
-The tree can be held in memory and rebuilt at start, so it needs no storage
-format.
 
 ### Other systems
 
@@ -489,7 +431,7 @@ first start.
   condition decides.
 - How does a node check the paths it is owed against the rules? It checks
   what it received against the scope leaf of its own branch (see
-  [Scope](node-projection-tree.md#scope)).
+  [networking.md](../engineering/networking.md#runtime-wiring)).
 - Is the state hash written on every event or at checkpoints?
 - Who signs a checkpoint: existing nodes, a witness, or the enrolling user
   only?
