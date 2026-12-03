@@ -4,6 +4,29 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.640 (released 2026-12-03)
+
+### What changed
+
+- **One button on the Users page makes both links.** *Invite or recover
+  user* replaces *Invite users*. It opens a choice of two cards: an invite,
+  or a recovery link for a user chosen in the dialog. The icon on a user's
+  row still makes a recovery link for that user.
+
+### Before upgrading
+
+- The primary must be on v0.0.639.
+
+### Rollout
+
+- Secondaries first, primary last, as for every release. The cluster
+  protocol and the database format do not change.
+
+### After upgrading
+
+- Reload the browser tab. Open Users & access as a cluster admin: the
+  toolbar button reads "Invite or recover user".
+
 ## v0.0.639 (released 2026-12-03)
 
 ### What changed
