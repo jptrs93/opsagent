@@ -3,13 +3,14 @@ import {capi} from "../capi/index.js";
 import {spinnerButton} from "./spinnerbutton.js";
 import {grantEditor, menuBackdrop} from "./accessEditors.js";
 import {describeGrant} from "../lib/authz.js";
-import {daysLeft, linkUrl, userRecovering} from "../lib/userLinks.js";
-import {checkIcon, closeIcon, copyIcon, plusIcon} from "../lib/icons.js";
+import {daysLeft, linkUrl, userRecovering, userUnapproved} from "../lib/userLinks.js";
+import {checkIcon, closeIcon, copyIcon, lifeBuoyIcon, plusIcon} from "../lib/icons.js";
 
-const {button, div, h2, input, p, span} = van.tags;
+const {button, div, h2, input, option, p, select, span} = van.tags;
 
-// The dialogs a cluster admin manages users with: an invite, the approval of
-// a locked user, and a recovery link. The token of an invite or of a
+// The dialogs a cluster admin manages users with: the choice between an
+// invite and a recovery, an invite, the approval of a locked user, and a
+// recovery link. The token of an invite or of a
 // recovery is delivered once, by the dialog that made it.
 
 export const DEFAULT_INVITE_DAYS = 7;
@@ -160,10 +161,39 @@ const field = (label, hint, control) => div({class: "grid gap-2 px-3 py-2.5 sm:g
     span({class: "auth-label pt-2"}, label),
     div({class: "flex min-w-0 flex-col gap-1.5"}, control, hint ? p({class: "text-[11px] text-gray-500"}, hint) : ""));
 
+const choiceCard = ({icon, title, text, testid, onclick}) => button({
+    type: "button",
+    class: "flex cursor-pointer flex-col items-start gap-2 rounded-lg border border-gray-700/60 bg-gray-950/30 p-4 text-left hover:border-gray-500 hover:bg-surface-hover",
+    "data-testid": testid,
+    onclick,
+},
+    span({class: "inline-flex items-center gap-2 text-sm font-semibold text-gray-100"}, icon, title),
+    span({class: "text-xs text-gray-400"}, text));
+
+// The first step of the toolbar button: which of the two links to make.
+export function linkChoiceOverlay({onInvite, onRecover, onClose}) {
+    return frame({title: "Invite or recover a user", testid: "link-choice-overlay", onClose},
+        div({class: "grid gap-3 sm:grid-cols-2"},
+            choiceCard({
+                icon: plusIcon({class: "h-4 w-4"}),
+                title: "Invite new users",
+                text: "A link that anyone you share it with follows to create an account. Each account is locked until a cluster admin approves it.",
+                testid: "link-choice-invite",
+                onclick: onInvite,
+            }),
+            choiceCard({
+                icon: lifeBuoyIcon({class: "h-4 w-4"}),
+                title: "Recover a user",
+                text: "A link that lets one existing user set new credentials, once. For someone who lost a password or a passkey.",
+                testid: "link-choice-recover",
+                onclick: onRecover,
+            })));
+}
+
 // An invite is a link that many may follow. Each of them makes a user who is
 // locked until a cluster admin approves it; the grants here are what the
 // approver is offered for those users, and the approver may change them.
-export function inviteOverlay({templates, spaces, spaceNames, onClose}) {
+export function inviteOverlay({templates, spaces, spaceNames, onClose, onBack}) {
     const error = van.state("");
     const created = van.state(null);
     const label = van.state("");
@@ -194,7 +224,7 @@ export function inviteOverlay({templates, spaces, spaceNames, onClose}) {
                     numberField(days, {max: MAX_INVITE_DAYS, "data-testid": "invite-days-input"})))),
         section("Offered privileges", "what the approver is offered for a user of this invite", grants.node),
         actionRow(
-            quietButton("Cancel", onClose, "invite-cancel"),
+            onBack ? quietButton("Back", onBack, "invite-back") : quietButton("Cancel", onClose, "invite-cancel"),
             actionButton("Create invite link", create, {primary: true, testid: "invite-create"})));
 
     return frame({title: "Invite users", testid: "invite-overlay", onClose},
@@ -240,27 +270,40 @@ export function approveOverlay({user, invite, templates, spaces, spaceNames, onC
 }
 
 // A recovery link lets one user set new credentials, once. The account is
-// untouched until the link is followed.
-export function recoveryOverlay({user, onClose}) {
+// untouched until the link is followed. With no user given, the dialog asks
+// which user, among those an invite is not still waiting on.
+export function recoveryOverlay({user, users = [], onClose, onBack}) {
     const error = van.state("");
     const created = van.state(null);
     const run = runner(error);
-    const who = user.name || `user ${user.id}`;
+    const choices = user ? [user] : users.filter((u) => !userUnapproved(u));
+    const picked = van.state(user || null);
+    const nameOf = (u) => u.name || `user ${u.id}`;
+    const who = () => picked.val ? nameOf(picked.val) : "the user";
 
     const create = () => run(async () => {
-        created.val = await capi.postV1UserRecoveriesCreate({userId: user.id});
+        created.val = await capi.postV1UserRecoveriesCreate({userId: picked.val.id});
     });
 
-    return frame({title: `Recover ${who}`, testid: "recovery-overlay", onClose},
+    const picker = () => div({class: "flex items-center gap-3"},
+        span({class: "auth-label"}, "User"),
+        select({
+            class: "input min-w-56 text-sm",
+            "data-testid": "recovery-user-select",
+            onchange: (e) => { picked.val = choices.find((u) => u.id === Number(e.target.value)) || null; },
+        }, option({value: "", selected: true, disabled: true}, "Choose a user"), ...choices.map((u) => option({value: u.id}, nameOf(u)))));
+
+    return frame({title: user ? `Recover ${nameOf(user)}` : "Recover a user", testid: "recovery-overlay", onClose},
         () => error.val ? notice("error", error.val) : "",
         () => created.val
             ? linkPanel({kind: "recovery", created: created.val, onClose,
-                text: `${who} can follow this link once to set new credentials. The account is then locked until a cluster admin approves it.`})
+                text: `${who()} can follow this link once to set new credentials. The account is then locked until a cluster admin approves it.`})
             : div({class: "flex flex-col gap-4"},
+                user ? "" : picker(),
                 p({class: "text-sm text-gray-300"},
-                    `Create a link that lets ${who} set new credentials. Nothing about the account changes until the link is followed. ` +
+                    () => `Create a link that lets ${who()} set new credentials. Nothing about the account changes until the link is followed. ` +
                     "When it is, every passkey and session of the account is dropped and the account is locked until a cluster admin approves it."),
                 actionRow(
-                    quietButton("Cancel", onClose, "recovery-cancel"),
-                    actionButton("Create recovery link", create, {primary: true, testid: "recovery-create"}))));
+                    onBack ? quietButton("Back", onBack, "recovery-back") : quietButton("Cancel", onClose, "recovery-cancel"),
+                    actionButton("Create recovery link", create, {primary: true, testid: "recovery-create", disabledWhen: () => !picked.val}))));
 }

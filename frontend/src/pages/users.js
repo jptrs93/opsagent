@@ -20,7 +20,7 @@ import {
 import {grantSubject} from "../lib/authzExplain.js";
 import {grantOverlay, grantTemplateOverlay} from "../components/accessEditors.js";
 import {accountPanel} from "../components/accountPanel.js";
-import {approveOverlay, inviteOverlay, recoveryOverlay} from "../components/userLinks.js";
+import {approveOverlay, inviteOverlay, linkChoiceOverlay, recoveryOverlay} from "../components/userLinks.js";
 import {inviteStatus, inviteUses, recoveryStatus, userLocked, userRecovering, userUnapproved} from "../lib/userLinks.js";
 import {formatDate} from "../lib/date.js";
 import {ruleDisplay} from "../components/ruleDisplay.js";
@@ -59,7 +59,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
     const grantSearch = van.state("");
     const error = van.state(null);
     // One overlay at a time: {type: "template", record} | {type: "grant", user, record}
-    // | {type: "invite"} | {type: "approve", user} | {type: "recovery", user} | {type: "confirm", ...}.
+    // | {type: "link"} | {type: "invite", chosen} | {type: "approve", user} | {type: "recovery", user, chosen} | {type: "confirm", ...}.
     const overlayS = van.state(null);
     const userName = (id) => usersMapS.val.get(Number(id))?.name || `user ${id}`;
 
@@ -160,11 +160,19 @@ export function usersPage({account, isAdmin = () => false} = {}) {
         if (active.type === "template") return grantTemplateOverlay({record: active.record, ...shared});
         if (active.type === "grant") return grantOverlay({record: active.record, user: active.user, users: sortedUsers, templates: () => authzTemplatesS.val, ...shared});
         const linkShared = {templates: () => authzTemplatesS.val, ...shared};
-        if (active.type === "invite") return inviteOverlay(linkShared);
+        const back = active.chosen ? () => { overlayS.val = {type: "link"}; } : undefined;
+        if (active.type === "link") {
+            return linkChoiceOverlay({
+                onInvite: () => { overlayS.val = {type: "invite", chosen: true}; },
+                onRecover: () => { overlayS.val = {type: "recovery", chosen: true}; },
+                onClose: close,
+            });
+        }
+        if (active.type === "invite") return inviteOverlay({...linkShared, onBack: back});
         if (active.type === "approve") {
             return approveOverlay({user: active.user, invite: (userInvitesS.val || []).find((i) => Number(i.id) === active.user.invite), ...linkShared});
         }
-        if (active.type === "recovery") return recoveryOverlay({user: active.user, onClose: close});
+        if (active.type === "recovery") return recoveryOverlay({user: active.user, users: sortedUsers(), onClose: close, onBack: back});
         if (active.type === "confirm") return confirmOverlay(active);
         return "";
     };
@@ -350,7 +358,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
                 tbody(...visible.map((user) => userRow(user, grantsByUser)))));
     };
 
-    const inviteButton = (testid = "invite-users-button") => toolbarButton("Invite users", () => { overlayS.val = {type: "invite"}; }, {"data-testid": testid}, true);
+    const inviteButton = (testid = "invite-users-button") => toolbarButton("Invite or recover user", () => { overlayS.val = {type: "link"}; }, {"data-testid": testid}, true);
     const madeBy = (author) => author?.user ? userName(author.user) : "—";
 
     const usersPanel = div(
@@ -422,7 +430,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
 
     const recoveriesTable = () => {
         const recoveries = userRecoveriesS.val || [];
-        if (!recoveries.length) return emptyLine("No recovery links. Make one for a user from the Users tab.");
+        if (!recoveries.length) return emptyLine("No recovery links. Make one with Invite or recover user, or from a user's row on the Users tab.");
         return div({class: "access-table-wrap"},
             table({class: "w-full table-fixed text-[13px]"},
                 linkColumns(),

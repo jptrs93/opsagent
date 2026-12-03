@@ -60,6 +60,7 @@ function linkEntityId(url, segment) {
 async function createInvite(page, {maxUses} = {}) {
   await openUsers(page);
   await page.getByTestId('invite-users-button').click();
+  await page.getByTestId('link-choice-invite').click();
   const overlay = page.getByTestId('invite-overlay');
   await expect(overlay).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await overlay.getByTestId('invite-label-input').fill(INVITE_LABEL);
