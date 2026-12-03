@@ -15,10 +15,10 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func acceptSecondary(t *testing.T, store *state.Service, identifier string) *Node {
+func acceptSecondary(t *testing.T, store *state.Engine, identifier string) *Node {
 	t.Helper()
 	req, version := mustUpsertEnrollmentRequest(t, store, "127.0.0.1", "v0.0.1", apigen.NodeReported{Identifier: identifier, UnderlayAddress: mustAddr("10.0.0.2"), WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="})
-	if _, err := AcceptEnrollmentRequest(store, req.ID, identifier, identifier, version); err != nil {
+	if _, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), req.ID, identifier, identifier, version); err != nil {
 		t.Fatalf("AcceptEnrollmentRequest: %v", err)
 	}
 	for _, node := range ListNodes(store.Queries()) {
@@ -30,7 +30,7 @@ func acceptSecondary(t *testing.T, store *state.Service, identifier string) *Nod
 	return nil
 }
 
-func nodeRow(t *testing.T, store *state.Service, identifier string) *Node {
+func nodeRow(t *testing.T, store *state.Engine, identifier string) *Node {
 	t.Helper()
 	row, err := store.Queries().GetNodeRowByIdentifier(context.Background(), identifier)
 	if err != nil {
@@ -41,13 +41,14 @@ func nodeRow(t *testing.T, store *state.Service, identifier string) *Node {
 
 func TestEvictNodeRefusesPinnedDeploymentsWithoutForce(t *testing.T) {
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store.HoldScheduler(true)
 	defer store.Close()
 	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, DefaultSpaceID, "web", node.ID, statetest.SpecWithVersion("v1"))
-	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
-	_, err := EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Seq, false)
+	_, err := EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Meta.BlockSeq(), false)
 	var hasDeployments *ErrNodeHasDeployments
 	if !errors.As(err, &hasDeployments) || hasDeployments.Count != 1 {
 		t.Fatalf("evict with pinned deployment: got %v, want ErrNodeHasDeployments{1}", err)
@@ -67,13 +68,14 @@ func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
 	web := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "web", node.ID, statetest.SpecWithVersion("v1"))
-	webInst := statetest.CreateInstance(store, web.Deployment.ID, web.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	webInst := statetest.CreateInstance(store, web.Deployment.ID, web.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	netproxy := statetest.MustCreateDeploymentForNode(store, ctx, internaldeploy.SpaceID, internaldeploy.NetproxyName, node.ID, internaldeploy.NetproxySpec())
-	statetest.CreateInstance(store, netproxy.Deployment.ID, netproxy.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	statetest.CreateInstance(store, netproxy.Deployment.ID, netproxy.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	if err := state.Write(store, apigen.NodeAuthor(node.ID), func(q *pq.Queries, b *state.Block) error {
 		st := &apigen.InstanceStatus{InstanceID: webInst.ID, Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})}
 		st.BumpUpdatedAt()
-		return q.Apply(ctx, u, pq.InstanceStatusMutation(u.Seq, time.Now().UnixMilli(), st))
+		b.Apply(ctx, pq.InstanceStatusMutation(st))
+		return nil
 	}); err != nil {
 		t.Fatalf("seed instance status: %v", err)
 	}
@@ -82,7 +84,7 @@ func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing
 		t.Fatalf("node status before eviction = %+v (%v), want connected", status, err)
 	}
 
-	event, err := EvictNode(ctx, store, node.Identifier, node.Seq, true)
+	event, err := EvictNode(ctx, store, node.Identifier, node.Meta.BlockSeq(), true)
 	if err != nil {
 		t.Fatalf("EvictNode: %v", err)
 	}
@@ -121,7 +123,7 @@ func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing
 			t.Fatal("evicted node still listed as a member")
 		}
 	}
-	if _, err := EvictNode(ctx, store, node.Identifier, event.Seq, true); !errors.Is(err, ErrNodeNotMember) {
+	if _, err := EvictNode(ctx, store, node.Identifier, event.Meta.BlockSeq(), true); !errors.Is(err, ErrNodeNotMember) {
 		t.Fatalf("second eviction: got %v, want ErrNodeNotMember", err)
 	}
 }
@@ -132,11 +134,11 @@ func TestEvictNodeRefusesPrimaryAndStaleSeq(t *testing.T) {
 	primary := EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
-	if _, err := EvictNode(ctx, store, primary.Identifier, primary.Seq, true); !errors.Is(err, ErrNodeIsPrimary) {
+	if _, err := EvictNode(ctx, store, primary.Identifier, primary.Meta.BlockSeq(), true); !errors.Is(err, ErrNodeIsPrimary) {
 		t.Fatalf("evict primary: got %v, want ErrNodeIsPrimary", err)
 	}
-	if _, err := EvictNode(ctx, store, node.Identifier, node.Seq-1, true); !errors.Is(err, ErrNodeVersionChanged) {
-		t.Fatalf("stale seq: got %v, want ErrNodeVersionChanged", err)
+	if _, err := EvictNode(ctx, store, node.Identifier, node.Meta.BlockSeq()-1, true); !errors.Is(err, ErrNodeVersionChanged) {
+		t.Fatalf("stale block: got %v, want ErrNodeVersionChanged", err)
 	}
 	if _, err := SetNodeDraining(ctx, store, primary.Identifier, true); !errors.Is(err, ErrNodeIsPrimary) {
 		t.Fatalf("drain primary: got %v, want ErrNodeIsPrimary", err)
@@ -148,7 +150,7 @@ func TestEvictedIdentifierCanNeverReenroll(t *testing.T) {
 	defer store.Close()
 	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
-	if _, err := EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Seq, false); err != nil {
+	if _, err := EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Meta.BlockSeq(), false); err != nil {
 		t.Fatalf("EvictNode: %v", err)
 	}
 	_, _, err := UpsertEnrollmentRequest(store, "127.0.0.1", "v0.0.2", apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: mustAddr("10.0.0.2")})
@@ -189,10 +191,10 @@ func TestNodeExposureListsDeliveredData(t *testing.T) {
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
 	cfg := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "web", node.ID, statetest.EnvRefSpec(map[string]apigen.ValueRef{"CONF": {ID: 9, Version: 2}}, map[string]apigen.ValueRef{"SECRET": {ID: 7, Version: 3}}))
-	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	other := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "elsewhere", node.ID+1, statetest.EnvRefSpec(map[string]apigen.ValueRef{"CONF": {ID: 10, Version: 1}}, nil))
-	statetest.CreateInstance(store, other.Deployment.ID, other.Meta.Version, node.ID+1, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	if _, err := EvictNode(ctx, store, node.Identifier, node.Seq, true); err != nil {
+	statetest.CreateInstance(store, other.Deployment.ID, other.Version(), node.ID+1, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	if _, err := EvictNode(ctx, store, node.Identifier, node.Meta.BlockSeq(), true); err != nil {
 		t.Fatalf("EvictNode: %v", err)
 	}
 	exposure, err := NodeExposure(context.Background(), store.Queries(), node.ID)
@@ -218,8 +220,7 @@ func TestEvictNodeReleasesItsChunkRecords(t *testing.T) {
 	ctx := apigen.Context{Ctx: context.Background()}
 	kind := apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK
 	var archived, unarchived, other pq.ChunkRow
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
 		row := func(nodeID uint64, day uint32, archive pq.ChunkArchive) pq.ChunkRow {
 			id, err := q.NextEntityID(ctx, kind)
 			if err != nil {
@@ -229,12 +230,13 @@ func TestEvictNodeReleasesItsChunkRecords(t *testing.T) {
 				Sha256: make([]byte, 32), Local: true, Archive: archive}
 		}
 		archived, unarchived, other = row(node.ID, 20_000, pq.ChunkArchiveS3), row(node.ID, 20_001, pq.ChunkArchiveNone), row(primary.ID, 20_000, pq.ChunkArchiveNone)
-		return q.Apply(ctx, u, pq.ChunkMutation(meta, archived), pq.ChunkMutation(meta, unarchived), pq.ChunkMutation(meta, other))
+		b.Apply(ctx, pq.ChunkMutation(pq.Create, archived), pq.ChunkMutation(pq.Create, unarchived), pq.ChunkMutation(pq.Create, other))
+		return nil
 	}); err != nil {
 		t.Fatalf("seed chunk records: %v", err)
 	}
 
-	if _, err := EvictNode(ctx, store, node.Identifier, node.Seq, true); err != nil {
+	if _, err := EvictNode(ctx, store, node.Identifier, node.Meta.BlockSeq(), true); err != nil {
 		t.Fatalf("EvictNode: %v", err)
 	}
 	q := store.Queries()
@@ -262,9 +264,8 @@ func TestNodeExposureListsTheHostnamesWithAnIssuedCertificate(t *testing.T) {
 		spec.Networking.Ingress = append(spec.Networking.Ingress, apigen.Ingress{Hostname: hostname, Config: apigen.IngressConfig{Value: apigen.IngressConfigValueOneof{Https: &apigen.HttpsConfig{ContainerPort: 8080, PathPrefix: "/", BackendProtocol: apigen.HttpBackendProtocol_HTTP_BACKEND_PROTOCOL_HTTP1}}}})
 	}
 	cfg := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "web", node.ID, spec)
-	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
+	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
 		for _, a := range []apigen.AcmeIssuanceAttempt{
 			{Hostname: "issued.example.test", Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: node.ID, AnsweringNodes: []uint64{node.ID}, State: apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED,
 				Certificate: apigen.Some(apigen.AcmeIssuedCertificate{Secret: apigen.SecretRef{SecretID: 5, Version: 1}})},
@@ -276,9 +277,7 @@ func TestNodeExposureListsTheHostnamesWithAnIssuedCertificate(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if err := q.Apply(ctx, u, pq.AcmeIssuanceAttemptMutation(meta, id, a)); err != nil {
-				return err
-			}
+			b.Apply(ctx, pq.AcmeIssuanceAttemptMutation(pq.Create, id, a))
 		}
 		return nil
 	}); err != nil {

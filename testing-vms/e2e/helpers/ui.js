@@ -57,48 +57,92 @@ async function step(name, fn) {
   return test.step(name, fn);
 }
 
-const SETUP_PASSWORD = process.env.OPD_SETUP_PASSWORD || 'opendeploy-setup';
+// The root key of the cluster: the one the installer printed until a case
+// rotates it, then the one the rotation answered with.
+let rootKey = process.env.OPD_ROOT_KEY || '';
 export const OPERATOR_PASSWORD = 'e2e-operator-password';
 
-// enrolMasterPassword opens the Enrol or recover page and gets past the
-// master password step, leaving the page on the enrol-or-recover choice.
-export async function enrolMasterPassword(page, {password = SETUP_PASSWORD} = {}) {
-  await page.goto('/enrol');
-  await byTestId(page, 'enrol-master-password-input', page.getByPlaceholder('Master password')).fill(password);
-  await byTestId(page, 'enrol-master-continue', page.getByRole('button', {name: 'Continue'})).click();
-  await expect(page.getByTestId('enrol-choose-new')).toBeVisible({timeout: LONG_UI_TIMEOUT});
+// openRootKeyPage opens the root key page and gets past the key step, leaving
+// the page on the choice between creating and recovering a cluster admin.
+export async function openRootKeyPage(page) {
+  await page.goto('/root-key');
+  await page.getByTestId('root-key-input').fill(rootKey);
+  await page.getByTestId('root-key-continue').click();
+  await expect(page.getByTestId('root-key-choose-create')).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
 
-// addEnrolGrant adds a grant of a grant template in the open enrol widget; the
-// grant editor opens on "From grant template" with the template select beside
-// it.
-export async function addEnrolGrant(root, templateName) {
-  await root.getByTestId('enrol-add-grant-open').click();
-  const editor = root.getByTestId('enrol-add-grant');
-  await expect(editor).toBeVisible();
-  await editor.getByRole('combobox').first().selectOption({label: templateName});
-  await editor.getByTestId('enrol-add-grant-confirm').click();
-  await expect(editor).toBeHidden();
+// saveShownRootKey reads the root key from the dialog that shows it once,
+// keeps it for the later cases, and closes the dialog.
+async function saveShownRootKey(page) {
+  const dialog = page.getByTestId('root-key-dialog');
+  await expect(dialog).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  const shown = ((await dialog.getByTestId('root-key-value').textContent()) || '').trim();
+  expect(shown).not.toBe('');
+  expect(shown).not.toBe(rootKey);
+  rootKey = shown;
+  await dialog.getByTestId('root-key-saved').click();
+  await expect(dialog).toBeHidden({timeout: LONG_UI_TIMEOUT});
+  return shown;
+}
+
+// skipPasskeyOffer leaves the passkey step a page shows after it set
+// credentials, when the browser offers passkeys at all.
+export async function skipPasskeyOffer(page, after) {
+  const skip = page.getByTestId('passkey-skip');
+  await expect(skip.or(after).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  if (await skip.isVisible()) await skip.click();
+  await expect(after).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
 
 // bootstrapFirstUser creates a cluster administrator from the login screen:
-// the master password opens a root session, the admin is enrolled with a
-// password and signed in straight away, and a passkey is then registered
-// from the You tab so later cases can sign in without the password.
-export async function bootstrapFirstUser(page, {username = 'E2E Operator', password = SETUP_PASSWORD, userPassword = OPERATOR_PASSWORD} = {}) {
-  await enrolMasterPassword(page, {password});
-  await page.getByTestId('enrol-choose-new').click();
-  await addEnrolGrant(page, 'cluster_admin');
-  await page.getByTestId('enrol-name-input').fill(username);
-  await page.getByRole('button', {name: 'Set it now'}).click();
-  await page.getByTestId('enrol-password-input').fill(userPassword);
-  await page.getByTestId('enrol-sign-in').click();
-  await expect(byTestId(page, 'add-deployment-button', page.getByRole('button', {name: 'Add deployment'}))).toBeVisible({timeout: LONG_UI_TIMEOUT});
+// the root key creates the user and signs it in, and a passkey is then
+// registered from the You tab so later cases can sign in without the
+// password. The first administrator of a cluster is asked to rotate the root
+// key the installer printed, and does: expectRotation says whether this user
+// is that one.
+export async function bootstrapFirstUser(page, {username = 'E2E Operator', userPassword = OPERATOR_PASSWORD, expectRotation = true} = {}) {
+  await openRootKeyPage(page);
+  await page.getByTestId('root-key-choose-create').click();
+  await page.getByTestId('root-key-name-input').fill(username);
+  await page.getByTestId('root-key-password-input').fill(userPassword);
+  await page.getByTestId('root-key-create').click();
+  const addDeployment = byTestId(page, 'add-deployment-button', page.getByRole('button', {name: 'Add deployment'}));
+  await skipPasskeyOffer(page, addDeployment);
+  const prompt = page.getByTestId('root-key-prompt');
+  if (expectRotation) {
+    await expect(prompt).toBeVisible({timeout: LONG_UI_TIMEOUT});
+    const installerKey = rootKey;
+    await prompt.getByTestId('root-key-prompt-rotate').click();
+    await saveShownRootKey(page);
+    await expect(prompt).toHaveCount(0);
+    await expectRootKeyRefused(page, installerKey);
+  } else {
+    await expect(prompt).toHaveCount(0);
+  }
   await registerPasskeyFromAccount(page);
 }
 
+// expectRootKeyRefused checks in a fresh browser context that a root key no
+// longer opens the root key page.
+async function expectRootKeyRefused(page, key) {
+  const context = await page.context().browser().newContext({
+    baseURL: process.env.OPD_BASE_URL || 'http://localhost:8080',
+    ignoreHTTPSErrors: process.env.OPD_IGNORE_HTTPS_ERRORS === 'true',
+  });
+  try {
+    const fresh = await context.newPage();
+    await fresh.goto('/root-key');
+    await fresh.getByTestId('root-key-input').fill(key);
+    await fresh.getByTestId('root-key-continue').click();
+    await expect(fresh.getByTestId('root-key-error')).toBeVisible({timeout: LONG_UI_TIMEOUT});
+    await expect(fresh.getByTestId('root-key-choose-create')).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+}
+
 // registerPasskeyFromAccount adds a passkey for the signed-in user from
-// Users & roles › You and returns to the deployments page.
+// Users & access › You and returns to the deployments page.
 export async function registerPasskeyFromAccount(page) {
   await byTestId(page, 'nav-users', page.getByText('Users')).click();
   await page.getByTestId('users-tab-you').click();
@@ -1294,8 +1338,7 @@ export async function runBackupRestoreSetup(page, opts = {}) {
   await ensureE2EObjectStorage(page, cfg);
 
   await configureBackupSettings(page, cfg);
-  const recoveryCode = await generateRecoveryCode(page);
-  writeBackupRestoreState(cfg, recoveryCode);
+  writeBackupRestoreState(cfg, await rotateRootKey(page));
   await waitForBackupReplicationInSync(page);
 }
 
@@ -1537,19 +1580,14 @@ async function configureBackupSettings(page, cfg) {
   }
 }
 
-async function generateRecoveryCode(page) {
+// rotateRootKey rotates the root key from Settings and returns the new one.
+async function rotateRootKey(page) {
   await byTestId(page, 'nav-settings', page.getByText('Settings')).click();
-  const button = page.getByRole('button', {name: /Generate recovery code|Regenerate recovery code/});
+  const button = page.getByTestId('root-key-rotate');
   await expect(button).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  await expect(page.getByTestId('root-key-rotation-due')).toHaveCount(0);
   await button.click();
-
-  const card = page.locator('.card').filter({hasText: 'Save your recovery code'}).last();
-  await expect(card).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  const code = ((await card.locator('pre').textContent()) || '').trim();
-  expect(code).not.toBe('');
-  await card.getByRole('button', {name: "I've saved it"}).click();
-  await expect(card).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  return code;
+  return saveShownRootKey(page);
 }
 
 async function setSettingText(page, label, value) {
@@ -1600,7 +1638,7 @@ async function waitForHTTPReady(url, label) {
   }, {message: `expected ${label} to become ready`, timeout: BACKUP_RESTORE_TIMEOUT}).toBe(true);
 }
 
-function writeBackupRestoreState(cfg, recoveryCode) {
+function writeBackupRestoreState(cfg, restoreRootKey) {
   fs.mkdirSync(path.dirname(cfg.statePath), {recursive: true});
   const values = {
     OPD_RESTORE_S3_ACCESS_KEY_ID: cfg.minioRootUser,
@@ -1609,7 +1647,7 @@ function writeBackupRestoreState(cfg, recoveryCode) {
     OPD_RESTORE_S3_PATH: cfg.path,
     OPD_RESTORE_S3_REGION: cfg.region,
     OPD_RESTORE_S3_ENDPOINT: cfg.endpoint,
-    OPD_RESTORE_RECOVERY_CODE: recoveryCode,
+    OPD_RESTORE_ROOT_KEY: restoreRootKey,
   };
   const args = [
     '--restore-backup true',
@@ -1619,7 +1657,7 @@ function writeBackupRestoreState(cfg, recoveryCode) {
     `--restore-s3-path ${shellQuote(values.OPD_RESTORE_S3_PATH)}`,
     `--restore-s3-region ${shellQuote(values.OPD_RESTORE_S3_REGION)}`,
     `--restore-s3-endpoint ${shellQuote(values.OPD_RESTORE_S3_ENDPOINT)}`,
-    `--recovery-code ${shellQuote(values.OPD_RESTORE_RECOVERY_CODE)}`,
+    `--root-key ${shellQuote(values.OPD_RESTORE_ROOT_KEY)}`,
   ].join(' ');
   const lines = [
     '# Generated by the optional OPD_BACKUP_RESTORE E2E extension.',

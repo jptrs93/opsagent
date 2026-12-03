@@ -11,7 +11,7 @@ export function createStreamStats(received = () => 0) {
         lastHeartbeat: null,
         lastUpdate: null,
         updates: 0,
-        seq: 0,
+        blockSeq: 0,
         get bytes() {
             return Math.max(0, received() - base);
         },
@@ -25,15 +25,15 @@ export function createStreamStats(received = () => 0) {
             stats.lastHeartbeat = null;
             stats.lastUpdate = null;
             stats.updates = 0;
-            stats.seq = 0;
+            stats.blockSeq = 0;
         },
         connected(at = new Date()) {
             stats.connectedSince = at;
         },
         frame(message, at = new Date()) {
             stats.lastHeartbeat = at;
-            const seq = Number(message?.seq || 0);
-            if (seq > stats.seq) stats.seq = seq;
+            const blockSeq = Number(message?.blockSeq || 0);
+            if (blockSeq > stats.blockSeq) stats.blockSeq = blockSeq;
             if (message?.heartbeat) return;
             stats.lastUpdate = at;
             stats.updates += 1;

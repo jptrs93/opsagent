@@ -13,14 +13,13 @@ import (
 
 var ErrNotFound = errors.New("agent session not found")
 
-// Service writes agent sessions under Commit. Every change publishes the
-// session's latest document in CoreUpdate.AgentSessions; a write that changed
-// nothing consumes no seq.
+// Service writes agent sessions. A write that changed nothing writes no
+// block.
 type Service struct {
-	store *state.Service
+	store *state.Engine
 }
 
-func New(store *state.Service) *Service { return &Service{store: store} }
+func New(store *state.Engine) *Service { return &Service{store: store} }
 
 // Record is a stored agent session. TokenHash is the SHA-256 of the
 // issued token; the plaintext is never persisted. A session that is still a
@@ -28,6 +27,7 @@ func New(store *state.Service) *Service { return &Service{store: store} }
 // stay zero until it is approved and collected.
 type Record struct {
 	ID                string
+	EntityID          uint64
 	UserID            uint64
 	CreatedAt         time.Time
 	ExpiresAt         time.Time
@@ -44,13 +44,9 @@ type Record struct {
 // picked up from a live one.
 func (r Record) Collected() bool { return len(r.TokenHash) > 0 }
 
-func eventMeta(seq int64, author int64, eventType apigen.AuthzVerb) pq.EventMeta {
-	return pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: author, EventType: eventType}
-}
-
-func (s *Service) InsertAgentSession(rec Record, author int64) error {
+func (s *Service) InsertAgentSession(rec Record, author apigen.Author) error {
 	ctx := context.Background()
-	return s.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(s.store, author, func(q *pq.Queries, b *state.Block) error {
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION)
 		if err != nil {
 			return err
@@ -59,7 +55,8 @@ func (s *Service) InsertAgentSession(rec Record, author int64) error {
 		if doc.Token.Present {
 			doc.Token.Value.Hash = apigen.Some(rec.TokenHash)
 		}
-		return q.Apply(ctx, u, pq.AgentSessionMutation(eventMeta(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, doc))
+		b.Apply(ctx, pq.AgentSessionMutation(pq.Create, id, doc))
+		return nil
 	})
 }
 
@@ -104,10 +101,10 @@ func (s *Service) ListPendingAgentSessionsForUser(userID uint64) ([]Record, erro
 
 // appendTransition applies change to the live row and publishes the result
 // as an update; a change that returns false writes nothing.
-func (s *Service) appendTransition(id string, author int64, change func(row *pq.AgentSession) bool) (bool, error) {
+func (s *Service) appendTransition(id string, author apigen.Author, change func(row *pq.AgentSession) bool) (bool, error) {
 	ctx := context.Background()
 	var changed bool
-	err := s.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(s.store, author, func(q *pq.Queries, b *state.Block) error {
 		row, err := q.GetAgentSession(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -119,7 +116,8 @@ func (s *Service) appendTransition(id string, author int64, change func(row *pq.
 			return nil
 		}
 		changed = true
-		return q.Apply(ctx, u, pq.AgentSessionMutation(eventMeta(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), row.ID, row.Entity()))
+		b.Apply(ctx, pq.AgentSessionMutation(pq.Update, row.ID, row.Entity()))
+		return nil
 	})
 	return changed, err
 }
@@ -127,7 +125,7 @@ func (s *Service) appendTransition(id string, author int64, change func(row *pq.
 // SetAgentSessionStatus moves a session to a new state. approvedAt is
 // written together with it so the row can never claim a state whose
 // timestamp is missing.
-func (s *Service) SetAgentSessionStatus(id string, status apigen.AgentSessionStatus, approvedAt time.Time, author int64) error {
+func (s *Service) SetAgentSessionStatus(id string, status apigen.AgentSessionStatus, approvedAt time.Time, author apigen.Author) error {
 	_, err := s.appendTransition(id, author, func(row *pq.AgentSession) bool {
 		row.Status, row.ApprovedAt = int64(status), unixOrZero(approvedAt)
 		return true
@@ -138,8 +136,8 @@ func (s *Service) SetAgentSessionStatus(id string, status apigen.AgentSessionSta
 // ApproveAgentSession approves one of userID's pending requests. It reports
 // false when the row was not pending, which is how a second approval of the
 // same request is rejected.
-func (s *Service) ApproveAgentSession(id string, userID uint64, at time.Time) (bool, error) {
-	return s.appendTransition(id, int64(userID), func(row *pq.AgentSession) bool {
+func (s *Service) ApproveAgentSession(id string, userID uint64, at time.Time, author apigen.Author) (bool, error) {
+	return s.appendTransition(id, author, func(row *pq.AgentSession) bool {
 		if row.UserID != userID || row.Status != int64(apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING) {
 			return false
 		}
@@ -153,7 +151,7 @@ func (s *Service) ApproveAgentSession(id string, userID uint64, at time.Time) (b
 // return means another request got there first; the caller must discard the
 // token it minted rather than hand out a second working credential.
 func (s *Service) ClaimAgentSessionToken(id string, tokenHash []byte, tokenPrefix string, expiresAt time.Time) (bool, error) {
-	return s.appendTransition(id, 0, func(row *pq.AgentSession) bool {
+	return s.appendTransition(id, s.store.Self(), func(row *pq.AgentSession) bool {
 		if row.Status != int64(apigen.AgentSessionStatus_AGENT_SESSION_STATUS_APPROVED) || len(row.TokenHash) != 0 {
 			return false
 		}
@@ -163,10 +161,9 @@ func (s *Service) ClaimAgentSessionToken(id string, tokenHash []byte, tokenPrefi
 }
 
 // RevokeAgentSession is scoped by user id so one operator cannot revoke
-// another's session by guessing its id. author is the caller's attribution
-// id, negative when the session revokes itself. A session already rejected
+// another's session by guessing its id. A session already rejected
 // or revoked is left as it is.
-func (s *Service) RevokeAgentSession(id string, userID uint64, status apigen.AgentSessionStatus, author int64) error {
+func (s *Service) RevokeAgentSession(id string, userID uint64, status apigen.AgentSessionStatus, author apigen.Author) error {
 	_, err := s.appendTransition(id, author, func(row *pq.AgentSession) bool {
 		if row.UserID != userID || row.Status == int64(apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REJECTED) || row.Status == int64(apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REVOKED) {
 			return false

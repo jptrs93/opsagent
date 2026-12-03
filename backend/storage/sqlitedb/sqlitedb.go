@@ -8,14 +8,31 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"strings"
 
 	"github.com/jptrs93/goutil/logu"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
+
+const (
+	codeBusy   = 5
+	codeLocked = 6
+)
+
+// IsBusy reports whether err is a lock that was not obtained within the busy
+// timeout. The statement did not run, and the database is intact.
+func IsBusy(err error) bool {
+	var e *sqlite.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	code := e.Code() & 0xff
+	return code == codeBusy || code == codeLocked
+}
 
 func MustOpen(dbPath string) *sql.DB {
 	return mustOpen(dbPath, "")

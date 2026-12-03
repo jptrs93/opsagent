@@ -8,98 +8,80 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
-// writtenMutation returns the first create or update of a type in a
-// receipt. A receipt's meta is stamped from the rows, so it must be present.
-func writtenMutation(u *apigen.CoreWriteUpdate, t apigen.CoreEntityType) *apigen.CoreMutation {
-	if u == nil {
+// writtenEntity is the newest leaf of a type in a receipt. A receipt states
+// the write metadata of every entity it holds.
+func writtenEntity(u *apigen.StateFrame, t apigen.CoreEntityType) *heldLeaf {
+	leaf := writtenLeaf(u, t)
+	if leaf != nil && leaf.meta.CreatedTime == 0 {
+		panic(fmt.Sprintf("receipt for %v %d carries no metadata: %+v", t, leaf.place.EntityID, leaf))
+	}
+	return leaf
+}
+
+func deploymentOf(u *apigen.StateFrame) *apigen.DeploymentRecord {
+	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT)
+	if m == nil || m.entity.Value.Deployment == nil {
 		return nil
 	}
-	for i := range u.Mutations {
-		m := &u.Mutations[i]
-		if m.Value.Delete != nil || m.Type() != t {
-			continue
-		}
-		if m.Meta() == nil || m.Meta().CreatedTime == 0 {
-			panic(fmt.Sprintf("receipt for %v %d carries no meta: %+v", t, m.EntityID(), m))
-		}
-		return m
-	}
-	return nil
+	d := *m.entity.Value.Deployment
+	d.ID = m.place.EntityID
+	return &apigen.DeploymentRecord{Deployment: d, Metadata: m.meta}
 }
 
-func writtenVerb(m *apigen.CoreMutation) apigen.AuthzVerb {
-	return m.Kind()
-}
-
-func deploymentOf(u *apigen.CoreWriteUpdate) *apigen.DeploymentRecord {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT)
-	if m == nil || m.Entity().Value.Deployment == nil {
+func secretOf(u *apigen.StateFrame) *pq.SecretEvent {
+	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_SECRET)
+	if m == nil || m.entity.Value.Secret == nil {
 		return nil
 	}
-	d, meta := *m.Entity().Value.Deployment, *m.Meta()
-	d.ID = m.EntityID()
-	return &apigen.DeploymentRecord{Deployment: d, Meta: meta}
+	return &pq.SecretEvent{SecretID: m.place.EntityID, Meta: m.meta, ValueVersion: m.place.Version, Value: *m.entity.Value.Secret}
 }
 
-func secretOf(u *apigen.CoreWriteUpdate) *pq.SecretEvent {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_SECRET)
-	if m == nil || m.Entity().Value.Secret == nil {
+func configOf(u *apigen.StateFrame) *pq.PlainValueEvent {
+	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)
+	if m == nil || m.entity.Value.PlainValue == nil {
 		return nil
 	}
-	s, meta := *m.Entity().Value.Secret, m.Meta()
-	return &pq.SecretEvent{SecretID: m.EntityID(), Seq: u.Seq, Author: u.Actor, CreatedTime: meta.CreatedTime, EventTime: u.Time, ValueVersion: meta.ValueVersion, Value: s}
+	return &pq.PlainValueEvent{PlainValueID: m.place.EntityID, Meta: m.meta, ValueVersion: m.place.Version, Value: *m.entity.Value.PlainValue}
 }
 
-func configOf(u *apigen.CoreWriteUpdate) *pq.PlainValueEvent {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)
-	if m == nil || m.Entity().Value.PlainValue == nil {
+func assetOf(u *apigen.StateFrame) *pq.AssetEvent {
+	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_ASSET)
+	if m == nil || m.entity.Value.Asset == nil {
 		return nil
 	}
-	c, meta := *m.Entity().Value.PlainValue, m.Meta()
-	return &pq.PlainValueEvent{PlainValueID: m.EntityID(), Seq: u.Seq, Author: u.Actor, CreatedTime: meta.CreatedTime, EventTime: u.Time, ValueVersion: meta.ValueVersion, Value: c}
+	return &pq.AssetEvent{AssetID: m.place.EntityID, Meta: m.meta, ValueVersion: m.place.Version, Value: *m.entity.Value.Asset}
 }
 
-func assetOf(u *apigen.CoreWriteUpdate) *pq.AssetEvent {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_ASSET)
-	if m == nil || m.Entity().Value.Asset == nil {
+func nodeOf(u *apigen.StateFrame) *pq.NodeEvent {
+	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_NODE)
+	if m == nil || m.entity.Value.Node == nil {
 		return nil
 	}
-	a, meta := *m.Entity().Value.Asset, m.Meta()
-	return &pq.AssetEvent{AssetID: m.EntityID(), Seq: u.Seq, Author: u.Actor, CreatedTime: meta.CreatedTime, EventTime: u.Time, ValueVersion: meta.ValueVersion, Value: a}
+	return &pq.NodeEvent{NodeID: m.place.EntityID, Meta: m.meta, Value: *m.entity.Value.Node}
 }
 
-func nodeOf(u *apigen.CoreWriteUpdate) *pq.NodeEvent {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_NODE)
-	if m == nil || m.Entity().Value.Node == nil {
+func networkPolicyOf(u *apigen.StateFrame) *pq.NetworkPolicyEvent {
+	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)
+	if m == nil || m.entity.Value.NetworkPolicy == nil {
 		return nil
 	}
-	n := *m.Entity().Value.Node
-	return &pq.NodeEvent{NodeID: m.EntityID(), Seq: u.Seq, Author: u.Actor, CreatedTime: m.Meta().CreatedTime, EventTime: u.Time, Value: n}
+	return &pq.NetworkPolicyEvent{NetworkPolicyID: m.place.EntityID, Meta: m.meta, Value: *m.entity.Value.NetworkPolicy}
 }
 
-func networkPolicyOf(u *apigen.CoreWriteUpdate) *pq.NetworkPolicyEvent {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)
-	if m == nil || m.Entity().Value.NetworkPolicy == nil {
-		return nil
-	}
-	p := *m.Entity().Value.NetworkPolicy
-	return &pq.NetworkPolicyEvent{NetworkPolicyID: m.EntityID(), Seq: u.Seq, Author: u.Actor, CreatedTime: m.Meta().CreatedTime, EventTime: u.Time, Value: p}
-}
-
-func grantTemplateOf(u *apigen.CoreWriteUpdate) *apigen.AuthzGrantTemplate {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE)
+func grantTemplateOf(u *apigen.StateFrame) *apigen.AuthzGrantTemplate {
+	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE)
 	if m == nil {
 		return nil
 	}
-	return m.Entity().Value.AuthzGrantTemplate
+	return m.entity.Value.AuthzGrantTemplate
 }
 
-func grantOf(u *apigen.CoreWriteUpdate) *apigen.AuthzGrant {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
+func grantOf(u *apigen.StateFrame) *apigen.AuthzGrant {
+	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
 	if m == nil {
 		return nil
 	}
-	return m.Entity().Value.AuthzGrant
+	return m.entity.Value.AuthzGrant
 }
 
 func (h *Handler) deploymentsCreate(ctx apigen.Context, req *apigen.DeploymentCreateRequest) (*apigen.DeploymentRecord, error) {
@@ -147,7 +129,7 @@ func moveRefusals(t *testing.T, h *Handler, ctx apigen.Context, entityType apige
 
 // moveReferrers is the referrer list a move must carry, as the preview
 // answers it.
-func moveReferrers(t *testing.T, h *Handler, ctx apigen.Context, entityType apigen.CoreEntityType, id, spaceID uint64) ([]apigen.DeploymentExpectedSeq, []apigen.NetworkPolicyExpectedSeq) {
+func moveReferrers(t *testing.T, h *Handler, ctx apigen.Context, entityType apigen.CoreEntityType, id, spaceID uint64) ([]apigen.DeploymentExpectedBlockSeq, []apigen.NetworkPolicyExpectedBlockSeq) {
 	t.Helper()
 	preview, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: entityType, EntityID: id, SpaceID: spaceID})
 	if err != nil {

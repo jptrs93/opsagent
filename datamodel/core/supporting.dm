@@ -30,3 +30,9 @@ type AssetRef {
     asset_id@1: Asset.id
     version@2: u32 [min = 1]
 }
+
+enum FilePermission {
+    ReadWrite@1
+    ReadOnly@2
+    ReadExecute@3
+}

@@ -399,9 +399,10 @@ The WAL is read once into memory. The rows of each file stream through a
 `parquet.SortingWriter` with a 64k-row sort buffer spilling to files in the
 day directory. A WAL with no records is deleted without producing a file.
 
-A file sealed before manifests existed gets one from the maintenance loop
-(`backfillManifests`), for the node table only: the file is read once for
-its row count and time range and hashed.
+A node file sealed before manifests existed (before v0.0.632) was given one
+by the maintenance loop of the releases up to v0.0.638. That pass was removed
+on 2026-12-02 (see [api.md](api.md#required-release-v00638)). A file with no
+manifest is read by queries and is not listed as a chunk.
 
 ### Query routing
 

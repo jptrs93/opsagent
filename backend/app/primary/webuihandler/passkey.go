@@ -204,7 +204,7 @@ func (h *Handler) PostV1AuthPasskeyRegisterFinish(ctx apigen.Context, req *apige
 	}
 	// Registration happens from a signed-in session, which stays the
 	// session; nothing new is opened.
-	return newLoginResponse(ctx.User, ctx.Token, ctx.SessionKind, ctx.SessionExpiresAt, ctx.SessionID), nil
+	return newLoginResponse(ctx.User, ctx.Token, ctx.SessionExpiresAt, ctx.SessionID), nil
 }
 
 func (h *Handler) PostV1AuthPasskeyLoginStart(ctx apigen.Context) (*apigen.WebAuthNOptionsResponse, error) {
@@ -226,5 +226,5 @@ func (h *Handler) PostV1AuthPasskeyLoginFinish(ctx apigen.Context, req *apigen.W
 	if err != nil {
 		return nil, apigen.NewApiErr("bad credentials", fmt.Sprintf("err=%v", err), http.StatusBadRequest)
 	}
-	return h.startDefaultUserSession(ctx, user)
+	return h.startUserSession(ctx, user)
 }

@@ -3,12 +3,8 @@
 -- duplicate column, no such column, no such table). Comments must not contain
 -- semicolons — statements are split on them.
 --
--- History note: all migrations and cache conversions up to the v0.0.616 data
--- model conversion were removed on 2026-10-06. sq.Open refuses a database
--- without the current format_version key and names v0.0.616 as the release
--- to start first.
-
--- 2026-11-30: a status carries no deployment spec version. It belongs to an
--- instance, and the instance pins the deployment version.
-ALTER TABLE scheduled_instance_status DROP COLUMN preparer_spec_version;
-ALTER TABLE scheduled_instance_status DROP COLUMN runner_spec_version;
+-- History note: every migration up to and including v0.0.638 was removed on
+-- 2026-12-02. v0.0.638 is a required release: a node starts it once before
+-- it starts a later one. The format of this database did not change between
+-- v0.0.616 and v0.0.638, so sq.Open cannot tell which of them a node last
+-- ran, and refuses only a database from before v0.0.616.

@@ -10,6 +10,7 @@ import (
 func agentSessionRowToRecord(row pq.AgentSession) Record {
 	return Record{
 		ID:                row.SessionID,
+		EntityID:          row.ID,
 		UserID:            row.UserID,
 		CreatedAt:         time.UnixMilli(row.CreatedAt),
 		ExpiresAt:         timeOrZero(row.ExpiresAt),

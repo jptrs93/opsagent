@@ -34,21 +34,21 @@ func addrStrings(items []apigen.IpAddress) []string {
 	return out
 }
 
-func globalSeq(t testing.TB, store *state.Service) int64 {
+func lastBlock(t testing.TB, store *state.Engine) int64 {
 	t.Helper()
-	return erru.Must(store.Queries().GetGlobalSeq(context.Background()))
+	return erru.Must(store.Queries().LastBlockSeq(context.Background()))
 }
 
-func fingerprint(t testing.TB, store *state.Service) []byte {
+func fingerprint(t testing.TB, store *state.Engine) []byte {
 	t.Helper()
-	out := []byte{byte(globalSeq(t, store))}
+	out := []byte{byte(lastBlock(t, store))}
 	for _, entry := range statetest.Snapshot(t, store.Queries()) {
-		out = append(out, entry.Encode()...)
+		out = append(out, statetest.EncodeEntry(entry)...)
 	}
 	return out
 }
 
-func latestNodeEvent(t testing.TB, store *state.Service, identifier string) pq.NodeEvent {
+func latestNodeEvent(t testing.TB, store *state.Engine, identifier string) pq.NodeEvent {
 	t.Helper()
 	row, err := store.Queries().GetNodeRowByIdentifier(context.Background(), identifier)
 	if err != nil {
@@ -57,10 +57,10 @@ func latestNodeEvent(t testing.TB, store *state.Service, identifier string) pq.N
 	return row.Event
 }
 
-func mutationsOf(update state.WriteUpdate, typ apigen.CoreEntityType) []*apigen.CoreMutation {
-	var out []*apigen.CoreMutation
-	for i := range update.Mutations {
-		if m := &update.Mutations[i]; m.Type() == typ {
+func mutationsOf(block *apigen.Block, typ apigen.CoreEntityType) []*apigen.Mutation {
+	var out []*apigen.Mutation
+	for m := range block.Mutations() {
+		if m.Type() == typ {
 			out = append(out, m)
 		}
 	}

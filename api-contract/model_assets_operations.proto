@@ -26,5 +26,5 @@ message AssetMoveRequest {
   uint64 asset_id = 1 [(cp.js_type) = "number"];
   optional uint64 asset_directory_id = 2 [(cp.js_type) = "number"]; // absent = the root of the target space
   optional uint64 space_id = 3 [(cp.js_type) = "number"];           // absent = the current space
-  repeated DeploymentExpectedSeq referencing_deployments = 4;
+  repeated DeploymentExpectedBlockSeq referencing_deployments = 4;
 }

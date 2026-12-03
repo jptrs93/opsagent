@@ -37,7 +37,7 @@ func (s *countingStore) MustFetchScheduledSnapshotAndSubscribe(storage.InstanceP
 // pushes a no-op to the primary, so it must be dropped.
 func TestWriteStatusDropsUnchangedPreparerStatus(t *testing.T) {
 	store := &countingStore{}
-	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Meta: apigen.EntityMeta{Version: 4}}
+	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Metadata: apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 4}}}
 
 	ready := StatusUpdate{
 		Artifact: "example/app:v1",
@@ -129,7 +129,7 @@ func TestInProgress(t *testing.T) {
 // very first write for an instance, whose stored status is still zero.
 func TestWriteStatusAlwaysPublishesFirstStatus(t *testing.T) {
 	store := &countingStore{}
-	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Meta: apigen.EntityMeta{Version: 4}}
+	dep := &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: 11}, Metadata: apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 4}}}
 
 	WriteStatus(store, 42, dep, StatusUpdate{Inputs: apigen.InputsStatus_INPUTS_STATUS_RESOLVING})
 	if store.writes != 1 {

@@ -17,41 +17,9 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func TestMasterPasswordHashRoundTrip(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	service, err := InitializeService(state.Open(dbPath), *Default(DefaultInitial()))
-	if err != nil {
-		t.Fatalf("NewService: %v", err)
-	}
-
-	if setErr := service.SetMasterPasswordHash("hash-1", 0); setErr != nil {
-		t.Fatalf("SetMasterPasswordHash: %v", setErr)
-	}
-	hash, err := service.GetMasterPasswordHash()
-	if err != nil {
-		t.Fatalf("GetMasterPasswordHash after set: %v", err)
-	}
-	if hash != "hash-1" {
-		t.Fatalf("expected hash-1, got %q", hash)
-	}
-
-	reopened, err := NewService(state.Open(dbPath))
-	if err != nil {
-		t.Fatalf("NewService reopen: %v", err)
-	}
-	hash, err = reopened.GetMasterPasswordHash()
-	if err != nil {
-		t.Fatalf("GetMasterPasswordHash after reopen: %v", err)
-	}
-	if hash != "hash-1" {
-		t.Fatalf("expected persisted hash-1, got %q", hash)
-	}
-}
-
 func TestConfigSubscriptionDeliversPersistedRevisions(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	initial := DefaultInitial()
-	initial.MasterPasswordHash = "initial-hash"
 	service, err := InitializeService(state.Open(dbPath), *Default(initial))
 	if err != nil {
 		t.Fatalf("InitializeService: %v", err)
@@ -71,23 +39,25 @@ func TestConfigSubscriptionDeliversPersistedRevisions(t *testing.T) {
 		t.Fatal("initial config is missing")
 	}
 	initialRow, stored := persisted()
-	if service.VersionID() != initialRow.Seq || initialRow.UpdatedAt == 0 {
-		t.Fatalf("version id = %d, want revision %d with a timestamp", service.VersionID(), initialRow.Seq)
+	if service.VersionID() != initialRow.Meta.BlockSeq() || initialRow.Meta.Acceptance.Time == 0 {
+		t.Fatalf("version id = %d, want revision %d with a timestamp", service.VersionID(), initialRow.Meta.BlockSeq())
 	}
-	if sub.InitialValue.MasterPasswordHash.Value != "initial-hash" || !reflect.DeepEqual(sub.InitialValue, stored) {
+	if !reflect.DeepEqual(sub.InitialValue, stored) {
 		t.Fatalf("initial config = %+v, want the persisted revision %+v", sub.InitialValue, stored)
 	}
 
-	if err := service.SetMasterPasswordHash("changed-hash", 0); err != nil {
-		t.Fatalf("SetMasterPasswordHash: %v", err)
+	changed := service.Snapshot().Settings
+	changed.HttpsWeb.AcmeEmail = StringLiteral("changed@example.com")
+	if err := service.UpdateSettings(changed, service.Storage.Self(), nil); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
 	}
 	select {
 	case got := <-sub.Ch:
 		row, stored := persisted()
-		if row.Seq == initialRow.Seq || service.VersionID() != row.Seq {
-			t.Fatalf("version id = %d, want the new revision %d after %d", service.VersionID(), row.Seq, initialRow.Seq)
+		if row.Meta.BlockSeq() == initialRow.Meta.BlockSeq() || service.VersionID() != row.Meta.BlockSeq() {
+			t.Fatalf("version id = %d, want the new revision %d after %d", service.VersionID(), row.Meta.BlockSeq(), initialRow.Meta.BlockSeq())
 		}
-		if got.MasterPasswordHash.Value != "changed-hash" || !reflect.DeepEqual(got, stored) {
+		if service.MustLoadStringSetting(got.Settings.HttpsWeb.AcmeEmail) != "changed@example.com" || !reflect.DeepEqual(got, stored) {
 			t.Fatalf("update = %+v, want the persisted revision %+v", got, stored)
 		}
 	case <-time.After(time.Second):
@@ -103,36 +73,6 @@ func TestNewServiceRejectsUninitializedConfig(t *testing.T) {
 	}
 }
 
-func TestEnsureInitialSettingsPersistedIncludesMasterPasswordHash(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
-	initial := DefaultInitial()
-	initial.MasterPasswordHash = "initial-hash"
-	service, err := InitializeService(store, *Default(initial))
-	if err != nil {
-		t.Fatalf("NewService: %v", err)
-	}
-
-	value, err := service.GetMasterPasswordHash()
-	if err != nil {
-		t.Fatalf("GetMasterPasswordHash: %v", err)
-	}
-	if value != "initial-hash" {
-		t.Fatalf("persisted value = %q, want initial-hash", value)
-	}
-
-	if setErr := service.SetMasterPasswordHash("changed-hash", 0); setErr != nil {
-		t.Fatalf("SetMasterPasswordHash: %v", setErr)
-	}
-	value, err = service.GetMasterPasswordHash()
-	if err != nil {
-		t.Fatalf("GetMasterPasswordHash after set: %v", err)
-	}
-	if value != "changed-hash" {
-		t.Fatalf("persisted value after set = %q, want changed-hash", value)
-	}
-}
-
 func TestSecretConfigReferencesExistingSecret(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "primary.db")
@@ -141,7 +81,7 @@ func TestSecretConfigReferencesExistingSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("secrets.Open: %v", err)
 	}
-	secretMeta, err := secretMgr.Create("opendeploy.config.github_token", []byte("ghp_test"), 0, 0, 0)
+	secretMeta, err := secretMgr.Create("opendeploy.config.github_token", []byte("ghp_test"), store.Self(), 0, 0)
 	if err != nil {
 		t.Fatalf("Set secret: %v", err)
 	}
@@ -152,7 +92,7 @@ func TestSecretConfigReferencesExistingSecret(t *testing.T) {
 
 	settings := DefaultSettings(DefaultInitial())
 	settings.Repo.GithubToken = apigen.Some(secretMeta.Ref().Secret())
-	if err := service.UpdateSettings(*settings, 0, nil); err != nil {
+	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 
@@ -178,7 +118,7 @@ func TestBackupEnabledDefaultsFalseAndCanBeEnabled(t *testing.T) {
 	}
 	settings := DefaultSettings(DefaultInitial())
 	settings.Backup.Enabled = BoolLiteral(true)
-	if err := service.UpdateSettings(*settings, 0, nil); err != nil {
+	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
 		t.Fatalf("UpdateSettings BackupEnabled: %v", err)
 	}
 	if !service.MustLoadBoolSetting(service.Snapshot().Settings.Backup.Enabled) {
@@ -189,16 +129,13 @@ func TestBackupEnabledDefaultsFalseAndCanBeEnabled(t *testing.T) {
 	default:
 		t.Fatal("BackupEnabled update did not wake the asset reconciler")
 	}
-	if err := service.UpdateSettings(service.Snapshot().Settings, 0, nil); err != nil {
+	if err := service.UpdateSettings(service.Snapshot().Settings, service.Storage.Self(), nil); err != nil {
 		t.Fatalf("UpdateSettings with the same target: %v", err)
 	}
 	select {
 	case <-service.AssetTargetWake():
 		t.Fatal("a save that keeps the storage target woke the asset reconciler")
 	default:
-	}
-	if err := service.SetMasterPasswordHash("rotated", 0); err != nil {
-		t.Fatalf("SetMasterPasswordHash: %v", err)
 	}
 }
 
@@ -209,7 +146,7 @@ func TestStoredSettingsPreservePlainValueRefWithoutResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	userCfgMeta, err := values.CreatePlainValue(store, "shared.cluster.listen", nodes.DefaultSpaceID, 0, 0, ":9555")
+	userCfgMeta, err := values.CreatePlainValue(store, "shared.cluster.listen", nodes.DefaultSpaceID, 0, store.Self(), ":9555")
 	if err != nil {
 		t.Fatalf("CreatePlainValueWithVersion: %v", err)
 	}
@@ -217,7 +154,7 @@ func TestStoredSettingsPreservePlainValueRefWithoutResolution(t *testing.T) {
 
 	settings := DefaultSettings(DefaultInitial())
 	settings.Cluster.Listen = StringPlainValueRef(userCfg.Ref.PlainValue())
-	if err := service.UpdateSettings(*settings, 0, nil); err != nil {
+	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 
@@ -272,7 +209,7 @@ func TestKeepLocalCopyTogglesWakeTheReconcilerOnlyWhileBackupEnabled(t *testing.
 
 	settings := DefaultSettings(DefaultInitial())
 	settings.LargeAssets.KeepLocalCopy = BoolLiteral(true)
-	if err := service.UpdateSettings(*settings, 0, nil); err != nil {
+	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
 		t.Fatalf("UpdateSettings keep local while backup disabled: %v", err)
 	}
 	if woke() {
@@ -280,7 +217,7 @@ func TestKeepLocalCopyTogglesWakeTheReconcilerOnlyWhileBackupEnabled(t *testing.
 	}
 
 	settings.Backup.Enabled = BoolLiteral(true)
-	if err := service.UpdateSettings(*settings, 0, nil); err != nil {
+	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
 		t.Fatalf("UpdateSettings enable backup: %v", err)
 	}
 	if !woke() {
@@ -288,7 +225,7 @@ func TestKeepLocalCopyTogglesWakeTheReconcilerOnlyWhileBackupEnabled(t *testing.
 	}
 
 	settings.LargeAssets.KeepLocalCopy = BoolLiteral(false)
-	if err := service.UpdateSettings(*settings, 0, nil); err != nil {
+	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
 		t.Fatalf("UpdateSettings clear keep local while backup enabled: %v", err)
 	}
 	if !woke() {

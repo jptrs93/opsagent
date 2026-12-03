@@ -1,7 +1,7 @@
 import {Buffer} from 'node:buffer';
 import crypto from 'node:crypto';
 import {accessEnforcementCases} from './access-enforcement.js';
-import {enrolLinkCases} from './enrol-links.js';
+import {userInviteCases} from './user-invites.js';
 import {caseDef as nixDockerBaselineCase} from './nix-docker-baseline.js';
 import {caseDef as nixDockerVirtualNetworkCase} from './nix-docker-virtual-network.js';
 import {nixBuildContainerCases} from './nix-build-container.js';
@@ -122,8 +122,8 @@ export const orderedCases = [
   },
   {
     id: 'bootstrap',
-    title: 'enrol first administrator',
-    description: 'Opens a root session with the master password, enrols the first administrator with a password, signs in, and registers a passkey from the You tab.',
+    title: 'create the first administrator with the root key',
+    description: 'Creates the first cluster admin with the root key the installer printed and is signed in as that user, rotates the root key when the dashboard asks, checks the installer key is refused, and registers a passkey from the You tab.',
     requires: ['virtual-authenticator-installed'],
     async run(ctx) {
       await bootstrapFirstUser(ctx.page);
@@ -168,7 +168,7 @@ export const orderedCases = [
   // Runs a few cases after bootstrap on purpose: the primary's /v1/auth
   // limiter allows a burst of 10 then one request per second per client
   // (discovery excepted), and bootstrap plus the passkey round trip already
-  // spend seven of those. This round trip needs another four, so it waits
+  // spend several of those. This round trip needs another four, so it waits
   // for the bucket to refill.
   {
     id: 'password-login',
@@ -179,7 +179,7 @@ export const orderedCases = [
       await passwordLoginRoundTrip(ctx.page);
     },
   },
-  ...enrolLinkCases,
+  ...userInviteCases,
   {
     id: 'worker-enrolled',
     title: 'enroll worker',

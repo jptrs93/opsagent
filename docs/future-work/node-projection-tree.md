@@ -46,15 +46,20 @@ which choices were made while writing the code.
 | A worker stores its pruned tree. Nothing reads it yet | [The stored tree of a worker](#the-stored-tree-of-a-worker) | Agreed 2026-11-28; built. The stored form was chosen while building |
 | A node's kernel topology, policy and `NetState` read the tree, and the assembled map goes | [The stored tree of a worker](#the-stored-tree-of-a-worker) | Built 2026-12-01 |
 | The ACME attempts of a node are in the `acme` branch of the tree. `NodeProjection.acme` is removed, with cluster protocol 18 | [The acme branch](#the-acme-branch) | Built 2026-12-01 |
+| A frame states the block it holds the changes of, as `block_seq`. The deployment record of an assignment carries `WriteMetadata`, with cluster protocol 19 | [Block numbers and the deployment record](#block-numbers-and-the-deployment-record) | The block number was agreed on 2026-12-02; built. The field of the record, the protocol number and the conversion of a worker's database were chosen while building |
 | A stopped instance that keeps its route and replaces the `live` leaf | [Open questions](#open-questions) | Deferred |
 | Pruning a node from a peer group that another group covers | [Peer groups](#peer-groups) | Deferred; a separate thread |
 | A peer keeps one leaf in each group. Content that repeats is sent once, below the tree | [Repeated peer entries](#repeated-peer-entries) | Agreed 2026-11-28; not built. The form of the table is proposed |
 | Numbering the hashes a session has sent, to send each once | [Pruned tree](#pruned-tree) | An idea; not a decision |
 | Distributor nodes | [Distributors](#distributors) | Later; discussed |
+| A worker does not verify its pruned tree in the base case. Verification is performed by a node that holds the full state | [Verification](#verification) | Stated by the user 2026-12-02. The hashes and the frames that carry them are built and unchanged |
+| The tree is a mechanism that distributes a partial view to a worker. It has no hashes, it is not in the seal, and a verifier builds it from core state and caches it as a local concern | [The projection tree as a local concern](#the-projection-tree-as-a-local-concern) | Stated by the user 2026-12-02 and written in the data model files. Not built: the code hashes the tree and sends the hashes |
+| The status watermark leaves the frame. The primary sends it at the start of a worker's write connection | [The projection tree as a local concern](#the-projection-tree-as-a-local-concern) | Stated by the user 2026-12-02. Not built |
+| A distributor holds the full tree, consumes the raw writes and verifies for its workers | [Distributors](#distributors) | Stated by the user 2026-12-02. It replaces a distributor that holds a less pruned tree. Not built, and not planned for the medium term |
 | A body in the tree may be a handle to content held in a pool, in memory or on disk. The logical model and the hashes do not change | [Bodies behind handles](#bodies-behind-handles) | Agreed 2026-11-28; not built |
 | A mutation applies the scheduler rules that can follow from it. A wake for each pending drain decision replaces the sweep | [Scheduler work in the mutation](#scheduler-work-in-the-mutation) | Direction agreed 2026-11-28; not built. The mechanism is proposed |
 | The tree is held by the `state` package | [Implementation](#implementation) | Agreed; built |
-| No check in `Commit` for a `mutate` that errors after a touch; tests cover it | [Commit](#commit) | Agreed; built |
+| No check in the engine for an operation that reports a rejection after a touch; tests cover it | [Commit](#commit) | Agreed; built |
 | One generic node type for every level in the code and on the wire, with existing messages as leaves. The typed shape stays the logical shape | [Tree](#tree) | Agreed for this iteration |
 | The choices listed under [Chosen while building](#chosen-while-building) | [Implementation](#implementation) | Built; not confirmed |
 
@@ -90,10 +95,12 @@ Two values are distinct.
 - Every node that holds the full history can replay it. A signature on the
   chain heads is enough for such a node, and it needs no state root.
 - The live-state root is needed once a stream is pruned. Pruning of the
-  node-reported and session streams is deferred, so the live-state root is
+  node-reported stream is deferred, so the live-state root is
   deferred with it.
 - The projection root is the leader's statement of what it tells workers. It
-  is separate from the rules of the fold.
+  is separate from the rules of the fold. Since 2026-12-02 the projection
+  tree has no root in the seal (see
+  [The projection tree as a local concern](#the-projection-tree-as-a-local-concern)).
 - The earlier design had one tree whose leaves were base entities (see
   [State tree keyed by source](write-log-state-hash-and-protocol-version.md#state-tree-keyed-by-source)).
   It did not fit the model: a `Deployment` holds the workload spec beside the
@@ -147,7 +154,7 @@ The items are the ones the old render (`prepareRender`) produced. No item
 depends on the node that views it. A node's projection is a selection of them.
 
 The full definition is
-`datamodel/materialised_projection_tree/node_projection_tree.dm`. Since
+`datamodel/state_trees/node_projection_tree.dm`. Since
 2026-11-30 it is written with the `leaf` keyword of the data model language:
 it states the nesting and where a leaf is. The hash of each level is not
 written (see
@@ -456,7 +463,7 @@ beside the tree, and stores it with what it derives.
 | Name | Meaning | Held by |
 |---|---|---|
 | `node_changed_seq` | The sequence of the last commit whose delta for the node was not empty | The node, as the sequence of the last frame it applied. The stamp of its stored map is the sequence of the frame the map was assembled from |
-| `node_route_changed(delta)` | Whether the delta of a node in one commit has an entry under `routes`, or is a snapshot | A function. The publisher keeps the sequence of the last commit for which it was true, for each node |
+| `node_route_changed(delta)` | Whether the delta of a node in one commit has an entry under `routes`, or is a snapshot | A function. The engine keeps the sequence of the last commit for which it was true, for each node (the publisher did until 2026-12-02) |
 
 - The first number says that there is something to send. It is not kept by the
   primary: a non-empty delta is sent in the commit that produced it.
@@ -630,7 +637,119 @@ The signature covers the chain head of each stream of the tenant and the
 projection root (see [Model](event-log-storage.md#model)). A worker receives
 the other values of the signed record as given.
 
+### Verification
+
+Stated by the user on 2026-12-02: a worker that checks its pruned tree against
+a signed root is no longer the base case. Verification is performed by a node
+that holds the full state. The direction, its reasons and what stays open are
+in
+[Node verification](user-signed-mutations-and-two-key-secrets.md#node-verification)
+and
+[Partial projection tree verification](user-signed-mutations-and-two-key-secrets.md#partial-projection-tree-verification).
+
+What this means for the tree:
+
+- The tree keeps its purpose with no hashes. It records which change matters
+  to which node, it gives each node its delta, and it is the state a holder
+  starts from. The user stated this on 2026-12-02.
+- A holder of a part needs the changes to its part and nothing else. It needs
+  no hash, no `skeleton` and no `siblings`. It then learns nothing of the
+  rest of the tree or of the changes to it.
+- A verifier checks the core stream and the state root of core. It builds
+  the projection tree itself, so it checks no hash of the projection tree.
+  See [The projection tree as a local concern](#the-projection-tree-as-a-local-concern).
+
+The statements in this note that a worker checks a signed root, and the open
+questions about that check, belong to the partial direction.
+
+### The projection tree as a local concern
+
+Stated by the user on 2026-12-02, after
+[Verification](#verification): the projection tree is a mechanism for
+distributing state to a worker that sees a partial view.
+
+| Statement | Standing |
+|---|---|
+| The tree needs no hashes | Stated by the user |
+| The root of the tree is not in the seal | Stated by the user as probable, and agreed in the discussion |
+| The tree is rebuilt on demand and cached on disk, as a local concern of a verifier node | Stated by the user |
+| The tree is built from core state alone | Checked against the code on 2026-12-02 |
+
+The code has the shape for it. `lib/projection` is shared by the primary and
+a node. `Fold.Seed` builds the whole tree from state, and `Fold.Apply`
+updates it from the core mutations of a commit. A verifier seeds once and
+applies each core block, or rebuilds on demand.
+
+One item of a frame comes from outside core and is not in the tree:
+`status_watermarks`, which the fold takes from the instance statuses. It
+moves to the write connection of a worker (see
+[Streams of a worker](user-signed-mutations-and-two-key-secrets.md#streams-of-a-worker)).
+
+What follows:
+
+- **The seal loses the node state root.** The head of core holds the hash of
+  its log and its state root. No holder checks a projection against a signed
+  value: a verifier whose core state root agrees holds the same core state.
+- **The transformation is not part of the protocol.** Two distributors on
+  different releases may send projections that differ. Anything the cluster
+  coordinates on is stamped with the block number and not with a value
+  derived from the tree. The block number as the stamp of a frame is agreed
+  and not built (see [Numbers](event-log-storage.md#numbers)). The open
+  question on a standby that checks the root during an upgrade goes.
+- **The primary is the first distributor.** A cluster with no verifier works
+  the same way: the primary builds the tree and serves it.
+- **The `scope` leaf is internal to the node that distributes.** No worker
+  checks it.
+- **A frame carries no `root`, `hash`, `skeleton` or `siblings`.** A worker
+  receives the content under its paths and the changes to it. The spine goes,
+  and with it the limit that every update carries the whole spine.
+
+Two uses of hashes remain possible. Neither concerns an attacker, and
+neither tells a node anything about the rest of the tree, because each covers
+only what the node holds. Neither is adopted.
+
+| Use | Description |
+|---|---|
+| Resynchronisation at a reconnect | A worker sends the hash of each subtree it stores, and its source sends what differs. It matters when every node reconnects after a change of leader |
+| A guard against a fault | A frame carries the hash of each subtree of the node that changed, and the worker compares after it applies the frame. The check of the root does this today |
+
+What is built differs: the tree is hashed, a frame carries the spine and the
+hashes, a worker checks the root, and the watermark is in a snapshot frame.
+
+The data model files state the target since 2026-12-02.
+
+| File | Change |
+|---|---|
+| `datamodel/wire/node_projection.dm` | A frame holds `block_seq`, `snapshot` and `entries`, each a path with its content or a removal. A node of the tree is a leaf or a branch. The fields `root`, `tree`, `hash`, `skeleton` and `siblings` and the kinds `Stub` and `Keep` are gone |
+| `datamodel/wire/node_write_stream.dm` | New. `WriteStreamOpening` holds the status watermarks |
+| `datamodel/state_trees/node_projection_tree.dm` | The `scope` leaf is gone, and the header states that the tree has no hashes |
+| `datamodel/block_log_proposed/block.dm` | The head of core is a `StreamHead`, with no node state root |
+
+The form of the frame was chosen while writing the file and is not confirmed:
+a snapshot and an update are both a list of entries, and a snapshot lists each
+path the node takes.
+
 ## Distributors
+
+Stated by the user on 2026-12-02: a distributor holds the full tree. It can
+consume the raw writes and verify the state in its entirety, and it then
+verifies for every worker that receives updates through it alone. In the base
+case a distributor is a machine of the tenant. A distributor is a verifier
+node (see
+[Verifier nodes](user-signed-mutations-and-two-key-secrets.md#verifier-nodes)).
+Distributors are not planned for the medium term.
+
+- The distributor builds the tree from the writes of the core stream. It
+  prunes its own tree for each worker and sends the changes.
+- A worker reads from its distributor and writes to the primary (see
+  [Streams of a worker](user-signed-mutations-and-two-key-secrets.md#streams-of-a-worker)).
+- A worker trusts its distributor. It checks no signature of the leader.
+- The points below on finding recipients, on encoding a shared subtree once
+  and on collecting applied sequences carry over.
+
+The design below is from 2026-11-27 and is kept as a record. In it a
+distributor holds a less pruned tree, cannot alter an update, and a worker
+checks the signature of the leader. It belongs to the partial direction.
 
 A distributor is a node that holds a less pruned tree and prunes it further
 for each worker it serves.
@@ -762,8 +881,17 @@ structure of the tree is not reduced. That needs a smaller node.
 
 ### Scheduler work in the mutation
 
-The scheduler registers one update trigger. The following was read from
-`app/primary/scheduler` on 2026-11-28.
+Built on 2026-12-02 in another form than the one agreed below. The user
+chose it that day: the scheduler is part of the store (`state/scheduler.go`),
+the engine (`state.Engine`, named `Service` until that day) holds its state
+and calls `reconcile` on one fixed line after an operation returns. Update
+triggers are removed. `reconcile` has no error return, and the "did not
+stabilize" guard is removed. What `reconcile` and `Sweep` cost is unchanged,
+and the wake for each pending drain decision is not built. See
+[The scheduler in a block](../engineering/api.md#the-scheduler-in-a-block).
+
+The scheduler registered one update trigger until then. The following was
+read from `app/primary/scheduler` on 2026-11-28.
 
 - `reconcile` runs in every commit. It takes the deployments that the
   mutations of the commit name: a deployment, an instance, or the
@@ -775,8 +903,10 @@ The scheduler registers one update trigger. The following was read from
   that is not final, and the pinned version and the latest status of each. It
   then runs every rule (`step`), and reads and runs again until nothing
   changes.
-- `Sweep` is a commit of its own. It runs every 2 seconds and on every wake
-  from an applied report of a node. It lists the deployments with a draining
+- `Sweep` is a commit of its own. It runs every 2 seconds and after every
+  block that put an instance into draining (`instances.RunSweep`, since
+  2026-12-02). An applied report of a node is an operation of its own that
+  marks the same deployments. It lists the deployments with a draining
   instance with a filter on `scheduled_instances.state`, which has no index.
   With 100,000 nodes reporting, the wakes are continuous.
 - At start, one commit runs the rules for every active deployment.
@@ -841,25 +971,43 @@ primary.
 | Frames: the spine, snapshots, updates, and the check and merge on receipt | `backend/lib/projection/frame.go` |
 | The `Follower` that turns frames into instances and live deployments and says when the network changed | `backend/lib/projection/assemble.go` |
 | The network of a node read from the tree it holds: kernel topology, policy rules, publish set, DNS catalog | `backend/lib/projection/net.go` |
-| The instance of the tree, the hook from `q.Apply`, the rebuild at start | `backend/storage/primarydb/state/projection.go` |
-| The stop on an error after `mutate` | `backend/storage/primarydb/state/commit.go` |
+| The instance of the tree, the hook from `b.Apply`, the rebuild at start | `backend/storage/primarydb/state/projection.go` |
+| The queue, the block of an operation and the stop on a failure in it | `backend/storage/primarydb/state/write.go`, `block.go` |
+| The stop on a storage error | `backend/storage/primarydb/pq/open.go` |
 | Frames for each node, the last route change of each node, the barrier | `backend/app/primary/nodepublisher` |
 | The stored form of a held tree and its read back | `backend/lib/projection/stored.go` |
 | The worker's use of the tree | `backend/app/secondary/cluster_session.go` |
 | The table a worker stores its tree in | `backend/storage/secondarydb/sq/projection_tree.go`, `backend/storage/secondarydb/state/projection_tree.go` |
 
-- `state.Service` owns one `projection.Fold`. `Open` builds it from the tables.
-- `Commit` registers `foldApplied` on the transaction's `*pq.Queries`.
-  `q.Apply` calls it with the mutations it has just written to the tables.
+- `state.Engine` owns one `projection.Fold`. `Open` builds it from the
+  tables: `seedProjection` reads the inputs and calls `Fold.Seed(blockSeq,
+  inputs)` with the number of the last block.
+- `Block.Apply` writes its mutations to the tables with
+  `pq.BlockWriter.Apply`, which returns each as an `apigen.Applied`: the
+  mutation as the log holds it, with the metadata its entity holds after it.
+  It then calls `Engine.foldApplied`, which calls `Fold.Apply(blockSeq,
+  applied)` with the number of the open block. The state trees take the
+  mutations later, at the close of the events of an author
+  (`Engine.treesApplied`). Until 2026-12-02 the engine registered both as a
+  hook on the transaction's `*pq.Queries`, which `q.Apply` called. That an
+  operation edits the tree through `b.Apply` is an implementation detail:
+  the contract is that the operation leaves the tree updated (stated by the
+  user on 2026-12-02).
+- `Fold.Apply` reads the deployment version of a write from the metadata of
+  its `apigen.Applied` (`Applied.DeploymentRecord`). A mutation carries no
+  metadata.
 - The store's write mutex guards the tree. A reader is inside a `Subscribe`
-  callback or inside `Service.View`. The lock order is the store's mutex and
+  callback or inside `Engine.View`. The lock order is the store's mutex and
   then the publisher's.
-- The publisher holds no map, no tree and no rows. After a commit it takes the
-  dirty set from the fold (`Take`), which is already split by node, and builds
-  one frame for each node whose delta is not empty.
+- The publisher holds no map, no tree and no rows. When a block is on disk
+  the engine takes the dirty set from the fold (`Take`), which is already
+  split by node, and hands it to every subscriber in the `state.Commit` of
+  the block, as `Commit.Projection`. The publisher has one subscription
+  (`state.Subscribe`) and builds one frame for each node whose delta is not
+  empty. A frame is the changes of one block.
 - One type, `projection.Follower`, turns frames into what a node uses. A
-  worker's session has one. The primary has one for its own node's map
-  (`SnapshotAndSubscribeMap`) and one for its volume sweeper (`WatchNode`).
+  worker's session has one. The primary has one for its own node's network
+  (`SnapshotAndSubscribeNet`) and one for its volume sweeper (`WatchNode`).
 - `dirty.go`, the map cache for each node and the `node_netmap` table are
   removed. `cache.go`, `render.go` and `scope.go` remain as the test oracle
   (`*_oracle_test.go`).
@@ -890,7 +1038,7 @@ primary.
 | `[6, space, deployment]` | `ProjectionDnsService` |
 | `[7, 1 or 2, space, deployment, policy]` | `NetPolicyRule` |
 
-A promotion is two writes in one commit: the old placement to draining, then
+A promotion is two writes in one block: the old placement to draining, then
 the new placement to serving. A serving flag on each placement would change
 two leaves under `routes`, and the barrier would wait on a promotion that
 moved no route. The serving leaf is keyed by ordinal and node for that reason.
@@ -921,8 +1069,8 @@ where two keys differ.
 
 ### Wire
 
-`NodeProjection` is `{ seq, tree }`. `tree` is a `ProjectionFrame { seq, root, snapshot, tree, changes,
-status_watermarks }`. A level is a `ProjectionNode { key, kind, hash, leaf,
+`NodeProjection` is `{ block_seq, tree }`. `tree` is a `ProjectionFrame { block_seq, root, snapshot, tree, changes,
+status_watermarks }`. Until cluster protocol 19 both numbers were named `seq`. A level is a `ProjectionNode { key, kind, hash, leaf,
 children, skeleton, siblings }`. An entry of `changes` is a
 `ProjectionChange { path, removed, node }`.
 
@@ -949,7 +1097,8 @@ A node applies a frame (`Receive`) and checks:
 4. The hashes combine to `root`.
 5. The scope leaf lists separate paths in order, with the node's own branch
    among them, and each was received in full.
-6. An update has a higher sequence than the tree it is applied to.
+6. An update has a higher block number than the tree it is applied to. A
+   snapshot is not compared with the tree it replaces.
 
 A frame that fails applies nothing and ends the session. The node connects
 again and starts from a snapshot.
@@ -961,7 +1110,7 @@ A node then derives, through `Follower.Apply`:
 | A snapshot | Every assigned instance, the live deployments, and a map |
 | A change under `assigned` | The instance row. An instance that is no longer assigned becomes a row in state `FINALIZED`, built from the leaf the node held |
 | A change of `live` | The live deployments, each with its volume |
-| Any other change | A map, assembled from the whole tree the node holds and stamped with the sequence of the frame |
+| Any other change | A map, assembled from the whole tree the node holds and stamped with the block number of the frame |
 
 The map lists the node itself, from `self`, and every node that hosts a route
 in the scope, from the groups the node takes.
@@ -976,7 +1125,8 @@ was removed later the same day.
 
 - `NodeProjection` held `seq`, `tree` and `acme` with tags 2, 3 and 5
   reserved. Since protocol 18 it holds `seq` and `tree`, and tag 4 is
-  reserved too.
+  reserved too. Since protocol 19 `seq` is named `block_seq` (see
+  [Block numbers and the deployment record](#block-numbers-and-the-deployment-record)).
 - A projection with no tree ends the session. Until protocol 18 an update
   with no tree carried ACME state alone.
 - `EnrollmentAccepted.node_id` gives an enrolling worker its node id. It reads
@@ -1008,10 +1158,10 @@ Built on 2026-11-30 as phase 1 of
 - The leaf changes when a deployment placed on the node is created or
   deleted. `volume_id` is fixed, so an update of a deployment does not change
   it.
-- A commit that deletes one deployment and creates another with the same
-  volume changes the leaf once. The frame of that commit holds the new pair
+- A block that deletes one deployment and creates another with the same
+  volume changes the leaf once. The frame of that block holds the new pair
   and no frame holds the volume without a deployment.
-- `apigen.ClusterProtocolVersion` is 17. A worker on 16 would read the new
+- `apigen.ClusterProtocolVersion` became 17. A worker on 16 would read the new
   leaf as a list that is present and empty, and its sweep would remove the
   volume of every deployment with no instance on the node. It refuses the
   session at the version marker instead.
@@ -1038,18 +1188,60 @@ Built on 2026-12-01 as part of
   to it, and of the deployments whose ingress it publishes. The fold marks
   the scope of a node when its instances, a pinned version or a published
   deployment change.
-- The fold applies an attempt after the other types of a commit, so the scope
-  of the commit is settled first.
+- The fold applies an attempt after the other types of one `Fold.Apply`
+  call, so the scope is settled first.
 - `Derived.AcmeChanged` is set by a snapshot and by a change under `acme`,
   and `Derived.Acme` then holds every attempt of the node's tree
   (`projection.ReadAcme`). Such a change does not set `NetChanged`.
 - `Fold.AcmeClaims` gives the ACME manager each claimed hostname with its
   method and its publishing nodes. `Fold.Hostnames` is removed.
-- `apigen.ClusterProtocolVersion` is 18. A worker on 17 would ignore the
+- `apigen.ClusterProtocolVersion` became 18. A worker on 17 would ignore the
   branch and wait for `NodeProjection.acme`, which is no longer sent.
 - A worker reads the attempts of its stored tree at agent start
   (`applyStoredProjection`). They are marked as not delivered by a session,
   so the node serves from them and opens no order.
+
+### Block numbers and the deployment record
+
+Built on 2026-12-02 with the write log as blocks (see
+[block-log-tables.md](block-log-tables.md)).
+
+- Every number that named the write sequence names a block.
+  `ProjectionFrame.block_seq` and `NodeProjection.block_seq` are the block
+  of the frame, and `NetMapStatus` reports `persisted_block_seq` and
+  `applied_block_seq`. Agreed by the user on 2026-12-02: `seq` is
+  `block_seq` on the wire, and a frame is the changes of one block.
+- In `lib/projection`: `Fold.Seed(blockSeq, inputs)`, `Fold.Apply(blockSeq,
+  []apigen.Applied)`, `Fold.BlockSeq`, `Changes.BlockSeq`,
+  `Derived.BlockSeq`, `Received.BlockSeq`, `Net.BlockSeq` and
+  `ReadNet(tree, nodeID, scope, blockSeq)`.
+- In `nodepublisher`: `AppliedBlockSeq()` and `WaitForBlock(ctx, blockSeq)`.
+- The assignment leaf is a `NodeInstance`: the instance and a
+  `DeploymentRecord`. The record holds the deployment, the `WriteMetadata`
+  of the write that made the version in field 3, and a `deleted` mark in
+  field 4. Field 2, which held the former meta, is reserved. The instance
+  has no metadata in the leaf.
+- `apigen.ClusterProtocolVersion` is 19. A worker on 18 would find no meta
+  in a record and read every assignment as version 0. With the new number a
+  session between a worker on 18 and a primary on 19 ends at the version
+  marker.
+- A worker's database is at format 3. Its open converts a database of format
+  2, which v0.0.638 wrote: each assignment cached in
+  `local_scheduled_instance_cache` is rewritten so its record carries
+  `WriteMetadata` in place of the former meta
+  (`DeploymentRecord.AdoptFormerMeta`). The version, the delete mark and the
+  two times are carried. The block is left 0, because the former meta states
+  a sequence of the log as it was before it was written as blocks.
+- The stored projection tree of a worker is not converted. A node reads its
+  network and its ACME attempts from it, which hold no record, and the first
+  snapshot of a session replaces it.
+- The blocks of a converted primary are numbered from 1, so a block number
+  is lower than the sequence a worker's stored tree holds. A session opens
+  with a snapshot, which replaces the stored tree whatever its number.
+
+The field number of the record's metadata, the protocol number and the
+conversion of the worker database were chosen while building and were not
+discussed.
 
 ### The stored tree of a worker
 
@@ -1059,7 +1251,7 @@ stored tree is what a node starts from before it reaches the primary.
 | Stored | Where |
 |---|---|
 | A row for each leaf, and for each branch with no child, under a path of the scope | The table `projection_tree` of `secondary.db`, keyed by the bytes of the path |
-| The levels above the scope, with each scope path as a `KEEP` marker, the root and the sequence | `local_kv`, key `projection_tree_spine` |
+| The levels above the scope, with each scope path as a `KEEP` marker, the root and the block number | `local_kv`, key `projection_tree_spine` |
 
 - The write is in the transaction that applies the frame's rows and map.
 - A snapshot replaces every row. An update deletes the rows under each changed
@@ -1076,7 +1268,7 @@ stored tree is what a node starts from before it reaches the primary.
   that does not hash to its root is refused.
 - The enrolment response is stored the same way.
 
-Built on 2026-12-01: the assembled `ClusterNetMap` is removed.
+Built on 2026-12-01: the assembled `ClusterNetMap` is removed. Its definition was removed from `datamodel/` on 2026-12-01.
 
 - `projection.ReadNet` reads the kernel topology, the policy rules, the
   node's publish set and the DNS catalog from a tree and its scope. It is the
@@ -1098,9 +1290,11 @@ Built on 2026-12-01: the assembled `ClusterNetMap` is removed.
   the cached one, and the pass that validated and normalised a map. The peer
   and DNS leaves keep their bytes under the names `ProjectionPeer` and
   `ProjectionDnsService`.
-- A worker last run by a release before v0.0.634 has no stored tree. It reads
-  the cluster prefix from the `worker_cluster_net_map` value that release
-  left, and the key is deleted once a tree is stored.
+- A worker last run by a release before v0.0.634 has no stored tree. Up to
+  v0.0.638 it read the cluster prefix from the `worker_cluster_net_map`
+  value that release left. That read was removed on 2026-12-02, with
+  v0.0.638 as a required release
+  ([api.md](../engineering/api.md#required-release-v00638)).
 - Not changed: a worker's instances are still read from its instance rows.
 - Chosen while building and not discussed: a tree whose network cannot be
   read no longer refuses the frame. The frame's rows and tree are stored and
@@ -1125,16 +1319,18 @@ These were chosen while writing the code and were not discussed.
 | A scope change is a snapshot of everything the node takes, and not only of the paths it gained | One form of message for a path that is new to the node |
 | A snapshot in the middle of a session is treated as one at its start: instances that are absent are finalised and statuses are sent again from the watermark | The same code path. A scope change is rare |
 | An instance that leaves `assigned` reaches the worker as a `FINALIZED` row built from the leaf it held, and no longer as the row of the write | The tree is the payload. The worker reads only the state of such a row |
-| A node that is evicted receives no frame for the commit that evicts it | It is not a member and has no scope. Its session is ended by the eviction message |
+| A node that is evicted receives no frame for the block that evicts it | It is not a member and has no scope. Its session is ended by the eviction message |
 | ACME state stays outside the tree | It had a writer outside any commit. Changed on 2026-12-01: see [The acme branch](#the-acme-branch) |
 | The stored form of a worker's tree: a row for each leaf and each childless branch, and the spine as one value | A write follows the size of the change. One value for the whole tree would be written whole on every frame |
 | A frame that the node refuses to apply writes no part of the tree, and the next applied frame writes all of it | The tree is written in the transaction of the frame's rows and map |
 | The fold is seeded again from the tables inside the transaction if it reports an inconsistency | An instance that pins a deployment version the fold does not hold. It was not seen in tests |
 | The node id of an enrolling worker is a field of the enrolment response | The worker needs it to read its own branch of the tree |
+| `DeploymentRecord.metadata` at field 3 with cluster protocol 19, and the conversion of a worker's database to format 3, which carries the version, the delete mark and the two times and not the block | A worker on 18 would read every assignment as version 0. The former meta states a sequence of the log of v0.0.638, which names no block. Chosen on 2026-12-02. See [Block numbers and the deployment record](#block-numbers-and-the-deployment-record) |
 
 ### Not built
 
-- The signature over the root.
+- The signature over the root. Since 2026-12-02 a holder of the full tree is
+  the one that would check it (see [Verification](#verification)).
 - A check of the scope against the rules.
 - A saving on the spine, such as numbered hashes.
 - Sending repeated leaf content once in a frame.
@@ -1156,11 +1352,14 @@ These were chosen while writing the code and were not discussed.
 - A scope change sends a snapshot. A rule added between two large spaces
   sends one to every host of both.
 - The spine of a worker's stored tree is written whole with every frame.
-- An error from `q.Apply` itself, such as a UNIQUE constraint, is returned
-  before the hook for that call. The tree departs from the tables only if an
-  earlier `q.Apply` of the same `mutate` edited it.
+- An error inside `b.Apply` itself, such as a UNIQUE constraint, stops the
+  process since 2026-12-02.
 
 ### Tests that ran
+
+The list records the tests as they ran when the tree was built, in the terms
+of that time. Since 2026-12-02 a commit is a block, and a sequence is a
+block number.
 
 - `lib/projection`: the root does not depend on the order of edits; held
   branches; removal of a subtree; a snapshot and updates against the full
@@ -1173,8 +1372,11 @@ These were chosen while writing the code and were not discussed.
   out, or that removes a path that is not held or is still there.
 - `state`: the tree against a rebuild from the tables, leaves and root, after
   every commit that the shared assertion follows (`CheckProjection`); a
-  `mutate` that refuses before `q.Apply`; cancellation before and after the
-  first `q.Apply`; a trigger error stops the process.
+  operation that rejects before its first apply; queued operations run in
+  order, each with its own sequence; an error reported after an apply does not
+  undo the write; a storage failure stops the process, on a read and in a
+  block. The cancellation test was removed with the caller's context on
+  2026-12-02.
 - `nodepublisher`: over generated clusters, after every commit, the map a
   node derives from its frames equals the old render, and at the end its
   instances, live deployments and held tree equal a fresh snapshot; a route
@@ -1258,34 +1460,42 @@ scopes.
 The tree is edited by the mutations of a commit, under the
 [mutation contract](event-log-storage.md#mutation-contract).
 
+Since 2026-12-02 the engine runs each write as an operation on its own
+goroutine (see
+[The engine and a write](../engineering/api.md#the-engine-and-a-write)):
+
 ```text
-begin                       the transaction is not cancelled by the caller
-mutate
-  validation                may return an error; nothing is touched
-  q.Apply                   checks the caller's context before its first touch,
-                            then writes the tables and edits the tree
-triggers                    an error stops the process
+queue                       the caller waits on a channel
+begin                       on the engine's goroutine, under the write mutex
+the operation
+  validation                may reject; nothing is touched
+  b.Apply                   writes the tables and edits the trees
+the scheduler               no error return (update triggers until 2026-12-02)
 insert the write event      an error stops the process
 set the sequence
 commit                      an error stops the process
 publish to nodes
+answer the caller
 ```
 
-- `Tx` opens its transaction with the caller's context today (`pq/open.go`),
-  so a client that disconnects rolls it back at any moment. The transaction is
-  opened with a context that is not cancelled, and the caller's context is
-  checked before the first touch.
-- The store's write mutex is held from the first edit until the commit
-  returns, and a reader of the tree takes it. A node that connects in between
-  does not receive state that is not committed.
+- A queued operation is not cancelled by its caller. Until 2026-12-02 the
+  caller's context was checked before the first touch.
+- The store's write mutex is held from the start of the operation until the
+  publication returns, and a reader of the tree takes it. A node that
+  connects in between does not receive state that is not committed.
 - Publishing stays after the commit.
-- `pq` cannot import the publisher. `q.Apply` calls a hook that the primary
-  registers, as the update triggers are registered.
-- The process stops on an error from a trigger or from storage after `mutate`
-  returned (`Service.fatal`). Start rebuilds the tree from the tables.
-- No check in `Commit` detects a `mutate` that returns an error after it
-  touched state. The tables would roll back and the tree would keep the edit
-  until the next restart. Tests cover the contract.
+- `pq` cannot import the publisher. `q.Apply` in `pq` returns the mutations
+  it materialised, and `Block.Apply` in `state` applies them to the tree.
+  There is no hook since 2026-12-02.
+- The process stops on a failure in the block after the operation touched
+  state (`Engine.fatal`). Start rebuilds the tree from the tables. Every
+  storage error stops the process where it happens, on a read outside a
+  block as well
+  (see [A storage error stops the process](../engineering/api.md#a-storage-error-stops-the-process)).
+- The engine does not see a rejection, so nothing detects an operation that
+  reports one after it touched state. The write is kept and published. Until
+  2026-12-02 the tables rolled back and the tree kept the edit until the
+  next restart. Tests cover the contract.
 
 ### Tests
 
@@ -1308,14 +1518,16 @@ publish to nodes
   instance and on the networking mode of its deployment. The mapping from a
   mutation to the leaves it affects is where the care goes.
 - The UNIQUE constraints in the schema must be a backstop and not the check.
-  Each call site that can violate one validates before `q.Apply`. The sites
+  Each call site that can violate one validates before `b.Apply`. The sites
   are sibling keys of values and assets, the node identifier, session ids,
   the nix repo, and the identity of a chunk record. They were not audited by
   reading. See [Tests that ran](#tests-that-ran) for what a run found.
 - A trigger runs after `mutate` has touched state. The scheduler's `reconcile`
   returns storage errors and "scheduler did not stabilize deployment". Either
   stops the process, so a defect in the scheduler that one request triggers
-  restarts the primary on each retry of that request.
+  restarts the primary on each retry of that request. Since 2026-12-02 the
+  guard is removed: a defect of that kind is a loop that does not end, under
+  the write lock.
 - ACME state had a writer outside any commit and no sequence, and kept its
   side channel in step 1. It is in the tree since 2026-12-01.
 - A worker that merges updates must be told that an element is gone. A whole
@@ -1364,7 +1576,9 @@ The figures below are estimates.
   the pinned deployment version? Raised by the user on 2026-11-30, so that a
   node can check the author's signature. A field for each is proposed in
   [entity-state-trees.md](entity-state-trees.md#write-metadata-in-the-assignment).
-  Not built: the leaf holds a `DeploymentRecord` with `EntityMeta` today.
+  Built in part on 2026-12-02: the `DeploymentRecord` of the leaf holds the
+  `WriteMetadata` of the deployment version, in place of the `EntityMeta` it
+  held before. The instance has no metadata in the leaf.
 - Is `live` one list for a node or one element for each deployment?
 - Does a stopped deployment keep a stopped instance on its node, with its
   route, so that the instance retains the volume and the `live` leaf goes?
@@ -1376,12 +1590,19 @@ The figures below are estimates.
   that belong to a deployment and not to an instance.
 - Is the transformation part of the protocol version? If it is not, a release
   can change it, and a standby on another release cannot check the projection
-  root during an upgrade.
+  root during an upgrade. Answered on 2026-12-02: it is not, and no root is
+  checked (see
+  [The projection tree as a local concern](#the-projection-tree-as-a-local-concern)).
 - Does a node check its scope against the rules, or only that it received
-  every path its scope leaf lists?
+  every path its scope leaf lists? It belongs to the partial direction since
+  2026-12-02 (see [Verification](#verification)).
 - What refreshes the root of a worker that receives no update, so that it can
   tell a quiet cluster from a leader that withholds? A worker outside the
-  scope of a commit is sent nothing for it.
+  scope of a commit is sent nothing for it. It belongs to the partial
+  direction since 2026-12-02.
+- Does a frame keep a hash of each changed subtree of the node as a guard
+  against a fault, and does a reconnect compare subtree hashes (see
+  [The projection tree as a local concern](#the-projection-tree-as-a-local-concern))?
 - Is the membership of `peers.by_ingress` right as built: the hosts and the
   publishers of a deployment, while it has a publisher?
 - Does a worker that starts from its stored tree check the scope leaf against

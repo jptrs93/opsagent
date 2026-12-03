@@ -1,8 +1,8 @@
 import van from "vanjs-core";
 import {capi} from "../capi/index.js";
 import {formatClockTime, formatHistoryTime} from "../lib/date.js";
-import {resolveUserDisplayName} from "../lib/users.js";
-import {deploymentWorkload, describeDeploymentChange} from "../lib/deployment.js";
+import {authorDisplayName} from "../lib/users.js";
+import {deploymentWorkload, describeDeploymentChange, historyRecords} from "../lib/deployment.js";
 import {rollupLabel, rollupOf, inputsLabel, imageLabel, InputsStatus, ImageStatus} from "../lib/preparerStatus.js";
 import {crashReasonLabel} from "../lib/crashReason.js";
 import {fitColumns} from "./columnGrip.js";
@@ -111,7 +111,7 @@ export function deploymentHistoryPanel(deploymentId, onRevertTargetVersion = () 
     const entries = van.state(null);
     const error = van.state('');
     const readOnly = Boolean(options.readOnly);
-    const fetchHistory = options.load || (() => capi.postV1DeploymentsHistory({ deploymentId }));
+    const fetchHistory = options.load || (() => capi.postV1DeploymentsHistory({ deploymentId }).then(historyRecords));
 
     const load = async () => {
         try {
@@ -167,7 +167,7 @@ export function deploymentHistoryPanel(deploymentId, onRevertTargetVersion = () 
                     at: new Date(Number(meta.updatedTime || 0)),
                     kind: 'config',
                     v: versionOf(e.config),
-                    by: resolveUserDisplayName(Number(meta.updatedActor || 0)) || '',
+                    by: authorDisplayName(meta.author) || '',
                     change: describeDeploymentChange(e.config, prevConfigByEntry.get(e)),
                     config: e.config,
                     canRevert: !readOnly && Boolean(targetVersion) && versionOf(e.config) !== currentConfigVersion,

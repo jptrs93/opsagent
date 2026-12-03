@@ -361,6 +361,17 @@ func (t *Tree) probe(p Path) (exists, leaf bool, hash Hash) {
 	return true, true, n.sum()
 }
 
+// Children lists the keys under a branch in key order.
+func (t *Tree) Children(p Path) []uint64 {
+	n := t.at(p)
+	if n == nil {
+		return nil
+	}
+	var out []uint64
+	critWalk(n.kids, func(c *treeNode) { out = append(out, c.key) })
+	return out
+}
+
 func (t *Tree) Leaf(p Path) ([]byte, bool) {
 	n := t.at(p)
 	if n == nil || n.kind != kindLeaf {

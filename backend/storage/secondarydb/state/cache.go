@@ -121,7 +121,7 @@ func (s *Service) notifyInstanceLocked(id uint64) {
 	}
 	ctx := logu.AddTag(context.Background(), "Store")
 	slog.InfoContext(ctx, fmt.Sprintf("store: notify instance name=%s version=%d targetState=%v hasPreparer=%t hasRunner=%t",
-		name, state.Config.Meta.Version, state.Instance.State,
+		name, state.Config.Version(), state.Instance.State,
 		state.Status.Value.Preparer.Present, state.Status.Value.Runner.Present),
 		"instance_id", id,
 		"dep", state.Instance.Deployment.DeploymentID,

@@ -12,7 +12,7 @@ import {loginS} from "../state/login.js";
 import {deploymentsS} from "../state/deployments.js";
 import {deletedScopeItems, openedDeletedS} from "../state/deletedDeployments.js";
 import {deletedLine, deletedTag} from "../components/deletedDeployment.js";
-import {deploymentDeleted, placementNodeId} from "../lib/deployment.js";
+import {deploymentDeleted, historyRecords, placementNodeId} from "../lib/deployment.js";
 import {LOG_LEVELS as LEVELS, LOG_NAMED_LEVELS, logLevelFilters, logLevelMeta as levelMeta} from "../lib/logLevels.js";
 import {logLevelPicker} from "../components/logLevelPicker.js";
 import {logScopePicker} from "../components/logScopePicker.js";
@@ -482,9 +482,9 @@ export function logsPage(selectedDeploymentId) {
         workloadVersionsS.val = null;
         const current = Number(selectedDeployment(liveDeployments(), id)?.config?.meta?.version || 0);
         try {
-            const resp = await capi.postV1DeploymentsHistory({deploymentId: id});
+            const resp = historyRecords(await capi.postV1DeploymentsHistory({deploymentId: id}));
             if (versionsForDeployment !== id) return;
-            const versions = new Set((resp.entries || []).map(e => Number(e.value?.deployment?.meta?.version || 0)));
+            const versions = new Set((resp.entries || []).filter(e => !deploymentDeleted(e.value?.deployment)).map(e => Number(e.value?.deployment?.meta?.version || 0)));
             if (current) versions.add(current);
             workloadVersionsS.val = [...versions].filter(v => v > 0).sort((a, b) => b - a);
         } catch {

@@ -45,7 +45,7 @@ const TEMPLATE_ARGUMENTS = {
 
 const ARG_NAMES = new Map(Object.values(TEMPLATE_ARGUMENTS).map((a) => [a.id, a.name]));
 
-const REFS_PLACEHOLDER = "deployment#4, secret#7";
+const REFS_PLACEHOLDER = "deployment#4, deployment#7";
 
 const positionOptions = (kind, spaces) => {
     if (kind === "permissions") return VERBS.map((v) => ({id: v.id, label: v.name}));
@@ -620,7 +620,7 @@ export function grantOverlay({record, user, users, templates, spaces, spaceNames
                 grant: replacing.val ? editor.build() : record.grant,
             };
             if (editing) {
-                await capi.postV1AccessGrantsUpdate({id: Number(record.id), expectedSeq: Number(record.seq || 0), ...payload});
+                await capi.postV1AccessGrantsUpdate({id: Number(record.id), expectedBlockSeq: Number(record.blockSeq || 0), ...payload});
             } else {
                 await capi.postV1AccessGrantsCreate(payload);
             }

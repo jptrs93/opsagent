@@ -71,9 +71,9 @@ type NodeDelta struct {
 }
 
 type Changes struct {
-	Seq    int64
-	Nodes  []uint64
-	Deltas map[uint64]*NodeDelta
+	BlockSeq int64
+	Nodes    []uint64
+	Deltas   map[uint64]*NodeDelta
 }
 
 func NodeRouteChanged(delta *NodeDelta) bool {
@@ -95,8 +95,8 @@ type before struct {
 }
 
 type Fold struct {
-	tree *Tree
-	seq  int64
+	tree     *Tree
+	blockSeq int64
 
 	nodes      map[uint64]*apigen.Node
 	instances  map[uint64]*apigen.Instance
@@ -177,7 +177,7 @@ func (f *Fold) reset() {
 
 func (f *Fold) Tree() *Tree { return f.tree }
 
-func (f *Fold) Seq() int64 { return f.seq }
+func (f *Fold) BlockSeq() int64 { return f.blockSeq }
 
 func (f *Fold) IsMember(nodeID uint64) bool {
 	_, ok := f.nodes[nodeID]
@@ -199,7 +199,7 @@ func (f *Fold) CurrentDeployment(id uint64) *apigen.DeploymentRecord { return f.
 // An entry is the state of a path now against its state at the last Take, so
 // a path written back to the same bytes is not an entry.
 func (f *Fold) Take() Changes {
-	out := Changes{Seq: f.seq, Deltas: make(map[uint64]*NodeDelta)}
+	out := Changes{BlockSeq: f.blockSeq, Deltas: make(map[uint64]*NodeDelta)}
 	delta := func(nodeID uint64) *NodeDelta {
 		d := out.Deltas[nodeID]
 		if d == nil {
@@ -338,9 +338,9 @@ func isMember(status apigen.NodeLifecycleStatus) bool {
 	return false
 }
 
-func (f *Fold) Seed(seq int64, in Inputs) {
+func (f *Fold) Seed(blockSeq int64, in Inputs) {
 	f.reset()
-	f.seq = seq
+	f.blockSeq = blockSeq
 	if len(in.Prefix) > 0 {
 		f.put(Path{BranchCluster}, in.Prefix)
 	}
@@ -349,7 +349,7 @@ func (f *Fold) Seed(seq int64, in Inputs) {
 	}
 	for _, record := range in.Deployments {
 		f.current[record.Deployment.ID] = record
-		f.versions[versionKey{record.Deployment.ID, record.Meta.Version}] = &versionEntry{record: record}
+		f.versions[versionKey{record.Deployment.ID, record.Version()}] = &versionEntry{record: record}
 	}
 	for i := range in.Instances {
 		st := &in.Instances[i]
@@ -406,30 +406,32 @@ var mutationOrder = map[apigen.CoreEntityType]int{
 	apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT: 7,
 }
 
-// Apply folds the mutations of one write into the tree. On ErrInconsistent
-// the fold is no longer a function of the entities and must be seeded again.
-func (f *Fold) Apply(seq int64, mutations []apigen.CoreMutation) error {
-	var ordered []*apigen.CoreMutation
-	for i := range mutations {
-		if _, ok := mutationOrder[mutations[i].Type()]; ok {
-			ordered = append(ordered, &mutations[i])
+// Apply folds mutations a block applied into the tree, at the number of the
+// block. On ErrInconsistent the fold is no longer a function of the entities
+// and must be seeded again.
+func (f *Fold) Apply(blockSeq int64, applied []apigen.Applied) error {
+	var ordered []*apigen.Applied
+	for i := range applied {
+		if _, ok := mutationOrder[applied[i].Mutation.Type()]; ok {
+			ordered = append(ordered, &applied[i])
 		}
 	}
 	if len(ordered) == 0 {
 		return nil
 	}
-	f.seq = seq
-	slices.SortStableFunc(ordered, func(a, b *apigen.CoreMutation) int {
-		return cmp.Compare(mutationOrder[a.Type()], mutationOrder[b.Type()])
+	f.blockSeq = blockSeq
+	slices.SortStableFunc(ordered, func(a, b *apigen.Applied) int {
+		return cmp.Compare(mutationOrder[a.Mutation.Type()], mutationOrder[b.Mutation.Type()])
 	})
-	for _, m := range ordered {
+	for _, a := range ordered {
+		m := &a.Mutation
 		switch m.Type() {
 		case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:
 			if e := m.Entity(); e != nil && e.Value.SystemConfig != nil && len(e.Value.SystemConfig.NetworkUlaPrefix) > 0 {
 				f.put(Path{BranchCluster}, e.Value.SystemConfig.NetworkUlaPrefix)
 			}
 		case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
-			f.applyDeployment(m)
+			f.applyDeployment(a)
 		case apigen.CoreEntityType_CORE_ENTITY_NODE:
 			f.applyNode(m)
 		case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
@@ -478,11 +480,12 @@ func ingressInput(record *apigen.DeploymentRecord) ingressplan.Deployment {
 	return ingressplan.DeploymentFromSpec(record.Deployment.ID, record.Deployment.PlacementNodeID(), record.Deployment.Name, &record.Deployment.Spec)
 }
 
-func (f *Fold) applyDeployment(m *apigen.CoreMutation) {
+func (f *Fold) applyDeployment(a *apigen.Applied) {
+	m := &a.Mutation
 	id := m.EntityID()
 	prev := f.current[id]
 	var next *apigen.DeploymentRecord
-	if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+	if m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE {
 		delete(f.current, id)
 		for key, entry := range f.versions {
 			if key.id == id && entry.pins <= 0 {
@@ -490,15 +493,12 @@ func (f *Fold) applyDeployment(m *apigen.CoreMutation) {
 			}
 		}
 	} else {
-		meta := m.Meta()
-		value := *m.Entity().Value.Deployment
-		value.ID = id
-		next = &apigen.DeploymentRecord{Deployment: value, Meta: *meta}
-		f.versions[versionKey{id, meta.Version}] = &versionEntry{record: next}
+		next = a.DeploymentRecord()
+		f.versions[versionKey{id, next.Version()}] = &versionEntry{record: next}
 		f.current[id] = next
-		if prev != nil && prev.Meta.Version != meta.Version {
-			if entry := f.versions[versionKey{id, prev.Meta.Version}]; entry != nil && entry.pins <= 0 {
-				delete(f.versions, versionKey{id, prev.Meta.Version})
+		if prev != nil && prev.Version() != next.Version() {
+			if entry := f.versions[versionKey{id, prev.Version()}]; entry != nil && entry.pins <= 0 {
+				delete(f.versions, versionKey{id, prev.Version()})
 			}
 		}
 	}
@@ -527,11 +527,11 @@ func (f *Fold) applyDeployment(m *apigen.CoreMutation) {
 	}
 }
 
-func (f *Fold) applyNode(m *apigen.CoreMutation) {
+func (f *Fold) applyNode(m *apigen.Mutation) {
 	id := m.EntityID()
 	prev := f.nodes[id]
 	var next *apigen.Node
-	if m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+	if m.Kind() != apigen.MutationKind_MUTATION_KIND_DELETE {
 		value := *m.Entity().Value.Node
 		value.ID = id
 		if isMember(value.Status) {
@@ -561,9 +561,9 @@ func (f *Fold) applyNode(m *apigen.CoreMutation) {
 	f.refreshPeer(id)
 }
 
-func (f *Fold) applyPolicy(m *apigen.CoreMutation) {
+func (f *Fold) applyPolicy(m *apigen.Mutation) {
 	id := m.EntityID()
-	if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+	if m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE {
 		delete(f.policies, id)
 	} else {
 		value := *m.Entity().Value.NetworkPolicy
@@ -573,9 +573,9 @@ func (f *Fold) applyPolicy(m *apigen.CoreMutation) {
 	f.refreshRule(id)
 }
 
-func (f *Fold) applyStatus(m *apigen.CoreMutation) {
+func (f *Fold) applyStatus(m *apigen.Mutation) {
 	id := m.EntityID()
-	if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+	if m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE {
 		delete(f.watermarks, id)
 		return
 	}
@@ -601,11 +601,11 @@ func assignmentLeaf(inst *apigen.Instance, record *apigen.DeploymentRecord) []by
 	return row.Encode()
 }
 
-func (f *Fold) applyInstance(m *apigen.CoreMutation) error {
+func (f *Fold) applyInstance(m *apigen.Mutation) error {
 	id := m.EntityID()
 	prev := f.instances[id]
 	var inst apigen.Instance
-	final := m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE
+	final := m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE
 	if !final {
 		inst = *m.Entity().Value.Instance
 		inst.ID = id

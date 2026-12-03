@@ -32,6 +32,51 @@ A follow-up on 2026-11-30 changed what is signed.
 |---|---|---|
 | The signature of an entity is over its version, the author's time and its canonical encoding, under prune rules that are part of the protocol. The stored bytes are no longer the signed bytes | [What is signed](#what-is-signed) | Agreed 2026-11-30 |
 
+A follow-up on 2026-12-01 added six topics.
+
+| Topic | Section | Standing |
+|---|---|---|
+| The master password and the recovery code become one key, the root key, held as an entity | [Root key](#root-key) | Proposed by the user. The form as an entity is preferred here and not chosen |
+| No root session. Enrolment and recovery are writes signed by the root key | [Root key](#root-key) | Stated by the user |
+| A session key signs and does not read. A touch unlocks the user key for a short time | [User key](#user-key) | Proposed by the user |
+| The author of a write is a kind and an id, with the session that signed | [The author of a write](#the-author-of-a-write) | Proposed. The kind `RootKey` and one kind for a node and the primary are agreed |
+| Signing can be revoked. Reading cannot | [Signing can be revoked and reading cannot](#signing-can-be-revoked-and-reading-cannot) | Recorded |
+| After a removal, the material a removed identity would need is deleted, and the cost does not grow with the number of secrets | [Hard deletion after a removal](#hard-deletion-after-a-removal) | Goal stated by the user. Four candidates, none chosen. The split key, shared or one for each member, is to be explored |
+
+A follow-up on 2026-12-02 changed the direction of verification.
+
+| Topic | Section | Standing |
+|---|---|---|
+| Verification is performed by a holder of the full state. A verifier node consumes the raw writes and builds the state itself | [Verifier nodes](#verifier-nodes) | Stated by the user as the base case. Not built, and not planned for the medium term |
+| A distributor node holds the full tree and verifies for the workers it serves | [Verifier nodes](#verifier-nodes) | Stated by the user |
+| A node runs as a verifier by a setting. A small cluster can run every node as one. A managed service can leave it off by default on a small plan | [Verifier nodes](#verifier-nodes) | Stated by the user |
+| A state tree, its hashes and a signature over its root are three layers, each useful without the next | [A tree, hashes and signatures](#a-tree-hashes-and-signatures) | Stated by the user |
+| Verification by a holder of a partial projection stays a possible direction. Its complexity is not worth what it gives | [Partial projection tree verification](#partial-projection-tree-verification) | Stated by the user as the current view |
+| A proof of the space key in a signed deployment | [A proof of the space key](#a-proof-of-the-space-key) | Raised by the user, who said it needs more work |
+| A node that is not a verifier checks nothing in its partial view | [Verifier nodes](#verifier-nodes) | Confirmed by the user |
+| A verifier consumes the raw writes of the core stream. A state tree is not enough to verify from, and the statuses are not needed | [What a verifier consumes](#what-a-verifier-consumes) | Agreed |
+| A write carries the certificate of the session key that signed it | [The author of a write](#the-author-of-a-write) | Chosen by the user |
+| The node projection tree distributes a partial view and nothing more. It has no hashes and is not in the seal. A verifier builds it from core state and caches it as a local concern | [The projection tree as a local concern](node-projection-tree.md#the-projection-tree-as-a-local-concern) | Stated by the user |
+| A worker reads from a distributor and writes to the primary. The primary sends the status watermark at the start of the write connection | [Streams of a worker](#streams-of-a-worker) | Stated by the user as the base case |
+| The log keeps open a verifier that is sent the bodies of some entities as hashes: a mutation is a header and a body, and the chain hashes them apart. Every policy and grant reaches such a verifier whole | [A verifier that holds some bodies as hashes](#a-verifier-that-holds-some-bodies-as-hashes) | The format is agreed. The verifier is a future option, not designed |
+
+A follow-up on 2026-12-03 settled the form of a session.
+
+| Topic | Section | Standing |
+|---|---|---|
+| A sign-in creates a read session, which is outside core. The first write steps up and creates a write session, which is an entity of core and holds the key that signs | [Read sessions and write sessions](#read-sessions-and-write-sessions) | Agreed by the user as the final form. Not built, and not to be built now |
+| The key of a session need not be post-quantum | [Algorithms](#algorithms) | Agreed |
+| A revocation needs no touch | [Revocation](#revocation) | Agreed |
+| The fields of a write session, its certificate, its scope, the rule a verifier applies, and the keys that are post-quantum | [Read sessions and write sessions](#read-sessions-and-write-sessions) | Proposed here. Not confirmed |
+
+A second follow-up on 2026-12-03 recorded what can be claimed about secrets.
+
+| Topic | Section | Standing |
+|---|---|---|
+| Two-key secrets are split knowledge and dual control, not zero-knowledge. Three claims, the first two made with the web UI as it is | [Claims, clients and key custody](#claims-clients-and-key-custody) | Discussed with the user |
+| The web UI is the gap only because of the claim. The web app can be turned off, with key operations in a signed client | [Claims, clients and key custody](#claims-clients-and-key-custody) | Stated by the user |
+| The signed client holds a device-bound key that no browser unlock reaches, so the primary's origin cannot unlock it at no further cost | [Key custody](#key-custody) | Agreed |
+
 The state hash of the write log, the verification of a snapshot, and the
 protocol version that names the rules of the fold are recorded in
 [write-log-state-hash-and-protocol-version.md](write-log-state-hash-and-protocol-version.md).
@@ -171,6 +216,29 @@ wrapped asymmetrically.
 - A user who loses every credential loses the private key. Another member
   re-wraps the space keys to the user's new key.
 
+Proposed by the user on 2026-12-01: the session key signs and never reads, and
+the user key is unlocked by a touch and not at login.
+
+- The session key signs each request, a read included. The session row stays
+  and holds the public half of the session key in place of a token hash.
+  Expiry, revocation and the Sessions page work as they do today. A bearer
+  token no longer exists. Replaced on 2026-12-03: a read is made in a read
+  session, which has a token and no key, and the key of a write session
+  signs writes alone (see
+  [Read sessions and write sessions](#read-sessions-and-write-sessions)).
+- A touch unlocks the user key. The page holds it for a short time, so several
+  reveals need one touch, and then drops it.
+- The page relies on its own honesty to drop the key. The primary cannot check
+  it.
+
+| Action | Needs the unlocked user key |
+|---|---|
+| Write a secret version | No. The writer encrypts to the space public key |
+| Reveal a secret | Yes |
+| Add a member to a space, or change the space key at a removal | Yes. It wraps the space private key |
+| Sign a grant or a node approval | Yes. A node checks these against the user key |
+| Open a write session | Yes. The user key signs its certificate. Agreed on 2026-12-03 |
+
 ### Node key
 
 A node already generates a TLS key before enrolment. Its enrolment identifier
@@ -181,6 +249,93 @@ the operator to compare (`api.md`, Nodes).
 
 Each space key is also wrapped to a recovery key derived from the recovery
 code. Without it, the loss of every user key loses the secrets.
+
+### Root key
+
+Proposed by the user on 2026-12-01. The key as an entity is not built. The
+entity is in `datamodel/core/root_key.dm`, and `SystemConfig` there no longer
+holds the hash of a master password. The `RecoveryCode` keyslot is still in
+the data model, because how a secret is sealed is not settled.
+
+A first step without keys was built on 2026-12-03, agreed by the user that
+day: the recovery code is the root key, the master password and the root
+session are gone, the installer prints the root key, and the dashboard asks
+the first cluster admin to rotate it. The primary checks the key by opening
+the recovery keyslot. The root key is no entity, signs nothing, and there is
+one. See
+[user-invites-approval-and-recovery.md](user-invites-approval-and-recovery.md#the-recovery-code-as-the-root-secret)
+and [auth.md](../engineering/auth.md#root-key).
+
+Until 2026-12-03 an install printed one secret and an admin generated a
+second. The master password was checked by the primary against a hash and
+opened a root session. The recovery code opens a keyslot on the SMK. The
+proposal replaces both with one key, the root key. The master password
+becomes that key, or a recovery phrase that unlocks it.
+
+```text
+RootKey {
+    id
+    created_time
+    signing_public_key
+    wrap_public_key
+    revoked_time
+}
+```
+
+The user's sketch has one `public_key`. The two public keys are an addition
+made here: a key that signs and a key that a space key is wrapped to are
+different kinds of key. Both are derived from the one phrase.
+
+| Rule | Standing |
+|---|---|
+| The first root key is created in the genesis block of a cluster, with the first settings and spaces. The installer prints it | Proposed by the user |
+| A cluster may hold more than one root key | Proposed by the user |
+| A write that adds or revokes a root key is signed by a root key | Proposed by the user |
+| The write that adds a root key carries a wrap of every space key to the new key. The caller makes the wraps before the write | Proposed by the user |
+| A cluster admin replaces the printed key at the first sign-in with one that was never printed | Proposed by the user |
+| A revoked root key stays in state, because older writes are checked against it | Proposed here |
+| One root key that is not revoked always remains | Proposed here |
+| The root key is the genesis key of the [authority chain](#authority-chain), the [recovery key](#recovery-key), and the key that signs a [manual change](primary-replication-and-acceptance-rule.md#manual-change) of the leader | Proposed here. The notes name these as three keys |
+
+The user raised two forms: an entity, and a list under the cluster settings.
+An entity is preferred here, and the user has not chosen.
+
+- The author of a write refers to a root key by its id (see
+  [The author of a write](#the-author-of-a-write)).
+- A revoked key has to stay. An entry of a settings list can be removed.
+- A user with update on the cluster writes the settings today. A root key is
+  written by a root key alone.
+
+What it replaces:
+
+The left column is the code before 2026-12-03. The first three rows and the
+last are gone from the code since then, with no key in their place yet.
+
+| Before 2026-12-03 | With a root key |
+|---|---|
+| The hash of the master password in the cluster settings | A public key. The primary cannot act as the root |
+| A root session: a `UserSession` of kind `Root` that names no user | No session. The page holds the key while it is open and signs each request with it, a read included |
+| A root session creates a user or a link | A write that creates a user or a link, signed by the root key |
+| `POST /v1/auth/open-session` | Probably not carried over. The root key would certify a session for a user whose own key did not. The operator issues a recovery link |
+| The `RecoveryCode` keyslot on the SMK | A wrap of each space key to the root key |
+| A user with update on the cluster saves a new master password | Open. See below |
+
+Limits:
+
+- The installer generates the first key on the primary's host, so the primary
+  has seen the private key until the first replacement. An installer that
+  takes a public key made on the admin's machine avoids this. Not decided.
+- The phrase is generated and never chosen. Every node holds the public key,
+  so a chosen phrase can be guessed offline. The endpoint that saves a master
+  password accepts a supplied one today.
+- Revoking a root key does not protect what it could already open.
+
+Open:
+
+- Who replaces a root key that is lost. If a cluster admin can, the root key
+  is a peer of the admins. If a root key alone can, the loss is permanent.
+- Which stream holds a root key. A worker checks a control entry against it,
+  so a worker has to hold it.
 
 ## Two-key secrets
 
@@ -339,6 +494,251 @@ compromise of a party that was honest while authorised. It does not defend
 against a party that was compromised while authorised, or against a compromised
 primary that colludes with a current member of a space.
 
+### Signing can be revoked and reading cannot
+
+Recorded on 2026-12-01.
+
+| Power | Who exercises it | Can it be revoked |
+|---|---|---|
+| Signing | Another party checks the signature, against the log | Yes |
+| Reading | The holder decrypts alone, with no other party | No. It can only be prevented in advance |
+
+Signing:
+
+- A revoked key still makes valid signatures. A verifier accepts a write only
+  when its key is not revoked at the position of the write in the log.
+- The revocation is an entry of the log. The honesty of the key holder is not
+  needed.
+- The verifier has to have seen the revocation. A primary that withholds it
+  from a node is the freeze of [Freshness](#freshness).
+- The expiry inside the certificate of a session key bounds that with no
+  server.
+- The primary needs no key to stop a session. It refuses the session's
+  requests, which it can always do.
+
+Reading:
+
+- What an identity fetched stays known to it.
+- Each mechanism moves the reliance to one party. None removes it.
+
+| Mechanism | What it protects | It relies on |
+|---|---|---|
+| A second party that is needed for each read | Versions the identity did not fetch | The primary refusing |
+| A new epoch of the space key | Versions written after the removal | Nothing |
+| A holder that deletes its key | Old wraps in the log, against a later compromise of the holder | The holder |
+| A key held in hardware | The key of the holder | The device |
+
+With two keys, a read after a removal needs both the removed identity and the
+primary to act against the rules.
+
+### Hard deletion after a removal
+
+The goal was stated by the user on 2026-12-01. No mechanism is chosen.
+
+The goal: an attacker takes the primary after an identity was removed, holds
+its disk and its keys, and has the help of the removed identity. The attacker
+opens nothing that the identity had not already fetched, because the material
+it needs was deleted.
+
+The discussion called the space key the shared key, because the unit of the
+key may not stay the space. This section keeps the name space key.
+
+The design above does not meet the goal. The removed identity kept the space
+key of every epoch it held, every DEK is wrapped to one of those, and the
+primary's key is on the disk.
+
+What does not meet it:
+
+| Idea | Why not |
+|---|---|
+| Deleting or zeroing the wrap of the removed identity | The identity kept the space key itself |
+| A new epoch alone | The older versions stay wrapped to the old space key |
+| A stream of their own for the keyslots | A stream is pruned from its front only |
+| Zeroing bytes in the log | Every copy has to be rewritten: the standby, the backups and the bucket. The hash of a block has to be over a form that leaves the bytes out |
+
+The principle that follows: a key is deleted, and the log is not touched. The
+key that is deleted is held outside the log.
+
+#### Candidate 1: an outer key for each epoch
+
+1. The primary's outer key is one for each epoch of a space key, in place of
+   one SMK for the cluster.
+2. It is held in a local key store on the leader and the standby, outside the
+   log. A copy wrapped to the root key is in the log for recovery.
+3. At a removal the remover's client makes the new space key and wraps each
+   DEK of the space to it. The primary seals each under a new outer key.
+4. The primary and the standby delete the old outer key.
+
+The old DEK wraps in the log then open for nobody but the root key, and the
+new ones need a space key the removed identity never held.
+
+#### Candidate 2: the primary adds a layer
+
+The primary makes the pass alone. It removes the old outer layer of each DEK
+wrap, encrypts the result to the new space public key, and seals it under the
+new outer key. A reader removes the layer of the new space key and then the
+layer of the old one.
+
+| | Candidate 1 | Candidate 2 |
+|---|---|---|
+| Who makes the pass | A member's client that holds the old space key | The primary |
+| Layers on a DEK | One | One more for each removal since the version was written |
+| What a remaining member needs | The new space key | The new space key and the older ones |
+
+#### The cost of candidates 1 and 2
+
+Both write one wrap for each secret version of the space at each removal. The
+user's objection on 2026-12-01: at the target of 100,000 nodes a cluster has
+thousands of developers, and a space may hold 100,000 secrets. A pass of that
+size at each removal is not acceptable.
+
+A further layer of keys does not reduce the count. A removed identity kept
+every key it could reach. Each ciphertext that stays on the primary's disk and
+opens with a key the identity held has to be replaced, and those are the DEK
+wraps, whatever key sits above them.
+
+#### Candidate 3: a split key with share refresh
+
+To explore. Not checked by a cryptographer, and not compared with a system
+that uses it for this purpose.
+
+The two layers become two shares of one key. The construction is threshold
+ElGamal decryption with two parties, with the proactive refresh of the shares.
+
+| Part | Statement |
+|---|---|
+| The key | A space has one key pair. The private key is `s = a + b`, and nobody holds `s` |
+| The shares | The members hold `a`, wrapped to each of them as the space private key is today. The primary holds `b` |
+| A write | The writer encrypts the DEK to the public key and cannot read. Unchanged |
+| A read | The primary applies `b` to the requested DEK wrap after its check and returns a partial result. The member completes it with `a`. The shares are never combined |
+| A removal | A random `r` is chosen. The members' share becomes `a + r` and the primary's becomes `b - r`. The primary deletes the old `b` |
+
+The sum does not change at a removal, so the public key and every DEK wrap
+stay as they are.
+
+| After a removal | Result |
+|---|---|
+| The old `a` of the removed identity with the new share of the primary | They sum to `s - r` and open nothing |
+| A remaining member | It receives `r` wrapped to its key and adds it to its share |
+| The cost | One wrap for each remaining member, for any number of secrets |
+
+What carries over from candidate 1:
+
+- The primary's share is what is deleted. It is held outside the log, with a
+  copy wrapped to the root key in the log.
+- A version the removed identity already fetched stays known to it.
+
+What differs from the layered design:
+
+- The remover does not need to hold `a`. It delivers `r`.
+- The primary still gates each read of each secret version.
+- Shamir's scheme was set aside in [Layer order](#layer-order) because the
+  party that combines the shares sees the secret. Here nothing is combined.
+- The layered design has a symmetric outer layer. A split key has none (see
+  the last row below).
+
+What needs care:
+
+| Point | Statement |
+|---|---|
+| It is not a library call | HPKE has no split decryption. The arithmetic is short, and it would be written here |
+| Creating the key | The primary proves that it knows its share. Without the proof it can choose its public half so that it knows the whole key |
+| A wrap carries a proof | The writer proves that it knows the secret of the wrap, bound to the secret version. Without it a member writes a wrap copied from another secret, asks the primary for the partial result, and opens that secret. This is the chosen-ciphertext attack that Shoup and Gennaro close |
+| What the primary applies its share to | A wrap stored in the log. Never a value the client supplies |
+| A node that is offline | It holds an old share until it applies the refreshes that wait for it. A share has a generation number |
+| The value `r` | It is not kept in the clear on the primary or in the log |
+| A quantum attacker | The key rests on the discrete logarithm, as the HPKE wraps and the signatures of this note do. A copy of the log with the public key then opens every wrap. A symmetric layer at rest over the wraps, under a key of the primary, restores what the SMK layer gives against a copy of the log |
+
+Background:
+
+- Threshold decryption is from Desmedt and Frankel (CRYPTO 1989), over
+  ElGamal.
+- The refresh of shares is proactive secret sharing: Ostrovsky and Yung
+  (1991) for the model, Herzberg, Jarecki, Krawczyk and Yung (CRYPTO 1995)
+  for the scheme.
+- Security against chosen ciphertexts is from Shoup and Gennaro (EuroCrypt
+  1998), with a proof in the random oracle model.
+- [Mediated cryptography](#mediated-cryptography) is the same idea for RSA: a
+  key split between a user and an online mediator.
+
+The cost of candidate 3 grows with the members of a space. A removal delivers
+`r` to each remaining member, and a space may hold 100,000 nodes. The design
+above has the same cost: a new epoch is wrapped to each remaining member.
+
+#### Candidate 4: a share for each member
+
+Raised on 2026-12-01 after candidate 3. To explore, with the same standing.
+
+Each member `i` holds a share `a_i` of its own, and the primary holds a share
+`b_i` for each member, with `a_i + b_i = s` for every member. This is the
+layout of mediated cryptography.
+
+| Part | Statement |
+|---|---|
+| A read | As in candidate 3, with the member's own pair of shares |
+| A removal | The primary deletes `b_i`. Nothing is sent to another member, and no share changes |
+| An addition | An existing member `i`, the new member `j` and the primary make the pair for `j`. `i` picks `w` and sends `a_i - w` to `j` and `w` to the primary. `j` picks `u`, sends it to the primary and keeps `a_j = a_i - w - u`. The primary keeps `b_j = b_i + w + u` and deletes `w` and `u` |
+| What each party learns at an addition | `i` does not learn `a_j`. `j` does not learn `a_i`. The primary learns neither |
+| The removed member's share with the share of another member on the primary's disk | They differ from `s` by `a_i - a_j`, which was `b_j - b_i`, and `b_i` is deleted |
+
+| | Candidate 3 | Candidate 4 |
+|---|---|---|
+| Cost of a removal | One wrap for each remaining member | One deletion |
+| A member that is offline at a removal | Holds an old share until it applies the refresh | Not affected |
+| What the primary holds outside the log | One share for each space | One share for each member of each space |
+| A wrap of the members' share in the log | One for each member | None. A member's share is never in the log whole |
+
+#### A new key beside a refresh
+
+Recorded on 2026-12-01 for candidates 3 and 4. Not decided.
+
+A refresh or a deletion changes the shares and keeps `s`. A matched pair, the
+share of a member and the share the primary held with it at one time, still
+sums to `s`. It opens every wrap made to that key, a wrap written after the
+pair was taken included. Proactive secret sharing states this limit: it holds
+while both shares of one period are not taken.
+
+A new key is an epoch, as in the layered design: a new `s` and a new public
+key, to which new versions are wrapped. The two mechanisms are used together.
+
+| Attacker holds | Shares changed, same key | A new key since the pair was taken |
+|---|---|---|
+| An old member share and the primary's disk of today | Nothing | Nothing |
+| A matched old pair and the log of today | Every version in the log | The versions wrapped to the old key that are still in the log |
+| A matched old pair and what a version held | The remedy is a change of the credential itself | The same |
+
+| When a new key is made | Reason |
+|---|---|
+| A compromise of the primary is suspected | A share of the primary may be matched with a member's later |
+| On a schedule | It bounds what an unnoticed matched pair opens |
+| A change of algorithm, such as a post-quantum one | The only case that needs a new wrap of each DEK. It can be made as each secret is next written |
+
+- A new key needs no pass over the secrets. The old key keeps its shares, and
+  they are refreshed and deleted as before.
+- In candidate 3 a new key is one wrap for each member.
+- In candidate 4 the primary can add one value to each of its shares, and no
+  member takes part. An attacker that holds the primary's shares from before
+  and after the change computes that value. A new key that holds against that
+  needs a value from the members, which is a delivery to each member.
+
+#### Other techniques listed
+
+Listed on 2026-12-01 and not assessed. None is chosen.
+
+| Technique | What it would answer | Note |
+|---|---|---|
+| Proxy re-encryption (Blaze, Bleumer and Strauss, 1998; the Umbral library) | Removal with no pass over the secrets. The primary holds a re-encryption key for each member, and a member never holds the space key | The arithmetic is close to candidate 4. Libraries exist. A holder of the space key is still needed to add a member |
+| An oblivious key service with updatable encryption (Jarecki, Krawczyk and Resch, CCS 2019) | The primary's half as a key service that does not see what it unlocks, with a rotation of its key | The closest published design for a storage system. The paper was not read |
+| A key tree (TreeKEM in MLS, RFC 9420) | The cost of a removal in the members of a group, when one key stays wrapped to every member | Made for messages. Reported costs lie between `log n` and `n`. Not needed with candidate 4 |
+| OPAQUE (RFC 9807, July 2025) | How a password user derives a key without sending the password, an open question of this note | The client derives a key from the password that the server never sees |
+| FROST threshold signatures (RFC 9591) | A root key held by several admins, any `k` of `n` of whom sign. The verifier sees an ordinary signature | Also a candidate for an elector that is a group |
+| A hybrid post-quantum KEM for wraps (X-Wing: X25519 with ML-KEM-768) | A copy of the log taken today and opened later with a quantum computer | An IETF draft. It does not combine with a split key: threshold ML-KEM decapsulation takes hundreds of rounds in a 2026 preprint |
+| A witness that co-signs the head of the log | The freeze and the fork of [Freshness](#freshness) | The technique of transparency logs. From memory |
+
+Not listed: attribute-based encryption, whose known weak point is revocation,
+and general multi-party computation or fully-homomorphic encryption, for their
+cost.
+
 ### Boundaries finer than a space
 
 Inside a space the boundary is policy. Making it cryptographic means sealing
@@ -464,7 +864,9 @@ independently of the proof.
 ### What is signed
 
 - The client signs the request, not the result. The primary assigns ids, the
-  sequence, and the clock, so the client cannot sign the `CoreWriteUpdate`.
+  block number, and the clock, so the client cannot sign the event that the
+  primary logs. The logged unit was a `CoreWriteUpdate` when this was
+  written, and is a `WriteEvent` of a block since 2026-12-02.
 - For the entity types that nodes act on, the client signs the entity. The
   signed input is the version it makes, the client's time and the canonical
   encoding of the entity. Agreed on 2026-11-30 (see
@@ -476,9 +878,317 @@ independently of the proof.
 - The position of 2026-11-23 was that protobuf encoding is not canonical, so
   the stored bytes are the signed bytes and are never re-encoded. It is
   replaced. A checker builds the signed input from the entity it holds.
-- `seq`, `time` and `actor` sit apart on `write_events`, so what the server
-  fills stays outside the signature.
+- The block number, the write number, the time and the author of an event
+  sit in its header and on its block, apart from the body of each mutation,
+  so what the server fills stays outside the signature. Until 2026-12-02
+  they were `seq`, `time` and `actor` on `write_events`.
 - Where a signature on a request that is not an entity write goes is open.
+
+### The author of a write
+
+Proposed on 2026-12-01. Written in the data model files on the same day:
+`AuthorKind` and the fields of an event in `block_log_proposed/block.dm`, and
+`Authorship` in `state_trees/write_metadata.dm`.
+
+When this was proposed the author of a write was one signed integer: 0 was
+the primary, a positive number a user, and a negative number the agent of a
+user. A write signed by a [root key](#root-key) had no place in it.
+
+Built on 2026-12-02 without signatures and without a root key entity. The
+header of an event holds `author_kind`, `author` and `session`, and the
+signed integer is gone from the code, the tables and the wire. Every write
+names its author, which the user agreed that day. A write made with the
+root secret (the master password until 2026-12-03, the root key since) is
+authored by the root key, with id 0 and no session. Since 2026-12-03 an
+invite and a recovery are author kinds too. The
+author rule of each write site was chosen while building (see
+[Authors](block-log-tables.md#authors)).
+
+```text
+authorship {
+    author_kind: User | Node | RootKey
+    author: u64      // the id of the user, the node or the root key
+    session: ?(UserSession.id | AgentSession.id)
+}
+```
+
+| Part | Statement | Standing |
+|---|---|---|
+| `RootKey` | The author is a root key, and `author` is its id. The name is `RootKey` and not `MasterKey` | Agreed |
+| `Node` | One kind for a node and for the primary. The primary is a node that the control entries give the right to write. A write of the scheduler names the node that led | Direction from the user |
+| `session` | The session whose key signed the write. Activity can be traced for each session, and the field names the key a verifier needs. It is absent for a node and for a root key | Raised by the user. Supported here |
+
+Open:
+
+- An agent. A negative author marked the agent of a user. It becomes a
+  kind of its own, or a fact of the session the write names. The data model
+  files take the second: `session` is a user session or an agent session, and
+  an agent is a user whose session is an agent session. The code follows the
+  data model files since 2026-12-02. The choice between the two is not
+  confirmed.
+- A write made outside a session, such as a sign-in. The data model files
+  let `session` be absent for a user and forbid it for a node and a root key.
+  Built on 2026-12-02: a sign-in is authored by the user with no session,
+  which was chosen while building.
+- A check of a core write needs the public key of the session. Decided by
+  the user later on 2026-12-02: sessions are part of core. A holder of core,
+  a distributor included, holds the sessions themselves, so a write carries
+  the author's signature and no certificate. The session entities do not
+  hold a public key yet. See
+  [Sessions are part of core](block-log-tables.md#sessions-are-part-of-core).
+- Set aside the same day: sessions as a stream of their own with the fold
+  of core reading core alone, where a write carried the certificate the
+  user key gave the session key (`SessionCertificate`, removed from
+  `datamodel/block_log_proposed/block.dm`). It kept a signature checkable
+  after its session was pruned, at about 100 bytes for a write with Ed25519
+  and 3.7 KB or more with a post-quantum scheme. The other candidate was a
+  verifier that also consumes the sessions stream.
+- Agreed on 2026-12-03: the session an event names is a write session. It is
+  the one session in core, and it holds the public key. A read session is
+  outside core and signs nothing. See
+  [Read sessions and write sessions](#read-sessions-and-write-sessions).
+
+### Read sessions and write sessions
+
+Agreed by the user on 2026-12-03 as the final form. It is not built, and the
+user said it is not to be built now. The code and the data model files hold
+the sessions of 2026-12-02: every session is an entity of core, with a token
+hash and no key.
+
+A session as built is two things. One is a sign-in: a token that the primary
+checks on each request. The other is the authority to write, which a
+verifier checks. The agreed form gives each an entity of its own.
+
+| | Read session | Write session |
+|---|---|---|
+| Created by | A sign-in | A step-up, at the first write |
+| Where | Outside core. No verifier is sent it | An entity of core |
+| Holds | The token hash, the address, the user agent, the expiry | A public key, its validity window, and the certificate the user key signed |
+| Checked by | The primary alone | The primary and every verifier |
+| Needs the user key | No more than a sign-in does | Yes, once, at the step-up |
+
+- A sign-in creates a read session and no write session. It writes nothing
+  to core.
+- The first write steps up. The page makes a key, the user key signs a
+  certificate for it, and the create of the write session is written to
+  core. The key signs the writes after that.
+- The certificate is used at the moment it is signed. No certificate waits
+  in a page for a first write.
+- A write session is authorised by the user key and not by a read session.
+  No law of core names a read session.
+- A page that only reads holds no key that can sign. A stolen token of a
+  read session cannot write, with an honest primary or without one.
+- The three levels match what a user holds: a token reads, the key of a
+  write session signs, and the user key, unlocked by a touch, decrypts (see
+  [User key](#user-key)).
+
+Raised by the user and not decided: the write level lasts a shorter time
+than the sign-in, and the page drops back to reading after it.
+
+#### The write session
+
+Proposed here. The names and the fields are not confirmed.
+
+```text
+write session {
+    id
+    user
+    kind: Browser | Agent
+    algorithm               // of the key. Ed25519 at first
+    public_key              // of no other write session, a revoked one included
+    not_before, not_after
+    scope: ?                // a part of the user's grants. Absent means all of them
+    opened_by: ?write session   // for an agent: the write session that approved it
+    revoked_at: ?
+    certificate             // hashed apart, as a signature is
+}
+```
+
+- The certificate is the signature of the user key over the cluster, the
+  user, the kind, the algorithm, the public key, the window and the scope.
+  It names no read session.
+- The rule of a verifier for a create: the certificate verifies under a key
+  the user holds in core, the user is active, and the window is no longer
+  than the cluster allows.
+- The rule of a verifier for a write of a user: the event names a write
+  session of that user, the event's time is inside its window, the session
+  is not revoked, and the signature verifies under its key. A write the
+  scope leaves out is refused.
+- A write session leaves the state at `not_after` by rule, with no write.
+- A scope belongs on a write session, where a verifier can enforce it. Read
+  and write are not scopes of one session: a session that only reads has
+  nothing a verifier needs, and raising a scope would need the same step-up.
+- An agent session exists to write, so it is a write session from its
+  start. The write that approves it is made in the write session of the
+  approving user and holds the agent's public key.
+- "A sign-in also opens the write level" is the same format with the
+  step-up made at the sign-in. It can be a setting.
+
+#### Revocation
+
+Agreed by the user on 2026-12-03: a revocation needs no touch. It removes
+authority. A primary that forged one would gain nothing it cannot do by
+refusing writes.
+
+Proposed here:
+
+- A revocation sets `revoked_at` on the write session. It is an ordinary
+  write, made in that session, in another write session of the user, or by
+  a user with the permission.
+- A revoked write session stays in the state until `not_after`. A delete
+  would let the same certificate create it again.
+- A sign-out revokes the read session, and the primary revokes a write
+  session that was opened from the same page. These are one operation that
+  leaves an event in core and a change outside it.
+- When a user is removed or disabled, every write session of the user is
+  invalid from that block, by rule.
+
+#### Algorithms
+
+Agreed by the user on 2026-12-03: the key of a session need not be
+post-quantum.
+
+- A signature has to be unforgeable when it is checked. After that the hash
+  chain carries it.
+- A key broken after its window helps only a primary that rewrites history
+  for a verifier that never held the chain. That verifier already needs a
+  head it trusts, because a primary can show it a shorter chain.
+- The certificate states the window, so a forged write is confined to it.
+- The argument holds for a window of days as well as hours.
+
+Proposed here:
+
+- Every key states its algorithm. A write session uses Ed25519 at first: a
+  public key of 32 bytes and a signature of 64.
+- A key that lives long is post-quantum or hybrid from the start: the user
+  key, the root key, and the keys of the leader and the elector. Changing
+  such a key later is a migration, where a session key changes with the next
+  session.
+- A passkey signs with P-256. A post-quantum user key is a key in software,
+  unwrapped by the passkey PRF.
+- Encryption is where post-quantum matters now. The wraps of a space key are
+  in a log that the operator of a managed service holds.
+
+A signature cannot be replaced by a channel. A session inside a channel
+between the page and the primary authenticates the user to the primary. The
+primary holds the keys of the channel, so it could state any write as the
+user's, and a verifier is a third party. Raised by the user and answered on
+2026-12-03.
+
+#### What it costs and saves
+
+Core is written at a step-up and not at a sign-in.
+
+| Assumption | Sign-ins a year | With an Ed25519 certificate | With an ML-DSA-44 certificate |
+|---|---|---|---|
+| 50,000 users, 2 sign-ins a day each | 37 million, about 1 a second | About 10 GB | About 90 GB |
+
+The sizes are estimates, before any signature is dropped. With the agreed
+form the rows are the step-ups, which are fewer.
+
+The share of sessions that write decides how many fewer. It was measured on
+a copy of the flippingcopilot primary on 2026-12-03, a cluster of two users
+who operate it.
+
+| Sessions | Count | Wrote at least once |
+|---|---|---|
+| User sessions of the last 58 days | 29 | 20 |
+| Agent sessions that were approved | 46 | 37 to 40 |
+
+- The log of that cluster names the user of a write and not the session. A
+  session was counted as writing when a write of its user fell inside its
+  lifetime. The range for the agents is the two ways to count a write that
+  falls inside two sessions.
+- 24 of the 202 user writes of the period fell inside no session.
+- The user said the cluster is not representative. An estimate given here,
+  from how such platforms are used and not from data: 10% to 30% of the
+  sessions of a person in a browser write, and 90% or more of the sessions
+  of automation.
+- A shorter session lowers the share that write and raises the count of
+  sessions.
+
+The costs:
+
+- A prompt before the first write, and again when the write level has
+  lapsed. It is a touch with a passkey, and the password typed again
+  without one.
+- Read sessions need a store outside the log.
+
+#### Options set aside
+
+| Option | Why |
+|---|---|
+| Every session in core, a sign-in included. It is what is built | Every sign-in is a core write that every verifier consumes. It stays until signatures are built |
+| Sessions as a stream of their own, with a certificate on each write | The form set aside on 2026-12-02. With a post-quantum user key the certificate is 2.4 KB or more on every event. A revocation does not reach a verifier that is not sent the sessions, which the expiry bounds |
+| A signing key written to core at the first write of a session, with the certificate made at the sign-in and held by the page | Raised by the user. A certificate that was made and not yet used needs a tombstone in core when its session is revoked. The user judged the two entities and their rules more complex than the sessions in core |
+| One session in core in two parts, `details` and `signing`, hashed apart so a verifier holds the first as a hash | Raised by the user. It hides the token hash, the address and the user agent from a verifier and removes no write. It needs parts of a body hashed apart, which nothing else needs yet |
+| Read and write as scopes of one session | Raised by the user. See [The write session](#the-write-session) |
+| A signing key for each device, valid for about a month | Raised here and not taken up. About 1.2 million creates a year for 50,000 users. The key rests in the browser for weeks |
+| No signature, with a quantum-secure channel to the primary | See [Algorithms](#algorithms) |
+
+#### Other systems
+
+Asked by the user on 2026-12-03. From memory, not researched.
+
+| System | The tiers |
+|---|---|
+| GitHub sudo mode | A signed-in session confirms its credential again before a sensitive action, and the confirmation lasts a few hours |
+| `sudo` | A shell acts unprivileged, and a password opens a privileged window of minutes |
+| AWS | A sign-in or a long-lived key, and temporary credentials with their own expiry for a role that requires a second factor |
+| Azure Privileged Identity Management | A user holds a role as eligible and activates it for a bounded time |
+| OAuth step-up (RFC 9470) | A resource answers that a request needs a stronger or a fresher authentication |
+| Bank payments under PSD2 | A sign-in reads the account for months, and each payment needs strong authentication bound to its amount and payee |
+| A watch-only wallet | Reading needs no key. Signing needs the wallet unlocked |
+
+- Most of them mark the same session as raised for a time. AWS and a wallet
+  are the nearest to the agreed form: the raised level is a credential of
+  its own, with its own expiry.
+- None of them writes the raised level to a log that a third party checks.
+  That part is particular to this design.
+
+#### From what is built
+
+- Nothing is changed now. A write session has no content until signatures
+  are built.
+- When they are, the session types of today stop being written to core, and
+  the sessions that exist end at their expiry. Proposed here.
+
+Open:
+
+- The lifetime of a write session, and whether it is shorter than the
+  sign-in. The user sessions of the measured cluster last 46 hours on
+  average and the agent sessions 6.
+- Where read sessions are stored, and whether the standby holds them. If it
+  does not, a user signs in again after a failover.
+- How a page is sent the read sessions of its user. They are leaves of the
+  core tree today.
+- Whether the create of a write session is an event of its own or the first
+  mutation of the first write. In both the event is signed by the key it
+  creates.
+- A user with a password and no passkey types the password at the step-up.
+  Whether the page may hold the user key from the sign-in to the first
+  write in its place is open.
+- What a sign-in still writes to core. Today it writes the session, and the
+  first sign-in of a pending user writes `User.activated_at`.
+- A link session, for an enrolment or a recovery, was redeemed by a user who
+  held no user key yet. Agreed on 2026-12-03: a session is no longer a link.
+  An invite and a recovery are entities of their own, and following one
+  creates or locks a user that an admin then approves (see
+  [user-invites-approval-and-recovery.md](user-invites-approval-and-recovery.md)).
+- One signature for an event, over the hash of the event, was raised here
+  on 2026-12-03 as smaller than a signature for each mutation. It does not
+  fit what the author signs as recorded in [What is signed](#what-is-signed):
+  the primary assigns the ids, the block and the clock, so a client cannot
+  sign the hash of the event the primary logs. It is not reconciled.
+- When a signature may be dropped. The view given here on 2026-12-03, not
+  confirmed: with the log and not by whether the entity is live. A
+  signature is evidence of a transition. The current state cannot show that
+  a write was authorised, since that depends on the grants and the keys of
+  the time, so the signature of a live entity is of use only with the chain
+  that leads to it. A new verifier takes a checkpoint from one that
+  checked. The user raised dropping the signatures of state that is no
+  longer live, such as a deployment version that no longer runs. See
+  [Signatures apart from what they sign](event-log-storage.md#signatures-apart-from-what-they-sign).
 
 ### Patch requests and result signatures
 
@@ -509,6 +1219,10 @@ not the change. The request can still carry a patch.
 | The primary only | A tamper-evident log and sessions that a stolen bearer token cannot write with |
 | Nodes as well | A compromised primary cannot make a node run an unsigned deployment or decrypt for an unsigned one |
 
+Since 2026-12-02 the base case for "nodes as well" is a verifier node that
+holds the full state, and not a check by every node of the part it receives.
+See [Node verification](#node-verification).
+
 This choice decides whether the design is an audit feature or a change of
 trust model. It also decides what the log must carry.
 
@@ -520,10 +1234,11 @@ code, and old entries would have to replay identically under new code.
 
 - **Size.** A signature and a session reference add about 100 bytes per user
   write. User writes occur at human rate.
-- **One commit mixes authors.** The scheduler's `UpdateTrigger` appends its own
-  mutations to the user's update, and the update carries one `actor`.
-  Signatures are per mutation, and the trigger's mutations are attributed to
-  the primary.
+- **One block mixes authors.** When this was written the scheduler appended
+  its own mutations to the user's update, and the update carried one
+  `actor`. Since 2026-12-02 the scheduler's mutations are an event of their
+  own in the same block, authored by the primary's node. Signatures are per
+  mutation, and the scheduler's mutations are attributed to the primary.
 - **The log can never be rewritten.** The v0.0.616 conversion rewrote every
   payload once. A rewrite invalidates every signature. The payload evolution
   rule in `api.md` becomes a hard guarantee. A change to how events are
@@ -581,20 +1296,266 @@ of the old leader after its fork point. See
 ## Node verification
 
 A compromised primary could tell a node to run a malicious deployment version.
-A user cannot sign every projection, and a node cannot verify a projection
-without the log it was derived from. The node therefore verifies the contents
-of the projection, not the projection.
+This section records how a node comes to trust what it is told.
 
-### Content classes
+Two ways were discussed.
 
-| Content | Location | Decided by | Node check |
-|---|---|---|---|
-| What to run | The deployment version pinned on each `instances` row of `NodeProjection` | A user | The user's signature on that version |
-| Who may decide | Not in the projection | Users, chained from a genesis key | The authority chain, held in full |
-| Where and how it is wired | Placement, `net_map`, `acme` | The primary | Not verifiable as a whole; each field is checked or bounded (see [Network map](#network-map)) |
+| Way | Who verifies | Standing |
+|---|---|---|
+| With the full state | A verifier node receives every write, checks each one, and builds the state itself. A worker behind a verifier receives a partial view and trusts the verifier | The base case, stated by the user on 2026-12-02. Not built |
+| With a partial projection | Each node checks the part it receives: a hash path to a root the leader signed, or the signature of the author of each entity | A possible direction. The view on 2026-12-02 is that its complexity is not worth what it gives. See [Partial projection tree verification](#partial-projection-tree-verification) |
 
-A user signs a deployment version once, when they make it. The primary can
-place that version in any projection but cannot make a new one.
+- Until a verifier is built, a node trusts the primary it is connected to, as
+  it does today.
+- The signature of an author is needed in both ways.
+  [What is signed](#what-is-signed), [Hash pinning](#hash-pinning) and
+  [Secret versions](#secret-versions) do not depend on the choice.
+- The user asked on 2026-12-02 that this area stay clean and simple.
+
+### A tree, hashes and signatures
+
+Stated by the user on 2026-12-02. A state tree, the hashes over it and a
+signature over its root are three layers. Each is useful without the next.
+
+| Layer | What it gives | What it costs |
+|---|---|---|
+| A state tree with no hashes | A structure that records which change matters to which consumer. A consumer receives its pruned projection, and learns nothing of the rest of the tree or of the changes to it. The tree is the state a pruned log starts from, a formal structure of the data and its changes, and a form of index. It has value with a server that is trusted in full | The fold that maintains it |
+| Hashes over the tree | A holder of a part can check the integrity of its part | The holder is sent the hashes beside its paths. It learns the shape of the tree near its paths and that a part it cannot read changed. A leaf with few possible values can be confirmed by a guess |
+| A signature over the root | A holder can check who states the root | A signature for each block |
+
+- Hashes can exist with no signature.
+- Two signatures are distinct. The signature of the leader over a root needs
+  the hashes. The signature of an author over an entity needs no tree.
+- Hashes and the signature can exist for a holder of the full tree alone. Such
+  a holder computes the hashes itself, keeps them as a cache, and is sent
+  none. A holder of a part receives the changes to its part and nothing else.
+  This is the base case.
+- Hashes have uses that concern no attacker: a comparison between a leader
+  and a standby, a resynchronisation that compares subtrees, and the
+  detection of a write that changed nothing. Each works with hashes that stay
+  inside a holder of the full state.
+
+Which goal needs which commitment is in
+[When a state hash is needed](write-log-state-hash-and-protocol-version.md#when-a-state-hash-is-needed).
+
+### Verifier nodes
+
+Stated by the user on 2026-12-02 as the base case. Nothing is built. Verifier
+and distributor nodes are not planned for the medium term. The design keeps
+the route to them open.
+
+A verifier is a node that receives every write of its cluster and builds the
+state itself. Verification is performed by holding the full information.
+
+| Statement | Standing |
+|---|---|
+| A verifier consumes the raw writes and builds the state tree itself | Stated by the user, and agreed on 2026-12-02 after [What a verifier consumes](#what-a-verifier-consumes) |
+| A verifier consumes the core stream alone | Agreed 2026-12-02 |
+| A distributor node holds the full tree and is a verifier. Workers that receive updates through distributors alone are verified for by them | Stated by the user |
+| In the base case a distributor is a machine of the tenant | Stated by the user |
+| A node runs as a verifier by a setting. A node that runs as a verifier receives everything. A node that does not receives its partial view | Stated by the user, as a possible option |
+| In a small cluster every node can run as a verifier | Stated by the user |
+| In a managed service the setting can be off by default for a small cluster on a free or introductory plan. The option stays, so that the claim can be justified | Stated by the user |
+| A node that is not a verifier checks nothing in its partial view | Confirmed by the user 2026-12-02 |
+
+What a verifier checks, proposed here:
+
+- The signature of the leader on each block, and the control entry that names
+  that leader (see
+  [Proof](primary-replication-and-acceptance-rule.md#proof)).
+- The signature of the author of each write, against the users and keys it
+  built from the log. It pins the genesis block at enrolment (see
+  [Authority chain](#authority-chain)).
+- That each write passes the rules: the laws of the data model, the grant
+  behind the write, and every policy with its denies. It holds the full rule
+  set, so a deny that is withheld is a withheld tail of the log.
+- The root of the tree it built, against the root the leader signed.
+
+A verifier is sent no hashes. It sends its workers their changes with no
+hashes.
+
+A verifier is a standby that never takes over, with two additions: it checks
+signatures, and it distributes. It runs the same apply step (see
+[State store](event-log-storage.md#state-store)).
+
+#### What a verifier consumes
+
+Agreed on 2026-12-02.
+
+The full node projection is not enough to verify from, because it does not
+preserve the information. The core state tree is not enough either. A tree
+shows what the state is and not how it came about.
+
+| Missing from a state tree | Why it matters |
+|---|---|
+| Deletes | A removed leaf is gone. Nothing shows who signed the delete, so a primary can drop a deny policy or a user and the tree looks valid |
+| Order | Whether the signer held the right when the write was accepted. The times in a leaf are claimed and not witnessed, so a removed user who colludes with the primary can backdate |
+| Writes that were replaced | Two writes to one entity between two frames show as one |
+| Transition rules | A law on an update or a delete needs the state before and after |
+
+- A verifier that followed the tree delta by delta with no gap would see
+  most of it. Closing what is left (signed tombstones, the order) would
+  rebuild the log inside the tree. The write event is what the author signed.
+- The state tree is what a verifier builds. The state root the leader signs
+  is what it compares its own with, to confirm that its fold agrees.
+
+A verifier consumes the core stream alone. The rules of
+[Streams and writes](event-log-storage.md#streams-and-writes) make this
+possible: core's fold and laws read only core, each stream has its own hash
+chain, and the seal has a head for each stream. A verifier checks the
+signature of the leader with the heads of the other streams given as hashes.
+It is not sent a block that writes no core, and while core is quiet the
+leader sends it a seal with no events at an interval (see
+[Streams](event-log-storage.md#streams)). What it is sent is
+`CoreStreamFrame` in `datamodel/wire/core_stream.dm`.
+
+| A verifier on core alone | Finding |
+|---|---|
+| The statuses | Not consumed. In a cluster of 100,000 nodes this is most of the writes |
+| A write of the scheduler | Checked against the rules of core, such as a placement against the node access policies. Whether it followed from the statuses is not checked. The choice among eligible nodes is the word of the primary already |
+| A status shown to a user | Not checked. It affects what is displayed and not what a node runs |
+| The session behind a signature | The write carries the certificate of its session key (see [The author of a write](#the-author-of-a-write)) |
+| The node projection | Built from core state (see [The projection tree as a local concern](node-projection-tree.md#the-projection-tree-as-a-local-concern)) |
+
+#### A verifier that holds some bodies as hashes
+
+Raised by the user on 2026-12-02: a verifying worker is sent the hash of an
+entity in place of the entity, for a write that does not concern it. Agreed
+the same day: the format of the log keeps this open, and the verifier itself
+is a future option that is not designed.
+
+What is agreed now is the format. A mutation is a header and a body, and the
+chain of a stream hashes them apart (see
+[Headers and bodies](event-log-storage.md#headers-and-bodies)). A node that
+is sent a header and the hash of a body checks the chain as a node that holds
+every body does. Since later on 2026-12-02 the author's signature is a part
+of its own beside the body. A node that is sent the hash of a body is sent
+the hash of its signature, and the hash of a body is no longer salted by a
+signature.
+
+The condition that keeps the withheld write from returning: the node decides
+which bodies it must hold, and the primary does not.
+
+- The node applies a rule to the header of each write. A write whose body
+  the rule requires and that arrives as a hash is refused.
+- The rule reads the header alone, so it cannot depend on content the node
+  does not see.
+- Confirmed by the user: every policy and every grant reaches the node
+  whole. Whether a policy concerns a node is inside its selector, such as
+  all nodes excluding some or all spaces excluding some, and the node reads
+  the value to know.
+- Proposed here: the records those depend on come whole as well, which are
+  users, keys, root keys and nodes.
+- What can arrive as a hash is the content of other spaces: deployments,
+  instances, plain values, secrets and assets.
+
+What such a node gives up, against a verifier that holds every body:
+
+| Point | Finding |
+|---|---|
+| What it checks | Its own spaces and the rules of the cluster. Of another write it knows that it exists, its type, its entity and its time |
+| A law that reads a hidden entity | Not checked. A deployment of another space that claims a hostname of a space of the node is one case |
+| What it learns | Every user, grant and policy of the cluster, and the type and time of every write. Not the content of other spaces |
+| Volume | A record for every core write. At 100,000 nodes this is the broadcast that the projection tree avoids, so distributors verify there and workers do not |
+
+- The use is a cluster of small or medium size where every node verifies and
+  a node is not to read the configuration of another space. It answers the
+  second reservation under [The claim](#the-claim).
+- This is a form of the partial direction with a different base:
+  completeness comes from the hash chain of the log and not from a proof in
+  a tree.
+
+Not designed:
+
+- The form in which a hash is sent in place of a body.
+- The rule of a node: which types come whole, and how a node knows its
+  spaces.
+- Whether the header holds the space of the entity (see
+  [Headers and bodies](event-log-storage.md#headers-and-bodies)).
+
+#### Streams of a worker
+
+Stated by the user on 2026-12-02 as the base case with distributors.
+
+- A worker reads its projection from a distributor.
+- A worker writes to the primary on a connection of its own: its statuses,
+  its applied reports and its ACME reports. Its fetches of secrets use the
+  primary as well.
+- At the start of the write connection the primary sends the status
+  watermark: for each instance it holds for that node, the newest status it
+  has. The node replays its status history after that point.
+
+The watermark is in a snapshot frame of the projection today, and a worker
+uses it once, to replay its status history. It is a resume position of the
+write stream.
+
+- Only the leader writes, so a distributor could only relay a status.
+- A status that passed through a distributor would be seen by it. The
+  direct connection keeps a distributor on core alone.
+- A new leader that lost the last blocks sends the watermark of what it
+  holds, and the node replays the difference.
+- A scope change sends a snapshot today, and the worker then replays its
+  status history for no reason. With the watermark on the write connection
+  this goes.
+- Once a status carries a version in its authorship, an entry of the
+  watermark can be that version in place of a time.
+- Until distributors exist both streams go to the primary. The watermark can
+  move to the write side before then.
+
+Proposed in the discussion and not contradicted: a node acts on state from
+its read stream alone. The write connection carries the watermark,
+acknowledgements and the answers to fetches, and nothing on it tells a node
+what to run. The claim depends on this rule while a node still connects to
+the primary.
+
+#### The claim
+
+The aim for a managed service is a claim of the form "we cannot execute on
+your machine". The service operator holds the primary, so the case to exclude
+is a compromised primary.
+
+| Attacker | A worker behind a verifier |
+|---|---|
+| Holds the primary and its signing key | Runs nothing that no user signed, and nothing that the rules refuse. The primary can withhold the tail of the log, and every worker behind the verifier is then stale together |
+| Holds the primary and the key of one user | The verifier checks the grant behind each write, so the key does what its grants allow and no more |
+| Holds a verifier | The verifier is to its workers what the primary is today |
+
+- A cluster with no verifier trusts its primary. The claim does not hold
+  there.
+- A verifier sees every configuration of its cluster. It opens no secret it
+  is not eligible for.
+- The claim rests on the agent binary as well. Proposed here: it holds only if
+  an upgrade of the agent is a deployment version that a user signed and that
+  pins the release by hash.
+- The limits in [Limits](#limits) stand. The primary serves the frontend.
+
+Four reservations were noted in the discussion.
+
+- The claim holds only where a verifier runs. With the setting off by default
+  on a small plan, the claim is that a cluster can be configured so, and not
+  a statement about every cluster.
+- Every node as a verifier gives up the isolation of visibility between the
+  nodes of a small cluster. A verifier that holds some bodies as hashes would
+  keep most of it (see
+  [A verifier that holds some bodies as hashes](#a-verifier-that-holds-some-bodies-as-hashes)).
+- A distributor holds the whole tree, about 10 GB at the top of the scale
+  (see [Memory at 100,000 nodes](node-projection-tree.md#memory-at-100000-nodes)).
+  The earlier distributor held the union of the scopes of its workers.
+- Until a verifier exists the signature of an author is an audit feature. The
+  formats built before then have to carry what a verifier needs.
+
+#### Open
+
+- What does a verifier do when a check fails: stop distributing, or
+  distribute nothing past the failed block and raise an alarm?
+- Does a worker read from verifiers alone? A worker that falls back to
+  reading from the primary gives the primary the same position as before. Its
+  writes go to the primary (see [Streams of a worker](#streams-of-a-worker)).
+- Do two verifiers compare the heads they hold, so that a primary that shows
+  them different logs is found?
+- Does a verifier start from the genesis block or from a snapshot (see
+  [Who vouches](write-log-state-hash-and-protocol-version.md#who-vouches))?
+- Is the setting a field of the node, and who may change it?
 
 ### Hash pinning
 
@@ -613,7 +1574,8 @@ Anyone can encrypt to a space public key. A compromised primary could forge a
 secret version, for example a `DATABASE_URL` that points at its own server.
 Each secret version therefore carries its writer's signature over the secret
 id, the version, and the ciphertext hash. The client signs "latest + 1" and
-`expected_seq` rejects a stale signature.
+`expected_seq` rejects a stale signature. The token is named
+`expected_block_seq` since 2026-12-02, and a secret write takes none today.
 
 The writer's signature and the hash in the deployment version are both needed.
 
@@ -628,6 +1590,131 @@ With both, the deployer's signature pins the exact bytes, and the deployer's
 client checks the writer's authority when it pins. The node checks the hash and
 that the signing key belongs to a known user.
 
+### What stays trusted
+
+Placement among eligible nodes, ACME state, and issued workload TLS remain the
+primary's word. Without the checks in [Network map](#network-map), the routes,
+peers, policy rules, and names in the net map are the primary's word too, and
+the primary can misroute traffic between signed deployments on signed nodes.
+In both cases it cannot introduce a workload or a node of its own.
+
+This paragraph describes a node that checks the part it receives. A
+[verifier](#verifier-nodes) checks the placement the primary wrote against
+the rules, and derives routes, peers, rules and names from the log itself.
+What stays the word of the primary for a verifier is the choice among
+eligible nodes and how far the log has got.
+
+With a leader and a standby, the elector that names the leader is trusted for
+rollback. Its key can void the last writes by naming a node that is behind. It
+cannot author content. See
+[Elector](primary-replication-and-acceptance-rule.md#elector).
+
+### Enrolment
+
+A compromised primary cannot enrol a node of its own, because the key wrap
+needs a user. The remaining attack is substitution: during a real enrolment the
+primary shows the operator its own key.
+
+The enrolment identifier is the SHA-256 of the node's public key. If the
+browser checks that the key it wraps to hashes to the identifier, the
+operator's comparison of the identifier becomes the security check. The enrol
+guide currently tells the operator to check the address.
+
+## Partial projection tree verification
+
+A holder of a part of a tree verifies that part without the rest. A worker
+checks its pruned projection against a root the leader signed, or checks each
+entity it is given against the signature of its author.
+
+Standing, stated by the user on 2026-12-02: this is a possible direction that
+can still be explored. The current view is that its complexity and its
+difficulties are not worth what it gives. The base case is
+[Verifier nodes](#verifier-nodes).
+
+The sections from [Content classes](#content-classes) to
+[Deny rules and omission](#deny-rules-and-omission) were written between
+2026-11-23 and 2026-11-26 as the design for node verification, before the
+base case changed. They are kept here as the record of this direction.
+
+What is built toward it: the hashes of the node projection tree and the
+frames that carry them
+([Implementation](node-projection-tree.md#implementation)). The signature over
+the root is not built.
+
+### Reasons for the current view
+
+- **The signature of the leader on a root does not serve the claim.** A
+  compromised primary builds and signs a false tree. See
+  [What a signed root gives](#what-a-signed-root-gives).
+- **Hashes sent to a holder of a part have a cost.** See
+  [What a holder of a part learns](#what-a-holder-of-a-part-learns).
+- **A check of each entity closes a part of the surface, and each gap that is
+  left needs a mechanism of its own.** See
+  [What entity signatures leave open](#what-entity-signatures-leave-open).
+- **A verifier closes the same gaps with one mechanism,** because it holds
+  the full state.
+
+### What a signed root gives
+
+| Attacker | Does a signed root that is sent to a node help |
+|---|---|
+| Holds the primary and its key | No. It signs a false structure |
+| Answers as the primary without its key | The node's mutual TLS connection to the primary stops this already |
+| Holds an intermediary that forwards frames, such as a distributor that does not verify | Yes. This is the one case it covers |
+
+A root that a second party signs after it replayed the log is a different
+thing. That party is a verifier.
+
+### What a holder of a part learns
+
+A holder that is sent the hashes beside its paths learns:
+
+- that a part it cannot read changed, and about when;
+- the shape of the tree near its paths;
+- the content of a small leaf beside its own, by a guess that it confirms
+  against the hash.
+
+A random value in each leaf closes the guess. Nothing closes the other two.
+The same points are recorded for a user in
+[What a user learns outside its scope](entity-state-trees.md#what-a-user-learns-outside-its-scope),
+where they were accepted on 2026-12-01. The user raised them again on
+2026-12-02 as a cost of this direction.
+
+Every frame also carries the whole spine of the node
+([Limits found](node-projection-tree.md#limits-found)).
+
+### What entity signatures leave open
+
+A node that checks the signature of the author of each entity, and nothing
+else, leaves five gaps to a compromised primary. Discussed on 2026-12-02.
+
+| Gap | Answer | Standing |
+|---|---|---|
+| It serves an old signed version | The version is an input to what is signed, and a node refuses to go backwards | Stated by the user. Planned. See [Freshness](#freshness) |
+| It withholds a delete, a revocation or a deny | None for a holder of a part | Accepted by the user for this direction |
+| It combines entities that never existed together | None for a holder of a part | Accepted by the user for this direction |
+| It places an approved deployment on a node that may not run it | [Node access policies in the projection](#node-access-policies-in-the-projection), or [A proof of the space key](#a-proof-of-the-space-key) | Neither is adopted |
+| It forges derived state: routes, names, peers, rules | [Signed sources in the network leaves](#signed-sources-in-the-network-leaves) | Not adopted |
+
+A further gap was found in the discussion. A node knows that a user of the
+cluster signed a deployment. It does not know that the user had the right to
+write in that space. A compromised primary with the key of one user can place
+a deployment of that user in any space. The deployment gets execution on a
+node and the network position of the space. It gets no secret of the space,
+because the key of that user cannot open one. A node closes the gap only if
+it holds the grants (see [Authority chain](#authority-chain)).
+
+### Content classes
+
+| Content | Location | Decided by | Node check |
+|---|---|---|---|
+| What to run | The deployment version in each `assigned` leaf of the node's projection | A user | The user's signature on that version |
+| Who may decide | Not in the projection | Users, chained from a genesis key | The authority chain, held in full |
+| Where and how it is wired | Placement, the network branches (`peers`, `routes`, `dns`, `rules`), `acme` | The primary | Not verifiable as a whole; each field is checked or bounded (see [Network map](#network-map)) |
+
+A user signs a deployment version once, when they make it. The primary can
+place that version in any projection but cannot make a new one.
+
 ### Authority chain
 
 The authority chain is a hash-chained sequence of signed records: user keys,
@@ -640,6 +1727,53 @@ grants, node membership, space eligibility, and space key wraps.
 - A new node does not need the chain from genesis if it starts from a
   snapshot whose state hash is vouched for, for example by the approving user
   (see [State hash](write-log-state-hash-and-protocol-version.md#state-hash)).
+
+The detail below is from 2026-12-02.
+
+How a node maintains the chain:
+
+1. **It pins the genesis block at enrolment.** The enrol command that the
+   operator runs on the node carries the hash of the genesis block, which
+   creates the first [root key](#root-key). The hash comes from the client of
+   the admin and not from the primary.
+2. **It follows the records in full.** Each record names the hash of the
+   record before it and is signed by its author.
+3. **It checks each record in order.** The key of the signer is in the set
+   the node holds so far, and the signer had the right to make the record
+   under that set. A root key may add a user. A user may add another when a
+   grant it holds allows it.
+4. **It keeps the result on disk:** the current set and the hash of the head.
+5. **It refuses a record that does not extend its head.** A record cannot be
+   left out of the middle, because the hash in the next record would not
+   match.
+
+- Without the chain a compromised primary can make up a user and its key.
+- The check of a deployment is then: the key of the signer is in the set, is
+  not revoked, and a grant allows the write. With the grants in the chain a
+  node closes the gap of a write by a user with no right in the space.
+- The node access policies can be records of the same chain. A node then
+  holds every deny.
+- The set changes at human rate. A few thousand users and grants are under a
+  megabyte, so a new node can replay the chain from genesis.
+- The primary can withhold the tail of the chain. A revocation then arrives
+  late.
+- Suggested in the discussion: a signed deployment names the position of the
+  chain its author saw, and a node refuses a deployment that names a position
+  it has not reached. The primary then shows a node nothing new without the
+  revocations before it.
+- The cost: every node sees every user and grant of the cluster.
+
+A verifier holds these records as a part of the full state and needs no
+separate chain. A node that is not a verifier checks nothing in the base
+case, so it holds no chain (see [Verifier nodes](#verifier-nodes)).
+
+Open:
+
+- Where the chain is held: a stream of its own, or a part of the core stream
+  that every node takes whole. A grant refers to spaces, so a separate stream
+  is not free.
+- When the right of a signer is evaluated. See
+  [Open questions](#open-questions).
 
 ### Freshness
 
@@ -661,11 +1795,21 @@ Neither gives the attacker code execution or plaintext.
 Map acceptance has a version check today, but it is session-scoped: the first
 map after a connect is accepted unconditionally (`networking.md`).
 
+Stated by the user on 2026-12-02: the version is planned as an input to what
+is signed, and a node refuses to go backwards. The freeze and the combination
+of entities that never existed together are accepted for a holder of a part.
+A verifier is held to an older state as a whole and cannot be shown a
+combination.
+
 ### Network map
 
-`ClusterNetMap` is not a subset of signed entities. The primary renders it for
-each node from placements, the node registry, the network policies, and the
-deployment names. A signature on an entity does not cover it.
+The network state of a node is not a subset of signed entities. The primary
+derives it from placements, the node registry, the network policies, and the
+deployment names. A signature on an entity does not cover it. This section was
+written when the network state was the assembled `ClusterNetMap`. Since
+2026-12-01 a node reads it from the branches of its projection tree, and the
+assembled map is removed. The analysis by branch is in
+[Signed sources in the network leaves](#signed-sources-in-the-network-leaves).
 
 #### Options for derived state
 
@@ -673,7 +1817,7 @@ deployment names. A signature on an entity does not cover it.
 |---|---|---|
 | Sign facts at their source | Each fact is signed by the party with authority over it. The node checks the facts and derives the result | A node cannot detect an omitted fact |
 | Bound instead of verify | Local rules limit what any map can make the node do | The primary still chooses within the bounds |
-| An independent witness | A process on the customer's side replays the log, renders each map, and co-signs its hash. Nodes require the witness signature | A second party that must be online. It is the only option that verifies the transformation |
+| An independent witness | A process on the customer's side replays the log, renders each map, and co-signs its hash. Nodes require the witness signature | A second party that must be online. It is the only option that verifies the transformation. Since 2026-12-02 the base case is this party in the form of a [verifier node](#verifier-nodes), which distributes what it built and co-signs nothing |
 | A proof of the render | A zero-knowledge proof that the map is the render of committed state | The cost is too high for this use |
 
 #### Checks per field
@@ -746,6 +1890,11 @@ The position agreed on 2026-11-26:
   only. A deny is signed, so the primary cannot invent one, and a cluster with
   no deny rules has nothing to omit.
 
+Restated by the user on 2026-12-02: a withheld deny is a trade-off that an
+admin can understand when using denies. A [verifier](#verifier-nodes) holds
+every rule set in full, so for the workers behind it a withheld deny is a
+freeze in all four rows of the table.
+
 Two measures were discussed and are not adopted.
 
 - **Network deny rules sent to every node, unscoped.** Deny rules are few and
@@ -756,29 +1905,123 @@ Two measures were discussed and are not adopted.
   space is a switch in the destination deployment's signed spec that turns off
   the same-space default.
 
-### What stays trusted
+### Ideas from 2026-12-02
 
-Placement among eligible nodes, ACME state, and issued workload TLS remain the
-primary's word. Without the checks in [Network map](#network-map), the routes,
-peers, policy rules, and names in the net map are the primary's word too, and
-the primary can misroute traffic between signed deployments on signed nodes.
-In both cases it cannot introduce a workload or a node of its own.
+Each was raised in the discussion of 2026-12-02. None is adopted.
 
-With a leader and a standby, the elector that names the leader is trusted for
-rollback. Its key can void the last writes by naming a node that is behind. It
-cannot author content. See
-[Elector](primary-replication-and-acceptance-rule.md#elector).
+#### Node access policies in the projection
 
-### Enrolment
+A node would check that it may run the space of a deployment it is assigned.
 
-A compromised primary cannot enrol a node of its own, because the key wrap
-needs a user. The remaining attack is substitution: during a real enrolment the
-primary shows the operator its own key.
+- The tree gains one branch, `node_access_policies`, with a leaf for each
+  policy and the signature of its author. The scope of a node takes the
+  policies whose node selector matches it. A policy that matches every node
+  is one shared leaf.
+- Before it runs an assignment, a node checks that it holds an enabled allow
+  policy for `RunDeployments` whose space selector covers the space of the
+  deployment, and no deny policy that covers it.
+- The instance stays a decision of the primary. Which allowed node runs a
+  deployment is scheduling.
 
-The enrolment identifier is the SHA-256 of the node's public key. If the
-browser checks that the key it wraps to hashes to the identifier, the
-operator's comparison of the identifier becomes the security check. The enrol
-guide currently tells the operator to check the address.
+The view in the discussion was not to add it.
+
+- An attacker with the key of one user signs the deployment into a space the
+  target node allows, so the check is passed.
+- With no user key the primary can only move an approved deployment to a node
+  that is not approved for its space. In a cluster of 3 to 20 nodes with a few
+  spaces the default policy allows every space on every node.
+- A verifier holds every policy, its denies and the grants, and makes the
+  same check in full.
+
+#### Signed sources in the network leaves
+
+The sources of the branches of the projection tree are of three kinds.
+
+| Branch | Source | A check by a node |
+|---|---|---|
+| `rules` | A network policy that a user signed | The leaf carries the signed policy and the node derives the rule. Policies are allow-only, so one that is withheld opens nothing |
+| `peers` | The key registration of the peer node | The leaf carries the record that node signed, and it chains to its enrolment |
+| `cluster` | The genesis block | Pinned at enrolment |
+| `routes`, with placements and serving | The scheduling of the primary | None. No party but the primary authored it |
+| `dns` | A name in a deployment the node may not hold | Not simple |
+| `acme` | The primary and the initiator | Not simple. The entity file lists it as open |
+| `live` | Derived | None |
+
+- The simple set is `rules` and `peers`. Two leaves change what they hold,
+  and the tree keeps its shape.
+- With those two checked, a forged route or name misdirects traffic between
+  real nodes of the tenant, where the receiving node applies its own rules.
+  The result is a loss of availability.
+- The view in the discussion: with a verifier in every cluster both leaves
+  stay as they are.
+
+The table of [Checks per field](#checks-per-field) is the earlier form of the
+same analysis, by the fields of the assembled map.
+
+#### The live leaf and volume removal
+
+The `live` leaf decides which volumes a node removes. A primary that leaves a
+deployment out of it makes the node delete that volume. This is a destruction
+of data and not an execution, so it is outside the claim. It is the one place
+where withholding does more than leave a node stale. A candidate: a node
+removes a volume only on the signed delete of its deployment. Raised in the
+discussion and not answered.
+
+#### A proof of the space key
+
+Raised by the user: the signed payload of a deployment includes a proof that
+its signer holds the key of the space, and a worker that holds the same key
+checks by that path that it may run the deployment. The shared keys connect
+who may deploy what. The user said the idea needs more work.
+
+A sketch from the discussion, not examined further:
+
+- A space has a signing key beside its encryption key. Both travel in the
+  wrap a member receives. A user with access receives the private half. An
+  eligible node receives the public half.
+- A deployment version carries two signatures over the same bytes: that of
+  its author and that of the space.
+- A node checks the space signature against the key in its own wrap. A pass
+  shows that the author is a member of the space, and that the node is
+  eligible for it. A node with no wrap for the space cannot check and
+  refuses.
+
+| Point | Finding |
+|---|---|
+| What it proves | Membership of the space, and not the grant. Any holder of the space key can deploy in that space when the primary is compromised |
+| Removal | By rotation of the key. A node that has not seen the new epoch accepts the old key |
+| The hard part | A node must know that its wrap is genuine. Anyone can encrypt to the public key of a node, so a compromised primary can hand a node a made-up key and call it the key of a space. The node must check who signed the wrap and that this signer may make a node eligible. That is the node access decision in another form |
+| The projection | One branch for each node: the wraps addressed to it, each with its signer |
+| Scale | Every node eligible for every space at 100,000 nodes is a wrap for each node and space. A key for a group of nodes, to which a space key is wrapped once, removes that. The graph of keys then has the shape of the graph of policies |
+
+With the grants on a node (see [Authority chain](#authority-chain)) the proof
+is not needed for the check of the author.
+
+#### Reports of what a node applied
+
+Each node signs a report of the entity versions it applied. A holder of the
+full state compares the reports with the log, and a missing report is an
+alarm. An old version, a withheld removal and a wrong placement are then
+found after the fact and not prevented. Suggested in the discussion and not
+taken up. A verifier in front of the workers makes it unnecessary.
+
+### Other systems
+
+A survey on 2026-12-02 read how other systems commit to state. The report is
+`reports/Blockchain state tree internals.md` at the root of the repository,
+outside `docs/`.
+
+- Systems whose verifiers all hold the full state keep no tree: Hyperliquid,
+  Solana, Sui and Stellar use a flat hash or a set hash. Systems that serve a
+  holder of a part keep one: Aptos, NEAR, the XRP Ledger, TON, the Cosmos
+  chains, Ethereum, the Internet Computer and the key transparency systems.
+- The Internet Computer and TON are the nearest to this direction. Both send
+  a pruned tree as the wire form.
+- No surveyed system computes a delta for each client from a scope of that
+  client over one shared tree.
+- No tree stops a server that shows different roots to different clients, or
+  one that withholds. Each deployed system adds a second party that signs, or
+  a second channel.
 
 ## Prior art
 
@@ -836,9 +2079,13 @@ This is the static-key form of signed deployments in
 
 ### Mediated cryptography
 
-The closest prior art for the primary half is mediated cryptography (Boneh and
-others, 2001), where an online mediator holds a key share and revokes by
-refusing. This reference is from memory and was not checked.
+The closest prior art for the primary half is mediated cryptography: Boneh,
+Ding, Tsudik and Wong, "A Method for Fast Revocation of Public Key Certificates
+and Security Capabilities" (USENIX Security 2001). An online mediator holds a
+share of a user's RSA key and revokes by refusing. The reference was checked on
+2026-12-01. It is a split key, so it is closer to
+[candidate 3](#candidate-3-a-split-key-with-share-refresh) than to the two
+layers.
 
 ## Managed service assessment
 
@@ -970,6 +2217,88 @@ position is withdrawn as the default.
 An external store remains an optional integration for a customer who is
 required to use one.
 
+### Claims, clients and key custody
+
+Discussed on 2026-12-03. The statements about other products are general
+knowledge and were not checked.
+
+#### The term
+
+The design is not described as zero-knowledge. Two-key secrets are a
+split-knowledge, dual-control scheme: the primary never holds a key that opens
+a secret, and every read needs a member's key and the primary's unseal at that
+moment.
+
+| System | Who can decrypt | Online gate |
+|---|---|---|
+| AWS Secrets Manager and KMS, Azure Key Vault, HashiCorp Vault | The provider's side, under its policy | Yes |
+| Zero-knowledge vaults (1Password, Bitwarden) | The client alone | No. Revocation of what a client already holds is impossible |
+| Azure Double Key Encryption | A customer key and a Microsoft key together | Partly. The closest product to this design |
+| Two-key secrets | A member's key and the primary's outer layer together | Yes. A refusal revokes and every unseal can be logged |
+
+The term would also collide with the zero-knowledge proofs of
+[Consistency of space key wraps](#consistency-of-space-key-wraps).
+
+#### The web UI is a gap because of the claim
+
+A SaaS such as GitHub or a CI platform holds the keys to its customers'
+systems, so a bad page served after a breach of it adds nothing. This design
+claims that a breach of the primary does not reach the secrets, and the
+primary serves the frontend (see [Limits](#limits)).
+
+- The browser fetches the bundle on each load and does not check it. A static
+  build does not change this: a primary taken over can serve one user, once, a
+  page that takes the key it unlocks.
+- Subresource Integrity does not close it. The page that carries the hashes
+  comes from the same server.
+- Serving the bundle from hosting apart from the primary protects against a
+  compromise of the primary's host. It does not protect against the operator.
+
+#### Three claims
+
+| Claim | Holds with the web UI served by the primary |
+|---|---|
+| A copy of the database or a backup opens no secret | Yes |
+| A live takeover of the primary takes no secret in bulk. It waits for users to unlock, one at a time | Yes |
+| A hostile operator reads no secret | No. It needs the signed client below, keys the primary's origin cannot unlock, and the claim of [Verifier nodes](#verifier-nodes), because a primary that places workloads can schedule one that reads a secret on an eligible node |
+
+The first two claims are made at launch, with the web UI named as the
+remaining point of trust. The third is made only for a cluster configured for
+it, as with verifier nodes.
+
+#### Clients
+
+| Client | Delivered by | Holds keys |
+|---|---|---|
+| Web app served by the primary | The primary, at each load | No, for a cluster configured for the third claim |
+| Signed local client | A signed release pinned by hash. First the embedded bundle served by the CLI on localhost, later a desktop package such as Tauri | Yes |
+| CLI | A signed release | Yes |
+
+- Key operations run in a signed client: reveal, a new secret value, the
+  approval of a user or node (which wraps space keys), and adding a root key.
+- The update channel of a signed client is signed by a key the primary does
+  not hold.
+- A cluster can turn the web app off. The setting alone does not bind a
+  hostile primary, which serves the page anyway. A link to it uses the
+  genuine domain, so a user who checks domains is not warned.
+
+#### Key custody
+
+A user key held by the signed client is bound to the device: it is created in
+the OS keychain or a secure enclave and unlocked by a biometric touch. No
+unlock the client accepts works in a browser. A page served by the primary
+then has nothing to ask for, so the third claim needs no further mechanism.
+
+- A key derived from a password, or from a passkey whose relying party the
+  primary's origin can invoke, loses this. The PRF of a passkey is bound to
+  the relying party domain, so a page from that domain can evaluate it. The
+  browser-held form of
+  [Browser-held keys under central login](#browser-held-keys-under-central-login)
+  stays for a cluster that does not make the third claim.
+- A new device or a lost one is approved by another device, an admin or the
+  root key, as in
+  [user-invites-approval-and-recovery.md](user-invites-approval-and-recovery.md).
+
 ## Recommended order
 
 1. Build session signatures (layer 1). They need no model change, work with
@@ -989,10 +2318,16 @@ required to use one.
    from workloads, a compliance requirement, or a need to sign or reveal from
    the browser under enforcement.
 
+The order above predates the base case of 2026-12-02 and was not reviewed
+against it. Items 4 and 5 describe checks by a node that holds a part of the
+state. [Verifier nodes](#verifier-nodes) are not planned for the medium term.
+
 ## Open questions
 
 - Do nodes verify signatures? This decides between an audit feature and a
-  change of trust model.
+  change of trust model. Direction of 2026-12-02: a verifier node does, with
+  the full state. A node with a partial view checks nothing (see
+  [Verifier nodes](#verifier-nodes)).
 - Is a hosted primary planned? It is the strongest reason to build beyond
   layer 1.
 - Do the node access policies and the space domain policies become signed
@@ -1004,7 +2339,9 @@ required to use one.
   is online?
 - Are network deny rules sent to every node unscoped, if a deny action is
   added?
-- Does a witness on the customer's side co-sign network maps?
+- Does a witness on the customer's side co-sign network maps? Direction of
+  2026-12-02: a verifier node on the tenant's side takes this place and
+  co-signs nothing.
 - Who resolves mutable references in a deployment spec (image tags, release
   names, branches)?
 - Are entity ids chosen by the client or reserved before signing, so that a
@@ -1016,6 +2353,19 @@ required to use one.
 - Does the primary run user workloads when the primary and workers are
   separated?
 - Where does `PostV1SecretsGenerate` produce its value?
+- Is a root key an entity or a list under the cluster settings, who replaces
+  one that is lost, and which stream holds it?
+- Does the installer generate the first root key, or take a public key?
+- Is an agent a kind of author, or a fact of the session a write names?
+- Which mechanism gives
+  [hard deletion after a removal](#hard-deletion-after-a-removal)? The split
+  key needs a review of the construction and a search for a system that uses
+  it for this.
+- Does the unit of the shared key stay the space?
+- The open points of [Verifier nodes](#verifier-nodes).
+- Does a node remove a volume on the `live` leaf alone, or on the signed
+  delete of its deployment (see
+  [The live leaf and volume removal](#the-live-leaf-and-volume-removal))?
 
 ## Sources
 
@@ -1028,3 +2378,18 @@ required to use one.
 - [Keybase team box auditor](https://book.keybase.io/docs/teams/box-auditor)
 - [Keybase Seitan invites](https://keybase.io/docs/seitan)
 - [Buildkite signed pipelines](https://buildkite.com/docs/agent/v3/signed-pipelines)
+- [Desmedt and Frankel, Threshold cryptosystems](https://link.springer.com/doi/10.1007/0-387-34805-0_28) (CRYPTO 1989)
+- [Herzberg, Jarecki, Krawczyk and Yung, Proactive Secret Sharing](https://www.doi.org/10.1007/3-540-44750-4_27) (CRYPTO 1995)
+- [Shoup and Gennaro, Securing Threshold Cryptosystems against Chosen Ciphertext Attack](https://www.shoup.net/papers/thresh1.pdf) (EuroCrypt 1998, Journal of Cryptology 2002)
+- [Boneh, Ding, Tsudik and Wong, A Method for Fast Revocation of Public Key Certificates and Security Capabilities](https://www.usenix.org/conference/10th-usenix-security-symposium/method-fast-revocation-public-key-certificates-and) (USENIX Security 2001)
+- [NIST IR 8214C, First Call for Multi-Party Threshold Schemes](https://www.nist.gov/publications/nist-first-call-multi-party-threshold-schemes) (final, January 2026)
+- [Jarecki, Krawczyk and Resch, Updatable Oblivious Key Management for Storage Systems](https://eprint.iacr.org/2019/1275) (CCS 2019)
+- [RFC 9420, The Messaging Layer Security Protocol](https://rfc-editor.org/rfc/rfc9420)
+- [RFC 9807, The OPAQUE Augmented PAKE Protocol](https://www.rfc-editor.org/info/rfc9807)
+- [X-Wing hybrid KEM, IETF draft](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/)
+- [Threshold ML-KEM decapsulation, ePrint 2026/2220](https://eprint.iacr.org/2026/2220)
+
+The papers, the RFCs and the drafts from Desmedt and Frankel down were found
+by search on 2026-12-01. The abstracts or summaries were read and the
+documents were not, with one exception: the scope, the requirements and the
+timeline of the NIST report were read.

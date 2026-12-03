@@ -180,6 +180,6 @@ func containerDeployment(id uint64, version uint32, runtime apigen.ContainerRunt
 			},
 			Scheduling: apigen.DedicatedScheduling(true, 1),
 		},
-		Meta: apigen.EntityMeta{Version: version},
+		Metadata: apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: version}},
 	}
 }

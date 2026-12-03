@@ -1,170 +1,171 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {applyMessage, createTree, observedClock, resetTree, written} from './tree.js';
+import {decodeEventStreamMsg, encodeEventStreamMsg, encodeStateLeaf} from '../capi/model.js';
+import {applyMessage, createTree, deploymentRecordOf, readLeaf, resetTree, written} from './tree.js';
+import {CORE, REPORTED, SESSION, frame, gone, goneElement, gonePath, idLeaf, metadataOf, put, receipt, snapshot} from './frames.js';
 
-const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, NETWORK_POLICY = 7, SPACE = 8, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13,
-    SYSTEM_CONFIG = 15, INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19, NIX_STORE_RESET = 20, SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27;
-const fields = {[DEPLOYMENT]: 'deployment', [INSTANCE]: 'instance', [NODE]: 'node', [SECRET]: 'secret', [PLAIN_VALUE]: 'plainValue',
-    [NETWORK_POLICY]: 'networkPolicy', [SPACE]: 'space', [AUTHZ_GRANT_TEMPLATE]: 'authzGrantTemplate', [AUTHZ_GRANT]: 'authzGrant', [SYSTEM_CONFIG]: 'systemConfig',
-    [INSTANCE_STATUS]: 'instanceStatus', [NODE_STATUS]: 'nodeStatus', [AGENT_SESSION]: 'agentSession', [USER_SESSION]: 'userSession',
-    [NIX_STORE_RESET]: 'nixStoreReset', [SPACE_DOMAIN_POLICY]: 'spaceDomainPolicy', [NODE_ACCESS_POLICY]: 'nodeAccessPolicy', [ACME_ISSUANCE_ATTEMPT]: 'acmeIssuanceAttempt'};
+const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7, SPACE = 8, USER = 9, VAULT_DIRECTORY = 10,
+    AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 15, INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19,
+    SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27, USER_INVITE = 28, USER_RECOVERY = 29;
 
-const coreEntity = (type, entity) => ({value: {[fields[type]]: entity}});
-export const create = (type, id, entity, meta) => ({value: {create: {entityType: type, entityId: id, entity: coreEntity(type, entity), ...(meta ? {meta} : {})}}});
-export const update = (type, id, entity, meta) => ({value: {update: {entityType: type, entityId: id, entity: coreEntity(type, entity), ...(meta ? {meta} : {})}}});
-export const remove = (type, id) => ({value: {delete: {entityType: type, entityId: id}}});
-export const clone = (type, id, sourceId, entity, meta) => ({value: {clone: {entityType: type, entityId: id, sourceId, entity: coreEntity(type, entity), ...(meta ? {meta} : {})}}});
-export const event = (seq, mutations, actor = 0) => ({seq, time: seq * 1000, actor, mutations});
-export const message = (events, extra = {}) => ({events, seq: events.at(-1)?.seq || 0, ...extra});
-// A snapshot entry's meta carries the envelope of the entity's last write.
-export const entry = (type, id, entity, meta = {}) => ({entityType: type, entityId: id, entity: coreEntity(type, entity), meta: {updatedTime: (meta.updatedSeq || 0) * 1000, ...meta}});
-export const snapshot = (seq, entities) => ({snapshot: {seq, entities}, seq, synced: true});
+const deployment = (name = 'api') => ({id: 7, name, spaceId: 1});
+const instance = (id, version = 1, state = 0, instanceOrdinal = 0, deploymentId = 7) => ({id, deployment: {deploymentId, version}, state, instanceOrdinal});
+const plainValue = value => ({id: 2, fs: {key: 'c'}, spaceId: 1, value});
+const version = (v, write = {}, id = 7, name) => put(DEPLOYMENT, id, deployment(name), write, {version: v});
+const deleted = (v, write = {}, id = 7) => put(DEPLOYMENT, id, undefined, write, {version: v});
+const inst = (id, write, ...rest) => put(INSTANCE, id, instance(id, ...rest), write, {deployment: rest[3] || 7});
+const value = (v, text, write = {}, id = 2) => put(PLAIN_VALUE, id, {...plainValue(text), id}, write, {version: v});
+const by = (user, agent = false) => ({user, agent});
 
-export const deployment = () => ({name: 'api', spaceId: 1, spec: {workload: {value: {container: {version: 'v1'}}}}, scheduling: {running: true}});
-export const deploymentMeta = (version = 1, extra = {}) => ({version, createdTime: 0, ...extra});
-export const instance = (id, version = 1, state = 0, instanceOrdinal = 0, deploymentId = 7) => ({id, deployment: {deploymentId, version}, state, instanceOrdinal});
-const deploymentEvents = (...versions) => versions.map((version, i) => event(i + 1, [(version === 1 ? create : update)(DEPLOYMENT, 7, deployment(), deploymentMeta(version))]));
-const plainValue = value => ({fs: {key: 'c'}, spaceId: 1, value});
-
-test('events fold every collection, advance the seq, and ignore replays', () => {
+test('a frame folds every collection it names and advances the block', () => {
     const tree = createTree();
-    const msg = message([event(5, [create(DEPLOYMENT, 7, deployment(), deploymentMeta()), create(PLAIN_VALUE, 2, plainValue('one'), {valueVersion: 1})], 9)]);
-    const changed = applyMessage(tree, msg);
-    assert.equal(tree.seq, 5);
+    const changed = applyMessage(tree, frame(5, [version(1, {blockSeq: 5, author: 9}), value(1, 'one', {blockSeq: 5, author: 9})]));
+    assert.equal(tree.blockSeq, 5);
     assert.deepEqual([...changed], ['deployments', 'plainValues']);
-    assert.deepEqual(tree.plainValues.get(2).map(e => [e.seq, e.author, e.valueVersion, e.value.value]), [[5, 9, 1, 'one']]);
-    assert.equal(tree.deployments.get(7).get(1).meta.updatedTime, 5000);
-    assert.equal(applyMessage(tree, msg).size, 0);
-    assert.equal(applyMessage(tree, message([event(4, [remove(PLAIN_VALUE, 2)])])).size, 0);
-    assert.equal(tree.plainValues.get(2).length, 1);
-    applyMessage(tree, message([event(6, [update(PLAIN_VALUE, 2, plainValue('two'), {valueVersion: 2})])]));
+    assert.deepEqual(tree.plainValues.get(2).map(e => [e.plainValueId, e.blockSeq, e.author, e.valueVersion, e.value.value]), [[2, 5, by(9), 1, 'one']]);
+    assert.deepEqual(tree.deployments.get(7).get(1).meta, {createdTime: 0, updatedTime: 5000, blockSeq: 5, author: by(9), version: 1, deleted: false});
+    applyMessage(tree, frame(6, [value(2, 'two', {blockSeq: 6})]));
     assert.deepEqual(tree.plainValues.get(2).map(e => e.valueVersion), [1, 2]);
+    assert.equal(tree.blockSeq, 6);
 });
 
-test('a snapshot replaces the tree with every retained version, value history, tombstone, and document meta', () => {
+test('a snapshot replaces the tree with every held version, value version, delete, and document', () => {
     const tree = createTree();
-    applyMessage(tree, message([event(3, [create(SPACE, 9, {id: 9, name: 'stale'})])]));
+    applyMessage(tree, frame(3, [put(SPACE, 9, {id: 9, name: 'stale'})]));
     const changed = applyMessage(tree, snapshot(50, [
-        entry(DEPLOYMENT, 7, {...deployment(), name: 'v1'}, deploymentMeta(1, {createdTime: 1000, updatedSeq: 10, updatedActor: 2})),
-        entry(DEPLOYMENT, 7, {...deployment(), name: 'v3'}, deploymentMeta(3, {createdTime: 1000, updatedSeq: 12, updatedActor: 2})),
-        entry(DEPLOYMENT, 8, deployment(), deploymentMeta(2, {createdTime: 2000, deleted: true, updatedSeq: 20, updatedActor: 3})),
-        entry(INSTANCE, 10, instance(10, 1), {updatedSeq: 11}),
-        entry(INSTANCE, 11, instance(11, 2, 0, 0, 8), {updatedSeq: 19}),
-        entry(PLAIN_VALUE, 2, plainValue('one'), {valueVersion: 1, createdTime: 5000, updatedSeq: 5, updatedActor: 9}),
-        entry(PLAIN_VALUE, 2, plainValue('two'), {valueVersion: 2, createdTime: 5000, updatedSeq: 6, updatedActor: 9}),
-        entry(USER_SESSION, 3, {id: 3, sessionId: 'u1'}, {createdTime: 7000, updatedSeq: 7, updatedActor: 1}),
+        version(1, {blockSeq: 10, author: 2, createdTime: 1000}, 7, 'v1'),
+        version(3, {blockSeq: 12, author: 2, createdTime: 1000}, 7, 'v3'),
+        version(2, {blockSeq: 15, createdTime: 2000}, 8, 'gone'),
+        deleted(3, {blockSeq: 20, author: 3, createdTime: 2000}, 8),
+        inst(10, {blockSeq: 11}, 1),
+        inst(11, {blockSeq: 19}, 2, 0, 0, 8),
+        value(1, 'one', {blockSeq: 5, author: 9, createdTime: 5000}),
+        value(2, 'two', {blockSeq: 6, author: 9, createdTime: 5000}),
+        put(USER_SESSION, 3, {id: 3, sessionId: 'u1'}, {blockSeq: 7, author: 1, createdTime: 7000}, {user: 4}),
     ]));
     assert.equal(changed.has('spaces'), true, 'a snapshot reports every collection as changed');
     assert.equal(tree.spaces.size, 0);
-    assert.equal(tree.seq, 50);
+    assert.equal(tree.blockSeq, 50);
     const versions = tree.deployments.get(7);
     assert.deepEqual([...versions.keys()], [1, 3]);
     const v3 = versions.get(3);
-    assert.deepEqual([v3.meta.version, v3.meta.createdTime, v3.meta.updatedSeq, v3.meta.updatedTime, v3.meta.updatedActor, v3.meta.deleted, v3.deployment.name], [3, 1000, 12, 12000, 2, false, 'v3']);
-    const deleted = tree.deployments.get(8);
-    assert.deepEqual([...deleted.keys()], [2, 3]);
-    assert.equal(deleted.get(2).meta.deleted, false, 'the retained version of a deleted deployment is live; its tombstone follows');
-    assert.deepEqual([deleted.get(3).meta.deleted, deleted.get(3).meta.updatedSeq, deleted.get(3).meta.updatedActor, deleted.get(3).deployment.name], [true, 20, 3, 'api']);
-    assert.deepEqual(tree.plainValues.get(2).map(e => [e.valueVersion, e.seq, e.eventTime, e.author, e.value.value]), [[1, 5, 5000, 9, 'one'], [2, 6, 6000, 9, 'two']]);
-    assert.deepEqual(tree.userSessions.get(3), {id: 3, sessionId: 'u1', createdAt: new Date(7000), author: 1});
+    assert.deepEqual([v3.meta.version, v3.meta.createdTime, v3.meta.blockSeq, v3.meta.updatedTime, v3.meta.author, v3.meta.deleted, v3.deployment.name], [3, 1000, 12, 12000, by(2), false, 'v3']);
+    const removed = tree.deployments.get(8);
+    assert.deepEqual([...removed.keys()], [2, 3]);
+    assert.equal(removed.get(2).meta.deleted, false, 'a version a deleted deployment still holds is a version like any other');
+    assert.deepEqual([removed.get(3).meta.deleted, removed.get(3).meta.blockSeq, removed.get(3).meta.author, removed.get(3).deployment.name], [true, 20, by(3), 'gone']);
+    assert.deepEqual(tree.plainValues.get(2).map(e => [e.valueVersion, e.blockSeq, e.eventTime, e.author, e.value.value]), [[1, 5, 5000, by(9), 'one'], [2, 6, 6000, by(9), 'two']]);
+    assert.deepEqual([tree.userSessions.get(3).sessionId, tree.userSessions.get(3).createdAt, tree.userSessions.get(3).author], ['u1', new Date(7000), by(1)]);
+    assert.deepEqual([...tree.instances.keys()], [10, 11]);
 });
 
-test('observed statuses merge by clock, tolerate arriving before their parent, and drop stale replays', () => {
+test('the version that deletes a deployment reads as the last document, in any order of arrival', () => {
     const tree = createTree();
-    const at = nanos => Object.defineProperty(new Date(1000), 'epochNanoseconds', {value: nanos});
-    const status = nanos => ({instanceId: 11, updatedAt: at(nanos), preparer: {inputs: 1}});
-    const newer = status(1000000002n), older = status(1000000001n);
-    applyMessage(tree, message([
-        event(7, [create(INSTANCE_STATUS, 11, newer), create(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(10), isConnected: true})]),
-        event(8, [create(DEPLOYMENT, 7, deployment(), deploymentMeta()), create(INSTANCE, 11, instance(11)), create(NODE, 1, {})]),
+    applyMessage(tree, frame(4, [deleted(2, {blockSeq: 4, author: 3}), version(1, {blockSeq: 2})]));
+    const versions = tree.deployments.get(7);
+    assert.deepEqual([versions.get(2).meta.deleted, versions.get(2).meta.version, versions.get(2).deployment.name], [true, 2, 'api']);
+    assert.deepEqual(deploymentRecordOf({metadata: metadataOf({blockSeq: 4, version: 2})}, deployment('last')),
+        {deployment: deployment('last'), meta: {createdTime: 0, updatedTime: 4000, blockSeq: 4, author: by(0), version: 2, deleted: true}});
+});
+
+test('a removed path takes every entity under it', () => {
+    const tree = createTree();
+    applyMessage(tree, frame(1, [
+        version(1, {blockSeq: 1}), version(2, {blockSeq: 1}), idLeaf(DEPLOYMENT, 7), inst(10, {blockSeq: 1}),
+        value(1, 'one', {blockSeq: 1}), value(2, 'two', {blockSeq: 1}), value(1, 'other', {blockSeq: 1}, 3),
+        put(SECRET, 4, {id: 4, fs: {key: 's'}, spaceId: 1}, {blockSeq: 1}),
+        put(INSTANCE_STATUS, 10, {instanceId: 10, updatedAt: new Date(5), runner: {status: 2}}, {}, {deployment: 7}),
     ]));
-    assert.equal(tree.instanceStatuses.get(11), newer, 'a status ahead of its parent in the same message is kept');
-    assert.equal(tree.nodeStatuses.get(1).isConnected, true);
-    const changed = applyMessage(tree, message([event(9, [update(INSTANCE_STATUS, 11, older), update(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(9), isConnected: false})])]));
-    assert.equal(changed.size, 0, 'older clocks do not replace newer observations');
-    assert.equal(tree.instanceStatuses.get(11), newer);
-    assert.equal(observedClock(newer.updatedAt) - observedClock(older.updatedAt), 1n);
-    assert.equal(tree.seq, 9, 'the message seq advances even when nothing changed');
+    assert.deepEqual([...applyMessage(tree, frame(2, [gone(DEPLOYMENT, 7, {version: 1}), gone(PLAIN_VALUE, 2, {version: 1})]))], ['deployments', 'plainValues']);
+    assert.deepEqual([...tree.deployments.get(7).keys()], [2]);
+    assert.deepEqual(tree.plainValues.get(2).map(e => e.valueVersion), [2]);
+
+    applyMessage(tree, frame(3, [goneElement(DEPLOYMENT, 7)]));
+    assert.equal(tree.deployments.size, 0, 'the element of a deployment holds its versions');
+    assert.equal(tree.instances.size, 0, 'and its instances');
+    assert.equal(tree.instanceStatuses.size, 1, 'a status is in the reported tree and leaves with its own path');
+    applyMessage(tree, frame(4, [gonePath(REPORTED, [1, 1])]));
+    assert.equal(tree.instanceStatuses.size, 0);
+
+    applyMessage(tree, frame(5, [gonePath(CORE, [2, 1, 4])]));
+    assert.equal(tree.plainValues.size, 0, 'the list of a kind in a space holds every value of it');
+    assert.equal(tree.secrets.size, 1);
+    applyMessage(tree, frame(6, [gonePath(CORE, [2, 1])]));
+    assert.equal(tree.secrets.size, 0, 'a space holds everything in it');
+    assert.equal(applyMessage(tree, frame(7, [gonePath(CORE, [2, 9]), gone(NODE, 4)])).size, 0, 'a removed path nothing is held under changes nothing');
+    assert.equal(tree.blockSeq, 7);
 });
 
-test('sidecars update without advancing the seq and survive a snapshot', () => {
+test('a value is replaced version by version and keeps its order', () => {
     const tree = createTree();
-    applyMessage(tree, message([event(8, [create(SPACE, 1, {id: 1, name: 'global'})])]));
+    applyMessage(tree, frame(1, [value(2, 'two', {blockSeq: 2}), value(1, 'one', {blockSeq: 1})]));
+    assert.deepEqual(tree.plainValues.get(2).map(e => e.valueVersion), [1, 2]);
+    applyMessage(tree, frame(3, [put(PLAIN_VALUE, 2, {...plainValue('two'), fs: {key: 'renamed'}}, {blockSeq: 3, author: 5}, {version: 2})]));
+    assert.deepEqual(tree.plainValues.get(2).map(e => [e.valueVersion, e.blockSeq, e.author, e.value.fs.key]), [[1, 1, by(0), 'c'], [2, 3, by(5), 'renamed']]);
+});
+
+test('observed statuses are the leaf as it is, and one with nothing observed clears the entry', () => {
+    const tree = createTree();
+    const status = (updatedAt, extra) => put(INSTANCE_STATUS, 11, {instanceId: 11, updatedAt: new Date(updatedAt), ...extra}, {}, {deployment: 7});
+    const node = (updatedAt, extra) => put(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(updatedAt), ...extra});
+    applyMessage(tree, frame(7, [status(10, {runner: {status: 2}}), node(10, {isConnected: true})]));
+    assert.equal(tree.instanceStatuses.get(11).runner.status, 2);
+    assert.equal(tree.nodeStatuses.get(1).isConnected, true);
+    applyMessage(tree, frame(8, [status(20, {preparer: {}, runner: {}}), node(20, {isConnected: false})]));
+    assert.equal(tree.instanceStatuses.size, 0);
+    assert.equal(tree.nodeStatuses.size, 0);
+    applyMessage(tree, frame(9, [node(21, {isConnected: true})]));
+    assert.equal(tree.nodeStatuses.get(1).isConnected, true);
+    applyMessage(tree, frame(10, [gone(NODE_STATUS, 1)]));
+    assert.equal(tree.nodeStatuses.size, 0);
+});
+
+test('sidecars update without advancing the block and survive a snapshot', () => {
+    const tree = createTree();
+    applyMessage(tree, frame(8, [put(SPACE, 1, {id: 1, name: 'global'})]));
     const status = {assetPending: 2};
     assert.deepEqual([...applyMessage(tree, {backupStatus: status})], ['backupStatus']);
     assert.equal(tree.backupStatus, status);
-    assert.equal(tree.seq, 8);
-    applyMessage(tree, snapshot(12, [entry(SPACE, 2, {id: 2, name: 'other'}, {updatedSeq: 12})]));
+    assert.equal(tree.blockSeq, 8);
+    applyMessage(tree, snapshot(12, [put(SPACE, 2, {id: 2, name: 'other'}, {blockSeq: 12})]));
     assert.equal(tree.backupStatus, status);
     assert.deepEqual([...tree.spaces.keys()], [2]);
-    assert.equal(tree.seq, 12);
+    assert.equal(tree.blockSeq, 12);
     resetTree(tree, {preserveSidecars: false});
     assert.equal(tree.backupStatus, undefined);
 });
 
-test('a snapshot replaces every collection even when its sequence goes backwards', () => {
+test('a snapshot replaces every collection even when its block goes backwards', () => {
     const tree = createTree();
-    applyMessage(tree, message([event(9, [create(DEPLOYMENT, 7, deployment(), deploymentMeta()), create(SPACE, 0, {id: 0, name: 'system'}), create(AUTHZ_GRANT, 1, {users: {exactUsers: {values: [7]}}}), create(NODE, 1, {}), create(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(5), isConnected: true})])]));
-    applyMessage(tree, snapshot(2, [entry(SPACE, 1, {id: 1, name: 'global'}, {updatedSeq: 2})]));
+    applyMessage(tree, frame(9, [version(1), put(SPACE, 0, {id: 0, name: 'system'}), put(AUTHZ_GRANT, 1, {id: 1}), put(NODE, 1, {id: 1}), put(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(5), isConnected: true})]));
+    applyMessage(tree, snapshot(2, [put(SPACE, 1, {id: 1, name: 'global'}, {blockSeq: 2})]));
     assert.equal(tree.deployments.size, 0);
     assert.equal(tree.nodeStatuses.size, 0);
     assert.deepEqual([...tree.spaces.keys()], [1]);
     assert.equal(tree.authzGrants.size, 0);
-    assert.equal(tree.seq, 2);
+    assert.equal(tree.blockSeq, 2);
+    applyMessage(tree, frame(3, [gone(NODE, 1)]));
+    assert.equal(tree.nodes.size, 0, 'what a snapshot dropped is not held to be removed again');
 });
 
-test('pins survive desired updates and prune once a newer instance supersedes the final run', () => {
+test('removals take documents, policies and values', () => {
     const tree = createTree();
-    applyMessage(tree, message([...deploymentEvents(1, 2, 3), event(4, [create(INSTANCE, 10, instance(10, 1, 2))])]));
-    assert.deepEqual([...tree.deployments.get(7).keys()], [1, 3]);
-    applyMessage(tree, message([event(5, [create(INSTANCE, 11, instance(11, 3))])]));
-    assert.deepEqual([...tree.deployments.get(7).keys()], [3]);
-    assert.deepEqual([...tree.instances.keys()], [11]);
+    applyMessage(tree, frame(1, [put(SECRET, 2, {id: 2}), put(NETWORK_POLICY, 3, {action: 1}), put(SPACE_DOMAIN_POLICY, 5, {id: 5, name: 'p'}), put(SPACE, 4, {id: 4}), put(NODE, 1, {id: 1}), put(VAULT_DIRECTORY, 6, {id: 6}), put(USER, 8, {id: 8})]));
+    applyMessage(tree, frame(2, [goneElement(SECRET, 2), gone(NETWORK_POLICY, 3), gone(SPACE_DOMAIN_POLICY, 5), gone(SPACE, 4), gone(NODE, 1), gone(VAULT_DIRECTORY, 6), gone(USER, 8)]));
+    assert.equal(tree.secrets.size + tree.networkPolicies.size + tree.spaceDomainPolicies.size + tree.spaces.size + tree.nodes.size + tree.vaultDirectories.size + tree.users.size, 0);
 });
 
-test('a deployment delete keeps live pins as a tombstone until finalization, then drops the entity', () => {
+test('policies keep the latest entity under the block of its last write', () => {
     const tree = createTree();
-    applyMessage(tree, message([...deploymentEvents(1), event(2, [create(INSTANCE, 10, instance(10))])]));
-    applyMessage(tree, message([event(3, [remove(DEPLOYMENT, 7)])]));
-    const versions = tree.deployments.get(7);
-    assert.deepEqual([...versions.keys()], [1, 2]);
-    assert.equal(versions.get(2).meta.deleted, true);
-    assert.equal(versions.get(2).meta.updatedSeq, 3);
-    applyMessage(tree, message([event(4, [update(INSTANCE, 10, instance(10, 1, 2))])]));
-    assert.equal(tree.deployments.size, 0);
-    assert.equal(tree.instances.size, 0);
-    assert.equal(applyMessage(tree, message([event(5, [remove(DEPLOYMENT, 8)])])).size, 0, 'a delete of an unknown deployment is ignored');
-});
-
-test('deletes remove histories, events, and documents', () => {
-    const tree = createTree();
-    applyMessage(tree, message([event(1, [create(SECRET, 2, {}, {valueVersion: 1}), create(NETWORK_POLICY, 3, {action: 1}), create(SPACE_DOMAIN_POLICY, 5, {id: 5, name: 'p'}), create(SPACE, 4, {id: 4}), create(NODE, 1, {}), create(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(5), isConnected: true})])]));
-    applyMessage(tree, message([event(2, [remove(SECRET, 2), remove(NETWORK_POLICY, 3), remove(SPACE_DOMAIN_POLICY, 5), remove(SPACE, 4), remove(NODE, 1)])]));
-    assert.equal(tree.secrets.size + tree.networkPolicies.size + tree.spaceDomainPolicies.size + tree.spaces.size + tree.nodes.size + tree.nodeStatuses.size + tree.nodeStatusClocks.size, 0);
-});
-
-test('space domain policies keep the latest entity under the seq of its last write', () => {
-    const tree = createTree();
-    const policy = disabled => ({id: 5, name: 'prod-only', disabled, rule: {effect: {value: {deny: {}}}}});
-    assert.deepEqual([...applyMessage(tree, message([event(4, [create(SPACE_DOMAIN_POLICY, 5, policy(false))])]))], ['spaceDomainPolicies']);
-    applyMessage(tree, message([event(6, [update(SPACE_DOMAIN_POLICY, 5, policy(true))])]));
-    assert.deepEqual(tree.spaceDomainPolicies.get(5), {spaceDomainPolicyId: 5, seq: 6, value: policy(true)});
+    const policy = disabled => ({id: 5, name: 'prod-only', disabled});
+    assert.deepEqual([...applyMessage(tree, frame(4, [put(SPACE_DOMAIN_POLICY, 5, policy(false), {blockSeq: 4}), put(NODE_ACCESS_POLICY, 5, policy(false), {blockSeq: 4})]))], ['spaceDomainPolicies', 'nodeAccessPolicies']);
+    applyMessage(tree, frame(6, [put(SPACE_DOMAIN_POLICY, 5, policy(true), {blockSeq: 6}), put(NODE_ACCESS_POLICY, 5, policy(true), {blockSeq: 6})]));
+    assert.deepEqual([tree.spaceDomainPolicies.get(5).spaceDomainPolicyId, tree.spaceDomainPolicies.get(5).blockSeq, tree.spaceDomainPolicies.get(5).value.disabled], [5, 6, true]);
+    assert.deepEqual([tree.nodeAccessPolicies.get(5).nodeAccessPolicyId, tree.nodeAccessPolicies.get(5).blockSeq, tree.nodeAccessPolicies.get(5).value.name], [5, 6, 'prod-only']);
     const reconnected = createTree();
-    applyMessage(reconnected, snapshot(9, [entry(SPACE_DOMAIN_POLICY, 5, policy(true), {updatedSeq: 6})]));
+    applyMessage(reconnected, snapshot(9, [put(SPACE_DOMAIN_POLICY, 5, policy(true), {blockSeq: 6}), put(NODE_ACCESS_POLICY, 5, policy(true), {blockSeq: 6})]));
     assert.deepEqual(reconnected.spaceDomainPolicies, tree.spaceDomainPolicies);
-});
-
-test('node access policies keep the latest entity under the seq of its last write', () => {
-    const tree = createTree();
-    const policy = disabled => ({id: 2, name: 'all_spaces_everywhere', disabled, builtin: 2, nodes: {allNodesExcluding: {values: []}}});
-    assert.deepEqual([...applyMessage(tree, message([event(4, [create(NODE_ACCESS_POLICY, 2, policy(false))])]))], ['nodeAccessPolicies']);
-    applyMessage(tree, message([event(6, [update(NODE_ACCESS_POLICY, 2, policy(true))])]));
-    assert.deepEqual(tree.nodeAccessPolicies.get(2), {nodeAccessPolicyId: 2, seq: 6, value: policy(true)});
-    const reconnected = createTree();
-    applyMessage(reconnected, snapshot(9, [entry(NODE_ACCESS_POLICY, 2, policy(true), {updatedSeq: 6})]));
     assert.deepEqual(reconnected.nodeAccessPolicies, tree.nodeAccessPolicies);
-    applyMessage(tree, message([event(7, [remove(NODE_ACCESS_POLICY, 2)])]));
-    assert.equal(tree.nodeAccessPolicies.size, 0);
 });
 
 test('the node access sidecar replaces the held one and survives a snapshot', () => {
@@ -175,155 +176,138 @@ test('the node access sidecar replaces the held one and survives a snapshot', ()
     applyMessage(tree, snapshot(3, []));
     assert.equal(tree.nodeAccess, first);
     const next = {items: [{nodeId: 1, runDeploymentSpaces: [1]}]};
-    const changed = applyMessage(tree, {...snapshot(4, []), nodeAccess: next});
+    const changed = applyMessage(tree, snapshot(4, [], {nodeAccess: next}));
     assert.equal(tree.nodeAccess, next);
     assert.equal(changed.has('nodeAccess'), true);
 });
 
-test('entity types the browser does not fold are skipped', () => {
+test('leaves the browser folds nothing from are skipped', () => {
     const tree = createTree();
-    const changed = applyMessage(tree, message([event(3, [create(NIX_STORE_RESET, 1, {id: 1}), remove(NIX_STORE_RESET, 1)])]));
+    const leaf = (path, value) => ({tree: CORE, path, removed: false, leaf: encodeStateLeaf({value})});
+    const changed = applyMessage(tree, frame(3, [
+        idLeaf(DEPLOYMENT, 7), leaf([2, 1, 2, 7, 2], {liveVersions: {values: [1]}}), leaf([1, 11, 5, 1], {hostname: 'app.test'}),
+        leaf([1, 8, 1], {nixStoreReset: {metadata: metadataOf({blockSeq: 3}), nixStoreReset: {id: 1}}}),
+    ]));
     assert.equal(changed.size, 0);
-    assert.equal(tree.seq, 3);
-    assert.doesNotThrow(() => applyMessage(tree, snapshot(4, [entry(NIX_STORE_RESET, 1, {id: 1}, {updatedSeq: 4})])));
-});
-
-test('late observed statuses for pruned instances do not create orphan state', () => {
-    const tree = createTree();
-    applyMessage(tree, message([...deploymentEvents(1), event(2, [create(INSTANCE, 10, instance(10, 1, 2))])]));
-    applyMessage(tree, message([event(3, [create(INSTANCE, 11, instance(11))])]));
-    applyMessage(tree, message([event(4, [create(INSTANCE_STATUS, 10, {instanceId: 10, updatedAt: new Date(100), runner: {status: 2}})])]));
-    assert.equal(tree.instanceStatuses.has(10), false);
-    assert.equal(tree.instanceStatusClocks.has(10), false);
+    assert.equal(tree.blockSeq, 3);
+    assert.equal(applyMessage(tree, frame(4, [gonePath(CORE, [2, 1, 2, 7])])).size, 0);
 });
 
 test('sessions and system config are latest-only documents', () => {
     const tree = createTree();
-    applyMessage(tree, message([event(10, [create(AGENT_SESSION, 1, {id: 1, sessionId: 'mine', status: 1}), create(USER_SESSION, 2, {id: 2, sessionId: 'u1'}), create(SYSTEM_CONFIG, 1, {id: 1, settings: {a: 1}})])]));
-    applyMessage(tree, message([event(11, [update(AGENT_SESSION, 1, {id: 1, sessionId: 'mine', status: 2}), create(USER_SESSION, 3, {id: 3, sessionId: 'u2'}), update(SYSTEM_CONFIG, 1, {id: 1, settings: {a: 2}})])]));
+    applyMessage(tree, frame(10, [put(AGENT_SESSION, 1, {id: 1, sessionId: 'mine', status: 1}, {blockSeq: 10}, {user: 4}), put(USER_SESSION, 2, {id: 2, sessionId: 'u1'}, {blockSeq: 10}, {user: 4}), put(SYSTEM_CONFIG, 1, {id: 1}, {blockSeq: 10})]));
+    applyMessage(tree, frame(11, [put(AGENT_SESSION, 1, {id: 1, sessionId: 'mine', status: 2}, {blockSeq: 11}, {user: 4}), put(USER_SESSION, 3, {id: 3, sessionId: 'u2'}, {blockSeq: 11}, {user: 5}), put(SYSTEM_CONFIG, 1, {id: 1}, {blockSeq: 11})]));
     assert.equal(tree.agentSessions.get(1).status, 2);
-    assert.equal(tree.userSessions.size, 2);
-    assert.deepEqual(tree.systemConfig, {seq: 11, id: 1, settings: {a: 2}});
+    assert.deepEqual([...tree.userSessions.keys()], [2, 3]);
+    assert.deepEqual([tree.systemConfig.blockSeq, tree.systemConfig.id], [11, 1]);
+    applyMessage(tree, frame(12, [gonePath(SESSION, [1, 4])]));
+    assert.equal(tree.agentSessions.size, 0, 'the sessions of a user leave with the user');
+    assert.deepEqual([...tree.userSessions.keys()], [3]);
 });
 
-test('observed tombstones clear live and reconnected views and retain their clock', () => {
-    const parents = [event(40, [create(DEPLOYMENT, 7, deployment(), deploymentMeta()), create(INSTANCE, 11, instance(11)), create(NODE, 1, {})])];
-    const initial = [create(INSTANCE_STATUS, 11, {instanceId: 11, updatedAt: new Date(10), runner: {status: 1}}), create(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(10), isConnected: true})];
-    const clearedInstance = {instanceId: 11, updatedAt: new Date(20), preparer: {}, runner: {lastRestartAt: new Date(0), networkDiagnostics: []}};
-    const clearedNode = {nodeId: 1, updatedAt: new Date(20), lastConnectedAt: new Date(0), isConnected: false};
-    const cleared = [update(INSTANCE_STATUS, 11, clearedInstance), update(NODE_STATUS, 1, clearedNode)];
-    const live = createTree(), reconnect = createTree();
-    applyMessage(live, message([...parents, event(41, initial)]));
-    applyMessage(live, message([event(42, cleared)]));
-    applyMessage(reconnect, snapshot(42, [
-        entry(DEPLOYMENT, 7, deployment(), deploymentMeta(1, {updatedSeq: 40})), entry(INSTANCE, 11, instance(11), {updatedSeq: 40}), entry(NODE, 1, {}, {updatedSeq: 40}),
-        entry(INSTANCE_STATUS, 11, clearedInstance, {updatedSeq: 42}), entry(NODE_STATUS, 1, clearedNode, {updatedSeq: 42}),
-    ]));
-    for (const tree of [live, reconnect]) {
-        assert.equal(tree.instanceStatuses.size, 0);
-        assert.equal(tree.nodeStatuses.size, 0);
-        applyMessage(tree, message([event(43, initial)]));
-        assert.equal(tree.instanceStatuses.size, 0, 'delayed instance status must stay cleared');
-        assert.equal(tree.nodeStatuses.size, 0, 'delayed node status must stay cleared');
-        applyMessage(tree, message([event(44, [update(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(21), isConnected: true})])]));
-        assert.equal(tree.nodeStatuses.get(1).isConnected, true);
-        assert.equal(tree.seq, 44);
-    }
-    assert.deepEqual(live, reconnect);
-});
-
-test('heartbeats advance the seq replays are judged against', () => {
+test('heartbeats advance the block', () => {
     const tree = createTree();
-    applyMessage(tree, message([event(3, [create(SPACE, 1, {id: 1})])]));
-    applyMessage(tree, {seq: 9, heartbeat: true});
-    assert.equal(tree.seq, 9);
-    assert.equal(applyMessage(tree, message([event(8, [create(SPACE, 2, {id: 2})])])).size, 0, 'an event at or below the seq is a replay');
+    applyMessage(tree, frame(3, [put(SPACE, 1, {id: 1})]));
+    assert.equal(applyMessage(tree, {blockSeq: 9, heartbeat: true}).size, 0);
+    assert.equal(tree.blockSeq, 9);
 });
 
-test('grant events merge by identity and deletes survive replay and reconnect', () => {
+test('grants and grant templates fold by id with the write of their leaf', () => {
     const tree = createTree();
-    const grant = () => ({id: 10, users: {exactUsers: {values: [7]}}, grant: {value: {template: {templateId: 1, args: []}}}});
-    applyMessage(tree, message([event(1, [create(AUTHZ_GRANT, 10, grant(), {createdTime: 10})], 4)]));
-    applyMessage(tree, message([event(2, [create(AUTHZ_GRANT, 11, grant(), {createdTime: 11})], 4)]));
+    const grant = id => ({id, name: `g${id}`});
+    applyMessage(tree, frame(1, [put(AUTHZ_GRANT, 10, grant(10), {blockSeq: 1, author: 4, createdTime: 10})]));
+    applyMessage(tree, frame(2, [put(AUTHZ_GRANT, 11, grant(11), {blockSeq: 2, author: 4, createdTime: 11})]));
     assert.deepEqual([...tree.authzGrants.keys()], [10, 11]);
-    applyMessage(tree, message([event(3, [remove(AUTHZ_GRANT, 10)])]));
+    applyMessage(tree, frame(3, [gone(AUTHZ_GRANT, 10)]));
     assert.deepEqual([...tree.authzGrants.keys()], [11]);
-    assert.equal(applyMessage(tree, message([event(2, [create(AUTHZ_GRANT, 10, grant(), {createdTime: 10})])])).size, 0);
+    const held = tree.authzGrants.get(11);
+    assert.deepEqual([held.authzGrantId, held.blockSeq, held.author, held.createdTime, held.value.name], [11, 2, by(4), 11, 'g11']);
     const reconnected = createTree();
-    applyMessage(reconnected, snapshot(2, [entry(AUTHZ_GRANT, 11, grant(), {createdTime: 11, updatedSeq: 2, updatedActor: 4})]));
-    applyMessage(reconnected, {seq: 3, heartbeat: true});
+    applyMessage(reconnected, snapshot(3, [put(AUTHZ_GRANT, 11, grant(11), {blockSeq: 2, author: 4, createdTime: 11})]));
     assert.deepEqual(tree.authzGrants, reconnected.authzGrants);
-    assert.deepEqual(tree.authzGrants.get(11), {authzGrantId: 11, seq: 2, author: 4, createdTime: 11, value: grant()});
-});
 
-test('grant templates fold as latest-only documents under their own collection', () => {
-    const tree = createTree();
-    const template = {id: 4, name: 'viewer', builtin: false, spec: {arguments: [], rules: []}};
-    const changed = applyMessage(tree, message([event(1, [create(AUTHZ_GRANT_TEMPLATE, 4, template, {createdTime: 100, updatedActor: 2})], 2)]));
+    const changed = applyMessage(tree, frame(4, [put(AUTHZ_GRANT_TEMPLATE, 4, {id: 4, name: 'viewer'}, {blockSeq: 4, author: 2, createdTime: 100})]));
     assert.deepEqual([...changed], ['authzGrantTemplates']);
-    assert.deepEqual(tree.authzGrantTemplates.get(4), {...template, createdAt: new Date(100), author: 2});
-    const reconnected = createTree();
-    applyMessage(reconnected, snapshot(1, [entry(AUTHZ_GRANT_TEMPLATE, 4, template, {createdTime: 100, updatedSeq: 1, updatedActor: 2})]));
-    assert.deepEqual(reconnected.authzGrantTemplates, tree.authzGrantTemplates);
-    applyMessage(tree, message([event(2, [remove(AUTHZ_GRANT_TEMPLATE, 4)])]));
+    const template = tree.authzGrantTemplates.get(4);
+    assert.deepEqual([template.name, template.createdAt, template.author], ['viewer', new Date(100), by(2)]);
+    applyMessage(tree, frame(5, [gone(AUTHZ_GRANT_TEMPLATE, 4)]));
     assert.equal(tree.authzGrantTemplates.size, 0);
 });
 
-test('written reads the entity a write response addressed', () => {
-    const response = event(9, [create(PLAIN_VALUE, 2, plainValue('one'), {valueVersion: 1, createdTime: 9000}), update(INSTANCE, 3, instance(3))], 4);
-    assert.deepEqual(written(response, PLAIN_VALUE), {id: 2, seq: 9, time: 9000, actor: 4, created: true,
-        entity: plainValue('one'), meta: {valueVersion: 1, createdTime: 9000}});
-    assert.equal(written(response, INSTANCE).created, false);
-    assert.equal(written(response, DEPLOYMENT), undefined);
-    assert.equal(written(undefined, PLAIN_VALUE), undefined);
-});
-
-test('a clone folds as a create', () => {
-    const tree = createTree();
-    applyMessage(tree, message([event(1, [create(PLAIN_VALUE, 2, plainValue('one'), {valueVersion: 1}), create(DEPLOYMENT, 7, deployment(), deploymentMeta())])]));
-    const changed = applyMessage(tree, message([event(2, [
-        clone(PLAIN_VALUE, 3, 2, plainValue('one'), {valueVersion: 1}), remove(PLAIN_VALUE, 2),
-        clone(DEPLOYMENT, 8, 7, deployment(), deploymentMeta()), remove(DEPLOYMENT, 7),
-    ], 9)]));
-    assert.deepEqual([...changed], ['plainValues', 'deployments']);
-    assert.deepEqual([...tree.plainValues.keys()], [3]);
-    assert.deepEqual(tree.plainValues.get(3).map(e => [e.plainValueId, e.seq, e.author, e.eventType, e.valueVersion, e.value.value]), [[3, 2, 9, 1, 1, 'one']]);
-    assert.deepEqual([...tree.deployments.keys()], [8]);
-    assert.deepEqual([tree.deployments.get(8).get(1).meta.version, tree.deployments.get(8).get(1).meta.deleted], [1, false]);
-    const created = createTree();
-    applyMessage(created, message([event(2, [create(PLAIN_VALUE, 3, plainValue('one'), {valueVersion: 1}), create(DEPLOYMENT, 8, deployment(), deploymentMeta())], 9)]));
-    assert.deepEqual(tree.plainValues, created.plainValues);
-    assert.deepEqual(tree.deployments, created.deployments);
-});
-
-test('a mutation of an unknown kind is an error and is not skipped', () => {
-    const tree = createTree();
-    for (const unknown of [{value: {}}, {}, {value: {merge: {entityType: PLAIN_VALUE, entityId: 2}}}]) {
-        assert.throws(() => applyMessage(tree, message([event(1, [unknown])])), /unknown mutation kind/);
-        assert.throws(() => written(event(1, [unknown]), PLAIN_VALUE), /unknown mutation kind/);
-    }
-    assert.equal(tree.seq, 0);
-    assert.throws(() => applyMessage(tree, message([event(1, [create(PLAIN_VALUE, 2, plainValue('one'), {valueVersion: 1}), {value: {}}])])), /unknown mutation kind/);
-    applyMessage(tree, snapshot(1, [entry(PLAIN_VALUE, 2, plainValue('one'), {updatedSeq: 1, valueVersion: 1})]));
-    assert.deepEqual([tree.seq, tree.plainValues.get(2).length], [1, 1]);
-});
-
-test('written reads a clone as a create and passes over a delete', () => {
-    const response = event(9, [remove(PLAIN_VALUE, 2), clone(PLAIN_VALUE, 3, 2, plainValue('one'), {valueVersion: 1})], 4);
-    assert.deepEqual(written(response, PLAIN_VALUE), {id: 3, seq: 9, time: 9000, actor: 4, created: true,
-        entity: plainValue('one'), meta: {valueVersion: 1}});
-    assert.equal(written(event(9, [remove(PLAIN_VALUE, 2)]), PLAIN_VALUE), undefined);
-});
-
-test('an ACME attempt is kept by id with the envelope of its last write, and leaves on its delete', () => {
+test('an ACME attempt is kept by id with the write of its leaf, and leaves with its hostname group', () => {
     const tree = createTree();
     const attempt = state => ({id: 4, hostname: 'app.test', attempt: 1, method: 1, initiator: 2, answeringNodes: [2], state});
-    assert.deepEqual([...applyMessage(tree, message([event(3, [create(ACME_ISSUANCE_ATTEMPT, 4, attempt(1))])]))], ['acmeAttempts']);
-    applyMessage(tree, message([event(5, [update(ACME_ISSUANCE_ATTEMPT, 4, attempt(5))])]));
-    assert.deepEqual(tree.acmeAttempts.get(4), {attemptId: 4, seq: 5, eventTime: 5000, value: attempt(5)});
-    const reconnected = createTree();
-    applyMessage(reconnected, snapshot(9, [entry(ACME_ISSUANCE_ATTEMPT, 4, attempt(5), {updatedSeq: 5})]));
-    assert.deepEqual(reconnected.acmeAttempts.get(4), tree.acmeAttempts.get(4));
-    applyMessage(tree, message([event(6, [remove(ACME_ISSUANCE_ATTEMPT, 4)])]));
+    assert.deepEqual([...applyMessage(tree, frame(3, [put(ACME_ISSUANCE_ATTEMPT, 4, attempt(1), {blockSeq: 3}, {group: 77})]))], ['acmeAttempts']);
+    applyMessage(tree, frame(5, [put(ACME_ISSUANCE_ATTEMPT, 4, attempt(5), {blockSeq: 5}, {group: 77})]));
+    const held = tree.acmeAttempts.get(4);
+    assert.deepEqual([held.attemptId, held.blockSeq, held.eventTime, held.value.state, held.value.hostname], [4, 5, 5000, 5, 'app.test']);
+    applyMessage(tree, frame(6, [gonePath(CORE, [1, 11, 77])]));
     assert.equal(tree.acmeAttempts.size, 0);
+});
+
+test('written reads the newest version of the entity a receipt states', () => {
+    const answer = receipt(9, [goneElement(PLAIN_VALUE, 2), idLeaf(PLAIN_VALUE, 2), value(1, 'one', {blockSeq: 4, author: 4, createdTime: 4000}), value(2, 'two', {blockSeq: 9, author: 4, createdTime: 4000})]);
+    const got = written(answer, PLAIN_VALUE);
+    assert.deepEqual([got.id, got.blockSeq, got.time, got.author, got.entity.value, got.entity.fs.key], [2, 9, 9000, by(4), 'two', 'c']);
+    assert.deepEqual(got.meta, {createdTime: 4000, updatedTime: 9000, blockSeq: 9, author: by(4), valueVersion: 2});
+    assert.equal(written(answer, DEPLOYMENT), undefined);
+    assert.equal(written(undefined, PLAIN_VALUE), undefined);
+    assert.equal(written(receipt(9, []), PLAIN_VALUE), undefined, 'a receipt outside what the writer sees states nothing');
+    const moved = receipt(12, [goneElement(DEPLOYMENT, 8), version(1, {blockSeq: 12}, 8, 'moved')]);
+    assert.deepEqual([written(moved, DEPLOYMENT).id, written(moved, DEPLOYMENT).meta.version, written(moved, DEPLOYMENT).entity.name], [8, 1, 'moved']);
+    assert.equal(written(receipt(13, [version(1, {blockSeq: 2}), deleted(2, {blockSeq: 13})]), DEPLOYMENT).meta.version, 1, 'the version that deletes holds no entity to read');
+    assert.equal(written(receipt(14, [put(USER, 6, {id: 6, name: 'alice'}, {blockSeq: 14})]), USER).entity.name, 'alice');
+});
+
+test('the author of a write is its user, through an agent session or not, and no user for a node', () => {
+    const meta = write => readLeaf(put(SPACE, 3, {id: 3}, write)).meta;
+    assert.deepEqual(meta({blockSeq: 8, author: 9, createdTime: 100}), {createdTime: 100, updatedTime: 8000, blockSeq: 8, author: {user: 9, agent: false}});
+    assert.deepEqual(meta({blockSeq: 8, author: 3, agentSession: 5}).author, {user: 3, agent: true});
+    assert.deepEqual(meta({blockSeq: 8}), {createdTime: 0, updatedTime: 8000, blockSeq: 8, author: {user: 0, agent: false}});
+    const tree = createTree();
+    applyMessage(tree, frame(8, [put(NETWORK_POLICY, 3, {action: 1}, {blockSeq: 8, author: 3, agentSession: 5})]));
+    assert.deepEqual(tree.networkPolicies.get(3).author, {user: 3, agent: true});
+});
+
+test('a path names its entity by the kind of its leaf', () => {
+    const at = change => { const leaf = readLeaf(change); return [leaf.type, leaf.id, leaf.version]; };
+    assert.deepEqual(at(put(SYSTEM_CONFIG, 1, {id: 1})), [SYSTEM_CONFIG, 1, 0]);
+    assert.deepEqual(at(put(NODE, 4, {id: 4})), [NODE, 4, 0]);
+    assert.deepEqual(at(put(SPACE, 3, {id: 3})), [SPACE, 3, 0]);
+    assert.deepEqual(at(put(DEPLOYMENT, 7, deployment(), {}, {space: 3, version: 5})), [DEPLOYMENT, 7, 5]);
+    assert.deepEqual(at(put(DEPLOYMENT, 7, undefined, {}, {space: 3, version: 6})), [DEPLOYMENT, 7, 6]);
+    assert.deepEqual(at(put(INSTANCE, 12, instance(12), {}, {space: 3, deployment: 7})), [INSTANCE, 12, 0]);
+    assert.deepEqual(at(put(ASSET, 9, {id: 9}, {}, {space: 3, version: 2})), [ASSET, 9, 2]);
+    assert.deepEqual(at(put(SECRET, 9, {id: 9}, {}, {version: 4})), [SECRET, 9, 4]);
+    assert.deepEqual(at(put(VAULT_DIRECTORY, 5, {id: 5}, {}, {space: 3})), [VAULT_DIRECTORY, 5, 0]);
+    assert.deepEqual(at(put(USER, 6, {id: 6})), [USER, 6, 0]);
+    assert.deepEqual(at(put(ACME_ISSUANCE_ATTEMPT, 8, {id: 8}, {}, {group: 99})), [ACME_ISSUANCE_ATTEMPT, 8, 0]);
+    assert.deepEqual(at(put(INSTANCE_STATUS, 12, {instanceId: 12}, {}, {space: 3, deployment: 7})), [INSTANCE_STATUS, 12, 0]);
+    assert.deepEqual(at(put(NODE_STATUS, 4, {nodeId: 4})), [NODE_STATUS, 4, 0]);
+    assert.deepEqual(at(put(AGENT_SESSION, 2, {id: 2}, {}, {user: 6})), [AGENT_SESSION, 2, 0]);
+    assert.deepEqual(at(put(USER_SESSION, 2, {id: 2}, {}, {user: 6})), [USER_SESSION, 2, 0]);
+    assert.deepEqual(at(put(USER_INVITE, 3, {id: 3})), [USER_INVITE, 3, 0]);
+    assert.deepEqual(at(put(USER_RECOVERY, 4, {id: 4})), [USER_RECOVERY, 4, 0]);
+    assert.equal(readLeaf(idLeaf(SECRET, 9)), undefined);
+});
+
+test('a message folds the same after the binary encoding, with the largest key a path holds', () => {
+    const attempt = {id: 4, hostname: 'app.test', attempt: 1, method: 1, initiator: 2, answeringNodes: [2], state: 1};
+    const group = Number.MAX_SAFE_INTEGER;
+    const message = snapshot(7, [
+        put(ACME_ISSUANCE_ATTEMPT, 4, attempt, {blockSeq: 7}, {group}),
+        version(2, {blockSeq: 6, author: 3, createdTime: 1000}),
+        deleted(3, {blockSeq: 7, author: 3, createdTime: 1000}),
+        value(1, 'one', {blockSeq: 5}),
+    ]);
+    const direct = createTree(), wired = createTree();
+    applyMessage(direct, message);
+    applyMessage(wired, decodeEventStreamMsg(encodeEventStreamMsg(message)));
+    assert.deepEqual(wired.acmeAttempts, direct.acmeAttempts);
+    assert.deepEqual(wired.deployments, direct.deployments);
+    assert.deepEqual(wired.plainValues, direct.plainValues);
+    assert.equal(wired.acmeAttempts.get(4).value.hostname, 'app.test');
+    assert.equal(wired.deployments.get(7).get(3).meta.deleted, true);
+    applyMessage(wired, decodeEventStreamMsg(encodeEventStreamMsg(frame(8, [gonePath(CORE, [1, 11, group])]))));
+    assert.equal(wired.acmeAttempts.size, 0);
 });

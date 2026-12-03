@@ -26,11 +26,11 @@ func testNetApplier(t *testing.T, reconcile func(network.Topology) error) (*netA
 			}
 			return targetedNet(prefix, 1, 5), updates, func() {}
 		},
-		recordApplied: func(nodeID uint64, appliedSeq int64) {
+		recordApplied: func(nodeID uint64, appliedBlockSeq int64) {
 			if nodeID != 1 {
 				t.Errorf("recorded applied for node %d, want 1", nodeID)
 			}
-			applied <- appliedSeq
+			applied <- appliedBlockSeq
 		},
 		reconcile:          reconcile,
 		setPolicyRules:     func([]network.PolicyRule) error { return nil },
@@ -39,11 +39,11 @@ func testNetApplier(t *testing.T, reconcile func(network.Topology) error) (*netA
 	}, prefix, updates, applied
 }
 
-func targetedNet(prefix network.Prefix, nodeID uint64, seq int64) *projection.Net {
+func targetedNet(prefix network.Prefix, nodeID uint64, blockSeq int64) *projection.Net {
 	return &projection.Net{
-		Seq:    seq,
-		Prefix: prefix,
-		Remote: network.Remote{Topology: network.Topology{Prefix: prefix, LocalNodeID: int32(nodeID), LocalWGPort: 51833}},
+		BlockSeq: blockSeq,
+		Prefix:   prefix,
+		Remote:   network.Remote{Topology: network.Topology{Prefix: prefix, LocalNodeID: int32(nodeID), LocalWGPort: 51833}},
 	}
 }
 
@@ -52,10 +52,10 @@ func waitApplied(t *testing.T, applied chan int64, want int64) {
 	select {
 	case got := <-applied:
 		if got != want {
-			t.Fatalf("applied seq %d, want %d", got, want)
+			t.Fatalf("applied block %d, want %d", got, want)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for applied seq %d", want)
+		t.Fatalf("timed out waiting for applied block %d", want)
 	}
 }
 
@@ -170,8 +170,8 @@ func TestNetApplierRetriesFailedReconcile(t *testing.T) {
 		t.Fatalf("reconcile failures remaining = %d, want 0", fails)
 	}
 	select {
-	case seq := <-applied:
-		t.Fatalf("unexpected extra applied seq %d", seq)
+	case blockSeq := <-applied:
+		t.Fatalf("unexpected extra applied block %d", blockSeq)
 	default:
 	}
 }

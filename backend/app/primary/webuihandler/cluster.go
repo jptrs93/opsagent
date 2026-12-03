@@ -10,14 +10,13 @@ import (
 	"strings"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
 var InvalidNodeRenameErr = apigen.NewApiErr("Node name and identifier are required", "invalid_node_rename", http.StatusBadRequest)
 var NodeNotFoundErr = apigen.NewApiErr("Node not found", "node_not_found", http.StatusNotFound)
 var DuplicateNodeNameErr = apigen.NewApiErr("A node with this display name already exists", "duplicate_node_name", http.StatusConflict)
 
-func (h *Handler) PostV1NodesRename(ctx apigen.Context, req *apigen.NodeRenameRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1NodesRename(ctx apigen.Context, req *apigen.NodeRenameRequest) (*apigen.StateFrame, error) {
 	if req == nil {
 		return nil, InvalidNodeRenameErr
 	}
@@ -38,9 +37,9 @@ func (h *Handler) PostV1NodesRename(ctx apigen.Context, req *apigen.NodeRenameRe
 	if err := h.requireAccess(ctx, vUpdate, eNode, 0, existing.ID); err != nil {
 		return nil, err
 	}
-	node, err := nodes.RenameNode(h.Store, identifier, name)
+	node, err := nodes.RenameNode(h.Store, ctx.Author(), identifier, name)
 	if err == nil {
-		return h.written(ctx, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, node)), nil
+		return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE, node.NodeID), nil
 	}
 	if err == sql.ErrNoRows {
 		return nil, NodeNotFoundErr
@@ -90,7 +89,7 @@ func mapNodeLifecycleErr(err error) error {
 	return err
 }
 
-func (h *Handler) PostV1NodesDrain(ctx apigen.Context, req *apigen.NodeDrainRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1NodesDrain(ctx apigen.Context, req *apigen.NodeDrainRequest) (*apigen.StateFrame, error) {
 	if req == nil {
 		return nil, InvalidNodeRequestErr
 	}
@@ -105,10 +104,10 @@ func (h *Handler) PostV1NodesDrain(ctx apigen.Context, req *apigen.NodeDrainRequ
 	if err != nil {
 		return nil, mapNodeLifecycleErr(err)
 	}
-	return h.written(ctx, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE, event.NodeID), nil
 }
 
-func (h *Handler) PostV1NodesEvict(ctx apigen.Context, req *apigen.NodeEvictRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1NodesEvict(ctx apigen.Context, req *apigen.NodeEvictRequest) (*apigen.StateFrame, error) {
 	if req == nil {
 		return nil, InvalidNodeRequestErr
 	}
@@ -119,11 +118,11 @@ func (h *Handler) PostV1NodesEvict(ctx apigen.Context, req *apigen.NodeEvictRequ
 	if err := h.requireAccess(ctx, vDelete, eNode, 0, node.ID); err != nil {
 		return nil, err
 	}
-	event, err := nodes.EvictNode(ctx, h.Store, node.Identifier, req.ExpectedSeq, req.Force)
+	event, err := nodes.EvictNode(ctx, h.Store, node.Identifier, req.ExpectedBlockSeq, req.Force)
 	if err != nil {
 		return nil, mapNodeLifecycleErr(err)
 	}
-	return h.written(ctx, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE, event.NodeID), nil
 }
 
 func (h *Handler) PostV1NodesExposure(ctx apigen.Context, req *apigen.NodeExposureRequest) (*apigen.NodeExposure, error) {
@@ -150,10 +149,10 @@ func (h *Handler) PostV1NodesExposure(ctx apigen.Context, req *apigen.NodeExposu
 	}
 	out := &apigen.NodeExposure{NodeID: nodeID, GithubToken: exposure.GithubToken, AcmeHostnames: exposure.AcmeHostnames}
 	for _, cfg := range exposure.Deployments {
-		out.Deployments = append(out.Deployments, apigen.NodeExposureItem{ID: cfg.Deployment.ID, Name: cfg.Deployment.Name, SpaceID: cfg.Deployment.SpaceID, Version: cfg.Meta.Version})
+		out.Deployments = append(out.Deployments, apigen.NodeExposureItem{ID: cfg.Deployment.ID, Name: cfg.Deployment.Name, SpaceID: cfg.Deployment.SpaceID, Version: cfg.Version()})
 	}
 	for _, cfg := range exposure.IssuedTLSDeployments {
-		out.IssuedTlsDeployments = append(out.IssuedTlsDeployments, apigen.NodeExposureItem{ID: cfg.Deployment.ID, Name: cfg.Deployment.Name, SpaceID: cfg.Deployment.SpaceID, Version: cfg.Meta.Version})
+		out.IssuedTlsDeployments = append(out.IssuedTlsDeployments, apigen.NodeExposureItem{ID: cfg.Deployment.ID, Name: cfg.Deployment.Name, SpaceID: cfg.Deployment.SpaceID, Version: cfg.Version()})
 	}
 	for _, ref := range exposure.Secrets {
 		item := apigen.NodeExposureItem{ID: ref.ID, Version: ref.Version}

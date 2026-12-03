@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -15,20 +14,20 @@ func LatestRevision(q *pq.Queries) (pq.SystemConfigRevision, error) {
 	return q.GetSystemConfig(context.Background())
 }
 
-// AppendRevision writes the settings document and returns the seq of the
-// write, which is the revision's version.
-func AppendRevision(store *state.Service, author int64, blob []byte, inlockValidate func(*pq.Queries) error) (int64, error) {
+// AppendRevision writes the settings document and returns the number of the
+// block of the write, which is the revision's version.
+func AppendRevision(store *state.Engine, author apigen.Author, blob []byte, inlockValidate func(*pq.Queries) error) (int64, error) {
 	ctx := context.Background()
 	var id int64
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		if inlockValidate != nil {
 			if err := inlockValidate(q); err != nil {
 				return err
 			}
 		}
-		eventType := apigen.AuthzVerb_AUTHZ_VERB_UPDATE
+		kind := pq.Update
 		if _, err := q.GetSystemConfig(ctx); errors.Is(err, sql.ErrNoRows) {
-			eventType = apigen.AuthzVerb_AUTHZ_VERB_CREATE
+			kind = pq.Create
 		} else if err != nil {
 			return err
 		}
@@ -36,9 +35,9 @@ func AppendRevision(store *state.Service, author int64, blob []byte, inlockValid
 		if err != nil {
 			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: author, EventType: eventType}
-		id = u.Seq
-		return q.Apply(ctx, u, pq.SystemConfigMutation(meta, cfg))
+		id = b.Seq()
+		b.Apply(ctx, pq.SystemConfigMutation(kind, cfg))
+		return nil
 	})
 	return id, err
 }

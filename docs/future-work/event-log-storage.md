@@ -4,7 +4,7 @@ This note records a discussion about the storage that replaces SQLite and
 Litestream as the source of truth: the shape of a write, the block log that
 the leader of a shard writes and sends to its standby, the streams of a
 tenant, the compaction of blocks into permanent files, and the path of a write
-from `Commit` to the log and the state store.
+from a write operation to the log and the state store.
 
 This note extends the write contract in
 [../engineering/api.md](../engineering/api.md). The rules of the log and its
@@ -17,8 +17,9 @@ The projection tree that a write edits, and whose root the leader signs, is in
 
 ## Status
 
-Nothing in this note is implemented. No decision has been made to build it.
-The note records a discussion held on 2026-11-26 and 2026-11-27. Most of it is
+The storage that replaces SQLite is not implemented, and no decision has been
+made to build it. The write model of this note was built on SQLite on
+2026-12-02 (see [block-log-tables.md](block-log-tables.md)). The note records a discussion held on 2026-11-26 and 2026-11-27. Most of it is
 discussion and not an accepted plan. The end state of the state store was
 added on 2026-11-28. The block number, the sequence of each stream and the
 stream blocks were added on 2026-11-29. The version in place of `replaces`,
@@ -58,6 +59,13 @@ were to run Raft, and was revised on 2026-11-27 for a leader and a standby
 | No separate write-ahead log; the last chunk is scanned from its start | [Torn writes and storage faults](#torn-writes-and-storage-faults) | Agreed |
 | SQLite is removed as the state store. Structures in memory, each made to check a law of the data model, replace the tables | [State store](#state-store) | Agreed as the end state 2026-11-28; the structures and the time are open |
 | One SQLite file for a shard as the state store, while SQLite is still used | [State store](#state-store) | Agreed for the interim |
+| A block is synced at once. The snapshot of a state tree and the indexes for queries are synced at a slower rate, and a start replays the blocks between | [Slower sync of derived state](#slower-sync-of-derived-state) | Stated by the user 2026-12-02 as a possible pattern |
+| The node state root leaves the seal. The projection tree is a local concern of the node that distributes | [Model](#model) | Stated by the user 2026-12-02 and written in `datamodel/block_log_proposed/block.dm` |
+| Sessions are part of core. A write carries the author's signature and no certificate, since a holder of core holds the sessions | [Streams](#streams) | Decided by the user later on 2026-12-02. It replaces the choice of earlier that day, a certificate of the session key on each write. Built in the code and written in `block.dm` |
+| The log as blocks on SQLite: a table of events for each stream, a seal of stream hashes, and the history converted | [block-log-tables.md](block-log-tables.md) | Built 2026-12-02 without signatures or state roots, and with the epoch fixed at 1. What the user agreed for the build and the choices made while building, which were not discussed, are listed there |
+| A verifier node consumes the core stream alone, and is not sent a block that writes no core | [Streams](#streams) | Agreed 2026-12-02. `CoreStreamFrame` in `datamodel/wire/core_stream.dm`; its form is proposed |
+| The signed value is a hash over two levels: the header, and the hash of each head | [Streams](#streams) | Agreed 2026-12-02. It was proposed in [entity-state-trees.md](entity-state-trees.md#one-tree-for-each-stream) |
+| An event is a header and its mutations, and a mutation is a header and a body. The hash of a stream is over the hash of each event, with the body of a mutation hashed apart from its header. Since later on 2026-12-02 the author's signature of a mutation is a part of its own, hashed apart, so a holder can drop it and keep the chain. An event has no session certificate since sessions are part of core | [Headers and bodies](#headers-and-bodies) | Agreed 2026-12-02 and written in `block.dm`. It keeps open a verifier that is sent some bodies as hashes, which is not designed |
 | A tenant column in that file, and not tables for each tenant, while SQLite is still used | [State store](#state-store) | Agreed for the interim |
 | The leader signs once for each tenant block. The signature covers the chain head of each stream and the node state root | [Model](#model) | Agreed; one signature confirmed 2026-11-29 |
 | The head of each stream in the seal holds the state root of that stream, and the head of core also holds the node state root | [Model](#model) | Agreed 2026-11-29 as the target. It replaces "a state root is added when a stream is pruned" |
@@ -81,30 +89,38 @@ type Block                   // one block of a tenant, complete with its seal
   epoch:     u64             // the control entry the leader writes under
   core:      ?StreamBlock    // absent when the block writes nothing to the stream
   reported:  ?StreamBlock
-  sessions:  ?StreamBlock
   seal:      BlockSeal
 
 type StreamBlock             // the unit of a stream's chain
   events: []WriteEvent       // each takes the next write_seq of the stream
 
 type WriteEvent              // the mutations of one author to one stream
-  time:        u64           // the leader's clock
-  actor:       u64
-  author_time: u64           // the author's clock at the write
-  mutations:   []Mutation    // all of one stream
+  header:    EventHeader
+  mutations: []Mutation      // all of one stream
 
-Mutation =
-  Create { entity_type: u32, entity_id: u64, payload: bytes, author_sig?: bytes }
-  Update { entity_type: u32, entity_id: u64, version?: u32, payload: bytes, author_sig?: bytes }
-  Delete { entity_type: u32, entity_id: u64, version?: u32, author_sig?: bytes }
-  // version: the version the write makes; a create makes version 1; required in core
-  Append { entity_type: u32, payload: bytes }
-  Clone  { entity_type: u32, entity_id: u64, source_id: u64, payload: bytes, author_sig?: bytes }
+type EventHeader
+  time:        u64           // the leader's clock
+  author:      u64           // with its kind and its session
+  author_time: u64           // the author's clock at the write
+
+type Mutation
+  header: MutationHeader     // what every holder of the stream is sent
+  body:   MutationBody       // what a holder may be sent as a hash
+
+type MutationHeader          // flat: a field that does not apply is 0
+  entity_type: u32
+  kind:        Create | Update | Delete | Clone
+  entity_id:   u64
+  version:     u32           // the version the write makes; 1 in a create; required in core
+  source_id:   u64           // in a clone, the entity it is made from
+
+type MutationBody
+  payload?:    bytes         // the entity; a delete has none
+  author_sig?: bytes
 
 type BlockSeal               // the leader's statement of where the tenant is after the block
-  core:      CoreHead        // (write_seq, hash, state_root, node_state_root)
-  reported:  StreamHead      // (write_seq, hash, state_root); every stream, written by the block or not
-  sessions:  StreamHead
+  core:      StreamHead      // (write_seq, hash, state_root); every stream, written by the block or not
+  reported:  StreamHead
   signature: bytes           // the leader's, over the tenant id, epoch, block_seq and the fields above
 
 type ControlEntry            // the control stream; never written by the leader
@@ -113,7 +129,7 @@ type ControlEntry            // the control stream; never written by the leader
   leader:    u64
   standby:   u64
   fork_block: u64            // the leader continues from here
-  fork_head: { core, reported, sessions: hash }   // the head of each stream at fork_block
+  fork_head: { core, reported: hash }   // the head of each stream at fork_block
   signature: bytes           // the elector's or the admin's
 ```
 
@@ -135,8 +151,11 @@ type ControlEntry            // the control stream; never written by the leader
 - A `WriteEvent` never crosses streams. A wrapper that held one write across
   streams was considered and dropped. The block groups the events of an
   operation.
-- `Append` is a row that is only added, such as a status history row. It has
-  no entity id to update.
+- Until 2026-12-02 the kinds held an `Append`: a row that is only added,
+  such as a status history row, with no entity id to update. No entity is
+  written that way, and a status report is logged as an update of the
+  status entity. The kind is dropped from the model, which the user agreed on
+  2026-12-02. Its number, 4, is reserved.
 - An event holds no request id. An update or a delete states the version it
   makes, and a repeat is refused because the entity is no longer at the
   version before (see [Idempotency](#idempotency)).
@@ -160,6 +179,14 @@ type ControlEntry            // the control stream; never written by the leader
   instances, nodes, network policies and the system config. A status sets a
   watermark that is sent beside the tree and is not hashed. A block that does
   not write core leaves the head of core as it was.
+- Stated by the user on 2026-12-02: the node state root leaves the seal, and
+  the head of core is `(write_seq, hash, state_root)`. The projection tree
+  has no hashes and is built from core state by the node that distributes it
+  (see
+  [The projection tree as a local concern](node-projection-tree.md#the-projection-tree-as-a-local-concern)).
+  The watermark moves to the write connection of a worker. The model above
+  and the data model files state this. The two points before this one
+  predate it.
 - The state root of a stream is a field of that stream's head. It is the root
   of the stream's state tree (see
   [Entity state trees](entity-state-trees.md)). Agreed on 2026-11-29: the
@@ -356,11 +383,16 @@ for each stream it writes.
   are ordered by `block_seq`.
 - An event had an `index`, its place among the events of the block across
   streams. It is removed.
+- The log built on SQLite on 2026-12-02 follows this. A mutation row holds
+  its position in its event, and a replay folds the core events of a block
+  and then its reported events. The first build of that day held a position
+  among all the mutations of a block. The second pass removed it (see
+  [block-log-tables.md](block-log-tables.md#choices-made-while-building)).
 - Nothing that builds state read it. The fold needs no order across streams,
   and core is replayed and checked without another stream.
 - It made the bytes of a stream block, and so the hash of the stream, depend
   on what the other streams wrote in the block.
-- What is given up: a law of the node-reported or session stream that reads
+- What is given up: a law of the node-reported stream that reads
   core cannot be checked again exactly when core changed the same entity in
   the same block. A status for an instance that the block also created is
   one case. A verifier checks such an event against core before the block or
@@ -378,7 +410,7 @@ Agreed on 2026-11-29.
 | A write event | The mutations of one author to one stream. It has a time and a `write_seq` |
 | An operation | One mutation function. It produces an event for each stream and each author it writes for. All of them are in one tenant block, so the operation is atomic |
 | Core is closed | The fold of core and the laws of core read only core. Core is replayed, and a core write is checked as a transition, without another stream |
-| Other streams read core | The fold and the laws of the node-reported and session streams may read core |
+| Other streams read core | The fold and the laws of the node-reported stream may read core |
 | A reaction of the primary | A component that reads the current state of any stream, the staged state of the open block included, and writes core. Its write is an event of its own, authored by the primary |
 
 Core is closed for what replay and verification read. It is not closed for
@@ -389,11 +421,12 @@ The mutation functions that write more than one stream today:
 | Operation | Core | Other stream |
 |---|---|---|
 | A status report | The instances the scheduler's `reconcile` changes | The status, in node-reported |
-| The first full session of a pending user | `User.activated_at` | The session, in sessions |
 | An enrolment request | The node row | The node status, in node-reported |
 | The eviction of a node | The deployments, the finalised instances, the keyslots, the node | The removal of the instance and node statuses and the release of the chunk records, in node-reported |
 
-Each becomes two events or more in one block.
+Each becomes two events or more in one block. The first full session of a
+pending user wrote `User.activated_at` in core and the session in sessions
+until 2026-12-02. Both are core now.
 
 Three arrangements of the writer were compared.
 
@@ -424,8 +457,9 @@ The scheduler is a reaction of the primary.
   the rule and by the block the two share.
 - The same holds when a user's write, such as a change to a deployment,
   produces the state the scheduler acts on. The user is the author of that
-  write and not of the scheduler's. Today the commit carries the user as the
-  actor of every row.
+  write and not of the scheduler's. Until 2026-12-02 the commit carried the
+  user as the actor of every row. Since then the scheduler's rows are a
+  second event of the block, authored by the primary's node.
 - The scheduler reads the current status of an instance and never its
   history. A prune removes history and leaves the current state, so a status
   the scheduler needs is never pruned.
@@ -433,7 +467,8 @@ The scheduler is a reaction of the primary.
 | | Statement | Standing |
 |---|---|---|
 | Target | A write marks what the scheduler must look at. One scheduler step runs over the marked set before the cut | Agreed as the end state |
-| Interim | Each mutation function applies the reconcile that applies to it, as `reconcile` does today | Agreed |
+| Interim | Each mutation function applies the reconcile that applies to it, as `reconcile` does today | Agreed, and not what was built |
+| Built 2026-12-02 | The scheduler is part of the store, and the engine runs `reconcile` over the deployments the write names, after the events of the operation are closed. What it writes is an event of core authored by the primary's node, in the same block and at the same time as the event of the operation. With a block cut after every operation that wrote, this is the target's step before the cut. An operation with no write of its own marks the deployments the step must look at on the block (`Block.Schedule`). The pass at the primary's start, the sweep and a node's applied report are such operations, each an ordinary queued operation. The scheduler's state is built with the engine, and there is no start of the scheduler | Chosen by the user on 2026-12-02 |
 | A reaction in the block after | Allowed by the rules. Nothing forces it | Not planned |
 
 - A step before the cut runs one reconcile for a deployment in a block, and
@@ -455,17 +490,28 @@ version. It is not a field.
 
 | Stream | Entity types | Retention |
 |---|---|---|
-| Core | Deployments, instances, nodes, spaces, policies, users, secrets, plain values, assets | Kept |
+| Core | Deployments, instances, nodes, spaces, policies, users, secrets, plain values, assets, user sessions and agent sessions | Kept |
 | Node-reported | Statuses, log and metrics chunk records | Snapshot and prune |
-| Sessions | Personal and agent session tokens | Prune on expiry |
 | Control | Control entries: the leader, the standby, and the fork point | Kept |
 
+- Until 2026-12-02 the sessions were a third stream, pruned on expiry. The
+  user decided that day that they are part of core: every holder of core
+  then holds the sessions, and a write needs no certificate of its session
+  key. What it costs is that session rows are in the stream kept longest and
+  are not pruned as a prefix (see
+  [Sessions are part of core](block-log-tables.md#sessions-are-part-of-core)).
+- Agreed on 2026-12-03 as the final form, not built: the session in core is
+  the write session, which holds the key that signs and is created at the
+  first write. A sign-in creates a read session, which is in no stream that
+  a verifier consumes. Where read sessions are stored is open. See
+  [Read sessions and write sessions](user-signed-mutations-and-two-key-secrets.md#read-sessions-and-write-sessions).
 - `block_seq` is one counter per tenant, shared by its streams. `write_seq` is a
   counter per tenant and stream. A write block has no counter (see
   [Numbers](#numbers)).
 - Each stream of a tenant has its own hash chain. The hash after a stream
   block covers the previous hash of that stream, the block number, and the
-  events of the stream block. The previous hash fixes the
+  hash of each event of the stream block (see
+  [Headers and bodies](#headers-and-bodies)). The previous hash fixes the
   place of the stream block, so its `write_seq` is not an input.
 - A write event belongs to one stream (see
   [Streams and writes](#streams-and-writes)).
@@ -479,7 +525,149 @@ version. It is not a field.
   root. A state root is needed when a stream is pruned, when a holder starts
   from a snapshot, and when a user checks a part of the state. The head of
   each stream holds one (see [Model](#model)). Pruning of the node-reported
-  and session streams is deferred.
+  stream is deferred.
+- Agreed on 2026-12-02: a verifier node consumes the core stream alone. It
+  follows the chain of core, checks the signature of the leader with the
+  heads of the other streams given as hashes, and does not see the statuses.
+  A core write names its session, and the session is an entity of core, so
+  core needs no other stream to be checked. See
+  [What a verifier consumes](user-signed-mutations-and-two-key-secrets.md#what-a-verifier-consumes).
+- Agreed on 2026-12-02: a holder of the core stream alone is not sent a block
+  that writes no core. Each seal stands alone, and the hash of a core stream
+  block covers the core hash before it and not the blocks between. For a
+  block that writes core it is sent the events, the head of core, the hash of
+  each other head and the signature. No stream is signed apart from the
+  others: the signed value is a hash over the header and the hash of each
+  head, so the holder needs two hashes beside its own head.
+- While core is quiet such a holder cannot tell a quiet core from a leader
+  that withholds. The leader sends it a seal with no events at an interval,
+  which shows that core is unchanged as of that block.
+
+### Headers and bodies
+
+Agreed on 2026-12-02. An event is a header and its mutations. A mutation is a
+header and a body. The hash of a stream is over the hash of each event, and
+the body of a mutation is hashed apart from its header.
+
+Changed later on 2026-12-02: the author's signature leaves the body and is a
+part of the mutation, hashed apart. The separation was agreed by the user.
+The form below is my choice (see
+[Signatures apart from what they sign](#signatures-apart-from-what-they-sign)).
+For a few hours an event also had a session certificate, hashed apart in
+the same way. It went when the user decided that sessions are part of core.
+
+```text
+mutation hash = H( H(header bytes), H(body bytes), H(signature bytes) )
+event hash    = H( header bytes, mutation hash of each mutation )
+stream hash   = H( stream hash before the block, stream tag, block_seq,
+                   event hash of each event )
+```
+
+A signature that is absent is hashed as the empty byte string. The log on
+SQLite computes this chain with SHA-256 since 2026-12-02, with every
+signature absent, the stream tag as the number of the stream's field in
+`Block` and `block_seq` as 8 bytes (see
+[The write log](../engineering/api.md#the-write-log)).
+
+| Part | Holds |
+|---|---|
+| Event header | The leader's time, the author with its kind, the session, the author's time |
+| Mutation header | The entity type, the kind of change, the entity id, the version the write makes, the source of a clone |
+| Mutation body | The payload |
+| Mutation signature | The author's signature |
+
+- The earlier rule was one hash over the bytes of the events of a stream
+  block.
+- A holder that is sent the hash of a body in place of the body computes the
+  same mutation hash, and checks the chain as a holder of every body does.
+- This is the purpose: a verifier node that is sent the bodies of some
+  entities as hashes can be added later with no change of the chain (see
+  [A verifier that holds some bodies as hashes](user-signed-mutations-and-two-key-secrets.md#a-verifier-that-holds-some-bodies-as-hashes)).
+  That verifier is not designed and not planned. The split is made now
+  because the rule of the chain cannot change for blocks already written.
+- Each hash is over bytes as stored. A header and a body are each one stored
+  byte string, and nothing is encoded again for the chain.
+- What the author signs is unchanged (see
+  [What the author signs](#what-the-author-signs)).
+- A holder that is sent the hash of a body is sent the hash of its signature
+  as well. A signature beside a hidden payload would let a holder confirm a
+  guess of the payload. Until 2026-12-02 the signature was in the body for
+  this reason.
+
+| Cost | Size |
+|---|---|
+| Hashing | About four more hashes of a few dozen bytes for each mutation and one more for each event. The bytes of a body and of a signature are hashed once |
+| Storage | None. The hashes are computed from the stored bytes |
+| Format | A mutation is stored as three byte strings in place of one |
+
+#### Signatures apart from what they sign
+
+Raised on 2026-12-02 from the size of post-quantum signatures and from what
+Hyperliquid keeps (see `reports/Blockchain state tree internals.md`): its
+blocks hold the signature of every user action, a node deletes blocks after
+two days, and a node starts from a snapshot that the validators' signed
+state hash vouches for.
+
+| Scheme | Signature | Certificate (a key and a signature) |
+|---|---|---|
+| Ed25519 | 64 B | 96 B |
+| ML-DSA-44 | 2,420 B | 3.7 KB |
+| ML-DSA-65 | 3,309 B | 5.3 KB |
+
+- A signature proves the author of a write. A fold does not read it, and it
+  changes no state.
+- It is checked when the leader accepts the write, and by a verifier that
+  consumes the stream. After that the seal vouches for the block.
+- With it hashed apart, a holder that drops one keeps 32 bytes in its
+  place and computes the same chain. With the signature inside the body, a
+  holder that dropped the signature dropped the payload.
+- The signature of the write that made the current version of an entity is
+  also in the state, in the write metadata of the entity
+  (`state_trees/write_metadata.dm`). Dropping it from the log does not
+  remove it there.
+- A certificate was separated with the signatures while an event had one.
+  Since sessions are part of core an event has none.
+
+| Cost | Finding |
+|---|---|
+| The body hash loses its salt | The signature made the hash of a body unguessable. A body is now the payload alone, and the hash of a payload of few possible values can be guessed. It matters to a verifier that is sent a body as a hash, which is not designed. Such a body would hold a salt |
+| A holder that dropped signatures | It cannot show a later verifier who wrote an old event. That verifier starts from a snapshot and a seal, or reads the signatures from a holder that kept them |
+
+Set aside:
+
+| Option | Why |
+|---|---|
+| One witness for an event, holding the certificate and the signature of each mutation, under one hash | One hash for an event in place of one for each mutation. A holder with one hidden body of an event could then check no signature of that event |
+| Signatures outside the hash of the stream | Which signature the leader accepted would not be committed |
+
+Open:
+
+- When a holder may drop a signature. Candidates: once the
+  block is sealed and older than a period the cluster sets; never on a
+  holder the cluster names as an archive. Raised by the user on 2026-12-03:
+  drop the signatures of state that is no longer live. The view given in
+  reply, not confirmed, is to drop with the log and not by liveness (see
+  the open points of
+  [Read sessions and write sessions](user-signed-mutations-and-two-key-secrets.md#read-sessions-and-write-sessions)).
+- Agreed on 2026-12-03: the key of a session need not be post-quantum, so
+  the signature of a write is 64 bytes with Ed25519. The sizes above for
+  ML-DSA apply to a certificate the user key signs, once for a write
+  session.
+
+Open:
+
+- Does the header of a mutation hold the space of its entity? A holder that
+  takes the bodies of its own spaces needs it there. The payload holds it
+  today. A field added to the header later does not change the rule of the
+  chain, and a write stored before the field exists cannot be told apart by
+  space. It is decided before the block log is built.
+- The hash of a body with a payload of few possible values can be guessed.
+  Since the signature left the body, signing does not prevent it. The body
+  holds a salt before a body is sent as a hash.
+- The header of a mutation is flat, with a kind and no union. Stated by the
+  user on 2026-12-02. The version and the source are 0 where they do not
+  apply. A create and a clone state version 1, which was chosen while writing
+  the file.
 
 ### A start from a snapshot
 
@@ -496,7 +684,8 @@ log before that block removed for good. It needs:
 
 The node then rebuilds the projection tree from the core state and compares
 its root with the node state root. It continues each chain from the hash in
-the head.
+the head. Since 2026-12-02 the seal holds no node state root, and the node
+rebuilds the projection tree with nothing to compare it against.
 
 The conditions:
 
@@ -518,8 +707,8 @@ that chain is kept whole or kept as state.
 
 What is lost is the record. Core keeps every version of a deployment in its
 tree. The past states of an entity with no versions, an entity that was
-deleted, and who deleted it are gone. For the node-reported and session
-streams that loss is the purpose of the prune.
+deleted, and who deleted it are gone. For the node-reported
+stream that loss is the purpose of the prune.
 - The control stream is the exception to both. Its entries are signed by the
   elector or the cluster admin and not by the leader, it has its own counter,
   the epoch, and an entry is placed in the tenant's order by its fork point
@@ -541,7 +730,7 @@ composed by merging its stream files on `block_seq`.
 - A gap is told from lost data by the chain of each stream and by its
   `write_seq`. A missing record breaks the chain of its stream, and the chain
   ends at the head that the acceptance proof signs.
-- Each event holds its own time and actor.
+- Each event holds its own time and author.
 
 A permanent root log with one record per write and a digest of each stream's
 part was discussed and set aside. Its record is about 40 to 45 bytes, most of
@@ -562,7 +751,7 @@ The author also states the time of the write and signs it.
 | Rule | Statement | Standing |
 |---|---|---|
 | An update or a delete states the version it makes | Version 1 is the create. A write of version n is accepted only when the entity is at version n - 1 | Agreed |
-| It is required | In core, for every author, the primary included. The `expected_seq` of today is optional, and 0 skips the check | Agreed |
+| It is required | In core, for every author, the primary included. The `expected_block_seq` of today is optional, and 0 skips the check | Agreed |
 | It is inside what the author signs | The signature covers the version with the entity. A signed update or delete cannot be applied twice or applied later | Agreed |
 | The author states the time of the write | `authorship.time`, on every write, inside the signature. Two creates of one body, minutes apart, are different writes | Agreed |
 | A create is accepted inside a window of time | Its author time is within a window of the leader's clock. The leader keeps the hash of each accepted create until it leaves the window, and refuses a create whose hash it holds | Proposed. Not confirmed |
@@ -578,7 +767,7 @@ The author also states the time of the write and signs it.
 - `acceptance.time - authorship.time` is the lag of a write: the time from
   the author's statement to the leader's acceptance. It is a statistic and no
   rule reads it, apart from the window of a create.
-- The node-reported and session streams need no version. A status is a report
+- The node-reported stream needs no version. A status is a report
   of current state and carries the node's own clock.
 - A caller that lost the reply reads the entity. The write facts tell it
   whether its write is the one in force: the author, and the signature once
@@ -618,7 +807,9 @@ The window, proposed and not confirmed:
 
 The trace behind the decision. `request_id` existed in no code. The 80 calls
 of `Commit` under `app/primary` were read on 2026-11-29 for what a repeated
-request does.
+request does. The table states the code of that day: `expected_seq` is named
+`expected_block_seq` since 2026-12-02, and a write is `state.Write` and no
+longer `Commit`.
 
 | Class | Operations | A repeat today |
 |---|---|---|
@@ -941,10 +1132,11 @@ The applied marker is the row of each tenant.
 - A tenants table holds, for each tenant, its last block number, its epoch,
   and the `write_seq` and the head hash of each of its streams.
 - The row is written in the same transaction as the rows of the block. It
-  replaces the `global_seq` table.
+  was to replace the `global_seq` table. That table is gone since
+  2026-12-02: the last row of `blocks` is the position of the log.
 - At start a tenant block is applied when its block number is past the row. The
-  apply step folds the logged mutations. It does not run `mutate` or the
-  triggers. The standby uses the same step.
+  apply step folds the logged mutations. It does not run an operation or the
+  scheduler. The standby uses the same step.
 - A single row with a block number, an epoch, and a hash was agreed first. It
   was replaced when the block lost its number. The hash was kept as a guard
   against a log and a state file that do not belong together, and the stream
@@ -960,6 +1152,47 @@ tables after it has removed them from its log.
 - A periodic copy of the file, to shorten a rebuild of the whole store, is
   proposed.
 
+### Slower sync of derived state
+
+Stated by the user on 2026-12-02 as a possible pattern.
+
+- A block is synced to disk at once.
+- A state tree is held in memory. Its snapshot is synced at a slower rate
+  than blocks.
+- The indexes that serve queries over the stored data are synced at a slower
+  rate as well. Until a sync, the changes to the tree and to the indexes are
+  held in memory alone.
+- A start loads the snapshot and replays the blocks after it. An index that
+  is behind catches up by the same replay.
+- Throughput is then bounded by the sync of blocks.
+
+Two limits were noted in the discussion.
+
+- The time of a start grows with the number of blocks since the snapshot. The
+  interval between snapshots bounds it, and a standby has to replay as fast
+  as the leader writes.
+- The work of the fold on one thread is the next bound after the sync. The
+  snapshot is the lesser cost, because a leaf written many times between two
+  snapshots is written to disk once.
+
+Databases defer the write of an index in the same way. They differ in whether
+the change to the index is in the log or is derived again on replay. The
+statements are from memory and were not checked against sources.
+
+| System | Synced at commit | The index on disk | After a crash |
+|---|---|---|---|
+| PostgreSQL | The log, which holds the row change and each change to an index page | Written later by the checkpointer | Replays the logged index changes since the last checkpoint |
+| MySQL InnoDB | The same | The same. Changes to secondary index pages that are not in memory are queued and merged later | The same |
+| Stores built on a log-structured merge tree | The log | Rows and indexes are in a table in memory that is written out in bulk | Replays the log into memory |
+| SQL Server tables held in memory | A log of row changes | Never written | Rebuilds every index from the data and the log |
+| VoltDB, Redis | A log of commands, with snapshots at intervals | Written with a snapshot alone | Loads the snapshot and replays the commands |
+| Datomic | The log | Index trees are rebuilt at intervals. Recent changes are in an index in memory that a query merges in | Rebuilds the index in memory from the tail of the log |
+| Elasticsearch | A log for each request | Index segments are committed rarely | Replays the log |
+
+PostgreSQL makes a row and its index changes one unit in the log and not in
+the data files. The pattern above is that of the last four rows: the log holds
+the logical change and everything else is derived.
+
 ### Replay
 
 1. Read, decompress, and verify the checksums and the chains, in order.
@@ -972,15 +1205,78 @@ A full rebuild folds in memory and writes the state in bulk at the end.
 ## Write path
 
 `*pq.Queries` remains the seam between domain code and the state. Domain code
-calls its methods and `q.Apply`. What is behind it can change from SQLite to
-other structures without a change to a call site.
+calls its methods to read, and writes through the block it is passed. What is
+behind it can change from SQLite to other structures without a change to a
+call site.
+
+### The engine and a write operation
+
+Sketched by the user on 2026-12-02 and built the same day on SQLite. The
+engineering reference is [The engine and a write](../engineering/api.md#the-engine-and-a-write).
+
+```go
+type WriteOperation func(q *Queries, b *Block)
+
+func (e *Engine) QueueOperation(author apigen.Author, op WriteOperation) <-chan error
+```
+
+The sketch had no author. Since the second pass of that day every write
+names its author, which the user agreed (see
+[Agreed for the second pass](block-log-tables.md#agreed-for-the-second-pass)).
+
+| Point | Statement | Standing |
+|---|---|---|
+| The engine | `state.Service` is named `state.Engine`. It holds the state trees and what else is held in memory | Stated by the user; built |
+| The queue | A write is detached from the call stack of its request. `QueueOperation` sends the operation over a channel, and one goroutine of the engine runs the operations in order | Stated by the user; built |
+| The return of an operation | An operation returns nothing. The engine reads from the block whether it wrote | Agreed; built |
+| A rejection | It is a variable the caller captured. The engine does not see it | Stated by the user; built |
+| The error on the channel | A failure of the store. It is kept in the signature for a failure that is reported and not fatal, such as a full disk. Today a storage error stops the process, so a caller sees `nil` | Stated by the user; built |
+| The answer | The channel answers once the block is written to disk | Stated by the user; built |
+| The state trees | The contract is that the operation updates the state tree. Operations and the engine are one body of internal code with no boundary of trust between them, so an operation may edit a tree itself. `b.Apply(events...)` is an implementation detail | Stated by the user |
+| A panic in an operation | It is a bug and is not recovered | Stated by the user; built |
+| Where the commit of a block is | A function of the engine or of the queries. Either is acceptable to the user. Built in the engine, first as `Engine.block` and since 2026-12-02 as the body of the loop in `Engine.run`, inlined by the user. The block holds its `*sql.Tx`, opened by its first operation and committed at the cut, in place of a closure handed to `pq.Tx`. The run of one operation in the block is `Engine.processWriteOperation`, extracted at the user's request the same day, and the cut stays in the loop | Chosen while building; the transaction on the block stated by the user on 2026-12-02 |
+| What cuts a block | Stated by the user as an interim: each operation that wrote triggers a commit at once, or the storage answers whether the last sync has finished and at first always answers yes. Built as the first: one operation in a block. Since 2026-12-02 the loop has the shape of a block of several operations: one open block built outside the loop, a question `Block.shouldFinalise` after each operation that answers yes today, and a new block after the cut. Every operation of a block writes at the block's one number, and its events are events of that block. The tests cut a block after several operations through a test seam (`Engine.HoldCut`, which sets `cutAfter`) and check the log, a replay and the trees (`state/multi_operation_block_test.go`). Agreed by the user on 2026-12-02: a block can hold the events of several operations, the one change needed for that in production is the decision in `shouldFinalise`, and it is not turned on. The write mutex is held from the first operation of a block to its cut, and the callers of the operations that wrote are answered at the cut | Built as the interim; the shape stated by the user. `cutAfter` as the test seam is my choice |
+| The helper `state.Write(e, author, op)` | Takes an author and an operation that returns an error, captures the error and waits. The domain functions call it, so their closures did not change shape. It is a helper function in a util file that takes the engine, and not a method of the engine, since its purpose is to reduce duplication | Chosen while building; its place stated by the user |
+| No context | `QueueOperation` takes none, as in the sketch. A queued operation runs whether or not its caller still waits | Chosen while building |
+| The loop | The engine ranges over the queue with no stop case. `Close` closes the channel, and nothing is queued after it. The running primary ends with its process and never closes the engine | Raised by the user on 2026-12-02; built |
+| No error in a block | `Block` holds no error and `Block.Apply` returns none. `pq.BlockWriter.Apply` stops the process for a mutation the reducer refuses | Stated by the user on 2026-12-02; built. The place of the stop is my choice |
+| A block with no write | Its transaction commits and is not rolled back. A move reads the id of its clone without taking it (`q.PeekEntityID`) and the apply of the clone takes it, so a refused move and a preview take no id. The other operations that could fail after taking an id (the create of a deployment, of a secret, of a grant template, the session of a user) read it the same way or take it later, so no operation has an error after it took an id | Built by the user on 2026-12-02; the read of the id was suggested by the user the same day |
+
+What is not built from the sketch:
+
+- A block does not hold the writes of several operations in production. The
+  decision is `Block.shouldFinalise`, which cuts a block after every
+  operation that wrote.
+- An operation still reads through `*pq.Queries` on SQLite and not from the
+  trees.
+
+What the second pass of 2026-12-02 changed (see
+[block-log-tables.md](block-log-tables.md)):
+
+- The engine's block writes through a `pq.BlockWriter`, which holds the
+  generated `apigen.Block` with its core and reported stream blocks. The
+  first build held one `CoreWriteUpdate` for an operation, with the
+  mutations of both streams. `CoreWriteUpdate` is deleted.
+- An operation runs as the events of its author, and the scheduler's rules
+  then run as the events of the primary's node. Agreed by the user on
+  2026-12-02. Both state one reading of the engine's clock (`b.Now()`),
+  which was chosen while building.
+- The engine publishes one unit for a block: a `state.Commit` with the
+  block, the changes of the state trees, a mark of a rebuild of the trees,
+  and the changes of the node projection tree. It is handed to every
+  subscriber once, after the block is on disk. `state.Subscribe` is the one
+  subscription. A subscriber reads the trees as the block left them. One
+  `Commit` for a block and one `Subscribe` were agreed by the user on
+  2026-12-02.
 
 ### Commit and the block
 
-- `Commit` keeps its signature. It returns once the block that holds the write
-  is durable and published.
-- A block is one transaction in the state store. A write whose `mutate`
-  returns an error has touched nothing (see
+- A write returns to its caller once the block that holds it is durable and
+  published.
+- A block is one transaction in the state store. Built: the engine's block
+  holds its `*sql.Tx`, opened by its first operation and committed at the
+  cut, after the row of the block is written. A write whose operation
+  rejects has touched nothing (see
   [Mutation contract](#mutation-contract)), and the write is left out of the
   block. No savepoint is needed for a write.
 - A write edits the projection tree of its tenant in memory as it writes the
@@ -994,7 +1290,7 @@ other structures without a change to a call site.
   it was built on.
 - Validation before the lock runs against committed state, with the cheapest
   checks first.
-- One transaction is open on one connection, so one `mutate` runs at a time
+- One transaction is open on one connection, so one operation runs at a time
   in a shard. At half a millisecond for each, a shard carries about 2,000
   writes a second. The figure is a guess.
 
@@ -1016,29 +1312,45 @@ Direction from the user on 2026-11-29. The details are proposed.
   [Mutation contract](#mutation-contract)).
 - A cut falls between two mutation functions and never inside one.
 - The earlier statement that `Commit` keeps its signature, with `q.Apply` as
-  the one call of domain code, is open again. `q` can hold the block, so that
-  `q.Apply` stays the call. The signature is left for later work.
+  the one call of domain code, no longer holds. Since 2026-12-02 an operation
+  is passed the block and calls `b.Apply` (see
+  [The engine and a write operation](#the-engine-and-a-write-operation)).
+- Built on 2026-12-02 as `pq.BlockWriter`: the block holds its events by
+  stream, a mutation is placed by its entity type, and the mutations one
+  author writes to one stream in one operation form one event.
 
 ### Mutation contract
 
-A mutation is the `mutate` function of a commit or an update trigger.
+A mutation is a write operation of the engine, named the `mutate` function of
+a commit until 2026-12-02. Until that day an update trigger was one as well;
+triggers are removed, and the scheduler is a step of the engine's cut.
 
 | Rule | Statement |
 |---|---|
-| An error means no touch | A `mutate` that returns an error has not written a table, staged a change, or edited the projection tree |
-| Validation is first | Every check runs before the first `q.Apply` |
+| A rejection means no touch | An operation that rejects has not written a table, staged a change, or edited a tree |
+| Validation is first | Every check runs before the first touch |
+| The operation updates the state | Stated by the user on 2026-12-02: the contract is that an operation leaves the state trees updated. That every operation does it through `b.Apply` is an implementation detail and not a boundary |
 | Constraints are a backstop | A UNIQUE or CHECK constraint in the schema is never the check that rejects a request |
-| No error after a touch | An error after the first touch of a commit stops the process. This includes every error from a trigger, because a trigger runs after `mutate` |
-| Cancellation ends at the first touch | `q.Apply` checks the caller's context before its first touch. The commit is not cancelled after it |
+| No error after a touch | Nothing after the first touch of an operation returns an error. The scheduler has no error return. A storage failure stops the process |
+| A storage error is fatal | Stated by the user on 2026-12-02 and built: any storage IO error stops the process, on a read as well as on a write. An error an operation reports therefore means the write is rejected |
+| No cancellation | Until 2026-12-02 the first `q.Apply` checked the caller's context. A queued operation now runs whether or not its caller still waits |
 
 - The pattern is agreed for the current code and for the store that replaces
   SQLite.
-- Most `mutate` functions have this shape today. They validate and end with
-  `q.Apply`.
-- `Commit` has no check that detects a violation. Tests cover the contract
+- Most operations have this shape today. They validate and end with
+  `b.Apply`.
+- The engine has no check that detects a violation, and it does not see a
+  rejection. An operation that reports a rejection after it wrote has its
+  write kept and published. Until 2026-12-02 the tables rolled back and the
+  trees kept the edit. Tests cover the contract
   (see [Tests](node-projection-tree.md#tests)).
-- The scheduler's trigger returns storage errors and "scheduler did not
-  stabilize deployment". Either stops the process.
+- The scheduler's trigger returned storage errors and "scheduler did not
+  stabilize deployment", and either stopped the process. Since 2026-12-02 the
+  scheduler returns no error and the guard is removed. The user's reasoning:
+  the scheduler's logic is deterministic and cannot be rejected.
+- With SQLite as the state store, a storage call can fail at a validation
+  read, inside `b.Apply`, in the scheduler and at the commit. With the state
+  held in memory the sync of a block is the one storage call.
 - State held in memory, such as the projection tree, can then be edited by a
   mutation with no undo record. A process that stops rebuilds it at start.
 
@@ -1075,8 +1387,8 @@ A second proposal followed.
   an idle log forms a block at once, and a batch grows with load. A fixed time
   adds that time to a lone write.
 - No conflict rule. A second write to one deployment is valid or not against
-  state that includes the first, and `expected_seq` catches a conflict between
-  users. A rule on overlap would reject two status reports for one instance.
+  state that includes the first, and `expected_block_seq` catches a conflict
+  between users. A rule on overlap would reject two status reports for one instance.
 - Validation before the lock is advisory, because state can change before the
   lock. A block with no writes is not written.
 
@@ -1191,7 +1503,8 @@ and a request number that makes a retried request apply once.
 - What cuts a block (see [What cuts a block](#what-cuts-a-block))?
 - What is the size cap of a chunk, and which function of a tenant's stream blocks
   sets the boundary of a compacted file?
-- Which entity types use `Append`?
+- Which entity types use `Append`? Answered on 2026-12-02: none. The kind is
+  dropped from the model, which the user agreed.
 - How long is the block log kept after compaction, for a standby that is
   slightly behind?
 - What finalises a chunk while a shard has no standby? A manual promotion of

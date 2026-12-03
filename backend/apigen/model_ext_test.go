@@ -1,6 +1,7 @@
 package apigen
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -51,12 +52,12 @@ func TestPreparerStatusRollup(t *testing.T) {
 	}
 }
 
-func TestACloneMutationReadsAsACreateWithASource(t *testing.T) {
+func TestACloneMutationIsACreateWithASource(t *testing.T) {
 	const typ = CoreEntityType_CORE_ENTITY_PLAIN_VALUE
 	entity := CoreEntity{Value: CoreEntityValueOneof{PlainValue: &PlainValue{ID: 9, SpaceID: 2, Fs: PlainValueFs{Key: "level"}, Value: "one"}}}
 	clone := CloneMutationOf(typ, 9, 4, entity)
-	if clone.Kind() != AuthzVerb_AUTHZ_VERB_CREATE || clone.Type() != typ || clone.EntityID() != 9 {
-		t.Fatalf("clone envelope: kind %v type %v id %d", clone.Kind(), clone.Type(), clone.EntityID())
+	if clone.Kind() != MutationKind_MUTATION_KIND_CLONE || clone.Verb() != AuthzVerb_AUTHZ_VERB_CREATE || clone.Type() != typ || clone.EntityID() != 9 {
+		t.Fatalf("clone header: kind %v type %v id %d", clone.Kind(), clone.Type(), clone.EntityID())
 	}
 	if id, ok := clone.SourceID(); !ok || id != 4 {
 		t.Fatalf("clone source = %d, %v", id, ok)
@@ -64,27 +65,21 @@ func TestACloneMutationReadsAsACreateWithASource(t *testing.T) {
 	if e := clone.Entity(); e == nil || e.Value.PlainValue == nil || e.Value.PlainValue.Value != "one" {
 		t.Fatalf("clone payload = %+v", e)
 	}
-	if clone.Meta() != nil {
-		t.Fatal("a clone carries meta before the reducer stamped it")
-	}
-	clone.SetMeta(EntityMeta{CreatedTime: 5, ValueVersion: 1})
-	if meta := clone.Meta(); meta == nil || meta.CreatedTime != 5 || meta.ValueVersion != 1 {
-		t.Fatalf("clone meta = %+v", meta)
-	}
-	decoded, err := DecodeCoreMutation(clone.Encode())
+	clone.Header.Version = 1
+	decoded, err := DecodeMutation(clone.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id, ok := decoded.SourceID(); decoded.Value.Clone == nil || !ok || id != 4 || decoded.Kind() != AuthzVerb_AUTHZ_VERB_CREATE || decoded.Meta() == nil {
+	if id, ok := decoded.SourceID(); decoded.Kind() != MutationKind_MUTATION_KIND_CLONE || !ok || id != 4 || decoded.Verb() != AuthzVerb_AUTHZ_VERB_CREATE || decoded.Header.Version != 1 {
 		t.Fatalf("decoded clone = %+v", decoded)
 	}
 	if err := decoded.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&CoreMutation{Value: CoreMutationValueOneof{Clone: &CloneMutation{EntityType: typ, EntityID: 9, Entity: entity}}}).Validate(); err == nil {
-		t.Fatal("a clone that names no source is valid")
+	if err := (&Mutation{Header: MutationHeader{EntityType: typ, EntityID: 9}, Body: MutationBody{Payload: Some(entity)}}).Validate(); err == nil {
+		t.Fatal("a mutation whose header states no kind is valid")
 	}
-	for name, m := range map[string]CoreMutation{
+	for name, m := range map[string]Mutation{
 		"create": CreateMutationOf(typ, 9, entity),
 		"update": UpdateMutationOf(typ, 9, entity),
 		"delete": DeleteMutationOf(typ, 9),
@@ -94,16 +89,52 @@ func TestACloneMutationReadsAsACreateWithASource(t *testing.T) {
 			t.Fatalf("%s names source %d", name, id)
 		}
 	}
-	var none *CoreMutation
+	var none *Mutation
 	if _, ok := none.SourceID(); ok {
 		t.Fatal("a nil mutation names a source")
 	}
-	empty := &CoreMutation{}
-	if empty.Kind() != AuthzVerb_AUTHZ_VERB_UNSPECIFIED || empty.Entity() != nil || empty.Meta() != nil {
+	empty := &Mutation{}
+	if empty.Kind() != MutationKind_MUTATION_KIND_UNSPECIFIED || empty.Entity() != nil {
 		t.Fatalf("a mutation with no alternative reads as kind %v", empty.Kind())
 	}
 	updated, deleted := UpdateMutationOf(typ, 9, entity), DeleteMutationOf(typ, 9)
-	if updated.Kind() != AuthzVerb_AUTHZ_VERB_UPDATE || deleted.Kind() != AuthzVerb_AUTHZ_VERB_DELETE {
+	if updated.Kind() != MutationKind_MUTATION_KIND_UPDATE || deleted.Kind() != MutationKind_MUTATION_KIND_DELETE {
 		t.Fatal("update and delete lost their kind")
+	}
+}
+
+func TestABlockYieldsCoreThenReportedMutations(t *testing.T) {
+	status := CoreEntity{Value: CoreEntityValueOneof{NodeStatus: &NodeStatus{NodeID: 3}}}
+	node := CoreEntity{Value: CoreEntityValueOneof{Node: &Node{ID: 3}}}
+	b := &Block{
+		BlockSeq: 5,
+		Core: Some(StreamBlock{Events: []WriteEvent{
+			{Header: UserAuthor(7).InUserSession(2).Header(10), Mutations: []Mutation{UpdateMutationOf(CoreEntityType_CORE_ENTITY_NODE, 3, node)}},
+			{Header: NodeAuthor(1).Header(10), Mutations: []Mutation{DeleteMutationOf(CoreEntityType_CORE_ENTITY_INSTANCE, 8)}},
+		}}),
+		Reported: Some(StreamBlock{Events: []WriteEvent{
+			{Header: NodeAuthor(3).Header(10), Mutations: []Mutation{UpdateMutationOf(CoreEntityType_CORE_ENTITY_NODE_STATUS, 3, status)}},
+		}}),
+	}
+	var types []CoreEntityType
+	for m := range b.Mutations() {
+		types = append(types, m.Type())
+	}
+	want := []CoreEntityType{CoreEntityType_CORE_ENTITY_NODE, CoreEntityType_CORE_ENTITY_INSTANCE, CoreEntityType_CORE_ENTITY_NODE_STATUS}
+	if !slices.Equal(types, want) {
+		t.Fatalf("mutations of the block = %v, want %v", types, want)
+	}
+	if !b.Has(CoreEntityType_CORE_ENTITY_NODE_STATUS) || b.Has(CoreEntityType_CORE_ENTITY_DEPLOYMENT) {
+		t.Fatal("Has does not report the types the block carries")
+	}
+	events := 0
+	for e := range b.Events() {
+		events++
+		if author := e.Header.AuthorOf(); events == 1 && (author.User() != 7 || !author.Session.Present) {
+			t.Fatalf("the first event is stated by %+v", author)
+		}
+	}
+	if events != 3 {
+		t.Fatalf("the block yields %d events, want 3", events)
 	}
 }

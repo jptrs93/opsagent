@@ -2,9 +2,9 @@ import van from "vanjs-core";
 import {capi} from "../capi/index.js";
 import {machinesS, spacesS} from "../state/deployments.js";
 import {nodeDisplayName} from "../lib/machines.js";
-import {resolveUserDisplayName} from "../lib/users.js";
+import {authorDisplayName} from "../lib/users.js";
 import {formatHistoryTime} from "../lib/date.js";
-import {deploymentWorkload, placementNodeId} from "../lib/deployment.js";
+import {deletedRecord, deploymentWorkload, placementNodeId} from "../lib/deployment.js";
 import {DELETED_PAGE_SIZE, deletedPage} from "../lib/deletedDeployment.js";
 import {singleSelect} from "./singleSelect.js";
 import {spaceDot, spaceTag} from "./spacesFilter.js";
@@ -55,7 +55,7 @@ export function deletedDeploymentsOverlay({onOpen, onFork, onClose}) {
             if (seq !== loadSeq) return;
             error.val = '';
             page.val = {
-                items: (decoded?.items || []).filter(record => record?.deployment),
+                items: (decoded?.items || []).map(deletedRecord).filter(record => record?.deployment),
                 total: Number(decoded?.total || 0),
                 offset: from,
             };
@@ -116,7 +116,7 @@ export function deletedDeploymentsOverlay({onOpen, onFork, onClose}) {
         td({class: "px-3 py-2"}, spaceTag(config.deployment.spaceId, spaceName(config.deployment.spaceId))),
         td({class: "px-3 py-2 text-gray-400"}, nodeDisplayName(placementNodeId(config), machinesS.val) || '—'),
         td({class: "px-3 py-2 text-gray-400 whitespace-nowrap"}, formatHistoryTime(new Date(Number(config.meta?.updatedTime || 0))) || '—'),
-        td({class: "px-3 py-2 text-gray-400"}, resolveUserDisplayName(Number(config.meta?.updatedActor || 0)) || '—'),
+        td({class: "px-3 py-2 text-gray-400"}, authorDisplayName(config.meta?.author) || '—'),
         td({class: "px-3 py-2 text-right whitespace-nowrap"},
             span({class: "inline-flex gap-1.5"},
                 button({

@@ -6,7 +6,6 @@ import (
 	"net/netip"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeissue"
@@ -25,7 +24,7 @@ func TestAcmeReportsAreTakenFromTheNodeOfTheAttemptAlone(t *testing.T) {
 	as := func(identifier string) apigen.Context {
 		return apigen.Context{Ctx: context.WithValue(context.Background(), machineCtxKey{}, identifier)}
 	}
-	id, err := acmeissue.Create(context.Background(), store, time.Now(), acmeissue.NewAttempt{
+	id, err := acmeissue.Create(context.Background(), store, acmeissue.NewAttempt{
 		Hostname: "app.example.test", Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: node.ID, AnsweringNodes: []uint64{node.ID},
 	})
 	if err != nil {

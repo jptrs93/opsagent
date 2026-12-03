@@ -29,7 +29,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/app/primary/nodepublisher"
-	"github.com/jptrs93/opsagent/backend/app/primary/scheduler"
 	"github.com/jptrs93/opsagent/backend/app/primary/webui"
 	"github.com/jptrs93/opsagent/backend/app/primary/webuihandler"
 	"github.com/jptrs93/opsagent/backend/lib/acmenode"
@@ -56,7 +55,7 @@ import (
 
 type runtime struct {
 	backupStatus          *backup.StatusPublisher
-	store                 *state.Service
+	store                 *state.Engine
 	assets                *assets.Store
 	configService         *systemconfig.Service
 	github                githubcredentials.Provider
@@ -140,7 +139,7 @@ func newRuntime() (*runtime, error) {
 		nodeSecrets:           secretProvider,
 		operator: engine.DeploymentOperator{
 			GithubCredentials: githubCredentials,
-			Store:             instances.Store{Service: store},
+			Store:             instances.Store{Engine: store},
 			OpendeployRelease: opendeployrelease.New(ainit.StaticConfig.ReleasesDir, githubClient),
 			NixDocker:         nixDocker,
 			RuntimeInputs:     runtimeInputs,
@@ -178,7 +177,6 @@ func (r *runtime) webUIHandlerDependencies() webuihandler.Dependencies {
 
 func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier string, projection *nodepublisher.Publisher) {
 	r.nodeSecrets.NodeID.Store(nodeID)
-	r.store.RegisterUpdateTrigger(acmeissue.DisconnectTrigger)
 	deployments.EnsureSystem(r.store, nodeID, version.Version)
 	nodes.SetNodeStatusByIdentifier(r.store, nodeIdentifier, true, time.Now())
 	// No session of a worker outlives the primary's process, and a process
@@ -204,17 +202,11 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 	predicate := storage.InstancePredicate(func(state apigen.InstanceState) bool {
 		return state.Instance.NodeID == nodeID
 	})
-	scheduling := scheduler.New(r.store, projection)
-	if err := scheduling.Start(ctx); err != nil {
-		panic(fmt.Sprintf("start scheduler: %v", err))
+	if err := instances.ScheduleAll(ctx, r.store); err != nil {
+		panic(fmt.Sprintf("schedule every deployment at start: %v", err))
 	}
-	go scheduling.Run(ctx)
-	go (&acmeissue.Manager{
-		Store:    r.store,
-		Secrets:  r.secrets,
-		NodeID:   nodeID,
-		Settings: func() apigen.ClusterSettings { return r.configService.Snapshot().Settings },
-	}).Run(ctx)
+	go instances.RunSweep(ctx, r.store)
+	go (&acmeissue.Manager{Store: r.store, Secrets: r.secrets}).Run(ctx)
 	acmeHolder := acmenode.NewHolder()
 	acmeNode := &acmenode.Node{
 		NodeID:         nodeID,
@@ -239,7 +231,7 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 	}.Run(ctx)
 	go netaudit.Run(ctx, network.Default, netaudit.DefaultInterval)
 	go r.nixDocker.RunMaintenance(ctx)
-	volumeSweeper := runner.NewVolumeSweeper(instances.Store{Service: r.store}, predicate)
+	volumeSweeper := runner.NewVolumeSweeper(instances.Store{Engine: r.store}, predicate)
 	runner.DefaultVolumes = volumeSweeper
 	metricstore.Default = metricstore.Start(ctx, ainit.StaticConfig.MetricsDir, int32(nodeID))
 	metricstore.Default.Volumes = metrics.Default.Volumes
@@ -261,7 +253,7 @@ func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier strin
 	}
 	go volumeSweeper.Run(ctx)
 	go func() {
-		runner.SweepForeignContainers(ctx, instances.Store{Service: r.store}, predicate)
+		runner.SweepForeignContainers(ctx, instances.Store{Engine: r.store}, predicate)
 		r.operator.RunAll(predicate)
 	}()
 }

@@ -105,7 +105,7 @@ func TestLargeAssetStoredLocallyWhenBackupDisabled(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, 0, int64(len(blob)), bytes.NewReader(blob))
+	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
 	if err != nil {
 		t.Fatalf("CreateAssetFromReader: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestLargeAssetStoredLocallyWhenBackupDisabled(t *testing.T) {
 		t.Fatal("opened asset did not match upload")
 	}
 
-	if err := store.DeleteAssetLocked(context.Background(), asset.AssetID, nil); err != nil {
+	if err := store.DeleteAssetLocked(context.Background(), store.DB.Self(), asset.AssetID, nil); err != nil {
 		t.Fatalf("DeleteAsset: %v", err)
 	}
 	// Deletes are soft: surviving version rows keep the content referenced.
@@ -157,11 +157,11 @@ func TestDuplicateContentSharesOneStoreRow(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := []byte("shared config contents")
 
-	first, err := store.CreateAsset(context.Background(), "a.conf", 1, 0, 0, blob)
+	first, err := store.CreateAsset(context.Background(), "a.conf", 1, 0, store.DB.Self(), blob)
 	if err != nil {
 		t.Fatalf("create first: %v", err)
 	}
-	second, err := store.CreateAsset(context.Background(), "b.conf", 1, 0, 0, blob)
+	second, err := store.CreateAsset(context.Background(), "b.conf", 1, 0, store.DB.Self(), blob)
 	if err != nil {
 		t.Fatalf("create second: %v", err)
 	}
@@ -173,13 +173,13 @@ func TestDuplicateContentSharesOneStoreRow(t *testing.T) {
 		t.Fatalf("store rows = %d, want 1", len(rows))
 	}
 
-	if err := store.DeleteAssetLocked(context.Background(), first.AssetID, nil); err != nil {
+	if err := store.DeleteAssetLocked(context.Background(), store.DB.Self(), first.AssetID, nil); err != nil {
 		t.Fatalf("delete first: %v", err)
 	}
 	if _, ok := GetAssetStoreRowBySha(store.DB.Queries(), firstSha); !ok {
 		t.Fatal("shared content row deleted while still referenced")
 	}
-	if err := store.DeleteAssetLocked(context.Background(), second.AssetID, nil); err != nil {
+	if err := store.DeleteAssetLocked(context.Background(), store.DB.Self(), second.AssetID, nil); err != nil {
 		t.Fatalf("delete second: %v", err)
 	}
 	// Deletes are soft: the surviving version rows keep the content referenced.
@@ -256,7 +256,7 @@ func TestLargeAssetReconcilesBetweenLocalAndSharedS3(t *testing.T) {
 	settings.LargeAssets.S3Path = strSetting("asset-prefix")
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, 0, int64(len(blob)), bytes.NewReader(blob))
+	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
 	if err != nil {
 		t.Fatalf("local upload: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestLargeAssetReconcilesBetweenLocalAndSharedS3(t *testing.T) {
 	if !retained {
 		t.Fatal("S3 object was not retained after migration to local storage")
 	}
-	if err := store.DeleteAssetLocked(context.Background(), asset.AssetID, nil); err != nil {
+	if err := store.DeleteAssetLocked(context.Background(), store.DB.Self(), asset.AssetID, nil); err != nil {
 		t.Fatalf("DeleteAsset: %v", err)
 	}
 	mu.Lock()
@@ -340,7 +340,7 @@ func TestLargeAssetSeparateS3OverridesSharedCredentials(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, 0, int64(len(blob)), bytes.NewReader(blob))
+	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
 	if err != nil {
 		t.Fatalf("CreateAssetFromReader: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestLargeAssetUploadDoesNotFallBackWhenBackupS3IsInvalid(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	_, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, 0, int64(len(blob)), bytes.NewReader(blob))
+	_, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
 	if err == nil || !strings.Contains(err.Error(), ErrLargeAssetS3Config.Error()) {
 		t.Fatalf("CreateAssetFromReader error = %v, want S3 configuration error", err)
 	}
@@ -506,7 +506,7 @@ func TestLargeAssetStoredInBothWhenKeepLocalCopy(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, 0, int64(len(blob)), bytes.NewReader(blob))
+	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
 	if err != nil {
 		t.Fatalf("CreateAssetFromReader: %v", err)
 	}
@@ -537,7 +537,7 @@ func TestOpenAssetFallsBackToS3WhenLocalCopyIsMissing(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, 0, int64(len(blob)), bytes.NewReader(blob))
+	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
 	if err != nil {
 		t.Fatalf("CreateAssetFromReader: %v", err)
 	}
@@ -583,7 +583,7 @@ func TestReconcileConvergesAcrossStorageTargets(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, 0, int64(len(blob)), bytes.NewReader(blob))
+	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
 	if err != nil {
 		t.Fatalf("local upload: %v", err)
 	}
@@ -725,7 +725,7 @@ func TestEveryVersionCarriesTheStorageKeyOfItsContent(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := []byte("small content")
 
-	first, err := store.CreateAsset(context.Background(), "a.conf", 1, 0, 0, blob)
+	first, err := store.CreateAsset(context.Background(), "a.conf", 1, 0, store.DB.Self(), blob)
 	if err != nil {
 		t.Fatalf("create first: %v", err)
 	}
@@ -736,14 +736,14 @@ func TestEveryVersionCarriesTheStorageKeyOfItsContent(t *testing.T) {
 	if got, err := os.ReadFile(localPath(row.ID)); err != nil || !bytes.Equal(got, blob) {
 		t.Fatalf("local file for small content = %q err=%v, want the upload", got, err)
 	}
-	second, err := store.CreateAsset(context.Background(), "b.conf", 1, 0, 0, blob)
+	second, err := store.CreateAsset(context.Background(), "b.conf", 1, 0, store.DB.Self(), blob)
 	if err != nil {
 		t.Fatalf("create second: %v", err)
 	}
 	if second.Value.StorageKey != row.ID {
 		t.Fatalf("deduplicated storage key = %q, want %q", second.Value.StorageKey, row.ID)
 	}
-	renamed, err := store.RenameAsset(context.Background(), first.AssetID, "c.conf")
+	renamed, err := store.RenameAsset(context.Background(), store.DB.Self(), first.AssetID, "c.conf")
 	if err != nil {
 		t.Fatalf("rename: %v", err)
 	}

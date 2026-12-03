@@ -72,7 +72,7 @@ func derivedWithMap(follower *projection.Follower, nodeID uint64, derived *proje
 		return out, nil
 	}
 	held := follower.Held()
-	m, err := mapOfTree(held.Tree, nodeID, held.Scope, derived.Seq)
+	m, err := mapOfTree(held.Tree, nodeID, held.Scope, derived.BlockSeq)
 	out.Map = m
 	return out, err
 }
@@ -101,7 +101,7 @@ func oraclePeerOf(t *projection.Tree, nodeID uint64, scope []projection.Path, id
 	return *node, nil
 }
 
-func mapOfTree(t *projection.Tree, nodeID uint64, scope []projection.Path, seq int64) (*oracleMap, error) {
+func mapOfTree(t *projection.Tree, nodeID uint64, scope []projection.Path, blockSeq int64) (*oracleMap, error) {
 	prefix, err := projection.ClusterPrefix(t)
 	if err != nil {
 		return nil, err
@@ -200,7 +200,7 @@ func mapOfTree(t *projection.Tree, nodeID uint64, scope []projection.Path, seq i
 		UlaPrefix:      prefix.Bytes(),
 		Nodes:          nodes,
 		Routes:         routes,
-		NodeChangedSeq: seq,
+		NodeChangedSeq: blockSeq,
 		PolicyRules:    rules,
 		DnsServices:    services,
 	}, nil
@@ -489,7 +489,7 @@ func netOfMap(m *oracleMap, nodeID uint64) (*projection.Net, error) {
 		rules = append(rules, rule)
 	}
 	return &projection.Net{
-		Seq:      m.NodeChangedSeq,
+		BlockSeq: m.NodeChangedSeq,
 		Prefix:   prefix,
 		Remote:   network.Remote{Topology: topology, Rules: rules, Publish: publish},
 		Services: normalized.DnsServices,

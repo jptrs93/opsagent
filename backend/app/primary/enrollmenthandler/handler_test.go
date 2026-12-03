@@ -20,7 +20,7 @@ import (
 
 const testWGKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
 
-func newTestHandler(t *testing.T) (*Handler, *state.Service) {
+func newTestHandler(t *testing.T) (*Handler, *state.Engine) {
 	t.Helper()
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { store.Close() })
@@ -159,7 +159,7 @@ func TestHelloRejectsEnrolledIdentifier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Event.Seq != before.Event.Seq || after.Status.IsConnected {
+	if after.Event.Meta.BlockSeq() != before.Event.Meta.BlockSeq() || after.Status.IsConnected {
 		t.Fatalf("rejected hello changed the member row: %+v", after)
 	}
 	if h.enrollmentSession(after.Event.NodeID) != nil {

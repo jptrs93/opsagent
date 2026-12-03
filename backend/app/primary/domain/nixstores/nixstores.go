@@ -18,7 +18,7 @@ import (
 const maxRepoLength = 512
 
 type Service struct {
-	store      *state.Service
+	store      *state.Engine
 	applyLocal func(repo string, requestedAt time.Time)
 
 	mu          sync.Mutex
@@ -28,7 +28,7 @@ type Service struct {
 
 // New loads the persisted requests and replays them into the primary's own
 // store manager through applyLocal.
-func New(store *state.Service, applyLocal func(repo string, requestedAt time.Time)) (*Service, error) {
+func New(store *state.Engine, applyLocal func(repo string, requestedAt time.Time)) (*Service, error) {
 	items, err := listItems(context.Background(), store.Queries())
 	if err != nil {
 		return nil, err
@@ -47,7 +47,7 @@ func New(store *state.Service, applyLocal func(repo string, requestedAt time.Tim
 	return s, nil
 }
 
-func (s *Service) RequestReset(ctx context.Context, repo string, now time.Time, author int64) error {
+func (s *Service) RequestReset(ctx context.Context, repo string, author apigen.Author) error {
 	repo = strings.TrimSpace(repo)
 	if repo == "" {
 		return errors.New("repository is required")
@@ -57,12 +57,13 @@ func (s *Service) RequestReset(ctx context.Context, repo string, now time.Time, 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := s.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now.UnixMilli(), Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
+	var requested time.Time
+	err := state.Write(s.store, author, func(q *pq.Queries, b *state.Block) error {
+		kind := pq.Update
 		var id uint64
 		switch previous, err := q.GetNixStoreReset(ctx, repo); {
 		case errors.Is(err, sql.ErrNoRows):
-			meta.EventType = apigen.AuthzVerb_AUTHZ_VERB_CREATE
+			kind = pq.Create
 			if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET); err != nil {
 				return err
 			}
@@ -71,7 +72,9 @@ func (s *Service) RequestReset(ctx context.Context, repo string, now time.Time, 
 		default:
 			id = previous.ID
 		}
-		return q.Apply(ctx, u, pq.NixStoreResetMutation(meta, id, &apigen.NixStoreReset{Repo: repo}))
+		applied := b.Apply(ctx, pq.NixStoreResetMutation(kind, id, &apigen.NixStoreReset{Repo: repo}))
+		requested = time.UnixMilli(applied[0].Metadata.Acceptance.Time)
+		return nil
 	})
 	if err != nil {
 		return err
@@ -82,7 +85,7 @@ func (s *Service) RequestReset(ctx context.Context, repo string, now time.Time, 
 	}
 	s.resets = &apigen.NixStoreResets{Items: items}
 	if s.applyLocal != nil {
-		s.applyLocal(repo, now)
+		s.applyLocal(repo, requested)
 	}
 	for updates := range s.subscribers {
 		select {

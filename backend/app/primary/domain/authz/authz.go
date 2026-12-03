@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sort"
 	"sync"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -26,6 +25,7 @@ var (
 	ErrVersionConflict = errors.New("authz: grant was modified concurrently")
 )
 
+// adminAccess is what makes a user a cluster admin: it may give grants.
 var adminAccess = RequestedAccess{
 	Verb:       apigen.AuthzVerb_AUTHZ_VERB_CREATE,
 	SpaceID:    0,
@@ -41,28 +41,23 @@ type RequestedAccess struct {
 }
 
 type GrantTemplateRow struct {
-	Name      string
-	Author    int64
-	CreatedAt int64
-	Blob      []byte
+	Name string
+	Blob []byte
 }
 
 type Service struct {
 	mu        sync.RWMutex
-	store     *state.Service
+	store     *state.Engine
 	templates map[uint64]*apigen.AuthzGrantTemplate
 	grants    map[uint64]*apigen.AuthzGrant
-	exact     map[uint64][]*apigen.AuthzGrant
-	broad     []*apigen.AuthzGrant
-	now       func() time.Time
+	rules     *Rules
 }
 
-func Open(store *state.Service) (*Service, error) {
+func Open(store *state.Engine) (*Service, error) {
 	s := &Service{
 		store:     store,
 		templates: make(map[uint64]*apigen.AuthzGrantTemplate),
 		grants:    make(map[uint64]*apigen.AuthzGrant),
-		now:       time.Now,
 	}
 	ctx := context.Background()
 	for _, b := range builtinTemplates() {
@@ -107,20 +102,7 @@ func GrantSelects(g *apigen.AuthzGrant, userID uint64) bool {
 }
 
 func (s *Service) reindexLocked() {
-	s.exact = make(map[uint64][]*apigen.AuthzGrant)
-	s.broad = nil
-	for _, g := range s.sortedGrantsLocked() {
-		if g.Disabled {
-			continue
-		}
-		if g.Users.AllUsersExcluding.Present {
-			s.broad = append(s.broad, g)
-			continue
-		}
-		for _, userID := range g.Users.ExactUsers.Value.Values {
-			s.exact[userID] = append(s.exact[userID], g)
-		}
-	}
+	s.rules = NewRules(s.templates, s.sortedGrantsLocked())
 }
 
 func (s *Service) sortedGrantsLocked() []*apigen.AuthzGrant {
@@ -132,52 +114,26 @@ func (s *Service) sortedGrantsLocked() []*apigen.AuthzGrant {
 	return out
 }
 
-func (s *Service) anyGrantLocked(userID uint64, match func(*apigen.AuthzGrant) bool) bool {
-	for _, g := range s.exact[userID] {
-		if match(g) {
-			return true
-		}
-	}
-	for _, g := range s.broad {
-		if GrantSelects(g, userID) && match(g) {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Service) HasAccess(userID uint64, req RequestedAccess) bool {
-	if req.Verb == apigen.AuthzVerb_AUTHZ_VERB_UNSPECIFIED || req.EntityType == apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_UNSPECIFIED || !SystemSpaceAllows(req) {
-		return false
-	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	// Denies never apply to access management, so a rule that locks the
-	// cluster out stays removable.
-	if req.EntityType != apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS {
-		if s.anyGrantLocked(userID, func(g *apigen.AuthzGrant) bool { return s.grantMatchesLocked(g, req, true) }) {
-			return false
-		}
-	}
-	return s.anyGrantLocked(userID, func(g *apigen.AuthzGrant) bool { return s.grantMatchesLocked(g, req, false) })
+	return s.rules.HasAccess(userID, req)
+}
+
+// IsAdmin reports whether the user is a cluster admin.
+func (s *Service) IsAdmin(userID uint64) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.rules.IsAdmin(userID, false)
 }
 
 func (s *Service) SpaceVisible(userID uint64, spaceID uint64, delegated bool) bool {
-	if s.HasAccess(userID, RequestedAccess{
-		Verb:       apigen.AuthzVerb_AUTHZ_VERB_VIEW,
-		SpaceID:    spaceID,
-		EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE,
-		EntityID:   spaceID,
-		Delegated:  delegated,
-	}) {
-		return true
-	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.anyGrantLocked(userID, func(g *apigen.AuthzGrant) bool { return s.grantTouchesSpaceLocked(g, spaceID, delegated) })
+	return s.rules.SpaceVisible(userID, spaceID, delegated)
 }
 
-func (s *Service) CreateGrantTemplate(name string, spec *apigen.AuthzGrantTemplateSpec, author int64) (*apigen.AuthzGrantTemplate, error) {
+func (s *Service) CreateGrantTemplate(name string, spec *apigen.AuthzGrantTemplateSpec, author apigen.Author) (*apigen.AuthzGrantTemplate, error) {
 	if err := validateTemplate(name, spec); err != nil {
 		return nil, err
 	}
@@ -190,12 +146,7 @@ func (s *Service) CreateGrantTemplate(name string, spec *apigen.AuthzGrantTempla
 		Name: name,
 		Spec: cloneTemplateSpec(spec),
 	}
-	id, err := insertGrantTemplate(s.store, GrantTemplateRow{
-		Name:      rec.Name,
-		Author:    author,
-		CreatedAt: s.now().UnixMilli(),
-		Blob:      rec.Spec.Encode(),
-	})
+	id, err := insertGrantTemplate(s.store, author, GrantTemplateRow{Name: rec.Name, Blob: rec.Spec.Encode()})
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +155,7 @@ func (s *Service) CreateGrantTemplate(name string, spec *apigen.AuthzGrantTempla
 	return cloneTemplate(rec), nil
 }
 
-func (s *Service) UpdateGrantTemplate(id uint64, name string, spec *apigen.AuthzGrantTemplateSpec, author int64) (*apigen.AuthzGrantTemplate, error) {
+func (s *Service) UpdateGrantTemplate(id uint64, name string, spec *apigen.AuthzGrantTemplateSpec, author apigen.Author) (*apigen.AuthzGrantTemplate, error) {
 	if err := validateTemplate(name, spec); err != nil {
 		return nil, err
 	}
@@ -232,14 +183,14 @@ func (s *Service) UpdateGrantTemplate(id uint64, name string, spec *apigen.Authz
 			return nil, fmt.Errorf("authz: update would invalidate grant %d: %w", g.ID, err)
 		}
 	}
-	if err := updateGrantTemplate(s.store, id, name, rec.Spec.Encode(), author, s.now().UnixMilli()); err != nil {
+	if err := updateGrantTemplate(s.store, author, id, name, rec.Spec.Encode()); err != nil {
 		return nil, err
 	}
 	s.templates[id] = rec
 	return cloneTemplate(rec), nil
 }
 
-func (s *Service) DeleteGrantTemplate(id uint64, author int64) error {
+func (s *Service) DeleteGrantTemplate(id uint64, author apigen.Author) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	existing := s.templates[id]
@@ -254,7 +205,7 @@ func (s *Service) DeleteGrantTemplate(id uint64, author int64) error {
 			return ErrTemplateInUse
 		}
 	}
-	if err := deleteGrantTemplate(s.store, id, author); err != nil {
+	if err := deleteGrantTemplate(s.store, author, id); err != nil {
 		return err
 	}
 	delete(s.templates, id)
@@ -328,7 +279,7 @@ func (s *Service) validateGrantLocked(g *apigen.AuthzGrant) error {
 }
 
 func (s *Service) givesAdminLocked(g *apigen.AuthzGrant) bool {
-	return !g.Disabled && s.grantMatchesLocked(g, adminAccess, false)
+	return !g.Disabled && s.rules.grantMatches(g, adminAccess, false)
 }
 
 func (s *Service) adminRemainsLocked(id uint64, next *apigen.AuthzGrant) bool {
@@ -343,7 +294,7 @@ func (s *Service) adminRemainsLocked(id uint64, next *apigen.AuthzGrant) bool {
 	return false
 }
 
-func (s *Service) CreateGrant(g *apigen.AuthzGrant, author int64) (*apigen.AuthzGrant, error) {
+func (s *Service) CreateGrant(g *apigen.AuthzGrant, author apigen.Author) (*apigen.AuthzGrant, error) {
 	if g == nil {
 		return nil, invalidf("authz: grant is empty")
 	}
@@ -358,7 +309,7 @@ func (s *Service) CreateGrant(g *apigen.AuthzGrant, author int64) (*apigen.Authz
 	if err := s.validateGrantLocked(rec); err != nil {
 		return nil, err
 	}
-	id, err := insertGrant(s.store, rec, author, s.now().UnixMilli())
+	id, err := insertGrant(s.store, author, rec)
 	if err != nil {
 		return nil, err
 	}
@@ -368,9 +319,9 @@ func (s *Service) CreateGrant(g *apigen.AuthzGrant, author int64) (*apigen.Authz
 	return cloneGrant(rec), nil
 }
 
-// UpdateGrant replaces the grant. expectedSeq 0 skips the version check. A
+// UpdateGrant replaces the grant. expectedBlockSeq 0 skips the version check. A
 // builtin grant accepts no change.
-func (s *Service) UpdateGrant(id uint64, expectedSeq int64, g *apigen.AuthzGrant, author int64) (*apigen.AuthzGrant, error) {
+func (s *Service) UpdateGrant(id uint64, expectedBlockSeq int64, g *apigen.AuthzGrant, author apigen.Author) (*apigen.AuthzGrant, error) {
 	if g == nil {
 		return nil, invalidf("authz: grant is empty")
 	}
@@ -395,7 +346,7 @@ func (s *Service) UpdateGrant(id uint64, expectedSeq int64, g *apigen.AuthzGrant
 	if s.givesAdminLocked(prev) && !s.adminRemainsLocked(id, rec) {
 		return nil, ErrLastAdmin
 	}
-	if err := updateGrant(s.store, id, expectedSeq, rec, author, s.now().UnixMilli()); err != nil {
+	if err := updateGrant(s.store, author, id, expectedBlockSeq, rec); err != nil {
 		return nil, err
 	}
 	s.grants[id] = rec
@@ -403,17 +354,30 @@ func (s *Service) UpdateGrant(id uint64, expectedSeq int64, g *apigen.AuthzGrant
 	return cloneGrant(rec), nil
 }
 
-// GrantMutations is what a caller writing grants inside its own commit
-// gets from CreateGrantsWithin: given the queries, the commit's seq and the
-// user id the caller allocated, it builds the grant creates.
-type GrantMutations func(q *pq.Queries, seq int64, userID uint64) ([]pq.Mutation, error)
+// GrantMutations is what a caller writing grants inside its own write gets
+// from CreateGrantsWithin: given the queries and the user id the caller
+// allocated, it builds the grant creates.
+type GrantMutations func(q *pq.Queries, userID uint64) ([]pq.Mutation, error)
+
+// ValidateGrantSources reports the first source that could not become a
+// grant.
+func (s *Service) ValidateGrantSources(sources []apigen.AuthzGrantSource) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := range sources {
+		if err := s.validateGrantSourceLocked(&sources[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // CreateGrantsWithin validates the sources, then runs commit with a builder
-// for their mutations, so a user and its grants land in one commit. Each
+// for their mutations, so a user and its grants land in one write. Each
 // source becomes a grant that selects that one user. The cache takes the
 // grants once commit returns without error. The service lock is held
 // throughout, as it is for CreateGrant.
-func (s *Service) CreateGrantsWithin(sources []apigen.AuthzGrantSource, author int64, commit func(build GrantMutations) error) ([]*apigen.AuthzGrant, error) {
+func (s *Service) CreateGrantsWithin(sources []apigen.AuthzGrantSource, commit func(build GrantMutations) error) ([]*apigen.AuthzGrant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range sources {
@@ -422,9 +386,8 @@ func (s *Service) CreateGrantsWithin(sources []apigen.AuthzGrantSource, author i
 		}
 	}
 	var recs []*apigen.AuthzGrant
-	build := func(q *pq.Queries, seq int64, userID uint64) ([]pq.Mutation, error) {
+	build := func(q *pq.Queries, userID uint64) ([]pq.Mutation, error) {
 		recs = recs[:0]
-		now := s.now().UnixMilli()
 		ms := make([]pq.Mutation, 0, len(sources))
 		for _, src := range sources {
 			id, err := q.NextEntityID(context.Background(), apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
@@ -433,7 +396,7 @@ func (s *Service) CreateGrantsWithin(sources []apigen.AuthzGrantSource, author i
 			}
 			rec := cloneGrant(&apigen.AuthzGrant{ID: id, Users: ExactUsers(userID), Grant: src})
 			recs = append(recs, rec)
-			ms = append(ms, pq.AuthzGrantMutation(meta(seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, *rec))
+			ms = append(ms, pq.AuthzGrantMutation(pq.Create, id, *rec))
 		}
 		return ms, nil
 	}
@@ -449,7 +412,7 @@ func (s *Service) CreateGrantsWithin(sources []apigen.AuthzGrantSource, author i
 	return out, nil
 }
 
-func (s *Service) DeleteGrant(id uint64, author int64) error {
+func (s *Service) DeleteGrant(id uint64, author apigen.Author) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev := s.grants[id]
@@ -462,7 +425,7 @@ func (s *Service) DeleteGrant(id uint64, author int64) error {
 	if s.givesAdminLocked(prev) && !s.adminRemainsLocked(id, nil) {
 		return ErrLastAdmin
 	}
-	if err := deleteGrant(s.store, id, author); err != nil {
+	if err := deleteGrant(s.store, author, id); err != nil {
 		return err
 	}
 	delete(s.grants, id)

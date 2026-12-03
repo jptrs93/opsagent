@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/ptru"
@@ -32,15 +31,7 @@ func getAssetDirectory(ctx context.Context, q *pq.Queries, id uint64) (apigen.As
 
 const assetDirectoryType = apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY
 
-func directoryMeta(seq int64, author int64, eventType apigen.AuthzVerb) pq.EventMeta {
-	return pq.EventMeta{GlobalSeq: seq, EventTime: time.Now().UnixMilli(), Author: author, EventType: eventType}
-}
-
-func directoryMutation(meta pq.EventMeta, d *apigen.AssetDirectory) pq.Mutation {
-	return pq.AssetDirectoryMutation(meta, *d)
-}
-
-func CreateDirectory(store *state.Service, spaceID, parentID uint64, key string, author int64) (apigen.AssetDirectory, error) {
+func CreateDirectory(store *state.Engine, spaceID, parentID uint64, key string, author apigen.Author) (apigen.AssetDirectory, error) {
 	if !ValidAssetKey(key) {
 		return apigen.AssetDirectory{}, ErrAssetKeyInvalid
 	}
@@ -48,7 +39,7 @@ func CreateDirectory(store *state.Service, spaceID, parentID uint64, key string,
 	space := nodes.NormalizedUserSpaceID(spaceID)
 	parent := parentID
 	var d apigen.AssetDirectory
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		if parent != 0 {
 			p, err := getAssetDirectory(ctx, q, parent)
 			if err != nil {
@@ -65,9 +56,9 @@ func CreateDirectory(store *state.Service, spaceID, parentID uint64, key string,
 		if err != nil {
 			return err
 		}
-		meta := directoryMeta(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE)
 		d = apigen.AssetDirectory{ID: id, SpaceID: space, Key: key, ParentID: directoryRef(parent)}
-		return q.Apply(ctx, u, directoryMutation(meta, &d))
+		b.Apply(ctx, pq.AssetDirectoryMutation(pq.Create, d))
+		return nil
 	})
 	if err != nil {
 		return apigen.AssetDirectory{}, err
@@ -110,13 +101,13 @@ func GetAssetDirectoryMeta(q *pq.Queries, directoryID uint64) (*apigen.AssetDire
 	return ptru.To(row), true
 }
 
-func RenameDirectory(store *state.Service, directoryID uint64, newKey string, author int64) (apigen.AssetDirectory, error) {
+func RenameDirectory(store *state.Engine, directoryID uint64, newKey string, author apigen.Author) (apigen.AssetDirectory, error) {
 	if !ValidAssetKey(newKey) {
 		return apigen.AssetDirectory{}, ErrAssetKeyInvalid
 	}
 	ctx := context.Background()
 	var d apigen.AssetDirectory
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		var err error
 		d, err = getAssetDirectory(ctx, q, directoryID)
 		if err != nil {
@@ -129,7 +120,8 @@ func RenameDirectory(store *state.Service, directoryID uint64, newKey string, au
 			return ErrAssetAlreadyExists
 		}
 		d.Key = newKey
-		return q.Apply(ctx, u, directoryMutation(directoryMeta(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), &d))
+		b.Apply(ctx, pq.AssetDirectoryMutation(pq.Update, d))
+		return nil
 	})
 	if err != nil {
 		return apigen.AssetDirectory{}, err
@@ -148,11 +140,11 @@ func MoveDirectorySpace(q *pq.Queries, directoryID, newSpaceID uint64) error {
 	return ErrSpaceMoveUnsupported
 }
 
-func MoveDirectory(store *state.Service, directoryID, newParentID uint64, author int64) (apigen.AssetDirectory, error) {
+func MoveDirectory(store *state.Engine, directoryID, newParentID uint64, author apigen.Author) (apigen.AssetDirectory, error) {
 	ctx := context.Background()
 	parent := newParentID
 	var d apigen.AssetDirectory
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		var err error
 		d, err = getAssetDirectory(ctx, q, directoryID)
 		if err != nil {
@@ -178,7 +170,8 @@ func MoveDirectory(store *state.Service, directoryID, newParentID uint64, author
 			return ErrAssetAlreadyExists
 		}
 		d.ParentID = directoryRef(parent)
-		return q.Apply(ctx, u, directoryMutation(directoryMeta(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), &d))
+		b.Apply(ctx, pq.AssetDirectoryMutation(pq.Update, d))
+		return nil
 	})
 	if err != nil {
 		return apigen.AssetDirectory{}, err
@@ -186,9 +179,9 @@ func MoveDirectory(store *state.Service, directoryID, newParentID uint64, author
 	return d, nil
 }
 
-func DeleteDirectory(store *state.Service, directoryID uint64, author int64) error {
+func DeleteDirectory(store *state.Engine, directoryID uint64, author apigen.Author) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		d, err := getAssetDirectory(ctx, q, directoryID)
 		if err != nil {
 			return err
@@ -200,6 +193,7 @@ func DeleteDirectory(store *state.Service, directoryID uint64, author int64) err
 		if children > 0 {
 			return ErrDirectoryNotEmpty
 		}
-		return q.Apply(ctx, u, pq.DeleteMutation(directoryMeta(u.Seq, author, apigen.AuthzVerb_AUTHZ_VERB_DELETE), assetDirectoryType, d.ID))
+		b.Apply(ctx, pq.DeleteMutation(assetDirectoryType, d.ID))
+		return nil
 	})
 }

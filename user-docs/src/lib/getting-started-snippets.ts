@@ -27,8 +27,8 @@ export const installSelfSigned = `${installer} \\
   --web-hosts opendeploy.internal
 `;
 
-export const installOutput = `Master password: opendeploy-...
-Use this password under "Enrol or recover" on the web UI sign-in page to create the first administrator.
+export const installOutput = `Root key: K7QZ4-PXM2A-...
+It is shown once. Use it under "Use the root key" on the web UI sign-in page to create the first administrator. The dashboard then asks that administrator to rotate it. It signs nobody in by itself. The root key also unlocks the secrets when this machine is lost, and restores a backup.
 
 Install complete. opendeploy.service is enabled and started.
 

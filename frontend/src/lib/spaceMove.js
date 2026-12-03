@@ -23,18 +23,18 @@ export function movePreviewRequest({kind, id}, {spaceId, directoryId} = {}) {
 }
 
 const deploymentSeqs = (preview) => (preview?.referencingDeployments || [])
-    .map((item) => ({deploymentId: Number(item.deploymentId), expectedSeq: Number(item.expectedSeq || 0)}));
+    .map((item) => ({deploymentId: Number(item.deploymentId), expectedBlockSeq: Number(item.expectedBlockSeq || 0)}));
 const policySeqs = (preview) => (preview?.referencingNetworkPolicies || [])
-    .map((item) => ({networkPolicyId: Number(item.networkPolicyId), expectedSeq: Number(item.expectedSeq || 0)}));
+    .map((item) => ({networkPolicyId: Number(item.networkPolicyId), expectedBlockSeq: Number(item.expectedBlockSeq || 0)}));
 
 // moveRequest is the request of the kind's move endpoint. The referrer lists
 // are the preview's, unchanged: the server refuses a move whose lists differ
 // from the referrers it derives.
-export function moveRequest({kind, id, expectedSeq}, {spaceId, directoryId} = {}, preview = null) {
+export function moveRequest({kind, id, expectedBlockSeq}, {spaceId, directoryId} = {}, preview = null) {
     const spec = kindOf(kind);
     const request = {[spec.idField]: Number(id), spaceId: Number(spaceId), referencingDeployments: deploymentSeqs(preview)};
     if (kind === "deployment") {
-        request.expectedSeq = Number(expectedSeq || 0);
+        request.expectedBlockSeq = Number(expectedBlockSeq || 0);
         request.referencingNetworkPolicies = policySeqs(preview);
         return request;
     }
@@ -45,16 +45,17 @@ export function moveRequest({kind, id, expectedSeq}, {spaceId, directoryId} = {}
 export const moveMethod = (kind) => kindOf(kind).method;
 
 // movedId is the id of the clone, read from the receipt of a move. It is 0
-// when the caller may not view the destination and the receipt is empty.
+// when the caller may not view the destination and the receipt states no
+// clone.
 export const movedId = (receipt, kind) => Number(written(receipt, kindOf(kind).entityType)?.id || 0);
 
 const sameSeqs = (a, b, idField) => {
-    const key = (list) => (list || []).map((item) => `${Number(item[idField])}:${Number(item.expectedSeq || 0)}`).sort().join(",");
+    const key = (list) => (list || []).map((item) => `${Number(item[idField])}:${Number(item.expectedBlockSeq || 0)}`).sort().join(",");
     return key(a) === key(b);
 };
 
 // referrersDiffer says whether two previews list different referrers, or the
-// same referrers at different sequences.
+// same referrers at different blocks.
 export const referrersDiffer = (before, after) =>
     !sameSeqs(before?.referencingDeployments, after?.referencingDeployments, "deploymentId")
     || !sameSeqs(before?.referencingNetworkPolicies, after?.referencingNetworkPolicies, "networkPolicyId");
@@ -117,7 +118,7 @@ const REFUSAL_TEXT = {
     deployment_move_system: () => "A system deployment cannot be moved.",
     deployment_move_system_space: () => "A deployment cannot be moved into the _system space.",
     secret_reserved_name: () => "This secret has a reserved name and cannot be moved.",
-    secrets_locked: () => "The secrets store is locked. Unlock it with the recovery code first: the new secret has to be sealed again.",
+    secrets_locked: () => "The secrets store is locked. Unlock it with the root key first: the new secret has to be sealed again.",
     asset_content_missing: () => "The content of the asset's current version is not stored yet. Try again when the upload has finished.",
     duplicate_deployment: ({name, destination}) => `A deployment named ${name} already exists in ${destination} on the same node.`,
     secret_name_exists: ({name}) => `The destination folder already holds a secret, plain value or folder named ${name}.`,

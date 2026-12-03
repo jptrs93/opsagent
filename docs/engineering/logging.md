@@ -93,7 +93,6 @@ One tag per component boundary; PascalCase. Current tags:
 | `Enrollment` | `app/secondary/enrollment.go`, `app/primary/enrollmenthandler` |
 | `CertRenewal` | `app/secondary/certrenewal.go` |
 | `Primary` | `app/primary` (primary process root) |
-| `Scheduler` | `app/primary/scheduler` |
 | `Backup` | `app/primary/backup` |
 | `ClusterServer` | `app/primary/clusterserver`, `app/primary/clusterhandler` |
 | `NodePublisher` | `app/primary/nodepublisher` |

@@ -102,7 +102,7 @@ func WriteStatus(store storage.OperatorStore, instanceID uint64, dep *apigen.Dep
 		next.SetImage(update.Image)
 	}
 	fmtNext := func() string {
-		return fmt.Sprintf("version=%d status=%v inputs=%v image=%v artifact=%q", dep.Meta.Version, next.Rollup(), next.Inputs, next.ImageStage(), next.Artifact)
+		return fmt.Sprintf("version=%d status=%v inputs=%v image=%v artifact=%q", dep.Version(), next.Rollup(), next.Inputs, next.ImageStage(), next.Artifact)
 	}
 	store.MustWriteInstanceStatus(instanceID, func(s *apigen.InstanceStatus) bool {
 		// A zero status is never republished as unchanged: it means nothing has

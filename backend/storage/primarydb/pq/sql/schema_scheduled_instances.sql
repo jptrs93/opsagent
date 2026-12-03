@@ -2,7 +2,7 @@
 -- pq/materialise.go. scheduled_instances holds every non-final instance plus,
 -- per ordinal of a live deployment with no non-final instance, its newest
 -- final one; the row is rewritten on each state change and carries the
--- envelope of the last write.
+-- metadata of the last write.
 CREATE TABLE IF NOT EXISTS scheduled_instances (
     id                      INTEGER PRIMARY KEY,
     deployment_id           INTEGER NOT NULL,
@@ -10,10 +10,7 @@ CREATE TABLE IF NOT EXISTS scheduled_instances (
     node_id                 INTEGER NOT NULL,
     instance_ordinal        INTEGER NOT NULL,
     state                   INTEGER NOT NULL,  -- InstanceTarget
-    created_time            INTEGER NOT NULL,  -- epoch ms
-    seq                     INTEGER NOT NULL,
-    event_time              INTEGER NOT NULL,  -- epoch ms
-    author                  INTEGER NOT NULL
+    metadata                BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_instances_deployment_ordinal
@@ -35,8 +32,6 @@ CREATE TABLE IF NOT EXISTS scheduled_instance_status (
     runner_last_restart_at  INTEGER,  -- epoch ms
     runner_extra_blob       BLOB    NOT NULL DEFAULT x'',  -- JSON list of network diagnostics
     runner_exit_code        INTEGER,
-    seq                     INTEGER NOT NULL,
-    event_time              INTEGER NOT NULL,  -- epoch ms
-    author                  INTEGER NOT NULL,
-    created_time            INTEGER NOT NULL   -- epoch ms of the first row
+    runner_crash_reason     INTEGER NOT NULL DEFAULT 0,  -- CrashReason value
+    metadata                BLOB    NOT NULL  -- WriteMetadata of the last write
 );

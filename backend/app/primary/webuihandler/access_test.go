@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -23,7 +24,7 @@ func newAccessTestHandler(t *testing.T) (*Handler, apigen.Context) {
 	for id, name := range map[uint64]string{1: "operator", 3: "three", 7: "seven", 8: "eight"} {
 		users.Write(store, &apigen.User{ID: id, Name: apigen.Some(name)})
 	}
-	if _, err := authzService.CreateGrant(clusterAdminGrant(1), 0); err != nil {
+	if _, err := authzService.CreateGrant(clusterAdminGrant(1), store.Self()); err != nil {
 		t.Fatalf("seed admin grant: %v", err)
 	}
 	h := &Handler{Store: store, Queries: store.Queries(), Authz: authzService}
@@ -55,12 +56,8 @@ func allowTemplateRule(sel apigen.AuthzSelector) apigen.AuthzTemplateRule {
 func TestAccessGrantTemplateCRUD(t *testing.T) {
 	h, ctx := newAccessTestHandler(t)
 
-	listed, err := h.PostV1AccessGrantTemplatesList(ctx)
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	if len(listed.Items) != 2 {
-		t.Fatalf("expected the 2 builtins, got %d", len(listed.Items))
+	if listed := heldGrantTemplates(t, h, ctx); len(listed) != 2 {
+		t.Fatalf("expected the 2 builtins, got %d", len(listed))
 	}
 
 	viewer := anySelector()
@@ -184,13 +181,13 @@ func TestAccessGrantCRUD(t *testing.T) {
 		t.Fatal(err)
 	}
 	update := &apigen.AuthzGrantUpdateRequest{
-		ID: direct.ID, ExpectedSeq: row.Seq - 1, Name: apigen.Some("view_three"), Disabled: true,
+		ID: direct.ID, ExpectedBlockSeq: row.Meta.BlockSeq() - 1, Name: apigen.Some("view_three"), Disabled: true,
 		Users: authz.ExactUsers(7, 8), Grant: ruleSource(allowRule(directSel)),
 	}
 	if _, err := h.PostV1AccessGrantsUpdate(ctx, update); !errors.Is(err, AccessGrantVersionConflictErr) {
-		t.Fatalf("update with a stale expected_seq: got %v, want AccessGrantVersionConflictErr", err)
+		t.Fatalf("update with a stale expected_block_seq: got %v, want AccessGrantVersionConflictErr", err)
 	}
-	update.ExpectedSeq = row.Seq
+	update.ExpectedBlockSeq = row.Meta.BlockSeq()
 	written, err := h.PostV1AccessGrantsUpdate(ctx, update)
 	if err != nil {
 		t.Fatalf("update: %v", err)
@@ -198,8 +195,8 @@ func TestAccessGrantCRUD(t *testing.T) {
 	if got := grantOf(written); got == nil || !got.Disabled || !authz.GrantSelects(got, 8) || got.ID != direct.ID {
 		t.Fatalf("updated grant = %+v", got)
 	}
-	if m := writtenMutation(written, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT); m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_UPDATE {
-		t.Fatalf("update receipt carries verb %v", m.Kind())
+	if m := writtenEntity(written, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT); m.meta.BlockSeq() != written.BlockSeq || m.meta.BlockSeq() <= row.Meta.BlockSeq() {
+		t.Fatalf("update receipt carries the grant as written at block %d, after %d in a frame at %d", m.meta.BlockSeq(), row.Meta.BlockSeq(), written.BlockSeq)
 	}
 
 	if err := h.PostV1AccessGrantsDelete(ctx, &apigen.AuthzGrantDeleteRequest{ID: direct.ID}); err != nil {
@@ -240,33 +237,25 @@ func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 		t.Fatalf("validation failure should map to a 400 ApiErr, got %v", err)
 	}
 
-	listed, err := h.PostV1AccessGrantsList(ctx)
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	if len(listed.Items) != 3 {
-		t.Fatalf("an access manager lists the builtin grant, the admin grant and 1 created, got %d", len(listed.Items))
+	listed := heldGrants(t, h, ctx)
+	if len(listed) != 3 {
+		t.Fatalf("an access manager holds the builtin grant, the admin grant and 1 created, got %d", len(listed))
 	}
 	var builtin *apigen.AuthzGrant
-	for i := range listed.Items {
-		if listed.Items[i].Builtin == apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY {
-			builtin = &listed.Items[i]
+	for i := range listed {
+		if listed[i].Builtin == apigen.AuthzGrantBuiltin_AUTHZ_GRANT_BUILTIN_USER_VISIBILITY {
+			builtin = &listed[i]
 		}
 	}
 	if builtin == nil {
-		t.Fatalf("no builtin grant in %+v", listed.Items)
+		t.Fatalf("no builtin grant in %+v", listed)
 	}
 	plain := apigen.Context{Ctx: context.Background(), User: &apigen.User{ID: 7}}
-	own, err := h.PostV1AccessGrantsList(plain)
-	if err != nil {
-		t.Fatalf("list as a user without access management: %v", err)
+	if own := heldGrants(t, h, plain); len(own) != 2 {
+		t.Fatalf("user 7 holds the grants that select it, got %+v", own)
 	}
-	if len(own.Items) != 2 {
-		t.Fatalf("user 7 lists the grants that select it, got %+v", own.Items)
-	}
-	excluded, err := h.PostV1AccessGrantsList(apigen.Context{Ctx: context.Background(), User: &apigen.User{ID: 8}})
-	if err != nil || len(excluded.Items) != 1 || excluded.Items[0].ID != builtin.ID {
-		t.Fatalf("user 8 lists %+v, %v, want the builtin grant alone", excluded, err)
+	if excluded := heldGrants(t, h, apigen.Context{Ctx: context.Background(), User: &apigen.User{ID: 8}}); len(excluded) != 1 || excluded[0].ID != builtin.ID {
+		t.Fatalf("user 8 holds %+v, want the builtin grant alone", excluded)
 	}
 
 	if err := h.PostV1AccessGrantsDelete(ctx, &apigen.AuthzGrantDeleteRequest{ID: builtin.ID}); !errors.Is(err, AccessBuiltinGrantErr) {
@@ -289,7 +278,7 @@ func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 func TestAccessChangeSubscription(t *testing.T) {
 	h, ctx := newAccessTestHandler(t)
 
-	sub, unsub := h.Store.SubscribeUpdates()
+	sub, unsub := state.SubscribeBlocks(h.Store)
 	defer unsub()
 
 	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrantCreateRequest{
@@ -299,9 +288,9 @@ func TestAccessChangeSubscription(t *testing.T) {
 		t.Fatalf("create grant: %v", err)
 	}
 	select {
-	case update := <-sub:
-		if len(update.Mutations) != 1 || update.Mutations[0].Type() != apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT || !authz.GrantSelects(update.Mutations[0].Entity().Value.AuthzGrant, 3) {
-			t.Fatalf("expected grant transaction, got %+v", update)
+	case block := <-sub:
+		if ms := slices.Collect(block.Mutations()); len(ms) != 1 || ms[0].Type() != apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT || !authz.GrantSelects(ms[0].Entity().Value.AuthzGrant, 3) {
+			t.Fatalf("expected grant transaction, got %+v", block)
 		}
 	default:
 		t.Fatal("grant creation should notify subscribers")

@@ -70,10 +70,6 @@ func mapAssetStoreErr(err error) error {
 	return err
 }
 
-func requestUserID(ctx apigen.Context) int64 {
-	return ctx.AttributionUserID()
-}
-
 func (h *Handler) requireAssetAccess(ctx apigen.Context, verb apigen.AuthzVerb, assetID uint64) error {
 	asset, ok := assets.GetAsset(h.Store.Queries(), assetID)
 	if !ok {
@@ -119,11 +115,7 @@ func (h *Handler) PostV1AssetsUpload(ctx apigen.Context, request *http.Request, 
 	if err != nil {
 		return err
 	}
-	verb := apigen.AuthzVerb_AUTHZ_VERB_UPDATE
-	if request.URL.Query().Get("asset_id") == "" {
-		verb = apigen.AuthzVerb_AUTHZ_VERB_CREATE
-	}
-	apigen.Respond(ctx, request, writer, h.written(ctx, asset.Mutation(verb)), nil)
+	apigen.Respond(ctx, request, writer, h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_ASSET, asset.AssetID), nil)
 	return nil
 }
 
@@ -144,7 +136,7 @@ func (h *Handler) uploadAsset(ctx apigen.Context, request *http.Request) (*pq.As
 		if err := h.requireAssetAccess(ctx, vUpdate, parsed); err != nil {
 			return nil, err
 		}
-		asset, err := h.Assets.AppendAssetVersionFromReader(ctx, parsed, requestUserID(ctx), request.ContentLength, request.Body)
+		asset, err := h.Assets.AppendAssetVersionFromReader(ctx, parsed, ctx.Author(), request.ContentLength, request.Body)
 		if err != nil {
 			return nil, mapAssetStoreErr(err)
 		}
@@ -180,14 +172,14 @@ func (h *Handler) uploadAsset(ctx apigen.Context, request *http.Request) (*pq.As
 	if uniqueKey, _ := strconv.ParseBool(query.Get("unique_key")); uniqueKey {
 		key = h.uniqueAssetName(key, spaceID, directoryID)
 	}
-	asset, err := h.Assets.CreateAssetFromReader(ctx, key, spaceID, directoryID, requestUserID(ctx), request.ContentLength, request.Body)
+	asset, err := h.Assets.CreateAssetFromReader(ctx, key, spaceID, directoryID, ctx.Author(), request.ContentLength, request.Body)
 	if err != nil {
 		return nil, mapAssetStoreErr(err)
 	}
 	return asset, nil
 }
 
-func (h *Handler) PostV1AssetsRename(ctx apigen.Context, req *apigen.AssetRenameRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1AssetsRename(ctx apigen.Context, req *apigen.AssetRenameRequest) (*apigen.StateFrame, error) {
 	if req.AssetID == 0 {
 		return nil, AssetIDRequiredErr
 	}
@@ -198,18 +190,18 @@ func (h *Handler) PostV1AssetsRename(ctx apigen.Context, req *apigen.AssetRename
 	if err := h.requireAssetAccess(ctx, vUpdate, req.AssetID); err != nil {
 		return nil, err
 	}
-	meta, err := h.Assets.RenameAsset(ctx, req.AssetID, newKey)
+	meta, err := h.Assets.RenameAsset(ctx, ctx.Author(), req.AssetID, newKey)
 	if err != nil {
 		return nil, mapAssetStoreErr(err)
 	}
-	return h.written(ctx, meta.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_ASSET, meta.AssetID), nil
 }
 
 // PostV1AssetsMove relocates an asset within its space's folder tree. When
 // space_id names another space it moves the asset there as a clone under a
 // new id that names the same stored content, with every pin and mount
 // rewritten and the old asset deleted.
-func (h *Handler) PostV1AssetsMove(ctx apigen.Context, req *apigen.AssetMoveRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1AssetsMove(ctx apigen.Context, req *apigen.AssetMoveRequest) (*apigen.StateFrame, error) {
 	if req.AssetID == 0 {
 		return nil, AssetIDRequiredErr
 	}
@@ -223,7 +215,7 @@ func (h *Handler) PostV1AssetsMove(ctx apigen.Context, req *apigen.AssetMoveRequ
 	if err := h.requireAccess(ctx, vUpdate, eAsset, s.spaceID, s.id); err != nil {
 		return nil, err
 	}
-	if err := assets.MoveAssetDirectory(h.Store, req.AssetID, values.DirectoryID(req.AssetDirectoryID)); err != nil {
+	if err := assets.MoveAssetDirectory(h.Store, ctx.Author(), req.AssetID, values.DirectoryID(req.AssetDirectoryID)); err != nil {
 		return nil, mapAssetStoreErr(err)
 	}
 	asset, ok := assets.GetAsset(h.Store.Queries(), req.AssetID)
@@ -231,7 +223,7 @@ func (h *Handler) PostV1AssetsMove(ctx apigen.Context, req *apigen.AssetMoveRequ
 		return nil, AssetNotFoundErr
 	}
 
-	return h.written(ctx, asset.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_ASSET, asset.AssetID), nil
 }
 
 func (h *Handler) PostV1AssetsDelete(ctx apigen.Context, req *apigen.AssetDeleteRequest) error {
@@ -257,7 +249,7 @@ func (h *Handler) PostV1AssetsDelete(ctx apigen.Context, req *apigen.AssetDelete
 		}
 		return nil
 	}
-	if err := h.Assets.DeleteAssetLocked(ctx, req.AssetID, validate); err != nil {
+	if err := h.Assets.DeleteAssetLocked(ctx, ctx.Author(), req.AssetID, validate); err != nil {
 		return mapAssetStoreErr(err)
 	}
 	return nil

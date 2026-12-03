@@ -29,7 +29,7 @@ func (q *Queries) ListVaultDirectories(ctx context.Context) ([]*apigen.VaultDire
 }
 
 type vaultDirectoryRow struct {
-	rowEnvelope
+	Meta      apigen.WriteMetadata
 	Directory *apigen.VaultDirectory
 }
 
@@ -38,11 +38,11 @@ func (q *Queries) listVaultDirectoryRows(ctx context.Context) ([]vaultDirectoryR
 		var r vaultDirectoryRow
 		d := &apigen.VaultDirectory{}
 		var parent uint64
-		if err := row.Scan(&d.ID, &d.SpaceID, &parent, &d.Key, &r.Seq, &r.EventTime, &r.Author, &r.CreatedTime); err != nil {
+		if err := row.Scan(&d.ID, &d.SpaceID, &parent, &d.Key, metadataInto(&r.Meta)); err != nil {
 			return r, err
 		}
 		d.ParentID = directoryRef(parent)
 		r.Directory = d
 		return r, nil
-	}, `SELECT `+vaultDirectoryColumns+`, seq, event_time, author, created_time FROM value_directories ORDER BY id`)
+	}, `SELECT `+vaultDirectoryColumns+`, metadata FROM value_directories ORDER BY id`)
 }

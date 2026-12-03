@@ -56,7 +56,7 @@ func (f *Follower) remember(in *apigen.ProjectionFrame) {
 	for _, p := range f.held.Scope {
 		scope[p.Key()] = struct{}{}
 	}
-	f.spine = &apigen.ProjectionFrame{Seq: in.Seq, Root: in.Root, Tree: apigen.Some(spineOf(&in.Tree.Value, nil, scope))}
+	f.spine = &apigen.ProjectionFrame{BlockSeq: in.BlockSeq, Root: in.Root, Tree: apigen.Some(spineOf(&in.Tree.Value, nil, scope))}
 	f.snapshot = in.Snapshot
 	f.changed = f.changed[:0]
 	for i := range in.Changes {

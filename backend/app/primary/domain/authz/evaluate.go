@@ -6,38 +6,18 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-// EntityRefTarget returns the kind and id an entity ref names. The three
-// access-management targets all report the ACCESS kind, and the system
-// config target reports CLUSTER.
+// EntityRefTarget returns the kind and id an entity ref names. A ref names a
+// deployment and no other entity.
 func EntityRefTarget(ref apigen.AuthzEntityRef) (apigen.AuthzEntityKind, uint64, bool) {
-	v := ref.Target.Value
-	switch {
-	case v.Space != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE, *v.Space, true
-	case v.Deployment != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, *v.Deployment, true
-	case v.Secret != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET, *v.Secret, true
-	case v.PlainValue != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE, *v.PlainValue, true
-	case v.Asset != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET, *v.Asset, true
-	case v.Node != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE, *v.Node, true
-	case v.SystemConfig != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER, *v.SystemConfig, true
-	case v.User != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER, *v.User, true
-	case v.AuthzGrantTemplate != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS, *v.AuthzGrantTemplate, true
-	case v.AuthzGrant != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS, *v.AuthzGrant, true
-	case v.SpaceDomainPolicy != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DOMAIN_POLICY, *v.SpaceDomainPolicy, true
-	case v.NodeAccessPolicy != nil:
-		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS, *v.NodeAccessPolicy, true
+	if id := ref.Target.Value.Value.Deployment; id != nil {
+		return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT, *id, true
 	}
 	return apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_UNSPECIFIED, 0, false
+}
+
+// DeploymentRef is an entity ref that names a deployment.
+func DeploymentRef(id uint64) apigen.AuthzEntityRef {
+	return apigen.AuthzEntityRef{Target: apigen.AuthzEntityRefTarget{Value: apigen.Some(apigen.AuthzEntityRefTargetValueOneof{Deployment: &id})}}
 }
 
 func refsContain(refs []apigen.AuthzEntityRef, kind apigen.AuthzEntityKind, id uint64) bool {
@@ -196,45 +176,4 @@ func templateRuleMatches(rule *apigen.AuthzTemplateRule, bindings []apigen.Authz
 func allowTouchesSpace(e apigen.AuthzEffect, delegated bool) bool {
 	a := e.Value.Allow
 	return a != nil && (!delegated || a.DelegationAllowed)
-}
-
-func (s *Service) grantTouchesSpaceLocked(g *apigen.AuthzGrant, spaceID uint64, delegated bool) bool {
-	if rule := g.Grant.Value.Rule; rule != nil {
-		return allowTouchesSpace(rule.Effect, delegated) && spaceMatches(rule.Selector.Spaces, spaceID)
-	}
-	tg := g.Grant.Value.Template
-	if tg == nil {
-		return false
-	}
-	t := s.templates[tg.TemplateID]
-	if t == nil {
-		return false
-	}
-	for i := range t.Spec.Rules {
-		rule := &t.Spec.Rules[i]
-		if allowTouchesSpace(rule.Effect, delegated) && templateSpaceMatches(rule.Selector.Spaces, tg.Args, spaceID) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Service) grantMatchesLocked(g *apigen.AuthzGrant, req RequestedAccess, deny bool) bool {
-	if rule := g.Grant.Value.Rule; rule != nil {
-		return ruleMatches(rule, req, deny)
-	}
-	tg := g.Grant.Value.Template
-	if tg == nil {
-		return false
-	}
-	t := s.templates[tg.TemplateID]
-	if t == nil {
-		return false
-	}
-	for i := range t.Spec.Rules {
-		if templateRuleMatches(&t.Spec.Rules[i], tg.Args, req, deny) {
-			return true
-		}
-	}
-	return false
 }

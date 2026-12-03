@@ -28,7 +28,7 @@ const testWGKeyC = "Q0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0M="
 
 type testCluster struct {
 	t      *testing.T
-	store  *state.Service
+	store  *state.Engine
 	prefix network.Prefix
 	nodes  []*nodes.Node
 }
@@ -36,6 +36,7 @@ type testCluster struct {
 func newTestCluster(t *testing.T, dbPath string) *testCluster {
 	t.Helper()
 	store := state.Open(dbPath)
+	store.HoldScheduler(true)
 	t.Cleanup(func() { store.Close() })
 	c := &testCluster{t: t, store: store, prefix: network.GeneratePrefix()}
 	config := systemconfig.Default(systemconfig.Initial{})
@@ -63,11 +64,11 @@ func (c *testCluster) report(node *nodes.Node, underlay, wgKey string, hostAddre
 
 func (c *testCluster) enroll(name, identifier, underlay, wgKey string) *nodes.Node {
 	c.t.Helper()
-	request, seq, err := nodes.UpsertEnrollmentRequest(c.store, "192.0.2.99", "test", apigen.NodeReported{Identifier: identifier, UnderlayAddress: mustAddr(underlay), WgPublicKey: wgKey, HostAddresses: []apigen.IpAddress{mustAddr(underlay)}})
+	request, expected, err := nodes.UpsertEnrollmentRequest(c.store, "192.0.2.99", "test", apigen.NodeReported{Identifier: identifier, UnderlayAddress: mustAddr(underlay), WgPublicKey: wgKey, HostAddresses: []apigen.IpAddress{mustAddr(underlay)}})
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	if _, err := nodes.AcceptEnrollmentRequest(c.store, request.ID, name, identifier, seq); err != nil {
+	if _, err := nodes.AcceptEnrollmentRequest(c.store, c.store.Self(), request.ID, name, identifier, expected); err != nil {
 		c.t.Fatal(err)
 	}
 	id := erru.Must(nodes.NodeIDByIdentifier(c.store.Queries(), identifier))
@@ -80,8 +81,8 @@ func (c *testCluster) enroll(name, identifier, underlay, wgKey string) *nodes.No
 	return nil
 }
 
-func (c *testCluster) seq() int64 {
-	return erru.Must(c.store.Queries().GetGlobalSeq(context.Background()))
+func (c *testCluster) blockSeq() int64 {
+	return erru.Must(c.store.Queries().LastBlockSeq(context.Background()))
 }
 
 func virtualSpec(hostname string) *apigen.DeploymentSpec {
@@ -97,9 +98,9 @@ func virtualSpec(hostname string) *apigen.DeploymentSpec {
 // the mutations edited must equal the ones built from the tables now.
 func assertCacheMatchesTables(t *testing.T, p *Publisher, stage string) {
 	t.Helper()
-	seq := erru.Must(p.store.Queries().GetGlobalSeq(context.Background()))
-	if applied := p.AppliedSeq(); applied != seq {
-		t.Fatalf("%s: applied seq %d, tables at %d", stage, applied, seq)
+	last := erru.Must(p.store.Queries().LastBlockSeq(context.Background()))
+	if applied := p.AppliedBlockSeq(); applied != last {
+		t.Fatalf("%s: applied block %d, tables at %d", stage, applied, last)
 	}
 	if err := p.store.CheckProjection(context.Background()); err != nil {
 		t.Fatalf("%s: projection tree differs from one built from the tables: %v", stage, err)
@@ -133,7 +134,7 @@ func describeInputs(in renderInputs) string {
 		ids = append(ids, fmt.Sprintf("instance %d@%d dep %d v%d %v", in.instances[i].Instance.ID, in.instances[i].Instance.NodeID, in.instances[i].Instance.Deployment.DeploymentID, in.instances[i].Instance.Deployment.Version, in.instances[i].Instance.State))
 	}
 	for _, record := range in.deployments {
-		ids = append(ids, fmt.Sprintf("deployment %d v%d %s space %d", record.Deployment.ID, record.Meta.Version, record.Deployment.Name, record.Deployment.SpaceID))
+		ids = append(ids, fmt.Sprintf("deployment %d v%d %s space %d", record.Deployment.ID, record.Version(), record.Deployment.Name, record.Deployment.SpaceID))
 	}
 	for _, policy := range in.policies {
 		ids = append(ids, fmt.Sprintf("policy %d", policy.ID))
@@ -154,7 +155,7 @@ func withoutPeerPublish(m *oracleMap, nodeID uint64) *oracleMap {
 
 // assertMapsMatchFullRender is the assembly oracle: the map assembled for
 // every node from its pruned tree equals the map the per-node render over the
-// tables produces, and is stamped with the applied seq.
+// tables produces, and is stamped with the applied block.
 func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uint64]*oracleMap {
 	t.Helper()
 	tables, _, err := seedCache(context.Background(), p.store.Queries())
@@ -167,7 +168,7 @@ func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uin
 	}
 	inputs := tables.inputs()
 	rc := prepareRender(prefix, inputs, renderIngressPlan(inputs))
-	applied := p.AppliedSeq()
+	applied := p.AppliedBlockSeq()
 	contents := make(map[uint64]*oracleMap)
 	for _, nodeID := range rc.nodeIDs {
 		want := withoutPeerPublish(rc.renderNode(nodeID), nodeID)
@@ -187,29 +188,26 @@ func assertMapsMatchFullRender(t *testing.T, p *Publisher, stage string) map[uin
 			t.Fatalf("%s: node %d: the network read from the tree differs from the old pipeline over the full render: %s", stage, nodeID, diff)
 		}
 		if got.NodeChangedSeq != applied {
-			t.Fatalf("%s: node %d snapshot map stamped %d, the applied seq is %d", stage, nodeID, got.NodeChangedSeq, applied)
+			t.Fatalf("%s: node %d snapshot map stamped %d, the applied block is %d", stage, nodeID, got.NodeChangedSeq, applied)
 		}
 		contents[nodeID] = want
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for nodeID := range p.nodeRouteChangedSeq {
+	routeChanged := p.store.RouteChanged()
+	for nodeID := range routeChanged {
 		if _, ok := contents[nodeID]; !ok {
-			t.Fatalf("%s: node %d holds a route-changed seq but is outside the full render", stage, nodeID)
+			t.Fatalf("%s: node %d holds a route-changed block but is outside the full render", stage, nodeID)
 		}
 	}
 	for nodeID := range contents {
-		if at, ok := p.nodeRouteChangedSeq[nodeID]; !ok || at > applied {
-			t.Fatalf("%s: node %d route-changed seq %d (held=%v), the applied seq is %d", stage, nodeID, at, ok, applied)
+		if at, ok := routeChanged[nodeID]; !ok || at > applied {
+			t.Fatalf("%s: node %d route-changed block %d (held=%v), the applied block is %d", stage, nodeID, at, ok, applied)
 		}
 	}
 	return contents
 }
 
 func routeChangedOf(p *Publisher, nodeID uint64) int64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.nodeRouteChangedSeq[nodeID]
+	return p.store.RouteChanged()[nodeID]
 }
 
 func routesOf(m *oracleMap) []byte {
@@ -226,7 +224,7 @@ type followed struct {
 func (f *followed) derive(t testing.TB, update *apigen.NodeProjection) *derivedMap {
 	t.Helper()
 	if !update.Tree.Present {
-		return &derivedMap{Derived: &projection.Derived{Seq: update.Seq}}
+		return &derivedMap{Derived: &projection.Derived{BlockSeq: update.BlockSeq}}
 	}
 	decoded, err := apigen.DecodeProjectionFrame(update.Tree.Value.Encode())
 	if err != nil {
@@ -234,11 +232,11 @@ func (f *followed) derive(t testing.TB, update *apigen.NodeProjection) *derivedM
 	}
 	derived, err := f.follower.Apply(decoded)
 	if err != nil {
-		t.Fatalf("node %d refused a frame at seq %d (snapshot=%v): %v", f.nodeID, decoded.Seq, decoded.Snapshot, err)
+		t.Fatalf("node %d refused a frame at block %d (snapshot=%v): %v", f.nodeID, decoded.BlockSeq, decoded.Snapshot, err)
 	}
 	out, err := derivedWithMap(f.follower, f.nodeID, derived)
 	if err != nil {
-		t.Fatalf("node %d: the map of the frame at seq %d does not assemble: %v", f.nodeID, decoded.Seq, err)
+		t.Fatalf("node %d: the map of the frame at block %d does not assemble: %v", f.nodeID, decoded.BlockSeq, err)
 	}
 	return out
 }
@@ -275,17 +273,18 @@ func encodeAttempts(attempts []apigen.AcmeIssuanceAttempt) []byte {
 	return out
 }
 
-func writeAttempt(t *testing.T, store *state.Service, id uint64, hostname string, issuanceState apigen.AcmeIssuanceState) uint64 {
+func writeAttempt(t *testing.T, store *state.Engine, id uint64, hostname string, issuanceState apigen.AcmeIssuanceState) uint64 {
 	t.Helper()
 	ctx := context.Background()
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		verb := apigen.AuthzVerb_AUTHZ_VERB_UPDATE
+	err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
+		kind := pq.Update
 		if id == 0 {
-			verb = apigen.AuthzVerb_AUTHZ_VERB_CREATE
+			kind = pq.Create
 			id = erru.Must(q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT))
 		}
 		attempt := apigen.AcmeIssuanceAttempt{ID: id, Hostname: hostname, Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: 1, AnsweringNodes: []uint64{1}, State: issuanceState}
-		return q.Apply(ctx, u, pq.AcmeIssuanceAttemptMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: verb}, id, attempt))
+		b.Apply(ctx, pq.AcmeIssuanceAttemptMutation(kind, id, attempt))
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("writing attempt for %s: %v", hostname, err)
@@ -293,11 +292,12 @@ func writeAttempt(t *testing.T, store *state.Service, id uint64, hostname string
 	return id
 }
 
-func deleteAttempt(t *testing.T, store *state.Service, id uint64) {
+func deleteAttempt(t *testing.T, store *state.Engine, id uint64) {
 	t.Helper()
 	ctx := context.Background()
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		return q.Apply(ctx, u, pq.DeleteMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_DELETE}, apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, id))
+	err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
+		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, id))
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("deleting attempt %d: %v", id, err)
@@ -434,7 +434,7 @@ func drainOne(t *testing.T, updates <-chan *apigen.NodeProjection, nodeID uint64
 				t.Fatalf("%s: node %d queue closed", stage, nodeID)
 			}
 			if got != nil {
-				t.Fatalf("%s: node %d received two updates for one commit: %d and %d", stage, nodeID, got.Seq, update.Seq)
+				t.Fatalf("%s: node %d received two updates for one commit: %d and %d", stage, nodeID, got.BlockSeq, update.BlockSeq)
 			}
 			got = update
 		default:
@@ -467,8 +467,8 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 	for _, node := range c.nodes {
 		f, snapshot, derived, unsubscribe := follow(t, p, node.ID)
 		defer unsubscribe()
-		if snapshot.Seq != c.seq() {
-			t.Fatalf("node %d snapshot seq %d, store at %d", node.ID, snapshot.Seq, c.seq())
+		if snapshot.BlockSeq != c.blockSeq() {
+			t.Fatalf("node %d snapshot block %d, store at %d", node.ID, snapshot.BlockSeq, c.blockSeq())
 		}
 		subs[node.ID] = &shadow{followed: f}
 		subs[node.ID].fold(derived, &snapshot)
@@ -477,6 +477,7 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 	rng := rand.New(rand.NewSource(seed))
 	type instance struct {
 		id    uint64
+		node  uint64
 		state apigen.InstanceTarget
 	}
 	var deployments []uint64
@@ -491,19 +492,19 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 	step := 0
 	run := func(what string, op func()) {
 		step++
-		before := c.seq()
+		before := c.blockSeq()
 		op()
 		stage := fmt.Sprintf("step %d (%s)", step, what)
 		assertCacheMatchesTables(t, p, stage)
 		contents := assertMapsMatchFullRender(t, p, stage)
-		after := c.seq()
+		after := c.blockSeq()
 		for nodeID, s := range subs {
 			update, derived := s.next(t, stage)
 			if update == nil {
 				continue
 			}
-			if update.Seq != after {
-				t.Fatalf("%s: node %d update seq %d, commit was %d", stage, nodeID, update.Seq, after)
+			if update.BlockSeq != after {
+				t.Fatalf("%s: node %d update block %d, commit was %d", stage, nodeID, update.BlockSeq, after)
 			}
 			s.fold(derived, update)
 		}
@@ -523,7 +524,7 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 				t.Fatalf("%s: node %d map changed and the node holds one stamped %d, commit was %d", stage, nodeID, held.NodeChangedSeq, after)
 			}
 			if !bytes.Equal(routesOf(prev), routesOf(want)) && routeChangedOf(p, nodeID) != after {
-				t.Fatalf("%s: node %d routes changed and its route-changed seq is %d, commit was %d", stage, nodeID, routeChangedOf(p, nodeID), after)
+				t.Fatalf("%s: node %d routes changed and its route-changed block is %d, commit was %d", stage, nodeID, routeChangedOf(p, nodeID), after)
 			}
 		}
 		previous = contents
@@ -579,8 +580,8 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 				if rng.Intn(4) == 0 {
 					target = apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 				}
-				inst := statetest.CreateInstance(c.store, id, record.Meta.Version, pickNode().ID, ordinal, target)
-				created = append(created, &instance{id: inst.ID, state: target})
+				inst := statetest.CreateInstance(c.store, id, record.Version(), pickNode().ID, ordinal, target)
+				created = append(created, &instance{id: inst.ID, node: inst.NodeID, state: target})
 			})
 		case choice <= 10 && len(created) > 0:
 			run("transition instance", func() {
@@ -606,7 +607,7 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 		case choice == 11 && len(created) > 0:
 			run("replicated status", func() {
 				inst := created[rng.Intn(len(created))]
-				instances.WriteReplicatedStatus(c.store, &apigen.InstanceStatus{InstanceID: inst.id, UpdatedAt: apigen.Some(time.Now())})
+				instances.WriteReplicatedStatus(c.store, inst.node, &apigen.InstanceStatus{InstanceID: inst.id, UpdatedAt: apigen.Some(time.Now())})
 			})
 		case choice == 12:
 			run("policy", func() {
@@ -618,19 +619,19 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 				}
 				switch {
 				case len(policies) == 0 || rng.Intn(3) == 0:
-					event, err := networkpolicies.Create(c.store, 1, policy)
+					event, err := networkpolicies.Create(c.store, apigen.UserAuthor(1), policy)
 					if err != nil {
 						t.Fatal(err)
 					}
 					policies = append(policies, event.NetworkPolicyID)
 				case rng.Intn(2) == 0:
 					id := policies[rng.Intn(len(policies))]
-					if _, err := networkpolicies.Update(c.store, id, 0, 1, policy); err != nil {
+					if _, err := networkpolicies.Update(c.store, id, 0, apigen.UserAuthor(1), policy); err != nil {
 						t.Fatal(err)
 					}
 				default:
 					index := rng.Intn(len(policies))
-					if err := networkpolicies.Delete(c.store, policies[index], 1); err != nil {
+					if err := networkpolicies.Delete(c.store, policies[index], apigen.UserAuthor(1)); err != nil {
 						t.Fatal(err)
 					}
 					policies = slices.Delete(policies, index, index+1)
@@ -669,7 +670,7 @@ func TestPublisherStatusWritesProduceNoUpdate(t *testing.T) {
 	c := newTestCluster(t, filepath.Join(t.TempDir(), "primary.db"))
 	node := c.nodes[0]
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "api", node.ID, virtualSpec(""))
-	inst := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(c.store, record.Deployment.ID, record.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
@@ -681,12 +682,12 @@ func TestPublisherStatusWritesProduceNoUpdate(t *testing.T) {
 		t.Fatalf("instances before any status = %+v", snapshot.Instances)
 	}
 	at := time.Now().Truncate(time.Millisecond)
-	instances.WriteReplicatedStatus(c.store, &apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: apigen.Some(at)})
+	instances.WriteReplicatedStatus(c.store, node.ID, &apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: apigen.Some(at)})
 	if update := drainOne(t, updates, node.ID, "status"); update != nil {
 		t.Fatalf("status write produced update %+v", update)
 	}
-	if p.AppliedSeq() != c.seq() {
-		t.Fatalf("applied seq %d after the status write, store at %d", p.AppliedSeq(), c.seq())
+	if p.AppliedBlockSeq() != c.blockSeq() {
+		t.Fatalf("applied block %d after the status write, store at %d", p.AppliedBlockSeq(), c.blockSeq())
 	}
 	fresh := mustDerived(t, p, node.ID)
 	if len(fresh.Instances) != 1 || !fresh.Instances[0].StatusWatermark.Present || !fresh.Instances[0].StatusWatermark.Value.Equal(at) {
@@ -704,20 +705,20 @@ func TestPublisherSnapshotThenUpdatesAreContiguous(t *testing.T) {
 	defer p.Close()
 	f, snapshot, first, unsubscribe := follow(t, p, node.ID)
 	defer unsubscribe()
-	if snapshot.Seq != c.seq() || first.Map == nil || first.Map.TargetNodeID != node.ID || first.Map.NodeChangedSeq != snapshot.Seq {
-		t.Fatalf("snapshot = %+v, store at %d", snapshot, c.seq())
+	if snapshot.BlockSeq != c.blockSeq() || first.Map == nil || first.Map.TargetNodeID != node.ID || first.Map.NodeChangedSeq != snapshot.BlockSeq {
+		t.Fatalf("snapshot = %+v, store at %d", snapshot, c.blockSeq())
 	}
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "api", node.ID, virtualSpec(""))
 	created, derived := f.next(t, "deployment create")
 	if created == nil || len(derived.Instances) != 0 || derived.Map != nil || derived.Live == nil || !slices.Equal(livePairs(derived.Live), ownVolumes(record.Deployment.ID)) {
 		t.Fatalf("a deployment without placements changed more than the node's live deployments: %+v", derived)
 	}
-	statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	statetest.CreateInstance(c.store, record.Deployment.ID, record.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	update, derived := f.next(t, "instance create")
-	if update == nil || update.Seq != snapshot.Seq+2 || update.Seq != c.seq() {
-		t.Fatalf("update after snapshot %d = %+v (store at %d)", snapshot.Seq, update, c.seq())
+	if update == nil || update.BlockSeq != snapshot.BlockSeq+2 || update.BlockSeq != c.blockSeq() {
+		t.Fatalf("update after snapshot %d = %+v (store at %d)", snapshot.BlockSeq, update, c.blockSeq())
 	}
-	if len(derived.Instances) != 1 || derived.Map == nil || derived.Map.NodeChangedSeq != update.Seq {
+	if len(derived.Instances) != 1 || derived.Map == nil || derived.Map.NodeChangedSeq != update.BlockSeq {
 		t.Fatalf("instance commit update = %+v, want the row and the map in one update", derived)
 	}
 	if len(derived.Map.Routes) == 0 {
@@ -747,16 +748,16 @@ func TestPublisherQueueOverflowDropsTheSession(t *testing.T) {
 	}
 	fresh, again, unsubscribeAgain := mustSubscribe(t, p, node.ID)
 	defer unsubscribeAgain()
-	if fresh.Seq != c.seq() {
-		t.Fatalf("resubscribed snapshot seq %d, store at %d", fresh.Seq, c.seq())
+	if fresh.BlockSeq != c.blockSeq() {
+		t.Fatalf("resubscribed snapshot block %d, store at %d", fresh.BlockSeq, c.blockSeq())
 	}
 	c.report(node, "192.0.4.1", node.WGPublicKey)
-	if update := <-again; update == nil || update.Seq != c.seq() {
+	if update := <-again; update == nil || update.BlockSeq != c.blockSeq() {
 		t.Fatalf("update after resubscribe = %+v", update)
 	}
 }
 
-func TestPublisherRestartCountsEveryRouteAsChangedAtTheCurrentSeq(t *testing.T) {
+func TestPublisherRestartCountsEveryRouteAsChangedAtTheCurrentBlock(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	c := newTestCluster(t, dbPath)
 	node := c.nodes[0]
@@ -767,13 +768,13 @@ func TestPublisherRestartCountsEveryRouteAsChangedAtTheCurrentSeq(t *testing.T) 
 	c.report(node, "192.0.2.11", node.WGPublicKey)
 	c.report(node, "192.0.2.12", node.WGPublicKey)
 	latest := *mustDerived(t, p, node.ID).Map
-	if latest.NodeChangedSeq != c.seq() {
-		t.Fatalf("stamp after two reports = %d, store at %d", latest.NodeChangedSeq, c.seq())
+	if latest.NodeChangedSeq != c.blockSeq() {
+		t.Fatalf("stamp after two reports = %d, store at %d", latest.NodeChangedSeq, c.blockSeq())
 	}
-	if at := routeChangedOf(p, node.ID); at >= c.seq() {
-		t.Fatalf("a report that changed no route moved the route-changed seq to %d", at)
+	if at := routeChangedOf(p, node.ID); at >= c.blockSeq() {
+		t.Fatalf("a report that changed no route moved the route-changed block to %d", at)
 	}
-	seq := c.seq()
+	last := c.blockSeq()
 	p.Close()
 	if err := c.store.Close(); err != nil {
 		t.Fatal(err)
@@ -787,20 +788,20 @@ func TestPublisherRestartCountsEveryRouteAsChangedAtTheCurrentSeq(t *testing.T) 
 	}
 	defer restarted.Close()
 	for _, member := range c.nodes {
-		if at := routeChangedOf(restarted, member.ID); at != seq {
-			t.Fatalf("node %d restarted with route-changed seq %d, want the current seq %d", member.ID, at, seq)
+		if at := routeChangedOf(restarted, member.ID); at != last {
+			t.Fatalf("node %d restarted with route-changed block %d, want the current block %d", member.ID, at, last)
 		}
 	}
 	got := *mustDerived(t, restarted, node.ID).Map
-	if got.NodeChangedSeq != seq || !bytes.Equal(canonicalContent(&got), canonicalContent(&latest)) {
+	if got.NodeChangedSeq != last || !bytes.Equal(canonicalContent(&got), canonicalContent(&latest)) {
 		t.Fatalf("restarted map %+v, want %+v", got, latest)
 	}
-	restarted.RecordApplied(node.ID, seq-1)
-	if restarted.DecisionInForce(seq) {
+	store.RecordApplied(node.ID, last-1)
+	if store.DecisionInForce(last) {
 		t.Fatal("a node that reported a map from before the restart does not hold the barrier")
 	}
-	restarted.RecordApplied(node.ID, seq)
-	if !restarted.DecisionInForce(seq) {
+	store.RecordApplied(node.ID, last)
+	if !store.DecisionInForce(last) {
 		t.Fatal("a node that applied its snapshot after the restart holds the barrier")
 	}
 }
@@ -809,7 +810,7 @@ func TestPublisherScopesAcmeByNode(t *testing.T) {
 	c := newTestCluster(t, filepath.Join(t.TempDir(), "primary.db"))
 	hosting, other := c.nodes[0], c.nodes[1]
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "web", hosting.ID, virtualSpec("app.example.test"))
-	inst := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, hosting.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(c.store, record.Deployment.ID, record.Version(), hosting.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	p, err := New(c.store)
 	if err != nil {
 		t.Fatal(err)
@@ -955,12 +956,8 @@ func TestLiveDeploymentsCarryTheResolvedVolume(t *testing.T) {
 	}
 
 	var clone *apigen.DeploymentRecord
-	if err := c.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	if err := state.Write(c.store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
 		source, err := q.GetLatestDeployment(ctx, moved.Deployment.ID)
-		if err != nil {
-			return err
-		}
-		deleted, err := q.DeploymentDeleteRecord(ctx, source.Deployment.ID, u.Seq, time.Now())
 		if err != nil {
 			return err
 		}
@@ -969,10 +966,12 @@ func TestLiveDeploymentsCarryTheResolvedVolume(t *testing.T) {
 			return err
 		}
 		def := source.Deployment
+		def.ID = id
 		def.Name = "clone"
 		def.VolumeID = apigen.Some(source.Deployment.ResolvedVolumeID())
-		clone = pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), &def)
-		return q.Apply(ctx, u, pq.DeploymentMutation(clone), pq.DeploymentMutation(deleted))
+		applied := b.Apply(ctx, pq.DeploymentMutation(pq.Create, &def), pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, source.Deployment.ID))
+		clone = applied[0].DeploymentRecord()
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -992,22 +991,29 @@ func TestLiveDeploymentsCarryTheResolvedVolume(t *testing.T) {
 	}
 }
 
-func promote(t *testing.T, s *state.Service, old, next uint64) {
+func promote(t *testing.T, s *state.Engine, old, next uint64) {
 	t.Helper()
 	ctx := context.Background()
-	set := func(q *pq.Queries, u *state.WriteUpdate, id uint64, target apigen.InstanceTarget) error {
+	set := func(q *pq.Queries, id uint64, target apigen.InstanceTarget) (pq.Mutation, error) {
 		current, err := q.GetInstance(ctx, id)
+		if err != nil {
+			return pq.Mutation{}, err
+		}
+		inst := current.Value
+		inst.State = target
+		return pq.InstanceMutation(pq.Update, &inst), nil
+	}
+	err := state.Write(s, s.Self(), func(q *pq.Queries, b *state.Block) error {
+		drain, err := set(q, old, apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING)
 		if err != nil {
 			return err
 		}
-		event := pq.InstanceTransition(u.Seq, current, target, time.Now())
-		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event))
-	}
-	err := s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		if err := set(q, u, old, apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING); err != nil {
+		serve, err := set(q, next, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+		if err != nil {
 			return err
 		}
-		return set(q, u, next, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+		b.Apply(ctx, drain, serve)
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1024,13 +1030,13 @@ func TestPromotionOnOneNodeChangesNoRoute(t *testing.T) {
 	first, second := c.nodes[0], c.nodes[1]
 	record := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "app", first.ID, virtualSpec(""))
 	peer := statetest.MustCreateDeploymentForNode(c.store, apigen.Context{}, nodes.DefaultSpaceID, "peer", second.ID, virtualSpec(""))
-	statetest.CreateInstance(c.store, peer.Deployment.ID, peer.Meta.Version, second.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	serving := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, first.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	standby := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, first.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
+	statetest.CreateInstance(c.store, peer.Deployment.ID, peer.Version(), second.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	serving := statetest.CreateInstance(c.store, record.Deployment.ID, record.Version(), first.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	standby := statetest.CreateInstance(c.store, record.Deployment.ID, record.Version(), first.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
 	assertMapsMatchFullRender(t, p, "standby placed")
 	before := map[uint64]int64{first.ID: routeChangedOf(p, first.ID), second.ID: routeChangedOf(p, second.ID)}
 	for nodeID, at := range before {
-		p.RecordApplied(nodeID, at)
+		c.store.RecordApplied(nodeID, at)
 	}
 	other, _, _, unsubscribe := follow(t, p, second.ID)
 	defer unsubscribe()
@@ -1040,42 +1046,42 @@ func TestPromotionOnOneNodeChangesNoRoute(t *testing.T) {
 	assertMapsMatchFullRender(t, p, "promoted on one node")
 	for nodeID, at := range before {
 		if got := routeChangedOf(p, nodeID); got != at {
-			t.Fatalf("a promotion on one node moved the route-changed seq of node %d from %d to %d", nodeID, at, got)
+			t.Fatalf("a promotion on one node moved the route-changed block of node %d from %d to %d", nodeID, at, got)
 		}
 	}
 	if update, _ := other.next(t, "promoted on one node"); update != nil {
 		t.Fatalf("a promotion on one node sent node %d an update: %+v", second.ID, update)
 	}
-	if !p.DecisionInForce(c.seq()) {
+	if !c.store.DecisionInForce(c.blockSeq()) {
 		t.Fatal("a promotion that changed no route is held by the barrier")
 	}
 
-	moved := statetest.CreateInstance(c.store, record.Deployment.ID, record.Meta.Version, second.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
+	moved := statetest.CreateInstance(c.store, record.Deployment.ID, record.Version(), second.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
 	other.next(t, "standby placed on another node")
 	for _, nodeID := range []uint64{first.ID, second.ID} {
-		p.RecordApplied(nodeID, c.seq())
+		c.store.RecordApplied(nodeID, c.blockSeq())
 	}
 	promote(t, c.store, standby.ID, moved.ID)
 	assertCacheMatchesTables(t, p, "promoted to another node")
 	assertMapsMatchFullRender(t, p, "promoted to another node")
 	for _, nodeID := range []uint64{first.ID, second.ID} {
-		if got := routeChangedOf(p, nodeID); got != c.seq() {
-			t.Fatalf("a promotion to another node left the route-changed seq of node %d at %d, the commit was %d", nodeID, got, c.seq())
+		if got := routeChangedOf(p, nodeID); got != c.blockSeq() {
+			t.Fatalf("a promotion to another node left the route-changed block of node %d at %d, the commit was %d", nodeID, got, c.blockSeq())
 		}
 	}
 	update, derived := other.next(t, "promoted to another node")
-	if update == nil || derived.Map == nil || derived.Map.NodeChangedSeq != c.seq() {
+	if update == nil || derived.Map == nil || derived.Map.NodeChangedSeq != c.blockSeq() {
 		t.Fatalf("the update for a promotion to another node carries no map at the commit: %+v", derived)
 	}
-	if p.DecisionInForce(c.seq()) {
+	if c.store.DecisionInForce(c.blockSeq()) {
 		t.Fatal("a promotion to another node is in force before either node applied it")
 	}
-	p.RecordApplied(first.ID, c.seq())
-	if p.DecisionInForce(c.seq()) {
+	c.store.RecordApplied(first.ID, c.blockSeq())
+	if c.store.DecisionInForce(c.blockSeq()) {
 		t.Fatal("a promotion to another node is in force with one node behind")
 	}
-	p.RecordApplied(second.ID, derived.Map.NodeChangedSeq)
-	if !p.DecisionInForce(c.seq()) {
+	c.store.RecordApplied(second.ID, derived.Map.NodeChangedSeq)
+	if !c.store.DecisionInForce(c.blockSeq()) {
 		t.Fatal("a promotion that both nodes applied is still held by the barrier")
 	}
 

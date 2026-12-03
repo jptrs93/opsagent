@@ -15,10 +15,8 @@ import {sessionsPage} from "./sessions.js";
 import {logsPage} from "./logs.js";
 import {metricsPage} from "./metrics.js";
 import {preloadDeploymentCodeWidget} from "../components/deploymentEditorWidget.js";
-import {userEnrolOverlay} from "../components/userEnrol.js";
-import {enrolActions, enrolData} from "../state/enrol.js";
-import {accountActions, accountSelf, loadAccount} from "../state/account.js";
-import {isRootSession} from "../lib/userSessions.js";
+import {rootKeyRotatePrompt} from "../components/rootKeyRotate.js";
+import {accountActions, accountS, accountSelf, loadAccount} from "../state/account.js";
 import {rememberDeletedDeployment} from "../state/deletedDeployments.js";
 
 const { div, h1, span } = van.tags;
@@ -28,10 +26,8 @@ export function dashboard() {
         navigate("/login", {replace: true});
         return div();
     }
-    if (isRootSession(loginS.val)) {
-        navigate("/enrol", {replace: true});
-        return div();
-    }
+    loadAccount().catch((e) => console.log(`error loading account: ${e}`));
+    const isAdmin = () => Boolean(accountS.val?.clusterAdmin);
 
     const activePage = van.state('status');
     const selectedLogDeploymentId = van.state(0);
@@ -95,7 +91,7 @@ export function dashboard() {
                 if (activePage.val === 'users') {
                     loadAccount().catch((e) => console.log(`error loading account: ${e}`));
                     return usersPage({
-                        enrol: ({onClose}) => userEnrolOverlay({onClose, actions: enrolActions, ...enrolData}),
+                        isAdmin,
                         account: {self: accountSelf, actions: accountActions, onManageSessions: () => { activePage.val = 'sessions'; }},
                     });
                 }
@@ -104,6 +100,7 @@ export function dashboard() {
                 if (activePage.val === 'settings') return '';
                 return div({class: "p-3"}, "Unknown page");
             }
-        )
+        ),
+        rootKeyRotatePrompt({isAdmin}),
     );
 }

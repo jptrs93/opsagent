@@ -21,7 +21,7 @@ persists in the URL hash, so `#data=busy` opens that state directly.
 
 ## Layout
 
-A tab strip in the Users & roles style with four pinned tabs:
+A tab strip in the Users & access style with four pinned tabs:
 
 - **Nodes** — one dense row per enrolled node: name (with a `primary` tag),
   status dot and word (`draining` replaces the word, the dot keeps the
@@ -57,7 +57,7 @@ A tab strip in the Users & roles style with four pinned tabs:
 `postV1NodeAccessPolicies*` methods, `postV1NodesDrain`,
 `postV1NodesExposure`, `postV1NodesEvict` and `postV1NodesEnrollmentsAccept`
 with in-memory versions (with the backend's refusals: duplicate names, the
-primary, stale `expected_seq`, pinned deployments without force, a policy
+primary, stale `expected_block_seq`, pinned deployments without force, a policy
 write that would leave a placed deployment on a node that may no longer run
 it, an edit of a built-in), so rename, policies, drain, the real evict
 dialog and accepting an enrollment all work end to end and the tables update

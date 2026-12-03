@@ -1,9 +1,9 @@
 import van from "vanjs-core";
 import {capi} from "../capi/index.js";
 import {deploymentsS, machinesS} from "../state/deployments.js";
-import {deploymentId as deploymentIdOf} from "../lib/deployment.js";
+import {deploymentId as deploymentIdOf, historyRecords} from "../lib/deployment.js";
 import {nodeDisplayName} from "../lib/machines.js";
-import {resolveUserDisplayName} from "../lib/users.js";
+import {authorDisplayName} from "../lib/users.js";
 import {formatHistoryTime} from "../lib/date.js";
 import {caretRightIcon} from "../lib/icons.js";
 import {crashReasonText} from "../lib/crashReason.js";
@@ -51,7 +51,7 @@ export function runReportOverlay(target, onClose) {
 
     const versionMeta = van.state(null);
     const metaOfVersion = record => Number(record?.meta?.version || 0) === version ? record.meta : null;
-    const writeOf = meta => ({at: new Date(Number(meta.updatedTime || 0)), by: Number(meta.updatedActor || 0)});
+    const writeOf = meta => ({at: new Date(Number(meta.updatedTime || 0)), by: meta.author});
     const resolveVersionMeta = async () => {
         const current = metaOfVersion(deployment()?.config);
         if (current) {
@@ -59,7 +59,7 @@ export function runReportOverlay(target, onClose) {
             return;
         }
         try {
-            const resp = await capi.postV1DeploymentsHistory({deploymentId});
+            const resp = historyRecords(await capi.postV1DeploymentsHistory({deploymentId}));
             const meta = (resp.entries || []).map(e => metaOfVersion(e.value?.deployment)).find(Boolean);
             if (meta) versionMeta.val = writeOf(meta);
         } catch {}
@@ -198,7 +198,7 @@ export function runReportOverlay(target, onClose) {
         const meta = versionMeta.val;
         if (!meta) return '';
         const at = formatHistoryTime(meta.at);
-        const by = resolveUserDisplayName(meta.by) || 'unknown';
+        const by = authorDisplayName(meta.by) || 'unknown';
         return span({class: "text-xs text-gray-500"}, `${at ? at + ' · ' : ''}${by}`);
     };
 

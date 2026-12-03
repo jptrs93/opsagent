@@ -5,7 +5,7 @@
 //
 // The mock refuses what the server refuses: a write that would leave one of
 // PUBLISHED without permission (409, the server's sentence), a duplicate
-// name, a stale expectedSeq. Disabling or deleting default_ingress_domains
+// name, a stale expectedBlockSeq. Disabling or deleting default_ingress_domains
 // is the quick way to see a refusal. `#data=empty` opens with no policies.
 import van from "vanjs-core";
 import {capi} from "/src/capi/index.js";
@@ -24,7 +24,7 @@ const PUBLISHED = [
 ];
 
 const policy = (id, name, effect, spaces, domains, disabled = false) =>
-    ({id, seq: 40 + id, name, disabled, rule: {effect, selector: {spaces, domains}}});
+    ({id, blockSeq: 40 + id, name, disabled, rule: {effect, selector: {spaces, domains}}});
 
 const DATASETS = {
     typical: () => [
@@ -46,7 +46,7 @@ const requireRoutesAllowed = (policies) => {
     if (stranded.length) throw refuse(409, `This change would leave published hostnames without permission: ${stranded.join("; ")}`);
 };
 
-let seq = 100;
+let blockSeq = 100;
 const commit = (others, next) => {
     if (others.some((p) => p.name === next.name)) throw refuse(409, "A domain policy with this name already exists");
     requireRoutesAllowed([...others, next]);
@@ -63,12 +63,12 @@ Object.assign(capi, {
     async postV1SpaceDomainPoliciesCreate({name, disabled, rule}) {
         await delay(250);
         const id = spaceDomainPoliciesS.val.reduce((max, p) => Math.max(max, p.id), 0) + 1;
-        commit(spaceDomainPoliciesS.val, {id, seq: ++seq, name, disabled, rule});
+        commit(spaceDomainPoliciesS.val, {id, blockSeq: ++blockSeq, name, disabled, rule});
     },
-    async postV1SpaceDomainPoliciesUpdate({id, expectedSeq, name, disabled, rule}) {
+    async postV1SpaceDomainPoliciesUpdate({id, expectedBlockSeq, name, disabled, rule}) {
         await delay(250);
-        if (expectedSeq && existing(id).seq > expectedSeq) throw refuse(409, "Domain policy was modified concurrently");
-        commit(without(id), {id, seq: ++seq, name, disabled, rule});
+        if (expectedBlockSeq && existing(id).blockSeq > expectedBlockSeq) throw refuse(409, "Domain policy was modified concurrently");
+        commit(without(id), {id, blockSeq: ++blockSeq, name, disabled, rule});
     },
     async postV1SpaceDomainPoliciesDelete({id}) {
         await delay(250);

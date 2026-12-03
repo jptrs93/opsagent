@@ -20,7 +20,7 @@ import (
 const metricsLatestTimeout = 5 * time.Second
 
 func (h *Handler) metricsNodes(ctx context.Context, cfg *apigen.DeploymentRecord) ([]uint64, error) {
-	if cfg.Deleted() {
+	if cfg.Deleted {
 		return h.deletedDeploymentNodes(ctx, cfg)
 	}
 	nodes := []uint64{cfg.Deployment.PlacementNodeID()}

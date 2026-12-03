@@ -56,8 +56,11 @@ func main() {
 	case ainit.CommandPrimary:
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if ainit.Args.Subcommand == ainit.SubcommandRebuildTables {
-			if err := primary.RebuildTables(ctx); err != nil {
+		if run, ok := map[string]func(context.Context) error{
+			ainit.SubcommandRebuildTables: primary.RebuildTables,
+			ainit.SubcommandNewRootKey:    primary.NewRootKey,
+		}[ainit.Args.Subcommand]; ok {
+			if err := run(ctx); err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "\nerror: %v\n", err)
 				stop()
 				os.Exit(1)

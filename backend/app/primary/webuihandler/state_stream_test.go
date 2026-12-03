@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,9 +21,9 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
-func globalSeq(t *testing.T, h *Handler) int64 {
+func lastBlockSeq(t *testing.T, h *Handler) int64 {
 	t.Helper()
-	return erru.Must(h.Store.Queries().GetGlobalSeq(context.Background()))
+	return erru.Must(h.Store.Queries().LastBlockSeq(context.Background()))
 }
 
 func recvMsg(t *testing.T, msgs <-chan *apigen.EventStreamMsg) *apigen.EventStreamMsg {
@@ -44,7 +45,7 @@ func recvMsg(t *testing.T, msgs <-chan *apigen.EventStreamMsg) *apigen.EventStre
 	}
 }
 
-// The first message on a stream is the sidecar statuses, not the opening snapshot.
+// The first message on a stream is the sidecar statuses, not the snapshot.
 func openTestEventStream(t *testing.T, h *Handler, userID uint64) (<-chan *apigen.EventStreamMsg, *apigen.EventStreamMsg) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -64,12 +65,12 @@ func openTestEventStream(t *testing.T, h *Handler, userID uint64) (<-chan *apige
 		}
 	}()
 	side := recvMsg(t, out)
-	if !side.SecretsStatus.Present || !side.BackupStatus.Present || !side.IngressDiagnostics.Present || len(side.Events) != 0 || side.Snapshot.Present || side.Synced {
+	if !side.SecretsStatus.Present || !side.BackupStatus.Present || !side.IngressDiagnostics.Present || side.Frame.Present {
 		t.Fatalf("first message is not the sidecar statuses: %+v", side)
 	}
 	opening := recvMsg(t, out)
-	if !opening.Synced || !opening.Snapshot.Present || opening.Snapshot.Value.Seq != opening.Seq || len(opening.Events) != 0 {
-		t.Fatalf("second message is not the opening snapshot: %+v", opening)
+	if !opening.Frame.Present || !opening.Frame.Value.Snapshot || opening.Frame.Value.BlockSeq != opening.BlockSeq || !opening.NodeAccess.Present {
+		t.Fatalf("second message is not the snapshot with the node access list: %+v", opening)
 	}
 	return out, opening
 }
@@ -80,36 +81,11 @@ func startTestEventStream(t *testing.T, h *Handler, userID uint64) <-chan *apige
 	return out
 }
 
-// foldOpening is the state a browser holds after a message: the snapshot
-// when the message carries one, otherwise its events folded.
-func foldOpening(msg *apigen.EventStreamMsg) map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity {
-	if msg.Snapshot.Present {
-		return foldEntities(msg.Snapshot.Value.Entities)
-	}
-	return foldEvents(msg.Events)
-}
-
-func mutationsOf(msg *apigen.EventStreamMsg, typ apigen.CoreEntityType) []*apigen.CoreMutation {
-	var out []*apigen.CoreMutation
-	for i := range msg.Events {
-		for j := range msg.Events[i].Mutations {
-			if m := &msg.Events[i].Mutations[j]; m.Type() == typ {
-				out = append(out, m)
-			}
-		}
-	}
-	return out
-}
-
-func foldMsg(msg *apigen.EventStreamMsg, typ apigen.CoreEntityType) map[uint64]*apigen.CoreEntity {
-	return foldOpening(msg)[typ]
-}
-
 func TestBackupStatusIsIndependentOfCoreSequenceAndMutex(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	h.BackupStatus = &backup.StatusPublisher{}
 	updates := startTestEventStream(t, h, 1)
-	before := globalSeq(t, h)
+	before := lastBlockSeq(t, h)
 	status := apigen.BackupStatus{AssetPending: 2}
 	published := make(chan struct{})
 	h.Store.Mu.Lock()
@@ -121,10 +97,10 @@ func TestBackupStatusIsIndependentOfCoreSequenceAndMutex(t *testing.T) {
 	}
 	h.Store.Mu.Unlock()
 	msg := recvMsg(t, updates)
-	if len(msg.Events) != 0 || msg.Seq != 0 || !msg.BackupStatus.Present || !reflect.DeepEqual(msg.BackupStatus.Value, status) {
+	if msg.Frame.Present || msg.BlockSeq != 0 || !msg.BackupStatus.Present || !reflect.DeepEqual(msg.BackupStatus.Value, status) {
 		t.Fatalf("backup status was sequenced or lost: %+v", msg)
 	}
-	if globalSeq(t, h) != before {
+	if lastBlockSeq(t, h) != before {
 		t.Fatal("backup publication dirtied the database")
 	}
 }
@@ -142,70 +118,99 @@ func TestSidecarValuesAreFrozen(t *testing.T) {
 	}
 }
 
-func TestObservedStatusIsOneSequencedEvent(t *testing.T) {
+func TestTheStreamSendsTheFrameOfACommit(t *testing.T) {
+	h, _ := newEnforcementTestHandler(t)
+	updates, opening := openTestEventStream(t, h, 1)
+	if opening.BlockSeq != lastBlockSeq(t, h) {
+		t.Fatalf("the snapshot is at block %d and the store at %d", opening.BlockSeq, lastBlockSeq(t, h))
+	}
+	created, err := values.CreatePlainValue(h.Store, "marker", 1, 0, apigen.UserAuthor(1), "ready")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := recvMsg(t, updates)
+	if !msg.Frame.Present || msg.Frame.Value.Snapshot || msg.BlockSeq != created.Meta.BlockSeq() || msg.Frame.Value.BlockSeq != created.Meta.BlockSeq() || foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)[created.PlainValueID] == nil {
+		t.Fatalf("the commit did not arrive as one frame at its block: %+v", msg)
+	}
+}
+
+func TestObservedStatusIsOneSequencedFrame(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
-	updates := startTestEventStream(t, h, 1)
-	before := globalSeq(t, h)
+	f := followUser(t, h, 1)
+	before := lastBlockSeq(t, h)
 	nodes.SetNodeStatusByIdentifier(h.Store, node.Identifier, true, time.Now())
-	msg := recvMsg(t, updates)
-	statuses := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS)
-	if len(msg.Events) != 1 || len(msg.Events[0].Mutations) != 1 || len(statuses) != 1 || !statuses[0].Entity().Value.NodeStatus.IsConnected {
-		t.Fatalf("observation was lost or mixed with other rows: %+v", msg)
+	msgs := f.drain()
+	if len(msgs) != 1 || len(frameOf(msgs[0]).Changes) != 1 {
+		t.Fatalf("observation was lost or mixed with other leaves: %+v", msgs)
 	}
-	if msg.Seq != before+1 || msg.Events[0].Seq != before+1 || globalSeq(t, h) != before+1 {
-		t.Fatal("observation did not consume exactly one sequence")
+	status := foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS)[node.ID]
+	if status == nil || !status.Value.NodeStatus.IsConnected {
+		t.Fatalf("the frame does not hold the status: %+v", msgs[0])
+	}
+	if msgs[0].BlockSeq != before+1 || lastBlockSeq(t, h) != before+1 {
+		t.Fatal("observation did not write exactly one block")
 	}
 }
 
 func TestCreatingCoreArrivesWithItsObservation(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
-	updates := startTestEventStream(t, h, 1)
+	f := followUser(t, h, 1)
 	if _, _, err := nodes.UpsertEnrollmentRequest(h.Store, "192.0.2.2", "v1", apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2")}); err != nil {
 		t.Fatal(err)
 	}
-	msg := recvMsg(t, updates)
-	if len(msg.Events) != 1 || len(mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_NODE)) != 1 || len(mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS)) != 1 {
-		t.Fatalf("creating core and observation were not one event: %+v", msg)
+	msgs := f.drain()
+	if len(msgs) != 1 || len(foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE)) != 1 || len(foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS)) != 1 {
+		t.Fatalf("creating core and observation were not one frame: %+v", msgs)
 	}
+	if !msgs[0].NodeAccess.Present || len(msgs[0].NodeAccess.Value.Items) != 1 {
+		t.Fatalf("a new node did not arrive with the node access list: %+v", msgs[0].NodeAccess)
+	}
+	f.assertCurrent("after the enrolment request")
 }
 
 func TestSessionUpdatesReachOnlyTheirOwner(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
-	a, b := startTestEventStream(t, h, 1), startTestEventStream(t, h, 2)
-	before := globalSeq(t, h)
+	a, b := followUser(t, h, 1), followUser(t, h, 2)
+	before := lastBlockSeq(t, h)
 	for _, userID := range []uint64{1, 2} {
-		if err := h.agentSessions().InsertAgentSession(agentsessions.Record{ID: fmt.Sprint(userID), UserID: userID, CreatedAt: time.Now(), Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING}, 0); err != nil {
+		if err := h.agentSessions().InsertAgentSession(agentsessions.Record{ID: fmt.Sprint(userID), UserID: userID, CreatedAt: time.Now(), Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING}, h.Store.Self()); err != nil {
 			t.Fatal(err)
 		}
-		if err := users.InsertUserSession(h.Store, users.UserSession{ID: "u" + fmt.Sprint(userID), UserID: userID, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), TokenHash: []byte{1}, Kind: fullSession}); err != nil {
+		if err := users.InsertUserSession(h.Store, users.UserSession{ID: "u" + fmt.Sprint(userID), UserID: userID, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), TokenHash: []byte{1}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for i, ch := range []<-chan *apigen.EventStreamMsg{a, b} {
+	for i, f := range []*testFollower{a, b} {
 		owner := uint64(i + 1)
-		agent := recvMsg(t, ch)
-		agents := mutationsOf(agent, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION)
-		if len(agent.Events) != 1 || len(agents) != 1 || agents[0].Entity().Value.AgentSession.UserID != owner || len(mutationsOf(agent, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION)) != 0 {
-			t.Fatalf("agent session update reached wrong owner: %+v", agent)
+		msgs := f.drain()
+		if len(msgs) != 2 {
+			t.Fatalf("user %d received %d messages for its two session writes: %s", owner, len(msgs), frameText(msgs...))
 		}
-		user := recvMsg(t, ch)
-		sessions := mutationsOf(user, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION)
-		if len(user.Events) != 1 || len(sessions) != 1 || sessions[0].Entity().Value.UserSession.UserID.Value != owner || len(mutationsOf(user, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION)) != 0 {
-			t.Fatalf("user session update reached wrong owner: %+v", user)
+		agents, sessions := foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION), foldMsg(msgs[1], apigen.CoreEntityType_CORE_ENTITY_USER_SESSION)
+		if len(agents) != 1 || len(sessions) != 1 || len(foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_USER_SESSION)) != 0 {
+			t.Fatalf("session frames of user %d: %+v", owner, msgs)
 		}
-		if agent.Seq <= before || user.Seq <= agent.Seq || agent.Events[0].Seq != agent.Seq || user.Events[0].Seq != user.Seq {
-			t.Fatalf("session commits were not sequenced in order: %d %d after %d", agent.Seq, user.Seq, before)
+		for _, e := range agents {
+			if e.Value.AgentSession.UserID != owner || e.Value.AgentSession.Token.Value.Hash.Present {
+				t.Fatalf("agent session reached the wrong owner or carries its hash: %+v", e.Value.AgentSession)
+			}
 		}
+		for _, e := range sessions {
+			if e.Value.UserSession.UserID != owner || e.Value.UserSession.TokenHash.Present {
+				t.Fatalf("user session reached the wrong owner or carries its hash: %+v", e.Value.UserSession)
+			}
+		}
+		if msgs[0].BlockSeq <= before || msgs[1].BlockSeq <= msgs[0].BlockSeq {
+			t.Fatalf("session commits were not sequenced in order: %d %d after %d", msgs[0].BlockSeq, msgs[1].BlockSeq, before)
+		}
+		f.assertCurrent("after the session writes")
 	}
-	if globalSeq(t, h) != before+4 {
-		t.Fatal("each session write must consume one seq")
+	if lastBlockSeq(t, h) != before+4 {
+		t.Fatal("each session write must be one block")
 	}
-	opening, err := h.PostV1GlobalEvents(enforceCtx(1, false), &apigen.EventStreamRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agents, sessions := foldMsg(opening, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION), foldMsg(opening, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION)
+	opening := visibleOpening(t, h, enforceCtx(1, false))
+	agents, sessions := opening[apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION], opening[apigen.CoreEntityType_CORE_ENTITY_USER_SESSION]
 	if len(agents) != 1 || len(sessions) != 1 {
 		t.Fatalf("bootstrap leaked another user's sessions: %+v %+v", agents, sessions)
 	}
@@ -215,43 +220,53 @@ func TestSessionUpdatesReachOnlyTheirOwner(t *testing.T) {
 		}
 	}
 	for _, e := range sessions {
-		if e.Value.UserSession.UserID.Value != 1 {
+		if e.Value.UserSession.UserID != 1 {
 			t.Fatalf("bootstrap leaked user session %+v", e.Value.UserSession)
 		}
 	}
 }
 
-func TestGrantResetTargetsAffectedUserAndDebounces(t *testing.T) {
-	h, _ := newEnforcementTestHandler(t)
-	a, b := startTestEventStream(t, h, 2), startTestEventStream(t, h, 3)
-	for range 2 {
-		if _, err := h.Authz.CreateGrant(clusterAdminGrant(2), 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if msg := recvMsg(t, a); !msg.Snapshot.Present {
-		t.Fatalf("user A did not get a fresh snapshot: %+v", msg)
-	}
-	// A visible marker proves B's stream has processed the grant transactions.
-	created, err := values.CreatePlainValue(h.Store, "marker", 1, 0, 1, "ready")
+// A grant changes the scope of the user it selects in the frame of its own
+// commit, with no snapshot, and sends nothing to a user it does not select.
+func TestAGrantChangesTheScopeOfTheUserItSelectsAndNoOther(t *testing.T) {
+	h, staging := newEnforcementTestHandler(t)
+	hidden, err := values.CreatePlainValue(h.Store, "staging-only", staging.ID, 0, apigen.UserAuthor(1), "value")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for {
-		msg := recvMsg(t, b)
-		if msg.Snapshot.Present {
-			t.Fatal("grant for A reset B")
-		}
-		if plainValues := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) > 0 && plainValues[0].EntityID() == created.PlainValueID {
-			break
-		}
+	a, b := followUser(t, h, 2), followUser(t, h, 3)
+	if a.holds(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, hidden.PlainValueID) || a.holds(apigen.CoreEntityType_CORE_ENTITY_SPACE, staging.ID) {
+		t.Fatal("user 2 holds the staging space before the grant")
 	}
-	select {
-	case msg := <-a:
-		if msg.Snapshot.Present {
-			t.Fatal("burst produced duplicate reset")
-		}
-	case <-time.After(300 * time.Millisecond):
+	grant, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := a.drain()
+	if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)[hidden.PlainValueID] == nil ||
+		foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)[grant.ID] == nil || foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_SPACE)[staging.ID] == nil {
+		t.Fatalf("the grant did not arrive with what it reveals, in one frame: %+v", msgs)
+	}
+	a.assertCurrent("after the grant")
+	if msgs := b.drain(); len(msgs) != 0 {
+		t.Fatalf("a grant for user 2 reached user 3: %s", frameText(msgs...))
+	}
+	if err := h.Authz.DeleteGrant(grant.ID, h.Store.Self()); err != nil {
+		t.Fatal(err)
+	}
+	msgs = a.drain()
+	if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || len(foldOpening(msgs[0])) != 0 {
+		t.Fatalf("a revocation is one frame of removals: %+v", msgs)
+	}
+	if a.holds(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, hidden.PlainValueID) || a.holds(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, grant.ID) || a.holds(apigen.CoreEntityType_CORE_ENTITY_SPACE, staging.ID) {
+		t.Fatal("user 2 still holds what the revoked grant revealed")
+	}
+	a.assertCurrent("after the revocation")
+	if msgs := b.drain(); len(msgs) != 0 {
+		t.Fatalf("a revocation for user 2 reached user 3: %+v", msgs)
+	}
+	if a.snapshots != 1 || b.snapshots != 1 {
+		t.Fatalf("a change of scope sent a snapshot: %d %d", a.snapshots, b.snapshots)
 	}
 }
 
@@ -266,7 +281,7 @@ func TestSubscriberOverflowEndsStreamAndReconnectBootstraps(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if msg.Synced {
+			if msg.Frame.Present && msg.Frame.Value.Snapshot {
 				close(ready)
 				<-release
 			}
@@ -286,100 +301,114 @@ func TestSubscriberOverflowEndsStreamAndReconnectBootstraps(t *testing.T) {
 	startTestEventStream(t, h, 1)
 }
 
-func TestHiddenTransactionIsNotSent(t *testing.T) {
-	h, hidden := newEnforcementTestHandler(t)
-	event, err := values.CreatePlainValue(h.Store, "hidden", hidden.ID, 0, 1, "private")
-	if err != nil {
-		t.Fatal(err)
+func TestAStateSubscriberThatOverflowsIsClosed(t *testing.T) {
+	h, _ := newEnforcementTestHandler(t)
+	f := followUser(t, h, 1)
+	for i := 0; i <= state.SubscriberBuffer; i++ {
+		if _, err := values.CreatePlainValue(h.Store, fmt.Sprintf("v%d", i), 1, 0, apigen.UserAuthor(1), "x"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	update := pq.NewUpdate(pq.PlainValueMutation(pq.EventMeta{GlobalSeq: event.Seq, EventTime: event.EventTime, Author: event.Author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}, event.PlainValueID, event.Value))
-	if got := h.visibleUpdate(enforceCtx(3, false), update); got != nil {
-		t.Fatalf("hidden transaction was sent: %+v", got)
+	open := 0
+	for range f.updates {
+		open++
+	}
+	if open != state.SubscriberBuffer {
+		t.Fatalf("a subscriber that fell %d commits behind kept %d messages and was not closed", state.SubscriberBuffer+1, open)
 	}
 }
 
-func TestPolicyScopeChangeResetsOnlyAffectedVisibility(t *testing.T) {
+func TestACommitOutsideTheScopeSendsNothing(t *testing.T) {
+	h, hidden := newEnforcementTestHandler(t)
+	f := followUser(t, h, 3)
+	if _, err := values.CreatePlainValue(h.Store, "hidden", hidden.ID, 0, apigen.UserAuthor(1), "private"); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := f.drain(); len(msgs) != 0 {
+		t.Fatalf("a commit in a space the viewer does not take was sent: %+v", msgs)
+	}
+	visible, err := values.CreatePlainValue(h.Store, "visible", 1, 0, apigen.UserAuthor(1), "public")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgs := f.drain(); len(msgs) != 1 || msgs[0].BlockSeq != visible.Meta.BlockSeq() || foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)[visible.PlainValueID] == nil {
+		t.Fatalf("the next commit inside the scope did not arrive at its block: %+v", msgs)
+	}
+	f.assertCurrent("after both writes")
+}
+
+func TestANetworkPolicyLeavesAndEntersAScopeWithItsPeers(t *testing.T) {
 	h, hidden := newEnforcementTestHandler(t)
 	policy := func(space uint64) *apigen.NetworkPolicy {
 		return &apigen.NetworkPolicy{Action: apigen.NetworkPolicyAction_NETWORK_POLICY_ACTION_ALLOW, Source: spacePeer(space), Destination: spacePeer(space)}
 	}
 	created := writeNetworkPolicyForTest(t, h.Store, 0, policy(1))
-	limited, admin := startTestEventStream(t, h, 2), startTestEventStream(t, h, 1)
-	changed := writeNetworkPolicyForTest(t, h.Store, created.NetworkPolicyID, policy(hidden.ID))
-	if msg := recvMsg(t, limited); !msg.Snapshot.Present || len(foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)) != 0 {
-		t.Fatalf("hidden policy was not removed by reset: %+v", msg)
+	limited, admin := followUser(t, h, 2), followUser(t, h, 1)
+	kind := apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY
+	if !limited.holds(kind, created.NetworkPolicyID) {
+		t.Fatal("a policy between spaces the viewer sees is not in its snapshot")
 	}
-	if msg := recvMsg(t, admin); msg.Snapshot.Present || len(mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)) != 1 {
-		t.Fatalf("unchanged admin visibility reset: %+v", msg)
+	changed := writeNetworkPolicyForTest(t, h.Store, created.NetworkPolicyID, policy(hidden.ID))
+	msgs := limited.drain()
+	if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || !slices.Equal(limited.lost(kind), []uint64{created.NetworkPolicyID}) || len(foldMsg(msgs[0], kind)) != 0 {
+		t.Fatalf("a policy that moved to a hidden space was not removed: %s", frameText(msgs...))
+	}
+	if msgs := admin.drain(); len(msgs) != 1 || len(foldMsg(msgs[0], kind)) != 1 || len(admin.lost(kind)) != 0 {
+		t.Fatalf("the admin did not receive the changed policy: %s", frameText(msgs...))
 	}
 	writeNetworkPolicyForTest(t, h.Store, changed.NetworkPolicyID, policy(1))
-	if msg := recvMsg(t, limited); !msg.Snapshot.Present || len(foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)) != 1 {
-		t.Fatalf("newly visible policy absent after reset: %+v", msg)
+	if msgs := limited.drain(); len(msgs) != 1 || foldMsg(msgs[0], kind)[created.NetworkPolicyID] == nil {
+		t.Fatalf("a policy that came back into view did not arrive: %+v", msgs)
 	}
+	limited.assertCurrent("after the policy came back")
+	admin.assertCurrent("after the policy came back")
 }
 
-func TestGrantDeletePublishesTombstoneAndResetsOnlyAffectedUser(t *testing.T) {
+func TestAGrantDeleteIsARemovalForWhoHeldIt(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	hidden, err := values.CreatePlainValue(h.Store, "staging-only", staging.ID, 0, 1, "value")
+	hidden, err := values.CreatePlainValue(h.Store, "staging-only", staging.ID, 0, apigen.UserAuthor(1), "value")
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := h.Authz.CreateGrant(clusterAdminGrant(2), 0)
+	grant, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self())
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, err := h.PostV1GlobalEvents(enforceCtx(2, false), &apigen.EventStreamRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plainValues := foldMsg(initial, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) != 1 || plainValues[hidden.PlainValueID] == nil {
+	if plainValues := visibleOpening(t, h, enforceCtx(2, false))[apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE]; len(plainValues) != 1 || plainValues[hidden.PlainValueID] == nil {
 		t.Fatal("grant did not reveal the staging config")
 	}
-	admin, affected, other := startTestEventStream(t, h, 1), startTestEventStream(t, h, 2), startTestEventStream(t, h, 3)
-	if err := h.Authz.DeleteGrant(grant.ID, 0); err != nil {
+	admin, affected, other := followUser(t, h, 1), followUser(t, h, 2), followUser(t, h, 3)
+	if err := h.Authz.DeleteGrant(grant.ID, h.Store.Self()); err != nil {
 		t.Fatal(err)
 	}
-	msg := recvMsg(t, admin)
-	grants := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
-	if len(msg.Events) != 1 || len(grants) != 1 {
-		t.Fatalf("admin did not receive a grant delta: %+v", msg)
+	kind := apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT
+	msgs := admin.drain()
+	if len(msgs) != 1 || len(frameOf(msgs[0]).Changes) != 1 || !slices.Equal(admin.lost(kind), []uint64{grant.ID}) {
+		t.Fatalf("admin did not receive the removal of the grant alone: %s", frameText(msgs...))
 	}
-	if grants[0].Kind() != apigen.AuthzVerb_AUTHZ_VERB_DELETE || grants[0].EntityID() != grant.ID || msg.Events[0].Seq != msg.Seq {
-		t.Fatalf("invalid grant tombstone: %+v", grants[0])
+	affected.drain()
+	if affected.holds(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, hidden.PlainValueID) || affected.holds(kind, grant.ID) {
+		t.Fatal("revocation did not remove the grant and the formerly visible config")
 	}
-	msg = recvMsg(t, affected)
-	if !msg.Snapshot.Present || len(foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)) != 0 {
-		t.Fatal("revocation did not reset and remove the formerly visible config")
-	}
-	for id, e := range foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT) {
+	for id, e := range affected.fold()[kind] {
 		if id == grant.ID || !authz.GrantSelects(e.Value.AuthzGrant, 2) {
-			t.Fatal("reset retained the revoked grant or exposed another user's grant")
+			t.Fatal("the user holds the revoked grant or another user's grant")
 		}
 	}
-	marker, err := values.CreatePlainValue(h.Store, "marker", 1, 0, 1, "ready")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for {
-		msg := recvMsg(t, other)
-		if msg.Snapshot.Present || len(mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)) != 0 {
-			t.Fatal("grant revocation reset another user or exposed the grant")
-		}
-		if plainValues := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) > 0 && plainValues[0].EntityID() == marker.PlainValueID {
-			break
-		}
+	affected.assertCurrent("after the revocation")
+	if msgs := other.drain(); len(msgs) != 0 {
+		t.Fatalf("grant revocation reached another user: %+v", msgs)
 	}
 }
 
-func writeNetworkPolicyForTest(t *testing.T, s *state.Service, id uint64, policy *apigen.NetworkPolicy) *pq.NetworkPolicyEvent {
+func writeNetworkPolicyForTest(t *testing.T, s *state.Engine, id uint64, policy *apigen.NetworkPolicy) *pq.NetworkPolicyEvent {
 	t.Helper()
 	ctx := context.Background()
-	now := time.Now().UnixMilli()
 	var event *pq.NetworkPolicyEvent
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	if err := state.Write(s, apigen.UserAuthor(1), func(q *pq.Queries, b *state.Block) error {
 		value := *policy
-		event = &pq.NetworkPolicyEvent{Seq: u.Seq, EventTime: now, CreatedTime: now, Author: 1}
-		verb := apigen.AuthzVerb_AUTHZ_VERB_CREATE
+		event = &pq.NetworkPolicyEvent{Value: value}
+		kind := pq.Create
 		if id == 0 {
 			next, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)
 			if err != nil {
@@ -387,105 +416,73 @@ func writeNetworkPolicyForTest(t *testing.T, s *state.Service, id uint64, policy
 			}
 			event.NetworkPolicyID = next
 		} else {
-			prev, err := q.GetNetworkPolicy(ctx, id)
-			if err != nil {
+			if _, err := q.GetNetworkPolicy(ctx, id); err != nil {
 				return err
 			}
-			event.NetworkPolicyID, event.CreatedTime, verb = id, prev.CreatedTime, apigen.AuthzVerb_AUTHZ_VERB_UPDATE
+			event.NetworkPolicyID, kind = id, pq.Update
 		}
-		event.Value = value
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: 1, EventType: verb}
-		return q.Apply(ctx, u, pq.NetworkPolicyMutation(meta, event.NetworkPolicyID, value))
+		event.Meta = b.Apply(ctx, pq.NetworkPolicyMutation(kind, event.NetworkPolicyID, value))[0].Metadata
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	return event
 }
 
-func TestGrantSelectorDecidesWhoIsResetAndWhoSeesTheGrant(t *testing.T) {
+func TestGrantSelectorDecidesWhoHoldsTheGrant(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	sel := anySelector()
 	sel.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW)
 	sel.Spaces = exactSpaces(staging.ID)
-	admin, two, three := startTestEventStream(t, h, 1), startTestEventStream(t, h, 2), startTestEventStream(t, h, 3)
-	quiet := func(name string) {
+	admin, two, three := followUser(t, h, 1), followUser(t, h, 2), followUser(t, h, 3)
+	kind := apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT
+	check := func(step string, id uint64, adminRemoved, twoHolds, threeHolds bool) {
 		t.Helper()
-		marker, err := values.CreatePlainValue(h.Store, name, 1, 0, 1, "ready")
-		if err != nil {
-			t.Fatal(err)
+		msgs := admin.drain()
+		if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || len(frameOf(msgs[0]).Changes) != 1 {
+			t.Fatalf("%s: an access manager the grant does not select received %+v", step, msgs)
 		}
-		for {
-			msg := recvMsg(t, three)
-			if msg.Snapshot.Present || len(mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)) != 0 {
-				t.Fatalf("%s: a grant that does not select user 3 reached it", name)
-			}
-			if plainValues := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) > 0 && plainValues[0].EntityID() == marker.PlainValueID {
-				return
-			}
+		if removed := slices.Equal(admin.lost(kind), []uint64{id}); removed != adminRemoved || (!adminRemoved && foldMsg(msgs[0], kind)[id] == nil) {
+			t.Fatalf("%s: the access manager's frame is not the grant: %s", step, frameText(msgs...))
 		}
-	}
-	delta := func(step string, kind apigen.AuthzVerb, id uint64) {
-		t.Helper()
-		for {
-			msg := recvMsg(t, admin)
-			grants := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
-			if msg.Snapshot.Present {
-				t.Fatalf("%s: an access manager the grant does not select was reset", step)
+		for user, f := range map[uint64]*testFollower{2: two, 3: three} {
+			want := twoHolds
+			if user == 3 {
+				want = threeHolds
 			}
-			if len(grants) == 0 {
-				continue
+			if got := f.holds(kind, id); got != want {
+				t.Fatalf("%s: user %d holds the grant = %v, want %v", step, user, got, want)
 			}
-			if grants[0].Kind() != kind || grants[0].EntityID() != id {
-				t.Fatalf("%s: access manager received %+v", step, grants[0])
+			if got := f.holds(apigen.CoreEntityType_CORE_ENTITY_SPACE, staging.ID); got != want {
+				t.Fatalf("%s: user %d holds the staging space = %v, want %v", step, user, got, want)
 			}
-			return
-		}
-	}
-	reset := func(step string, stream <-chan *apigen.EventStreamMsg, id uint64, held bool) {
-		t.Helper()
-		for {
-			msg := recvMsg(t, stream)
-			if !msg.Snapshot.Present {
-				if len(mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)) != 0 {
-					t.Fatalf("%s: a selected user received a grant delta in place of a snapshot", step)
-				}
-				continue
+			f.assertCurrent(step)
+			if f.snapshots != 1 {
+				t.Fatalf("%s: user %d was sent a snapshot", step, user)
 			}
-			if got := foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)[id] != nil; got != held {
-				t.Fatalf("%s: snapshot holds the grant = %v, want %v", step, got, held)
-			}
-			return
 		}
 	}
 
-	grant, err := h.Authz.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("staging_view"), Users: authz.AllUsersExcluding(1, 3), Grant: ruleSource(allowRule(sel))}, 1)
+	grant, err := h.Authz.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("staging_view"), Users: authz.AllUsersExcluding(1, 3), Grant: ruleSource(allowRule(sel))}, apigen.UserAuthor(1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	delta("create", apigen.AuthzVerb_AUTHZ_VERB_CREATE, grant.ID)
-	reset("create", two, grant.ID, true)
-	quiet("after-create")
+	check("create", grant.ID, false, true, false)
 
 	grant.Users = authz.AllUsersExcluding(1)
-	if _, err := h.Authz.UpdateGrant(grant.ID, 0, grant, 1); err != nil {
+	if _, err := h.Authz.UpdateGrant(grant.ID, 0, grant, apigen.UserAuthor(1)); err != nil {
 		t.Fatal(err)
 	}
-	delta("widen", apigen.AuthzVerb_AUTHZ_VERB_UPDATE, grant.ID)
-	reset("widen", two, grant.ID, true)
-	reset("widen", three, grant.ID, true)
+	check("widen", grant.ID, false, true, true)
 
 	grant.Users = authz.ExactUsers(2)
-	if _, err := h.Authz.UpdateGrant(grant.ID, 0, grant, 1); err != nil {
+	if _, err := h.Authz.UpdateGrant(grant.ID, 0, grant, apigen.UserAuthor(1)); err != nil {
 		t.Fatal(err)
 	}
-	delta("narrow", apigen.AuthzVerb_AUTHZ_VERB_UPDATE, grant.ID)
-	reset("narrow", two, grant.ID, true)
-	reset("narrow", three, grant.ID, false)
+	check("narrow", grant.ID, false, true, false)
 
-	if err := h.Authz.DeleteGrant(grant.ID, 1); err != nil {
+	if err := h.Authz.DeleteGrant(grant.ID, apigen.UserAuthor(1)); err != nil {
 		t.Fatal(err)
 	}
-	delta("delete", apigen.AuthzVerb_AUTHZ_VERB_DELETE, grant.ID)
-	reset("delete", two, grant.ID, false)
-	quiet("after-delete")
+	check("delete", grant.ID, true, false, false)
 }

@@ -192,7 +192,7 @@ func TestOpendeployRestartLeavesStatusStartingForRestartedProcess(t *testing.T) 
 func opendeployTestDeployment() *apigen.DeploymentRecord {
 	return &apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: 1, SpaceID: internaldeploy.SpaceID, Name: internaldeploy.SelfName, Spec: *internaldeploy.SelfSpec(), Scheduling: apigen.DedicatedScheduling(true, 1)},
-		Meta:       apigen.EntityMeta{Version: 7},
+		Metadata:   apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 7}},
 	}
 }
 

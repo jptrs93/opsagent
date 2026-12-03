@@ -2,7 +2,6 @@ package secondary
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/lib/runtimebin"
-	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 	"github.com/jptrs93/opsagent/backend/util/version"
@@ -109,40 +107,13 @@ func MustLoadRuntimeConfig(cfg ainit.StaticConfiguration, caPath, certPath, keyP
 	}
 }
 
-// storedClusterPrefix reads the cluster prefix from the stored projection. A
-// node last run by a release that stored no projection tree (before v0.0.634)
-// has only the network map that release cached, and its prefix is read from
-// there. The key is deleted once a tree is stored.
 func storedClusterPrefix(store *state.Service, nodeID uint64) (network.Prefix, error) {
 	held, ok, err := store.StoredProjectionTree(nodeID)
 	if err != nil {
 		return network.Prefix{}, err
 	}
-	if ok {
-		if err := store.DeleteLocalKV(storage.LocalKVLegacyClusterNetMap); err != nil {
-			return network.Prefix{}, err
-		}
-		return projection.ClusterPrefix(held.Tree)
-	}
-	legacy, ok := store.FetchLocalKV(storage.LocalKVLegacyClusterNetMap)
 	if !ok {
 		return network.Prefix{}, fmt.Errorf("no projection is stored")
 	}
-	return legacyNetMapPrefix(legacy)
-}
-
-// The cached map was a protobuf message with the node id as field 1 and the
-// six bytes of the prefix as field 2.
-func legacyNetMapPrefix(b []byte) (network.Prefix, error) {
-	if len(b) > 0 && b[0] == 0x08 {
-		_, n := binary.Uvarint(b[1:])
-		if n <= 0 {
-			return network.Prefix{}, fmt.Errorf("the network map cached by an earlier release does not decode")
-		}
-		b = b[1+n:]
-	}
-	if len(b) < 8 || b[0] != 0x12 || b[1] != 6 {
-		return network.Prefix{}, fmt.Errorf("the network map cached by an earlier release holds no cluster prefix")
-	}
-	return network.ParsePrefix(b[2:8])
+	return projection.ClusterPrefix(held.Tree)
 }

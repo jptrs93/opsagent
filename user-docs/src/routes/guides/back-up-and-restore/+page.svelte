@@ -2,7 +2,7 @@
   import CodeBlock from '$lib/CodeBlock.svelte';
   import { base } from '$app/paths';
 
-  const restore = `# Set S3_SECRET_ACCESS_KEY and RECOVERY_CODE before running it.
+  const restore = `# Set S3_SECRET_ACCESS_KEY and ROOT_KEY before running it.
 curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/restore_primary.sh | bash -s -- \\
   --web-hosts opendeploy.example.com \\
   --restore-backup true \\
@@ -11,7 +11,7 @@ curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/resto
   --restore-s3-bucket opendeploy-backups \\
   --restore-s3-path opendeploy/primary \\
   --restore-s3-region us-east-1 \\
-  --recovery-code "$RECOVERY_CODE"
+  --root-key "$ROOT_KEY"
 `;
 </script>
 
@@ -61,20 +61,20 @@ curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/resto
 <section id="recovery" class="page">
 <h2>Keep what a restore needs</h2>
 
-<p>Secrets in the backup are encrypted with a key that never leaves the primary machine. The only other way to open them is the recovery code: generate it under <strong>Settings</strong>, <strong>Secrets recovery</strong>, and store it with your other credentials. It is shown once, and without it a restored cluster has plain values and deployments but no secrets. The same section shows a <strong>Restore command</strong> filled in from the current settings; copy it somewhere outside the cluster too, along with the S3 credentials.</p>
+<p>Secrets in the backup are encrypted with a key that never leaves the primary machine. The only other way to open them is the root key: the one the first administrator was shown when the dashboard asked to rotate the installer's key, or the latest one made under <strong>Settings</strong>, <strong>Root key and recovery</strong>. Store it with your other credentials. A root key is shown once, and without it a restored cluster has plain values and deployments but no secrets. The same section shows a <strong>Restore command</strong> filled in from the current settings; copy it somewhere outside the cluster too, along with the S3 credentials.</p>
 
-<p>Do this when you enable backup, not when you need it. A backup whose recovery code was never written down cannot be fully restored.</p>
+<p>Do this when you enable backup, not when you need it. A backup whose root key was never written down cannot be fully restored. Rotating the root key again gives a new one and ends the old.</p>
 </section>
 
 <!-- ============================================================ -->
 <section id="restore" class="page">
 <h2>Restore onto a new machine</h2>
 
-<p>Prepare a fresh machine as you would for an <a href="{base}/guides/getting-started/#install">install</a>, and point the primary's DNS name at it so that browsers, secondary nodes, and certificate issuance find it. Then run the restore command you saved, with the S3 secret and the recovery code in the environment. It takes the same options as the installer, so an install that used its own certificate passes the certificate flag again here.</p>
+<p>Prepare a fresh machine as you would for an <a href="{base}/guides/getting-started/#install">install</a>, and point the primary's DNS name at it so that browsers, secondary nodes, and certificate issuance find it. Then run the restore command you saved, with the S3 secret and the root key in the environment. It takes the same options as the installer, so an install that used its own certificate passes the certificate flag again here.</p>
 
 <CodeBlock code={restore} language="text" />
 
-<p>The command installs the agent, downloads the latest state of the database from the bucket, unlocks the secrets with the recovery code, seals them with a new machine key, and starts the service. The cluster comes back as it was: the same users and master password, the same deployments, and the same certificates. Deployments assigned to the primary are prepared again from their saved configs, since the old machine's containers are gone, while deployments on secondary nodes keep running throughout and the nodes reconnect on their own once the name resolves to the new machine. Assets stay in the bucket, where the new primary reads them.</p>
+<p>The command installs the agent, downloads the latest state of the database from the bucket, unlocks the secrets with the root key, seals them with a new machine key, and starts the service. The cluster comes back as it was: the same users and root key, the same deployments, and the same certificates. Deployments assigned to the primary are prepared again from their saved configs, since the old machine's containers are gone, while deployments on secondary nodes keep running throughout and the nodes reconnect on their own once the name resolves to the new machine. Assets stay in the bucket, where the new primary reads them.</p>
 
 <p>The restore takes the newest state in the bucket. Going back to an earlier point in time is not supported, because asset content that only older versions referenced may already have expired. A restore refuses to run on a machine that already has a primary database.</p>
 </section>

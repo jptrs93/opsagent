@@ -9,111 +9,104 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-// newMeta is the meta of an entity after the write env describes, before
-// the reducer fills in its creation time and counters.
-func newMeta(env rowEnvelope) *apigen.EntityMeta {
-	return &apigen.EntityMeta{UpdatedTime: env.EventTime, UpdatedSeq: env.Seq, UpdatedActor: env.Author}
+// Every entity table holds the write metadata of its row in one column, as
+// the encoding of apigen.WriteMetadata. The reducer builds it from the event
+// of the write and the row before it.
+
+type metadataColumn struct {
+	md *apigen.WriteMetadata
 }
 
-// rowMeta is the meta of a row read back from a table: its creation time
-// and the envelope of its last write.
-func rowMeta(createdTime, seq, eventTime, author int64) apigen.EntityMeta {
-	return apigen.EntityMeta{CreatedTime: createdTime, UpdatedTime: eventTime, UpdatedSeq: seq, UpdatedActor: author}
-}
-
-func (env rowEnvelope) meta() apigen.EntityMeta {
-	return rowMeta(env.CreatedTime, env.Seq, env.EventTime, env.Author)
-}
-
-// upsert runs an INSERT ... ON CONFLICT ... RETURNING created_time and
-// records the creation time on meta. A conditional upsert that keeps the
-// existing row returns nothing; the fallback query then reads the row's
-// creation time.
-func (q *Queries) upsert(ctx context.Context, meta *apigen.EntityMeta, query string, args ...any) error {
-	err := q.db.QueryRowContext(ctx, query, args...).Scan(&meta.CreatedTime)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	return nil
-}
-
-// rowMetaIfStale replaces meta with the row's when a conditional upsert kept
-// the existing row, so a stale status report is stamped with the state the
-// table holds rather than the write it lost to.
-func (q *Queries) rowMetaIfStale(ctx context.Context, meta *apigen.EntityMeta, t apigen.CoreEntityType, id uint64) error {
-	if meta.CreatedTime != 0 {
-		return nil
-	}
-	current, err := q.MetaOf(ctx, t, id)
-	if err != nil || current == nil {
-		return err
-	}
-	*meta = *current
-	return nil
-}
-
-var metaQueries = map[apigen.CoreEntityType]string{
-	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:               `SELECT created_time, seq, event_time, author, version, 0 FROM deployments WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_INSTANCE:                 `SELECT created_time, seq, event_time, author, 0, 0 FROM scheduled_instances WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_NODE:                     `SELECT created_time, seq, event_time, author, 0, 0 FROM nodes WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_SECRET:                   `SELECT created_time, seq, event_time, author, 0, value_version FROM secrets WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:              `SELECT created_time, seq, event_time, author, 0, value_version FROM configs WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_ASSET:                    `SELECT created_time, seq, event_time, author, 0, value_version FROM assets WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:           `SELECT created_time, seq, event_time, author, 0, 0 FROM network_policies WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY:      `SELECT created_time, seq, event_time, author, 0, 0 FROM space_domain_policies WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY:       `SELECT created_time, seq, event_time, author, 0, 0 FROM node_access_policies WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT:    `SELECT created_time, seq, event_time, author, 0, 0 FROM acme_issuance_attempts WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_SPACE:                    `SELECT created_time, seq, event_time, author, 0, 0 FROM spaces WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_USER:                     `SELECT created_time, seq, event_time, author, 0, 0 FROM users WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY:          `SELECT created_time, seq, event_time, author, 0, 0 FROM value_directories WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY:          `SELECT created_time, seq, event_time, author, 0, 0 FROM asset_directories WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE:     `SELECT created_time, seq, event_time, author, 0, 0 FROM authz_grant_templates WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT:              `SELECT created_time, seq, event_time, author, 0, 0 FROM authz_grants WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:            `SELECT created_time, seq, event_time, author, 0, 0 FROM system_config WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:          `SELECT created_time, seq, event_time, author, 0, 0 FROM scheduled_instance_status WHERE scheduled_instance_id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:              `SELECT created_time, seq, event_time, author, 0, 0 FROM node_status WHERE node_id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION:            `SELECT created_at, seq, event_time, author, 0, 0 FROM agent_sessions WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_USER_SESSION:             `SELECT created_at, seq, event_time, author, 0, 0 FROM user_sessions WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET:          `SELECT created_time, seq, event_time, author, 0, 0 FROM nix_store_resets WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT:           `SELECT created_time, seq, event_time, author, 0, 0 FROM secret_keyslots WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK:                `SELECT created_time, seq, event_time, author, 0, 0 FROM log_chunks WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK: `SELECT created_time, seq, event_time, author, 0, 0 FROM deployment_metrics_chunks WHERE id = ?`,
-	apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK:       `SELECT created_time, seq, event_time, author, 0, 0 FROM node_metrics_chunks WHERE id = ?`,
-}
-
-// MetaOf returns the meta of a live entity from its row, or nil when the
-// entity has none.
-func (q *Queries) MetaOf(ctx context.Context, t apigen.CoreEntityType, id uint64) (*apigen.EntityMeta, error) {
-	query, ok := metaQueries[t]
+func (c metadataColumn) Scan(src any) error {
+	raw, ok := src.([]byte)
 	if !ok {
-		return nil, fmt.Errorf("meta of %v: unknown entity type", t)
+		return fmt.Errorf("the metadata column holds %T", src)
 	}
-	var meta apigen.EntityMeta
-	err := q.db.QueryRowContext(ctx, query, id).Scan(&meta.CreatedTime, &meta.UpdatedSeq, &meta.UpdatedTime, &meta.UpdatedActor, &meta.Version, &meta.ValueVersion)
+	md, err := apigen.DecodeWriteMetadata(raw)
+	if err != nil {
+		return err
+	}
+	*c.md = *md
+	return nil
+}
+
+func metadataInto(md *apigen.WriteMetadata) sql.Scanner { return metadataColumn{md} }
+
+func metadataBlob(md *apigen.WriteMetadata) []byte { return md.Encode() }
+
+type entityTable struct {
+	name, id string
+}
+
+var entityTables = map[apigen.CoreEntityType]entityTable{
+	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:               {"deployments", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE:                 {"scheduled_instances", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_NODE:                     {"nodes", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_SECRET:                   {"secrets", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:              {"configs", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_ASSET:                    {"assets", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:           {"network_policies", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY:      {"space_domain_policies", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY:       {"node_access_policies", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT:    {"acme_issuance_attempts", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_SPACE:                    {"spaces", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_USER:                     {"users", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY:          {"value_directories", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY:          {"asset_directories", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE:     {"authz_grant_templates", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT:              {"authz_grants", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:            {"system_config", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:          {"scheduled_instance_status", "scheduled_instance_id"},
+	apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:              {"node_status", "node_id"},
+	apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION:            {"agent_sessions", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_USER_SESSION:             {"user_sessions", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET:          {"nix_store_resets", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_USER_INVITE:              {"user_invites", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY:            {"user_recoveries", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT:           {"secret_keyslots", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK:                {"log_chunks", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK: {"deployment_metrics_chunks", "id"},
+	apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK:       {"node_metrics_chunks", "id"},
+}
+
+// MetadataOf returns the write metadata of a live entity from its row, or
+// nil when the entity has none.
+func (q *Queries) MetadataOf(ctx context.Context, t apigen.CoreEntityType, id uint64) (*apigen.WriteMetadata, error) {
+	table, ok := entityTables[t]
+	if !ok {
+		return nil, fmt.Errorf("metadata of %v: unknown entity type", t)
+	}
+	var md apigen.WriteMetadata
+	err := q.db.QueryRowContext(ctx, `SELECT metadata FROM `+table.name+` WHERE `+table.id+` = ?`, id).Scan(metadataInto(&md))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &meta, nil
+	return &md, nil
 }
 
-// StampMeta fills the meta of every create, clone and update in an update
-// built outside Commit from the live rows, for a receipt.
-func (q *Queries) StampMeta(ctx context.Context, u *apigen.CoreWriteUpdate) error {
-	for i := range u.Mutations {
-		m := &u.Mutations[i]
-		if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE || m.Meta() != nil {
-			continue
-		}
-		meta, err := q.MetaOf(ctx, m.Type(), m.EntityID())
-		if err != nil {
-			return err
-		}
-		if meta != nil {
-			m.SetMeta(*meta)
-		}
+// reduceStatus runs the upsert of a status, which keeps the row with the
+// greater clock. A stale report changes nothing, and its metadata is the
+// row's.
+func (q *Queries) reduceStatus(ctx context.Context, md *apigen.WriteMetadata, t apigen.CoreEntityType, id uint64, query string, args ...any) error {
+	res, err := q.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
 	}
+	if n, err := res.RowsAffected(); err != nil || n != 0 {
+		return err
+	}
+	kept, err := q.MetadataOf(ctx, t, id)
+	if err != nil || kept == nil {
+		return err
+	}
+	*md = *kept
 	return nil
+}
+
+func (q *Queries) exec(ctx context.Context, query string, args ...any) error {
+	_, err := q.db.ExecContext(ctx, query, args...)
+	return err
 }

@@ -4,7 +4,7 @@ import {capi} from "../capi/index.js";
 import {refreshIcon} from "../lib/icons.js";
 import {spinnerButton} from "./spinnerbutton.js";
 import {deploymentsS} from "../state/deployments.js";
-import {deploymentId as deploymentIdOf, deploymentSeq, deploymentWorkload, desiredRunning} from "../lib/deployment.js";
+import {deploymentId as deploymentIdOf, deploymentBlockSeq, deploymentWorkload, desiredRunning} from "../lib/deployment.js";
 import {preparerPhase} from "../lib/preparerStatus.js";
 
 const {button, div, input, label, option, p, select, span, table, thead, tbody, tr, th, td} = van.tags;
@@ -152,7 +152,7 @@ export function openDeployGroupUpdateOverlay(group, onClose) {
                 try {
                     applied = await capi.postV1DeploymentsUpdate({
                         deploymentId: member.id,
-                        expectedSeq: deploymentSeq(live.config),
+                        expectedBlockSeq: deploymentBlockSeq(live.config),
                         update: {versionOnly: {targetVersion: target}},
                     });
                 } catch (error) {

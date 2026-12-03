@@ -181,11 +181,11 @@ The primary keeps three rules (`domain/deployments`):
 
 | Rule | Where | Error |
 |---|---|---|
-| A create that carries a `volume_id` is refused | `Service.Create`, before the commit | `deployment_volume_id_not_allowed` (400) |
-| An update keeps the stored `volume_id` | `inLockValidateDeploymentUpdate` refuses a record whose `volume_id` differs from the stored one. `pq.BuildDeploymentUpdateRecord` copies the stored value into every new version, for every writer | `deployment_volume_id_fixed` (400) |
-| No two live deployments resolve to one volume | `validateVolumeHolder`, under the write lock, for a create after its id is allocated and before `q.Apply`. An update cannot change the volume and is not checked | `deployment_volume_held` (409) |
+| A create that carries a `volume_id` is refused | `Service.Create`, before the write operation | `deployment_volume_id_not_allowed` (400) |
+| An update keeps the stored `volume_id` | `inLockValidateDeploymentUpdate` refuses a record whose `volume_id` differs from the stored one. `pq.BuildDeploymentUpdate` copies the stored value into every new version, for every writer | `deployment_volume_id_fixed` (400) |
+| No two live deployments resolve to one volume | `validateVolumeHolder`, under the write lock, for a create after its id is allocated and before `b.Apply`. An update cannot change the volume and is not checked | `deployment_volume_held` (409) |
 
-No API request sets a `volume_id`. One writer does: a move to another space (`deployments.Service.Move`, see [Space moves](api.md#space-moves)) creates the clone with `volume_id` set to the volume the source resolves to, so a second move copies the first holder's id. The move deletes the holder and creates the next one in one commit, and it passes `validateVolumeHolder` a live state without the deleted deployment. In that commit the `live` leaf of the node changes from the pair of the source and the volume to the pair of the clone and the same volume, in one frame, so the node never sees the volume without a holder and the sweep keeps the directory. The move requires a stopped source with no instance that has not reported `STOPPED`, so two deployments never run on one volume.
+No API request sets a `volume_id`. One writer does: a move to another space (`deployments.Service.Move`, see [Space moves](api.md#space-moves)) creates the clone with `volume_id` set to the volume the source resolves to, so a second move copies the first holder's id. The move deletes the holder and creates the next one in one block, and it passes `validateVolumeHolder` a live state without the deleted deployment. In that block the `live` leaf of the node changes from the pair of the source and the volume to the pair of the clone and the same volume, in one frame, so the node never sees the volume without a holder and the sweep keeps the directory. The move requires a stopped source with no instance that has not reported `STOPPED`, so two deployments never run on one volume.
 
 A node learns the volume of a deployment from two places:
 
@@ -216,13 +216,13 @@ The node cannot tell a stopped deployment from a deleted one by its instances, b
 
 Entries that are not directories, and names that are not a canonical id, are left alone. Removal does not follow symlinks inside a volume.
 
-A commit that deletes a deployment and creates another with the same volume changes the list once. The list the node receives pairs the volume with the new deployment, and no list is without it.
+A block that deletes a deployment and creates another with the same volume changes the list once. The list the node receives pairs the volume with the new deployment, and no list is without it.
 
 Three rules keep the sweep from removing a live volume:
 
 - **No list, no sweep.** The list is held in memory only. A node that starts while the primary is unreachable runs from cached assignments and removes nothing until a session delivers a list. A primary that predates the list never sends one, so its nodes remove nothing.
 - **Absent is not empty.** An update omits an unchanged list. A list that is present and empty means the node has no live deployment.
-- **The list arrives before the instances.** A deployment is in the list from the commit that creates it, so no later than the projection that carries its first instance. The secondary records the list before it applies the rows of the same frame, and keeps it when the frame is refused. The sweep reads the directory listing before the list, so a directory it finds is of a volume the list has already named, unless no deployment holds the volume any more. The runner depends on the same order: the list names the volume of a mount source before the runner prepares the container that mounts it.
+- **The list arrives before the instances.** A deployment is in the list from the block that creates it, so no later than the projection that carries its first instance. The secondary records the list before it applies the rows of the same frame, and keeps it when the frame is refused. The sweep reads the directory listing before the list, so a directory it finds is of a volume the list has already named, unless no deployment holds the volume any more. The runner depends on the same order: the list names the volume of a mount source before the runner prepares the container that mounts it.
 
 The delete is refused while another deployment mounts the volume through `crossDeploymentMounts`, so a sweep never removes a volume a live deployment mounts.
 

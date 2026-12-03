@@ -1,6 +1,6 @@
 import van from "vanjs-core";
 import {formatHistoryTime} from "../lib/date.js";
-import {resolveUserDisplayName} from "../lib/users.js";
+import {authorDisplayName} from "../lib/users.js";
 
 const {span} = van.tags;
 
@@ -8,6 +8,6 @@ export const deletedTag = () => span({class: "deleted-tag", "data-testid": "dele
 
 export function deletedLine(record) {
     const at = formatHistoryTime(new Date(Number(record?.meta?.updatedTime || 0)));
-    const by = resolveUserDisplayName(Number(record?.meta?.updatedActor || 0));
+    const by = authorDisplayName(record?.meta?.author);
     return `deleted${at ? ` ${at}` : ''}${by ? ` by ${by}` : ''}`;
 }

@@ -47,19 +47,19 @@ func secretEnvSpec(image string, ref apigen.ValueRef) apigen.DeploymentSpec {
 
 func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", 0)
+	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := nodes.CreateSpace(h.Store, "staging", 0)
+	staging, err := nodes.CreateSpace(h.Store, "staging", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	globalSecret, err := h.Secrets.Create("global-token", []byte("g"), 0, nodes.DefaultSpaceID, 0)
+	globalSecret, err := h.Secrets.Create("global-token", []byte("g"), h.Store.Self(), nodes.DefaultSpaceID, 0)
 	if err != nil {
 		t.Fatalf("creating global secret: %v", err)
 	}
-	prodSecret, err := h.Secrets.Create("prod-token", []byte("p"), 0, prod.ID, 0)
+	prodSecret, err := h.Secrets.Create("prod-token", []byte("p"), h.Store.Self(), prod.ID, 0)
 	if err != nil {
 		t.Fatalf("creating prod secret: %v", err)
 	}
@@ -94,16 +94,16 @@ func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 		t.Fatalf("creating clean deployment: %v", err)
 	}
 	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: clean.Deployment.ID,
-		ExpectedSeq:  clean.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: secretEnvSpec("nginx", prodSecret.Ref())}},
+		DeploymentID:     clean.Deployment.ID,
+		ExpectedBlockSeq: clean.BlockSeq(),
+		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: secretEnvSpec("nginx", prodSecret.Ref())}},
 	}); !isSecretRefOutsideSpaceErr(err) {
 		t.Fatalf("update adding prod secret err = %v, want %v", err, deployments.SecretRefOutsideSpaceErr)
 	}
 	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: clean.Deployment.ID,
-		ExpectedSeq:  clean.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: secretEnvSpec("nginx", globalSecret.Ref())}},
+		DeploymentID:     clean.Deployment.ID,
+		ExpectedBlockSeq: clean.BlockSeq(),
+		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: secretEnvSpec("nginx", globalSecret.Ref())}},
 	}); err != nil {
 		t.Fatalf("update adding global secret ref: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 
 func TestIngressCertSecretRefScopedToSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", 0)
+	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestIngressCertSecretRefScopedToSpace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generating certificate: %v", err)
 	}
-	certSecret, err := h.Secrets.Create("tls.web", append(certPEM, keyPEM...), 0, prod.ID, 0)
+	certSecret, err := h.Secrets.Create("tls.web", append(certPEM, keyPEM...), h.Store.Self(), prod.ID, 0)
 	if err != nil {
 		t.Fatalf("creating cert secret: %v", err)
 	}
@@ -156,15 +156,15 @@ func TestIngressCertSecretRefScopedToSpace(t *testing.T) {
 
 func TestSecretMoveToGlobalAllowedWithOutsideRefs(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", 0)
+	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := nodes.CreateSpace(h.Store, "staging", 0)
+	staging, err := nodes.CreateSpace(h.Store, "staging", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	secret, err := h.Secrets.Create("db-password", []byte("v"), 0, prod.ID, 0)
+	secret, err := h.Secrets.Create("db-password", []byte("v"), h.Store.Self(), prod.ID, 0)
 	if err != nil {
 		t.Fatalf("creating secret: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestSecretMoveToGlobalAllowedWithOutsideRefs(t *testing.T) {
 
 func TestNoDeploymentBindsASpaceZeroSecret(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	own, err := h.Secrets.CreateInSystemSpace("bucket.key", []byte("k"), 0)
+	own, err := h.Secrets.CreateInSystemSpace("bucket.key", []byte("k"), h.Store.Self())
 	if err != nil {
 		t.Fatal(err)
 	}

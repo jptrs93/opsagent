@@ -17,7 +17,7 @@ const instance = (id, version, ordinal, nodeId) => ({
 
 const history = {
     entries: [
-        {value: {deployment: config(3, "bbb", true)}},
+        {value: {deployment: config(4, "bbb", true)}},
         {value: {status: status(12, 5000, {status: 3, numberOfRestarts: 1})}},
         {value: {status: status(12, 4000, {status: 2, numberOfRestarts: 1})}},
         {value: {deployment: config(3, "bbb")}},
@@ -30,7 +30,7 @@ const history = {
 };
 
 test("a deleted deployment keeps the newest instance of each ordinal", () => {
-    const record = config(3, "bbb", true);
+    const record = config(4, "bbb", true);
     const item = deletedDeploymentItem(record, history);
 
     assert.equal(item.config, record);
@@ -41,7 +41,7 @@ test("a deleted deployment keeps the newest instance of each ordinal", () => {
 });
 
 test("an instance carries its pinned config and its last status", () => {
-    const item = deletedDeploymentItem(config(3, "bbb", true), history);
+    const item = deletedDeploymentItem(config(4, "bbb", true), history);
     const byId = new Map(item.allInstances.map((s) => [s.instance.id, s]));
 
     assert.equal(byId.get(12).config.meta.version, 3);
@@ -55,7 +55,7 @@ test("an instance carries its pinned config and its last status", () => {
 });
 
 test("a runner whose instance pins a version with no logged config gets no running version", () => {
-    const item = deletedDeploymentItem(config(1, "aaa", true), {
+    const item = deletedDeploymentItem(config(2, "aaa", true), {
         entries: [
             {value: {status: status(4, 2000, {status: 3})}},
             {value: {deployment: config(1, "aaa")}},

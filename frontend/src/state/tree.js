@@ -1,68 +1,100 @@
-import {selectInstanceEvents} from './deploymentMerge.js';
-
-export const CREATE = 1;
-export const UPDATE = 2;
-export const DELETE = 3;
+import {decodeStateLeaf} from '../capi/model.js';
 
 export const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7, SPACE = 8, USER = 9,
     VAULT_DIRECTORY = 10, ASSET_DIRECTORY = 11, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 15,
     INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19, SPACE_DOMAIN_POLICY = 22,
-    NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27;
+    NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27, USER_INVITE = 28, USER_RECOVERY = 29;
 
-const fields = [undefined, 'deployment', 'instance', 'node', 'secret', 'plainValue', 'asset', 'networkPolicy', 'space', 'user',
-    'vaultDirectory', 'assetDirectory', 'authzGrantTemplate', 'authzGrant', undefined, 'systemConfig',
-    'instanceStatus', 'nodeStatus', 'agentSession', 'userSession',
-    // 14 was the global rule, now a grant. 20 (nix store reset) and 21
-    // (secret keyslot) are not folded here. 24 to 26 (chunk records) never
-    // reach a browser.
-    undefined, undefined, 'spaceDomainPolicy', 'nodeAccessPolicy', undefined, undefined, undefined, 'acmeIssuanceAttempt'];
-const entityOf = (entity, type) => entity?.value?.[fields[type]];
+// The kind a leaf states, as the entity type it holds and the field of the
+// entity beside its metadata. An observed status is the leaf itself. A leaf
+// of a kind that is not listed is not folded: the id of an element, the
+// versions it holds, a hostname, a nix store reset.
+const kinds = {
+    systemConfig: [SYSTEM_CONFIG, 'systemConfig'], node: [NODE, 'node'], networkPolicy: [NETWORK_POLICY, 'networkPolicy'],
+    spaceDomainPolicy: [SPACE_DOMAIN_POLICY, 'spaceDomainPolicy'], nodeAccessPolicy: [NODE_ACCESS_POLICY, 'nodeAccessPolicy'],
+    grantTemplate: [AUTHZ_GRANT_TEMPLATE, 'grantTemplate'], grant: [AUTHZ_GRANT, 'grant'],
+    acmeAttempt: [ACME_ISSUANCE_ATTEMPT, 'attempt'], space: [SPACE, 'space'], deployment: [DEPLOYMENT, 'deployment'],
+    instance: [INSTANCE, 'instance'], secret: [SECRET, 'secret'], plainValue: [PLAIN_VALUE, 'plainValue'],
+    vaultDirectory: [VAULT_DIRECTORY, 'vaultDirectory'], asset: [ASSET, 'asset'], assetDirectory: [ASSET_DIRECTORY, 'assetDirectory'],
+    user: [USER, 'user'], agentSession: [AGENT_SESSION, 'session'], userSession: [USER_SESSION, 'session'],
+    userInvite: [USER_INVITE, 'invite'], userRecovery: [USER_RECOVERY, 'recovery'],
+    instanceStatus: [INSTANCE_STATUS], nodeStatus: [NODE_STATUS],
+};
+const versioned = new Set([DEPLOYMENT, SECRET, PLAIN_VALUE, ASSET]);
 
 const documents = {
     [SPACE]: 'spaces', [USER]: 'users', [VAULT_DIRECTORY]: 'vaultDirectories', [ASSET_DIRECTORY]: 'assetDirectories',
     [AUTHZ_GRANT_TEMPLATE]: 'authzGrantTemplates',
     [AGENT_SESSION]: 'agentSessions', [USER_SESSION]: 'userSessions',
+    [USER_INVITE]: 'userInvites', [USER_RECOVERY]: 'userRecoveries',
 };
 const histories = {[SECRET]: ['secrets', 'secretId'], [PLAIN_VALUE]: ['plainValues', 'plainValueId'], [ASSET]: ['assets', 'assetId']};
 const sidecars = ['secretsStatus', 'backupStatus', 'ingressDiagnostics', 'nodeAccess'];
 const maps = ['deployments', 'instances', 'instanceStatuses', 'nodes', 'nodeStatuses', 'secrets', 'plainValues', 'assets',
     'networkPolicies', 'spaceDomainPolicies', 'nodeAccessPolicies', 'authzGrants', 'acmeAttempts', ...Object.values(documents)];
 
+const newNode = () => ({children: new Map(), place: undefined});
+
+// held is the paths of the leaves the tree was built from, so a removed path
+// takes every entity under it. The collections beside it are what the pages
+// read.
 export const createTree = () => ({
-    seq: 0,
-    instanceStatusClocks: new Map(),
-    nodeStatusClocks: new Map(),
+    blockSeq: 0,
+    held: newNode(),
     ...Object.fromEntries(maps.map(name => [name, new Map()])),
     systemConfig: undefined,
     ...Object.fromEntries(sidecars.map(name => [name, undefined])),
 });
 
-// Preserve the HLC's sub-millisecond precision when comparing protobuf Dates.
-export const observedClock = (clock) => {
-    if (typeof clock?.epochNanoseconds === 'bigint') return clock.epochNanoseconds;
-    if (clock instanceof Date) return BigInt(clock.getTime()) * 1000000n;
-    return BigInt(clock || 0) * 1000000n;
-};
+const AUTHOR_USER = 1;
 
-// Retain clocks after tombstones clear the visible entry. A delayed packet must
-// not resurrect an observation, including after a reconnect bootstrap.
-const emptyPayload = value => {
-    if (value instanceof Date) return value.getTime() === 0;
-    if (Array.isArray(value)) return value.length === 0;
-    if (value && typeof value === 'object') return Object.entries(value).every(([key, item]) => key === 'exitCode' ? item == null : emptyPayload(item));
-    return !value;
-};
-const instanceTombstone = status => emptyPayload(status.preparer) && emptyPayload(status.runner);
-const nodeTombstone = status => !status.isConnected && emptyPayload(status.lastConnectedAt) && !status.remoteAddress && !status.opendeployVersion && !status.runtimeVersions;
+// authorOf is who made a write, as the pages read it: the user, and whether
+// the write came through an agent session of that user. A write of a node or
+// of the root key names no user.
+export const authorOf = (authorship) => ({
+    user: Number(authorship?.authorKind || 0) === AUTHOR_USER ? Number(authorship.author || 0) : 0,
+    agent: authorship?.session?.value?.agentSession != null,
+});
 
-const observed = (map, clocks, id, status, tombstone) => {
-    const clock = observedClock(status.updatedAt);
-    if (clocks.has(id) && clock <= clocks.get(id)) return false;
-    clocks.set(id, clock);
-    if (tombstone(status)) map.delete(id);
-    else map.set(id, status);
-    return true;
-};
+// metaOf is what the pages read about the last write of an entity: its block,
+// which the next write names as expectedBlockSeq, its time and its author,
+// beside the time the entity was created.
+export const metaOf = (metadata) => ({
+    createdTime: Number(metadata?.createdTime || 0),
+    updatedTime: Number(metadata?.acceptance?.time || 0),
+    blockSeq: Number(metadata?.acceptance?.blockSeq || 0),
+    author: authorOf(metadata?.authorship),
+});
+
+// A version of a deployment as a DeploymentRecord {deployment, meta}. The
+// version that deletes a deployment holds no document; previous is the
+// document of the version before it.
+export const deploymentRecordOf = (wrapper, previous) => ({
+    deployment: wrapper?.deployment || previous,
+    meta: {...metaOf(wrapper?.metadata), version: Number(wrapper?.metadata?.authorship?.version || 0), deleted: !wrapper?.deployment},
+});
+
+// The entity a change states. A path names its entity by position: a version
+// of a deployment or a value is [spaces, space, list, id, versions, version],
+// a space is [spaces, id, space], the system config has one place, and every
+// other entity is the last element of its path.
+export function readLeaf(change) {
+    const value = decodeStateLeaf(change.leaf).value || {};
+    const kind = Object.keys(kinds).find(name => value[name] != null);
+    if (!kind) return undefined;
+    const [type, field] = kinds[kind];
+    const path = change.path || [];
+    const body = value[kind];
+    const leaf = {type, id: Number(path.at(-1)), version: 0, entity: field ? body[field] : body, meta: metaOf(field ? body.metadata : undefined)};
+    if (type === SYSTEM_CONFIG) leaf.id = 1;
+    if (type === SPACE) leaf.id = Number(path[1]);
+    if (versioned.has(type)) {
+        leaf.id = Number(path[3]);
+        leaf.version = Number(path[5]);
+        leaf.meta[type === DEPLOYMENT ? 'version' : 'valueVersion'] = leaf.version;
+    }
+    return leaf;
+}
 
 export const latestDeployment = versions => {
     let latest;
@@ -70,225 +102,175 @@ export const latestDeployment = versions => {
     return latest;
 };
 
-// Deployment versions are kept as DeploymentRecord {deployment, meta}, the
-// shape the get, history, and recently-deleted responses hand out, so the
-// deployment helpers read both alike. A delete is a record of the last
-// version under the next version number with meta.deleted set.
-const deploymentRecord = (entity, env, meta) => ({
-    deployment: entity,
-    meta: {
-        ...meta, version: Number(meta.version || 0), createdTime: Number(meta.createdTime || 0),
-        updatedSeq: env.seq, updatedTime: env.time, updatedActor: env.actor, deleted: false,
+// A status with nothing observed stands for no status.
+const emptyPayload = value => {
+    if (value instanceof Date) return value.getTime() === 0;
+    if (Array.isArray(value)) return value.length === 0;
+    if (value && typeof value === 'object') return Object.entries(value).every(([key, item]) => key === 'exitCode' ? item == null : emptyPayload(item));
+    return !value;
+};
+const instanceCleared = status => emptyPayload(status.preparer) && emptyPayload(status.runner);
+const nodeCleared = status => !status.isConnected && emptyPayload(status.lastConnectedAt) && !status.remoteAddress && !status.opendeployVersion && !status.runtimeVersions;
+
+const entries = (name, row) => ({
+    put(tree, leaf) { tree[name].set(leaf.id, row(leaf)); return name; },
+    remove(tree, place) { tree[name].delete(place.id); return name; },
+});
+const statuses = (name, cleared) => ({
+    put(tree, leaf) {
+        if (cleared(leaf.entity)) tree[name].delete(leaf.id);
+        else tree[name].set(leaf.id, leaf.entity);
+        return name;
     },
+    remove(tree, place) { tree[name].delete(place.id); return name; },
 });
 
-// A reducer takes the commit envelope (seq, time, actor) and, for a create
-// or update, the entity's meta as the server's rows hold it: creation time,
-// last write, and the version counters of its type.
 const reducers = {
-    [DEPLOYMENT](tree, op, id, entity, env, meta) {
-        const versions = tree.deployments.get(id) || new Map();
-        let record;
-        if (op === DELETE) {
-            const prev = latestDeployment(versions);
-            if (!prev) return undefined;
-            record = {deployment: prev.deployment, meta: {...prev.meta, version: prev.meta.version + 1, updatedSeq: env.seq, updatedTime: env.time, updatedActor: env.actor, deleted: true}};
-        } else {
-            record = deploymentRecord(entity, env, meta);
-        }
-        versions.set(record.meta.version, record);
-        tree.deployments.set(id, versions);
-        return 'deployments';
+    [DEPLOYMENT]: {
+        put(tree, leaf) {
+            const versions = tree.deployments.get(leaf.id) || new Map();
+            versions.set(leaf.version, {deployment: leaf.entity, meta: {...leaf.meta, deleted: !leaf.entity}});
+            tree.deployments.set(leaf.id, versions);
+            return 'deployments';
+        },
+        remove(tree, place) {
+            const versions = tree.deployments.get(place.id);
+            versions?.delete(place.version);
+            if (versions && !versions.size) tree.deployments.delete(place.id);
+            return 'deployments';
+        },
     },
-    [INSTANCE](tree, op, id, entity, env) {
-        if (op === DELETE) tree.instances.delete(id);
-        else tree.instances.set(id, {instanceId: id, seq: env.seq, value: entity});
-        return 'instances';
+    [INSTANCE]: entries('instances', leaf => ({instanceId: leaf.id, blockSeq: leaf.meta.blockSeq, value: leaf.entity})),
+    [NODE]: entries('nodes', leaf => ({nodeId: leaf.id, blockSeq: leaf.meta.blockSeq, eventTime: leaf.meta.updatedTime, createdTime: leaf.meta.createdTime, value: leaf.entity})),
+    [NETWORK_POLICY]: entries('networkPolicies', leaf => ({networkPolicyId: leaf.id, blockSeq: leaf.meta.blockSeq, eventTime: leaf.meta.updatedTime, author: leaf.meta.author, value: leaf.entity})),
+    [SPACE_DOMAIN_POLICY]: entries('spaceDomainPolicies', leaf => ({spaceDomainPolicyId: leaf.id, blockSeq: leaf.meta.blockSeq, value: leaf.entity})),
+    [NODE_ACCESS_POLICY]: entries('nodeAccessPolicies', leaf => ({nodeAccessPolicyId: leaf.id, blockSeq: leaf.meta.blockSeq, value: leaf.entity})),
+    [ACME_ISSUANCE_ATTEMPT]: entries('acmeAttempts', leaf => ({attemptId: leaf.id, blockSeq: leaf.meta.blockSeq, eventTime: leaf.meta.updatedTime, value: leaf.entity})),
+    [AUTHZ_GRANT]: entries('authzGrants', leaf => ({authzGrantId: leaf.id, blockSeq: leaf.meta.blockSeq, author: leaf.meta.author, createdTime: leaf.meta.createdTime, value: leaf.entity})),
+    [SYSTEM_CONFIG]: {
+        put(tree, leaf) { tree.systemConfig = {blockSeq: leaf.meta.blockSeq, ...leaf.entity}; return 'systemConfig'; },
+        remove(tree) { tree.systemConfig = undefined; return 'systemConfig'; },
     },
-    [NODE](tree, op, id, entity, env, meta) {
-        if (op === DELETE) tree.nodes.delete(id);
-        else tree.nodes.set(id, {nodeId: id, seq: env.seq, eventTime: env.time, createdTime: Number(meta.createdTime || 0), value: entity});
-        return 'nodes';
-    },
-    [NETWORK_POLICY](tree, op, id, entity, env) {
-        if (op === DELETE) tree.networkPolicies.delete(id);
-        else tree.networkPolicies.set(id, {networkPolicyId: id, seq: env.seq, eventTime: env.time, author: env.actor, value: entity});
-        return 'networkPolicies';
-    },
-    [SPACE_DOMAIN_POLICY](tree, op, id, entity, env) {
-        if (op === DELETE) tree.spaceDomainPolicies.delete(id);
-        else tree.spaceDomainPolicies.set(id, {spaceDomainPolicyId: id, seq: env.seq, value: entity});
-        return 'spaceDomainPolicies';
-    },
-    [NODE_ACCESS_POLICY](tree, op, id, entity, env) {
-        if (op === DELETE) tree.nodeAccessPolicies.delete(id);
-        else tree.nodeAccessPolicies.set(id, {nodeAccessPolicyId: id, seq: env.seq, value: entity});
-        return 'nodeAccessPolicies';
-    },
-    [ACME_ISSUANCE_ATTEMPT](tree, op, id, entity, env) {
-        if (op === DELETE) tree.acmeAttempts.delete(id);
-        else tree.acmeAttempts.set(id, {attemptId: id, seq: env.seq, eventTime: env.time, value: entity});
-        return 'acmeAttempts';
-    },
-    [AUTHZ_GRANT](tree, op, id, entity, env, meta) {
-        if (op === DELETE) tree.authzGrants.delete(id);
-        else tree.authzGrants.set(id, {authzGrantId: id, seq: env.seq, author: env.actor, createdTime: Number(meta.createdTime || 0), value: entity});
-        return 'authzGrants';
-    },
-    [SYSTEM_CONFIG](tree, op, id, entity, env) {
-        tree.systemConfig = op === DELETE ? undefined : {seq: env.seq, ...entity};
-        return 'systemConfig';
-    },
-    [INSTANCE_STATUS](tree, op, id, entity) {
-        if (op === DELETE) {
-            tree.instanceStatuses.delete(id);
-            tree.instanceStatusClocks.delete(id);
-            return 'instanceStatuses';
-        }
-        return observed(tree.instanceStatuses, tree.instanceStatusClocks, id, entity, instanceTombstone) ? 'instanceStatuses' : undefined;
-    },
-    [NODE_STATUS](tree, op, id, entity) {
-        if (op === DELETE) {
-            tree.nodeStatuses.delete(id);
-            tree.nodeStatusClocks.delete(id);
-            return 'nodeStatuses';
-        }
-        return observed(tree.nodeStatuses, tree.nodeStatusClocks, id, entity, nodeTombstone) ? 'nodeStatuses' : undefined;
-    },
+    [INSTANCE_STATUS]: statuses('instanceStatuses', instanceCleared),
+    [NODE_STATUS]: statuses('nodeStatuses', nodeCleared),
 };
+// A value is the list of its versions, oldest first. The newest one carries
+// the last write of the value, which a rename makes without a new version.
 for (const [type, [name, idField]] of Object.entries(histories)) {
-    reducers[type] = (tree, op, id, entity, env, meta) => {
-        if (op === DELETE) tree[name].delete(id);
-        else {
-            const entry = {[idField]: id, seq: env.seq, eventTime: env.time, author: env.actor, eventType: op, valueVersion: Number(meta.valueVersion || 0), value: entity};
-            tree[name].set(id, [...(tree[name].get(id) || []), entry]);
-        }
-        return name;
+    reducers[type] = {
+        put(tree, leaf) {
+            const entry = {[idField]: leaf.id, blockSeq: leaf.meta.blockSeq, eventTime: leaf.meta.updatedTime, author: leaf.meta.author, valueVersion: leaf.version, value: leaf.entity};
+            const others = (tree[name].get(leaf.id) || []).filter(held => held.valueVersion !== leaf.version);
+            tree[name].set(leaf.id, [...others, entry].sort((a, b) => a.valueVersion - b.valueVersion));
+            return name;
+        },
+        remove(tree, place) {
+            const left = (tree[name].get(place.id) || []).filter(held => held.valueVersion !== place.version);
+            if (left.length) tree[name].set(place.id, left);
+            else tree[name].delete(place.id);
+            return name;
+        },
     };
 }
 for (const [type, name] of Object.entries(documents)) {
-    reducers[type] = (tree, op, id, entity, env, meta) => {
-        if (op === DELETE) tree[name].delete(id);
-        else tree[name].set(id, {...entity, createdAt: new Date(Number(meta.createdTime || 0)), author: Number(meta.updatedActor || 0)});
-        return name;
-    };
+    reducers[type] = entries(name, leaf => ({...leaf.entity, createdAt: new Date(leaf.meta.createdTime), author: leaf.meta.author}));
 }
 
-// The row selector owns which finalized incarnation still belongs to the view.
-// Pruning uses that same read, so reducers do not implement the ordinal rule.
-const pruneVersions = tree => {
-    const selected = selectInstanceEvents(tree);
-    const held = new Set(selected.map(event => event.instanceId));
-    for (const [id, event] of tree.instances) {
-        if (event.value.state === 2 && !held.has(id)) tree.instances.delete(id);
-    }
-    const pins = new Map();
-    for (const event of selected) {
-        const ref = event.value.deployment || {};
-        if (!pins.has(ref.deploymentId)) pins.set(ref.deploymentId, new Set());
-        pins.get(ref.deploymentId).add(ref.version);
-    }
-    for (const [id, versions] of tree.deployments) {
-        const latest = latestDeployment(versions);
-        const keep = pins.get(id) || new Set();
-        if (!latest.meta.deleted || keep.size) keep.add(latest.meta.version);
-        for (const version of versions.keys()) if (!keep.has(version)) versions.delete(version);
-        if (!versions.size) tree.deployments.delete(id);
-    }
-};
-
-// Statuses may precede their parent inside one message, so orphans are swept
-// once the whole message has reduced instead of being refused on arrival.
-const sweepOrphans = tree => {
-    const changed = new Set();
-    for (const [name, clocks, parents] of [['instanceStatuses', tree.instanceStatusClocks, tree.instances], ['nodeStatuses', tree.nodeStatusClocks, tree.nodes]]) {
-        for (const id of tree[name].keys()) {
-            if (parents.has(id)) continue;
-            tree[name].delete(id);
-            changed.add(name);
+const nodeAt = (tree, change, create) => {
+    let node = tree.held;
+    for (const key of [Number(change.tree), ...(change.path || []).map(Number)]) {
+        let next = node.children.get(key);
+        if (!next) {
+            if (!create) return undefined;
+            next = newNode();
+            node.children.set(key, next);
         }
-        for (const id of clocks.keys()) if (!parents.has(id)) clocks.delete(id);
+        node = next;
     }
-    return changed;
+    return node;
 };
 
-// An unknown kind throws: a skipped mutation would leave the tree behind the
-// server with no sign of it. The stream reconnects and its snapshot replaces
-// the tree.
-const mutationKind = mutation => {
-    const value = mutation?.value || {};
-    if (value.create) return [CREATE, value.create];
-    if (value.clone) return [CREATE, value.clone];
-    if (value.update) return [UPDATE, value.update];
-    if (value.delete) return [DELETE, value.delete];
-    throw new Error('unknown mutation kind');
+const drop = (tree, node, changed, deployments) => {
+    if (node.place) {
+        changed.add(reducers[node.place.type].remove(tree, node.place));
+        if (node.place.type === DEPLOYMENT) deployments.add(node.place.id);
+    }
+    for (const child of node.children.values()) drop(tree, child, changed, deployments);
 };
 
-const applyEvent = (tree, event, changed) => {
-    const seq = Number(event.seq || 0);
-    if (seq && seq <= tree.seq) return;
-    const env = {seq, time: Number(event.time || 0), actor: Number(event.actor || 0)};
-    for (const mutation of event.mutations || []) {
-        const [op, body] = mutationKind(mutation);
-        const type = Number(body.entityType || 0);
-        const entity = op === DELETE ? undefined : entityOf(body.entity, type);
-        if (op !== DELETE && !entity) continue;
-        const name = reducers[type]?.(tree, op, Number(body.entityId), entity, env, body.meta || {});
-        if (name) changed.add(name);
+const applyChange = (tree, change, changed, deployments) => {
+    if (change.removed) {
+        const node = nodeAt(tree, change, false);
+        if (!node) return;
+        drop(tree, node, changed, deployments);
+        const path = [Number(change.tree), ...(change.path || []).map(Number)];
+        let parent = tree.held;
+        for (const key of path.slice(0, -1)) parent = parent.children.get(key);
+        parent.children.delete(path.at(-1));
+        return;
     }
-    if (seq > tree.seq) tree.seq = seq;
+    const leaf = readLeaf(change);
+    if (!leaf || !reducers[leaf.type]) return;
+    nodeAt(tree, change, true).place = {type: leaf.type, id: leaf.id, version: leaf.version};
+    changed.add(reducers[leaf.type].put(tree, leaf));
+    if (leaf.type === DEPLOYMENT) deployments.add(leaf.id);
 };
 
-// A snapshot replaces the tree. Every entry opens its entity with a create
-// under the envelope of its last write; a retained version of a deleted
-// deployment is followed by its tombstone under the envelope of the delete.
-const applySnapshot = (tree, snapshot, changed) => {
-    for (const name of resetTree(tree)) changed.add(name);
-    for (const entry of snapshot.entities || []) {
-        const type = Number(entry.entityType || 0);
-        const entity = entityOf(entry.entity, type);
-        if (!entity) continue;
-        const meta = entry.meta || {};
-        const env = {seq: Number(meta.updatedSeq || 0), time: Number(meta.updatedTime || 0), actor: Number(meta.updatedActor || 0)};
-        const id = Number(entry.entityId);
-        const name = reducers[type]?.(tree, CREATE, id, entity, env, meta);
-        if (name) changed.add(name);
-        if (meta.deleted && type === DEPLOYMENT) reducers[type](tree, DELETE, id, undefined, env, meta);
+// The version that deletes a deployment holds no document. The pages read a
+// deleted deployment as its last document, so it is taken from the version
+// before, once every change of a message is in.
+const fillDeleted = (tree, ids) => {
+    for (const id of ids) {
+        const versions = tree.deployments.get(id);
+        if (!versions) continue;
+        let previous;
+        for (const version of [...versions.keys()].sort((a, b) => a - b)) {
+            const record = versions.get(version);
+            if (record.meta.deleted) record.deployment = previous;
+            else previous = record.deployment;
+        }
     }
-    const seq = Number(snapshot.seq || 0);
-    if (seq > tree.seq) tree.seq = seq;
 };
 
 export function resetTree(tree, {preserveSidecars = true} = {}) {
-    const held = preserveSidecars ? Object.fromEntries(sidecars.map(name => [name, tree[name]])) : {};
-    Object.assign(tree, createTree(), held);
+    const kept = preserveSidecars ? Object.fromEntries(sidecars.map(name => [name, tree[name]])) : {};
+    Object.assign(tree, createTree(), kept);
     return new Set([...maps, 'systemConfig', ...sidecars]);
 }
 
+// applyMessage folds one message of the event stream and returns the names
+// of the collections it changed. A frame that is a snapshot replaces the
+// tree; any other frame is the changes of one block, in order.
 export function applyMessage(tree, message) {
     const changed = new Set();
-    if (message.snapshot) applySnapshot(tree, message.snapshot, changed);
-    for (const event of message.events || []) applyEvent(tree, event, changed);
-    if (changed.has('deployments') || changed.has('instances')) pruneVersions(tree);
-    for (const name of sweepOrphans(tree)) changed.add(name);
+    const frame = message.frame;
+    if (frame) {
+        if (frame.snapshot) for (const name of resetTree(tree)) changed.add(name);
+        const deployments = new Set();
+        for (const change of frame.changes || []) applyChange(tree, change, changed, deployments);
+        fillDeleted(tree, deployments);
+    }
     for (const name of sidecars) {
         if (message[name] == null) continue;
         tree[name] = message[name];
         changed.add(name);
     }
-    const seq = Number(message.seq || 0);
-    if (seq > tree.seq) tree.seq = seq;
+    const blockSeq = Number(message.blockSeq || 0);
+    if (blockSeq > tree.blockSeq) tree.blockSeq = blockSeq;
     return changed;
 }
 
-export function written(update, type) {
-    for (const mutation of update?.mutations || []) {
-        const [op, body] = mutationKind(mutation);
-        if (op === DELETE || Number(body.entityType || 0) !== type) continue;
-        return {
-            id: Number(body.entityId), seq: Number(update.seq || 0), time: Number(update.time || 0), actor: Number(update.actor || 0),
-            created: op === CREATE, entity: entityOf(body.entity, type), meta: body.meta,
-        };
+// written is the entity of a type that a write endpoint answered with: its
+// newest version in the frame. The stream brings the same leaves to the
+// tree; a receipt is read for the id and the version of what was written.
+export function written(frame, type) {
+    let newest;
+    for (const change of frame?.changes || []) {
+        if (change.removed) continue;
+        const leaf = readLeaf(change);
+        if (!leaf || leaf.type !== type || !leaf.entity) continue;
+        if (!newest || leaf.version >= newest.version) newest = leaf;
     }
-    return undefined;
+    if (!newest) return undefined;
+    return {id: newest.id, blockSeq: Number(frame.blockSeq || 0), time: newest.meta.updatedTime, author: newest.meta.author, entity: newest.entity, meta: newest.meta};
 }

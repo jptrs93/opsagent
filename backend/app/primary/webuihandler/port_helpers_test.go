@@ -18,7 +18,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func ensureTestNode(store *state.Service, name, identifier string) *nodes.Node {
+func ensureTestNode(store *state.Engine, name, identifier string) *nodes.Node {
 	h := fnv.New32a()
 	h.Write([]byte(identifier))
 	sum := h.Sum32()
@@ -27,7 +27,7 @@ func ensureTestNode(store *state.Service, name, identifier string) *nodes.Node {
 }
 
 // seedDefaultDomainPolicy gives a bare test store what New seeds at startup.
-func seedDefaultDomainPolicy(t *testing.T, store *state.Service) {
+func seedDefaultDomainPolicy(t *testing.T, store *state.Engine) {
 	t.Helper()
 	if err := spacedomainpolicies.SeedDefault(store); err != nil {
 		t.Fatalf("seeding the default domain policy: %v", err)
@@ -91,13 +91,7 @@ func denyRule(sel apigen.AuthzSelector) *apigen.AuthzRule {
 	return &apigen.AuthzRule{Effect: denyEffect(false), Selector: sel}
 }
 
-func deploymentRef(id uint64) apigen.AuthzEntityRef {
-	return apigen.AuthzEntityRef{Target: apigen.AuthzEntityRefTarget{Value: apigen.AuthzEntityRefTargetValueOneof{Deployment: &id}}}
-}
-
-func secretRef(id uint64) apigen.AuthzEntityRef {
-	return apigen.AuthzEntityRef{Target: apigen.AuthzEntityRefTarget{Value: apigen.AuthzEntityRefTargetValueOneof{Secret: &id}}}
-}
+func deploymentRef(id uint64) apigen.AuthzEntityRef { return authz.DeploymentRef(id) }
 
 func spaceBinding(argID uint32, ids ...uint64) apigen.AuthzArgumentBinding {
 	return apigen.AuthzArgumentBinding{
@@ -228,23 +222,23 @@ func mustAddr(s string) apigen.IpAddress {
 	return apigen.AddrOf(netip.MustParseAddr(s))
 }
 
-func foldEntities(entries []apigen.MaterialisedEntity) map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity {
-	ptrs := make([]*apigen.MaterialisedEntity, len(entries))
+func foldEntities(entries []apigen.EntityRow) map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity {
+	ptrs := make([]*apigen.EntityRow, len(entries))
 	for i := range entries {
 		ptrs[i] = &entries[i]
 	}
 	return statetest.FoldSnapshot(ptrs)
 }
 
-func foldEvents(events []apigen.CoreWriteUpdate) map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity {
-	ptrs := make([]*apigen.CoreWriteUpdate, len(events))
+func foldEvents(events []apigen.Block) map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity {
+	ptrs := make([]*apigen.Block, len(events))
 	for i := range events {
 		ptrs[i] = &events[i]
 	}
 	return statetest.Fold(ptrs)
 }
 
-func testConfigService(t *testing.T, store *state.Service) *systemconfig.Service {
+func testConfigService(t *testing.T, store *state.Engine) *systemconfig.Service {
 	t.Helper()
 	configService, err := systemconfig.InitializeService(store, *systemconfig.Default(systemconfig.DefaultInitial()))
 	if err != nil {

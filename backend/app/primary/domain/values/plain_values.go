@@ -39,7 +39,6 @@ type PlainValueVersion struct {
 	Version      uint32
 	Value        string
 	CreatedAt    int64
-	Author       int64
 }
 
 func GetPlainValueVersion(q *pq.Queries, ref apigen.ValueRef) (PlainValueVersion, bool) {
@@ -52,7 +51,7 @@ func GetPlainValueVersion(q *pq.Queries, ref apigen.ValueRef) (PlainValueVersion
 	}
 	return PlainValueVersion{
 		PlainValueID: j.PlainValue.ID, Key: j.PlainValue.Key, SpaceID: j.PlainValue.SpaceID,
-		Version: j.Version.ValueVersion, Value: j.Version.Value, CreatedAt: j.Version.EventTime, Author: j.Version.Author,
+		Version: j.Version.ValueVersion, Value: j.Version.Value, CreatedAt: j.Version.Meta.Acceptance.Time,
 	}, true
 }
 
@@ -89,20 +88,22 @@ func currentPlainValue(ctx context.Context, q *pq.Queries, plainValueID uint64) 
 	return pq.PlainValueVersionJoined{PlainValue: c, Version: v}, nil
 }
 
-func plainValueWrite(meta pq.EventMeta, id uint64, createdTime int64, valueVersion uint32, c apigen.PlainValue) (*pq.PlainValueEvent, pq.Mutation) {
-	event := &pq.PlainValueEvent{PlainValueID: id, Seq: meta.GlobalSeq, Author: meta.Author, CreatedTime: createdTime, EventTime: meta.EventTime, ValueVersion: valueVersion, Value: c}
-	return event, pq.PlainValueMutation(meta, id, c)
+// plainValueWrite is the view of a plain value a write makes, and the
+// mutation of that write. The view takes its metadata once the mutation is
+// applied.
+func plainValueWrite(kind apigen.MutationKind, id uint64, valueVersion uint32, c apigen.PlainValue) (*pq.PlainValueEvent, pq.Mutation) {
+	c.ID = id
+	return &pq.PlainValueEvent{PlainValueID: id, ValueVersion: valueVersion, Value: c}, pq.PlainValueMutation(kind, id, c)
 }
 
-func CreatePlainValue(store *state.Service, key string, spaceID, directoryID uint64, author int64, value string) (*pq.PlainValueEvent, error) {
+func CreatePlainValue(store *state.Engine, key string, spaceID, directoryID uint64, author apigen.Author, value string) (*pq.PlainValueEvent, error) {
 	if !ValidName(key) {
 		return nil, ErrNameInvalid
 	}
 	ctx := context.Background()
 	space := nodes.NormalizedUserSpaceID(spaceID)
-	now := nowMillis()
 	var created *pq.PlainValueEvent
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	if err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		dirID, err := ResolveDirectory(ctx, q, space, directoryID)
 		if err != nil {
 			return err
@@ -115,19 +116,20 @@ func CreatePlainValue(store *state.Service, key string, spaceID, directoryID uin
 			return err
 		}
 		var m pq.Mutation
-		created, m = plainValueWrite(WriteMeta(u.Seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, now, 1,
+		created, m = plainValueWrite(pq.Create, id, 1,
 			apigen.PlainValue{Fs: apigen.PlainValueFs{Key: key, DirectoryID: DirectoryRef(dirID)}, SpaceID: space, Value: value})
-		return q.Apply(ctx, u, m)
+		created.Meta = b.Apply(ctx, m)[0].Metadata
+		return nil
 	}); err != nil {
 		return nil, err
 	}
 	return created, nil
 }
 
-func AppendPlainValueVersion(store *state.Service, plainValueID uint64, value string, author int64, updateDeployments bool, expected []apigen.DeploymentExpectedSeq) (*pq.PlainValueEvent, []uint64, error) {
+func AppendPlainValueVersion(store *state.Engine, plainValueID uint64, value string, author apigen.Author, updateDeployments bool, expected []apigen.DeploymentExpectedBlockSeq) (*pq.PlainValueEvent, []uint64, error) {
 	ctx := context.Background()
 	var written *pq.PlainValueEvent
-	insert := func(q *pq.Queries, seq, now int64) (uint32, []pq.Mutation, error) {
+	insert := func(q *pq.Queries) (uint32, []pq.Mutation, error) {
 		cur, err := currentPlainValue(ctx, q, plainValueID)
 		if err != nil {
 			return 0, nil, err
@@ -140,23 +142,26 @@ func AppendPlainValueVersion(store *state.Service, plainValueID uint64, value st
 		next.Value = value
 		version := cur.Version.ValueVersion + 1
 		var m pq.Mutation
-		written, m = plainValueWrite(WriteMeta(seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.PlainValue.ID, cur.PlainValue.CreatedTime, version, next)
+		written, m = plainValueWrite(pq.Update, cur.PlainValue.ID, version, next)
 		return version, []pq.Mutation{m}, nil
 	}
-	updatedDeployments, err := SetVersionedValueWithDeploymentUpdates(store, PlainValueReference, plainValueID, updateDeployments, expected, author, insert, nil)
+	updatedDeployments, md, err := SetVersionedValueWithDeploymentUpdates(store, PlainValueReference, plainValueID, updateDeployments, expected, author, insert, nil)
 	if err != nil {
 		return nil, nil, err
+	}
+	if md != nil {
+		written.Meta = *md
 	}
 	return written, updatedDeployments, nil
 }
 
-func RenamePlainValue(store *state.Service, plainValueID uint64, newKey string) (*pq.PlainValueEvent, error) {
+func RenamePlainValue(store *state.Engine, author apigen.Author, plainValueID uint64, newKey string) (*pq.PlainValueEvent, error) {
 	if !ValidName(newKey) {
 		return nil, ErrNameInvalid
 	}
 	ctx := logu.AddTag(context.Background(), "Values")
 	var current *pq.PlainValueEvent
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	if err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		cur, err := currentPlainValue(ctx, q, plainValueID)
 		if err != nil {
 			return err
@@ -172,17 +177,18 @@ func RenamePlainValue(store *state.Service, plainValueID uint64, newKey string) 
 		next.Fs.Key = newKey
 		slog.InfoContext(ctx, fmt.Sprintf("renamed plain value %d from %s to %s", plainValueID, cur.PlainValue.Key, newKey))
 		var m pq.Mutation
-		current, m = plainValueWrite(WriteMeta(u.Seq, nowMillis(), 0, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.PlainValue.ID, cur.PlainValue.CreatedTime, cur.Version.ValueVersion, next)
-		return q.Apply(ctx, u, m)
+		current, m = plainValueWrite(pq.Update, cur.PlainValue.ID, cur.Version.ValueVersion, next)
+		current.Meta = b.Apply(ctx, m)[0].Metadata
+		return nil
 	}); err != nil {
 		return nil, err
 	}
 	return current, nil
 }
 
-func MovePlainVaultDirectory(store *state.Service, plainValueID, newDirectoryID uint64) error {
+func MovePlainVaultDirectory(store *state.Engine, author apigen.Author, plainValueID, newDirectoryID uint64) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		cur, err := currentPlainValue(ctx, q, plainValueID)
 		if err != nil {
 			return err
@@ -204,11 +210,12 @@ func MovePlainVaultDirectory(store *state.Service, plainValueID, newDirectoryID 
 		}
 		next := pq.PlainValueEntity(cur.PlainValue, cur.Version)
 		next.Fs.DirectoryID = DirectoryRef(newDirectoryID)
-		return q.Apply(ctx, u, pq.PlainValueMutation(WriteMeta(u.Seq, nowMillis(), 0, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), cur.PlainValue.ID, next))
+		b.Apply(ctx, pq.PlainValueMutation(pq.Update, cur.PlainValue.ID, next))
+		return nil
 	})
 }
 
-func MovePlainValue(store *state.Service, move ValueMove, directoryID uint64) (*MovePlan, error) {
+func MovePlainValue(store *state.Engine, move ValueMove, directoryID uint64) (*MovePlan, error) {
 	move.Type = PlainValueReference
 	move.DestSpace = nodes.NormalizedUserSpaceID(move.DestSpace)
 	return MoveValue(store, move, func(ctx context.Context, q *pq.Queries) (*ValueSource, error) {
@@ -220,18 +227,18 @@ func MovePlainValue(store *state.Service, move ValueMove, directoryID uint64) (*
 		if err != nil {
 			return nil, err
 		}
-		return &ValueSource{SpaceID: cur.PlainValue.SpaceID, Version: cur.Version.ValueVersion, Key: cur.PlainValue.Key, Refusals: refusals, Clone: func(cloneID uint64, meta pq.EventMeta) (pq.Mutation, error) {
+		return &ValueSource{SpaceID: cur.PlainValue.SpaceID, Version: cur.Version.ValueVersion, Key: cur.PlainValue.Key, Refusals: refusals, Clone: func(cloneID uint64) (pq.Mutation, error) {
 			clone := pq.PlainValueEntity(cur.PlainValue, cur.Version)
 			clone.Fs.DirectoryID, clone.SpaceID = DirectoryRef(directoryID), move.DestSpace
-			return pq.PlainValueMutation(meta, cloneID, clone), nil
+			return pq.PlainValueMutation(pq.Create, cloneID, clone), nil
 		}}, nil
 	})
 }
 
-func DeletePlainValue(store *state.Service, plainValueID uint64, inlockValidate func(*pq.Queries) error) (*pq.PlainValueEvent, error) {
+func DeletePlainValue(store *state.Engine, author apigen.Author, plainValueID uint64, inlockValidate func(*pq.Queries) error) (*pq.PlainValueEvent, error) {
 	ctx := context.Background()
 	var deleted *pq.PlainValueEvent
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		if inlockValidate != nil {
 			if err := inlockValidate(q); err != nil {
 				return err
@@ -242,7 +249,8 @@ func DeletePlainValue(store *state.Service, plainValueID uint64, inlockValidate 
 			return err
 		}
 		deleted = pq.PlainValueEventOf(cur)
-		return q.Apply(ctx, u, pq.DeleteMutation(WriteMeta(u.Seq, nowMillis(), 0, apigen.AuthzVerb_AUTHZ_VERB_DELETE), plainValueType, cur.PlainValue.ID))
+		b.Apply(ctx, pq.DeleteMutation(plainValueType, cur.PlainValue.ID))
+		return nil
 	})
 	if err != nil {
 		return nil, err

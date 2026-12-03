@@ -31,6 +31,8 @@ not an accepted plan.
 | Proofs for a holder of partial state, added on 2026-11-27 | [Proofs for partial state](#proofs-for-partial-state) | The projection tree was chosen |
 | One ordered state tree keyed by source, with scopes as prefixes, added on 2026-11-27 | [State tree keyed by source](#state-tree-keyed-by-source) | Replaced by the projection tree |
 | A state tree of entities for each stream, as the form of the live-state root and as what a user receives, added on 2026-11-28 | [entity-state-trees.md](entity-state-trees.md) | Proposed |
+| Which goal needs which commitment: a tree is needed only by a holder of partial state that verifies its part, added on 2026-12-02 | [When a state hash is needed](#when-a-state-hash-is-needed) | Stated by the user. A survey of other systems supports it |
+| A proof for a holder of partial state is no longer the base case, added on 2026-12-02 | [Proofs for partial state](#proofs-for-partial-state) | Stated by the user |
 
 The costs in this note are estimates. Nothing was measured. The statements
 about other systems are from memory and were not checked.
@@ -81,10 +83,33 @@ data model, derived from the log by the rules of the fold.
   It needs no state hash.
 - A state hash is needed when a stream is pruned, and when a holder starts
   from a snapshot.
-- Pruning of the node-reported and session streams is deferred. The state
+- Pruning of the node-reported stream is deferred. The state
   hash is deferred with it.
 - A worker's view is proved against a second value, the projection root (see
   [Two roots](node-projection-tree.md#two-roots)).
+
+Stated by the user on 2026-12-02, with one refinement from the discussion:
+each goal needs a different commitment.
+
+| Goal | What it needs |
+|---|---|
+| The full history is kept, and every verifier replays it | A hash chain over the blocks. The log fixes the state, so a commitment to the log is a commitment to the state |
+| Two replicas find that their replays differ | A state hash of any shape. Without one they compare whole states |
+| A stream is pruned, and a holder starts from a snapshot | A signed state hash to check the snapshot against. A flat hash of the serialised state or a set hash is enough, because the holder has the whole state |
+| A holder of a part of the state checks its part | A tree. No other goal needs one |
+
+- The refinement: pruning needs a state hash and not a tree.
+- A state tree alone is not enough to verify how a state came about. A
+  verifier consumes the raw writes (see
+  [What a verifier consumes](user-signed-mutations-and-two-key-secrets.md#what-a-verifier-consumes)).
+- A tree helps two other goals and neither needs it. It updates along the
+  changed paths alone, which a set hash does at constant cost. It lets a
+  snapshot be checked a piece at a time.
+- Apart from every one of these goals, a tree with no hashes records which
+  change matters to which consumer and gives each consumer its delta (see
+  [A tree, hashes and signatures](user-signed-mutations-and-two-key-secrets.md#a-tree-hashes-and-signatures)).
+
+A survey on 2026-12-02 supports the table (see [Other systems](#other-systems)).
 
 ### Forms
 
@@ -132,6 +157,12 @@ it is connected to, checked against the control stream, until it is built.
 A node that rejects a version older than one it has accepted covers a rollback
 on that node. It does not cover a fresh node, a deletion without a kept
 tombstone, or an omitted entity.
+
+Stated by the user on 2026-12-02: a proof for a holder of partial state is no
+longer the base case. A verifier node holds the full state and serves the
+holders of a part. The projection tree stays as the structure that gives each
+node its delta. The direction and its reasons are in
+[Partial projection tree verification](user-signed-mutations-and-two-key-secrets.md#partial-projection-tree-verification).
 
 A hash of each node's projection was the simplest of the first four and suits
 a cluster of up to a few thousand nodes. Its list is explicit in the block
@@ -196,6 +227,40 @@ gives the same mix without a switch.
 The tree can be held in memory and rebuilt at start, so it needs no storage
 format.
 
+### Other systems
+
+A survey on 2026-12-02 read how other systems commit to state. Its report is
+`reports/Blockchain state tree internals.md` at the root of the repository,
+outside `docs/`, with its sources. The statements below are from that report.
+
+| System | Commitment over state | Proof for a holder of a part |
+|---|---|---|
+| Hyperliquid | A full rehash of one struct held in memory, at intervals, agreed by a vote of the validators | None |
+| Solana | A lattice set hash | None |
+| Sui | A multiset hash of the live objects at the end of an epoch | The effects of a transaction only |
+| Stellar | A hash over a list of bucket levels | None |
+| Aptos, NEAR, XRP Ledger, Ethereum, Cosmos chains | A Merkle tree or trie | A sibling path |
+| Internet Computer, TON | A hash tree that is sent pruned | A pruned tree |
+| Key transparency systems | A prefix tree whose root is logged | Inclusion and absence for one key |
+
+- The systems whose verifiers all hold the full state keep no tree.
+- The Hyperliquid row is from a static reading of the node binary on
+  2026-12-02 and from third parties, and not from its authors. The hash tree
+  in the binary follows the types of the state and not its keys: a struct is
+  a node with a child for each field, and a map is its keys, its values and
+  its length. It is computed in full at intervals and gives no proof for one
+  key. The accounts of third parties differ from the reading on the hash
+  function, the counts and the names.
+- A detected difference is not located by a flat hash. The systems with no
+  tree add a coarse structure for that purpose, such as a hash for each
+  top-level field.
+- A set hash checks a snapshot once it is whole. A tree can check it a piece
+  at a time.
+- No tree stops a server that shows different roots to different clients.
+  Each deployed system adds a second signer or a second channel.
+
+The report lists candidates to borrow. None was discussed or chosen.
+
 ### Limits of entity signatures
 
 An author's signature on an entity proves that the entity is genuine. It does
@@ -224,8 +289,10 @@ The committed state holds the base state only.
   [What the author signs](event-log-storage.md#what-the-author-signs)), which
   makes the encoding part of the protocol. Whether a leaf hash then follows
   the canonical encoding is not decided.
-- Derived facts stay out: `EntityMeta`, the node projection, and the network
-  map. Committing them would fix their render logic into the hash.
+- Derived facts stay out: the metadata of an entity (`EntityMeta` when this
+  was written, `WriteMetadata` since 2026-12-02), the node projection, and
+  the network map. Committing them would fix their render logic into the
+  hash.
 - The node projection has a root of its own, signed beside the chain heads
   and outside the committed state (see
   [Two roots](node-projection-tree.md#two-roots)).
@@ -243,6 +310,11 @@ The first treatment is "sign facts at their source" in
 
 The projection root is the second treatment. A standby that runs the same
 transformation and compares the root adds the third.
+
+Since 2026-12-02 there is no projection root in the seal. The node that
+distributes a projection builds it from core state, and a verifier node is
+the party that checks core (see
+[The projection tree as a local concern](node-projection-tree.md#the-projection-tree-as-a-local-concern)).
 
 ## Live state and versions
 
@@ -271,7 +343,7 @@ are acceptable while each type has one of the two shapes.
 ### Retention
 
 Some rows leave the live state without a delete event. The rules are in
-`api.md` (`retainDeployment`, run inside `q.Apply`).
+`api.md` (`retainDeployment`, run inside `b.Apply`).
 
 | Rule | Statement | Character |
 |---|---|---|
@@ -319,8 +391,11 @@ discussed.
   needed to rebuild a log written before the change.
 
 The counters converted from a v0.0.615 log are a precedent for logged facts:
-they could not be derived from the payloads again and are stored in columns of
-`write_event_mutations` (`api.md`).
+they could not be derived from the payloads again and were stored in columns
+of `write_event_mutations` (`api.md`). Since 2026-12-02 the version of a
+mutation is in its header and in the `version` column of the mutation table
+of its stream, and the conversion to format 5 carries a stored counter into
+it.
 
 ## Protocol version
 
@@ -409,7 +484,9 @@ first start.
 
 - Is the state hash a Merkle tree or a set hash? A node's scoped view is
   proved against the projection root, so the choice depends only on whether a
-  partial snapshot of the live state is ever verified.
+  partial snapshot of the live state is ever verified. Since 2026-12-02 a
+  node's scoped view is not proved at all in the base case, and the same
+  condition decides.
 - How does a node check the paths it is owed against the rules? It checks
   what it received against the scope leaf of its own branch (see
   [Scope](node-projection-tree.md#scope)).

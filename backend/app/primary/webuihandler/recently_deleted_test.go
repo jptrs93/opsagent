@@ -22,8 +22,8 @@ func deleteDeployment(t *testing.T, h *Handler, cfg *apigen.DeploymentRecord) {
 		t.Fatalf("deployment %d not found", cfg.Deployment.ID)
 	}
 	err := h.PostV1DeploymentsDelete(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentDeleteRequest{
-		DeploymentID: current.Deployment.ID,
-		ExpectedSeq:  current.Meta.UpdatedSeq,
+		DeploymentID:     current.Deployment.ID,
+		ExpectedBlockSeq: current.BlockSeq(),
 	})
 	if err != nil {
 		t.Fatalf("delete %d: %v", cfg.Deployment.ID, err)
@@ -46,7 +46,17 @@ func recentlyDeleted(t *testing.T, h *Handler, limit int32) []apigen.DeploymentR
 	if err != nil {
 		t.Fatalf("recently deleted: %v", err)
 	}
-	return res.Items
+	return deletedRecords(res.Items)
+}
+
+// deletedRecords states each deleted deployment as its last document under
+// the write that deleted it.
+func deletedRecords(items []apigen.DeletedDeployment) []apigen.DeploymentRecord {
+	out := make([]apigen.DeploymentRecord, 0, len(items))
+	for _, item := range items {
+		out = append(out, apigen.DeploymentRecord{Deployment: item.Last.Deployment.Value, Metadata: item.Deleted, Deleted: true})
+	}
+	return out
 }
 
 func deletedNames(items []apigen.DeploymentRecord) []string {
@@ -107,8 +117,8 @@ func TestRecentlyDeletedRetainsForkableSpec(t *testing.T) {
 	if cfg.Name != "web" || cfg.PlacementNodeID() != nodeID || cfg.ID != created.Deployment.ID {
 		t.Fatalf("identity = %q/%d/%d, want web/%d/%d", cfg.Name, cfg.PlacementNodeID(), cfg.ID, nodeID, created.Deployment.ID)
 	}
-	if meta := items[0].Meta; !meta.Deleted || meta.Version != created.Meta.Version || meta.UpdatedSeq <= created.Meta.UpdatedSeq {
-		t.Fatalf("tombstone meta = %+v, want deleted at version %d after seq %d", items[0].Meta, created.Meta.Version, created.Meta.UpdatedSeq)
+	if item := &items[0]; !item.Deleted || item.Version() != created.Version()+1 || item.BlockSeq() <= created.BlockSeq() {
+		t.Fatalf("tombstone metadata = %+v, want deleted at version %d after block %d", item.Metadata, created.Version()+1, created.BlockSeq())
 	}
 }
 

@@ -44,7 +44,7 @@ func grantDeploymentAccess(t *testing.T, h *Handler, userID, spaceID, deployment
 			EntityTypes: exactEntityTypes(eDeployment),
 			EntityRefs:  refs,
 		},
-	}), 0)
+	}), h.Store.Self())
 	if err != nil {
 		t.Fatalf("grant deployment access: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestDeploymentHostPermissionsAreIndependentAndAdditional(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := h.deploymentsUpdate(enforceCtx(3, false), &apigen.DeploymentUpdateRequest{
-		DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq,
+		DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}},
 	}); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("host permissions without update: %v", err)
@@ -156,7 +156,7 @@ func TestDeploymentHostAccessChecksEveryUpdateKind(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq}
+				req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq()}
 				switch kind {
 				case "version":
 					req.Update = apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}}
@@ -175,7 +175,7 @@ func TestDeploymentHostAccessChecksEveryUpdateKind(t *testing.T) {
 					_, err := h.deploymentsUpdate(ctx, req)
 					requireHostAccessDenied(t, err, feature.name)
 				}
-				if got := h.deploymentByID(created.Deployment.ID); got.Meta.Version != created.Meta.Version {
+				if got := h.deploymentByID(created.Deployment.ID); got.Version() != created.Version() {
 					t.Fatal("denied updates changed the deployment")
 				}
 				if _, err := h.deploymentsUpdate(enforceCtx(1, false), req); err != nil {
@@ -195,7 +195,7 @@ func TestDeploymentHostAccessChecksProposedSpecAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq,
+	req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: hostAccessSpec(true, true)}}}
 	_, err = h.deploymentsUpdate(enforceCtx(2, false), req)
 	requireHostAccessDenied(t, err, "use_host_mounts")
@@ -212,7 +212,7 @@ func TestDeploymentHostAccessChecksProposedSpecAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("explicit deployment grants: %v", err)
 	}
-	req = &apigen.DeploymentUpdateRequest{DeploymentID: updated.Deployment.ID, ExpectedSeq: updated.Meta.UpdatedSeq,
+	req = &apigen.DeploymentUpdateRequest{DeploymentID: updated.Deployment.ID, ExpectedBlockSeq: updated.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}}}
 	_, err = h.deploymentsUpdate(enforceCtx(2, true), req)
 	requireHostAccessDenied(t, err, "use_host_mounts")
@@ -233,7 +233,7 @@ func TestDeploymentHostAccessRequiredInDestinationSpace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &apigen.DeploymentMoveRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq, SpaceID: staging.ID}
+	req := &apigen.DeploymentMoveRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq(), SpaceID: staging.ID}
 	denied := func(permission string) {
 		t.Helper()
 		_, err := h.deploymentsMove(enforceCtx(2, false), req)
@@ -273,7 +273,7 @@ func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq,
+	req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}}}
 	if _, err := h.deploymentsUpdate(enforceCtx(2, false), req); !errors.Is(err, deployments.NotFoundErr) {
 		t.Fatalf("hidden deployment: %v", err)
@@ -286,7 +286,7 @@ func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 			EntityTypes: exactEntityTypes(eDeployment),
 			EntityRefs:  allEntityRefs(),
 		},
-	}), 1)
+	}), apigen.UserAuthor(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func TestDeploymentHostAccessDefaultsAndManagedVolumes(t *testing.T) {
 		t.Fatalf("managed volumes without host permissions: %v", err)
 	}
 	if _, err := h.deploymentsUpdate(enforceCtx(2, true), &apigen.DeploymentUpdateRequest{
-		DeploymentID: consumer.Deployment.ID, ExpectedSeq: consumer.Meta.UpdatedSeq,
+		DeploymentID: consumer.Deployment.ID, ExpectedBlockSeq: consumer.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}},
 	}); err != nil {
 		t.Fatalf("ordinary update without host permissions: %v", err)
@@ -414,7 +414,7 @@ func TestPrivilegedPortsCheckedOnEveryUpdateKind(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq}
+			req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq()}
 			switch kind {
 			case "version":
 				req.Update = apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}}
@@ -435,7 +435,7 @@ func TestPrivilegedPortsCheckedOnEveryUpdateKind(t *testing.T) {
 				_, err := h.deploymentsUpdate(ctx, req)
 				requireHostAccessDenied(t, err, "use_privileged_ports")
 			}
-			if got := h.deploymentByID(created.Deployment.ID); got.Meta.Version != created.Meta.Version {
+			if got := h.deploymentByID(created.Deployment.ID); got.Version() != created.Version() {
 				t.Fatal("denied updates changed the deployment")
 			}
 			if _, err := h.deploymentsUpdate(enforceCtx(1, false), req); err != nil {

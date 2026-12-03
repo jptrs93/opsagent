@@ -141,6 +141,18 @@ const (
 	InstanceTarget_INSTANCE_TARGET_RUN_DRAINING InstanceTarget = 4
 )
 
+// UserStatus says whether an admin has approved the credentials a user
+// holds. A locked user signs in, reads and writes its own account, and
+// nothing else: its grants do not apply.
+type UserStatus int32
+
+const (
+	UserStatus_USER_STATUS_UNSPECIFIED       UserStatus = 0
+	UserStatus_USER_STATUS_ACTIVE            UserStatus = 1
+	UserStatus_USER_STATUS_UNAPPROVED_LOCKED UserStatus = 2
+	UserStatus_USER_STATUS_RECOVERING_LOCKED UserStatus = 3
+)
+
 type AgentSessionStatus int32
 
 const (
@@ -149,14 +161,6 @@ const (
 	AgentSessionStatus_AGENT_SESSION_STATUS_APPROVED    AgentSessionStatus = 2
 	AgentSessionStatus_AGENT_SESSION_STATUS_REJECTED    AgentSessionStatus = 3
 	AgentSessionStatus_AGENT_SESSION_STATUS_REVOKED     AgentSessionStatus = 4
-)
-
-type UserSessionKind int32
-
-const (
-	UserSessionKind_USER_SESSION_KIND_FULL UserSessionKind = 0
-	UserSessionKind_USER_SESSION_KIND_ROOT UserSessionKind = 1
-	UserSessionKind_USER_SESSION_KIND_LINK UserSessionKind = 2
 )
 
 type AuthzVerb int32
@@ -295,6 +299,30 @@ const (
 	AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED           AcmeIssuanceState = 5
 )
 
+// AuthorKind is who can author a write. A node covers the primary. An invite
+// authors the create of the user that follows it, and a recovery the write
+// that sets the new credentials of its user.
+type AuthorKind int32
+
+const (
+	AuthorKind_AUTHOR_KIND_UNSPECIFIED   AuthorKind = 0
+	AuthorKind_AUTHOR_KIND_USER          AuthorKind = 1
+	AuthorKind_AUTHOR_KIND_NODE          AuthorKind = 2
+	AuthorKind_AUTHOR_KIND_ROOT_KEY      AuthorKind = 3
+	AuthorKind_AUTHOR_KIND_USER_INVITE   AuthorKind = 4
+	AuthorKind_AUTHOR_KIND_USER_RECOVERY AuthorKind = 5
+)
+
+type MutationKind int32
+
+const (
+	MutationKind_MUTATION_KIND_UNSPECIFIED MutationKind = 0
+	MutationKind_MUTATION_KIND_CREATE      MutationKind = 1
+	MutationKind_MUTATION_KIND_UPDATE      MutationKind = 2
+	MutationKind_MUTATION_KIND_DELETE      MutationKind = 3
+	MutationKind_MUTATION_KIND_CLONE       MutationKind = 5
+)
+
 type CoreEntityType int32
 
 const (
@@ -326,6 +354,127 @@ const (
 	CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK CoreEntityType = 25
 	CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK       CoreEntityType = 26
 	CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT    CoreEntityType = 27
+	CoreEntityType_CORE_ENTITY_USER_INVITE              CoreEntityType = 28
+	CoreEntityType_CORE_ENTITY_USER_RECOVERY            CoreEntityType = 29
+)
+
+// The state trees of the primary: one for each stream. A leaf of the core
+// tree is an entity in a wrapper with the metadata of the write that
+// produced it. A leaf of the reported tree is the entity alone. The sessions
+// are entities of core, in a branch of the core tree. The shapes are datamodel/state_trees; the path of a leaf is a list
+// of integers made of the tags below and the ids of the elements.
+type StateTree int32
+
+const (
+	StateTree_STATE_TREE_UNSPECIFIED StateTree = 0
+	StateTree_STATE_TREE_CORE        StateTree = 1
+	StateTree_STATE_TREE_REPORTED    StateTree = 2
+)
+
+type CoreTreeTag int32
+
+const (
+	CoreTreeTag_CORE_TREE_TAG_UNSPECIFIED CoreTreeTag = 0
+	CoreTreeTag_CORE_TREE_TAG_CLUSTER     CoreTreeTag = 1
+	CoreTreeTag_CORE_TREE_TAG_SPACES      CoreTreeTag = 2
+	CoreTreeTag_CORE_TREE_TAG_USERS       CoreTreeTag = 3
+	// The sessions of each user: an element for each user that holds one.
+	CoreTreeTag_CORE_TREE_TAG_SESSIONS CoreTreeTag = 4
+)
+
+type CoreClusterTag int32
+
+const (
+	CoreClusterTag_CORE_CLUSTER_TAG_UNSPECIFIED           CoreClusterTag = 0
+	CoreClusterTag_CORE_CLUSTER_TAG_SYSTEM_CONFIG         CoreClusterTag = 1
+	CoreClusterTag_CORE_CLUSTER_TAG_NODES                 CoreClusterTag = 2
+	CoreClusterTag_CORE_CLUSTER_TAG_NETWORK_POLICIES      CoreClusterTag = 3
+	CoreClusterTag_CORE_CLUSTER_TAG_SPACE_DOMAIN_POLICIES CoreClusterTag = 4
+	CoreClusterTag_CORE_CLUSTER_TAG_NODE_ACCESS_POLICIES  CoreClusterTag = 5
+	CoreClusterTag_CORE_CLUSTER_TAG_GRANT_TEMPLATES       CoreClusterTag = 6
+	CoreClusterTag_CORE_CLUSTER_TAG_GRANTS                CoreClusterTag = 7
+	CoreClusterTag_CORE_CLUSTER_TAG_NIX_STORE_RESETS      CoreClusterTag = 8
+	CoreClusterTag_CORE_CLUSTER_TAG_KEYSLOTS              CoreClusterTag = 9
+	// 10 is root_keys in the data model, which is not built.
+	CoreClusterTag_CORE_CLUSTER_TAG_ACME            CoreClusterTag = 11
+	CoreClusterTag_CORE_CLUSTER_TAG_USER_INVITES    CoreClusterTag = 12
+	CoreClusterTag_CORE_CLUSTER_TAG_USER_RECOVERIES CoreClusterTag = 13
+)
+
+type CoreSpaceTag int32
+
+const (
+	CoreSpaceTag_CORE_SPACE_TAG_UNSPECIFIED       CoreSpaceTag = 0
+	CoreSpaceTag_CORE_SPACE_TAG_SPACE             CoreSpaceTag = 1
+	CoreSpaceTag_CORE_SPACE_TAG_DEPLOYMENTS       CoreSpaceTag = 2
+	CoreSpaceTag_CORE_SPACE_TAG_SECRETS           CoreSpaceTag = 3
+	CoreSpaceTag_CORE_SPACE_TAG_PLAIN_VALUES      CoreSpaceTag = 4
+	CoreSpaceTag_CORE_SPACE_TAG_VAULT_DIRECTORIES CoreSpaceTag = 5
+	CoreSpaceTag_CORE_SPACE_TAG_ASSETS            CoreSpaceTag = 6
+	CoreSpaceTag_CORE_SPACE_TAG_ASSET_DIRECTORIES CoreSpaceTag = 7
+)
+
+type CoreDeploymentTag int32
+
+const (
+	CoreDeploymentTag_CORE_DEPLOYMENT_TAG_UNSPECIFIED   CoreDeploymentTag = 0
+	CoreDeploymentTag_CORE_DEPLOYMENT_TAG_ID            CoreDeploymentTag = 1
+	CoreDeploymentTag_CORE_DEPLOYMENT_TAG_LIVE_VERSIONS CoreDeploymentTag = 2
+	CoreDeploymentTag_CORE_DEPLOYMENT_TAG_VERSIONS      CoreDeploymentTag = 3
+	CoreDeploymentTag_CORE_DEPLOYMENT_TAG_INSTANCES     CoreDeploymentTag = 4
+)
+
+// CoreValueTag is the element of a secret, a plain value or an asset.
+type CoreValueTag int32
+
+const (
+	CoreValueTag_CORE_VALUE_TAG_UNSPECIFIED CoreValueTag = 0
+	CoreValueTag_CORE_VALUE_TAG_ID          CoreValueTag = 1
+	CoreValueTag_CORE_VALUE_TAG_VERSIONS    CoreValueTag = 2
+)
+
+type CoreAcmeTag int32
+
+const (
+	CoreAcmeTag_CORE_ACME_TAG_UNSPECIFIED CoreAcmeTag = 0
+	CoreAcmeTag_CORE_ACME_TAG_HOSTNAME    CoreAcmeTag = 1
+	CoreAcmeTag_CORE_ACME_TAG_ATTEMPTS    CoreAcmeTag = 2
+)
+
+type ReportedTreeTag int32
+
+const (
+	ReportedTreeTag_REPORTED_TREE_TAG_UNSPECIFIED               ReportedTreeTag = 0
+	ReportedTreeTag_REPORTED_TREE_TAG_SPACES                    ReportedTreeTag = 1
+	ReportedTreeTag_REPORTED_TREE_TAG_NODE_STATUSES             ReportedTreeTag = 2
+	ReportedTreeTag_REPORTED_TREE_TAG_LOG_CHUNKS                ReportedTreeTag = 3
+	ReportedTreeTag_REPORTED_TREE_TAG_DEPLOYMENT_METRICS_CHUNKS ReportedTreeTag = 4
+	ReportedTreeTag_REPORTED_TREE_TAG_NODE_METRICS_CHUNKS       ReportedTreeTag = 5
+)
+
+type ReportedSpaceTag int32
+
+const (
+	ReportedSpaceTag_REPORTED_SPACE_TAG_UNSPECIFIED ReportedSpaceTag = 0
+	ReportedSpaceTag_REPORTED_SPACE_TAG_SPACE_ID    ReportedSpaceTag = 1
+	ReportedSpaceTag_REPORTED_SPACE_TAG_DEPLOYMENTS ReportedSpaceTag = 2
+)
+
+type ReportedDeploymentTag int32
+
+const (
+	ReportedDeploymentTag_REPORTED_DEPLOYMENT_TAG_UNSPECIFIED       ReportedDeploymentTag = 0
+	ReportedDeploymentTag_REPORTED_DEPLOYMENT_TAG_DEPLOYMENT_ID     ReportedDeploymentTag = 1
+	ReportedDeploymentTag_REPORTED_DEPLOYMENT_TAG_INSTANCE_STATUSES ReportedDeploymentTag = 2
+)
+
+type CoreSessionsTag int32
+
+const (
+	CoreSessionsTag_CORE_SESSIONS_TAG_UNSPECIFIED    CoreSessionsTag = 0
+	CoreSessionsTag_CORE_SESSIONS_TAG_USER_ID        CoreSessionsTag = 1
+	CoreSessionsTag_CORE_SESSIONS_TAG_AGENT_SESSIONS CoreSessionsTag = 2
+	CoreSessionsTag_CORE_SESSIONS_TAG_USER_SESSIONS  CoreSessionsTag = 3
 )
 
 type AccessPolicyType int32
@@ -643,13 +792,13 @@ type DedicatedNodesScheduling struct {
 	Nodes         []uint64 `json:"nodes,omitempty"`
 }
 
-// DeploymentExpectedSeq names a deployment and the seq of its last mutation
+// DeploymentExpectedBlockSeq names a deployment and the seq of its last mutation
 // the caller saw. The server rejects the write when a newer mutation exists;
-// expected_seq = 0 skips the check.
-type DeploymentExpectedSeq struct {
-	unknownFields []byte
-	DeploymentID  uint64 `json:"deployment_id"`
-	ExpectedSeq   int64  `json:"expected_seq"`
+// expected_block_seq = 0 skips the check.
+type DeploymentExpectedBlockSeq struct {
+	unknownFields    []byte
+	DeploymentID     uint64 `json:"deployment_id"`
+	ExpectedBlockSeq int64  `json:"expected_block_seq"`
 }
 
 // Instance is one placement of a deployment ordinal on a node,
@@ -702,10 +851,10 @@ type RunnerStatus struct {
 // DeploymentUpdateRequest applies exactly one kind of change to a deployment,
 // guarded by the seq of the last mutation the caller saw.
 type DeploymentUpdateRequest struct {
-	unknownFields []byte
-	DeploymentID  uint64                             `json:"deployment_id"`
-	ExpectedSeq   int64                              `json:"expected_seq"`
-	Update        DeploymentUpdateRequestUpdateOneof `json:"update"`
+	unknownFields    []byte
+	DeploymentID     uint64                             `json:"deployment_id"`
+	ExpectedBlockSeq int64                              `json:"expected_block_seq"`
+	Update           DeploymentUpdateRequestUpdateOneof `json:"update"`
 }
 
 // VersionOnlyUpdate deploys target_version: the workload version is set and
@@ -749,38 +898,28 @@ type DeploymentCreateRequest struct {
 // they differ from the referrers the server derives.
 type DeploymentMoveRequest struct {
 	unknownFields              []byte
-	DeploymentID               uint64                     `json:"deployment_id"`
-	ExpectedSeq                int64                      `json:"expected_seq"`
-	SpaceID                    uint64                     `json:"space_id"`
-	ReferencingDeployments     []DeploymentExpectedSeq    `json:"referencing_deployments,omitempty"`
-	ReferencingNetworkPolicies []NetworkPolicyExpectedSeq `json:"referencing_network_policies,omitempty"`
+	DeploymentID               uint64                          `json:"deployment_id"`
+	ExpectedBlockSeq           int64                           `json:"expected_block_seq"`
+	SpaceID                    uint64                          `json:"space_id"`
+	ReferencingDeployments     []DeploymentExpectedBlockSeq    `json:"referencing_deployments,omitempty"`
+	ReferencingNetworkPolicies []NetworkPolicyExpectedBlockSeq `json:"referencing_network_policies,omitempty"`
 }
 
-type DeploymentGetRequest struct {
-	unknownFields []byte
-	ID            uint64 `json:"id"`
-}
-
-// DeploymentRecord is one version of a deployment as a response carries it:
-// the payload with the meta the stream would attach to it. For a deleted
-// deployment the meta is the last version's with deleted set.
+// DeploymentRecord is one version of a deployment with the metadata of the
+// write that made it. It stays inside the primary and in the assignment a
+// node receives; a response carries a DeploymentWrapper. The version that
+// deletes a deployment is deleted and holds the id alone.
 type DeploymentRecord struct {
 	unknownFields []byte
-	Deployment    Deployment `json:"deployment"`
-	Meta          EntityMeta `json:"meta"`
-}
-
-type DeploymentGetResponse struct {
-	unknownFields    []byte
-	Deployment       DeploymentRecord `json:"deployment"`
-	Instances        []Instance       `json:"instances,omitempty"`
-	InstanceStatuses []InstanceStatus `json:"instance_statuses,omitempty"`
+	Deployment    Deployment    `json:"deployment"`
+	Metadata      WriteMetadata `json:"metadata"`
+	Deleted       bool          `json:"deleted"`
 }
 
 type DeploymentDeleteRequest struct {
-	unknownFields []byte
-	DeploymentID  uint64 `json:"deployment_id"`
-	ExpectedSeq   int64  `json:"expected_seq"`
+	unknownFields    []byte
+	DeploymentID     uint64 `json:"deployment_id"`
+	ExpectedBlockSeq int64  `json:"expected_block_seq"`
 }
 
 type DeploymentHistoryRequest struct {
@@ -808,13 +947,21 @@ type RecentlyDeletedDeploymentsRequest struct {
 	Offset        int32         `json:"offset"`
 }
 
+// DeletedDeployment is a deleted deployment: its last version, and the write
+// that deleted it, whose version is the one after.
+type DeletedDeployment struct {
+	unknownFields []byte
+	Last          DeploymentWrapper `json:"last"`
+	Deleted       WriteMetadata     `json:"deleted"`
+}
+
 // RecentlyDeletedDeployments is one page of the deleted deployments the
-// caller may view: the final version of each, most recently deleted first.
-// The spec is intact so a client can seed a new deployment from one.
+// caller may view, most recently deleted first. The spec of the last version
+// is intact so a client can seed a new deployment from one.
 type RecentlyDeletedDeployments struct {
 	unknownFields []byte
-	Items         []DeploymentRecord `json:"items,omitempty"`
-	Total         int32              `json:"total"`
+	Total         int32               `json:"total"`
+	Items         []DeletedDeployment `json:"items,omitempty"`
 }
 
 // Version is the display shape for a deployable source item: a git commit, a
@@ -1410,10 +1557,10 @@ type SecretCreateRequest struct {
 // SecretSetRequest appends the next version of an existing secret.
 type SecretSetRequest struct {
 	unknownFields                []byte
-	SecretID                     uint64                  `json:"secret_id"`
-	Value                        []byte                  `json:"value"`
-	UpdateReferencingDeployments bool                    `json:"update_referencing_deployments"`
-	ReferencingDeployments       []DeploymentExpectedSeq `json:"referencing_deployments,omitempty"`
+	SecretID                     uint64                       `json:"secret_id"`
+	Value                        []byte                       `json:"value"`
+	UpdateReferencingDeployments bool                         `json:"update_referencing_deployments"`
+	ReferencingDeployments       []DeploymentExpectedBlockSeq `json:"referencing_deployments,omitempty"`
 }
 
 // SecretPasswordSpec asks for a random character string. Symbols default to
@@ -1448,10 +1595,10 @@ type SecretRenameRequest struct {
 // alone and names every deployment whose pins the move rewrites.
 type SecretMoveRequest struct {
 	unknownFields          []byte
-	SecretID               uint64                  `json:"secret_id"`
-	VaultDirectoryID       Maybe[uint64]           `json:"vault_directory_id,omitzero"`
-	SpaceID                Maybe[uint64]           `json:"space_id,omitzero"`
-	ReferencingDeployments []DeploymentExpectedSeq `json:"referencing_deployments,omitempty"`
+	SecretID               uint64                       `json:"secret_id"`
+	VaultDirectoryID       Maybe[uint64]                `json:"vault_directory_id,omitzero"`
+	SpaceID                Maybe[uint64]                `json:"space_id,omitzero"`
+	ReferencingDeployments []DeploymentExpectedBlockSeq `json:"referencing_deployments,omitempty"`
 }
 
 type SecretDeleteRequest struct {
@@ -1471,19 +1618,21 @@ type SecretRevealResponse struct {
 }
 
 type SecretsStatusResponse struct {
-	unknownFields      []byte
-	Unlocked           bool `json:"unlocked"`
-	RecoveryConfigured bool `json:"recovery_configured"`
+	unknownFields     []byte
+	Unlocked          bool `json:"unlocked"`
+	RootKeyConfigured bool `json:"root_key_configured"`
+	// The root key is the one the installer printed: no user has rotated it.
+	RootKeyRotationDue bool `json:"root_key_rotation_due"`
 }
 
-type SecretRecoveryCodeResponse struct {
+type RootKeyResponse struct {
 	unknownFields []byte
-	Code          string `json:"code,omitempty"`
+	RootKey       string `json:"root_key,omitempty"`
 }
 
 type SecretUnlockRequest struct {
 	unknownFields []byte
-	Code          string `json:"code,omitempty"`
+	RootKey       string `json:"root_key,omitempty"`
 }
 
 type PlainValue struct {
@@ -1519,10 +1668,10 @@ type PlainValueCreateRequest struct {
 // PlainValueSetRequest appends the next version of an existing plain value.
 type PlainValueSetRequest struct {
 	unknownFields                []byte
-	PlainValueID                 uint64                  `json:"plain_value_id"`
-	Value                        string                  `json:"value,omitempty"`
-	UpdateReferencingDeployments bool                    `json:"update_referencing_deployments"`
-	ReferencingDeployments       []DeploymentExpectedSeq `json:"referencing_deployments,omitempty"`
+	PlainValueID                 uint64                       `json:"plain_value_id"`
+	Value                        string                       `json:"value,omitempty"`
+	UpdateReferencingDeployments bool                         `json:"update_referencing_deployments"`
+	ReferencingDeployments       []DeploymentExpectedBlockSeq `json:"referencing_deployments,omitempty"`
 }
 
 type PlainValueRenameRequest struct {
@@ -1543,10 +1692,10 @@ type PlainValueDeleteRequest struct {
 // alone and names every deployment whose pins the move rewrites.
 type PlainValueMoveRequest struct {
 	unknownFields          []byte
-	PlainValueID           uint64                  `json:"plain_value_id"`
-	VaultDirectoryID       Maybe[uint64]           `json:"vault_directory_id,omitzero"`
-	SpaceID                Maybe[uint64]           `json:"space_id,omitzero"`
-	ReferencingDeployments []DeploymentExpectedSeq `json:"referencing_deployments,omitempty"`
+	PlainValueID           uint64                       `json:"plain_value_id"`
+	VaultDirectoryID       Maybe[uint64]                `json:"vault_directory_id,omitzero"`
+	SpaceID                Maybe[uint64]                `json:"space_id,omitzero"`
+	ReferencingDeployments []DeploymentExpectedBlockSeq `json:"referencing_deployments,omitempty"`
 }
 
 type Asset struct {
@@ -1591,15 +1740,10 @@ type AssetDeleteRequest struct {
 // alone and names every deployment whose pins the move rewrites.
 type AssetMoveRequest struct {
 	unknownFields          []byte
-	AssetID                uint64                  `json:"asset_id"`
-	AssetDirectoryID       Maybe[uint64]           `json:"asset_directory_id,omitzero"`
-	SpaceID                Maybe[uint64]           `json:"space_id,omitzero"`
-	ReferencingDeployments []DeploymentExpectedSeq `json:"referencing_deployments,omitempty"`
-}
-
-type VaultDirectoryList struct {
-	unknownFields []byte
-	Items         []VaultDirectory `json:"items,omitempty"`
+	AssetID                uint64                       `json:"asset_id"`
+	AssetDirectoryID       Maybe[uint64]                `json:"asset_directory_id,omitzero"`
+	SpaceID                Maybe[uint64]                `json:"space_id,omitzero"`
+	ReferencingDeployments []DeploymentExpectedBlockSeq `json:"referencing_deployments,omitempty"`
 }
 
 type VaultDirectoryCreateRequest struct {
@@ -1625,11 +1769,6 @@ type VaultDirectoryRenameRequest struct {
 type VaultDirectoryDeleteRequest struct {
 	unknownFields []byte
 	DirectoryID   uint64 `json:"directory_id"`
-}
-
-type AssetDirectoryList struct {
-	unknownFields []byte
-	Items         []AssetDirectory `json:"items,omitempty"`
 }
 
 type AssetDirectoryCreateRequest struct {
@@ -1707,11 +1846,11 @@ type MoveRefusal struct {
 // carried to the clone.
 type MovePreview struct {
 	unknownFields              []byte
-	ReferencingDeployments     []DeploymentExpectedSeq    `json:"referencing_deployments,omitempty"`
-	ReferencingNetworkPolicies []NetworkPolicyExpectedSeq `json:"referencing_network_policies,omitempty"`
-	Refusals                   []MoveRefusal              `json:"refusals,omitempty"`
-	GrantIds                   []uint64                   `json:"grant_ids,omitempty"`
-	HiddenGrants               uint32                     `json:"hidden_grants"`
+	ReferencingDeployments     []DeploymentExpectedBlockSeq    `json:"referencing_deployments,omitempty"`
+	ReferencingNetworkPolicies []NetworkPolicyExpectedBlockSeq `json:"referencing_network_policies,omitempty"`
+	Refusals                   []MoveRefusal                   `json:"refusals,omitempty"`
+	GrantIds                   []uint64                        `json:"grant_ids,omitempty"`
+	HiddenGrants               uint32                          `json:"hidden_grants"`
 }
 
 type User struct {
@@ -1721,7 +1860,34 @@ type User struct {
 	Authentication UserAuthentication `json:"authentication"`
 	Email          Maybe[string]      `json:"email,omitzero"`
 	PasswordHash   Maybe[string]      `json:"password_hash,omitzero"`
-	ActivatedAt    Maybe[time.Time]   `json:"activated_at,omitzero"`
+	Status         UserStatus         `json:"status"`
+	Invite         Maybe[uint64]      `json:"invite,omitzero"`
+}
+
+// UserInvite is a link that anyone who holds it follows to create a user.
+// The user it creates is locked until an admin approves it.
+type UserInvite struct {
+	unknownFields []byte
+	ID            uint64             `json:"id"`
+	Label         string             `json:"label,omitempty"`
+	TokenHash     Maybe[[]byte]      `json:"token_hash,omitzero"`
+	MaxUses       Maybe[uint32]      `json:"max_uses,omitzero"`
+	Uses          uint32             `json:"uses"`
+	ExpiresAt     time.Time          `json:"expires_at"`
+	RevokedAt     Maybe[time.Time]   `json:"revoked_at,omitzero"`
+	Grants        []AuthzGrantSource `json:"grants,omitempty"`
+}
+
+// UserRecovery is a link the named user follows once to set new credentials.
+// The user is locked from then until an admin approves it.
+type UserRecovery struct {
+	unknownFields []byte
+	ID            uint64           `json:"id"`
+	UserID        uint64           `json:"user_id"`
+	TokenHash     Maybe[[]byte]    `json:"token_hash,omitzero"`
+	ExpiresAt     time.Time        `json:"expires_at"`
+	RevokedAt     Maybe[time.Time] `json:"revoked_at,omitzero"`
+	RedeemedAt    Maybe[time.Time] `json:"redeemed_at,omitzero"`
 }
 
 type UserAuthentication struct {
@@ -1739,19 +1905,41 @@ type WebAuthnCredential struct {
 	LastUsedAt    Maybe[time.Time] `json:"last_used_at,omitzero"`
 }
 
-type MasterPasswordRequest struct {
+// RootAdminListRequest lists the cluster admins, for the page of the root
+// key to choose one to recover.
+type RootAdminListRequest struct {
 	unknownFields []byte
-	Password      string `json:"password,omitempty"`
+	RootKey       string `json:"root_key,omitempty"`
 }
 
-type MasterPasswordVerifyRequest struct {
+type RootAdminList struct {
 	unknownFields []byte
-	Password      string `json:"password,omitempty"`
+	Items         []RootAdmin `json:"items,omitempty"`
 }
 
-type MasterPasswordSaveRequest struct {
+type RootAdmin struct {
 	unknownFields []byte
-	Password      string `json:"password,omitempty"`
+	UserID        uint64     `json:"user_id"`
+	Name          string     `json:"name,omitempty"`
+	Status        UserStatus `json:"status"`
+}
+
+// RootAdminCreateRequest creates an active user with the cluster admin
+// grant. The response is a session of the new user.
+type RootAdminCreateRequest struct {
+	unknownFields []byte
+	RootKey       string        `json:"root_key,omitempty"`
+	Name          string        `json:"name,omitempty"`
+	Password      Maybe[string] `json:"password,omitzero"`
+}
+
+// RootAdminRecoverRequest replaces the credentials of a cluster admin and
+// leaves the user active. The response is a session of that user.
+type RootAdminRecoverRequest struct {
+	unknownFields []byte
+	RootKey       string        `json:"root_key,omitempty"`
+	UserID        uint64        `json:"user_id"`
+	Password      Maybe[string] `json:"password,omitzero"`
 }
 
 // PasswordLoginRequest signs in with the user's own password.
@@ -1770,36 +1958,46 @@ type AuthMethodsResponse struct {
 	LocalCaAvailable    bool `json:"local_ca_available"`
 }
 
-// LinkRedeemRequest carries an enrolment or recovery link token exactly once.
-type LinkRedeemRequest struct {
+// LinkInfoRequest asks whether the token of an invite or of a recovery can
+// still be followed.
+type LinkInfoRequest struct {
 	unknownFields []byte
 	Token         string `json:"token,omitempty"`
 }
 
-// LinkRedeemResponse is the FULL session the link opened, with what the
-// landing page still has to ask the user for.
-type LinkRedeemResponse struct {
+// LinkInfo is what the landing page shows before the user types anything.
+type LinkInfo struct {
 	unknownFields []byte
-	Session       LoginResponse `json:"session"`
-	NameSet       bool          `json:"name_set"`
-	PasswordSet   bool          `json:"password_set"`
+	UserName      Maybe[string] `json:"user_name,omitzero"`
 }
 
-// OpenSessionRequest is a root session opening a FULL session for a user
-// without that user's credential.
-type OpenSessionRequest struct {
+// InviteAcceptRequest creates a user from an invite. The user is locked
+// until an admin approves it. The response is a session of the new user.
+type InviteAcceptRequest struct {
 	unknownFields []byte
-	UserID        uint64 `json:"user_id"`
+	Token         string        `json:"token,omitempty"`
+	Name          string        `json:"name,omitempty"`
+	Password      Maybe[string] `json:"password,omitzero"`
+}
+
+// RecoveryRedeemRequest sets the new credentials of the user a recovery
+// names, once. Every credential and session the user held is dropped, and
+// the user is locked until an admin approves it. The response is a session
+// of the user.
+type RecoveryRedeemRequest struct {
+	unknownFields []byte
+	Token         string        `json:"token,omitempty"`
+	Password      Maybe[string] `json:"password,omitzero"`
 }
 
 type LoginResponse struct {
 	unknownFields []byte
-	Token         string          `json:"token,omitempty"`
-	UserID        uint64          `json:"user_id"`
-	Name          string          `json:"name,omitempty"`
-	Expiry        time.Time       `json:"expiry"`
-	SessionID     string          `json:"session_id,omitempty"`
-	Kind          UserSessionKind `json:"kind"`
+	Token         string     `json:"token,omitempty"`
+	UserID        uint64     `json:"user_id"`
+	Name          string     `json:"name,omitempty"`
+	Expiry        time.Time  `json:"expiry"`
+	SessionID     string     `json:"session_id,omitempty"`
+	Status        UserStatus `json:"status"`
 }
 
 // AccountView is the caller's own account, the only place credential
@@ -1810,8 +2008,11 @@ type AccountView struct {
 	Name          Maybe[string]    `json:"name,omitzero"`
 	Email         Maybe[string]    `json:"email,omitzero"`
 	HasPassword   bool             `json:"has_password"`
-	ActivatedAt   Maybe[time.Time] `json:"activated_at,omitzero"`
 	Passkeys      []AccountPasskey `json:"passkeys,omitempty"`
+	Status        UserStatus       `json:"status"`
+	// The user is a cluster admin: it may invite, approve, reject and recover
+	// users.
+	ClusterAdmin bool `json:"cluster_admin"`
 }
 
 type AccountPasskey struct {
@@ -1877,21 +2078,12 @@ type UserSession struct {
 	unknownFields     []byte
 	ID                uint64           `json:"id"`
 	SessionID         string           `json:"session_id,omitempty"`
-	UserID            Maybe[uint64]    `json:"user_id,omitzero"`
-	Kind              UserSessionKind  `json:"kind"`
+	UserID            uint64           `json:"user_id"`
 	ExpiresAt         time.Time        `json:"expires_at"`
 	RevokedAt         Maybe[time.Time] `json:"revoked_at,omitzero"`
 	RequestingAddress string           `json:"requesting_address,omitempty"`
 	UserAgent         string           `json:"user_agent,omitempty"`
 	TokenHash         Maybe[[]byte]    `json:"token_hash,omitzero"`
-	RedeemedAt        Maybe[time.Time] `json:"redeemed_at,omitzero"`
-	OpenedBy          Maybe[uint64]    `json:"opened_by,omitzero"`
-	IssuedBy          Maybe[uint64]    `json:"issued_by,omitzero"`
-}
-
-type AgentSessionList struct {
-	unknownFields []byte
-	Items         []AgentSession `json:"items,omitempty"`
 }
 
 // AgentSessionCreated carries the one and only delivery of a new session's
@@ -1905,11 +2097,6 @@ type AgentSessionCreated struct {
 type AgentSessionRevokeRequest struct {
 	unknownFields []byte
 	SessionID     string `json:"session_id,omitempty"`
-}
-
-type UserSessionList struct {
-	unknownFields []byte
-	Items         []UserSession `json:"items,omitempty"`
 }
 
 type UserSessionRevokeRequest struct {
@@ -1951,7 +2138,8 @@ type AgentSessionApproveRequest struct {
 	SessionID     string `json:"session_id,omitempty"`
 }
 
-// AuthzEntityRef names one instance of an entity kind.
+// AuthzEntityRef names one deployment. A rule names single deployments and
+// no other entity.
 type AuthzEntityRef struct {
 	unknownFields []byte
 	Target        AuthzEntityRefTarget `json:"target"`
@@ -1959,7 +2147,12 @@ type AuthzEntityRef struct {
 
 type AuthzEntityRefTarget struct {
 	unknownFields []byte
-	Value         AuthzEntityRefTargetValueOneof `json:"value"`
+	// The oneof is not required: a rule logged by an earlier release may name
+	// one of the removed targets. It decodes with no target and is written
+	// back as it was read. The access service refuses a write of a ref with no
+	// target, and the format 5 open refuses a database with a live rule that
+	// holds one.
+	Value Maybe[AuthzEntityRefTargetValueOneof] `json:"value,omitzero"`
 }
 
 // A selector position is a record of two optional lists: exact_ lists what
@@ -2167,11 +2360,6 @@ type AuthzGrant struct {
 	Grant         AuthzGrantSource  `json:"grant"`
 }
 
-type AuthzGrantTemplateList struct {
-	unknownFields []byte
-	Items         []AuthzGrantTemplate `json:"items,omitempty"`
-}
-
 type AuthzGrantTemplateCreateRequest struct {
 	unknownFields []byte
 	Name          string                 `json:"name,omitempty"`
@@ -2190,11 +2378,6 @@ type AuthzGrantTemplateDeleteRequest struct {
 	ID            uint64 `json:"id"`
 }
 
-type AuthzGrantList struct {
-	unknownFields []byte
-	Items         []AuthzGrant `json:"items,omitempty"`
-}
-
 type AuthzGrantCreateRequest struct {
 	unknownFields []byte
 	Name          Maybe[string]     `json:"name,omitzero"`
@@ -2204,13 +2387,13 @@ type AuthzGrantCreateRequest struct {
 }
 
 type AuthzGrantUpdateRequest struct {
-	unknownFields []byte
-	ID            uint64            `json:"id"`
-	ExpectedSeq   int64             `json:"expected_seq"`
-	Name          Maybe[string]     `json:"name,omitzero"`
-	Disabled      bool              `json:"disabled"`
-	Users         AuthzUserSelector `json:"users"`
-	Grant         AuthzGrantSource  `json:"grant"`
+	unknownFields    []byte
+	ID               uint64            `json:"id"`
+	ExpectedBlockSeq int64             `json:"expected_block_seq"`
+	Name             Maybe[string]     `json:"name,omitzero"`
+	Disabled         bool              `json:"disabled"`
+	Users            AuthzUserSelector `json:"users"`
+	Grant            AuthzGrantSource  `json:"grant"`
 }
 
 type AuthzGrantDeleteRequest struct {
@@ -2218,27 +2401,55 @@ type AuthzGrantDeleteRequest struct {
 	ID            uint64 `json:"id"`
 }
 
-// UserCreateRequest creates a pending user with its grants in one commit.
-// name and password are optional: an invitee picks either from the link.
-type UserCreateRequest struct {
+// UserInviteCreateRequest makes an invite link. grants is what the approver
+// of a user of the invite is offered.
+type UserInviteCreateRequest struct {
 	unknownFields []byte
-	Name          Maybe[string]      `json:"name,omitzero"`
-	Password      Maybe[string]      `json:"password,omitzero"`
+	Label         string             `json:"label,omitempty"`
+	MaxUses       Maybe[uint32]      `json:"max_uses,omitzero"`
+	ExpiresInDays Maybe[uint32]      `json:"expires_in_days,omitzero"`
 	Grants        []AuthzGrantSource `json:"grants,omitempty"`
 }
 
-// UserLinkRequest issues a single-use enrolment or recovery link for a user.
-type UserLinkRequest struct {
+// UserLinkCreated is the only delivery of the token of an invite or of a
+// recovery.
+type UserLinkCreated struct {
+	unknownFields []byte
+	Token         string    `json:"token,omitempty"`
+	ID            uint64    `json:"id"`
+	ExpiresAt     time.Time `json:"expires_at"`
+}
+
+type UserInviteRevokeRequest struct {
+	unknownFields []byte
+	InviteID      uint64 `json:"invite_id"`
+}
+
+// UserRecoveryCreateRequest makes a recovery link for one user.
+type UserRecoveryCreateRequest struct {
 	unknownFields []byte
 	UserID        uint64 `json:"user_id"`
 }
 
-// UserLinkResponse is the only delivery of the link token.
-type UserLinkResponse struct {
+type UserRecoveryRevokeRequest struct {
 	unknownFields []byte
-	Token         string    `json:"token,omitempty"`
-	SessionID     string    `json:"session_id,omitempty"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	RecoveryID    uint64 `json:"recovery_id"`
+}
+
+// UserApproveRequest makes a locked user active. grants is given to a user
+// who followed an invite, in the same write, and is empty for a user in
+// recovery, whose grants stayed.
+type UserApproveRequest struct {
+	unknownFields []byte
+	UserID        uint64             `json:"user_id"`
+	Grants        []AuthzGrantSource `json:"grants,omitempty"`
+}
+
+// UserRejectRequest deletes a user who followed an invite and was not
+// approved.
+type UserRejectRequest struct {
+	unknownFields []byte
+	UserID        uint64 `json:"user_id"`
 }
 
 type Node struct {
@@ -2307,10 +2518,10 @@ type NodeDrainRequest struct {
 }
 
 type NodeEvictRequest struct {
-	unknownFields []byte
-	Identifier    string `json:"identifier,omitempty"`
-	Force         bool   `json:"force"`
-	ExpectedSeq   int64  `json:"expected_seq"`
+	unknownFields    []byte
+	Identifier       string `json:"identifier,omitempty"`
+	Force            bool   `json:"force"`
+	ExpectedBlockSeq int64  `json:"expected_block_seq"`
 }
 
 type NodeExposureRequest struct {
@@ -2462,15 +2673,15 @@ type ProjectionWatermark struct {
 	UpdatedAt     Maybe[time.Time] `json:"updated_at,omitzero"`
 }
 
-// ProjectionFrame carries one node's pruned projection tree at seq. root is
+// ProjectionFrame carries one node's pruned projection tree at a block. root is
 // the projection root. tree holds every level between the root and the paths
 // the node takes, with the hashes that stand in for the rest. In a snapshot it
 // also holds everything under those paths. In an update those paths are
-// marked as kept and changes lists what the commit changed under them. A
+// marked as kept and changes lists what the block changed under them. A
 // snapshot carries the newest status time the primary holds for each instance.
 type ProjectionFrame struct {
 	unknownFields    []byte
-	Seq              int64                 `json:"seq"`
+	BlockSeq         int64                 `json:"block_seq"`
 	Root             []byte                `json:"root"`
 	Snapshot         bool                  `json:"snapshot"`
 	Tree             Maybe[ProjectionNode] `json:"tree,omitzero"`
@@ -2479,11 +2690,12 @@ type ProjectionFrame struct {
 }
 
 // NetMapStatus reports durable acceptance separately from kernel application.
-// Both fields carry the node_changed_seq stamp of a map.
+// Both fields carry the stamp of a map: the block that last changed what the
+// node takes.
 type NetMapStatus struct {
 	unknownFields       []byte
-	PersistedSeq        int64  `json:"persisted_seq"`
-	AppliedSeq          int64  `json:"applied_seq"`
+	PersistedBlockSeq   int64  `json:"persisted_block_seq"`
+	AppliedBlockSeq     int64  `json:"applied_block_seq"`
 	ReconciliationError string `json:"reconciliation_error,omitempty"`
 }
 
@@ -2604,13 +2816,13 @@ type DeploymentPeer struct {
 	DeploymentID  uint64 `json:"deployment_id"`
 }
 
-// NetworkPolicyExpectedSeq names a network policy and the seq of its last
+// NetworkPolicyExpectedBlockSeq names a network policy and the seq of its last
 // mutation the caller saw. The server rejects the write when a newer mutation
-// exists; expected_seq = 0 skips the check.
-type NetworkPolicyExpectedSeq struct {
-	unknownFields   []byte
-	NetworkPolicyID uint64 `json:"network_policy_id"`
-	ExpectedSeq     int64  `json:"expected_seq"`
+// exists; expected_block_seq = 0 skips the check.
+type NetworkPolicyExpectedBlockSeq struct {
+	unknownFields    []byte
+	NetworkPolicyID  uint64 `json:"network_policy_id"`
+	ExpectedBlockSeq int64  `json:"expected_block_seq"`
 }
 
 type NetPortMatch struct {
@@ -2634,13 +2846,13 @@ type NetworkPolicyCreateRequest struct {
 }
 
 type NetworkPolicyUpdateRequest struct {
-	unknownFields []byte
-	ID            uint64              `json:"id"`
-	ExpectedSeq   int64               `json:"expected_seq"`
-	Action        NetworkPolicyAction `json:"action"`
-	Source        NetworkPolicyPeer   `json:"source"`
-	Destination   NetworkPolicyPeer   `json:"destination"`
-	Ports         []NetPortMatch      `json:"ports,omitempty"`
+	unknownFields    []byte
+	ID               uint64              `json:"id"`
+	ExpectedBlockSeq int64               `json:"expected_block_seq"`
+	Action           NetworkPolicyAction `json:"action"`
+	Source           NetworkPolicyPeer   `json:"source"`
+	Destination      NetworkPolicyPeer   `json:"destination"`
+	Ports            []NetPortMatch      `json:"ports,omitempty"`
 }
 
 type NetworkPolicyDeleteRequest struct {
@@ -2706,12 +2918,12 @@ type SpaceDomainPolicyCreateRequest struct {
 }
 
 type SpaceDomainPolicyUpdateRequest struct {
-	unknownFields []byte
-	ID            uint64          `json:"id"`
-	ExpectedSeq   int64           `json:"expected_seq"`
-	Name          string          `json:"name,omitempty"`
-	Disabled      bool            `json:"disabled"`
-	Rule          SpaceDomainRule `json:"rule"`
+	unknownFields    []byte
+	ID               uint64          `json:"id"`
+	ExpectedBlockSeq int64           `json:"expected_block_seq"`
+	Name             string          `json:"name,omitempty"`
+	Disabled         bool            `json:"disabled"`
+	Rule             SpaceDomainRule `json:"rule"`
 }
 
 type SpaceDomainPolicyDeleteRequest struct {
@@ -2796,13 +3008,13 @@ type NodeAccessPolicyCreateRequest struct {
 }
 
 type NodeAccessPolicyUpdateRequest struct {
-	unknownFields []byte
-	ID            uint64         `json:"id"`
-	ExpectedSeq   int64          `json:"expected_seq"`
-	Name          string         `json:"name,omitempty"`
-	Disabled      bool           `json:"disabled"`
-	Nodes         NodeSelector   `json:"nodes"`
-	Rule          NodeAccessRule `json:"rule"`
+	unknownFields    []byte
+	ID               uint64         `json:"id"`
+	ExpectedBlockSeq int64          `json:"expected_block_seq"`
+	Name             string         `json:"name,omitempty"`
+	Disabled         bool           `json:"disabled"`
+	Nodes            NodeSelector   `json:"nodes"`
+	Rule             NodeAccessRule `json:"rule"`
 }
 
 type NodeAccessPolicyDeleteRequest struct {
@@ -3135,7 +3347,7 @@ type NodeDeployments struct {
 // deployments, its network map and the ACME attempts of its hostnames.
 type NodeProjection struct {
 	unknownFields []byte
-	Seq           int64                  `json:"seq"`
+	BlockSeq      int64                  `json:"block_seq"`
 	Tree          Maybe[ProjectionFrame] `json:"tree,omitzero"`
 }
 
@@ -3246,10 +3458,10 @@ type EnrollmentRequestList struct {
 }
 
 type EnrollmentAcceptRequest struct {
-	unknownFields []byte
-	ID            uint64 `json:"id"`
-	NodeName      string `json:"node_name,omitempty"`
-	ExpectedSeq   int64  `json:"expected_seq"`
+	unknownFields    []byte
+	ID               uint64 `json:"id"`
+	NodeName         string `json:"node_name,omitempty"`
+	ExpectedBlockSeq int64  `json:"expected_block_seq"`
 }
 
 type EnrollmentAccepted struct {
@@ -3284,11 +3496,10 @@ type BoolSettingValue struct {
 
 // SystemConfig is the cluster singleton with id 1.
 type SystemConfig struct {
-	unknownFields      []byte
-	ID                 uint32          `json:"id"`
-	Settings           ClusterSettings `json:"settings"`
-	MasterPasswordHash Maybe[string]   `json:"master_password_hash,omitzero"`
-	NetworkUlaPrefix   []byte          `json:"network_ula_prefix"`
+	unknownFields    []byte
+	ID               uint32          `json:"id"`
+	Settings         ClusterSettings `json:"settings"`
+	NetworkUlaPrefix []byte          `json:"network_ula_prefix"`
 }
 
 type ClusterSettings struct {
@@ -3400,86 +3611,92 @@ type BackupStatus struct {
 	WalSizeBytes         uint64           `json:"wal_size_bytes"`
 }
 
-// CoreWriteUpdate is one commit: every row it wrote, as mutations over
-// entities, under one seq, one clock reading, and one actor.
-type CoreWriteUpdate struct {
+// EventSession names the session an event of a user was made in.
+type EventSession struct {
 	unknownFields []byte
-	Seq           int64          `json:"seq"`
-	Time          int64          `json:"time"`
-	Actor         int64          `json:"actor"`
-	Mutations     []CoreMutation `json:"mutations,omitempty"`
+	Value         EventSessionValueOneof `json:"value"`
 }
 
-type CoreMutation struct {
+// EventHeader is what one author states about the mutations it wrote to one
+// stream in one block. Its encoding is the bytes the hash of the event is
+// over.
+type EventHeader struct {
 	unknownFields []byte
-	Value         CoreMutationValueOneof `json:"value"`
+	Time          int64               `json:"time"`
+	AuthorKind    AuthorKind          `json:"author_kind"`
+	Author        uint64              `json:"author"`
+	Session       Maybe[EventSession] `json:"session,omitzero"`
+	AuthorTime    int64               `json:"author_time"`
 }
 
-type CreateMutation struct {
+// WriteEvent is the mutations of one author to one stream. An operation that
+// writes both streams leaves an event in each.
+type WriteEvent struct {
 	unknownFields []byte
-	EntityType    CoreEntityType    `json:"entity_type"`
-	EntityID      uint64            `json:"entity_id"`
-	Entity        CoreEntity        `json:"entity"`
-	Meta          Maybe[EntityMeta] `json:"meta,omitzero"`
+	Header        EventHeader `json:"header"`
+	Mutations     []Mutation  `json:"mutations,omitempty"`
 }
 
-type UpdateMutation struct {
+// StreamBlock is the events one block writes to one stream, in the order they
+// were written. It does not state its write_seq: the first event takes the
+// number after the head of the stream in the seal of the block before, and
+// each event takes the next.
+type StreamBlock struct {
 	unknownFields []byte
-	EntityType    CoreEntityType    `json:"entity_type"`
-	EntityID      uint64            `json:"entity_id"`
-	Entity        CoreEntity        `json:"entity"`
-	Meta          Maybe[EntityMeta] `json:"meta,omitzero"`
+	Events        []WriteEvent `json:"events,omitempty"`
 }
 
-type DeleteMutation struct {
+// StreamHead is where one stream is after a block: the number of its last
+// event and the hash of its log.
+type StreamHead struct {
+	unknownFields []byte
+	WriteSeq      uint64 `json:"write_seq"`
+	Hash          []byte `json:"hash"`
+}
+
+type BlockSeal struct {
+	unknownFields []byte
+	Core          StreamHead `json:"core"`
+	Reported      StreamHead `json:"reported"`
+}
+
+// Block is what the primary writes at one cut: the events of each stream it
+// writes, and the head of every stream after it. A stream the block does not
+// write is absent and its head repeats the block before. Within a block the
+// streams have no order between them. The first block is 1.
+type Block struct {
+	unknownFields []byte
+	BlockSeq      int64              `json:"block_seq"`
+	Epoch         uint64             `json:"epoch"`
+	Core          Maybe[StreamBlock] `json:"core,omitzero"`
+	Reported      Maybe[StreamBlock] `json:"reported,omitzero"`
+	Seal          BlockSeal          `json:"seal"`
+}
+
+// Mutation is one write to one entity: a header that names the entity and
+// the change, and a body that holds the entity. The one union is in the
+// entity of the body.
+type Mutation struct {
+	unknownFields []byte
+	Header        MutationHeader `json:"header"`
+	Body          MutationBody   `json:"body"`
+}
+
+type MutationHeader struct {
 	unknownFields []byte
 	EntityType    CoreEntityType `json:"entity_type"`
+	Kind          MutationKind   `json:"kind"`
 	EntityID      uint64         `json:"entity_id"`
+	// The version the write makes: 1 in a create or a clone, and the one after
+	// the current version in an update or a delete. A write to the reported
+	// stream states none.
+	Version  uint32 `json:"version"`
+	SourceID uint64 `json:"source_id"`
 }
 
-// CloneMutation is a create that names the entity it is made from. A browser
-// never receives one: the server sends it a create without the source.
-type CloneMutation struct {
+type MutationBody struct {
 	unknownFields []byte
-	EntityType    CoreEntityType    `json:"entity_type"`
-	EntityID      uint64            `json:"entity_id"`
-	Entity        CoreEntity        `json:"entity"`
-	Meta          Maybe[EntityMeta] `json:"meta,omitzero"`
-	SourceID      uint64            `json:"source_id"`
-}
-
-// EntityMeta is what the write log says about an entity besides its payload,
-// derived by the reducer and never stored in the entity: when it was first
-// written, the commit that last wrote it, whether it has since been deleted,
-// and the counters that number its versions.
-type EntityMeta struct {
-	unknownFields []byte
-	CreatedTime   int64  `json:"created_time"`
-	UpdatedTime   int64  `json:"updated_time"`
-	UpdatedSeq    int64  `json:"updated_seq"`
-	UpdatedActor  int64  `json:"updated_actor"`
-	Version       uint32 `json:"version"`
-	ValueVersion  uint32 `json:"value_version"`
-	Deleted       bool   `json:"deleted"`
-}
-
-// MaterialisedEntity is one entry of a snapshot: an entity as the tables
-// hold it with its meta. A deployment or value appears once per retained
-// version, in version order.
-type MaterialisedEntity struct {
-	unknownFields []byte
-	EntityType    CoreEntityType `json:"entity_type"`
-	EntityID      uint64         `json:"entity_id"`
-	Entity        CoreEntity     `json:"entity"`
-	Meta          EntityMeta     `json:"meta"`
-}
-
-// CoreSnapshot is the materialised state at seq: what a client starts from
-// before folding the commits after it.
-type CoreSnapshot struct {
-	unknownFields []byte
-	Seq           int64                `json:"seq"`
-	Entities      []MaterialisedEntity `json:"entities,omitempty"`
+	Payload       Maybe[CoreEntity] `json:"payload,omitzero"`
 }
 
 type CoreEntity struct {
@@ -3488,26 +3705,235 @@ type CoreEntity struct {
 }
 
 // EventStreamRequest opens the stream. Every opening is a snapshot followed
-// by the live commits after it.
+// by a frame for each later block that changes something the viewer sees.
 type EventStreamRequest struct {
 	unknownFields []byte
 }
 
-// EventStreamMsg is one frame of the event stream. A snapshot replaces the
-// client's tree with the materialised state at its seq; events carry commits
-// in seq order; synced marks the snapshot frame. The sidecars are
-// replace-style values that ride the same connection without a seq.
+// EventStreamMsg is one message of the event stream. A frame carries the
+// state trees: the first is a snapshot of the viewer's scope, and each later
+// one is the changes of a block within it. The sidecars are replace-style
+// values that ride the same connection without a block number. block_seq is
+// the block the viewer is now at.
 type EventStreamMsg struct {
 	unknownFields      []byte
-	Events             []CoreWriteUpdate            `json:"events,omitempty"`
-	Snapshot           Maybe[CoreSnapshot]          `json:"snapshot,omitzero"`
-	Synced             bool                         `json:"synced"`
 	Heartbeat          bool                         `json:"heartbeat"`
 	BackupStatus       Maybe[BackupStatus]          `json:"backup_status,omitzero"`
 	IngressDiagnostics Maybe[IngressDiagnosticList] `json:"ingress_diagnostics,omitzero"`
 	SecretsStatus      Maybe[SecretsStatusResponse] `json:"secrets_status,omitzero"`
-	Seq                int64                        `json:"seq"`
+	BlockSeq           int64                        `json:"block_seq"`
 	NodeAccess         Maybe[NodeAccessList]        `json:"node_access,omitzero"`
+	Frame              Maybe[StateFrame]            `json:"frame,omitzero"`
+}
+
+// WriteMetadata is what is stated about the write that produced an entity.
+// It is beside the entity in its leaf and is not a field of it.
+type WriteMetadata struct {
+	unknownFields []byte
+	Acceptance    WriteAcceptance `json:"acceptance"`
+	Authorship    WriteAuthorship `json:"authorship"`
+	// The leader's clock at the first write of the entity. For a version of a
+	// deployment, a secret, a plain value or an asset it is the first write of
+	// the identity, so it is the same on every version.
+	CreatedTime int64 `json:"created_time"`
+}
+
+// WriteAcceptance is stated by the primary.
+type WriteAcceptance struct {
+	unknownFields []byte
+	// The block that wrote the entity. A write names it as expected_block_seq.
+	BlockSeq int64 `json:"block_seq"`
+	// The number of the event of the write in the stream of the entity.
+	WriteSeq uint64 `json:"write_seq"`
+	Time     int64  `json:"time"`
+}
+
+// WriteAuthorship is stated by the author.
+type WriteAuthorship struct {
+	unknownFields []byte
+	Author        uint64 `json:"author"`
+	// Counts the writes of the entity. Version 1 is the create.
+	Version    uint32     `json:"version"`
+	Time       int64      `json:"time"`
+	AuthorKind AuthorKind `json:"author_kind"`
+	// The session the write was made in, for a user alone. An agent is a user
+	// whose session is an agent session.
+	Session Maybe[EventSession] `json:"session,omitzero"`
+}
+
+type SystemConfigWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	SystemConfig  SystemConfig  `json:"system_config"`
+}
+
+type NodeWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Node          Node          `json:"node"`
+}
+
+type NetworkPolicyWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	NetworkPolicy NetworkPolicy `json:"network_policy"`
+}
+
+type SpaceDomainPolicyWrapper struct {
+	unknownFields     []byte
+	Metadata          WriteMetadata     `json:"metadata"`
+	SpaceDomainPolicy SpaceDomainPolicy `json:"space_domain_policy"`
+}
+
+type NodeAccessPolicyWrapper struct {
+	unknownFields    []byte
+	Metadata         WriteMetadata    `json:"metadata"`
+	NodeAccessPolicy NodeAccessPolicy `json:"node_access_policy"`
+}
+
+type AuthzGrantTemplateWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata      `json:"metadata"`
+	GrantTemplate AuthzGrantTemplate `json:"grant_template"`
+}
+
+type AuthzGrantWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Grant         AuthzGrant    `json:"grant"`
+}
+
+type NixStoreResetWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	NixStoreReset NixStoreReset `json:"nix_store_reset"`
+}
+
+type SecretKeyslotWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Keyslot       SecretKeyslot `json:"keyslot"`
+}
+
+type SpaceWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Space         Space         `json:"space"`
+}
+
+// DeploymentWrapper is one version of a deployment. The version that deletes
+// a deployment holds no deployment: it is the last version, and its metadata
+// is the write of the delete.
+type DeploymentWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata     `json:"metadata"`
+	Deployment    Maybe[Deployment] `json:"deployment,omitzero"`
+}
+
+type InstanceWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Instance      Instance      `json:"instance"`
+}
+
+type SecretWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Secret        Secret        `json:"secret"`
+}
+
+type PlainValueWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	PlainValue    PlainValue    `json:"plain_value"`
+}
+
+type VaultDirectoryWrapper struct {
+	unknownFields  []byte
+	Metadata       WriteMetadata  `json:"metadata"`
+	VaultDirectory VaultDirectory `json:"vault_directory"`
+}
+
+type AssetWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Asset         Asset         `json:"asset"`
+}
+
+type AssetDirectoryWrapper struct {
+	unknownFields  []byte
+	Metadata       WriteMetadata  `json:"metadata"`
+	AssetDirectory AssetDirectory `json:"asset_directory"`
+}
+
+type UserInviteWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Invite        UserInvite    `json:"invite"`
+}
+
+type UserRecoveryWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Recovery      UserRecovery  `json:"recovery"`
+}
+
+type UserWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	User          User          `json:"user"`
+}
+
+type AcmeIssuanceAttemptWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata       `json:"metadata"`
+	Attempt       AcmeIssuanceAttempt `json:"attempt"`
+}
+
+type AgentSessionWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Session       AgentSession  `json:"session"`
+}
+
+type UserSessionWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Session       UserSession   `json:"session"`
+}
+
+type DeploymentVersionList struct {
+	unknownFields []byte
+	Values        []uint32 `json:"values,omitempty"`
+}
+
+// StateLeaf is one leaf as a frame carries it: the kind is stated, and the
+// value is the leaf. In a tree the kind of a leaf is a function of its path.
+type StateLeaf struct {
+	unknownFields []byte
+	Value         StateLeafValueOneof `json:"value"`
+}
+
+// StateChange is one change to a tree. A removed path is gone with
+// everything under it; any other change sets the leaf at the path.
+type StateChange struct {
+	unknownFields []byte
+	Tree          StateTree `json:"tree"`
+	Path          []uint64  `json:"path,omitempty"`
+	Removed       bool      `json:"removed"`
+	Leaf          []byte    `json:"leaf"`
+}
+
+// StateFrame is the trees of a viewer at a block. A snapshot holds every leaf
+// of the viewer's scope and replaces what the viewer holds. Any other frame
+// holds the changes of one block within the scope, with the changes of the
+// scope itself: a path the viewer gained arrives with its leaves, and a path
+// it lost is removed.
+type StateFrame struct {
+	unknownFields []byte
+	BlockSeq      int64         `json:"block_seq"`
+	Snapshot      bool          `json:"snapshot"`
+	Changes       []StateChange `json:"changes,omitempty"`
 }
 
 type AccessPolicy struct {
@@ -3911,21 +4337,23 @@ func (v DeploymentUpdateRequestUpdateOneof) Validate() error {
 }
 
 type DeploymentHistoryEntryValueOneof struct {
-	Deployment *DeploymentRecord `json:"deployment,omitempty"`
-	Status     *InstanceStatus   `json:"status,omitempty"`
+	Status *InstanceStatus `json:"status,omitempty"`
+	// A version of the deployment. The version that deletes it holds no
+	// deployment.
+	Version *DeploymentWrapper `json:"version,omitempty"`
 }
 
 func (v DeploymentHistoryEntryValueOneof) MarshalJSON() ([]byte, error) {
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	if v.Deployment != nil {
-		if err := v.Deployment.Validate(); err != nil {
+	if v.Status != nil {
+		if err := v.Status.Validate(); err != nil {
 			return nil, err
 		}
 	}
-	if v.Status != nil {
-		if err := v.Status.Validate(); err != nil {
+	if v.Version != nil {
+		if err := v.Version.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -3934,10 +4362,10 @@ func (v DeploymentHistoryEntryValueOneof) MarshalJSON() ([]byte, error) {
 }
 func (v DeploymentHistoryEntryValueOneof) Validate() error {
 	selected := 0
-	if v.Deployment != nil {
+	if v.Status != nil {
 		selected++
 	}
-	if v.Status != nil {
+	if v.Version != nil {
 		selected++
 	}
 	if selected != 1 {
@@ -4126,20 +4554,13 @@ func (v SecretGenerateRequestSpecOneof) Validate() error {
 	return nil
 }
 
+// The oneof is not required: a rule logged by an earlier release may name
+// one of the removed targets. It decodes with no target and is written
+// back as it was read. The access service refuses a write of a ref with no
+// target, and the format 5 open refuses a database with a live rule that
+// holds one.
 type AuthzEntityRefTargetValueOneof struct {
-	Space              *uint64 `json:"space,omitempty"`
-	Deployment         *uint64 `json:"deployment,omitempty"`
-	Secret             *uint64 `json:"secret,omitempty"`
-	PlainValue         *uint64 `json:"plain_value,omitempty"`
-	Asset              *uint64 `json:"asset,omitempty"`
-	Node               *uint64 `json:"node,omitempty"`
-	SystemConfig       *uint64 `json:"system_config,omitempty"`
-	User               *uint64 `json:"user,omitempty"`
-	AuthzGrantTemplate *uint64 `json:"authz_grant_template,omitempty"`
-	AuthzGrant         *uint64 `json:"authz_grant,omitempty"`
-	// 11 was authz_global_rule, converted to authz_grant by the format 3 open.
-	SpaceDomainPolicy *uint64 `json:"space_domain_policy,omitempty"`
-	NodeAccessPolicy  *uint64 `json:"node_access_policy,omitempty"`
+	Deployment *uint64 `json:"deployment,omitempty"`
 }
 
 func (v AuthzEntityRefTargetValueOneof) MarshalJSON() ([]byte, error) {
@@ -4151,40 +4572,7 @@ func (v AuthzEntityRefTargetValueOneof) MarshalJSON() ([]byte, error) {
 }
 func (v AuthzEntityRefTargetValueOneof) Validate() error {
 	selected := 0
-	if v.Space != nil {
-		selected++
-	}
 	if v.Deployment != nil {
-		selected++
-	}
-	if v.Secret != nil {
-		selected++
-	}
-	if v.PlainValue != nil {
-		selected++
-	}
-	if v.Asset != nil {
-		selected++
-	}
-	if v.Node != nil {
-		selected++
-	}
-	if v.SystemConfig != nil {
-		selected++
-	}
-	if v.User != nil {
-		selected++
-	}
-	if v.AuthzGrantTemplate != nil {
-		selected++
-	}
-	if v.AuthzGrant != nil {
-		selected++
-	}
-	if v.SpaceDomainPolicy != nil {
-		selected++
-	}
-	if v.NodeAccessPolicy != nil {
 		selected++
 	}
 	if selected != 1 {
@@ -4705,52 +5093,24 @@ func (v BoolSettingValueValueOneof) Validate() error {
 	return nil
 }
 
-type CoreMutationValueOneof struct {
-	Create *CreateMutation `json:"create,omitempty"`
-	Update *UpdateMutation `json:"update,omitempty"`
-	Delete *DeleteMutation `json:"delete,omitempty"`
-	Clone  *CloneMutation  `json:"clone,omitempty"`
+type EventSessionValueOneof struct {
+	UserSession  *uint64 `json:"user_session,omitempty"`
+	AgentSession *uint64 `json:"agent_session,omitempty"`
 }
 
-func (v CoreMutationValueOneof) MarshalJSON() ([]byte, error) {
+func (v EventSessionValueOneof) MarshalJSON() ([]byte, error) {
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	if v.Create != nil {
-		if err := v.Create.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	if v.Update != nil {
-		if err := v.Update.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	if v.Delete != nil {
-		if err := v.Delete.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	if v.Clone != nil {
-		if err := v.Clone.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	type jsonValue CoreMutationValueOneof
+	type jsonValue EventSessionValueOneof
 	return json.Marshal(jsonValue(v))
 }
-func (v CoreMutationValueOneof) Validate() error {
+func (v EventSessionValueOneof) Validate() error {
 	selected := 0
-	if v.Create != nil {
+	if v.UserSession != nil {
 		selected++
 	}
-	if v.Update != nil {
-		selected++
-	}
-	if v.Delete != nil {
-		selected++
-	}
-	if v.Clone != nil {
+	if v.AgentSession != nil {
 		selected++
 	}
 	if selected != 1 {
@@ -4786,6 +5146,8 @@ type CoreEntityValueOneof struct {
 	DeploymentMetricsChunk *DeploymentMetricsChunk `json:"deployment_metrics_chunk,omitempty"`
 	NodeMetricsChunk       *NodeMetricsChunk       `json:"node_metrics_chunk,omitempty"`
 	AcmeIssuanceAttempt    *AcmeIssuanceAttempt    `json:"acme_issuance_attempt,omitempty"`
+	UserInvite             *UserInvite             `json:"user_invite,omitempty"`
+	UserRecovery           *UserRecovery           `json:"user_recovery,omitempty"`
 }
 
 func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
@@ -4922,6 +5284,16 @@ func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+	if v.UserInvite != nil {
+		if err := v.UserInvite.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.UserRecovery != nil {
+		if err := v.UserRecovery.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	type jsonValue CoreEntityValueOneof
 	return json.Marshal(jsonValue(v))
 }
@@ -5003,6 +5375,304 @@ func (v CoreEntityValueOneof) Validate() error {
 		selected++
 	}
 	if v.AcmeIssuanceAttempt != nil {
+		selected++
+	}
+	if v.UserInvite != nil {
+		selected++
+	}
+	if v.UserRecovery != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
+type StateLeafValueOneof struct {
+	SystemConfig           *SystemConfigWrapper        `json:"system_config,omitempty"`
+	Node                   *NodeWrapper                `json:"node,omitempty"`
+	NetworkPolicy          *NetworkPolicyWrapper       `json:"network_policy,omitempty"`
+	SpaceDomainPolicy      *SpaceDomainPolicyWrapper   `json:"space_domain_policy,omitempty"`
+	NodeAccessPolicy       *NodeAccessPolicyWrapper    `json:"node_access_policy,omitempty"`
+	GrantTemplate          *AuthzGrantTemplateWrapper  `json:"grant_template,omitempty"`
+	Grant                  *AuthzGrantWrapper          `json:"grant,omitempty"`
+	NixStoreReset          *NixStoreResetWrapper       `json:"nix_store_reset,omitempty"`
+	Keyslot                *SecretKeyslotWrapper       `json:"keyslot,omitempty"`
+	AcmeAttempt            *AcmeIssuanceAttemptWrapper `json:"acme_attempt,omitempty"`
+	Space                  *SpaceWrapper               `json:"space,omitempty"`
+	Deployment             *DeploymentWrapper          `json:"deployment,omitempty"`
+	Instance               *InstanceWrapper            `json:"instance,omitempty"`
+	Secret                 *SecretWrapper              `json:"secret,omitempty"`
+	PlainValue             *PlainValueWrapper          `json:"plain_value,omitempty"`
+	VaultDirectory         *VaultDirectoryWrapper      `json:"vault_directory,omitempty"`
+	Asset                  *AssetWrapper               `json:"asset,omitempty"`
+	AssetDirectory         *AssetDirectoryWrapper      `json:"asset_directory,omitempty"`
+	User                   *UserWrapper                `json:"user,omitempty"`
+	AgentSession           *AgentSessionWrapper        `json:"agent_session,omitempty"`
+	UserSession            *UserSessionWrapper         `json:"user_session,omitempty"`
+	InstanceStatus         *InstanceStatus             `json:"instance_status,omitempty"`
+	NodeStatus             *NodeStatus                 `json:"node_status,omitempty"`
+	LogChunk               *LogChunk                   `json:"log_chunk,omitempty"`
+	DeploymentMetricsChunk *DeploymentMetricsChunk     `json:"deployment_metrics_chunk,omitempty"`
+	NodeMetricsChunk       *NodeMetricsChunk           `json:"node_metrics_chunk,omitempty"`
+	UserInvite             *UserInviteWrapper          `json:"user_invite,omitempty"`
+	UserRecovery           *UserRecoveryWrapper        `json:"user_recovery,omitempty"`
+	// The id leaf of an element: a deployment, a secret, a plain value, an
+	// asset, the user of a group of sessions, a space or a deployment of the
+	// reported tree.
+	ID *uint64 `json:"id,omitempty"`
+	// The versions of a deployment the tree holds: the current one and each
+	// one a retained instance pins.
+	LiveVersions *DeploymentVersionList `json:"live_versions,omitempty"`
+	Hostname     *string                `json:"hostname,omitempty"`
+}
+
+func (v StateLeafValueOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.SystemConfig != nil {
+		if err := v.SystemConfig.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Node != nil {
+		if err := v.Node.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NetworkPolicy != nil {
+		if err := v.NetworkPolicy.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.SpaceDomainPolicy != nil {
+		if err := v.SpaceDomainPolicy.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeAccessPolicy != nil {
+		if err := v.NodeAccessPolicy.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.GrantTemplate != nil {
+		if err := v.GrantTemplate.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Grant != nil {
+		if err := v.Grant.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NixStoreReset != nil {
+		if err := v.NixStoreReset.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Keyslot != nil {
+		if err := v.Keyslot.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.AcmeAttempt != nil {
+		if err := v.AcmeAttempt.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Space != nil {
+		if err := v.Space.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Deployment != nil {
+		if err := v.Deployment.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Instance != nil {
+		if err := v.Instance.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Secret != nil {
+		if err := v.Secret.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.PlainValue != nil {
+		if err := v.PlainValue.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.VaultDirectory != nil {
+		if err := v.VaultDirectory.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Asset != nil {
+		if err := v.Asset.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.AssetDirectory != nil {
+		if err := v.AssetDirectory.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.User != nil {
+		if err := v.User.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.AgentSession != nil {
+		if err := v.AgentSession.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.UserSession != nil {
+		if err := v.UserSession.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.InstanceStatus != nil {
+		if err := v.InstanceStatus.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeStatus != nil {
+		if err := v.NodeStatus.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.LogChunk != nil {
+		if err := v.LogChunk.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.DeploymentMetricsChunk != nil {
+		if err := v.DeploymentMetricsChunk.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeMetricsChunk != nil {
+		if err := v.NodeMetricsChunk.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.UserInvite != nil {
+		if err := v.UserInvite.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.UserRecovery != nil {
+		if err := v.UserRecovery.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.LiveVersions != nil {
+		if err := v.LiveVersions.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue StateLeafValueOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v StateLeafValueOneof) Validate() error {
+	selected := 0
+	if v.SystemConfig != nil {
+		selected++
+	}
+	if v.Node != nil {
+		selected++
+	}
+	if v.NetworkPolicy != nil {
+		selected++
+	}
+	if v.SpaceDomainPolicy != nil {
+		selected++
+	}
+	if v.NodeAccessPolicy != nil {
+		selected++
+	}
+	if v.GrantTemplate != nil {
+		selected++
+	}
+	if v.Grant != nil {
+		selected++
+	}
+	if v.NixStoreReset != nil {
+		selected++
+	}
+	if v.Keyslot != nil {
+		selected++
+	}
+	if v.AcmeAttempt != nil {
+		selected++
+	}
+	if v.Space != nil {
+		selected++
+	}
+	if v.Deployment != nil {
+		selected++
+	}
+	if v.Instance != nil {
+		selected++
+	}
+	if v.Secret != nil {
+		selected++
+	}
+	if v.PlainValue != nil {
+		selected++
+	}
+	if v.VaultDirectory != nil {
+		selected++
+	}
+	if v.Asset != nil {
+		selected++
+	}
+	if v.AssetDirectory != nil {
+		selected++
+	}
+	if v.User != nil {
+		selected++
+	}
+	if v.AgentSession != nil {
+		selected++
+	}
+	if v.UserSession != nil {
+		selected++
+	}
+	if v.InstanceStatus != nil {
+		selected++
+	}
+	if v.NodeStatus != nil {
+		selected++
+	}
+	if v.LogChunk != nil {
+		selected++
+	}
+	if v.DeploymentMetricsChunk != nil {
+		selected++
+	}
+	if v.NodeMetricsChunk != nil {
+		selected++
+	}
+	if v.UserInvite != nil {
+		selected++
+	}
+	if v.UserRecovery != nil {
+		selected++
+	}
+	if v.ID != nil {
+		selected++
+	}
+	if v.LiveVersions != nil {
+		selected++
+	}
+	if v.Hostname != nil {
 		selected++
 	}
 	if selected != 1 {

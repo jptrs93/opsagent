@@ -3,6 +3,7 @@ package webuihandler
 import (
 	"bytes"
 	"context"
+	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"math"
 	"testing"
 
@@ -49,14 +50,29 @@ func TestChunkRecordsNeverReachABrowser(t *testing.T) {
 		if got := visibleOpening(t, h, enforceCtx(1, false))[kind]; len(got) != 0 {
 			t.Fatalf("the cluster admin's opening snapshot carries %d %v", len(got), kind)
 		}
-		row := h.rowsOfKind(t, kind)
-		if len(row) == 0 {
+		if len(h.rowsOfKind(t, kind)) == 0 {
 			continue
 		}
-		entity := row[0].Entity()
-		if newStreamVisibility(h, enforceCtx(1, false)).entityVisible(kind, row[0].ID, &entity) || rootVisible(kind) {
-			t.Fatalf("a live %v mutation is visible on a stream", kind)
+		var held int
+		h.Store.View(func() {
+			h.Store.Trees().Forest.Walk(statetree.Ref{Tree: statetree.Reported}, func(r statetree.Ref, _ []byte) {
+				if apigen.PlaceOf(r.Tree, r.Path).EntityType == kind {
+					held++
+				}
+			})
+		})
+		if held == 0 {
+			t.Fatalf("the reported tree holds no %v", kind)
 		}
+	}
+	admin := followUser(t, h, 1)
+	if _, err := h.Chunks.Sync(context.Background(), 4, &apigen.ClusterChunksSyncRequest{ToDay: math.MaxUint32, Logs: apigen.Some(apigen.LogChunkSet{
+		Chunks: []apigen.LogChunk{{DeploymentID: 9, Day: 20_001, Level: 2, Seq: 78, MinTime: 1, MaxTime: 2, RowCount: 3, SizeBytes: 10, Sha256: bytes.Repeat([]byte{2}, 32)}},
+	})}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := admin.drain(); len(msgs) != 0 {
+		t.Fatalf("a write of a chunk record was sent to the cluster admin: %+v", msgs)
 	}
 }
 

@@ -93,7 +93,7 @@ func (h *Handler) PostV1AuthPasswordLogin(ctx apigen.Context, req *apigen.Passwo
 		slog.InfoContext(ctx, "password login refused", "user", username)
 		return nil, InvalidPasswordLoginErr
 	}
-	return h.startDefaultUserSession(ctx, user)
+	return h.startUserSession(ctx, user)
 }
 
 // GetV1TlsCaCert serves the local Web UI CA certificate as PEM so an operator

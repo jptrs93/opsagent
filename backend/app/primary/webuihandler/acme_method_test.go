@@ -98,7 +98,7 @@ func TestAUserSeesTheAttemptsOfHostnamesItsDeploymentsRoute(t *testing.T) {
 	}
 	attempt := func(hostname string) uint64 {
 		t.Helper()
-		id, err := acmeissue.Create(context.Background(), h.Store, time.Now(), acmeissue.NewAttempt{Hostname: hostname, Attempt: 1, Method: http01, Initiator: node.ID, AnsweringNodes: []uint64{node.ID}})
+		id, err := acmeissue.Create(context.Background(), h.Store, acmeissue.NewAttempt{Hostname: hostname, Attempt: 1, Method: http01, Initiator: node.ID, AnsweringNodes: []uint64{node.ID}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,19 +118,19 @@ func TestAUserSeesTheAttemptsOfHostnamesItsDeploymentsRoute(t *testing.T) {
 		t.Fatalf("a user that sees no deployment sees %d attempts", len(got))
 	}
 
-	updates, unsubscribe := h.Store.SubscribeUpdates()
-	defer unsubscribe()
-	stream := newStreamVisibility(h, spaceAdmin)
-	for _, id := range []uint64{app, stagingAttempt} {
-		if err := acmeissue.ReportFailure(context.Background(), h.Store, time.Now(), node.ID, id, "dns"); err != nil {
-			t.Fatal(err)
-		}
+	stream := followAs(t, h, spaceAdmin)
+	const kind = apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT
+	if err := acmeissue.ReportFailure(context.Background(), h.Store, time.Now(), node.ID, app, "dns"); err != nil {
+		t.Fatal(err)
 	}
-	first, second := <-updates, <-updates
-	if got := stream.visibleUpdate(&first); got == nil || len(got.Mutations) != 1 || got.Mutations[0].EntityID() != app {
-		t.Fatalf("the write of an attempt the user sees was forwarded as %+v", got)
+	if msgs := stream.drain(); len(msgs) != 1 || len(foldMsg(msgs[0], kind)) != 1 || foldMsg(msgs[0], kind)[app] == nil {
+		t.Fatalf("the write of an attempt the user sees was sent as %+v", msgs)
 	}
-	if got := stream.visibleUpdate(&second); got != nil {
-		t.Fatalf("the write of an attempt of another space's hostname was forwarded: %+v", got)
+	if err := acmeissue.ReportFailure(context.Background(), h.Store, time.Now(), node.ID, stagingAttempt, "dns"); err != nil {
+		t.Fatal(err)
 	}
+	if msgs := stream.drain(); len(msgs) != 0 {
+		t.Fatalf("the write of an attempt of another space's hostname was sent: %+v", msgs)
+	}
+	stream.assertCurrent("after both reports")
 }

@@ -8,10 +8,7 @@ CREATE TABLE IF NOT EXISTS asset_directories (
     space_id     INTEGER NOT NULL,
     parent_id    INTEGER NOT NULL,  -- 0 = the implicit root
     key          TEXT    NOT NULL,
-    seq          INTEGER NOT NULL,
-    event_time   INTEGER NOT NULL,  -- epoch ms
-    author       INTEGER NOT NULL,
-    created_time INTEGER NOT NULL,  -- epoch ms
+    metadata     BLOB    NOT NULL,  -- WriteMetadata of the last write
     UNIQUE (space_id, parent_id, key)
 );
 
@@ -21,22 +18,17 @@ CREATE TABLE IF NOT EXISTS assets (
     directory_id  INTEGER NOT NULL,  -- 0 = the implicit root
     key           TEXT    NOT NULL,
     value_version INTEGER NOT NULL,
-    seq           INTEGER NOT NULL,
-    event_time    INTEGER NOT NULL,  -- epoch ms
-    author        INTEGER NOT NULL,
-    created_time  INTEGER NOT NULL,  -- epoch ms
+    metadata      BLOB    NOT NULL,  -- WriteMetadata of the last write
     UNIQUE (space_id, directory_id, key)
 );
 
 CREATE TABLE IF NOT EXISTS asset_versions (
     asset_id      INTEGER NOT NULL,
     value_version INTEGER NOT NULL,
-    seq           INTEGER NOT NULL,
-    event_time    INTEGER NOT NULL,  -- epoch ms
-    author        INTEGER NOT NULL,
     sha256        TEXT    NOT NULL,
     size_bytes    INTEGER NOT NULL,
     storage_key   TEXT    NOT NULL,  -- physical name of the content (asset_store.id)
+    metadata      BLOB    NOT NULL,  -- WriteMetadata of the write that made the version
     PRIMARY KEY (asset_id, value_version)
 );
 

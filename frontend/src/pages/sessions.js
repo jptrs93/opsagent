@@ -12,8 +12,7 @@ import {
     sessionStatus,
     sessionStoppable,
 } from "../lib/agentSessions.js";
-import {userSessionLive, userSessionStatus, summarizeUserAgent, isLinkSession} from "../lib/userSessions.js";
-import {usersMapS} from "../state/deployments.js";
+import {userSessionLive, userSessionStatus, summarizeUserAgent} from "../lib/userSessions.js";
 import {tabButton, tabStrip} from "../components/tabs.js";
 
 const {button, div, p, span, table, tbody, td, th, thead, tr} = van.tags;
@@ -169,28 +168,16 @@ function userSessionsTab() {
         }
     };
 
-    const userName = (id) => usersMapS.val.get(Number(id))?.name || `user ${id}`;
-    const isMine = (session) => Number(session.userId || 0) === Number(loginS.val?.userId || 0);
-
-    // A link row is a sign-in link this user issued for someone, or one
-    // issued for this user: the device column says which, and the control
-    // cancels it while it is unused.
     const row = (session) => {
         const status = userSessionStatus(session);
         const live = userSessionLive(session);
         const current = isCurrent(session);
-        const link = isLinkSession(session);
-        const device = link
-            ? span({class: "text-gray-300"},
-                span({class: "mr-2 rounded bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-300", title: "A one-time sign-in link"}, "Link"),
-                isMine(session) ? `for you, issued by ${session.issuedBy ? userName(session.issuedBy) : "the master password"}` : `for ${userName(session.userId)}`)
-            : summarizeUserAgent(session.userAgent);
         return tr(
-            {class: "access-tr", ...(link ? {"data-testid": `user-session-link-${session.sessionId}`} : {})},
+            {class: "access-tr"},
             tdCell("whitespace-nowrap text-gray-300 tabular-nums", formatHistoryTime(session.createdAt)),
             statusCell(status, status.label),
             tdCell("whitespace-nowrap text-gray-300",
-                device,
+                summarizeUserAgent(session.userAgent),
                 current
                     ? span({class: "ml-2 rounded bg-brand/15 px-1.5 py-px text-[10px] font-medium text-blue-300"}, "This browser")
                     : ""),
@@ -199,8 +186,8 @@ function userSessionsTab() {
             tdCell("w-px",
                 div({class: "flex items-center justify-end"},
                     live ? rowAction({
-                        label: link ? "Cancel" : (current ? "Sign out" : "Revoke"),
-                        name: link ? "Cancel this link" : (current ? "Sign out this browser" : "Revoke this session"),
+                        label: current ? "Sign out" : "Revoke",
+                        name: current ? "Sign out this browser" : "Revoke this session",
                         tone: "access-action-danger",
                         disabled: () => busyID.val === session.id,
                         onclick: () => { void revoke(session); },

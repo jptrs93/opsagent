@@ -246,7 +246,7 @@ func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store 
 	cfg := dep.Deployment.Spec.Container().Runtime
 	// Layering the container family onto the cancellation context keeps it on
 	// every log line without repeating it per call; cancel() still reaches the child.
-	ctx = logu.AddKV(ctx, "container", containerFamily(dep.Deployment.ID, dep.Meta.Version, instanceID))
+	ctx = logu.AddKV(ctx, "container", containerFamily(dep.Deployment.ID, dep.Version(), instanceID))
 	r := &containerRunner{
 		ctx:               ctx,
 		cancel:            cancel,
@@ -259,8 +259,8 @@ func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store 
 		spaceID:           dep.Deployment.SpaceID,
 		deploymentName:    containerDeploymentName(dep),
 		nodeID:            nodeID,
-		deploymentVersion: dep.Meta.Version,
-		familyVersion:     dep.Meta.Version,
+		deploymentVersion: dep.Version(),
+		familyVersion:     dep.Version(),
 		user:              cfg.User,
 		envVars:           cfg.EnvVars,
 		command:           cfg.OverrideCommand,

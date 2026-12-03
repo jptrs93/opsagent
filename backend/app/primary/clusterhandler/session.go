@@ -42,9 +42,10 @@ type Session struct {
 	NodeID        uint64
 	identifier    string
 	predicate     storage.InstancePredicate
-	store         *state.Service
+	store         *state.Engine
 	networkPrefix network.Prefix
 	projection    nodeProjectionProvider
+	barrier       routeBarrier
 	nixStores     nixStoreResetProvider
 
 	// outbox carries frames destined for the secondary. It is never closed;
@@ -67,7 +68,7 @@ type logChunk struct {
 	end         bool
 }
 
-func newSession(sessCtx context.Context, cancel context.CancelFunc, nodeID uint64, identifier string, predicate storage.InstancePredicate, store *state.Service, projection nodeProjectionProvider) *Session {
+func newSession(sessCtx context.Context, cancel context.CancelFunc, nodeID uint64, identifier string, predicate storage.InstancePredicate, store *state.Engine, projection nodeProjectionProvider) *Session {
 	return &Session{
 		sessCtx:    sessCtx,
 		cancel:     cancel,
@@ -76,6 +77,7 @@ func newSession(sessCtx context.Context, cancel context.CancelFunc, nodeID uint6
 		predicate:  predicate,
 		store:      store,
 		projection: projection,
+		barrier:    store,
 		outbox:     make(chan *apigen.MsgToSecondary, outboxSize),
 		logStreams: make(map[string]chan logChunk),
 	}
@@ -112,7 +114,7 @@ func (s *Session) run(reqs iter.Seq2[*apigen.MsgToPrimary, error], yield func(*a
 	// A disconnected secondary must stop holding the barrier: it is served a
 	// complete snapshot when it comes back, so it cannot still be acting on
 	// routing it never applied.
-	defer s.projection.ForgetNode(s.NodeID)
+	defer s.barrier.ForgetNode(s.NodeID)
 	var nixResets *apigen.NixStoreResets
 	var nixResetUpdates <-chan *apigen.NixStoreResets
 	if s.nixStores != nil {
@@ -198,13 +200,13 @@ func (s *Session) handleIncoming(msg *apigen.MsgToPrimary) {
 		s.handleStatusWrite(&msg.StatusWrite.Value)
 	case msg.NetMapStatus.Present:
 		status := msg.NetMapStatus.Value
-		slog.InfoContext(s.sessCtx, fmt.Sprintf("secondary network map status persistedSeq=%d appliedSeq=%d error=%q",
-			status.PersistedSeq, status.AppliedSeq, status.ReconciliationError))
+		slog.InfoContext(s.sessCtx, fmt.Sprintf("secondary network map status persistedBlockSeq=%d appliedBlockSeq=%d error=%q",
+			status.PersistedBlockSeq, status.AppliedBlockSeq, status.ReconciliationError))
 		// Only a clean apply counts. A secondary reporting a reconciliation error
 		// still has whatever its kernel held before, so treating it as caught up
 		// would retire a placement that node can still be routing to.
 		if status.ReconciliationError == "" {
-			s.projection.RecordApplied(s.NodeID, status.AppliedSeq)
+			s.barrier.RecordApplied(s.NodeID, status.AppliedBlockSeq)
 		}
 	case msg.LogData.Present && len(msg.LogData.Value) > 0:
 		s.routeLogChunk(requestID, logChunk{data: msg.LogData.Value})
@@ -295,7 +297,7 @@ func (s *Session) handleStatusWrite(st *apigen.InstanceStatus) {
 		slog.WarnContext(s.sessCtx, "rejecting cross-machine secondary status write", "instance_id", st.InstanceID)
 		return
 	}
-	instances.WriteReplicatedStatus(s.store, st)
+	instances.WriteReplicatedStatus(s.store, s.NodeID, st)
 }
 
 // requestLogs sends a log request to the secondary and returns a reader that yields

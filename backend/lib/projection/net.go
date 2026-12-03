@@ -15,10 +15,10 @@ import (
 )
 
 // Net is what a node's network reads from the projection it holds: the kernel
-// intent and the DNS catalogue. Seq is the sequence of the frame it was read
+// intent and the DNS catalogue. BlockSeq is the block of the frame it was read
 // at.
 type Net struct {
-	Seq      int64
+	BlockSeq int64
 	Prefix   network.Prefix
 	Remote   network.Remote
 	Services []apigen.ProjectionDnsService
@@ -120,7 +120,7 @@ func addrText(a netip.Addr) string {
 // node hosts itself are left out: the container lifecycle installs those. An
 // error means the tree states something the node cannot program, and nothing
 // is returned.
-func ReadNet(t *Tree, nodeID uint64, scope []Path, seq int64) (*Net, error) {
+func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*Net, error) {
 	local, err := nodeIDFromWire(nodeID)
 	if err != nil {
 		return nil, err
@@ -269,7 +269,7 @@ func ReadNet(t *Tree, nodeID uint64, scope []Path, seq int64) (*Net, error) {
 		return cmp.Compare(a.DeploymentID, b.DeploymentID)
 	})
 	return &Net{
-		Seq:      seq,
+		BlockSeq: blockSeq,
 		Prefix:   prefix,
 		Remote:   network.Remote{Topology: topology, Rules: rules, Publish: publish},
 		Services: services,
@@ -312,5 +312,5 @@ func (f *Follower) Net() (*Net, error) {
 	if f.held == nil {
 		return nil, fmt.Errorf("the follower holds no tree")
 	}
-	return ReadNet(f.held.Tree, f.nodeID, f.held.Scope, f.held.Seq)
+	return ReadNet(f.held.Tree, f.nodeID, f.held.Scope, f.held.BlockSeq)
 }

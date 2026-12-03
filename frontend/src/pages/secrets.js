@@ -7,7 +7,7 @@ import {referenceUsageOverlay} from "../components/referenceUsageOverlay.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
 import {valueOverlay} from "../components/valueOverlay.js";
 import {formatDate, formatDateTime} from "../lib/date.js";
-import {containerWorkload, deploymentDeleted, deploymentId, deploymentSeq} from "../lib/deployment.js";
+import {containerWorkload, deploymentDeleted, deploymentId, deploymentBlockSeq} from "../lib/deployment.js";
 import {
     caretRightIcon, checkIcon, chevronDownIcon, closeIcon, columnsIcon, plainValueSlidersIcon,
     copyIcon, editIcon, eyeOpenIcon, folderIcon, plusIcon, searchIcon, secretKeyIcon,
@@ -25,7 +25,7 @@ import {
     deploymentsS, machinesS, systemConfigS, secretMetasS, secretsStatusS, spacesS,
     plainValuesS, vaultDirectoriesS,
 } from "../state/deployments.js";
-import {resolveUserDisplayName} from "../lib/users.js";
+import {authorDisplayName} from "../lib/users.js";
 import {spaceDot, spacesFilter} from "../components/spacesFilter.js";
 
 // selectEl: the pages define their own row-selection helper named `select`.
@@ -198,7 +198,7 @@ export function secretsPage() {
     const referencingDeploymentVersions = (item) => {
         return (deploymentsS.val || []).map((deployment) => deployment?.config).filter((cfg) =>
             cfg && !deploymentDeleted(cfg) && deploymentReferences(cfg, item.kind, item.meta.id),
-        ).map((cfg) => ({deploymentId: deploymentId(cfg), expectedSeq: deploymentSeq(cfg)}));
+        ).map((cfg) => ({deploymentId: deploymentId(cfg), expectedBlockSeq: deploymentBlockSeq(cfg)}));
     };
 
     const resolveSelection = () => {
@@ -1206,7 +1206,7 @@ export function secretsPage() {
 
     // "unknown" covers system-written rows and anything from before user
     // attribution existed, so the author slot never silently vanishes.
-    const versionAuthor = (id) => resolveUserDisplayName(Number(id)) || "unknown";
+    const versionAuthor = (author) => authorDisplayName(author) || "unknown";
 
     // table-fixed and the colgroup are what make the columns line up: under
     // automatic layout a browser sizes columns from their content and ignores
@@ -1379,7 +1379,7 @@ export function secretsPage() {
     const unlock = async () => {
         try {
             error.val = null;
-            await capi.postV1SecretsUnlock({code: unlockCode.val});
+            await capi.postV1SecretsUnlock({rootKey: unlockCode.val});
             unlockCode.val = "";
         } catch (e) {
             error.val = e.message;
@@ -1389,12 +1389,13 @@ export function secretsPage() {
     const lockedBanner = () => secretsStatusS.val && !secretsStatusS.val.unlocked ? div(
         {class: "explorer-alert explorer-locked"},
         p({class: "explorer-locked-title"}, "Secrets store is locked"),
-        p({class: "text-xs text-gray-400"}, "Plain values remain available. Enter the recovery code to unlock secret listing, editing, and reveal."),
+        p({class: "text-xs text-gray-400"}, "Plain values remain available. Enter the root key to unlock secret listing, editing, and reveal."),
         div({class: "flex items-center gap-2"},
             input({
                 class: "input font-mono text-xs w-56",
                 type: "text",
-                placeholder: "recovery code",
+                placeholder: "root key",
+                "data-testid": "secrets-unlock-input",
                 value: unlockCode,
                 oninput: (e) => { unlockCode.val = e.target.value; },
             }),

@@ -4,7 +4,7 @@ import {spaceMoveOverlay} from "../components/spaceMoveOverlay.js";
 import {movedSelectionKey} from "../lib/spaceMove.js";
 import {capi} from "../capi/index.js";
 import {handleErr} from "../capi/err.js";
-import {decodeCoreWriteUpdate} from "../capi/model.js";
+import {decodeStateFrame} from "../capi/model.js";
 import {assetEditorOverlay, preloadAssetCodeEditor} from "../components/assetEditor.js";
 import {loadAssetPreview, uploadAsset} from "../lib/assetContent.js";
 import {referenceUsageOverlay} from "../components/referenceUsageOverlay.js";
@@ -26,7 +26,7 @@ import {
     emptySpaceIds, flexColumnKey, folderOptions, itemKey, itemPathSegments, sameSet,
 } from "../lib/valueExplorer.js";
 import {assetDirectoriesS, assetMetasS, deploymentsS, machinesS, spacesS} from "../state/deployments.js";
-import {resolveUserDisplayName} from "../lib/users.js";
+import {authorDisplayName} from "../lib/users.js";
 import {spaceDot, spacesFilter} from "../components/spacesFilter.js";
 import {loginS} from "../state/login.js";
 
@@ -75,7 +75,7 @@ async function uploadAssetFile(file, params, token, onProgress) {
         xhr.onload = async () => {
             if (xhr.status >= 200 && xhr.status < 300) {
                 onProgress(file.size, file.size);
-                resolve(decodeCoreWriteUpdate(xhr.response));
+                resolve(decodeStateFrame(xhr.response));
                 return;
             }
             try {
@@ -1126,7 +1126,7 @@ export function assetsPage() {
 
     // "unknown" covers system-written rows and anything from before user
     // attribution existed, so the author slot never silently vanishes.
-    const versionAuthor = (id) => resolveUserDisplayName(Number(id)) || "unknown";
+    const versionAuthor = (author) => authorDisplayName(author) || "unknown";
 
     // table-fixed and the colgroup are what make the columns line up: under
     // automatic layout a browser sizes columns from their content and ignores

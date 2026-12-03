@@ -12,7 +12,7 @@ option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 // guarded by the seq of the last mutation the caller saw.
 message DeploymentUpdateRequest {
   uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  int64 expected_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
+  int64 expected_block_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
   oneof update {
     option (buf.validate.oneof).required = true;
     VersionOnlyUpdate version_only = 3;
@@ -59,33 +59,27 @@ message DeploymentCreateRequest {
 // they differ from the referrers the server derives.
 message DeploymentMoveRequest {
   uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  int64 expected_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
+  int64 expected_block_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
   uint64 space_id = 3 [(cp.js_type) = "number"];    // the destination space
-  repeated DeploymentExpectedSeq referencing_deployments = 4;
-  repeated NetworkPolicyExpectedSeq referencing_network_policies = 5;
+  repeated DeploymentExpectedBlockSeq referencing_deployments = 4;
+  repeated NetworkPolicyExpectedBlockSeq referencing_network_policies = 5;
 }
 
-message DeploymentGetRequest {
-  uint64 id = 1 [(cp.js_type) = "number"];
-}
-
-// DeploymentRecord is one version of a deployment as a response carries it:
-// the payload with the meta the stream would attach to it. For a deleted
-// deployment the meta is the last version's with deleted set.
+// DeploymentRecord is one version of a deployment with the metadata of the
+// write that made it. It stays inside the primary and in the assignment a
+// node receives; a response carries a DeploymentWrapper. The version that
+// deletes a deployment is deleted and holds the id alone.
 message DeploymentRecord {
   Deployment deployment = 1 [(cp.go_value) = true];
-  EntityMeta meta = 2 [(cp.go_value) = true];
-}
-
-message DeploymentGetResponse {
-  DeploymentRecord deployment = 1 [(cp.go_value) = true];
-  repeated Instance instances = 2;
-  repeated InstanceStatus instance_statuses = 3;
+  WriteMetadata metadata = 3 [(cp.go_value) = true];
+  bool deleted = 4;
+  reserved 2;
+  reserved "meta";
 }
 
 message DeploymentDeleteRequest {
   uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  int64 expected_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
+  int64 expected_block_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
 }
 
 message DeploymentHistoryRequest {
@@ -97,9 +91,12 @@ message DeploymentHistoryRequest {
 message DeploymentHistoryEntry {
   oneof value {
     option (buf.validate.oneof).required = true;
-    DeploymentRecord deployment = 1;
     InstanceStatus status = 2;
+    // A version of the deployment. The version that deletes it holds no
+    // deployment.
+    DeploymentWrapper version = 3;
   }
+  reserved 1;
 }
 
 message DeploymentHistory {
@@ -113,12 +110,20 @@ message RecentlyDeletedDeploymentsRequest {
   int32 offset = 3; // deployments to skip from the newest delete; below 0 = 0
 }
 
+// DeletedDeployment is a deleted deployment: its last version, and the write
+// that deleted it, whose version is the one after.
+message DeletedDeployment {
+  DeploymentWrapper last = 1 [(cp.go_value) = true];
+  WriteMetadata deleted = 2 [(cp.go_value) = true];
+}
+
 // RecentlyDeletedDeployments is one page of the deleted deployments the
-// caller may view: the final version of each, most recently deleted first.
-// The spec is intact so a client can seed a new deployment from one.
+// caller may view, most recently deleted first. The spec of the last version
+// is intact so a client can seed a new deployment from one.
 message RecentlyDeletedDeployments {
-  repeated DeploymentRecord items = 1;
   int32 total = 2; // deleted deployments the caller may view under the space filter, over all pages
+  repeated DeletedDeployment items = 3;
+  reserved 1;
 }
 
 // Version is the display shape for a deployable source item: a git commit, a

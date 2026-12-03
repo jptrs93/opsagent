@@ -7,12 +7,12 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-const nodeAccessPolicyColumns = `id, data_blob, created_time, seq, event_time, author`
+const nodeAccessPolicyColumns = `id, data_blob, metadata`
 
 func scanNodeAccessPolicy(row scanner) (*NodeAccessPolicyEvent, error) {
 	var e NodeAccessPolicyEvent
 	var blob []byte
-	if err := row.Scan(&e.NodeAccessPolicyID, &blob, &e.CreatedTime, &e.Seq, &e.EventTime, &e.Author); err != nil {
+	if err := row.Scan(&e.NodeAccessPolicyID, &blob, metadataInto(&e.Meta)); err != nil {
 		return nil, err
 	}
 	value, err := apigen.DecodeNodeAccessPolicy(blob)
@@ -57,16 +57,15 @@ func (q *Queries) NodeAccessPolicyValues(ctx context.Context) ([]apigen.NodeAcce
 	return out, nil
 }
 
-func (q *Queries) reduceNodeAccessPolicy(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, p *apigen.NodeAccessPolicy) error {
+func (q *Queries) reduceNodeAccessPolicy(ctx context.Context, md *apigen.WriteMetadata, id uint64, p *apigen.NodeAccessPolicy) error {
 	if p == nil {
 		return fmt.Errorf("payload has no policy")
 	}
 	value := *p
 	value.ID = 0
-	return q.upsert(ctx, meta, `INSERT INTO node_access_policies (id, data_blob, created_time, seq, event_time, author) VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET data_blob = excluded.data_blob, seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_time`,
-		id, notNullBlob(value.Encode()), env.EventTime, env.Seq, env.EventTime, env.Author)
+	return q.exec(ctx, `INSERT INTO node_access_policies (id, data_blob, metadata) VALUES (?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET data_blob = excluded.data_blob, metadata = excluded.metadata`,
+		id, notNullBlob(value.Encode()), metadataBlob(md))
 }
 
 func (q *Queries) deleteNodeAccessPolicyRow(ctx context.Context, id uint64) error {

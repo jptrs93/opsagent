@@ -118,7 +118,7 @@ export const accessEnforcementCases = [
   {
     id: 'access-restricted-user-created',
     title: 'create restricted user in a second session',
-    description: 'Creates a second user through the master-password enrol flow in an isolated browser context: enrolled as cluster_admin with a password, signed in directly, with its own passkey.',
+    description: 'Creates a second cluster admin with the root key in an isolated browser context: the key the first administrator rotated to creates the user and signs it in, with its own passkey, and nobody is asked to rotate again.',
     requires: ['bootstrap', 'worker-enrolled', 'nix-docker-baseline', 'plain-value-created', 'secret-created', 'small-asset-created'],
     async run(ctx) {
       const browser = ctx.page.context().browser();
@@ -130,7 +130,7 @@ export const accessEnforcementCases = [
       page.setDefaultTimeout(5_000);
       page.setDefaultNavigationTimeout(10_000);
       await installVirtualAuthenticator(page);
-      await bootstrapFirstUser(page, {username: RESTRICTED_USER});
+      await bootstrapFirstUser(page, {username: RESTRICTED_USER, expectRotation: false});
       ctx.restricted = {context, page};
       await expect(page.locator('tr').filter({hasText: 'nixdockerbuild1'}).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
     },
@@ -187,7 +187,6 @@ export const accessEnforcementCases = [
         await page.getByTestId('nav-users').click();
         await expect(userRow(page, RESTRICTED_USER)).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await expect(userRow(page, ADMIN_USER)).toBeVisible();
-        // Grant templates and grants are the page's second and third tabs.
         await page.getByTestId('users-tab-templates').click();
         await expect(templateRow(page, 'cluster_admin')).toBeVisible();
         await expect(templateRow(page, 'space_admin')).toBeVisible();

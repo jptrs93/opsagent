@@ -26,7 +26,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/spacedomainpolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/app/primary/enrollmenthandler"
 	"github.com/jptrs93/opsagent/backend/app/primary/webui"
 	"github.com/jptrs93/opsagent/backend/lib/engine/versionprovider"
@@ -56,7 +55,8 @@ type Handler struct {
 	agentSessionsOnce sync.Once
 
 	Queries               *pq.Queries
-	Store                 *state.Service
+	Store                 *state.Engine
+	treeRules             treeRules
 	Authz                 *authz.Service
 	Assets                *assets.Store
 	SystemConfig          *systemconfig.Service
@@ -112,7 +112,7 @@ type IngressDiagnosticsSource interface {
 
 type Dependencies struct {
 	BackupStatus          *backup.StatusPublisher
-	Store                 *state.Service
+	Store                 *state.Engine
 	AgentSessions         *agentsessions.Service
 	Assets                *assets.Store
 	SystemConfig          *systemconfig.Service
@@ -174,9 +174,6 @@ func New(staticFS fs.FS, nodeID uint64, deps Dependencies) (*Handler, error) {
 	authzService, err := authz.Open(deps.Store)
 	if err != nil {
 		return nil, err
-	}
-	if err := users.ActivateExisting(deps.Store); err != nil {
-		return nil, fmt.Errorf("activating existing users: %w", err)
 	}
 	if err := spacedomainpolicies.SeedDefault(deps.Store); err != nil {
 		return nil, fmt.Errorf("seeding the default domain policy: %w", err)

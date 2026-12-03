@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jptrs93/goutil/erru"
 
@@ -19,12 +18,10 @@ type cloneForTest struct {
 	source, clone uint64
 }
 
-func cloneEveryMovableKindForTest(s *Service, ctx apigen.Context, to uint64, deployment, secret, plainValue, asset uint64) []cloneForTest {
+func cloneEveryMovableKindForTest(s *Engine, ctx apigen.Context, to uint64, deployment, secret, plainValue, asset uint64) []cloneForTest {
 	var clones []cloneForTest
-	commitForTest(s, func(q *pq.Queries, u *WriteUpdate) error {
+	commitForTest(s, ctx.Author(), func(q *pq.Queries, b *Block) error {
 		clones = nil
-		now := time.Now()
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now.UnixMilli(), Author: ctx.AttributionUserID(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
 		var ms []pq.Mutation
 		next := func(typ apigen.CoreEntityType, source uint64) (uint64, error) {
 			id, err := q.NextEntityID(ctx, typ)
@@ -42,12 +39,8 @@ func cloneEveryMovableKindForTest(s *Service, ctx apigen.Context, to uint64, dep
 		}
 		clones = append(clones, cloneForTest{apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, deployment, id})
 		def := current.Deployment
-		def.SpaceID = to
-		removed, err := q.DeploymentDeleteRecord(ctx, deployment, u.Seq, now)
-		if err != nil {
-			return err
-		}
-		ms = append(ms, pq.CloneMutation(pq.DeploymentMutation(pq.DeploymentCreateRecord(ctx, id, u.Seq, now, &def)), deployment), pq.DeploymentMutation(removed))
+		def.ID, def.SpaceID = id, to
+		ms = append(ms, pq.CloneMutation(pq.DeploymentMutation(pq.Create, &def), deployment), pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, deployment))
 
 		secretRow, secretVersion, err := currentSecretForTest(ctx, q, secret)
 		if err != nil {
@@ -58,7 +51,7 @@ func cloneEveryMovableKindForTest(s *Service, ctx apigen.Context, to uint64, dep
 		}
 		sealed := pq.SecretEntity(secretRow, secretVersion)
 		sealed.SpaceID = to
-		ms = append(ms, pq.CloneMutation(pq.SecretMutation(meta, id, sealed), secret), pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SECRET, secret))
+		ms = append(ms, pq.CloneMutation(pq.SecretMutation(pq.Create, id, sealed), secret), pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_SECRET, secret))
 
 		value, err := currentPlainValueForTest(ctx, q, plainValue)
 		if err != nil {
@@ -68,7 +61,7 @@ func cloneEveryMovableKindForTest(s *Service, ctx apigen.Context, to uint64, dep
 			return err
 		}
 		value.SpaceID = to
-		ms = append(ms, pq.CloneMutation(pq.PlainValueMutation(meta, id, value), plainValue), pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, plainValue))
+		ms = append(ms, pq.CloneMutation(pq.PlainValueMutation(pq.Create, id, value), plainValue), pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, plainValue))
 
 		assetRow, err := q.GetAssetRowByID(ctx, asset)
 		if err != nil {
@@ -83,9 +76,10 @@ func cloneEveryMovableKindForTest(s *Service, ctx apigen.Context, to uint64, dep
 		}
 		content := pq.AssetEntity(assetRow, assetVersion)
 		content.SpaceID = to
-		ms = append(ms, pq.CloneMutation(pq.AssetMutation(meta, id, content), asset), pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_ASSET, asset))
+		ms = append(ms, pq.CloneMutation(pq.AssetMutation(pq.Create, id, content), asset), pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_ASSET, asset))
 
-		return q.Apply(ctx, u, ms...)
+		b.Apply(ctx, ms...)
+		return nil
 	})
 	return clones
 }
@@ -102,35 +96,39 @@ func TestACloneAndTheDeleteOfItsSourceInOneCommit(t *testing.T) {
 	secret := createSecretForTest(s, "token")
 	appendSecretVersionForTest(s, secret, []byte{5})
 	plainValue := createPlainValueForTest(s, "level", "one")
-	writePlainValueForTest(s, plainValue, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, "two")
+	writePlainValueForTest(s, plainValue, pq.Update, "two")
 	setAssetByKeyForTest(s, "bundle", []byte("x"))
 	asset := setAssetByKeyForTest(s, "bundle", []byte("xy"))
 
-	sub, unsub := s.SubscribeUpdates()
+	sub, unsub := subscribePublished(s)
 	defer unsub()
 	clones := cloneEveryMovableKindForTest(s, ctx, team.ID, deployment.Deployment.ID, secret, plainValue, asset.AssetID)
-	update := <-sub
-	assertUpdateMatchesRows(t, s, update)
-	if len(update.Mutations) != 2*len(clones) || len(clones) != 4 {
-		t.Fatalf("the commit published %d mutations for %d clones", len(update.Mutations), len(clones))
+	block := <-sub
+	assertBlockMatchesLog(t, s, block)
+	if block.Reported.Present || len(block.Core.Value.Events) != 1 || !reflect.DeepEqual(block.Core.Value.Events[0].Header.AuthorOf(), ctx.Author()) {
+		t.Fatalf("the clones and the deletes are not one event of the user: %+v", block.Block)
+	}
+	header, mutations := &block.Core.Value.Events[0].Header, block.Core.Value.Events[0].Mutations
+	if len(mutations) != 2*len(clones) || len(clones) != 4 {
+		t.Fatalf("the block published %d mutations for %d clones", len(mutations), len(clones))
 	}
 	for i, c := range clones {
-		cloned, deleted := &update.Mutations[2*i], &update.Mutations[2*i+1]
-		if source, ok := cloned.SourceID(); cloned.Value.Clone == nil || !ok || source != c.source || cloned.Type() != c.typ || cloned.EntityID() != c.clone {
+		cloned, deleted := &mutations[2*i], &mutations[2*i+1]
+		if source, ok := cloned.SourceID(); cloned.Kind() != apigen.MutationKind_MUTATION_KIND_CLONE || !ok || source != c.source || cloned.Type() != c.typ || cloned.EntityID() != c.clone {
 			t.Fatalf("%v: published clone = %+v, want %d made from %d", c.typ, cloned, c.clone, c.source)
 		}
-		if deleted.Value.Delete == nil || deleted.Type() != c.typ || deleted.EntityID() != c.source {
+		if deleted.Kind() != apigen.MutationKind_MUTATION_KIND_DELETE || deleted.Type() != c.typ || deleted.EntityID() != c.source {
 			t.Fatalf("%v: published delete = %+v, want the delete of %d", c.typ, deleted, c.source)
 		}
-		meta := cloned.Meta()
-		if meta.CreatedTime != update.Time || meta.UpdatedSeq != update.Seq || meta.Version > 1 || meta.ValueVersion > 1 {
-			t.Fatalf("%v: the clone does not start at version 1 under the commit: %+v", c.typ, meta)
+		md := block.rows[entityKey{c.typ, c.clone}]
+		if md.CreatedTime != header.Time || md.BlockSeq() != block.BlockSeq || md.Authorship.Version != 1 || cloned.Header.Version != 1 {
+			t.Fatalf("%v: the clone does not start at version 1 under the block: %+v", c.typ, md)
 		}
 		latest := erru.Must(s.q.LatestMutation(ctx, c.typ, c.clone))
 		if source, ok := latest.SourceID(); !ok || source != c.source {
 			t.Fatalf("%v: the log holds %+v for the clone", c.typ, latest)
 		}
-		if latest := erru.Must(s.q.LatestMutation(ctx, c.typ, c.source)); latest.Value.Delete == nil {
+		if latest := erru.Must(s.q.LatestMutation(ctx, c.typ, c.source)); latest.Kind() != apigen.MutationKind_MUTATION_KIND_DELETE {
 			t.Fatalf("%v: the log holds %+v for the source", c.typ, latest)
 		}
 	}
@@ -156,15 +154,15 @@ func TestACloneAndTheDeleteOfItsSourceInOneCommit(t *testing.T) {
 	if v := live[apigen.CoreEntityType_CORE_ENTITY_ASSET][clones[3].clone].Value.Asset; v.SpaceID != team.ID || v.Fs.Key != "bundle" || v.StorageKey != asset.Value.StorageKey || v.SizeBytes != 2 {
 		t.Fatalf("asset clone = %+v", v)
 	}
-	if record := fetchDeploymentForTest(s, deployment.Deployment.ID); record != nil && !record.Deleted() {
+	if record := fetchDeploymentForTest(s, deployment.Deployment.ID); record != nil && !record.Deleted {
 		t.Fatalf("the source deployment is still live: %+v", record)
 	}
-	for _, entries := range [][]*apigen.MaterialisedEntity{
+	for _, entries := range [][]*apigen.EntityRow{
 		snapshotEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_SECRET, clones[1].clone),
 		snapshotEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, clones[2].clone),
 		snapshotEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_ASSET, clones[3].clone),
 	} {
-		if len(entries) != 1 || entries[0].Meta.ValueVersion != 1 {
+		if len(entries) != 1 || entries[0].ValueVersion != 1 {
 			t.Fatalf("a value clone holds %d versions, want version 1 alone", len(entries))
 		}
 	}
@@ -184,14 +182,14 @@ func TestACloneAndTheDeleteOfItsSourceInOneCommit(t *testing.T) {
 	}
 
 	updateDeploymentSpec(s, ctx, clones[0].clone, testSpecWithVersion("v3"))
-	assertUpdateMatchesRows(t, s, <-sub)
-	writePlainValueForTest(s, clones[2].clone, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, "three")
+	assertBlockMatchesLog(t, s, <-sub)
+	writePlainValueForTest(s, clones[2].clone, pq.Update, "three")
 	next := <-sub
-	assertUpdateMatchesRows(t, s, next)
-	if m := &next.Mutations[0]; m.Value.Update == nil || m.Meta().ValueVersion != 2 {
+	assertBlockMatchesLog(t, s, next)
+	if m := mutationsOfBlock(next.Block)[0]; m.Kind() != apigen.MutationKind_MUTATION_KIND_UPDATE || m.Header.Version != 2 || erru.Must(s.q.GetPlainValueRowByID(ctx, clones[2].clone)).ValueVersion != 2 {
 		t.Fatalf("an update of a clone = %+v", m)
 	}
-	if latest := erru.Must(s.q.LatestMutation(ctx, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, clones[2].clone)); latest.Value.Update == nil {
+	if latest := erru.Must(s.q.LatestMutation(ctx, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, clones[2].clone)); latest.Kind() != apigen.MutationKind_MUTATION_KIND_UPDATE {
 		t.Fatalf("the newest mutation of an updated clone = %+v", latest)
 	}
 	assertSnapshotMatchesRebuild(t, s.q)

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jptrs93/goutil/erru"
@@ -17,7 +18,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func openTestStore(t *testing.T) *state.Service {
+func openTestStore(t *testing.T) *state.Engine {
 	t.Helper()
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
@@ -30,25 +31,25 @@ func testSealFunc(value byte) SealFunc {
 	}
 }
 
-func expectedSeqs(records ...*apigen.DeploymentRecord) []apigen.DeploymentExpectedSeq {
-	var out []apigen.DeploymentExpectedSeq
+func expectedSeqs(records ...*apigen.DeploymentRecord) []apigen.DeploymentExpectedBlockSeq {
+	var out []apigen.DeploymentExpectedBlockSeq
 	for _, r := range records {
-		out = append(out, apigen.DeploymentExpectedSeq{DeploymentID: r.Deployment.ID, ExpectedSeq: r.Meta.UpdatedSeq})
+		out = append(out, apigen.DeploymentExpectedBlockSeq{DeploymentID: r.Deployment.ID, ExpectedBlockSeq: r.BlockSeq()})
 	}
 	return out
 }
 
-func mutationsOf(update state.WriteUpdate, typ apigen.CoreEntityType) []*apigen.CoreMutation {
-	var out []*apigen.CoreMutation
-	for i := range update.Mutations {
-		if m := &update.Mutations[i]; m.Type() == typ {
+func mutationsOf(block *apigen.Block, typ apigen.CoreEntityType) []*apigen.Mutation {
+	var out []*apigen.Mutation
+	for m := range block.Mutations() {
+		if m.Type() == typ {
 			out = append(out, m)
 		}
 	}
 	return out
 }
 
-func latestDeploymentEvent(t *testing.T, store *state.Service, id uint64) *apigen.DeploymentRecord {
+func latestDeploymentEvent(t *testing.T, store *state.Engine, id uint64) *apigen.DeploymentRecord {
 	t.Helper()
 	return erru.Must(store.Queries().GetLatestDeployment(context.Background(), id))
 }
@@ -57,11 +58,11 @@ func TestInsertSecretAtomicallyUpdatesAllHistoricalReferences(t *testing.T) {
 	store := openTestStore(t)
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 
-	first, err := CreateWithVersion(store, "token", nodes.DefaultSpaceID, 0, 0, testSealFunc(1))
+	first, err := CreateWithVersion(store, "token", nodes.DefaultSpaceID, 0, store.Self(), testSealFunc(1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := appendVersionWithDeploymentUpdates(store, first.SecretID, 0, testSealFunc(2), false, nil, nil)
+	second, _, err := appendVersionWithDeploymentUpdates(store, first.SecretID, store.Self(), testSealFunc(2), false, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestInsertSecretAtomicallyUpdatesAllHistoricalReferences(t *testing.T) {
 	firstDeployment := create("first", first.ref())
 	secondDeployment := create("second", second.ref())
 
-	third, updatedIDs, err := appendVersionWithDeploymentUpdates(store, first.SecretID, 0, testSealFunc(3), true, expectedSeqs(firstDeployment, secondDeployment), nil)
+	third, updatedIDs, err := appendVersionWithDeploymentUpdates(store, first.SecretID, store.Self(), testSealFunc(3), true, expectedSeqs(firstDeployment, secondDeployment), nil)
 	if err != nil {
 		t.Fatalf("insert secret with deployment updates: %v", err)
 	}
@@ -85,7 +86,7 @@ func TestInsertSecretAtomicallyUpdatesAllHistoricalReferences(t *testing.T) {
 		t.Fatalf("second deployment secret ref = %v, want %v", got, third.ref())
 	}
 
-	_, _, err = appendVersionWithDeploymentUpdates(store, first.SecretID, 0, testSealFunc(4), true, expectedSeqs(latestDeploymentEvent(t, store, firstDeployment.Deployment.ID)), nil)
+	_, _, err = appendVersionWithDeploymentUpdates(store, first.SecretID, store.Self(), testSealFunc(4), true, expectedSeqs(latestDeploymentEvent(t, store, firstDeployment.Deployment.ID)), nil)
 	if !errors.Is(err, values.ErrReferencingDeploymentsChanged) {
 		t.Fatalf("incomplete update error = %v, want ErrReferencingDeploymentsChanged", err)
 	}
@@ -98,7 +99,7 @@ func TestRotationIgnoresDeletedDeploymentReferences(t *testing.T) {
 	store := openTestStore(t)
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 
-	first, err := CreateWithVersion(store, "pgpassword", nodes.DefaultSpaceID, 0, 0, testSealFunc(1))
+	first, err := CreateWithVersion(store, "pgpassword", nodes.DefaultSpaceID, 0, store.Self(), testSealFunc(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,7 @@ func TestRotationIgnoresDeletedDeploymentReferences(t *testing.T) {
 	live := create("live")
 	statetest.DeleteDeployment(store, apigen.Context{}, original.Deployment.ID)
 
-	second, updatedIDs, err := appendVersionWithDeploymentUpdates(store, first.SecretID, 0, testSealFunc(2), true, expectedSeqs(live), nil)
+	second, updatedIDs, err := appendVersionWithDeploymentUpdates(store, first.SecretID, store.Self(), testSealFunc(2), true, expectedSeqs(live), nil)
 	if err != nil {
 		t.Fatalf("rotation rejected: %v", err)
 	}
@@ -123,32 +124,32 @@ func TestRotationIgnoresDeletedDeploymentReferences(t *testing.T) {
 		t.Fatalf("deleted deployment still live: %v", err)
 	}
 	tombstones := erru.Must(store.Queries().ListDeletedDeployments(context.Background()))
-	if len(tombstones) != 1 || tombstones[0].Deployment.ID != original.Deployment.ID || !tombstones[0].Deleted() {
+	if len(tombstones) != 1 || tombstones[0].Last.Deployment.ID != original.Deployment.ID || !tombstones[0].Deleted.Deleted {
 		t.Fatalf("deleted listing = %+v", tombstones)
 	}
-	tombstone := tombstones[0]
+	tombstone := tombstones[0].Last
 	if got := statetest.DeploymentEnvRef(t, tombstone, "POSTGRES_PASSWORD", true); got != first.ref() {
 		t.Fatalf("tombstone secret ref = %v, want it left at %v", got, first.ref())
 	}
-	if tombstone.Meta.Version != original.Meta.Version {
-		t.Fatalf("tombstone = v%d, want v%d", tombstone.Meta.Version, original.Meta.Version)
+	if tombstone.Version() != original.Version() {
+		t.Fatalf("tombstone = v%d, want v%d", tombstone.Version(), original.Version())
 	}
 }
 
 func TestRotationChecksExpectedSeqsBeforeSealingAndPreservesRenames(t *testing.T) {
 	store := openTestStore(t)
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
-	secret, err := CreateWithVersion(store, "token", nodes.DefaultSpaceID, 0, 1, testSealFunc(1))
+	secret, err := CreateWithVersion(store, "token", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), testSealFunc(1))
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "first", node.ID, statetest.EnvRefSpec(nil, map[string]apigen.ValueRef{"TOKEN": secret.ref()}))
 	second := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "second", node.ID, statetest.EnvRefSpec(nil, map[string]apigen.ValueRef{"TOKEN": secret.ref()}))
 	renamed := statetest.RenameDeployment(store, apigen.Context{}, second.Deployment.ID, "renamed")
-	if renamed.Meta.UpdatedSeq <= second.Meta.UpdatedSeq {
-		t.Fatal("test requires the rename to advance the deployment's seq")
+	if renamed.BlockSeq() <= second.BlockSeq() {
+		t.Fatal("test requires the rename to advance the deployment's block")
 	}
-	sub, unsub := store.SubscribeUpdates()
+	sub, unsub := state.SubscribeBlocks(store)
 	defer unsub()
 	sealed := false
 	seal := func(id uint64) (SealedValue, error) {
@@ -157,36 +158,37 @@ func TestRotationChecksExpectedSeqsBeforeSealingAndPreservesRenames(t *testing.T
 	}
 	expected := expectedSeqs(first, second)
 	ctx := context.Background()
-	seqBefore := erru.Must(store.Queries().GetGlobalSeq(ctx))
+	seqBefore := erru.Must(store.Queries().LastBlockSeq(ctx))
 	before := statetest.Snapshot(t, store.Queries())
-	_, _, err = appendVersionWithDeploymentUpdates(store, secret.SecretID, 1, seal, true, expected, nil)
+	_, _, err = appendVersionWithDeploymentUpdates(store, secret.SecretID, apigen.UserAuthor(1), seal, true, expected, nil)
 	if !errors.Is(err, values.ErrReferencingDeploymentsChanged) || sealed {
 		t.Fatalf("stale rotation: err=%v, sealed=%v", err, sealed)
 	}
-	if erru.Must(store.Queries().GetGlobalSeq(ctx)) != seqBefore || !reflect.DeepEqual(before, statetest.Snapshot(t, store.Queries())) || len(ListVersionRecords(store.Queries())) != 1 {
-		t.Fatal("stale rotation changed state, sequence or sealed rows")
+	if erru.Must(store.Queries().LastBlockSeq(ctx)) != seqBefore || !reflect.DeepEqual(before, statetest.Snapshot(t, store.Queries())) || len(ListVersionRecords(store.Queries())) != 1 {
+		t.Fatal("stale rotation changed state, the last block or sealed rows")
 	}
 	select {
 	case <-sub:
 		t.Fatal("stale rotation published")
 	default:
 	}
-	expected[1].ExpectedSeq = renamed.Meta.UpdatedSeq
-	rotated, ids, err := appendVersionWithDeploymentUpdates(store, secret.SecretID, 1, seal, true, expected, nil)
+	expected[1].ExpectedBlockSeq = renamed.BlockSeq()
+	rotated, ids, err := appendVersionWithDeploymentUpdates(store, secret.SecretID, apigen.UserAuthor(1), seal, true, expected, nil)
 	if err != nil || !sealed || len(ids) != 2 {
 		t.Fatalf("valid rotation: err=%v, sealed=%v, ids=%v", err, sealed, ids)
 	}
 	current := latestDeploymentEvent(t, store, second.Deployment.ID)
-	if current.Deployment.Name != "renamed" || current.Meta.Version != renamed.Meta.Version+1 || statetest.DeploymentEnvRef(t, current, "TOKEN", true) != rotated.ref() {
+	if current.Deployment.Name != "renamed" || current.Version() != renamed.Version()+1 || statetest.DeploymentEnvRef(t, current, "TOKEN", true) != rotated.ref() {
 		t.Fatalf("rotation lost the latest deployment state: %+v", current)
 	}
-	statetest.AssertUpdateMatchesRows(t, store, <-sub)
+	statetest.AssertBlockMatchesLog(t, store, <-sub)
 }
 
 func TestTransactionUpdateIncludesRotationAndAllDeploymentEvents(t *testing.T) {
 	store := openTestStore(t)
+	store.HoldScheduler(true)
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
-	secret, err := CreateWithVersion(store, "password", nodes.DefaultSpaceID, 0, 1, testSealFunc(1))
+	secret, err := CreateWithVersion(store, "password", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), testSealFunc(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,31 +196,35 @@ func TestTransactionUpdateIncludesRotationAndAllDeploymentEvents(t *testing.T) {
 	for _, name := range []string{"one", "two"} {
 		deployments = append(deployments, statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, name, node.ID, statetest.EnvRefSpec(nil, map[string]apigen.ValueRef{"PASSWORD": secret.ref()})))
 	}
-	seqBefore := erru.Must(store.Queries().GetGlobalSeq(context.Background()))
-	sub, unsub := store.SubscribeUpdates()
+	seqBefore := erru.Must(store.Queries().LastBlockSeq(context.Background()))
+	sub, unsub := state.SubscribeBlocks(store)
 	defer unsub()
-	if _, _, err = appendVersionWithDeploymentUpdates(store, secret.SecretID, 1, testSealFunc(2), true, expectedSeqs(deployments...), nil); err != nil {
+	if _, _, err = appendVersionWithDeploymentUpdates(store, secret.SecretID, apigen.UserAuthor(1), testSealFunc(2), true, expectedSeqs(deployments...), nil); err != nil {
 		t.Fatal(err)
 	}
 	update := <-sub
-	statetest.AssertUpdateMatchesRows(t, store, update)
+	statetest.AssertBlockMatchesLog(t, store, update)
 	secretMutations := mutationsOf(update, apigen.CoreEntityType_CORE_ENTITY_SECRET)
 	deploymentMutations := mutationsOf(update, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT)
-	if update.Seq != seqBefore+1 || len(update.Mutations) != 3 || len(secretMutations) != 1 || len(deploymentMutations) != 2 {
+	if update.BlockSeq != seqBefore+1 || len(slices.Collect(update.Mutations())) != 3 || len(secretMutations) != 1 || len(deploymentMutations) != 2 {
 		t.Fatalf("incomplete transaction: %+v", update)
 	}
 	sealed := secretMutations[0].Entity().Value.Secret.Sealed
 	if !sealed.Present || len(sealed.Value.Ciphertext) == 0 || sealed.Value.SmkVersion == 0 {
 		t.Fatalf("secret mutation = %+v, want the sealed value on the payload", secretMutations[0].Entity().Value.Secret)
 	}
-	pin := apigen.ValueRef{ID: secretMutations[0].EntityID(), Version: secretMutations[0].Meta().ValueVersion}
+	rotated, ok := Get(store.Queries(), secretMutations[0].EntityID())
+	if !ok {
+		t.Fatal("the rotated secret is missing")
+	}
+	pin := apigen.ValueRef{ID: rotated.SecretID, Version: rotated.ValueVersion}
 	if pin != (apigen.ValueRef{ID: secret.SecretID, Version: 2}) {
 		t.Fatalf("published pin = %v, want version 2 of secret %d", pin, secret.SecretID)
 	}
 	for _, m := range deploymentMutations {
 		d := latestDeploymentEvent(t, store, m.EntityID())
 		published := &apigen.DeploymentRecord{Deployment: *m.Entity().Value.Deployment}
-		if d.Meta.UpdatedSeq != update.Seq || m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_UPDATE || statetest.DeploymentEnvRef(t, published, "PASSWORD", true) != pin || statetest.DeploymentEnvRef(t, d, "PASSWORD", true) != pin {
+		if d.BlockSeq() != update.BlockSeq || m.Kind() != apigen.MutationKind_MUTATION_KIND_UPDATE || statetest.DeploymentEnvRef(t, published, "PASSWORD", true) != pin || statetest.DeploymentEnvRef(t, d, "PASSWORD", true) != pin {
 			t.Fatalf("deployment was not frozen with rotation: %+v", m)
 		}
 	}
@@ -231,11 +237,11 @@ func TestTransactionUpdateIncludesRotationAndAllDeploymentEvents(t *testing.T) {
 
 func TestSecretSoftDeleteHidesRowAndFreesName(t *testing.T) {
 	store := openTestStore(t)
-	sec, err := CreateWithVersion(store, "token", nodes.DefaultSpaceID, 0, 1, testSealFunc(1))
+	sec, err := CreateWithVersion(store, "token", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), testSealFunc(1))
 	if err != nil {
 		t.Fatalf("create secret: %v", err)
 	}
-	if err := deleteSecret(store, sec.SecretID, nil); err != nil {
+	if err := deleteSecret(store, apigen.UserAuthor(1), sec.SecretID, nil); err != nil {
 		t.Fatalf("delete secret: %v", err)
 	}
 	if _, ok := IDByName(store.Queries(), nodes.DefaultSpaceID, "token"); ok {
@@ -244,7 +250,23 @@ func TestSecretSoftDeleteHidesRowAndFreesName(t *testing.T) {
 	if got := ListVersionRecords(store.Queries()); len(got) != 0 {
 		t.Fatalf("deleted secret leaked %d records into the manager load", len(got))
 	}
-	if _, err := CreateWithVersion(store, "token", nodes.DefaultSpaceID, 0, 1, testSealFunc(2)); err != nil {
+	if _, err := CreateWithVersion(store, "token", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), testSealFunc(2)); err != nil {
 		t.Fatalf("recreate secret with freed name: %v", err)
+	}
+}
+
+func TestACreateWhoseSealFailsTakesNoID(t *testing.T) {
+	store := openTestStore(t)
+	first, err := CreateWithVersion(store, "first", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), testSealFunc(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := errors.New("no key")
+	if _, err := CreateWithVersion(store, "unsealed", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), func(uint64) (SealedValue, error) { return SealedValue{}, refused }); !errors.Is(err, refused) {
+		t.Fatalf("a create whose seal fails = %v, want %v", err, refused)
+	}
+	second, err := CreateWithVersion(store, "second", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), testSealFunc(2))
+	if err != nil || second.SecretID != first.SecretID+1 {
+		t.Fatalf("the create after a failed seal = secret %d, %v, want %d: a failed create takes no id", second.SecretID, err, first.SecretID+1)
 	}
 }

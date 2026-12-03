@@ -34,7 +34,7 @@ const STAGING = 2, PROD = 3;
 const exactSpaces = (...ids) => ({exactSpaces: {values: ids}});
 const allSpacesExcluding = (...ids) => ({allSpacesExcluding: {values: ids}});
 const policy = (id, name, deny, spaces, domains, extra = {}) => ({
-    id, seq: 100 + id, name, disabled: false,
+    id, blockSeq: 100 + id, name, disabled: false,
     rule: {effect: deny ? denyEffect() : allowEffect(), selector: {spaces, domains}},
     ...extra,
 });
@@ -161,7 +161,7 @@ test("a policy round trips through its draft into the update payload", () => {
         spacesMode: MODE_EXCEPT, spaceIds: [PROD],
         domainsMode: MODE_EXACT, domainsText: "example.com\n*.example.com",
     });
-    assert.deepEqual(updatePayload(prodOnly, draft), {id: 2, expectedSeq: 102, name: "prod-only", disabled: false, rule: prodOnly.rule});
+    assert.deepEqual(updatePayload(prodOnly, draft), {id: 2, expectedBlockSeq: 102, name: "prod-only", disabled: false, rule: prodOnly.rule});
     assert.deepEqual(draftFromPolicy(defaultPolicy), {
         name: "default_ingress_domains", deny: false, enabled: true,
         spacesMode: MODE_EXCEPT, spaceIds: [],
@@ -171,6 +171,6 @@ test("a policy round trips through its draft into the update payload", () => {
 });
 
 test("a toggle sends the whole policy with only disabled flipped", () => {
-    assert.deepEqual(togglePayload(prodOnly), {id: 2, expectedSeq: 102, name: "prod-only", disabled: true, rule: prodOnly.rule});
+    assert.deepEqual(togglePayload(prodOnly), {id: 2, expectedBlockSeq: 102, name: "prod-only", disabled: true, rule: prodOnly.rule});
     assert.equal(togglePayload({...prodOnly, disabled: true}).disabled, false);
 });

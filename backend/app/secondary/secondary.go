@@ -32,7 +32,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/repo/git"
 	githubrepo "github.com/jptrs93/opsagent/backend/lib/repo/github"
 	"github.com/jptrs93/opsagent/backend/lib/wgkey"
-	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 )
 
@@ -95,9 +94,6 @@ func run(ctx context.Context, cfg runtimeConfig) {
 	netMapHolder := netmapstate.NewHolder()
 	acmeHolder := acmenode.NewHolder()
 	applyStoredProjection(ctx, store, cfg.NodeID, netMapHolder, acmeHolder)
-	if err := store.DeleteLocalKV(storage.LocalKVLegacyAcmeState); err != nil {
-		slog.WarnContext(ctx, "deleting the ACME state of an earlier release failed", "err", err)
-	}
 
 	assetProvider := NewPrimaryAssetProvider(primaryURL, primaryHTTPClient)
 	secretProvider := NewPrimarySecretProvider(primaryURL, primaryHTTPClient)
@@ -211,7 +207,7 @@ func applyStoredProjection(ctx context.Context, store *state.Service, nodeID uin
 	} else {
 		acme.Set(attempts, false)
 	}
-	net, err := projection.ReadNet(held.Tree, nodeID, held.Scope, held.Seq)
+	net, err := projection.ReadNet(held.Tree, nodeID, held.Scope, held.BlockSeq)
 	if err != nil {
 		slog.WarnContext(ctx, "reading the network of the stored projection failed; the network waits for the primary", "err", err)
 		return

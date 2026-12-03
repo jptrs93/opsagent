@@ -8,7 +8,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodeaccesspolicies"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
 type nodeAccessView struct {
@@ -49,23 +48,7 @@ func (h *Handler) nodeVisible(ctx apigen.Context, nodeID uint64) bool {
 	return h.nodeVisibleIn(ctx, h.readNodeAccess(), nodeID)
 }
 
-func (h *Handler) nodeAccessList(ctx apigen.Context) apigen.NodeAccessList {
-	out := apigen.NodeAccessList{Items: []apigen.NodeAccess{}}
-	if isRoot(ctx) {
-		return out
-	}
-	access := h.readNodeAccess()
-	for _, row := range erru.Must(h.Queries.ListNodeRows(context.Background(), pq.AllNodeStatuses)) {
-		id := row.Event.NodeID
-		if !h.nodeVisibleIn(ctx, access, id) {
-			continue
-		}
-		out.Items = append(out.Items, apigen.NodeAccess{NodeID: id, RunDeploymentSpaces: h.runSpaces(ctx, access, id)})
-	}
-	return out
-}
-
-func (h *Handler) PostV1NodeAccessPoliciesCreate(ctx apigen.Context, req *apigen.NodeAccessPolicyCreateRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1NodeAccessPoliciesCreate(ctx apigen.Context, req *apigen.NodeAccessPolicyCreateRequest) (*apigen.StateFrame, error) {
 	if err := h.requireAccess(ctx, vCreate, eAccess, 0, 0); err != nil {
 		return nil, err
 	}
@@ -73,14 +56,14 @@ func (h *Handler) PostV1NodeAccessPoliciesCreate(ctx apigen.Context, req *apigen
 	if err := nodeaccesspolicies.Normalize(policy); err != nil {
 		return nil, err
 	}
-	event, err := nodeaccesspolicies.Create(h.Store, authorID(ctx), policy)
+	event, err := nodeaccesspolicies.Create(h.Store, ctx.Author(), policy)
 	if err != nil {
 		return nil, err
 	}
-	return h.written(ctx, event.Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, event.NodeAccessPolicyID), nil
 }
 
-func (h *Handler) PostV1NodeAccessPoliciesUpdate(ctx apigen.Context, req *apigen.NodeAccessPolicyUpdateRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1NodeAccessPoliciesUpdate(ctx apigen.Context, req *apigen.NodeAccessPolicyUpdateRequest) (*apigen.StateFrame, error) {
 	if err := h.requireEntityAccess(ctx, vUpdate, eAccess, 0, req.ID, nodeaccesspolicies.NotFoundErr); err != nil {
 		return nil, err
 	}
@@ -88,16 +71,16 @@ func (h *Handler) PostV1NodeAccessPoliciesUpdate(ctx apigen.Context, req *apigen
 	if err := nodeaccesspolicies.Normalize(policy); err != nil {
 		return nil, err
 	}
-	event, err := nodeaccesspolicies.Update(h.Store, req.ID, req.ExpectedSeq, authorID(ctx), policy)
+	event, err := nodeaccesspolicies.Update(h.Store, req.ID, req.ExpectedBlockSeq, ctx.Author(), policy)
 	if err != nil {
 		return nil, err
 	}
-	return h.written(ctx, event.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, event.NodeAccessPolicyID), nil
 }
 
 func (h *Handler) PostV1NodeAccessPoliciesDelete(ctx apigen.Context, req *apigen.NodeAccessPolicyDeleteRequest) error {
 	if err := h.requireEntityAccess(ctx, vDelete, eAccess, 0, req.ID, nodeaccesspolicies.NotFoundErr); err != nil {
 		return err
 	}
-	return nodeaccesspolicies.Delete(h.Store, req.ID, authorID(ctx))
+	return nodeaccesspolicies.Delete(h.Store, req.ID, ctx.Author())
 }

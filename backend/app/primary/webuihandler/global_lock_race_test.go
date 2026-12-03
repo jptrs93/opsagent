@@ -84,17 +84,17 @@ func TestConcurrentCreatesRejectDuplicateIngressClaim(t *testing.T) {
 
 func TestSecretMoveRacingDeploymentCreateKeepsLocality(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", 0)
+	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := nodes.CreateSpace(h.Store, "staging", 0)
+	staging, err := nodes.CreateSpace(h.Store, "staging", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
 
 	for round := range 20 {
-		sec, err := h.Secrets.Create(fmt.Sprintf("token-%d", round), []byte("v"), 0, prod.ID, 0)
+		sec, err := h.Secrets.Create(fmt.Sprintf("token-%d", round), []byte("v"), h.Store.Self(), prod.ID, 0)
 		if err != nil {
 			t.Fatalf("create secret: %v", err)
 		}

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -44,13 +43,6 @@ func requireNameFree(ctx context.Context, q *pq.Queries, spaceID, directoryID ui
 	}
 	return nil
 }
-
-// WriteMeta is the envelope of one value write.
-func WriteMeta(seq, now int64, author int64, verb apigen.AuthzVerb) pq.EventMeta {
-	return pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: author, EventType: verb}
-}
-
-func nowMillis() int64 { return time.Now().UnixMilli() }
 
 // DirectoryRef is the wire form of a directory id: absent for the space root.
 func DirectoryRef(id uint64) apigen.Maybe[uint64] {

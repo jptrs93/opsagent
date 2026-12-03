@@ -18,8 +18,9 @@ func TestNodeObservationHistorySurvivesRestartAndClockRegression(t *testing.T) {
 	s := state.Open(path)
 	node := testNode(s, "primary")
 	future := time.Now().Add(24 * time.Hour).UnixNano()
-	if err := s.Commit(context.Background(), nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		return q.Apply(context.Background(), u, pq.NodeStatusMutation(u.Seq, time.Now().UnixMilli(), &apigen.NodeStatus{NodeID: node.ID, UpdatedAt: apigen.TimeOf(time.Unix(0, future)), IsConnected: true}))
+	if err := state.Write(s, s.Self(), func(q *pq.Queries, b *state.Block) error {
+		b.Apply(context.Background(), pq.NodeStatusMutation(&apigen.NodeStatus{NodeID: node.ID, UpdatedAt: apigen.TimeOf(time.Unix(0, future)), IsConnected: true}))
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +29,7 @@ func TestNodeObservationHistorySurvivesRestartAndClockRegression(t *testing.T) {
 	}
 	s = state.Open(path)
 	defer s.Close()
-	seq := globalSeq(t, s)
+	before := lastBlock(t, s)
 	SetNodeStatusByIdentifier(s, node.Identifier, false, time.Time{})
 	SetNodeStatusByIdentifier(s, node.Identifier, true, time.Now())
 	history := erru.Must(s.Queries().ListNodeStatusHistorySince(context.Background(), node.ID, time.Time{}))
@@ -41,7 +42,7 @@ func TestNodeObservationHistorySurvivesRestartAndClockRegression(t *testing.T) {
 		}
 	}
 	latest := erru.Must(s.Queries().ListLatestNodeStatuses(context.Background()))
-	if globalSeq(t, s) != seq+2 || len(latest) != 1 || !bytes.Equal(latest[0].Encode(), history[2].Encode()) {
+	if lastBlock(t, s) != before+2 || len(latest) != 1 || !bytes.Equal(latest[0].Encode(), history[2].Encode()) {
 		t.Fatalf("latest observation = %+v", latest)
 	}
 	if got := erru.Must(s.Queries().ListNodeStatusHistorySince(context.Background(), node.ID, history[0].UpdatedAt.Value)); len(got) != 2 {

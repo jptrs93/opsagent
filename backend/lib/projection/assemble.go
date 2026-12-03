@@ -39,7 +39,7 @@ func Live(t *Tree, nodeID uint64) (apigen.NodeDeployments, error) {
 }
 
 type Derived struct {
-	Seq       int64
+	BlockSeq  int64
 	Snapshot  bool
 	Instances []apigen.NodeInstance
 	Live      *apigen.NodeDeployments
@@ -89,7 +89,7 @@ func (f *Follower) Apply(in *apigen.ProjectionFrame) (*Derived, error) {
 }
 
 func (f *Follower) apply(in *apigen.ProjectionFrame) (*Derived, error) {
-	out := &Derived{Seq: in.Seq, Snapshot: in.Snapshot, Instances: []apigen.NodeInstance{}}
+	out := &Derived{BlockSeq: in.BlockSeq, Snapshot: in.Snapshot, Instances: []apigen.NodeInstance{}}
 	assigned := Path{BranchNodeExclusive, f.nodeID, NodeAssigned}
 	live := Path{BranchNodeExclusive, f.nodeID, NodeLive}
 	liveChanged, netChanged, acmeChanged := in.Snapshot, in.Snapshot, in.Snapshot

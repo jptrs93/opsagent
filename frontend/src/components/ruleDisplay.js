@@ -178,11 +178,11 @@ const refsTierList = (view, argNames) => {
 //   2. all instances of all resources   → "everything"
 //   3. all instances, all types except  → "everything except { secrets ∪ users }"
 //   4. all instances of listed types    → "all secrets" / "{ all nodes ∪ all users }"
-//   5. listed ids of one type           → "secret secret#4" / "secrets { secret#4 ∪ secret#7 }"
-//   6. all-except ids of one type       → "all secrets except { secret#4 ∪ secret#7 }"
-//   7. anything else stays uncollapsed  → "instances { node#4 ∪ user#7 } of { nodes ∪ users }"
-// Ids against multiple or wildcard types (rule 7) are semantically murky — id
-// spaces are per-type — so the verbose form is deliberate.
+//   5. listed ids of one type           → "deployment deployment#4" / "deployments { deployment#4 ∪ deployment#7 }"
+//   6. all-except ids of one type       → "all deployments except { deployment#4 ∪ deployment#7 }"
+//   7. anything else stays uncollapsed  → "instances { deployment#4 ∪ deployment#7 } of { deployments ∪ secrets }"
+// An id names a deployment, so ids against several or all types (rule 7)
+// select nothing of the other types, and the verbose form is deliberate.
 const entitiesChip = (refsSel, typesSel, {spaceNames, argNames, titles = true} = {}) => {
     const title = formatSelector(typesSel, "entityTypes", {spaceNames, argNames}) + " : " +
         formatSelector(refsSel, "entityRefs", {argNames});

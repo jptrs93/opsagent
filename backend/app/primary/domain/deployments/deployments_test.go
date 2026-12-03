@@ -36,8 +36,8 @@ func TestEnsureSystemDeploymentRepairsExistingSpec(t *testing.T) {
 	if repaired == nil {
 		t.Fatal("repaired deployment not found")
 	}
-	if repaired.Meta.Version <= started.Meta.Version {
-		t.Fatalf("version = %d, want repaired version above %d", repaired.Meta.Version, started.Meta.Version)
+	if repaired.Version() <= started.Version() {
+		t.Fatalf("version = %d, want repaired version above %d", repaired.Version(), started.Version())
 	}
 	if !internaldeploy.IsSelfSpec(&repaired.Deployment.Spec) {
 		t.Fatalf("spec was not repaired: %+v", repaired.Deployment.Spec)
@@ -70,8 +70,8 @@ func TestEnsureNetproxyDeploymentCreatesInternalConfig(t *testing.T) {
 		t.Fatalf("file descriptor limit = %v, want %d", got, netproxyFileDescriptorLimit)
 	}
 	again := EnsureNetproxy(store, node.ID, "v0.0.200")
-	if again.Meta.Version != cfg.Meta.Version {
-		t.Fatalf("ensure bumped unchanged netproxy version from %d to %d", cfg.Meta.Version, again.Meta.Version)
+	if again.Version() != cfg.Version() {
+		t.Fatalf("ensure bumped unchanged netproxy version from %d to %d", cfg.Version(), again.Version())
 	}
 }
 
@@ -97,11 +97,11 @@ func TestEnsureNetproxyDeploymentRepairsExistingSpec(t *testing.T) {
 	broken := internaldeploy.NetproxySpec()
 	broken.Container().Runtime.FileDescriptorLimit = apigen.Some[uint32](128)
 	statetest.UpdateDeploymentSpecKeepingWorkload(store, apigen.Context{}, cfg.Deployment.ID, broken)
-	brokenVersion := erru.Must(store.Queries().GetLatestDeployment(context.Background(), cfg.Deployment.ID)).Meta.Version
+	brokenVersion := erru.Must(store.Queries().GetLatestDeployment(context.Background(), cfg.Deployment.ID)).Version()
 
 	repaired := EnsureNetproxy(store, node.ID, "v0.0.201")
-	if repaired.Meta.Version <= brokenVersion {
-		t.Fatalf("version = %d, want above broken version %d", repaired.Meta.Version, brokenVersion)
+	if repaired.Version() <= brokenVersion {
+		t.Fatalf("version = %d, want above broken version %d", repaired.Version(), brokenVersion)
 	}
 	if got := repaired.Deployment.Spec.Container().Runtime.FileDescriptorLimit; !got.Present || got.Value != netproxyFileDescriptorLimit {
 		t.Fatalf("file descriptor limit = %v, want %d", got, netproxyFileDescriptorLimit)
@@ -118,7 +118,7 @@ func TestEnsureNetproxyDeploymentRepairsSpecOnceConcurrently(t *testing.T) {
 	broken := internaldeploy.NetproxySpec()
 	broken.Container().Runtime.FileDescriptorLimit = apigen.Some[uint32](128)
 	statetest.UpdateDeploymentSpecKeepingWorkload(store, apigen.Context{}, cfg.Deployment.ID, broken)
-	brokenVersion := erru.Must(store.Queries().GetLatestDeployment(context.Background(), cfg.Deployment.ID)).Meta.Version
+	brokenVersion := erru.Must(store.Queries().GetLatestDeployment(context.Background(), cfg.Deployment.ID)).Version()
 
 	var wg sync.WaitGroup
 	for range 8 {
@@ -127,8 +127,8 @@ func TestEnsureNetproxyDeploymentRepairsSpecOnceConcurrently(t *testing.T) {
 	wg.Wait()
 
 	repaired := erru.Must(store.Queries().GetLatestDeployment(context.Background(), cfg.Deployment.ID))
-	if repaired.Meta.Version != brokenVersion+1 {
-		t.Fatalf("version = %d, want one repair above %d", repaired.Meta.Version, brokenVersion)
+	if repaired.Version() != brokenVersion+1 {
+		t.Fatalf("version = %d, want one repair above %d", repaired.Version(), brokenVersion)
 	}
 }
 
@@ -137,7 +137,7 @@ func TestEnsureNetproxyDeploymentPreservesDesiredStateConcurrently(t *testing.T)
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	cfg := EnsureNetproxy(store, node.ID, "v0.0.200")
 	statetest.SetDeploymentWorkloadState(store, apigen.Context{}, cfg.Deployment.ID, "v0.0.199", false)
-	manualVersion := erru.Must(store.Queries().GetLatestDeployment(context.Background(), cfg.Deployment.ID)).Meta.Version
+	manualVersion := erru.Must(store.Queries().GetLatestDeployment(context.Background(), cfg.Deployment.ID)).Version()
 
 	var wg sync.WaitGroup
 	for range 8 {
@@ -146,8 +146,8 @@ func TestEnsureNetproxyDeploymentPreservesDesiredStateConcurrently(t *testing.T)
 	wg.Wait()
 
 	updated := erru.Must(store.Queries().GetLatestDeployment(context.Background(), cfg.Deployment.ID))
-	if updated.Meta.Version != manualVersion {
-		t.Fatalf("version = %d, want unchanged manual version %d", updated.Meta.Version, manualVersion)
+	if updated.Version() != manualVersion {
+		t.Fatalf("version = %d, want unchanged manual version %d", updated.Version(), manualVersion)
 	}
 	if updated.WorkloadVersion() != "v0.0.199" || updated.WorkloadRunning() {
 		t.Fatalf("workload state = %q/%v, want stopped v0.0.199", updated.WorkloadVersion(), updated.WorkloadRunning())
@@ -174,7 +174,7 @@ func TestEnsureNetproxyDeploymentPreservesExistingVersion(t *testing.T) {
 	if again.WorkloadVersion() != "v0.0.200" {
 		t.Fatalf("desired version = %q, want preserved v0.0.200", again.WorkloadVersion())
 	}
-	if again.Meta.Version != cfg.Meta.Version {
-		t.Fatalf("version = %d, want unchanged %d", again.Meta.Version, cfg.Meta.Version)
+	if again.Version() != cfg.Version() {
+		t.Fatalf("version = %d, want unchanged %d", again.Version(), cfg.Version())
 	}
 }

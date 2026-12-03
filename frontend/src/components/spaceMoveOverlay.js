@@ -42,16 +42,16 @@ const whatHappens = (kind, noun, from, to, folder) => {
  * @param {number} opts.id
  * @param {string} opts.name
  * @param {number} opts.spaceId the space the object is in
- * @param {number} [opts.expectedSeq] a deployment's sequence as the page held it
+ * @param {number} [opts.expectedBlockSeq] the block of a deployment's last write as the page held it
  * @param {{spaceId: number, directoryId?: number, folder?: string}} [opts.destination] a fixed destination; absent shows the space picker
  * @param {() => Array<{id: number, name: string}>} [opts.spaceChoices] the spaces the picker offers
  * @param {(newId: number, destination: object, receipt: object) => void} opts.onMoved
  * @param {() => void} opts.onClose
  * @param {object} [opts.api]
  */
-export function spaceMoveOverlay({kind, id, name, spaceId, expectedSeq = 0, destination = null, spaceChoices = null, onMoved, onClose, api = capi}) {
+export function spaceMoveOverlay({kind, id, name, spaceId, expectedBlockSeq = 0, destination = null, spaceChoices = null, onMoved, onClose, api = capi}) {
     const spec = MOVE_KINDS[kind];
-    const subject = {kind, id: Number(id), expectedSeq: Number(expectedSeq || 0)};
+    const subject = {kind, id: Number(id), expectedBlockSeq: Number(expectedBlockSeq || 0)};
     const dest = van.state(destination ? {...destination, spaceId: Number(destination.spaceId)} : null);
     const preview = van.state(null);
     const loading = van.state(false);

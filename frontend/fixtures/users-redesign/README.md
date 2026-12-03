@@ -1,10 +1,10 @@
-# Users & roles fixture
+# Users & access fixture
 
 > The tabbed page with the rule explainer is what `src/pages/users.js` now
 > ships, with the model in `src/lib/authzExplain.js` and the popover in
 > `src/components/ruleExplainer.js`. This fixture mounts that page over an
 > in-memory access API so it can be exercised without a cluster. The design
-> is described in `docs/engineering/frontend.md` (Users & roles).
+> is described in `docs/engineering/frontend.md` (Users & access).
 
 Run from `frontend/`:
 

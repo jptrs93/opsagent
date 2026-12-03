@@ -9,7 +9,11 @@ import (
 func cloneTestDeployment(id, space uint64) *apigen.DeploymentRecord {
 	return &apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: id, SpaceID: space, Name: "web", Scheduling: apigen.DedicatedScheduling(false, testNode)},
-		Meta:       apigen.EntityMeta{CreatedTime: 1000, UpdatedTime: 1000, UpdatedSeq: 1, Version: 1},
+		Metadata: apigen.WriteMetadata{
+			Acceptance:  apigen.WriteAcceptance{BlockSeq: 1, Time: 1000},
+			Authorship:  apigen.WriteAuthorship{Version: 1},
+			CreatedTime: 1000,
+		},
 	}
 }
 
@@ -24,10 +28,12 @@ func TestFoldTreatsADeploymentCloneAsACreate(t *testing.T) {
 		return apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{Deployment: &value}}
 	}
 	moved := cloneTestDeployment(clone, to)
-	moved.Meta.UpdatedSeq = 2
-	write := func(first apigen.CoreMutation) []apigen.CoreMutation {
-		first.SetMeta(moved.Meta)
-		return []apigen.CoreMutation{first, apigen.DeleteMutationOf(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, source)}
+	moved.Metadata.Acceptance.BlockSeq = 2
+	write := func(first apigen.Mutation) []apigen.Applied {
+		return []apigen.Applied{
+			{Mutation: first, Metadata: moved.Metadata},
+			{Mutation: apigen.DeleteMutationOf(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, source)},
+		}
 	}
 	cloned, created := NewFold(), NewFold()
 	for _, f := range []*Fold{cloned, created} {

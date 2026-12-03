@@ -34,9 +34,9 @@ func (f *Fold) putAttempt(attempt *apigen.AcmeIssuanceAttempt) {
 	f.put(acmeAttemptPath(attempt.Hostname, attempt.ID), attempt.Encode())
 }
 
-func (f *Fold) applyAttempt(m *apigen.CoreMutation) {
+func (f *Fold) applyAttempt(m *apigen.Mutation) {
 	id := m.EntityID()
-	if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+	if m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE {
 		if hostname, ok := f.attempts[id]; ok {
 			delete(f.attempts, id)
 			f.del(acmeAttemptPath(hostname, id))

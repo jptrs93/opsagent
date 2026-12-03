@@ -2,17 +2,11 @@ import * as model from "/src/capi/model.js";
 import {Capi} from "/src/capi/capi.js";
 import {AGENT_VERSION, CURRENT_SESSION_ID, NODE, SIGNED_IN_USER, SPACE, T, buildDataset, bytesOf, commitSha} from "./data.js";
 import {runSpaces, writePolicies} from "/fixtures/nodeAccess.js";
+import {CORE, REPORTED, gone, goneElement, gonePath, metadataOf, put} from "/src/state/frames.js";
 
-const FIELDS = {
-    [T.DEPLOYMENT]: "deployment", [T.INSTANCE]: "instance", [T.NODE]: "node", [T.SECRET]: "secret", [T.PLAIN_VALUE]: "plainValue",
-    [T.ASSET]: "asset", [T.NETWORK_POLICY]: "networkPolicy", [T.SPACE]: "space", [T.USER]: "user", [T.VAULT_DIRECTORY]: "vaultDirectory",
-    [T.ASSET_DIRECTORY]: "assetDirectory", [T.AUTHZ_GRANT_TEMPLATE]: "authzGrantTemplate", [T.AUTHZ_GRANT]: "authzGrant",
-    [T.SYSTEM_CONFIG]: "systemConfig", [T.INSTANCE_STATUS]: "instanceStatus",
-    [T.NODE_STATUS]: "nodeStatus", [T.AGENT_SESSION]: "agentSession", [T.USER_SESSION]: "userSession", [T.SPACE_DOMAIN_POLICY]: "spaceDomainPolicy",
-    [T.NODE_ACCESS_POLICY]: "nodeAccessPolicy",
-};
 const NODE_ACCESS_INPUTS = new Set([T.NODE, T.SPACE, T.NODE_ACCESS_POLICY]);
 const VERSIONED = new Set([T.DEPLOYMENT, T.SECRET, T.PLAIN_VALUE, T.ASSET]);
+const VALUES = new Set([T.SECRET, T.PLAIN_VALUE, T.ASSET]);
 const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
 
 export const rt = (name, value) => model[`decode${name}`](model[`encode${name}`](value).buffer);
@@ -21,24 +15,37 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const refuse = (status, displayErr) => Object.assign(new Error(displayErr), {status, apiErr: {displayErr}});
 const abortError = () => new DOMException("The operation was aborted.", "AbortError");
 
+const by = (user, agent = false) => ({user, agent});
+
+// The store keeps the write of an entity as {createdTime, updatedTime,
+// blockSeq, author} with version or valueVersion, author being {user, agent}
+// as the pages read one. These state it as the wire does.
+const writeOf = (meta) => ({blockSeq: meta.blockSeq, time: meta.updatedTime, author: meta.author.user, agentSession: meta.author.agent ? 1 : 0, createdTime: meta.createdTime});
+const versionOf = (type, meta) => type === T.DEPLOYMENT ? Number(meta.version || 1) : VALUES.has(type) ? Number(meta.valueVersion || 1) : 0;
+// wrapperOf is a version of a deployment in a history answer. With no entity
+// it is the version that deletes.
+const wrapperOf = (entity, meta, version = Number(meta.version || 1)) =>
+    ({metadata: metadataOf({...writeOf(meta), version}), ...(entity ? {deployment: entity} : {})});
+const entryTime = (e) => e.value.version ? Number(e.value.version.metadata.acceptance.time) : e.value.status.updatedAt.getTime();
+
 // --- store ----------------------------------------------------------------------
 
 class Store {
     constructor(dataset) {
-        this.seq = 0;
+        this.blockSeq = 0;
         this.entries = new Map();
         this.subscribers = new Set();
         this.sidecars = dataset.sidecars;
-        for (const row of dataset.rows) this.#record(row.type, row.id, row.entity, row.actor, row.at, row.meta);
+        for (const row of dataset.rows) this.#record(row.type, row.id, row.entity, by(row.author, row.agent), row.at, row.meta);
     }
 
     key(type, id) { return `${type}:${id}`; }
 
-    #record(type, id, entity, actor, at, extra = {}) {
+    #record(type, id, entity, author, at, extra = {}) {
         const key = this.key(type, id);
         const list = this.entries.get(key) || [];
         const first = list[0]?.meta;
-        const meta = {createdTime: first ? first.createdTime : at, updatedTime: at, updatedSeq: ++this.seq, updatedActor: actor, ...extra};
+        const meta = {createdTime: first ? first.createdTime : at, updatedTime: at, blockSeq: ++this.blockSeq, author, ...extra};
         const item = {type, id, entity: clone(entity), meta};
         if (VERSIONED.has(type)) list.push(item);
         else list.splice(0, list.length, item);
@@ -66,26 +73,63 @@ class Store {
 
     nextId(type) { return this.all(type).reduce((max, item) => Math.max(max, Number(item.id)), 0) + 1; }
 
-    snapshot() {
-        const entities = [];
-        for (const list of this.entries.values()) {
-            for (const item of VERSIONED.has(list[0].type) ? list : [list[list.length - 1]]) {
-                entities.push({entityType: item.type, entityId: item.id, entity: {value: {[FIELDS[item.type]]: item.entity}}, meta: item.meta});
-            }
+    // where names what the path of an entity needs beside its id. An
+    // instance or a status whose deployment is gone has no path.
+    where(type, entity, meta) {
+        if (type === T.INSTANCE || type === T.INSTANCE_STATUS) {
+            const instance = type === T.INSTANCE ? entity : this.latest(T.INSTANCE, entity.instanceId)?.entity;
+            const deployment = this.latest(T.DEPLOYMENT, instance?.deployment?.deploymentId)?.entity;
+            return deployment ? {space: Number(deployment.spaceId || 0), deployment: Number(deployment.id)} : undefined;
         }
-        return {seq: this.seq, entities};
+        if (type === T.AGENT_SESSION || type === T.USER_SESSION) return {user: Number(entity.userId || 0)};
+        return {space: Number(entity.spaceId || 0), version: versionOf(type, meta)};
+    }
+
+    leaves(item) {
+        const where = this.where(item.type, item.entity, item.meta);
+        return where ? [put(item.type, item.id, item.entity, writeOf(item.meta), where)] : [];
+    }
+
+    removal(type, id) {
+        const item = this.latest(type, id);
+        const where = item && this.where(type, item.entity, item.meta);
+        if (!where) return [];
+        if (type === T.SPACE) return [gonePath(CORE, [2, id]), gonePath(REPORTED, [1, id])];
+        if (type === T.DEPLOYMENT) return [goneElement(type, id, where), gonePath(REPORTED, [1, where.space, 2, id])];
+        return [VERSIONED.has(type) ? goneElement(type, id, where) : gone(type, id, where)];
+    }
+
+    snapshot() {
+        const changes = [];
+        for (const list of this.entries.values()) {
+            for (const item of VERSIONED.has(list[0].type) ? list : [list[list.length - 1]]) changes.push(...this.leaves(item));
+        }
+        return {blockSeq: this.blockSeq, snapshot: true, changes};
+    }
+
+    // receipt is the answer of a write endpoint: each entity whole, a
+    // versioned one as the removal of its element and then every version.
+    receipt(written) {
+        const changes = [], seen = new Set();
+        for (const {type, id} of written) {
+            const list = this.entries.get(this.key(type, id)) || [];
+            if (seen.has(this.key(type, id)) || !list.length) continue;
+            seen.add(this.key(type, id));
+            if (VERSIONED.has(type)) changes.push(goneElement(type, id, this.where(type, list[0].entity, list[0].meta)));
+            for (const item of VERSIONED.has(type) ? list : list.slice(-1)) changes.push(...this.leaves(item));
+        }
+        return rt("StateFrame", {blockSeq: this.blockSeq, snapshot: false, changes});
     }
 
     // ops: [{op: "create"|"update"|"delete", type, id, entity, valueChanged}]
-    commit(actor, ops) {
+    commit(user, ops) {
         const time = Date.now();
-        const mutations = [];
-        let seq = this.seq;
+        const changes = [], written = [];
         for (const op of ops) {
             if (op.op === "delete") {
+                changes.push(...this.removal(op.type, op.id));
                 this.entries.delete(this.key(op.type, op.id));
-                mutations.push({value: {delete: {entityType: op.type, entityId: op.id}}});
-                seq = ++this.seq;
+                ++this.blockSeq;
                 continue;
             }
             const prev = this.latest(op.type, op.id)?.meta || {};
@@ -93,22 +137,20 @@ class Store {
             if (op.type === T.DEPLOYMENT) {
                 extra.version = Number(prev.version || 0) + 1;
             }
-            if (op.type === T.SECRET || op.type === T.PLAIN_VALUE || op.type === T.ASSET) {
+            if (VALUES.has(op.type)) {
                 extra.valueVersion = Number(prev.valueVersion || 0) + (op.valueChanged === false && prev.valueVersion ? 0 : 1);
             }
-            const item = this.#record(op.type, op.id, op.entity, actor, time, extra);
-            seq = item.meta.updatedSeq;
-            const kind = op.op === "create" ? "create" : "update";
-            mutations.push({value: {[kind]: {entityType: op.type, entityId: op.id, entity: {value: {[FIELDS[op.type]]: item.entity}}, meta: item.meta}}});
+            const item = this.#record(op.type, op.id, op.entity, by(user), time, extra);
+            changes.push(...this.leaves(item));
+            written.push(item);
         }
-        const update = rt("CoreWriteUpdate", {seq, time, actor, mutations});
-        const message = {events: [update], seq};
+        const message = {frame: {blockSeq: this.blockSeq, snapshot: false, changes}, blockSeq: this.blockSeq};
         if (ops.some((op) => NODE_ACCESS_INPUTS.has(op.type))) {
             this.sidecars.nodeAccess = this.nodeAccess();
             message.nodeAccess = this.sidecars.nodeAccess;
         }
         this.publish(message);
-        return update;
+        return this.receipt(written);
     }
 
     nodeAccess() {
@@ -124,7 +166,7 @@ class Store {
 
     publishSidecar(name, value) {
         this.sidecars[name] = value;
-        this.publish({[name]: value, seq: this.seq});
+        this.publish({[name]: value, blockSeq: this.blockSeq});
     }
 
     stream(signal) {
@@ -135,7 +177,7 @@ class Store {
             const push = (message) => { queue.push(message); wake?.(); };
             store.subscribers.add(push);
             try {
-                yield rt("EventStreamMsg", {snapshot: store.snapshot(), seq: store.seq, synced: true, ...store.sidecars});
+                yield rt("EventStreamMsg", {frame: store.snapshot(), blockSeq: store.blockSeq, ...store.sidecars});
                 while (true) {
                     if (signal?.aborted) throw abortError();
                     if (!queue.length) {
@@ -147,7 +189,7 @@ class Store {
                         });
                     }
                     if (signal?.aborted) throw abortError();
-                    yield queue.length ? queue.shift() : rt("EventStreamMsg", {heartbeat: true, seq: store.seq});
+                    yield queue.length ? queue.shift() : rt("EventStreamMsg", {heartbeat: true, blockSeq: store.blockSeq});
                 }
             } finally {
                 store.subscribers.delete(push);
@@ -570,10 +612,9 @@ function deletedFromDataset(d) {
         const entity = clone(d.entity);
         entity.spec.workload.value.container.version = versionAt(build);
         entity.scheduling.running = !last;
-        entries.push({value: {deployment: {
-            deployment: entity,
-            meta: {createdTime: d.createdAt, updatedTime: at, updatedSeq: 0, updatedActor: last ? d.actor : 1 + (id + version) % 3, version},
-        }}});
+        entries.push({value: {version: wrapperOf(entity, {
+            createdTime: d.createdAt, updatedTime: at, blockSeq: 0, author: by(last ? d.author : 1 + (id + version) % 3), version,
+        })}});
         if (version > d.builds) continue;
         const instanceId = id * 100 + build;
         const final = build === d.builds;
@@ -591,13 +632,13 @@ function deletedFromDataset(d) {
             ...(restarts ? {lastRestartAt: new Date(stopped - 6 * MIN)} : {}),
         }}}});
     }
-    const time = (e) => e.value.deployment ? Number(e.value.deployment.meta.updatedTime) : e.value.status.updatedAt.getTime();
-    entries.sort((a, b) => time(b) - time(a));
+    entries.sort((a, b) => entryTime(b) - entryTime(a));
     return {
         record: {
             deployment: d.entity,
-            meta: {createdTime: d.createdAt, updatedTime: d.deletedAt, updatedSeq: 0, updatedActor: d.actor, version: d.version, deleted: true},
+            meta: {createdTime: d.createdAt, updatedTime: d.deletedAt, blockSeq: 0, author: by(d.author), version: d.version, deleted: true},
         },
+        last: {createdTime: d.createdAt, updatedTime: ended, blockSeq: 0, author: by(d.author), version: d.version},
         entries,
         instances,
         ended,
@@ -615,16 +656,22 @@ export function installServer(capi, {log = console} = {}) {
         .sort((a, b) => b.record.meta.updatedTime - a.record.meta.updatedTime);
     const deletedOf = (id) => deletedDeployments.find((d) => Number(d.record.deployment.id) === Number(id)) || null;
     let account = {
-        userId: SIGNED_IN_USER, name: "joss", email: "joss@example.net", hasPassword: true, activatedAt: new Date(now - 120 * DAY),
+        userId: SIGNED_IN_USER, name: "joss", email: "joss@example.net", hasPassword: true, status: 1, clusterAdmin: true,
         passkeys: [
             {id: bytesOf("pk1", 16), label: "MacBook Pro Touch ID", createdAt: new Date(now - 80 * DAY), lastUsedAt: new Date(now - DAY)},
             {id: bytesOf("pk2", 16), label: "YubiKey 5C", createdAt: new Date(now - 40 * DAY)},
         ],
     };
 
-    const loginResponse = (userId = SIGNED_IN_USER, kind = 0, sessionId = CURRENT_SESSION_ID) => rt("LoginResponse", {
-        token: `fixture-${kind}-${userId}`, userId, name: store.get(T.USER, userId)?.name || "", expiry: new Date(Date.now() + 6 * DAY), sessionId, kind,
+    const loginResponse = (userId = SIGNED_IN_USER, sessionId = CURRENT_SESSION_ID) => rt("LoginResponse", {
+        token: `fixture-0-${userId}`, userId, name: store.get(T.USER, userId)?.name || "", expiry: new Date(Date.now() + 6 * DAY), sessionId,
+        status: store.get(T.USER, userId)?.status || 1,
     });
+    const createdLink = (prefix, id, expiresAt) => rt("UserLinkCreated", {token: `${prefix}_${id}.${commitSha(`tok${prefix}${id}`).slice(0, 32)}`, id, expiresAt});
+    const grantOps = (userId, grants) => {
+        let grantId = store.nextId(T.AUTHZ_GRANT);
+        return (grants || []).map((grant) => ({op: "create", type: T.AUTHZ_GRANT, id: grantId, entity: {id: grantId++, disabled: false, builtin: 0, users: {exactUsers: {values: [userId]}}, grant}}));
+    };
 
     const deploymentOf = (id) => {
         const item = store.latest(T.DEPLOYMENT, Number(id));
@@ -670,17 +717,21 @@ export function installServer(capi, {log = console} = {}) {
         }
     };
 
+    // The delete of a deployment is the version after its last, with no
+    // document.
+    const deletedVersion = (deleted) => wrapperOf(undefined, deleted.record.meta, Number(deleted.record.meta.version) + 1);
+
     const historyFor = (deploymentId) => {
         const deleted = deletedOf(deploymentId);
         if (deleted) {
             return rt("DeploymentHistory", {
-                entries: [{value: {deployment: deleted.record}}, ...deleted.entries],
+                entries: [{value: {version: deletedVersion(deleted)}}, ...deleted.entries],
                 instances: deleted.instances,
             });
         }
         const versions = store.history(T.DEPLOYMENT, deploymentId);
         if (!versions.length) throw refuse(404, "Deployment not found");
-        const entries = versions.map((v) => ({value: {deployment: {deployment: v.entity, meta: v.meta}}}));
+        const entries = versions.map((v) => ({value: {version: wrapperOf(v.entity, v.meta)}}));
         versions.forEach((v, i) => {
             const at = v.meta.updatedTime;
             const base = {instanceId: 1, preparer: {inputs: 2, image: 4}};
@@ -694,8 +745,7 @@ export function installServer(capi, {log = console} = {}) {
             const s = statusOf(inst.id);
             if (s) entries.push({value: {status: s}});
         }
-        const time = (e) => e.value.deployment ? Number(e.value.deployment.meta.updatedTime) : e.value.status.updatedAt.getTime();
-        entries.sort((a, b) => time(b) - time(a));
+        entries.sort((a, b) => entryTime(b) - entryTime(a));
         const instances = store.all(T.INSTANCE)
             .filter((i) => Number(i.entity.deployment?.deploymentId) === Number(deploymentId))
             .map((i) => i.entity)
@@ -913,7 +963,7 @@ export function installServer(capi, {log = console} = {}) {
             if (old.length) refuseWith("move_pins_old_version", "A deployment pins a version that is not the current one. Roll it to the current version and repeat the move", old.map(deploymentRef));
             const settings = type === T.ASSET ? [] : settingsNaming(type, item.id);
             if (settings.length) refuseWith("move_referenced_by_settings", `A value named by a cluster setting cannot leave the global space: ${settings.join("; ")}`);
-            if (type === T.SECRET && !store.sidecars.secretsStatus?.unlocked) refuseWith("secrets_locked", "Secrets store is locked; unlock with the recovery code");
+            if (type === T.SECRET && !store.sidecars.secretsStatus?.unlocked) refuseWith("secrets_locked", "Secrets store is locked; unlock with the root key");
             if (plan.directoryId && Number(store.get(spec.dirType, plan.directoryId)?.spaceId) !== dest) refuseWith(spec.dirMissing, "Folder not found");
             const siblings = type === T.ASSET ? [T.ASSET] : [T.SECRET, T.PLAIN_VALUE];
             if (siblings.some((sibling) => store.all(sibling).some((other) => Number(other.entity.spaceId) === dest
@@ -931,9 +981,9 @@ export function installServer(capi, {log = console} = {}) {
         : `network policy ${ref.entityId}`).join("; ");
 
     const checkListed = (listed, actual, idField, what) => {
-        const want = new Map((listed || []).map((entry) => [Number(entry[idField]), Number(entry.expectedSeq || 0)]));
+        const want = new Map((listed || []).map((entry) => [Number(entry[idField]), Number(entry.expectedBlockSeq || 0)]));
         const same = want.size === actual.length && actual.every((entry) => want.has(entry.id)
-            && (want.get(entry.id) === 0 || want.get(entry.id) >= Number(entry.meta.updatedSeq)));
+            && (want.get(entry.id) === 0 || want.get(entry.id) >= Number(entry.meta.blockSeq)));
         if (!same) throw refuse(409, `Referencing ${what} changed; refresh and try again`);
     };
 
@@ -941,7 +991,8 @@ export function installServer(capi, {log = console} = {}) {
         const history = historyFor(item.id);
         const at = Date.now();
         deletedDeployments.unshift({
-            record: {deployment: item.entity, meta: {...item.meta, updatedTime: at, updatedActor: SIGNED_IN_USER, deleted: true}},
+            record: {deployment: item.entity, meta: {...item.meta, updatedTime: at, author: by(SIGNED_IN_USER), deleted: true}},
+            last: item.meta,
             entries: history.entries,
             instances: history.instances.map((inst) => ({...inst, state: 2})),
             ended: at,
@@ -949,7 +1000,7 @@ export function installServer(capi, {log = console} = {}) {
     };
 
     // executeMove answers as the move endpoints do: the first refusal as an
-    // error, or the receipt that holds the create of the clone alone.
+    // error, or the receipt that states the clone alone.
     const executeMove = (type, id, destSpace, directoryId, listed = {}) => {
         const plan = planMove(type, id, destSpace, directoryId);
         const {item, dest, referrers, policies} = plan;
@@ -996,9 +1047,9 @@ export function installServer(capi, {log = console} = {}) {
         if (type === T.SECRET) secretValues.set(`${cloneId}:1`, secretValues.get(`${item.id}:${current}`) ?? revealDefault(item.id, current));
         if (type === T.ASSET && assetContent.has(`${item.id}:${current}`)) assetContent.set(`${cloneId}:1`, assetContent.get(`${item.id}:${current}`));
 
-        const update = store.commit(SIGNED_IN_USER, ops);
+        store.commit(SIGNED_IN_USER, ops);
         for (const referrer of referrers) if (referrer.entity.scheduling?.running) setTimeout(() => void rollout(referrer.id), 600);
-        return rt("CoreWriteUpdate", {...update, mutations: update.mutations.filter((mutation) => mutation.value?.create)});
+        return store.receipt([{type, id: cloneId}]);
     };
 
     const moveValue = (ops, type, id, directoryId, spaceId, referencingDeployments) => {
@@ -1021,18 +1072,32 @@ export function installServer(capi, {log = console} = {}) {
         },
         async postV1AuthPasskeyLoginStart() { throw refuse(400, "Passkeys are not available in the fixture"); },
         async postV1AuthPasskeyRegisterStart() { throw refuse(400, "Passkeys are not available in the fixture"); },
-        async postV1AuthMaster({password}) {
+        async postV1RootAdminsList({rootKey}) {
             await sleep(300);
-            if (!password) throw refuse(401, "Wrong master password");
-            return rt("LoginResponse", {token: "fixture-root", userId: 0, name: "", expiry: new Date(Date.now() + 10 * MIN), sessionId: "us_root_fixture", kind: 1});
+            if (!rootKey) throw refuse(401, "The root key is not valid");
+            return rt("RootAdminList", {items: [{userId: SIGNED_IN_USER, name: "joss", status: 1}, {userId: 2, name: "alice", status: 1}]});
         },
-        async postV1AuthOpenSession({userId}) { return loginResponse(Number(userId)); },
-        async postV1AuthLinkRedeem() {
+        async postV1RootAdminsCreate({name}) {
+            const id = store.nextId(T.USER);
+            store.commit(0, [{op: "create", type: T.USER, id, entity: {id, name, status: 1}}]);
+            return loginResponse(id, "us_root_admin_fixture");
+        },
+        async postV1RootAdminsRecover({userId}) { return loginResponse(Number(userId), "us_root_admin_fixture"); },
+        async postV1AuthLinkInfo({token}) {
             await sleep(200);
-            return rt("LinkRedeemResponse", {session: loginResponse(6, 0, "us_landing_fixture"), nameSet: false, passwordSet: false});
+            return rt("LinkInfo", token.startsWith("r_") ? {userName: "bob"} : {});
         },
-        async postV1AuthMasterPasswordVerify({password}) { await sleep(300); if (!password) throw refuse(401, "Wrong master password"); },
-        async postV1AuthMasterPasswordSave() { await sleep(300); },
+        async postV1AuthInviteAccept({name}) {
+            await sleep(200);
+            const id = store.nextId(T.USER);
+            store.commit(0, [{op: "create", type: T.USER, id, entity: {id, name, status: 2, invite: 1}}]);
+            return loginResponse(id, "us_landing_fixture");
+        },
+        async postV1AuthRecoveryRedeem() {
+            await sleep(200);
+            store.commit(0, [{op: "update", type: T.USER, id: 3, entity: {...store.get(T.USER, 3), status: 3}}]);
+            return loginResponse(3, "us_landing_fixture");
+        },
 
         async getV1Account() { return rt("AccountView", account); },
         async postV1AccountRename({name}) {
@@ -1046,20 +1111,29 @@ export function installServer(capi, {log = console} = {}) {
             account = {...account, passkeys: account.passkeys.filter((p) => key(p.id) !== key(id))};
         },
 
-        async postV1UsersCreate({name, grants}) {
-            const id = store.nextId(T.USER);
-            const ops = [{op: "create", type: T.USER, id, entity: {id, ...(name ? {name} : {})}}];
-            let grantId = store.nextId(T.AUTHZ_GRANT);
-            for (const grant of grants || []) ops.push({op: "create", type: T.AUTHZ_GRANT, id: grantId, entity: {id: grantId++, disabled: false, builtin: 0, users: {exactUsers: {values: [id]}}, grant}});
-            return store.commit(SIGNED_IN_USER, ops);
+        async postV1UserInvitesCreate({label, maxUses, expiresInDays, grants}) {
+            const id = store.nextId(T.USER_INVITE);
+            const expiresAt = new Date(Date.now() + (expiresInDays || 7) * DAY);
+            store.commit(SIGNED_IN_USER, [{op: "create", type: T.USER_INVITE, id, entity: {id, label, ...(maxUses ? {maxUses} : {}), uses: 0, expiresAt, grants: grants || []}}]);
+            return createdLink("i", id, expiresAt);
         },
-        async postV1UsersLink({userId}) {
-            const id = store.nextId(T.USER_SESSION);
-            const sessionId = `us_link_${commitSha(`link${id}`).slice(0, 10)}`;
+        async postV1UserInvitesRevoke({inviteId}) {
+            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.USER_INVITE, id: Number(inviteId), entity: {...store.get(T.USER_INVITE, inviteId), revokedAt: new Date()}}]);
+        },
+        async postV1UserRecoveriesCreate({userId}) {
+            const id = store.nextId(T.USER_RECOVERY);
             const expiresAt = new Date(Date.now() + 7 * DAY);
-            store.commit(SIGNED_IN_USER, [{op: "create", type: T.USER_SESSION, id, entity: {id, sessionId, userId: Number(userId), kind: 2, expiresAt, requestingAddress: "203.0.113.50", issuedBy: SIGNED_IN_USER}}]);
-            return rt("UserLinkResponse", {token: `l_${commitSha(`tok${id}`).slice(0, 32)}`, sessionId, expiresAt});
+            store.commit(SIGNED_IN_USER, [{op: "create", type: T.USER_RECOVERY, id, entity: {id, userId: Number(userId), expiresAt}}]);
+            return createdLink("r", id, expiresAt);
         },
+        async postV1UserRecoveriesRevoke({recoveryId}) {
+            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.USER_RECOVERY, id: Number(recoveryId), entity: {...store.get(T.USER_RECOVERY, recoveryId), revokedAt: new Date()}}]);
+        },
+        async postV1UsersApprove({userId, grants}) {
+            const id = Number(userId);
+            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.USER, id, entity: {...store.get(T.USER, id), status: 1}}, ...grantOps(id, grants)]);
+        },
+        async postV1UsersReject({userId}) { store.commit(SIGNED_IN_USER, [{op: "delete", type: T.USER, id: Number(userId)}]); },
 
         async postV1AccessGrantTemplatesCreate({name, spec}) {
             const id = store.nextId(T.AUTHZ_GRANT_TEMPLATE);
@@ -1111,9 +1185,9 @@ export function installServer(capi, {log = console} = {}) {
             void rollout(id);
             return update;
         },
-        async postV1DeploymentsUpdate({deploymentId, expectedSeq, update: change}) {
+        async postV1DeploymentsUpdate({deploymentId, expectedBlockSeq, update: change}) {
             const item = deploymentOf(deploymentId);
-            if (expectedSeq && Number(expectedSeq) < Number(item.meta.updatedSeq)) throw refuse(409, "Deployment was modified concurrently");
+            if (expectedBlockSeq && Number(expectedBlockSeq) < Number(item.meta.blockSeq)) throw refuse(409, "Deployment was modified concurrently");
             const entity = clone(item.entity);
             if (change.versionOnly) {
                 entity.spec.workload.value.container.version = change.versionOnly.targetVersion;
@@ -1136,10 +1210,10 @@ export function installServer(capi, {log = console} = {}) {
             recordDeleted(item);
             store.commit(SIGNED_IN_USER, ops);
         },
-        async postV1DeploymentsMove({deploymentId, expectedSeq, spaceId, referencingDeployments, referencingNetworkPolicies}) {
+        async postV1DeploymentsMove({deploymentId, expectedBlockSeq, spaceId, referencingDeployments, referencingNetworkPolicies}) {
             await sleep(250);
             const item = deploymentOf(deploymentId);
-            if (expectedSeq && Number(expectedSeq) < Number(item.meta.updatedSeq)) throw refuse(400, `deployment ${item.id} changed since it was loaded`);
+            if (expectedBlockSeq && Number(expectedBlockSeq) < Number(item.meta.blockSeq)) throw refuse(400, `deployment ${item.id} changed since it was loaded`);
             return executeMove(T.DEPLOYMENT, item.id, Number(spaceId), 0, {deployments: referencingDeployments, policies: referencingNetworkPolicies});
         },
         async postV1MovesPreview({entityType, entityId, spaceId, directoryId}) {
@@ -1147,8 +1221,8 @@ export function installServer(capi, {log = console} = {}) {
             if (!MOVED[Number(entityType)]) throw refuse(400, "A move preview takes a deployment, a secret, a plain value or an asset");
             const plan = planMove(Number(entityType), Number(entityId), Number(spaceId), Number(directoryId || 0));
             return rt("MovePreview", {
-                referencingDeployments: plan.referrers.map((d) => ({deploymentId: d.id, expectedSeq: d.meta.updatedSeq})),
-                referencingNetworkPolicies: plan.policies.map((policy) => ({networkPolicyId: policy.id, expectedSeq: policy.meta.updatedSeq})),
+                referencingDeployments: plan.referrers.map((d) => ({deploymentId: d.id, expectedBlockSeq: d.meta.blockSeq})),
+                referencingNetworkPolicies: plan.policies.map((policy) => ({networkPolicyId: policy.id, expectedBlockSeq: policy.meta.blockSeq})),
                 refusals: plan.refusals,
                 grantIds: plan.grantIds,
                 hiddenGrants: plan.hiddenGrants,
@@ -1158,10 +1232,9 @@ export function installServer(capi, {log = console} = {}) {
             await sleep(80);
             const size = Number(limit) > 0 && Number(limit) <= 200 ? Number(limit) : 25;
             const from = Math.max(0, Number(offset || 0));
-            const visible = deletedDeployments
-                .map((d) => d.record)
-                .filter((record) => spaceId == null || Number(record.deployment.spaceId) === Number(spaceId));
-            return rt("RecentlyDeletedDeployments", {items: visible.slice(from, from + size), total: visible.length});
+            const visible = deletedDeployments.filter((d) => spaceId == null || Number(d.record.deployment.spaceId) === Number(spaceId));
+            const items = visible.slice(from, from + size).map((d) => ({last: wrapperOf(d.record.deployment, d.last), deleted: deletedVersion(d).metadata}));
+            return rt("RecentlyDeletedDeployments", {items, total: visible.length});
         },
         async postV1DeploymentsHistory({deploymentId}) { await sleep(120); return historyFor(Number(deploymentId)); },
         async postV1DeploymentsVersions({deploymentId, selectedBranch}) {
@@ -1263,14 +1336,14 @@ export function installServer(capi, {log = console} = {}) {
             const value = secretValues.get(`${secretId}:${version}`) ?? revealDefault(Number(secretId), Number(version));
             return rt("SecretRevealResponse", {value: new TextEncoder().encode(value)});
         },
-        async postV1SecretsRotateRecoveryCode() {
+        async postV1RootKeyRotate() {
             await sleep(400);
-            store.publishSidecar("secretsStatus", {unlocked: true, recoveryConfigured: true});
-            return rt("SecretRecoveryCodeResponse", {code: "orbit candle maple vessel harbor crisp lantern quiet velvet ember glide summit"});
+            store.publishSidecar("secretsStatus", {unlocked: true, rootKeyConfigured: true, rootKeyRotationDue: false});
+            return rt("RootKeyResponse", {rootKey: "orbit candle maple vessel harbor crisp lantern quiet velvet ember glide summit"});
         },
         async postV1SecretsUnlock() {
-            store.publishSidecar("secretsStatus", {unlocked: true, recoveryConfigured: true});
-            return rt("SecretsStatusResponse", {unlocked: true, recoveryConfigured: true});
+            store.publishSidecar("secretsStatus", {unlocked: true, rootKeyConfigured: true, rootKeyRotationDue: false});
+            return rt("SecretsStatusResponse", {unlocked: true, rootKeyConfigured: true, rootKeyRotationDue: false});
         },
         async postV1PlainValuesCreate(request) { return plainValues.create(request, request.value).update; },
         async postV1PlainValuesSet({plainValueId, value, updateReferencingDeployments}) { return plainValues.set(Number(plainValueId), value, updateReferencingDeployments, "plainValue"); },
@@ -1408,7 +1481,7 @@ export function installServer(capi, {log = console} = {}) {
         const entity = {id, fs: {key, ...(directoryId ? {directoryId} : {})}, spaceId, sizeBytes: bytes.length, sha256, storageKey: `a/${commitSha(`up${id}${Date.now()}`).slice(0, 32)}`};
         const update = store.commit(SIGNED_IN_USER, [{op: existing ? "update" : "create", type: T.ASSET, id, entity, valueChanged: true}]);
         assetContent.set(`${id}:${store.latest(T.ASSET, id).meta.valueVersion}`, bytes);
-        return model.encodeCoreWriteUpdate(update);
+        return model.encodeStateFrame(update);
     };
     installXhr(upload);
 
@@ -1438,7 +1511,7 @@ export function installServer(capi, {log = console} = {}) {
             {op: "update", type: T.INSTANCE_STATUS, id: crash.id, entity: {...current, updatedAt: new Date(), runner}},
             {op: "update", type: T.NODE_STATUS, id: NODE.a, entity: {...nodeStatus, updatedAt: new Date()}},
         ]);
-        store.publishSidecar("backupStatus", {...store.sidecars.backupStatus, localTxid: store.seq + 180000, remoteTxid: store.seq + 180000, inSync: true, lastSuccessfulSyncAt: new Date()});
+        store.publishSidecar("backupStatus", {...store.sidecars.backupStatus, localTxid: store.blockSeq + 180000, remoteTxid: store.blockSeq + 180000, inSync: true, lastSuccessfulSyncAt: new Date()});
     }, 20000);
 
     return {store, unmocked};

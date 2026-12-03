@@ -8,13 +8,50 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
+// UserStatus says whether an admin has approved the credentials a user
+// holds. A locked user signs in, reads and writes its own account, and
+// nothing else: its grants do not apply.
+enum UserStatus {
+  USER_STATUS_UNSPECIFIED = 0;
+  USER_STATUS_ACTIVE = 1;
+  USER_STATUS_UNAPPROVED_LOCKED = 2; // followed an invite and awaits approval
+  USER_STATUS_RECOVERING_LOCKED = 3; // followed a recovery and awaits approval
+}
+
 message User {
   uint64 id = 1 [(cp.js_type) = "number"];
-  optional string name = 2 [(buf.validate.field).string.min_len = 1]; // absent until an invitee picks it
+  optional string name = 2 [(buf.validate.field).string.min_len = 1];
   UserAuthentication authentication = 3 [(cp.go_value) = true]; // replica class only, never sent to a browser
   optional string email = 4 [(buf.validate.field).string.min_len = 1];
   optional string password_hash = 5 [(buf.validate.field).string.min_len = 1]; // replica class only, never sent to a browser
-  optional int64 activated_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"]; // absent while the user is pending
+  UserStatus status = 7 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  optional uint64 invite = 8 [(cp.js_type) = "number"]; // the invite the user followed
+  reserved 6;
+  reserved "activated_at";
+}
+
+// UserInvite is a link that anyone who holds it follows to create a user.
+// The user it creates is locked until an admin approves it.
+message UserInvite {
+  uint64 id = 1 [(cp.js_type) = "number"];
+  string label = 2;
+  optional bytes token_hash = 3 [(buf.validate.field).bytes.min_len = 1]; // replica class only, never sent to a browser
+  optional uint32 max_uses = 4 [(buf.validate.field).uint32.gte = 1];
+  uint32 uses = 5; // the users created with the invite
+  int64 expires_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  optional int64 revoked_at = 7 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  repeated AuthzGrantSource grants = 8; // what the approver is offered for a user of the invite
+}
+
+// UserRecovery is a link the named user follows once to set new credentials.
+// The user is locked from then until an admin approves it.
+message UserRecovery {
+  uint64 id = 1 [(cp.js_type) = "number"];
+  uint64 user_id = 2 [(cp.js_type) = "number"];
+  optional bytes token_hash = 3 [(buf.validate.field).bytes.min_len = 1]; // replica class only, never sent to a browser
+  int64 expires_at = 4 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  optional int64 revoked_at = 5 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  optional int64 redeemed_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
 }
 
 message UserAuthentication {

@@ -38,7 +38,7 @@ func TestGenerateSecretStoresAValueTheCallerNeverSees(t *testing.T) {
 	if meta.Value.Fs.Key != "db-password" || meta.SecretID == 0 || len(statetest.ValueVersions(h.Store, meta)) != 1 {
 		t.Fatalf("secret = %+v, want a named secret with an id and one version", meta)
 	}
-	if statetest.ValueVersions(h.Store, meta)[0].Author != int64(user.ID) {
+	if statetest.ValueVersions(h.Store, meta)[0].Author != user.ID {
 		t.Fatalf("Author = %d, want the approving operator %d", statetest.ValueVersions(h.Store, meta)[0].Author, user.ID)
 	}
 
@@ -141,7 +141,7 @@ func TestGenerateSecretNeverEchoesTheValue(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	token := h.mustToken(t, user.ID, fullSession, time.Hour)
+	token := h.mustToken(t, user.ID, time.Hour)
 
 	post := func(t *testing.T, path, token, body string) (int, map[string]any) {
 		t.Helper()
@@ -167,26 +167,32 @@ func TestGenerateSecretNeverEchoesTheValue(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("generate: status %d, want 200", status)
 	}
-	mutations, _ := generated["mutations"].([]any)
-	if len(mutations) != 1 {
-		t.Fatalf("generate returned %d mutations, want the secret alone: %#v", len(mutations), generated)
+	// The receipt states the secret as a typed leaf under its version.
+	changes, _ := generated["changes"].([]any)
+	var id, valueVersion float64
+	var secret map[string]any
+	for _, c := range changes {
+		change := c.(map[string]any)
+		leaf, _ := change["leaf"].(map[string]any)
+		wrapper, ok := leaf["secret"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if secret != nil {
+			t.Fatalf("generate returned more than the secret: %#v", generated)
+		}
+		id, _ = change["entity_id"].(float64)
+		valueVersion, _ = change["version"].(float64)
+		secret, _ = wrapper["secret"].(map[string]any)
 	}
-	create, _ := mutations[0].(map[string]any)["value"].(map[string]any)["create"].(map[string]any)
-	id, _ := create["entity_id"].(float64)
-	if id == 0 {
-		t.Fatalf("generate returned no id: %#v", generated)
-	}
-	secret, ok := create["entity"].(map[string]any)["value"].(map[string]any)["secret"].(map[string]any)
-	if !ok {
-		t.Fatal("missing secret entity")
+	if id == 0 || secret == nil {
+		t.Fatalf("generate returned no secret: %#v", generated)
 	}
 	for _, key := range []string{"sealed", "ciphertext", "nonce", "value"} {
 		if v, ok := secret[key]; ok && v != nil && v != "" {
 			t.Fatalf("generate exposed secret bytes under %s: %#v", key, generated)
 		}
 	}
-	meta, _ := create["meta"].(map[string]any)
-	valueVersion, _ := meta["value_version"].(float64)
 	if valueVersion == 0 {
 		t.Fatalf("generate returned no value version: %#v", generated)
 	}

@@ -141,7 +141,7 @@ func remoteImageDeployment(id uint64, version uint32, runtime apigen.ContainerRu
 			},
 			Scheduling: apigen.DedicatedScheduling(true, 1),
 		},
-		Meta: apigen.EntityMeta{Version: version},
+		Metadata: apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: version}},
 	}
 }
 
@@ -272,7 +272,7 @@ func TestReAttachPreparerLifecycle(t *testing.T) {
 		}
 		dep := &apigen.DeploymentRecord{
 			Deployment: apigen.Deployment{ID: 1, SpaceID: internaldeploy.SpaceID, Name: internaldeploy.SelfName, Spec: selfSpecAt("v1"), Scheduling: apigen.DedicatedScheduling(true, 1)},
-			Meta:       apigen.EntityMeta{Version: 4},
+			Metadata:   apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 4}},
 		}
 		handle := op.reAttachPreparer(testInstanceID, dep, apigen.Maybe[apigen.PreparerStatus]{})
 		handle.Cancel()
@@ -289,7 +289,7 @@ func TestStartPreparerStopsBeforeArtifactWhenRuntimeInputsFail(t *testing.T) {
 	defer func() { ainit.StaticConfig.PrepareOutputDir = oldOutputDir }()
 
 	dep := secretRefDeployment(apigen.ValueRef{ID: 7, Version: 1})
-	dep.Deployment.ID, dep.Meta.Version = 11, 3
+	dep.Deployment.ID, dep.Metadata.Authorship.Version = 11, 3
 	store := &recordingOperatorStore{}
 	secrets := &failingSecretProvider{}
 	op := DeploymentOperator{
@@ -467,7 +467,7 @@ func TestRunReattachesAPreparedRunningInstanceAfterAgentRestart(t *testing.T) {
 		},
 		Config: apigen.DeploymentRecord{
 			Deployment: apigen.Deployment{ID: 1, SpaceID: internaldeploy.SpaceID, Name: internaldeploy.SelfName, Spec: selfSpecAt(version.Version), Scheduling: apigen.DedicatedScheduling(true, 1)},
-			Meta:       apigen.EntityMeta{Version: 6},
+			Metadata:   apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 6}},
 		},
 		Status: apigen.Some(prev),
 	}

@@ -6,53 +6,85 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/viewscope"
+	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
-type opening struct {
-	seq      int64
-	entities []*apigen.MaterialisedEntity
+// treeFollower is one connection's place in the state trees: the scope it
+// holds and the node access list it was last sent. Every method runs under
+// the state lock.
+type treeFollower struct {
+	h          *Handler
+	ctx        apigen.Context
+	scope      *statetree.Scope
+	nodeAccess []byte
+	// An empty list encodes to no bytes, so whether a list was sent is held
+	// apart from the bytes of the last one.
+	sentNodeAccess bool
 }
 
-// openSnapshotLocked reads the state a subscriber starts from: the
-// materialised snapshot at the current seq. The caller holds h.Store.Mu so
-// the read and the live subscription see the same seq.
-func (h *Handler) openSnapshotLocked(ctx apigen.Context) (opening, error) {
-	q := h.Store.Queries()
-	seq, err := q.GetGlobalSeq(ctx)
-	if err != nil {
-		return opening{}, err
+func (f *treeFollower) attachNodeAccess(trees *state.Trees, viewer viewscope.Viewer, msg *apigen.EventStreamMsg) {
+	list := viewscope.NodeAccess(trees, viewer)
+	if encoded := list.Encode(); !f.sentNodeAccess || !bytes.Equal(encoded, f.nodeAccess) {
+		f.nodeAccess, f.sentNodeAccess = encoded, true
+		msg.NodeAccess = apigen.Some(list)
 	}
-	entities, err := q.Snapshot(ctx)
-	return opening{seq: seq, entities: entities}, err
 }
 
-func (h *Handler) openSnapshot(ctx apigen.Context) (opening, error) {
-	h.Store.Mu.Lock()
-	defer h.Store.Mu.Unlock()
-	return h.openSnapshotLocked(ctx)
+// open is the first message of a connection: every leaf of its scope.
+func (f *treeFollower) open() *apigen.EventStreamMsg {
+	trees := f.h.Store.Trees()
+	viewer := f.h.viewerLocked(f.ctx, trees)
+	f.scope = viewscope.Compute(trees, viewer)
+	msg := &apigen.EventStreamMsg{BlockSeq: trees.BlockSeq()}
+	msg.Frame = apigen.Some(apigen.StateFrame{BlockSeq: trees.BlockSeq(), Snapshot: true, Changes: trees.Forest.Snapshot(f.scope)})
+	f.attachNodeAccess(trees, viewer, msg)
+	return msg
 }
 
-func openingMsg(visibility *streamVisibility, op opening) *apigen.EventStreamMsg {
-	visibility.reset()
-	snapshot := apigen.CoreSnapshot{Seq: op.seq, Entities: visibility.visibleSnapshot(op.entities)}
-	return &apigen.EventStreamMsg{Seq: op.seq, Synced: true, Snapshot: apigen.Some(snapshot)}
+// step is the message of a block: its changes within the scope, with the
+// change of scope before them when the block wrote something a scope is
+// computed from. A block that changes nothing the viewer holds sends
+// nothing.
+func (f *treeFollower) step(c *state.Commit) (*apigen.EventStreamMsg, bool) {
+	if c.Rebuilt {
+		return f.open(), true
+	}
+	trees := f.h.Store.Trees()
+	msg := &apigen.EventStreamMsg{BlockSeq: c.Block.BlockSeq}
+	frame := apigen.StateFrame{BlockSeq: c.Block.BlockSeq}
+	if viewscope.MayRescope(c.Block) {
+		viewer := f.h.viewerLocked(f.ctx, trees)
+		next := viewscope.Compute(trees, viewer)
+		frame.Changes = trees.Forest.Step(c.Changes, f.scope, next)
+		f.scope = next
+		f.attachNodeAccess(trees, viewer, msg)
+	} else {
+		frame.Changes = statetree.Within(c.Changes, f.scope)
+	}
+	if len(frame.Changes) == 0 && !msg.NodeAccess.Present {
+		return nil, false
+	}
+	if len(frame.Changes) > 0 {
+		msg.Frame = apigen.Some(frame)
+	}
+	return msg, true
 }
 
 func (h *Handler) sidecarMsg(ctx apigen.Context, secrets apigen.SecretsStatusResponse, backup apigen.BackupStatus, diagnostics *apigen.IngressDiagnosticList) *apigen.EventStreamMsg {
 	if !h.canAccess(ctx, vView, eCluster, 0, 0) {
 		backup = apigen.BackupStatus{}
 	}
-	return &apigen.EventStreamMsg{SecretsStatus: apigen.Some(secrets), BackupStatus: apigen.Some(backup), IngressDiagnostics: h.filterIngressDiagnostics(ctx, diagnostics),
-		NodeAccess: apigen.Some(h.nodeAccessList(ctx))}
+	return &apigen.EventStreamMsg{SecretsStatus: apigen.Some(secrets), BackupStatus: apigen.Some(backup), IngressDiagnostics: h.filterIngressDiagnostics(ctx, diagnostics)}
 }
 
+// PostV1GlobalEvents answers with what a stream opens with, in one message:
+// the sidecars and the snapshot of the caller's scope.
 func (h *Handler) PostV1GlobalEvents(ctx apigen.Context, req *apigen.EventStreamRequest) (*apigen.EventStreamMsg, error) {
-	op, err := h.openSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	msg := openingMsg(newStreamVisibility(h, ctx), op)
+	follower := &treeFollower{h: h, ctx: ctx}
+	var msg *apigen.EventStreamMsg
+	h.Store.View(func() { msg = follower.open() })
 	status, ok := h.secretsUpdates.ValueOK()
 	if !ok {
 		status = h.secretsStatus()
@@ -68,16 +100,15 @@ func (h *Handler) PostV1GlobalEvents(ctx apigen.Context, req *apigen.EventStream
 		diagnostics = initial
 	}
 	side := h.sidecarMsg(ctx, status, backup, diagnostics)
-	msg.SecretsStatus, msg.BackupStatus, msg.IngressDiagnostics, msg.NodeAccess = side.SecretsStatus, side.BackupStatus, side.IngressDiagnostics, side.NodeAccess
+	msg.SecretsStatus, msg.BackupStatus, msg.IngressDiagnostics = side.SecretsStatus, side.BackupStatus, side.IngressDiagnostics
 	return msg, nil
 }
 
-// PostV1GlobalEventStream sends the sidecar statuses, the opening snapshot,
-// then every later commit as it happens. A commit that can change what the
-// viewer may see (a grant, a node access policy) is not forwarded; after a short
-// debounce the stream sends a fresh snapshot instead, which the browser
-// applies as its whole state. Every message carries the seq the browser is
-// now at.
+// PostV1GlobalEventStream sends the sidecar statuses, the snapshot of the
+// viewer's scope, then a frame for every later block that changes what the
+// viewer holds. A block that changes the scope is answered in the same
+// frame: a removal for what the viewer no longer takes and the leaves of what
+// it gained. Every message carries the block the browser is now at.
 func (h *Handler) PostV1GlobalEventStream(ctx apigen.Context, req *apigen.EventStreamRequest) iter.Seq2[*apigen.EventStreamMsg, error] {
 	return func(yield func(*apigen.EventStreamMsg, error) bool) {
 		secretSub := h.secretsUpdates.Subscribe(nil)
@@ -100,83 +131,34 @@ func (h *Handler) PostV1GlobalEventStream(ctx apigen.Context, req *apigen.EventS
 			diagnostics, diagnosticsCh, unsubscribe = h.IngressDiagnostics.DiagnosticsSnapshotAndSubscribe()
 			defer unsubscribe()
 		}
-		visibility := newStreamVisibility(h, ctx)
-		var openErr error
-		op, updates, unsubscribe := state.Subscribe(h.Store, func() opening {
-			out, err := h.openSnapshotLocked(ctx)
-			openErr = err
-			return out
-		}, func(u state.WriteUpdate) (state.WriteUpdate, bool) { return u, true })
+		follower := &treeFollower{h: h, ctx: ctx}
+		opening, updates, unsubscribe := state.Subscribe(h.Store, follower.open, follower.step)
 		defer unsubscribe()
-		if openErr != nil {
-			yield(nil, openErr)
+		if !yield(h.sidecarMsg(ctx, secretsStatus, backupStatus, diagnostics), nil) {
 			return
 		}
-		side := h.sidecarMsg(ctx, secretsStatus, backupStatus, diagnostics)
-		nodeAccess := side.NodeAccess.Value.Encode()
-		if !yield(side, nil) {
+		if !yield(opening, nil) {
 			return
 		}
-		if !yield(openingMsg(visibility, op), nil) {
-			return
-		}
-		attachNodeAccess := func(msg *apigen.EventStreamMsg) {
-			list := h.nodeAccessList(ctx)
-			if encoded := list.Encode(); !bytes.Equal(encoded, nodeAccess) {
-				nodeAccess = encoded
-				msg.NodeAccess = apigen.Some(list)
-			}
-		}
-		seq := op.seq
+		blockSeq := opening.BlockSeq
 		heartbeat := time.NewTicker(5 * time.Second)
 		defer heartbeat.Stop()
-		var reset *time.Timer
-		var resetC <-chan time.Time
-		defer func() {
-			if reset != nil {
-				reset.Stop()
-			}
-		}()
-		send := func(update state.WriteUpdate) bool {
-			if update.Seq <= seq {
-				return true
-			}
-			if visibility.needsReset(&update) {
-				if reset == nil {
-					reset = time.NewTimer(200 * time.Millisecond)
-					resetC = reset.C
-				}
-				return true
-			}
-			if resetC != nil {
-				return true
-			}
-			seq = update.Seq
-			msg := &apigen.EventStreamMsg{Seq: seq}
-			if update.Has(apigen.CoreEntityType_CORE_ENTITY_NODE) {
-				attachNodeAccess(msg)
-			}
-			if visible := visibility.visibleUpdate(&update); visible != nil {
-				msg.Events = []apigen.CoreWriteUpdate{*visible}
-			}
-			if len(msg.Events) == 0 && !msg.NodeAccess.Present {
-				return true
-			}
-			return yield(msg, nil)
-		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case update, ok := <-updates:
-				if !ok || !send(update) {
+			case msg, ok := <-updates:
+				if !ok {
+					return
+				}
+				blockSeq = msg.BlockSeq
+				if !yield(msg, nil) {
 					return
 				}
 			case status, ok := <-backupCh:
 				if !ok {
 					return
 				}
-				backupStatus = status
 				if h.canAccess(ctx, vView, eCluster, 0, 0) && !yield(&apigen.EventStreamMsg{BackupStatus: apigen.Some(status)}, nil) {
 					return
 				}
@@ -184,7 +166,6 @@ func (h *Handler) PostV1GlobalEventStream(ctx apigen.Context, req *apigen.EventS
 				if !ok {
 					return
 				}
-				secretsStatus = status
 				if !yield(&apigen.EventStreamMsg{SecretsStatus: apigen.Some(status)}, nil) {
 					return
 				}
@@ -192,25 +173,11 @@ func (h *Handler) PostV1GlobalEventStream(ctx apigen.Context, req *apigen.EventS
 				if !ok {
 					return
 				}
-				diagnostics = next
 				if !yield(&apigen.EventStreamMsg{IngressDiagnostics: h.filterIngressDiagnostics(ctx, next)}, nil) {
 					return
 				}
-			case <-resetC:
-				reset, resetC = nil, nil
-				current, err := h.openSnapshot(ctx)
-				if err != nil {
-					yield(nil, err)
-					return
-				}
-				seq = current.seq
-				msg := openingMsg(visibility, current)
-				attachNodeAccess(msg)
-				if !yield(msg, nil) {
-					return
-				}
 			case <-heartbeat.C:
-				if !yield(&apigen.EventStreamMsg{Seq: seq, Heartbeat: true}, nil) {
+				if !yield(&apigen.EventStreamMsg{BlockSeq: blockSeq, Heartbeat: true}, nil) {
 					return
 				}
 			}

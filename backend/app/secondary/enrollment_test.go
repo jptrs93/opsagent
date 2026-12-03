@@ -125,14 +125,14 @@ func TestCacheEnrollmentBootstrapStateStoresTheTreeTheNodeStartsFrom(t *testing.
 	store := state.Open(filepath.Join(dataDir, "secondary.db"))
 	defer store.Close()
 	stored, ok, err := store.StoredProjectionTree(2)
-	if err != nil || !ok || stored.Seq != accepted.NodeSnapshot.Seq || !bytes.Equal(rootOf(stored), accepted.NodeSnapshot.Tree.Value.Root) {
+	if err != nil || !ok || stored.BlockSeq != accepted.NodeSnapshot.BlockSeq || !bytes.Equal(rootOf(stored), accepted.NodeSnapshot.Tree.Value.Root) {
 		t.Fatalf("stored tree: ok=%v err=%v", ok, err)
 	}
-	net, err := projection.ReadNet(stored.Tree, 2, stored.Scope, stored.Seq)
+	net, err := projection.ReadNet(stored.Tree, 2, stored.Scope, stored.BlockSeq)
 	if err != nil {
 		t.Fatalf("the network of the stored tree: %v", err)
 	}
-	if net.Seq != accepted.NodeSnapshot.Seq || net.Remote.Topology.LocalNodeID != 2 || net.Prefix != wantPrefix {
+	if net.BlockSeq != accepted.NodeSnapshot.BlockSeq || net.Remote.Topology.LocalNodeID != 2 || net.Prefix != wantPrefix {
 		t.Fatalf("the network of the stored tree = %+v", net)
 	}
 	if got := instanceIDs(store.FetchScheduledSnapshot(nil)); len(got) != 2 {
@@ -173,7 +173,7 @@ func enrollmentAcceptedWithBootstrap(t *testing.T, machine string, mutate func(*
 			},
 			Config: apigen.DeploymentRecord{
 				Deployment: apigen.Deployment{ID: deploymentID, Scheduling: apigen.DedicatedScheduling(true, nodeID), Spec: *spec, SpaceID: internaldeploy.SpaceID, Name: name},
-				Meta:       apigen.EntityMeta{Version: 1},
+				Metadata:   apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 1}},
 			},
 		}
 	}
@@ -183,7 +183,7 @@ func enrollmentAcceptedWithBootstrap(t *testing.T, machine string, mutate func(*
 	if mutate != nil {
 		mutate(f)
 	}
-	f.seq = 2
+	f.blockSeq = 2
 	return &apigen.EnrollmentAccepted{ID: 1, NodeID: nodeID, NodeName: machine, NodeSnapshot: *f.snapshot()}, prefix
 }
 

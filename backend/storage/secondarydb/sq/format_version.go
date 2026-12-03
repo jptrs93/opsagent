@@ -7,12 +7,18 @@ import (
 	"strconv"
 )
 
-const DataModelFormatVersion = 2
+const DataModelFormatVersion = 3
+
+// convertedFromFormat is the oldest format Open converts. Format 2 is what
+// v0.0.616 to v0.0.638 wrote.
+const convertedFromFormat = 2
 
 const formatVersionKey = "format_version"
 
-const formatRefusal = "this database predates the data model contract: start this node on v0.0.616 once before upgrading"
+const formatRefusal = "this database was last started by a release before v0.0.616: start this node on v0.0.616 and then on v0.0.638 before upgrading"
 
+// requireDataModelFormat refuses a database this release cannot read and
+// converts one of an earlier format that it can.
 func requireDataModelFormat(db *sql.DB) {
 	var tables int64
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).Scan(&tables); err != nil {
@@ -39,11 +45,16 @@ func requireDataModelFormat(db *sql.DB) {
 	if err != nil {
 		panic(fmt.Errorf("format check: local_kv %s = %q", formatVersionKey, raw))
 	}
-	if version < DataModelFormatVersion {
+	if version < convertedFromFormat {
 		panic(formatRefusal)
 	}
 	if version > DataModelFormatVersion {
 		panic(fmt.Sprintf("this database was written by a newer release (format %d, this binary reads %d)", version, DataModelFormatVersion))
+	}
+	if version < 3 {
+		if err := convertToFormat3(db); err != nil {
+			panic(fmt.Errorf("converting the database to format 3: %w", err))
+		}
 	}
 }
 

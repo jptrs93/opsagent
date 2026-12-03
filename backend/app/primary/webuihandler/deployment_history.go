@@ -6,6 +6,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/lib/statetree"
 )
 
 func (h *Handler) PostV1DeploymentsHistory(ctx apigen.Context, req *apigen.DeploymentHistoryRequest) (*apigen.DeploymentHistory, error) {
@@ -35,31 +36,36 @@ func (h *Handler) PostV1DeploymentsHistory(ctx apigen.Context, req *apigen.Deplo
 
 	entries := make([]apigen.DeploymentHistoryEntry, 0, len(configs)+len(statuses))
 	for _, c := range configs {
-		entries = append(entries, apigen.DeploymentHistoryEntry{Value: apigen.DeploymentHistoryEntryValueOneof{Deployment: c}})
+		version := statetree.DeploymentWrapperOf(c)
+		entries = append(entries, apigen.DeploymentHistoryEntry{Value: apigen.DeploymentHistoryEntryValueOneof{Version: &version}})
 	}
 	for _, s := range statuses {
 		entries = append(entries, apigen.DeploymentHistoryEntry{Value: apigen.DeploymentHistoryEntryValueOneof{Status: s}})
 	}
 
 	sort.SliceStable(entries, func(i, j int) bool {
-		return entrySortTime(&entries[i]).After(entrySortTime(&entries[j]))
+		a, b := entrySortTime(&entries[i]), entrySortTime(&entries[j])
+		if va, vb := entries[i].Value.Version, entries[j].Value.Version; va != nil && vb != nil && a.Equal(b) {
+			return va.Metadata.Authorship.Version > vb.Metadata.Authorship.Version
+		}
+		return a.After(b)
 	})
 
 	return &apigen.DeploymentHistory{Entries: entries, Instances: instances}, nil
 }
 
-// A deployment record carries its time in milliseconds and a status in
-// nanoseconds, so a record sorts as the newest entry of its millisecond.
+// A version carries its time in milliseconds and a status in nanoseconds, so
+// a version sorts as the newest entry of its millisecond.
 func entrySortTime(e *apigen.DeploymentHistoryEntry) time.Time {
-	if e.Value.Deployment != nil {
+	if e.Value.Version != nil {
 		return entryTime(e).Add(time.Millisecond - time.Nanosecond)
 	}
 	return entryTime(e)
 }
 
 func entryTime(e *apigen.DeploymentHistoryEntry) time.Time {
-	if e.Value.Deployment != nil {
-		return time.UnixMilli(e.Value.Deployment.Meta.UpdatedTime)
+	if e.Value.Version != nil {
+		return time.UnixMilli(e.Value.Version.Metadata.Acceptance.Time)
 	}
 	return e.Value.Status.UpdatedAt.Value
 }

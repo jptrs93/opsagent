@@ -2158,15 +2158,15 @@ func (c *config) installPrimary() error {
 	if err != nil {
 		return err
 	}
-	re := regexp.MustCompile(`Master\s+password:\s+([^\s]+)`) // installer output contract
+	re := regexp.MustCompile(`Root\s+key:\s+([^\s]+)`) // installer output contract
 	m := re.FindStringSubmatch(installOutput)
 	if len(m) != 2 {
-		return errors.New("installer output did not include a master password")
+		return errors.New("installer output did not include a root key")
 	}
 	if err := os.MkdirAll(c.StateDir, 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(c.E2EEnvFile, []byte(fmt.Sprintf("OPD_SETUP_PASSWORD=%s\nOPD_INSTALL_VERSION=%s\n", shellQuote(m[1]), shellQuote(installVersion))), 0o600); err != nil {
+	if err := os.WriteFile(c.E2EEnvFile, []byte(fmt.Sprintf("OPD_ROOT_KEY=%s\nOPD_INSTALL_VERSION=%s\n", shellQuote(m[1]), shellQuote(installVersion))), 0o600); err != nil {
 		return err
 	}
 	if err := c.configureGithubToken(c.PrimaryName); err != nil {
@@ -2818,7 +2818,7 @@ func (c *config) runPlaywrightFlows() error {
 		"OPD_IPV4_EGRESS_URL":             fmt.Sprintf("http://%s:%d/", worker2IPv4, ipv4EgressListenerPort),
 		"OPD_IPV4_EGRESS_EXPECTED_SOURCE": worker1IPv4,
 		"OPD_FILTERED_PORT_CLIENT_IP":     primaryIPv4,
-		"OPD_SETUP_PASSWORD":              envFile["OPD_SETUP_PASSWORD"],
+		"OPD_ROOT_KEY":                    envFile["OPD_ROOT_KEY"],
 		"OPD_INSTALL_VERSION":             envFile["OPD_INSTALL_VERSION"],
 		"OPD_UPGRADE_VERSION":             upgradeVersion,
 		"OPD_BACKUP_RESTORE":              boolString(c.BackupRestore),
@@ -2878,7 +2878,7 @@ func (c *config) backupRestore() error {
 		if err != nil {
 			return fmt.Errorf("backup restore state file not found or invalid: %s: %w", stateFile, err)
 		}
-		for _, k := range []string{"OPD_RESTORE_S3_ACCESS_KEY_ID", "OPD_RESTORE_S3_SECRET_ACCESS_KEY", "OPD_RESTORE_S3_BUCKET", "OPD_RESTORE_S3_PATH", "OPD_RESTORE_S3_REGION", "OPD_RESTORE_S3_ENDPOINT", "OPD_RESTORE_RECOVERY_CODE"} {
+		for _, k := range []string{"OPD_RESTORE_S3_ACCESS_KEY_ID", "OPD_RESTORE_S3_SECRET_ACCESS_KEY", "OPD_RESTORE_S3_BUCKET", "OPD_RESTORE_S3_PATH", "OPD_RESTORE_S3_REGION", "OPD_RESTORE_S3_ENDPOINT", "OPD_RESTORE_ROOT_KEY"} {
 			if loaded[k] == "" {
 				return fmt.Errorf("%s is required in %s", k, stateFile)
 			}
@@ -2926,7 +2926,7 @@ func (c *config) backupRestore() error {
 	}); err != nil {
 		return err
 	}
-	cmd := []string{"sudo", "opendeploy", "install", "primary", "--web-listen", ":443", "--web-hosts", c.WebHost, "--web-tls-cert-pem-file", "/tmp/opendeploy-web.pem", "--passkey-extra-origins", "https://" + c.WebHost + ":8443", "--restore-backup", "true", "--restore-s3-access-key-id", state["OPD_RESTORE_S3_ACCESS_KEY_ID"], "--restore-s3-secret-access-key", state["OPD_RESTORE_S3_SECRET_ACCESS_KEY"], "--restore-s3-bucket", state["OPD_RESTORE_S3_BUCKET"], "--restore-s3-path", state["OPD_RESTORE_S3_PATH"], "--restore-s3-region", state["OPD_RESTORE_S3_REGION"], "--restore-s3-endpoint", state["OPD_RESTORE_S3_ENDPOINT"], "--recovery-code", state["OPD_RESTORE_RECOVERY_CODE"]}
+	cmd := []string{"sudo", "opendeploy", "install", "primary", "--web-listen", ":443", "--web-hosts", c.WebHost, "--web-tls-cert-pem-file", "/tmp/opendeploy-web.pem", "--passkey-extra-origins", "https://" + c.WebHost + ":8443", "--restore-backup", "true", "--restore-s3-access-key-id", state["OPD_RESTORE_S3_ACCESS_KEY_ID"], "--restore-s3-secret-access-key", state["OPD_RESTORE_S3_SECRET_ACCESS_KEY"], "--restore-s3-bucket", state["OPD_RESTORE_S3_BUCKET"], "--restore-s3-path", state["OPD_RESTORE_S3_PATH"], "--restore-s3-region", state["OPD_RESTORE_S3_REGION"], "--restore-s3-endpoint", state["OPD_RESTORE_S3_ENDPOINT"], "--root-key", state["OPD_RESTORE_ROOT_KEY"]}
 	cmd = append(cmd, "--version", restoreInstallVersion)
 	if err := c.substep("restore primary install", "opendeploy install primary --restore-backup", func() error {
 		return c.vmRun(c.PrimaryName, cmd...)

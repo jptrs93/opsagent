@@ -15,7 +15,9 @@ and the storage design in [event-log-storage.md](event-log-storage.md).
 
 ## Status
 
-Nothing in this note is implemented. The note records a discussion held on
+Nothing in this note is implemented. A block of the log built on 2026-12-02
+holds an `epoch`, which is fixed at 1 (`pq.Epoch`): there is no elector and
+no control stream. The note records a discussion held on
 2026-11-26 and 2026-11-27. On 2026-11-27 the plan changed from Raft among the
 writer nodes to a pair of data nodes with a separate elector. The details of
 that plan have not all been examined.
@@ -33,6 +35,7 @@ that plan have not all been examined.
 | A pool of spares, and the elector signs a spare in as the new standby | [Spares](#spares) | Preferred in the discussion |
 | A worker connects to the leader and to the standby | [Worker connections](#worker-connections) | Preferred in the discussion |
 | Sparse proofs | [Sparse proofs](#sparse-proofs) | Agreed |
+| A verifier node holds the full stream and checks it for the workers behind it. A proof for a holder of partial state is no longer the base case | [Proof for a holder of partial state](#proof-for-a-holder-of-partial-state) | Stated by the user 2026-12-02. Not built |
 | Unsealing follows accepted state; no threshold cryptography | [Secrets](#secrets) | Agreed |
 | Raft among the writer nodes | [Earlier design](#earlier-design-raft-among-the-writer-nodes) | Set aside on 2026-11-27 |
 | Workers as voters beside a pair of data nodes | [Options set aside](#options-set-aside) | Set aside |
@@ -320,6 +323,21 @@ checks it against the signed root. The design is in
 before it are in
 [Proofs for partial state](write-log-state-hash-and-protocol-version.md#proofs-for-partial-state).
 
+Stated by the user on 2026-12-02: a proof for a holder of partial state is no
+longer the base case. A verifier node holds the full stream, checks it, and
+serves the workers behind it. A verifier compares the state root of core that
+it built with the one the leader signed. The projection root leaves the
+signed value, because the projection tree is built by the node that
+distributes it (see
+[The projection tree as a local concern](node-projection-tree.md#the-projection-tree-as-a-local-concern)).
+The rows of the tables above that name the projection root predate this. A
+verifier on a machine of the tenant is a second party that replays, beside
+the standby. It signs nothing.
+See
+[Verifier nodes](user-signed-mutations-and-two-key-secrets.md#verifier-nodes)
+and
+[Partial projection tree verification](user-signed-mutations-and-two-key-secrets.md#partial-projection-tree-verification).
+
 ## Elector
 
 - The elector holds, for each shard, the latest control entry. It holds no
@@ -358,6 +376,10 @@ consumer.
 - The remote copy.
 - A spare that is catching up.
 - A witness or an export.
+- A verifier node, which checks every write of the core stream and builds
+  the state itself (see
+  [Verifier nodes](user-signed-mutations-and-two-key-secrets.md#verifier-nodes)).
+  Added on 2026-12-02.
 
 A consumer reads from the leader or from another consumer. One format serves
 all of them, and the
@@ -394,6 +416,12 @@ A worker holds a connection to the leader and a connection to the standby.
   offline through several changes.
 - With edge proxies or distributor nodes, a worker connects to those, and each
   of them holds the two connections.
+- Stated by the user on 2026-12-02 as the base case with distributors: a
+  worker reads its projection from a distributor and writes its statuses to
+  the leader on a connection of its own. The leader sends the status
+  watermark at the start of that connection, so a new leader that lost the
+  last blocks is sent the statuses it lacks. See
+  [Streams of a worker](user-signed-mutations-and-two-key-secrets.md#streams-of-a-worker).
 
 ### Read-only service
 

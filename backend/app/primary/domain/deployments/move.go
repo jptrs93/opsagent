@@ -5,7 +5,6 @@ import (
 	"errors"
 	"maps"
 	"net/http"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/networkpolicies"
@@ -25,12 +24,12 @@ var InvalidReferencingPoliciesErr = apigen.NewApiErr("Referencing network polici
 var ReferencingPoliciesChangedErr = apigen.NewApiErr("Referencing network policies changed; refresh and try again", "referencing_network_policies_changed", http.StatusConflict)
 
 type MoveRequest struct {
-	DeploymentID uint64
-	ExpectedSeq  int64
-	SpaceID      uint64
-	Deployments  []apigen.DeploymentExpectedSeq
-	Policies     []apigen.NetworkPolicyExpectedSeq
-	Preview      bool
+	DeploymentID     uint64
+	ExpectedBlockSeq int64
+	SpaceID          uint64
+	Deployments      []apigen.DeploymentExpectedBlockSeq
+	Policies         []apigen.NetworkPolicyExpectedBlockSeq
+	Preview          bool
 }
 
 func refusalOf(err error, entities ...apigen.EntityRef) (values.Refusal, error) {
@@ -100,17 +99,17 @@ func (s *Service) ValidateRewrittenReferrers(ctx apigen.Context, q *pq.Queries, 
 	return out, nil
 }
 
-func checkExpectedPolicies(policies []*pq.NetworkPolicyEvent, expected []apigen.NetworkPolicyExpectedSeq) []values.Refusal {
+func checkExpectedPolicies(policies []*pq.NetworkPolicyEvent, expected []apigen.NetworkPolicyExpectedBlockSeq) []values.Refusal {
 	actual := make(map[uint64]int64, len(policies))
 	for _, policy := range policies {
-		actual[policy.NetworkPolicyID] = policy.Seq
+		actual[policy.NetworkPolicyID] = policy.Meta.BlockSeq()
 	}
 	want := make(map[uint64]int64, len(expected))
 	listed := make([]uint64, 0, len(expected))
 	for _, item := range expected {
 		listed = append(listed, item.NetworkPolicyID)
 		if _, dup := want[item.NetworkPolicyID]; !dup {
-			want[item.NetworkPolicyID] = item.ExpectedSeq
+			want[item.NetworkPolicyID] = item.ExpectedBlockSeq
 		}
 	}
 	return values.CheckExpected(apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, actual, want, listed, InvalidReferencingPoliciesErr, ReferencingPoliciesChangedErr)
@@ -119,20 +118,21 @@ func checkExpectedPolicies(policies []*pq.NetworkPolicyEvent, expected []apigen.
 // Move moves a stopped deployment to another space in one commit: a clone
 // under a new id that holds the source's volume, the rewrite of every
 // deployment and network policy that names the source, and the delete of the
-// source. A preview runs the same steps and rolls the transaction back.
+// source. A preview runs the same steps and stops before the apply. The id
+// of the clone is read and not taken, so a preview and a refusal take no id.
 func (s *Service) Move(ctx apigen.Context, req MoveRequest) (*values.MovePlan, error) {
 	plan := &values.MovePlan{}
-	err := s.Store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(s.Store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
 		*plan = values.MovePlan{}
 		live, err := nodes.ReadLiveState(ctx, q)
 		if err != nil {
 			return err
 		}
 		source := live.Deployments[req.DeploymentID]
-		if source == nil || source.Deleted() {
+		if source == nil || source.Deleted {
 			return NotFoundErr
 		}
-		if req.ExpectedSeq != 0 && source.Meta.UpdatedSeq > req.ExpectedSeq {
+		if req.ExpectedBlockSeq != 0 && source.BlockSeq() > req.ExpectedBlockSeq {
 			return InvalidConfigErrf("deployment %d changed since it was loaded", source.Deployment.ID)
 		}
 		refuse := func(err error, entities ...apigen.EntityRef) error {
@@ -160,7 +160,7 @@ func (s *Service) Move(ctx apigen.Context, req MoveRequest) (*values.MovePlan, e
 		for _, row := range rows {
 			if networkpolicies.NamesDeployment(&row.Value, source.Deployment.ID) {
 				policies = append(policies, row)
-				plan.Policies = append(plan.Policies, apigen.NetworkPolicyExpectedSeq{NetworkPolicyID: row.NetworkPolicyID, ExpectedSeq: row.Seq})
+				plan.Policies = append(plan.Policies, apigen.NetworkPolicyExpectedBlockSeq{NetworkPolicyID: row.NetworkPolicyID, ExpectedBlockSeq: row.Meta.BlockSeq()})
 			}
 		}
 		if !req.Preview {
@@ -195,13 +195,13 @@ func (s *Service) Move(ctx apigen.Context, req MoveRequest) (*values.MovePlan, e
 		}
 		def.SpaceID = req.SpaceID
 		def.VolumeID = apigen.Some(source.Deployment.ResolvedVolumeID())
-		cloneID, err := q.NextDeploymentID(ctx)
+		cloneID, err := q.PeekEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT)
 		if err != nil {
 			return err
 		}
 		plan.CloneID = cloneID
-		now := time.Now()
-		clone := pq.DeploymentCreateRecord(ctx, cloneID, u.Seq, now, def)
+		def.ID = cloneID
+		clone := &apigen.DeploymentRecord{Deployment: *def, Metadata: apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 1}}}
 		without := live
 		without.Deployments = maps.Clone(live.Deployments)
 		delete(without.Deployments, source.Deployment.ID)
@@ -220,14 +220,14 @@ func (s *Service) Move(ctx apigen.Context, req MoveRequest) (*values.MovePlan, e
 		staged.Deployments = maps.Clone(without.Deployments)
 		staged.Deployments[cloneID] = clone
 
-		ms := []pq.Mutation{pq.CloneMutation(pq.DeploymentMutation(clone), source.Deployment.ID)}
+		ms := []pq.Mutation{pq.CloneMutation(pq.DeploymentMutation(pq.Create, &clone.Deployment), source.Deployment.ID)}
 		var outside []*apigen.DeploymentRecord
 		for _, prev := range referrers {
 			if req.SpaceID != prev.Deployment.SpaceID && req.SpaceID != nodes.DefaultSpaceID {
 				outside = append(outside, prev)
 				continue
 			}
-			record, err := values.RewriteReferrer(prev, values.DeploymentReference, source.Deployment.ID, values.ReferenceTarget{ID: cloneID, SpaceID: req.SpaceID}, ctx.AttributionUserID(), u.Seq, now)
+			record, err := values.RewriteReferrer(prev, values.DeploymentReference, source.Deployment.ID, values.ReferenceTarget{ID: cloneID, SpaceID: req.SpaceID})
 			if err != nil {
 				return err
 			}
@@ -236,7 +236,7 @@ func (s *Service) Move(ctx apigen.Context, req MoveRequest) (*values.MovePlan, e
 					return err
 				}
 			}
-			ms = append(ms, pq.DeploymentMutation(record))
+			ms = append(ms, pq.DeploymentMutation(pq.Update, &record.Deployment))
 		}
 		if len(outside) > 0 {
 			plan.Refusals = append(plan.Refusals, values.Refusal{Err: values.MoveReferencesOutsideSpaceErr, Entities: values.DeploymentRefs(outside)})
@@ -252,7 +252,7 @@ func (s *Service) Move(ctx apigen.Context, req MoveRequest) (*values.MovePlan, e
 				_, ok := spaces[target.Space.SpaceID]
 				return target.Space.SpaceID, ok
 			case target.Deployment != nil:
-				if record := staged.Deployments[target.Deployment.DeploymentID]; record != nil && !record.Deleted() {
+				if record := staged.Deployments[target.Deployment.DeploymentID]; record != nil && !record.Deleted {
 					return record.Deployment.SpaceID, true
 				}
 			}
@@ -265,18 +265,15 @@ func (s *Service) Move(ctx apigen.Context, req MoveRequest) (*values.MovePlan, e
 					return err
 				}
 			}
-			ms = append(ms, networkpolicies.UpdateMutation(prev, u.Seq, now.UnixMilli(), ctx.AttributionUserID(), next))
+			ms = append(ms, networkpolicies.UpdateMutation(prev, next))
 		}
 
 		if req.Preview || len(plan.Refusals) > 0 {
 			return finish()
 		}
-		removed, err := q.DeploymentDeleteRecord(ctx, source.Deployment.ID, u.Seq, now)
-		if err != nil {
-			return err
-		}
-		plan.Clone = pq.DeploymentMutation(clone)
-		return q.Apply(ctx, u, append(ms, pq.DeploymentMutation(removed))...)
+		plan.Clone = ms[0]
+		b.Apply(ctx, append(ms, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, source.Deployment.ID))...)
+		return nil
 	})
 	if req.Preview && errors.Is(err, values.ErrMovePreview) {
 		return plan, nil

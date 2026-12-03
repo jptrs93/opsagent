@@ -125,7 +125,7 @@ func TestCreateAssetInsideDirectory(t *testing.T) {
 	}
 	// The acting user is recorded on the version row; the UI's author display
 	// depends on it.
-	if statetest.ValueVersions(h.Store, stored)[0].Author != int64(user.ID) {
+	if statetest.ValueVersions(h.Store, stored)[0].Author != user.ID {
 		t.Fatalf("author = %d, want %d", statetest.ValueVersions(h.Store, stored)[0].Author, user.ID)
 	}
 
@@ -177,7 +177,7 @@ func TestUploadAssetIntoDirectory(t *testing.T) {
 	if !ok {
 		t.Fatalf("uploaded asset not found in directory %d", dir.ID)
 	}
-	if stored, ok := assets.GetAsset(h.Store.Queries(), uploaded.ID); !ok || statetest.ValueVersions(h.Store, stored)[0].Author != int64(user.ID) {
+	if stored, ok := assets.GetAsset(h.Store.Queries(), uploaded.ID); !ok || statetest.ValueVersions(h.Store, stored)[0].Author != user.ID {
 		t.Fatalf("uploaded version created-by = %+v, want user %d", stored, user.ID)
 	}
 
@@ -262,15 +262,15 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 	}}
 	old := createTestDeployment(h.Store, "node1", team.ID, "old", &stale)
 
-	before := globalSeq(t, h)
+	before := lastBlockSeq(t, h)
 	preview := previewOf(t, h, ctx, assetType, asset.AssetID, other.ID)
 	refusedWith(t, preview, values.MoveReferencesOutsideSpaceErr, web.Deployment.ID, old.Deployment.ID)
 	refusedWith(t, preview, values.MovePinsOldVersionErr, old.Deployment.ID)
 	if _, err := h.assetsMove(ctx, &apigen.AssetMoveRequest{AssetID: asset.AssetID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, values.MovePinsOldVersionErr) {
 		t.Fatalf("move with a mount of an old version: err = %v, want %v", err, values.MovePinsOldVersionErr)
 	}
-	if after := globalSeq(t, h); after != before {
-		t.Fatalf("refused moves wrote: seq %d, was %d", after, before)
+	if after := lastBlockSeq(t, h); after != before {
+		t.Fatalf("refused moves wrote: block %d, was %d", after, before)
 	}
 	if err := h.deploymentService().Delete(apigen.Context{Ctx: context.Background()}, old.Deployment.ID, 0); err != nil {
 		t.Fatalf("delete the deployment on the old version: %v", err)
@@ -414,11 +414,7 @@ func TestDeleteAssetDirectoryOnlyWhenEmpty(t *testing.T) {
 		t.Fatalf("delete of emptied directory: %v", err)
 	}
 
-	list, err := h.PostV1AssetDirectoriesList(testCtx(user))
-	if err != nil {
-		t.Fatalf("PostV1AssetDirectoriesList: %v", err)
-	}
-	for _, d := range list.Items {
+	for _, d := range heldAssetDirectories(t, h, testCtx(user)) {
 		if d.ID == dir.ID {
 			t.Fatalf("deleted directory still listed: %+v", d)
 		}

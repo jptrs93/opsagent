@@ -4,227 +4,190 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-// Mutation is one entity write expressed as the event stream carries it: the
-// envelope, the entity it belongs to, and the entity payload. Producers build
-// it for the write they made; openings build it from the materialised rows.
-// RowID only orders mutations that share a seq. The meta the stream carries
-// is stamped by the reducer inside Apply, or by StampMeta on a receipt.
+// Mutation is one write to one entity as its producer states it: the kind
+// of the change, the entity and its document. The event it is written in
+// states who wrote it and when; the reducer states the version it makes.
 type Mutation struct {
-	EventMeta
-	RowID  int64
+	Kind   apigen.MutationKind
 	Type   apigen.CoreEntityType
 	ID     uint64
 	Entity apigen.CoreEntity
-	source apigen.Maybe[uint64]
+	// Source is the entity a clone is made from.
+	Source uint64
+	// Version is the version a replayed write states. A new write leaves it
+	// 0 and the reducer counts it.
+	Version uint32
 }
 
-func (m Mutation) Wire() apigen.CoreMutation {
-	if m.source.Present {
-		return apigen.CloneMutationOf(m.Type, m.ID, m.source.Value, m.Entity)
+const (
+	Create = apigen.MutationKind_MUTATION_KIND_CREATE
+	Update = apigen.MutationKind_MUTATION_KIND_UPDATE
+	Delete = apigen.MutationKind_MUTATION_KIND_DELETE
+	Clone  = apigen.MutationKind_MUTATION_KIND_CLONE
+)
+
+func (m Mutation) Wire() apigen.Mutation {
+	out := apigen.Mutation{Header: apigen.MutationHeader{EntityType: m.Type, Kind: m.Kind, EntityID: m.ID, Version: m.Version}}
+	switch m.Kind {
+	case Delete:
+		return out
+	case Clone:
+		out.Header.SourceID = m.Source
 	}
-	switch m.EventType {
-	case apigen.AuthzVerb_AUTHZ_VERB_DELETE:
-		return apigen.DeleteMutationOf(m.Type, m.ID)
-	case apigen.AuthzVerb_AUTHZ_VERB_CREATE:
-		return apigen.CreateMutationOf(m.Type, m.ID, m.Entity)
-	default:
-		return apigen.UpdateMutationOf(m.Type, m.ID, m.Entity)
-	}
+	out.Body.Payload = apigen.Some(m.Entity)
+	return out
 }
 
+// CloneMutation is create as a clone of source.
 func CloneMutation(create Mutation, source uint64) Mutation {
-	create.EventType = apigen.AuthzVerb_AUTHZ_VERB_CREATE
-	create.source = apigen.Some(source)
+	create.Kind, create.Source = Clone, source
 	return create
-}
-
-func (m Mutation) SourceID() (id uint64, ok bool) {
-	return m.source.Value, m.source.Present
-}
-
-// NewUpdate builds an event from mutations without materialising them. The
-// event's clock and actor are the first mutation's.
-func NewUpdate(ms ...Mutation) *apigen.CoreWriteUpdate {
-	u := &apigen.CoreWriteUpdate{}
-	appendMutations(u, ms...)
-	return u
-}
-
-func appendMutations(u *apigen.CoreWriteUpdate, ms ...Mutation) {
-	for _, m := range ms {
-		if len(u.Mutations) == 0 {
-			u.Time, u.Actor = m.EventTime, m.Author
-		}
-		u.Mutations = append(u.Mutations, m.Wire())
-	}
 }
 
 func entityOf(v apigen.CoreEntityValueOneof) apigen.CoreEntity {
 	return apigen.CoreEntity{Value: v}
 }
 
-// DeploymentMutation carries the deployment document under the verb its meta
-// implies: a delete when the record is deleted, a create at version 1, an
-// update otherwise. A delete carries no payload.
-func DeploymentMutation(r *apigen.DeploymentRecord) Mutation {
-	verb := apigen.AuthzVerb_AUTHZ_VERB_UPDATE
-	switch {
-	case r.Meta.Deleted:
-		verb = apigen.AuthzVerb_AUTHZ_VERB_DELETE
-	case r.Meta.Version == 1:
-		verb = apigen.AuthzVerb_AUTHZ_VERB_CREATE
-	}
-	return DeploymentMutationOf(verb, r)
-}
-
-func DeploymentMutationOf(verb apigen.AuthzVerb, r *apigen.DeploymentRecord) Mutation {
-	m := Mutation{
-		EventMeta: EventMeta{GlobalSeq: r.Meta.UpdatedSeq, EventTime: r.Meta.UpdatedTime, Author: r.Meta.UpdatedActor, EventType: verb},
-		RowID:     int64(r.Meta.Version), Type: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, ID: r.Deployment.ID,
-	}
-	if verb != apigen.AuthzVerb_AUTHZ_VERB_DELETE {
-		value := r.Deployment
+// DeploymentMutation carries the deployment document. A delete carries no
+// payload.
+func DeploymentMutation(kind apigen.MutationKind, d *apigen.Deployment) Mutation {
+	m := Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, ID: d.ID}
+	if kind != Delete {
+		value := *d
 		m.Entity = entityOf(apigen.CoreEntityValueOneof{Deployment: &value})
 	}
 	return m
 }
 
-func InstanceMutation(verb apigen.AuthzVerb, e *InstanceEvent) Mutation {
-	value := e.Value
-	value.ID = e.InstanceID
-	return Mutation{
-		EventMeta: EventMeta{GlobalSeq: e.Seq, EventTime: e.EventTime, EventType: verb},
-		RowID:     int64(e.InstanceID), Type: apigen.CoreEntityType_CORE_ENTITY_INSTANCE, ID: e.InstanceID,
-		Entity: entityOf(apigen.CoreEntityValueOneof{Instance: &value}),
-	}
+func InstanceMutation(kind apigen.MutationKind, inst *apigen.Instance) Mutation {
+	value := *inst
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_INSTANCE, ID: inst.ID, Entity: entityOf(apigen.CoreEntityValueOneof{Instance: &value})}
 }
 
-func NodeMutation(verb apigen.AuthzVerb, e *NodeEvent) Mutation {
-	value := e.Value
-	value.ID = e.NodeID
-	return Mutation{
-		EventMeta: EventMeta{GlobalSeq: e.Seq, EventTime: e.EventTime, Author: e.Author, EventType: verb},
-		RowID:     int64(e.NodeID), Type: apigen.CoreEntityType_CORE_ENTITY_NODE, ID: e.NodeID,
-		Entity: entityOf(apigen.CoreEntityValueOneof{Node: &value}),
-	}
+func NodeMutation(kind apigen.MutationKind, n *apigen.Node) Mutation {
+	value := *n
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_NODE, ID: n.ID, Entity: entityOf(apigen.CoreEntityValueOneof{Node: &value})}
 }
 
-func SecretMutation(meta EventMeta, id uint64, s apigen.Secret) Mutation {
+func SecretMutation(kind apigen.MutationKind, id uint64, s apigen.Secret) Mutation {
 	s.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_SECRET, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{Secret: &s})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_SECRET, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{Secret: &s})}
 }
 
-func PlainValueMutation(meta EventMeta, id uint64, c apigen.PlainValue) Mutation {
+func PlainValueMutation(kind apigen.MutationKind, id uint64, c apigen.PlainValue) Mutation {
 	c.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{PlainValue: &c})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{PlainValue: &c})}
 }
 
-func AssetMutation(meta EventMeta, id uint64, a apigen.Asset) Mutation {
+func AssetMutation(kind apigen.MutationKind, id uint64, a apigen.Asset) Mutation {
 	a.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_ASSET, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{Asset: &a})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_ASSET, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{Asset: &a})}
 }
 
-func NetworkPolicyMutation(meta EventMeta, id uint64, p apigen.NetworkPolicy) Mutation {
+func NetworkPolicyMutation(kind apigen.MutationKind, id uint64, p apigen.NetworkPolicy) Mutation {
 	p.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{NetworkPolicy: &p})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{NetworkPolicy: &p})}
 }
 
-func SpaceDomainPolicyMutation(meta EventMeta, id uint64, p apigen.SpaceDomainPolicy) Mutation {
+func SpaceDomainPolicyMutation(kind apigen.MutationKind, id uint64, p apigen.SpaceDomainPolicy) Mutation {
 	p.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{SpaceDomainPolicy: &p})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{SpaceDomainPolicy: &p})}
 }
 
-func NodeAccessPolicyMutation(meta EventMeta, id uint64, p apigen.NodeAccessPolicy) Mutation {
+func NodeAccessPolicyMutation(kind apigen.MutationKind, id uint64, p apigen.NodeAccessPolicy) Mutation {
 	p.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{NodeAccessPolicy: &p})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{NodeAccessPolicy: &p})}
 }
 
-func AcmeIssuanceAttemptMutation(meta EventMeta, id uint64, a apigen.AcmeIssuanceAttempt) Mutation {
+func AcmeIssuanceAttemptMutation(kind apigen.MutationKind, id uint64, a apigen.AcmeIssuanceAttempt) Mutation {
 	a.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{AcmeIssuanceAttempt: &a})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{AcmeIssuanceAttempt: &a})}
 }
 
-func SpaceMutation(meta EventMeta, space apigen.Space) Mutation {
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_SPACE, ID: space.ID, Entity: entityOf(apigen.CoreEntityValueOneof{Space: &space})}
+func SpaceMutation(kind apigen.MutationKind, space apigen.Space) Mutation {
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_SPACE, ID: space.ID, Entity: entityOf(apigen.CoreEntityValueOneof{Space: &space})}
 }
 
 // UserMutation carries the account with its authentication material.
-func UserMutation(meta EventMeta, u apigen.User) Mutation {
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_USER, ID: u.ID, Entity: entityOf(apigen.CoreEntityValueOneof{User: &u})}
+func UserMutation(kind apigen.MutationKind, u apigen.User) Mutation {
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_USER, ID: u.ID, Entity: entityOf(apigen.CoreEntityValueOneof{User: &u})}
 }
 
-func VaultDirectoryMutation(meta EventMeta, d *apigen.VaultDirectory) Mutation {
+func VaultDirectoryMutation(kind apigen.MutationKind, d *apigen.VaultDirectory) Mutation {
 	value := *d
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, ID: d.ID, Entity: entityOf(apigen.CoreEntityValueOneof{VaultDirectory: &value})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, ID: d.ID, Entity: entityOf(apigen.CoreEntityValueOneof{VaultDirectory: &value})}
 }
 
-func AssetDirectoryMutation(meta EventMeta, d apigen.AssetDirectory) Mutation {
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY, ID: d.ID, Entity: entityOf(apigen.CoreEntityValueOneof{AssetDirectory: &d})}
+func AssetDirectoryMutation(kind apigen.MutationKind, d apigen.AssetDirectory) Mutation {
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY, ID: d.ID, Entity: entityOf(apigen.CoreEntityValueOneof{AssetDirectory: &d})}
 }
 
-func AuthzGrantTemplateMutation(meta EventMeta, t apigen.AuthzGrantTemplate) Mutation {
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, ID: t.ID, Entity: entityOf(apigen.CoreEntityValueOneof{AuthzGrantTemplate: &t})}
+func AuthzGrantTemplateMutation(kind apigen.MutationKind, t apigen.AuthzGrantTemplate) Mutation {
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, ID: t.ID, Entity: entityOf(apigen.CoreEntityValueOneof{AuthzGrantTemplate: &t})}
 }
 
-func AuthzGrantMutation(meta EventMeta, id uint64, g apigen.AuthzGrant) Mutation {
+func AuthzGrantMutation(kind apigen.MutationKind, id uint64, g apigen.AuthzGrant) Mutation {
 	g.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{AuthzGrant: &g})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{AuthzGrant: &g})}
 }
 
 const SystemConfigEntityID uint64 = 1
 
-func SystemConfigMutation(meta EventMeta, cfg *apigen.SystemConfig) Mutation {
+func SystemConfigMutation(kind apigen.MutationKind, cfg *apigen.SystemConfig) Mutation {
 	value := *cfg
 	value.ID = uint32(SystemConfigEntityID)
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG, ID: SystemConfigEntityID, Entity: entityOf(apigen.CoreEntityValueOneof{SystemConfig: &value})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG, ID: SystemConfigEntityID, Entity: entityOf(apigen.CoreEntityValueOneof{SystemConfig: &value})}
 }
 
-func InstanceStatusMutation(seq, eventTime int64, st *apigen.InstanceStatus) Mutation {
+func InstanceStatusMutation(st *apigen.InstanceStatus) Mutation {
 	value := *st
-	return Mutation{
-		EventMeta: EventMeta{GlobalSeq: seq, EventTime: eventTime, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE},
-		Type:      apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, ID: st.InstanceID,
-		Entity: entityOf(apigen.CoreEntityValueOneof{InstanceStatus: &value}),
-	}
+	return Mutation{Kind: Update, Type: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, ID: st.InstanceID, Entity: entityOf(apigen.CoreEntityValueOneof{InstanceStatus: &value})}
 }
 
-func NodeStatusMutation(seq, eventTime int64, st *apigen.NodeStatus) Mutation {
+func NodeStatusMutation(st *apigen.NodeStatus) Mutation {
 	value := *st
-	return Mutation{
-		EventMeta: EventMeta{GlobalSeq: seq, EventTime: eventTime, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE},
-		Type:      apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, ID: st.NodeID,
-		Entity: entityOf(apigen.CoreEntityValueOneof{NodeStatus: &value}),
-	}
+	return Mutation{Kind: Update, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, ID: st.NodeID, Entity: entityOf(apigen.CoreEntityValueOneof{NodeStatus: &value})}
 }
 
 // AgentSessionMutation and UserSessionMutation carry the session document
 // with its token hash; id is the stream entity id, not the token's.
-func AgentSessionMutation(meta EventMeta, id uint64, s *apigen.AgentSession) Mutation {
+func AgentSessionMutation(kind apigen.MutationKind, id uint64, s *apigen.AgentSession) Mutation {
 	value := *s
 	value.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{AgentSession: &value})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{AgentSession: &value})}
 }
 
-func UserSessionMutation(meta EventMeta, id uint64, s *apigen.UserSession) Mutation {
+func UserSessionMutation(kind apigen.MutationKind, id uint64, s *apigen.UserSession) Mutation {
 	value := *s
 	value.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_USER_SESSION, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{UserSession: &value})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_USER_SESSION, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{UserSession: &value})}
 }
 
-func NixStoreResetMutation(meta EventMeta, id uint64, r *apigen.NixStoreReset) Mutation {
+// UserInviteMutation and UserRecoveryMutation carry the entity with its
+// token hash.
+func UserInviteMutation(kind apigen.MutationKind, id uint64, invite apigen.UserInvite) Mutation {
+	invite.ID = id
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_USER_INVITE, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{UserInvite: &invite})}
+}
+
+func UserRecoveryMutation(kind apigen.MutationKind, id uint64, recovery apigen.UserRecovery) Mutation {
+	recovery.ID = id
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{UserRecovery: &recovery})}
+}
+
+func NixStoreResetMutation(kind apigen.MutationKind, id uint64, r *apigen.NixStoreReset) Mutation {
 	value := *r
 	value.ID = id
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{NixStoreReset: &value})}
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{NixStoreReset: &value})}
 }
 
-func SecretKeyslotMutation(meta EventMeta, k apigen.SecretKeyslot) Mutation {
-	return Mutation{EventMeta: meta, Type: apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, ID: k.ID, Entity: entityOf(apigen.CoreEntityValueOneof{SecretKeyslot: &k})}
+func SecretKeyslotMutation(kind apigen.MutationKind, k apigen.SecretKeyslot) Mutation {
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, ID: k.ID, Entity: entityOf(apigen.CoreEntityValueOneof{SecretKeyslot: &k})}
 }
 
 // DeleteMutation is the delete of one entity; the payload stays empty.
-func DeleteMutation(meta EventMeta, t apigen.CoreEntityType, id uint64) Mutation {
-	meta.EventType = apigen.AuthzVerb_AUTHZ_VERB_DELETE
-	return Mutation{EventMeta: meta, Type: t, ID: id}
+func DeleteMutation(t apigen.CoreEntityType, id uint64) Mutation {
+	return Mutation{Kind: Delete, Type: t, ID: id}
 }
 
 func StampEntityID(e *apigen.CoreEntity, id uint64) {
@@ -285,5 +248,9 @@ func StampEntityID(e *apigen.CoreEntity, id uint64) {
 		v.NodeMetricsChunk.ID = id
 	case v.AcmeIssuanceAttempt != nil:
 		v.AcmeIssuanceAttempt.ID = id
+	case v.UserInvite != nil:
+		v.UserInvite.ID = id
+	case v.UserRecovery != nil:
+		v.UserRecovery.ID = id
 	}
 }

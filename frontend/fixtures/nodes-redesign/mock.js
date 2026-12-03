@@ -32,7 +32,7 @@ const KEYS = [
 
 // A node as publishDerived() builds it: the view model plus the status overlay.
 const node = (id, name, identifier, overrides = {}) => ({
-    id, seq: 100 + id,
+    id, blockSeq: 100 + id,
     name, identifier,
     roles: [], allowedSpaces: [],
     enrolledAt: ago(40 * DAY),
@@ -53,7 +53,7 @@ const evictedNode = (id, name, identifier, when) =>
     node(id, name, identifier, {status: 8, evicted: true, eventTime: when.getTime(), connected: false, connectedAt: undefined, runtimeVersions: "", opendeployVersion: ""});
 
 const enrollment = (id, machineId, ip, when, overrides = {}) => ({
-    id, seq: 200 + id,
+    id, blockSeq: 200 + id,
     createdAt: when,
     requestingMachineId: machineId, requestingIpAddress: ip,
     underlayAddress: "", hostAddresses: [ip],
@@ -221,7 +221,7 @@ export const DATASETS = {
 };
 
 const onlySpaces = (id, name, nodeIds, spaceIds, disabled = false) => ({
-    id, seq: 40 + id, name, disabled, builtin: 0, nodes: exactNodes(nodeIds),
+    id, blockSeq: 40 + id, name, disabled, builtin: 0, nodes: exactNodes(nodeIds),
     rule: {effect: denyEffect(), selector: {permissions: runPermission(), spaces: {allSpacesExcluding: {values: spaceIds}}}},
 });
 
@@ -238,7 +238,7 @@ const withAccess = (machines) => {
 export function populate(name) {
     const data = (DATASETS[name] || DATASETS.typical)();
     spacesS.val = data.spaces;
-    nodeAccessPoliciesS.val = [...builtinPolicies().map((p) => ({...p, seq: 1})), ...(POLICIES[name] || (() => []))()];
+    nodeAccessPoliciesS.val = [...builtinPolicies().map((p) => ({...p, blockSeq: 1})), ...(POLICIES[name] || (() => []))()];
     machinesS.val = withAccess(data.machines);
     enrollmentsS.val = data.enrollments;
     deploymentsS.val = data.deployments;
@@ -258,7 +258,7 @@ export function installMockApi(capi, {delayMs = 300} = {}) {
         return machine;
     };
     const replace = (machine, patch) => {
-        const next = {...machine, ...patch, seq: Number(machine.seq || 0) + 1};
+        const next = {...machine, ...patch, blockSeq: Number(machine.blockSeq || 0) + 1};
         machinesS.val = machinesS.val.map((m) => m === machine ? next : m);
         return next;
     };
@@ -305,14 +305,14 @@ export function installMockApi(capi, {delayMs = 300} = {}) {
         async postV1NodeAccessPoliciesCreate({name, disabled, nodes, rule}) {
             await delay(delayMs);
             const id = nodeAccessPoliciesS.val.reduce((max, p) => Math.max(max, p.id), 0) + 1;
-            writeNodeAccess({op: "create", id, policy: {id, seq: ++policySeq, name, disabled: Boolean(disabled), builtin: 0, nodes, rule}});
+            writeNodeAccess({op: "create", id, policy: {id, blockSeq: ++policySeq, name, disabled: Boolean(disabled), builtin: 0, nodes, rule}});
             return {};
         },
-        async postV1NodeAccessPoliciesUpdate({id, expectedSeq, name, disabled, nodes, rule}) {
+        async postV1NodeAccessPoliciesUpdate({id, expectedBlockSeq, name, disabled, nodes, rule}) {
             await delay(delayMs);
             const current = nodeAccessPoliciesS.val.find((p) => p.id === Number(id));
-            if (current && expectedSeq && Number(expectedSeq) !== current.seq) throw refuse(409, "Node access policy was modified concurrently");
-            writeNodeAccess({op: "update", id: Number(id), policy: {id: Number(id), seq: ++policySeq, name, disabled: Boolean(disabled), nodes, rule}});
+            if (current && expectedBlockSeq && Number(expectedBlockSeq) !== current.blockSeq) throw refuse(409, "Node access policy was modified concurrently");
+            writeNodeAccess({op: "update", id: Number(id), policy: {id: Number(id), blockSeq: ++policySeq, name, disabled: Boolean(disabled), nodes, rule}});
             return {};
         },
         async postV1NodeAccessPoliciesDelete({id}) {
@@ -338,22 +338,22 @@ export function installMockApi(capi, {delayMs = 300} = {}) {
                 githubToken: held.length > 0,
             };
         },
-        async postV1NodesEvict({identifier, expectedSeq, force}) {
+        async postV1NodesEvict({identifier, expectedBlockSeq, force}) {
             await delay(delayMs);
             const machine = find(identifier);
             if (machine.isPrimary) throw fail(409, "primary", "the primary cannot be evicted");
-            if (Number(expectedSeq) !== Number(machine.seq)) throw fail(409, "stale", "the node changed; reload and try again");
+            if (Number(expectedBlockSeq) !== Number(machine.blockSeq)) throw fail(409, "stale", "the node changed; reload and try again");
             const pinned = deploymentsS.val.filter((row) => Number(row.config?.deployment?.scheduling?.placement?.value?.dedicatedNodes?.nodes?.[0]) === machine.id
                 && Number(row.config?.deployment?.spaceId) !== 0);
             if (pinned.length && !force) throw fail(409, "pinned", "deployments are still placed on this node");
             replace(machine, {status: 8, evicted: true, draining: false, connected: false, connectedAt: undefined, runtimeVersions: "", eventTime: Date.now()});
             return {};
         },
-        async postV1NodesEnrollmentsAccept({id, nodeName, expectedSeq}) {
+        async postV1NodesEnrollmentsAccept({id, nodeName, expectedBlockSeq}) {
             await delay(delayMs);
             const req = enrollmentsS.val.find((e) => Number(e.id) === Number(id));
             if (!req) throw fail(404, "not_found", "no such enrollment request");
-            if (Number(expectedSeq) !== Number(req.seq)) throw fail(409, "stale", "the request changed; reload and try again");
+            if (Number(expectedBlockSeq) !== Number(req.blockSeq)) throw fail(409, "stale", "the request changed; reload and try again");
             if (!nodeName?.trim()) throw fail(400, "invalid_name", "a node needs a name");
             if (machinesS.val.some((m) => !m.evicted && m.name === nodeName)) throw fail(409, "duplicate_name", `a node named ${nodeName} already exists`);
             enrollmentsS.val = enrollmentsS.val.filter((e) => e !== req);

@@ -12,27 +12,32 @@ import (
 )
 
 // Projection is the fold that holds the node projection tree. The mutations
-// of a commit edit it as q.Apply writes the tables, so it is read only under
+// of a block edit it as b.Apply writes the tables, so it is read only under
 // the write lock: inside a Subscribe callback, or inside View.
-func (s *Service) Projection() *projection.Fold { return s.fold }
+func (s *Engine) Projection() *projection.Fold { return s.fold }
 
-func (s *Service) View(read func()) {
+func (s *Engine) View(read func()) {
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
 	read()
 }
 
-func (s *Service) CheckProjection(ctx context.Context) error {
+// CheckProjection compares what a run of blocks left in memory with what a
+// start builds from the tables: the node projection tree and the state trees.
+func (s *Engine) CheckProjection(ctx context.Context) error {
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
 	fresh := projection.NewFold()
-	if err := seedProjection(ctx, s.q, fresh, s.fold.Seq()); err != nil {
+	if err := seedProjection(ctx, s.q, fresh, s.fold.BlockSeq()); err != nil {
 		return err
 	}
-	return projection.Diff(s.fold, fresh)
+	if err := projection.Diff(s.fold, fresh); err != nil {
+		return err
+	}
+	return s.checkStateTrees(ctx)
 }
 
-func (s *Service) foldApplied(ctx context.Context, q *pq.Queries, seq int64, applied []apigen.CoreMutation) {
+func (s *Engine) foldApplied(ctx context.Context, q *pq.Queries, seq int64, applied []apigen.Applied) {
 	err := s.fold.Apply(seq, applied)
 	if err == nil {
 		return

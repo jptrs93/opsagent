@@ -159,7 +159,7 @@ func runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Capi, store *
 	out.Send(hello(hostAddresses))
 	go hostAddressPushLoop(sessCtx, out, hostAddresses, hello)
 	if held := netMaps.Get(); held != nil {
-		out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(apigen.NetMapStatus{PersistedSeq: held.Seq})})
+		out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(apigen.NetMapStatus{PersistedBlockSeq: held.BlockSeq})})
 	}
 
 	go statusPushLoop(sessCtx, out, store, instancePredicateForNode(nodeID))
@@ -385,7 +385,7 @@ type liveDeploymentSink interface {
 }
 
 type projectionFrame struct {
-	seq         int64
+	blockSeq    int64
 	instances   []apigen.NodeInstance
 	snapshot    bool
 	netChanged  bool
@@ -397,7 +397,7 @@ type projectionFrame struct {
 
 func sessionFrame(ctx context.Context, sess *primarySessionState, nodeID uint64, p *apigen.NodeProjection, snapshot bool) (projectionFrame, bool) {
 	if !p.Tree.Present {
-		sess.treeErr = fmt.Errorf("node projection from the primary at seq %d has no tree", p.Seq)
+		sess.treeErr = fmt.Errorf("node projection from the primary at block %d has no tree", p.BlockSeq)
 		slog.ErrorContext(ctx, "node projection has no tree; ending the session to resync", "err", sess.treeErr)
 		return projectionFrame{}, false
 	}
@@ -406,7 +406,7 @@ func sessionFrame(ctx context.Context, sess *primarySessionState, nodeID uint64,
 	}
 	frame, err := followFrame(sess.follower, p)
 	if err != nil {
-		sess.treeErr = fmt.Errorf("projection tree from the primary at seq %d refused: %w", p.Seq, err)
+		sess.treeErr = fmt.Errorf("projection tree from the primary at block %d refused: %w", p.BlockSeq, err)
 		slog.ErrorContext(ctx, "projection tree refused; ending the session to resync", "err", err)
 		return projectionFrame{}, false
 	}
@@ -422,7 +422,7 @@ func followFrame(follower *projection.Follower, p *apigen.NodeProjection) (proje
 	if err != nil {
 		return projectionFrame{}, err
 	}
-	return projectionFrame{seq: derived.Seq, instances: derived.Instances, snapshot: derived.Snapshot, netChanged: derived.NetChanged, acmeChanged: derived.AcmeChanged, acme: derived.Acme, deployments: derived.Live, tree: stored}, nil
+	return projectionFrame{blockSeq: derived.BlockSeq, instances: derived.Instances, snapshot: derived.Snapshot, netChanged: derived.NetChanged, acmeChanged: derived.AcmeChanged, acme: derived.Acme, deployments: derived.Live, tree: stored}, nil
 }
 
 // applyProjection writes a frame's rows and tree in one transaction. The
@@ -449,8 +449,8 @@ func applyProjection(store *state.Service, frame projectionFrame, acme *acmenode
 // applyNet reads the network of the tree the follower holds and programs it.
 // The status it returns is what the node reports for the frame: the sequence
 // it stored, and the sequence it applied or why it applied nothing.
-func applyNet(ctx context.Context, follower *projection.Follower, seq int64, netMaps *netmapstate.Holder, apply func(network.Remote) error) apigen.NetMapStatus {
-	status := apigen.NetMapStatus{PersistedSeq: seq}
+func applyNet(ctx context.Context, follower *projection.Follower, blockSeq int64, netMaps *netmapstate.Holder, apply func(network.Remote) error) apigen.NetMapStatus {
+	status := apigen.NetMapStatus{PersistedBlockSeq: blockSeq}
 	net, err := follower.Net()
 	if err == nil {
 		if configured, ok := network.Default.PrefixValue(); ok && net.Prefix != configured {
@@ -458,28 +458,28 @@ func applyNet(ctx context.Context, follower *projection.Follower, seq int64, net
 		}
 	}
 	if err != nil {
-		slog.WarnContext(ctx, fmt.Sprintf("reading the network of the projection seq=%d failed; the network is left as it was", seq), "err", err)
+		slog.WarnContext(ctx, fmt.Sprintf("reading the network of the projection blockSeq=%d failed; the network is left as it was", blockSeq), "err", err)
 		status.ReconciliationError = err.Error()
 		return status
 	}
 	netMaps.Set(net)
 	if err := apply(net.Remote); err != nil {
-		slog.WarnContext(ctx, fmt.Sprintf("programming the network of the projection seq=%d failed", seq), "err", err)
+		slog.WarnContext(ctx, fmt.Sprintf("programming the network of the projection blockSeq=%d failed", blockSeq), "err", err)
 		status.ReconciliationError = err.Error()
 		return status
 	}
-	status.AppliedSeq = seq
+	status.AppliedBlockSeq = blockSeq
 	return status
 }
 
 func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service, frame projectionFrame, sess *primarySessionState, netMaps *netmapstate.Holder, acme *acmenode.Holder, volumes liveDeploymentSink, notifySynced func()) {
 	if frame.snapshot {
-		slog.InfoContext(ctx, fmt.Sprintf("applying node snapshot from primary seq=%d instances=%d", frame.seq, len(frame.instances)))
+		slog.InfoContext(ctx, fmt.Sprintf("applying node snapshot from primary blockSeq=%d instances=%d", frame.blockSeq, len(frame.instances)))
 	} else {
 		for i := range frame.instances {
 			item := &frame.instances[i]
-			slog.InfoContext(ctx, fmt.Sprintf("applying instance update from primary seq=%d version=%d targetState=%v",
-				frame.seq, item.Config.Meta.Version, item.Instance.State),
+			slog.InfoContext(ctx, fmt.Sprintf("applying instance update from primary blockSeq=%d version=%d targetState=%v",
+				frame.blockSeq, item.Config.Version(), item.Instance.State),
 				"instance_id", item.Instance.ID, "dep", item.Instance.Deployment.DeploymentID)
 		}
 	}
@@ -494,7 +494,7 @@ func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service
 		volumes.Kick()
 	}
 	if frame.netChanged {
-		status := applyNet(ctx, sess.follower, frame.seq, netMaps, network.Default.ApplyRemote)
+		status := applyNet(ctx, sess.follower, frame.blockSeq, netMaps, network.Default.ApplyRemote)
 		out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(status)})
 	}
 	if !frame.snapshot {

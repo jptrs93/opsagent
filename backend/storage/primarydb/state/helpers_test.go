@@ -36,9 +36,19 @@ func testSpecWithVersion(version string) *apigen.DeploymentSpec {
 	return spec
 }
 
-func createDeploymentForTest(s *Service, ctx apigen.Context, def *apigen.Deployment, inlockValidate func(*pq.Queries) error) (*apigen.DeploymentRecord, error) {
+func writeAtForTest(s *Engine, at int64, author apigen.Author, op func(q *pq.Queries, b *Block) error) error {
+	s.SetClock(func() time.Time { return time.UnixMilli(at) })
+	defer s.SetClock(time.Now)
+	return Write(s, author, op)
+}
+
+func applyDeploymentForTest(ctx context.Context, b *Block, kind apigen.MutationKind, d *apigen.Deployment) *apigen.DeploymentRecord {
+	return b.Apply(ctx, pq.DeploymentMutation(kind, d))[0].DeploymentRecord()
+}
+
+func createDeploymentForTest(s *Engine, ctx apigen.Context, def *apigen.Deployment, inlockValidate func(*pq.Queries) error) (*apigen.DeploymentRecord, error) {
 	var record *apigen.DeploymentRecord
-	err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	err := Write(s, ctx.Author(), func(q *pq.Queries, b *Block) error {
 		if inlockValidate != nil {
 			if err := inlockValidate(q); err != nil {
 				return err
@@ -48,44 +58,44 @@ func createDeploymentForTest(s *Service, ctx apigen.Context, def *apigen.Deploym
 		if err != nil {
 			return err
 		}
-		record = pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), def)
-		return q.Apply(ctx, u, pq.DeploymentMutation(record))
+		created := *def
+		created.ID = id
+		record = applyDeploymentForTest(ctx, b, pq.Create, &created)
+		return nil
 	})
 	return record, err
 }
 
-func updateDeploymentForTest(s *Service, ctx apigen.Context, deploymentID uint64, mutate func(def *apigen.Deployment, existing *apigen.DeploymentRecord) error) *apigen.DeploymentRecord {
+func updateDeploymentForTest(s *Engine, ctx apigen.Context, deploymentID uint64, mutate func(def *apigen.Deployment, existing *apigen.DeploymentRecord) error) *apigen.DeploymentRecord {
 	var record *apigen.DeploymentRecord
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	erru.Must(0, Write(s, ctx.Author(), func(q *pq.Queries, b *Block) error {
 		existing, err := q.GetLatestDeployment(ctx, deploymentID)
 		if err != nil {
 			return err
 		}
-		if existing.Deleted() {
+		if existing.Deleted {
 			return fmt.Errorf("deployment %d is deleted", deploymentID)
 		}
 		def := existing.Deployment
 		if err := mutate(&def, existing); err != nil {
 			return err
 		}
-		record, err = q.DeploymentUpdateRecord(ctx, deploymentID, u.Seq, time.Now(), &def)
-		if errors.Is(err, pq.ErrDeploymentUnchanged) {
+		next, changed := pq.BuildDeploymentUpdate(existing, &def)
+		if !changed {
 			record = existing
 			return nil
 		}
-		if err != nil {
-			return err
-		}
-		return q.Apply(ctx, u, pq.DeploymentMutation(record))
+		record = applyDeploymentForTest(ctx, b, pq.Update, next)
+		return nil
 	}))
 	return record
 }
 
-func mustCreateDeploymentForNode(s *Service, ctx apigen.Context, spaceID uint64, name string, nodeID uint64, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
+func mustCreateDeploymentForNode(s *Engine, ctx apigen.Context, spaceID uint64, name string, nodeID uint64, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
 	return mustCreateDeploymentForNodeRunning(s, ctx, spaceID, name, nodeID, true, spec)
 }
 
-func mustCreateDeploymentForNodeRunning(s *Service, ctx apigen.Context, spaceID uint64, name string, nodeID uint64, running bool, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
+func mustCreateDeploymentForNodeRunning(s *Engine, ctx apigen.Context, spaceID uint64, name string, nodeID uint64, running bool, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
 	stored := erru.Must(apigen.DecodeDeploymentSpec(spec.Encode()))
 	return erru.Must(createDeploymentForTest(s, ctx, &apigen.Deployment{Scheduling: apigen.DedicatedScheduling(running, nodeID), SpaceID: spaceID, Name: name, Spec: *stored}, func(q *pq.Queries) error {
 		records, err := q.ListActiveDeployments(ctx)
@@ -101,27 +111,26 @@ func mustCreateDeploymentForNodeRunning(s *Service, ctx apigen.Context, spaceID 
 	}))
 }
 
-func updateDeploymentSpec(s *Service, ctx apigen.Context, deploymentID uint64, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
+func updateDeploymentSpec(s *Engine, ctx apigen.Context, deploymentID uint64, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
 	return updateDeploymentForTest(s, ctx, deploymentID, func(def *apigen.Deployment, _ *apigen.DeploymentRecord) error {
 		def.Spec = *spec
 		return nil
 	})
 }
 
-func deleteDeployment(s *Service, ctx apigen.Context, deploymentID uint64) *apigen.DeploymentRecord {
+func deleteDeployment(s *Engine, ctx apigen.Context, deploymentID uint64) *apigen.DeploymentRecord {
 	var record *apigen.DeploymentRecord
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
-		var err error
-		record, err = q.DeploymentDeleteRecord(ctx, deploymentID, u.Seq, time.Now())
-		if err != nil {
+	erru.Must(0, Write(s, ctx.Author(), func(q *pq.Queries, b *Block) error {
+		if _, err := q.GetLatestDeployment(ctx, deploymentID); err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.DeploymentMutation(record))
+		record = b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, deploymentID))[0].DeploymentRecord()
+		return nil
 	}))
 	return record
 }
 
-func mustSetDeploymentWorkloadState(s *Service, ctx apigen.Context, deploymentID uint64, version string, running bool) {
+func mustSetDeploymentWorkloadState(s *Engine, ctx apigen.Context, deploymentID uint64, version string, running bool) {
 	updateDeploymentForTest(s, ctx, deploymentID, func(def *apigen.Deployment, existing *apigen.DeploymentRecord) error {
 		spec := erru.Must(apigen.DecodeDeploymentSpec(existing.Deployment.Spec.Encode()))
 		if err := spec.SetWorkloadVersion(version); err != nil {
@@ -133,7 +142,7 @@ func mustSetDeploymentWorkloadState(s *Service, ctx apigen.Context, deploymentID
 	})
 }
 
-func mustUpdateDeploymentSpec(s *Service, ctx apigen.Context, deploymentID uint64, spec *apigen.DeploymentSpec) {
+func mustUpdateDeploymentSpec(s *Engine, ctx apigen.Context, deploymentID uint64, spec *apigen.DeploymentSpec) {
 	updateDeploymentForTest(s, ctx, deploymentID, func(def *apigen.Deployment, existing *apigen.DeploymentRecord) error {
 		storedSpec := erru.Must(apigen.DecodeDeploymentSpec(spec.Encode()))
 		if err := storedSpec.SetWorkloadVersion(existing.WorkloadVersion()); err != nil {
@@ -144,7 +153,7 @@ func mustUpdateDeploymentSpec(s *Service, ctx apigen.Context, deploymentID uint6
 	})
 }
 
-func fetchDeploymentForTest(s *Service, deploymentID uint64) *apigen.DeploymentRecord {
+func fetchDeploymentForTest(s *Engine, deploymentID uint64) *apigen.DeploymentRecord {
 	record, err := s.q.GetLatestDeployment(context.Background(), deploymentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -152,29 +161,28 @@ func fetchDeploymentForTest(s *Service, deploymentID uint64) *apigen.DeploymentR
 	return erru.Must(record, err)
 }
 
-func createInstanceForTest(s *Service, deploymentID uint64, deploymentVersion uint32, nodeID uint64, instanceOrdinal uint32, target apigen.InstanceTarget) *apigen.Instance {
+func createInstanceForTest(s *Engine, deploymentID uint64, deploymentVersion uint32, nodeID uint64, instanceOrdinal uint32, target apigen.InstanceTarget) *apigen.Instance {
 	ctx := context.Background()
-	now := time.Now()
 	inst := &apigen.Instance{
 		Deployment:      apigen.DeploymentRef{DeploymentID: deploymentID, Version: deploymentVersion},
 		NodeID:          nodeID,
 		InstanceOrdinal: instanceOrdinal,
 		State:           target,
 	}
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 		if _, err := q.GetDeploymentVersion(ctx, deploymentID, deploymentVersion); err != nil {
 			return err
 		}
 		inst.ID = erru.Must(q.NextInstanceID(ctx))
-		event := pq.NewInstanceEvent(u.Seq, inst, target, now)
-		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, event))
+		b.Apply(ctx, pq.InstanceMutation(pq.Create, inst))
+		return nil
 	}))
 	return inst
 }
 
-func setInstanceState(s *Service, instanceID uint64, target apigen.InstanceTarget) {
+func setInstanceState(s *Engine, instanceID uint64, target apigen.InstanceTarget) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 		current, err := q.GetInstance(ctx, instanceID)
 		if errors.Is(err, sql.ErrNoRows) && target == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 			return nil
@@ -185,14 +193,16 @@ func setInstanceState(s *Service, instanceID uint64, target apigen.InstanceTarge
 		if current.Value.State == target {
 			return nil
 		}
-		event := pq.InstanceTransition(u.Seq, current, target, time.Now())
-		return q.Apply(ctx, u, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, event))
+		next := current.Value
+		next.State = target
+		b.Apply(ctx, pq.InstanceMutation(pq.Update, &next))
+		return nil
 	}))
 }
 
-func writeInstanceStatusForTest(s *Service, instanceID uint64, f func(*apigen.InstanceStatus)) {
+func writeInstanceStatusForTest(s *Engine, instanceID uint64, f func(*apigen.InstanceStatus)) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 		if _, err := q.GetInstance(ctx, instanceID); err != nil {
 			return err
 		}
@@ -204,7 +214,8 @@ func writeInstanceStatusForTest(s *Service, instanceID uint64, f func(*apigen.In
 		}
 		current.InstanceID = instanceID
 		f(current)
-		return q.Apply(ctx, u, pq.InstanceStatusMutation(u.Seq, time.Now().UnixMilli(), pq.CanonicalInstanceStatus(current)))
+		b.Apply(ctx, pq.InstanceStatusMutation(pq.CanonicalInstanceStatus(current)))
+		return nil
 	}))
 }
 
@@ -229,7 +240,7 @@ func envRefSpec(configs map[string]apigen.ValueRef, secrets map[string]apigen.Va
 	return spec
 }
 
-func activeDeploymentsForTest(s *Service, predicate storage.DeploymentPredicate) []apigen.DeploymentRecord {
+func activeDeploymentsForTest(s *Engine, predicate storage.DeploymentPredicate) []apigen.DeploymentRecord {
 	records := erru.Must(s.q.ListActiveDeployments(context.Background()))
 	out := make([]apigen.DeploymentRecord, 0, len(records))
 	for _, cfg := range records {
@@ -246,66 +257,67 @@ type testNodeRef struct {
 	Identifier string
 }
 
-func testNode(s *Service, identifier string) testNodeRef {
+func testNode(s *Engine, identifier string) testNodeRef {
 	ctx := context.Background()
 	if row, err := s.q.GetNodeRowByIdentifier(ctx, identifier); err == nil {
 		return testNodeRef{ID: row.Event.NodeID, Identifier: identifier}
 	}
 	var row pq.CurrentNode
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
-		now := time.Now()
+	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 		var err error
-		row, err = q.NewNode(ctx, u.Seq, now.UnixMilli(), apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
-			Operator: apigen.NodeOperator{Name: identifier, EnrolledTime: apigen.TimeOf(time.UnixMilli(now.UnixMilli())), Roles: []apigen.NodeRole{apigen.NodeRole_NODE_ROLE_PRIMARY}},
+		row, err = q.NewNode(ctx, apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
+			Operator: apigen.NodeOperator{Name: identifier, EnrolledTime: apigen.TimeOf(time.UnixMilli(b.Now().UnixMilli())), Roles: []apigen.NodeRole{apigen.NodeRole_NODE_ROLE_PRIMARY}},
 			Reported: apigen.NodeReported{Identifier: identifier, UnderlayAddress: apigen.IpAddress{Value: apigen.IpAddressValueOneof{Ipv4: &apigen.IPv4Address{Octets: []byte{10, 0, 0, 1}}}}}})
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event))
+		b.Apply(ctx, pq.NodeMutation(pq.Create, &row.Event.Value))
+		return nil
 	}))
 	return testNodeRef{ID: row.Event.NodeID, Identifier: identifier}
 }
 
-func setNodeStatusForTest(s *Service, identifier string, connected bool, at time.Time) {
+func setNodeStatusForTest(s *Engine, identifier string, connected bool, at time.Time) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 		status, err := q.NodeConnectionStatus(ctx, identifier, connected, time.UnixMilli(at.UnixMilli()))
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.NodeStatusMutation(u.Seq, time.Now().UnixMilli(), status))
+		b.Apply(ctx, pq.NodeStatusMutation(status))
+		return nil
 	}))
 }
 
-func createSpaceForTest(s *Service, name string) *apigen.Space {
+func createSpaceForTest(s *Engine, name string) *apigen.Space {
 	ctx := context.Background()
 	var space apigen.Space
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SPACE)
 		if err != nil {
 			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
 		space = apigen.Space{ID: id, Name: name}
-		return q.Apply(ctx, u, pq.SpaceMutation(meta, space))
+		b.Apply(ctx, pq.SpaceMutation(pq.Create, space))
+		return nil
 	}))
 	return &space
 }
 
-func deleteSpaceForTest(s *Service, id uint64) {
+func deleteSpaceForTest(s *Engine, id uint64) {
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 		if _, err := q.GetSpace(ctx, id); err != nil {
 			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
-		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SPACE, id))
+		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_SPACE, id))
+		return nil
 	}))
 }
 
 const defaultSpaceID uint64 = 1
 
-func putAssetContentForTest(s *Service, blob []byte) (sha, storageKey string) {
+func putAssetContentForTest(s *Engine, blob []byte) (sha, storageKey string) {
 	sum := sha256.Sum256(blob)
 	sha = hex.EncodeToString(sum[:])
 	ctx := context.Background()

@@ -6,27 +6,22 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
-func meta(seq, now, author int64, verb apigen.AuthzVerb) pq.EventMeta {
-	return pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: author, EventType: verb}
-}
-
 func templateEntity(id uint64, name string, builtin bool, blob []byte) (apigen.AuthzGrantTemplate, error) {
 	return pq.AuthzGrantTemplateEntity(pq.AuthzGrantTemplateRow{ID: id, Name: name, Builtin: builtin, DataBlob: blob})
 }
 
-func insertGrantTemplate(store *state.Service, row GrantTemplateRow) (uint64, error) {
+func insertGrantTemplate(store *state.Engine, author apigen.Author, row GrantTemplateRow) (uint64, error) {
 	ctx := context.Background()
 	var id uint64
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		var err error
-		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE)
+		id, err = q.PeekEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE)
 		if err != nil {
 			return err
 		}
@@ -34,14 +29,15 @@ func insertGrantTemplate(store *state.Service, row GrantTemplateRow) (uint64, er
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.AuthzGrantTemplateMutation(meta(u.Seq, row.CreatedAt, row.Author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), entity))
+		b.Apply(ctx, pq.AuthzGrantTemplateMutation(pq.Create, entity))
+		return nil
 	})
 	return id, err
 }
 
-func updateGrantTemplate(store *state.Service, id uint64, name string, blob []byte, author, updatedAt int64) error {
+func updateGrantTemplate(store *state.Engine, author apigen.Author, id uint64, name string, blob []byte) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		prev, err := q.GetAuthzGrantTemplate(ctx, id)
 		if err != nil {
 			return err
@@ -50,35 +46,36 @@ func updateGrantTemplate(store *state.Service, id uint64, name string, blob []by
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.AuthzGrantTemplateMutation(meta(u.Seq, updatedAt, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), entity))
+		b.Apply(ctx, pq.AuthzGrantTemplateMutation(pq.Update, entity))
+		return nil
 	})
 }
 
-func deleteGrantTemplate(store *state.Service, id uint64, author int64) error {
+func deleteGrantTemplate(store *state.Engine, author apigen.Author, id uint64) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		if _, err := q.GetAuthzGrantTemplate(ctx, id); err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.DeleteMutation(meta(u.Seq, time.Now().UnixMilli(), author, 0), apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, id))
+		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, id))
+		return nil
 	})
 }
 
 // upsertBuiltinGrantTemplate writes a builtin template when it is missing or
 // differs from the shipped definition, and nothing otherwise.
-func upsertBuiltinGrantTemplate(store *state.Service, id uint64, name string, blob []byte) error {
+func upsertBuiltinGrantTemplate(store *state.Engine, id uint64, name string, blob []byte) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
 		prev, err := q.GetAuthzGrantTemplate(ctx, id)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		now := time.Now().UnixMilli()
-		verb := apigen.AuthzVerb_AUTHZ_VERB_CREATE
+		kind := pq.Create
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 		case prev.Name != name || !prev.Builtin || !bytes.Equal(prev.DataBlob, blob):
-			verb = apigen.AuthzVerb_AUTHZ_VERB_UPDATE
+			kind = pq.Update
 		default:
 			return nil
 		}
@@ -86,7 +83,8 @@ func upsertBuiltinGrantTemplate(store *state.Service, id uint64, name string, bl
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.AuthzGrantTemplateMutation(meta(u.Seq, now, 0, verb), entity))
+		b.Apply(ctx, pq.AuthzGrantTemplateMutation(kind, entity))
+		return nil
 	})
 }
 
@@ -102,10 +100,10 @@ func requireUsers(ctx context.Context, q *pq.Queries, sel apigen.AuthzUserSelect
 	return nil
 }
 
-func insertGrant(store *state.Service, rec *apigen.AuthzGrant, author, now int64) (uint64, error) {
+func insertGrant(store *state.Engine, author apigen.Author, rec *apigen.AuthzGrant) (uint64, error) {
 	ctx := context.Background()
 	var id uint64
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		if err := requireUsers(ctx, q, rec.Users); err != nil {
 			return err
 		}
@@ -114,41 +112,44 @@ func insertGrant(store *state.Service, rec *apigen.AuthzGrant, author, now int64
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.AuthzGrantMutation(meta(u.Seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, *rec))
+		b.Apply(ctx, pq.AuthzGrantMutation(pq.Create, id, *rec))
+		return nil
 	})
 	return id, err
 }
 
-func updateGrant(store *state.Service, id uint64, expectedSeq int64, rec *apigen.AuthzGrant, author, now int64) error {
+func updateGrant(store *state.Engine, author apigen.Author, id uint64, expectedBlockSeq int64, rec *apigen.AuthzGrant) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		prev, err := q.GetAuthzGrant(ctx, id)
 		if err != nil {
 			return err
 		}
-		if expectedSeq != 0 && prev.Seq > expectedSeq {
+		if expectedBlockSeq != 0 && prev.Meta.BlockSeq() > expectedBlockSeq {
 			return ErrVersionConflict
 		}
 		if err := requireUsers(ctx, q, rec.Users); err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.AuthzGrantMutation(meta(u.Seq, now, author, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), id, *rec))
+		b.Apply(ctx, pq.AuthzGrantMutation(pq.Update, id, *rec))
+		return nil
 	})
 }
 
-func deleteGrant(store *state.Service, id uint64, author int64) error {
+func deleteGrant(store *state.Engine, author apigen.Author, id uint64) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		if _, err := q.GetAuthzGrant(ctx, id); err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.DeleteMutation(meta(u.Seq, time.Now().UnixMilli(), author, 0), apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, id))
+		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, id))
+		return nil
 	})
 }
 
-func ensureBuiltinGrants(store *state.Service) error {
+func ensureBuiltinGrants(store *state.Engine) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
 		rows, err := q.ListAuthzGrants(ctx)
 		if err != nil {
 			return err
@@ -164,7 +165,6 @@ func ensureBuiltinGrants(store *state.Service) error {
 			}
 			held[row.Builtin] = &rec
 		}
-		now := time.Now().UnixMilli()
 		var ms []pq.Mutation
 		for _, want := range builtinGrants() {
 			prev := held[want.Builtin]
@@ -173,17 +173,18 @@ func ensureBuiltinGrants(store *state.Service) error {
 				if err != nil {
 					return err
 				}
-				ms = append(ms, pq.AuthzGrantMutation(meta(u.Seq, now, 0, apigen.AuthzVerb_AUTHZ_VERB_CREATE), id, want))
+				ms = append(ms, pq.AuthzGrantMutation(pq.Create, id, want))
 				continue
 			}
 			if sameGrantDefinition(prev, &want) {
 				continue
 			}
-			ms = append(ms, pq.AuthzGrantMutation(meta(u.Seq, now, 0, apigen.AuthzVerb_AUTHZ_VERB_UPDATE), prev.ID, want))
+			ms = append(ms, pq.AuthzGrantMutation(pq.Update, prev.ID, want))
 		}
 		if len(ms) == 0 {
 			return nil
 		}
-		return q.Apply(ctx, u, ms...)
+		b.Apply(ctx, ms...)
+		return nil
 	})
 }

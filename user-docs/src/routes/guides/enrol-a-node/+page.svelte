@@ -40,7 +40,7 @@
 
 <CodeBlock code={installCommand} language="text" />
 
-<p>The installer makes the same changes to the machine as a primary install, described under <a href="{base}/guides/getting-started/#install-effects">What does the installation do?</a>, except that it creates no database and no master password. When the service starts, the agent generates a key pair, connects to the enrolment address, checks the fingerprint, and sends a certificate request. It then waits to be accepted, retrying if the primary is unreachable, so the order in which you do the next step does not matter.</p>
+<p>The installer makes the same changes to the machine as a primary install, described under <a href="{base}/guides/getting-started/#install-effects">What does the installation do?</a>, except that it creates no database and no root key. When the service starts, the agent generates a key pair, connects to the enrolment address, checks the fingerprint, and sends a certificate request. It then waits to be accepted, retrying if the primary is unreachable, so the order in which you do the next step does not matter.</p>
 
 </section>
 

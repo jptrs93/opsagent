@@ -17,9 +17,9 @@ import {deletedLine, deletedTag} from "../components/deletedDeployment.js";
 import {formatDeploymentLabel, restartDeploymentOverlay, restartDeploymentPayload} from "../components/restartDeploymentOverlay.js";
 import {capi} from "../capi/index.js";
 import {nodeDisplayName} from "../lib/machines.js";
-import {containerWorkload, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentSeq, deploymentWorkload, isSelfDeployment, placementNodeId, desiredRunning} from "../lib/deployment.js";
+import {containerWorkload, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyRecords, isSelfDeployment, placementNodeId, desiredRunning} from "../lib/deployment.js";
 import {deploymentUsages} from "../lib/referenceUsage.js";
-import {resolveUserDisplayName} from "../lib/users.js";
+import {authorDisplayName} from "../lib/users.js";
 import {preparerPhase} from "../lib/preparerStatus.js";
 import {crashReasonText} from "../lib/crashReason.js";
 import {formatDateTime} from "../lib/date.js";
@@ -168,7 +168,7 @@ function deleteDeploymentOverlay(deploymentRow, close) {
         try {
             await capi.postV1DeploymentsDelete({
                 deploymentId: deploymentRow.id,
-                expectedSeq: Number(deploymentRow.seq || 0),
+                expectedBlockSeq: Number(deploymentRow.blockSeq || 0),
             });
             close();
         } catch (e) {
@@ -285,7 +285,7 @@ function revertDeploymentTargetVersionOverlay(deploymentId, historyConfig, getCu
         try {
             const request = {
                 deploymentId,
-                expectedSeq: deploymentSeq(current),
+                expectedBlockSeq: deploymentBlockSeq(current),
             };
             // A spec update carries the version inside the container spec and
             // leaves the running flag alone; a version-only update would also
@@ -435,7 +435,7 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
         numberOfRestarts: runner.numberOfRestarts || 0,
         crashReason: Number(runner.crashReason || 0),
         lastRestartAt: runner.lastRestartAt,
-        deployedBy: Number(meta.updatedActor || 0),
+        deployedBy: meta.author,
         deployedAt: new Date(Number(meta.updatedTime || 0)),
         createdAt: new Date(Number(meta.createdTime || 0)),
         hasNetworking: Boolean(spec.networking),
@@ -444,7 +444,7 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
         preparer: prep,
         prepareVersion: deploymentWorkload(d.pinnedConfig)?.version || workload.version || '',
         version: Number(meta.version || 0),
-        seq: deploymentSeq(d.config),
+        blockSeq: deploymentBlockSeq(d.config),
         targetState: d.instance?.state || 0,
         instances,
     };
@@ -656,7 +656,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         const historyS = van.state(null);
         let pending = null;
         const load = () => {
-            pending ||= capi.postV1DeploymentsHistory({deploymentId});
+            pending ||= capi.postV1DeploymentsHistory({deploymentId}).then(historyRecords);
             return pending;
         };
         load().then((history) => { historyS.val = history; }).catch(() => {});
@@ -780,7 +780,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             id: deploymentRow.id,
             name: deploymentRow.name,
             spaceId: deploymentRow.spaceId,
-            expectedSeq: Number(deploymentRow.seq || 0),
+            expectedBlockSeq: Number(deploymentRow.blockSeq || 0),
             onMoved: (newId, destination) => {
                 const hadEditor = hooks.onMoved?.(deploymentRow.id, newId);
                 if (!newId) {
@@ -1025,7 +1025,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         if (!row.isSystemGroup) return {by: row.deployedBy, at: row.deployedAt};
         const newest = [...row.members].sort((a, b) =>
             (b.deployedAt instanceof Date ? b.deployedAt.getTime() : 0) - (a.deployedAt instanceof Date ? a.deployedAt.getTime() : 0))[0];
-        return {by: newest?.deployedBy || 0, at: newest?.deployedAt};
+        return {by: newest?.deployedBy, at: newest?.deployedAt};
     };
 
     const deploymentRow = (row) => {
@@ -1045,7 +1045,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             td({class: "dep-td"}, versionCell(row)),
             td({class: "dep-td"}, prepareCell(row)),
             td({class: "dep-td", "data-testid": `deployment-restarts-${row.name}`}, restartsCell(row)),
-            td({class: `dep-td whitespace-nowrap text-gray-400`}, () => resolveUserDisplayName(audit.by) || 'unknown'),
+            td({class: `dep-td whitespace-nowrap text-gray-400`}, () => authorDisplayName(audit.by) || 'unknown'),
             td({class: `dep-td whitespace-nowrap text-gray-500`, title: formatDateTime(audit.at, "")},
                 formatDateTime(audit.at, "-")),
             td({class: `dep-td px-1 text-right whitespace-nowrap`},
@@ -1324,7 +1324,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
                     factRow(row.deleted ? "Deleted" : "Deployed", div({class: "flex items-center gap-1.5"},
                         span(formatDateTime(row.deployedAt, "-")),
                         span({class: "text-gray-600"}, "·"),
-                        span(() => resolveUserDisplayName(row.deployedBy) || 'unknown'))),
+                        span(() => authorDisplayName(row.deployedBy) || 'unknown'))),
                     factRow("Target", row.deployedVersion
                         ? span({class: "font-mono", title: row.deployedVersion}, shortVersion(row.deployedVersion))
                         : span({class: "text-gray-500"}, '-')),

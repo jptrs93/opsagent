@@ -46,7 +46,7 @@ func isMember(status apigen.NodeLifecycleStatus) bool {
 
 func seedCache(ctx context.Context, q *pq.Queries) (*cache, int64, error) {
 	c := newCache()
-	seq, err := q.GetGlobalSeq(ctx)
+	blockSeq, err := q.LastBlockSeq(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -65,7 +65,7 @@ func seedCache(ctx context.Context, q *pq.Queries) (*cache, int64, error) {
 	}
 	for _, record := range deployments {
 		c.current[record.Deployment.ID] = record
-		c.versions[versionKey{record.Deployment.ID, record.Meta.Version}] = &versionEntry{record: record}
+		c.versions[versionKey{record.Deployment.ID, record.Version()}] = &versionEntry{record: record}
 	}
 	states, err := q.ListLiveInstanceStates(ctx)
 	if err != nil {
@@ -96,7 +96,7 @@ func seedCache(ctx context.Context, q *pq.Queries) (*cache, int64, error) {
 		policy.ID = event.NetworkPolicyID
 		c.policies[policy.ID] = &policy
 	}
-	return c, seq, nil
+	return c, blockSeq, nil
 }
 
 func (c *cache) pin(key versionKey) {
@@ -115,10 +115,11 @@ func (c *cache) state(inst *apigen.Instance) apigen.InstanceState {
 	return apigen.InstanceState{Instance: *inst, Config: *c.versions[versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}].record}
 }
 
-func (c *cache) applyDeployment(m *apigen.CoreMutation) (prev, next *apigen.DeploymentRecord) {
+func (c *cache) applyDeployment(a *apigen.Applied) (prev, next *apigen.DeploymentRecord) {
+	m := &a.Mutation
 	id := m.EntityID()
 	prev = c.current[id]
-	if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+	if m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE {
 		delete(c.current, id)
 		for key, entry := range c.versions {
 			if key.id == id && entry.pins <= 0 {
@@ -127,21 +128,18 @@ func (c *cache) applyDeployment(m *apigen.CoreMutation) (prev, next *apigen.Depl
 		}
 		return prev, nil
 	}
-	meta := m.Meta()
-	value := *m.Entity().Value.Deployment
-	value.ID = id
-	next = &apigen.DeploymentRecord{Deployment: value, Meta: *meta}
-	c.versions[versionKey{id, meta.Version}] = &versionEntry{record: next}
+	next = a.DeploymentRecord()
+	c.versions[versionKey{id, next.Version()}] = &versionEntry{record: next}
 	c.current[id] = next
-	if prev != nil && prev.Meta.Version != meta.Version {
-		if entry := c.versions[versionKey{id, prev.Meta.Version}]; entry != nil && entry.pins <= 0 {
-			delete(c.versions, versionKey{id, prev.Meta.Version})
+	if prev != nil && prev.Version() != next.Version() {
+		if entry := c.versions[versionKey{id, prev.Version()}]; entry != nil && entry.pins <= 0 {
+			delete(c.versions, versionKey{id, prev.Version()})
 		}
 	}
 	return prev, next
 }
 
-func (c *cache) applyInstance(m *apigen.CoreMutation) (row *apigen.InstanceState, prev *apigen.Instance) {
+func (c *cache) applyInstance(m *apigen.Mutation) (row *apigen.InstanceState, prev *apigen.Instance) {
 	id := m.EntityID()
 	prev = c.instances[id]
 	inst := *m.Entity().Value.Instance
@@ -167,10 +165,10 @@ func (c *cache) applyInstance(m *apigen.CoreMutation) (row *apigen.InstanceState
 	return &state, prev
 }
 
-func (c *cache) applyNode(m *apigen.CoreMutation) (prev, next *apigen.Node) {
+func (c *cache) applyNode(m *apigen.Mutation) (prev, next *apigen.Node) {
 	id := m.EntityID()
 	prev = c.nodes[id]
-	if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+	if m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE {
 		delete(c.nodes, id)
 		return prev, nil
 	}
@@ -184,10 +182,10 @@ func (c *cache) applyNode(m *apigen.CoreMutation) (prev, next *apigen.Node) {
 	return prev, &value
 }
 
-func (c *cache) applyPolicy(m *apigen.CoreMutation) (prev, next *apigen.NetworkPolicy) {
+func (c *cache) applyPolicy(m *apigen.Mutation) (prev, next *apigen.NetworkPolicy) {
 	id := m.EntityID()
 	prev = c.policies[id]
-	if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+	if m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE {
 		delete(c.policies, id)
 		return prev, nil
 	}
@@ -197,9 +195,9 @@ func (c *cache) applyPolicy(m *apigen.CoreMutation) (prev, next *apigen.NetworkP
 	return prev, &value
 }
 
-func (c *cache) applyStatus(m *apigen.CoreMutation) {
+func (c *cache) applyStatus(m *apigen.Mutation) {
 	id := m.EntityID()
-	if m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+	if m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE {
 		delete(c.watermarks, id)
 		return
 	}

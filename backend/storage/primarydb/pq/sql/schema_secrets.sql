@@ -1,6 +1,6 @@
 -- Materialised view of the write log: one row per live keyslot, keyed by its
 -- entity id, maintained by the reducer in pq/materialise.go. kind and node_id
--- are the wrapping: 1 = machine key of node_id, 2 = recovery code with
+-- are the wrapping: 1 = machine key of node_id, 2 = the root key with
 -- kdf_salt. The reducer copies the wrapped bytes as logged and
 -- never opens them.
 CREATE TABLE IF NOT EXISTS secret_keyslots (
@@ -11,9 +11,6 @@ CREATE TABLE IF NOT EXISTS secret_keyslots (
     wrapped_smk BLOB    NOT NULL,   -- SMK sealed under this slot's KEK
     nonce       BLOB    NOT NULL,   -- AEAD nonce for wrapped_smk
     kdf_salt    BLOB,               -- Argon2id salt (recovery slot only)
-    seq         INTEGER NOT NULL,
-    event_time  INTEGER NOT NULL,   -- epoch ms
-    author      INTEGER NOT NULL,
-    created_time INTEGER NOT NULL,  -- epoch ms of the first row
+    metadata    BLOB    NOT NULL,  -- WriteMetadata of the last write
     UNIQUE (kind, node_id)
 );

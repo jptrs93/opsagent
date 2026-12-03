@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
-	"github.com/jptrs93/opsagent/backend/app/primary/scheduler"
 	"iter"
 	"log/slog"
 	"net"
@@ -39,7 +39,7 @@ type enrollmentSession struct {
 	csrPEM              []byte
 	underlayAddress     apigen.IpAddress
 	wgPublicKey         string
-	expectedSeq         int64
+	expectedBlockSeq    int64
 	accepted            chan *apigen.EnrollmentAccepted
 	superseded          chan struct{}
 }
@@ -47,7 +47,7 @@ type enrollmentSession struct {
 // Handler owns secondary enrollment streams and the operator actions that accept
 // them. It implements apigen.EnrollmentV1Handler.
 type Handler struct {
-	store          *state.Service
+	store          *state.Engine
 	secrets        *secrets.Manager
 	configService  *systemconfig.Service
 	tlsFingerprint string
@@ -61,7 +61,7 @@ type nodeProjectionProvider interface {
 	SnapshotForNode(nodeID uint64) (apigen.NodeProjection, error)
 }
 
-func New(store *state.Service, secretsMgr *secrets.Manager, configService *systemconfig.Service, tlsFingerprint string, projection nodeProjectionProvider) *Handler {
+func New(store *state.Engine, secretsMgr *secrets.Manager, configService *systemconfig.Service, tlsFingerprint string, projection nodeProjectionProvider) *Handler {
 	return &Handler{
 		store:          store,
 		secrets:        secretsMgr,
@@ -138,7 +138,7 @@ func (h *Handler) PostV1EnrollmentRequest(ctx apigen.Context, reqs iter.Seq2[*ap
 		}
 
 		reported.Identifier, reported.UnderlayAddress, reported.WgPublicKey = requestingMachineID, underlayAddress, wgPublicKey
-		status, expectedSeq, err := nodes.UpsertEnrollmentRequest(h.store, peer, opendeployVersion, reported)
+		status, expectedBlockSeq, err := nodes.UpsertEnrollmentRequest(h.store, peer, opendeployVersion, reported)
 		if errors.Is(err, nodes.ErrEnrollmentIdentifierEnrolled) {
 			slog.WarnContext(ctx, fmt.Sprintf("rejected enrollment hello for enrolled requestingMachineID=%s peer=%s", requestingMachineID, peer))
 			yield(nil, enrollment.IdentifierEnrolledErr)
@@ -160,7 +160,7 @@ func (h *Handler) PostV1EnrollmentRequest(ctx apigen.Context, reqs iter.Seq2[*ap
 			csrPEM:              hello.SecondaryCertificateRequest,
 			underlayAddress:     underlayAddress,
 			wgPublicKey:         wgPublicKey,
-			expectedSeq:         expectedSeq,
+			expectedBlockSeq:    expectedBlockSeq,
 			accepted:            make(chan *apigen.EnrollmentAccepted, 1),
 			superseded:          make(chan struct{}),
 		}
@@ -169,7 +169,7 @@ func (h *Handler) PostV1EnrollmentRequest(ctx apigen.Context, reqs iter.Seq2[*ap
 		defer func() {
 			if h.unregisterEnrollmentSession(sess) {
 				nodes.MarkEnrollmentDisconnected(h.store, status.ID, requestingMachineID)
-				if err := nodes.EndEnrollmentRequest(h.store, status.ID, status.CreatedAt.UnixMilli(), expired); err != nil {
+				if err := nodes.EndEnrollmentRequest(h.store, h.store.Self(), status.ID, status.CreatedAt.UnixMilli(), expired); err != nil {
 					slog.ErrorContext(ctx, "ending enrollment request", "err", err)
 				}
 			}
@@ -231,7 +231,7 @@ func (h *Handler) PostV1NodesEnrollmentsAccept(ctx apigen.Context, req *apigen.E
 	if err != nil {
 		return nil, fmt.Errorf("signing secondary CSR: %w", err)
 	}
-	status, err := nodes.AcceptEnrollmentRequest(h.store, req.ID, nodeName, sess.requestingMachineID, req.ExpectedSeq)
+	status, err := nodes.AcceptEnrollmentRequest(h.store, ctx.Author(), req.ID, nodeName, sess.requestingMachineID, req.ExpectedBlockSeq)
 	if errors.Is(err, nodes.ErrEnrollmentRequestChanged) {
 		return nil, EnrollmentNotConnectedErr
 	}
@@ -275,7 +275,7 @@ func (h *Handler) ensureEnrollmentBootstrapInstances(nodeID uint64) {
 		}
 		// A node being enrolled has no placements yet, so its system deployments
 		// start out serving rather than warming up behind something.
-		scheduler.EnsureRunInstance(h.store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), 0,
+		instances.EnsureRunInstance(h.store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0,
 			apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	}
 }

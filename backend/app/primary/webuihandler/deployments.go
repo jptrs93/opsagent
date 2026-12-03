@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"io"
 	"iter"
 	"net/http"
@@ -21,7 +22,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare"
 	"github.com/jptrs93/opsagent/backend/lib/engine/versionprovider"
 	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
 var InvalidRequestBodyErr = apigen.NewApiErr("Invalid request body", "invalid_request_body", http.StatusBadRequest)
@@ -38,7 +38,7 @@ func (h *Handler) deploymentService() *deployments.Service {
 
 const githubReleaseVersionsDisplayErr = "Releases could not be loaded from GitHub. Please try again."
 
-func (h *Handler) PostV1DeploymentsCreate(ctx apigen.Context, req *apigen.DeploymentCreateRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1DeploymentsCreate(ctx apigen.Context, req *apigen.DeploymentCreateRequest) (*apigen.StateFrame, error) {
 	if req.SpaceID == internaldeploy.SpaceID {
 		return nil, deployments.SystemSpaceErr()
 	}
@@ -49,14 +49,17 @@ func (h *Handler) PostV1DeploymentsCreate(ctx apigen.Context, req *apigen.Deploy
 	if err := h.requireDeploymentHostAccess(ctx, nil, &req.Spec, req.SpaceID, 0); err != nil {
 		return nil, err
 	}
+	if err := h.requireViewOfAddedRefs(ctx, nil, &req.Spec); err != nil {
+		return nil, err
+	}
 	event, err := h.deploymentService().Create(ctx, &newDep)
 	if err != nil {
 		return nil, err
 	}
-	return h.written(ctx, pq.DeploymentMutation(event)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, event.Deployment.ID), nil
 }
 
-func (h *Handler) PostV1DeploymentsUpdate(ctx apigen.Context, req *apigen.DeploymentUpdateRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1DeploymentsUpdate(ctx apigen.Context, req *apigen.DeploymentUpdateRequest) (*apigen.StateFrame, error) {
 	if err := req.Validate(); err != nil {
 		return nil, deployments.InvalidConfigErrf("%s", err.Error())
 	}
@@ -76,11 +79,75 @@ func (h *Handler) PostV1DeploymentsUpdate(ctx apigen.Context, req *apigen.Deploy
 	if err := h.requireDeploymentHostAccess(ctx, &cfg.Deployment.Spec, proposed, cfg.Deployment.SpaceID, cfg.Deployment.ID); err != nil {
 		return nil, err
 	}
+	if err := h.requireViewOfAddedRefs(ctx, &cfg.Deployment.Spec, proposed); err != nil {
+		return nil, err
+	}
 	event, err := h.deploymentService().Update(ctx, cfg, req)
 	if err != nil {
 		return nil, err
 	}
-	return h.written(ctx, pq.DeploymentMutation(event)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, event.Deployment.ID), nil
+}
+
+// A spec may name a secret, a plain value or an asset the writer cannot see,
+// since a user may hold one deployment of a space and nothing else in it. A
+// write that adds such a reference needs view on that kind in the space of
+// the value. A reference the saved spec already holds is kept without it, at
+// any version. A value that does not exist is left to the write to refuse.
+func (h *Handler) requireViewOfAddedRefs(ctx apigen.Context, saved, proposed *apigen.DeploymentSpec) error {
+	if proposed == nil {
+		return nil
+	}
+	record := func(spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
+		if spec == nil {
+			return nil
+		}
+		return &apigen.DeploymentRecord{Deployment: apigen.Deployment{Spec: *spec}}
+	}
+	before, after := record(saved), record(proposed)
+	q := h.Store.Queries()
+	for _, kind := range []struct {
+		entity apigen.AuthzEntityKind
+		name   string
+		ids    func(*apigen.DeploymentRecord) []uint64
+		space  func(uint64) (uint64, error)
+	}{
+		{eSecret, "secret", deployments.SecretRefIDs, func(id uint64) (uint64, error) {
+			row, err := q.GetSecretRowByID(ctx, id)
+			return row.SpaceID, err
+		}},
+		{ePlainValue, "plain value", deployments.PlainValueRefIDs, func(id uint64) (uint64, error) {
+			row, err := q.GetPlainValueRowByID(ctx, id)
+			return row.SpaceID, err
+		}},
+		{eAsset, "asset", deployments.AssetRefIDs, func(id uint64) (uint64, error) {
+			row, err := q.GetAssetRowByID(ctx, id)
+			return row.SpaceID, err
+		}},
+	} {
+		var held []uint64
+		if before != nil {
+			held = kind.ids(before)
+		}
+		for _, id := range kind.ids(after) {
+			if slices.Contains(held, id) {
+				continue
+			}
+			space, err := kind.space(id)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !h.canAccess(ctx, vView, kind.entity, space, id) {
+				denied := AccessDeniedErr
+				denied.DisplayErr = fmt.Sprintf("Adding a reference to %s %d requires view permission on it in space %d", kind.name, id, space)
+				return denied
+			}
+		}
+	}
+	return nil
 }
 
 // Host access is derived from the spec, and is additional to ordinary
@@ -145,14 +212,14 @@ func (h *Handler) PostV1DeploymentsDelete(ctx apigen.Context, req *apigen.Deploy
 		return MissingKeyErr
 	}
 	cfg := h.deploymentByID(req.DeploymentID)
-	if cfg == nil || cfg.Deleted() {
+	if cfg == nil || cfg.Deleted {
 		return deployments.NotFoundErr
 	}
 	if err := h.requireEntityAccess(ctx, vDelete, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
 		return err
 	}
 
-	return h.deploymentService().Delete(ctx, req.DeploymentID, req.ExpectedSeq)
+	return h.deploymentService().Delete(ctx, req.DeploymentID, req.ExpectedBlockSeq)
 }
 
 func (h *Handler) PostV1DeploymentsRecentlyDeleted(ctx apigen.Context, req *apigen.RecentlyDeletedDeploymentsRequest) (*apigen.RecentlyDeletedDeployments, error) {
@@ -173,7 +240,12 @@ func (h *Handler) PostV1DeploymentsRecentlyDeleted(ctx apigen.Context, req *apig
 	}, 0)
 	total := len(configs)
 	from := min(max(int(req.Offset), 0), total)
-	return &apigen.RecentlyDeletedDeployments{Items: configs[from:min(from+limit, total)], Total: int32(total)}, nil
+	page := configs[from:min(from+limit, total)]
+	items := make([]apigen.DeletedDeployment, 0, len(page))
+	for _, d := range page {
+		items = append(items, apigen.DeletedDeployment{Last: statetree.DeploymentWrapperOf(d.Last), Deleted: d.Deleted.Metadata})
+	}
+	return &apigen.RecentlyDeletedDeployments{Items: items, Total: int32(total)}, nil
 }
 
 func (h *Handler) PostV1DeploymentsVersions(ctx apigen.Context, req *apigen.DeploymentVersionsRequest) (*apigen.DeploymentVersions, error) {
@@ -277,7 +349,7 @@ func (h *Handler) logQueryTargetNode(ctx apigen.Context, deploymentID, targetNod
 	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
 		return 0, err
 	}
-	if cfg.Deleted() {
+	if cfg.Deleted {
 		nodes, err := h.deletedDeploymentNodes(ctx, cfg)
 		if err != nil {
 			return 0, err
@@ -350,7 +422,7 @@ func (h *Handler) PostV1DeploymentsPrepareOutput(ctx apigen.Context, req *apigen
 		if localReq.Version == 0 {
 			localReq.Version = preparerOutputVersion(h.deploymentInstances(localReq.DeploymentID))
 			if localReq.Version == 0 {
-				localReq.Version = cfg.Meta.Version
+				localReq.Version = cfg.Version()
 			}
 		}
 		if localReq.Version == 0 {
@@ -480,7 +552,7 @@ func (h *Handler) systemDeploymentForNode(nodeID uint64) *apigen.DeploymentRecor
 // The write endpoints and the live views use it.
 func (h *Handler) findConfigByID(deploymentID uint64) *apigen.DeploymentRecord {
 	cfg := h.deploymentByID(deploymentID)
-	if cfg == nil || cfg.Deleted() {
+	if cfg == nil || cfg.Deleted {
 		return nil
 	}
 	return cfg

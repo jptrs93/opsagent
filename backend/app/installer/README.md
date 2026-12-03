@@ -99,7 +99,7 @@ alone (they revert on reboot).
   installer downloads the runtime binaries late, after mutating the system.)
 - Same semantics otherwise: versioned-dir + symlink for both the agent binary
   and the containerd/runc runtime, change-detected containerd restart,
-  generated primary setup password, service start on fresh install,
+  generated root key printed once, service start on fresh install,
   printed service log directory/current file, env-file preservation, and the
   preserve-vs-`--purge` split.
 - **Direct primary bootstrap**: foundational database, secrets, network, and

@@ -16,60 +16,62 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
-func TestCommitRollbackPreservesIDsAndPublishesWriterUpdate(t *testing.T) {
+func TestARejectedOperationWritesNothingAndAWriteIsPublishedAsItWasBuilt(t *testing.T) {
 	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s.HoldScheduler(true)
 	defer s.Close()
 	ctx := context.Background()
-	before := erru.Must(s.q.GetGlobalSeq(ctx))
-	sub, unsub := s.SubscribeUpdates()
+	before := erru.Must(s.q.LastBlockSeq(ctx))
+	sub, unsub := subscribePublished(s)
 	defer unsub()
-	stop := errors.New("abort after allocating an id")
-	var firstID uint64
-	var returned *WriteUpdate
+	stop := errors.New("rejected")
+	author := apigen.UserAuthor(1)
+	var built []apigen.Applied
+	var builtSeq int64
+	var builtAt time.Time
 	reject := true
-	write := func(q *pq.Queries, u *WriteUpdate) error {
+	write := func(q *pq.Queries, b *Block) error {
+		if reject {
+			return stop
+		}
 		id, err := q.NextDeploymentID(ctx)
 		if err != nil {
 			return err
 		}
-		def := &apigen.Deployment{Name: "written", SpaceID: defaultSpaceID, Spec: *nonEmptySpec(), Scheduling: apigen.DedicatedScheduling(true, 1)}
-		record := pq.DeploymentCreateRecord(apigen.Context{Ctx: ctx, User: &apigen.User{ID: 1}}, id, u.Seq, time.Now(), def)
-		if firstID == 0 {
-			firstID = id
-		} else if id != firstID {
-			t.Fatal("rollback consumed identity")
-		}
-		if reject {
-			return stop
-		}
-		returned = u
-		return q.Apply(ctx, u, pq.DeploymentMutation(record))
+		def := &apigen.Deployment{ID: id, Name: "written", SpaceID: defaultSpaceID, Spec: *nonEmptySpec(), Scheduling: apigen.DedicatedScheduling(true, 1)}
+		builtSeq, builtAt = b.Seq(), b.Now()
+		built = b.Apply(ctx, pq.DeploymentMutation(pq.Create, def))
+		return nil
 	}
-	err := s.Commit(ctx, nil, write)
+	err := Write(s, author, write)
 	reject = false
-	if !errors.Is(err, stop) || erru.Must(s.q.GetGlobalSeq(ctx)) != before {
-		t.Fatalf("rollback = %v", err)
+	if !errors.Is(err, stop) || erru.Must(s.q.LastBlockSeq(ctx)) != before {
+		t.Fatalf("rejection = %v", err)
 	}
 	select {
 	case <-sub:
-		t.Fatal("rollback published")
+		t.Fatal("a rejection published")
 	default:
 	}
-	if err := s.Commit(ctx, nil, write); err != nil {
+	if err := Write(s, author, write); err != nil {
 		t.Fatal(err)
 	}
 	got := <-sub
-	if got.Seq != before+1 || len(got.Mutations) != 1 {
-		t.Fatalf("incorrect writer sequence: %+v", got)
+	if got.BlockSeq != before+1 || got.BlockSeq != builtSeq || got.Reported.Present || len(got.Core.Value.Events) != 1 || len(got.Core.Value.Events[0].Mutations) != 1 || len(built) != 1 {
+		t.Fatalf("incorrect writer block: %+v", got.Block)
 	}
-	m := &got.Mutations[0]
-	if m.Type() != apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT || m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_CREATE || m.EntityID() != firstID || m.Meta() == nil || m.Meta().Version != 1 {
+	event := &got.Core.Value.Events[0]
+	m := &event.Mutations[0]
+	if m.Type() != apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT || m.Kind() != apigen.MutationKind_MUTATION_KIND_CREATE || m.EntityID() != built[0].Mutation.EntityID() || m.Header.Version != 1 {
 		t.Fatalf("writer mutation: %+v", m)
 	}
-	if !reflect.DeepEqual(got, *returned) {
-		t.Fatal("store changed the writer update")
+	if !reflect.DeepEqual(event.Header, author.Header(builtAt.UnixMilli())) || !reflect.DeepEqual(*m, built[0].Mutation) {
+		t.Fatal("store changed what the writer built")
 	}
-	assertUpdateMatchesRows(t, s, got)
+	if md := built[0].Metadata; md.BlockSeq() != got.BlockSeq || md.Authorship.Version != 1 || !reflect.DeepEqual(md, got.rows[entityKey{m.Type(), m.EntityID()}]) {
+		t.Fatalf("the metadata the write returned differs from the row: %+v", md)
+	}
+	assertBlockMatchesLog(t, s, got)
 }
 
 func TestGrantEventsMatchRowsAndBootstrapReplay(t *testing.T) {
@@ -77,36 +79,38 @@ func TestGrantEventsMatchRowsAndBootstrapReplay(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	replay := fullFold(t, s.q)
-	sub, unsub := s.SubscribeUpdates()
+	sub, unsub := subscribePublished(s)
 	defer unsub()
 	check := func(kind apigen.AuthzVerb, id uint64) *apigen.AuthzGrant {
 		t.Helper()
-		update := <-sub
-		assertUpdateMatchesRows(t, s, update)
-		if len(update.Mutations) != 1 {
-			t.Fatalf("grant writer published %d mutations", len(update.Mutations))
+		block := <-sub
+		assertBlockMatchesLog(t, s, block)
+		mutations := mutationsOfBlock(block.Block)
+		if len(mutations) != 1 {
+			t.Fatalf("grant writer published %d mutations", len(mutations))
 		}
-		m := &update.Mutations[0]
-		if m.Type() != apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT || m.EntityID() != id || m.Kind() != kind {
+		m := mutations[0]
+		if m.Type() != apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT || m.EntityID() != id || m.Verb() != kind {
 			t.Fatalf("invalid grant mutation: %+v", m)
 		}
-		foldInto(replay, &update)
+		foldInto(replay, block.Block)
 		assertFoldEqual(t, "grant replay", snapshotFold(t, s.q), retainForSnapshot(replay))
 		assertSnapshotMatchesRebuild(t, s.q)
 		if entity := m.Entity(); entity != nil {
-			if meta := m.Meta(); meta.CreatedTime != update.Time || meta.UpdatedActor != update.Actor {
-				t.Fatalf("grant meta %+v differs from the commit envelope %+v", meta, update)
+			header := &block.Core.Value.Events[0].Header
+			if md := block.rows[entityKey{m.Type(), id}]; md.CreatedTime != header.Time || !reflect.DeepEqual(md.Authorship.AuthorOf(), header.AuthorOf()) {
+				t.Fatalf("grant metadata %+v differs from the header of its event %+v", md, header)
 			}
 			return entity.Value.AuthzGrant
 		}
 		return nil
 	}
-	first := insertGrantForTest(t, s, 7, 3, 123)
+	first := insertGrantForTest(t, s, 7, apigen.UserAuthor(3), 123)
 	created := check(apigen.AuthzVerb_AUTHZ_VERB_CREATE, first)
 	if created == nil || !slices.Equal(created.Users.ExactUsers.Value.Values, []uint64{7}) || created.Grant.Value.Template == nil || created.Grant.Value.Template.TemplateID != 2 {
 		t.Fatalf("grant payload lost its facts: %+v", created)
 	}
-	second := insertGrantForTest(t, s, 8, 0, 124)
+	second := insertGrantForTest(t, s, 8, s.Self(), 124)
 	check(apigen.AuthzVerb_AUTHZ_VERB_CREATE, second)
 	createdRow := erru.Must(s.q.GetAuthzGrant(ctx, first))
 	if createdRow.TemplateID != 2 {
@@ -120,46 +124,50 @@ func TestGrantEventsMatchRowsAndBootstrapReplay(t *testing.T) {
 	if _, err := s.q.GetAuthzGrant(ctx, first); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("deleted grant still has a row: %v", err)
 	}
-	if latest := erru.Must(s.q.LatestMutation(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, first)); latest.Kind() != apigen.AuthzVerb_AUTHZ_VERB_DELETE {
+	if latest := erru.Must(s.q.LatestMutation(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, first)); latest.Kind() != apigen.MutationKind_MUTATION_KIND_DELETE {
 		t.Fatalf("newest logged grant mutation = %v, want a delete", latest.Kind())
 	}
 	grants := replay[apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT]
 	if len(grants) != 1 || grants[second] == nil {
 		t.Fatal("grant deletion removed an unrelated grant")
 	}
-	history := erru.Must(s.q.WriteEventsInRange(ctx, createdRow.Seq-1, createdRow.Seq))
-	if len(history) != 1 || len(history[0].Mutations) != 1 || history[0].Mutations[0].Type() != apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT || history[0].Mutations[0].EntityID() != first {
+	history := erru.Must(s.q.Blocks(ctx, createdRow.Meta.BlockSeq()-1, createdRow.Meta.BlockSeq()))
+	if len(history) != 1 {
 		t.Fatalf("grant creation history was lost: %+v", history)
+	}
+	if logged := mutationsOfBlock(history[0]); len(logged) != 1 || logged[0].Type() != apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT || logged[0].EntityID() != first {
+		t.Fatalf("grant creation history was lost: %+v", logged)
 	}
 }
 
-func insertGrantForTest(t *testing.T, s *Service, userID uint64, author, createdAt int64) uint64 {
+func insertGrantForTest(t *testing.T, s *Engine, userID uint64, author apigen.Author, createdAt int64) uint64 {
 	t.Helper()
 	ctx := context.Background()
 	var id uint64
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	if err := writeAtForTest(s, createdAt, author, func(q *pq.Queries, b *Block) error {
 		var err error
 		id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
 		if err != nil {
 			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: createdAt, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
 		value := apigen.AuthzGrant{Users: apigen.AuthzUserSelector{ExactUsers: apigen.Some(apigen.UserIdList{Values: []uint64{userID}})}, Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Template: &apigen.AuthzTemplateGrant{TemplateID: 2}}}}
-		return q.Apply(ctx, u, pq.AuthzGrantMutation(meta, id, value))
+		b.Apply(ctx, pq.AuthzGrantMutation(pq.Create, id, value))
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	return id
 }
 
-func deleteGrantForTest(t *testing.T, s *Service, id uint64) {
+func deleteGrantForTest(t *testing.T, s *Engine, id uint64) {
 	t.Helper()
 	ctx := context.Background()
-	if err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	if err := writeAtForTest(s, 456, s.Self(), func(q *pq.Queries, b *Block) error {
 		if _, err := q.GetAuthzGrant(ctx, id); err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.DeleteMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: 456}, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, id))
+		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, id))
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

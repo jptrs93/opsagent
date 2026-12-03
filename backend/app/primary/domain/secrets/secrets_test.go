@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -15,7 +16,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
 
-func mustOpen(t *testing.T, dir string, store *state.Service) *Manager {
+func mustOpen(t *testing.T, dir string, store *state.Engine) *Manager {
 	t.Helper()
 	var mgr *Manager
 	var err error
@@ -30,7 +31,7 @@ func mustOpen(t *testing.T, dir string, store *state.Service) *Manager {
 	return mgr
 }
 
-func recordByRef(t *testing.T, store *state.Service, ref apigen.ValueRef) Record {
+func recordByRef(t *testing.T, store *state.Engine, ref apigen.ValueRef) Record {
 	t.Helper()
 	for _, r := range ListVersionRecords(store.Queries()) {
 		if r.ref() == ref {
@@ -39,6 +40,15 @@ func recordByRef(t *testing.T, store *state.Service, ref apigen.ValueRef) Record
 	}
 	t.Fatalf("secret version %s not found", ref)
 	return Record{}
+}
+
+func versionAuthorship(t *testing.T, store *state.Engine, ref apigen.ValueRef) *apigen.WriteAuthorship {
+	t.Helper()
+	row, err := store.Queries().GetSecretVersion(t.Context(), ref)
+	if err != nil {
+		t.Fatalf("secret version %s: %v", ref, err)
+	}
+	return &row.Meta.Authorship
 }
 
 func TestOpenRejectsUninitializedStore(t *testing.T) {
@@ -52,12 +62,15 @@ func TestCreateResolveRoundTrip(t *testing.T) {
 	store := openTestStore(t)
 	mgr := mustOpen(t, dir, store)
 
-	meta, err := mgr.Create("staging.db.password", []byte("hunter2"), 7, 0, 0)
+	meta, err := mgr.Create("staging.db.password", []byte("hunter2"), apigen.UserAuthor(7), 0, 0)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if meta.SecretID == 0 || meta.Version != 1 || meta.Author != 7 {
+	if meta.SecretID == 0 || meta.Version != 1 {
 		t.Fatalf("meta = %+v", meta)
+	}
+	if by := versionAuthorship(t, store, meta.Ref()); by.User() != 7 {
+		t.Fatalf("version authored by %+v, want user 7", by)
 	}
 	got, err := mgr.RevealByRef(meta.Ref())
 	if err != nil || string(got) != "hunter2" {
@@ -79,7 +92,7 @@ func TestReopenWithMachineKeyUnlocks(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestStore(t)
 	mgr := mustOpen(t, dir, store)
-	meta, err := mgr.Create("k", []byte("v"), 0, 0, 0)
+	meta, err := mgr.Create("k", []byte("v"), store.Self(), 0, 0)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -95,7 +108,7 @@ func TestReopenWithMachineKeyUnlocks(t *testing.T) {
 func TestCiphertextAtRestNotPlaintext(t *testing.T) {
 	store := openTestStore(t)
 	mgr := mustOpen(t, t.TempDir(), store)
-	meta, err := mgr.Create("k", []byte("super-secret-value"), 0, 0, 0)
+	meta, err := mgr.Create("k", []byte("super-secret-value"), store.Self(), 0, 0)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -107,11 +120,11 @@ func TestCiphertextAtRestNotPlaintext(t *testing.T) {
 func TestAADBindingPreventsSwap(t *testing.T) {
 	store := openTestStore(t)
 	mgr := mustOpen(t, t.TempDir(), store)
-	metaA, err := mgr.Create("a", []byte("value-a"), 0, 0, 0)
+	metaA, err := mgr.Create("a", []byte("value-a"), store.Self(), 0, 0)
 	if err != nil {
 		t.Fatalf("Create a: %v", err)
 	}
-	metaB, err := mgr.Create("b", []byte("value-b"), 0, 0, 0)
+	metaB, err := mgr.Create("b", []byte("value-b"), store.Self(), 0, 0)
 	if err != nil {
 		t.Fatalf("Create b: %v", err)
 	}
@@ -128,16 +141,16 @@ func TestRenameIsMetadataOnly(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestStore(t)
 	mgr := mustOpen(t, dir, store)
-	first, err := mgr.Create("db.password", []byte("one"), 0, 0, 0)
+	first, err := mgr.Create("db.password", []byte("one"), store.Self(), 0, 0)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	second, err := mgr.SetWithDeploymentUpdates(first.SecretID, []byte("two"), 0, false, nil, nil)
+	second, err := mgr.SetWithDeploymentUpdates(first.SecretID, []byte("two"), store.Self(), false, nil, nil)
 	if err != nil {
 		t.Fatalf("Set second: %v", err)
 	}
 	beforeCiphertext := string(recordByRef(t, store, first.Ref()).Ciphertext)
-	if err := mgr.Rename(first.SecretID, "prod.db.password"); err != nil {
+	if err := mgr.Rename(first.SecretID, "prod.db.password", store.Self()); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
 	if got := string(recordByRef(t, store, first.Ref()).Ciphertext); got != beforeCiphertext {
@@ -169,8 +182,11 @@ func TestInternalSecretsLiveInSpaceZeroUnderTheirPrefix(t *testing.T) {
 		t.Fatal("SetInternal wrote a name outside the internal prefix")
 	}
 	records := ListVersionRecords(store.Queries())
-	if len(records) != 1 || records[0].SpaceID != 0 || records[0].Author != 0 || records[0].Key != "internal.cluster.ca.key" {
-		t.Fatalf("internal secret rows = %+v, want one space 0 row authored by the system", records)
+	if len(records) != 1 || records[0].SpaceID != 0 || records[0].Key != "internal.cluster.ca.key" {
+		t.Fatalf("internal secret rows = %+v, want one space 0 row", records)
+	}
+	if by := versionAuthorship(t, store, records[0].ref()); by.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_NODE || by.Author != store.Self().ID {
+		t.Fatalf("internal secret authored by %+v, want the primary", by)
 	}
 	ref := apigen.ValueRef{ID: records[0].SecretID, Version: 1}
 	if m, ok := mgr.MetaByRef(ref); !ok || !IsInternal(m.SpaceID, m.Key) {
@@ -190,73 +206,24 @@ func TestInternalSecretsLiveInSpaceZeroUnderTheirPrefix(t *testing.T) {
 		t.Fatalf("second SetInternal did not append a version: %+v", records)
 	}
 
-	for _, name := range []string{"internal.mine", "opendeploy.mine"} {
-		if _, err := mgr.CreateInSystemSpace(name, []byte("user"), 1); err != ErrReservedName {
-			t.Fatalf("CreateInSystemSpace(%q) err = %v; want ErrReservedName", name, err)
-		}
+	if _, err := mgr.CreateInSystemSpace("internal.mine", []byte("user"), apigen.UserAuthor(1)); err != ErrReservedName {
+		t.Fatalf("CreateInSystemSpace of a name under the internal prefix err = %v; want ErrReservedName", err)
 	}
-	admin, err := mgr.CreateInSystemSpace("bucket.key", []byte("k"), 1)
+	admin, err := mgr.CreateInSystemSpace("bucket.key", []byte("k"), apigen.UserAuthor(1))
 	if err != nil || admin.SpaceID != 0 || IsInternal(admin.SpaceID, admin.Key) {
 		t.Fatalf("CreateInSystemSpace = %+v, %v; want an admin's secret in space 0", admin, err)
 	}
 	if got, err := mgr.RevealByRef(admin.Ref()); err != nil || string(got) != "k" {
 		t.Fatalf("RevealByRef of an admin's space 0 secret = %q, %v", got, err)
 	}
-	if err := mgr.Rename(admin.SecretID, "internal.bucket.key"); err != ErrReservedName {
+	if err := mgr.Rename(admin.SecretID, "internal.bucket.key", apigen.UserAuthor(1)); err != ErrReservedName {
 		t.Fatalf("renaming an admin's secret into the internal prefix err = %v; want ErrReservedName", err)
 	}
-	if err := mgr.Rename(admin.SecretID, "bucket.key.2"); err != nil {
+	if err := mgr.Rename(admin.SecretID, "bucket.key.2", apigen.UserAuthor(1)); err != nil {
 		t.Fatalf("renaming an admin's secret: %v", err)
 	}
-	for _, name := range []string{"internal.mine", "opendeploy.cluster.ca.key"} {
-		if _, err := mgr.Create(name, []byte("user"), 0, 0, 0); err != nil {
-			t.Fatalf("Create(%q) in a user space err = %v; the prefix is reserved in space 0 alone", name, err)
-		}
-	}
-}
-
-func TestOpenRenamesTheInternalSecretsOfAnEarlierRelease(t *testing.T) {
-	dir := t.TempDir()
-	store := openTestStore(t)
-	mgr := mustOpen(t, dir, store)
-	if err := mgr.SetInternal("internal.cluster.ca.key", []byte("ca-key")); err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.SetInternal("internal.account", []byte("account")); err != nil {
-		t.Fatal(err)
-	}
-	caID, _ := IDByNameInSpace(store.Queries(), 0, "internal.cluster.ca.key")
-	accountID, _ := IDByNameInSpace(store.Queries(), 0, "internal.account")
-	if err := renameSecret(store, caID, "opendeploy.cluster.ca.key", false); err != nil {
-		t.Fatal(err)
-	}
-	if err := renameSecret(store, accountID, "acme_account_key", false); err != nil {
-		t.Fatal(err)
-	}
-
-	reopened := mustOpen(t, dir, store)
-	if got, ok := IDByNameInSpace(store.Queries(), 0, "internal.cluster.ca.key"); !ok || got != caID {
-		t.Fatalf("the secret of an earlier release is under id %d (found=%v), want the same id %d under the internal prefix", got, ok, caID)
-	}
-	if _, ok := IDByNameInSpace(store.Queries(), 0, "opendeploy.cluster.ca.key"); ok {
-		t.Fatal("the old name is still held")
-	}
-	if got, err := reopened.RevealInternal("internal.cluster.ca.key"); err != nil || string(got) != "ca-key" {
-		t.Fatalf("RevealInternal after the rename = %q, %v; a rename seals nothing again", got, err)
-	}
-	if got, ok := IDByNameInSpace(store.Queries(), 0, LegacyAcmeAccount); !ok || got != accountID {
-		t.Fatalf("the primary's ACME account key is under id %d (found=%v), want id %d under the internal prefix", got, ok, accountID)
-	}
-	if _, err := reopened.CreateInSystemSpace("acme_account_key", []byte("planted"), 1); !errors.Is(err, ErrReservedName) {
-		t.Fatalf("a user created a secret under the old name of the account key: err = %v, want ErrReservedName", err)
-	}
-	seq, err := store.Queries().GetGlobalSeq(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustOpen(t, dir, store)
-	if after, _ := store.Queries().GetGlobalSeq(t.Context()); after != seq {
-		t.Fatalf("a second open wrote: seq %d, was %d", after, seq)
+	if _, err := mgr.Create("internal.mine", []byte("user"), store.Self(), 0, 0); err != nil {
+		t.Fatalf("Create under the internal prefix in a user space err = %v; the prefix is reserved in space 0 alone", err)
 	}
 }
 
@@ -278,13 +245,13 @@ func TestRecoveryUnlockOnFreshMachine(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestStore(t)
 	mgr := mustOpen(t, dir, store)
-	meta, err := mgr.Create("k", []byte("v"), 0, 0, 0)
+	meta, err := mgr.Create("k", []byte("v"), store.Self(), 0, 0)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	code, err := mgr.GenerateRecoveryCode(0)
+	code, err := mgr.RotateRootKey(store.Self())
 	if err != nil {
-		t.Fatalf("GenerateRecoveryCode: %v", err)
+		t.Fatalf("RotateRootKey: %v", err)
 	}
 	if _, rc := mgr.Status(); !rc {
 		t.Fatal("recovery should be configured")
@@ -297,16 +264,16 @@ func TestRecoveryUnlockOnFreshMachine(t *testing.T) {
 	if _, ok := resolveForTest(mgr2, meta.Ref()); ok {
 		t.Fatal("locked store must not resolve secrets")
 	}
-	if _, err := mgr2.Create("x", []byte("y"), 0, 0, 0); err == nil {
+	if _, err := mgr2.Create("x", []byte("y"), store.Self(), 0, 0); err == nil {
 		t.Fatal("locked store must reject Create")
 	}
-	if err := mgr2.Rename(meta.SecretID, "renamed"); err != ErrLocked {
+	if err := mgr2.Rename(meta.SecretID, "renamed", store.Self()); err != ErrLocked {
 		t.Fatalf("locked store rename err = %v; want ErrLocked", err)
 	}
-	if err := mgr2.Unlock("AAAAA-BBBBB-CCCCC", 0); err == nil {
-		t.Fatal("expected wrong recovery code to fail")
+	if err := mgr2.Unlock("AAAAA-BBBBB-CCCCC", store.Self()); err == nil {
+		t.Fatal("expected a wrong root key to fail")
 	}
-	if err := mgr2.Unlock(code, 0); err != nil {
+	if err := mgr2.Unlock(code, store.Self()); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
 	if got, ok := resolveForTest(mgr2, meta.Ref()); !ok || got != "v" {
@@ -324,10 +291,10 @@ func TestRecoveryUnlockOnFreshMachine(t *testing.T) {
 func TestCodeFormattingTolerated(t *testing.T) {
 	store := openTestStore(t)
 	mgr := mustOpen(t, t.TempDir(), store)
-	_, _ = mgr.Create("k", []byte("v"), 0, 0, 0)
-	code, err := mgr.GenerateRecoveryCode(0)
+	_, _ = mgr.Create("k", []byte("v"), store.Self(), 0, 0)
+	code, err := mgr.RotateRootKey(store.Self())
 	if err != nil {
-		t.Fatalf("GenerateRecoveryCode: %v", err)
+		t.Fatalf("RotateRootKey: %v", err)
 	}
 	mgr2 := mustOpen(t, t.TempDir(), store)
 	munged := normalizeCode(code)
@@ -338,7 +305,7 @@ func TestCodeFormattingTolerated(t *testing.T) {
 		}
 		spaced += string(c)
 	}
-	if err := mgr2.Unlock(toLower(spaced), 0); err != nil {
+	if err := mgr2.Unlock(toLower(spaced), store.Self()); err != nil {
 		t.Fatalf("Unlock with reformatted code: %v", err)
 	}
 }
@@ -351,6 +318,51 @@ func toLower(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// The root key is the code of the recovery keyslot. One that no user made,
+// the installer's, is due a rotation; one a user made is not.
+func TestRootKeyIsVerifiedAndDueARotationUntilAUserMakesOne(t *testing.T) {
+	store := openTestStore(t)
+	mgr := mustOpen(t, t.TempDir(), store)
+	if err := mgr.VerifyRootKey("anything"); !errors.Is(err, ErrNoRootKey) {
+		t.Fatalf("with no root key err = %v, want ErrNoRootKey", err)
+	}
+	if mgr.RootKeyRotationDue() {
+		t.Fatal("a rotation is due with no root key")
+	}
+	installed, err := mgr.RotateRootKey(store.Self())
+	if err != nil {
+		t.Fatalf("RotateRootKey: %v", err)
+	}
+	if !mgr.RootKeyRotationDue() {
+		t.Fatal("the root key the primary made is not due a rotation")
+	}
+	if err := mgr.VerifyRootKey(strings.ToLower(installed)); err != nil {
+		t.Fatalf("the root key does not verify: %v", err)
+	}
+	if err := mgr.VerifyRootKey(installed + "A"); !errors.Is(err, ErrInvalidRootKey) {
+		t.Fatalf("a wrong root key err = %v, want ErrInvalidRootKey", err)
+	}
+	rotated, err := mgr.RotateRootKey(apigen.UserAuthor(7))
+	if err != nil {
+		t.Fatalf("RotateRootKey by a user: %v", err)
+	}
+	if mgr.RootKeyRotationDue() {
+		t.Fatal("the root key a user made is due a rotation")
+	}
+	if err := mgr.VerifyRootKey(installed); !errors.Is(err, ErrInvalidRootKey) {
+		t.Fatalf("the replaced root key err = %v, want ErrInvalidRootKey", err)
+	}
+	if err := mgr.VerifyRootKey(rotated); err != nil {
+		t.Fatalf("the new root key does not verify: %v", err)
+	}
+	if _, err := mgr.RotateRootKey(apigen.RootKeyAuthor()); err != nil {
+		t.Fatal(err)
+	}
+	if !mgr.RootKeyRotationDue() {
+		t.Fatal("a root key made on the host is not due a rotation")
+	}
 }
 
 func TestKeyslotsAreNodeKeyedEvents(t *testing.T) {
@@ -370,11 +382,11 @@ func TestKeyslotsAreNodeKeyedEvents(t *testing.T) {
 	if machine.NodeID != primary.ID || machine.KDFSalt != nil {
 		t.Fatalf("machine slot = %+v", machine)
 	}
-	if _, err := mgr.GenerateRecoveryCode(7); err != nil {
-		t.Fatalf("GenerateRecoveryCode: %v", err)
+	if _, err := mgr.RotateRootKey(apigen.UserAuthor(7)); err != nil {
+		t.Fatalf("RotateRootKey: %v", err)
 	}
-	if _, err := mgr.GenerateRecoveryCode(7); err != nil {
-		t.Fatalf("GenerateRecoveryCode again: %v", err)
+	if _, err := mgr.RotateRootKey(apigen.UserAuthor(7)); err != nil {
+		t.Fatalf("RotateRootKey again: %v", err)
 	}
 	recovery, ok := findSlot(listKeyslots(store.Queries()), slotRecovery, 0)
 	if !ok {
@@ -384,21 +396,22 @@ func TestKeyslotsAreNodeKeyedEvents(t *testing.T) {
 	defer raw.Close()
 	recoverySlot := recovery.ID
 	var rows int
-	if err := raw.QueryRow(`SELECT COUNT(*) FROM write_event_mutations m JOIN write_events e ON e.seq = m.seq WHERE m.entity_type = ? AND m.entity_id = ? AND e.actor = 7`,
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM core_write_event_mutations m JOIN core_write_events e ON e.write_seq = m.write_seq WHERE m.entity_type = ? AND m.entity_id = ? AND e.author_kind = 1 AND e.author = 7`,
 		int64(apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT), recoverySlot).Scan(&rows); err != nil || rows != 2 {
 		t.Fatalf("recovery slot writes authored by user 7 = %d, %v; want 2 (create then update)", rows, err)
 	}
 	var types string
-	if err := raw.QueryRow(`SELECT group_concat(op, ',') FROM (SELECT op FROM write_event_mutations WHERE entity_type = ? AND entity_id = ? ORDER BY seq)`,
+	if err := raw.QueryRow(`SELECT group_concat(kind, ',') FROM (SELECT kind FROM core_write_event_mutations WHERE entity_type = ? AND entity_id = ? ORDER BY write_seq)`,
 		int64(apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT), recoverySlot).Scan(&types); err != nil || types != "1,2" {
 		t.Fatalf("recovery slot write kinds = %q, %v; want 1,2", types, err)
 	}
-	if err := store.Commit(t.Context(), nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		deletes, err := q.NodeSecretKeyslotDeletes(t.Context(), pq.EventMeta{GlobalSeq: u.Seq, EventTime: 1}, primary.ID)
+	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
+		deletes, err := q.NodeSecretKeyslotDeletes(t.Context(), primary.ID)
 		if err != nil {
 			return err
 		}
-		return q.Apply(t.Context(), u, deletes...)
+		b.Apply(t.Context(), deletes...)
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

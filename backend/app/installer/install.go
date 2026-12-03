@@ -11,18 +11,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
 	"github.com/jptrs93/opsagent/backend/lib/runtimebin"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 	buildversion "github.com/jptrs93/opsagent/backend/util/version"
 )
-
-type bootstrapCredentials struct {
-	password string
-	hash     string
-}
 
 // staged holds the verified temp paths produced by phase 1 (download + verify),
 // consumed by phase 2 (apply).
@@ -376,7 +370,7 @@ func runFreshInstall(version, arch string, st *staged, opts installOptions) erro
 	}
 	info("symlinked %s -> %s", binPath, dst)
 
-	bootstrap, err := initializePrimary(opts)
+	rootKeyMade, err := initializePrimary(opts)
 	if err != nil {
 		return err
 	}
@@ -418,42 +412,39 @@ func runFreshInstall(version, arch string, st *staged, opts installOptions) erro
 		return err
 	}
 
-	printInstallComplete(opts, bootstrap)
+	printInstallComplete(opts, rootKeyMade)
 	return nil
 }
 
-func initializePrimary(opts installOptions) (*bootstrapCredentials, error) {
+// initializePrimary creates the state of a new primary and prints its root
+// key. It reports false when it preserved the state that exists.
+func initializePrimary(opts installOptions) (bool, error) {
 	if opts.role != "primary" {
-		return nil, nil
+		return false, nil
 	}
 	service := primarybootstrap.Service{DataDir: dataDir}
 	if opts.restore != nil || pathExists(filepath.Join(dataDir, "primary.db")) {
 		if dryRun {
 			planned("validate existing primary bootstrap state")
-			return nil, nil
+			return false, nil
 		}
 		if opts.restore == nil && opts.hasSystemConfigOverrides() {
-			return nil, fmt.Errorf("initial primary config flags cannot be applied when preserving an existing database")
+			return false, fmt.Errorf("initial primary config flags cannot be applied when preserving an existing database")
 		}
 		if err := service.Validate(context.Background()); err != nil {
-			return nil, fmt.Errorf("validating existing primary bootstrap state: %w", err)
+			return false, fmt.Errorf("validating existing primary bootstrap state: %w", err)
 		}
 		if err := securePrimaryBootstrapArtifacts(); err != nil {
-			return nil, err
+			return false, err
 		}
 		info("preserved existing primary bootstrap state")
-		return nil, nil
+		return false, nil
 	}
 	if dryRun {
-		planned("initialize primary database, secrets, network prefix, and TLS identity")
-		return nil, nil
-	}
-	bootstrap, err := generateBootstrapCredentials(opts)
-	if err != nil {
-		return nil, err
+		planned("initialize primary database, secrets, root key, network prefix, and TLS identity")
+		return false, nil
 	}
 	initial := systemconfig.DefaultInitial()
-	initial.MasterPasswordHash = bootstrap.hash
 	if opts.httpOnly != nil {
 		initial.WebHTTPEnabled = *opts.httpOnly
 		initial.WebHTTPSEnabled = !*opts.httpOnly
@@ -483,24 +474,25 @@ func initializePrimary(opts installOptions) (*bootstrapCredentials, error) {
 	if opts.underlayAddress != nil {
 		underlayAddress = *opts.underlayAddress
 	}
-	if _, err := service.Initialize(context.Background(), primarybootstrap.Options{
+	result, err := service.Initialize(context.Background(), primarybootstrap.Options{
 		Initial:         initial,
 		WebTLSCertPEM:   webTLSCertPEM,
 		UnderlayAddress: underlayAddress,
-	}); err != nil {
-		return nil, fmt.Errorf("initializing primary: %w", err)
+	})
+	if err != nil {
+		return false, fmt.Errorf("initializing primary: %w", err)
 	}
-	printSetupPassword(bootstrap.password)
+	printRootKey(result.RootKey)
 	if err := securePrimaryBootstrapArtifacts(); err != nil {
-		return nil, err
+		return false, err
 	}
-	info("initialized primary database, secrets, network prefix, and TLS identity")
-	return bootstrap, nil
+	info("initialized primary database, secrets, root key, network prefix, and TLS identity")
+	return true, nil
 }
 
-func printSetupPassword(password string) {
-	fmt.Printf("\nMaster password: %s\n", password)
-	fmt.Print("Use this password under \"Enrol or recover\" on the web UI sign-in page to create the first administrator. It signs nobody in by itself; keep it for recovery, or replace it under Settings.\n")
+func printRootKey(rootKey string) {
+	fmt.Printf("\nRoot key: %s\n", rootKey)
+	fmt.Print("It is shown once. Use it under \"Use the root key\" on the web UI sign-in page to create the first administrator. The dashboard then asks that administrator to rotate it. It signs nobody in by itself. The root key also unlocks the secrets when this machine is lost, and restores a backup.\n")
 }
 
 func securePrimaryBootstrapArtifacts() error {
@@ -518,25 +510,6 @@ func securePrimaryBootstrapArtifacts() error {
 		}
 	}
 	return nil
-}
-
-func generateBootstrapCredentials(opts installOptions) (*bootstrapCredentials, error) {
-	if opts.role != "primary" {
-		return nil, nil
-	}
-	if opts.restore != nil {
-		return nil, nil
-	}
-	token, err := authu.GenerateRandomToken(32)
-	if err != nil {
-		return nil, fmt.Errorf("generating setup password: %w", err)
-	}
-	password := "opendeploy-" + token
-	hash, err := authu.HashPassword(password)
-	if err != nil {
-		return nil, fmt.Errorf("hashing setup password: %w", err)
-	}
-	return &bootstrapCredentials{password: password, hash: hash}, nil
 }
 
 func ensureLogDirs() error {
@@ -586,7 +559,7 @@ func updateServiceUnitForUpgrade(opts installOptions) (bool, error) {
 	return true, daemonReload()
 }
 
-func printInstallComplete(opts installOptions, bootstrap *bootstrapCredentials) {
+func printInstallComplete(opts installOptions, rootKeyMade bool) {
 	logDir, logFile := serviceLogPaths(time.Now().UTC())
 	if opts.role == "secondary" {
 		fmt.Print("\nInstall complete. opendeploy.service is enabled and started.\n")
@@ -598,10 +571,10 @@ func printInstallComplete(opts installOptions, bootstrap *bootstrapCredentials) 
 	for _, addr := range webUIAddrs(opts) {
 		fmt.Printf("  %s\n", addr)
 	}
-	if bootstrap != nil {
-		fmt.Print("\nThe master password was printed above. Use it under \"Enrol or recover\" on the sign-in page to create the first administrator.\n")
+	if rootKeyMade {
+		fmt.Print("\nThe root key was printed above. Use it under \"Use the root key\" on the sign-in page to create the first administrator.\n")
 	} else {
-		fmt.Print("\nPreserved the existing primary setup credentials.\n")
+		fmt.Print("\nPreserved the existing primary state and its root key.\n")
 	}
 	if opts.passwordLogin != nil {
 		fmt.Print("\n--password-login is ignored: every user signs in with their own password now. The flag will be removed in a later release.\n")

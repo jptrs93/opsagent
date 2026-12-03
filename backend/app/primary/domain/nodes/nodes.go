@@ -14,6 +14,7 @@ import (
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
@@ -26,9 +27,7 @@ var ErrDuplicateNodeName = errors.New("node name already exists")
 var ErrUnderlayAddressRequired = errors.New("underlay address is required")
 
 type Node struct {
-	Seq                   int64
-	Author                int64
-	EventTime             int64
+	Meta                  apigen.WriteMetadata
 	EnrollmentRequestedAt int64
 	ID                    uint64
 	Name                  string
@@ -50,7 +49,7 @@ func isMemberStatus(status apigen.NodeLifecycleStatus) bool {
 	}
 	return false
 }
-func EnsurePrimaryNode(store *state.Service, name, identifier string, underlay netip.Addr, wgPublicKey string) *Node {
+func EnsurePrimaryNode(store *state.Engine, name, identifier string, underlay netip.Addr, wgPublicKey string) *Node {
 	ctx := context.Background()
 	_, err := store.Queries().GetNodeRowByIdentifier(ctx, identifier)
 	if err == nil {
@@ -60,10 +59,10 @@ func EnsurePrimaryNode(store *state.Service, name, identifier string, underlay n
 		panic(fmt.Sprintf("ensure primary node: %v", err))
 	}
 	var row pq.CurrentNode
-	err = store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		now := time.Now().UnixMilli()
+	err = state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
+		now := b.Now().UnixMilli()
 		var txErr error
-		row, txErr = q.NewNode(ctx, u.Seq, now, apigen.Node{
+		row, txErr = q.NewNode(ctx, apigen.Node{
 			Status:   apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
 			Operator: apigen.NodeOperator{Name: name, EnrolledTime: millisToMaybe(now), Roles: []apigen.NodeRole{NodeRolePrimary}},
 			Reported: apigen.NodeReported{Identifier: identifier, UnderlayAddress: apigen.AddrOf(underlay), WgPublicKey: wgPublicKey, HostAddresses: []apigen.IpAddress{}},
@@ -71,7 +70,8 @@ func EnsurePrimaryNode(store *state.Service, name, identifier string, underlay n
 		if txErr != nil {
 			return txErr
 		}
-		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event))
+		applyNode(ctx, b, pq.Create, &row)
+		return nil
 	})
 	if err != nil {
 		panic(fmt.Sprintf("ensure primary node: %v", err))
@@ -124,10 +124,17 @@ func parseRoles(s string) []apigen.NodeRole {
 	return out
 }
 
-// appendNodeVersion is the node after mutate under the commit's envelope.
-// Nothing is written: the caller returns the node's mutation from Commit,
-// and reads inside the same commit keep seeing the row as it was.
-func appendNodeVersion(seq, now int64, current pq.CurrentNode, author int64, mutate func(*nodeEventSpec)) (pq.CurrentNode, bool) {
+// applyNode writes the node of row, with any other mutations of the same
+// write after it, and gives the row the metadata of the write.
+func applyNode(ctx context.Context, b *state.Block, kind apigen.MutationKind, row *pq.CurrentNode, more ...pq.Mutation) {
+	applied := b.Apply(ctx, append([]pq.Mutation{pq.NodeMutation(kind, &row.Event.Value)}, more...)...)
+	row.Event.Meta = applied[0].Metadata
+}
+
+// appendNodeVersion is the node after mutate. Nothing is written: the caller
+// applies the node's mutation, and reads inside the same write keep seeing
+// the row as it was.
+func appendNodeVersion(current pq.CurrentNode, mutate func(*nodeEventSpec)) (pq.CurrentNode, bool) {
 	spec := nodeEventSpecOf(current)
 	mutate(&spec)
 	if spec == nodeEventSpecOf(current) {
@@ -135,27 +142,27 @@ func appendNodeVersion(seq, now int64, current pq.CurrentNode, author int64, mut
 	}
 	next := current
 	e := &next.Event
-	e.Seq, e.EventTime, e.Author = seq, now, author
 	e.Value.EnrollmentRequestedAt = millisToMaybe(spec.EnrollmentRequestedAt)
 	e.Value.Status = spec.Status
 	e.Value.Operator = apigen.NodeOperator{Name: spec.Name, EnrolledTime: millisToMaybe(spec.EnrolledTime), Roles: parseRoles(spec.RolesJSON)}
 	e.Value.Reported = apigen.NodeReported{Identifier: current.Event.Value.Reported.Identifier, UnderlayAddress: apigen.AddrOf(spec.UnderlayAddress), WgPublicKey: spec.WGPublicKey, HostAddresses: parseAddressList(spec.HostAddressesJSON)}
 	return next, true
 }
-func mustAppendNodeVersion(store *state.Service, id uint64, what string, mutate func(*nodeEventSpec)) *Node {
+func mustAppendNodeVersion(store *state.Engine, author apigen.Author, id uint64, what string, mutate func(*nodeEventSpec)) *Node {
 	ctx := context.Background()
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		current, err := q.GetNodeRowByID(ctx, id)
 		if err != nil {
 			return err
 		}
 		var applied bool
-		row, applied = appendNodeVersion(u.Seq, time.Now().UnixMilli(), current, 0, mutate)
+		row, applied = appendNodeVersion(current, mutate)
 		if !applied {
 			return nil
 		}
-		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
+		applyNode(ctx, b, pq.Update, &row)
+		return nil
 	})
 	if err != nil {
 		panic(fmt.Sprintf("%s: %v", what, err))
@@ -163,9 +170,10 @@ func mustAppendNodeVersion(store *state.Service, id uint64, what string, mutate 
 	return nodeRowToNode(row)
 }
 
-// ReportNode records what the node says about itself. A report without a
-// valid underlay address keeps the stored one: the row cannot carry none.
-func ReportNode(store *state.Service, identifier string, reported apigen.NodeReported) *Node {
+// ReportNode records what the node says about itself, as a write of the
+// node. A report without a valid underlay address keeps the stored one: the
+// row cannot carry none.
+func ReportNode(store *state.Engine, identifier string, reported apigen.NodeReported) *Node {
 	if reported.Identifier != "" && reported.Identifier != identifier {
 		panic("node report identifier mismatch")
 	}
@@ -173,7 +181,7 @@ func ReportNode(store *state.Service, identifier string, reported apigen.NodeRep
 	if err != nil {
 		panic(fmt.Sprintf("report node %q: %v", identifier, err))
 	}
-	return mustAppendNodeVersion(store, id, "report node", func(spec *nodeEventSpec) {
+	return mustAppendNodeVersion(store, apigen.NodeAuthor(id), id, "report node", func(spec *nodeEventSpec) {
 		if underlay := reported.UnderlayAddress.Addr(); underlay.IsValid() {
 			spec.UnderlayAddress = underlay
 		}
@@ -217,15 +225,18 @@ func ListNodes(q *pq.Queries) []*Node {
 	return out
 }
 
-func SetNodeStatusByIdentifier(store *state.Service, identifier string, connected bool, connectedAt time.Time) {
+func SetNodeStatusByIdentifier(store *state.Engine, identifier string, connected bool, connectedAt time.Time) {
 	ctx := context.Background()
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		now := time.Now().UnixMilli()
+	err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
 		status, err := q.NodeConnectionStatus(ctx, identifier, connected, time.UnixMilli(connectedAt.UnixMilli()))
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.NodeStatusMutation(u.Seq, now, status))
+		b.Apply(ctx, pq.NodeStatusMutation(status))
+		if !connected {
+			acmeattempts.NodeDisconnected(ctx, q, b, b.Now(), status.NodeID)
+		}
+		return nil
 	})
 	if err == nil {
 		return
@@ -266,10 +277,10 @@ func PrimaryNodeID(q *pq.Queries) (uint64, error) {
 	return q.GetNodeIDWithRole(context.Background(), NodeRolePrimary, pq.MemberNodeStatuses)
 }
 
-func RenameNode(store *state.Service, identifier, name string) (*pq.NodeEvent, error) {
+func RenameNode(store *state.Engine, author apigen.Author, identifier, name string) (*pq.NodeEvent, error) {
 	ctx := context.Background()
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		current, err := q.GetNodeRowByIdentifier(ctx, identifier)
 		if err != nil {
 			return err
@@ -282,20 +293,21 @@ func RenameNode(store *state.Service, identifier, name string) (*pq.NodeEvent, e
 			return ErrDuplicateNodeName
 		}
 		var applied bool
-		row, applied = appendNodeVersion(u.Seq, time.Now().UnixMilli(), current, 0, func(spec *nodeEventSpec) { spec.Name = name })
+		row, applied = appendNodeVersion(current, func(spec *nodeEventSpec) { spec.Name = name })
 		if !applied {
 			return nil
 		}
-		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
+		applyNode(ctx, b, pq.Update, &row)
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &row.Event, nil
 }
-func UpdateNodeObservedMeta(store *state.Service, identifier, remoteAddress, opendeployVersion, runtimeVersions string) {
+func UpdateNodeObservedMeta(store *state.Engine, identifier, remoteAddress, opendeployVersion, runtimeVersions string) {
 	ctx := context.Background()
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
 		id, err := q.GetNodeIDByIdentifier(ctx, identifier)
 		if err != nil {
 			return err
@@ -320,7 +332,8 @@ func UpdateNodeObservedMeta(store *state.Service, identifier, remoteAddress, ope
 			return nil
 		}
 		status.BumpUpdatedAt()
-		return q.Apply(ctx, u, pq.NodeStatusMutation(u.Seq, time.Now().UnixMilli(), &status))
+		b.Apply(ctx, pq.NodeStatusMutation(&status))
+		return nil
 	}); err != nil {
 		panic(err)
 	}
@@ -329,10 +342,10 @@ func UpdateNodeObservedMeta(store *state.Service, identifier, remoteAddress, ope
 func nodeRowToNode(r pq.CurrentNode) *Node {
 	e := r.Event
 	return &Node{
-		Seq: e.Seq, Author: e.Author, EventTime: e.EventTime,
+		Meta:                  e.Meta,
 		EnrollmentRequestedAt: maybeToMillis(e.Value.EnrollmentRequestedAt), ID: e.NodeID, Name: e.Value.Operator.Name, Identifier: e.Value.Reported.Identifier,
 		Status: e.Value.Status, Roles: e.Value.Operator.Roles, UnderlayAddress: e.Value.Reported.UnderlayAddress, WGPublicKey: e.Value.Reported.WgPublicKey,
-		CreatedAt: time.UnixMilli(e.CreatedTime), EnrolledAt: e.Value.Operator.EnrolledTime.Value,
+		CreatedAt: time.UnixMilli(e.Meta.CreatedTime), EnrolledAt: e.Value.Operator.EnrolledTime.Value,
 		HostAddresses: e.Value.Reported.HostAddresses,
 	}
 }
@@ -363,7 +376,7 @@ func enrollmentRequestFromRow(r pq.CurrentNode) *apigen.EnrollmentRequestStatus 
 		r.Event.Value.EnrollmentRequestedAt.Present {
 		status = apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED
 	}
-	createdAt := r.Event.CreatedTime
+	createdAt := r.Event.Meta.CreatedTime
 
 	if r.Event.Value.EnrollmentRequestedAt.Present {
 		createdAt = r.Event.Value.EnrollmentRequestedAt.Value.UnixMilli()

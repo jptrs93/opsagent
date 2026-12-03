@@ -26,38 +26,38 @@ func chunkForTest(kind apigen.CoreEntityType, node, deployment uint64, day uint3
 	return r
 }
 
-func createChunkForTest(t testing.TB, s *Service, r pq.ChunkRow) pq.ChunkRow {
+func createChunkForTest(t testing.TB, s *Engine, r pq.ChunkRow) pq.ChunkRow {
 	t.Helper()
 	ctx := context.Background()
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 		id, err := q.NextEntityID(ctx, r.Kind)
 		if err != nil {
 			return err
 		}
 		r.ID = id
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return q.Apply(ctx, u, pq.ChunkMutation(meta, r))
+		b.Apply(ctx, pq.ChunkMutation(pq.Create, r))
+		return nil
 	}))
 	return r
 }
 
-func updateChunkForTest(t testing.TB, s *Service, r pq.ChunkRow, eventTime int64) {
+func updateChunkForTest(t testing.TB, s *Engine, r pq.ChunkRow, at int64) {
 	t.Helper()
-	erru.Must(0, s.Commit(context.Background(), nil, func(q *pq.Queries, u *WriteUpdate) error {
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: eventTime, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
-		return q.Apply(context.Background(), u, pq.ChunkMutation(meta, r))
+	erru.Must(0, writeAtForTest(s, at, s.Self(), func(q *pq.Queries, b *Block) error {
+		b.Apply(context.Background(), pq.ChunkMutation(pq.Update, r))
+		return nil
 	}))
 }
 
-func deleteChunkForTest(t testing.TB, s *Service, r pq.ChunkRow) {
+func deleteChunkForTest(t testing.TB, s *Engine, r pq.ChunkRow) {
 	t.Helper()
-	erru.Must(0, s.Commit(context.Background(), nil, func(q *pq.Queries, u *WriteUpdate) error {
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli()}
-		return q.Apply(context.Background(), u, pq.DeleteMutation(meta, r.Kind, r.ID))
+	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
+		b.Apply(context.Background(), pq.DeleteMutation(r.Kind, r.ID))
+		return nil
 	}))
 }
 
-func seedChunkHistory(t testing.TB, s *Service) {
+func seedChunkHistory(t testing.TB, s *Engine) {
 	t.Helper()
 	now := time.Now().UnixMilli()
 	for _, kind := range pq.ChunkKinds {
@@ -86,7 +86,7 @@ func TestChunkRowKeepsTheTimeItWasFirstArchived(t *testing.T) {
 		r.Local = false
 		updateChunkForTest(t, s, r, 9_000)
 		got = erru.Must(s.q.GetChunk(ctx, kind, r.ID))
-		if got.ArchivedTime != 5_000 || got.EventTime != 9_000 || got.Local || got.Archive != pq.ChunkArchiveS3 {
+		if got.ArchivedTime != 5_000 || got.Meta.Acceptance.Time != 9_000 || got.Local || got.Archive != pq.ChunkArchiveS3 {
 			t.Fatalf("%v: archived at 5000 and released at 9000, got %+v", kind, got)
 		}
 		if !got.SameIdentity(&r) || !got.SameContent(&r) {
@@ -169,16 +169,20 @@ func TestChunkQueriesAreScopedToANodeAndItsDays(t *testing.T) {
 func TestTwoChunkRecordsCannotNameOneFile(t *testing.T) {
 	s := Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
+	var fatal error
+	s.OnFatal = func(_ context.Context, err error) { fatal = err }
 	ctx := context.Background()
 	for _, kind := range pq.ChunkKinds {
 		createChunkForTest(t, s, chunkForTest(kind, 1, 7, 20_000, 1))
-		err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+		fatal = nil
+		_ = Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 			r := chunkForTest(kind, 1, 7, 20_000, 1)
 			r.ID = erru.Must(q.NextEntityID(ctx, kind))
-			return q.Apply(ctx, u, pq.ChunkMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: 1, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}, r))
+			b.Apply(ctx, pq.ChunkMutation(pq.Create, r))
+			return nil
 		})
-		if err == nil {
-			t.Fatalf("%v: a second record for the same node, day and file was accepted", kind)
+		if fatal == nil {
+			t.Fatalf("%v: a second record for the same node, day and file did not stop the process", kind)
 		}
 	}
 }
@@ -188,10 +192,10 @@ func TestOpeningSnapshotLeavesChunkRecordsOut(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	seedChunkHistory(t, s)
-	count := func(entries []*apigen.MaterialisedEntity) int {
+	count := func(entries []*apigen.EntityRow) int {
 		n := 0
 		for _, e := range entries {
-			if pq.IsChunkKind(e.EntityType) {
+			if pq.IsChunkKind(e.Type) {
 				n++
 			}
 		}

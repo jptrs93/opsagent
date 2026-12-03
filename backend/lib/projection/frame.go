@@ -77,7 +77,7 @@ func (b *pruner) skeleton(c *crit, listed []uint64, p Path, out *apigen.Projecti
 	b.skeleton(c.r, listed[split:], p, out)
 }
 
-func frame(t *Tree, scope []Path, seq int64, snapshot bool) (*apigen.ProjectionFrame, error) {
+func frame(t *Tree, scope []Path, blockSeq int64, snapshot bool) (*apigen.ProjectionFrame, error) {
 	if len(scope) == 0 {
 		return nil, fmt.Errorf("the scope is empty")
 	}
@@ -88,19 +88,19 @@ func frame(t *Tree, scope []Path, seq int64, snapshot bool) (*apigen.ProjectionF
 	}
 	root := t.Root()
 	return &apigen.ProjectionFrame{
-		Seq:      seq,
+		BlockSeq: blockSeq,
 		Root:     root[:],
 		Snapshot: snapshot,
 		Tree:     apigen.Some(newPruner(scope, snapshot).node(t.root, nil)),
 	}, nil
 }
 
-func Snapshot(t *Tree, scope []Path, seq int64) (*apigen.ProjectionFrame, error) {
-	return frame(t, scope, seq, true)
+func Snapshot(t *Tree, scope []Path, blockSeq int64) (*apigen.ProjectionFrame, error) {
+	return frame(t, scope, blockSeq, true)
 }
 
-func Update(t *Tree, scope []Path, seq int64, changes []Change) (*apigen.ProjectionFrame, error) {
-	out, err := frame(t, scope, seq, false)
+func Update(t *Tree, scope []Path, blockSeq int64, changes []Change) (*apigen.ProjectionFrame, error) {
+	out, err := frame(t, scope, blockSeq, false)
 	if err != nil {
 		return nil, err
 	}
@@ -279,9 +279,9 @@ func under(scope []Path, p Path) bool {
 }
 
 type Received struct {
-	Tree  *Tree
-	Scope []Path
-	Seq   int64
+	Tree     *Tree
+	Scope    []Path
+	BlockSeq int64
 }
 
 // An update edits the held tree in place, so after an error the held tree is
@@ -299,8 +299,8 @@ func Receive(prev *Received, nodeID uint64, in *apigen.ProjectionFrame) (*Receiv
 		if prev == nil {
 			return nil, fmt.Errorf("projection update arrived before a snapshot")
 		}
-		if in.Seq <= prev.Seq {
-			return nil, fmt.Errorf("projection update at seq %d does not follow the tree held at %d", in.Seq, prev.Seq)
+		if in.BlockSeq <= prev.BlockSeq {
+			return nil, fmt.Errorf("projection update at block %d does not follow the tree held at block %d", in.BlockSeq, prev.BlockSeq)
 		}
 		scopeLeaf := Path{BranchNodeExclusive, nodeID, NodeScope}
 		for i := range in.Changes {
@@ -364,5 +364,5 @@ func Receive(prev *Received, nodeID uint64, in *apigen.ProjectionFrame) (*Receiv
 	if !own {
 		return nil, fmt.Errorf("the scope of node %d does not hold its own branch", nodeID)
 	}
-	return &Received{Tree: tree, Scope: scope, Seq: in.Seq}, nil
+	return &Received{Tree: tree, Scope: scope, BlockSeq: in.BlockSeq}, nil
 }

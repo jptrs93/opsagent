@@ -628,7 +628,7 @@ export class DeploymentCreationUpdate {
         if (!this.existingState) throw new Error('Cannot produce update payload without existing deployment state');
         const payload = {
             deploymentId: this.existingState.id,
-            expectedSeq: Number(this.existingState.seq || 0),
+            expectedBlockSeq: Number(this.existingState.blockSeq || 0),
         };
         const nextSpec = formToSpec(this.form);
         if (JSON.stringify(nextSpec) !== this.initialSpecKey) {
@@ -659,7 +659,7 @@ export class DeploymentCreationUpdate {
         if (running && precedingPayload?.update?.versionOnly) return null;
         return {
             deploymentId: this.existingState.id,
-            expectedSeq: Number(this.existingState.seq || 0),
+            expectedBlockSeq: Number(this.existingState.blockSeq || 0),
             update: {runningOnly: {desiredRunning: running}},
         };
     }

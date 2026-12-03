@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
@@ -43,12 +42,12 @@ func newEnforcementTestHandler(t *testing.T) (*Handler, *apigen.Space) {
 		t.Fatalf("authz.Open: %v", err)
 	}
 	for id, name := range map[uint64]string{1: "admin", 2: "spaceop", 3: "viewer"} {
-		users.Write(store, &apigen.User{ID: id, Name: apigen.Some(name), ActivatedAt: apigen.Some(time.Now())})
+		users.Write(store, &apigen.User{ID: id, Name: apigen.Some(name)})
 	}
-	if _, err := authzService.CreateGrant(clusterAdminGrant(1), 0); err != nil {
+	if _, err := authzService.CreateGrant(clusterAdminGrant(1), store.Self()); err != nil {
 		t.Fatalf("seed admin grant: %v", err)
 	}
-	if _, err := authzService.CreateGrant(templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, nodes.DefaultSpaceID)), 0); err != nil {
+	if _, err := authzService.CreateGrant(templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, nodes.DefaultSpaceID)), store.Self()); err != nil {
 		t.Fatalf("seed space_admin grant: %v", err)
 	}
 	if _, err := authzService.CreateGrant(ruleGrant(3, allowRule(apigen.AuthzSelector{
@@ -56,10 +55,10 @@ func newEnforcementTestHandler(t *testing.T) (*Handler, *apigen.Space) {
 		Spaces:      exactSpaces(nodes.DefaultSpaceID),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE),
 		EntityRefs:  allEntityRefs(),
-	})), 0); err != nil {
+	})), store.Self()); err != nil {
 		t.Fatalf("seed viewer grant: %v", err)
 	}
-	staging, err := nodes.CreateSpace(store, "staging", 0)
+	staging, err := nodes.CreateSpace(store, "staging", store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -69,25 +68,6 @@ func newEnforcementTestHandler(t *testing.T) (*Handler, *apigen.Space) {
 
 func enforceCtx(userID uint64, delegated bool) apigen.Context {
 	return apigen.Context{Ctx: context.Background(), User: &apigen.User{ID: userID}, Delegated: delegated}
-}
-
-// visibleOpening is what the caller's browser holds after the opening
-// snapshot of its event stream: the entities the stream let through, by type.
-func visibleOpening(t *testing.T, h *Handler, ctx apigen.Context) map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity {
-	t.Helper()
-	streamCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ctx.Ctx = streamCtx
-	for msg, err := range h.PostV1GlobalEventStream(ctx, &apigen.EventStreamRequest{}) {
-		if err != nil {
-			t.Fatal(err)
-		}
-		if msg.Snapshot.Present {
-			return foldEntities(msg.Snapshot.Value.Entities)
-		}
-	}
-	t.Fatal("the stream ended before its opening snapshot")
-	return nil
 }
 
 func TestEnforcementConfigsBySpace(t *testing.T) {
@@ -169,7 +149,7 @@ func TestEnforcementDelegated(t *testing.T) {
 	// Secrets sit in their own delegable rule that grants view and create and
 	// nothing else. An operator's secret is therefore visible to the agent, but
 	// touching its value comes back forbidden.
-	meta, err := h.Secrets.Create("db_password", []byte("hunter2"), 1, nodes.DefaultSpaceID, 0)
+	meta, err := h.Secrets.Create("db_password", []byte("hunter2"), apigen.UserAuthor(1), nodes.DefaultSpaceID, 0)
 	if err != nil {
 		t.Fatalf("Secrets.Create: %v", err)
 	}
@@ -242,7 +222,7 @@ func TestEnforcementSystemLogIsTheSystemDeploymentsLog(t *testing.T) {
 			Spaces:      exactSpaces(0),
 			EntityTypes: exactEntityTypes(entity),
 			EntityRefs:  allEntityRefs(),
-		})), 0); err != nil {
+		})), h.Store.Self()); err != nil {
 			t.Fatalf("grant %v to user %d: %v", entity, userID, err)
 		}
 	}
@@ -276,7 +256,8 @@ func TestEnforcementStreamFiltering(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	admin := enforceCtx(1, false)
 
-	if _, err := h.plainValuesCreate(admin, &apigen.PlainValueCreateRequest{Key: "staging.conf", SpaceID: staging.ID, Value: "a"}); err != nil {
+	hidden, err := h.plainValuesCreate(admin, &apigen.PlainValueCreateRequest{Key: "staging.conf", SpaceID: staging.ID, Value: "a"})
+	if err != nil {
 		t.Fatalf("create in staging: %v", err)
 	}
 	visible, err := h.plainValuesCreate(admin, &apigen.PlainValueCreateRequest{Key: "app.conf", SpaceID: nodes.DefaultSpaceID, Value: "b"})
@@ -316,22 +297,27 @@ func TestEnforcementStreamFiltering(t *testing.T) {
 		t.Fatalf("create in default space: %v", err)
 	}
 	update := recvMsg(t, states)
-	plainValues := mutationsOf(update, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)
-	if update.Snapshot.Present || len(update.Events) != 1 || len(plainValues) != 1 || plainValues[0].EntityID() != visible2.PlainValueID || update.Seq != visible2.Seq {
+	plainValues := foldMsg(update, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)
+	if frameOf(update).Snapshot || len(plainValues) != 1 || plainValues[visible2.PlainValueID] == nil || update.BlockSeq != visible2.Meta.BlockSeq() {
 		t.Fatalf("update = %+v, want the default-space config update only", update)
 	}
 
-	// A grant change re-sends the snapshot so newly visible or hidden items
-	// are reconciled.
-	if _, err := h.Authz.CreateGrant(clusterAdminGrant(2), 0); err != nil {
+	// A grant change arrives as one frame with what the grant reveals.
+	if _, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self()); err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
-	reEmit := recvMsg(t, states)
-	if !reEmit.Snapshot.Present || !reEmit.Synced {
-		t.Fatalf("authz change should send a fresh snapshot, got %+v", reEmit)
+	gained := recvMsg(t, states)
+	if frameOf(gained).Snapshot {
+		t.Fatalf("a grant change sent a snapshot: %+v", gained)
 	}
-	if plainValues := foldOpening(reEmit)[apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE]; len(plainValues) != 4 {
-		t.Fatalf("re-sent snapshot has %d configs, want 4 after expanded access", len(plainValues))
+	if plainValues := foldMsg(gained, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) != 2 || plainValues[hidden.PlainValueID] == nil {
+		t.Fatalf("the frame of the grant has %d configs, want the 2 of the staging space", len(plainValues))
+	}
+	if foldMsg(gained, apigen.CoreEntityType_CORE_ENTITY_SPACE)[staging.ID] == nil {
+		t.Fatal("the frame of the grant does not hold the staging space")
+	}
+	if all := visibleOpening(t, h, enforceCtx(2, false))[apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE]; len(all) != 4 {
+		t.Fatalf("a snapshot after the grant has %d configs, want 4", len(all))
 	}
 }
 
@@ -404,7 +390,7 @@ func TestEnforcementUserRoster(t *testing.T) {
 			Name:  apigen.Some("closed_roster"),
 			Users: authz.AllUsersExcluding(1),
 			Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: deny}},
-		}, 0); err != nil {
+		}, h.Store.Self()); err != nil {
 			t.Fatalf("CreateGrant: %v", err)
 		}
 	}
@@ -515,11 +501,11 @@ func TestAClusterSettingNamesAnySecretButAnInternalOne(t *testing.T) {
 		t.Fatalf("SetInternal: %v", err)
 	}
 	internal := spaceZeroSecret(t, h, "internal.cluster.ca.key")
-	own, err := h.Secrets.CreateInSystemSpace("bucket.key", []byte("k"), 1)
+	own, err := h.Secrets.CreateInSystemSpace("bucket.key", []byte("k"), apigen.UserAuthor(1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := h.Secrets.Create("bucket.key", []byte("k"), 1, staging.ID, 0)
+	other, err := h.Secrets.Create("bucket.key", []byte("k"), apigen.UserAuthor(1), staging.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

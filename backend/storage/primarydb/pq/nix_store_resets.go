@@ -14,21 +14,18 @@ type NixStoreResetRow struct {
 	ID          uint64
 	Repo        string
 	RequestedAt int64
-	Seq         int64
-	EventTime   int64
-	Author      int64
-	CreatedTime int64
+	Meta        apigen.WriteMetadata
 }
 
 func (r NixStoreResetRow) Entity() *apigen.NixStoreReset {
 	return &apigen.NixStoreReset{ID: r.ID, Repo: r.Repo}
 }
 
-const nixStoreResetColumns = `id, repo, requested_at, seq, event_time, author, created_time`
+const nixStoreResetColumns = `id, repo, requested_at, metadata`
 
 func scanNixStoreResetRow(row scanner) (NixStoreResetRow, error) {
 	var r NixStoreResetRow
-	err := row.Scan(&r.ID, &r.Repo, &r.RequestedAt, &r.Seq, &r.EventTime, &r.Author, &r.CreatedTime)
+	err := row.Scan(&r.ID, &r.Repo, &r.RequestedAt, metadataInto(&r.Meta))
 	return r, err
 }
 
@@ -57,14 +54,13 @@ func (q *Queries) ListNixStoreResetRows(ctx context.Context) ([]NixStoreResetRow
 
 // reduceNixStoreReset records the newest request per repository; the
 // request time is the write's clock.
-func (q *Queries) reduceNixStoreReset(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, r *apigen.NixStoreReset) error {
+func (q *Queries) reduceNixStoreReset(ctx context.Context, md *apigen.WriteMetadata, id uint64, r *apigen.NixStoreReset) error {
 	if r == nil {
 		return fmt.Errorf("payload has no reset")
 	}
-	return q.upsert(ctx, meta, `INSERT INTO nix_store_resets (id, repo, requested_at, seq, event_time, author, created_time) VALUES (?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET repo = excluded.repo, requested_at = excluded.requested_at, seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_time`,
-		id, r.Repo, env.EventTime, env.Seq, env.EventTime, env.Author, env.EventTime)
+	return q.exec(ctx, `INSERT INTO nix_store_resets (id, repo, requested_at, metadata) VALUES (?, ?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET repo = excluded.repo, requested_at = excluded.requested_at, metadata = excluded.metadata`,
+		id, r.Repo, md.Acceptance.Time, metadataBlob(md))
 }
 
 func (q *Queries) deleteNixStoreResetRow(ctx context.Context, id uint64) error {

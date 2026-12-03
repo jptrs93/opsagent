@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
@@ -49,15 +48,15 @@ func ByID(q *pq.Queries, id uint64) *pq.NodeAccessPolicyEvent {
 	return row
 }
 
-func view(seq, now, createdTime, author int64, id uint64, policy apigen.NodeAccessPolicy) *pq.NodeAccessPolicyEvent {
+func view(id uint64, policy apigen.NodeAccessPolicy) *pq.NodeAccessPolicyEvent {
 	policy.ID = id
-	return &pq.NodeAccessPolicyEvent{NodeAccessPolicyID: id, Seq: seq, Author: author, CreatedTime: createdTime, EventTime: now, Value: policy}
+	return &pq.NodeAccessPolicyEvent{NodeAccessPolicyID: id, Value: policy}
 }
 
-func Create(store *state.Service, author int64, policy *apigen.NodeAccessPolicy) (*pq.NodeAccessPolicyEvent, error) {
+func Create(store *state.Engine, author apigen.Author, policy *apigen.NodeAccessPolicy) (*pq.NodeAccessPolicyEvent, error) {
 	ctx := context.Background()
 	var created *pq.NodeAccessPolicyEvent
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		current, err := q.NodeAccessPolicyValues(ctx)
 		if err != nil {
 			return err
@@ -71,9 +70,9 @@ func Create(store *state.Service, author int64, policy *apigen.NodeAccessPolicy)
 		if err != nil {
 			return err
 		}
-		now := time.Now().UnixMilli()
-		created = view(u.Seq, now, now, author, id, next)
-		return q.Apply(ctx, u, created.Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
+		created = view(id, next)
+		created.Meta = b.Apply(ctx, created.Mutation(pq.Create))[0].Metadata
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -81,15 +80,15 @@ func Create(store *state.Service, author int64, policy *apigen.NodeAccessPolicy)
 	return created, nil
 }
 
-func Update(store *state.Service, id uint64, expectedSeq int64, author int64, policy *apigen.NodeAccessPolicy) (*pq.NodeAccessPolicyEvent, error) {
+func Update(store *state.Engine, id uint64, expectedBlockSeq int64, author apigen.Author, policy *apigen.NodeAccessPolicy) (*pq.NodeAccessPolicyEvent, error) {
 	ctx := context.Background()
 	var updated *pq.NodeAccessPolicyEvent
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		prev, err := livePrevious(ctx, q, id)
 		if err != nil {
 			return err
 		}
-		if expectedSeq != 0 && prev.Seq > expectedSeq {
+		if expectedBlockSeq != 0 && prev.Meta.BlockSeq() > expectedBlockSeq {
 			return VersionConflictErr
 		}
 		next := *policy
@@ -109,8 +108,9 @@ func Update(store *state.Service, id uint64, expectedSeq int64, author int64, po
 		if err := validateWrite(ctx, q, current, id, &next); err != nil {
 			return err
 		}
-		updated = view(u.Seq, time.Now().UnixMilli(), prev.CreatedTime, author, id, next)
-		return q.Apply(ctx, u, updated.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE))
+		updated = view(id, next)
+		updated.Meta = b.Apply(ctx, updated.Mutation(pq.Update))[0].Metadata
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -118,9 +118,9 @@ func Update(store *state.Service, id uint64, expectedSeq int64, author int64, po
 	return updated, nil
 }
 
-func Delete(store *state.Service, id uint64, author int64) error {
+func Delete(store *state.Engine, id uint64, author apigen.Author) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		prev, err := livePrevious(ctx, q, id)
 		if err != nil {
 			return err
@@ -135,14 +135,14 @@ func Delete(store *state.Service, id uint64, author int64) error {
 		if err := requirePlacementsAllowed(ctx, q, without(current, id)); err != nil {
 			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: author}
-		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, id))
+		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, id))
+		return nil
 	})
 }
 
-func EnsureBuiltins(store *state.Service) error {
+func EnsureBuiltins(store *state.Engine) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
 		rows, err := q.ListNodeAccessPolicies(ctx)
 		if err != nil {
 			return err
@@ -151,7 +151,6 @@ func EnsureBuiltins(store *state.Service) error {
 		for _, row := range rows {
 			held[row.Value.Builtin] = row
 		}
-		now := time.Now().UnixMilli()
 		var mutations []pq.Mutation
 		for _, want := range nodeaccess.Builtins() {
 			prev := held[want.Builtin]
@@ -160,19 +159,20 @@ func EnsureBuiltins(store *state.Service) error {
 				if err != nil {
 					return err
 				}
-				mutations = append(mutations, view(u.Seq, now, now, 0, id, want).Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
+				mutations = append(mutations, view(id, want).Mutation(pq.Create))
 				continue
 			}
 			want.Disabled = prev.Value.Disabled && want.Builtin != apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_SYSTEM
 			if nodeaccess.SameDefinition(prev.Value, want) && prev.Value.Disabled == want.Disabled {
 				continue
 			}
-			mutations = append(mutations, view(u.Seq, now, prev.CreatedTime, 0, prev.NodeAccessPolicyID, want).Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE))
+			mutations = append(mutations, view(prev.NodeAccessPolicyID, want).Mutation(pq.Update))
 		}
 		if len(mutations) == 0 {
 			return nil
 		}
-		return q.Apply(ctx, u, mutations...)
+		b.Apply(ctx, mutations...)
+		return nil
 	})
 }
 

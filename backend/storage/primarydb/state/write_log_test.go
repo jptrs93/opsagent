@@ -14,6 +14,7 @@ import (
 	"github.com/jptrs93/goutil/erru"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
 
@@ -65,54 +66,54 @@ func dumpTables(t *testing.T, dbPath string, tables []string) map[string][]strin
 	return out
 }
 
-func seedValueHistory(t *testing.T, s *Service) {
+func seedValueHistory(t *testing.T, s *Engine) {
 	t.Helper()
 	ctx := apigen.Context{}
 	node := testNode(s, "node-a")
 	space := createSpaceForTest(s, "team")
 	deleteSpaceForTest(s, createSpaceForTest(s, "disbanded").ID)
 	createUserForTest(s, "alice")
-	deleteNetworkPolicyForTest(s, createNetworkPolicyForTest(s, 1))
-	createNetworkPolicyForTest(s, 1)
-	deleteSpaceDomainPolicyForTest(s, createSpaceDomainPolicyForTest(s, "gone", 1))
-	createSpaceDomainPolicyForTest(s, "kept", 1)
-	deleteNodeAccessPolicyForTest(s, createNodeAccessPolicyForTest(s, "gone", 1))
-	createNodeAccessPolicyForTest(s, "kept", 1)
+	deleteNetworkPolicyForTest(s, createNetworkPolicyForTest(s, apigen.UserAuthor(1)))
+	createNetworkPolicyForTest(s, apigen.UserAuthor(1))
+	deleteSpaceDomainPolicyForTest(s, createSpaceDomainPolicyForTest(s, "gone", apigen.UserAuthor(1)))
+	createSpaceDomainPolicyForTest(s, "kept", apigen.UserAuthor(1))
+	deleteNodeAccessPolicyForTest(s, createNodeAccessPolicyForTest(s, "gone", apigen.UserAuthor(1)))
+	createNodeAccessPolicyForTest(s, "kept", apigen.UserAuthor(1))
 	writeAcmeAttemptForTest(s, writeAcmeAttemptForTest(s, 0, "kept.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED), "kept.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED)
 	writeAcmeAttemptForTest(s, 0, "kept.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED)
 	deleteAcmeAttemptForTest(s, writeAcmeAttemptForTest(s, 0, "gone.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED))
-	insertGrantTemplateForTest(t, s, "ops", 1)
-	deleteGrantForTest(t, s, insertGrantForTest(t, s, 1, 1, 10))
-	insertGrantForTest(t, s, 1, 1, 11)
-	insertNamedGrantForTest(t, s, "lockdown", 1)
+	insertGrantTemplateForTest(t, s, "ops", apigen.UserAuthor(1))
+	deleteGrantForTest(t, s, insertGrantForTest(t, s, 1, apigen.UserAuthor(1), 10))
+	insertGrantForTest(t, s, 1, apigen.UserAuthor(1), 11)
+	insertNamedGrantForTest(t, s, "lockdown", apigen.UserAuthor(1))
 	seedLatestOnlyHistory(t, s)
 	dep := mustCreateDeploymentForNode(s, ctx, space.ID, "web", node.ID, testSpecWithVersion("v1"))
-	pinned := createInstanceForTest(s, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	pinned := createInstanceForTest(s, dep.Deployment.ID, dep.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeInstanceStatusForTest(s, pinned.ID, func(st *apigen.InstanceStatus) {
 		st.BumpUpdatedAt()
 		st.Runner = runnerStatus(apigen.RunningStatus_RUNNING_STATUS_RUNNING, 7)
 	})
 	kept := mustCreateDeploymentForNode(s, ctx, space.ID, "kept", node.ID, testSpecWithVersion("v1"))
-	retired := createInstanceForTest(s, kept.Deployment.ID, kept.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	retired := createInstanceForTest(s, kept.Deployment.ID, kept.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	setInstanceState(s, retired.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	updateDeploymentSpec(s, ctx, kept.Deployment.ID, testSpecWithVersion("v2"))
-	createInstanceForTest(s, kept.Deployment.ID, kept.Meta.Version+1, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	createInstanceForTest(s, kept.Deployment.ID, kept.Version()+1, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	setNodeStatusForTest(s, "node-a", true, time.Now())
 	asset := setAssetByKeyForTest(s, "bundle", []byte("x"))
 	setAssetByKeyForTest(s, "bundle", []byte("xy"))
 	deleteAssetForTest(s, setAssetByKeyForTest(s, "gone", []byte("z")).AssetID)
-	dir := createAssetDirectoryForTest(s, 1, 0, "dir", 1)
-	deleteAssetDirectoryForTest(s, createAssetDirectoryForTest(s, 1, dir.ID, "sub", 1).ID)
+	dir := createAssetDirectoryForTest(s, 1, 0, "dir", apigen.UserAuthor(1))
+	deleteAssetDirectoryForTest(s, createAssetDirectoryForTest(s, 1, dir.ID, "sub", apigen.UserAuthor(1)).ID)
 	secret := createSecretForTest(s, "token")
 	appendSecretVersionForTest(s, secret, []byte{5})
-	carrySecretForTest(s, secret, "token-renamed", apigen.AuthzVerb_AUTHZ_VERB_UPDATE)
-	carrySecretForTest(s, createSecretForTest(s, "doomed"), "doomed", apigen.AuthzVerb_AUTHZ_VERB_DELETE)
+	carrySecretForTest(s, secret, "token-renamed", pq.Update)
+	carrySecretForTest(s, createSecretForTest(s, "doomed"), "doomed", pq.Delete)
 	plainValue := createPlainValueForTest(s, "level", "one")
-	writePlainValueForTest(s, plainValue, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, "two")
+	writePlainValueForTest(s, plainValue, pq.Update, "two")
 	renamePlainValueForTest(s, plainValue, "level-renamed")
-	writePlainValueForTest(s, createPlainValueForTest(s, "stale", "one"), apigen.AuthzVerb_AUTHZ_VERB_DELETE, "")
-	folder := createVaultDirectoryForTest(s, 1, 0, "folder", 1)
-	deleteVaultDirectoryForTest(s, createVaultDirectoryForTest(s, 1, folder.ID, "nested", 1).ID)
+	writePlainValueForTest(s, createPlainValueForTest(s, "stale", "one"), pq.Delete, "")
+	folder := createVaultDirectoryForTest(s, 1, 0, "folder", apigen.UserAuthor(1))
+	deleteVaultDirectoryForTest(s, createVaultDirectoryForTest(s, 1, folder.ID, "nested", apigen.UserAuthor(1)).ID)
 	updateDeploymentSpec(s, ctx, dep.Deployment.ID, testSpecWithVersion("v2"))
 	deleteDeployment(s, ctx, dep.Deployment.ID)
 	if asset.AssetID == 0 {
@@ -126,13 +127,21 @@ func TestRebuildFromLogReproducesMaterialisedTables(t *testing.T) {
 	defer s.Close()
 	seedValueHistory(t, s)
 	ctx := context.Background()
+	if err := s.Queries().VerifyLog(ctx); err != nil {
+		t.Fatalf("the log the engine wrote does not verify: %v", err)
+	}
+	for _, stream := range pq.Streams {
+		if parts, err := s.Queries().StreamBlocks(ctx, stream, 0, 1_000); err != nil || len(parts) == 0 {
+			t.Fatalf("the engine wrote no event to %s: %v", stream, err)
+		}
+	}
 	before := dumpTables(t, dbPath, materialisedTablesForTest)
 	for _, table := range materialisedTablesForTest {
 		if len(before[table]) == 0 {
 			t.Fatalf("scenario left %s empty", table)
 		}
 	}
-	if err := s.q.RebuildFromLog(ctx); err != nil {
+	if err := s.q.Tx(ctx, func(tx *pq.Queries) error { return tx.RebuildFromLog(ctx) }); err != nil {
 		t.Fatal(err)
 	}
 	after := dumpTables(t, dbPath, materialisedTablesForTest)
@@ -145,7 +154,7 @@ func TestRebuildFromLogReproducesMaterialisedTables(t *testing.T) {
 	var maxID sql.NullInt64
 	db := sqlitedb.MustOpen(dbPath)
 	defer db.Close()
-	if err := db.QueryRow(`SELECT MAX(entity_id) FROM write_event_mutations WHERE entity_type = ? AND seq < (SELECT MAX(seq) FROM write_events)`, int64(apigen.CoreEntityType_CORE_ENTITY_SECRET)).Scan(&maxID); err != nil {
+	if err := db.QueryRow(`SELECT MAX(entity_id) FROM core_write_event_mutations WHERE entity_type = ? AND write_seq < (SELECT MAX(write_seq) FROM core_write_events)`, int64(apigen.CoreEntityType_CORE_ENTITY_SECRET)).Scan(&maxID); err != nil {
 		t.Fatal(err)
 	}
 	if next <= uint64(maxID.Int64) {

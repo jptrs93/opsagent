@@ -29,7 +29,7 @@ const (
 
 func mustSpace(t *testing.T, h *Handler, name string) *apigen.Space {
 	t.Helper()
-	space, err := nodes.CreateSpace(h.Store, name, 0)
+	space, err := nodes.CreateSpace(h.Store, name, h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -38,18 +38,18 @@ func mustSpace(t *testing.T, h *Handler, name string) *apigen.Space {
 
 // watchCommits returns a function that answers the next commit the store
 // publishes.
-func watchCommits(t *testing.T, h *Handler) func() state.WriteUpdate {
+func watchCommits(t *testing.T, h *Handler) func() *apigen.Block {
 	t.Helper()
-	sub, unsubscribe := h.Store.SubscribeUpdates()
+	sub, unsubscribe := state.SubscribeBlocks(h.Store)
 	t.Cleanup(unsubscribe)
-	return func() state.WriteUpdate {
+	return func() *apigen.Block {
 		t.Helper()
 		select {
-		case update := <-sub:
-			return update
+		case block := <-sub:
+			return block
 		case <-time.After(3 * time.Second):
 			t.Fatal("no commit was published")
-			return state.WriteUpdate{}
+			return nil
 		}
 	}
 }
@@ -62,26 +62,27 @@ func entityRef(t apigen.CoreEntityType, id uint64) apigen.EntityRef {
 // as the log holds it: the clone made from its source, an update of each
 // rewritten referrer, and the delete of the source. The projection tree and
 // a rebuild from the log must agree with the tables after it.
-func assertMoveCommit(t *testing.T, h *Handler, update state.WriteUpdate, typ apigen.CoreEntityType, source, clone uint64, rewritten ...apigen.EntityRef) {
+func assertMoveCommit(t *testing.T, h *Handler, block *apigen.Block, typ apigen.CoreEntityType, source, clone uint64, rewritten ...apigen.EntityRef) {
 	t.Helper()
-	statetest.AssertUpdateMatchesRows(t, h.Store, update)
-	events, err := h.Store.Queries().WriteEventsInRange(context.Background(), update.Seq-1, update.Seq)
-	if err != nil || len(events) != 1 {
-		t.Fatalf("the log holds %d events for seq %d: %v", len(events), update.Seq, err)
+	statetest.AssertBlockMatchesLog(t, h.Store, block)
+	logged, err := h.Store.Queries().Blocks(context.Background(), block.BlockSeq-1, block.BlockSeq)
+	if err != nil || len(logged) != 1 {
+		t.Fatalf("the log holds %d blocks for block %d: %v", len(logged), block.BlockSeq, err)
 	}
-	for which, ms := range map[string][]apigen.CoreMutation{"published": update.Mutations, "logged": events[0].Mutations} {
+	for which, b := range map[string]*apigen.Block{"published": block, "logged": logged[0]} {
+		ms := slices.Collect(b.Mutations())
 		if len(ms) != len(rewritten)+2 {
 			t.Fatalf("%s: the move wrote %d mutations, want the clone, %d rewrites and the delete: %+v", which, len(ms), len(rewritten), ms)
 		}
-		first, last := &ms[0], &ms[len(ms)-1]
-		if from, ok := first.SourceID(); first.Value.Clone == nil || !ok || from != source || first.Type() != typ || first.EntityID() != clone {
+		first, last := ms[0], ms[len(ms)-1]
+		if from, ok := first.SourceID(); first.Kind() != apigen.MutationKind_MUTATION_KIND_CLONE || !ok || from != source || first.Type() != typ || first.EntityID() != clone {
 			t.Fatalf("%s: first mutation = %+v, want the clone %d made from %d", which, first, clone, source)
 		}
-		if last.Value.Delete == nil || last.Type() != typ || last.EntityID() != source {
+		if last.Kind() != apigen.MutationKind_MUTATION_KIND_DELETE || last.Type() != typ || last.EntityID() != source {
 			t.Fatalf("%s: last mutation = %+v, want the delete of %d", which, last, source)
 		}
 		for i, ref := range rewritten {
-			if m := &ms[i+1]; m.Value.Update == nil || m.Type() != ref.EntityType || m.EntityID() != ref.EntityID {
+			if m := ms[i+1]; m.Kind() != apigen.MutationKind_MUTATION_KIND_UPDATE || m.Type() != ref.EntityType || m.EntityID() != ref.EntityID {
 				t.Fatalf("%s: mutation %d = %+v, want the update of %v %d", which, i+1, m, ref.EntityType, ref.EntityID)
 			}
 		}
@@ -98,9 +99,9 @@ func previewOf(t *testing.T, h *Handler, ctx apigen.Context, typ apigen.CoreEnti
 	return preview
 }
 
-func sameSeqs(a, b []apigen.DeploymentExpectedSeq) bool {
-	return slices.EqualFunc(a, b, func(x, y apigen.DeploymentExpectedSeq) bool {
-		return x.DeploymentID == y.DeploymentID && x.ExpectedSeq == y.ExpectedSeq
+func sameSeqs(a, b []apigen.DeploymentExpectedBlockSeq) bool {
+	return slices.EqualFunc(a, b, func(x, y apigen.DeploymentExpectedBlockSeq) bool {
+		return x.DeploymentID == y.DeploymentID && x.ExpectedBlockSeq == y.ExpectedBlockSeq
 	})
 }
 
@@ -176,32 +177,33 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	if len(preview.Refusals) != 0 {
 		t.Fatalf("preview refusals = %+v", preview.Refusals)
 	}
-	wantDeployments := []apigen.DeploymentExpectedSeq{
-		{DeploymentID: client.Deployment.ID, ExpectedSeq: client.Meta.UpdatedSeq},
-		{DeploymentID: mounter.Deployment.ID, ExpectedSeq: mounter.Meta.UpdatedSeq},
+	wantDeployments := []apigen.DeploymentExpectedBlockSeq{
+		{DeploymentID: client.Deployment.ID, ExpectedBlockSeq: client.BlockSeq()},
+		{DeploymentID: mounter.Deployment.ID, ExpectedBlockSeq: mounter.BlockSeq()},
 	}
 	if !sameSeqs(preview.ReferencingDeployments, wantDeployments) {
 		t.Fatalf("preview deployments = %+v, want %+v", preview.ReferencingDeployments, wantDeployments)
 	}
-	if len(preview.ReferencingNetworkPolicies) != 1 || preview.ReferencingNetworkPolicies[0].NetworkPolicyID != policy.NetworkPolicyID || preview.ReferencingNetworkPolicies[0].ExpectedSeq != policy.Seq {
-		t.Fatalf("preview policies = %+v, want policy %d at seq %d", preview.ReferencingNetworkPolicies, policy.NetworkPolicyID, policy.Seq)
+	if len(preview.ReferencingNetworkPolicies) != 1 || preview.ReferencingNetworkPolicies[0].NetworkPolicyID != policy.NetworkPolicyID || preview.ReferencingNetworkPolicies[0].ExpectedBlockSeq != policy.Meta.BlockSeq() {
+		t.Fatalf("preview policies = %+v, want policy %d at block %d", preview.ReferencingNetworkPolicies, policy.NetworkPolicyID, policy.Meta.BlockSeq())
 	}
-	before := globalSeq(t, h)
-	if again := previewOf(t, h, ctx, deploymentType, source.Deployment.ID, global); !sameSeqs(again.ReferencingDeployments, wantDeployments) || globalSeq(t, h) != before {
-		t.Fatalf("a second preview answered %+v at seq %d, want the same referrers and no write past seq %d", again.ReferencingDeployments, globalSeq(t, h), before)
+	before := lastBlockSeq(t, h)
+	if again := previewOf(t, h, ctx, deploymentType, source.Deployment.ID, global); !sameSeqs(again.ReferencingDeployments, wantDeployments) || lastBlockSeq(t, h) != before {
+		t.Fatalf("a second preview answered %+v at block %d, want the same referrers and no write past block %d", again.ReferencingDeployments, lastBlockSeq(t, h), before)
 	}
-	if next, err := h.deploymentsCreate(ctx, &apigen.DeploymentCreateRequest{
+	afterPreviews, err := h.deploymentsCreate(ctx, &apigen.DeploymentCreateRequest{
 		Name: "after-preview", SpaceID: global, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: remoteDeploymentSpec("nginx", virtualNetworking()),
-	}); err != nil || next.Deployment.ID != mounter.Deployment.ID+1 {
-		t.Fatalf("a create after two previews = %+v, %v, want the id after %d: a preview consumes no id", next, err, mounter.Deployment.ID)
+	})
+	if err != nil || afterPreviews.Deployment.ID != mounter.Deployment.ID+1 {
+		t.Fatalf("a create after two previews = %+v, %v, want the id after %d: a preview takes no id", afterPreviews, err, mounter.Deployment.ID)
 	}
-	before = globalSeq(t, h)
+	before = lastBlockSeq(t, h)
 
 	for name, req := range map[string]*apigen.DeploymentMoveRequest{
 		"no list":        {DeploymentID: source.Deployment.ID, SpaceID: global},
 		"a missing item": {DeploymentID: source.Deployment.ID, SpaceID: global, ReferencingDeployments: wantDeployments[:1], ReferencingNetworkPolicies: preview.ReferencingNetworkPolicies},
-		"a stale seq": {DeploymentID: source.Deployment.ID, SpaceID: global, ReferencingNetworkPolicies: preview.ReferencingNetworkPolicies, ReferencingDeployments: []apigen.DeploymentExpectedSeq{
-			{DeploymentID: client.Deployment.ID, ExpectedSeq: client.Meta.UpdatedSeq - 1}, wantDeployments[1],
+		"a stale block": {DeploymentID: source.Deployment.ID, SpaceID: global, ReferencingNetworkPolicies: preview.ReferencingNetworkPolicies, ReferencingDeployments: []apigen.DeploymentExpectedBlockSeq{
+			{DeploymentID: client.Deployment.ID, ExpectedBlockSeq: client.BlockSeq() - 1}, wantDeployments[1],
 		}},
 	} {
 		if _, err := h.deploymentsMove(ctx, req); !errors.Is(err, ReferencingDeploymentsChangedErr) {
@@ -211,13 +213,13 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	if _, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{DeploymentID: source.Deployment.ID, SpaceID: global, ReferencingDeployments: wantDeployments}); !errors.Is(err, deployments.ReferencingPoliciesChangedErr) {
 		t.Fatalf("no policy list: err = %v, want %v", err, deployments.ReferencingPoliciesChangedErr)
 	}
-	if after := globalSeq(t, h); after != before {
-		t.Fatalf("a refused move wrote: seq %d, was %d", after, before)
+	if after := lastBlockSeq(t, h); after != before {
+		t.Fatalf("a refused move wrote: block %d, was %d", after, before)
 	}
 
 	next := watchCommits(t, h)
 	moved, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{
-		DeploymentID: source.Deployment.ID, ExpectedSeq: source.Meta.UpdatedSeq, SpaceID: global,
+		DeploymentID: source.Deployment.ID, ExpectedBlockSeq: source.BlockSeq(), SpaceID: global,
 		ReferencingDeployments: preview.ReferencingDeployments, ReferencingNetworkPolicies: preview.ReferencingNetworkPolicies,
 	})
 	if err != nil {
@@ -225,10 +227,13 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	}
 	update := next()
 	clone := moved.Deployment.ID
+	if clone != afterPreviews.Deployment.ID+1 {
+		t.Fatalf("the clone is deployment %d, want the id after %d: a refused move takes no id", clone, afterPreviews.Deployment.ID)
+	}
 	assertMoveCommit(t, h, update, deploymentType, source.Deployment.ID, clone,
 		entityRef(deploymentType, client.Deployment.ID), entityRef(deploymentType, mounter.Deployment.ID), entityRef(policyType, policy.NetworkPolicyID))
-	if clone == source.Deployment.ID || moved.Deployment.SpaceID != global || moved.Deployment.Name != "db" || moved.Meta.Version != 1 {
-		t.Fatalf("receipt = deployment %d %q in space %d at v%d, want a new id in space %d at v1", clone, moved.Deployment.Name, moved.Deployment.SpaceID, moved.Meta.Version, global)
+	if clone == source.Deployment.ID || moved.Deployment.SpaceID != global || moved.Deployment.Name != "db" || moved.Version() != 1 {
+		t.Fatalf("receipt = deployment %d %q in space %d at v%d, want a new id in space %d at v1", clone, moved.Deployment.Name, moved.Deployment.SpaceID, moved.Version(), global)
 	}
 	if !moved.Deployment.VolumeID.Present || moved.Deployment.VolumeID.Value != source.Deployment.ID {
 		t.Fatalf("the clone holds volume %+v, want the source's volume %d", moved.Deployment.VolumeID, source.Deployment.ID)
@@ -241,8 +246,8 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	if address := rewritten.Deployment.Spec.Container().Runtime.EnvVars["DB_ADDR"].Value.Address; address == nil || address.DeploymentID != clone || address.SpaceID != global {
 		t.Fatalf("address after the move = %+v, want deployment %d in space %d", address, clone, global)
 	}
-	if rewritten.Meta.Version != client.Meta.Version+1 {
-		t.Fatalf("rewritten referrer = v%d, want v%d", rewritten.Meta.Version, client.Meta.Version+1)
+	if rewritten.Version() != client.Version()+1 {
+		t.Fatalf("rewritten referrer = v%d, want v%d", rewritten.Version(), client.Version()+1)
 	}
 	if mounts := h.deploymentByID(mounter.Deployment.ID).Deployment.Spec.Container().Runtime.CrossDeploymentMounts; len(mounts) != 1 || mounts[0].DeploymentID != clone {
 		t.Fatalf("mounts after the move = %+v, want the clone %d", mounts, clone)
@@ -301,10 +306,10 @@ func TestDeploymentMoveRefusals(t *testing.T) {
 	stopped := createTestDeployment(h.Store, "node1", nodes.DefaultSpaceID, "web", &spec)
 	running := statetest.MustCreateDeploymentForNode(h.Store, ctx, nodes.DefaultSpaceID, "running", node.ID, &spec)
 	placed := createTestDeployment(h.Store, "node1", nodes.DefaultSpaceID, "placed", &spec)
-	statetest.CreateInstance(h.Store, placed.Deployment.ID, placed.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	statetest.CreateInstance(h.Store, placed.Deployment.ID, placed.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	createTestDeployment(h.Store, "node1", team.ID, "web", &spec)
 	system := createTestDeployment(h.Store, "node1", 0, "system", &spec)
-	before := globalSeq(t, h)
+	before := lastBlockSeq(t, h)
 
 	for _, c := range []struct {
 		name  string
@@ -334,11 +339,11 @@ func TestDeploymentMoveRefusals(t *testing.T) {
 	if _, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: policyType, EntityID: 1, SpaceID: team.ID}); !errors.Is(err, MovePreviewTypeErr) {
 		t.Fatalf("a preview of a network policy: err = %v, want %v", err, MovePreviewTypeErr)
 	}
-	if _, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{DeploymentID: stopped.Deployment.ID, ExpectedSeq: stopped.Meta.UpdatedSeq - 1, SpaceID: team.ID}); err == nil || !strings.Contains(err.Error(), "changed since it was loaded") {
-		t.Fatalf("a stale expected seq: err = %v", err)
+	if _, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{DeploymentID: stopped.Deployment.ID, ExpectedBlockSeq: stopped.BlockSeq() - 1, SpaceID: team.ID}); err == nil || !strings.Contains(err.Error(), "changed since it was loaded") {
+		t.Fatalf("a stale expected block: err = %v", err)
 	}
-	if after := globalSeq(t, h); after != before {
-		t.Fatalf("refused moves wrote: seq %d, was %d", after, before)
+	if after := lastBlockSeq(t, h); after != before {
+		t.Fatalf("refused moves wrote: block %d, was %d", after, before)
 	}
 
 	if _, err := h.deploymentsUpdate(ctx, &apigen.DeploymentUpdateRequest{
@@ -367,13 +372,13 @@ func TestMovePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := []apigen.DeploymentExpectedSeq{{DeploymentID: referrer.Deployment.ID, ExpectedSeq: referrer.Meta.UpdatedSeq}}
+	list := []apigen.DeploymentExpectedBlockSeq{{DeploymentID: referrer.Deployment.ID, ExpectedBlockSeq: referrer.BlockSeq()}}
 	moveTo := func(ctx apigen.Context, spaceID uint64) error {
 		t.Helper()
-		before := globalSeq(t, h)
+		before := lastBlockSeq(t, h)
 		_, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: apigen.Some(spaceID), ReferencingDeployments: list})
-		if after := globalSeq(t, h); err != nil && after != before {
-			t.Fatalf("a refused move wrote: seq %d, was %d", after, before)
+		if after := lastBlockSeq(t, h); err != nil && after != before {
+			t.Fatalf("a refused move wrote: block %d, was %d", after, before)
 		} else if err == nil && after != before+1 {
 			t.Fatalf("the move wrote %d commits, want 1", after-before)
 		}
@@ -396,7 +401,7 @@ func TestMovePermissions(t *testing.T) {
 		if _, err := h.Authz.CreateGrant(ruleGrant(2, &apigen.AuthzRule{
 			Effect:   allowEffect(false),
 			Selector: apigen.AuthzSelector{Permissions: exactVerbs(verbs...), Spaces: exactSpaces(spaceID), EntityTypes: exactEntityTypes(kind), EntityRefs: allEntityRefs()},
-		}), 0); err != nil {
+		}), h.Store.Self()); err != nil {
 			t.Fatalf("grant: %v", err)
 		}
 	}
@@ -458,7 +463,7 @@ func TestMovePreviewListsTheGrantsThatNameTheObject(t *testing.T) {
 			Selector: apigen.AuthzSelector{
 				Permissions: exactVerbs(vView), Spaces: exactSpaces(nodes.DefaultSpaceID), EntityTypes: exactEntityTypes(eDeployment), EntityRefs: exactRefs(deploymentRef(deploymentID)),
 			},
-		}), 0)
+		}), h.Store.Self())
 		if err != nil {
 			t.Fatalf("grant: %v", err)
 		}
@@ -491,13 +496,13 @@ func TestSecretMoveNeedsAnUnlockedStore(t *testing.T) {
 		t.Fatal("a store opened without its machine key is unlocked")
 	}
 	h.Secrets = locked
-	before := globalSeq(t, h)
+	before := lastBlockSeq(t, h)
 	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: optID(other.ID)}); !errors.Is(err, SecretsLockedErr) {
 		t.Fatalf("move on a locked store: err = %v, want %v", err, SecretsLockedErr)
 	}
 	refusedWith(t, previewOf(t, h, ctx, secretType, secret.SecretID, other.ID), SecretsLockedErr)
-	if after := globalSeq(t, h); after != before {
-		t.Fatalf("a refused move wrote: seq %d, was %d", after, before)
+	if after := lastBlockSeq(t, h); after != before {
+		t.Fatalf("a refused move wrote: block %d, was %d", after, before)
 	}
 	if _, ok := secrets.Get(h.Store.Queries(), secret.SecretID); !ok {
 		t.Fatal("a refused move removed the secret")

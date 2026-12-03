@@ -4,6 +4,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -14,17 +15,18 @@ import (
 func TestUserWritersPublishSequencedPersistedState(t *testing.T) {
 	s := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
-	sub, unsub := s.SubscribeUpdates()
+	sub, unsub := state.SubscribeBlocks(s)
 	defer unsub()
 	check := func() {
 		t.Helper()
-		update := <-sub
-		statetest.AssertUpdateMatchesRows(t, s, update)
+		block := <-sub
+		statetest.AssertBlockMatchesLog(t, s, block)
 		live := statetest.Live(t, s.Queries(), apigen.CoreEntityType_CORE_ENTITY_USER)
-		if len(update.Mutations) != 1 || update.Mutations[0].Type() != apigen.CoreEntityType_CORE_ENTITY_USER {
-			t.Fatalf("user publication must carry exactly one user mutation: %+v", update.Mutations)
+		ms := slices.Collect(block.Mutations())
+		if len(ms) != 1 || ms[0].Type() != apigen.CoreEntityType_CORE_ENTITY_USER {
+			t.Fatalf("user publication must carry exactly one user mutation: %+v", ms)
 		}
-		if got := update.Mutations[0].Entity(); !reflect.DeepEqual(got, live[update.Mutations[0].EntityID()]) {
+		if got := ms[0].Entity(); !reflect.DeepEqual(got, live[ms[0].EntityID()]) {
 			t.Fatal("user publication differs from persisted public state")
 		}
 	}

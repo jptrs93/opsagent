@@ -51,7 +51,7 @@ func TestChunkEndpointsActForTheNodeTheCertificateNames(t *testing.T) {
 		t.Fatal("sync without a machine identity was accepted")
 	}
 
-	if _, err := nodes.EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Seq, true); err != nil {
+	if _, err := nodes.EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Meta.BlockSeq(), true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := handler.PostV1ClusterChunksSync(peer, listing); !errors.Is(err, clusterForbiddenErr) {

@@ -16,24 +16,26 @@ import (
 var ErrNotFound = errors.New("not found")
 var ErrNameTaken = errors.New("username already in use")
 
-func userMutation(ctx context.Context, q *pq.Queries, seq int64, author int64, user *apigen.User) (pq.Mutation, error) {
-	now := time.Now().UnixMilli()
-	meta := pq.EventMeta{GlobalSeq: seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
+func userMutation(ctx context.Context, q *pq.Queries, user *apigen.User) (pq.Mutation, error) {
+	kind := pq.Update
 	_, err := q.GetUserRow(ctx, user.ID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		meta.EventType = apigen.AuthzVerb_AUTHZ_VERB_CREATE
+		kind = pq.Create
 	case err != nil:
 		return pq.Mutation{}, err
 	}
-	return pq.UserMutation(meta, *user), nil
+	return pq.UserMutation(kind, *user), nil
 }
 
-// Write stores the account, allocating its id when it has none. The account
-// writes as its own author.
-func Write(store *state.Service, user *apigen.User) {
+// Write stores the account, allocating its id when it has none, as a write
+// of the primary. An account that states no status is active.
+func Write(store *state.Engine, user *apigen.User) {
 	ctx := context.Background()
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	if user.Status == apigen.UserStatus_USER_STATUS_UNSPECIFIED {
+		user.Status = apigen.UserStatus_USER_STATUS_ACTIVE
+	}
+	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
 		if user.ID == 0 {
 			id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER)
 			if err != nil {
@@ -41,24 +43,25 @@ func Write(store *state.Service, user *apigen.User) {
 			}
 			user.ID = id
 		}
-		m, err := userMutation(ctx, q, u.Seq, int64(user.ID), user)
+		m, err := userMutation(ctx, q, user)
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, m)
+		b.Apply(ctx, m)
+		return nil
 	}); err != nil {
 		panic(err)
 	}
 }
 
 // Create writes a new account and whatever extra mutations the caller
-// builds for its id (its grants) in one commit, as the given author. The
+// builds for its id (its grants) in one write, as the given author. The
 // name, when set, must be free. It returns the user mutation for the
 // write receipt.
-func Create(store *state.Service, user *apigen.User, author int64, extra func(q *pq.Queries, seq int64, userID uint64) ([]pq.Mutation, error)) (pq.Mutation, error) {
+func Create(store *state.Engine, user *apigen.User, author apigen.Author, extra func(q *pq.Queries, userID uint64) ([]pq.Mutation, error)) (pq.Mutation, error) {
 	ctx := context.Background()
 	var userM pq.Mutation
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		if user.Name.Present {
 			taken, err := nameTaken(ctx, q, user.Name.Value, 0)
 			if err != nil {
@@ -73,17 +76,17 @@ func Create(store *state.Service, user *apigen.User, author int64, extra func(q 
 			return err
 		}
 		user.ID = id
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		userM = pq.UserMutation(meta, *user)
+		userM = pq.UserMutation(pq.Create, *user)
 		ms := []pq.Mutation{userM}
 		if extra != nil {
-			more, err := extra(q, u.Seq, id)
+			more, err := extra(q, id)
 			if err != nil {
 				return err
 			}
 			ms = append(ms, more...)
 		}
-		return q.Apply(ctx, u, ms...)
+		b.Apply(ctx, ms...)
+		return nil
 	})
 	return userM, err
 }
@@ -91,10 +94,10 @@ func Create(store *state.Service, user *apigen.User, author int64, extra func(q 
 // Update applies f to the live account and writes it as the given author.
 // f returning an error abandons the write. It returns the mutation for the
 // write receipt.
-func Update(store *state.Service, id uint64, author int64, f func(*apigen.User) error) (pq.Mutation, error) {
+func Update(store *state.Engine, id uint64, author apigen.Author, f func(*apigen.User) error) (pq.Mutation, error) {
 	ctx := context.Background()
 	var m pq.Mutation
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		user, err := q.GetFullUser(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -105,20 +108,21 @@ func Update(store *state.Service, id uint64, author int64, f func(*apigen.User) 
 		if err := f(user); err != nil {
 			return err
 		}
-		m, err = userMutation(ctx, q, u.Seq, author, user)
+		m, err = userMutation(ctx, q, user)
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, m)
+		b.Apply(ctx, m)
+		return nil
 	})
 	return m, err
 }
 
 // Rename sets the account's name, refusing one another account holds.
-func Rename(store *state.Service, id uint64, author int64, name string) (pq.Mutation, error) {
+func Rename(store *state.Engine, id uint64, author apigen.Author, name string) (pq.Mutation, error) {
 	ctx := context.Background()
 	var m pq.Mutation
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		taken, err := nameTaken(ctx, q, name, id)
 		if err != nil {
 			return err
@@ -134,11 +138,12 @@ func Rename(store *state.Service, id uint64, author int64, name string) (pq.Muta
 			return err
 		}
 		user.Name = apigen.Some(name)
-		m, err = userMutation(ctx, q, u.Seq, author, user)
+		m, err = userMutation(ctx, q, user)
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, m)
+		b.Apply(ctx, m)
+		return nil
 	})
 	return m, err
 }
@@ -255,65 +260,27 @@ func Matching(q *pq.Queries, predicate func(*apigen.User) bool) (*apigen.User, e
 }
 
 // UpdateMatching applies f to the first account the predicate picks and
-// writes it as its own author. Storage failure is a crash: the callers are
-// the passkey library's persistence hooks, where there is no one to report
-// to.
-func UpdateMatching(store *state.Service, predicate func(*apigen.User) bool, f func(*apigen.User)) {
+// writes it as that user. Storage failure is a crash: the callers are the
+// passkey library's persistence hooks, where there is no one to report to.
+func UpdateMatching(store *state.Engine, predicate func(*apigen.User) bool, f func(*apigen.User)) {
 	ctx := context.Background()
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	picked, err := matching(ctx, store.Queries(), predicate)
+	if err != nil {
+		panic(err)
+	}
+	if err := state.Write(store, apigen.UserAuthor(picked.ID), func(q *pq.Queries, b *state.Block) error {
 		user, err := matching(ctx, q, predicate)
 		if err != nil {
 			return err
 		}
 		f(user)
-		m, err := userMutation(ctx, q, u.Seq, int64(user.ID), user)
+		m, err := userMutation(ctx, q, user)
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, m)
+		b.Apply(ctx, m)
+		return nil
 	}); err != nil {
 		panic(err)
 	}
-}
-
-// ActivateExisting marks every account from before pending users existed as
-// activated when it has a passkey or ever held a full session, so it does
-// not show as pending after the upgrade. It is idempotent and runs on every
-// primary start.
-func ActivateExisting(store *state.Service) error {
-	ctx := context.Background()
-	q := store.Queries()
-	rows, err := q.ListUserRows(ctx)
-	if err != nil {
-		return err
-	}
-	sessions, err := q.ListAllUserSessions(ctx)
-	if err != nil {
-		return err
-	}
-	signedIn := map[uint64]bool{}
-	for _, s := range sessions {
-		if s.Kind == int64(apigen.UserSessionKind_USER_SESSION_KIND_FULL) {
-			signedIn[s.UserID] = true
-		}
-	}
-	for _, r := range rows {
-		if r.ActivatedAt != 0 {
-			continue
-		}
-		u, err := pq.UserEntity(r)
-		if err != nil {
-			return err
-		}
-		if len(u.Authentication.Credentials) == 0 && !signedIn[r.ID] {
-			continue
-		}
-		if _, err := Update(store, r.ID, 0, func(u *apigen.User) error {
-			u.ActivatedAt = apigen.Some(time.Now())
-			return nil
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -1,6 +1,6 @@
 import van from 'vanjs-core';
 import {capi} from '../capi/index.js';
-import {loginS} from './login.js';
+import {isLocked, loginS} from './login.js';
 import {createTree, applyMessage, resetTree} from './tree.js';
 import {publishDerived, SEEDED_SPACES} from './derive.js';
 import {createStreamStats} from '../lib/streamStats.js';
@@ -28,9 +28,8 @@ const streamStats = createStreamStats(bytesReceivedOn(EVENT_STREAM_PATH));
 
 export const deploymentsStreamStats = streamStats.stats;
 
-// A root session streams too: the enrol page needs users, spaces,
-// templates and grants, and the server sends it nothing else.
-const hasStateStreamAccess = () => loginS.val != null;
+// A locked user is refused the stream: it reaches its own account alone.
+const hasStateStreamAccess = () => loginS.val != null && !isLocked(loginS.val);
 
 const setStreamState = (status, sentence, lastError = '') => {
     deploymentsStreamS.val = { status, sentence, lastError };

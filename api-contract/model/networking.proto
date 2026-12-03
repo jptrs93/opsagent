@@ -121,14 +121,14 @@ message ProjectionWatermark {
   google.protobuf.Timestamp updated_at = 2;
 }
 
-// ProjectionFrame carries one node's pruned projection tree at seq. root is
+// ProjectionFrame carries one node's pruned projection tree at a block. root is
 // the projection root. tree holds every level between the root and the paths
 // the node takes, with the hashes that stand in for the rest. In a snapshot it
 // also holds everything under those paths. In an update those paths are
-// marked as kept and changes lists what the commit changed under them. A
+// marked as kept and changes lists what the block changed under them. A
 // snapshot carries the newest status time the primary holds for each instance.
 message ProjectionFrame {
-  int64 seq = 1 [(cp.js_type) = "number"];
+  int64 block_seq = 1 [(cp.js_type) = "number"];
   bytes root = 2;
   bool snapshot = 3;
   ProjectionNode tree = 4;
@@ -137,10 +137,11 @@ message ProjectionFrame {
 }
 
 // NetMapStatus reports durable acceptance separately from kernel application.
-// Both fields carry the node_changed_seq stamp of a map.
+// Both fields carry the stamp of a map: the block that last changed what the
+// node takes.
 message NetMapStatus {
-  int64 persisted_seq = 1 [(cp.js_type) = "number"];
-  int64 applied_seq = 2 [(cp.js_type) = "number"];
+  int64 persisted_block_seq = 1 [(cp.js_type) = "number"];
+  int64 applied_block_seq = 2 [(cp.js_type) = "number"];
   string reconciliation_error = 3;
 }
 

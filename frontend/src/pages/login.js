@@ -14,7 +14,7 @@ const {a, button, div, form, p, span} = van.tags;
 // The login page on the shared auth card: the username and password form
 // first, the passkey button under it, or the passkey button alone when the
 // cluster requires passkeys; and a footer band with the transport row and
-// the enrol link.
+// the root key link.
 export function loginPage() {
     const loginErr = van.state('');
     // One attempt at a time across both methods, so a slow failing password
@@ -141,7 +141,7 @@ export function loginPage() {
         ],
         footer: () => footerBand(
             transportRow(authMethodsS.val, caOpen, "login-ca-open"),
-            footerText("New here, or locked out? ", a({class: authLinkClass, "data-testid": "login-enrol-link", onclick: () => navigate("/enrol")}, "Enrol or recover a user")),
+            footerText("No cluster admin can sign in? ", a({class: authLinkClass, "data-testid": "login-root-key-link", onclick: () => navigate("/root-key")}, "Use the root key")),
         ),
         overlays: [caTrustHelp(caOpen)],
     });

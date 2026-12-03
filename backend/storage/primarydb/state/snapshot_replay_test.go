@@ -9,33 +9,35 @@ import (
 	"github.com/jptrs93/goutil/erru"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
 func TestSnapshotEqualsReplayThroughCreateUpdateDeleteAndFinalization(t *testing.T) {
 	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s.HoldScheduler(true)
 	defer s.Close()
 	ctx := context.Background()
 	node := testNode(s, "primary")
 	replay := fullFold(t, s.q)
-	replaySeq := erru.Must(s.q.GetGlobalSeq(ctx))
-	sub, unsub := s.SubscribeUpdates()
+	replaySeq := erru.Must(s.q.LastBlockSeq(ctx))
+	sub, unsub := subscribePublished(s)
 	defer unsub()
 	check := func(label string) {
 		t.Helper()
 		count := 0
 		for {
 			select {
-			case update := <-sub:
+			case block := <-sub:
 				count++
-				if update.Seq != replaySeq+1 {
-					t.Fatalf("%s: transaction seq %d after %d", label, update.Seq, replaySeq)
+				if block.BlockSeq != replaySeq+1 {
+					t.Fatalf("%s: block %d after %d", label, block.BlockSeq, replaySeq)
 				}
-				assertUpdateMatchesRows(t, s, update)
-				foldInto(replay, &update)
-				replaySeq = update.Seq
+				assertBlockMatchesLog(t, s, block)
+				foldInto(replay, block.Block)
+				replaySeq = block.BlockSeq
 			default:
 				if count != 1 {
-					t.Fatalf("%s published %d updates, want one", label, count)
+					t.Fatalf("%s published %d blocks, want one", label, count)
 				}
 				assertFoldMatchesLiveTables(t, s, replay)
 				assertFoldEqual(t, label, snapshotFold(t, s.q), retainForSnapshot(replay))
@@ -50,7 +52,7 @@ func TestSnapshotEqualsReplayThroughCreateUpdateDeleteAndFinalization(t *testing
 	check("node observed state")
 	cfg := mustCreateDeploymentForNodeRunning(s, apigen.Context{}, 1, "api", node.ID, false, testSpecWithVersion("v1"))
 	check("create deployment")
-	inst := createInstanceForTest(s, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	inst := createInstanceForTest(s, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	check("pin original version")
 	writeInstanceStatusForTest(s, inst.ID, func(st *apigen.InstanceStatus) {
 		st.BumpUpdatedAt()
@@ -61,8 +63,8 @@ func TestSnapshotEqualsReplayThroughCreateUpdateDeleteAndFinalization(t *testing
 	check("update desired while pinned")
 	deleteDeployment(s, apigen.Context{}, cfg.Deployment.ID)
 	check("delete while pinned")
-	if got := snapshotEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID); len(got) != 1 || !got[0].Meta.Deleted || got[0].Meta.Version != 1 {
-		t.Fatalf("deleted deployment must retain the pinned version marked deleted, snapshot holds %+v", got)
+	if got := snapshotEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID); len(got) != 2 || got[0].Deleted || got[0].Metadata.Authorship.Version != 1 || !got[1].Deleted || got[1].Metadata.Authorship.Version != 3 {
+		t.Fatalf("deleted deployment must retain the pinned version and the version that deletes it, snapshot holds %+v", got)
 	}
 	setInstanceState(s, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	check("finalization releases deleted deployment")
@@ -71,7 +73,7 @@ func TestSnapshotEqualsReplayThroughCreateUpdateDeleteAndFinalization(t *testing
 	}
 	cfg = mustCreateDeploymentForNodeRunning(s, apigen.Context{}, 1, "api", node.ID, false, testSpecWithVersion("v1"))
 	check("create another deployment")
-	inst = createInstanceForTest(s, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	inst = createInstanceForTest(s, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	check("new run")
 	writeInstanceStatusForTest(s, inst.ID, func(st *apigen.InstanceStatus) {
 		st.BumpUpdatedAt()
@@ -80,15 +82,15 @@ func TestSnapshotEqualsReplayThroughCreateUpdateDeleteAndFinalization(t *testing
 	check("final observed state")
 	setInstanceState(s, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	check("retain final for live deployment")
-	createInstanceForTest(s, cfg.Deployment.ID, cfg.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	createInstanceForTest(s, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	check("supersede final")
 	plainValue := createPlainValueForTest(s, "config", "one")
 	check("create config")
 	renamePlainValueForTest(s, plainValue, "renamed")
 	check("rename config retains history")
-	writePlainValueForTest(s, plainValue, apigen.AuthzVerb_AUTHZ_VERB_UPDATE, "two")
+	writePlainValueForTest(s, plainValue, pq.Update, "two")
 	check("update config appends a version")
-	writePlainValueForTest(s, plainValue, apigen.AuthzVerb_AUTHZ_VERB_DELETE, "")
+	writePlainValueForTest(s, plainValue, pq.Delete, "")
 	check("delete config removes history")
 	a := setAssetByKeyForTest(s, "asset", []byte("value"))
 	check("create asset")
@@ -98,21 +100,21 @@ func TestSnapshotEqualsReplayThroughCreateUpdateDeleteAndFinalization(t *testing
 	check("delete asset removes history")
 	secret := createSecretForTest(s, "secret")
 	check("create secret")
-	carrySecretForTest(s, secret, "renamed", apigen.AuthzVerb_AUTHZ_VERB_UPDATE)
+	carrySecretForTest(s, secret, "renamed", pq.Update)
 	check("rename secret carries the sealed value")
 	appendSecretVersionForTest(s, secret, []byte{7})
 	check("update secret appends a version")
-	carrySecretForTest(s, secret, "renamed", apigen.AuthzVerb_AUTHZ_VERB_DELETE)
+	carrySecretForTest(s, secret, "renamed", pq.Delete)
 	check("delete secret removes history")
 	space := createSpaceForTest(s, "empty")
 	check("create space")
 	deleteSpaceForTest(s, space.ID)
 	check("delete space")
-	dir := createVaultDirectoryForTest(s, 1, 0, "folder", 1)
+	dir := createVaultDirectoryForTest(s, 1, 0, "folder", apigen.UserAuthor(1))
 	check("create vault directory")
 	deleteVaultDirectoryForTest(s, dir.ID)
 	check("delete vault directory")
-	assetDir := createAssetDirectoryForTest(s, 1, 0, "folder", 1)
+	assetDir := createAssetDirectoryForTest(s, 1, 0, "folder", apigen.UserAuthor(1))
 	check("create asset directory")
 	deleteAssetDirectoryForTest(s, assetDir.ID)
 	check("delete asset directory")

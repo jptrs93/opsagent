@@ -26,18 +26,18 @@ func TestAuthzStoreRoundTrip(t *testing.T) {
 	}
 	viewSel := spacesArgTemplateSelector(1)
 	viewSel.Permissions = templatePermissions(exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW))
-	created, err := svc.CreateGrantTemplate("deployer", spacesTemplate(1, templateRule(allow(false), viewSel)), 1)
+	created, err := svc.CreateGrantTemplate("deployer", spacesTemplate(1, templateRule(allow(false), viewSel)), apigen.UserAuthor(1))
 	if err != nil {
 		t.Fatalf("CreateGrantTemplate: %v", err)
 	}
 	if created.ID <= SpaceAdminTemplateID {
 		t.Fatalf("custom template id %d should follow the seeded builtins", created.ID)
 	}
-	grant, err := svc.CreateGrant(templateGrant(7, created.ID, spaceBinding(1, 2)), 1)
+	grant, err := svc.CreateGrant(templateGrant(7, created.ID, spaceBinding(1, 2)), apigen.UserAuthor(1))
 	if err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
-	if _, err := svc.CreateGrant(templateGrant(8, ClusterAdminTemplateID), 1); err != nil {
+	if _, err := svc.CreateGrant(templateGrant(8, ClusterAdminTemplateID), apigen.UserAuthor(1)); err != nil {
 		t.Fatalf("CreateGrant builtin: %v", err)
 	}
 	rule, err := createRuleForAll(svc, "no_reveal_space_2", denyRule(false, apigen.AuthzSelector{
@@ -45,7 +45,7 @@ func TestAuthzStoreRoundTrip(t *testing.T) {
 		Spaces:      exactSpaces(2),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET),
 		EntityRefs:  allEntityRefs(),
-	}), 1)
+	}), apigen.UserAuthor(1))
 	if err != nil {
 		t.Fatalf("create grant for all users: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestAuthzStoreRoundTrip(t *testing.T) {
 	if svc.HasAccess(8, reveal) {
 		t.Fatal("the grant for all users should survive a database reopen")
 	}
-	if err := svc.DeleteGrant(rule.ID, 0); err != nil {
+	if err := svc.DeleteGrant(rule.ID, apigen.RootKeyAuthor()); err != nil {
 		t.Fatalf("DeleteGrant: %v", err)
 	}
 	if !svc.HasAccess(8, reveal) {
@@ -98,19 +98,19 @@ func TestAuthzStoreRoundTrip(t *testing.T) {
 	if tg := got.Grant.Value.Template; !GrantSelects(got, 7) || GrantSelects(got, 8) || tg == nil || tg.TemplateID != created.ID || len(tg.Args) != 1 {
 		t.Fatalf("unexpected grant after reopen: %+v", got)
 	}
-	if row, err := store.Queries().GetAuthzGrant(t.Context(), grant.ID); err != nil || row.Author != 1 || row.TemplateID != created.ID {
+	if row, err := store.Queries().GetAuthzGrant(t.Context(), grant.ID); err != nil || row.Meta.Authorship.User() != 1 || row.TemplateID != created.ID {
 		t.Fatalf("grant row = %+v, %v, want the creating operator and the template id", row, err)
 	}
-	if err := svc.DeleteGrant(grant.ID, 0); err != nil {
+	if err := svc.DeleteGrant(grant.ID, apigen.RootKeyAuthor()); err != nil {
 		t.Fatalf("DeleteGrant: %v", err)
 	}
 	if svc.HasAccess(7, req) {
 		t.Fatal("deleted grant should drop access")
 	}
-	if err := svc.DeleteGrantTemplate(created.ID, 0); err != nil {
+	if err := svc.DeleteGrantTemplate(created.ID, apigen.RootKeyAuthor()); err != nil {
 		t.Fatalf("DeleteGrantTemplate: %v", err)
 	}
-	if _, err := svc.CreateGrantTemplate("deployer", minimalTemplateSpec(), 1); err != nil {
+	if _, err := svc.CreateGrantTemplate("deployer", minimalTemplateSpec(), apigen.UserAuthor(1)); err != nil {
 		t.Fatalf("name should be reusable after delete: %v", err)
 	}
 }
@@ -120,21 +120,21 @@ func TestDeleteAuthzRowsThroughStore(t *testing.T) {
 	defer store.Close()
 	seedUsers(t, store, 7)
 
-	templateID, err := insertGrantTemplate(store, GrantTemplateRow{Name: "plain", CreatedAt: 1000, Blob: minimalTemplateSpec().Encode()})
+	templateID, err := insertGrantTemplate(store, apigen.RootKeyAuthor(), GrantTemplateRow{Name: "plain", Blob: minimalTemplateSpec().Encode()})
 	if err != nil {
 		t.Fatalf("insertGrantTemplate: %v", err)
 	}
-	grantID, err := insertGrant(store, &apigen.AuthzGrant{Users: ExactUsers(7), Grant: templateSource(templateID)}, 0, 1000)
+	grantID, err := insertGrant(store, apigen.RootKeyAuthor(), &apigen.AuthzGrant{Users: ExactUsers(7), Grant: templateSource(templateID)})
 	if err != nil {
 		t.Fatalf("insertGrant: %v", err)
 	}
-	if _, err := insertGrant(store, &apigen.AuthzGrant{Users: ExactUsers(70), Grant: templateSource(templateID)}, 0, 1000); !errors.Is(err, ErrInvalid) {
+	if _, err := insertGrant(store, apigen.RootKeyAuthor(), &apigen.AuthzGrant{Users: ExactUsers(70), Grant: templateSource(templateID)}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("a grant for a user that does not exist: got %v, want ErrInvalid", err)
 	}
-	if err := deleteGrant(store, grantID, 0); err != nil {
+	if err := deleteGrant(store, apigen.RootKeyAuthor(), grantID); err != nil {
 		t.Fatalf("deleteGrant: %v", err)
 	}
-	if err := deleteGrantTemplate(store, templateID, 0); err != nil {
+	if err := deleteGrantTemplate(store, apigen.RootKeyAuthor(), templateID); err != nil {
 		t.Fatalf("deleteGrantTemplate: %v", err)
 	}
 }
@@ -163,7 +163,7 @@ func TestBuiltinGrantIsWrittenOnceAndRepaired(t *testing.T) {
 	}
 	drifted.Disabled = true
 	drifted.Grant = ruleSource(allowRule(false, anySelector()))
-	if err := updateGrant(store, seeded.ID, 0, &drifted, 5, 2000); err != nil {
+	if err := updateGrant(store, apigen.UserAuthor(5), seeded.ID, 0, &drifted); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -177,7 +177,7 @@ func TestBuiltinGrantIsWrittenOnceAndRepaired(t *testing.T) {
 		t.Fatalf("authz.Open after an edit: %v", err)
 	}
 	repaired := builtinRow()
-	if repaired.ID != seeded.ID || repaired.Disabled || repaired.CreatedTime != seeded.CreatedTime {
+	if repaired.ID != seeded.ID || repaired.Disabled || repaired.Meta.CreatedTime != seeded.Meta.CreatedTime {
 		t.Fatalf("repaired builtin grant: %+v after %+v", repaired, seeded)
 	}
 	want := builtinGrants()[0]
@@ -188,15 +188,15 @@ func TestBuiltinGrantIsWrittenOnceAndRepaired(t *testing.T) {
 	if _, err := Open(store); err != nil {
 		t.Fatal(err)
 	}
-	if again := builtinRow(); again.Seq != repaired.Seq {
-		t.Fatalf("a second open wrote the builtin grant again: seq %d after %d", again.Seq, repaired.Seq)
+	if again := builtinRow(); again.Meta.BlockSeq() != repaired.Meta.BlockSeq() {
+		t.Fatalf("a second open wrote the builtin grant again: block %d after %d", again.Meta.BlockSeq(), repaired.Meta.BlockSeq())
 	}
 }
 
 func TestAuthzWriterPublicationMatchesPersistedRows(t *testing.T) {
 	s := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
-	sub, unsub := s.SubscribeUpdates()
+	sub, unsub := state.SubscribeBlocks(s)
 	defer unsub()
 	seedUsers(t, s, 7)
 	<-sub
@@ -205,18 +205,18 @@ func TestAuthzWriterPublicationMatchesPersistedRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		statetest.AssertUpdateMatchesRows(t, s, <-sub)
+		statetest.AssertBlockMatchesLog(t, s, <-sub)
 	}
-	id, err := insertGrantTemplate(s, GrantTemplateRow{Name: "template", Blob: minimalTemplateSpec().Encode()})
+	id, err := insertGrantTemplate(s, apigen.RootKeyAuthor(), GrantTemplateRow{Name: "template", Blob: minimalTemplateSpec().Encode()})
 	check(err)
-	check(updateGrantTemplate(s, id, "renamed", minimalTemplateSpec().Encode(), 1, 10))
+	check(updateGrantTemplate(s, apigen.UserAuthor(1), id, "renamed", minimalTemplateSpec().Encode()))
 	rec := &apigen.AuthzGrant{Users: ExactUsers(7), Grant: templateSource(id)}
-	grant, err := insertGrant(s, rec, 1, 20)
+	grant, err := insertGrant(s, apigen.UserAuthor(1), rec)
 	check(err)
 	rec.Name = apigen.Some("named")
 	rec.Users = AllUsersExcluding(7)
 	rec.Disabled = true
-	check(updateGrant(s, grant, 0, rec, 1, 30))
-	check(deleteGrant(s, grant, 0))
-	check(deleteGrantTemplate(s, id, 0))
+	check(updateGrant(s, apigen.UserAuthor(1), grant, 0, rec))
+	check(deleteGrant(s, apigen.RootKeyAuthor(), grant))
+	check(deleteGrantTemplate(s, apigen.RootKeyAuthor(), id))
 }

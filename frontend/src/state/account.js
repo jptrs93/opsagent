@@ -20,15 +20,15 @@ export async function loadAccount() {
         name: view.name || "",
         email: view.email || "",
         hasPassword: Boolean(view.hasPassword),
-        activatedAt: toMillis(view.activatedAt),
+        status: Number(view.status || 0),
+        clusterAdmin: Boolean(view.clusterAdmin),
         passkeys: (view.passkeys || []).map((p) => ({id: b64url(p.id), rawId: p.id, label: p.label || "", createdAt: toMillis(p.createdAt) || 0, lastUsedAt: toMillis(p.lastUsedAt)})),
     };
     return accountS.val;
 }
 
 // self() merges the account view with the user entity from the stream, so
-// the panel has the joined date and the pending state without a second
-// request.
+// the panel has the joined date and the status without a second request.
 export function accountSelf(userId) {
     const id = Number(userId || loginS.val?.userId || 0);
     const entity = usersMapS.val.get(id);
@@ -38,7 +38,7 @@ export function accountSelf(userId) {
         id,
         name: view?.name ?? entity?.name ?? "",
         createdAt: Number(entity?.createdAt || 0),
-        pending: view ? !view.activatedAt : !entity?.activatedAt,
+        status: Number(view?.status ?? entity?.status ?? 0),
         hasPassword: Boolean(view?.hasPassword),
         passkeys: view?.passkeys || [],
     };

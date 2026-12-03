@@ -36,15 +36,6 @@ func mapAssetDirectoryErr(err error) error {
 	return err
 }
 
-func (h *Handler) PostV1AssetDirectoriesList(ctx apigen.Context) (*apigen.AssetDirectoryList, error) {
-	items := h.filterAssetDirectories(ctx, assets.ListAssetDirectories(h.Store.Queries()))
-	out := make([]apigen.AssetDirectory, 0, len(items))
-	for _, d := range items {
-		out = append(out, *d)
-	}
-	return &apigen.AssetDirectoryList{Items: out}, nil
-}
-
 func (h *Handler) PostV1AssetDirectoriesCreate(ctx apigen.Context, req *apigen.AssetDirectoryCreateRequest) (*apigen.AssetDirectory, error) {
 	key := strings.TrimSpace(req.Key)
 	if key == "" {
@@ -53,7 +44,7 @@ func (h *Handler) PostV1AssetDirectoriesCreate(ctx apigen.Context, req *apigen.A
 	if err := h.requireAccess(ctx, vCreate, eAsset, valueSpace(req.SpaceID), 0); err != nil {
 		return nil, err
 	}
-	row, err := assets.CreateDirectory(h.Store, req.SpaceID, values.DirectoryID(req.ParentID), key, requestUserID(ctx))
+	row, err := assets.CreateDirectory(h.Store, req.SpaceID, values.DirectoryID(req.ParentID), key, ctx.Author())
 	if err != nil {
 		return nil, mapAssetDirectoryErr(err)
 	}
@@ -88,7 +79,7 @@ func (h *Handler) PostV1AssetDirectoriesMove(ctx apigen.Context, req *apigen.Ass
 			return nil, mapAssetDirectoryErr(err)
 		}
 	}
-	row, err := assets.MoveDirectory(h.Store, req.DirectoryID, values.DirectoryID(req.NewParentID), requestUserID(ctx))
+	row, err := assets.MoveDirectory(h.Store, req.DirectoryID, values.DirectoryID(req.NewParentID), ctx.Author())
 	if err != nil {
 		return nil, mapAssetDirectoryErr(err)
 	}
@@ -112,7 +103,7 @@ func (h *Handler) PostV1AssetDirectoriesRename(ctx apigen.Context, req *apigen.A
 	} else if err := h.requireEntityAccess(ctx, vUpdate, eAsset, existing.SpaceID, 0, AssetDirectoryNotFoundErr); err != nil {
 		return nil, err
 	}
-	row, err := assets.RenameDirectory(h.Store, req.DirectoryID, strings.TrimSpace(req.NewKey), requestUserID(ctx))
+	row, err := assets.RenameDirectory(h.Store, req.DirectoryID, strings.TrimSpace(req.NewKey), ctx.Author())
 	if err != nil {
 		return nil, mapAssetDirectoryErr(err)
 	}
@@ -133,7 +124,7 @@ func (h *Handler) PostV1AssetDirectoriesDelete(ctx apigen.Context, req *apigen.A
 	} else if err := h.requireEntityAccess(ctx, vDelete, eAsset, existing.SpaceID, 0, AssetDirectoryNotFoundErr); err != nil {
 		return err
 	}
-	if err := assets.DeleteDirectory(h.Store, req.DirectoryID, requestUserID(ctx)); err != nil {
+	if err := assets.DeleteDirectory(h.Store, req.DirectoryID, ctx.Author()); err != nil {
 		return mapAssetDirectoryErr(err)
 	}
 

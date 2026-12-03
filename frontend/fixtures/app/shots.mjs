@@ -72,7 +72,7 @@ const openValueMove = async (page, name, spaceId) => {
     await dialog.getByRole("button", {name: "/", exact: true}).click();
 };
 
-// Each shot: view (app|login|enrol|landing), steps(page), optional clip.
+// Each shot: view (app|login|rootKey|invite|recover|locked), steps(page), optional clip.
 const SHOTS = {
     "status": {steps: async (p) => { await statusRow(p, "billing-cron").waitFor(); }},
     "status-inspector": {steps: async (p) => {
@@ -245,8 +245,11 @@ const SHOTS = {
         await p.waitForTimeout(400);
     }},
     "users": {steps: async (p) => { await nav(p, "users"); await p.getByTestId("user-row-1").waitFor(); }},
-    "users-templates": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-templates"); await p.getByTestId("template-row-1").waitFor(); }},
     "users-grants": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-grants"); await p.locator('[data-testid^="grant-row-"]').first().waitFor(); }},
+    "users-templates": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-templates"); await p.getByTestId("template-row-1").waitFor(); }},
+    "users-invites": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-invites"); await p.getByTestId("invite-row-1").waitFor(); }},
+    "users-invite-dialog": {steps: async (p) => { await nav(p, "users"); await p.getByTestId("invite-users-button").click(); await p.getByTestId("invite-overlay").waitFor(); }},
+    "users-approve-dialog": {steps: async (p) => { await nav(p, "users"); await p.getByTestId("user-approve-7").click(); await p.getByTestId("approve-overlay").waitFor(); }},
     "users-you": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-you"); await p.getByText("YubiKey 5C").first().waitFor(); }},
     "sessions": {steps: async (p) => { await nav(p, "sessions"); await p.getByTestId("agent-session-list").waitFor(); }},
     "sessions-user": {steps: async (p) => {
@@ -330,8 +333,11 @@ const SHOTS = {
         await p.getByTestId("secrets-space-filter-search").fill("st");
     }},
     "login": {view: "login", steps: async (p) => { await p.getByRole("button", {name: /sign in/i}).first().waitFor(); await noLoading(p); }},
-    "enrol": {view: "enrol", steps: async (p) => { await p.locator("input[type=password]").first().waitFor(); }},
-    "landing": {view: "landing", steps: async (p) => { await p.getByTestId("landing-name-input").waitFor(); }},
+    "root-key": {view: "rootKey", steps: async (p) => { await p.getByTestId("root-key-input").waitFor(); }},
+    "root-key-choose": {view: "rootKey", steps: async (p) => { await p.getByTestId("root-key-input").fill("fixture"); await p.getByTestId("root-key-continue").click(); await p.getByTestId("root-key-choose-create").waitFor(); }},
+    "invite-landing": {view: "invite", steps: async (p) => { await p.getByTestId("landing-name-input").waitFor(); }},
+    "recover-landing": {view: "recover", steps: async (p) => { await p.getByTestId("landing-recovery-intro").waitFor(); }},
+    "locked": {view: "locked", steps: async (p) => { await p.getByTestId("locked-page").waitFor(); }},
 };
 
 const portOpenOn = (port, host) => new Promise((resolve) => {

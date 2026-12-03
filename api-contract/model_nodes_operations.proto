@@ -21,7 +21,7 @@ message NodeDrainRequest {
 message NodeEvictRequest {
   string identifier = 1;
   bool force = 2;
-  int64 expected_seq = 3 [(cp.js_type) = "number"]; // 0 = no check
+  int64 expected_block_seq = 3 [(cp.js_type) = "number"]; // 0 = no check
 }
 
 message NodeExposureRequest {

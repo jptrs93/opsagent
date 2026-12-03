@@ -8,22 +8,46 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-// UserCreateRequest creates a pending user with its grants in one commit.
-// name and password are optional: an invitee picks either from the link.
-message UserCreateRequest {
-  optional string name = 1 [(buf.validate.field).string.min_len = 1];
-  optional string password = 2 [(buf.validate.field).string.min_len = 1];
-  repeated AuthzGrantSource grants = 3;
+// UserInviteCreateRequest makes an invite link. grants is what the approver
+// of a user of the invite is offered.
+message UserInviteCreateRequest {
+  string label = 1;
+  optional uint32 max_uses = 2 [(buf.validate.field).uint32.gte = 1];
+  optional uint32 expires_in_days = 3 [(buf.validate.field).uint32 = {gte: 1, lte: 365}]; // absent = 7
+  repeated AuthzGrantSource grants = 4;
 }
 
-// UserLinkRequest issues a single-use enrolment or recovery link for a user.
-message UserLinkRequest {
+// UserLinkCreated is the only delivery of the token of an invite or of a
+// recovery.
+message UserLinkCreated {
+  string token = 1;
+  uint64 id = 2 [(cp.js_type) = "number"];
+  int64 expires_at = 3 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+}
+
+message UserInviteRevokeRequest {
+  uint64 invite_id = 1 [(cp.js_type) = "number"];
+}
+
+// UserRecoveryCreateRequest makes a recovery link for one user.
+message UserRecoveryCreateRequest {
   uint64 user_id = 1 [(cp.js_type) = "number"];
 }
 
-// UserLinkResponse is the only delivery of the link token.
-message UserLinkResponse {
-  string token = 1;
-  string session_id = 2;
-  int64 expires_at = 3 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+message UserRecoveryRevokeRequest {
+  uint64 recovery_id = 1 [(cp.js_type) = "number"];
+}
+
+// UserApproveRequest makes a locked user active. grants is given to a user
+// who followed an invite, in the same write, and is empty for a user in
+// recovery, whose grants stayed.
+message UserApproveRequest {
+  uint64 user_id = 1 [(cp.js_type) = "number"];
+  repeated AuthzGrantSource grants = 2;
+}
+
+// UserRejectRequest deletes a user who followed an invite and was not
+// approved.
+message UserRejectRequest {
+  uint64 user_id = 1 [(cp.js_type) = "number"];
 }

@@ -117,9 +117,9 @@ func (e *env) rows(t *testing.T, kind apigen.CoreEntityType) []pq.ChunkRow {
 	return erru.Must(e.DB.Queries().ListChunks(context.Background(), kind))
 }
 
-func (e *env) seq(t *testing.T) int64 {
+func (e *env) lastBlock(t *testing.T) int64 {
 	t.Helper()
-	return erru.Must(e.DB.Queries().GetGlobalSeq(context.Background()))
+	return erru.Must(e.DB.Queries().LastBlockSeq(context.Background()))
 }
 
 func (e *env) archive(t *testing.T, r pq.ChunkRow) {
@@ -148,11 +148,11 @@ func TestSyncRecordsEveryListedFileOnce(t *testing.T) {
 	if len(e.rows(t, depKind)) != 1 || len(e.rows(t, nodeKind)) != 1 {
 		t.Fatal("the metrics chunks were not recorded")
 	}
-	before := e.seq(t)
+	before := e.lastBlock(t)
 	if resp := e.sync(t, 5, everything(listing)); resp.Created != 0 || resp.Released != 0 {
 		t.Fatalf("second sync of the same listing: %+v", resp)
 	}
-	if e.seq(t) != before {
+	if e.lastBlock(t) != before {
 		t.Fatal("a sync that changed nothing wrote to the log")
 	}
 	if resp := e.sync(t, 6, everything(listing)); resp.Created != 4 {
@@ -230,12 +230,13 @@ func TestSyncRefusesAListingThatIsNotWellFormed(t *testing.T) {
 		{FromDay: 0, ToDay: 10, Logs: apigen.Some(apigen.LogChunkSet{Chunks: []apigen.LogChunk{logChunk(7, 5, 1, 1), logChunk(7, 5, 1, 2)}})},
 		{FromDay: 0, ToDay: 10, NodeMetrics: apigen.Some(apigen.NodeMetricsChunkSet{Chunks: []apigen.NodeMetricsChunk{{Day: 5, Seq: 1, Sha256: []byte{1}}}})},
 	}
+	before := e.lastBlock(t)
 	for i, req := range bad {
 		if _, err := e.Sync(context.Background(), 5, req); !errors.Is(err, InvalidSyncErr) {
 			t.Fatalf("listing %d: got %v, want the invalid listing error", i, err)
 		}
 	}
-	if e.seq(t) != 0 {
+	if e.lastBlock(t) != before {
 		t.Fatal("a refused listing wrote to the log")
 	}
 }
@@ -341,11 +342,11 @@ func TestUploadedArchivesOnlyWhatTheBucketHolds(t *testing.T) {
 			t.Fatalf("record %d: archive=%d, want %d", i, after[i].Archive, want)
 		}
 	}
-	before := e.seq(t)
+	before := e.lastBlock(t)
 	if again := erru.Must(e.Uploaded(ctx, 5, &apigen.ClusterChunksUploadedRequest{Uploaded: []apigen.ChunkRef{ref(rows[0])}})); again.Archived != 1 {
 		t.Fatalf("reporting an archived chunk again counts it as archived, got %d", again.Archived)
 	}
-	if e.seq(t) != before {
+	if e.lastBlock(t) != before {
 		t.Fatal("reporting an archived chunk again wrote to the log")
 	}
 	if work := erru.Must(e.UploadWork(ctx, 5, &apigen.ClusterChunksUploadWorkRequest{})); len(work.Uploads) != 2 {

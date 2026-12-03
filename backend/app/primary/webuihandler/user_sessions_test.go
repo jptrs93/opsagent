@@ -12,15 +12,15 @@ import (
 func TestUserSessionLoginListRevoke(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 
-	resp, err := h.startDefaultUserSession(bg(), user)
+	resp, err := h.startUserSession(bg(), user)
 	if err != nil {
-		t.Fatalf("startDefaultUserSession: %v", err)
+		t.Fatalf("startUserSession: %v", err)
 	}
 	if !strings.HasPrefix(resp.Token, userTokenKind) {
 		t.Fatalf("token %q does not carry the user prefix", resp.Token)
 	}
-	if resp.Kind != fullSession {
-		t.Fatalf("login kind = %v, want FULL", resp.Kind)
+	if resp.Status != apigen.UserStatus_USER_STATUS_ACTIVE {
+		t.Fatalf("login status = %v, want ACTIVE", resp.Status)
 	}
 
 	verified, err := h.verifyToken(resp.Token)
@@ -30,24 +30,21 @@ func TestUserSessionLoginListRevoke(t *testing.T) {
 	if verified.Delegated {
 		t.Fatal("user session marked delegated")
 	}
-	if verified.SessionKind != fullSession || verified.SessionExpiresAt.IsZero() {
-		t.Fatalf("resolved context = %+v, want a full session with an expiry", verified)
+	if verified.Locked() || verified.SessionExpiresAt.IsZero() {
+		t.Fatalf("resolved context = %+v, want the session of an active user with an expiry", verified)
 	}
 
 	current, err := h.GetV1AuthCurrentSession(verified)
-	if err != nil || current.Token != resp.Token || current.UserID != user.ID || current.Kind != fullSession {
+	if err != nil || current.Token != resp.Token || current.UserID != user.ID || current.Status != apigen.UserStatus_USER_STATUS_ACTIVE {
 		t.Fatalf("current session = %+v, %v", current, err)
 	}
 
-	list, err := h.PostV1UserSessionsList(verified)
-	if err != nil {
-		t.Fatalf("PostV1UserSessionsList: %v", err)
-	}
+	list := struct{ Items []apigen.UserSession }{heldUserSessions(t, h, verified)}
 	if len(list.Items) != 1 {
 		t.Fatalf("len(items) = %d, want 1", len(list.Items))
 	}
 	session := list.Items[0]
-	if session.SessionID != current.SessionID || session.UserID.Value != user.ID {
+	if session.SessionID != current.SessionID || session.UserID != user.ID {
 		t.Fatalf("listed session %+v does not match the calling session %s", session, current.SessionID)
 	}
 	if session.ExpiresAt.IsZero() {

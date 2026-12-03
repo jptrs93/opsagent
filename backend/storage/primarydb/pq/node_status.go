@@ -14,7 +14,7 @@ import (
 const nodeStatusColumns = `node_id, updated_at, is_connected, last_connected_at, opendeploy_version, remote_address, runtime_versions`
 
 type nodeStatusEnvelope struct {
-	rowEnvelope
+	Meta   apigen.WriteMetadata
 	Status *apigen.NodeStatus
 }
 
@@ -39,7 +39,7 @@ func (q *Queries) GetLatestNodeStatus(ctx context.Context, nodeID uint64) (*apig
 }
 
 func (q *Queries) listNodeStatusRows(ctx context.Context) ([]nodeStatusEnvelope, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT `+nodeStatusColumns+`, seq, event_time, author, created_time FROM node_status ORDER BY node_id`)
+	rows, err := q.db.QueryContext(ctx, `SELECT `+nodeStatusColumns+`, metadata FROM node_status ORDER BY node_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -47,11 +47,11 @@ func (q *Queries) listNodeStatusRows(ctx context.Context) ([]nodeStatusEnvelope,
 	var out []nodeStatusEnvelope
 	for rows.Next() {
 		var st apigen.NodeStatus
-		var env rowEnvelope
-		if err := scanNodeStatusInto(&st, []any{&env.Seq, &env.EventTime, &env.Author, &env.CreatedTime}, rows); err != nil {
+		var md apigen.WriteMetadata
+		if err := scanNodeStatusInto(&st, []any{metadataInto(&md)}, rows); err != nil {
 			return nil, err
 		}
-		out = append(out, nodeStatusEnvelope{rowEnvelope: env, Status: &st})
+		out = append(out, nodeStatusEnvelope{Meta: md, Status: &st})
 	}
 	return out, rows.Err()
 }
@@ -71,8 +71,8 @@ func (q *Queries) ListLatestNodeStatuses(ctx context.Context) ([]*apigen.NodeSta
 // ListNodeStatusHistorySince is a node's observed history after since,
 // oldest first, read from the write log.
 func (q *Queries) ListNodeStatusHistorySince(ctx context.Context, nodeID uint64, since time.Time) ([]*apigen.NodeStatus, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT payload FROM write_event_mutations WHERE entity_type = ? AND entity_id = ? AND op != ? ORDER BY seq, idx`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS), nodeID, int64(apigen.AuthzVerb_AUTHZ_VERB_DELETE))
+	rows, err := q.db.QueryContext(ctx, `SELECT payload FROM reported_write_event_mutations WHERE entity_type = ? AND entity_id = ? AND kind != ? ORDER BY write_seq, idx`,
+		int64(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS), nodeID, int64(Delete))
 	if err != nil {
 		return nil, err
 	}
@@ -138,24 +138,19 @@ func (q *Queries) NodeObservedMetaStatus(ctx context.Context, nodeID uint64, con
 	return st, nil
 }
 
-// reduceNodeStatus keeps the report with the greater clock. A stale report
-// changes nothing and its meta is the row's.
-func (q *Queries) reduceNodeStatus(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, st *apigen.NodeStatus) error {
+// reduceNodeStatus keeps the report with the greater clock.
+func (q *Queries) reduceNodeStatus(ctx context.Context, md *apigen.WriteMetadata, id uint64, st *apigen.NodeStatus) error {
 	if st == nil {
 		return fmt.Errorf("payload has no status")
 	}
-	if err := q.upsert(ctx, meta, `INSERT INTO node_status (node_id, updated_at, is_connected, last_connected_at, opendeploy_version, remote_address, runtime_versions, seq, event_time, author, created_time)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.reduceStatus(ctx, md, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, id, `INSERT INTO node_status (node_id, updated_at, is_connected, last_connected_at, opendeploy_version, remote_address, runtime_versions, metadata)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (node_id) DO UPDATE SET updated_at = excluded.updated_at, is_connected = excluded.is_connected, last_connected_at = excluded.last_connected_at,
   opendeploy_version = excluded.opendeploy_version, remote_address = excluded.remote_address, runtime_versions = excluded.runtime_versions,
-  seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-WHERE excluded.updated_at >= node_status.updated_at
-RETURNING created_time`,
+  metadata = excluded.metadata
+WHERE excluded.updated_at >= node_status.updated_at`,
 		id, clockToNanos(st.UpdatedAt), boolToInt(st.IsConnected), timeToMillis(st.LastConnectedAt), st.OpendeployVersion, st.RemoteAddress, st.RuntimeVersions,
-		env.Seq, env.EventTime, env.Author, env.EventTime); err != nil {
-		return err
-	}
-	return q.rowMetaIfStale(ctx, meta, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, id)
+		metadataBlob(md))
 }
 
 func (q *Queries) deleteNodeStatusRow(ctx context.Context, id uint64) error {

@@ -8,12 +8,12 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-const acmeIssuanceAttemptColumns = `id, data_blob, created_time, seq, event_time, author`
+const acmeIssuanceAttemptColumns = `id, data_blob, metadata`
 
 func scanAcmeIssuanceAttempt(row scanner) (*AcmeIssuanceAttemptEvent, error) {
 	var e AcmeIssuanceAttemptEvent
 	var blob []byte
-	if err := row.Scan(&e.AttemptID, &blob, &e.CreatedTime, &e.Seq, &e.EventTime, &e.Author); err != nil {
+	if err := row.Scan(&e.AttemptID, &blob, metadataInto(&e.Meta)); err != nil {
 		return nil, err
 	}
 	value, err := apigen.DecodeAcmeIssuanceAttempt(blob)
@@ -69,7 +69,7 @@ func (q *Queries) queryAcmeIssuanceAttempts(ctx context.Context, query string, a
 	return out, rows.Err()
 }
 
-func (q *Queries) reduceAcmeIssuanceAttempt(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, a *apigen.AcmeIssuanceAttempt) error {
+func (q *Queries) reduceAcmeIssuanceAttempt(ctx context.Context, md *apigen.WriteMetadata, id uint64, a *apigen.AcmeIssuanceAttempt) error {
 	if a == nil {
 		return fmt.Errorf("payload has no attempt")
 	}
@@ -79,10 +79,9 @@ func (q *Queries) reduceAcmeIssuanceAttempt(ctx context.Context, env rowEnvelope
 	if a.State.Open() {
 		open = 1
 	}
-	return q.upsert(ctx, meta, `INSERT INTO acme_issuance_attempts (id, hostname, open, data_blob, created_time, seq, event_time, author) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET hostname = excluded.hostname, open = excluded.open, data_blob = excluded.data_blob, seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_time`,
-		id, a.Hostname, open, notNullBlob(value.Encode()), env.EventTime, env.Seq, env.EventTime, env.Author)
+	return q.exec(ctx, `INSERT INTO acme_issuance_attempts (id, hostname, open, data_blob, metadata) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET hostname = excluded.hostname, open = excluded.open, data_blob = excluded.data_blob, metadata = excluded.metadata`,
+		id, a.Hostname, open, notNullBlob(value.Encode()), metadataBlob(md))
 }
 
 func (q *Queries) deleteAcmeIssuanceAttemptRow(ctx context.Context, id uint64) error {

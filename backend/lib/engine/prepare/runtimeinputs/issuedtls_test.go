@@ -58,7 +58,7 @@ func issuedTLSDeployment(version uint32, extraNames ...string) *apigen.Deploymen
 				Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL},
 			},
 		},
-		Meta: apigen.EntityMeta{Version: version},
+		Metadata: apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: version}},
 	}
 }
 

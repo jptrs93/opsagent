@@ -42,13 +42,13 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 		}},
 		{"plain value", "2 plain values", func(t *testing.T, space *apigen.Space) {
 			for _, key := range []string{"a.conf", "b.conf"} {
-				if _, err := values.CreatePlainValue(h.Store, key, space.ID, 0, 0, "v"); err != nil {
+				if _, err := values.CreatePlainValue(h.Store, key, space.ID, 0, h.Store.Self(), "v"); err != nil {
 					t.Fatalf("create config: %v", err)
 				}
 			}
 		}},
 		{"vault directory", "1 vault directory", func(t *testing.T, space *apigen.Space) {
-			if _, err := values.CreateDirectory(h.Store, space.ID, 0, "dir", 0); err != nil {
+			if _, err := values.CreateDirectory(h.Store, space.ID, 0, "dir", h.Store.Self()); err != nil {
 				t.Fatalf("create vault directory: %v", err)
 			}
 		}},
@@ -58,7 +58,7 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 			}
 		}},
 		{"asset directory", "1 asset directory", func(t *testing.T, space *apigen.Space) {
-			if _, err := assets.CreateDirectory(h.Store, space.ID, 0, "dir", 0); err != nil {
+			if _, err := assets.CreateDirectory(h.Store, space.ID, 0, "dir", h.Store.Self()); err != nil {
 				t.Fatalf("create asset directory: %v", err)
 			}
 		}},
@@ -68,42 +68,35 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 			}
 		}},
 		{"template grant binding", "1 access grant", func(t *testing.T, space *apigen.Space) {
-			if _, err := h.Authz.CreateGrant(templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, space.ID)), 0); err != nil {
+			if _, err := h.Authz.CreateGrant(templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, space.ID)), h.Store.Self()); err != nil {
 				t.Fatalf("create grant: %v", err)
 			}
 		}},
 		{"rule grant excluding the space", "1 access grant", func(t *testing.T, space *apigen.Space) {
 			sel := anySelector()
 			sel.Spaces = allSpacesExcluding(space.ID)
-			if _, err := h.Authz.CreateGrant(ruleGrant(2, allowRule(sel)), 0); err != nil {
-				t.Fatalf("create grant: %v", err)
-			}
-		}},
-		{"rule grant by entity ref", "1 access grant", func(t *testing.T, space *apigen.Space) {
-			sel := anySelector()
-			sel.EntityRefs = exactRefs(spaceRef(space.ID))
-			if _, err := h.Authz.CreateGrant(ruleGrant(2, allowRule(sel)), 0); err != nil {
+			if _, err := h.Authz.CreateGrant(ruleGrant(2, allowRule(sel)), h.Store.Self()); err != nil {
 				t.Fatalf("create grant: %v", err)
 			}
 		}},
 		{"grant template", "1 access grant template", func(t *testing.T, space *apigen.Space) {
 			rule := allowRule(anySelector())
 			rule.Selector.Spaces = exactSpaces(space.ID)
-			if _, err := h.Authz.CreateGrantTemplate("scoped", literalTemplateSpec(rule), 0); err != nil {
+			if _, err := h.Authz.CreateGrantTemplate("scoped", literalTemplateSpec(rule), h.Store.Self()); err != nil {
 				t.Fatalf("create template: %v", err)
 			}
 		}},
 		{"grant for all users", "1 access grant", func(t *testing.T, space *apigen.Space) {
 			sel := anySelector()
 			sel.Spaces = exactSpaces(space.ID)
-			if _, err := h.Authz.CreateGrant(grantForAll("scoped", allowRule(sel)), 0); err != nil {
+			if _, err := h.Authz.CreateGrant(grantForAll("scoped", allowRule(sel)), h.Store.Self()); err != nil {
 				t.Fatalf("create grant for all users: %v", err)
 			}
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			space, err := nodes.CreateSpace(h.Store, "scratch-"+tc.name, 0)
+			space, err := nodes.CreateSpace(h.Store, "scratch-"+tc.name, h.Store.Self())
 			if err != nil {
 				t.Fatalf("CreateSpace: %v", err)
 			}
@@ -127,7 +120,7 @@ func TestSpaceDeleteRemovesAnEmptySpace(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary-id")
 	admin := enforceCtx(1, false)
-	space, err := nodes.CreateSpace(h.Store, "scratch", 0)
+	space, err := nodes.CreateSpace(h.Store, "scratch", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -136,7 +129,7 @@ func TestSpaceDeleteRemovesAnEmptySpace(t *testing.T) {
 	}
 
 	// A grant that names only another space does not stand in the way.
-	if _, err := h.Authz.CreateGrant(templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, staging.ID)), 0); err != nil {
+	if _, err := h.Authz.CreateGrant(templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, staging.ID)), h.Store.Self()); err != nil {
 		t.Fatalf("create grant: %v", err)
 	}
 	if err := h.PostV1SpacesDelete(admin, &apigen.SpaceDeleteRequest{ID: space.ID}); err != nil {
@@ -148,10 +141,6 @@ func TestSpaceDeleteRemovesAnEmptySpace(t *testing.T) {
 	if err := h.PostV1SpacesDelete(admin, &apigen.SpaceDeleteRequest{ID: space.ID}); !errors.Is(err, SpaceNotFoundErr) {
 		t.Fatalf("second delete err = %v, want SpaceNotFoundErr", err)
 	}
-}
-
-func spaceRef(id uint64) apigen.AuthzEntityRef {
-	return apigen.AuthzEntityRef{Target: apigen.AuthzEntityRefTarget{Value: apigen.AuthzEntityRefTargetValueOneof{Space: &id}}}
 }
 
 func literalTemplateSpec(rule *apigen.AuthzRule) *apigen.AuthzGrantTemplateSpec {

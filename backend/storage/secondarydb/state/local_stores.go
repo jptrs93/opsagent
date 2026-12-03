@@ -2,8 +2,6 @@ package state
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 
 	"github.com/jptrs93/goutil/erru"
@@ -30,33 +28,6 @@ func upsertLocalKV(ctx context.Context, q *sq.Queries, key string, value []byte)
 		value = []byte{}
 	}
 	return q.UpsertLocalKV(ctx, sq.UpsertLocalKVParams{Key: key, Value: value})
-}
-
-func (s *Service) MustSetLocalKV(key string, value []byte) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := upsertLocalKV(context.Background(), s.q, key, value); err != nil {
-		panic(fmt.Sprintf("UpsertLocalKV %s: %v", key, err))
-	}
-}
-
-func (s *Service) FetchLocalKV(key string) ([]byte, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	value, err := s.q.GetLocalKV(context.Background(), key)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false
-	}
-	if err != nil {
-		panic(fmt.Sprintf("GetLocalKV %s: %v", key, err))
-	}
-	return value, true
-}
-
-func (s *Service) DeleteLocalKV(key string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.q.DeleteLocalKV(context.Background(), key)
 }
 
 // MustSetLocalKVs atomically updates related machine-local state.

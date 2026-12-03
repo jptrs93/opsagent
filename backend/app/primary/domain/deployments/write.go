@@ -30,7 +30,7 @@ type NodeConnectivity interface {
 }
 
 type Service struct {
-	Store         *state.Service
+	Store         *state.Engine
 	Secrets       *secrets.Manager
 	GitVersions   NixSourceVerifier
 	Reservations  func() []ingressplan.Reservation
@@ -51,9 +51,10 @@ func (s *Service) Create(ctx apigen.Context, dep *apigen.Deployment) (*apigen.De
 	}
 	newDep := &apigen.DeploymentRecord{Deployment: *dep}
 	var record *apigen.DeploymentRecord
-	err := s.Store.Commit(ctx, func(q *pq.Queries) error {
-		return preLockValidateDeploymentCreate(q, s.Secrets, s.GitVersions, ctx, newDep)
-	}, func(q *pq.Queries, u *state.WriteUpdate) error {
+	if err := preLockValidateDeploymentCreate(s.Store.Queries(), s.Secrets, s.GitVersions, ctx, newDep); err != nil {
+		return nil, err
+	}
+	err := state.Write(s.Store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
 		live, err := nodes.ReadLiveState(ctx, q)
 		if err != nil {
 			return err
@@ -61,26 +62,27 @@ func (s *Service) Create(ctx apigen.Context, dep *apigen.Deployment) (*apigen.De
 		if err := inLockValidateDeploymentCreate(ctx, q, live, s.reservations(), newDep); err != nil {
 			return err
 		}
-		id, err := q.NextDeploymentID(ctx)
+		id, err := q.PeekEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT)
 		if err != nil {
 			return err
 		}
-		created := pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), &newDep.Deployment)
-		if err := validateVolumeHolder(live, id, created.Deployment.ResolvedVolumeID()); err != nil {
+		created := newDep.Deployment
+		created.ID = id
+		if err := validateVolumeHolder(live, id, created.ResolvedVolumeID()); err != nil {
 			return err
 		}
-		record = created
-		return q.Apply(ctx, u, pq.DeploymentMutation(record))
+		record = applyDeployment(ctx, b, pq.Create, &created)
+		return nil
 	})
 	return record, err
 }
 
 // Update applies the request on top of existing, which the caller loaded and
-// authorized. A non-zero expected_seq rejects the write when the deployment
+// authorized. A non-zero expected_block_seq rejects the write when the deployment
 // has a mutation newer than the one the caller saw; the same check runs again
-// inside Commit. An update that changes nothing succeeds without writing.
+// inside the write operation. An update that changes nothing succeeds without writing.
 func (s *Service) Update(ctx apigen.Context, existing *apigen.DeploymentRecord, req *apigen.DeploymentUpdateRequest) (*apigen.DeploymentRecord, error) {
-	if req.ExpectedSeq != 0 && existing.Meta.UpdatedSeq > req.ExpectedSeq {
+	if req.ExpectedBlockSeq != 0 && existing.BlockSeq() > req.ExpectedBlockSeq {
 		return nil, InvalidConfigErrf("deployment %d changed since it was loaded", existing.Deployment.ID)
 	}
 	updated, err := cloneDeployment(existing)
@@ -108,13 +110,14 @@ func (s *Service) Update(ctx apigen.Context, existing *apigen.DeploymentRecord, 
 		updated.Deployment.Scheduling.RestartGeneration++
 	}
 	var record *apigen.DeploymentRecord
-	err = s.Store.Commit(ctx, func(q *pq.Queries) error {
-		return preLockValidateDeploymentUpdate(q, s.Secrets, s.GitVersions, ctx, existing, req, updated)
-	}, func(q *pq.Queries, u *state.WriteUpdate) error {
-		if err := inLockValidateDeploymentUpdate(ctx, q, s.reservations(), updated, req.ExpectedSeq); err != nil {
+	if err := preLockValidateDeploymentUpdate(s.Store.Queries(), s.Secrets, s.GitVersions, ctx, existing, req, updated); err != nil {
+		return nil, err
+	}
+	err = state.Write(s.Store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
+		if err := inLockValidateDeploymentUpdate(ctx, q, s.reservations(), updated, req.ExpectedBlockSeq); err != nil {
 			return err
 		}
-		record, err = q.DeploymentUpdateRecord(ctx, req.DeploymentID, u.Seq, time.Now(), &updated.Deployment)
+		next, err := q.DeploymentUpdate(ctx, req.DeploymentID, &updated.Deployment)
 		if errors.Is(err, pq.ErrDeploymentUnchanged) {
 			record, err = q.GetLatestDeployment(ctx, req.DeploymentID)
 			return err
@@ -122,24 +125,28 @@ func (s *Service) Update(ctx apigen.Context, existing *apigen.DeploymentRecord, 
 		if err != nil {
 			return err
 		}
-		return q.Apply(ctx, u, pq.DeploymentMutation(record))
+		record = applyDeployment(ctx, b, pq.Update, next)
+		return nil
 	})
 	return record, err
 }
 
 // Delete removes the deployment as long as it has no mutation newer than
-// expectedSeq; zero skips the check.
-func (s *Service) Delete(ctx apigen.Context, deploymentID uint64, expectedSeq int64) error {
-	return s.Store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		if err := inLockValidateDeploymentDelete(ctx, q, s.Cluster, s.PrimaryNodeID, deploymentID, expectedSeq); err != nil {
+// expectedBlockSeq; zero skips the check.
+func (s *Service) Delete(ctx apigen.Context, deploymentID uint64, expectedBlockSeq int64) error {
+	return state.Write(s.Store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
+		if err := inLockValidateDeploymentDelete(ctx, q, s.Cluster, s.PrimaryNodeID, deploymentID, expectedBlockSeq); err != nil {
 			return err
 		}
-		record, err := q.DeploymentDeleteRecord(ctx, deploymentID, u.Seq, time.Now())
-		if err != nil {
-			return err
-		}
-		return q.Apply(ctx, u, pq.DeploymentMutation(record))
+		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, deploymentID))
+		return nil
 	})
+}
+
+// applyDeployment writes the document as a create or an update and returns
+// the version the write made.
+func applyDeployment(ctx context.Context, b *state.Block, kind apigen.MutationKind, d *apigen.Deployment) *apigen.DeploymentRecord {
+	return b.Apply(ctx, pq.DeploymentMutation(kind, d))[0].DeploymentRecord()
 }
 
 func cloneDeployment(cfg *apigen.DeploymentRecord) (*apigen.DeploymentRecord, error) {

@@ -13,28 +13,37 @@ type Context struct {
 	// token: the session acts with its owner's authority but is attributed
 	// and authorised as a delegate.
 	Delegated bool
-	// SessionID, SessionKind, and SessionExpiresAt describe the session row the
-	// bearer token resolved to. Empty when the route needed no auth. An agent
-	// token is always a FULL session; only master-password exchange opens a
-	// BOOTSTRAP one.
+	// SessionID and SessionExpiresAt describe the session row the bearer token
+	// resolved to. Empty when the route needed no auth.
 	SessionID        string
-	SessionKind      UserSessionKind
 	SessionExpiresAt time.Time
+	// SessionEntityID is the id of the session entity the token resolved to:
+	// an agent session under Delegated, a user session otherwise.
+	SessionEntityID uint64
 }
 
-// AttributionUserID is the id recorded on rows this request creates or
-// updates (author): the user id, negated when the session acts with delegated
-// (agent) authority, 0 when unauthenticated. Only for attribution: authz
-// lookups and session ownership checks key on the real User.ID and must never
-// see the negated form.
-func (c Context) AttributionUserID() int64 {
+// Locked reports whether the user of the request is locked: it reaches the
+// routes of its own account and no other.
+func (c Context) Locked() bool {
+	return c.User != nil && c.User.Status != UserStatus_USER_STATUS_ACTIVE
+}
+
+// Author is who a write of this request is stated by: the user in the
+// session of the token, and the root key for a request that carries no
+// session, which is the only way a request with no user writes.
+func (c Context) Author() Author {
 	if c.User == nil {
-		return 0
+		return RootKeyAuthor()
 	}
-	if c.Delegated {
-		return -int64(c.User.ID)
+	author := UserAuthor(c.User.ID)
+	switch {
+	case c.SessionEntityID == 0:
+	case c.Delegated:
+		author = author.InAgentSession(c.SessionEntityID)
+	default:
+		author = author.InUserSession(c.SessionEntityID)
 	}
-	return int64(c.User.ID)
+	return author
 }
 
 func (c Context) Deadline() (deadline time.Time, ok bool) {

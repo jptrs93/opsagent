@@ -57,6 +57,7 @@ const templateRule = (...args) => {
 };
 
 const day = (iso) => new Date(iso).getTime();
+const by = (user) => ({user, agent: false});
 
 // --- builtin roles, as backend/app/primary/domain/authz/builtin.go seeds them ---
 
@@ -72,11 +73,11 @@ const delegableRules = (spaces) => [
 
 const builtinTemplates = () => [
     {
-        id: 1, name: "cluster_admin", builtin: true, author: 0, createdAt: day("2026-03-02T09:00:00Z"),
+        id: 1, name: "cluster_admin", builtin: true, author: by(0), createdAt: day("2026-03-02T09:00:00Z"),
         spec: {arguments: [], rules: [templateRule(all(), all(), all(), all(), false), ...delegableRules(() => allExcept(0))]},
     },
     {
-        id: 2, name: "space_admin", builtin: true, author: 0, createdAt: day("2026-03-02T09:00:00Z"),
+        id: 2, name: "space_admin", builtin: true, author: by(0), createdAt: day("2026-03-02T09:00:00Z"),
         spec: {
             arguments: [{id: SPACE_ADMIN_SPACES_ARG, name: "spaces", kind: SPACES_ARG_KIND}],
             rules: [
@@ -89,7 +90,7 @@ const builtinTemplates = () => [
 
 const customTemplates = () => [
     {
-        id: 3, name: "deployer", builtin: false, author: 1, createdAt: day("2026-04-14T10:20:00Z"),
+        id: 3, name: "deployer", builtin: false, author: by(1), createdAt: day("2026-04-14T10:20:00Z"),
         spec: {
             arguments: [{id: UI_ARG.spaces, name: "spaces", kind: SPACES_ARG_KIND}],
             rules: [
@@ -99,18 +100,18 @@ const customTemplates = () => [
         },
     },
     {
-        id: 4, name: "observer", builtin: false, author: 1, createdAt: day("2026-05-03T15:41:00Z"),
+        id: 4, name: "observer", builtin: false, author: by(1), createdAt: day("2026-05-03T15:41:00Z"),
         spec: {arguments: [], rules: [templateRule(list(V.view, V.view_logs), allExcept(0), all(), all(), false)]},
     },
     {
-        id: 5, name: "secrets_reader", builtin: false, author: 4, createdAt: day("2026-06-18T08:05:00Z"),
+        id: 5, name: "secrets_reader", builtin: false, author: by(4), createdAt: day("2026-06-18T08:05:00Z"),
         spec: {
             arguments: [{id: UI_ARG.spaces, name: "spaces", kind: SPACES_ARG_KIND}],
             rules: [templateRule(list(V.view, V.reveal), arg(UI_ARG.spaces), list(E.secret), all(), false)],
         },
     },
     {
-        id: 6, name: "node_operator", builtin: false, author: 1, createdAt: day("2026-07-22T11:30:00Z"),
+        id: 6, name: "node_operator", builtin: false, author: by(1), createdAt: day("2026-07-22T11:30:00Z"),
         spec: {arguments: [], rules: [templateRule(list(V.view, V.update), list(0), list(E.node), all(), false)]},
     },
 ];
@@ -118,12 +119,12 @@ const customTemplates = () => [
 const spacesBinding = (argumentId, spaces) => argumentBinding(argumentId, "spaces", spaces);
 
 const templateGrant = (id, userId, templateId, args = [], author = 1, createdAt = day("2026-06-01T09:00:00Z")) =>
-    ({id, seq: id, disabled: false, builtin: 0, users: exactUsersSelector([userId]), author, createdAt, grant: templateGrantSource(templateId, args)});
+    ({id, blockSeq: id, disabled: false, builtin: 0, users: exactUsersSelector([userId]), author: by(author), createdAt, grant: templateGrantSource(templateId, args)});
 const directGrant = (id, userId, r, author = 1, createdAt = day("2026-06-01T09:00:00Z")) =>
-    ({id, seq: id, disabled: false, builtin: 0, users: exactUsersSelector([userId]), author, createdAt, grant: ruleGrantSource(r)});
+    ({id, blockSeq: id, disabled: false, builtin: 0, users: exactUsersSelector([userId]), author: by(author), createdAt, grant: ruleGrantSource(r)});
 
 const allUsersGrant = (id, name, r, author = 1, createdAt = day("2026-03-02T09:00:00Z"), extra = {}) =>
-    ({id, seq: id, name, disabled: false, builtin: 0, users: allUsersExcludingSelector(extra.except || []), author, createdAt, grant: ruleGrantSource(r), ...extra.fields});
+    ({id, blockSeq: id, name, disabled: false, builtin: 0, users: allUsersExcludingSelector(extra.except || []), author: by(author), createdAt, grant: ruleGrantSource(r), ...extra.fields});
 
 const userVisibilityGrant = (id, createdAt) => allUsersGrant(id, "default_user_visibility",
     rule(list(V.view), list(0), list(E.user), all(), true), 0, createdAt, {fields: {builtin: 1}});
@@ -135,12 +136,12 @@ const typical = () => ({
         {id: 0, name: "_system"}, {id: 1, name: "global"}, {id: 2, name: "prod"}, {id: 3, name: "staging"}, {id: 4, name: "dev"},
     ],
     users: [
-        {id: 1, name: "joss", createdAt: day("2026-03-02T09:04:00Z"), activatedAt: day("2026-03-02T09:04:00Z")},
-        {id: 2, name: "alice", createdAt: day("2026-04-11T13:30:00Z"), activatedAt: day("2026-04-11T13:30:00Z")},
-        {id: 3, name: "bob", createdAt: day("2026-05-20T10:15:00Z"), activatedAt: day("2026-05-20T10:15:00Z")},
-        {id: 4, name: "priya", createdAt: day("2026-06-02T08:00:00Z"), activatedAt: day("2026-06-02T08:00:00Z")},
-        {id: 5, name: "deploy-bot", createdAt: day("2026-07-15T12:00:00Z"), activatedAt: day("2026-07-15T12:00:00Z")},
-        {id: 6, name: "sam", createdAt: day("2026-08-30T16:20:00Z"), activatedAt: day("2026-08-30T16:20:00Z")},
+        {id: 1, name: "joss", createdAt: day("2026-03-02T09:04:00Z"), status: 1},
+        {id: 2, name: "alice", createdAt: day("2026-04-11T13:30:00Z"), status: 1},
+        {id: 3, name: "bob", createdAt: day("2026-05-20T10:15:00Z"), status: 1},
+        {id: 4, name: "priya", createdAt: day("2026-06-02T08:00:00Z"), status: 1},
+        {id: 5, name: "deploy-bot", createdAt: day("2026-07-15T12:00:00Z"), status: 1},
+        {id: 6, name: "sam", createdAt: day("2026-08-30T16:20:00Z"), status: 1},
     ],
     templates: [...builtinTemplates(), ...customTemplates()],
     grants: [
@@ -190,7 +191,7 @@ const busy = () => {
     base.spaces.push({id: 5, name: "sandbox"}, {id: 6, name: "analytics"}, {id: 7, name: "customer-a"});
     base.templates.push(
         {
-            id: 7, name: "release_manager", builtin: false, author: 1, createdAt: day("2026-08-04T09:00:00Z"),
+            id: 7, name: "release_manager", builtin: false, author: by(1), createdAt: day("2026-08-04T09:00:00Z"),
             spec: {
                 arguments: [{id: UI_ARG.spaces, name: "spaces", kind: SPACES_ARG_KIND}, {id: UI_ARG.entityRefs, name: "entity_refs", kind: REFS_ARG_KIND}],
                 rules: [
@@ -200,11 +201,11 @@ const busy = () => {
             },
         },
         {
-            id: 8, name: "auditor", builtin: false, author: 4, createdAt: day("2026-08-12T09:00:00Z"),
+            id: 8, name: "auditor", builtin: false, author: by(4), createdAt: day("2026-08-12T09:00:00Z"),
             spec: {arguments: [], rules: [templateRule(list(V.view), all(), allExcept(E.secret), all(), false), templateRule(list(V.view_logs), allExcept(0, 2), list(E.deployment), all(), false)]},
         },
         {
-            id: 9, name: "host_access_prod", builtin: false, author: 1, createdAt: day("2026-08-20T09:00:00Z"),
+            id: 9, name: "host_access_prod", builtin: false, author: by(1), createdAt: day("2026-08-20T09:00:00Z"),
             spec: {arguments: [], rules: [templateRule(list(V.use_host_mounts, V.use_host_network), list(2), list(E.deployment), all(), false)]},
         },
     );
@@ -222,7 +223,7 @@ const busy = () => {
 // empty: a fresh install a minute after bootstrap.
 const empty = () => ({
     spaces: [{id: 0, name: "_system"}, {id: 1, name: "global"}],
-    users: [{id: 1, name: "joss", createdAt: day("2026-09-14T08:00:00Z"), activatedAt: day("2026-09-14T08:00:00Z")}],
+    users: [{id: 1, name: "joss", createdAt: day("2026-09-14T08:00:00Z"), status: 1}],
     templates: builtinTemplates(),
     grants: [templateGrant(1, 1, 1, [], 0, day("2026-09-14T08:00:00Z")), userVisibilityGrant(2, day("2026-09-14T08:00:00Z"))],
 });
@@ -234,7 +235,7 @@ export const DATASETS = {typical, busy, empty};
 export function populate(datasetKey) {
     const data = (DATASETS[datasetKey] || typical)();
     spacesS.val = data.spaces;
-    usersMapS.val = new Map(data.users.map((u) => [u.id, {id: u.id, name: u.name, createdAt: u.createdAt, activatedAt: u.activatedAt}]));
+    usersMapS.val = new Map(data.users.map((u) => [u.id, {id: u.id, name: u.name, createdAt: u.createdAt, status: u.status}]));
     authzTemplatesS.val = data.templates;
     authzGrantsS.val = data.grants;
     return data;
@@ -254,7 +255,7 @@ const fail = (status, code, message) => {
 // datasets above.
 const managesAccess = (grant) => !grant.disabled && grantTemplateId(grant) === 1;
 
-let seq = 1000;
+let blockSeq = 1000;
 
 const checkGrant = ({id, name, users, grant}) => {
     const listed = [...(users?.exactUsers?.values || []), ...(users?.allUsersExcluding?.values || [])];
@@ -284,7 +285,7 @@ export function installMockApi(capi, {author = () => 1, delayMs = 300} = {}) {
             await delay(delayMs);
             if (!name?.trim()) throw fail(400, "invalid_name", "a grant template needs a name");
             if (authzTemplatesS.val.some((t) => t.name === name)) throw fail(409, "duplicate_name", `a grant template named ${name} already exists`);
-            const record = {id: nextId(authzTemplatesS.val), name, builtin: false, author: author(), createdAt: Date.now(), spec};
+            const record = {id: nextId(authzTemplatesS.val), name, builtin: false, author: by(author()), createdAt: Date.now(), spec};
             authzTemplatesS.val = [...authzTemplatesS.val, record];
             return record;
         },
@@ -312,17 +313,17 @@ export function installMockApi(capi, {author = () => 1, delayMs = 300} = {}) {
             await delay(delayMs);
             checkGrant({name, users, grant});
             const id = nextId(authzGrantsS.val);
-            const record = {id, seq: ++seq, name: name || undefined, disabled: Boolean(disabled), builtin: 0, users, author: author(), createdAt: Date.now(), grant};
+            const record = {id, blockSeq: ++blockSeq, name: name || undefined, disabled: Boolean(disabled), builtin: 0, users, author: by(author()), createdAt: Date.now(), grant};
             authzGrantsS.val = [...authzGrantsS.val, record];
             return record;
         },
-        async postV1AccessGrantsUpdate({id, expectedSeq, name, disabled, users, grant}) {
+        async postV1AccessGrantsUpdate({id, expectedBlockSeq, name, disabled, users, grant}) {
             await delay(delayMs);
             const existing = authzGrantsS.val.find((g) => Number(g.id) === Number(id));
             if (!existing) throw fail(404, "not_found", "no such grant");
-            if (expectedSeq && Number(existing.seq) > Number(expectedSeq)) throw fail(409, "access_grant_version_conflict", "grant was modified concurrently");
+            if (expectedBlockSeq && Number(existing.blockSeq) > Number(expectedBlockSeq)) throw fail(409, "access_grant_version_conflict", "grant was modified concurrently");
             if (existing.builtin) throw fail(409, "access_builtin_grant", "a built-in grant cannot be changed");
-            const next = {...existing, seq: ++seq, name: name || undefined, disabled: Boolean(disabled), users, grant};
+            const next = {...existing, blockSeq: ++blockSeq, name: name || undefined, disabled: Boolean(disabled), users, grant};
             checkGrant({id: existing.id, name, users, grant});
             const others = authzGrantsS.val.filter((g) => g !== existing);
             if (managesAccess(existing) && !managesAccess(next) && !others.some(managesAccess)) {

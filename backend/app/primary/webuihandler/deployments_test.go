@@ -29,7 +29,7 @@ import (
 const testNixCommit = "0123456789abcdef0123456789abcdef01234567"
 const testNixCommit2 = "89abcdef0123456789abcdef0123456789abcdef"
 
-func findSystemDeployment(t *testing.T, store *state.Service, nodeID uint64) *apigen.DeploymentRecord {
+func findSystemDeployment(t *testing.T, store *state.Engine, nodeID uint64) *apigen.DeploymentRecord {
 	t.Helper()
 	for _, cfg := range erru.Must(store.Queries().ListActiveDeployments(context.Background())) {
 		if internaldeploy.IsSelfConfig(cfg) && cfg.Deployment.PlacementNodeID() == nodeID {
@@ -40,7 +40,7 @@ func findSystemDeployment(t *testing.T, store *state.Service, nodeID uint64) *ap
 	return nil
 }
 
-func seedInstanceRunnerStatus(store *state.Service, deploymentID uint64, version uint32, nodeID uint64, status apigen.RunningStatus) {
+func seedInstanceRunnerStatus(store *state.Engine, deploymentID uint64, version uint32, nodeID uint64, status apigen.RunningStatus) {
 	inst := statetest.CreateInstance(store, deploymentID, version, nodeID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	instances.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
 		s.BumpUpdatedAt()
@@ -51,11 +51,11 @@ func seedInstanceRunnerStatus(store *state.Service, deploymentID uint64, version
 	})
 }
 
-func seedDeploymentRunnerStatus(store *state.Service, cfg *apigen.DeploymentRecord, status apigen.RunningStatus) {
-	seedInstanceRunnerStatus(store, cfg.Deployment.ID, cfg.Meta.Version, cfg.Deployment.PlacementNodeID(), status)
+func seedDeploymentRunnerStatus(store *state.Engine, cfg *apigen.DeploymentRecord, status apigen.RunningStatus) {
+	seedInstanceRunnerStatus(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), status)
 }
 
-func createTestDeployment(store *state.Service, nodeIdentifier string, spaceID uint64, name string, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
+func createTestDeployment(store *state.Engine, nodeIdentifier string, spaceID uint64, name string, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
 	node := ensureTestNode(store, nodeIdentifier, nodeIdentifier)
 	return statetest.MustCreateStoppedDeploymentForNode(store, apigen.Context{}, spaceID, name, node.ID, spec)
 }
@@ -221,13 +221,13 @@ func TestDeploymentVersionsGithubReleaseFailuresAreDisplayable(t *testing.T) {
 	provider := versionprovider.NewGithubReleaseVersionProvider(client)
 	tests := []struct {
 		name             string
-		createDeployment func(*testing.T, *state.Service) *apigen.DeploymentRecord
+		createDeployment func(*testing.T, *state.Engine) *apigen.DeploymentRecord
 		provider         *versionprovider.GithubReleaseVersionProvider
 		wantInternal     string
 	}{
 		{
 			name: "opendeploy-net special branch",
-			createDeployment: func(_ *testing.T, store *state.Service) *apigen.DeploymentRecord {
+			createDeployment: func(_ *testing.T, store *state.Engine) *apigen.DeploymentRecord {
 				node := ensureTestNode(store, "primary", "primary")
 				return deployments.EnsureNetproxy(store, node.ID, "v1.2.3")
 			},
@@ -236,7 +236,7 @@ func TestDeploymentVersionsGithubReleaseFailuresAreDisplayable(t *testing.T) {
 		},
 		{
 			name: "GitHub release config branch",
-			createDeployment: func(t *testing.T, store *state.Service) *apigen.DeploymentRecord {
+			createDeployment: func(t *testing.T, store *state.Engine) *apigen.DeploymentRecord {
 				node := ensureTestNode(store, "primary", "primary")
 				deployments.EnsureSystem(store, node.ID, "v1.2.3")
 				return findSystemDeployment(t, store, node.ID)
@@ -246,7 +246,7 @@ func TestDeploymentVersionsGithubReleaseFailuresAreDisplayable(t *testing.T) {
 		},
 		{
 			name: "unconfigured provider",
-			createDeployment: func(t *testing.T, store *state.Service) *apigen.DeploymentRecord {
+			createDeployment: func(t *testing.T, store *state.Engine) *apigen.DeploymentRecord {
 				node := ensureTestNode(store, "primary", "primary")
 				deployments.EnsureSystem(store, node.ID, "v1.2.3")
 				return findSystemDeployment(t, store, node.ID)
@@ -326,9 +326,9 @@ func TestDeploymentUpdateRejectsSystemDeploymentSpecUpdate(t *testing.T) {
 
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries()}
 	_, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: system.Deployment.ID,
-		ExpectedSeq:  system.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: remoteDeploymentSpec("nginx", hostNetworking())}},
+		DeploymentID:     system.Deployment.ID,
+		ExpectedBlockSeq: system.BlockSeq(),
+		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: remoteDeploymentSpec("nginx", hostNetworking())}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "internal-only") {
 		t.Fatalf("err = %v, want internal-only rejection", err)
@@ -404,7 +404,7 @@ func TestDeploymentAddressEnvRefsValidateAndBlockTargetChanges(t *testing.T) {
 		t.Fatalf("cross-node address ref = %+v", got)
 	}
 
-	nextSpace, err := nodes.CreateSpace(store, "other", 0)
+	nextSpace, err := nodes.CreateSpace(store, "other", store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -414,16 +414,16 @@ func TestDeploymentAddressEnvRefsValidateAndBlockTargetChanges(t *testing.T) {
 	}
 
 	_, err = h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: target.Deployment.ID,
-		ExpectedSeq:  target.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: remoteDeploymentSpec("nginx", hostNetworking())}},
+		DeploymentID:     target.Deployment.ID,
+		ExpectedBlockSeq: target.BlockSeq(),
+		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: remoteDeploymentSpec("nginx", hostNetworking())}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "cannot leave virtual mode") {
 		t.Fatalf("err = %v, want virtual-networking removal rejection", err)
 	}
 
 	seedDeploymentRunnerStatus(store, target, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
-	err = h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: target.Deployment.ID, ExpectedSeq: target.Meta.UpdatedSeq})
+	err = h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: target.Deployment.ID, ExpectedBlockSeq: target.BlockSeq()})
 	if err == nil || !strings.Contains(err.Error(), "reference_in_use") {
 		t.Fatalf("err = %v, want referenced deployment deletion rejection", err)
 	}
@@ -446,8 +446,8 @@ func TestDeploymentCreatePersistsInitialStoppedWorkloadState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostV1DeploymentsCreate failed: %v", err)
 	}
-	if cfg.Meta.Version != 1 {
-		t.Fatalf("version = %d, want initial version 1", cfg.Meta.Version)
+	if cfg.Version() != 1 {
+		t.Fatalf("version = %d, want initial version 1", cfg.Version())
 	}
 	if cfg.WorkloadVersion() != "1.25" || cfg.WorkloadRunning() {
 		t.Fatalf("workload state = %+v, want stopped 1.25", cfg.Deployment.Spec.Workload.Value.Container)
@@ -517,7 +517,7 @@ func TestDeploymentCreateAllowsPrimaryIngressAndRejectsOverlap(t *testing.T) {
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: primary.ID}
 	settings := h.SystemConfig.Snapshot().Settings
 	settings.HttpsWeb.Listen = systemconfig.StringLiteral(":8443")
-	if err := h.SystemConfig.UpdateSettings(settings, 0, nil); err != nil {
+	if err := h.SystemConfig.UpdateSettings(settings, store.Self(), nil); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 	spec := func(listen ...apigen.IngressListen) apigen.DeploymentSpec {
@@ -588,7 +588,7 @@ func TestDeploymentIdentityIsScopedByNodeID(t *testing.T) {
 	if _, err := create(nodeB.ID, 1); err != nil {
 		t.Fatalf("same identity on another node: %v", err)
 	}
-	extraSpace, err := nodes.CreateSpace(store, "other", 0)
+	extraSpace, err := nodes.CreateSpace(store, "other", store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -609,9 +609,9 @@ func TestDeploymentUpdatePreservesHostNetworking(t *testing.T) {
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries()}
 
 	_, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: created.Deployment.ID,
-		ExpectedSeq:  created.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: remoteDeploymentSpec("nginx:1.26", hostNetworking())}},
+		DeploymentID:     created.Deployment.ID,
+		ExpectedBlockSeq: created.BlockSeq(),
+		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: remoteDeploymentSpec("nginx:1.26", hostNetworking())}},
 	})
 	if err != nil {
 		t.Fatalf("PostV2DeploymentsUpdate failed: %v", err)
@@ -629,9 +629,9 @@ func TestDeploymentUpdatePreservesExistingVirtualNetworking(t *testing.T) {
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries()}
 
 	_, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: created.Deployment.ID,
-		ExpectedSeq:  created.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: remoteDeploymentSpec("nginx:1.26", virtualNetworking())}},
+		DeploymentID:     created.Deployment.ID,
+		ExpectedBlockSeq: created.BlockSeq(),
+		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: remoteDeploymentSpec("nginx:1.26", virtualNetworking())}},
 	})
 	if err != nil {
 		t.Fatalf("PostV2DeploymentsUpdate failed: %v", err)
@@ -662,9 +662,9 @@ func TestDeploymentUpdateAcceptsCrossDeploymentMount(t *testing.T) {
 		"LOG_LEVEL": literalEnv("debug"),
 	}
 	_, err = h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: target.Deployment.ID,
-		ExpectedSeq:  target.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: spec}},
+		DeploymentID:     target.Deployment.ID,
+		ExpectedBlockSeq: target.BlockSeq(),
+		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: spec}},
 	})
 	if err != nil {
 		t.Fatalf("PostV2DeploymentsUpdate failed: %v", err)
@@ -686,16 +686,16 @@ func TestDeploymentDeleteRefusedWhileVolumeIsMounted(t *testing.T) {
 	target := createTestDeployment(store, "primary", 1, "web", &targetSpec)
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: source.Deployment.PlacementNodeID()}
 
-	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: source.Deployment.ID, ExpectedSeq: source.Meta.UpdatedSeq})
+	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: source.Deployment.ID, ExpectedBlockSeq: source.BlockSeq()})
 	var apiErr apigen.ApiErr
 	if !errors.Is(err, deployments.ReferenceInUseErr) || !errors.As(err, &apiErr) || !strings.Contains(apiErr.DisplayErr, "Deployment volume still in use") {
 		t.Fatalf("err = %v (%+v), want the mounted volume to refuse the delete", err, apiErr)
 	}
 
-	if err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: target.Deployment.ID, ExpectedSeq: target.Meta.UpdatedSeq}); err != nil {
+	if err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: target.Deployment.ID, ExpectedBlockSeq: target.BlockSeq()}); err != nil {
 		t.Fatalf("deleting the mounting deployment: %v", err)
 	}
-	if err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: source.Deployment.ID, ExpectedSeq: source.Meta.UpdatedSeq}); err != nil {
+	if err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: source.Deployment.ID, ExpectedBlockSeq: source.BlockSeq()}); err != nil {
 		t.Fatalf("deleting the source once nothing mounts it: %v", err)
 	}
 }
@@ -709,9 +709,9 @@ func TestDeploymentDeleteRequiresStoppedDeployment(t *testing.T) {
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: created.Deployment.PlacementNodeID()}
 
 	_, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: created.Deployment.ID,
-		ExpectedSeq:  created.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.26"}},
+		DeploymentID:     created.Deployment.ID,
+		ExpectedBlockSeq: created.BlockSeq(),
+		Update:           apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.26"}},
 	})
 	if err != nil {
 		t.Fatalf("PostV2DeploymentsUpdate setup failed: %v", err)
@@ -720,7 +720,7 @@ func TestDeploymentDeleteRequiresStoppedDeployment(t *testing.T) {
 	if cfg == nil {
 		t.Fatal("deployment not found")
 	}
-	err = h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: cfg.Meta.UpdatedSeq})
+	err = h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: cfg.BlockSeq()})
 	if err == nil || !strings.Contains(err.Error(), "must be stopped") {
 		t.Fatalf("err = %v, want stopped-only rejection", err)
 	}
@@ -734,7 +734,7 @@ func TestDeploymentDeleteAllowsNeverScheduledStoppedDeployment(t *testing.T) {
 	created := statetest.MustCreateStoppedDeploymentForNode(store, apigen.Context{}, 1, "web", node.ID, &initial)
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: node.ID}
 
-	if err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq}); err != nil {
+	if err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq()}); err != nil {
 		t.Fatalf("PostV1DeploymentsDelete failed: %v", err)
 	}
 	if cfg := h.findConfigByID(created.Deployment.ID); cfg != nil {
@@ -752,7 +752,7 @@ func TestDeploymentDeleteAllowsRunningDisconnectedNodeDeployment(t *testing.T) {
 	seedDeploymentRunnerStatus(store, created, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: primary.ID}
 
-	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq})
+	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq()})
 	if err != nil {
 		t.Fatalf("PostV1DeploymentsDelete failed: %v", err)
 	}
@@ -774,7 +774,7 @@ func TestDeploymentDeleteAllowsStaleDisconnectedSystemDeployment(t *testing.T) {
 		Cluster: clusterhandler.New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil),
 	}
 
-	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: system.Deployment.ID, ExpectedSeq: system.Meta.UpdatedSeq})
+	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: system.Deployment.ID, ExpectedBlockSeq: system.BlockSeq()})
 	if err != nil {
 		t.Fatalf("PostV1DeploymentsDelete failed: %v", err)
 	}
@@ -795,7 +795,7 @@ func TestDeploymentDeleteRejectsPrimarySystemDeployment(t *testing.T) {
 		Cluster: clusterhandler.New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil),
 	}
 
-	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: system.Deployment.ID, ExpectedSeq: system.Meta.UpdatedSeq})
+	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: system.Deployment.ID, ExpectedBlockSeq: system.BlockSeq()})
 	if err == nil || !strings.Contains(err.Error(), "internal-only") {
 		t.Fatalf("err = %v, want internal-only rejection", err)
 	}
@@ -810,17 +810,17 @@ func TestDeploymentDeleteRejectedWhileOlderRolloverInstanceRuns(t *testing.T) {
 	initial := remoteDeploymentSpec("nginx", hostNetworking())
 	initial.Workload.Value.Container.Version = "1.25"
 	created := createTestDeployment(store, "primary", 1, "web", &initial)
-	seedInstanceRunnerStatus(store, created.Deployment.ID, created.Meta.Version, created.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_RUNNING)
+	seedInstanceRunnerStatus(store, created.Deployment.ID, created.Version(), created.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_RUNNING)
 
 	next := remoteDeploymentSpec("nginx", hostNetworking())
 	next.Workload.Value.Container.Version = "1.27"
 	updated := statetest.UpdateDeploymentSpec(store, apigen.Context{}, created.Deployment.ID, &next)
-	seedInstanceRunnerStatus(store, updated.Deployment.ID, updated.Meta.Version, updated.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_STOPPED)
+	seedInstanceRunnerStatus(store, updated.Deployment.ID, updated.Version(), updated.Deployment.PlacementNodeID(), apigen.RunningStatus_RUNNING_STATUS_STOPPED)
 
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: created.Deployment.PlacementNodeID()}
 	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{
-		DeploymentID: created.Deployment.ID,
-		ExpectedSeq:  updated.Meta.UpdatedSeq,
+		DeploymentID:     created.Deployment.ID,
+		ExpectedBlockSeq: updated.BlockSeq(),
 	})
 	if err == nil || !strings.Contains(err.Error(), "must be stopped") {
 		t.Fatalf("err = %v, want deletion rejected while an older instance is running", err)
@@ -828,7 +828,7 @@ func TestDeploymentDeleteRejectedWhileOlderRolloverInstanceRuns(t *testing.T) {
 
 	// Once the older instance stops too, deletion is allowed again.
 	for _, state := range store.FetchScheduledSnapshot(nil) {
-		if state.Instance.Deployment.Version != created.Meta.Version {
+		if state.Instance.Deployment.Version != created.Version() {
 			continue
 		}
 		instances.WriteStatus(store, state.Instance.ID, func(s *apigen.InstanceStatus) bool {
@@ -840,8 +840,8 @@ func TestDeploymentDeleteRejectedWhileOlderRolloverInstanceRuns(t *testing.T) {
 		})
 	}
 	if err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{
-		DeploymentID: created.Deployment.ID,
-		ExpectedSeq:  updated.Meta.UpdatedSeq,
+		DeploymentID:     created.Deployment.ID,
+		ExpectedBlockSeq: updated.BlockSeq(),
 	}); err != nil {
 		t.Fatalf("PostV1DeploymentsDelete = %v, want success once all instances are stopped", err)
 	}
@@ -855,7 +855,7 @@ func TestDeploymentDeleteSoftDeletesStoppedDeployment(t *testing.T) {
 	seedDeploymentRunnerStatus(store, created, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries()}
 
-	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: created.Deployment.ID, ExpectedSeq: created.Meta.UpdatedSeq})
+	err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq()})
 	if err != nil {
 		t.Fatalf("PostV1DeploymentsDelete failed: %v", err)
 	}
@@ -867,7 +867,7 @@ func TestDeploymentDeleteSoftDeletesStoppedDeployment(t *testing.T) {
 		t.Fatalf("history len = %d, want 2", len(history))
 	}
 	deleted := history[len(history)-1]
-	if !deleted.Deleted() || deleted.WorkloadRunning() || deleted.WorkloadVersion() != "1.25" {
+	if !deleted.Deleted || deleted.WorkloadRunning() || deleted.WorkloadVersion() != "1.25" {
 		t.Fatalf("deleted history entry = %+v", deleted)
 	}
 }
@@ -894,8 +894,8 @@ func TestDeploymentCreateWithDeletedIdentityCreatesIndependentDeployment(t *test
 	first := create("1.25")
 	seedDeploymentRunnerStatus(store, first, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
 	if err := h.PostV1DeploymentsDelete(apigen.Context{}, &apigen.DeploymentDeleteRequest{
-		DeploymentID: first.Deployment.ID,
-		ExpectedSeq:  first.Meta.UpdatedSeq,
+		DeploymentID:     first.Deployment.ID,
+		ExpectedBlockSeq: first.BlockSeq(),
 	}); err != nil {
 		t.Fatalf("PostV1DeploymentsDelete: %v", err)
 	}
@@ -904,19 +904,19 @@ func TestDeploymentCreateWithDeletedIdentityCreatesIndependentDeployment(t *test
 	if second.Deployment.ID == first.Deployment.ID {
 		t.Fatalf("new deployment reused deleted deployment ID %d", first.Deployment.ID)
 	}
-	if second.Meta.Version != 1 {
-		t.Fatalf("new deployment version = %d, want 1", second.Meta.Version)
+	if second.Version() != 1 {
+		t.Fatalf("new deployment version = %d, want 1", second.Version())
 	}
 	if second.WorkloadVersion() != "1.26" {
 		t.Fatalf("new deployment workload state = %+v", second.Deployment.Spec.Workload.Value.Container)
 	}
 
 	firstHistory := erru.Must(store.Queries().ListDeploymentHistory(context.Background(), first.Deployment.ID))
-	if len(firstHistory) != 2 || !firstHistory[len(firstHistory)-1].Deleted() {
+	if len(firstHistory) != 2 || !firstHistory[len(firstHistory)-1].Deleted {
 		t.Fatalf("deleted deployment history = %+v, want independent two-entry history", firstHistory)
 	}
 	secondHistory := erru.Must(store.Queries().ListDeploymentHistory(context.Background(), second.Deployment.ID))
-	if len(secondHistory) != 1 || secondHistory[0].Deleted() || secondHistory[0].Meta.Version != 1 {
+	if len(secondHistory) != 1 || secondHistory[0].Deleted || secondHistory[0].Version() != 1 {
 		t.Fatalf("new deployment history = %+v, want independent initial history", secondHistory)
 	}
 	active := erru.Must(store.Queries().ListActiveDeployments(context.Background()))
@@ -925,24 +925,24 @@ func TestDeploymentCreateWithDeletedIdentityCreatesIndependentDeployment(t *test
 	}
 }
 
-func TestDeploymentUpdateRejectsStaleExpectedSeq(t *testing.T) {
+func TestDeploymentUpdateRejectsStaleExpectedBlockSeq(t *testing.T) {
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	initial := remoteDeploymentSpec("nginx", hostNetworking())
 	created := createTestDeployment(store, "primary", 1, "web", &initial)
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries()}
 
 	updated, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: created.Deployment.ID,
-		ExpectedSeq:  created.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.25"}},
+		DeploymentID:     created.Deployment.ID,
+		ExpectedBlockSeq: created.BlockSeq(),
+		Update:           apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.25"}},
 	})
-	if err != nil || updated.Meta.UpdatedSeq <= created.Meta.UpdatedSeq {
-		t.Fatalf("update at the current seq = %+v, %v", updated, err)
+	if err != nil || updated.BlockSeq() <= created.BlockSeq() {
+		t.Fatalf("update at the current block = %+v, %v", updated, err)
 	}
 	_, err = h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID: created.Deployment.ID,
-		ExpectedSeq:  created.Meta.UpdatedSeq,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.26"}},
+		DeploymentID:     created.Deployment.ID,
+		ExpectedBlockSeq: created.BlockSeq(),
+		Update:           apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.26"}},
 	})
 	apiErr, ok := err.(apigen.ApiErr)
 	if !ok || apiErr.Code != http.StatusBadRequest || !strings.Contains(apiErr.Error(), "changed since it was loaded") {
@@ -950,7 +950,7 @@ func TestDeploymentUpdateRejectsStaleExpectedSeq(t *testing.T) {
 	}
 }
 
-func TestDeploymentUpdateWithoutExpectedSeqSkipsTheCheck(t *testing.T) {
+func TestDeploymentUpdateWithoutExpectedBlockSeqSkipsTheCheck(t *testing.T) {
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	initial := remoteDeploymentSpec("nginx", hostNetworking())
 	created := createTestDeployment(store, "primary", 1, "web", &initial)

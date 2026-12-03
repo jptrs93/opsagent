@@ -35,7 +35,7 @@ export const NAV_GROUPS = [
         label: "IAM",
         hint: "Who, and which agents, may act on the cluster.",
         items: [
-            {key: "users", label: "Users & roles"},
+            {key: "users", label: "Users & access"},
             {key: "sessions", label: "Sessions"},
             {key: "approvals", label: "Approvals", future: true, badge: "approvals"},
         ],

@@ -1,6 +1,7 @@
 package webuihandler
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func TestRunReportCarriesTheCrashReasonOfARunTheAgentEnded(t *testing.T) {
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
 	spec.Workload.Value.Container.Version = "1.25"
 	created := createTestDeployment(store, "primary", 1, "web", &spec)
-	inst := statetest.CreateInstance(store, created.Deployment.ID, created.Meta.Version, created.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(store, created.Deployment.ID, created.Version(), created.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	started := time.Now().Add(-time.Minute)
 	write := func(restarts uint32, status apigen.RunningStatus, exitCode apigen.Maybe[int32], reason apigen.CrashReason) {
 		instances.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
@@ -69,4 +70,34 @@ func TestRunReportCarriesTheCrashReasonOfARunTheAgentEnded(t *testing.T) {
 			t.Fatalf("run %d: crash reason = %v, want %v", tc.run, report.CrashReason, tc.reason)
 		}
 	}
+}
+
+func TestAViewerReceivesTheCrashReasonWithTheReport(t *testing.T) {
+	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	defer store.Close()
+	spec := remoteDeploymentSpec("nginx", hostNetworking())
+	spec.Workload.Value.Container.Version = "1.25"
+	created := createTestDeployment(store, "primary", 1, "web", &spec)
+	inst := statetest.CreateInstance(store, created.Deployment.ID, created.Version(), created.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: created.Deployment.PlacementNodeID()}
+	stream := followAs(t, h, apigen.Context{Ctx: context.Background()})
+	const reason = apigen.CrashReason_CRASH_REASON_START_FAILED
+	instances.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
+		s.BumpUpdatedAt()
+		s.Runner = apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_CRASHED, NumberOfRestarts: 1, CrashReason: reason})
+		return true
+	})
+	msgs := stream.drain()
+	if len(msgs) != 1 {
+		t.Fatalf("the report was sent as %d messages", len(msgs))
+	}
+	sent := foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS)[inst.ID]
+	if sent == nil || sent.Value.InstanceStatus.Runner.Value.CrashReason != reason {
+		t.Fatalf("the frame of the report states %+v, want the crash reason", sent)
+	}
+	opening := visibleOpening(t, h, apigen.Context{Ctx: context.Background()})[apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS][inst.ID]
+	if opening == nil || opening.Value.InstanceStatus.Runner.Value.CrashReason != reason {
+		t.Fatalf("a snapshot states %+v, want the crash reason", opening)
+	}
+	stream.assertCurrent("after the report")
 }

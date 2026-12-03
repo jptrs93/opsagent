@@ -15,7 +15,7 @@ import (
 // last issued attempt of each hostname the node publishes. It is the one
 // check of the path by which a secret reaches a node, for a worker and for
 // the primary's own node. The space of a secret plays no part.
-func NodeRefs(ctx context.Context, store *state.Service, nodeID uint64) (map[apigen.ValueRef]struct{}, error) {
+func NodeRefs(ctx context.Context, store *state.Engine, nodeID uint64) (map[apigen.ValueRef]struct{}, error) {
 	refs := map[apigen.ValueRef]struct{}{}
 	snapshot := store.FetchScheduledSnapshot(func(s apigen.InstanceState) bool { return s.Instance.NodeID == nodeID })
 	for i := range snapshot {

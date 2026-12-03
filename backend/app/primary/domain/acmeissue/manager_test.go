@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -33,8 +34,9 @@ func newManagerFixture(t *testing.T, names ...string) *managerFixture {
 	if err != nil {
 		t.Fatalf("secrets.Initialize: %v", err)
 	}
-	m := &managerFixture{fixture: f, secrets: secretsMgr, now: testTime}
-	m.manager = &Manager{Store: f.store, Secrets: secretsMgr, NodeID: f.nodes[names[0]], Now: func() time.Time { return m.now }}
+	// The deadline of an attempt counts from the time the engine stamped its last write, which is the wall clock.
+	m := &managerFixture{fixture: f, secrets: secretsMgr, now: time.UnixMilli(time.Now().UnixMilli())}
+	m.manager = &Manager{Store: f.store, Secrets: secretsMgr, Now: func() time.Time { return m.now }}
 	return m
 }
 
@@ -53,7 +55,7 @@ func acmeSpec(hostname string, method apigen.AcmeChallenge) *apigen.DeploymentSp
 func (m *managerFixture) publish(name, hostname string, method apigen.AcmeChallenge, node string) (*apigen.DeploymentRecord, *apigen.Instance) {
 	m.t.Helper()
 	record := statetest.MustCreateDeploymentForNode(m.store, apigen.Context{}, nodes.DefaultSpaceID, name, m.nodes[node], acmeSpec(hostname, method))
-	inst := statetest.CreateInstance(m.store, record.Deployment.ID, record.Meta.Version, m.nodes[node], 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(m.store, record.Deployment.ID, record.Version(), m.nodes[node], 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	return record, inst
 }
 
@@ -64,6 +66,15 @@ func (m *managerFixture) reconcile() time.Time {
 		m.t.Fatalf("Reconcile: %v", err)
 	}
 	return next
+}
+
+func (m *managerFixture) writtenAt(id uint64) time.Time {
+	m.t.Helper()
+	row, err := m.store.Queries().GetAcmeIssuanceAttempt(context.Background(), id)
+	if err != nil {
+		m.t.Fatalf("reading attempt %d: %v", id, err)
+	}
+	return time.UnixMilli(row.Meta.Acceptance.Time)
 }
 
 func (m *managerFixture) last(hostname string) apigen.AcmeIssuanceAttempt {
@@ -133,21 +144,21 @@ func TestManagerFailsAnAttemptPastItsDeadlineAndRetriesAfterTheDelay(t *testing.
 		t.Fatalf("first attempt = %+v, want the lowest publishing node as initiator and both as answering nodes", first)
 	}
 
-	m.now = m.now.Add(Deadline - time.Second)
+	m.now = m.writtenAt(first.ID).Add(Deadline - time.Second)
 	m.reconcile()
 	m.wantState(first.ID, stateRequested)
 	m.now = m.now.Add(time.Second)
 	m.reconcile()
 	failed := m.get(first.ID)
-	if failed.State != stateFailed || !failed.Failure.Value.RetryAfter.Equal(m.now.Add(RetryDelay(1))) {
+	if failed.State != stateFailed || !failed.Failure.Value.RetryAfter.Equal(m.now.Add(acmeattempts.RetryDelay(1))) {
 		t.Fatalf("attempt past its deadline = %+v, want Failed with the delay of a first failure", failed)
 	}
 
 	next := m.reconcile()
-	if ids := m.ids("app.example.test"); len(ids) != 1 || !next.Equal(m.now.Add(RetryDelay(1))) {
+	if ids := m.ids("app.example.test"); len(ids) != 1 || !next.Equal(m.now.Add(acmeattempts.RetryDelay(1))) {
 		t.Fatalf("attempts = %v next = %v, want no attempt before retry_after", ids, next)
 	}
-	m.now = m.now.Add(RetryDelay(1))
+	m.now = m.now.Add(acmeattempts.RetryDelay(1))
 	m.reconcile()
 	second := m.last("app.example.test")
 	if second.ID == first.ID || second.Attempt != 2 || second.Initiator != m.nodes["b"] {
@@ -157,7 +168,7 @@ func TestManagerFailsAnAttemptPastItsDeadlineAndRetriesAfterTheDelay(t *testing.
 	if err := ReportFailure(context.Background(), m.store, m.now, m.nodes["b"], second.ID, "dns"); err != nil {
 		t.Fatal(err)
 	}
-	m.now = m.now.Add(RetryDelay(2))
+	m.now = m.now.Add(acmeattempts.RetryDelay(2))
 	m.reconcile()
 	third := m.last("app.example.test")
 	if third.Attempt != 3 || third.Initiator != m.nodes["a"] {
@@ -177,7 +188,7 @@ func TestManagerRenewsUnderTheInitiatorOfTheLastCertificate(t *testing.T) {
 	if err := ReportFailure(context.Background(), m.store, m.now, m.nodes["a"], first.ID, "dns"); err != nil {
 		t.Fatal(err)
 	}
-	m.now = m.now.Add(RetryDelay(1))
+	m.now = m.now.Add(acmeattempts.RetryDelay(1))
 	m.reconcile()
 	second := m.last("app.example.test")
 
@@ -244,7 +255,7 @@ func TestManagerClosesAnAttemptWhenTheMethodChanges(t *testing.T) {
 	first := m.last("app.example.test")
 
 	updated := statetest.UpdateDeploymentSpec(m.store, apigen.Context{}, record.Deployment.ID, acmeSpec("app.example.test", tlsAlpn01))
-	statetest.CreateInstance(m.store, updated.Deployment.ID, updated.Meta.Version, m.nodes["a"], 1, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	statetest.CreateInstance(m.store, updated.Deployment.ID, updated.Version(), m.nodes["a"], 1, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	m.reconcile()
 	closed := m.get(first.ID)
 	if closed.State != stateFailed || closed.Failure.Value.RetryAfter.After(m.now) {
@@ -259,6 +270,7 @@ func TestManagerClosesAnAttemptWhenTheMethodChanges(t *testing.T) {
 
 func TestManagerDeletesTheAttemptsAndTheCertificateOfAnUnclaimedHostname(t *testing.T) {
 	m := newManagerFixture(t, "a")
+	m.store.HoldScheduler(true)
 	record, inst := m.publish("web", "app.example.test", http01, "a")
 	m.reconcile()
 	attempt := m.last("app.example.test")
@@ -282,79 +294,6 @@ func TestManagerDeletesTheAttemptsAndTheCertificateOfAnUnclaimedHostname(t *test
 	}
 	if err := m.store.CheckProjection(context.Background()); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestManagerCarriesOverACertificateThePrimaryObtained(t *testing.T) {
-	m := newManagerFixture(t, "a", "b")
-	m.publish("web", "app.example.test", http01, "b")
-	m.publish("bound", "bound.example.test", http01, "b")
-	chain, key := testCertificate(t, "app.example.test", m.now.Add(-time.Hour), m.now.Add(80*24*time.Hour))
-	value := append(append([]byte{}, chain...), key...)
-	old, err := m.secrets.Create(legacyCertSecretPrefix+"app.example.test", value, 0, nodes.DefaultSpaceID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	boundChain, boundKey := testCertificate(t, "bound.example.test", m.now.Add(-time.Hour), m.now.Add(80*24*time.Hour))
-	boundOld, err := m.secrets.Create(legacyCertSecretPrefix+"bound.example.test", append(boundChain, boundKey...), 0, nodes.DefaultSpaceID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statetest.MustCreateDeploymentForNode(m.store, apigen.Context{}, nodes.DefaultSpaceID, "reader", m.nodes["b"], statetest.EnvRefSpec(nil, map[string]apigen.ValueRef{"CERT": boundOld.Ref()}))
-	if err := m.secrets.SetInternal(secrets.LegacyAcmeAccount, []byte("account-key")); err != nil {
-		t.Fatal(err)
-	}
-
-	m.reconcile()
-	if _, ok := secrets.IDByNameInSpace(m.store.Queries(), 0, secrets.LegacyAcmeAccount); ok {
-		t.Fatal("the primary's account key outlived the pass that carried its certificates over")
-	}
-	carried := m.last("app.example.test")
-	if carried.State != stateIssued || carried.Initiator != m.nodes["a"] || carried.Method != http01 {
-		t.Fatalf("carried attempt = %+v, want Issued with the primary's node as initiator", carried)
-	}
-	got, err := m.secrets.RevealByRef(carried.Certificate.Value.Secret.Ref())
-	if err != nil || string(got) != string(value) {
-		t.Fatalf("carried certificate differs from the old one: err=%v", err)
-	}
-	if meta, _ := m.secrets.MetaByRef(carried.Certificate.Value.Secret.Ref()); meta.SpaceID != 0 || meta.Key != CertSecretName("app.example.test") {
-		t.Fatalf("carried secret = %+v", meta)
-	}
-	if _, ok := m.secrets.MetaByRef(old.Ref()); ok {
-		t.Fatal("the old secret stayed though nothing binds it")
-	}
-	if bound := m.last("bound.example.test"); bound.State != stateIssued {
-		t.Fatalf("bound hostname attempt = %+v, want Issued", bound)
-	}
-	if _, ok := m.secrets.MetaByRef(boundOld.Ref()); !ok {
-		t.Fatal("the old secret of a hostname was deleted though a deployment binds it")
-	}
-
-	m.reconcile()
-	if ids := m.ids("app.example.test"); len(ids) != 1 || ids[0] != carried.ID {
-		t.Fatalf("attempts after a second pass = %v, want the carried one alone", ids)
-	}
-}
-
-func TestManagerAdoptsNoCertificateSecretOnceThePrimaryHoldsNoAccount(t *testing.T) {
-	m := newManagerFixture(t, "a", "b")
-	chain, key := testCertificate(t, "app.example.test", m.now.Add(-time.Hour), m.now.Add(80*24*time.Hour))
-	planted, err := m.secrets.Create(legacyCertSecretPrefix+"app.example.test", append(chain, key...), 0, nodes.DefaultSpaceID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.publish("web", "app.example.test", http01, "b")
-
-	m.reconcile()
-	attempt := m.last("app.example.test")
-	if attempt.State != stateRequested || attempt.Initiator != m.nodes["b"] {
-		t.Fatalf("attempt = %+v, want one Requested of the publishing node: a secret under the old name is not a certificate of the hostname", attempt)
-	}
-	if _, ok := m.secrets.MetaByRef(planted.Ref()); !ok {
-		t.Fatal("the secret of a user was deleted")
-	}
-	if _, ok := secrets.IDByNameInSpace(m.store.Queries(), 0, CertSecretName("app.example.test")); ok {
-		t.Fatal("the planted value was written as the certificate of the hostname")
 	}
 }
 

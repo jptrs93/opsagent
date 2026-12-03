@@ -64,12 +64,12 @@ func (q *Queries) ListSecretKeyslots(ctx context.Context) ([]apigen.SecretKeyslo
 }
 
 type secretKeyslotRow struct {
-	rowEnvelope
+	Meta    apigen.WriteMetadata
 	Keyslot apigen.SecretKeyslot
 }
 
 func (q *Queries) listSecretKeyslotRows(ctx context.Context) ([]secretKeyslotRow, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT `+secretKeyslotColumns+`, seq, event_time, author, created_time FROM secret_keyslots ORDER BY id`)
+	rows, err := q.db.QueryContext(ctx, `SELECT `+secretKeyslotColumns+`, metadata FROM secret_keyslots ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (q *Queries) listSecretKeyslotRows(ctx context.Context) ([]secretKeyslotRow
 	var out []secretKeyslotRow
 	for rows.Next() {
 		var r secretKeyslotRow
-		if err := scanSecretKeyslotInto(&r.Keyslot, []any{&r.Seq, &r.EventTime, &r.Author, &r.CreatedTime}, rows); err != nil {
+		if err := scanSecretKeyslotInto(&r.Keyslot, []any{metadataInto(&r.Meta)}, rows); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -87,7 +87,7 @@ func (q *Queries) listSecretKeyslotRows(ctx context.Context) ([]secretKeyslotRow
 
 // NodeSecretKeyslotDeletes returns the delete mutations that remove a node's
 // machine slots.
-func (q *Queries) NodeSecretKeyslotDeletes(ctx context.Context, meta EventMeta, nodeID uint64) ([]Mutation, error) {
+func (q *Queries) NodeSecretKeyslotDeletes(ctx context.Context, nodeID uint64) ([]Mutation, error) {
 	live, err := q.ListSecretKeyslots(ctx)
 	if err != nil {
 		return nil, err
@@ -95,13 +95,13 @@ func (q *Queries) NodeSecretKeyslotDeletes(ctx context.Context, meta EventMeta, 
 	var deleted []Mutation
 	for _, k := range live {
 		if mk := k.Wrapping.Value.MachineKey; mk != nil && mk.NodeID == nodeID {
-			deleted = append(deleted, DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, k.ID))
+			deleted = append(deleted, DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, k.ID))
 		}
 	}
 	return deleted, nil
 }
 
-func (q *Queries) reduceSecretKeyslot(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, k *apigen.SecretKeyslot) error {
+func (q *Queries) reduceSecretKeyslot(ctx context.Context, md *apigen.WriteMetadata, id uint64, k *apigen.SecretKeyslot) error {
 	if k == nil {
 		return fmt.Errorf("payload has no keyslot")
 	}
@@ -109,12 +109,11 @@ func (q *Queries) reduceSecretKeyslot(ctx context.Context, env rowEnvelope, meta
 	if err != nil {
 		return err
 	}
-	return q.upsert(ctx, meta, `INSERT INTO secret_keyslots (id, kind, node_id, smk_version, wrapped_smk, nonce, kdf_salt, seq, event_time, author, created_time)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.exec(ctx, `INSERT INTO secret_keyslots (id, kind, node_id, smk_version, wrapped_smk, nonce, kdf_salt, metadata)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, node_id = excluded.node_id, smk_version = excluded.smk_version, wrapped_smk = excluded.wrapped_smk,
-  nonce = excluded.nonce, kdf_salt = excluded.kdf_salt, seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_time`,
-		id, kind, nodeID, k.SmkVersion, notNullBlob(k.WrappedSmk), notNullBlob(k.Nonce), kdfSalt, env.Seq, env.EventTime, env.Author, env.EventTime)
+  nonce = excluded.nonce, kdf_salt = excluded.kdf_salt, metadata = excluded.metadata`,
+		id, kind, nodeID, k.SmkVersion, notNullBlob(k.WrappedSmk), notNullBlob(k.Nonce), kdfSalt, metadataBlob(md))
 }
 
 func (q *Queries) deleteSecretKeyslotRow(ctx context.Context, id uint64) error {

@@ -18,7 +18,7 @@ import (
 )
 
 type Service struct {
-	Storage                *state.Service
+	Storage                *state.Engine
 	Subs                   *pubsubu.PubSub[apigen.SystemConfig]
 	AssetOperationMu       sync.Locker
 	ValidateSettingsUpdate func(current, next apigen.ClusterSettings) error
@@ -33,16 +33,15 @@ type Loader interface {
 }
 
 type Initial struct {
-	WebHTTPEnabled     bool
-	WebHTTPListen      string
-	WebHTTPSEnabled    bool
-	WebHTTPSListen     string
-	WebTLSSelfManaged  bool
-	AcmeHosts          []string
-	AcmeEmail          string
-	ClusterListen      string
-	EnrollmentListen   string
-	MasterPasswordHash string
+	WebHTTPEnabled    bool
+	WebHTTPListen     string
+	WebHTTPSEnabled   bool
+	WebHTTPSListen    string
+	WebTLSSelfManaged bool
+	AcmeHosts         []string
+	AcmeEmail         string
+	ClusterListen     string
+	EnrollmentListen  string
 	// RequirePasskey turns password sign-in off so only passkeys open a
 	// session. Off by default.
 	RequirePasskey bool
@@ -134,13 +133,12 @@ func normalizeConfig(cfg apigen.SystemConfig) apigen.SystemConfig {
 
 func Default(initial Initial) *apigen.SystemConfig {
 	return &apigen.SystemConfig{
-		ID:                 uint32(pq.SystemConfigEntityID),
-		Settings:           *DefaultSettings(initial),
-		MasterPasswordHash: optionalString(initial.MasterPasswordHash),
+		ID:       uint32(pq.SystemConfigEntityID),
+		Settings: *DefaultSettings(initial),
 	}
 }
 
-func NewService(store *state.Service) (*Service, error) {
+func NewService(store *state.Engine) (*Service, error) {
 	s := &Service{
 		Storage:    store,
 		Subs:       &pubsubu.PubSub[apigen.SystemConfig]{},
@@ -153,14 +151,14 @@ func NewService(store *state.Service) (*Service, error) {
 	if _, err := network.ParsePrefix(cfg.NetworkUlaPrefix); err != nil {
 		return nil, fmt.Errorf("stored network ULA prefix is invalid: %w", err)
 	}
-	s.versionID = row.Seq
+	s.versionID = row.Meta.BlockSeq()
 	s.Subs.Notify(cfg)
 	return s, nil
 }
 
 // InitializeService persists the first primary config. Normal primary startup
 // uses NewService and therefore never invents missing cluster configuration.
-func InitializeService(store *state.Service, cfg apigen.SystemConfig) (*Service, error) {
+func InitializeService(store *state.Engine, cfg apigen.SystemConfig) (*Service, error) {
 	if _, err := LatestRevision(store.Queries()); err == nil {
 		return nil, fmt.Errorf("primary config is already initialized")
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -172,7 +170,7 @@ func InitializeService(store *state.Service, cfg apigen.SystemConfig) (*Service,
 	if _, err := network.ParsePrefix(cfg.NetworkUlaPrefix); err != nil {
 		return nil, fmt.Errorf("initial network ULA prefix is invalid: %w", err)
 	}
-	if _, err := AppendRevision(store, 0, cfg.Encode(), nil); err != nil {
+	if _, err := AppendRevision(store, store.Self(), cfg.Encode(), nil); err != nil {
 		return nil, fmt.Errorf("persisting initial primary config: %w", err)
 	}
 	return NewService(store)
@@ -212,7 +210,7 @@ func (s *Service) loadConfig() (apigen.SystemConfig, pq.SystemConfigRevision, er
 	return normalizeConfig(*cfg), r, nil
 }
 
-func (s *Service) UpdateSettings(settings apigen.ClusterSettings, author int64, inlockValidate func(*pq.Queries) error) error {
+func (s *Service) UpdateSettings(settings apigen.ClusterSettings, author apigen.Author, inlockValidate func(*pq.Queries) error) error {
 	if s.AssetOperationMu != nil {
 		s.AssetOperationMu.Lock()
 		defer s.AssetOperationMu.Unlock()
@@ -251,7 +249,7 @@ func (s *Service) UpdateSettings(settings apigen.ClusterSettings, author int64, 
 	return nil
 }
 
-func (s *Service) saveAndNotifyLocked(cfg apigen.SystemConfig, author int64) error {
+func (s *Service) saveAndNotifyLocked(cfg apigen.SystemConfig, author apigen.Author) error {
 	cfg = normalizeConfig(cfg)
 	versionID, err := AppendRevision(s.Storage, author, cfg.Encode(), nil)
 	if err != nil {
@@ -277,19 +275,7 @@ func (s *Service) UpdateSettingsInternal(settings apigen.ClusterSettings) error 
 	defer s.mu.Unlock()
 	cfg := s.Snapshot()
 	cfg.Settings = NormalizeSettings(settings)
-	return s.saveAndNotifyLocked(cfg, 0)
-}
-
-func (s *Service) GetMasterPasswordHash() (string, error) {
-	return s.Snapshot().MasterPasswordHash.Value, nil
-}
-
-func (s *Service) SetMasterPasswordHash(hash string, author int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cfg := s.Snapshot()
-	cfg.MasterPasswordHash = optionalString(hash)
-	return s.saveAndNotifyLocked(cfg, author)
+	return s.saveAndNotifyLocked(cfg, s.Storage.Self())
 }
 
 func (s *Service) MustLoadStringSetting(v apigen.StringSetting) string {

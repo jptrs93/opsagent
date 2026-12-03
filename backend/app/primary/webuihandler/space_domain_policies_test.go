@@ -43,12 +43,12 @@ func allSpacesBut(ids ...uint64) apigen.AuthzSpaceSelector {
 	return apigen.AuthzSpaceSelector{AllSpacesExcluding: apigen.Some(apigen.SpaceIdList{Values: ids})}
 }
 
-func domainPolicyOf(u *apigen.CoreWriteUpdate) *apigen.SpaceDomainPolicy {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY)
+func domainPolicyOf(u *apigen.StateFrame) *apigen.SpaceDomainPolicy {
+	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY)
 	if m == nil {
 		return nil
 	}
-	return m.Entity().Value.SpaceDomainPolicy
+	return m.entity.Value.SpaceDomainPolicy
 }
 
 func createDomainPolicy(t *testing.T, h *Handler, name string, rule apigen.SpaceDomainRule) *apigen.SpaceDomainPolicy {
@@ -203,7 +203,7 @@ func TestDomainPolicyWriteReadsTheVersionAnInstanceStillRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := statetest.CreateInstance(h.Store, record.Deployment.ID, record.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	old := statetest.CreateInstance(h.Store, record.Deployment.ID, record.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	withoutRoute := remoteDeploymentSpec("nginx", apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL})
 	statetest.UpdateDeploymentSpec(h.Store, apigen.Context{}, record.Deployment.ID, &withoutRoute)
 
@@ -212,7 +212,7 @@ func TestDomainPolicyWriteReadsTheVersionAnInstanceStillRuns(t *testing.T) {
 	if !errors.Is(err, spacedomainpolicies.RoutesInUseErr) {
 		t.Fatalf("a deny over a hostname an instance still serves: err = %v, want RoutesInUseErr", err)
 	}
-	if msg := displayOf(err); !strings.Contains(msg, "db.example.com") || !strings.Contains(msg, fmt.Sprintf("version %d", record.Meta.Version)) {
+	if msg := displayOf(err); !strings.Contains(msg, "db.example.com") || !strings.Contains(msg, fmt.Sprintf("version %d", record.Version())) {
 		t.Fatalf("refusal %q does not name the hostname and the version the instance runs", msg)
 	}
 
@@ -271,11 +271,11 @@ func TestDomainPolicyValidation(t *testing.T) {
 	}
 
 	row := spacedomainpolicies.ByID(h.Queries, created.ID)
-	if _, err := h.PostV1SpaceDomainPoliciesUpdate(admin, &apigen.SpaceDomainPolicyUpdateRequest{ID: created.ID, ExpectedSeq: row.Seq, Name: "team", Disabled: true, Rule: created.Rule}); err != nil {
-		t.Fatalf("update at the current seq: %v", err)
+	if _, err := h.PostV1SpaceDomainPoliciesUpdate(admin, &apigen.SpaceDomainPolicyUpdateRequest{ID: created.ID, ExpectedBlockSeq: row.Meta.BlockSeq(), Name: "team", Disabled: true, Rule: created.Rule}); err != nil {
+		t.Fatalf("update at the current block: %v", err)
 	}
-	if _, err := h.PostV1SpaceDomainPoliciesUpdate(admin, &apigen.SpaceDomainPolicyUpdateRequest{ID: created.ID, ExpectedSeq: row.Seq, Name: "team", Rule: created.Rule}); !errors.Is(err, spacedomainpolicies.VersionConflictErr) {
-		t.Fatalf("update at a stale seq: err = %v, want VersionConflictErr", err)
+	if _, err := h.PostV1SpaceDomainPoliciesUpdate(admin, &apigen.SpaceDomainPolicyUpdateRequest{ID: created.ID, ExpectedBlockSeq: row.Meta.BlockSeq(), Name: "team", Rule: created.Rule}); !errors.Is(err, spacedomainpolicies.VersionConflictErr) {
+		t.Fatalf("update at a stale block: err = %v, want VersionConflictErr", err)
 	}
 }
 

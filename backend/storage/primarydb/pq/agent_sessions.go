@@ -24,9 +24,7 @@ type AgentSession struct {
 	RequestingAddress string
 	ApprovalCode      string
 	ApprovedAt        int64
-	Seq               int64
-	EventTime         int64
-	Author            int64
+	Meta              apigen.WriteMetadata
 }
 
 // Collected reports whether the session's token was minted.
@@ -57,11 +55,11 @@ func (r AgentSession) Entity() *apigen.AgentSession {
 	return s
 }
 
-const agentSessionColumns = `id, session_id, user_id, created_at, expires_at, token_hash, token_prefix, status, requesting_address, approval_code, approved_at, seq, event_time, author`
+const agentSessionColumns = `id, session_id, user_id, created_at, expires_at, token_hash, token_prefix, status, requesting_address, approval_code, approved_at, metadata`
 
 func scanAgentSession(row scanner) (AgentSession, error) {
 	var i AgentSession
-	err := row.Scan(&i.ID, &i.SessionID, &i.UserID, &i.CreatedAt, &i.ExpiresAt, &i.TokenHash, &i.TokenPrefix, &i.Status, &i.RequestingAddress, &i.ApprovalCode, &i.ApprovedAt, &i.Seq, &i.EventTime, &i.Author)
+	err := row.Scan(&i.ID, &i.SessionID, &i.UserID, &i.CreatedAt, &i.ExpiresAt, &i.TokenHash, &i.TokenPrefix, &i.Status, &i.RequestingAddress, &i.ApprovalCode, &i.ApprovedAt, metadataInto(&i.Meta))
 	return i, err
 }
 
@@ -98,7 +96,7 @@ func (q *Queries) ListAllAgentSessions(ctx context.Context) ([]AgentSession, err
 	return q.listAgentSessions(ctx, `ORDER BY created_at, session_id`)
 }
 
-func (q *Queries) reduceAgentSession(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, s *apigen.AgentSession) error {
+func (q *Queries) reduceAgentSession(ctx context.Context, md *apigen.WriteMetadata, id uint64, s *apigen.AgentSession) error {
 	if s == nil {
 		return fmt.Errorf("payload has no session")
 	}
@@ -108,14 +106,13 @@ func (q *Queries) reduceAgentSession(ctx context.Context, env rowEnvelope, meta 
 	if s.Token.Present {
 		tokenHash, tokenPrefix, expiresAt = s.Token.Value.Hash.Value, s.Token.Value.Prefix, s.Token.Value.ExpiresAt.Unix()
 	}
-	return q.upsert(ctx, meta, `INSERT INTO agent_sessions (id, session_id, user_id, created_at, expires_at, token_hash, token_prefix, status, requesting_address, approval_code, approved_at, seq, event_time, author)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.exec(ctx, `INSERT INTO agent_sessions (id, session_id, user_id, created_at, expires_at, token_hash, token_prefix, status, requesting_address, approval_code, approved_at, metadata)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET session_id = excluded.session_id, user_id = excluded.user_id, expires_at = excluded.expires_at,
   token_hash = excluded.token_hash, token_prefix = excluded.token_prefix, status = excluded.status, requesting_address = excluded.requesting_address,
-  approval_code = excluded.approval_code, approved_at = excluded.approved_at, seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_at`,
-		id, s.SessionID, s.UserID, env.EventTime, expiresAt, notNullBlob(tokenHash), tokenPrefix, int64(s.Status), s.RequestingAddress, s.ApprovalCode.Value, unixOrZero(s.ApprovedAt),
-		env.Seq, env.EventTime, env.Author)
+  approval_code = excluded.approval_code, approved_at = excluded.approved_at, metadata = excluded.metadata`,
+		id, s.SessionID, s.UserID, md.CreatedTime, expiresAt, notNullBlob(tokenHash), tokenPrefix, int64(s.Status), s.RequestingAddress, s.ApprovalCode.Value, unixOrZero(s.ApprovedAt),
+		metadataBlob(md))
 }
 
 func (q *Queries) deleteAgentSessionRow(ctx context.Context, id uint64) error {

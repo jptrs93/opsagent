@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -163,58 +162,59 @@ type deploymentReferenceUpdate struct {
 }
 
 // SetVersionedValueWithDeploymentUpdates writes a value version through
-// insert, which receives the commit seq and its wall-clock time in unix
-// milliseconds and returns the new value version and the mutations of that
+// insert, which returns the new value version and the mutations of that
 // write (nil when it wrote nothing), then repoints the referencing deployments
-// in the same commit.
+// in the same write. It returns the ids of the deployments it repointed and
+// the metadata of the first mutation of insert, nil when insert wrote
+// nothing.
 func SetVersionedValueWithDeploymentUpdates(
-	store *state.Service,
+	store *state.Engine,
 	referenceType ReferenceType,
 	stableID uint64,
 	updateDeployments bool,
-	expected []apigen.DeploymentExpectedSeq,
-	author int64,
-	insert func(q *pq.Queries, seq, now int64) (uint32, []pq.Mutation, error),
+	expected []apigen.DeploymentExpectedBlockSeq,
+	author apigen.Author,
+	insert func(q *pq.Queries) (uint32, []pq.Mutation, error),
 	afterCommit func([]uint64),
-) ([]uint64, error) {
+) ([]uint64, *apigen.WriteMetadata, error) {
 	ctx := context.Background()
-	var updatedRecords []*apigen.DeploymentRecord
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	var updatedIDs []uint64
+	var written *apigen.WriteMetadata
+	if err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		updates, err := prepareDeploymentReferenceUpdates(ctx, q, referenceType, stableID, updateDeployments, expected)
 		if err != nil {
 			return err
 		}
-		now := time.Now().UnixMilli()
-		newVersion, ms, err := insert(q, u.Seq, now)
+		newVersion, ms, err := insert(q)
 		if err != nil {
 			return err
 		}
-		updatedRecords = make([]*apigen.DeploymentRecord, 0, len(updates))
+		inserted := len(ms)
+		updatedIDs = make([]uint64, 0, len(updates))
 		for _, update := range updates {
 			def := update.def
 			if !replaceDeploymentReferences(&def.Spec, referenceType, stableID, newVersion) {
 				continue
 			}
-			record, _ := pq.BuildDeploymentUpdateRecord(update.prev, def, author, time.UnixMilli(now))
-			record.Meta.UpdatedSeq = u.Seq
-			updatedRecords = append(updatedRecords, record)
-			ms = append(ms, pq.DeploymentMutation(record))
+			next, _ := pq.BuildDeploymentUpdate(update.prev, def)
+			updatedIDs = append(updatedIDs, next.ID)
+			ms = append(ms, pq.DeploymentMutation(pq.Update, next))
 		}
-		return q.Apply(ctx, u, ms...)
+		applied := b.Apply(ctx, ms...)
+		if inserted > 0 {
+			written = &applied[0].Metadata
+		}
+		return nil
 	}); err != nil {
-		return nil, err
-	}
-	updatedIDs := make([]uint64, 0, len(updatedRecords))
-	for _, record := range updatedRecords {
-		updatedIDs = append(updatedIDs, record.Deployment.ID)
+		return nil, nil, err
 	}
 	if afterCommit != nil {
 		afterCommit(updatedIDs)
 	}
-	return updatedIDs, nil
+	return updatedIDs, written, nil
 }
 
-func prepareDeploymentReferenceUpdates(ctx context.Context, q *pq.Queries, referenceType ReferenceType, stableID uint64, updateDeployments bool, expected []apigen.DeploymentExpectedSeq) ([]deploymentReferenceUpdate, error) {
+func prepareDeploymentReferenceUpdates(ctx context.Context, q *pq.Queries, referenceType ReferenceType, stableID uint64, updateDeployments bool, expected []apigen.DeploymentExpectedBlockSeq) ([]deploymentReferenceUpdate, error) {
 	if !updateDeployments {
 		if len(expected) != 0 {
 			return nil, fmt.Errorf("%w: deployment list requires update flag", ErrInvalidReferencingDeployments)
@@ -238,15 +238,15 @@ func prepareDeploymentReferenceUpdates(ctx context.Context, q *pq.Queries, refer
 	}
 	seen := make(map[uint64]struct{}, len(expected))
 	for _, item := range expected {
-		if item.DeploymentID == 0 || item.ExpectedSeq < 0 {
-			return nil, fmt.Errorf("%w: deployment id must be positive and expected seq non-negative", ErrInvalidReferencingDeployments)
+		if item.DeploymentID == 0 || item.ExpectedBlockSeq < 0 {
+			return nil, fmt.Errorf("%w: deployment id must be positive and expected block non-negative", ErrInvalidReferencingDeployments)
 		}
 		if _, duplicate := seen[item.DeploymentID]; duplicate {
 			return nil, fmt.Errorf("%w: duplicate deployment id %d", ErrInvalidReferencingDeployments, item.DeploymentID)
 		}
 		seen[item.DeploymentID] = struct{}{}
 		current, ok := actual[item.DeploymentID]
-		if !ok || (item.ExpectedSeq != 0 && current.prev.Meta.UpdatedSeq > item.ExpectedSeq) {
+		if !ok || (item.ExpectedBlockSeq != 0 && current.prev.BlockSeq() > item.ExpectedBlockSeq) {
 			return nil, fmt.Errorf("%w: deployment %d changed or no longer references value %d", ErrReferencingDeploymentsChanged, item.DeploymentID, stableID)
 		}
 	}

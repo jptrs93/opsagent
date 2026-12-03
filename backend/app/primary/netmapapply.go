@@ -10,6 +10,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/nodepublisher"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 type netApplier struct {
@@ -22,11 +23,11 @@ type netApplier struct {
 	retryDelay           time.Duration
 }
 
-func newNetApplier(nodeID uint64, publisher *nodepublisher.Publisher) *netApplier {
+func newNetApplier(nodeID uint64, publisher *nodepublisher.Publisher, store *state.Engine) *netApplier {
 	return &netApplier{
 		nodeID:               nodeID,
 		snapshotAndSubscribe: publisher.SnapshotAndSubscribeNet,
-		recordApplied:        publisher.RecordApplied,
+		recordApplied:        store.RecordApplied,
 		reconcile:            network.Default.ReconcileTopology,
 		setPolicyRules:       network.Default.SetPolicyRules,
 		setNetproxyPublish:   network.Default.SetNetproxyPublish,
@@ -42,11 +43,11 @@ func (a *netApplier) run(ctx context.Context) {
 	for {
 		if pending != nil {
 			if err := a.apply(pending); err != nil {
-				slog.ErrorContext(ctx, fmt.Sprintf("applying the network of the projection on primary node failed seq=%d", pending.Seq), "err", err)
+				slog.ErrorContext(ctx, fmt.Sprintf("applying the network of the projection on primary node failed blockSeq=%d", pending.BlockSeq), "err", err)
 				retry = time.After(a.retryDelay)
 			} else {
-				slog.InfoContext(ctx, fmt.Sprintf("applied the network of the projection on primary node seq=%d", pending.Seq))
-				a.recordApplied(a.nodeID, pending.Seq)
+				slog.InfoContext(ctx, fmt.Sprintf("applied the network of the projection on primary node blockSeq=%d", pending.BlockSeq))
+				a.recordApplied(a.nodeID, pending.BlockSeq)
 				pending = nil
 				retry = nil
 			}

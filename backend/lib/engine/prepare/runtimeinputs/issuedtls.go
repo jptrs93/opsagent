@@ -56,7 +56,7 @@ func (r *RuntimeInputs) EnsureIssuedTLSReady(ctx context.Context, cfg *apigen.De
 	held := r.issuedTLSValues[cfg.Deployment.ID]
 	r.mu.RUnlock()
 	valid := held != nil && time.Now().Before(held.NotAfter)
-	if valid && held.Version == cfg.Meta.Version {
+	if valid && held.Version == cfg.Version() {
 		return nil
 	}
 	if r.issuedTLS == nil {
@@ -78,7 +78,7 @@ func (r *RuntimeInputs) EnsureIssuedTLSReady(ctx context.Context, cfg *apigen.De
 	if !mount.CaOnly && (len(value.CertPEM) == 0 || len(value.KeyPEM) == 0) {
 		return fmt.Errorf("issued TLS provider returned empty material")
 	}
-	value.Version = cfg.Meta.Version
+	value.Version = cfg.Version()
 	r.mu.Lock()
 	r.issuedTLSValues[cfg.Deployment.ID] = value
 	r.mu.Unlock()

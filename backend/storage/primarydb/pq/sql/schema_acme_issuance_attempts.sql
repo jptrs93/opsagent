@@ -8,10 +8,7 @@ CREATE TABLE IF NOT EXISTS acme_issuance_attempts (
     hostname     TEXT    NOT NULL,
     open         INTEGER NOT NULL,
     data_blob    BLOB    NOT NULL,
-    created_time INTEGER NOT NULL,  -- epoch ms
-    seq          INTEGER NOT NULL,
-    event_time   INTEGER NOT NULL,  -- epoch ms
-    author       INTEGER NOT NULL
+    metadata     BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS acme_issuance_attempts_one_open ON acme_issuance_attempts (hostname) WHERE open = 1;

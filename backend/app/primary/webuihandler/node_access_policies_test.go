@@ -1,7 +1,6 @@
 package webuihandler
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -40,12 +39,12 @@ func nodeAccessRule(deny bool, spaces apigen.AuthzSpaceSelector) apigen.NodeAcce
 	}}
 }
 
-func nodeAccessPolicyOf(u *apigen.CoreWriteUpdate) *apigen.NodeAccessPolicy {
-	m := writtenMutation(u, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY)
+func nodeAccessPolicyOf(u *apigen.StateFrame) *apigen.NodeAccessPolicy {
+	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY)
 	if m == nil {
 		return nil
 	}
-	return m.Entity().Value.NodeAccessPolicy
+	return m.entity.Value.NodeAccessPolicy
 }
 
 func createNodeAccessPolicy(t *testing.T, h *Handler, name string, nodes apigen.NodeSelector, rule apigen.NodeAccessRule) *apigen.NodeAccessPolicy {
@@ -94,15 +93,15 @@ func TestAFreshClusterHoldsTheBuiltinNodeAccessPolicies(t *testing.T) {
 	if system.Name != nodeaccess.SystemName || system.Disabled || everything.Name != nodeaccess.DefaultName || everything.Disabled {
 		t.Fatalf("builtins = %+v and %+v, want both enabled under their names", system, everything)
 	}
-	seq, err := h.Queries.GetGlobalSeq(t.Context())
+	seq, err := h.Queries.LastBlockSeq(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := nodeaccesspolicies.EnsureBuiltins(h.Store); err != nil {
 		t.Fatal(err)
 	}
-	if after, _ := h.Queries.GetGlobalSeq(t.Context()); after != seq {
-		t.Fatalf("ensuring builtins that are in place wrote seq %d after %d", after, seq)
+	if after, _ := h.Queries.LastBlockSeq(t.Context()); after != seq {
+		t.Fatalf("ensuring builtins that are in place wrote block %d after %d", after, seq)
 	}
 }
 
@@ -113,12 +112,13 @@ func TestEnsureBuiltinsCreatesAndRestoresThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	if err := state.Write(h.Store, h.Store.Self(), func(q *pq.Queries, b *state.Block) error {
 		var deletes []pq.Mutation
 		for _, row := range rows {
-			deletes = append(deletes, pq.DeleteMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: 1}, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, row.NodeAccessPolicyID))
+			deletes = append(deletes, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, row.NodeAccessPolicyID))
 		}
-		return q.Apply(ctx, u, deletes...)
+		b.Apply(ctx, deletes...)
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -132,10 +132,11 @@ func TestEnsureBuiltinsCreatesAndRestoresThem(t *testing.T) {
 	everything := builtinNodeAccessPolicy(t, h, apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_DEFAULT)
 	builtinNodeAccessPolicy(t, h, apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_SYSTEM)
 
-	if err := h.Store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	if err := state.Write(h.Store, h.Store.Self(), func(q *pq.Queries, b *state.Block) error {
 		drifted := *everything
 		drifted.Name, drifted.Disabled = "renamed", true
-		return q.Apply(ctx, u, pq.NodeAccessPolicyMutation(pq.EventMeta{GlobalSeq: u.Seq, EventTime: 2, EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}, drifted.ID, drifted))
+		b.Apply(ctx, pq.NodeAccessPolicyMutation(pq.Update, drifted.ID, drifted))
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +191,7 @@ func TestDeploymentCannotBePlacedOnANodeDeniedItsSpace(t *testing.T) {
 	}
 	createNodeAccessPolicy(t, h, "global only", exactNodes(node.ID), nodeAccessRule(true, allSpacesBut(nodes.DefaultSpaceID, staging.ID)))
 
-	later, err := nodes.CreateSpace(h.Store, "later", 0)
+	later, err := nodes.CreateSpace(h.Store, "later", h.Store.Self())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,8 +300,8 @@ func TestNodeAccessPolicyWriteValidation(t *testing.T) {
 	if created.Builtin != apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_NONE || !slices.Equal(created.Nodes.ExactNodes.Value.Values, []uint64{node.ID}) {
 		t.Fatalf("created = %+v, want a plain policy with its node listed once", created)
 	}
-	if _, err := h.PostV1NodeAccessPoliciesUpdate(admin, &apigen.NodeAccessPolicyUpdateRequest{ID: created.ID, ExpectedSeq: 1, Name: "p", Nodes: created.Nodes, Rule: created.Rule}); !errors.Is(err, nodeaccesspolicies.VersionConflictErr) {
-		t.Fatalf("stale expected seq: %v, want VersionConflictErr", err)
+	if _, err := h.PostV1NodeAccessPoliciesUpdate(admin, &apigen.NodeAccessPolicyUpdateRequest{ID: created.ID, ExpectedBlockSeq: 1, Name: "p", Nodes: created.Nodes, Rule: created.Rule}); !errors.Is(err, nodeaccesspolicies.VersionConflictErr) {
+		t.Fatalf("stale expected block: %v, want VersionConflictErr", err)
 	}
 	if err := h.PostV1NodeAccessPoliciesDelete(admin, &apigen.NodeAccessPolicyDeleteRequest{ID: created.ID}); err != nil {
 		t.Fatalf("delete: %v", err)
@@ -335,7 +336,7 @@ func TestNodeAccessPoliciesNeedTheAccessPermission(t *testing.T) {
 func TestSpaceDeleteRefusedWhileANodeAccessPolicyNamesIt(t *testing.T) {
 	h, staging, _ := newNodeAccessHandler(t)
 	policy := createNodeAccessPolicy(t, h, "no staging", allNodes(), nodeAccessRule(true, exactSpaces(staging.ID)))
-	err := nodes.DeleteSpace(h.Store, staging.ID, 0)
+	err := nodes.DeleteSpace(h.Store, staging.ID, h.Store.Self())
 	var inUse *nodes.SpaceInUseError
 	if !errors.As(err, &inUse) || !strings.Contains(err.Error(), "1 node access policy") {
 		t.Fatalf("err = %v, want the space in use by 1 node access policy", err)
@@ -343,7 +344,7 @@ func TestSpaceDeleteRefusedWhileANodeAccessPolicyNamesIt(t *testing.T) {
 	if err := h.PostV1NodeAccessPoliciesDelete(enforceCtx(1, false), &apigen.NodeAccessPolicyDeleteRequest{ID: policy.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := nodes.DeleteSpace(h.Store, staging.ID, 0); err != nil {
+	if err := nodes.DeleteSpace(h.Store, staging.ID, h.Store.Self()); err != nil {
 		t.Fatalf("deleting the space once no policy names it: %v", err)
 	}
 }
@@ -379,43 +380,53 @@ func TestNodeAccessSidecarListsTheSpacesEachVisibleNodeMayRun(t *testing.T) {
 	if _, listed := got[other.ID]; listed || len(got) != 1 {
 		t.Fatalf("after the deny the space operator sees %v, want the other node gone", got)
 	}
-	if got := h.nodeAccessList(apigen.Context{Ctx: context.Background(), SessionKind: apigen.UserSessionKind_USER_SESSION_KIND_ROOT}); len(got.Items) != 0 {
-		t.Fatalf("a root session sees %v, want nothing", got.Items)
-	}
 }
 
 func TestStreamResendsNodeAccessWhenAPolicyChangesIt(t *testing.T) {
 	h, staging, node := newNodeAccessHandler(t)
-	msgs := startTestEventStream(t, h, 1)
+	f := followUser(t, h, 1)
+	if !f.nodeAccess.Present || !slices.Contains(runSpacesByNode(f.nodeAccess.Value)[node.ID], staging.ID) {
+		t.Fatalf("the list a stream opens with = %+v, want staging open on the node", f.nodeAccess)
+	}
+	one := func(step string) *apigen.EventStreamMsg {
+		t.Helper()
+		msgs := f.drain()
+		if len(msgs) != 1 || frameOf(msgs[0]).Snapshot {
+			t.Fatalf("%s: %d messages or a snapshot: %+v", step, len(msgs), msgs)
+		}
+		f.assertCurrent(step)
+		return msgs[0]
+	}
 
-	createNodeAccessPolicy(t, h, "no staging", allNodes(), nodeAccessRule(true, exactSpaces(staging.ID)))
-	next := recvMsg(t, msgs)
-	if !next.Snapshot.Present || len(foldOpening(next)[apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY]) != 3 {
-		t.Fatalf("after the deny = %+v, want a fresh snapshot with the new policy", next)
+	created := createNodeAccessPolicy(t, h, "no staging", allNodes(), nodeAccessRule(true, exactSpaces(staging.ID)))
+	next := one("after the deny")
+	if foldMsg(next, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY)[created.ID] == nil || len(f.fold()[apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY]) != 3 {
+		t.Fatalf("after the deny = %+v, want the new policy", next)
 	}
 	if !next.NodeAccess.Present || !slices.Equal(runSpacesByNode(next.NodeAccess.Value)[node.ID], []uint64{nodes.DefaultSpaceID}) {
-		t.Fatalf("the snapshot's sidecar = %+v, want staging gone from the node", next.NodeAccess)
+		t.Fatalf("the list beside the policy = %+v, want staging gone from the node", next.NodeAccess)
 	}
 
 	added := ensureTestNode(h.Store, "secondary", "secondary-id")
-	next = recvMsg(t, msgs)
-	if len(mutationsOf(next, apigen.CoreEntityType_CORE_ENTITY_NODE)) != 1 {
-		t.Fatalf("after a node joined = %+v, want its create", next)
+	next = one("after a node joined")
+	if len(foldMsg(next, apigen.CoreEntityType_CORE_ENTITY_NODE)) != 1 {
+		t.Fatalf("after a node joined = %+v, want its leaf", next)
 	}
 	if !next.NodeAccess.Present || !slices.Equal(runSpacesByNode(next.NodeAccess.Value)[added.ID], []uint64{nodes.DefaultSpaceID}) {
-		t.Fatalf("the create's sidecar = %+v, want the new node listed", next.NodeAccess)
+		t.Fatalf("the list beside the node = %+v, want the new node listed", next.NodeAccess)
 	}
 
-	if _, err := nodes.CreateSpace(h.Store, "scratch", 0); err != nil {
+	scratch, err := nodes.CreateSpace(h.Store, "scratch", h.Store.Self())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if next = recvMsg(t, msgs); !next.Snapshot.Present || !next.NodeAccess.Present {
-		t.Fatalf("after a space was created = %+v, want a snapshot with the sidecar listing it", next)
+	if next = one("after a space was created"); !next.NodeAccess.Present || !slices.Contains(runSpacesByNode(next.NodeAccess.Value)[node.ID], scratch.ID) {
+		t.Fatalf("after a space was created = %+v, want the list with the space", next)
 	}
 	if _, err := h.nodesRename(enforceCtx(1, false), &apigen.NodeRenameRequest{Identifier: "secondary-id", Name: "renamed"}); err != nil {
 		t.Fatal(err)
 	}
-	if next = recvMsg(t, msgs); len(next.Events) != 1 || next.NodeAccess.Present {
-		t.Fatalf("after a rename = %+v, want the event without a sidecar", next)
+	if next = one("after a rename"); len(foldMsg(next, apigen.CoreEntityType_CORE_ENTITY_NODE)) != 1 || next.NodeAccess.Present {
+		t.Fatalf("after a rename = %+v, want the node without the list", next)
 	}
 }

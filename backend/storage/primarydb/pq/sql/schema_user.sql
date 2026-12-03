@@ -3,15 +3,28 @@
 
 CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY,
-    name          TEXT    NOT NULL,   -- '' while an invitee has not picked one
+    name          TEXT    NOT NULL,   -- '' on a user of an earlier release that never chose one
     email         TEXT    NOT NULL DEFAULT '',
     password_hash TEXT    NOT NULL DEFAULT '',  -- Argon2id; '' while no password is set
-    activated_at  INTEGER NOT NULL DEFAULT 0,   -- epoch ms; 0 while pending
+    status        INTEGER NOT NULL,   -- UserStatus
+    invite        INTEGER NOT NULL DEFAULT 0,   -- the invite the user followed; 0 when none
     data_blob     BLOB    NOT NULL,   -- UserAuthentication: WebAuthn id and credentials
-    created_time INTEGER NOT NULL,   -- epoch ms; 0 predates the fact
-    seq          INTEGER NOT NULL,
-    event_time   INTEGER NOT NULL,   -- epoch ms
-    author       INTEGER NOT NULL
+    metadata      BLOB    NOT NULL  -- WriteMetadata of the last write
+);
+
+-- An invite and a recovery are materialised views of the write log, one row
+-- for each, with the entity as data_blob.
+CREATE TABLE IF NOT EXISTS user_invites (
+    id        INTEGER PRIMARY KEY,
+    data_blob BLOB    NOT NULL,   -- UserInvite
+    metadata  BLOB    NOT NULL  -- WriteMetadata of the last write
+);
+
+CREATE TABLE IF NOT EXISTS user_recoveries (
+    id        INTEGER PRIMARY KEY,
+    user_id   INTEGER NOT NULL,
+    data_blob BLOB    NOT NULL,   -- UserRecovery
+    metadata  BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
 -- Agent and user sessions are materialised views of the write log too, one
@@ -29,9 +42,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     requesting_address TEXT    NOT NULL,
     approval_code      TEXT    NOT NULL,
     approved_at        INTEGER NOT NULL,   -- epoch s
-    seq                INTEGER NOT NULL,
-    event_time         INTEGER NOT NULL,   -- epoch ms
-    author             INTEGER NOT NULL
+    metadata           BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
 CREATE INDEX IF NOT EXISTS idx_agent_sessions_user ON agent_sessions (user_id, created_at);
@@ -39,20 +50,14 @@ CREATE INDEX IF NOT EXISTS idx_agent_sessions_user ON agent_sessions (user_id, c
 CREATE TABLE IF NOT EXISTS user_sessions (
     id                 INTEGER PRIMARY KEY,
     session_id         TEXT    NOT NULL UNIQUE,  -- the id inside the u_ token
-    user_id            INTEGER NOT NULL,   -- 0 on a ROOT session
+    user_id            INTEGER NOT NULL,
     created_at         INTEGER NOT NULL,   -- epoch s
     expires_at         INTEGER NOT NULL,   -- epoch s
     token_hash         BLOB    NOT NULL,   -- SHA-256; the plaintext is never stored
     revoked_at         INTEGER NOT NULL,   -- epoch s; 0 while live
-    kind               INTEGER NOT NULL,   -- UserSessionKind
     requesting_address TEXT    NOT NULL,
     user_agent         TEXT    NOT NULL,
-    redeemed_at        INTEGER NOT NULL DEFAULT 0,  -- epoch s; LINK only, 0 while unredeemed
-    opened_by          INTEGER NOT NULL DEFAULT 0,  -- the LINK session id a FULL session was redeemed from
-    issued_by          INTEGER NOT NULL DEFAULT 0,  -- LINK only: the issuing user, 0 when root issued it
-    seq                INTEGER NOT NULL,
-    event_time         INTEGER NOT NULL,   -- epoch ms
-    author             INTEGER NOT NULL
+    metadata           BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
 CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions (user_id, created_at);

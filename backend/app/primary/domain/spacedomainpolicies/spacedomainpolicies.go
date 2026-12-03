@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/domainpolicy"
@@ -69,15 +68,15 @@ func Values(ctx context.Context, q *pq.Queries) ([]apigen.SpaceDomainPolicy, err
 	return out, nil
 }
 
-func view(seq, now, createdTime, author int64, id uint64, policy apigen.SpaceDomainPolicy) *pq.SpaceDomainPolicyEvent {
+func view(id uint64, policy apigen.SpaceDomainPolicy) *pq.SpaceDomainPolicyEvent {
 	policy.ID = id
-	return &pq.SpaceDomainPolicyEvent{SpaceDomainPolicyID: id, Seq: seq, Author: author, CreatedTime: createdTime, EventTime: now, Value: policy}
+	return &pq.SpaceDomainPolicyEvent{SpaceDomainPolicyID: id, Value: policy}
 }
 
-func Create(store *state.Service, author int64, policy *apigen.SpaceDomainPolicy) (*pq.SpaceDomainPolicyEvent, error) {
+func Create(store *state.Engine, author apigen.Author, policy *apigen.SpaceDomainPolicy) (*pq.SpaceDomainPolicyEvent, error) {
 	ctx := context.Background()
 	var created *pq.SpaceDomainPolicyEvent
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		current, err := Values(ctx, q)
 		if err != nil {
 			return err
@@ -89,9 +88,9 @@ func Create(store *state.Service, author int64, policy *apigen.SpaceDomainPolicy
 		if err != nil {
 			return err
 		}
-		now := time.Now().UnixMilli()
-		created = view(u.Seq, now, now, author, id, *policy)
-		return q.Apply(ctx, u, created.Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
+		created = view(id, *policy)
+		created.Meta = b.Apply(ctx, created.Mutation(pq.Create))[0].Metadata
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -100,16 +99,16 @@ func Create(store *state.Service, author int64, policy *apigen.SpaceDomainPolicy
 }
 
 // Update replaces the policy as long as it has no write newer than
-// expectedSeq; zero skips the check.
-func Update(store *state.Service, id uint64, expectedSeq int64, author int64, policy *apigen.SpaceDomainPolicy) (*pq.SpaceDomainPolicyEvent, error) {
+// expectedBlockSeq; zero skips the check.
+func Update(store *state.Engine, id uint64, expectedBlockSeq int64, author apigen.Author, policy *apigen.SpaceDomainPolicy) (*pq.SpaceDomainPolicyEvent, error) {
 	ctx := context.Background()
 	var updated *pq.SpaceDomainPolicyEvent
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		prev, err := livePrevious(ctx, q, id)
 		if err != nil {
 			return err
 		}
-		if expectedSeq != 0 && prev.Seq > expectedSeq {
+		if expectedBlockSeq != 0 && prev.Meta.BlockSeq() > expectedBlockSeq {
 			return VersionConflictErr
 		}
 		current, err := Values(ctx, q)
@@ -119,8 +118,9 @@ func Update(store *state.Service, id uint64, expectedSeq int64, author int64, po
 		if err := validateWrite(ctx, q, current, id, policy); err != nil {
 			return err
 		}
-		updated = view(u.Seq, time.Now().UnixMilli(), prev.CreatedTime, author, id, *policy)
-		return q.Apply(ctx, u, updated.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE))
+		updated = view(id, *policy)
+		updated.Meta = b.Apply(ctx, updated.Mutation(pq.Update))[0].Metadata
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -128,9 +128,9 @@ func Update(store *state.Service, id uint64, expectedSeq int64, author int64, po
 	return updated, nil
 }
 
-func Delete(store *state.Service, id uint64, author int64) error {
+func Delete(store *state.Engine, id uint64, author apigen.Author) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		if _, err := livePrevious(ctx, q, id); err != nil {
 			return err
 		}
@@ -141,16 +141,16 @@ func Delete(store *state.Service, id uint64, author int64) error {
 		if err := requireRoutesAllowed(ctx, q, without(current, id)); err != nil {
 			return err
 		}
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), Author: author}
-		return q.Apply(ctx, u, pq.DeleteMutation(meta, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, id))
+		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, id))
+		return nil
 	})
 }
 
 // SeedDefault creates the allow-everything policy unless the write log has
 // ever carried one by that name, so an operator's deletion sticks.
-func SeedDefault(store *state.Service) error {
+func SeedDefault(store *state.Engine) error {
 	ctx := context.Background()
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
 		seen, err := q.SpaceDomainPolicyNameEverLogged(ctx, domainpolicy.DefaultName)
 		if err != nil || seen {
 			return err
@@ -159,8 +159,8 @@ func SeedDefault(store *state.Service) error {
 		if err != nil {
 			return err
 		}
-		now := time.Now().UnixMilli()
-		return q.Apply(ctx, u, view(u.Seq, now, now, 0, id, domainpolicy.Default()).Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
+		b.Apply(ctx, view(id, domainpolicy.Default()).Mutation(pq.Create))
+		return nil
 	})
 }
 
@@ -220,7 +220,7 @@ func requireRoutesAllowed(ctx context.Context, q *pq.Queries, policies []apigen.
 	}
 	seen := make(map[versionKey]struct{}, len(deployments))
 	for _, record := range deployments {
-		seen[versionKey{record.Deployment.ID, record.Meta.Version}] = struct{}{}
+		seen[versionKey{record.Deployment.ID, record.Version()}] = struct{}{}
 	}
 	pinned := map[versionKey]struct{}{}
 	instances, err := q.ListNonFinalInstances(ctx)
@@ -262,8 +262,8 @@ func requireRoutesAllowed(ctx context.Context, q *pq.Queries, policies []apigen.
 				spaceNames[dep.SpaceID] = name
 			}
 			held := fmt.Sprintf("%s of deployment %q in space %q", hostname, dep.Name, name)
-			if _, ok := pinned[versionKey{dep.ID, record.Meta.Version}]; ok {
-				held += fmt.Sprintf(" (version %d, which an instance still runs)", record.Meta.Version)
+			if _, ok := pinned[versionKey{dep.ID, record.Version()}]; ok {
+				held += fmt.Sprintf(" (version %d, which an instance still runs)", record.Version())
 			}
 			stranded = append(stranded, held)
 		}

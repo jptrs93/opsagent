@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -23,7 +24,7 @@ var testTime = time.UnixMilli(1_800_000_000_000)
 
 type fixture struct {
 	t     *testing.T
-	store *state.Service
+	store *state.Engine
 	nodes map[string]uint64
 }
 
@@ -31,7 +32,6 @@ func newFixture(t *testing.T, names ...string) *fixture {
 	t.Helper()
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
-	store.RegisterUpdateTrigger(DisconnectTrigger)
 	f := &fixture{t: t, store: store, nodes: map[string]uint64{}}
 	for _, name := range names {
 		f.addNode(name)
@@ -43,15 +43,16 @@ func newFixture(t *testing.T, names ...string) *fixture {
 func (f *fixture) addNode(name string) {
 	f.t.Helper()
 	ctx := context.Background()
-	err := f.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		row, err := q.NewNode(ctx, u.Seq, 0, apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
+	err := state.Write(f.store, f.store.Self(), func(q *pq.Queries, b *state.Block) error {
+		row, err := q.NewNode(ctx, apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
 			Operator: apigen.NodeOperator{Name: name, Roles: []apigen.NodeRole{nodes.NodeRoleSecondary}},
 			Reported: apigen.NodeReported{Identifier: name, UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("192.0.2.1"))}})
 		if err != nil {
 			return err
 		}
 		f.nodes[name] = row.Event.NodeID
-		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event))
+		b.Apply(ctx, pq.NodeMutation(pq.Create, &row.Event.Value))
+		return nil
 	})
 	if err != nil {
 		f.t.Fatalf("adding node %s: %v", name, err)
@@ -68,7 +69,7 @@ func (f *fixture) create(hostname string, attempt uint32, initiator string, answ
 	for _, name := range answering {
 		ids = append(ids, f.nodes[name])
 	}
-	id, err := Create(context.Background(), f.store, testTime, NewAttempt{Hostname: hostname, Attempt: attempt, Method: http01, Initiator: f.nodes[initiator], AnsweringNodes: ids})
+	id, err := Create(context.Background(), f.store, NewAttempt{Hostname: hostname, Attempt: attempt, Method: http01, Initiator: f.nodes[initiator], AnsweringNodes: ids})
 	if err != nil {
 		f.t.Fatalf("creating attempt for %s: %v", hostname, err)
 	}
@@ -98,7 +99,7 @@ func (f *fixture) ids(hostname string) []uint64 {
 }
 
 func (f *fixture) post(id uint64, node string) error {
-	return PostChallenge(context.Background(), f.store, testTime, f.nodes[node], id, apigen.AcmeChallengeAnswer{Token: "tok", KeyAuthorization: "tok.thumb"})
+	return PostChallenge(context.Background(), f.store, f.nodes[node], id, apigen.AcmeChallengeAnswer{Token: "tok", KeyAuthorization: "tok.thumb"})
 }
 
 func (f *fixture) ready(id uint64, node string) error {
@@ -107,12 +108,13 @@ func (f *fixture) ready(id uint64, node string) error {
 
 func (f *fixture) issue(id uint64, node string) error {
 	ctx := context.Background()
-	return f.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	return state.Write(f.store, f.store.Self(), func(q *pq.Queries, b *state.Block) error {
 		reg, err := CheckRegistration(ctx, q, f.nodes[node], id)
 		if err != nil {
 			return err
 		}
-		return reg.Apply(ctx, q, u, testTime, apigen.AcmeIssuedCertificate{Secret: apigen.SecretRef{SecretID: 9, Version: 1}, NotBefore: testTime, NotAfter: testTime.Add(90 * 24 * time.Hour)})
+		reg.Apply(ctx, b, apigen.AcmeIssuedCertificate{Secret: apigen.SecretRef{SecretID: 9, Version: 1}, NotBefore: testTime, NotAfter: testTime.Add(90 * 24 * time.Hour)})
+		return nil
 	})
 }
 
@@ -152,7 +154,7 @@ func TestAttemptTakesEachStateInTurn(t *testing.T) {
 	if err := f.post(id, "a"); err != nil {
 		t.Fatalf("a repeated challenge report: %v", err)
 	}
-	wantErr(t, PostChallenge(context.Background(), f.store, testTime, f.nodes["a"], id, apigen.AcmeChallengeAnswer{Token: "other", KeyAuthorization: "other.thumb"}), ErrWrongState)
+	wantErr(t, PostChallenge(context.Background(), f.store, f.nodes["a"], id, apigen.AcmeChallengeAnswer{Token: "other", KeyAuthorization: "other.thumb"}), ErrWrongState)
 	wantErr(t, f.issue(id, "a"), ErrWrongState)
 
 	if err := f.ready(id, "a"); err != nil {
@@ -207,17 +209,17 @@ func TestRequestedAttemptIsIssuedWhenTheCASetsNoChallenge(t *testing.T) {
 func TestCreateRefusals(t *testing.T) {
 	f := newFixture(t, "a", "b")
 	ctx := context.Background()
-	_, err := Create(ctx, f.store, testTime, NewAttempt{Hostname: "example.test", Attempt: 1, Method: http01, Initiator: f.nodes["a"], AnsweringNodes: []uint64{f.nodes["b"]}})
+	_, err := Create(ctx, f.store, NewAttempt{Hostname: "example.test", Attempt: 1, Method: http01, Initiator: f.nodes["a"], AnsweringNodes: []uint64{f.nodes["b"]}})
 	wantErr(t, err, ErrInvalidAttempt)
-	_, err = Create(ctx, f.store, testTime, NewAttempt{Hostname: "example.test", Attempt: 1, Method: http01, Initiator: f.nodes["a"]})
+	_, err = Create(ctx, f.store, NewAttempt{Hostname: "example.test", Attempt: 1, Method: http01, Initiator: f.nodes["a"]})
 	wantErr(t, err, ErrInvalidAttempt)
-	_, err = Create(ctx, f.store, testTime, NewAttempt{Hostname: "example.test", Attempt: 0, Method: http01, Initiator: f.nodes["a"], AnsweringNodes: []uint64{f.nodes["a"]}})
+	_, err = Create(ctx, f.store, NewAttempt{Hostname: "example.test", Attempt: 0, Method: http01, Initiator: f.nodes["a"], AnsweringNodes: []uint64{f.nodes["a"]}})
 	wantErr(t, err, ErrInvalidAttempt)
-	_, err = Create(ctx, f.store, testTime, NewAttempt{Hostname: "example.test", Attempt: 1, Initiator: f.nodes["a"], AnsweringNodes: []uint64{f.nodes["a"]}})
+	_, err = Create(ctx, f.store, NewAttempt{Hostname: "example.test", Attempt: 1, Initiator: f.nodes["a"], AnsweringNodes: []uint64{f.nodes["a"]}})
 	wantErr(t, err, ErrInvalidAttempt)
 
 	f.create("example.test", 1, "a", "a")
-	_, err = Create(ctx, f.store, testTime, NewAttempt{Hostname: "example.test", Attempt: 2, Method: tlsAlpn01, Initiator: f.nodes["b"], AnsweringNodes: []uint64{f.nodes["b"]}})
+	_, err = Create(ctx, f.store, NewAttempt{Hostname: "example.test", Attempt: 2, Method: tlsAlpn01, Initiator: f.nodes["b"], AnsweringNodes: []uint64{f.nodes["b"]}})
 	wantErr(t, err, ErrOpenAttempt)
 	f.create("other.test", 1, "b", "b")
 
@@ -300,10 +302,24 @@ func TestInitiatorDisconnectFailsItsOpenAttempts(t *testing.T) {
 			t.Fatalf("failure = %+v", got.Failure)
 		}
 	}
-	if got := f.get(posted).Failure.Value.RetryAfter.Sub(f.get(requested).Failure.Value.RetryAfter); got != RetryDelay(3)-RetryDelay(1) {
+	if got := f.get(posted).Failure.Value.RetryAfter.Sub(f.get(requested).Failure.Value.RetryAfter); got != acmeattempts.RetryDelay(3)-acmeattempts.RetryDelay(1) {
 		t.Fatalf("retry delays differ by %v", got)
 	}
 	f.wantState(other, stateRequested)
+}
+
+func TestEvictionOfTheInitiatorFailsItsOpenAttempts(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	mine := f.create("one.test", 1, "a", "a", "b")
+	other := f.create("two.test", 1, "b", "a", "b")
+	if _, err := nodes.EvictNode(apigen.Context{Ctx: context.Background()}, f.store, "a", 0, true); err != nil {
+		t.Fatal(err)
+	}
+	f.wantState(mine, stateFailed)
+	f.wantState(other, stateRequested)
+	if err := f.store.CheckProjection(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestFailureReports(t *testing.T) {
@@ -323,13 +339,13 @@ func TestFailureReports(t *testing.T) {
 	}
 
 	next := f.create("example.test", 3, "b", "a", "b")
-	if err := Fail(ctx, f.store, testTime, next, "the routes state another method", testTime); err != nil {
+	if err := Fail(ctx, f.store, next, "the routes state another method", testTime); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.wantState(next, stateFailed); !got.Failure.Value.RetryAfter.Equal(testTime) {
 		t.Fatalf("retry after = %v", got.Failure.Value.RetryAfter)
 	}
-	if err := Fail(ctx, f.store, testTime, next, "again", testTime.Add(time.Hour)); err != nil {
+	if err := Fail(ctx, f.store, next, "again", testTime.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.get(next); got.Failure.Value.Reason != "the routes state another method" {
@@ -360,8 +376,9 @@ func TestRetentionKeepsTheLastIssuedAndTheLastAttempt(t *testing.T) {
 	}
 
 	other := f.create("other.test", 1, "a", "a")
-	if err := f.store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		return DeleteHostname(ctx, q, u, testTime, "example.test")
+	if err := state.Write(f.store, f.store.Self(), func(q *pq.Queries, b *state.Block) error {
+		DeleteHostname(ctx, q, b, "example.test")
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -377,8 +394,8 @@ func TestRetentionKeepsTheLastIssuedAndTheLastAttempt(t *testing.T) {
 func TestRetryDelay(t *testing.T) {
 	want := []time.Duration{time.Minute, time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour, 24 * time.Hour, 24 * time.Hour}
 	for attempt, delay := range want {
-		if got := RetryDelay(uint32(attempt)); got != delay {
-			t.Fatalf("RetryDelay(%d) = %v, want %v", attempt, got, delay)
+		if got := acmeattempts.RetryDelay(uint32(attempt)); got != delay {
+			t.Fatalf("acmeattempts.RetryDelay(%d) = %v, want %v", attempt, got, delay)
 		}
 	}
 }

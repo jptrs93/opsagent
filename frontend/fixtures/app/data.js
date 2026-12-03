@@ -1,6 +1,6 @@
 import {DATASETS as ACCESS} from "/fixtures/users-redesign/mock.js";
 import {allDomainsExcluding, allowEffect, denyEffect, exactDomains} from "/src/lib/domainPolicies.js";
-import {allowEffect as allowRule, entityRef, exactSelector, exactUsersSelector, ruleGrantSource} from "/src/lib/authz.js";
+import {allowEffect as allowRule, entityRef, exactSelector, exactUsersSelector, ruleGrantSource, templateGrantSource} from "/src/lib/authz.js";
 import {exactNodes, runPermission} from "/src/lib/nodeAccessPolicies.js";
 import {builtinPolicies, runSpaces} from "/fixtures/nodeAccess.js";
 
@@ -8,7 +8,7 @@ export const T = {
     DEPLOYMENT: 1, INSTANCE: 2, NODE: 3, SECRET: 4, PLAIN_VALUE: 5, ASSET: 6, NETWORK_POLICY: 7, SPACE: 8, USER: 9,
     VAULT_DIRECTORY: 10, ASSET_DIRECTORY: 11, AUTHZ_GRANT_TEMPLATE: 12, AUTHZ_GRANT: 13, SYSTEM_CONFIG: 15,
     INSTANCE_STATUS: 16, NODE_STATUS: 17, AGENT_SESSION: 18, USER_SESSION: 19, SPACE_DOMAIN_POLICY: 22,
-    NODE_ACCESS_POLICY: 23,
+    NODE_ACCESS_POLICY: 23, USER_INVITE: 28, USER_RECOVERY: 29,
 };
 
 export const SIGNED_IN_USER = 1;
@@ -135,29 +135,37 @@ const FEATURE_FLAGS = (v) => JSON.stringify({
     max_cart_items: 50,
 }, null, 2);
 
-// Builds the cluster as rows of {type, id, entity, actor, at, meta} in
-// commit order. Versioned types (deployments, secrets, plain values, assets) list
-// one row per version.
+// Builds the cluster as rows of {type, id, entity, author, agent, at, meta} in
+// commit order: author is the id of a user, 0 for the primary, and agent says
+// the write came through an agent session of that user. Versioned types
+// (deployments, secrets, plain values, assets) list one row per version.
 export function buildDataset(now = Date.now()) {
     const rows = [];
     const ago = (ms) => now - ms;
-    const put = (type, id, entity, {actor = SIGNED_IN_USER, at = ago(30 * DAY), meta = {}} = {}) => {
-        rows.push({type, id, entity, actor, at, meta});
+    const put = (type, id, entity, {author = SIGNED_IN_USER, agent = false, at = ago(30 * DAY), meta = {}} = {}) => {
+        rows.push({type, id, entity, author, agent, at, meta});
     };
 
     // --- spaces ---------------------------------------------------------------
     const spaces = [[0, "_system"], [1, "global"], [2, "prod"], [3, "staging"], [4, "dev"]];
-    spaces.forEach(([id, name], i) => put(T.SPACE, id, {id, name}, {actor: 0, at: ago((120 - i * 10) * DAY)}));
+    spaces.forEach(([id, name], i) => put(T.SPACE, id, {id, name}, {author: 0, at: ago((120 - i * 10) * DAY)}));
 
     // --- users and access, reused from the users fixture ------------------------
     const access = ACCESS.typical();
     for (const u of access.users) {
-        const pending = u.name === "sam";
-        put(T.USER, u.id, {id: u.id, name: u.name, ...(pending ? {} : {activatedAt: new Date(u.activatedAt)})}, {actor: 1, at: u.createdAt});
+        put(T.USER, u.id, {id: u.id, name: u.name, status: u.name === "sam" ? 3 : 1}, {author: 1, at: u.createdAt});
     }
-    for (const t of access.templates) put(T.AUTHZ_GRANT_TEMPLATE, t.id, {id: t.id, name: t.name, builtin: t.builtin, spec: t.spec}, {actor: t.author, at: t.createdAt});
+    // sam followed a recovery link and nina an invite; both wait for approval.
+    put(T.USER, 7, {id: 7, name: "nina", status: 2, invite: 1}, {author: 0, at: ago(3 * HOUR)});
+    put(T.USER_INVITE, 1, {id: 1, label: "platform team", maxUses: 5, uses: 1, expiresAt: new Date(now + 5 * DAY),
+        grants: [templateGrantSource(4, [])]},
+    {author: SIGNED_IN_USER, at: ago(2 * DAY)});
+    put(T.USER_INVITE, 2, {id: 2, label: "contractors", uses: 3, expiresAt: new Date(ago(10 * DAY)), grants: []}, {author: SIGNED_IN_USER, at: ago(40 * DAY)});
+    put(T.USER_RECOVERY, 1, {id: 1, userId: 6, expiresAt: new Date(now + 6 * DAY), redeemedAt: new Date(ago(5 * HOUR))}, {author: SIGNED_IN_USER, at: ago(DAY)});
+    put(T.USER_RECOVERY, 2, {id: 2, userId: 3, expiresAt: new Date(now + 7 * DAY - HOUR)}, {author: SIGNED_IN_USER, at: ago(HOUR)});
+    for (const t of access.templates) put(T.AUTHZ_GRANT_TEMPLATE, t.id, {id: t.id, name: t.name, builtin: t.builtin, spec: t.spec}, {author: t.author.user, at: t.createdAt});
     for (const g of access.grants) {
-        put(T.AUTHZ_GRANT, g.id, {id: g.id, name: g.name, disabled: g.disabled, builtin: g.builtin, users: g.users, grant: g.grant}, {actor: g.author, at: g.createdAt});
+        put(T.AUTHZ_GRANT, g.id, {id: g.id, name: g.name, disabled: g.disabled, builtin: g.builtin, users: g.users, grant: g.grant}, {author: g.author.user, at: g.createdAt});
     }
     // A grant that names the stopped "reports" deployment by id, and two more
     // the signed-in user is not shown: the move dialog lists both kinds.
@@ -167,7 +175,7 @@ export function buildDataset(now = Date.now()) {
             permissions: exactSelector("permissions", [4, 5]), spaces: exactSelector("spaces", [SPACE.staging]),
             entityTypes: exactSelector("entityTypes", [2]), entityRefs: exactSelector("entityRefs", [entityRef("deployment", 17)]),
         }}),
-    }, {actor: 1, at: ago(12 * DAY)});
+    }, {author: 1, at: ago(12 * DAY)});
     const hiddenGrants = [{type: T.DEPLOYMENT, id: 17, count: 2}];
 
     // --- nodes ----------------------------------------------------------------
@@ -183,28 +191,28 @@ export function buildDataset(now = Date.now()) {
             id: n.id, status: n.status || 4,
             operator: {name: n.name, roles: n.roles, enrolledTime: new Date(ago(n.enrolled))},
             reported: {identifier: n.identifier, underlayAddress: v6(n.ula), wgPublicKey: WG_KEYS[i], hostAddresses: n.host},
-        }, {actor: 1, at: ago(n.enrolled)});
+        }, {author: 1, at: ago(n.enrolled)});
         const connected = n.connected !== false;
         put(T.NODE_STATUS, n.id, {
             nodeId: n.id, updatedAt: new Date(ago(connected ? 4e3 : n.connectedAgo - HOUR)), isConnected: connected,
             lastConnectedAt: new Date(ago(n.connectedAgo)), remoteAddress: `${n.remote}:${41000 + i * 17}`,
             opendeployVersion: n.version || AGENT_VERSION, runtimeVersions: n.runtime || RUNTIME_VERSIONS,
-        }, {actor: 0, at: ago(connected ? 4e3 : n.connectedAgo)});
+        }, {author: 0, at: ago(connected ? 4e3 : n.connectedAgo)});
     });
     put(T.NODE, NODE.evicted, {
         id: NODE.evicted, status: 8,
         operator: {name: "old-worker", roles: [1], enrolledTime: new Date(ago(200 * DAY))},
         reported: {identifier: "e2a6c4d8-0f3b-4e7a-9c1d-5b8f2a6e4c99", underlayAddress: v6("fd7a:115c:a1e0::7"), wgPublicKey: WG_KEYS[6], hostAddresses: [v4(10, 0, 0, 9)]},
-    }, {actor: 1, at: ago(20 * DAY)});
+    }, {author: 1, at: ago(20 * DAY)});
     put(T.NODE, NODE.pending, {
         id: NODE.pending, status: 1, enrollmentRequestedAt: new Date(ago(6 * MIN)),
         operator: {name: "", roles: [1]},
         reported: {identifier: "f5b1d9e3-2c7a-4b8f-a6e0-4d9c3b7f1a00", underlayAddress: v6("fd7a:115c:a1e0::6"), wgPublicKey: WG_KEYS[5], hostAddresses: [v4(10, 0, 0, 17)]},
-    }, {actor: 0, at: ago(6 * MIN)});
+    }, {author: 0, at: ago(6 * MIN)});
     put(T.NODE_STATUS, NODE.pending, {
         nodeId: NODE.pending, updatedAt: new Date(ago(5e3)), isConnected: true, lastConnectedAt: new Date(ago(6 * MIN)),
         remoteAddress: "10.0.0.17:52114", opendeployVersion: AGENT_VERSION, runtimeVersions: RUNTIME_VERSIONS,
-    }, {actor: 0, at: ago(5e3)});
+    }, {author: 0, at: ago(5e3)});
 
     // --- vault directories, secrets, plain values -----------------------------------
     const vdirs = [
@@ -215,8 +223,8 @@ export function buildDataset(now = Date.now()) {
 
     const secretVersions = [];
     const secret = (id, spaceId, key, directoryId, versions) => {
-        versions.forEach(([daysAgo, actor], i) => {
-            put(T.SECRET, id, {id, fs: {key, ...(directoryId ? {directoryId} : {})}, spaceId}, {actor, at: ago(daysAgo * DAY), meta: {valueVersion: i + 1}});
+        versions.forEach(([daysAgo, author], i) => {
+            put(T.SECRET, id, {id, fs: {key, ...(directoryId ? {directoryId} : {})}, spaceId}, {author, at: ago(daysAgo * DAY), meta: {valueVersion: i + 1}});
         });
         secretVersions.push({id, key, versions: versions.length});
     };
@@ -233,8 +241,8 @@ export function buildDataset(now = Date.now()) {
     secret(11, SPACE.global, "grafana_admin_password", 0, [[45, 4]]);
 
     const plainValue = (id, spaceId, key, directoryId, versions) => {
-        versions.forEach(([daysAgo, actor, value], i) => {
-            put(T.PLAIN_VALUE, id, {id, fs: {key, ...(directoryId ? {directoryId} : {})}, spaceId, value}, {actor, at: ago(daysAgo * DAY), meta: {valueVersion: i + 1}});
+        versions.forEach(([daysAgo, author, value], i) => {
+            put(T.PLAIN_VALUE, id, {id, fs: {key, ...(directoryId ? {directoryId} : {})}, spaceId, value}, {author, at: ago(daysAgo * DAY), meta: {valueVersion: i + 1}});
         });
     };
     plainValue(1, SPACE.prod, "feature_flags.json", 3, [[60, 2, FEATURE_FLAGS(1)], [22, 2, FEATURE_FLAGS(2)], [2, 4, FEATURE_FLAGS(3)]]);
@@ -252,14 +260,14 @@ export function buildDataset(now = Date.now()) {
     const enc = new TextEncoder();
     const assetContent = new Map();
     const asset = (id, spaceId, key, directoryId, versions) => {
-        versions.forEach(([daysAgo, actor, content], i) => {
+        versions.forEach(([daysAgo, author, content], i) => {
             const bytes = typeof content === "string" ? enc.encode(content) : content instanceof Uint8Array ? content : null;
             const sizeBytes = bytes ? bytes.length : content.size;
             if (bytes) assetContent.set(`${id}:${i + 1}`, bytes);
             put(T.ASSET, id, {
                 id, fs: {key, ...(directoryId ? {directoryId} : {})}, spaceId, sizeBytes,
                 sha256: bytesOf(`asset:${id}:${i}`, 32), storageKey: `a/${hex(`sk:${id}:${i}`, 32)}`,
-            }, {actor, at: ago(daysAgo * DAY), meta: {valueVersion: i + 1}});
+            }, {author, at: ago(daysAgo * DAY), meta: {valueVersion: i + 1}});
         });
     };
     asset(1, SPACE.prod, "nginx.conf", 1, [[50, 2, LOREM_NGINX(1)], [18, 2, LOREM_NGINX(2)], [1, 4, LOREM_NGINX(3)]]);
@@ -291,12 +299,12 @@ export function buildDataset(now = Date.now()) {
     const deployments = [];
     const instances = [];
     let instanceId = 1000;
-    // versions: [{daysAgo, actor, version, patch}] oldest first.
+    // versions: [{ago, author, agent, version, patch}] oldest first.
     const addDeployment = (base, versions, live = []) => {
         const records = versions.map((v, i) => {
             const entity = deployment({...base, ...(v.patch || {}), version: v.version ?? base.version, running: v.running ?? base.running ?? true});
-            const record = {entity, version: i + 1, at: ago(v.ago), actor: v.actor ?? SIGNED_IN_USER};
-            put(T.DEPLOYMENT, base.id, entity, {actor: record.actor, at: record.at, meta: {version: i + 1}});
+            const record = {entity, version: i + 1, at: ago(v.ago)};
+            put(T.DEPLOYMENT, base.id, entity, {author: v.author ?? SIGNED_IN_USER, agent: Boolean(v.agent), at: record.at, meta: {version: i + 1}});
             return record;
         });
         deployments.push({id: base.id, name: base.name, spaceId: base.spaceId, records});
@@ -306,7 +314,7 @@ export function buildDataset(now = Date.now()) {
             put(T.INSTANCE, id, {
                 id, nodeId: inst.node || base.node, instanceOrdinal: inst.ordinal || 0, state: inst.state || 0,
                 deployment: {deploymentId: base.id, version: record.version},
-            }, {actor: 0, at: record.at + 2e3});
+            }, {author: 0, at: record.at + 2e3});
             const runner = inst.runner === null ? undefined : {
                 runningPid: inst.pid || 4000 + id, runningArtifact: `sha256:${hex(`art:${base.id}:${record.version}`, 64)}`,
                 status: inst.status ?? 2, numberOfRestarts: inst.restarts || 0,
@@ -319,7 +327,7 @@ export function buildDataset(now = Date.now()) {
                 instanceId: id, updatedAt: new Date(ago(inst.updated || 20e3)),
                 preparer: {artifact: `sha256:${hex(`art:${base.id}:${record.version}`, 64)}`, inputs: inst.inputs ?? 2, ...(inst.image === null ? {} : {image: inst.image ?? 4})},
                 ...(runner ? {runner} : {}),
-            }, {actor: 0, at: ago(inst.updated || 20e3)});
+            }, {author: 0, at: ago(inst.updated || 20e3)});
             instances.push({id, deploymentId: base.id, node: inst.node || base.node, version: record.version, status: inst.status ?? 2, restarts: inst.restarts || 0, runner: Boolean(runner)});
         }
     };
@@ -329,85 +337,85 @@ export function buildDataset(now = Date.now()) {
     addDeployment({id: 1, name: "api", spaceId: SPACE.prod, node: NODE.a, source: nixSource(".#api-image"), rollover: true,
         env: {DATABASE_PASSWORD: secretEnv(1, 3), STRIPE_API_KEY: secretEnv(3, 2), FEATURE_FLAGS: plainValueEnv(1, 3), LOG_LEVEL: plainValueEnv(2, 1), PORT: literalEnv("8080"), POSTGRES_HOST: addressEnv(4, SPACE.prod)},
         ingress: [https("api.example.com", 8080)]},
-    [{ago: 40 * DAY, version: C("api-1")}, {ago: 21 * DAY, version: C("api-2"), actor: 2}, {ago: 6 * DAY, version: C("api-3"), actor: 5}, {ago: 2 * DAY, version: C("api-4"), actor: -1}, {ago: 4 * MIN, version: C("api-5")}],
+    [{ago: 40 * DAY, version: C("api-1")}, {ago: 21 * DAY, version: C("api-2"), author: 2}, {ago: 6 * DAY, version: C("api-3"), author: 5}, {ago: 2 * DAY, version: C("api-4"), author: 1, agent: true}, {ago: 4 * MIN, version: C("api-5")}],
     [{version: 4, state: 4, status: 2, pid: 31877}, {version: 5, state: 3, status: 4, pid: 40211, updated: 6e3}]);
 
     addDeployment({id: 2, name: "web", spaceId: SPACE.prod, node: NODE.a, source: imageSource("ghcr.io/acme/storefront"),
         env: {PUBLIC_URL: plainValueEnv(3, 1), API_ORIGIN: addressEnv(1, SPACE.prod)}, ingress: [https("shop.example.com", 3000)],
         mounts: [{asset: {assetId: 1, version: 3}, containerPath: "/etc/nginx/nginx.conf", permission: 2}]},
-    [{ago: 30 * DAY, version: "1.13.0"}, {ago: 9 * DAY, version: "1.14.1", actor: 2}, {ago: 3 * HOUR, version: "1.14.2", actor: 2}],
+    [{ago: 30 * DAY, version: "1.13.0"}, {ago: 9 * DAY, version: "1.14.1", author: 2}, {ago: 3 * HOUR, version: "1.14.2", author: 2}],
     [{status: 2}]);
 
     addDeployment({id: 3, name: "worker", spaceId: SPACE.prod, node: NODE.b, source: nixSource(".#worker-image"),
         env: {DATABASE_PASSWORD: secretEnv(1, 2), QUEUE_CONCURRENCY: literalEnv("8"), FEATURE_FLAGS: plainValueEnv(1, 2)}},
-    [{ago: 40 * DAY, version: C("worker-1")}, {ago: 11 * DAY, version: C("worker-2"), actor: 4}],
+    [{ago: 40 * DAY, version: C("worker-1")}, {ago: 11 * DAY, version: C("worker-2"), author: 4}],
     [{status: 2, restarts: 1, lastRestart: 3 * DAY}]);
 
     addDeployment({id: 4, name: "postgres", spaceId: SPACE.prod, node: NODE.b, source: imageSource("docker.io/library/postgres"), volume: "/var/lib/postgresql/data",
         env: {POSTGRES_PASSWORD: secretEnv(1, 3), POSTGRES_DB: literalEnv("shop"), PGDATA: literalEnv("/var/lib/postgresql/data/pgdata")}},
-    [{ago: 90 * DAY, version: "16.3"}, {ago: 9 * DAY, version: "16.4", actor: 4}],
+    [{ago: 90 * DAY, version: "16.3"}, {ago: 9 * DAY, version: "16.4", author: 4}],
     [{status: 2}]);
 
     addDeployment({id: 5, name: "billing-cron", spaceId: SPACE.prod, node: NODE.a, source: nixSource(".#billing-image"),
         env: {STRIPE_API_KEY: secretEnv(3, 1), STRIPE_WEBHOOK_SECRET: secretEnv(4, 1), DATABASE_PASSWORD: secretEnv(2, 1)}},
-    [{ago: 33 * DAY, version: C("billing-1")}, {ago: 26 * HOUR, version: C("billing-2"), actor: 2}],
+    [{ago: 33 * DAY, version: C("billing-1")}, {ago: 26 * HOUR, version: C("billing-2"), author: 2}],
     [{status: 5, restarts: 14, lastRestart: 2 * MIN, exitCode: 1, updated: 90e3}]);
 
     addDeployment({id: 6, name: "redis", spaceId: SPACE.prod, node: NODE.b, source: imageSource("docker.io/library/redis")},
-    [{ago: 75 * DAY, version: "7.2.5-alpine"}, {ago: 14 * DAY, version: "7.4.1-alpine", actor: 4}],
+    [{ago: 75 * DAY, version: "7.2.5-alpine"}, {ago: 14 * DAY, version: "7.4.1-alpine", author: 4}],
     [{status: 2}]);
 
     addDeployment({id: 7, name: "api", spaceId: SPACE.staging, node: NODE.c, source: nixSource(".#api-image"), rollover: true,
         env: {DATABASE_PASSWORD: secretEnv(6, 2), API_TOKEN: secretEnv(7, 1), LOG_LEVEL: plainValueEnv(4, 2), PORT: literalEnv("8080"), REPORTS_HOST: addressEnv(17, SPACE.staging)},
         ingress: [https("api.staging.example.net", 8080)]},
-    [{ago: 30 * DAY, version: C("api-2")}, {ago: 5 * DAY, version: C("api-4"), actor: 3}, {ago: 50 * MIN, version: C("api-5"), actor: -3}],
+    [{ago: 30 * DAY, version: C("api-2")}, {ago: 5 * DAY, version: C("api-4"), author: 3}, {ago: 50 * MIN, version: C("api-5"), author: 3, agent: true}],
     [{status: 2, version: 2}, {status: 5, state: 3, crashReason: 4, restarts: 1, lastRestart: 49 * MIN, updated: 47 * MIN}]);
 
     addDeployment({id: 8, name: "web", spaceId: SPACE.staging, node: NODE.c, source: imageSource("ghcr.io/acme/storefront"),
         ingress: [https("staging.example.com", 3000)]},
-    [{ago: 20 * DAY, version: "1.14.1"}, {ago: 25 * MIN, version: "1.15.0-rc.1", actor: 3}],
+    [{ago: 20 * DAY, version: "1.14.1"}, {ago: 25 * MIN, version: "1.15.0-rc.1", author: 3}],
     [{status: 3, runner: null, image: 5, inputs: 2, updated: 22 * MIN}]);
 
     addDeployment({id: 9, name: "search", spaceId: SPACE.staging, node: NODE.c, source: imageSource("docker.io/opensearchproject/opensearch"), volume: "/usr/share/opensearch/data",
         env: {"discovery.type": literalEnv("single-node"), OPENSEARCH_JAVA_OPTS: literalEnv("-Xms1g -Xmx1g")}},
-    [{ago: 12 * DAY, version: "2.15.0"}, {ago: 2 * MIN, version: "2.17.1", actor: 3}],
+    [{ago: 12 * DAY, version: "2.15.0"}, {ago: 2 * MIN, version: "2.17.1", author: 3}],
     [{status: 4, updated: 8e3}]);
 
     addDeployment({id: 10, name: "worker", spaceId: SPACE.staging, node: NODE.c, source: nixSource(".#worker-image"),
         env: {DATABASE_PASSWORD: secretEnv(6, 2), QUEUE_CONCURRENCY: literalEnv("2")}},
-    [{ago: 18 * DAY, version: C("worker-1")}, {ago: 3 * MIN, version: C("worker-3"), actor: 3}],
+    [{ago: 18 * DAY, version: C("worker-1")}, {ago: 3 * MIN, version: C("worker-3"), author: 3}],
     [{runner: null, image: 1, inputs: 2, updated: 10e3}]);
 
     addDeployment({id: 11, name: "playground", spaceId: SPACE.dev, node: NODE.b, source: imageSource("docker.io/library/nginx"), running: false},
-    [{ago: 16 * DAY, version: "1.27-alpine", running: true}, {ago: 4 * DAY, version: "1.27-alpine", running: false, actor: 3}],
+    [{ago: 16 * DAY, version: "1.27-alpine", running: true}, {ago: 4 * DAY, version: "1.27-alpine", running: false, author: 3}],
     [{status: 3, state: 2, updated: 4 * DAY}]);
 
     addDeployment({id: 12, name: "notebook", spaceId: SPACE.dev, node: NODE.edge, source: imageSource("quay.io/jupyter/scipy-notebook"),
         env: {OPENAI_API_KEY: secretEnv(10, 1), DATABASE_URL: plainValueEnv(7, 2)}, ports: [{protocol: 1, hostPort: 8888, containerPort: 8888, ipFilter: [{mode: 1, prefix: prefix4(10, 0, 0, 0, 8)}]}]},
-    [{ago: 8 * DAY, version: "2024-10-07", actor: 3}],
+    [{ago: 8 * DAY, version: "2024-10-07", author: 3}],
     [{status: 2, updated: 9 * DAY}]);
 
     addDeployment({id: 13, name: "api", spaceId: SPACE.dev, node: NODE.b, source: nixSource(".#api-image"), running: false,
         env: {DATABASE_URL: plainValueEnv(7, 2), LOG_LEVEL: literalEnv("debug")}},
-    [{ago: 15 * DAY, version: C("api-3"), running: false, actor: 3}]);
+    [{ago: 15 * DAY, version: C("api-3"), running: false, author: 3}]);
 
     addDeployment({id: 14, name: "grafana", spaceId: SPACE.global, node: NODE.primary, source: imageSource("docker.io/grafana/grafana"),
         env: {GF_SECURITY_ADMIN_PASSWORD: secretEnv(11, 1), GF_SERVER_ROOT_URL: literalEnv("https://grafana.ops.example.net")},
         ingress: [https("grafana.ops.example.net", 3000)]},
-    [{ago: 60 * DAY, version: "11.1.0"}, {ago: 7 * DAY, version: "11.2.0", actor: 4}],
+    [{ago: 60 * DAY, version: "11.1.0"}, {ago: 7 * DAY, version: "11.2.0", author: 4}],
     [{status: 2}]);
 
     addDeployment({id: 15, name: "prometheus", spaceId: SPACE.global, node: NODE.primary, source: imageSource("docker.io/prom/prometheus"), volume: "/prometheus"},
-    [{ago: 60 * DAY, version: "v2.53.0"}, {ago: 7 * DAY, version: "v2.54.1", actor: 4}],
+    [{ago: 60 * DAY, version: "v2.53.0"}, {ago: 7 * DAY, version: "v2.54.1", author: 4}],
     [{status: 2, restarts: 2, lastRestart: 6 * DAY}]);
 
     addDeployment({id: 16, name: "docs", spaceId: SPACE.global, node: NODE.a, source: nixSource(".#docs-site", "github.com/acme/handbook"),
         ingress: [https("docs.example.net", 8080)]},
-    [{ago: 44 * DAY, version: C("docs-1")}, {ago: 1 * DAY, version: C("docs-2"), actor: 2}],
+    [{ago: 44 * DAY, version: C("docs-1")}, {ago: 1 * DAY, version: C("docs-2"), author: 2}],
     [{status: 2}]);
 
     addDeployment({id: 17, name: "reports", spaceId: SPACE.staging, node: NODE.c, source: imageSource("ghcr.io/acme/reports"), running: false, volume: "/var/lib/reports"},
-    [{ago: 26 * DAY, version: "2.3.0", running: true, actor: 3}, {ago: 2 * DAY, version: "2.3.0", running: false, actor: 3}],
+    [{ago: 26 * DAY, version: "2.3.0", running: true, author: 3}, {ago: 2 * DAY, version: "2.3.0", running: false, author: 3}],
     [{status: 3, state: 2, updated: 2 * DAY}]);
 
     const systemNodes = [NODE.a, NODE.b, NODE.c, NODE.edge, NODE.primary];
@@ -416,7 +424,7 @@ export function buildDataset(now = Date.now()) {
         for (const [offset, name, image] of [[100, "opendeploy", "github.com/jptrs93/opsagent"], [110, "opendeploy-net", "github.com/jptrs93/opsagent"]]) {
             const v = systemVersion(node);
             addDeployment({id: offset + i + 1, name, spaceId: SPACE.system, node, source: imageSource(image), volume: null},
-                [{ago: 30 * DAY, version: "v0.0.618", actor: 0}, {ago: 2 * DAY + i * HOUR, version: v, actor: 1}],
+                [{ago: 30 * DAY, version: "v0.0.618", author: 0}, {ago: 2 * DAY + i * HOUR, version: v, author: 1}],
                 [node === NODE.edge ? {status: 2, updated: 9 * DAY} : {status: 2}]);
         }
     });
@@ -425,14 +433,14 @@ export function buildDataset(now = Date.now()) {
     const space = (spaceId) => ({target: {value: {space: {spaceId}}}});
     const dep = (deploymentId) => ({target: {value: {deployment: {deploymentId}}}});
     const tcp = (start, end = start) => ({protocol: 1, range: {start, end}});
-    put(T.NETWORK_POLICY, 1, {id: 1, action: 1, source: dep(15), destination: space(SPACE.prod), ports: [tcp(9100, 9200)]}, {actor: 4, at: ago(50 * DAY)});
-    put(T.NETWORK_POLICY, 2, {id: 2, action: 1, source: space(SPACE.dev), destination: dep(9), ports: [tcp(9200)]}, {actor: 3, at: ago(11 * DAY)});
-    put(T.NETWORK_POLICY, 3, {id: 3, action: 1, source: dep(14), destination: dep(15), ports: []}, {actor: 4, at: ago(48 * DAY)});
-    put(T.NETWORK_POLICY, 4, {id: 4, action: 1, source: space(SPACE.staging), destination: dep(6), ports: [tcp(6379), {protocol: 2, range: {start: 6380, end: 6380}}]}, {actor: 2, at: ago(4 * DAY)});
-    put(T.NETWORK_POLICY, 5, {id: 5, action: 1, source: space(SPACE.dev), destination: dep(17), ports: [tcp(8080)]}, {actor: 3, at: ago(20 * DAY)});
+    put(T.NETWORK_POLICY, 1, {id: 1, action: 1, source: dep(15), destination: space(SPACE.prod), ports: [tcp(9100, 9200)]}, {author: 4, at: ago(50 * DAY)});
+    put(T.NETWORK_POLICY, 2, {id: 2, action: 1, source: space(SPACE.dev), destination: dep(9), ports: [tcp(9200)]}, {author: 3, at: ago(11 * DAY)});
+    put(T.NETWORK_POLICY, 3, {id: 3, action: 1, source: dep(14), destination: dep(15), ports: []}, {author: 4, at: ago(48 * DAY)});
+    put(T.NETWORK_POLICY, 4, {id: 4, action: 1, source: space(SPACE.staging), destination: dep(6), ports: [tcp(6379), {protocol: 2, range: {start: 6380, end: 6380}}]}, {author: 2, at: ago(4 * DAY)});
+    put(T.NETWORK_POLICY, 5, {id: 5, action: 1, source: space(SPACE.dev), destination: dep(17), ports: [tcp(8080)]}, {author: 3, at: ago(20 * DAY)});
 
-    const domainPolicy = (id, name, effect, spaces, domains, disabled = false, actor = 1, daysAgo = 60) =>
-        put(T.SPACE_DOMAIN_POLICY, id, {id, name, disabled, rule: {effect, selector: {spaces, domains}}}, {actor, at: ago(daysAgo * DAY)});
+    const domainPolicy = (id, name, effect, spaces, domains, disabled = false, author = 1, daysAgo = 60) =>
+        put(T.SPACE_DOMAIN_POLICY, id, {id, name, disabled, rule: {effect, selector: {spaces, domains}}}, {author, at: ago(daysAgo * DAY)});
     domainPolicy(1, "default_ingress_domains", allowEffect(), {allSpacesExcluding: {values: []}}, allDomainsExcluding(), false, 0, 120);
     domainPolicy(2, "example_com_is_prod", denyEffect(), {allSpacesExcluding: {values: [SPACE.prod]}}, exactDomains(["example.com", "*.example.com"]), false, 1, 40);
     domainPolicy(3, "staging_previews", allowEffect(), {exactSpaces: {values: [SPACE.staging]}}, exactDomains(["*.preview.example.net"]), true, 3, 9);
@@ -446,20 +454,19 @@ export function buildDataset(now = Date.now()) {
         {id: 5, name: "no_dev_on_primary", disabled: true, builtin: 0, nodes: exactNodes([NODE.primary]),
             rule: {effect: denyEffect(), selector: {permissions: runPermission(), spaces: {exactSpaces: {values: [SPACE.dev]}}}}},
     ];
-    for (const policy of nodeAccessPolicies) put(T.NODE_ACCESS_POLICY, policy.id, policy, {actor: policy.builtin ? 0 : 1, at: ago((policy.builtin ? 120 : 30) * DAY)});
+    for (const policy of nodeAccessPolicies) put(T.NODE_ACCESS_POLICY, policy.id, policy, {author: policy.builtin ? 0 : 1, at: ago((policy.builtin ? 120 : 30) * DAY)});
 
     // --- sessions -------------------------------------------------------------
     const chromeMac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     const safariIphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
     const firefoxLinux = "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
-    const userSession = (id, sessionId, extra, daysAgo) => put(T.USER_SESSION, id, {id, sessionId, userId: SIGNED_IN_USER, kind: 0, ...extra}, {actor: SIGNED_IN_USER, at: ago(daysAgo * DAY)});
+    const userSession = (id, sessionId, extra, daysAgo) => put(T.USER_SESSION, id, {id, sessionId, userId: SIGNED_IN_USER, ...extra}, {author: SIGNED_IN_USER, at: ago(daysAgo * DAY)});
     userSession(1, CURRENT_SESSION_ID, {expiresAt: new Date(now + 6 * DAY), requestingAddress: "203.0.113.50", userAgent: chromeMac}, 1);
     userSession(2, "us_19be04c6aa7f4e21", {expiresAt: new Date(now + 3 * DAY), requestingAddress: "198.51.100.88", userAgent: safariIphone}, 4);
     userSession(3, "us_c2d8a0f13e9b4c55", {expiresAt: new Date(ago(2 * DAY)), requestingAddress: "203.0.113.50", userAgent: firefoxLinux}, 9);
     userSession(4, "us_5a7e3d9b0c1f4a88", {expiresAt: new Date(now + 2 * DAY), revokedAt: new Date(ago(2 * DAY)), requestingAddress: "192.0.2.14", userAgent: chromeMac}, 5);
-    put(T.USER_SESSION, 5, {id: 5, sessionId: "us_link_e1f04b7d2a", userId: 6, kind: 2, expiresAt: new Date(now + 7 * DAY - 2 * HOUR), requestingAddress: "203.0.113.50", userAgent: chromeMac, issuedBy: SIGNED_IN_USER}, {actor: SIGNED_IN_USER, at: ago(2 * HOUR)});
 
-    const agentSession = (id, sessionId, extra, minutesAgo) => put(T.AGENT_SESSION, id, {id, sessionId, userId: SIGNED_IN_USER, ...extra}, {actor: SIGNED_IN_USER, at: ago(minutesAgo * MIN)});
+    const agentSession = (id, sessionId, extra, minutesAgo) => put(T.AGENT_SESSION, id, {id, sessionId, userId: SIGNED_IN_USER, ...extra}, {author: SIGNED_IN_USER, at: ago(minutesAgo * MIN)});
     agentSession(1, "as_4c1d9e7f20b3", {status: 1, requestingAddress: "10.0.0.31", approvalCode: "K7QZ-4PXM"}, 2);
     agentSession(2, "as_b81f02a6c94e", {status: 2, approvedAt: new Date(ago(3 * HOUR)), requestingAddress: "10.0.0.31", token: {prefix: "oda_3f9c", expiresAt: new Date(now + 21 * HOUR)}}, 190);
     agentSession(3, "as_77a0e3d51f28", {status: 2, approvedAt: new Date(ago(3 * DAY)), requestingAddress: "203.0.113.50", token: {prefix: "oda_91e2", expiresAt: new Date(ago(2 * DAY))}}, 3 * 1440);
@@ -483,7 +490,7 @@ export function buildDataset(now = Date.now()) {
             auth: {requirePasskey: literal(false)},
             archive: {enabled: literal(true), s3Path: literal("archive/")},
         },
-    }, {actor: 1, at: ago(14 * DAY)});
+    }, {author: 1, at: ago(14 * DAY)});
 
     const sidecars = {
         backupStatus: {
@@ -491,7 +498,7 @@ export function buildDataset(now = Date.now()) {
             lastSuccessfulSyncAt: new Date(ago(40e3)), assetPending: 2, assetTargetS3: true, assetKeepLocal: true,
             dbSizeBytes: 5877760, walSizeBytes: 1870512,
         },
-        secretsStatus: {unlocked: true, recoveryConfigured: true},
+        secretsStatus: {unlocked: true, rootKeyConfigured: true, rootKeyRotationDue: false},
         ingressDiagnostics: {items: [{deploymentId: 8, message: "hostname staging.example.com is refused for space staging by space domain policy example_com_is_prod"}]},
         nodeAccess: {items: [...nodes.map((n) => n.id), NODE.evicted, NODE.pending].map((nodeId) =>
             ({nodeId, runDeploymentSpaces: runSpaces(nodeAccessPolicies, nodeId, Object.values(SPACE))}))},
@@ -499,14 +506,14 @@ export function buildDataset(now = Date.now()) {
 
     const deleted = [
         {entity: deployment({id: 43, name: "checkout-v1", spaceId: SPACE.prod, node: NODE.a, source: nixSource(".#checkout-image"), version: commitSha("checkout-v1-3"), running: false,
-            ingress: [https("checkout-v1.example.com", 8080)]}), version: 7, builds: 3, createdAt: ago(90 * DAY), stoppedAt: ago(34 * MIN), deletedAt: ago(25 * MIN), actor: 1,
+            ingress: [https("checkout-v1.example.com", 8080)]}), version: 7, builds: 3, createdAt: ago(90 * DAY), stoppedAt: ago(34 * MIN), deletedAt: ago(25 * MIN), author: 1,
             previousVersions: [commitSha("checkout-v1-1"), commitSha("checkout-v1-2")], restarts: 2},
-        {entity: deployment({id: 40, name: "legacy-admin", spaceId: SPACE.prod, node: NODE.a, source: imageSource("ghcr.io/acme/admin"), version: "0.9.4", running: false}), version: 6, builds: 4, createdAt: ago(200 * DAY), deletedAt: ago(3 * DAY), actor: 2},
-        {entity: deployment({id: 41, name: "load-test", spaceId: SPACE.staging, node: NODE.c, source: nixSource(".#k6-runner"), version: commitSha("k6"), running: false}), version: 3, builds: 2, createdAt: ago(30 * DAY), deletedAt: ago(9 * DAY), actor: 3},
-        {entity: deployment({id: 42, name: "mailhog", spaceId: SPACE.dev, node: NODE.b, source: imageSource("docker.io/mailhog/mailhog"), version: "v1.0.1", running: false}), version: 2, builds: 1, createdAt: ago(60 * DAY), deletedAt: ago(20 * DAY), actor: 3},
+        {entity: deployment({id: 40, name: "legacy-admin", spaceId: SPACE.prod, node: NODE.a, source: imageSource("ghcr.io/acme/admin"), version: "0.9.4", running: false}), version: 6, builds: 4, createdAt: ago(200 * DAY), deletedAt: ago(3 * DAY), author: 2},
+        {entity: deployment({id: 41, name: "load-test", spaceId: SPACE.staging, node: NODE.c, source: nixSource(".#k6-runner"), version: commitSha("k6"), running: false}), version: 3, builds: 2, createdAt: ago(30 * DAY), deletedAt: ago(9 * DAY), author: 3},
+        {entity: deployment({id: 42, name: "mailhog", spaceId: SPACE.dev, node: NODE.b, source: imageSource("docker.io/mailhog/mailhog"), version: "v1.0.1", running: false}), version: 2, builds: 1, createdAt: ago(60 * DAY), deletedAt: ago(20 * DAY), author: 3},
         ...Array.from({length: 30}, (_, i) => ({
             entity: deployment({id: 60 + i, name: `preview-pr-${412 - i * 3}`, spaceId: SPACE.dev, node: i % 2 ? NODE.b : NODE.c, source: nixSource(".#api-image"), version: commitSha(`preview-${i}`), running: false}),
-            version: 2 + (i % 3), builds: 1 + (i % 2), createdAt: ago((24 + i * 2) * DAY), deletedAt: ago((22 + i * 2) * DAY), actor: 2 + (i % 3),
+            version: 2 + (i % 3), builds: 1 + (i % 2), createdAt: ago((24 + i * 2) * DAY), deletedAt: ago((22 + i * 2) * DAY), author: 2 + (i % 3),
         })),
     ];
 

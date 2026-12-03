@@ -63,7 +63,7 @@ func TestNetworkPolicyCreateValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.NetworkPolicyID <= 0 || created.Seq <= 0 || created.Value.Action != apigen.NetworkPolicyAction_NETWORK_POLICY_ACTION_ALLOW {
+	if created.NetworkPolicyID <= 0 || created.Meta.BlockSeq() <= 0 || created.Value.Action != apigen.NetworkPolicyAction_NETWORK_POLICY_ACTION_ALLOW {
 		t.Fatalf("created = %+v", created)
 	}
 }
@@ -113,24 +113,24 @@ func TestNetworkPolicyUpdateVersionConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	update := &apigen.NetworkPolicyUpdateRequest{
-		ID:          created.NetworkPolicyID,
-		ExpectedSeq: created.Seq,
-		Action:      apigen.NetworkPolicyAction_NETWORK_POLICY_ACTION_ALLOW,
-		Source:      spacePeer(staging.ID),
-		Destination: spacePeer(nodes.DefaultSpaceID),
-		Ports:       []apigen.NetPortMatch{tcpPort(443)},
+		ID:               created.NetworkPolicyID,
+		ExpectedBlockSeq: created.Meta.BlockSeq(),
+		Action:           apigen.NetworkPolicyAction_NETWORK_POLICY_ACTION_ALLOW,
+		Source:           spacePeer(staging.ID),
+		Destination:      spacePeer(nodes.DefaultSpaceID),
+		Ports:            []apigen.NetPortMatch{tcpPort(443)},
 	}
 	updated, err := h.networkPoliciesUpdate(admin, update)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Seq <= created.Seq || len(updated.Value.Ports) != 1 {
+	if updated.Meta.BlockSeq() <= created.Meta.BlockSeq() || len(updated.Value.Ports) != 1 {
 		t.Fatalf("updated = %+v", updated)
 	}
 	if _, err := h.networkPoliciesUpdate(admin, update); !errors.Is(err, networkpolicies.VersionConflictErr) {
 		t.Fatalf("stale update error = %v, want networkpolicies.VersionConflictErr", err)
 	}
-	if _, err := h.networkPoliciesUpdate(admin, &apigen.NetworkPolicyUpdateRequest{ID: 99, ExpectedSeq: 1, Action: update.Action, Source: update.Source, Destination: update.Destination}); !errors.Is(err, networkpolicies.NotFoundErr) {
+	if _, err := h.networkPoliciesUpdate(admin, &apigen.NetworkPolicyUpdateRequest{ID: 99, ExpectedBlockSeq: 1, Action: update.Action, Source: update.Source, Destination: update.Destination}); !errors.Is(err, networkpolicies.NotFoundErr) {
 		t.Fatalf("missing update error = %v, want networkpolicies.NotFoundErr", err)
 	}
 }

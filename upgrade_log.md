@@ -4,6 +4,225 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.639 (released 2026-12-03)
+
+### What changed
+
+- **The master password is gone. The recovery code is the root key.** The
+  code generated under Settings, Secrets recovery, is now called the root
+  key. It still unlocks the secrets after a restore. It also takes the
+  place of the master password: on the sign-in page, *Use the root key*
+  creates a cluster admin or sets a new password for one. It signs nobody
+  in and opens no session. A new install prints the root key, and the
+  dashboard asks the first cluster admin to rotate it.
+- **Users join through an invite and an approval.** A cluster admin creates
+  an invite under Users & access and sends its link. Whoever follows it
+  chooses a username and a password, and waits. The account can sign in and
+  sees nothing until a cluster admin approves it and gives it its grants,
+  or rejects it. One invite can serve many people, with an optional limit.
+  The enrol links, the "Enrol or recover" page and creating a user directly
+  are gone.
+- **A recovery link locks the account until an approval.** A cluster admin
+  makes a recovery link for a user from the Users page. Following it sets a
+  new password, removes every passkey and ends every session of the user,
+  and the account waits for a cluster admin to approve. A recovery link
+  alone no longer takes over an account.
+- **Only a cluster admin invites, approves, rejects and recovers.** A user
+  with `create` on `user` and `access` who is not a cluster admin could
+  create users and links. It no longer can.
+- **The restore flag is `--root-key`.** It was `--recovery-code`.
+  `scripts/restore_primary.sh` and the restore command under Settings use
+  the new name.
+- **`opendeploy primary new-root-key`** replaces the root key from the
+  primary's host, with the primary stopped. It is the way back when the
+  root key is lost and no cluster admin can sign in.
+- **The browser follows the primary as a node does.** The Web UI opens its
+  stream with a snapshot of what the user may see and then receives the
+  changes of each block of the write log. A change of what a user may see,
+  such as a new grant, arrives with the block that caused it. The page no
+  longer reloads its whole state after a grant, a template or a policy
+  change.
+- **A rule names single deployments and no other entity.** The entity
+  position of a rule (`entity_refs`) accepts `deployment#<id>` alone. It
+  accepted a space, a secret, a plain value, an asset, a node, the cluster
+  settings, a user, a grant template, a grant, a domain policy and a node
+  access policy. A secret, a plain value or an asset that needs other
+  readers belongs in another space.
+- **Adding a reference to a deployment needs `view` on what it names.** A
+  deployment create or update that adds a reference to a secret, a plain
+  value or an asset requires `view` on that kind in the space. A reference
+  the deployment already holds stays. Until now a user allowed to update one
+  deployment could bind any secret of its space.
+- **The delete of a deployment is its next version.** The history of a
+  deleted deployment shows the delete as a version of its own, one above the
+  last. It was shown at the version of the last write.
+- **The API answers of write endpoints changed shape.** A write returns a
+  `StateFrame`: the leaves of the entity it wrote. It returned a
+  `CoreWriteUpdate`. `/v1/global/events` and `/v1/global/event-stream` return
+  a `frame` in place of `snapshot` and `events`.
+- **The API names a write by its block.** The write log is a sequence of
+  blocks, numbered from 1.
+  - A frame states its block as `block_seq`. The field was `seq`.
+  - A write request names the block that last wrote the entity as
+    `expected_block_seq`. The field was `expected_seq`. 0 skips the check,
+    as before.
+  - An entity carries `metadata` in place of `meta`: `acceptance`
+    (`block_seq`, `write_seq`, `time`), `authorship` (`author_kind`,
+    `author`, `session`, `version`, `time`) and `created_time`. They take
+    the place of `updated_seq`, `updated_time`, `updated_actor`, `version`
+    and `created_time`.
+  - The author of a write is a user, a node, the root key, a user invite
+    or a user recovery, and a write made in a session of a user names the
+    session. It was one number, with
+    0 for the system and a negative number for an agent.
+- **Ten read endpoints are removed**: `/v1/cluster-settings/get`,
+  `/v1/agent-sessions/list`, `/v1/user-sessions/list`,
+  `/v1/access/grant-templates/list`, `/v1/access/grants/list`,
+  `/v1/deployments/get`, `/v1/nodes/enrollments/list`, `/v1/secrets/status`,
+  `/v1/vault-directories/list` and `/v1/asset-directories/list`. Each is
+  answered by `/v1/global/events`.
+- **The reason of a crash stays after a reload.** The line "The agent could
+  not start this container" and the other reasons under a Crashed instance
+  were shown when the report arrived and were gone after the page was
+  loaded again. The primary now stores the reason with the status.
+- **The database format is 5.** The first start converts the database in
+  one step and keeps a copy beside it, `primary.db.pre-format-5`. The
+  conversion writes the write log again as blocks, with a table of events
+  for each of the two streams (core and reported). It builds every entity
+  table again from the new log and compares the result with the tables it
+  replaces. It changes no deployment, secret or other entity. It adds two
+  things the old tables did not hold: the version that deletes a
+  deployment, and the crash reason of a status.
+- **A block number is not a sequence number of v0.0.638.** Each write event
+  of the old log that holds a mutation becomes one block, and the blocks
+  are numbered from 1 with no gap. A sequence number read from v0.0.638
+  names nothing after the upgrade.
+- **The cluster protocol is 19.** The record of a deployment that a node
+  receives carries the metadata of its write in the new form.
+- **A node converts its own database.** The agent of each node converts
+  `secondary.db` to format 3 at its first start on this release. It
+  rewrites the assignments the node cached. It keeps no copy.
+- **Sessions are in the core tree.** Nothing changes for a user. A script
+  that follows `/v1/global/event-stream` finds the sessions of a user under
+  the core tree (tree 1, `sessions / <user>`).
+
+### Before upgrading
+
+- **Generate a recovery code and keep it.** On v0.0.638 open Settings,
+  Secrets recovery, and generate a recovery code if the cluster has none or
+  nobody holds the one it has. After the upgrade that code is the root
+  key, and the master password stops working. A cluster that is upgraded
+  with no recovery code has no root key: a cluster admin makes one under
+  Settings, Root key and recovery, and when nobody can sign in the host
+  command `opendeploy primary new-root-key` makes one. The dashboard asks a
+  cluster admin to make one while the cluster has none.
+- **Have every invited user sign in first, and use or drop the links that
+  are out.** The upgrade drops every enrol and recovery link and their
+  history. A user who was created and never signed in is active after the
+  upgrade and may have no credential: a cluster admin sends it a recovery
+  link.
+- **Read the rules of the cluster for a single entity that is not a
+  deployment.** Open Users & access, then Grants and Grant templates, and
+  look for a rule whose instances name anything but `deployment#<id>`. The
+  first start refuses a database that holds one. It names up to 10 grants
+  and templates, writes nothing, makes no copy and leaves the database at
+  format 4. Remove the entity from each rule on the release that is running,
+  then upgrade.
+- **A user who updates deployments needs `view` on the values it adds.** A
+  user with `update` on deployments and no `view` on secrets, plain values
+  or assets of the space can no longer add a reference to one. Grant `view`
+  on the kind, or have another user add the reference.
+- **Scripts and agents that call the API need the new answers.** An agent
+  session reads its manual from `/v1/agent-sessions/instructions`, which
+  describes them. A script written against `snapshot`, `events`,
+  `mutations`, `seq`, `expected_seq`, `meta` or a removed endpoint has to
+  change. A token kept from v0.0.638 is not valid after the upgrade. Read
+  the entity again and send its `metadata.acceptance.block_seq`.
+- **v0.0.638 is a required release.** Every node, the primary and each
+  secondary, must have run v0.0.638 with the cluster connected before it
+  starts this release. The code that converted a database or a node of an
+  earlier release is removed.
+  - A primary database that never started v0.0.638 is refused at the first
+    start: `this database was last started by a release before v0.0.638:
+    start it on v0.0.638 once before upgrading`. Nothing is written.
+  - A secondary is not refused: its database has no mark that tells
+    v0.0.638 from an earlier release. A secondary that last ran a release
+    before v0.0.634 stops at start with `reading the cluster prefix: no
+    projection is stored`. Start it on v0.0.638 and let it connect to the
+    primary once.
+  - Leave the primary on v0.0.638 with the secrets store unlocked until it
+    has logged `the certificates the primary obtained are carried over`,
+    when the cluster held certificates the primary obtained itself (a
+    cluster first installed before v0.0.637). A certificate that was not
+    carried over is ordered again by a node.
+- **Free space.** The first start needs room for a copy of the database and
+  for the conversion. The conversion is one transaction that writes the log
+  and every entity table again before it drops the old ones, so
+  `primary.db-wal` grows while it runs.
+- **`primary.db` is larger after the conversion.** The database of one live
+  cluster went from 5.9 MB to 8.8 MB. The file is not compacted, and the
+  pages the old tables held are used again.
+- A tool that reads `primary.db` directly finds the write log in `blocks`,
+  `core_write_events`, `core_write_event_mutations`, `reported_write_events`
+  and `reported_write_event_mutations`. The tables `write_events`,
+  `write_event_mutations` and `global_seq` are gone. An entity table holds
+  the metadata of the last write of a row in one `metadata` column, as an
+  encoded `WriteMetadata`. The columns `seq`, `event_time`, `author` and
+  `created_time` are gone.
+
+### Rollout
+
+- Secondaries first, primary last, as the group upgrade orders it. The
+  cluster protocol changes, so a secondary on this release reads a protocol
+  mismatch against a v0.0.638 primary and retries until the primary follows.
+  Its workloads keep running from the local cache.
+- A worker left on v0.0.638 after the primary has moved receives nothing,
+  its own upgrade included. Upgrade it on the node:
+
+  ```sh
+  sudo /var/lib/opendeploy/bin/opendeploy upgrade
+  ```
+
+- The conversion runs when the primary starts. The primary serves nothing
+  until it is done.
+- A node takes a snapshot of its projection when it connects to the
+  converted primary. The block numbers start again from 1, and a snapshot
+  replaces what the node stored whatever its number.
+- A browser tab opened before the upgrade must be reloaded. Its page reads
+  the old answers.
+- The user sessions that were open stay valid. A root session of the master
+  password does not.
+- The dashboard asks a cluster admin to rotate the root key when the write
+  log does not show that a user generated the recovery code. That is the
+  case for an old code, whose keyslot an earlier upgrade wrote into the
+  log. Rotating gives a new key, shown once, and ends the old code. A code
+  a user generated since is not asked about: rotate it
+  under Settings if it may have been seen by someone who should not hold
+  it.
+
+### After upgrading
+
+- The primary logs `database converted to format 5 in <duration>:
+  blocks=<n>, mutations=<n>, core events=<n>, reported events=<n>, events
+  with no mutation dropped=<n>, mutations of link and root sessions left
+  out=<n>`.
+- If it stops instead, with `format 5 conversion: the database is left at
+  format 4, with a copy at <path>/primary.db.pre-format-5: <reason>`, the
+  database is unchanged at format 4, and v0.0.638 starts on it.
+- Open Deployments. The list, the history of a deployment and the list of
+  deleted deployments load.
+- If the dashboard asks to rotate the root key, or to make one, do it and
+  store the new key. The same control is under Settings, Root key and
+  recovery, which says so when the cluster has no root key.
+- Open Users & access. Every user is listed with no "awaiting approval"
+  tag, and a cluster admin sees the Invites tab.
+- A release before this one refuses the converted database. To go back,
+  stop the primary and put `primary.db.pre-format-5` in place of
+  `primary.db`. Writes made since the conversion are lost.
+- A node that has started this release holds `secondary.db` at format 3.
+  v0.0.638 refuses it: `this database was written by a newer release
+  (format 3, this binary reads 2)`.
+
 ## v0.0.638 (released 2026-12-01)
 
 ### What changed

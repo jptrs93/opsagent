@@ -1,4 +1,5 @@
 type SystemConfig@15 root {
+    reserve @3
     id@1: u8 [key, max = 1, min = 1]
     settings@2: type ClusterSettings {
         http_web@1: type HttpWebSettings {
@@ -48,24 +49,10 @@ type SystemConfig@15 root {
             s3_path@2: StringSetting
         }
     }
-    master_password_hash@3: ?string [min_length = 1]
     network_ula_prefix@4: [6]u8 [mutable = false]
     laws {
         locally_assigned_ula {
             assert network_ula_prefix[0] == 253
-        }
-        never_deleted on delete {
-            forbid true
-        }
-    }
-}
-
-type NixStoreReset@20 root {
-    id@1: u64 [key]
-    repo@2: string [max_length = 512, min_length = 1, mutable = false]
-    laws {
-        nix_store_reset_repo {
-            unique (repo)
         }
         never_deleted on delete {
             forbid true

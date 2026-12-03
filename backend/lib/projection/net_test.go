@@ -81,7 +81,7 @@ func TestReadNetUsesOnlyRemoteRouteHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	topology := net.Remote.Topology
-	if net.Seq != 7 || net.Prefix != f.prefix || topology.Prefix != f.prefix || topology.LocalNodeID != 1 {
+	if net.BlockSeq != 7 || net.Prefix != f.prefix || topology.Prefix != f.prefix || topology.LocalNodeID != 1 {
 		t.Fatalf("net = %+v", net)
 	}
 	if len(topology.Peers) != 1 || topology.Peers[0].NodeID != 2 {
@@ -327,7 +327,7 @@ func TestFollowerNetReadsTheHeldTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if net.Seq != 4 || !reflect.DeepEqual(net, want) {
+	if net.BlockSeq != 4 || !reflect.DeepEqual(net, want) {
 		t.Fatalf("the follower read %+v, the full tree gives %+v", net, want)
 	}
 
@@ -345,7 +345,7 @@ func TestFollowerNetReadsTheHeldTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	net, err = follower.Net()
-	if err != nil || !derived.NetChanged || net.Seq != 6 || net.Remote.Topology.Peers[0].Endpoint != netip.MustParseAddr("192.0.2.9") {
+	if err != nil || !derived.NetChanged || net.BlockSeq != 6 || net.Remote.Topology.Peers[0].Endpoint != netip.MustParseAddr("192.0.2.9") {
 		t.Fatalf("after a peer change: changed=%v net=%+v err=%v", derived.NetChanged, net, err)
 	}
 }

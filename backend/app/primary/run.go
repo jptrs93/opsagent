@@ -86,16 +86,13 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	if err != nil {
 		return fmt.Errorf("creating web UI handler: %w", err)
 	}
-	// The publisher is created before the runtime starts: the scheduler waits on
-	// its applied-sequence barrier before retiring a drained placement, so it
-	// cannot be started without one.
 	projection, err := nodepublisher.New(primaryRuntime.store)
 	if err != nil {
 		return fmt.Errorf("creating node publisher: %w", err)
 	}
 	go projection.Run(ctx)
 	if network.TopologySupported {
-		go newNetApplier(primaryNode.ID, projection).run(ctx)
+		go newNetApplier(primaryNode.ID, projection, primaryRuntime.store).run(ctx)
 	}
 	primaryRuntime.start(ctx, primaryNode.ID, nodeIdentifier, projection)
 	assetReconcileDone := primaryRuntime.assets.StartReconciler(ctx)
@@ -144,10 +141,11 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 		// mount; counting it against the family would spend the burst on page
 		// loads rather than credential attempts.
 		ratelimit.PerIPAndPrefixExcept("/v1/auth", []string{"/v1/auth/methods"}, rate.Limit(1), 10, time.Minute),
-		ratelimit.PerIPAndPrefix("/v1/auth/master", rate.Limit(0.2), 10, time.Minute),
 		ratelimit.PerIPAndPrefix("/v1/auth/password/login", rate.Limit(0.2), 10, time.Minute),
-		ratelimit.PerIPAndPrefix("/v1/auth/link/redeem", rate.Limit(0.2), 10, time.Minute),
-		ratelimit.PerIPAndPrefix("/v1/auth/open-session", rate.Limit(0.2), 10, time.Minute),
+		ratelimit.PerIPAndPrefix("/v1/auth/invite/accept", rate.Limit(0.2), 10, time.Minute),
+		ratelimit.PerIPAndPrefix("/v1/auth/recovery/redeem", rate.Limit(0.2), 10, time.Minute),
+		// Each check of a root key is an Argon2id run of 64 MiB.
+		ratelimit.PerIPAndPrefix("/v1/root/", rate.Limit(0.2), 10, time.Minute),
 		// The agent-session family is reachable without a credential.
 		ratelimit.PerIPAndPrefix("/v1/agent-sessions", rate.Limit(2), 30, time.Minute),
 		ratelimit.PerIPAndPrefix("/v1/agent-sessions/instructions", rate.Limit(0.2), 5, time.Minute),

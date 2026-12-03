@@ -8,10 +8,6 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-message VaultDirectoryList {
-  repeated VaultDirectory items = 1;
-}
-
 message VaultDirectoryCreateRequest {
   uint64 space_id = 1 [(cp.js_type) = "number"];
   optional uint64 parent_id = 2 [(cp.js_type) = "number"]; // absent = the space root
@@ -31,10 +27,6 @@ message VaultDirectoryRenameRequest {
 
 message VaultDirectoryDeleteRequest {
   uint64 directory_id = 1 [(cp.js_type) = "number"]; // must be empty: contents are never cascaded
-}
-
-message AssetDirectoryList {
-  repeated AssetDirectory items = 1;
 }
 
 message AssetDirectoryCreateRequest {

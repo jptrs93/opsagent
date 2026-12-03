@@ -13,7 +13,7 @@ import (
 
 const testEnrollmentWGKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
 
-func mustUpsertEnrollmentRequest(t *testing.T, store *state.Service, remoteAddress, opendeployVersion string, reported apigen.NodeReported) (*apigen.EnrollmentRequestStatus, int64) {
+func mustUpsertEnrollmentRequest(t *testing.T, store *state.Engine, remoteAddress, opendeployVersion string, reported apigen.NodeReported) (*apigen.EnrollmentRequestStatus, int64) {
 	t.Helper()
 	req, version, err := UpsertEnrollmentRequest(store, remoteAddress, opendeployVersion, reported)
 	if err != nil {
@@ -33,12 +33,12 @@ func TestEnrollmentHelloRejectsEnrolledIdentifiers(t *testing.T) {
 		t.Fatalf("primary identifier hello = %v, want ErrEnrollmentIdentifierEnrolled", err)
 	}
 	if !bytes.Equal(before, fingerprint(t, store)) {
-		t.Fatal("rejected primary hello changed state or sequence")
+		t.Fatal("rejected primary hello changed state or the last block")
 	}
 
 	reported := apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2")}
 	req, version := mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
-	if _, err := AcceptEnrollmentRequest(store, req.ID, "worker", reported.Identifier, version); err != nil {
+	if _, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), req.ID, "worker", reported.Identifier, version); err != nil {
 		t.Fatal(err)
 	}
 	before = fingerprint(t, store)
@@ -47,7 +47,7 @@ func TestEnrollmentHelloRejectsEnrolledIdentifiers(t *testing.T) {
 		t.Fatalf("member hello = %v, want ErrEnrollmentIdentifierEnrolled", err)
 	}
 	if !bytes.Equal(before, fingerprint(t, store)) {
-		t.Fatal("rejected member hello changed state or sequence")
+		t.Fatal("rejected member hello changed state or the last block")
 	}
 	row, err := store.Queries().GetNodeRowByIdentifier(ctx, "worker")
 	if err != nil {

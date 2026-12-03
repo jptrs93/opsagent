@@ -110,7 +110,7 @@ export const draftRule = (draft) => ({
 export const createPayload = (draft) =>
     ({name: draft.name.trim(), disabled: !draft.enabled, nodes: draftNodes(draft), rule: draftRule(draft)});
 
-export const updatePayload = (policy, draft) => ({id: policy.id, expectedSeq: policy.seq, ...createPayload(draft)});
+export const updatePayload = (policy, draft) => ({id: policy.id, expectedBlockSeq: policy.blockSeq, ...createPayload(draft)});
 
 export const togglePayload = (policy) =>
-    ({id: policy.id, expectedSeq: policy.seq, name: policy.name, disabled: !policy.disabled, nodes: policy.nodes, rule: policy.rule});
+    ({id: policy.id, expectedBlockSeq: policy.blockSeq, name: policy.name, disabled: !policy.disabled, nodes: policy.nodes, rule: policy.rule});

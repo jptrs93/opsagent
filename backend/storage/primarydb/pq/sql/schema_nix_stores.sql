@@ -5,8 +5,5 @@ CREATE TABLE IF NOT EXISTS nix_store_resets (
     id           INTEGER PRIMARY KEY,
     repo         TEXT    NOT NULL UNIQUE,
     requested_at INTEGER NOT NULL,  -- epoch ms
-    seq          INTEGER NOT NULL,
-    event_time   INTEGER NOT NULL,  -- epoch ms
-    author       INTEGER NOT NULL,
-    created_time INTEGER NOT NULL   -- epoch ms of the first row
+    metadata     BLOB    NOT NULL  -- WriteMetadata of the last write
 );

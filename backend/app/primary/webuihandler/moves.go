@@ -43,7 +43,7 @@ func mapDeploymentMoveErr(err error) error { return versionedValueSetError(err) 
 // moveAccessRefusals checks the three permissions of a move: delete on the
 // object, create in the destination and update on every referrer. It reads
 // the access state, so it never runs inside a commit.
-func (h *Handler) moveAccessRefusals(ctx apigen.Context, s moveSubject, deps []apigen.DeploymentExpectedSeq, policies []apigen.NetworkPolicyExpectedSeq) []values.Refusal {
+func (h *Handler) moveAccessRefusals(ctx apigen.Context, s moveSubject, deps []apigen.DeploymentExpectedBlockSeq, policies []apigen.NetworkPolicyExpectedBlockSeq) []values.Refusal {
 	var out []values.Refusal
 	if !h.canAccess(ctx, vDelete, s.kind, s.spaceID, s.id) {
 		out = append(out, values.Refusal{Err: MoveDeleteDeniedErr})
@@ -107,32 +107,32 @@ func (h *Handler) movedPolicyUpdatable(ctx apigen.Context, policy *apigen.Networ
 	return h.requireNetworkPolicyPeerAccess(ctx, sourceSpace, destinationSpace) == nil
 }
 
-// authorisedSeq is the seq a referrer must not have passed for the commit to
-// rewrite it: the seq the caller saw, and never one later than the seq the
-// permission check read.
-func authorisedSeq(sent, read int64) int64 {
+// authorisedBlockSeq is the block a referrer must not have passed for the
+// write to rewrite it: the block the caller saw, and never one later than the
+// block the permission check read.
+func authorisedBlockSeq(sent, read int64) int64 {
 	if sent <= 0 || sent > read {
 		return read
 	}
 	return sent
 }
 
-func (h *Handler) authorisedDeployments(listed []apigen.DeploymentExpectedSeq) []apigen.DeploymentExpectedSeq {
-	out := make([]apigen.DeploymentExpectedSeq, 0, len(listed))
+func (h *Handler) authorisedDeployments(listed []apigen.DeploymentExpectedBlockSeq) []apigen.DeploymentExpectedBlockSeq {
+	out := make([]apigen.DeploymentExpectedBlockSeq, 0, len(listed))
 	for _, item := range listed {
-		if cfg := h.findConfigByID(item.DeploymentID); cfg != nil && item.ExpectedSeq >= 0 {
-			item.ExpectedSeq = authorisedSeq(item.ExpectedSeq, cfg.Meta.UpdatedSeq)
+		if cfg := h.findConfigByID(item.DeploymentID); cfg != nil && item.ExpectedBlockSeq >= 0 {
+			item.ExpectedBlockSeq = authorisedBlockSeq(item.ExpectedBlockSeq, cfg.BlockSeq())
 		}
 		out = append(out, item)
 	}
 	return out
 }
 
-func (h *Handler) authorisedPolicies(listed []apigen.NetworkPolicyExpectedSeq) []apigen.NetworkPolicyExpectedSeq {
-	out := make([]apigen.NetworkPolicyExpectedSeq, 0, len(listed))
+func (h *Handler) authorisedPolicies(listed []apigen.NetworkPolicyExpectedBlockSeq) []apigen.NetworkPolicyExpectedBlockSeq {
+	out := make([]apigen.NetworkPolicyExpectedBlockSeq, 0, len(listed))
 	for _, item := range listed {
-		if current := networkpolicies.ByID(h.Queries, item.NetworkPolicyID); current != nil && item.ExpectedSeq >= 0 {
-			item.ExpectedSeq = authorisedSeq(item.ExpectedSeq, current.Seq)
+		if current := networkpolicies.ByID(h.Queries, item.NetworkPolicyID); current != nil && item.ExpectedBlockSeq >= 0 {
+			item.ExpectedBlockSeq = authorisedBlockSeq(item.ExpectedBlockSeq, current.Meta.BlockSeq())
 		}
 		out = append(out, item)
 	}
@@ -199,9 +199,9 @@ func (h *Handler) moveErr(err error, mapErr func(error) error) error {
 // valueMove builds the move of a secret, a plain value or an asset. Its
 // validation runs inside the commit: a value a cluster setting names stays
 // where it is, and every rewritten deployment is validated as an update.
-func (h *Handler) valueMove(ctx apigen.Context, s moveSubject, expected []apigen.DeploymentExpectedSeq, preview bool) values.ValueMove {
+func (h *Handler) valueMove(ctx apigen.Context, s moveSubject, expected []apigen.DeploymentExpectedBlockSeq, preview bool) values.ValueMove {
 	return values.ValueMove{
-		SourceID: s.id, DestSpace: s.destSpace, Expected: expected, Preview: preview, Author: ctx.AttributionUserID(),
+		SourceID: s.id, DestSpace: s.destSpace, Expected: expected, Preview: preview, Author: ctx.Author(),
 		Validate: func(q *pq.Queries, clone values.StagedClone, referrers []*apigen.DeploymentRecord) ([]values.Refusal, error) {
 			var out []values.Refusal
 			ids := deployments.IDSet([]uint64{s.id})
@@ -236,7 +236,7 @@ func (h *Handler) runValueMove(s moveSubject, move values.ValueMove, directoryID
 
 // moveValue moves a secret, a plain value or an asset to another space and
 // answers with the create of the clone.
-func (h *Handler) moveValue(ctx apigen.Context, s moveSubject, directoryID uint64, expected []apigen.DeploymentExpectedSeq) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) moveValue(ctx apigen.Context, s moveSubject, directoryID uint64, expected []apigen.DeploymentExpectedBlockSeq) (*apigen.StateFrame, error) {
 	if refusals := h.moveAccessRefusals(ctx, s, expected, nil); len(refusals) > 0 {
 		return nil, h.refusalErr(refusals, s.mapErr)
 	}
@@ -244,12 +244,12 @@ func (h *Handler) moveValue(ctx apigen.Context, s moveSubject, directoryID uint6
 	if err != nil {
 		return nil, h.moveErr(err, s.mapErr)
 	}
-	return h.written(ctx, plan.Clone), nil
+	return h.written(ctx, plan.Clone.Type, plan.Clone.ID), nil
 }
 
 // PostV1DeploymentsMove moves a stopped deployment to another space as a
 // clone under a new id, and answers with the create of the clone.
-func (h *Handler) PostV1DeploymentsMove(ctx apigen.Context, req *apigen.DeploymentMoveRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1DeploymentsMove(ctx apigen.Context, req *apigen.DeploymentMoveRequest) (*apigen.StateFrame, error) {
 	if req.DeploymentID == 0 {
 		return nil, MissingKeyErr
 	}
@@ -264,13 +264,13 @@ func (h *Handler) PostV1DeploymentsMove(ctx apigen.Context, req *apigen.Deployme
 		return nil, h.refusalErr(refusals, s.mapErr)
 	}
 	plan, err := h.deploymentService().Move(ctx, deployments.MoveRequest{
-		DeploymentID: req.DeploymentID, ExpectedSeq: req.ExpectedSeq, SpaceID: req.SpaceID,
+		DeploymentID: req.DeploymentID, ExpectedBlockSeq: req.ExpectedBlockSeq, SpaceID: req.SpaceID,
 		Deployments: h.authorisedDeployments(req.ReferencingDeployments), Policies: h.authorisedPolicies(req.ReferencingNetworkPolicies),
 	})
 	if err != nil {
 		return nil, h.moveErr(err, s.mapErr)
 	}
-	return h.written(ctx, plan.Clone), nil
+	return h.written(ctx, plan.Clone.Type, plan.Clone.ID), nil
 }
 
 func (h *Handler) deploymentMoveSubject(ctx apigen.Context, deploymentID, destSpace uint64) (moveSubject, error) {
@@ -359,9 +359,11 @@ func (h *Handler) PostV1MovesPreview(ctx apigen.Context, req *apigen.MovePreview
 		}
 		out.Refusals = append(out.Refusals, apigen.MoveRefusal{Code: refusalCode(apiErr), Message: apiErr.DisplayErr, Entities: refusal.Entities})
 	}
-	grants, err := authz.GrantsNamingEntity(ctx, h.Queries, s.entityType, s.id)
-	if err != nil {
-		return nil, err
+	var grants []apigen.AuthzGrant
+	if s.entityType == apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT {
+		if grants, err = authz.GrantsNamingDeployment(ctx, h.Queries, s.id); err != nil {
+			return nil, err
+		}
 	}
 	seeAll := h.canAccess(ctx, vView, eAccess, 0, 0)
 	for i := range grants {

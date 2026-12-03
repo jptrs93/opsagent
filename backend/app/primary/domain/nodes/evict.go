@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts"
 	"github.com/jptrs93/opsagent/backend/lib/engine/imageref"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -43,9 +43,9 @@ func isPrimaryRow(row pq.CurrentNode) bool {
 	return slices.Contains(row.Event.Value.Operator.Roles, NodeRolePrimary)
 }
 
-func SetNodeDraining(ctx apigen.Context, store *state.Service, identifier string, draining bool) (*pq.NodeEvent, error) {
+func SetNodeDraining(ctx apigen.Context, store *state.Engine, identifier string, draining bool) (*pq.NodeEvent, error) {
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
 		current, err := q.GetNodeRowByIdentifier(ctx, identifier)
 		if err != nil {
 			return err
@@ -64,13 +64,14 @@ func SetNodeDraining(ctx apigen.Context, store *state.Service, identifier string
 			return nil
 		}
 		var changed bool
-		row, changed = appendNodeVersion(u.Seq, time.Now().UnixMilli(), current, ctx.AttributionUserID(), func(spec *nodeEventSpec) {
+		row, changed = appendNodeVersion(current, func(spec *nodeEventSpec) {
 			spec.Status = target
 		})
 		if !changed {
 			return nil
 		}
-		return q.Apply(ctx, u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
+		applyNode(ctx, b, pq.Update, &row)
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -79,10 +80,10 @@ func SetNodeDraining(ctx apigen.Context, store *state.Service, identifier string
 }
 
 // EvictNode evicts the node as long as it has no event newer than
-// expectedSeq; zero skips the check.
-func EvictNode(ctx apigen.Context, store *state.Service, identifier string, expectedSeq int64, force bool) (*pq.NodeEvent, error) {
+// expectedBlockSeq; zero skips the check.
+func EvictNode(ctx apigen.Context, store *state.Engine, identifier string, expectedBlockSeq int64, force bool) (*pq.NodeEvent, error) {
 	var row pq.CurrentNode
-	err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
 		current, err := q.GetNodeRowByIdentifier(ctx, identifier)
 		if err != nil {
 			return err
@@ -93,11 +94,10 @@ func EvictNode(ctx apigen.Context, store *state.Service, identifier string, expe
 		if isPrimaryRow(current) {
 			return ErrNodeIsPrimary
 		}
-		if expectedSeq != 0 && current.Event.Seq > expectedSeq {
+		if expectedBlockSeq != 0 && current.Event.Meta.BlockSeq() > expectedBlockSeq {
 			return ErrNodeVersionChanged
 		}
 		nodeID := current.Event.NodeID
-		now := time.Now()
 		var ms []pq.Mutation
 		active, err := q.ListActiveDeployments(ctx)
 		if err != nil {
@@ -119,11 +119,7 @@ func EvictNode(ctx apigen.Context, store *state.Service, identifier string, expe
 			if cfg.Deployment.PlacementNodeID() != nodeID || !internaldeploy.IsInternalConfig(cfg) {
 				continue
 			}
-			record, err := q.DeploymentDeleteRecord(ctx, cfg.Deployment.ID, u.Seq, now)
-			if err != nil {
-				return err
-			}
-			ms = append(ms, pq.DeploymentMutation(record))
+			ms = append(ms, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID))
 		}
 		instances, err := q.ListNonFinalInstances(ctx)
 		if err != nil {
@@ -134,8 +130,9 @@ func EvictNode(ctx apigen.Context, store *state.Service, identifier string, expe
 			if inst.NodeID != nodeID {
 				continue
 			}
-			finalized := pq.InstanceTransition(u.Seq, event, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED, now)
-			ms = append(ms, pq.InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, finalized))
+			finalized := inst
+			finalized.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
+			ms = append(ms, pq.InstanceMutation(pq.Update, &finalized))
 			previous, err := q.GetLatestInstanceStatus(ctx, inst.ID)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
@@ -145,7 +142,7 @@ func EvictNode(ctx apigen.Context, store *state.Service, identifier string, expe
 			}
 			tombstone := &apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: previous.UpdatedAt}
 			tombstone.BumpUpdatedAt()
-			ms = append(ms, pq.InstanceStatusMutation(u.Seq, now.UnixMilli(), tombstone))
+			ms = append(ms, pq.InstanceStatusMutation(tombstone))
 		}
 		previousStatus, err := q.GetLatestNodeStatus(ctx, nodeID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -156,23 +153,26 @@ func EvictNode(ctx apigen.Context, store *state.Service, identifier string, expe
 			statusTombstone.UpdatedAt = previousStatus.UpdatedAt
 		}
 		statusTombstone.BumpUpdatedAt()
-		ms = append(ms, pq.NodeStatusMutation(u.Seq, now.UnixMilli(), statusTombstone))
-		keyslots, err := q.NodeSecretKeyslotDeletes(ctx, pq.EventMeta{GlobalSeq: u.Seq, EventTime: now.UnixMilli(), Author: ctx.AttributionUserID()}, nodeID)
+		ms = append(ms, pq.NodeStatusMutation(statusTombstone))
+		keyslots, err := q.NodeSecretKeyslotDeletes(ctx, nodeID)
 		if err != nil {
 			return err
 		}
 		ms = append(ms, keyslots...)
-		chunks, err := q.NodeChunkReleases(ctx, pq.EventMeta{GlobalSeq: u.Seq, EventTime: now.UnixMilli(), Author: ctx.AttributionUserID()}, nodeID)
+		chunks, err := q.NodeChunkReleases(ctx, nodeID)
 		if err != nil {
 			return err
 		}
 		ms = append(ms, chunks...)
-		row, _ = appendNodeVersion(u.Seq, now.UnixMilli(), current, ctx.AttributionUserID(), func(spec *nodeEventSpec) {
+		row, _ = appendNodeVersion(current, func(spec *nodeEventSpec) {
 			spec.Status = apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED
 			spec.EnrollmentRequestedAt = 0
 		})
-		ms = append(ms, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE, &row.Event))
-		return q.Apply(ctx, u, ms...)
+		ms = append(ms, pq.NodeMutation(pq.Update, &row.Event.Value))
+		applied := b.Apply(ctx, ms...)
+		row.Event.Meta = applied[len(applied)-1].Metadata
+		acmeattempts.NodeDisconnected(ctx, q, b, b.Now(), nodeID)
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -230,7 +230,7 @@ func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, 
 		collectSpecExposure(cfg, secrets, plainValues, hostnames, &out.GithubToken)
 		container := cfg.Deployment.Spec.Container()
 		if container != nil && container.Runtime.IssuedTlsMount.Present {
-			if existing, ok := issued[cfg.Deployment.ID]; !ok || cfg.Meta.Version > existing.Meta.Version {
+			if existing, ok := issued[cfg.Deployment.ID]; !ok || cfg.Version() > existing.Version() {
 				issued[cfg.Deployment.ID] = cfg
 			}
 		}

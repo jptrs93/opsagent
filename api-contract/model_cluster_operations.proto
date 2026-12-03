@@ -104,7 +104,7 @@ message NodeDeployments {
 // pruned projection tree, from which the node takes its instances, its live
 // deployments, its network map and the ACME attempts of its hostnames.
 message NodeProjection {
-  int64 seq = 1 [(cp.js_type) = "number"];         // non-decreasing per session
+  int64 block_seq = 1 [(cp.js_type) = "number"];   // non-decreasing per session
   reserved 2, 3, 4, 5;
   ProjectionFrame tree = 6;                        // always present
 }

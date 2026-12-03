@@ -35,7 +35,7 @@ func TestHTTPSIngressUpdateOnSecondaryWithPassthrough(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generating certificate: %v", err)
 	}
-	certSecret, err := secretManager.Create("e2e.tls.ingress.web", append(certPEM, keyPEM...), 0, 1, 0)
+	certSecret, err := secretManager.Create("e2e.tls.ingress.web", append(certPEM, keyPEM...), store.Self(), 1, 0)
 	if err != nil {
 		t.Fatalf("creating cert secret: %v", err)
 	}

@@ -1,8 +1,8 @@
 // Package nodepublisher sends each node its projection: its pruned
 // projection tree and its ACME subset. The projection tree lives in the state
-// package and is edited by the mutations of a commit. After a commit the
-// publisher takes the dirty set, and hands every connected session of a node
-// the commit reached one NodeProjection.
+// package and is edited by the mutations of a block. The publisher receives
+// each block with what it changed in the tree, and hands every connected
+// session of a node the block reached one NodeProjection.
 package nodepublisher
 
 import (
@@ -20,7 +20,7 @@ import (
 )
 
 // queueSize bounds a subscriber's pending updates. A session that cannot
-// drain this many commits is dropped and reconnects to a fresh snapshot.
+// drain this many blocks is dropped and reconnects to a fresh snapshot.
 const queueSize = 256
 
 type subscriber struct {
@@ -28,49 +28,39 @@ type subscriber struct {
 	ch     chan *apigen.NodeProjection
 }
 
-type seqWaiter struct {
-	seq int64
-	ch  chan struct{}
+type blockWaiter struct {
+	blockSeq int64
+	ch       chan struct{}
 }
 
 // Publisher takes the store's write lock before its own. Every method that
-// reads the tree outside a commit goes through store.View.
+// reads the tree outside the handling of a block goes through store.View.
 type Publisher struct {
-	store *state.Service
+	store *state.Engine
 
-	mu                  sync.Mutex
-	nodeRouteChangedSeq map[uint64]int64
-	appliedSeq          int64
-	waiters             []seqWaiter
-	subscribers         map[*subscriber]struct{}
-	watchers            []*nodeWatcher
-	closed              bool
-	unsubscribe         func()
+	mu          sync.Mutex
+	applied     int64
+	waiters     []blockWaiter
+	subscribers map[*subscriber]struct{}
+	watchers    []*nodeWatcher
+	closed      bool
+	unsubscribe func()
 
 	diagnostics     *apigen.IngressDiagnosticList
 	diagnosticsSubs map[chan *apigen.IngressDiagnosticList]struct{}
-
-	// Acknowledgement state is kept under its own lock so recording a secondary's
-	// applied sequence never contends with folding a commit.
-	ackMu      sync.Mutex
-	applied    map[uint64]int64
-	ackUpdates chan struct{}
 }
 
 type outputs struct {
-	seq    int64
-	frames map[uint64]*apigen.ProjectionFrame
+	blockSeq int64
+	frames   map[uint64]*apigen.ProjectionFrame
 }
 
-func New(store *state.Service) (*Publisher, error) {
+func New(store *state.Engine) (*Publisher, error) {
 	p := &Publisher{
-		store:               store,
-		nodeRouteChangedSeq: make(map[uint64]int64),
-		subscribers:         make(map[*subscriber]struct{}),
-		diagnostics:         &apigen.IngressDiagnosticList{Items: []apigen.IngressDiagnostic{}},
-		diagnosticsSubs:     make(map[chan *apigen.IngressDiagnosticList]struct{}),
-		applied:             make(map[uint64]int64),
-		ackUpdates:          make(chan struct{}, 1),
+		store:           store,
+		subscribers:     make(map[*subscriber]struct{}),
+		diagnostics:     &apigen.IngressDiagnosticList{Items: []apigen.IngressDiagnostic{}},
+		diagnosticsSubs: make(map[chan *apigen.IngressDiagnosticList]struct{}),
 	}
 	if err := p.seed(); err != nil {
 		return nil, err
@@ -78,94 +68,69 @@ func New(store *state.Service) (*Publisher, error) {
 	return p, nil
 }
 
-// seed reads the tree under the write lock and registers the commit handler
-// behind that read, so the first handled commit is the first one after it.
+// seed reads the tree under the write lock and registers the block handler
+// behind that read, so the first handled block is the first one after it.
 func (p *Publisher) seed() error {
-	var seedErr error
 	_, _, unsubscribe := state.Subscribe(p.store, func() struct{} {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		seedErr = p.seedLocked()
+		p.applied = p.store.LastBlockSeq()
+		p.publishDiagnosticsLocked(p.store.Projection().Diagnostics())
+		p.wakeWaitersLocked()
 		return struct{}{}
-	}, func(u state.WriteUpdate) (struct{}, bool) {
-		p.handle(u)
+	}, func(c *state.Commit) (struct{}, bool) {
+		p.handle(c)
 		return struct{}{}, false
 	})
-	if seedErr != nil {
-		unsubscribe()
-		return seedErr
-	}
 	p.mu.Lock()
 	p.unsubscribe = unsubscribe
 	p.mu.Unlock()
 	return nil
 }
 
-func (p *Publisher) seedLocked() error {
-	seq, err := p.store.Queries().GetGlobalSeq(context.Background())
-	if err != nil {
-		return fmt.Errorf("seeding node projection: %w", err)
-	}
-	fold := p.store.Projection()
-	fold.Take()
-	p.appliedSeq = seq
-	p.nodeRouteChangedSeq = make(map[uint64]int64)
-	for _, nodeID := range fold.Members() {
-		p.nodeRouteChangedSeq[nodeID] = seq
-	}
-	p.publishDiagnosticsLocked(fold.Diagnostics())
-	p.wakeWaitersLocked()
-	return nil
-}
-
-// handle runs inside the store's write lock, after the commit.
-func (p *Publisher) handle(u state.WriteUpdate) {
+// handle runs inside the store's write lock, once the block is on disk.
+func (p *Publisher) handle(c *state.Commit) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return
 	}
-	p.enqueueLocked(p.applyLocked(&u))
+	p.enqueueLocked(p.applyLocked(c))
 	p.wakeWaitersLocked()
 }
 
-func (p *Publisher) applyLocked(u *state.WriteUpdate) outputs {
+func (p *Publisher) applyLocked(c *state.Commit) outputs {
 	fold := p.store.Projection()
-	changes := fold.Take()
-	p.appliedSeq = u.Seq
-	out := outputs{seq: u.Seq, frames: make(map[uint64]*apigen.ProjectionFrame)}
+	blockSeq, changes := c.Block.BlockSeq, c.Projection
+	p.applied = blockSeq
+	out := outputs{blockSeq: blockSeq, frames: make(map[uint64]*apigen.ProjectionFrame)}
 	if len(changes.Nodes) == 0 {
 		return out
 	}
 	for _, nodeID := range changes.Nodes {
 		if !fold.IsMember(nodeID) {
-			delete(p.nodeRouteChangedSeq, nodeID)
 			continue
 		}
 		delta := changes.Deltas[nodeID]
 		if delta == nil {
 			continue
 		}
-		if _, known := p.nodeRouteChangedSeq[nodeID]; !known || projection.NodeRouteChanged(delta) {
-			p.nodeRouteChangedSeq[nodeID] = u.Seq
-		}
 		if delta.Snapshot {
-			out.frames[nodeID] = p.snapshotFrame(fold, nodeID, u.Seq)
+			out.frames[nodeID] = p.snapshotFrame(fold, nodeID, blockSeq)
 			continue
 		}
-		frame, err := projection.Update(fold.Tree(), fold.Scope(nodeID), u.Seq, delta.Changes)
+		frame, err := projection.Update(fold.Tree(), fold.Scope(nodeID), blockSeq, delta.Changes)
 		if err != nil {
 			panic(fmt.Sprintf("pruning the projection tree for node %d: %v", nodeID, err))
 		}
 		out.frames[nodeID] = frame
 	}
 	p.publishDiagnosticsLocked(fold.Diagnostics())
-	notifyAck(p.ackUpdates)
 	return out
 }
 
-func (p *Publisher) snapshotFrame(fold *projection.Fold, nodeID uint64, seq int64) *apigen.ProjectionFrame {
-	frame, err := projection.Snapshot(fold.Tree(), fold.Scope(nodeID), seq)
+func (p *Publisher) snapshotFrame(fold *projection.Fold, nodeID uint64, blockSeq int64) *apigen.ProjectionFrame {
+	frame, err := projection.Snapshot(fold.Tree(), fold.Scope(nodeID), blockSeq)
 	if err != nil {
 		panic(fmt.Sprintf("pruning the projection tree for node %d: %v", nodeID, err))
 	}
@@ -208,7 +173,7 @@ func (p *Publisher) updateFor(out outputs, nodeID uint64) *apigen.NodeProjection
 	if f == nil {
 		return nil
 	}
-	return &apigen.NodeProjection{Seq: out.seq, Tree: apigen.Some(*f)}
+	return &apigen.NodeProjection{BlockSeq: out.blockSeq, Tree: apigen.Some(*f)}
 }
 
 func (p *Publisher) snapshotLocked(nodeID uint64) (apigen.NodeProjection, error) {
@@ -217,8 +182,8 @@ func (p *Publisher) snapshotLocked(nodeID uint64) (apigen.NodeProjection, error)
 		return apigen.NodeProjection{}, fmt.Errorf("node %d is not a cluster member", nodeID)
 	}
 	return apigen.NodeProjection{
-		Seq:  p.appliedSeq,
-		Tree: apigen.Some(*p.snapshotFrame(fold, nodeID, p.appliedSeq)),
+		BlockSeq: p.applied,
+		Tree:     apigen.Some(*p.snapshotFrame(fold, nodeID, p.applied)),
 	}, nil
 }
 
@@ -231,7 +196,7 @@ func (p *Publisher) view(read func()) {
 	})
 }
 
-// Subscribe returns the node's projection at the applied seq and a queue of
+// Subscribe returns the node's projection at the applied block and a queue of
 // every update after it, with no gap. The queue closes when it overflows; the
 // subscriber then subscribes again for a fresh snapshot.
 func (p *Publisher) Subscribe(nodeID uint64) (apigen.NodeProjection, <-chan *apigen.NodeProjection, func(), error) {
@@ -270,19 +235,19 @@ func (p *Publisher) SnapshotForNode(nodeID uint64) (snapshot apigen.NodeProjecti
 	return snapshot, err
 }
 
-func (p *Publisher) AppliedSeq() int64 {
+func (p *Publisher) AppliedBlockSeq() int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.appliedSeq
+	return p.applied
 }
 
-func (p *Publisher) WaitForSeq(ctx context.Context, seq int64) error {
+func (p *Publisher) WaitForBlock(ctx context.Context, blockSeq int64) error {
 	p.mu.Lock()
-	if p.appliedSeq >= seq {
+	if p.applied >= blockSeq {
 		p.mu.Unlock()
 		return nil
 	}
-	waiter := seqWaiter{seq: seq, ch: make(chan struct{})}
+	waiter := blockWaiter{blockSeq: blockSeq, ch: make(chan struct{})}
 	p.waiters = append(p.waiters, waiter)
 	p.mu.Unlock()
 	select {
@@ -294,8 +259,8 @@ func (p *Publisher) WaitForSeq(ctx context.Context, seq int64) error {
 }
 
 func (p *Publisher) wakeWaitersLocked() {
-	p.waiters = slices.DeleteFunc(p.waiters, func(w seqWaiter) bool {
-		if w.seq <= p.appliedSeq {
+	p.waiters = slices.DeleteFunc(p.waiters, func(w blockWaiter) bool {
+		if w.blockSeq <= p.applied {
 			close(w.ch)
 			return true
 		}
@@ -391,7 +356,7 @@ func (p *Publisher) SnapshotAndSubscribeNet(nodeID uint64) (*projection.Net, <-c
 		}
 		net, err := follower.Net()
 		if err != nil {
-			slog.ErrorContext(ctx, fmt.Sprintf("reading the network of the projection of node %d failed seq=%d", nodeID, derived.Seq), "err", err)
+			slog.ErrorContext(ctx, fmt.Sprintf("reading the network of the projection of node %d failed blockSeq=%d", nodeID, derived.BlockSeq), "err", err)
 			return nil
 		}
 		return net

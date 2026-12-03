@@ -63,10 +63,7 @@ type ChunkRow struct {
 	Local        bool
 	Archive      ChunkArchive
 	ArchivedTime int64
-	CreatedTime  int64
-	Seq          int64
-	EventTime    int64
-	Author       int64
+	Meta         apigen.WriteMetadata
 }
 
 func (r *ChunkRow) SameIdentity(o *ChunkRow) bool {
@@ -151,8 +148,8 @@ func chunkRowOfEntity(v *apigen.CoreEntityValueOneof) (ChunkRow, bool) {
 	return ChunkRow{}, false
 }
 
-func ChunkMutation(meta EventMeta, r ChunkRow) Mutation {
-	return Mutation{EventMeta: meta, Type: r.Kind, ID: r.ID, Entity: r.Entity()}
+func ChunkMutation(kind apigen.MutationKind, r ChunkRow) Mutation {
+	return Mutation{Kind: kind, Type: r.Kind, ID: r.ID, Entity: r.Entity()}
 }
 
 func (t chunkTable) columns() string {
@@ -164,7 +161,7 @@ func (t chunkTable) columns() string {
 	if t.level {
 		cols = append(cols, "level")
 	}
-	cols = append(cols, "file_seq", "min_time", "max_time", "row_count", "size_bytes", "sha256", "is_local", "archive", "archived_time", "created_time", "seq", "event_time", "author")
+	cols = append(cols, "file_seq", "min_time", "max_time", "row_count", "size_bytes", "sha256", "is_local", "archive", "archived_time", "metadata")
 	return strings.Join(cols, ", ")
 }
 
@@ -178,7 +175,7 @@ func (t chunkTable) scan(kind apigen.CoreEntityType, row scanner) (ChunkRow, err
 	if t.level {
 		dest = append(dest, &r.Level)
 	}
-	dest = append(dest, &r.FileSeq, &r.MinTime, &r.MaxTime, &r.RowCount, &r.SizeBytes, &r.Sha256, &r.Local, &r.Archive, &r.ArchivedTime, &r.CreatedTime, &r.Seq, &r.EventTime, &r.Author)
+	dest = append(dest, &r.FileSeq, &r.MinTime, &r.MaxTime, &r.RowCount, &r.SizeBytes, &r.Sha256, &r.Local, &r.Archive, &r.ArchivedTime, metadataInto(&r.Meta))
 	return r, row.Scan(dest...)
 }
 
@@ -261,7 +258,7 @@ func (q *Queries) ChunkTotals(ctx context.Context, kind apigen.CoreEntityType) (
 	return out, rows.Err()
 }
 
-func (q *Queries) reduceChunk(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, v *apigen.CoreEntityValueOneof) error {
+func (q *Queries) reduceChunk(ctx context.Context, md *apigen.WriteMetadata, id uint64, v *apigen.CoreEntityValueOneof) error {
 	r, ok := chunkRowOfEntity(v)
 	if !ok {
 		return fmt.Errorf("payload has no chunk")
@@ -281,14 +278,14 @@ func (q *Queries) reduceChunk(ctx context.Context, env rowEnvelope, meta *apigen
 	}
 	archivedTime := int64(0)
 	if r.Archive != ChunkArchiveNone {
-		archivedTime = env.EventTime
+		archivedTime = md.Acceptance.Time
 	}
-	cols = append(cols, "file_seq", "min_time", "max_time", "row_count", "size_bytes", "sha256", "is_local", "archive", "archived_time", "created_time", "seq", "event_time", "author")
-	args = append(args, r.FileSeq, r.MinTime, r.MaxTime, r.RowCount, r.SizeBytes, notNullBlob(r.Sha256), r.Local, int64(r.Archive), archivedTime, env.EventTime, env.Seq, env.EventTime, env.Author)
+	cols = append(cols, "file_seq", "min_time", "max_time", "row_count", "size_bytes", "sha256", "is_local", "archive", "archived_time", "metadata")
+	args = append(args, r.FileSeq, r.MinTime, r.MaxTime, r.RowCount, r.SizeBytes, notNullBlob(r.Sha256), r.Local, int64(r.Archive), archivedTime, metadataBlob(md))
 	sets := make([]string, 0, len(cols))
 	for _, c := range cols {
 		switch c {
-		case "id", "created_time":
+		case "id":
 		case "archived_time":
 			sets = append(sets, `archived_time = CASE WHEN `+t.name+`.archive = 0 THEN excluded.archived_time ELSE `+t.name+`.archived_time END`)
 		default:
@@ -296,9 +293,8 @@ func (q *Queries) reduceChunk(ctx context.Context, env rowEnvelope, meta *apigen
 		}
 	}
 	marks := strings.TrimSuffix(strings.Repeat("?, ", len(cols)), ", ")
-	return q.upsert(ctx, meta, `INSERT INTO `+t.name+` (`+strings.Join(cols, ", ")+`) VALUES (`+marks+`)
-ON CONFLICT (id) DO UPDATE SET `+strings.Join(sets, ", ")+`
-RETURNING created_time`, args...)
+	return q.exec(ctx, `INSERT INTO `+t.name+` (`+strings.Join(cols, ", ")+`) VALUES (`+marks+`)
+ON CONFLICT (id) DO UPDATE SET `+strings.Join(sets, ", "), args...)
 }
 
 func (q *Queries) deleteChunkRow(ctx context.Context, kind apigen.CoreEntityType, id uint64) error {
@@ -310,9 +306,8 @@ func (q *Queries) deleteChunkRow(ctx context.Context, kind apigen.CoreEntityType
 	return err
 }
 
-func (q *Queries) NodeChunkReleases(ctx context.Context, meta EventMeta, nodeID uint64) ([]Mutation, error) {
+func (q *Queries) NodeChunkReleases(ctx context.Context, nodeID uint64) ([]Mutation, error) {
 	var out []Mutation
-	meta.EventType = apigen.AuthzVerb_AUTHZ_VERB_UPDATE
 	for _, kind := range ChunkKinds {
 		rows, err := q.ListNodeChunks(ctx, kind, nodeID)
 		if err != nil {
@@ -321,10 +316,10 @@ func (q *Queries) NodeChunkReleases(ctx context.Context, meta EventMeta, nodeID 
 		for _, r := range rows {
 			switch {
 			case r.Archive == ChunkArchiveNone:
-				out = append(out, DeleteMutation(meta, kind, r.ID))
+				out = append(out, DeleteMutation(kind, r.ID))
 			case r.Local:
 				r.Local = false
-				out = append(out, ChunkMutation(meta, r))
+				out = append(out, ChunkMutation(Update, r))
 			}
 		}
 	}

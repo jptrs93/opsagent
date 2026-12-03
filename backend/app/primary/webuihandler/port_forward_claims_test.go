@@ -51,10 +51,10 @@ func TestPortForwardCollisionRejectedAtWriteTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = h.deploymentsUpdate(operator, &apigen.DeploymentUpdateRequest{DeploymentID: free.Deployment.ID, ExpectedSeq: free.Meta.UpdatedSeq,
+	_, err = h.deploymentsUpdate(operator, &apigen.DeploymentUpdateRequest{DeploymentID: free.Deployment.ID, ExpectedBlockSeq: free.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: forwardSpec(tcp, 18080)}}})
 	requireClaimRejected(t, err, "TCP host port 18080 is already forwarded by another deployment on this node")
-	if _, err := h.deploymentsUpdate(admin, &apigen.DeploymentUpdateRequest{DeploymentID: first.Deployment.ID, ExpectedSeq: first.Meta.UpdatedSeq,
+	if _, err := h.deploymentsUpdate(admin, &apigen.DeploymentUpdateRequest{DeploymentID: first.Deployment.ID, ExpectedBlockSeq: first.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}}}); err != nil {
 		t.Fatalf("the holder of an uncontested forward can still update: %v", err)
 	}

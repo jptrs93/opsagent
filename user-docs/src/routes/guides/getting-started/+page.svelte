@@ -101,7 +101,7 @@
 
 <div class="callout warn">
   <div class="k">Not secure</div>
-  <p>Plain HTTP leaves traffic and passwords unencrypted in transit. It is suitable for a demo, for an initial bootstrap where HTTPS is turned on afterwards under Settings and the master password rotated, or for a machine inside your own secured network. Browsers also offer passkeys over HTTP only on <code class="inl">localhost</code>.</p>
+  <p>Plain HTTP leaves traffic and passwords unencrypted in transit. It is suitable for a demo, for an initial bootstrap where HTTPS is turned on afterwards under Settings and the root key rotated again, or for a machine inside your own secured network. Browsers also offer passkeys over HTTP only on <code class="inl">localhost</code>.</p>
 </div>
 
 <h3 id="install-https">Installing with HTTPS (recommended)</h3>
@@ -183,7 +183,7 @@
     <tr><td><code class="inl">--enrollment-listen host:port</code></td><td><code class="inl">:9444</code></td><td>Where new worker nodes enrol.</td></tr>
     <tr><td><code class="inl">--underlay-address addr</code></td><td>detected</td><td>The address other nodes reach this machine on for cross-node tunnels.</td></tr>
     <tr><td><code class="inl">--passkey-extra-origins a,b</code></td><td>none</td><td>Extra browser origins allowed for passkeys, such as a proxy with its own port.</td></tr>
-    <tr><td><code class="inl">--restore-backup true</code></td><td><code class="inl">false</code></td><td>Restore the database from S3 before first boot, with <code class="inl">--restore-s3-bucket</code>, <code class="inl">--restore-s3-path</code>, <code class="inl">--restore-s3-region</code>, <code class="inl">--restore-s3-access-key-id</code>, <code class="inl">--restore-s3-secret-access-key</code>, an optional <code class="inl">--restore-s3-endpoint</code>, and the <code class="inl">--recovery-code</code> that unlocks it. See <a href="{base}/guides/back-up-and-restore/">Back up and restore</a>.</td></tr>
+    <tr><td><code class="inl">--restore-backup true</code></td><td><code class="inl">false</code></td><td>Restore the database from S3 before first boot, with <code class="inl">--restore-s3-bucket</code>, <code class="inl">--restore-s3-path</code>, <code class="inl">--restore-s3-region</code>, <code class="inl">--restore-s3-access-key-id</code>, <code class="inl">--restore-s3-secret-access-key</code>, an optional <code class="inl">--restore-s3-endpoint</code>, and the <code class="inl">--root-key</code> that unlocks it. See <a href="{base}/guides/back-up-and-restore/">Back up and restore</a>.</td></tr>
     <tr><td><code class="inl">--dry-run</code></td><td>off</td><td>Print what the installer would do without doing it.</td></tr>
   </tbody>
 </table>
@@ -194,7 +194,7 @@
 <ul>
   <li><strong>Directories.</strong> Creates <code class="inl">/var/lib/opendeploy</code> for the agent's private data (database, secrets key, TLS material), plus sibling roots named <code class="inl">/var/lib/opendeploy-*</code> for assets, releases, volumes, build and run logs, the log archive, metrics, Nix stores, and container images.</li>
   <li><strong>The agent binary.</strong> Downloads the release into the releases root, verifies its SHA-256 checksum, and links it as <code class="inl">/var/lib/opendeploy/bin/opendeploy</code>. Later upgrades swap that link.</li>
-  <li><strong>The primary state.</strong> Creates the database, the machine key that encrypts secrets, the cluster's IPv6 address prefix, the cluster certificate authority used for node-to-node TLS, and the master password, whose hash is stored and whose value is printed once.</li>
+  <li><strong>The primary state.</strong> Creates the database, the machine key that encrypts secrets, the cluster's IPv6 address prefix, the cluster certificate authority used for node-to-node TLS, and the root key, which is printed once and not stored: the database holds the secrets key wrapped under it.</li>
   <li><strong>Configuration files.</strong> Writes <code class="inl">/etc/opendeploy/env</code> for process-level settings, readable by root only.</li>
   <li><strong>A container runtime.</strong> Installs a pinned containerd and runc under the agent's own paths, with its own socket and image root, as <code class="inl">opendeploy-containerd.service</code>. Any Docker or system containerd already on the machine is left untouched.</li>
   <li><strong>The agent service.</strong> Installs, enables, and starts <code class="inl">opendeploy.service</code>, which starts after the runtime and restarts on failure.</li>
@@ -208,17 +208,19 @@
 <section id="sign-in" class="page">
 <h2>Sign in</h2>
 
-<p>Near the end of the installer's output you will see a master password and the Web UI address. The password is printed exactly once, so copy it now.</p>
+<p>Near the end of the installer's output you will see a root key and the Web UI address. The root key is printed exactly once, so copy it now.</p>
 
 <CodeBlock code={installOutput} language="text" />
 
-<p>Open the Web UI address in your browser. Click <strong>Enrol or recover a user</strong>, paste the master password, and click <strong>Continue</strong>. Choose <strong>Enrol a new user</strong>, add the <strong>cluster_admin</strong> role under Privileges, enter your username, set a password now, and click <strong>Create and sign in</strong>. That creates your account and signs you in; it is a cluster administrator, so it can do everything.</p>
+<p>Open the Web UI address in your browser. Click <strong>Use the root key</strong>, paste the root key, and click <strong>Continue</strong>. Choose <strong>Create a cluster admin</strong>, enter your username and a password, and click <strong>Create and sign in</strong>. That creates your account and signs you in; it is a cluster administrator, so it can do everything.</p>
 
-<p>The master password signs nobody in. It only opens this enrol-or-recover step, so keep it somewhere safe for when a user is locked out, or replace it under Settings.</p>
+<p>The dashboard then asks you to rotate the root key, because whoever saw the installer's output holds the printed one. Click <strong>Rotate now</strong> and copy the new key: it is shown once, and the printed key stops working.</p>
+
+<p>The root key signs nobody in. It creates a cluster administrator, or sets new credentials for one, when nobody can sign in, and it unlocks the secrets after a <a href="{base}/guides/back-up-and-restore/">restore</a>. Keep it somewhere safe, or replace it under Settings. Everyone else joins through an invite: under <strong>Users &amp; access</strong>, click <strong>Invite users</strong> and send the link. Whoever follows it chooses a username and a password, and waits until a cluster administrator approves the account.</p>
 
 <div class="callout">
   <div class="k">Prefer a passkey?</div>
-  <p>A passkey is the login your browser or password manager stores for you, unlocked with Touch ID, Windows Hello, or a security key. Once signed in, open <strong>Users &amp; roles</strong>, switch to the <strong>You</strong> tab, and click <strong>Add passkey</strong>. From then on you can sign in by approving a prompt, and Settings can require passkeys for everyone. Browsers offer passkeys on trusted HTTPS and on <code class="inl">localhost</code>.</p>
+  <p>A passkey is the login your browser or password manager stores for you, unlocked with Touch ID, Windows Hello, or a security key. Once signed in, open <strong>Users &amp; access</strong>, switch to the <strong>You</strong> tab, and click <strong>Add passkey</strong>. From then on you can sign in by approving a prompt, and Settings can require passkeys for everyone. Browsers offer passkeys on trusted HTTPS and on <code class="inl">localhost</code>.</p>
 </div>
 </section>
 

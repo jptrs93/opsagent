@@ -3,6 +3,7 @@ package secondary
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -30,7 +31,7 @@ func testAssignment(id, deploymentID, nodeID uint64) apigen.NodeInstance {
 					Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_HOST},
 				},
 			},
-			Meta: apigen.EntityMeta{Version: 1},
+			Metadata: apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 1}},
 		},
 	}
 }
@@ -44,6 +45,7 @@ func instanceIDs(states []apigen.InstanceState) []uint64 {
 	for _, s := range states {
 		out = append(out, s.Instance.ID)
 	}
+	slices.Sort(out)
 	return out
 }
 
@@ -128,18 +130,18 @@ func TestProjectionFrameRecordsLiveDeployments(t *testing.T) {
 		applyProjectionFrame(ctx, out, store, frame, sess, nil, nil, live, nil)
 	}
 
-	apply(projectionFrame{seq: 1, instances: []apigen.NodeInstance{testAssignment(41, 8, nodeID)}})
+	apply(projectionFrame{blockSeq: 1, instances: []apigen.NodeInstance{testAssignment(41, 8, nodeID)}})
 	if len(live.sets) != 0 || live.kicks != 1 {
 		t.Fatalf("an update without the section: sets=%v kicks=%d, want no set and one kick", live.sets, live.kicks)
 	}
 
-	apply(projectionFrame{seq: 2, deployments: &apigen.NodeDeployments{}})
+	apply(projectionFrame{blockSeq: 2, deployments: &apigen.NodeDeployments{}})
 	if len(live.sets) != 1 || len(live.sets[0]) != 0 {
 		t.Fatalf("an update with an empty section: sets=%v, want one empty set", live.sets)
 	}
 
 	apply(projectionFrame{
-		seq:         3,
+		blockSeq:    3,
 		instances:   []apigen.NodeInstance{testAssignment(42, 9, nodeID)},
 		deployments: &apigen.NodeDeployments{Live: []apigen.LiveDeployment{{DeploymentID: 8, VolumeID: 8}, {DeploymentID: 9, VolumeID: 5}}},
 	})

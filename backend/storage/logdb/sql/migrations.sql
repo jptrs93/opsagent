@@ -1,1 +1,7 @@
-ALTER TABLE log_files ADD COLUMN sha256 TEXT NOT NULL DEFAULT '';
+-- Add migrations here. Statements re-run on every startup, so each must be
+-- idempotent (sqlitedb.ApplyMigrations tolerates "already applied" errors:
+-- duplicate column, no such column, no such table). Comments must not contain
+-- semicolons — statements are split on them.
+--
+-- History note: the one migration up to v0.0.638 (log_files.sha256) was
+-- removed on 2026-12-02. v0.0.638 is a required release.

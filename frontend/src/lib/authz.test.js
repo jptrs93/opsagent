@@ -92,20 +92,13 @@ test("ruleEffect reads allow and deny", () => {
 
 test("entity refs format, parse, and resolve their target", () => {
     assert.equal(formatRef(entityRef("deployment", 12)), "deployment#12");
-    assert.equal(formatRef(entityRef("systemConfig", 1)), "cluster#1");
     assert.equal(formatRef({target: {value: {}}}), "?");
-    assert.deepEqual(parseEntityRefs("deployment#4, secret:7 node#x 9"), [entityRef("deployment", 4), entityRef("secret", 7)]);
+    assert.equal(formatRef({target: {}}), "?", "a ref an earlier release wrote to another kind decodes with no target");
+    assert.deepEqual(parseEntityRefs("deployment#4, deployment:7 node#x 9"), [entityRef("deployment", 4), entityRef("deployment", 7)]);
     assert.deepEqual(parseEntityRefs("4 7", refTargetForEntityType(2)), [entityRef("deployment", 4), entityRef("deployment", 7)]);
-    assert.equal(refTargetForEntityType(9), null);
-    assert.equal(refTargetForEntityType(7).key, "systemConfig");
-    assert.equal(formatRef(entityRef("spaceDomainPolicy", 3)), "domain_policy#3");
-    assert.deepEqual(parseEntityRefs("domain_policy#3"), [entityRef("spaceDomainPolicy", 3)]);
-    assert.equal(formatRef(entityRef("nodeAccessPolicy", 4)), "node_access_policy#4");
-    assert.deepEqual(parseEntityRefs("node_access_policy#4"), [entityRef("nodeAccessPolicy", 4)]);
-    assert.equal(formatRef(entityRef("plainValue", 5)), "plain_value#5");
-    assert.deepEqual(parseEntityRefs("plain_value#5"), [entityRef("plainValue", 5)]);
-    assert.equal(refTargetForEntityType(4).key, "plainValue");
-    assert.equal(refTargetForEntityType(10).key, "spaceDomainPolicy");
+    assert.deepEqual(parseEntityRefs("secret#7 space#1 node#2 cluster#1 user#3 plain_value#5 asset#6 grant#2 domain_policy#3"), [], "a rule names one entity only when it is a deployment");
+    for (const type of [1, 3, 4, 5, 6, 7, 8, 9, 10]) assert.equal(refTargetForEntityType(type), null);
+    assert.equal(refTargetForEntityType(2).key, "deployment");
 });
 
 test("positionValueName resolves each vocabulary", () => {
@@ -118,7 +111,7 @@ test("positionValueName resolves each vocabulary", () => {
     assert.deepEqual(["secret", "access", "domain_policy"].map(entityTypePlural), ["secrets", "access", "domain_policies"]);
     assert.equal(positionValueName("spaces", 3, SPACES), "staging");
     assert.equal(positionValueName("spaces", 9, SPACES), "9");
-    assert.equal(positionValueName("entityRefs", entityRef("secret", 42), SPACES), "secret#42");
+    assert.equal(positionValueName("entityRefs", entityRef("deployment", 42), SPACES), "deployment#42");
 });
 
 test("formatSelector covers everything, lists, arguments, and exclusions", () => {
@@ -295,8 +288,8 @@ test("a grant selects the users it lists, or all but the ones it lists", () => {
 });
 
 test("grantFields carries a grant unchanged into an update", () => {
-    const grant = {id: 4, seq: 12, name: undefined, disabled: false, builtin: 0, users: exactUsersSelector([7]), grant: templateGrantSource(1, []), author: 2};
-    assert.deepEqual(grantFields(grant), {id: 4, expectedSeq: 12, name: undefined, disabled: false, users: grant.users, grant: grant.grant});
+    const grant = {id: 4, blockSeq: 12, name: undefined, disabled: false, builtin: 0, users: exactUsersSelector([7]), grant: templateGrantSource(1, []), author: {user: 2, agent: false}};
+    assert.deepEqual(grantFields(grant), {id: 4, expectedBlockSeq: 12, name: undefined, disabled: false, users: grant.users, grant: grant.grant});
     assert.equal(grantFields({...grant, name: "ops", disabled: true}).name, "ops");
 });
 

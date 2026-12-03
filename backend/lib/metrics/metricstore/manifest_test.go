@@ -264,9 +264,6 @@ func TestARunFileSealedBeforeTheSplitIsReadAndNeverListed(t *testing.T) {
 	if err := os.Rename(filepath.Join(dd, parquetName(7, 1)+tmpExt), filepath.Join(dd, parquetName(7, 1))); err != nil {
 		t.Fatal(err)
 	}
-	if err := backfillManifests(ctx, runTable, dir, 7); err != nil {
-		t.Fatal(err)
-	}
 	if files, _ := SealedFiles(dir, 7); len(files) != 0 {
 		t.Fatalf("a file that holds every deployment was listed as a chunk: %+v", files)
 	}
@@ -290,7 +287,7 @@ func appendFrames(samples []*apigen.MetricsSample) []byte {
 	return b
 }
 
-func TestNodeDaySealsOneFileAndOlderFilesGetAManifest(t *testing.T) {
+func TestNodeDaySealsOneFileWithAManifest(t *testing.T) {
 	metricsDir := t.TempDir()
 	dir := NodeDir(metricsDir)
 	ctx := context.Background()
@@ -298,28 +295,15 @@ func TestNodeDaySealsOneFileAndOlderFilesGetAManifest(t *testing.T) {
 	if err := compact(ctx, nodeTable, dir, 7, day2.AddDate(0, 0, 1).Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(dayDir(dir, day2), manifestName(7, 1))); err != nil {
-		t.Fatal(err)
-	}
 	files, err := SealedFiles(dir, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 1 || files[0].Rows != 2 || files[0].DeploymentID != 0 || files[0].Day != DayNumber(day1) {
-		t.Fatalf("only day one has a manifest, got %+v", files)
+	if len(files) != 2 || files[0].Rows != 2 || files[0].DeploymentID != 0 || files[0].Day != DayNumber(day1) {
+		t.Fatalf("want one file for each day, got %+v", files)
 	}
 	if files[0].Path != NodeFilePath(metricsDir, files[0].Day, 7, 1) {
 		t.Fatalf("day one is at %s, the path helper says %s", files[0].Path, NodeFilePath(metricsDir, files[0].Day, 7, 1))
-	}
-	if err := backfillManifests(ctx, nodeTable, dir, 7); err != nil {
-		t.Fatal(err)
-	}
-	files, err = SealedFiles(dir, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(files) != 2 {
-		t.Fatalf("listed %d files after describing the older one, want 2", len(files))
 	}
 	b, err := os.ReadFile(files[1].Path)
 	if err != nil {
@@ -328,13 +312,6 @@ func TestNodeDaySealsOneFileAndOlderFilesGetAManifest(t *testing.T) {
 	sum := sha256.Sum256(b)
 	if !bytes.Equal(sum[:], files[1].Sha256) || files[1].SizeBytes != int64(len(b)) || files[1].Rows != 1 ||
 		files[1].MinTime != day2.Add(10*time.Second).UnixMilli() || files[1].MaxTime != files[1].MinTime {
-		t.Fatalf("the described file reads %+v", files[1])
-	}
-	before := dayNames(t, dayDir(dir, day2))
-	if err := backfillManifests(ctx, nodeTable, dir, 7); err != nil {
-		t.Fatal(err)
-	}
-	if after := dayNames(t, dayDir(dir, day2)); strings.Join(after, " ") != strings.Join(before, " ") {
-		t.Fatalf("describing twice changed the day: %v then %v", before, after)
+		t.Fatalf("the manifest of day two reads %+v", files[1])
 	}
 }

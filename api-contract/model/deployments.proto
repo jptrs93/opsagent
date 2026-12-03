@@ -283,10 +283,10 @@ message DedicatedNodesScheduling {
   repeated uint64 nodes = 1 [(cp.js_type) = "number", (buf.validate.field).repeated = {min_items: 1, max_items: 1}];
 }
 
-// DeploymentExpectedSeq names a deployment and the seq of its last mutation
+// DeploymentExpectedBlockSeq names a deployment and the seq of its last mutation
 // the caller saw. The server rejects the write when a newer mutation exists;
-// expected_seq = 0 skips the check.
-message DeploymentExpectedSeq {
+// expected_block_seq = 0 skips the check.
+message DeploymentExpectedBlockSeq {
   uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  int64 expected_seq = 2 [(cp.js_type) = "number"];
+  int64 expected_block_seq = 2 [(cp.js_type) = "number"];
 }

@@ -4,6 +4,8 @@ Plan for replacing master-password login with per-user passwords, a root session
 
 **Status (2026-10-23): implemented.** Steps 1 to 6 below have shipped; the current behaviour is documented in [auth.md](../engineering/auth.md) and [frontend.md](../engineering/frontend.md). This page stays for the reasoning and the [deferred](#deferred) items. Two departures from the plan as first written: the `activated_users_are_named` law was dropped, because redeeming a link or opening a session for an invitee activates an account that has no name yet (the landing page asks for one next); and the event stream routes accept a root session (with a fixed visible set of users, spaces, templates and grants) instead of the enrol widget fetching those lists through separate endpoints.
 
+**Since 2026-12-03** the links, the root session, the pending state and the master password of this plan are gone: users join through invites and an approval, a recovery is an entity, no session is a link, and the root key took the place of the master password. The design and what was built are in [user-invites-approval-and-recovery.md](user-invites-approval-and-recovery.md), and [auth.md](../engineering/auth.md) states what the code does. This page is a record of the model before that. The per-user passwords, the optional passkeys, `require_passkey` and the self-service account stand. The fixture `frontend/fixtures/user-enrol/` was removed with the widget.
+
 ## Goals
 
 - A user signs in with a username and password by default. Passkeys are an add-on a user registers for themselves; a cluster setting can require them.
@@ -61,6 +63,10 @@ A user may not delete their last passkey while they have no password, and may no
 ## Schema
 
 ### `datamodel/core/users.dm`
+
+Since 2026-12-01 the user is in `datamodel/core/user.dm` and the sessions are
+in `datamodel/session/`. Those files state the target design, which has no
+`Root` kind and no master password hash.
 
 `User@9`:
 
@@ -153,11 +159,11 @@ Policy scopes become `full` and `root`. Authz continues to decide what a `full` 
 | `POST /v1/auth/master` | no auth, rate limited | master password | `LoginResponse` kind `Root` | opens a `Root` row |
 | `POST /v1/auth/password/login` | no auth, rate limited | username, password | `LoginResponse` | verifies `password_hash`; refuses with `passkey_required` when `auth.require_passkey` is on; opens `Full`; activates |
 | `POST /v1/auth/link/redeem` | no auth, rate limited as `/v1/auth/master` | token | `LoginResponse` plus `name_set`, `password_set` | redeems; opens `Full` with `opened_by`; activates |
-| `POST /v1/users/create` | root, or full with `create` on `user` and `access` | optional name, optional password, grant sources | `CoreWriteUpdate` with the user | writes the user, `password_hash` if given, and the grants in one commit |
+| `POST /v1/users/create` | root, or full with `create` on `user` and `access` | optional name, optional password, grant sources | `CoreWriteUpdate` with the user. A `StateFrame` with the user since 2026-12-01 | writes the user, `password_hash` if given, and the grants in one write |
 | `POST /v1/users/link` | root, or full with `create` on `user` and `access` | user id | token, session id, `expires_at` | writes a `Link` row |
 | `POST /v1/auth/open-session` | root only | user id | `LoginResponse` | opens `Full`; activates |
 | `GET /v1/account` | full | — | the caller's user with credentials (label, created, last used) and `has_password` | self-only projection; the stream's user entity stays stripped |
-| `POST /v1/account/rename` | full | name | `CoreWriteUpdate` | unique-name check; the pending-user name case included |
+| `POST /v1/account/rename` | full | name | `CoreWriteUpdate`. A `StateFrame` since 2026-12-01 | unique-name check; the pending-user name case included |
 | `POST /v1/account/password` | full | optional current, next | empty | current required when a hash exists; last-way-in check on clear |
 | `POST /v1/account/passkeys/delete` | full | credential id | empty | last-way-in check |
 | `POST /v1/auth/passkey/register/*` | full | unchanged | unchanged | `root` scope removed; registration records `label` and `created_at` |

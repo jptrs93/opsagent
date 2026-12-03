@@ -43,12 +43,12 @@ message DeploymentPeer {
   uint64 deployment_id = 1 [(cp.js_type) = "number"];
 }
 
-// NetworkPolicyExpectedSeq names a network policy and the seq of its last
+// NetworkPolicyExpectedBlockSeq names a network policy and the seq of its last
 // mutation the caller saw. The server rejects the write when a newer mutation
-// exists; expected_seq = 0 skips the check.
-message NetworkPolicyExpectedSeq {
+// exists; expected_block_seq = 0 skips the check.
+message NetworkPolicyExpectedBlockSeq {
   uint64 network_policy_id = 1 [(cp.js_type) = "number"];
-  int64 expected_seq = 2 [(cp.js_type) = "number"];
+  int64 expected_block_seq = 2 [(cp.js_type) = "number"];
 }
 
 message NetPortMatch {

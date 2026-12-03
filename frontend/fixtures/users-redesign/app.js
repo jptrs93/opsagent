@@ -1,4 +1,4 @@
-// Users & roles fixture: the shipped page (src/pages/users.js) inside a
+// Users & access fixture: the shipped page (src/pages/users.js) inside a
 // static dashboard shell, over an in-memory access API. The floating panel
 // switches the dataset and the signed-in user; both persist in the URL hash.
 import van from "vanjs-core";

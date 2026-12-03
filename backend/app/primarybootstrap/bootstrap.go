@@ -34,6 +34,8 @@ type Options struct {
 
 type Result struct {
 	EnrollmentFingerprint string
+	// RootKey is the root key of the new cluster. It is held nowhere else.
+	RootKey string
 }
 
 func (s Service) Initialize(_ context.Context, opts Options) (*Result, error) {
@@ -69,9 +71,13 @@ func (s Service) Initialize(_ context.Context, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	rootKey, err := secretsMgr.RotateRootKey(store.Self())
+	if err != nil {
+		return nil, fmt.Errorf("making the root key: %w", err)
+	}
 	cfg := systemconfig.Default(opts.Initial)
 	if len(opts.WebTLSCertPEM) != 0 {
-		meta, err := secretsMgr.SetByName(secrets.TLSCertPEMSecretName, opts.WebTLSCertPEM, 0)
+		meta, err := secretsMgr.SetByName(secrets.TLSCertPEMSecretName, opts.WebTLSCertPEM, store.Self())
 		if err != nil {
 			return nil, fmt.Errorf("storing initial Web TLS certificate: %w", err)
 		}
@@ -102,7 +108,7 @@ func (s Service) Initialize(_ context.Context, opts Options) (*Result, error) {
 		return nil, fmt.Errorf("closing initialized primary database: %w", err)
 	}
 	complete = true
-	return &Result{EnrollmentFingerprint: fingerprint}, nil
+	return &Result{EnrollmentFingerprint: fingerprint, RootKey: rootKey}, nil
 }
 
 func (s Service) Validate(_ context.Context) error {
@@ -148,9 +154,6 @@ func (s Service) Validate(_ context.Context) error {
 }
 
 func validateOptions(opts Options) error {
-	if strings.TrimSpace(opts.Initial.MasterPasswordHash) == "" {
-		return fmt.Errorf("initial master password hash is required")
-	}
 	if !opts.Initial.WebHTTPEnabled && !opts.Initial.WebHTTPSEnabled {
 		return fmt.Errorf("at least one Web listener must be enabled")
 	}

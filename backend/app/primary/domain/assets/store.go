@@ -28,7 +28,7 @@ var ErrLargeAssetS3Config = errors.New("large asset S3 settings are not configur
 var ErrAssetS3ConfigChangeRequiresLocal = errors.New("large asset S3 configuration cannot change while S3 assets or pending uploads exist")
 
 type Store struct {
-	DB         *state.Service
+	DB         *state.Engine
 	Config     func() *apigen.ClusterSettings
 	Loader     systemconfig.Loader
 	Secrets    secretStore
@@ -119,11 +119,11 @@ func (s *Store) effectiveS3Identity(settings apigen.ClusterSettings) s3Identity 
 
 // CreateAsset creates a new asset in directoryID (0 = the space root) of
 // spaceID with its first version.
-func (s *Store) CreateAsset(ctx context.Context, key string, spaceID, directoryID uint64, author int64, blob []byte) (*pq.AssetEvent, error) {
+func (s *Store) CreateAsset(ctx context.Context, key string, spaceID, directoryID uint64, author apigen.Author, blob []byte) (*pq.AssetEvent, error) {
 	return s.CreateAssetFromReader(ctx, key, spaceID, directoryID, author, int64(len(blob)), bytes.NewReader(blob))
 }
 
-func (s *Store) CreateAssetFromReader(ctx context.Context, key string, spaceID, directoryID uint64, author int64, sizeBytes int64, r io.Reader) (*pq.AssetEvent, error) {
+func (s *Store) CreateAssetFromReader(ctx context.Context, key string, spaceID, directoryID uint64, author apigen.Author, sizeBytes int64, r io.Reader) (*pq.AssetEvent, error) {
 	return s.writeVersion(ctx, sizeBytes, r,
 		func(sha, storageKey string) (*pq.AssetEvent, error) {
 			return CreateAssetWithVersion(s.DB, key, spaceID, directoryID, author, sha, storageKey, sizeBytes)
@@ -132,11 +132,11 @@ func (s *Store) CreateAssetFromReader(ctx context.Context, key string, spaceID, 
 
 // AppendAssetVersion appends the next version of an existing asset. The asset
 // identity — key, space, directory — cannot change here.
-func (s *Store) AppendAssetVersion(ctx context.Context, assetID uint64, author int64, blob []byte) (*pq.AssetEvent, error) {
+func (s *Store) AppendAssetVersion(ctx context.Context, assetID uint64, author apigen.Author, blob []byte) (*pq.AssetEvent, error) {
 	return s.AppendAssetVersionFromReader(ctx, assetID, author, int64(len(blob)), bytes.NewReader(blob))
 }
 
-func (s *Store) AppendAssetVersionFromReader(ctx context.Context, assetID uint64, author int64, sizeBytes int64, r io.Reader) (*pq.AssetEvent, error) {
+func (s *Store) AppendAssetVersionFromReader(ctx context.Context, assetID uint64, author apigen.Author, sizeBytes int64, r io.Reader) (*pq.AssetEvent, error) {
 	return s.writeVersion(ctx, sizeBytes, r,
 		func(sha, storageKey string) (*pq.AssetEvent, error) {
 			return AppendAssetVersion(s.DB, assetID, author, sha, storageKey, sizeBytes)
@@ -295,8 +295,8 @@ func (s *Store) OpenAsset(ctx context.Context, ref apigen.ValueRef) (sizeBytes i
 	return 0, nil, fmt.Errorf("asset %s content is unavailable", ref)
 }
 
-func (s *Store) DeleteAssetLocked(ctx context.Context, assetID uint64, inlockValidate func(*pq.Queries) error) error {
-	return DeleteAsset(s.DB, assetID, inlockValidate)
+func (s *Store) DeleteAssetLocked(ctx context.Context, author apigen.Author, assetID uint64, inlockValidate func(*pq.Queries) error) error {
+	return DeleteAsset(s.DB, author, assetID, inlockValidate)
 }
 
 // MoveAsset moves an asset to directoryID (0 = the root) of another space.
@@ -310,11 +310,11 @@ func (s *Store) MoveAsset(move values.ValueMove, directoryID uint64) (*values.Mo
 	return moveAsset(s.DB, move, directoryID)
 }
 
-func (s *Store) RenameAsset(ctx context.Context, assetID uint64, newKey string) (*pq.AssetEvent, error) {
+func (s *Store) RenameAsset(ctx context.Context, author apigen.Author, assetID uint64, newKey string) (*pq.AssetEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	asset, err := RenameAssetKey(s.DB, assetID, newKey)
+	asset, err := RenameAssetKey(s.DB, author, assetID, newKey)
 	if err != nil {
 		return nil, err
 	}

@@ -25,7 +25,7 @@ func TestSpecComparisonSurvivesMapEncodingOrder(t *testing.T) {
 	cfg := mustCreateDeploymentForNode(store, apigen.Context{}, defaultSpaceID, "envy", node.ID, envSpec())
 
 	updated := updateDeploymentSpec(store, apigen.Context{}, cfg.Deployment.ID, envSpec())
-	if updated.Meta.Version != cfg.Meta.Version {
-		t.Fatalf("same-spec update = v%d, want no new version after v%d", updated.Meta.Version, cfg.Meta.Version)
+	if updated.Version() != cfg.Version() {
+		t.Fatalf("same-spec update = v%d, want no new version after v%d", updated.Version(), cfg.Version())
 	}
 }

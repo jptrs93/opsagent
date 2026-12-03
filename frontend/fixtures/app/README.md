@@ -1,7 +1,8 @@
 # App fixture
 
 The whole web UI running in the browser with no backend. It mounts the real
-`dashboard()` and every page, plus the login, enrol and enrol-landing pages,
+`dashboard()` and every page, plus the login page, the root key page, the
+landing pages of an invite and of a recovery link and the page of a locked user,
 over an in-memory cluster with realistic data. Use it to look at any page under
 any theme, and to take screenshots.
 
@@ -15,7 +16,7 @@ pnpm run dev:app
 
 This opens `/fixtures/app/`. The URL takes two parameters:
 
-- `view`: `app` (default, signed in as `joss`), `login`, `enrol` or `landing`.
+- `view`: `app` (default, signed in as `joss`), `login`, `rootKey`, `invite`, `recover` or `locked`.
 - `chrome=0`: hides the small view switcher in the top-right corner.
 
 The theme comes from the cog in the sidebar footer. It is stored in
@@ -66,7 +67,7 @@ Shots:
 - `secrets`, `secrets-inspector` and `dialog-secret-value` are Vault.
 - `assets` and `assets-inspector` are Assets.
 - `logs`, `metrics`, `metrics-deployment`, `metrics-nodes` and `metrics-node` are Logs and Metrics.
-- `users`, `users-templates`, `users-grants`, `users-you`, `sessions` and `sessions-user` are Users & roles and Sessions.
+- `users`, `users-grants`, `users-templates`, `users-you`, `sessions` and `sessions-user` are Users & access and Sessions.
 - `spaces`, `spaces-domain`, `dialog-add-space` and `policies` are Spaces and network policies.
 - `cluster`, `cluster-disk-loading`, `cluster-inspector`, `cluster-access`, `dialog-node-access-policy`,
   `cluster-enrollments` and `cluster-replication` are Nodes.
@@ -76,7 +77,7 @@ Shots:
   three presets saved through the menu and the name field showing, and on Vault with a query typed.
 - `deployment-select` and `deployment-select-search` are the Logs page's deployment select open: with a
   deployment selected, and with a query typed.
-- `login`, `enrol` and `landing` are the signed-out pages.
+- `login`, `root-key`, `root-key-choose`, `invite-landing`, `recover-landing` and `locked` are the pages outside the dashboard.
 
 ## Add a shot
 
@@ -87,7 +88,10 @@ crop rectangle from the viewport width and height.
 
 ## What is mocked
 
-`server.js` replaces the generated API client's methods. The event stream
+`server.js` replaces the generated API client's methods. The stream and the
+answers of the write methods are frames of the state trees, built with
+`src/state/frames.js`, so the app folds them as it folds the primary's. The
+event stream
 sends an opening snapshot, a heartbeat every 3 seconds, and a small real change
 every 20 seconds: billing-cron crashes and restarts, worker-a's node status
 changes, and the backup status moves on. Writes such as creating or updating a

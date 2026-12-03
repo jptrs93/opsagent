@@ -1,4 +1,4 @@
-// The Nodes page: a tab strip in the Users & roles style with Nodes (a dense
+// The Nodes page: a tab strip in the Users & access style with Nodes (a dense
 // table and a right-hand inspector for the selected node), Access policies
 // (which nodes may run which spaces), Enrollments (pending requests and the
 // secondary install command) and Replication (the backup status and where each
@@ -415,7 +415,7 @@ export function clusterPage() {
             overlay.val = evictNodeOverlay({
                 machine,
                 pinned: pinnedUserDeployments(deploymentsS.val, machine.id),
-                evict: (force) => capi.postV1NodesEvict({identifier: machine.identifier, expectedSeq: Number(machine.seq || 0), force}),
+                evict: (force) => capi.postV1NodesEvict({identifier: machine.identifier, expectedBlockSeq: Number(machine.blockSeq || 0), force}),
                 close: () => { overlay.val = null; },
             });
         };
@@ -560,7 +560,7 @@ export function clusterPage() {
             accepting.val = true;
             rowError.val = null;
             try {
-                await capi.postV1NodesEnrollmentsAccept({id: req.id, nodeName: name, expectedSeq: Number(req.seq || 0)});
+                await capi.postV1NodesEnrollmentsAccept({id: req.id, nodeName: name, expectedBlockSeq: Number(req.blockSeq || 0)});
                 enrollmentNameDrafts.delete(req.id);
             } catch (e) {
                 rowError.val = e.message;

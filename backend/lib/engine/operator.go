@@ -81,7 +81,7 @@ func (op DeploymentOperator) RunAll(predicate storage.InstancePredicate) {
 	for _, dep := range deps {
 		slog.InfoContext(operatorCtx(dep.Instance.ID, &dep.Config), fmt.Sprintf(
 			"RunAll: launching operator from snapshot version=%d targetState=%v hasPreparer=%v hasRunner=%v",
-			dep.Config.Meta.Version, dep.Instance.State, dep.Status.Value.Preparer.Present, dep.Status.Value.Runner.Present))
+			dep.Config.Version(), dep.Instance.State, dep.Status.Value.Preparer.Present, dep.Status.Value.Runner.Present))
 		start(dep)
 	}
 	go func() {
@@ -94,7 +94,7 @@ func (op DeploymentOperator) RunAll(predicate storage.InstancePredicate) {
 			for _, v := range batch {
 				if _, ok := running[v.Instance.ID]; !ok {
 					slog.InfoContext(operatorCtx(v.Instance.ID, &v.Config), fmt.Sprintf(
-						"RunAll: launching operator for new instance version=%d", v.Config.Meta.Version))
+						"RunAll: launching operator for new instance version=%d", v.Config.Version()))
 					start(v)
 					continue
 				}
@@ -126,24 +126,24 @@ func (op DeploymentOperator) Run(
 	shouldRun := target.WantsRunning()
 	if shouldRun {
 		slog.InfoContext(ctx, fmt.Sprintf("Run: reattaching running preparer preparer=[%s] version=%d",
-			fmtPreparerStatus(status.Preparer), config.Meta.Version))
+			fmtPreparerStatus(status.Preparer), config.Version()))
 		currentPreparer = op.reAttachPreparer(instanceID, &config, status.Preparer)
 		if awaitingReadiness(&config, target, status.Runner) {
 			// Reattached as the current runner it would publish RUNNING at once,
 			// and the scheduler would promote a placement that is still warming.
 			slog.InfoContext(ctx, fmt.Sprintf("Run: reattaching rollover candidate runner=[%s] version=%d",
-				fmtRunnerStatus(status.Runner), config.Meta.Version))
+				fmtRunnerStatus(status.Runner), config.Version()))
 			currentRunner = runner.Stopped()
 			candidate = runner.ReAttachRolloverCandidate(op.Store, op.RuntimeInputs, instanceID, nodeID, &config, status.Runner.Value)
 			candidateReady = waitForRolloverCandidate(candidate)
 		} else {
 			slog.InfoContext(ctx, fmt.Sprintf("Run: reattaching running runner runner=[%s] version=%d",
-				fmtRunnerStatus(status.Runner), config.Meta.Version))
+				fmtRunnerStatus(status.Runner), config.Version()))
 			currentRunner = runner.ReAttachRunning(op.Store, op.RuntimeInputs, instanceID, nodeID, &config, status.Runner)
 		}
 	} else {
 		slog.InfoContext(ctx, fmt.Sprintf("Run: initializing stopped/terminating instance targetState=%v preparer=[%s] runner=[%s] version=%d",
-			target, fmtPreparerStatus(status.Preparer), fmtRunnerStatus(status.Runner), config.Meta.Version))
+			target, fmtPreparerStatus(status.Preparer), fmtRunnerStatus(status.Runner), config.Version()))
 		currentPreparer = prepare.Finished()
 		currentRunner = runner.ReAttachStopped(op.Store, op.RuntimeInputs, instanceID, nodeID, &config, status.Runner)
 	}
@@ -186,7 +186,7 @@ func (op DeploymentOperator) Run(
 		case target.WantsRunning() &&
 			preparerReady(&status) && runner.IsStopped(currentRunner) && candidate == nil && (!artifactRepairPending || artifactRepairStarted):
 			slog.InfoContext(ctx, fmt.Sprintf("Run: preparer ready, creating runner artifact=%q version=%d",
-				status.Preparer.Value.Artifact, config.Meta.Version))
+				status.Preparer.Value.Artifact, config.Version()))
 			if config.EffectiveUpgradeStrategy() == apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_ROLLOVER {
 				candidate = runner.CreateRolloverCandidate(op.Store, op.RuntimeInputs, instanceID, nodeID, &config, &status)
 				candidateReady = waitForRolloverCandidate(candidate)
@@ -221,7 +221,7 @@ func (op DeploymentOperator) Run(
 			if !target.WantsRunning() {
 				continue
 			}
-			slog.WarnContext(ctx, fmt.Sprintf("Run: local artifact missing, preparing again version=%d", config.Meta.Version))
+			slog.WarnContext(ctx, fmt.Sprintf("Run: local artifact missing, preparing again version=%d", config.Version()))
 			if candidate != nil {
 				candidate.Stop()
 				candidate = nil
@@ -238,7 +238,7 @@ func (op DeploymentOperator) Run(
 				continue
 			}
 			if result.err != nil {
-				slog.WarnContext(ctx, fmt.Sprintf("Run: rollover candidate failed readiness version=%d", config.Meta.Version), "err", result.err)
+				slog.WarnContext(ctx, fmt.Sprintf("Run: rollover candidate failed readiness version=%d", config.Version()), "err", result.err)
 				artifactMissing := errors.Is(result.err, ctrd.ErrImageUnavailable)
 				candidate.Stop()
 				candidate = nil
@@ -255,15 +255,15 @@ func (op DeploymentOperator) Run(
 			// candidate still becomes the current runner and claims later via
 			// Serve when the scheduler flips the target to RUN_SERVING.
 			serving := target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
-			slog.InfoContext(ctx, fmt.Sprintf("Run: rollover candidate ready, promoting candidate version=%d serving=%v", config.Meta.Version, serving))
+			slog.InfoContext(ctx, fmt.Sprintf("Run: rollover candidate ready, promoting candidate version=%d serving=%v", config.Version(), serving))
 			if err := candidate.Promote(serving); err != nil {
-				slog.WarnContext(ctx, fmt.Sprintf("Run: rollover candidate promotion failed version=%d", config.Meta.Version), "err", err)
+				slog.WarnContext(ctx, fmt.Sprintf("Run: rollover candidate promotion failed version=%d", config.Version()), "err", err)
 				candidate.Stop()
 				candidate = nil
 				candidateReady = nil
 				continue
 			}
-			slog.InfoContext(ctx, fmt.Sprintf("Run: rollover candidate promoted version=%d", config.Meta.Version))
+			slog.InfoContext(ctx, fmt.Sprintf("Run: rollover candidate promoted version=%d", config.Version()))
 			currentRunner = candidate
 			candidate = nil
 			candidateReady = nil
@@ -392,22 +392,22 @@ func (op DeploymentOperator) reAttachPreparer(instanceID uint64, dep *apigen.Dep
 				imageReady = ctrd.Default.ImageReady
 			}
 			if err := imageReady(ctx, prev.Value.Artifact); err != nil {
-				slog.WarnContext(ctx, fmt.Sprintf("reAttachPreparer: prepared image unavailable, preparing again version=%d artifact=%q", dep.Meta.Version, prev.Value.Artifact), "err", err)
+				slog.WarnContext(ctx, fmt.Sprintf("reAttachPreparer: prepared image unavailable, preparing again version=%d artifact=%q", dep.Version(), prev.Value.Artifact), "err", err)
 				return op.startPreparer(instanceID, dep)
 			}
 		}
 		if err := op.RuntimeInputs.EnsureReady(ctx, dep); err != nil {
-			slog.WarnContext(ctx, fmt.Sprintf("reAttachPreparer: prepared runtime inputs unavailable, retrying in the background version=%d", dep.Meta.Version), "err", err)
+			slog.WarnContext(ctx, fmt.Sprintf("reAttachPreparer: prepared runtime inputs unavailable, retrying in the background version=%d", dep.Version()), "err", err)
 			return op.retryRuntimeInputs(instanceID, dep, prev.Value)
 		}
 		return prepare.Finished()
 	}
 	if dep.WorkloadVersion() == "" {
-		slog.InfoContext(ctx, fmt.Sprintf("reAttachPreparer: no workload version to prepare version=%d", dep.Meta.Version))
+		slog.InfoContext(ctx, fmt.Sprintf("reAttachPreparer: no workload version to prepare version=%d", dep.Version()))
 		return prepare.Finished()
 	}
 	if internaldeploy.IsSelfConfig(dep) && !prev.Present && dep.WorkloadVersion() == version.Version {
-		slog.InfoContext(ctx, fmt.Sprintf("reAttachPreparer: current opendeploy build already installed version=%d workloadVersion=%s", dep.Meta.Version, dep.WorkloadVersion()))
+		slog.InfoContext(ctx, fmt.Sprintf("reAttachPreparer: current opendeploy build already installed version=%d workloadVersion=%s", dep.Version(), dep.WorkloadVersion()))
 		return prepare.Finished()
 	}
 	// A preparer status that is absent or not READY means this instance has
@@ -475,10 +475,10 @@ func (op DeploymentOperator) retryRuntimeInputs(instanceID uint64, dep *apigen.D
 				if ctx.Err() != nil {
 					return
 				}
-				slog.WarnContext(ctx, fmt.Sprintf("retryRuntimeInputs: still unavailable version=%d waited=%s", dep.Meta.Version, backoff.CurrentDuration), "err", err)
+				slog.WarnContext(ctx, fmt.Sprintf("retryRuntimeInputs: still unavailable version=%d waited=%s", dep.Version(), backoff.CurrentDuration), "err", err)
 				continue
 			}
-			slog.InfoContext(ctx, fmt.Sprintf("retryRuntimeInputs: runtime inputs recovered version=%d", dep.Meta.Version))
+			slog.InfoContext(ctx, fmt.Sprintf("retryRuntimeInputs: runtime inputs recovered version=%d", dep.Version()))
 			prepare.WriteStatus(op.Store, instanceID, dep, inputsStage(apigen.InputsStatus_INPUTS_STATUS_READY))
 			return
 		}

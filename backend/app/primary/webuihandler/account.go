@@ -24,7 +24,7 @@ var (
 )
 
 func accountView(u *apigen.User) *apigen.AccountView {
-	view := &apigen.AccountView{UserID: u.ID, Name: u.Name, Email: u.Email, HasPassword: u.PasswordHash.Present, ActivatedAt: u.ActivatedAt}
+	view := &apigen.AccountView{UserID: u.ID, Name: u.Name, Email: u.Email, HasPassword: u.PasswordHash.Present, Status: u.Status}
 	for _, c := range u.Authentication.Credentials {
 		view.Passkeys = append(view.Passkeys, apigen.AccountPasskey{ID: c.ID, Label: c.Label, CreatedAt: c.CreatedAt, LastUsedAt: c.LastUsedAt})
 	}
@@ -39,10 +39,12 @@ func (h *Handler) GetV1Account(ctx apigen.Context) (*apigen.AccountView, error) 
 	if err != nil {
 		return nil, err
 	}
-	return accountView(user), nil
+	view := accountView(user)
+	view.ClusterAdmin = h.Authz != nil && h.Authz.IsAdmin(user.ID)
+	return view, nil
 }
 
-func (h *Handler) PostV1AccountRename(ctx apigen.Context, req *apigen.AccountRenameRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1AccountRename(ctx apigen.Context, req *apigen.AccountRenameRequest) (*apigen.StateFrame, error) {
 	if err := requireHuman(ctx); err != nil {
 		return nil, err
 	}
@@ -50,7 +52,7 @@ func (h *Handler) PostV1AccountRename(ctx apigen.Context, req *apigen.AccountRen
 	if name == "" {
 		return nil, UsernameRequiredErr
 	}
-	m, err := users.Rename(h.Store, ctx.User.ID, requestUserID(ctx), name)
+	m, err := users.Rename(h.Store, ctx.User.ID, ctx.Author(), name)
 	if errors.Is(err, users.ErrNameTaken) {
 		return nil, UserNameTakenErr
 	}
@@ -58,7 +60,7 @@ func (h *Handler) PostV1AccountRename(ctx apigen.Context, req *apigen.AccountRen
 		return nil, err
 	}
 	slog.InfoContext(ctx, "renamed account", "user", ctx.User.ID)
-	return h.writtenToWriter(ctx, m), nil
+	return h.writtenToWriter(ctx, m.Type, m.ID), nil
 }
 
 // PostV1AccountPassword sets, changes, or clears the caller's password. The
@@ -76,7 +78,7 @@ func (h *Handler) PostV1AccountPassword(ctx apigen.Context, req *apigen.AccountP
 		}
 		nextHash = apigen.Some(hash)
 	}
-	_, err := users.Update(h.Store, ctx.User.ID, requestUserID(ctx), func(u *apigen.User) error {
+	_, err := users.Update(h.Store, ctx.User.ID, ctx.Author(), func(u *apigen.User) error {
 		if u.PasswordHash.Present {
 			if !req.Current.Present {
 				return CurrentPasswordRequiredErr
@@ -106,7 +108,7 @@ func (h *Handler) PostV1AccountPasskeysDelete(ctx apigen.Context, req *apigen.Ac
 	if err := requireHuman(ctx); err != nil {
 		return err
 	}
-	_, err := users.Update(h.Store, ctx.User.ID, requestUserID(ctx), func(u *apigen.User) error {
+	_, err := users.Update(h.Store, ctx.User.ID, ctx.Author(), func(u *apigen.User) error {
 		if !users.RemoveCredential(u, req.ID) {
 			return PasskeyNotFoundErr
 		}

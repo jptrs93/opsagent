@@ -1,16 +1,17 @@
 import van from "vanjs-core";
 import {written, SECRET} from "../state/tree.js";
 import {capi} from "../capi/index.js";
+import {rootKeyDialog} from "../components/rootKeyRotate.js";
 import {codeBlock} from "../components/codeBlock.js";
 import {referencePicker} from "../components/referencePicker.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
 import {valueOverlay} from "../components/valueOverlay.js";
 import {
-    checkIcon, closeIcon, copyIcon, eyeOffIcon, eyeOpenIcon, infoIcon, plusIcon, searchIcon, secretKeyIcon,
+    closeIcon, eyeOpenIcon, infoIcon, plusIcon, searchIcon, secretKeyIcon,
 } from "../lib/icons.js";
 import {secretRefsS, secretsStatusS, systemConfigS, plainValueRefsS} from "../state/deployments.js";
 
-const {button, col, colgroup, div, h2, input, label: labelEl, option, p, pre, select, span, table, tbody, td, tr} = van.tags;
+const {button, col, colgroup, div, h2, input, label: labelEl, option, p, select, span, table, tbody, td, tr} = van.tags;
 
 const boolValue = (value) => value ? "true" : "false";
 const shellQuote = (value) => {
@@ -274,16 +275,10 @@ const rowHint = (setting, item) => {
     return "";
 };
 
-const overlayClass = "fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4";
-const dialogClass = "card w-full max-w-md flex flex-col gap-3 shadow-2xl";
 const cellClass = "px-2 py-[3px] align-middle";
 const controlClass = "input h-6 w-full min-w-0 text-xs";
-const smallButtonClass = "text-xs px-3 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap";
-const neutralButtonClass = `${smallButtonClass} bg-gray-700 text-gray-200 hover:bg-gray-600`;
-const primaryButtonClass = "bg-brand text-white hover:bg-blue-600";
 const rowButtonBase = "inline-flex h-6 items-center gap-1 whitespace-nowrap rounded border px-2 text-[11px]";
 const rowButtonTone = "border-gray-600 text-gray-300 hover:bg-surface-hover slate:border-transparent slate:bg-white/[0.06] slate:hover:bg-white/10 graphite:border-line graphite:hover:bg-white/[0.04]";
-const rowButtonClass = `${rowButtonBase} ${rowButtonTone} cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`;
 const iconButtonClass = "inline-flex h-6 w-6 flex-none items-center justify-center rounded text-gray-500 hover:text-gray-100 hover:bg-white/10 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-gray-500";
 const hintClass = "min-w-0 flex-1 truncate font-mono text-[11px] text-gray-500";
 const mutedClass = "text-[11px] text-gray-500";
@@ -315,17 +310,8 @@ export function settingsPage() {
     const error = van.state(null);
     const saving = van.state(false);
     const search = van.state("");
-    const recoveryCode = van.state("");
-    const recoveryCodeCopied = van.state(false);
+    const newRootKey = van.state("");
     const restoreCommandOpen = van.state(false);
-    const masterPasswordVerifyValue = van.state("");
-    const masterPasswordVerifyResult = van.state("");
-    const masterPasswordVerifyOK = van.state(false);
-    const masterPasswordVerifyOverlay = van.state(false);
-    const masterPasswordOverlay = van.state(false);
-    const newMasterPassword = van.state("");
-    const newMasterPasswordRevealed = van.state(false);
-    const newMasterPasswordCopied = van.state(false);
     const createSecretTarget = van.state(null);
     const editSecretTarget = van.state(null);
     const openingSecretKey = van.state("");
@@ -356,8 +342,8 @@ export function settingsPage() {
             }
             return;
         }
-        if (Number(versioned.seq) === loadedConfigSeq) return;
-        loadedConfigSeq = Number(versioned.seq);
+        if (Number(versioned.blockSeq) === loadedConfigSeq) return;
+        loadedConfigSeq = Number(versioned.blockSeq);
         loaded.val = true;
         if (!draft.val || dirtySettingsFor(draft.val).length === 0) {
             setDraft(configDraft(settings));
@@ -466,22 +452,13 @@ export function settingsPage() {
         }
     };
 
-    const generateRecovery = async () => {
+    const rotateRootKey = async () => {
         try {
             error.val = null;
-            const res = await capi.postV1SecretsRotateRecoveryCode();
-            recoveryCodeCopied.val = false;
-            recoveryCode.val = res.code;
+            newRootKey.val = (await capi.postV1RootKeyRotate()).rootKey;
         } catch (e) {
             error.val = e.message;
         }
-    };
-
-    const copyRecoveryCode = async () => {
-        if (!recoveryCode.val) return;
-        await navigator.clipboard.writeText(recoveryCode.val);
-        recoveryCodeCopied.val = true;
-        setTimeout(() => { recoveryCodeCopied.val = false; }, 1500);
     };
 
     const recoveryInstallExample = () => {
@@ -505,7 +482,7 @@ export function settingsPage() {
             ["--restore-s3-bucket", effectiveStringSettingValue(backup.s3Bucket, "$S3_BUCKET")],
             ["--restore-s3-path", effectiveStringSettingValue(backup.s3Path, "opendeploy/primary")],
             ["--restore-s3-region", effectiveStringSettingValue(backup.s3Region, "us-east-1")],
-            ["--recovery-code", "$RECOVERY_CODE"],
+            ["--root-key", "$ROOT_KEY"],
         ];
         const s3Endpoint = effectiveStringSettingValue(backup.s3Endpoint, "");
         if (s3Endpoint) args.splice(args.length - 1, 0, ["--restore-s3-endpoint", s3Endpoint]);
@@ -516,166 +493,12 @@ export function settingsPage() {
             ...args.map(([flag, value]) => `  ${flag} ${shellQuote(value)}`),
         ].join(" \\\n");
         return [
-            "# Set S3_SECRET_ACCESS_KEY and RECOVERY_CODE before running it.",
+            "# Set S3_SECRET_ACCESS_KEY and ROOT_KEY before running it.",
             "# OPENDEPLOY_VERSION defaults to the latest GitHub release; set it to vX.Y.Z to pin a version.",
             "",
             invocation,
         ].join("\n");
     };
-
-    const generateMasterPassword = () => {
-        const bytes = new Uint8Array(48);
-        globalThis.crypto.getRandomValues(bytes);
-        let binary = "";
-        for (const b of bytes) binary += String.fromCharCode(b);
-        newMasterPassword.val = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-        newMasterPasswordRevealed.val = true;
-        newMasterPasswordCopied.val = false;
-    };
-
-    const openMasterPasswordVerify = () => {
-        masterPasswordVerifyValue.val = "";
-        masterPasswordVerifyResult.val = "";
-        masterPasswordVerifyOverlay.val = true;
-    };
-    const closeMasterPasswordVerify = () => {
-        masterPasswordVerifyOverlay.val = false;
-        masterPasswordVerifyValue.val = "";
-    };
-    const openMasterPasswordChange = () => {
-        newMasterPassword.val = "";
-        newMasterPasswordRevealed.val = false;
-        newMasterPasswordCopied.val = false;
-        masterPasswordOverlay.val = true;
-    };
-    const closeMasterPasswordChange = () => {
-        masterPasswordOverlay.val = false;
-        newMasterPassword.val = "";
-        newMasterPasswordRevealed.val = false;
-        newMasterPasswordCopied.val = false;
-    };
-
-    const saveNewMasterPassword = async () => {
-        try {
-            error.val = null;
-            masterPasswordVerifyResult.val = "";
-            await capi.postV1AuthMasterPasswordSave({password: newMasterPassword.val});
-            closeMasterPasswordChange();
-            masterPasswordVerifyValue.val = "";
-            masterPasswordVerifyResult.val = "Master password updated.";
-            masterPasswordVerifyOK.val = true;
-        } catch (e) {
-            error.val = e.message;
-        }
-    };
-
-    const verifyMasterPassword = async () => {
-        try {
-            error.val = null;
-            masterPasswordVerifyResult.val = "";
-            await capi.postV1AuthMasterPasswordVerify({password: masterPasswordVerifyValue.val});
-            masterPasswordVerifyResult.val = "Master password verified.";
-            masterPasswordVerifyOK.val = true;
-            closeMasterPasswordVerify();
-        } catch (e) {
-            masterPasswordVerifyResult.val = "Master password did not match.";
-            masterPasswordVerifyOK.val = false;
-        }
-    };
-
-    const copyNewMasterPassword = async () => {
-        if (!newMasterPassword.val) return;
-        await navigator.clipboard.writeText(newMasterPassword.val);
-        newMasterPasswordCopied.val = true;
-        setTimeout(() => { newMasterPasswordCopied.val = false; }, 1500);
-    };
-
-    const dialogHeader = (title, onClose) => div({class: "flex items-center justify-between gap-4"},
-        h2({class: "text-base font-semibold"}, title),
-        iconButton(closeIcon({class: "h-3.5 w-3.5"}), "Close", onClose));
-
-    const onEscape = (close) => (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
-
-    const masterPasswordVerifyDialog = () => masterPasswordVerifyOverlay.val ? div(
-        {class: overlayClass, onkeydown: onEscape(closeMasterPasswordVerify)},
-        div({class: dialogClass, role: "dialog", "aria-modal": "true", "aria-label": "Verify master password"},
-            dialogHeader("Verify master password", closeMasterPasswordVerify),
-            p({class: "text-xs text-gray-400"}, "Enter the current master password to check it."),
-            focusLater(input({
-                class: "input w-full font-mono text-xs",
-                type: "password",
-                placeholder: "current master password",
-                "aria-label": "Current master password",
-                value: masterPasswordVerifyValue,
-                oninput: (e) => { masterPasswordVerifyValue.val = e.target.value; masterPasswordVerifyResult.val = ""; },
-                onkeydown: (e) => { if (e.key === "Enter" && masterPasswordVerifyValue.val.trim()) void verifyMasterPassword(); },
-            })),
-            () => masterPasswordVerifyResult.val
-                ? p({class: () => `text-xs ${masterPasswordVerifyOK.val ? "text-green-400" : "text-red-400"}`}, masterPasswordVerifyResult.val)
-                : "",
-            div({class: "flex items-center justify-end gap-2"},
-                button({type: "button", class: neutralButtonClass, onclick: closeMasterPasswordVerify}, "Cancel"),
-                spinnerButton("Verify", verifyMasterPassword, primaryButtonClass, "button",
-                    () => !masterPasswordVerifyValue.val.trim(), {base: smallButtonClass}),
-            ),
-        ),
-    ) : "";
-
-    const masterPasswordChangeDialog = () => masterPasswordOverlay.val ? div(
-        {class: overlayClass, onkeydown: onEscape(closeMasterPasswordChange)},
-        div({class: dialogClass, role: "dialog", "aria-modal": "true", "aria-label": "Change master password"},
-            dialogHeader("Change master password", closeMasterPasswordChange),
-            p({class: "text-xs text-gray-400"},
-                "Type a new master password or generate one. Save it somewhere safe before submitting; it is not shown again."),
-            div({class: "relative"},
-                focusLater(input({
-                    class: "input w-full font-mono text-xs",
-                    style: "padding-right: 3.75rem",
-                    type: () => newMasterPasswordRevealed.val ? "text" : "password",
-                    placeholder: "new master password",
-                    "aria-label": "New master password",
-                    value: newMasterPassword,
-                    oninput: (e) => { newMasterPassword.val = e.target.value; newMasterPasswordCopied.val = false; },
-                })),
-                div({class: "absolute right-1 top-1/2 flex -translate-y-1/2 items-center"},
-                    iconButton(
-                        () => newMasterPasswordCopied.val ? checkIcon({class: "h-3.5 w-3.5 text-green-400"}) : copyIcon({class: "h-3.5 w-3.5"}),
-                        "Copy new master password", copyNewMasterPassword,
-                        {disabled: () => !newMasterPassword.val}),
-                    iconButton(
-                        () => newMasterPasswordRevealed.val ? eyeOffIcon({class: "h-3.5 w-3.5"}) : eyeOpenIcon({class: "h-3.5 w-3.5"}),
-                        "Reveal new master password", () => { newMasterPasswordRevealed.val = !newMasterPasswordRevealed.val; },
-                        {disabled: () => !newMasterPassword.val}),
-                ),
-            ),
-            div({class: "flex items-center justify-between gap-2"},
-                button({type: "button", class: neutralButtonClass, onclick: generateMasterPassword}, "Generate"),
-                div({class: "flex items-center gap-2"},
-                    button({type: "button", class: neutralButtonClass, onclick: closeMasterPasswordChange}, "Cancel"),
-                    spinnerButton("Save new password", saveNewMasterPassword, primaryButtonClass, "button",
-                        () => !newMasterPassword.val, {base: smallButtonClass}),
-                ),
-            ),
-        ),
-    ) : "";
-
-    const recoveryCodeDialog = () => recoveryCode.val ? div(
-        {class: overlayClass},
-        div({class: `${dialogClass} border-amber-600`, role: "dialog", "aria-modal": "true", "aria-label": "Save your recovery code", "data-testid": "recovery-code-dialog"},
-            h2({class: "text-base font-semibold text-amber-400"}, "Save your recovery code"),
-            p({class: "text-xs text-gray-400"},
-                "This is shown only once and is not stored anywhere. Keep it somewhere safe: " +
-                "it is the only way to recover secrets if this node is lost."),
-            pre({class: "m-0 select-all whitespace-pre-wrap break-all rounded-md bg-code p-2.5 font-mono text-xs text-brand"},
-                recoveryCode.val),
-            div({class: "flex items-center justify-end gap-2"},
-                button({type: "button", class: `${neutralButtonClass} inline-flex items-center gap-1.5`, onclick: copyRecoveryCode},
-                    () => recoveryCodeCopied.val ? checkIcon({class: "h-3.5 w-3.5 text-green-400"}) : copyIcon({class: "h-3.5 w-3.5"}),
-                    () => recoveryCodeCopied.val ? "Copied" : "Copy"),
-                spinnerButton("I've saved it", async () => { recoveryCode.val = ""; }, primaryButtonClass, "button", undefined, {base: smallButtonClass}),
-            ),
-        ),
-    ) : "";
 
     const createSecretDialog = () => {
         const target = createSecretTarget.val;
@@ -852,27 +675,25 @@ export function settingsPage() {
         td({class: cellClass, colspan: 2}, content),
     );
 
-    const masterPasswordRow = div({class: "flex min-w-0 flex-wrap items-center gap-2"},
-        button({type: "button", class: rowButtonClass, onclick: openMasterPasswordVerify}, "Verify…"),
-        button({type: "button", class: rowButtonClass, onclick: openMasterPasswordChange}, "Change…"),
-        () => masterPasswordVerifyResult.val
-            ? span({class: () => `text-[11px] ${masterPasswordVerifyOK.val ? "text-green-400" : "text-red-400"}`}, masterPasswordVerifyResult.val)
-            : span({class: mutedClass}, "Opens Enrol or recover on the sign-in page: creates users, issues sign-in links, and signs in as a user."));
-
-    const recoveryCodeRow = () => {
+    const rootKeyRow = () => {
         const status = secretsStatusS.val;
         if (!status) return span({class: mutedClass}, "Loading…");
         if (!status.unlocked) {
-            return span({class: "text-[11px] text-amber-300"}, "Unlock the secrets store on the Secrets page before managing the recovery code.");
+            return span({class: "text-[11px] text-amber-300"}, "Unlock the secrets store on the Secrets page before rotating the root key.");
         }
-        const configured = Boolean(status.recoveryConfigured);
+        const missing = !status.rootKeyConfigured;
+        const due = missing || Boolean(status.rootKeyRotationDue);
+        const rotate = spinnerButton(missing ? "Make a root key" : "Rotate root key", rotateRootKey,
+            due ? "border-brand bg-brand text-white hover:bg-blue-600" : rowButtonTone,
+            "button", undefined, {base: rowButtonBase});
+        rotate.dataset.testid = "root-key-rotate";
         return div({class: "flex min-w-0 flex-wrap items-center gap-2"},
-            spinnerButton(configured ? "Regenerate recovery code" : "Generate recovery code", generateRecovery,
-                configured ? rowButtonTone : "border-brand bg-brand text-white hover:bg-blue-600",
-                "button", undefined, {base: rowButtonBase}),
-            configured
-                ? span({class: "inline-flex items-center gap-1 text-[11px] text-green-400"}, checkIcon({class: "h-3 w-3"}), "A recovery code is configured.")
-                : span({class: "text-[11px] text-amber-300"}, "No recovery code. Generate one so secrets can be recovered if this node is lost."));
+            rotate,
+            missing
+                ? span({class: "text-[11px] text-amber-300", "data-testid": "root-key-missing"}, "This cluster has no root key. Make one and keep it safe.")
+                : due
+                ? span({class: "text-[11px] text-amber-300", "data-testid": "root-key-rotation-due"}, "The cluster has no record that one of its users made this root key. Rotate it and keep the new one safe.")
+                : span({class: mutedClass}, "Creates or recovers a cluster admin when nobody can sign in, and unlocks secrets after a restore. Rotating it ends the old key."));
     };
 
     const restoreCommandRow = div({class: "flex max-w-4xl flex-col gap-1.5 py-1"},
@@ -903,9 +724,7 @@ export function settingsPage() {
         div({class: "min-w-0 flex-1 py-1.5 slate:px-1 graphite:px-1 graphite:py-0.5"}, settingsTable(...rows)),
     );
 
-    const extraRows = {
-        auth: [{key: "MASTER_PASSWORD", label: "Master password", content: masterPasswordRow}],
-    };
+    const extraRows = {};
     const groups = settingsSections.map((section) => {
         const extras = extraRows[section.key] || [];
         return {
@@ -918,8 +737,8 @@ export function settingsPage() {
                 + extras.filter((r) => matchesSearch(section, r.label)).length,
         };
     });
-    const recoverySection = {key: "recovery", title: "Secrets recovery"};
-    const recoveryRows = [["RECOVERY_CODE", "Recovery code", recoveryCodeRow, {}], ["RESTORE_COMMAND", "Restore command", restoreCommandRow, {top: true}]];
+    const recoverySection = {key: "recovery", title: "Root key and recovery"};
+    const recoveryRows = [["ROOT_KEY", "Root key", rootKeyRow, {}], ["RESTORE_COMMAND", "Restore command", restoreCommandRow, {top: true}]];
     groups.push({
         section: recoverySection,
         rows: recoveryRows.map(([key, label, content, opts]) => actionRow(recoverySection, key, label, content, opts)),
@@ -979,9 +798,7 @@ export function settingsPage() {
                 `Error: ${error.val}`) : "",
             statusLine,
             body),
-        masterPasswordVerifyDialog,
-        masterPasswordChangeDialog,
-        recoveryCodeDialog,
+        rootKeyDialog(newRootKey),
         createSecretDialog,
         editSecretDialog,
     );

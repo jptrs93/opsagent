@@ -59,7 +59,7 @@ func Create(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, in
 		preparer = status.Preparer.Value
 	}
 	slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf("runner.Create artifact=%q version=%d opendeploy=%v",
-		preparer.Artifact, dep.Meta.Version, isOpendeploy(dep)))
+		preparer.Artifact, dep.Version(), isOpendeploy(dep)))
 	if isOpendeploy(dep) {
 		return newOpendeployRunnerWithRestart(store, instanceID, dep, preparer)
 	}
@@ -72,7 +72,7 @@ func CreateRolloverCandidate(store storage.OperatorStore, inputs *runtimeinputs.
 		preparer = status.Preparer.Value
 	}
 	slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf("runner.CreateRolloverCandidate artifact=%q version=%d",
-		preparer.Artifact, dep.Meta.Version))
+		preparer.Artifact, dep.Version()))
 	return newRolloverContainerRunner(store, inputs, instanceID, nodeID, dep, preparer)
 }
 

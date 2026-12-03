@@ -115,75 +115,109 @@ access if they meant to.
 
 Separately, anything that touches the operator's own credentials or sessions is
 closed to agent tokens whatever their grants say, and answers
-`403 delegation_not_permitted`: saving or verifying the master password,
-passkey registration, `/v1/user-sessions/*`, and creating, approving, or
+`403 delegation_not_permitted`: rotating the root key, inviting, approving,
+rejecting and recovering users, passkey registration, `/v1/user-sessions/*`, and creating, approving, or
 listing agent sessions. There is no grant that opens these, so do not ask for
 one. The one you keep is `/v1/agent-sessions/revoke` for your own session_id.
 
 ## 4. Reading state
 
 `POST /v1/global/events` with an empty body (`{}`) is the starting point. It
-returns one message filtered to your access: `seq` (the cluster's current
-sequence), `synced` (`true`), and `snapshot`, which holds `seq` and
-`entities`. Each entry in `entities` is one materialised entity:
+returns one message filtered to your access: `block_seq` (the cluster's
+current block), `node_access` (below), `secrets_status` (section 8) and `frame`,
+which holds `block_seq`, `snapshot` (`true`) and `changes`. Each entry in `changes`
+is one leaf of the cluster's state:
 
 ```json
-{"entity_type": 1, "entity_id": 24,
- "entity": {"value": {"deployment": {"id": 24, "name": "api", "space_id": 2, "spec": {...},
-                                     "scheduling": {"running": true, "dedicated_nodes": {"nodes": [1]}}}}},
- "meta": {"created_time": 1756900000000, "updated_time": 1756990000000,
-          "updated_seq": 3120, "updated_actor": 3, "version": 8}}
+{"tree": 1, "path": [2, 2, 2, 24, 3, 8], "entity_type": 1, "entity_id": 24, "version": 8,
+ "leaf": {"deployment": {
+   "metadata": {"acceptance": {"block_seq": 3120, "write_seq": 2210, "time": 1756990000000},
+                "authorship": {"author_kind": 1, "author": 3, "version": 8, "time": 1756990000000,
+                               "session": {"value": {"user_session": 51}}},
+                "created_time": 1756900000000},
+   "deployment": {"id": 24, "name": "api", "space_id": 2, "spec": {...},
+                  "scheduling": {"running": true, "dedicated_nodes": {"nodes": [1]}}}}}}
 ```
 
-Each entry carries `entity_type`, `entity_id`, `entity`, and `meta`.
-`entity.value` carries exactly one field, named after the type. Entity types are
-numbers in JSON: 1 `deployment`, 2 `instance`, 3 `node`,
+Read `entity_type`, `entity_id`, `version` and `leaf`. `tree` and `path` say
+where the leaf sits and you do not need to interpret them. `leaf` carries
+exactly one field, named after its kind, and under it `metadata` beside the
+entity. The entity's own field is named after the kind (`deployment`,
+`instance`, `node`, `secret`, `plain_value`, `asset`, `network_policy`,
+`space`, `user`, `vault_directory`, `asset_directory`, `grant_template`,
+`grant`, `system_config`, `nix_store_reset`, `space_domain_policy`,
+`node_access_policy`), except `attempt` under `acme_attempt` and `session`
+under `agent_session` and `user_session`. An observed status has no
+`metadata`: `{"instance_status": {...}}` and `{"node_status": {...}}` hold the
+status itself.
+
+Skip an entry whose `leaf` is `{"id": …}`, `{"live_versions": …}` or
+`{"hostname": …}`: they are the structure around the entities.
+
+Entity types are numbers in JSON: 1 `deployment`, 2 `instance`, 3 `node`,
 4 `secret`, 5 `plain_value`, 6 `asset`, 7 `network_policy`, 8 `space`, 9 `user`,
 10 `vault_directory`, 11 `asset_directory`, 12 `authz_grant_template`,
 13 `authz_grant`, 15 `system_config`,
 16 `instance_status`, 17 `node_status`, 18 `agent_session`,
 19 `user_session`, 20 `nix_store_reset`, 22 `space_domain_policy`,
-23 `node_access_policy`. Empty arrays and zero values may be omitted in
-JSON; treat missing fields as empty.
+23 `node_access_policy`, 27 `acme_issuance_attempt`. Empty arrays and zero
+values may be omitted in JSON; treat missing fields as empty.
 
-`meta` holds the facts the server derives, never the payload: `created_time`
-and `updated_time` (epoch ms), `updated_seq`, `updated_actor` (0 = the
-system, negative = the agent of user `-actor`), and the counters —
-`version` for a deployment, `value_version` for a secret, plain value, or
-asset. Use `updated_seq` as the `expected_seq` of your next write
-to that entity.
+`metadata` holds what is stated about the write that produced the entity,
+never the payload: `acceptance.block_seq` and `acceptance.time` (the block of
+the write and its time in epoch ms), `authorship.author_kind` and
+`authorship.author` (kind 1 is a user and `author` its id, kind 2 is a node,
+the primary included, and `author` its node id, kind 3 is the root key),
+`authorship.session` (for a user alone: `user_session` or `agent_session`
+with the id of the session entity, so a write of an agent is a user's write
+whose session is an agent session), `authorship.version` (the count of the
+writes of the entity, 1 for its create; for a deployment it is the
+deployment's version, and for a secret, a plain value or an asset it is not
+the value version, which is the entry's `version`), and `created_time`. Use
+`acceptance.block_seq` as the `expected_block_seq` of your next write to that
+entity.
 
 There is no incremental replay over JSON. To re-read later, call
 `/v1/global/events` again and replace everything you hold with the new
-snapshot. The write receipts in section 5 onward carry the same entity and
-`meta` shape, so you can patch your copy from a response without re-reading.
-(`/v1/global/event-stream` does stream live commits, but it is protobuf-only.)
+snapshot. The write receipts in section 5 onward carry the same entries, so
+you can patch your copy from a response without re-reading.
+(`/v1/global/event-stream` does stream live blocks, but it is protobuf-only.)
 
-**Deployments.** The current state of a deployment is the entry with the
-highest `meta.version` for its `entity_id`. Older versions of a deployment are
-included while an instance still pins them, and a retained version of a
-deleted deployment has `meta.deleted` true. The editable spec is `spec`;
+**Deployments.** A deployment has one entry per version it still holds, with
+the same `entity_id` and a different `version`. The current state is the entry
+with the highest `version`. Older versions are included while an instance
+still pins them. The delete of a deployment is its last version: an entry
+whose `leaf.deployment` holds `metadata` and no `deployment`. A deployment
+whose newest entry is that one is deleted, and its older entries are the
+versions instances still pin. The editable spec is `spec`;
 `name`, `space_id`, and `scheduling` sit beside it. Each `instance`
 carries `node_id`, `instance_ordinal`, `state`, and
 `deployment` (`deployment_id` and the pinned `version`); resolve that
 `version` against the deployment entries, which also gives the instance its
 space, and join its observed
-status (entity type 16, whose `entity_id` is the instance id). Status
-`updated_at` is independent of `seq`. The snapshot includes live instances
-and the last finalized run for an ordinal without a live placement.
+status (entity type 16, whose `entity_id` is the instance id). Join statuses
+to instances by `instance_id`; inspect `preparer.inputs`, `preparer.image`,
+and `runner.status` to find the failing stage. Build output and logs explain
+why. Status `updated_at` is independent of `block_seq`. The snapshot includes live
+instances and the last finalized run for an ordinal without a live placement.
 
 **Values.** Every value version of a live secret, plain value, or asset is its own
-entry with the same `entity_id` and a different `meta.value_version`. Group by
-`entity_id`; the highest `value_version` is current, and the pinnable values
-are the distinct `value_version`s. A reference names the entity id and the
-value version under a field for its type: `{"secret_id": <entity_id>, "version": <value_version>}`,
+entry with the same `entity_id` and a different `version`. Group by
+`entity_id`; the highest `version` is current, and the pinnable values
+are the distinct `version`s. A reference names the entity id and the
+value version under a field for its type: `{"secret_id": <entity_id>, "version": <version>}`,
 `{"plain_value_id": …, "version": …}`, or `{"asset_id": …, "version": …}`
 (section 5). A rename or a move between folders
-does not bump `value_version`, so it is not a new value pin. A move to another
-space makes a new entity with a new id (see "Moving to another space"). A secret's
-`entity` is metadata only: `{"id", "fs": {"key", "directory_id"}, "space_id"}`.
+does not make a new version, so it is not a new value pin. A move to another
+space makes a new entity with a new id (see "Moving to another space"). A secret
+is metadata only: `{"id", "fs": {"key", "directory_id"}, "space_id"}`.
 A plain value adds `value` in plaintext; an asset has `fs.key`, `sha256`,
 `size_bytes`, and `storage_key`.
+
+**Folders, grants and sessions** are entries like any other: the folders of
+a space (types 10 and 11), the grants that select your user (type 13) and your
+own sessions (types 18 and 19) are in the snapshot. There is no list endpoint
+for them.
 
 **Nodes** are entity type 3: `id`, `status` (4 is a normal member),
 `operator` (`name`, `roles`, `enrolled_time`), and
@@ -193,37 +227,31 @@ name. Which spaces a node may run is not on the node: the same message
 carries `node_access`, `{"items": [{"node_id": 2, "run_deployment_spaces":
 [1, 3]}]}`, with one item per node you can see listing the spaces you can
 see that it may run. Place a deployment only on a node whose item lists the
-deployment's space. Space `0` is never listed; every node runs it. Enrollment acceptance (operator-only) sends the `updated_seq` of the node
-entry you reviewed as `expected_seq` (0 skips the check).
+deployment's space. Space `0` is never listed; every node runs it. Enrollment acceptance (operator-only) sends the `metadata.acceptance.block_seq` of the node
+entry you reviewed as `expected_block_seq` (0 skips the check).
 
 Per deployment:
 
-- `POST /v1/deployments/get` `{"id": <id>}` returns `deployment` (a record
-  with `deployment` and `meta`), `instances`, and
-  `instance_statuses`. Join statuses to instances by `instance_id`;
-  inspect `preparer.inputs`, `preparer.image`, and `runner.status` to find
-  the failing stage. Build output and logs explain why.
 - `POST /v1/deployments/history` `{"deployment_id": <id>}` returns `entries`,
-  newest first, each holding either a `deployment` record (a config write) or
-  an observed `status`, and `instances`, every instance the deployment had,
-  oldest first.
+  newest first, each holding either a `version` (a config write: `metadata`
+  and the `deployment` as that write left it, or `metadata` alone for the
+  delete) or an observed `status`, and `instances`, every instance the
+  deployment had, oldest first.
 - `POST /v1/deployments/versions` `{"deployment_id": <id>}` returns deployable
   git commits, release tags, or image tags for `target_version`, under the
   key matching the spec's source kind.
 - `POST /v1/deployments/recently-deleted` `{"limit": 25, "offset": 0}`
-  returns `items`, tombstone records with specs intact, newest deletion
-  first, and `total`, the count over all pages. `offset` skips that many
+  returns `items`, newest deletion first, and `total`, the count over all
+  pages. Each item holds `last`, the last version before the delete
+  (`metadata` and `deployment`, with its spec intact), and `deleted`, the
+  metadata of the delete. `offset` skips that many
   deployments; `"space_id": <id>` keeps one space. `limit` is at most 200.
 - A deleted deployment stays readable by its id: `/v1/deployments/history`,
   `/versions`, `/log-query`, `/run-report` (with an instance id from the
   history's `instances`) and `/v1/metrics/query` answer for it as for a live
   one, from what the log and its nodes still hold. Every other endpoint
-  answers `404` for it, and it cannot be changed, started or restored. A
-  tombstone's spec can seed a separate deployment.
-
-The listing endpoints that remain (`/v1/vault-directories/list`,
-`/v1/asset-directories/list`, the access and session lists) return
-`{"items": [...]}`.
+  answers `404` for it, and it cannot be changed, started or restored. The
+  spec of its last version can seed a separate deployment.
 
 ## 5. Deployments
 
@@ -244,7 +272,7 @@ must allow the space. `name` is unique per (name, space, node) — a clash is
 `version_only_update` below.
 
 Write the `spec` by copying a working deployment's spec out of the snapshot
-(or a tombstone from `recently-deleted`) and editing it. It is a large
+(or the last version of a deployment from `recently-deleted`) and editing it. It is a large
 validated shape and inventing one field-by-field mostly produces `400`s. The
 workload lives in `spec.workload.value.container` (`source`, `runtime`,
 `version`, `upgrade_strategy`).
@@ -261,21 +289,32 @@ Before pointing a spec at a repo or image you have not used here before,
 The response to create, and to every write below, is a **receipt**:
 
 ```json
-{"seq": 3124, "time": 1756990000000, "actor": -3,
- "mutations": [{"value": {"create": {"entity_type": 1, "entity_id": 25,
-                                     "entity": {"value": {"deployment": {...}}}, "meta": {...}}}}]}
+{"block_seq": 3124, "snapshot": false,
+ "changes": [{"tree": 1, "path": [2, 2, 2, 25], "entity_type": 1, "entity_id": 25, "removed": true},
+             {"tree": 1, "path": [2, 2, 2, 25, 1], "entity_type": 1, "entity_id": 25, "leaf": {"id": 25}},
+             {"tree": 1, "path": [2, 2, 2, 25, 2], "entity_type": 1, "entity_id": 25,
+              "leaf": {"live_versions": {"values": [1]}}},
+             {"tree": 1, "path": [2, 2, 2, 25, 3, 1], "entity_type": 1, "entity_id": 25, "version": 1,
+              "leaf": {"deployment": {"metadata": {...}, "deployment": {...}}}}]}
 ```
 
-`mutations` holds one entry per entity the write touched, and each one's
-`value` is exactly one of `create`, `update`, or `delete` with the same
-`entity_type`, `entity_id`, `entity`, and `meta` fields as a snapshot entry. Read the new
-`meta.version`, `meta.value_version`, and `seq` from it, and replace your copy
-of the entity with it.
+A receipt is a frame like the snapshot's, with `snapshot` false. `changes`
+holds the entity the endpoint wrote as it is after the write, in the same
+entries as the snapshot: for a secret, a plain value or an asset, one entry
+per version it holds, and for a deployment one entry per version and one per
+instance. An entry with `removed` true says that
+what you held at that `path`, and under it, is replaced by the entries that
+follow. Read the new `version` and `metadata.acceptance.block_seq` from the entry
+with the highest `version`, and replace your copy of the entity with the
+receipt's entries. A receipt states the one entity the endpoint is about;
+other entities the same write changed are in the next snapshot. A receipt
+with no `changes` means the write was accepted and the entity is outside what
+your session sees.
 
 ### Changing
 
-`POST /v1/deployments/update` with `{"deployment_id": <id>, "expected_seq":
-<the deployment's meta.updated_seq as you last saw it>, "update": {...}}`
+`POST /v1/deployments/update` with `{"deployment_id": <id>, "expected_block_seq":
+<the deployment's metadata.acceptance.block_seq as you last saw it>, "update": {...}}`
 where `update` holds **exactly one** of the following fields, selecting what
 kind of change it is. Zero or two of them is a `400`.
 
@@ -295,21 +334,21 @@ spec update that carries another one is a `400`. To move a deployment, see
 **`spec` is a full replacement.** There is no merge and no partial update. Any
 field you leave out is *dropped*, and the call still returns `200`. So always:
 
-1. Take the deployment's current `spec` from the snapshot (or from
-   `/v1/deployments/get`) and note its `meta.updated_seq`.
+1. Take the deployment's current `spec` from the snapshot and note its
+   `metadata.acceptance.block_seq`.
 2. Modify that object in place.
-3. Send the whole thing back as `update.spec` with `expected_seq` set to
-   that seq.
+3. Send the whole thing back as `update.spec` with `expected_block_seq` set to
+   that block.
 
-If the deployment changed after that seq the call is rejected — that is the
+If the deployment changed after that block the call is rejected — that is the
 concurrency check, and it means someone else changed the deployment while you
-were working. Re-read and redo your change on top. `expected_seq: 0` skips
+were working. Re-read and redo your change on top. `expected_block_seq: 0` skips
 the check; do not use it for a spec update. Every kind of change bumps
 `version`; an update that changes nothing returns a
 receipt for the current state without writing.
 
-After any change, poll `POST /v1/deployments/get` until the deployment
-settles. A `200` from `update` means the config was accepted, not that the
+After any change, poll `POST /v1/global/events` and read the deployment's
+instances and their statuses until it settles. A `200` from `update` means the config was accepted, not that the
 workload is running.
 
 ### Moving to another space
@@ -324,17 +363,17 @@ with the old id. Ask the operator first, as for a delete (section 10).
    `directory_id` for the destination folder of a value or an asset). It
    writes nothing. The answer holds `referencing_deployments` and
    `referencing_network_policies`, the entities the move rewrites to point at
-   the new id, each with its current seq; `refusals`, each `{"code",
+   the new id, each with the block of its last write; `refusals`, each `{"code",
    "message", "entities"}`, which is every reason the move would be refused
    now; and `grant_ids` and `hidden_grants`, the grants that name the old
    entity and are not carried over.
 2. If `refusals` is empty, send the move with the two lists exactly as the
    preview returned them:
-   `POST /v1/deployments/move` `{"deployment_id": 24, "expected_seq": <seq>,
+   `POST /v1/deployments/move` `{"deployment_id": 24, "expected_block_seq": <block_seq>,
    "space_id": 3, "referencing_deployments": [...],
    "referencing_network_policies": [...]}`. The move is refused when a list
    no longer matches; preview again.
-3. The receipt holds one `create` mutation. Its `entity_id` is the new id.
+3. The receipt holds the new entity. Its `entity_id` is the new id.
    Use it from then on; the old id is deleted.
 
 A deployment must be stopped before it is moved. The new deployment is
@@ -349,13 +388,13 @@ entity, `create` in the destination, and `update` on everything rewritten.
 
 Secrets, plain values and assets move through their own `/move` endpoints
 with a `space_id` (sections 6 to 8). The new entity holds the current value
-alone, as `value_version` 1, and every pin of the old id is rewritten to it. A
+alone, as `version` 1, and every pin of the old id is rewritten to it. A
 deployment that pins an older version must be rolled to the current one first.
 
 ### Deleting
 
-`POST /v1/deployments/delete` `{"deployment_id": <id>, "expected_seq":
-<seq>}`. The workload must already be stopped, and nothing else may reference its
+`POST /v1/deployments/delete` `{"deployment_id": <id>, "expected_block_seq":
+<block_seq>}`. The workload must already be stopped, and nothing else may reference its
 address. Ask the operator first (see section 10).
 
 ### Referencing values from a spec
@@ -378,7 +417,7 @@ Files are mounted with `workload.value.container.runtime.asset_mounts`:
 ```
 
 Every one of these pins an immutable value: `secret_id`, `plain_value_id`, or
-`asset_id` is the entity id and `version` is its `value_version`. Uploading a
+`asset_id` is the entity id and `version` is the `version` of the entry. Uploading a
 new asset version or setting a plain value to a new value therefore changes nothing
 until you update the spec to pin the new version.
 
@@ -414,8 +453,8 @@ returns the newest matches in a single round trip — no pagination, no tailing:
 
 `POST /v1/deployments/run-report` `{"instance_id": 807, "run": 1}`
 summarises one run of one instance: start and stop times, exit code, and the
-last 20 log lines in `log_lines`. The instance id comes from
-`/v1/deployments/get`; runs count from 1 and go up by one on every restart.
+last 20 log lines in `log_lines`. The instance id comes from the snapshot or
+from `/v1/deployments/history`; runs count from 1 and go up by one on every restart.
 `crash_reason` is non-zero when the agent ended the container itself, and the
 same field is on `runner` in the instance status: `1` its network could not
 be recovered after an agent restart, `2` its address could not be published,
@@ -495,7 +534,7 @@ sends its sealed files once an hour.
 
 An asset has a stable `id`. Its snapshot entries carry `fs.key`,
 `fs.directory_id`, `space_id`, `sha256`, and `size_bytes`, one entry per
-`meta.value_version` (section 4). Specs pin `{"asset_id": <id>, "version": <value_version>}`.
+`version` (section 4). Specs pin `{"asset_id": <id>, "version": <version>}`.
 
 Assets live in a per-space folder tree (entity type 11,
 root = directory `0`), and keys are unique per folder, not globally.
@@ -519,14 +558,14 @@ Only create when the operator asked for a brand-new asset:
 POST /v1/assets/upload?key=nginx.conf&space_id=2&directory_id=0
 ```
 
-The upload response is a receipt; the asset's new `meta.value_version` is the
-content version. Uploading bytes identical to the current version is a no-op
+The upload response is a receipt; the highest `version` among its entries is
+the new content version. Uploading bytes identical to the current version is a no-op
 that returns the current state. Uploading does not change what deployments
 serve; update the spec to pin that version (section 5).
 
 Reading and organising:
 
-- `GET /v1/assets/content?asset_id=12&version=3` — the bytes of one content version, addressed by the asset id and its `value_version`.
+- `GET /v1/assets/content?asset_id=12&version=3` — the bytes of one content version, addressed by the asset id and its `version`.
 - `POST /v1/assets/rename` `{"asset_id": 12, "new_key": "nginx.conf"}`
 - `POST /v1/assets/move` `{"asset_id": 12, "asset_directory_id": 3}`
   (omit `space_id` to keep the space; omit `asset_directory_id` for the
@@ -542,8 +581,8 @@ Reading and organising:
 ## 7. Plain values
 
 A plain value has a stable `id`, with `fs.key`, `fs.directory_id`, `space_id`,
-and plaintext `value`, one snapshot entry per `meta.value_version`. Create and
-set return a receipt whose `entity_id` and `meta.value_version` env refs pin.
+and plaintext `value`, one snapshot entry per `version`. Create and
+set return a receipt whose `entity_id` and highest `version` env refs pin.
 Plain values and secrets share one folder tree per space (`vault_directory`
 entities, root = directory `0`). Names are unique per folder.
 
@@ -555,13 +594,13 @@ entities, root = directory `0`). Names are unique per folder.
 ```json
 {"plain_value_id": 7, "value": "info",
  "update_referencing_deployments": true,
- "referencing_deployments": [{"deployment_id": 3, "expected_seq": 120}]}
+ "referencing_deployments": [{"deployment_id": 3, "expected_block_seq": 120}]}
 ```
 
 `update_referencing_deployments` re-pins the deployments that use this plain value
 to the new version atomically. When you set it you must list **every**
 deployment currently referencing the plain value with its **current**
-`meta.updated_seq`; anything missing, extra, or stale is
+`metadata.acceptance.block_seq`; anything missing, extra, or stale is
 `409 referencing_deployments_changed` — re-read and retry. Leave both fields
 out to append a version without touching any deployment, then update specs
 yourself.
@@ -601,14 +640,19 @@ curl -sS -X POST '{{.BaseURL}}/v1/secrets/generate' \
 The response is a receipt containing only metadata:
 
 ```json
-{"seq": 3125, "time": 1756990000000, "actor": -3,
- "mutations": [{"value": {"create": {"entity_type": 4, "entity_id": 30,
-   "entity": {"value": {"secret": {"id": 30, "fs": {"key": "postgres-password"}, "space_id": 2}}},
-   "meta": {"created_time": 1756990000000, "updated_time": 1756990000000,
-            "updated_seq": 3125, "updated_actor": -3, "value_version": 1}}}}]}
+{"block_seq": 3125, "snapshot": false,
+ "changes": [{"tree": 1, "path": [2, 2, 3, 30], "entity_type": 4, "entity_id": 30, "removed": true},
+             {"tree": 1, "path": [2, 2, 3, 30, 1], "entity_type": 4, "entity_id": 30, "leaf": {"id": 30}},
+             {"tree": 1, "path": [2, 2, 3, 30, 2, 1], "entity_type": 4, "entity_id": 30, "version": 1,
+              "leaf": {"secret": {
+                "metadata": {"acceptance": {"block_seq": 3125, "write_seq": 2214, "time": 1756990000000},
+                             "authorship": {"author_kind": 1, "author": 3, "version": 1, "time": 1756990000000,
+                                            "session": {"value": {"agent_session": 44}}},
+                             "created_time": 1756990000000},
+                "secret": {"id": 30, "fs": {"key": "postgres-password"}, "space_id": 2}}}}]}
 ```
 
-`entity_id` is the stable identity. Pin it with its `meta.value_version`:
+`entity_id` is the stable identity. Pin it with its `version`:
 
 ```json
 "env_vars": {"POSTGRES_PASSWORD": {"value": {"secret": {"secret": {"secret_id": 30, "version": 1}}}}}
@@ -630,8 +674,8 @@ receives the value at spawn time; you never handle it.
   globally.
 - `password` is one specification among future others. Send exactly one.
 
-`POST /v1/secrets/status` reports whether the store is unlocked. If
-`unlocked` is false, every secret operation fails until the operator unlocks
+`secrets_status` in the answer of `/v1/global/events` reports whether the
+store is unlocked. If `unlocked` is false, every secret operation fails until the operator unlocks
 it — that is not something you can fix.
 
 ## 9. Spaces
@@ -663,7 +707,7 @@ deployment to another space rewrites the peer to the new deployment. `ports` emp
 protocol; `protocol` is `1` for TCP or `2` for UDP, and `range` is inclusive. Writing needs update rights on the
 destination's space, and a policy whose source and destination resolve to the
 same space is rejected as redundant. Create and update return receipts.
-`/update` takes the policy's `id`, its `meta.updated_seq` as `expected_seq`
+`/update` takes the policy's `id`, its `metadata.acceptance.block_seq` as `expected_block_seq`
 (a stale value is `409 network_policy_version_conflict`), plus the same
 fields; `/delete` takes `{"id": <id>}` and is destructive (section 10).
 
@@ -697,7 +741,7 @@ include the hostname itself. Enabled denies are checked first, then enabled
 allows, and a hostname no allow covers is refused.
 
 `/v1/space-domain-policies/create` takes `name`, `disabled`, and `rule`;
-`/update` takes the policy's `id`, its `meta.updated_seq` as `expected_seq`
+`/update` takes the policy's `id`, its `metadata.acceptance.block_seq` as `expected_block_seq`
 (a stale value is `409 space_domain_policy_version_conflict`), and the same
 three fields as a full replacement; `/delete` takes `{"id": <id>}`. Any of
 them is refused with `409 space_domain_policy_routes_in_use` when the change
@@ -743,8 +787,8 @@ every node runs every space, may be disabled). Neither can be edited or
 deleted.
 
 `/v1/node-access-policies/create` takes `name`, `disabled`, `nodes`, and
-`rule`; `/update` takes the policy's `id`, its `meta.updated_seq` as
-`expected_seq` (a stale value is `409 node_access_policy_version_conflict`),
+`rule`; `/update` takes the policy's `id`, its `metadata.acceptance.block_seq` as
+`expected_block_seq` (a stale value is `409 node_access_policy_version_conflict`),
 and the same four fields as a full replacement; `/delete` takes
 `{"id": <id>}`. Any of them is refused with
 `409 node_access_policy_placements_in_use` when the change would leave a
@@ -760,9 +804,9 @@ message lists them.
   `/v1/deployments/prepare-output` ignore `Accept: application/json`. Use the
   non-streaming endpoints above instead.
 - **Enums are numbers** in JSON, not names.
-- **Ids are per-kind.** Entity ids, `seq`, and a deployment's `version` are
+- **Ids are per-kind.** Entity ids, `block_seq`, and a deployment's `version` are
   different number spaces; value references use the entity id and
-  `value_version`, never `seq`.
+  the value's `version`, never `block_seq`.
 
 ## 11. Endpoint reference
 
@@ -776,11 +820,9 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | Endpoint | |
 |---|---|
 | `POST /v1/global/events` | yes |
-| `POST /v1/deployments/get` `/history` `/versions` `/recently-deleted` | yes |
+| `POST /v1/deployments/history` `/versions` `/recently-deleted` | yes |
 | `POST /v1/moves/preview` | yes |
 | `GET /v1/assets/content` | yes |
-| `POST /v1/secrets/status` | yes |
-| `POST /v1/vault-directories/list`, `/v1/asset-directories/list` | yes |
 | `POST /v1/repos/validate` | yes |
 | `GET /v1/healthz`, `GET /v1/tls/ca.crt`, `GET /v1/auth/methods` | yes, no auth |
 | `POST /v1/deployments/log-query` `/run-report` | operator (logs) |
@@ -789,8 +831,6 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | `POST /v1/deployments/prepare-output` | operator (logs), protobuf stream |
 | `POST /v1/global/event-stream` | protobuf stream |
 | `POST /v1/global/exported-config`, `/v1/nodes/exposure` | operator (cluster) |
-| `POST /v1/access/grant-templates/list` | operator (cluster) |
-| `POST /v1/access/grants/list` | yes: the grants that select your user |
 
 **Writing**
 
@@ -809,10 +849,10 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | `POST /v1/space-domain-policies/create` `/update` `/delete` | operator (cluster) |
 | `POST /v1/spaces/create` | operator |
 | `POST /v1/secrets/create` `/set` `/reveal` `/rename` `/move` `/delete` | operator (secret values) |
-| `POST /v1/secrets/unlock` `/rotate-recovery-code` | operator (cluster) |
+| `POST /v1/secrets/unlock` | operator (cluster) |
 | `POST /v1/nodes/rename` `/drain` `/evict`, `/v1/nodes/enrollments/*` | operator (cluster) |
 | `POST /v1/node-access-policies/create` `/update` `/delete` | operator (cluster) |
-| `POST /v1/cluster-settings/get` `/update`, `/v1/nix-store/reset` | operator (cluster) |
+| `POST /v1/cluster-settings/update`, `/v1/nix-store/reset` | operator (cluster) |
 | `POST /v1/access/grant-templates/*` `/grants/create` `/grants/update` `/grants/delete` | operator (cluster) |
 
 **Sessions**
@@ -822,9 +862,10 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | `GET /v1/agent-sessions/instructions`, `POST /v1/agent-sessions/request-start` `/get-session` | yes, no auth |
 | `POST /v1/agent-sessions/revoke` (your own session_id only) | yes |
 | `GET /v1/auth/current/session` | yes, but see below |
-| `POST /v1/agent-sessions/approve` `/create` `/list` | human-only |
-| `/v1/auth/master/password/*`, `/v1/auth/passkey/register/*`, `/v1/user-sessions/*` | human-only |
-| `/v1/auth/master`, `/v1/auth/password/login`, `/v1/auth/passkey/login/*` | browser login, not for agents |
+| `POST /v1/agent-sessions/approve` `/create` | human-only |
+| `/v1/root-key/rotate`, `/v1/auth/passkey/register/*`, `/v1/user-sessions/*`, `/v1/account/*` | human-only |
+| `/v1/user-invites/*`, `/v1/user-recoveries/*`, `/v1/users/approve` `/reject` | human-only, cluster admins |
+| `/v1/root/admins/*`, `/v1/auth/password/login`, `/v1/auth/passkey/login/*`, `/v1/auth/link/info`, `/v1/auth/invite/accept`, `/v1/auth/recovery/redeem` | browser sign-in and enrolment, not for agents |
 
 `GET /v1/auth/current/session` returns the caller's own session — user id,
 session id, expiry, **and the bearer token itself**, since the web UI uses it

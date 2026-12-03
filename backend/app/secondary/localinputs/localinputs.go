@@ -10,7 +10,7 @@
 //
 // # Why there is no key hierarchy
 //
-// The primary needs an SMK, keyslots and a recovery code because losing its
+// The primary needs an SMK, keyslots and a root key because losing its
 // machine key must not lose the secrets. None of that applies here: the primary
 // is authoritative, so a lost or unreadable key just means refetching. That
 // reduces the whole design to one machine KEK sealing each row directly, and it

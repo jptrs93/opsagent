@@ -1,5 +1,5 @@
 // The rule explainer: a popover that opens from a rule pill, a grant template
-// name or a grant chip on the Users & roles page and shows the rule as written
+// name or a grant chip on the Users & access page and shows the rule as written
 // beside what it allows, one table per space, each cell saying who reaches it:
 // the person, their agent sessions, both, or nobody.
 //

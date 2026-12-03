@@ -110,7 +110,7 @@ func parseInstallPrimary(args []string) (string, installOptions, error) {
 	restoreS3PathRaw := fs.String("restore-s3-path", "", "S3 path/prefix for backup restore")
 	restoreS3RegionRaw := fs.String("restore-s3-region", "", "S3 region for backup restore")
 	restoreS3EndpointRaw := fs.String("restore-s3-endpoint", "", "optional S3 endpoint for backup restore")
-	recoveryCodeRaw := fs.String("recovery-code", "", "secrets recovery code used to unlock the restored database")
+	rootKeyRaw := fs.String("root-key", "", "root key of the cluster, used to unlock the restored database")
 	fs.BoolVar(&dryRun, "dry-run", false, "print the actions that would be taken without performing them")
 	_ = fs.Parse(args)
 
@@ -220,7 +220,7 @@ func parseInstallPrimary(args []string) (string, installOptions, error) {
 				return
 			}
 			restoreBackup = v
-		case "restore-s3-access-key-id", "restore-s3-secret-access-key", "restore-s3-bucket", "restore-s3-path", "restore-s3-region", "restore-s3-endpoint", "recovery-code":
+		case "restore-s3-access-key-id", "restore-s3-secret-access-key", "restore-s3-bucket", "restore-s3-path", "restore-s3-region", "restore-s3-endpoint", "root-key":
 			restoreValuesSet[f.Name] = true
 		}
 	})
@@ -241,7 +241,7 @@ func parseInstallPrimary(args []string) (string, installOptions, error) {
 			Path:            strings.TrimSpace(*restoreS3PathRaw),
 			Region:          strings.TrimSpace(*restoreS3RegionRaw),
 			Endpoint:        strings.TrimSpace(*restoreS3EndpointRaw),
-			RecoveryCode:    strings.TrimSpace(*recoveryCodeRaw),
+			RootKey:         strings.TrimSpace(*rootKeyRaw),
 		}
 		if err := restore.validate(); err != nil {
 			return "", installOptions{}, err
@@ -332,7 +332,7 @@ func usage(prog string) {
 	fmt.Fprintf(os.Stderr, `%[1]s install / upgrade / uninstall — provision, upgrade, and remove opendeploy
 
 Usage:
-  %[1]s install primary [--version vX.Y.Z|latest] [--http-only true] [--require-passkey true] [--web-listen :8080] [--web-tls-self-signed true] [--web-tls-cert-pem-file cert.pem] [--passkey-extra-origins https://host:8443] [--cluster-listen :9443] [--enrollment-listen :9444] [--underlay-address 10.0.0.1] [--web-hosts host1,host2] [--restore-backup true --restore-s3-access-key-id ... --restore-s3-secret-access-key ... --restore-s3-bucket ... --restore-s3-path ... --restore-s3-region ... --recovery-code ...] [--dry-run]
+  %[1]s install primary [--version vX.Y.Z|latest] [--http-only true] [--require-passkey true] [--web-listen :8080] [--web-tls-self-signed true] [--web-tls-cert-pem-file cert.pem] [--passkey-extra-origins https://host:8443] [--cluster-listen :9443] [--enrollment-listen :9444] [--underlay-address 10.0.0.1] [--web-hosts host1,host2] [--restore-backup true --restore-s3-access-key-id ... --restore-s3-secret-access-key ... --restore-s3-bucket ... --restore-s3-path ... --restore-s3-region ... --root-key ...] [--dry-run]
   %[1]s install secondary --cluster-addr host:9443 --enrollment-addr host:9444 --enrollment-fingerprint sha256:<hex> [--underlay-address 10.0.0.2] [--version vX.Y.Z|latest] [--dry-run]
   %[1]s upgrade [--version vX.Y.Z|latest] [--dry-run]
   %[1]s uninstall [--purge] [--yes] [--dry-run]

@@ -28,16 +28,25 @@ FLOWS=bootstrap-enroll-nixdocker bash testing-vms/run.sh
 names and run serially after the baseline suite in the same authenticated browser
 context.
 
-`cases/enrol-links.js` runs right after the password round trip: the admin
-enrols a user from the Users page and takes the one-time link, a fresh browser
-context redeems it (password set on the landing page, passkey offer skipped),
-the same link is refused a second time, the invitee signs in with the chosen
-password, and a recovery link is cancelled from the Sessions page before use.
+The flow starts with the root key: the installer printed it, the first case
+creates the first cluster admin with it on the root key page, rotates it when
+the dashboard asks, and checks that the installer's key is refused from then
+on. The later cases use the rotated key.
+
+`cases/user-invites.js` runs right after the password round trip: the admin
+creates an invite for one user from the Users page and takes the link, a fresh
+browser context follows it (username and password on the landing page, passkey
+offer skipped) and waits as a locked user, the used-up invite is refused, the
+admin approves and the waiting page goes on by itself, and the invitee signs
+in with the chosen password. A recovery link is revoked from the Invites tab
+before use; a second one is followed, which ends the invitee's session,
+refuses the old password and locks the account until the admin approves. A
+last invite makes a user whom the admin rejects.
 
 `cases/access-enforcement.js` runs mid-flow, after the asset-backed baseline
 content exists. It opens a second browser context with its own virtual
-authenticator, creates a second user through the master-password enrol flow
-(enrolled as cluster_admin with a password and signed in directly), revokes
+authenticator, creates a second cluster admin with the rotated root key
+(created with a password and signed in directly), revokes
 that cluster_admin grant, and verifies the live state stream empties that
 session. The admin then creates the `e2e-restricted` space and
 grants space_admin bound to it, and the restricted session verifies scoped

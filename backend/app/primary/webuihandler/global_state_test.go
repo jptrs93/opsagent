@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -33,11 +32,11 @@ func newGlobalStateTestHandler(t *testing.T) *Handler {
 
 func TestPostV1GlobalEventsReturnsEachSection(t *testing.T) {
 	h := newGlobalStateTestHandler(t)
-	space, err := nodes.CreateSpace(h.Store, "prod", 0)
+	space, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	if _, err := values.CreatePlainValue(h.Store, "log_level", space.ID, 0, 0, "debug"); err != nil {
+	if _, err := values.CreatePlainValue(h.Store, "log_level", space.ID, 0, h.Store.Self(), "debug"); err != nil {
 		t.Fatalf("CreatePlainValueWithVersion: %v", err)
 	}
 	cfg := createTestDeployment(h.Store, "node-a", space.ID, "api", ptr(remoteDeploymentSpec("nginx", hostNetworking())))
@@ -46,8 +45,8 @@ func TestPostV1GlobalEventsReturnsEachSection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostV1GlobalEvents: %v", err)
 	}
-	if res.Seq == 0 || !res.Snapshot.Present || !res.Synced || len(res.Snapshot.Value.Entities) == 0 || res.Snapshot.Value.Seq != res.Seq {
-		t.Fatalf("expected a synced snapshot with entries, got %+v", res)
+	if res.BlockSeq == 0 || !res.Frame.Present || !res.Frame.Value.Snapshot || len(res.Frame.Value.Changes) == 0 || res.Frame.Value.BlockSeq != res.BlockSeq || !res.NodeAccess.Present {
+		t.Fatalf("expected a snapshot with leaves and the node access list, got %+v", res)
 	}
 	fold := foldOpening(res)
 	if len(fold[apigen.CoreEntityType_CORE_ENTITY_SPACE]) == 0 {
@@ -81,66 +80,39 @@ func TestPostV1GlobalEventsExcludesDeletedDeployments(t *testing.T) {
 	}
 }
 
-func TestPostV1DeploymentsGetReturnsConfigAndInstances(t *testing.T) {
+// A deployment whose delete leaves a version an instance pins stays in the
+// tree as that version and the version that deletes it.
+func TestPostV1GlobalEventsHoldsTheVersionsOfADeletedDeployment(t *testing.T) {
 	h := newGlobalStateTestHandler(t)
-	cfg := createTestDeployment(h.Store, "node-a", 0, "api", ptr(remoteDeploymentSpec("nginx", hostNetworking())))
-	seedDeploymentRunnerStatus(h.Store, cfg, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
-
-	res, err := h.PostV1DeploymentsGet(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentGetRequest{ID: cfg.Deployment.ID})
-	if err != nil {
-		t.Fatalf("PostV1DeploymentsGet: %v", err)
-	}
-	if res.Deployment.Deployment.ID != cfg.Deployment.ID {
-		t.Fatalf("deployment = %+v, want id %d", res.Deployment, cfg.Deployment.ID)
-	}
-	if meta := res.Deployment.Meta; meta.Version != cfg.Meta.Version || meta.UpdatedSeq != cfg.Meta.UpdatedSeq || meta.CreatedTime != cfg.Meta.CreatedTime || meta.Deleted {
-		t.Fatalf("deployment meta = %+v, want version %d seq %d", res.Deployment.Meta, cfg.Meta.Version, cfg.Meta.UpdatedSeq)
-	}
-	if res.Instances == nil || len(res.Instances) == 0 {
-		t.Fatalf("expected at least one instance, got %+v", res.Instances)
-	}
-	for _, inst := range res.Instances {
-		if inst.Deployment.DeploymentID != cfg.Deployment.ID {
-			t.Errorf("instance belongs to deployment %d, want %d", inst.Deployment.DeploymentID, cfg.Deployment.ID)
-		}
-	}
-}
-
-func TestPostV1DeploymentsGetOnlyReturnsRequestedDeployment(t *testing.T) {
-	h := newGlobalStateTestHandler(t)
-	wanted := createTestDeployment(h.Store, "node-a", 0, "api", ptr(remoteDeploymentSpec("nginx", hostNetworking())))
-	other := createTestDeployment(h.Store, "node-b", 0, "web", ptr(remoteDeploymentSpec("nginx", hostNetworking())))
-	seedDeploymentRunnerStatus(h.Store, wanted, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
-	seedDeploymentRunnerStatus(h.Store, other, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
-
-	res, err := h.PostV1DeploymentsGet(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentGetRequest{ID: wanted.Deployment.ID})
-	if err != nil {
-		t.Fatalf("PostV1DeploymentsGet: %v", err)
-	}
-	for _, inst := range res.Instances {
-		if inst.Deployment.DeploymentID == other.Deployment.ID {
-			t.Fatalf("leaked instance from deployment %d", other.Deployment.ID)
-		}
-	}
-}
-
-func TestPostV1DeploymentsGetRejectsBadID(t *testing.T) {
-	h := newGlobalStateTestHandler(t)
-	cfg := createTestDeployment(h.Store, "node-a", 0, "gone", ptr(remoteDeploymentSpec("nginx", hostNetworking())))
+	cfg := createTestDeployment(h.Store, "node-a", 0, "pinned", ptr(remoteDeploymentSpec("nginx", hostNetworking())))
+	node := ensureTestNode(h.Store, "node-a", "node-a")
+	statetest.CreateInstance(h.Store, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markDeleted(t, h, cfg)
 
-	for name, id := range map[string]uint64{"zero": 0, "unknown": 99999, "deleted": cfg.Deployment.ID} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := h.PostV1DeploymentsGet(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentGetRequest{ID: id}); err == nil {
-				t.Fatal("expected an error")
-			}
-		})
+	res, err := h.PostV1GlobalEvents(apigen.Context{Ctx: context.Background()}, &apigen.EventStreamRequest{})
+	if err != nil {
+		t.Fatalf("PostV1GlobalEvents: %v", err)
+	}
+	var versions []uint32
+	var deleted bool
+	for _, leaf := range leavesOfChanges(res.Frame.Value.Changes) {
+		if leaf.place.EntityType != apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT || leaf.place.EntityID != cfg.Deployment.ID {
+			continue
+		}
+		versions = append(versions, leaf.place.Version)
+		deleted = leaf.entity.Value.Deployment == nil
+	}
+	if len(versions) != 2 || versions[0] != cfg.Version() || versions[1] != cfg.Version()+1 || !deleted {
+		t.Fatalf("a deleted deployment with a pinned version is held as versions %v (last deletes = %v)", versions, deleted)
+	}
+	if foldOpening(res)[apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT][cfg.Deployment.ID] != nil {
+		t.Fatal("a deleted deployment folds to a live one")
 	}
 }
 
 func TestGlobalStateRoutesSpeakJSON(t *testing.T) {
 	h := newGlobalStateTestHandler(t)
-	if _, err := nodes.CreateSpace(h.Store, "prod", 0); err != nil {
+	if _, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self()); err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
 	cfg := createTestDeployment(h.Store, "node-a", 0, "api", ptr(remoteDeploymentSpec("nginx", hostNetworking())))
@@ -166,34 +138,31 @@ func TestGlobalStateRoutesSpeakJSON(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatalf("body is not JSON: %v (%s)", err, w.Body.String())
 		}
-		for _, key := range []string{"snapshot", "seq", "synced"} {
+		for _, key := range []string{"frame", "block_seq", "node_access"} {
 			if _, ok := body[key]; !ok {
 				t.Errorf("missing %q in JSON body, got keys %v", key, keysOf(body))
 			}
 		}
-	})
-
-	t.Run("deployment-state accepts a JSON request body", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodPost, "/v1/deployments/get", strings.NewReader(`{"id":`+strconv.Itoa(int(cfg.Deployment.ID))+`}`))
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Accept", "application/json")
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d (body %s)", w.Code, w.Body.String())
+		frame, _ := body["frame"].(map[string]any)
+		changes, _ := frame["changes"].([]any)
+		var found bool
+		for _, c := range changes {
+			change := c.(map[string]any)
+			if change["entity_type"] != float64(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT) || change["entity_id"] != float64(cfg.Deployment.ID) || change["version"] == nil {
+				continue
+			}
+			leaf, _ := change["leaf"].(map[string]any)
+			wrapper, _ := leaf["deployment"].(map[string]any)
+			deployment, _ := wrapper["deployment"].(map[string]any)
+			metadata, _ := wrapper["metadata"].(map[string]any)
+			acceptance, _ := metadata["acceptance"].(map[string]any)
+			if deployment == nil || deployment["name"] != "api" || acceptance == nil || acceptance["block_seq"] != float64(cfg.BlockSeq()) {
+				t.Errorf("the JSON leaf of the deployment is %v", leaf)
+			}
+			found = true
 		}
-		var body map[string]any
-		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-			t.Fatalf("body is not JSON: %v (%s)", err, w.Body.String())
-		}
-		record, ok := body["deployment"].(map[string]any)
-		if !ok {
-			t.Fatalf("missing deployment record, got keys %v", keysOf(body))
-		}
-		deployment, _ := record["deployment"].(map[string]any)
-		meta, _ := record["meta"].(map[string]any)
-		if deployment == nil || meta == nil || uint64(deployment["id"].(float64)) != cfg.Deployment.ID || uint32(meta["version"].(float64)) != cfg.Meta.Version {
-			t.Errorf("record = %v, want deployment %d at version %d with meta", record, cfg.Deployment.ID, cfg.Meta.Version)
+		if frame["snapshot"] != true || !found {
+			t.Errorf("the JSON frame is not a snapshot with the deployment as a typed leaf: %v", frame)
 		}
 	})
 

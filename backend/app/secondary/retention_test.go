@@ -69,7 +69,7 @@ func referencingConfig(version uint32) apigen.DeploymentRecord {
 				},
 			}}}, Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_HOST}},
 		},
-		Meta: apigen.EntityMeta{Version: version},
+		Metadata: apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: version}},
 	}
 }
 
@@ -79,7 +79,7 @@ func writeInstance(t *testing.T, store *state.Service, instanceID uint64, cfg ap
 		Instance: apigen.Instance{
 			ID:         instanceID,
 			NodeID:     23,
-			Deployment: apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Meta.Version},
+			Deployment: apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Version()},
 			State:      target,
 		},
 		Config: cfg,

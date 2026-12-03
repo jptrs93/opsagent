@@ -8,10 +8,6 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-message AgentSessionList {
-  repeated AgentSession items = 1;
-}
-
 // AgentSessionCreated carries the one and only delivery of a new session's
 // token. It is not a LoginResponse: the token is not a browser session.
 message AgentSessionCreated {
@@ -21,10 +17,6 @@ message AgentSessionCreated {
 
 message AgentSessionRevokeRequest {
   string session_id = 1;
-}
-
-message UserSessionList {
-  repeated UserSession items = 1;
 }
 
 message UserSessionRevokeRequest {

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
@@ -33,7 +32,7 @@ func TestUpdateCannotUseStaleAuthorizedDeployment(t *testing.T) {
 	// authorized the initial, unprivileged deployment.
 	hostSpec := remoteDeploymentSpec("nginx", hostNetworking())
 	privileged, err := svc.Update(ctx, initial, &apigen.DeploymentUpdateRequest{
-		DeploymentID: initial.Deployment.ID, ExpectedSeq: initial.Meta.UpdatedSeq,
+		DeploymentID: initial.Deployment.ID, ExpectedBlockSeq: initial.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: hostSpec}},
 	})
 	if err != nil {
@@ -41,18 +40,18 @@ func TestUpdateCannotUseStaleAuthorizedDeployment(t *testing.T) {
 	}
 	for _, existing := range []*apigen.DeploymentRecord{initial, privileged} {
 		_, err := svc.Update(ctx, existing, &apigen.DeploymentUpdateRequest{
-			DeploymentID: initial.Deployment.ID, ExpectedSeq: initial.Meta.UpdatedSeq,
+			DeploymentID: initial.Deployment.ID, ExpectedBlockSeq: initial.BlockSeq(),
 			Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.29"}},
 		})
 		if err == nil || !strings.Contains(err.Error(), "changed since it was loaded") {
-			t.Fatalf("stale token against the row at seq %d: %v", existing.Meta.UpdatedSeq, err)
+			t.Fatalf("stale token against the row at block %d: %v", existing.BlockSeq(), err)
 		}
 	}
 	latest, err := store.Queries().GetLatestDeployment(ctx, initial.Deployment.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if latest.Meta.Version != privileged.Meta.Version || latest.Deployment.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_HOST {
+	if latest.Version() != privileged.Version() || latest.Deployment.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_HOST {
 		t.Fatal("stale update overwrote the host-access deployment")
 	}
 }
@@ -72,7 +71,7 @@ func TestRestartUpdateWritesTheUnchangedDefinition(t *testing.T) {
 	}
 	restart := func(existing *apigen.DeploymentRecord) (*apigen.DeploymentRecord, error) {
 		return svc.Update(ctx, existing, &apigen.DeploymentUpdateRequest{
-			DeploymentID: existing.Deployment.ID, ExpectedSeq: existing.Meta.UpdatedSeq,
+			DeploymentID: existing.Deployment.ID, ExpectedBlockSeq: existing.BlockSeq(),
 			Update: apigen.DeploymentUpdateRequestUpdateOneof{Restart: &apigen.RestartUpdate{}},
 		})
 	}
@@ -80,7 +79,7 @@ func TestRestartUpdateWritesTheUnchangedDefinition(t *testing.T) {
 		t.Fatalf("restart of a stopped deployment: %v, want rejection", err)
 	}
 	running, err := svc.Update(ctx, initial, &apigen.DeploymentUpdateRequest{
-		DeploymentID: initial.Deployment.ID, ExpectedSeq: initial.Meta.UpdatedSeq,
+		DeploymentID: initial.Deployment.ID, ExpectedBlockSeq: initial.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.29"}},
 	})
 	if err != nil {
@@ -90,8 +89,8 @@ func TestRestartUpdateWritesTheUnchangedDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restarted.Meta.Version != running.Meta.Version+1 || restarted.Meta.UpdatedSeq <= running.Meta.UpdatedSeq {
-		t.Fatalf("version/seq = %d/%d, want %d and a later seq than %d", restarted.Meta.Version, restarted.Meta.UpdatedSeq, running.Meta.Version+1, running.Meta.UpdatedSeq)
+	if restarted.Version() != running.Version()+1 || restarted.BlockSeq() <= running.BlockSeq() {
+		t.Fatalf("version/block = %d/%d, want %d and a later block than %d", restarted.Version(), restarted.BlockSeq(), running.Version()+1, running.BlockSeq())
 	}
 	if restarted.Deployment.Scheduling.RestartGeneration != running.Deployment.Scheduling.RestartGeneration+1 {
 		t.Fatalf("generation = %d, want %d", restarted.Deployment.Scheduling.RestartGeneration, running.Deployment.Scheduling.RestartGeneration+1)
@@ -100,15 +99,15 @@ func TestRestartUpdateWritesTheUnchangedDefinition(t *testing.T) {
 		restarted.Deployment.Name != running.Deployment.Name || restarted.Deployment.SpaceID != running.Deployment.SpaceID || restarted.Deployment.PlacementNodeID() != running.Deployment.PlacementNodeID() {
 		t.Fatal("restart changed the definition")
 	}
-	if restarted.Meta.Deleted {
+	if restarted.Deleted {
 		t.Fatal("restart produced a delete")
 	}
 	again, err := restart(restarted)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Meta.Version != restarted.Meta.Version+1 || !pq.DeploymentSpecsEqual(&again.Deployment.Spec, &running.Deployment.Spec) {
-		t.Fatalf("second restart version = %d, want %d with the spec unchanged", again.Meta.Version, restarted.Meta.Version+1)
+	if again.Version() != restarted.Version()+1 || !pq.DeploymentSpecsEqual(&again.Deployment.Spec, &running.Deployment.Spec) {
+		t.Fatalf("second restart version = %d, want %d with the spec unchanged", again.Version(), restarted.Version()+1)
 	}
 	if _, err := restart(restarted); err == nil || !strings.Contains(err.Error(), "changed since it was loaded") {
 		t.Fatalf("stale restart: %v, want a stale token rejection", err)
@@ -132,7 +131,7 @@ func TestRestartUpdateRejectsTheSelfDeployment(t *testing.T) {
 	}
 	svc := &Service{Store: store}
 	_, err := svc.Update(apigen.Context{Ctx: context.Background()}, self, &apigen.DeploymentUpdateRequest{
-		DeploymentID: self.Deployment.ID, ExpectedSeq: self.Meta.UpdatedSeq,
+		DeploymentID: self.Deployment.ID, ExpectedBlockSeq: self.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{Restart: &apigen.RestartUpdate{}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "cannot be restarted") {
@@ -140,20 +139,20 @@ func TestRestartUpdateRejectsTheSelfDeployment(t *testing.T) {
 	}
 }
 
-func createHoldingVolume(t *testing.T, store *state.Service, name string, nodeID, volumeID uint64) *apigen.DeploymentRecord {
+func createHoldingVolume(t *testing.T, store *state.Engine, name string, nodeID, volumeID uint64) *apigen.DeploymentRecord {
 	t.Helper()
 	ctx := apigen.Context{Ctx: context.Background()}
 	var record *apigen.DeploymentRecord
-	if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	if err := state.Write(store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
 		id, err := q.NextDeploymentID(ctx)
 		if err != nil {
 			return err
 		}
-		record = pq.DeploymentCreateRecord(ctx, id, u.Seq, time.Now(), &apigen.Deployment{
-			Name: name, SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, nodeID),
+		record = applyDeployment(ctx, b, pq.Create, &apigen.Deployment{
+			ID: id, Name: name, SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, nodeID),
 			Spec: remoteDeploymentSpec("nginx", virtualNetworking()), VolumeID: apigen.Some(volumeID),
 		})
-		return q.Apply(ctx, u, pq.DeploymentMutation(record))
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +170,7 @@ func TestCreateRefusesAVolumeID(t *testing.T) {
 	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	svc := &Service{Store: store}
 	ctx := apigen.Context{Ctx: context.Background()}
-	before, err := store.Queries().GetGlobalSeq(ctx)
+	before, err := store.Queries().LastBlockSeq(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,8 +181,8 @@ func TestCreateRefusesAVolumeID(t *testing.T) {
 	if !errors.Is(err, VolumeIDNotAllowedErr) {
 		t.Fatalf("create with a volume id: %v, want %v", err, VolumeIDNotAllowedErr)
 	}
-	if after, err := store.Queries().GetGlobalSeq(ctx); err != nil || after != before {
-		t.Fatalf("a refused create moved the sequence from %d to %d (%v)", before, after, err)
+	if after, err := store.Queries().LastBlockSeq(ctx); err != nil || after != before {
+		t.Fatalf("a refused create moved the last block from %d to %d (%v)", before, after, err)
 	}
 	created, err := svc.Create(ctx, &apigen.Deployment{
 		Name: "web", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID),
@@ -209,7 +208,7 @@ func TestUpdateKeepsTheStoredVolumeID(t *testing.T) {
 		t.Fatalf("resolved volume = %d, want %d", current.Deployment.ResolvedVolumeID(), volume)
 	}
 
-	second, err := nodes.CreateSpace(store, "second", 0)
+	second, err := nodes.CreateSpace(store, "second", store.Self())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,12 +219,12 @@ func TestUpdateKeepsTheStoredVolumeID(t *testing.T) {
 		"running": {RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: false}},
 	}
 	for _, name := range []string{"spec", "version", "restart", "running"} {
-		next, err := svc.Update(ctx, current, &apigen.DeploymentUpdateRequest{DeploymentID: current.Deployment.ID, ExpectedSeq: current.Meta.UpdatedSeq, Update: updates[name]})
+		next, err := svc.Update(ctx, current, &apigen.DeploymentUpdateRequest{DeploymentID: current.Deployment.ID, ExpectedBlockSeq: current.BlockSeq(), Update: updates[name]})
 		if err != nil {
 			t.Fatalf("%s update: %v", name, err)
 		}
-		if next.Meta.Version != current.Meta.Version+1 {
-			t.Fatalf("%s update wrote version %d, want %d", name, next.Meta.Version, current.Meta.Version+1)
+		if next.Version() != current.Version()+1 {
+			t.Fatalf("%s update wrote version %d, want %d", name, next.Version(), current.Version()+1)
 		}
 		stored, err := store.Queries().GetLatestDeployment(ctx, current.Deployment.ID)
 		if err != nil {
@@ -242,7 +241,7 @@ func TestUpdateKeepsTheStoredVolumeID(t *testing.T) {
 	elsewhere := *current
 	elsewhere.Deployment.SpaceID = second.ID
 	if _, err := svc.Update(ctx, &elsewhere, &apigen.DeploymentUpdateRequest{
-		DeploymentID: current.Deployment.ID, ExpectedSeq: current.Meta.UpdatedSeq,
+		DeploymentID: current.Deployment.ID, ExpectedBlockSeq: current.BlockSeq(),
 		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}},
 	}); !errors.Is(err, SpaceFixedErr) {
 		t.Fatalf("update with another space: %v, want %v", err, SpaceFixedErr)
@@ -252,7 +251,7 @@ func TestUpdateKeepsTheStoredVolumeID(t *testing.T) {
 		doctored := *current
 		doctored.Deployment.VolumeID = forged
 		_, err := svc.Update(ctx, &doctored, &apigen.DeploymentUpdateRequest{
-			DeploymentID: current.Deployment.ID, ExpectedSeq: current.Meta.UpdatedSeq,
+			DeploymentID: current.Deployment.ID, ExpectedBlockSeq: current.BlockSeq(),
 			Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}},
 		})
 		if !errors.Is(err, VolumeIDFixedErr) {
@@ -261,13 +260,13 @@ func TestUpdateKeepsTheStoredVolumeID(t *testing.T) {
 		def := current.Deployment
 		def.VolumeID = forged
 		def.Name = "renamed-" + name
-		var record *apigen.DeploymentRecord
-		if err := store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-			var err error
-			if record, err = q.DeploymentUpdateRecord(ctx, current.Deployment.ID, u.Seq, time.Now(), &def); err != nil {
+		if err := state.Write(store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
+			next, err := q.DeploymentUpdate(ctx, current.Deployment.ID, &def)
+			if err != nil {
 				return err
 			}
-			return q.Apply(ctx, u, pq.DeploymentMutation(record))
+			b.Apply(ctx, pq.DeploymentMutation(pq.Update, next))
+			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -302,15 +301,15 @@ func TestNoTwoLiveDeploymentsHoldOneVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	squatter := createHoldingVolume(t, store, "squatter", node.ID, first.Deployment.ID+2)
-	before, err := store.Queries().GetGlobalSeq(ctx)
+	before, err := store.Queries().LastBlockSeq(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := create("collides"); !holdsVolumeErr(err) {
 		t.Fatalf("create of the deployment whose id is a held volume: %v, want %v", err, VolumeHeldErr)
 	}
-	if after, err := store.Queries().GetGlobalSeq(ctx); err != nil || after != before {
-		t.Fatalf("a refused create moved the sequence from %d to %d (%v)", before, after, err)
+	if after, err := store.Queries().LastBlockSeq(ctx); err != nil || after != before {
+		t.Fatalf("a refused create moved the last block from %d to %d (%v)", before, after, err)
 	}
 	if err := store.CheckProjection(ctx); err != nil {
 		t.Fatal(err)

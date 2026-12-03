@@ -15,20 +15,25 @@ import (
 
 const SubscriberBuffer = 1_000
 
-type updateHandler struct {
-	notify func(context.Context, WriteUpdate)
+type subscriber struct {
+	notify func(context.Context, *Commit)
 	drop   func()
 }
 
-func Subscribe[S, T any](s *Service, read func() S, project func(WriteUpdate) (T, bool)) (S, chan T, func()) {
+// Subscribe reads a snapshot and then receives every block after it, with no
+// gap: read and each project run under the write lock, where s.Trees() and
+// s.Projection() are as the block left them. project turns a block into what
+// the subscriber is sent, and reports whether anything is sent for it. A
+// subscriber that does not keep up has its channel closed.
+func Subscribe[S, T any](s *Engine, read func() S, project func(*Commit) (T, bool)) (S, chan T, func()) {
 	ch := make(chan T, SubscriberBuffer)
-	handler := &updateHandler{}
-	handler.drop = sync.OnceFunc(func() {
-		s.onUpdate = slices.DeleteFunc(s.onUpdate, func(h *updateHandler) bool { return h == handler })
+	sub := &subscriber{}
+	sub.drop = sync.OnceFunc(func() {
+		s.subscribers = slices.DeleteFunc(s.subscribers, func(o *subscriber) bool { return o == sub })
 		close(ch)
 	})
-	handler.notify = func(ctx context.Context, u WriteUpdate) {
-		item, send := project(u)
+	sub.notify = func(ctx context.Context, c *Commit) {
+		item, send := project(c)
 		if !send {
 			return
 		}
@@ -36,38 +41,39 @@ func Subscribe[S, T any](s *Service, read func() S, project func(WriteUpdate) (T
 		case ch <- item:
 		default:
 			slog.ErrorContext(ctx, "state subscriber overflowed; closing its channel")
-			handler.drop()
+			sub.drop()
 		}
 	}
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
 	snapshot := read()
 	if !s.closed {
-		s.onUpdate = append(s.onUpdate, handler)
+		s.subscribers = append(s.subscribers, sub)
 	}
 	return snapshot, ch, func() {
 		s.Mu.Lock()
 		defer s.Mu.Unlock()
-		handler.drop()
+		sub.drop()
 	}
 }
 
-func (s *Service) SubscribeUpdates() (chan WriteUpdate, func()) {
-	_, ch, unsubscribe := Subscribe(s, func() struct{} { return struct{}{} }, func(u WriteUpdate) (WriteUpdate, bool) { return u, true })
+// SubscribeBlocks receives every block from now on.
+func SubscribeBlocks(s *Engine) (chan *apigen.Block, func()) {
+	_, ch, unsubscribe := Subscribe(s, func() struct{} { return struct{}{} }, func(c *Commit) (*apigen.Block, bool) { return c.Block, true })
 	return ch, unsubscribe
 }
 
-func (s *Service) MustFetchScheduledSnapshotAndSubscribe(predicate storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func()) {
+func (s *Engine) MustFetchScheduledSnapshotAndSubscribe(predicate storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func()) {
 	ctx := context.Background()
 	q := s.q
 	return Subscribe(s, func() []apigen.InstanceState {
 		return liveScheduledStates(q, predicate)
-	}, func(u WriteUpdate) ([]apigen.InstanceState, bool) {
+	}, func(c *Commit) ([]apigen.InstanceState, bool) {
 		var out []apigen.InstanceState
-		for _, id := range affectedInstanceIDs(u) {
+		for _, id := range affectedInstanceIDs(c.Block) {
 			state, err := q.GetInstanceState(ctx, id)
 			if errors.Is(err, sql.ErrNoRows) {
-				state, err = q.PrunedInstanceState(ctx, &u, id)
+				state, err = q.PrunedInstanceState(ctx, c.Block, id)
 			}
 			if err != nil || state == nil {
 				continue
@@ -80,17 +86,11 @@ func (s *Service) MustFetchScheduledSnapshotAndSubscribe(predicate storage.Insta
 	})
 }
 
-func (s *Service) FetchScheduledSnapshot(predicate storage.InstancePredicate) []apigen.InstanceState {
+func (s *Engine) FetchScheduledSnapshot(predicate storage.InstancePredicate) []apigen.InstanceState {
 	return liveScheduledStates(s.q, predicate)
 }
 
-func (s *Service) notifyLocked(ctx context.Context, update WriteUpdate) {
-	for _, handler := range slices.Clone(s.onUpdate) {
-		handler.notify(ctx, update)
-	}
-}
-
-func affectedInstanceIDs(u WriteUpdate) []uint64 {
+func affectedInstanceIDs(b *apigen.Block) []uint64 {
 	seen := map[uint64]bool{}
 	var ids []uint64
 	add := func(id uint64) {
@@ -99,7 +99,7 @@ func affectedInstanceIDs(u WriteUpdate) []uint64 {
 			ids = append(ids, id)
 		}
 	}
-	for _, m := range u.Mutations {
+	for m := range b.Mutations() {
 		switch m.Type() {
 		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE, apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 			add(m.EntityID())

@@ -3,7 +3,7 @@ import {capi} from "../capi/index.js";
 
 /**
  * Which login methods the server currently accepts, for pages that render
- * before a session exists (login, enrol, link landing) and for the account
+ * before a session exists (login, the root key page, link landing) and for the account
  * panel. `status` is 'loading' | 'ready' | 'error'. `requirePasskey` means
  * password sign-in is turned off.
  */
@@ -17,7 +17,7 @@ let loadedAt = 0;
  * API client reads the login state synchronously to build its auth header, and
  * a page constructed inside a reactive route binding would otherwise capture a
  * dependency on the login state and be rebuilt from scratch the moment a token
- * is stored, which is exactly what the enrol page does mid-flow.
+ * is stored, which is exactly what a link landing page does mid-flow.
  */
 export function loadAuthMethods() {
     queueMicrotask(async () => {

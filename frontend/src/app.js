@@ -1,23 +1,23 @@
 import van from "vanjs-core";
 import "./state/theme.js";
 import {loginPage} from "./pages/login.js";
-import {enrolPage} from "./pages/enrol.js";
-import {enrolLandingPage} from "./pages/enrolLanding.js";
+import {rootKeyPage} from "./pages/rootKey.js";
+import {linkLandingPage} from "./pages/linkLanding.js";
+import {lockedPage} from "./pages/locked.js";
 import {dashboard} from "./pages/dashboard.js";
 import "./state/deployments.js";
-import {clearLoginState, initLoginState, loginS, setLoginFromResponse} from "./state/login.js";
+import {clearLoginState, initLoginState, isLocked, loginS, setLoginFromResponse} from "./state/login.js";
 import {currentPath, navigate} from "./lib/router.js";
-import {isRootSession} from "./lib/userSessions.js";
 import {capi} from "./capi/index.js";
 
+// The pages that sign a user in themselves are matched before the session is
+// read, so they stay as they are when the session changes under them.
 function renderRoute() {
     const path = currentPath.val;
-    const landing = /^\/enrol\/([^/]+)$/.exec(path);
-    if (landing) return enrolLandingPage(decodeURIComponent(landing[1]));
-    if (path === "/enrol" || path === "/bootstrap") return enrolPage();
-    // A root session is not a user: it stays on the enrol page.
-    if (path === "/" && isRootSession(loginS.val)) return enrolPage();
-    if (path === "/") return dashboard();
+    const link = /^\/(invite|recover)\/([^/]+)$/.exec(path);
+    if (link) return linkLandingPage(link[1] === "recover" ? "recovery" : "invite", decodeURIComponent(link[2]));
+    if (path === "/root-key") return rootKeyPage();
+    if (path === "/") return isLocked(loginS.val) ? lockedPage() : dashboard();
     return loginPage();
 }
 

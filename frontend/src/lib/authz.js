@@ -63,20 +63,10 @@ const SELECTOR_FIELDS = {
 
 // The targets an AuthzEntityRef can name (the AuthzEntityRefTarget oneof),
 // with the entity type each one belongs to and the short name the UI shows
-// and accepts in typed input (`deployment#12`).
+// and accepts in typed input (`deployment#12`). A rule names one entity only
+// when that entity is a deployment.
 export const REF_TARGETS = [
-    {key: "space", name: "space", entityType: 1},
     {key: "deployment", name: "deployment", entityType: 2},
-    {key: "secret", name: "secret", entityType: 3},
-    {key: "plainValue", name: "plain_value", entityType: 4},
-    {key: "asset", name: "asset", entityType: 5},
-    {key: "node", name: "node", entityType: 6},
-    {key: "systemConfig", name: "cluster", entityType: 7},
-    {key: "user", name: "user", entityType: 8},
-    {key: "authzGrantTemplate", name: "grant_template", entityType: 9},
-    {key: "authzGrant", name: "grant", entityType: 9},
-    {key: "nodeAccessPolicy", name: "node_access_policy", entityType: 9},
-    {key: "spaceDomainPolicy", name: "domain_policy", entityType: 10},
 ];
 
 export const entityRef = (targetKey, id) => ({target: {value: {[targetKey]: Number(id)}}});
@@ -94,14 +84,14 @@ export function formatRef(ref) {
     return parts ? `${parts.name}#${parts.id}` : "?";
 }
 
-// refTargetForEntityType gives the one target an entity type's instances are
-// named by, or null when the type has several (access) or none.
+// refTargetForEntityType gives the target an entity type's instances are
+// named by, or null when a rule cannot name one entity of the type.
 export function refTargetForEntityType(entityTypeId) {
     const targets = REF_TARGETS.filter((t) => t.entityType === Number(entityTypeId));
     return targets.length === 1 ? targets[0] : null;
 }
 
-// parseEntityRefs reads typed refs (`deployment#12`, `secret:7`); a bare id
+// parseEntityRefs reads typed refs (`deployment#12`, `deployment:7`); a bare id
 // names an instance of `defaultTarget` when one is given and is dropped
 // otherwise, as is anything else unreadable.
 export function parseEntityRefs(text, defaultTarget = null) {
@@ -339,7 +329,7 @@ export function describeGrantUsers(grant, userName = (id) => `user ${id}`) {
 // of them.
 export const grantFields = (grant) => ({
     id: Number(grant.id),
-    expectedSeq: Number(grant.seq || 0),
+    expectedBlockSeq: Number(grant.blockSeq || 0),
     name: grant.name || undefined,
     disabled: Boolean(grant.disabled),
     users: grant.users,

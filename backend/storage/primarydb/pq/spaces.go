@@ -33,12 +33,12 @@ func (q *Queries) GetSpace(ctx context.Context, spaceID uint64) (apigen.Space, e
 }
 
 type spaceRow struct {
-	rowEnvelope
+	Meta  apigen.WriteMetadata
 	Space apigen.Space
 }
 
 func (q *Queries) listSpaceRows(ctx context.Context) ([]spaceRow, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT id, name, seq, event_time, author, created_time FROM spaces ORDER BY id`)
+	rows, err := q.db.QueryContext(ctx, `SELECT id, name, metadata FROM spaces ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +46,7 @@ func (q *Queries) listSpaceRows(ctx context.Context) ([]spaceRow, error) {
 	var out []spaceRow
 	for rows.Next() {
 		var r spaceRow
-		if err := rows.Scan(&r.Space.ID, &r.Space.Name, &r.Seq, &r.EventTime, &r.Author, &r.CreatedTime); err != nil {
+		if err := rows.Scan(&r.Space.ID, &r.Space.Name, metadataInto(&r.Meta)); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -54,14 +54,13 @@ func (q *Queries) listSpaceRows(ctx context.Context) ([]spaceRow, error) {
 	return out, rows.Err()
 }
 
-func (q *Queries) reduceSpace(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, s *apigen.Space) error {
+func (q *Queries) reduceSpace(ctx context.Context, md *apigen.WriteMetadata, id uint64, s *apigen.Space) error {
 	if s == nil {
 		return fmt.Errorf("payload has no space")
 	}
-	return q.upsert(ctx, meta, `INSERT INTO spaces (id, name, seq, event_time, author, created_time) VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET name = excluded.name, seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_time`,
-		id, s.Name, env.Seq, env.EventTime, env.Author, env.EventTime)
+	return q.exec(ctx, `INSERT INTO spaces (id, name, metadata) VALUES (?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET name = excluded.name, metadata = excluded.metadata`,
+		id, s.Name, metadataBlob(md))
 }
 
 func (q *Queries) deleteSpaceRow(ctx context.Context, id uint64) error {

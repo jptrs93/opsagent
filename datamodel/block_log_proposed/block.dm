@@ -1,4 +1,8 @@
-// Proposed. Not built. See docs/future-work/event-log-storage.md.
+import "core"
+
+// Proposed. See docs/future-work/event-log-storage.md. Built on SQLite on
+// 2026-12-02 without signatures and state roots, and with the epoch fixed at
+// 1: docs/future-work/block-log-tables.md states what the built log holds.
 //
 // The log of a tenant is a sequence of blocks. The design is stated for one
 // tenant. How the blocks of several tenants share one write is in
@@ -12,8 +16,22 @@
 //   nothing else. It is there because one leader key signs for every tenant
 //   of a shard, and a reader that holds a seal without the log has no chain
 //   to tell one tenant's seal from another's.
-// - A stream hash covers the hash of that stream before the block, the tag
-//   of the stream's field, block_seq and the bytes of the events.
+// - The streams are core and reported. A session is an entity of core.
+// - An event is a header and its mutations. A mutation is a header, a body
+//   and the author's signature. The header of a mutation names the entity
+//   and the change. The body holds the entity.
+// - The hash of a stream is over three levels, each over bytes as stored:
+//       mutation hash   H(H(header), H(body), H(signature))
+//       event hash      H(header, the hash of each mutation)
+//       stream hash     H(the stream hash before the block, the tag of the
+//                         stream's field, block_seq, the hash of each event)
+//   A signature that is absent is hashed as the empty byte string.
+// - A holder that is sent the hash of a body in place of the body checks
+//   the chain the same way. The form in which it is sent is not defined.
+// - A signature is hashed apart from what it signs, so a holder that no
+//   longer keeps one keeps its hash and checks the chain the same way. It is
+//   what proves the author of a write. A fold does not read it. When a
+//   holder may drop it is not defined.
 // - The events of a stream are in the order they were written. Within a
 //   block the streams have no order between them. The bytes of a stream block
 //   depend on its stream alone.
@@ -21,6 +39,26 @@
 //   an update or a delete states the version it makes, and the entity is no
 //   longer at the version before once the first attempt was applied. A create
 //   makes version 1.
+// - The author of an event is a user, a node, a root key, a user invite or
+//   a user recovery. An invite authors the create of a user who follows it,
+//   and a recovery authors the new credentials of its user. An event of a
+//   user names the session it was made in. A write made outside a session,
+//   such as a sign-in, names none.
+// - The mutations of an event made in a session are signed by the key of
+//   that session. The session is an entity of core and holds its public key,
+//   so a holder of core checks the event against the session it names. An
+//   event carries no certificate. The public key of a session is not a field
+//   of the session entities yet. The reserved numbers (3 in an event, 5 in a
+//   block, 3 in a seal) were the certificate of a session key and the
+//   sessions stream, from when the sessions were a stream of their own.
+//   Agreed on 2026-12-03: the session an event names is a write session,
+//   created at the first write. A sign-in creates a read session, which is
+//   outside core and signs nothing (see core/user_session.dm). The key of a
+//   write session need not be post-quantum.
+// - A mutation is a create, an update, a delete or a clone. A clone is a
+//   create that names the entity it is made from. The number 4 of the kind
+//   was an append: a write that names no entity and states no version. No
+//   entity is written that way, so the kind is not part of the model.
 // - The author states the time of the write and signs it. The signature of a
 //   mutation is over the version, the author's time and the canonical
 //   encoding of the entity, with the fields the prune rules of the protocol
@@ -31,92 +69,105 @@
 //   in the seal of this block.
 // - The hash of a head is over the log of its stream: every event, in order.
 //   The state root of a head is over the state of its stream after the block:
-//   the root of the state tree in materialised_state_trees_proposed.
-// - The node state root is the root of the node projection tree, which is
-//   state derived from core. It is in the head
-//   of core because the projection tree is derived from core entities alone.
+//   the root of the state tree in the state_trees module.
+// - The node projection tree is not under the seal. The node that
+//   distributes it builds it from core state, and it has no root.
 // - A block that does not write a stream leaves the head of that stream as it
-//   was.
-// - The signed value covers the tenant id, epoch, block_seq and every field
-//   of the seal but the signature.
+//   was. A holder of one stream skips a block that does not write it.
+// - The signed value is a hash over two levels: the tenant id, epoch and
+//   block_seq, and the hash of each head. A holder of one stream checks the
+//   signature with its own head and the hash of each other head.
+
+// Who can author a write. A node covers the primary: the primary is a node
+// that the control entries give the right to write.
+enum AuthorKind {
+    User@1
+    Node@2
+    RootKey@3
+    UserInvite@4
+    UserRecovery@5
+}
 
 type StreamBlock {
     events@1: []type WriteEvent {
-        // the leader's clock
-        time@1: i64
-        // 0 = the primary, negative = the agent of user -author
-        author@2: i64
-        // the author's clock at the write
-        author_time@4: i64
-        // all of one stream
-        mutations@3: []type Mutation {
-            // the tag of a root type of the core module
-            entity_type@1: u32
-            change@2: type Create@1 {
-                entity_id@1: u64
-                payload@2: bytes
-            } | type Update@2 {
-                entity_id@1: u64
-                // the version the write makes; required in core
-                version@2: ?u32
-                payload@3: bytes
-            } | type Delete@3 {
-                entity_id@1: u64
-                // the version the write makes; required in core
-                version@2: ?u32
-            } | type Append@4 {
-                payload@1: bytes
-            } | type Clone@5 {
-                entity_id@1: u64
-                // the entity it is made from; the same write deletes it
-                source_id@2: u64
-                payload@3: bytes
+        header@1: type EventHeader {
+            // the leader's clock
+            time@1: i64
+            author_kind@2: AuthorKind
+            author@3: u64
+            session@4: ?(core.UserSession.id@1 | core.AgentSession.id@2)
+            reserve @5
+            // the author's clock at the write
+            author_time@6: i64
+            laws {
+                session_of_a_user {
+                    forbid author_kind != User && session is present
+                }
             }
-            // the author's, over the version, author_time and the entity;
-            // absent until mutations are signed
-            author_signature@3: ?bytes
+        }
+        mutations@2: []type Mutation {
+            header@1: type MutationHeader {
+                // the tag of a root type of the core module
+                entity_type@1: u32
+                kind@2: enum MutationKind {
+                    Create@1
+                    Update@2
+                    Delete@3
+                    reserve @4
+                    Clone@5
+                }
+                entity_id@3: u64
+                // the version the write makes: 1 in a create or a clone.
+                // Required in core. 0 where the write states none
+                version@4: u32
+                source_id@5: u64
+                laws {
+                    fields_of_a_kind {
+                        forbid kind != Clone && source_id != 0
+                        forbid kind == Clone && source_id == 0
+                    }
+                }
+            }
+            body@2: type MutationBody {
+                reserve @2
+                payload@1: ?bytes
+            }
+            reserve @3
+            // the author's. Absent until mutations are signed
+            signature@4: ?bytes [min_length = 1]
+            laws {
+                payload_of_a_change {
+                    forbid header.kind == Delete && body.payload is present
+                    forbid header.kind != Delete && body.payload is absent
+                }
+            }
         } [min_items = 1]
+        reserve @3
     } [min_items = 1]
 }
 
 // Where one stream is after a block.
 type StreamHead {
-    // the write_seq of the last event of the stream
     write_seq@1: u64
-    // over the log of the stream
     hash@2: [32]u8
-    // the root of the state tree of the stream
     state_root@3: [32]u8
 }
 
 type Block root {
-    // the one order of the tenant; a block follows the block numbered one less
     block_seq@1: u64 [min = 1]
-    // the control entry the leader wrote under
     epoch@2: u64
     core@3: ?StreamBlock
     reported@4: ?StreamBlock
-    sessions@5: ?StreamBlock
-    // the leader's statement of where the tenant is after the block
+    reserve @5
     seal@6: type BlockSeal {
-        core@1: type CoreHead {
-            // the write_seq of the last event of the stream
-            write_seq@1: u64
-            // over the log of the stream
-            hash@2: [32]u8
-            // the root of CoreStateTree
-            state_root@3: [32]u8
-            // the root of the node projection tree, which is derived from core alone
-            node_state_root@4: [32]u8
-        }
+        core@1: StreamHead
         reported@2: StreamHead
-        sessions@3: StreamHead
-        // the leader's
+        reserve @3
         signature@4: bytes [min_length = 1]
     }
     laws {
         writes_a_stream {
-            assert core is present || reported is present || sessions is present
+            assert core is present || reported is present
         }
     }
 }

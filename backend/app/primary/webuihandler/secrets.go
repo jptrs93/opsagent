@@ -8,6 +8,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -18,9 +19,7 @@ import (
 var SecretNameRequiredErr = apigen.NewApiErr("Secret name is required", "secret_name_required", http.StatusBadRequest)
 var SecretIDRequiredErr = apigen.NewApiErr("Secret id is required", "secret_id_required", http.StatusBadRequest)
 var SecretNameInvalidErr = apigen.NewApiErr("Secret name is not a valid file name", "secret_name_invalid", http.StatusBadRequest)
-var SecretsLockedErr = apigen.NewApiErr("Secrets store is locked; unlock with the recovery code", "secrets_locked", http.StatusServiceUnavailable)
-var InvalidRecoveryCodeErr = apigen.NewApiErr("Invalid recovery code", "secret_invalid_recovery_code", http.StatusBadRequest)
-var NoRecoveryCodeErr = apigen.NewApiErr("No recovery code configured", "secret_no_recovery_code", http.StatusBadRequest)
+var SecretsLockedErr = apigen.NewApiErr("Secrets store is locked; unlock with the root key", "secrets_locked", http.StatusServiceUnavailable)
 var SecretNotFoundErr = apigen.NewApiErr("Secret not found", "secret_not_found", http.StatusNotFound)
 var SecretReservedNameErr = apigen.NewApiErr("Secret name is reserved for OpenDeploy internal use", "secret_reserved_name", http.StatusBadRequest)
 var SecretAlreadyExistsErr = apigen.NewApiErr("Secret name already exists", "secret_name_exists", http.StatusBadRequest)
@@ -56,14 +55,15 @@ func (h *Handler) secretsStatus() apigen.SecretsStatusResponse {
 	if h.Secrets == nil {
 		return apigen.SecretsStatusResponse{}
 	}
-	unlocked, recoveryConfigured := h.Secrets.Status()
+	unlocked, rootKeyConfigured := h.Secrets.Status()
 	return apigen.SecretsStatusResponse{
 		Unlocked:           unlocked,
-		RecoveryConfigured: recoveryConfigured,
+		RootKeyConfigured:  rootKeyConfigured,
+		RootKeyRotationDue: h.Secrets.RootKeyRotationDue(),
 	}
 }
 
-func (h *Handler) PostV1SecretsCreate(ctx apigen.Context, req *apigen.SecretCreateRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1SecretsCreate(ctx apigen.Context, req *apigen.SecretCreateRequest) (*apigen.StateFrame, error) {
 	if strings.TrimSpace(req.Key) == "" {
 		return nil, SecretNameRequiredErr
 	}
@@ -85,10 +85,10 @@ func (h *Handler) PostV1SecretsCreate(ctx apigen.Context, req *apigen.SecretCrea
 	if !ok {
 		return nil, SecretNotFoundErr
 	}
-	return h.written(ctx, proto.Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_SECRET, proto.SecretID), nil
 }
 
-func (h *Handler) PostV1SecretsSet(ctx apigen.Context, req *apigen.SecretSetRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1SecretsSet(ctx apigen.Context, req *apigen.SecretSetRequest) (*apigen.StateFrame, error) {
 	if req.SecretID == 0 {
 		return nil, SecretIDRequiredErr
 	}
@@ -102,7 +102,7 @@ func (h *Handler) PostV1SecretsSet(ctx apigen.Context, req *apigen.SecretSetRequ
 	meta, err := h.Secrets.SetWithDeploymentUpdates(
 		req.SecretID,
 		req.Value,
-		requestUserID(ctx),
+		ctx.Author(),
 		req.UpdateReferencingDeployments,
 		expected,
 		nil,
@@ -118,7 +118,7 @@ func (h *Handler) PostV1SecretsSet(ctx apigen.Context, req *apigen.SecretSetRequ
 	if !ok {
 		return nil, SecretNotFoundErr
 	}
-	return h.written(ctx, proto.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_SECRET, proto.SecretID), nil
 }
 
 // PostV1SecretsGenerate creates a secret the caller never sees: the value is
@@ -126,7 +126,7 @@ func (h *Handler) PostV1SecretsSet(ctx apigen.Context, req *apigen.SecretSetRequ
 // is what makes secret:create a safe verb to delegate — an agent holding it can
 // mint a credential and reference it from deployment env without ever being
 // able to read one back.
-func (h *Handler) PostV1SecretsGenerate(ctx apigen.Context, req *apigen.SecretGenerateRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1SecretsGenerate(ctx apigen.Context, req *apigen.SecretGenerateRequest) (*apigen.StateFrame, error) {
 	name := strings.TrimSpace(req.Key)
 	if name == "" {
 		return nil, SecretNameRequiredErr
@@ -158,7 +158,7 @@ func (h *Handler) PostV1SecretsGenerate(ctx apigen.Context, req *apigen.SecretGe
 	if !ok {
 		return nil, SecretNotFoundErr
 	}
-	return h.written(ctx, proto.Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_SECRET, proto.SecretID), nil
 }
 
 // generateSecretValue dispatches on which specification the request carries.
@@ -181,7 +181,7 @@ func generateSecretValue(req *apigen.SecretGenerateRequest) ([]byte, error) {
 	}
 }
 
-func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRenameRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRenameRequest) (*apigen.StateFrame, error) {
 	if req.SecretID == 0 {
 		return nil, SecretIDRequiredErr
 	}
@@ -191,7 +191,7 @@ func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRena
 	if _, err := h.userSecret(ctx, vUpdate, req.SecretID); err != nil {
 		return nil, err
 	}
-	if err := h.Secrets.Rename(req.SecretID, req.NewKey); err != nil {
+	if err := h.Secrets.Rename(req.SecretID, req.NewKey, ctx.Author()); err != nil {
 		return nil, mapSecretErr(err)
 	}
 	proto, ok := secrets.Get(h.Store.Queries(), req.SecretID)
@@ -199,7 +199,7 @@ func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRena
 		return nil, SecretNotFoundErr
 	}
 
-	return h.written(ctx, proto.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_SECRET, proto.SecretID), nil
 }
 
 // PostV1SecretsMove relocates a secret within its space's folder tree. When
@@ -207,7 +207,7 @@ func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRena
 // new id, sealed again, with every pin rewritten and the old secret deleted.
 // A secret of space 0 stays in space 0, and an internal one is not moved at
 // all.
-func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRequest) (*apigen.StateFrame, error) {
 	if req.SecretID == 0 {
 		return nil, SecretIDRequiredErr
 	}
@@ -221,7 +221,7 @@ func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRe
 	if _, err := h.userSecret(ctx, vUpdate, req.SecretID); err != nil {
 		return nil, err
 	}
-	if err := secrets.MoveDirectory(h.Store, req.SecretID, values.DirectoryID(req.VaultDirectoryID)); err != nil {
+	if err := secrets.MoveDirectory(h.Store, ctx.Author(), req.SecretID, values.DirectoryID(req.VaultDirectoryID)); err != nil {
 		return nil, mapSecretErr(err)
 	}
 	proto, ok := secrets.Get(h.Store.Queries(), req.SecretID)
@@ -229,7 +229,7 @@ func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRe
 		return nil, SecretNotFoundErr
 	}
 
-	return h.written(ctx, proto.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_SECRET, proto.SecretID), nil
 }
 
 func (h *Handler) PostV1SecretsReveal(ctx apigen.Context, req *apigen.SecretRevealRequest) (*apigen.SecretRevealResponse, error) {
@@ -265,7 +265,7 @@ func (h *Handler) PostV1SecretsDelete(ctx apigen.Context, req *apigen.SecretDele
 		}
 		return nil
 	}
-	if err := h.Secrets.Delete(req.SecretID, validate); err != nil {
+	if err := h.Secrets.Delete(req.SecretID, ctx.Author(), validate); err != nil {
 		return mapSecretErr(err)
 	}
 
@@ -298,41 +298,41 @@ func secretCreateSpace(spaceID uint64, systemSpace bool) uint64 {
 
 func (h *Handler) createSecret(ctx apigen.Context, name string, value []byte, space, directoryID uint64) (secrets.Meta, error) {
 	if space == internaldeploy.SpaceID {
-		return h.Secrets.CreateInSystemSpace(name, value, requestUserID(ctx))
+		return h.Secrets.CreateInSystemSpace(name, value, ctx.Author())
 	}
-	return h.Secrets.Create(name, value, requestUserID(ctx), space, directoryID)
+	return h.Secrets.Create(name, value, ctx.Author(), space, directoryID)
 }
 
-func (h *Handler) PostV1SecretsStatus(ctx apigen.Context) (*apigen.SecretsStatusResponse, error) {
-	status := h.secretsStatus()
-	return &status, nil
-}
-
-func (h *Handler) PostV1SecretsRotateRecoveryCode(ctx apigen.Context) (*apigen.SecretRecoveryCodeResponse, error) {
-	// Recovery-code rotation and unlock act on the whole secrets store, so they
-	// are cluster-level operations rather than any one secret's.
+// PostV1RootKeyRotate replaces the root key and answers with the new one,
+// once. The key and the unlock act on the whole cluster, so they are
+// cluster-level operations and not any one secret's.
+func (h *Handler) PostV1RootKeyRotate(ctx apigen.Context) (*apigen.RootKeyResponse, error) {
+	if err := requireHuman(ctx); err != nil {
+		return nil, err
+	}
 	if err := h.requireAccess(ctx, vUpdate, eCluster, 0, 0); err != nil {
 		return nil, err
 	}
-	code, err := h.Secrets.GenerateRecoveryCode(requestUserID(ctx))
+	rootKey, err := h.Secrets.RotateRootKey(ctx.Author())
 	if err != nil {
 		return nil, mapSecretErr(err)
 	}
 	status := h.secretsStatus()
 	h.secretsUpdates.Notify(status)
-	return &apigen.SecretRecoveryCodeResponse{Code: code}, nil
+	slog.InfoContext(ctx, "rotated the root key")
+	return &apigen.RootKeyResponse{RootKey: rootKey}, nil
 }
 
 func (h *Handler) PostV1SecretsUnlock(ctx apigen.Context, req *apigen.SecretUnlockRequest) (*apigen.SecretsStatusResponse, error) {
 	if err := h.requireAccess(ctx, vUpdate, eCluster, 0, 0); err != nil {
 		return nil, err
 	}
-	if err := h.Secrets.Unlock(req.Code, requestUserID(ctx)); err != nil {
+	if err := h.Secrets.Unlock(req.RootKey, ctx.Author()); err != nil {
 		switch {
-		case errors.Is(err, secrets.ErrNoRecoveryCode):
-			return nil, NoRecoveryCodeErr
-		case errors.Is(err, secrets.ErrInvalidRecoveryCode):
-			return nil, InvalidRecoveryCodeErr
+		case errors.Is(err, secrets.ErrNoRootKey):
+			return nil, NoRootKeyErr
+		case errors.Is(err, secrets.ErrInvalidRootKey):
+			return nil, InvalidRootKeyErr
 		default:
 			return nil, err
 		}

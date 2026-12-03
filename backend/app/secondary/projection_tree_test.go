@@ -20,7 +20,7 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	ctx := context.Background()
 	prefix := network.GeneratePrefix()
 	tree := projection.NewTree()
-	seq := int64(1)
+	blockSeq := int64(1)
 	own := projection.Path{projection.BranchNodeExclusive, nodeID}
 	acmePath := projection.AcmeHostnamePath("app.example.test")
 	scope := projection.NormalizeScope([]projection.Path{{projection.BranchCluster}, own, acmePath})
@@ -50,26 +50,26 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &apigen.NodeProjection{Seq: seq, Tree: apigen.Some(*decoded)}
+		return &apigen.NodeProjection{BlockSeq: blockSeq, Tree: apigen.Some(*decoded)}
 	}
 	update := func(changes ...projection.Change) *apigen.NodeProjection {
 		t.Helper()
-		return wire(projection.Update(tree, scope, seq, changes))
+		return wire(projection.Update(tree, scope, blockSeq, changes))
 	}
 
 	watermark := time.Unix(1700000000, 0).UTC()
-	snapshot, snapshotErr := projection.Snapshot(tree, scope, seq)
+	snapshot, snapshotErr := projection.Snapshot(tree, scope, blockSeq)
 	if err := snapshotErr; err != nil {
 		t.Fatal(err)
 	}
 	snapshot.StatusWatermarks = []apigen.ProjectionWatermark{{InstanceID: 70, UpdatedAt: apigen.Some(watermark)}}
 	sess := &primarySessionState{}
 	frame, ok := sessionFrame(ctx, sess, nodeID, wire(snapshot, nil), true)
-	if !ok || !frame.snapshot || !frame.netChanged || frame.seq != 1 {
+	if !ok || !frame.snapshot || !frame.netChanged || frame.blockSeq != 1 {
 		t.Fatalf("snapshot: ok=%v frame=%+v err=%v", ok, frame, sess.treeErr)
 	}
 	net, err := sess.follower.Net()
-	if err != nil || net.Seq != 1 || net.Remote.Topology.LocalNodeID != int32(nodeID) {
+	if err != nil || net.BlockSeq != 1 || net.Remote.Topology.LocalNodeID != int32(nodeID) {
 		t.Fatalf("the network of the snapshot: %+v err=%v", net, err)
 	}
 	if net.Prefix != prefix || net.Remote.Topology.Prefix != prefix {
@@ -85,7 +85,7 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 		t.Fatalf("snapshot instances = %+v", frame.instances)
 	}
 
-	seq = 2
+	blockSeq = 2
 	setLive(apigen.LiveDeployment{DeploymentID: 8, VolumeID: 8}, apigen.LiveDeployment{DeploymentID: 9, VolumeID: 5})
 	frame, ok = sessionFrame(ctx, sess, nodeID, update(projection.Change{Path: livePath}), false)
 	if !ok || frame.snapshot || frame.netChanged || len(frame.instances) != 0 {
@@ -95,17 +95,17 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 		t.Fatalf("live deployments after the update = %+v, want deployment 9 on volume 5", frame.deployments)
 	}
 
-	seq = 3
+	blockSeq = 3
 	self.UnderlayAddress = "10.0.0.7"
 	self.WgListenPort = 51900
 	tree.Put(selfPath, self.Encode())
 	frame, ok = sessionFrame(ctx, sess, nodeID, update(projection.Change{Path: selfPath}), false)
 	net, err = sess.follower.Net()
-	if !ok || !frame.netChanged || frame.seq != 3 || err != nil || net.Seq != 3 || net.Remote.Topology.LocalWGPort != 51900 || frame.deployments != nil {
+	if !ok || !frame.netChanged || frame.blockSeq != 3 || err != nil || net.BlockSeq != 3 || net.Remote.Topology.LocalWGPort != 51900 || frame.deployments != nil {
 		t.Fatalf("a change of the node's own entry: ok=%v frame=%+v net=%+v err=%v", ok, frame, net, err)
 	}
 
-	seq = 4
+	blockSeq = 4
 	row.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING
 	tree.Put(assignedPath, row.Encode())
 	frame, ok = sessionFrame(ctx, sess, nodeID, update(projection.Change{Path: assignedPath}), false)
@@ -113,14 +113,14 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 		t.Fatalf("a change of an assigned instance: ok=%v netChanged=%v instances=%+v", ok, frame.netChanged, frame.instances)
 	}
 
-	seq = 5
+	blockSeq = 5
 	tree.Delete(assignedPath)
 	frame, ok = sessionFrame(ctx, sess, nodeID, update(projection.Change{Path: assignedPath[:3], Removed: true}), false)
 	if !ok || frame.netChanged || len(frame.instances) != 1 || frame.instances[0].Instance.ID != 70 || frame.instances[0].Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
 		t.Fatalf("an instance that is no longer assigned: ok=%v err=%v instances=%+v", ok, sess.treeErr, frame.instances)
 	}
 
-	seq = 6
+	blockSeq = 6
 	attempt := apigen.AcmeIssuanceAttempt{Hostname: "app.example.test", Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: nodeID, AnsweringNodes: []uint64{nodeID}, State: apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED}
 	attemptPath := append(slices.Clone(acmePath), projection.AcmeAttempts, 31)
 	tree.Put(attemptPath, attempt.Encode())
@@ -132,7 +132,7 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 		t.Fatalf("attempts of the frame = %+v", frame.acme)
 	}
 
-	seq = 7
+	blockSeq = 7
 	setLive(apigen.LiveDeployment{DeploymentID: 9, VolumeID: 5})
 	forged := update(projection.Change{Path: livePath})
 	forged.Tree.Value.Root[0] ^= 1
@@ -141,11 +141,11 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	}
 
 	bare := &primarySessionState{}
-	if _, ok = sessionFrame(ctx, bare, nodeID, &apigen.NodeProjection{Seq: 8}, false); ok || bare.treeErr == nil {
+	if _, ok = sessionFrame(ctx, bare, nodeID, &apigen.NodeProjection{BlockSeq: 8}, false); ok || bare.treeErr == nil {
 		t.Fatal("an update with no tree was accepted")
 	}
 	bare = &primarySessionState{}
-	if _, ok = sessionFrame(ctx, bare, nodeID, &apigen.NodeProjection{Seq: 8}, true); ok || bare.treeErr == nil {
+	if _, ok = sessionFrame(ctx, bare, nodeID, &apigen.NodeProjection{BlockSeq: 8}, true); ok || bare.treeErr == nil {
 		t.Fatal("a snapshot with no tree was accepted")
 	}
 }
@@ -157,8 +157,8 @@ func assertStoredTree(t *testing.T, store *state.Service, sess *primarySessionSt
 	if err != nil || !ok {
 		t.Fatalf("%s: stored tree: ok=%v err=%v", stage, ok, err)
 	}
-	if stored.Seq != held.Seq || stored.Tree.Root() != held.Tree.Root() {
-		t.Fatalf("%s: stored tree at seq %d with root %x, the session holds seq %d with root %x", stage, stored.Seq, stored.Tree.Root(), held.Seq, held.Tree.Root())
+	if stored.BlockSeq != held.BlockSeq || stored.Tree.Root() != held.Tree.Root() {
+		t.Fatalf("%s: stored tree at block %d with root %x, the session holds block %d with root %x", stage, stored.BlockSeq, stored.Tree.Root(), held.BlockSeq, held.Tree.Root())
 	}
 	want, got := held.Tree.Paths(), stored.Tree.Paths()
 	if len(want) != len(got) {
@@ -224,8 +224,8 @@ func TestSessionStoresThePrunedTreeItHolds(t *testing.T) {
 	assertStoredTree(t, store, sess, nodeID, "an instance under a branch that was removed")
 
 	held := netMaps.Get()
-	if held == nil || held.Seq != 1 || held.Prefix != prefix {
-		t.Fatalf("the network held after the snapshot = %+v, want the one read at seq 1", held)
+	if held == nil || held.BlockSeq != 1 || held.Prefix != prefix {
+		t.Fatalf("the network held after the snapshot = %+v, want the one read at block 1", held)
 	}
 	for len(out.ch) > 0 {
 		<-out.ch
@@ -237,8 +237,8 @@ func TestSessionStoresThePrunedTreeItHolds(t *testing.T) {
 		t.Fatalf("instances after a frame whose network the node does not program = %v, want [72 73]", ids)
 	}
 	status := nextNetStatus(t, out)
-	if status.PersistedSeq != other.Seq || status.AppliedSeq != 0 || status.ReconciliationError == "" {
-		t.Fatalf("the status of a frame with another cluster prefix = %+v, want it stored at %d and not applied", status, other.Seq)
+	if status.PersistedBlockSeq != other.BlockSeq || status.AppliedBlockSeq != 0 || status.ReconciliationError == "" {
+		t.Fatalf("the status of a frame with another cluster prefix = %+v, want it stored at %d and not applied", status, other.BlockSeq)
 	}
 	if netMaps.Get() != held {
 		t.Fatalf("a network the node does not program replaced the one it holds: %+v", netMaps.Get())
@@ -246,11 +246,11 @@ func TestSessionStoresThePrunedTreeItHolds(t *testing.T) {
 	back := f.update(f.setPrefix(prefix))
 	dispatch("the frame after it", false, back)
 	assertStoredTree(t, store, sess, nodeID, "the frame after it")
-	if status := nextNetStatus(t, out); status.PersistedSeq != back.Seq {
-		t.Fatalf("the status of the frame after it = %+v, want it stored at %d", status, back.Seq)
+	if status := nextNetStatus(t, out); status.PersistedBlockSeq != back.BlockSeq {
+		t.Fatalf("the status of the frame after it = %+v, want it stored at %d", status, back.BlockSeq)
 	}
-	if now := netMaps.Get(); now == nil || now.Seq != back.Seq || now.Prefix != prefix {
-		t.Fatalf("the network held after the frame that follows = %+v, want the one read at seq %d", now, back.Seq)
+	if now := netMaps.Get(); now == nil || now.BlockSeq != back.BlockSeq || now.Prefix != prefix {
+		t.Fatalf("the network held after the frame that follows = %+v, want the one read at block %d", now, back.BlockSeq)
 	}
 
 	store.Close()

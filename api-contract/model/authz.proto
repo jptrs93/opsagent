@@ -43,28 +43,25 @@ enum AuthzArgumentKind {
   AUTHZ_ARGUMENT_KIND_ENTITY_REF = 4;
 }
 
-// AuthzEntityRef names one instance of an entity kind.
+// AuthzEntityRef names one deployment. A rule names single deployments and
+// no other entity.
 message AuthzEntityRef {
   AuthzEntityRefTarget target = 1 [(cp.go_value) = true];
 }
 
 message AuthzEntityRefTarget {
+  // The oneof is not required: a rule logged by an earlier release may name
+  // one of the removed targets. It decodes with no target and is written
+  // back as it was read. The access service refuses a write of a ref with no
+  // target, and the format 5 open refuses a database with a live rule that
+  // holds one.
   oneof value {
-    option (buf.validate.oneof).required = true;
-    uint64 space = 1 [(cp.js_type) = "number"];
     uint64 deployment = 2 [(cp.js_type) = "number"];
-    uint64 secret = 3 [(cp.js_type) = "number"];
-    uint64 plain_value = 4 [(cp.js_type) = "number"];
-    uint64 asset = 5 [(cp.js_type) = "number"];
-    uint64 node = 6 [(cp.js_type) = "number"];
-    uint64 system_config = 7 [(cp.js_type) = "number"];
-    uint64 user = 8 [(cp.js_type) = "number"];
-    uint64 authz_grant_template = 9 [(cp.js_type) = "number"];
-    uint64 authz_grant = 10 [(cp.js_type) = "number"];
-    // 11 was authz_global_rule, converted to authz_grant by the format 3 open.
-    uint64 space_domain_policy = 12 [(cp.js_type) = "number"];
-    uint64 node_access_policy = 13 [(cp.js_type) = "number"];
   }
+  // 1 and 3 to 13 named a space, a secret, a plain value, an asset, a node,
+  // the system config, a user, a grant template, a grant, a global rule, a
+  // space domain policy and a node access policy.
+  reserved 1, 3 to 13;
 }
 
 // A selector position is a record of two optional lists: exact_ lists what

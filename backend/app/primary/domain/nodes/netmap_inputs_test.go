@@ -4,7 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -24,29 +23,29 @@ func testPolicy() *apigen.NetworkPolicy {
 func TestNetworkPolicyWriteAdvancesTheSequence(t *testing.T) {
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	createNetworkPolicyForTest(store, testPolicy(), 1)
+	before := lastBlock(t, store)
+	createNetworkPolicyForTest(store, testPolicy(), apigen.UserAuthor(1))
 	policies := erru.Must(store.Queries().ListNetworkPolicies(context.Background()))
 	if len(policies) != 1 || policies[0].NetworkPolicyID != 1 {
 		t.Fatalf("policies = %+v, want the created policy", policies)
 	}
-	if globalSeq(t, store) <= 0 {
-		t.Fatal("global seq not advanced by the policy write")
+	if lastBlock(t, store) <= before {
+		t.Fatal("the policy write did not advance the last block")
 	}
 }
 
-func createNetworkPolicyForTest(s *state.Service, policy *apigen.NetworkPolicy, author int64) *pq.NetworkPolicyEvent {
+func createNetworkPolicyForTest(s *state.Engine, policy *apigen.NetworkPolicy, author apigen.Author) *pq.NetworkPolicyEvent {
 	ctx := context.Background()
-	now := time.Now().UnixMilli()
 	var event *pq.NetworkPolicyEvent
-	erru.Must(0, s.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	erru.Must(0, state.Write(s, author, func(q *pq.Queries, b *state.Block) error {
 		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)
 		if err != nil {
 			return err
 		}
 		value := *policy
-		event = &pq.NetworkPolicyEvent{Seq: u.Seq, EventTime: now, CreatedTime: now, Author: author, NetworkPolicyID: id, Value: value}
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: author, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-		return q.Apply(ctx, u, pq.NetworkPolicyMutation(meta, id, value))
+		applied := b.Apply(ctx, pq.NetworkPolicyMutation(pq.Create, id, value))
+		event = &pq.NetworkPolicyEvent{NetworkPolicyID: id, Meta: applied[0].Metadata, Value: value}
+		return nil
 	}))
 	return event
 }

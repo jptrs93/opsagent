@@ -7,109 +7,106 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-func testSpec() apigen.DeploymentSpec {
-	return apigen.DeploymentSpec{
-		Workload: apigen.Workload{Value: apigen.WorkloadValueOneof{Container: &apigen.ContainerSpec{
-			Source:          apigen.ContainerSource{Value: apigen.ContainerSourceValueOneof{RemoteImage: &apigen.RemoteImage{Image: "example/app"}}},
-			UpgradeStrategy: apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE,
-		}}},
-		Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_HOST},
-	}
-}
-
-func TestDeploymentBuildersPreserveAttributionAndVersionFacts(t *testing.T) {
+func TestDeploymentWritesKeepTheAuthorAndTheVersionOfEachWrite(t *testing.T) {
+	ctx := context.Background()
 	q := Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer q.Close()
-	ctx := apigen.Context{Ctx: t.Context(), User: &apigen.User{ID: 7}, Delegated: true}
-	def := &apigen.Deployment{Name: "app", SpaceID: 1, Spec: testSpec(), Scheduling: apigen.DedicatedScheduling(true, 1)}
-	now := time.UnixMilli(time.Now().UnixMilli())
-	commit := func(seq int64, record *apigen.DeploymentRecord) {
+	agent := apigen.UserAuthor(7).InAgentSession(4)
+	write := func(at int64, m Mutation) *apigen.DeploymentRecord {
 		t.Helper()
-		commitForTest(t, q, seq, record.Meta.UpdatedTime, record.Meta.UpdatedActor, DeploymentMutation(record).Wire())
-		if record.Deleted() {
-			return
-		}
-		row, err := q.GetDeploymentVersion(ctx, record.Deployment.ID, record.Meta.Version)
-		if err != nil {
+		var applied []apigen.Applied
+		if err := q.Tx(ctx, func(tx *Queries) error {
+			last, seal, err := tx.LastSeal(ctx)
+			if err != nil {
+				return err
+			}
+			w := tx.OpenBlock(last, seal)
+			w.Begin(agent.Header(at))
+			applied = w.Apply(ctx, m)
+			w.End(ctx)
+			_, err = w.Seal(ctx)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(record, row) {
-			t.Fatalf("builder returned a different projection from reads\ngot: %+v\nrow: %+v", record, row)
-		}
+		return applied[0].DeploymentRecord()
 	}
-	created := DeploymentCreateRecord(ctx, 42, 100, now, def)
-	if created.Deployment.ID != 42 || created.Meta.UpdatedSeq != 100 || created.Meta.UpdatedActor != -7 || created.Meta.Version != 1 || created.Deleted() || created.Meta.CreatedTime != now.UnixMilli() || created.Meta.UpdatedTime != now.UnixMilli() {
-		t.Fatalf("create metadata = %+v", created)
+	stated := func(r *apigen.DeploymentRecord, block int64, version uint32, at, created int64) bool {
+		a, w := r.Metadata.Authorship, r.Metadata.Acceptance
+		return w.BlockSeq == block && w.Time == at && r.Metadata.CreatedTime == created && a.Version == version && r.Version() == version &&
+			a.AuthorKind == apigen.AuthorKind_AUTHOR_KIND_USER && a.Author == 7 && a.User() == 7 && a.Session.Value.Value.AgentSession != nil && *a.Session.Value.Value.AgentSession == 4
 	}
-	commit(100, created)
-	if record, err := q.DeploymentUpdateRecord(ctx, 42, 101, now.Add(time.Second), def); !errors.Is(err, ErrDeploymentUnchanged) || record != nil {
-		t.Fatalf("unchanged update: %+v %v", record, err)
+	def := deploymentForTest(42, "app")
+	created := write(1000, DeploymentMutation(Create, def))
+	if created.Deployment.ID != 42 || created.Deleted || !stated(created, 2, 1, 1000, 1000) {
+		t.Fatalf("the record of the create = %+v", created)
 	}
-	def.Name = "renamed"
-	updated, err := q.DeploymentUpdateRecord(ctx, 42, 101, now.Add(time.Second), def)
-	if err != nil {
-		t.Fatal(err)
+	if row, err := q.GetDeploymentVersion(ctx, 42, 1); err != nil || !reflect.DeepEqual(row, created) {
+		t.Fatalf("the create reads back as %+v, %v, want %+v", row, err, created)
 	}
-	if updated.Meta.UpdatedActor != -7 || updated.Meta.UpdatedSeq != 101 || updated.Meta.Version != 2 || updated.Deleted() || updated.Meta.CreatedTime != created.Meta.CreatedTime || updated.Meta.UpdatedTime != now.Add(time.Second).UnixMilli() {
-		t.Fatalf("update metadata = %+v", updated)
+	if next, err := q.DeploymentUpdate(ctx, 42, def); !errors.Is(err, ErrDeploymentUnchanged) || next != nil {
+		t.Fatalf("an update that changes nothing: %+v %v", next, err)
 	}
-	commit(101, updated)
-	if rows, err := q.ListRetainedDeploymentVersions(ctx); err != nil || len(rows) != 1 || rows[0].Meta.Version != 2 {
-		t.Fatalf("unpinned superseded version retained: %+v, %v", rows, err)
+	renamed := deploymentForTest(42, "renamed")
+	renamed.VolumeID = apigen.Some(uint64(99))
+	next, err := q.DeploymentUpdate(ctx, 42, renamed)
+	if err != nil || next.Name != "renamed" || next.ID != 42 || next.VolumeID.Present {
+		t.Fatalf("the document of the update = %+v, %v", next, err)
+	}
+	updated := write(2000, DeploymentMutation(Update, next))
+	if updated.Deleted || !stated(updated, 3, 2, 2000, 1000) {
+		t.Fatalf("the record of the update = %+v", updated.Metadata)
+	}
+	if rows, err := q.ListRetainedDeploymentVersions(ctx); err != nil || len(rows) != 1 || rows[0].Version() != 2 {
+		t.Fatalf("a superseded version that nothing pins is retained: %+v, %v", rows, err)
 	}
 	var stored []byte
 	if err := q.db.QueryRowContext(ctx, `SELECT value FROM deployment_versions WHERE deployment_id = 42 AND version = 2`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if blob, err := apigen.DecodeDeployment(stored); err != nil || blob.Name != "renamed" || blob.ID != 0 {
-		t.Fatalf("stored blob = %+v %v", blob, err)
+		t.Fatalf("stored document = %+v %v", blob, err)
 	}
-	if meta, err := q.MetaOf(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, 42); err != nil || meta.Version != 2 || meta.CreatedTime != now.UnixMilli() || meta.UpdatedSeq != 101 || meta.UpdatedActor != -7 {
-		t.Fatalf("row meta = %+v %v", meta, err)
+	if md, err := q.MetadataOf(ctx, deploymentType, 42); err != nil || !reflect.DeepEqual(*md, updated.Metadata) {
+		t.Fatalf("the metadata of the row = %+v, %v, want %+v", md, err, updated.Metadata)
 	}
-	deleted, err := q.DeploymentDeleteRecord(ctx, 42, 102, now.Add(2*time.Second))
-	if err != nil {
-		t.Fatal(err)
+	deleted := write(3000, DeleteMutation(deploymentType, 42))
+	if !deleted.Deleted || deleted.Deployment.ID != 42 || !stated(deleted, 4, 3, 3000, 1000) {
+		t.Fatalf("the record of the delete = %+v", deleted)
 	}
-	if !deleted.Deleted() || deleted.Meta.UpdatedActor != -7 || deleted.Meta.UpdatedSeq != 102 || deleted.Meta.Version != 2 || !reflect.DeepEqual(deleted.Deployment, updated.Deployment) {
-		t.Fatalf("delete metadata = %+v", deleted)
-	}
-	if m := DeploymentMutation(deleted).Wire(); m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_DELETE {
-		t.Fatalf("delete mutation = %+v", m)
-	}
-	commit(102, deleted)
 	if _, err := q.GetLatestDeployment(ctx, 42); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("deleted deployment still current: %v", err)
+		t.Fatalf("a deleted deployment is still current: %v", err)
 	}
 	if rows, err := q.ListRetainedDeploymentVersions(ctx); err != nil || len(rows) != 0 {
-		t.Fatalf("unpinned versions retained after delete: %d, %v", len(rows), err)
+		t.Fatalf("versions that nothing pins are retained after the delete: %d, %v", len(rows), err)
 	}
 	for _, id := range []uint64{42, 43} {
-		if record, err := q.DeploymentUpdateRecord(ctx, id, 103, now, def); !errors.Is(err, sql.ErrNoRows) || record != nil {
-			t.Fatalf("update deleted/missing %d: %+v %v", id, record, err)
-		}
-		if record, err := q.DeploymentDeleteRecord(ctx, id, 103, now); !errors.Is(err, sql.ErrNoRows) || record != nil {
-			t.Fatalf("delete deleted/missing %d: %+v %v", id, record, err)
+		if next, err := q.DeploymentUpdate(ctx, id, def); !errors.Is(err, sql.ErrNoRows) || next != nil {
+			t.Fatalf("the update of deleted or missing deployment %d: %+v %v", id, next, err)
 		}
 	}
 	history, err := q.ListDeploymentHistory(ctx, 42)
 	if err != nil || len(history) != 3 {
 		t.Fatalf("history = %d rows, %v", len(history), err)
 	}
-	if !reflect.DeepEqual(history[0], created) || !reflect.DeepEqual(history[1], updated) || !reflect.DeepEqual(history[2], deleted) {
-		t.Fatalf("history differs from the builders\n%+v\n%+v\n%+v", history[0], history[1], history[2])
+	if !reflect.DeepEqual(history[0], created) || !reflect.DeepEqual(history[1], updated) {
+		t.Fatalf("the history differs from the writes\n%+v\n%+v", history[0], history[1])
+	}
+	if last := history[2]; !last.Deleted || !reflect.DeepEqual(last.Metadata, deleted.Metadata) || !reflect.DeepEqual(last.Deployment, updated.Deployment) {
+		t.Fatalf("the history ends with %+v, want the delete with the document it removed", last)
+	}
+	if version, err := q.GetLoggedDeploymentVersion(ctx, 42, 1); err != nil || !reflect.DeepEqual(version, created) {
+		t.Fatalf("version 1 read from the log = %+v, %v", version, err)
 	}
 	tombstones, err := q.ListDeletedDeployments(ctx)
-	if err != nil || len(tombstones) != 1 || !reflect.DeepEqual(tombstones[0], deleted) {
+	if err != nil || len(tombstones) != 1 || !reflect.DeepEqual(tombstones[0].Deleted, history[2]) || !reflect.DeepEqual(tombstones[0].Last, updated) {
 		t.Fatalf("deleted listing = %+v, %v", tombstones, err)
 	}
-	seq, err := q.GetGlobalSeq(context.Background())
-	if err != nil || seq != 102 {
-		t.Fatalf("global counter = %d, %v", seq, err)
+	if seq, err := q.LastBlockSeq(ctx); err != nil || seq != 4 {
+		t.Fatalf("the last block = %d, %v", seq, err)
 	}
 }

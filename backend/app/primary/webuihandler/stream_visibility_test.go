@@ -2,7 +2,7 @@ package webuihandler
 
 import (
 	"fmt"
-	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -32,12 +32,12 @@ func seedSpaceEntities(t *testing.T, h *Handler, spaceID uint64, tag string) spa
 	admin := enforceCtx(1, false)
 	node := ensureTestNode(h.Store, "node-"+tag, "node-"+tag)
 	dep := createTestDeployment(h.Store, "node-"+tag, spaceID, "dep-"+tag, ptr(remoteDeploymentSpec("nginx", hostNetworking())))
-	inst := statetest.CreateInstance(h.Store, dep.Deployment.ID, dep.Meta.Version, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	secret, err := h.Secrets.Create("secret-"+tag, []byte("s"), 1, spaceID, 0)
+	inst := statetest.CreateInstance(h.Store, dep.Deployment.ID, dep.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	secret, err := h.Secrets.Create("secret-"+tag, []byte("s"), apigen.UserAuthor(1), spaceID, 0)
 	if err != nil {
 		t.Fatalf("create secret: %v", err)
 	}
-	plainValue, err := values.CreatePlainValue(h.Store, "config-"+tag, spaceID, 0, 1, "c")
+	plainValue, err := values.CreatePlainValue(h.Store, "config-"+tag, spaceID, 0, apigen.UserAuthor(1), "c")
 	if err != nil {
 		t.Fatalf("create config: %v", err)
 	}
@@ -68,74 +68,64 @@ func TestSpaceScopedStreamSeesOnlyItsSpace(t *testing.T) {
 	visible := seedSpaceEntities(t, h, nodes.DefaultSpaceID, "default")
 	hidden := seedSpaceEntities(t, h, staging.ID, "staging")
 
-	opening, err := h.PostV1GlobalEvents(enforceCtx(2, false), &apigen.EventStreamRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fold := foldOpening(opening)
+	f := followUser(t, h, 2)
+	fold := f.fold()
 	assertFoldHasOnly(t, fold, visible, hidden)
 	for typ, ids := range fold {
 		if want, ok := visible.byType()[typ]; ok && (len(ids) != 1 || ids[want] == nil) {
 			t.Fatalf("%v bootstrap = %v, want only %d", typ, ids, want)
 		}
 	}
+	if len(fold[apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS]) != 0 || fold[apigen.CoreEntityType_CORE_ENTITY_SPACE][staging.ID] != nil {
+		t.Fatalf("the bootstrap holds a status or a space outside the scope: %v", fold)
+	}
 
-	stream := startTestEventStream(t, h, 2)
+	// The deployment keeps a version an instance pins, so its delete arrives
+	// as the version that deletes it.
+	const deployment = apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT
 	statetest.DeleteDeployment(h.Store, apigen.Context{}, visible.deployment)
-	msg := recvMsg(t, stream)
+	msgs := f.drain()
 	var deleted bool
-	for _, m := range mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT) {
-		deleted = deleted || (m.Kind() == apigen.AuthzVerb_AUTHZ_VERB_DELETE && m.EntityID() == visible.deployment)
+	for _, msg := range msgs {
+		for _, leaf := range leavesOfChanges(frameOf(msg).Changes) {
+			deleted = deleted || (leaf.place.EntityType == deployment && leaf.place.EntityID == visible.deployment && leaf.entity.Value.Deployment == nil)
+		}
 	}
-	if !deleted || msg.Snapshot.Present {
-		t.Fatalf("delete of a sent deployment was not forwarded: %+v", msg)
+	if !deleted || f.holds(deployment, visible.deployment) || f.snapshots != 1 {
+		t.Fatalf("delete of a held deployment did not arrive as its last version: %+v", msgs)
 	}
+	f.assertCurrent("after the delete of a held deployment")
 
 	statetest.DeleteDeployment(h.Store, apigen.Context{}, hidden.deployment)
-	marker, err := values.CreatePlainValue(h.Store, "marker", nodes.DefaultSpaceID, 0, 1, "ready")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for {
-		msg := recvMsg(t, stream)
-		if msg.Snapshot.Present {
-			t.Fatalf("hidden delete reset the stream: %+v", msg)
-		}
-		for _, m := range mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT) {
-			if m.EntityID() == hidden.deployment {
-				t.Fatalf("delete of a never-sent deployment was forwarded: %+v", m)
-			}
-		}
-		if plainValues := mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) == 1 && plainValues[0].EntityID() == marker.PlainValueID {
-			break
-		}
+	if msgs := f.drain(); len(msgs) != 0 {
+		t.Fatalf("delete of a deployment outside the scope was sent: %+v", msgs)
 	}
 
-	if _, err := h.Authz.CreateGrant(clusterAdminGrant(2), 0); err != nil {
+	if _, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self()); err != nil {
 		t.Fatal(err)
 	}
-	reset := recvMsg(t, stream)
-	if !reset.Snapshot.Present || !reset.Synced {
-		t.Fatalf("grant change did not send a fresh snapshot: %+v", reset)
+	fold = f.fold()
+	if f.snapshots != 1 {
+		t.Fatal("a grant change sent a snapshot")
 	}
-	fold = foldOpening(reset)
 	for typ, id := range hidden.byType() {
-		if typ == apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT {
+		if typ == deployment {
 			continue
 		}
 		if fold[typ][id] == nil {
 			t.Fatalf("%v %d still hidden after the grant: %v", typ, id, fold[typ])
 		}
 	}
-	if fold[apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT][hidden.deployment] != nil || fold[apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT][visible.deployment] != nil {
-		t.Fatal("deleted deployments reappeared in the re-bootstrap")
+	if fold[deployment][hidden.deployment] != nil || fold[deployment][visible.deployment] != nil {
+		t.Fatal("deleted deployments are held as live after the grant")
 	}
+	f.assertCurrent("after the grant")
 }
 
-func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
+func TestStreamsOpenedDuringCommitsSeeEveryBlockOnce(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	const writers, perWriter = 4, 40
-	startSeq := globalSeq(t, h)
+	startBlock := lastBlockSeq(t, h)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	created := map[uint64]int64{}
@@ -146,13 +136,13 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 			defer wg.Done()
 			<-start
 			for i := range perWriter {
-				event, err := values.CreatePlainValue(h.Store, fmt.Sprintf("c-%d-%d", w, i), nodes.DefaultSpaceID, 0, 1, "v")
+				event, err := values.CreatePlainValue(h.Store, fmt.Sprintf("c-%d-%d", w, i), nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), "v")
 				if err != nil {
 					t.Error(err)
 					return
 				}
 				mu.Lock()
-				created[event.PlainValueID] = event.Seq
+				created[event.PlainValueID] = event.Meta.BlockSeq()
 				mu.Unlock()
 			}
 		}()
@@ -164,58 +154,57 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 	}
 	var streams []stream
 	for k := range 6 {
-		for globalSeq(t, h) < startSeq+int64(k*15) {
+		for lastBlockSeq(t, h) < startBlock+int64(k*15) {
 			time.Sleep(time.Millisecond)
 		}
 		ch, opening := openTestEventStream(t, h, 1)
 		streams = append(streams, stream{ch, opening})
 	}
 	wg.Wait()
-	marker, err := values.CreatePlainValue(h.Store, "marker", nodes.DefaultSpaceID, 0, 1, "ready")
+	marker, err := values.CreatePlainValue(h.Store, "marker", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), "ready")
 	if err != nil {
 		t.Fatal(err)
 	}
+	const plainValue = apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE
 	for k, s := range streams {
 		seen := map[uint64]int64{}
-		record := func(events []apigen.CoreWriteUpdate) {
-			for _, e := range events {
-				for _, m := range e.Mutations {
-					if m.Type() != apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE {
-						continue
-					}
-					if prev, dup := seen[m.EntityID()]; dup {
-						t.Fatalf("stream %d: config %d delivered twice (seq %d and %d)", k, m.EntityID(), prev, e.Seq)
-					}
-					seen[m.EntityID()] = e.Seq
-				}
-			}
-		}
-		for _, e := range s.opening.Snapshot.Value.Entities {
-			if e.EntityType != apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE {
+		for _, leaf := range leavesOfChanges(frameOf(s.opening).Changes) {
+			if leaf.place.EntityType != plainValue {
 				continue
 			}
-			if e.Meta.UpdatedSeq > s.opening.Seq {
-				t.Fatalf("stream %d: snapshot entry at seq %d above the opening seq %d", k, e.Meta.UpdatedSeq, s.opening.Seq)
+			if leaf.meta.BlockSeq() > s.opening.BlockSeq {
+				t.Fatalf("stream %d: snapshot leaf at block %d above the opening block %d", k, leaf.meta.BlockSeq(), s.opening.BlockSeq)
 			}
-			seen[e.EntityID] = e.Meta.UpdatedSeq
+			seen[leaf.place.EntityID] = leaf.meta.BlockSeq()
 		}
-		last := s.opening.Seq
+		last := s.opening.BlockSeq
 		for seen[marker.PlainValueID] == 0 {
 			msg := recvMsg(t, s.ch)
-			if msg.Snapshot.Present {
-				t.Fatalf("stream %d reset without a visibility change", k)
+			if frameOf(msg).Snapshot {
+				t.Fatalf("stream %d sent a second snapshot", k)
 			}
-			if msg.Seq <= last || len(msg.Events) != 1 || msg.Events[0].Seq != msg.Seq {
-				t.Fatalf("stream %d: live message seq %d after %d with %d events", k, msg.Seq, last, len(msg.Events))
+			if msg.BlockSeq <= last || !msg.Frame.Present || msg.Frame.Value.BlockSeq != msg.BlockSeq {
+				t.Fatalf("stream %d: live message at block %d after %d: %+v", k, msg.BlockSeq, last, msg)
 			}
-			last = msg.Seq
-			record(msg.Events)
+			last = msg.BlockSeq
+			for _, leaf := range leavesOfChanges(msg.Frame.Value.Changes) {
+				if leaf.place.EntityType != plainValue {
+					continue
+				}
+				if prev, dup := seen[leaf.place.EntityID]; dup {
+					t.Fatalf("stream %d: config %d delivered twice (block %d and %d)", k, leaf.place.EntityID, prev, msg.BlockSeq)
+				}
+				if leaf.meta.BlockSeq() != msg.BlockSeq {
+					t.Fatalf("stream %d: a leaf written at block %d arrived in the frame of block %d", k, leaf.meta.BlockSeq(), msg.BlockSeq)
+				}
+				seen[leaf.place.EntityID] = msg.BlockSeq
+			}
 		}
 		delete(seen, marker.PlainValueID)
 		for id, seq := range created {
 			got, ok := seen[id]
 			if !ok || got != seq {
-				t.Fatalf("stream %d: config %d created at seq %d seen at %d (%v)", k, id, seq, got, ok)
+				t.Fatalf("stream %d: config %d created at block %d seen at %d (%v)", k, id, seq, got, ok)
 			}
 		}
 		for id := range seen {
@@ -226,34 +215,35 @@ func TestStreamsOpenedDuringCommitsSeeEverySeqOnce(t *testing.T) {
 	}
 }
 
-func TestAMoveReachesEachViewerAsTheCreateOrTheDeleteItMaySee(t *testing.T) {
+// A move is a clone under a new id and a delete, in one write. A viewer
+// receives the leaves of the object in the space it takes and a removal of
+// the one it held, and never the object of a space it does not take.
+func TestAMoveReachesEachViewerAsTheLeavesOrTheRemovalItMaySee(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	admin := enforceCtx(1, false)
-	secret, err := h.Secrets.Create("moved", []byte("s"), 1, staging.ID, 0)
+	secret, err := h.Secrets.Create("moved", []byte("s"), apigen.UserAuthor(1), staging.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Secrets.SetWithDeploymentUpdates(secret.SecretID, []byte("s2"), 1, false, nil, nil); err != nil {
+	if _, err := h.Secrets.SetWithDeploymentUpdates(secret.SecretID, []byte("s2"), apigen.UserAuthor(1), false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	const create, remove = apigen.AuthzVerb_AUTHZ_VERB_CREATE, apigen.AuthzVerb_AUTHZ_VERB_DELETE
-	scoped, all := startTestEventStream(t, h, 2), startTestEventStream(t, h, 1)
-	expect := func(who string, stream <-chan *apigen.EventStreamMsg, want map[uint64]apigen.AuthzVerb) {
+	const kind = apigen.CoreEntityType_CORE_ENTITY_SECRET
+	scoped, all := followUser(t, h, 2), followUser(t, h, 1)
+	expect := func(who string, f *testFollower, put, removed []uint64) {
 		t.Helper()
-		msg := recvMsg(t, stream)
-		if msg.Snapshot.Present || len(msg.Events) != 1 {
-			t.Fatalf("%s: a move sent a snapshot or %d events, want one live event", who, len(msg.Events))
+		msgs := f.drain()
+		if len(msgs) != 1 || frameOf(msgs[0]).Snapshot {
+			t.Fatalf("%s: a move sent a snapshot or %d messages, want one frame", who, len(msgs))
 		}
-		got := map[uint64]apigen.AuthzVerb{}
-		for _, m := range mutationsOf(msg, apigen.CoreEntityType_CORE_ENTITY_SECRET) {
-			if m.Value.Clone != nil {
-				t.Fatalf("%s: the stream sent a clone mutation: %+v", who, m)
-			}
-			got[m.EntityID()] = m.Kind()
+		var puts []uint64
+		for id := range foldMsg(msgs[0], kind) {
+			puts = append(puts, id)
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s: secret mutations = %v, want %v", who, got, want)
+		if got := f.lost(kind); !slices.Equal(puts, put) || !slices.Equal(got, removed) {
+			t.Fatalf("%s: the frame puts secrets %v and removes %v, want %v and %v", who, puts, got, put, removed)
 		}
+		f.assertCurrent(who)
 	}
 
 	in, err := h.secretsMove(admin, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: apigen.Some(nodes.DefaultSpaceID)})
@@ -263,21 +253,17 @@ func TestAMoveReachesEachViewerAsTheCreateOrTheDeleteItMaySee(t *testing.T) {
 	if in.SecretID == secret.SecretID || in.SpaceID() != nodes.DefaultSpaceID || in.ValueVersion != 1 {
 		t.Fatalf("receipt = secret %d in space %d at version %d, want a new id in space %d at version 1", in.SecretID, in.SpaceID(), in.ValueVersion, nodes.DefaultSpaceID)
 	}
-	expect("viewer of the destination", scoped, map[uint64]apigen.AuthzVerb{in.SecretID: create})
-	expect("viewer of both", all, map[uint64]apigen.AuthzVerb{in.SecretID: create, secret.SecretID: remove})
+	expect("viewer of the destination", scoped, []uint64{in.SecretID}, nil)
+	expect("viewer of both", all, []uint64{in.SecretID}, []uint64{secret.SecretID})
 
 	out, err := h.secretsMove(admin, &apigen.SecretMoveRequest{SecretID: in.SecretID, SpaceID: apigen.Some(staging.ID)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	expect("viewer of the source", scoped, map[uint64]apigen.AuthzVerb{in.SecretID: remove})
-	expect("viewer of both", all, map[uint64]apigen.AuthzVerb{out.SecretID: create, in.SecretID: remove})
+	expect("viewer of the source", scoped, nil, []uint64{in.SecretID})
+	expect("viewer of both", all, []uint64{out.SecretID}, []uint64{in.SecretID})
 
-	opening, err := h.PostV1GlobalEvents(enforceCtx(2, false), &apigen.EventStreamRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if held := foldOpening(opening)[apigen.CoreEntityType_CORE_ENTITY_SECRET]; len(held) != 0 {
+	if held := visibleOpening(t, h, enforceCtx(2, false))[kind]; len(held) != 0 {
 		t.Fatalf("an opening for the viewer of the source alone holds secrets %v", held)
 	}
 }

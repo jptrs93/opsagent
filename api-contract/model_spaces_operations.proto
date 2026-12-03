@@ -51,8 +51,8 @@ message MoveRefusal {
 // caller may view; hidden_grants counts the ones it may not. No grant is
 // carried to the clone.
 message MovePreview {
-  repeated DeploymentExpectedSeq referencing_deployments = 1;
-  repeated NetworkPolicyExpectedSeq referencing_network_policies = 2;
+  repeated DeploymentExpectedBlockSeq referencing_deployments = 1;
+  repeated NetworkPolicyExpectedBlockSeq referencing_network_policies = 2;
   repeated MoveRefusal refusals = 3;
   repeated uint64 grant_ids = 4 [(cp.js_type) = "number"];
   uint32 hidden_grants = 5;

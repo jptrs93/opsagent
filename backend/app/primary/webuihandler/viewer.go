@@ -1,0 +1,82 @@
+package webuihandler
+
+import (
+	"slices"
+
+	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/viewscope"
+	"github.com/jptrs93/opsagent/backend/lib/statetree"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+)
+
+// treeRules is the access rules of the grants the state trees hold. A scope
+// is computed under the state lock, where the access service cannot be
+// asked: a write to a grant holds the service's lock and waits for the
+// state lock.
+type treeRules struct {
+	gen   uint64
+	rules *authz.Rules
+}
+
+func (c *treeRules) of(trees *state.Trees) *authz.Rules {
+	if c.rules != nil && c.gen == trees.AccessGen {
+		return c.rules
+	}
+	ids := make([]uint64, 0, len(trees.Grants))
+	for id := range trees.Grants {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	grants := make([]*apigen.AuthzGrant, 0, len(ids))
+	for _, id := range ids {
+		grants = append(grants, trees.Grants[id])
+	}
+	c.gen, c.rules = trees.AccessGen, authz.NewRules(trees.Templates, grants)
+	return c.rules
+}
+
+// viewerLocked is who a request reads the trees as. The caller holds the
+// state lock.
+func (h *Handler) viewerLocked(ctx apigen.Context, trees *state.Trees) viewscope.Viewer {
+	v := viewscope.Viewer{Delegated: ctx.Delegated}
+	if ctx.User != nil {
+		v.UserID = ctx.User.ID
+	}
+	if h.Authz != nil {
+		v.Rules = h.treeRules.of(trees)
+		v.Checked = true
+	}
+	return v
+}
+
+func (h *Handler) receipt(ctx apigen.Context, typ apigen.CoreEntityType, id uint64, filtered bool) *apigen.StateFrame {
+	frame := &apigen.StateFrame{}
+	h.Store.View(func() {
+		trees := h.Store.Trees()
+		frame.BlockSeq = trees.BlockSeq()
+		element, ok := trees.Element(typ, id)
+		if !ok {
+			return
+		}
+		var scope *statetree.Scope
+		if filtered {
+			scope = viewscope.Compute(trees, h.viewerLocked(ctx, trees))
+		}
+		frame.Changes = trees.Forest.Element(element, scope, state.Versioned(typ))
+	})
+	return frame
+}
+
+// written is the receipt of a write: the leaves the trees now hold for the
+// written entity, within what the writer takes, at the block they were read
+// at. A deployment or a value is stated whole.
+func (h *Handler) written(ctx apigen.Context, typ apigen.CoreEntityType, id uint64) *apigen.StateFrame {
+	return h.receipt(ctx, typ, id, true)
+}
+
+// writtenToWriter is the receipt of a write the writer always gets to see,
+// whatever its grants.
+func (h *Handler) writtenToWriter(ctx apigen.Context, typ apigen.CoreEntityType, id uint64) *apigen.StateFrame {
+	return h.receipt(ctx, typ, id, false)
+}

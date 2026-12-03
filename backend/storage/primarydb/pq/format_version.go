@@ -6,11 +6,20 @@ import (
 	"fmt"
 )
 
-const DataModelFormatVersion = 4
+const DataModelFormatVersion = 5
 
-const convertedFromFormat = 2
+const convertedFromFormat = 4
 
-const formatRefusal = "this database predates the data model contract: start it on v0.0.616 once before upgrading (a database from before v0.0.615 has to start on v0.0.615 first)"
+const formatRefusal = "this database was last started by a release before v0.0.638: start it on v0.0.638 once before upgrading"
+
+func storedDataModelFormat(db *sql.DB) int64 {
+	var version int64
+	err := db.QueryRow(`SELECT version FROM format_version WHERE id = 1`).Scan(&version)
+	if err != nil {
+		return 0
+	}
+	return version
+}
 
 func requireDataModelFormat(db *sql.DB) {
 	var tables int64

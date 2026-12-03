@@ -1,12 +1,11 @@
 import {usersMapS} from "../state/deployments.js";
 
-// Negative ids mean an agent acting on the user's behalf: -id is the user id.
-export const resolveUserDisplayName = (userId) => {
-    if (!userId) return null;
-    if (userId < 0) {
-        const name = usersMapS.val.get(-userId)?.name;
-        if (!name) return 'unknown agent';
-        return name.endsWith('s') ? `${name}' agent` : `${name}'s agent`;
-    }
-    return usersMapS.val.get(userId)?.name || 'unknown';
+// The name of the author of a write, as authorOf states one. A write that
+// names no user, of a node or of the root key, has no name.
+export const authorDisplayName = (author) => {
+    if (!author?.user) return null;
+    const name = usersMapS.val.get(author.user)?.name;
+    if (!author.agent) return name || 'unknown';
+    if (!name) return 'unknown agent';
+    return name.endsWith('s') ? `${name}' agent` : `${name}'s agent`;
 };

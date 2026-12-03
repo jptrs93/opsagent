@@ -183,7 +183,7 @@ func validateNoDuplicateIdentity(live nodes.LiveState, updated *apigen.Deploymen
 // commit deletes.
 func validateVolumeHolder(live nodes.LiveState, deploymentID, volumeID uint64) error {
 	for _, other := range live.Deployments {
-		if other.Deployment.ID == deploymentID || other.Deleted() || other.Deployment.ResolvedVolumeID() != volumeID {
+		if other.Deployment.ID == deploymentID || other.Deleted || other.Deployment.ResolvedVolumeID() != volumeID {
 			continue
 		}
 		e := VolumeHeldErr
@@ -230,20 +230,20 @@ func inLockValidateDeploymentCreate(ctx context.Context, q *pq.Queries, live nod
 	return nil
 }
 
-func inLockValidateDeploymentUpdate(ctx context.Context, q *pq.Queries, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord, expectedSeq int64) error {
+func inLockValidateDeploymentUpdate(ctx context.Context, q *pq.Queries, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord, expectedBlockSeq int64) error {
 	live, err := nodes.ReadLiveState(ctx, q)
 	if err != nil {
 		return err
 	}
-	return validateDeploymentUpdate(ctx, q, live, reservations, updated, expectedSeq, nil)
+	return validateDeploymentUpdate(ctx, q, live, reservations, updated, expectedBlockSeq, nil)
 }
 
-func validateDeploymentUpdate(ctx context.Context, q *pq.Queries, live nodes.LiveState, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord, expectedSeq int64, staged *values.StagedClone) error {
+func validateDeploymentUpdate(ctx context.Context, q *pq.Queries, live nodes.LiveState, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord, expectedBlockSeq int64, staged *values.StagedClone) error {
 	existing := live.Deployments[updated.Deployment.ID]
-	if existing == nil || existing.Deleted() {
+	if existing == nil || existing.Deleted {
 		return NotFoundErr
 	}
-	if expectedSeq != 0 && existing.Meta.UpdatedSeq > expectedSeq {
+	if expectedBlockSeq != 0 && existing.BlockSeq() > expectedBlockSeq {
 		return InvalidConfigErrf("deployment %d changed since it was loaded", existing.Deployment.ID)
 	}
 	if updated.Deployment.VolumeID != existing.Deployment.VolumeID {
@@ -286,16 +286,16 @@ func validateDeploymentUpdate(ctx context.Context, q *pq.Queries, live nodes.Liv
 	return validateRefSpaces(ctx, q, &updated.Deployment.Spec, updated.Deployment.SpaceID, staged)
 }
 
-func inLockValidateDeploymentDelete(ctx context.Context, q *pq.Queries, cluster NodeConnectivity, primaryNodeID, deploymentID uint64, expectedSeq int64) error {
+func inLockValidateDeploymentDelete(ctx context.Context, q *pq.Queries, cluster NodeConnectivity, primaryNodeID, deploymentID uint64, expectedBlockSeq int64) error {
 	live, err := nodes.ReadLiveState(ctx, q)
 	if err != nil {
 		return err
 	}
 	existing := live.Deployments[deploymentID]
-	if existing == nil || existing.Deleted() {
+	if existing == nil || existing.Deleted {
 		return NotFoundErr
 	}
-	if expectedSeq != 0 && existing.Meta.UpdatedSeq > expectedSeq {
+	if expectedBlockSeq != 0 && existing.BlockSeq() > expectedBlockSeq {
 		return InvalidConfigErrf("deployment %d changed since it was loaded", existing.Deployment.ID)
 	}
 	statuses := []apigen.InstanceStatus{}

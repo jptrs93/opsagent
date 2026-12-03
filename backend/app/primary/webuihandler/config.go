@@ -14,20 +14,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jptrs93/goutil/ptru"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
-
-func (h *Handler) PostV1ClusterSettingsGet(ctx apigen.Context) (*apigen.ClusterSettings, error) {
-	if err := h.requireAccess(ctx, vView, eCluster, 0, 0); err != nil {
-		return nil, err
-	}
-	return ptru.To(h.SystemConfig.Snapshot().Settings), nil
-}
 
 func (h *Handler) PostV1ClusterSettingsUpdate(ctx apigen.Context, req *apigen.ClusterSettings) (*apigen.ClusterSettings, error) {
 	if err := h.requireAccess(ctx, vUpdate, eCluster, 0, 0); err != nil {
@@ -75,7 +67,7 @@ func (h *Handler) PostV1ClusterSettingsUpdate(ctx apigen.Context, req *apigen.Cl
 		}
 		return nil
 	}
-	if err := h.SystemConfig.UpdateSettings(*stored, ctx.AttributionUserID(), validate); err != nil {
+	if err := h.SystemConfig.UpdateSettings(*stored, ctx.Author(), validate); err != nil {
 		prepared.Release()
 		var apiErr *apigen.ApiErr
 		if errors.As(err, &apiErr) {

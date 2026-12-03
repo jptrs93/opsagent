@@ -5,25 +5,22 @@ import (
 	"net/http"
 )
 
-// policyLabel is the name a route policy uses for this session kind. The
-// generated mux hands over the route's ANY_OF list of labels; a session
-// satisfies it when its own kind is listed.
-func (k UserSessionKind) policyLabel() string {
-	switch k {
-	case UserSessionKind_USER_SESSION_KIND_ROOT:
-		return "root"
-	case UserSessionKind_USER_SESSION_KIND_LINK:
-		return "link"
+// policyLabel is the name a route policy uses for the session of a user.
+// The generated mux hands over the route's ANY_OF list of labels; a session
+// satisfies it when its own label is listed.
+func policyLabel(locked bool) string {
+	if locked {
+		return "locked"
 	}
 	return "full"
 }
 
-func (p AccessPolicy) CanAccess(kind UserSessionKind) error {
+func (p AccessPolicy) CanAccess(locked bool) error {
 	switch p.PolicyType {
 	case AccessPolicyType_NO_AUTH, AccessPolicyType_OPTIONAL_AUTH:
 		return nil
 	case AccessPolicyType_ANY_OF:
-		label := kind.policyLabel()
+		label := policyLabel(locked)
 		for _, accepted := range p.Scopes {
 			if accepted == label {
 				return nil

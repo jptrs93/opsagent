@@ -71,7 +71,7 @@ export function networkPoliciesPage() {
     };
 
     const openEditForm = (policy) => {
-        editing.val = {id: Number(policy.id), seq: Number(policy.seq || 0)};
+        editing.val = {id: Number(policy.id), blockSeq: Number(policy.blockSeq || 0)};
         const source = peerRef(policy.source);
         const destination = peerRef(policy.destination);
         sourceKind.val = source.kind || PEER_KIND_SPACE;
@@ -111,7 +111,7 @@ export function networkPoliciesPage() {
             saving.val = true;
             error.val = null;
             if (editing.val) {
-                await capi.postV1NetworkPoliciesUpdate({...body, id: editing.val.id, expectedSeq: Number(editing.val.seq || 0)});
+                await capi.postV1NetworkPoliciesUpdate({...body, id: editing.val.id, expectedBlockSeq: Number(editing.val.blockSeq || 0)});
             } else {
                 await capi.postV1NetworkPoliciesCreate(body);
             }

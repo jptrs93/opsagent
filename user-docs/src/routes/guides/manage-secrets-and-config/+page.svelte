@@ -93,7 +93,7 @@
 <section id="locked" class="page">
 <h2>If the store is locked</h2>
 
-<p>Secrets are sealed with a key that lives on the primary machine. When that key is missing, after a <a href="{base}/guides/back-up-and-restore/">restore onto a new machine</a>, the Vault page shows <strong>Secrets store is locked</strong>. Plain values stay readable and the cluster keeps running, but secrets cannot be listed, revealed, or written, and a deployment that references one does not start. Enter the recovery code in the banner and click <strong>Unlock</strong>; the primary re-establishes its local key and later restarts need nothing.</p>
+<p>Secrets are sealed with a key that lives on the primary machine. When that key is missing, after a <a href="{base}/guides/back-up-and-restore/">restore onto a new machine</a>, the Vault page shows <strong>Secrets store is locked</strong>. Plain values stay readable and the cluster keeps running, but secrets cannot be listed, revealed, or written, and a deployment that references one does not start. Enter the root key in the banner and click <strong>Unlock</strong>; the primary re-establishes its local key and later restarts need nothing.</p>
 
-<p>The recovery code is generated under <strong>Settings</strong>, <strong>Secrets recovery</strong>, and is shown once. Generate it right after installing and keep it with your other credentials: without it a locked store cannot be opened again.</p>
+<p>The root key is the one the first administrator was shown when the dashboard asked to rotate the installer's key. A cluster administrator makes a new one under <strong>Settings</strong>, <strong>Root key and recovery</strong>; it is shown once and ends the one before. Keep it with your other credentials: without it a locked store cannot be opened again.</p>
 </section>

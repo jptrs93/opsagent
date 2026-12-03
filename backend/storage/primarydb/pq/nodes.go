@@ -2,7 +2,9 @@ package pq
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -40,7 +42,7 @@ type CurrentNode struct {
 }
 
 const nodeCurrentColumns = `n.id, n.name, n.identifier, n.status, n.roles, n.enrolled_time, n.enrollment_requested_at,
-	n.underlay_address, n.wg_public_key, n.host_addresses, n.host_addresses_unknown, n.created_time, n.seq, n.event_time, n.author,
+	n.underlay_address, n.wg_public_key, n.host_addresses, n.host_addresses_unknown, n.metadata,
 	COALESCE(ns.updated_at, 0), COALESCE(ns.is_connected, 0), COALESCE(ns.last_connected_at, 0), COALESCE(ns.opendeploy_version, ''), COALESCE(ns.remote_address, ''), COALESCE(ns.runtime_versions, '')`
 
 const nodeCurrentFrom = `FROM nodes n LEFT JOIN node_status ns ON ns.node_id = n.id`
@@ -51,7 +53,7 @@ func scanCurrentNode(row scanner) (CurrentNode, error) {
 	var roles, hosts, underlay string
 	var status, enrolledTime, requestedAt, hostsUnknown, updatedAt, connected, connectedAt int64
 	if err := row.Scan(&e.NodeID, &e.Value.Operator.Name, &e.Value.Reported.Identifier, &status, &roles, &enrolledTime, &requestedAt,
-		&underlay, &e.Value.Reported.WgPublicKey, &hosts, &hostsUnknown, &e.CreatedTime, &e.Seq, &e.EventTime, &e.Author,
+		&underlay, &e.Value.Reported.WgPublicKey, &hosts, &hostsUnknown, metadataInto(&e.Meta),
 		&updatedAt, &connected, &connectedAt, &st.OpendeployVersion, &st.RemoteAddress, &st.RuntimeVersions); err != nil {
 		return r, err
 	}
@@ -136,8 +138,8 @@ func (q *Queries) GetNodeRowByIdentifier(ctx context.Context, identifier string)
 // start in one millisecond or the primary's wall clock moves backwards: it is
 // above every request time the node's history carries. Times are epoch ms.
 func (q *Queries) NextEnrollmentRequestedAt(ctx context.Context, nodeID uint64, now int64) (int64, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT payload FROM write_event_mutations WHERE entity_type = ? AND entity_id = ? AND op != ?`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_NODE), nodeID, int64(apigen.AuthzVerb_AUTHZ_VERB_DELETE))
+	rows, err := q.db.QueryContext(ctx, `SELECT payload FROM core_write_event_mutations WHERE entity_type = ? AND entity_id = ? AND kind != ?`,
+		int64(apigen.CoreEntityType_CORE_ENTITY_NODE), nodeID, int64(Delete))
 	if err != nil {
 		return 0, err
 	}
@@ -159,16 +161,16 @@ func (q *Queries) NextEnrollmentRequestedAt(ctx context.Context, nodeID uint64, 
 	return at, rows.Err()
 }
 
-// NewNode allocates a node id and returns the node as the create write will
-// materialise it: created now, author system. Nothing is written.
-func (q *Queries) NewNode(ctx context.Context, seq, now int64, node apigen.Node) (CurrentNode, error) {
+// NewNode allocates a node id and returns the node a create will write.
+// Nothing is written.
+func (q *Queries) NewNode(ctx context.Context, node apigen.Node) (CurrentNode, error) {
 	id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE)
 	if err != nil {
 		return CurrentNode{}, err
 	}
 	node.ID = id
 	return CurrentNode{
-		Event:  NodeEvent{NodeID: id, Seq: seq, CreatedTime: now, EventTime: now, Value: node},
+		Event:  NodeEvent{NodeID: id, Value: node},
 		Status: apigen.NodeStatus{NodeID: id},
 	}, nil
 }
@@ -203,7 +205,7 @@ func (q *Queries) ListNodeRows(ctx context.Context, statuses []int64) ([]Current
 
 func (q *Queries) ListEnrollmentNodeRows(ctx context.Context, enrollmentStatuses []int64) ([]CurrentNode, error) {
 	marks, args := statusPlaceholders(enrollmentStatuses)
-	return q.queryNodeRows(ctx, `WHERE n.status IN (`+marks+`) OR n.enrollment_requested_at != 0`, `n.created_time DESC, n.id DESC`, args...)
+	return q.queryNodeRows(ctx, `WHERE n.status IN (`+marks+`) OR n.enrollment_requested_at != 0`, `n.id DESC`, args...)
 }
 
 func (q *Queries) GetNodeIDByIdentifier(ctx context.Context, identifier string) (uint64, error) {
@@ -227,28 +229,34 @@ func (q *Queries) GetNodeIDWithRole(ctx context.Context, role apigen.NodeRole, s
 	return nodeID, err
 }
 
-func (q *Queries) reduceNode(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, n *apigen.Node) error {
+// PrimaryNodeID is the node of the primary, or 0 before the first start has
+// written it.
+func (q *Queries) PrimaryNodeID(ctx context.Context) (uint64, error) {
+	var nodeID uint64
+	err := q.db.QueryRowContext(ctx, `SELECT id FROM nodes WHERE EXISTS (SELECT 1 FROM json_each(roles) WHERE value = ?) ORDER BY id LIMIT 1`,
+		int64(apigen.NodeRole_NODE_ROLE_PRIMARY)).Scan(&nodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return nodeID, err
+}
+
+func (q *Queries) reduceNode(ctx context.Context, md *apigen.WriteMetadata, id uint64, n *apigen.Node) error {
 	if n == nil {
 		return fmt.Errorf("payload has no node")
 	}
-	return q.upsert(ctx, meta, `INSERT INTO nodes (id, name, identifier, status, roles, enrolled_time, enrollment_requested_at,
-  underlay_address, wg_public_key, host_addresses, host_addresses_unknown, created_time, seq, event_time, author)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.exec(ctx, `INSERT INTO nodes (id, name, identifier, status, roles, enrolled_time, enrollment_requested_at,
+  underlay_address, wg_public_key, host_addresses, host_addresses_unknown, metadata)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET name = excluded.name, identifier = excluded.identifier, status = excluded.status, roles = excluded.roles,
   enrolled_time = excluded.enrolled_time, enrollment_requested_at = excluded.enrollment_requested_at,
   underlay_address = excluded.underlay_address, wg_public_key = excluded.wg_public_key, host_addresses = excluded.host_addresses,
-  host_addresses_unknown = excluded.host_addresses_unknown, seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_time`,
+  host_addresses_unknown = excluded.host_addresses_unknown, metadata = excluded.metadata`,
 		id, n.Operator.Name, n.Reported.Identifier, int64(n.Status), jsonList(n.Operator.Roles),
 		timeToMillis(n.Operator.EnrolledTime), timeToMillis(n.EnrollmentRequestedAt),
-		addressText(n.Reported.UnderlayAddress), n.Reported.WgPublicKey, hostAddressesJSON(n.Reported.HostAddresses), boolToInt(n.Reported.HostAddressesUnknown), env.EventTime,
-		env.Seq, env.EventTime, env.Author)
+		addressText(n.Reported.UnderlayAddress), n.Reported.WgPublicKey, hostAddressesJSON(n.Reported.HostAddresses), boolToInt(n.Reported.HostAddressesUnknown), metadataBlob(md))
 }
 
-func (q *Queries) deleteNodeRows(ctx context.Context, id uint64) error {
-	if err := q.deleteNodeStatusRow(ctx, id); err != nil {
-		return err
-	}
-	_, err := q.db.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id)
-	return err
+func (q *Queries) deleteNodeRow(ctx context.Context, id uint64) error {
+	return q.exec(ctx, `DELETE FROM nodes WHERE id = ?`, id)
 }

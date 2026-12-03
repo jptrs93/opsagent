@@ -57,7 +57,7 @@ func TestPrepareOutputIsReadByDeploymentVersion(t *testing.T) {
 	first := createTestDeployment(store, "primary", 1, "web", &spec)
 	prepared := func(record *apigen.DeploymentRecord) {
 		t.Helper()
-		inst := statetest.CreateInstance(store, record.Deployment.ID, record.Meta.Version, record.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+		inst := statetest.CreateInstance(store, record.Deployment.ID, record.Version(), record.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 		instances.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
 			s.BumpUpdatedAt()
 			s.Preparer = apigen.Some(apigen.PreparerStatus{Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)})
@@ -88,11 +88,11 @@ func TestPrepareOutputIsReadByDeploymentVersion(t *testing.T) {
 		}
 		return string(out)
 	}
-	if got := read(first.Meta.Version); got != "prepared 1.25" {
-		t.Fatalf("output of version %d = %q", first.Meta.Version, got)
+	if got := read(first.Version()); got != "prepared 1.25" {
+		t.Fatalf("output of version %d = %q", first.Version(), got)
 	}
-	if got := read(second.Meta.Version); got != "prepared 1.27" {
-		t.Fatalf("output of version %d = %q", second.Meta.Version, got)
+	if got := read(second.Version()); got != "prepared 1.27" {
+		t.Fatalf("output of version %d = %q", second.Version(), got)
 	}
 	if got := read(0); got != "prepared 1.27" {
 		t.Fatalf("latest output = %q, want the newest instance's", got)

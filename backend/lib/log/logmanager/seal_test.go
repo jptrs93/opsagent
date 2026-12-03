@@ -10,7 +10,6 @@ import (
 
 	logv2 "github.com/jptrs93/opsagent/backend/lib/log/v2"
 	"github.com/jptrs93/opsagent/backend/storage/logdb"
-	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
 
 func oneBatchFixture(t *testing.T) (*Manager, func(bucket, at string)) {
@@ -158,35 +157,5 @@ func TestTheSystemLogIsNeverSealed(t *testing.T) {
 	stubClock(t, "2026-06-16T01:00:00Z")
 	if step(t, m) {
 		t.Fatal("a file of deployment 0 was taken for sealing")
-	}
-}
-
-func TestOpeningAnOlderCatalogAddsTheHashColumn(t *testing.T) {
-	db := archiveEnv(t)
-	ctx := context.Background()
-	if err := db.Tx(ctx, func(q *logdb.Queries) error {
-		_, err := q.InsertLogFile(ctx, logdb.InsertLogFileParams{DeploymentID: 1, Day: 1, Level: 1, Node: 1, Seq: 1, MinTime: 1, MaxTime: 2, RowCount: 1, ByteSize: 1, CreatedAt: 1})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	raw := sqlitedb.MustOpen(logDBPath())
-	if _, err := raw.Exec(`ALTER TABLE log_files DROP COLUMN sha256`); err != nil {
-		t.Fatal(err)
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	again := logdb.Open(logDBPath())
-	defer again.Close()
-	rows, err := again.ListLogFilesNewestFirst(ctx, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].Sha256 != "" {
-		t.Fatalf("the row of the older catalog reads %+v", rows)
 	}
 }

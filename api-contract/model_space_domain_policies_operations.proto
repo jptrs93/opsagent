@@ -16,7 +16,7 @@ message SpaceDomainPolicyCreateRequest {
 
 message SpaceDomainPolicyUpdateRequest {
   uint64 id = 1 [(cp.js_type) = "number"];
-  int64 expected_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
+  int64 expected_block_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
   string name = 3;
   bool disabled = 4;
   SpaceDomainRule rule = 5 [(cp.go_value) = true];

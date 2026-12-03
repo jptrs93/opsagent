@@ -118,8 +118,8 @@ func TestRenderOmitsHostNetworkingAndNonRunnableStates(t *testing.T) {
 
 // TestRenderIgnoresRunnerStatus is the property the whole design rests on:
 // routing is a function of assignments alone. A restart changes the run number
-// and a crash changes the runner state, and neither may move a route or mint a
-// new sequence.
+// and a crash changes the runner state, and neither may move a route or change
+// the map.
 func TestRenderIgnoresRunnerStatus(t *testing.T) {
 	prefix := network.GeneratePrefix()
 	nodeList := []*apigen.Node{testNode(1, "192.0.2.1", testWGKeyA)}
@@ -202,8 +202,8 @@ func TestRenderCrossNodeRolloverKeepsDrainingPlacementReachable(t *testing.T) {
 
 // TestRenderSameNodeRolloverChangesNothing is why a same-node promotion needs
 // no propagation barrier and no special case to detect one: the map before and
-// after the flip is byte-identical, so Refresh mints no new sequence and there
-// is nothing for anyone to wait on.
+// after the flip is byte-identical, so no route changes and there is nothing
+// for anyone to wait on.
 func TestRenderSameNodeRolloverChangesNothing(t *testing.T) {
 	prefix := network.GeneratePrefix()
 	nodeList := []*apigen.Node{testNode(1, "192.0.2.1", testWGKeyA)}
@@ -240,7 +240,7 @@ func assertRoutes(t *testing.T, stage string, got *oracleMap, want map[string]ui
 func virtualDeployment(id, nodeID, spaceID uint64) apigen.DeploymentRecord {
 	return apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{ID: id, Scheduling: apigen.DedicatedScheduling(true, nodeID), SpaceID: spaceID, Spec: apigen.DeploymentSpec{Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL}, Workload: containerWorkload()}},
-		Meta:       apigen.EntityMeta{Version: 1},
+		Metadata:   apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 1}},
 	}
 }
 
@@ -292,7 +292,7 @@ func TestRenderIngressPublishPerNode(t *testing.T) {
 		return &apigen.DeploymentRecord{Deployment: apigen.Deployment{ID: id, Scheduling: apigen.DedicatedScheduling(false, nodeID), SpaceID: 1, Name: "d", Spec: apigen.DeploymentSpec{Workload: containerWorkload(), Networking: apigen.NetworkingConfig{
 			Mode:    apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL,
 			Ingress: []apigen.Ingress{{Hostname: "app.example.test", Config: apigen.IngressConfig{Value: apigen.IngressConfigValueOneof{Https: &apigen.HttpsConfig{ContainerPort: 8080, PathPrefix: "/"}}}, Listen: listen}},
-		}}}, Meta: apigen.EntityMeta{Version: 1}}
+		}}}, Metadata: apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 1}}}
 	}
 	ipv6 := apigen.IngressListen{Addresses: []apigen.IpPrefix{apigen.PrefixOf(netip.MustParsePrefix("::/0"))}}
 	inputs := renderInputs{nodes: nodeList, deployments: []*apigen.DeploymentRecord{virtual(10, 1, ipv6), virtual(11, 2)}}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/jptrs93/goutil/erru"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -14,7 +15,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func testNode(store *state.Service, identifier string) *Node {
+func testNode(store *state.Engine, identifier string) *Node {
 	return EnsurePrimaryNode(store, identifier, identifier, testUnderlay, "")
 }
 
@@ -50,13 +51,14 @@ func TestEnsurePrimaryNodeUsesCertificateIdentifier(t *testing.T) {
 		{"coflip-prod", []apigen.NodeRole{NodeRoleSecondary}},
 		{"primary", []apigen.NodeRole{NodeRolePrimary}},
 	} {
-		if err := store.Commit(context.Background(), nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-			row, err := q.NewNode(context.Background(), u.Seq, 0, apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
+		if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
+			row, err := q.NewNode(context.Background(), apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
 				Operator: apigen.NodeOperator{Name: seed.name, Roles: seed.roles}, Reported: apigen.NodeReported{Identifier: seed.name, UnderlayAddress: apigen.AddrOf(testUnderlay)}})
 			if err != nil {
 				return err
 			}
-			return q.Apply(context.Background(), u, pq.NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, &row.Event))
+			b.Apply(context.Background(), pq.NodeMutation(pq.Create, &row.Event.Value))
+			return nil
 		}); err != nil {
 			t.Fatalf("seed node %s: %v", seed.name, err)
 		}
@@ -82,7 +84,7 @@ func TestAcceptEnrollmentRequestCreatesNode(t *testing.T) {
 		t.Fatalf("requested node listed as member: %+v", members)
 	}
 
-	status, err := AcceptEnrollmentRequest(store, req.ID, "secondary-1", req.RequestingMachineID, expectedVersion)
+	status, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), req.ID, "secondary-1", req.RequestingMachineID, expectedVersion)
 	if err != nil {
 		t.Fatalf("AcceptEnrollmentRequest: %v", err)
 	}
@@ -125,24 +127,24 @@ func TestSetNodeWGPublicKeyIsDiffGatedAndVersioned(t *testing.T) {
 	const keyA = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
 	const keyB = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
 
-	before := globalSeq(t, store)
+	before := lastBlock(t, store)
 	updated := ReportNode(store, node.Identifier, apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: node.Reported().UnderlayAddress, WgPublicKey: keyA, HostAddresses: node.HostAddresses})
 	if updated.WGPublicKey != keyA {
 		t.Fatalf("node wg key = %q, want %q", updated.WGPublicKey, keyA)
 	}
-	afterSet := globalSeq(t, store)
+	afterSet := lastBlock(t, store)
 	if afterSet != before+1 {
-		t.Fatalf("seq after set = %d, want %d", afterSet, before+1)
+		t.Fatalf("last block after set = %d, want %d", afterSet, before+1)
 	}
 
 	ReportNode(store, node.Identifier, apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: node.Reported().UnderlayAddress, WgPublicKey: keyA, HostAddresses: node.HostAddresses})
-	if seq := globalSeq(t, store); seq != afterSet {
-		t.Fatalf("unchanged key advanced seq to %d", seq)
+	if last := lastBlock(t, store); last != afterSet {
+		t.Fatalf("unchanged key advanced the last block to %d", last)
 	}
 
 	ReportNode(store, node.Identifier, apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: node.Reported().UnderlayAddress, WgPublicKey: keyB, HostAddresses: node.HostAddresses})
-	if seq := globalSeq(t, store); seq != afterSet+1 {
-		t.Fatalf("seq after change = %d, want %d", seq, afterSet+1)
+	if last := lastBlock(t, store); last != afterSet+1 {
+		t.Fatalf("last block after change = %d, want %d", last, afterSet+1)
 	}
 
 }
@@ -158,7 +160,7 @@ func TestAcceptEnrollmentRequestRejectsReplacedSessionRevision(t *testing.T) {
 	if secondVersion <= firstVersion {
 		t.Fatalf("replacement revision %d did not advance past %d", secondVersion, firstVersion)
 	}
-	_, err := AcceptEnrollmentRequest(store, first.ID, "secondary-1", first.RequestingMachineID, firstVersion)
+	_, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), first.ID, "secondary-1", first.RequestingMachineID, firstVersion)
 	if !errors.Is(err, ErrEnrollmentRequestChanged) {
 		t.Fatalf("accept error = %v, want ErrEnrollmentRequestChanged", err)
 	}
@@ -173,7 +175,7 @@ func TestRenameNodePreservesIdentifier(t *testing.T) {
 	primaryNode := EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
 	statetest.MustCreateDeploymentForNode(store, apigen.Context{}, internaldeploy.SpaceID, internaldeploy.SelfName, primaryNode.ID, statetest.SpecWithVersion("v1"))
 
-	node, err := RenameNode(store, "primary-id", "control plane")
+	node, err := RenameNode(store, apigen.UserAuthor(1), "primary-id", "control plane")
 	if err != nil {
 		t.Fatalf("RenameNode: %v", err)
 	}
@@ -191,17 +193,17 @@ func TestSpaceCreateWritesNoNode(t *testing.T) {
 	defer s.Close()
 	EnsurePrimaryNode(s, "one", "one", testUnderlay, "")
 	EnsurePrimaryNode(s, "two", "two", testUnderlay, "")
-	before := globalSeq(t, s)
-	sub, unsub := s.SubscribeUpdates()
+	before := lastBlock(t, s)
+	sub, unsub := state.SubscribeBlocks(s)
 	defer unsub()
-	space, err := CreateSpace(s, "new", 0)
+	space, err := CreateSpace(s, "new", s.Self())
 	if err != nil {
 		t.Fatal(err)
 	}
-	update := <-sub
-	statetest.AssertUpdateMatchesRows(t, s, update)
-	spaces := mutationsOf(update, apigen.CoreEntityType_CORE_ENTITY_SPACE)
-	if update.Seq != before+1 || len(spaces) != 1 || spaces[0].EntityID() != space.ID || len(update.Mutations) != 1 {
-		t.Fatalf("space transaction: %+v", update)
+	block := <-sub
+	statetest.AssertBlockMatchesLog(t, s, block)
+	spaces := mutationsOf(block, apigen.CoreEntityType_CORE_ENTITY_SPACE)
+	if block.BlockSeq != before+1 || len(spaces) != 1 || spaces[0].EntityID() != space.ID || len(slices.Collect(block.Mutations())) != 1 {
+		t.Fatalf("space transaction: %+v", block)
 	}
 }

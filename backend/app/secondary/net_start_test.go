@@ -2,7 +2,6 @@ package secondary
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
-	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 )
 
@@ -65,12 +63,12 @@ func TestApplyNetReportsWhatItStoredAndWhatItApplied(t *testing.T) {
 	if !frame.netChanged {
 		t.Fatal("a snapshot did not report the network as changed")
 	}
-	status := applyNet(ctx, follower, frame.seq, holder, apply)
-	if status.PersistedSeq != 1 || status.AppliedSeq != 1 || status.ReconciliationError != "" {
+	status := applyNet(ctx, follower, frame.blockSeq, holder, apply)
+	if status.PersistedBlockSeq != 1 || status.AppliedBlockSeq != 1 || status.ReconciliationError != "" {
 		t.Fatalf("status of a network that was programmed = %+v", status)
 	}
 	first := holder.Get()
-	if first == nil || first.Seq != 1 || first.Prefix != prefix || first.Remote.Topology.LocalNodeID != int32(nodeID) {
+	if first == nil || first.BlockSeq != 1 || first.Prefix != prefix || first.Remote.Topology.LocalNodeID != int32(nodeID) {
 		t.Fatalf("the network held after the snapshot = %+v", first)
 	}
 	if len(applied) != 1 || !reflect.DeepEqual(applied[0], first.Remote) {
@@ -79,19 +77,19 @@ func TestApplyNetReportsWhatItStoredAndWhatItApplied(t *testing.T) {
 
 	f.self.WgListenPort = 51900
 	frame = followFixture(t, follower, f.update(f.setSelf()))
-	status = applyNet(ctx, follower, frame.seq, holder, func(network.Remote) error { return errors.New("the kernel refused") })
-	if status.PersistedSeq != 2 || status.AppliedSeq != 0 || status.ReconciliationError != "the kernel refused" {
+	status = applyNet(ctx, follower, frame.blockSeq, holder, func(network.Remote) error { return errors.New("the kernel refused") })
+	if status.PersistedBlockSeq != 2 || status.AppliedBlockSeq != 0 || status.ReconciliationError != "the kernel refused" {
 		t.Fatalf("status of a network the kernel refused = %+v", status)
 	}
 	second := holder.Get()
-	if second == nil || second.Seq != 2 || second.Remote.Topology.LocalWGPort != 51900 {
-		t.Fatalf("the network held after a failed programming = %+v, want the one read at seq 2", second)
+	if second == nil || second.BlockSeq != 2 || second.Remote.Topology.LocalWGPort != 51900 {
+		t.Fatalf("the network held after a failed programming = %+v, want the one read at block 2", second)
 	}
 
 	f.self.WgPublicKey = "not a key"
 	frame = followFixture(t, follower, f.update(f.setSelf()))
-	status = applyNet(ctx, follower, frame.seq, holder, apply)
-	if status.PersistedSeq != 3 || status.AppliedSeq != 0 || status.ReconciliationError == "" {
+	status = applyNet(ctx, follower, frame.blockSeq, holder, apply)
+	if status.PersistedBlockSeq != 3 || status.AppliedBlockSeq != 0 || status.ReconciliationError == "" {
 		t.Fatalf("status of a network that does not read = %+v", status)
 	}
 	if holder.Get() != second || len(applied) != 1 {
@@ -100,8 +98,8 @@ func TestApplyNetReportsWhatItStoredAndWhatItApplied(t *testing.T) {
 
 	f.self.WgPublicKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
 	frame = followFixture(t, follower, f.update(f.setSelf(), f.setPrefix(network.GeneratePrefix())))
-	status = applyNet(ctx, follower, frame.seq, holder, apply)
-	if status.PersistedSeq != 4 || status.AppliedSeq != 0 || status.ReconciliationError == "" {
+	status = applyNet(ctx, follower, frame.blockSeq, holder, apply)
+	if status.PersistedBlockSeq != 4 || status.AppliedBlockSeq != 0 || status.ReconciliationError == "" {
 		t.Fatalf("status of a network under another cluster prefix = %+v", status)
 	}
 	if holder.Get() != second || len(applied) != 1 {
@@ -109,11 +107,11 @@ func TestApplyNetReportsWhatItStoredAndWhatItApplied(t *testing.T) {
 	}
 
 	frame = followFixture(t, follower, f.update(f.setPrefix(prefix)))
-	status = applyNet(ctx, follower, frame.seq, holder, apply)
-	if status.PersistedSeq != 5 || status.AppliedSeq != 5 || status.ReconciliationError != "" {
+	status = applyNet(ctx, follower, frame.blockSeq, holder, apply)
+	if status.PersistedBlockSeq != 5 || status.AppliedBlockSeq != 5 || status.ReconciliationError != "" {
 		t.Fatalf("status of the network that follows = %+v", status)
 	}
-	if held := holder.Get(); held == nil || held.Seq != 5 || len(applied) != 2 {
+	if held := holder.Get(); held == nil || held.BlockSeq != 5 || len(applied) != 2 {
 		t.Fatalf("the network that follows: held=%+v programmed=%d", held, len(applied))
 	}
 }
@@ -154,7 +152,7 @@ func TestAFrameWhoseNetworkDoesNotReadIsStoredAndReported(t *testing.T) {
 		t.Fatalf("instances after a first snapshot whose network does not read = %v, want [70]", ids)
 	}
 	status := nextNetStatus(t, out)
-	if status.PersistedSeq != first.Seq || status.AppliedSeq != 0 || status.ReconciliationError == "" {
+	if status.PersistedBlockSeq != first.BlockSeq || status.AppliedBlockSeq != 0 || status.ReconciliationError == "" {
 		t.Fatalf("status of a first snapshot whose network does not read = %+v", status)
 	}
 	if netMaps.Get() != nil {
@@ -167,12 +165,12 @@ func TestAFrameWhoseNetworkDoesNotReadIsStoredAndReported(t *testing.T) {
 	f.self.WgPublicKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
 	good := f.update(f.setSelf())
 	dispatch(false, good)
-	if status := nextNetStatus(t, out); status.PersistedSeq != good.Seq {
-		t.Fatalf("status of the frame that repairs the network = %+v, want it stored at %d", status, good.Seq)
+	if status := nextNetStatus(t, out); status.PersistedBlockSeq != good.BlockSeq {
+		t.Fatalf("status of the frame that repairs the network = %+v, want it stored at %d", status, good.BlockSeq)
 	}
 	held := netMaps.Get()
-	if held == nil || held.Seq != good.Seq {
-		t.Fatalf("the network held after the repair = %+v, want the one read at seq %d", held, good.Seq)
+	if held == nil || held.BlockSeq != good.BlockSeq {
+		t.Fatalf("the network held after the repair = %+v, want the one read at block %d", held, good.BlockSeq)
 	}
 
 	f.self.WgListenPort = 0
@@ -183,7 +181,7 @@ func TestAFrameWhoseNetworkDoesNotReadIsStoredAndReported(t *testing.T) {
 		t.Fatalf("instances after an update whose network does not read = %v, want [70 71]", ids)
 	}
 	status = nextNetStatus(t, out)
-	if status.PersistedSeq != bad.Seq || status.AppliedSeq != 0 || status.ReconciliationError == "" {
+	if status.PersistedBlockSeq != bad.BlockSeq || status.AppliedBlockSeq != 0 || status.ReconciliationError == "" {
 		t.Fatalf("status of an update whose network does not read = %+v", status)
 	}
 	if netMaps.Get() != held {
@@ -230,7 +228,7 @@ func TestANodeStartsItsNetworkFromTheStoredTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want.Seq != 2 || len(want.Remote.Publish) != 1 {
+	if want.BlockSeq != 2 || len(want.Remote.Publish) != 1 {
 		t.Fatalf("the network the session holds = %+v", want)
 	}
 
@@ -243,42 +241,9 @@ func TestANodeStartsItsNetworkFromTheStoredTree(t *testing.T) {
 	}
 }
 
-func legacyNetMapBlob(nodeID uint64, prefix network.Prefix) []byte {
-	b := binary.AppendUvarint([]byte{0x08}, nodeID)
-	b = append(b, 0x12, 0x06)
-	b = append(b, prefix.Bytes()...)
-	return append(b, 0x28, 0x07)
-}
-
-func TestLegacyNetMapPrefix(t *testing.T) {
-	prefix := network.GeneratePrefix()
-	for _, nodeID := range []uint64{1, 300, 1 << 40} {
-		got, err := legacyNetMapPrefix(legacyNetMapBlob(nodeID, prefix))
-		if err != nil || got != prefix {
-			t.Fatalf("node %d: prefix %v err=%v, want %v", nodeID, got, err, prefix)
-		}
-	}
-	if got, err := legacyNetMapPrefix(append([]byte{0x12, 0x06}, prefix.Bytes()...)); err != nil || got != prefix {
-		t.Fatalf("a blob with no node id: prefix %v err=%v", got, err)
-	}
-	for name, blob := range map[string][]byte{
-		"empty":                {},
-		"node id alone":        {0x08, 0x02},
-		"node id cut short":    {0x08, 0x80},
-		"prefix cut short":     {0x08, 0x02, 0x12, 0x06, 0xfd, 0x00},
-		"prefix of four bytes": {0x08, 0x02, 0x12, 0x04, 0xfd, 0x00, 0x00, 0x01, 0x1a, 0x00},
-		"another first field":  {0x1a, 0x00, 0x12, 0x06, 0xfd, 0, 0, 0, 0, 1},
-	} {
-		if got, err := legacyNetMapPrefix(blob); err == nil {
-			t.Fatalf("%s: read prefix %v", name, got)
-		}
-	}
-}
-
 func TestStoredClusterPrefix(t *testing.T) {
 	const nodeID uint64 = 4
 	prefix := network.GeneratePrefix()
-	legacy := network.GeneratePrefix()
 
 	t.Run("nothing stored", func(t *testing.T) {
 		store := state.Open(filepath.Join(t.TempDir(), "secondary.db"))
@@ -288,34 +253,14 @@ func TestStoredClusterPrefix(t *testing.T) {
 		}
 	})
 
-	t.Run("the map of an earlier release", func(t *testing.T) {
-		store := state.Open(filepath.Join(t.TempDir(), "secondary.db"))
-		defer store.Close()
-		store.MustSetLocalKV(storage.LocalKVLegacyClusterNetMap, legacyNetMapBlob(nodeID, legacy))
-		got, err := storedClusterPrefix(store, nodeID)
-		if err != nil || got != legacy {
-			t.Fatalf("prefix %v err=%v, want the one of the cached map %v", got, err, legacy)
-		}
-		if _, ok := store.FetchLocalKV(storage.LocalKVLegacyClusterNetMap); !ok {
-			t.Fatal("the cached map was deleted before a tree is stored")
-		}
-	})
-
 	t.Run("a stored tree", func(t *testing.T) {
 		store := state.Open(filepath.Join(t.TempDir(), "secondary.db"))
 		defer store.Close()
-		store.MustSetLocalKV(storage.LocalKVLegacyClusterNetMap, legacyNetMapBlob(nodeID, legacy))
 		f := newTreeFixture(t, nodeID, prefix)
 		applyProjection(store, followFixture(t, projection.NewFollower(nodeID), f.snapshot()), nil)
 		got, err := storedClusterPrefix(store, nodeID)
 		if err != nil || got != prefix {
 			t.Fatalf("prefix %v err=%v, want the one of the stored tree %v", got, err, prefix)
-		}
-		if _, ok := store.FetchLocalKV(storage.LocalKVLegacyClusterNetMap); ok {
-			t.Fatal("the cached map of an earlier release is kept beside a stored tree")
-		}
-		if got, err := storedClusterPrefix(store, nodeID); err != nil || got != prefix {
-			t.Fatalf("a second read: prefix %v err=%v", got, err)
 		}
 	})
 }

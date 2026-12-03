@@ -1,7 +1,10 @@
 import {encodeDeploymentSpec} from "../capi/model.js";
+import {deploymentRecordOf} from "../state/tree.js";
 
-// Readers over a DeploymentRecord {deployment, meta}: the shape the state
-// stream, the get, history, and recently-deleted responses all hand out.
+// Readers over a DeploymentRecord {deployment, meta}: one version of a
+// deployment as the pages read it. The state tree builds one from each
+// version leaf, and historyRecords and deletedRecord build them from the
+// history and recently-deleted answers.
 
 export function deploymentOf(record) {
     return record?.deployment || null;
@@ -15,8 +18,8 @@ export function deploymentId(record) {
     return Number(record?.deployment?.id || 0);
 }
 
-export function deploymentSeq(record) {
-    return Number(record?.meta?.updatedSeq || 0);
+export function deploymentBlockSeq(record) {
+    return Number(record?.meta?.blockSeq || 0);
 }
 
 export function deploymentDeleted(record) {
@@ -114,3 +117,22 @@ export function describeDeploymentChange(record, prevRecord) {
     }
     return parts.length > 0 ? parts.join(', ') : 'config update';
 }
+
+// A history answer with each version as a DeploymentRecord. The version that
+// deletes a deployment reads as the document of the version before it.
+export function historyRecords(history) {
+    const entries = history?.entries || [];
+    const documents = entries.map(e => e?.value?.version).filter(v => v?.deployment)
+        .map(v => [Number(v.metadata?.authorship?.version || 0), v.deployment]).sort((a, b) => b[0] - a[0]);
+    const before = version => documents.find(([v]) => v < version)?.[1];
+    return {...history, entries: entries.map((entry) => {
+        const version = entry?.value?.version;
+        if (!version) return entry;
+        return {value: {deployment: deploymentRecordOf(version, before(Number(version.metadata?.authorship?.version || 0)))}};
+    })};
+}
+
+// A deleted deployment of the recently deleted list as a DeploymentRecord:
+// the version that deleted it, read as its last document. The state tree
+// holds a deleted deployment the same way.
+export const deletedRecord = (item) => deploymentRecordOf({metadata: item?.deleted}, item?.last?.deployment);

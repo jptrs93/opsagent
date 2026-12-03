@@ -187,12 +187,12 @@ export function deploymentEditorWidget(opts) {
                 if (!written(result, DEPLOYMENT)?.id) throw new Error('Create response did not include a deployment ID');
             } else {
                 if (payload) {
-                    if (result) payload.expectedSeq = Number(result.seq || 0);
+                    if (result) payload.expectedBlockSeq = Number(result.blockSeq || 0);
                     result = await actions.updateDeployment(payload);
                 }
                 const runningPayload = deploymentUpdate.toRunningPayload(payload);
                 if (runningPayload) {
-                    if (result) runningPayload.expectedSeq = Number(result.seq || 0);
+                    if (result) runningPayload.expectedBlockSeq = Number(result.blockSeq || 0);
                     result = await actions.updateDeployment(runningPayload);
                 }
             }

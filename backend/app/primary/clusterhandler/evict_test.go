@@ -14,13 +14,13 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
-func acceptTestSecondary(t *testing.T, store *state.Service, identifier string) *nodes.Node {
+func acceptTestSecondary(t *testing.T, store *state.Engine, identifier string) *nodes.Node {
 	t.Helper()
-	req, version, err := nodes.UpsertEnrollmentRequest(store, "127.0.0.1", "v0.0.1", apigen.NodeReported{Identifier: identifier, UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("10.0.0.2")), WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="})
+	req, expected, err := nodes.UpsertEnrollmentRequest(store, "127.0.0.1", "v0.0.1", apigen.NodeReported{Identifier: identifier, UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("10.0.0.2")), WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := nodes.AcceptEnrollmentRequest(store, req.ID, identifier, req.RequestingMachineID, version); err != nil {
+	if _, err := nodes.AcceptEnrollmentRequest(store, store.Self(), req.ID, identifier, req.RequestingMachineID, expected); err != nil {
 		t.Fatal(err)
 	}
 	for _, member := range nodes.ListNodes(store.Queries()) {
@@ -52,7 +52,7 @@ func TestEvictedNodeIsForbiddenAndItsSessionEnds(t *testing.T) {
 	handler.registerSession(node.ID, node.Identifier, sess)
 	time.Sleep(50 * time.Millisecond)
 
-	if _, err := nodes.EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Seq, true); err != nil {
+	if _, err := nodes.EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Meta.BlockSeq(), true); err != nil {
 		t.Fatalf("EvictNode: %v", err)
 	}
 	select {

@@ -14,11 +14,11 @@ export const formatDeploymentLabel = (deploymentRow) => {
 };
 
 // restartDeploymentPayload is the DeploymentUpdateRequest for a restart at
-// the seq the caller last saw.
+// the block the caller last saw.
 export function restartDeploymentPayload(deploymentRow) {
     return {
         deploymentId: deploymentRow.id,
-        expectedSeq: Number(deploymentRow.seq || 0),
+        expectedBlockSeq: Number(deploymentRow.blockSeq || 0),
         update: {restart: {}},
     };
 }

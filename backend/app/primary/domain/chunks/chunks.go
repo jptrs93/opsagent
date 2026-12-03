@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
@@ -45,7 +44,7 @@ type secretStore interface {
 }
 
 type Service struct {
-	DB         *state.Service
+	DB         *state.Engine
 	Config     func() *apigen.ClusterSettings
 	Loader     systemconfig.Loader
 	Secrets    secretStore
@@ -127,13 +126,8 @@ func (s *Service) Sync(ctx context.Context, nodeID uint64, req *apigen.ClusterCh
 		return nil, err
 	}
 	resp := &apigen.ClusterChunksSyncResponse{}
-	err = s.DB.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err = state.Write(s.DB, apigen.NodeAuthor(nodeID), func(q *pq.Queries, b *state.Block) error {
 		*resp = apigen.ClusterChunksSyncResponse{}
-		meta := func(verb apigen.AuthzVerb) pq.EventMeta {
-			return pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: verb}
-		}
-		create, update := meta(apigen.AuthzVerb_AUTHZ_VERB_CREATE), meta(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)
-		update.EventTime = create.EventTime
 		var ms []pq.Mutation
 		for _, kind := range pq.ChunkKinds {
 			rows, covered := sets[kind]
@@ -157,19 +151,19 @@ func (s *Service) Sync(ctx context.Context, nodeID uint64, req *apigen.ClusterCh
 					if r.ID, err = q.NextEntityID(ctx, kind); err != nil {
 						return err
 					}
-					ms = append(ms, pq.ChunkMutation(create, r))
+					ms = append(ms, pq.ChunkMutation(pq.Create, r))
 					resp.Created++
 				case e.SameContent(&r):
 					held[e.ID] = true
 					if !e.Local {
 						back := *e
 						back.Local = true
-						ms = append(ms, pq.ChunkMutation(update, back))
+						ms = append(ms, pq.ChunkMutation(pq.Update, back))
 					}
 				case e.Archive == pq.ChunkArchiveNone:
 					held[e.ID] = true
 					r.ID = e.ID
-					ms = append(ms, pq.ChunkMutation(update, r))
+					ms = append(ms, pq.ChunkMutation(pq.Update, r))
 					resp.Created++
 				default:
 					resp.Conflicts++
@@ -181,15 +175,16 @@ func (s *Service) Sync(ctx context.Context, nodeID uint64, req *apigen.ClusterCh
 					continue
 				}
 				if e.Archive == pq.ChunkArchiveNone {
-					ms = append(ms, pq.DeleteMutation(update, kind, e.ID))
+					ms = append(ms, pq.DeleteMutation(kind, e.ID))
 				} else {
 					e.Local = false
-					ms = append(ms, pq.ChunkMutation(update, e))
+					ms = append(ms, pq.ChunkMutation(pq.Update, e))
 				}
 				resp.Released++
 			}
 		}
-		return q.Apply(ctx, u, ms...)
+		b.Apply(ctx, ms...)
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -303,9 +298,8 @@ func (s *Service) markArchived(ctx context.Context, rows []pq.ChunkRow) (int, er
 		return 0, nil
 	}
 	archived := 0
-	err := s.DB.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
+	err := state.Write(s.DB, s.DB.Self(), func(q *pq.Queries, b *state.Block) error {
 		archived = 0
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: time.Now().UnixMilli(), EventType: apigen.AuthzVerb_AUTHZ_VERB_UPDATE}
 		var ms []pq.Mutation
 		for i := range rows {
 			cur, err := q.GetChunk(ctx, rows[i].Kind, rows[i].ID)
@@ -323,9 +317,10 @@ func (s *Service) markArchived(ctx context.Context, rows []pq.ChunkRow) (int, er
 				continue
 			}
 			cur.Archive = pq.ChunkArchiveS3
-			ms = append(ms, pq.ChunkMutation(meta, *cur))
+			ms = append(ms, pq.ChunkMutation(pq.Update, *cur))
 		}
-		return q.Apply(ctx, u, ms...)
+		b.Apply(ctx, ms...)
+		return nil
 	})
 	return archived, err
 }

@@ -9,12 +9,12 @@ import (
 )
 
 type treeFixture struct {
-	t      *testing.T
-	nodeID uint64
-	tree   *projection.Tree
-	scope  []projection.Path
-	seq    int64
-	self   apigen.ProjectionPeer
+	t        *testing.T
+	nodeID   uint64
+	tree     *projection.Tree
+	scope    []projection.Path
+	blockSeq int64
+	self     apigen.ProjectionPeer
 }
 
 func newTreeFixture(t *testing.T, nodeID uint64, prefix network.Prefix) *treeFixture {
@@ -78,17 +78,17 @@ func (f *treeFixture) wire(frame *apigen.ProjectionFrame, err error) *apigen.Nod
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return &apigen.NodeProjection{Seq: frame.Seq, Tree: apigen.Some(*decoded)}
+	return &apigen.NodeProjection{BlockSeq: frame.BlockSeq, Tree: apigen.Some(*decoded)}
 }
 
 func (f *treeFixture) snapshot() *apigen.NodeProjection {
 	f.t.Helper()
-	f.seq++
-	return f.wire(projection.Snapshot(f.tree, f.scope, f.seq))
+	f.blockSeq++
+	return f.wire(projection.Snapshot(f.tree, f.scope, f.blockSeq))
 }
 
 func (f *treeFixture) update(changes ...projection.Change) *apigen.NodeProjection {
 	f.t.Helper()
-	f.seq++
-	return f.wire(projection.Update(f.tree, f.scope, f.seq, changes))
+	f.blockSeq++
+	return f.wire(projection.Update(f.tree, f.scope, f.blockSeq, changes))
 }

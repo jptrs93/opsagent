@@ -8,16 +8,39 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-message MasterPasswordRequest {
-  string password = 1;
+// A root request carries the root key. The primary opens no session for it:
+// the page holds the key while it is open and sends it with each request.
+
+// RootAdminListRequest lists the cluster admins, for the page of the root
+// key to choose one to recover.
+message RootAdminListRequest {
+  string root_key = 1 [(buf.validate.field).string.min_len = 1];
 }
 
-message MasterPasswordVerifyRequest {
-  string password = 1;
+message RootAdminList {
+  repeated RootAdmin items = 1;
 }
 
-message MasterPasswordSaveRequest {
-  string password = 1;
+message RootAdmin {
+  uint64 user_id = 1 [(cp.js_type) = "number"];
+  string name = 2;
+  UserStatus status = 3;
+}
+
+// RootAdminCreateRequest creates an active user with the cluster admin
+// grant. The response is a session of the new user.
+message RootAdminCreateRequest {
+  string root_key = 1 [(buf.validate.field).string.min_len = 1];
+  string name = 2 [(buf.validate.field).string.min_len = 1];
+  optional string password = 3 [(buf.validate.field).string.min_len = 1];
+}
+
+// RootAdminRecoverRequest replaces the credentials of a cluster admin and
+// leaves the user active. The response is a session of that user.
+message RootAdminRecoverRequest {
+  string root_key = 1 [(buf.validate.field).string.min_len = 1];
+  uint64 user_id = 2 [(cp.js_type) = "number"];
+  optional string password = 3 [(buf.validate.field).string.min_len = 1];
 }
 
 // PasswordLoginRequest signs in with the user's own password.
@@ -34,32 +57,43 @@ message AuthMethodsResponse {
   bool local_ca_available = 3;
 }
 
-// LinkRedeemRequest carries an enrolment or recovery link token exactly once.
-message LinkRedeemRequest {
+// LinkInfoRequest asks whether the token of an invite or of a recovery can
+// still be followed.
+message LinkInfoRequest {
   string token = 1 [(buf.validate.field).string.min_len = 1];
 }
 
-// LinkRedeemResponse is the FULL session the link opened, with what the
-// landing page still has to ask the user for.
-message LinkRedeemResponse {
-  LoginResponse session = 1 [(cp.go_value) = true];
-  bool name_set = 2;
-  bool password_set = 3;
+// LinkInfo is what the landing page shows before the user types anything.
+message LinkInfo {
+  optional string user_name = 1; // a recovery alone: the user it recovers
 }
 
-// OpenSessionRequest is a root session opening a FULL session for a user
-// without that user's credential.
-message OpenSessionRequest {
-  uint64 user_id = 1 [(cp.js_type) = "number"];
+// InviteAcceptRequest creates a user from an invite. The user is locked
+// until an admin approves it. The response is a session of the new user.
+message InviteAcceptRequest {
+  string token = 1 [(buf.validate.field).string.min_len = 1];
+  string name = 2 [(buf.validate.field).string.min_len = 1];
+  optional string password = 3 [(buf.validate.field).string.min_len = 1];
+}
+
+// RecoveryRedeemRequest sets the new credentials of the user a recovery
+// names, once. Every credential and session the user held is dropped, and
+// the user is locked until an admin approves it. The response is a session
+// of the user.
+message RecoveryRedeemRequest {
+  string token = 1 [(buf.validate.field).string.min_len = 1];
+  optional string password = 2 [(buf.validate.field).string.min_len = 1];
 }
 
 message LoginResponse {
   string token = 1;
-  uint64 user_id = 2 [(cp.js_type) = "number"]; // 0 for a ROOT session
+  uint64 user_id = 2 [(cp.js_type) = "number"];
   string name = 3;
   int64 expiry = 4 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
   string session_id = 5;
-  UserSessionKind kind = 6; // FULL for agent tokens too
+  UserStatus status = 7; // a locked user reaches its own account and nothing else
+  reserved 6;
+  reserved "kind";
 }
 
 // AccountView is the caller's own account, the only place credential
@@ -69,8 +103,13 @@ message AccountView {
   optional string name = 2;
   optional string email = 3;
   bool has_password = 4;
-  optional int64 activated_at = 5 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
   repeated AccountPasskey passkeys = 6;
+  UserStatus status = 7;
+  // The user is a cluster admin: it may invite, approve, reject and recover
+  // users.
+  bool cluster_admin = 8;
+  reserved 5;
+  reserved "activated_at";
 }
 
 message AccountPasskey {

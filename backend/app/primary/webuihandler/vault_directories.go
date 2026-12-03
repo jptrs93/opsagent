@@ -36,15 +36,6 @@ func mapVaultDirectoryErr(err error) error {
 	return err
 }
 
-func (h *Handler) PostV1VaultDirectoriesList(ctx apigen.Context) (*apigen.VaultDirectoryList, error) {
-	items := h.filterVaultDirectories(ctx, values.ListDirectories(h.Store.Queries()))
-	out := make([]apigen.VaultDirectory, 0, len(items))
-	for _, d := range items {
-		out = append(out, *d)
-	}
-	return &apigen.VaultDirectoryList{Items: out}, nil
-}
-
 func (h *Handler) PostV1VaultDirectoriesCreate(ctx apigen.Context, req *apigen.VaultDirectoryCreateRequest) (*apigen.VaultDirectory, error) {
 	name := strings.TrimSpace(req.Key)
 	if name == "" {
@@ -54,7 +45,7 @@ func (h *Handler) PostV1VaultDirectoriesCreate(ctx apigen.Context, req *apigen.V
 	if err := h.requireAnyAccess(ctx, vCreate, eValues, valueSpace(req.SpaceID), 0); err != nil {
 		return nil, err
 	}
-	row, err := values.CreateDirectory(h.Store, req.SpaceID, values.DirectoryID(req.ParentID), name, requestUserID(ctx))
+	row, err := values.CreateDirectory(h.Store, req.SpaceID, values.DirectoryID(req.ParentID), name, ctx.Author())
 	if err != nil {
 		return nil, mapVaultDirectoryErr(err)
 	}
@@ -89,7 +80,7 @@ func (h *Handler) PostV1VaultDirectoriesMove(ctx apigen.Context, req *apigen.Vau
 			return nil, mapVaultDirectoryErr(err)
 		}
 	}
-	row, err := values.MoveDirectory(h.Store, req.DirectoryID, values.DirectoryID(req.NewParentID), requestUserID(ctx))
+	row, err := values.MoveDirectory(h.Store, req.DirectoryID, values.DirectoryID(req.NewParentID), ctx.Author())
 	if err != nil {
 		return nil, mapVaultDirectoryErr(err)
 	}
@@ -113,7 +104,7 @@ func (h *Handler) PostV1VaultDirectoriesRename(ctx apigen.Context, req *apigen.V
 	} else if err := h.requireAnyEntityAccess(ctx, vUpdate, eValues, existing.SpaceID, 0, VaultDirectoryNotFoundErr); err != nil {
 		return nil, err
 	}
-	row, err := values.RenameDirectory(h.Store, req.DirectoryID, strings.TrimSpace(req.NewKey), requestUserID(ctx))
+	row, err := values.RenameDirectory(h.Store, req.DirectoryID, strings.TrimSpace(req.NewKey), ctx.Author())
 	if err != nil {
 		return nil, mapVaultDirectoryErr(err)
 	}
@@ -134,7 +125,7 @@ func (h *Handler) PostV1VaultDirectoriesDelete(ctx apigen.Context, req *apigen.V
 	} else if err := h.requireAnyEntityAccess(ctx, vDelete, eValues, existing.SpaceID, 0, VaultDirectoryNotFoundErr); err != nil {
 		return err
 	}
-	if err := values.DeleteDirectory(h.Store, req.DirectoryID, requestUserID(ctx)); err != nil {
+	if err := values.DeleteDirectory(h.Store, req.DirectoryID, ctx.Author()); err != nil {
 		return mapVaultDirectoryErr(err)
 	}
 

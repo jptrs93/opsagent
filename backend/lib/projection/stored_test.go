@@ -80,8 +80,8 @@ func keep(t testing.TB, follower *Follower, held *Received, frame *apigen.Projec
 	if err != nil {
 		t.Fatalf("%s: the stored tree does not read back: %v", stage, err)
 	}
-	if restored.Seq != held.Seq {
-		t.Fatalf("%s: the stored tree reads back at seq %d, the held tree is at %d", stage, restored.Seq, held.Seq)
+	if restored.BlockSeq != held.BlockSeq {
+		t.Fatalf("%s: the stored tree reads back at block %d, the held tree is at %d", stage, restored.BlockSeq, held.BlockSeq)
 	}
 	f.assertHeld(t, restored)
 }
@@ -104,7 +104,7 @@ func TestStoredTreeFollowsEveryFrame(t *testing.T) {
 		keep(t, follower, held, frame, model, f, "snapshot")
 		emptyBranches := 0
 		for step := 0; step < 400; step++ {
-			f.seq++
+			f.blockSeq++
 			for edits := 1 + rng.Intn(4); edits > 0; edits-- {
 				space := uint64(10 * (1 + rng.Intn(4)))
 				dep := space*10 + uint64(rng.Intn(3))

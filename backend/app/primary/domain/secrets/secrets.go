@@ -9,13 +9,14 @@
 //   - The SMK is never stored in the clear. It is stored wrapped, once per
 //     "keyslot", in the secret_keyslots event log: one MACHINE slot per node
 //     (the SMK sealed under a random key kept in {dataDir}/machine.key, 0600,
-//     for unattended boot) and the optional RECOVERY slot (the SMK sealed
-//     under an Argon2id-derived key from a break-glass recovery code).
+//     for unattended boot) and the RECOVERY slot (the SMK sealed under an
+//     Argon2id-derived key from the root key of the cluster, which the
+//     installer makes and prints).
 //
 // The machine key lives outside the database and outside backups, so a leaked
-// DB/backup is useless without either the on-box machine.key or the recovery
-// code. Recovery on a fresh machine: restore the DB backup, then Unlock with
-// the recovery code — this re-derives the SMK and writes a new machine.key.
+// DB/backup is useless without either the on-box machine.key or the root
+// key. Recovery on a fresh machine: restore the DB backup, then Unlock with
+// the root key — this re-derives the SMK and writes a new machine.key.
 //
 // OpenDeploy's own key material (cluster and workload CAs, the web UI CA and
 // bundle, the ACME account key) lives in the same event log as user secrets,
@@ -42,6 +43,7 @@ import (
 
 	"golang.org/x/crypto/argon2"
 
+	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
@@ -64,7 +66,7 @@ const (
 	saltLen              = 16
 	recoveryEntropyBytes = 32 // 256 bits -> 52 base32 chars
 
-	// Argon2id parameters for deriving a KEK from the recovery code. Tuned for
+	// Argon2id parameters for deriving a KEK from the root key. Tuned for
 	// an interactive break-glass operation, not a hot path.
 	argon2Time    = 3
 	argon2Memory  = 64 * 1024 // 64 MiB
@@ -72,12 +74,15 @@ const (
 )
 
 // ErrLocked is returned by write/read operations when the SMK is not loaded
-// (the store is locked and awaiting a recovery unlock).
+// (the store is locked and awaiting an unlock with the root key).
 var ErrLocked = errors.New("secrets store is locked")
 
-var ErrNoRecoveryCode = errors.New("no recovery code configured")
+// The root key of a cluster is the code of the recovery keyslot: it opens
+// the SMK when the machine key is lost, and a request that carries it
+// creates or recovers a cluster admin. It is generated and never chosen.
+var ErrNoRootKey = errors.New("no root key configured")
 
-var ErrInvalidRecoveryCode = errors.New("invalid recovery code")
+var ErrInvalidRootKey = errors.New("invalid root key")
 
 var ErrNotFound = errors.New("secret not found")
 
@@ -90,24 +95,13 @@ var ErrReservedName = errors.New("secret name is reserved for internal use")
 var ErrNotNodeDependent = errors.New("secret is not a dependent of the node's projection")
 
 // InternalPrefix is reserved in space 0 for the secrets the primary writes.
-// legacyInternalPrefix and legacyAcmeAccountKey named them before the rename
-// at Open and stay reserved, so that the rename never takes a secret an admin
-// wrote.
-const (
-	InternalPrefix       = "internal."
-	legacyInternalPrefix = "opendeploy."
-	legacyAcmeAccountKey = "acme_account_key"
-)
-
-// LegacyAcmeAccount is the ACME account key of a primary that obtained
-// certificates itself. It exists until those certificates are carried over.
-const LegacyAcmeAccount = InternalPrefix + legacyAcmeAccountKey
+const InternalPrefix = "internal."
 
 // IsInternal reports whether a secret is one of the primary's own: a secret
 // of space 0 whose name is under the reserved prefix. No user writes or
 // reveals one. Every other secret of space 0 is a cluster admin's.
 func IsInternal(spaceID uint64, name string) bool {
-	return spaceID == systemSpaceID && (strings.HasPrefix(name, InternalPrefix) || strings.HasPrefix(name, legacyInternalPrefix) || name == legacyAcmeAccountKey)
+	return spaceID == systemSpaceID && strings.HasPrefix(name, InternalPrefix)
 }
 
 // Keyslot is a wrapped copy of the SMK as persisted in secret_keyslots. ID is
@@ -133,7 +127,6 @@ type Record struct {
 	Ciphertext []byte
 	Nonce      []byte
 	CreatedAt  int64 // epoch ms
-	Author     int64
 }
 
 // Meta describes a secret version WITHOUT its value.
@@ -143,7 +136,6 @@ type Meta struct {
 	Version   uint32
 	SpaceID   uint64
 	CreatedAt time.Time
-	Author    int64
 }
 
 type SealedValue struct {
@@ -171,7 +163,7 @@ const (
 type Manager struct {
 	// ctx is the component root logging context, tagged at construction.
 	ctx        context.Context
-	store      *state.Service
+	store      *state.Engine
 	q          *pq.Queries
 	nodeID     uint64
 	machineKey machinekey.Provider
@@ -184,7 +176,7 @@ type Manager struct {
 
 // Initialize creates the secrets master key and local machine key for a new
 // primary. Open deliberately does not perform this state transition.
-func Initialize(dataDir string, store *state.Service) (*Manager, error) {
+func Initialize(dataDir string, store *state.Engine) (*Manager, error) {
 	m := newManager(dataDir, store)
 	if slots := listKeyslots(m.q); len(slots) != 0 {
 		return nil, fmt.Errorf("secrets store is already initialized")
@@ -193,17 +185,13 @@ func Initialize(dataDir string, store *state.Service) (*Manager, error) {
 		return nil, fmt.Errorf("initializing secrets store: %w", err)
 	}
 	slog.InfoContext(m.ctx, "secrets store initialized")
-	slog.WarnContext(m.ctx, "secrets recovery code not configured — generate one so secrets can be recovered if this machine is lost")
 	return m, nil
 }
 
 // Open loads an initialized secrets store. A missing/invalid machine.key leaves
-// the store locked so it can be recovered with a configured recovery code.
-func Open(dataDir string, store *state.Service) (*Manager, error) {
+// the store locked so it can be unlocked with the root key.
+func Open(dataDir string, store *state.Engine) (*Manager, error) {
 	m := newManager(dataDir, store)
-	if err := renameLegacyInternal(store); err != nil {
-		return nil, fmt.Errorf("renaming internal secrets: %w", err)
-	}
 	for _, r := range ListVersionRecords(m.q) {
 		m.cacheLocked(r)
 	}
@@ -213,22 +201,22 @@ func Open(dataDir string, store *state.Service) (*Manager, error) {
 		if len(slots) == 0 {
 			return nil, fmt.Errorf("secrets store is not initialized")
 		}
-		slog.WarnContext(m.ctx, "secrets store has no machine keyslot for this node; locked until recovery unlock")
+		slog.WarnContext(m.ctx, "secrets store has no machine keyslot for this node; locked until it is unlocked with the root key")
 		return m, nil
 	}
 
 	if err := m.unlockWithMachineKey(slots); err != nil {
-		slog.WarnContext(m.ctx, "secrets store locked: could not unlock with machine key; use the recovery code to unlock", "err", err)
+		slog.WarnContext(m.ctx, "secrets store locked: could not unlock with machine key; use the root key to unlock", "err", err)
 		return m, nil
 	}
 	slog.InfoContext(m.ctx, "secrets store unlocked")
 	if _, ok := findSlot(slots, slotRecovery, 0); !ok {
-		slog.WarnContext(m.ctx, "secrets recovery code not configured — generate one so secrets can be recovered if this machine is lost")
+		slog.WarnContext(m.ctx, "the cluster has no root key: make one under Settings, or with `opendeploy primary new-root-key` on this host while the primary is stopped")
 	}
 	return m, nil
 }
 
-func newManager(dataDir string, store *state.Service) *Manager {
+func newManager(dataDir string, store *state.Engine) *Manager {
 	nodeID, err := nodes.PrimaryNodeID(store.Queries())
 	if err != nil {
 		nodeID = 0
@@ -314,18 +302,6 @@ func (m *Manager) MetaByRef(ref apigen.ValueRef) (Meta, bool) {
 	return rec.meta(), true
 }
 
-// LatestMetaByName returns the newest version's metadata for the named secret
-// in the root of the default space.
-func (m *Manager) LatestMetaByName(name string) (Meta, bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	rec, ok := m.latestRecordByNameLocked(defaultUserSpaceID, name)
-	if !ok {
-		return Meta{}, false
-	}
-	return rec.meta(), true
-}
-
 func (m *Manager) latestRecordByNameLocked(spaceID uint64, name string) (Record, bool) {
 	var best Record
 	found := false
@@ -344,11 +320,11 @@ func (m *Manager) latestRecordByNameLocked(spaceID uint64, name string) (Record,
 // Create creates a new secret with its first version in directoryID (0 = the
 // space root) of spaceID (0 = the default space). value is encrypted under the
 // SMK before it touches disk. Returns the version's metadata (never its value).
-func (m *Manager) Create(name string, value []byte, author int64, spaceID, directoryID uint64) (Meta, error) {
+func (m *Manager) Create(name string, value []byte, author apigen.Author, spaceID, directoryID uint64) (Meta, error) {
 	return m.createLocked(name, value, author, spaceID, directoryID)
 }
 
-func (m *Manager) createLocked(name string, value []byte, author int64, spaceID, directoryID uint64) (Meta, error) {
+func (m *Manager) createLocked(name string, value []byte, author apigen.Author, spaceID, directoryID uint64) (Meta, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Meta{}, errors.New("secret name is required")
@@ -361,7 +337,7 @@ func (m *Manager) createLocked(name string, value []byte, author int64, spaceID,
 
 // CreateInSystemSpace creates a cluster admin's secret in the root of space
 // 0. A name under the reserved prefix is refused.
-func (m *Manager) CreateInSystemSpace(name string, value []byte, author int64) (Meta, error) {
+func (m *Manager) CreateInSystemSpace(name string, value []byte, author apigen.Author) (Meta, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Meta{}, errors.New("secret name is required")
@@ -372,7 +348,7 @@ func (m *Manager) CreateInSystemSpace(name string, value []byte, author int64) (
 	return m.createInSpace(name, value, author, systemSpaceID, 0)
 }
 
-func (m *Manager) createInSpace(name string, value []byte, author int64, spaceID, directoryID uint64) (Meta, error) {
+func (m *Manager) createInSpace(name string, value []byte, author apigen.Author, spaceID, directoryID uint64) (Meta, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.smk == nil {
@@ -390,7 +366,7 @@ func (m *Manager) createInSpace(name string, value []byte, author int64, spaceID
 // version if the name already exists there. Used by install/restore flows that
 // provision well-known secrets; interactive callers go through Create/Set with
 // explicit ids.
-func (m *Manager) SetByName(name string, value []byte, author int64) (Meta, error) {
+func (m *Manager) SetByName(name string, value []byte, author apigen.Author) (Meta, error) {
 	name = strings.TrimSpace(name)
 	if id, ok := IDByName(m.q, defaultUserSpaceID, name); ok {
 		return m.SetWithDeploymentUpdates(id, value, author, false, nil, nil)
@@ -400,7 +376,7 @@ func (m *Manager) SetByName(name string, value []byte, author int64) (Meta, erro
 
 // SetWithDeploymentUpdates appends an immutable secret version and optionally
 // rolls the caller-asserted deployment references to the new row atomically.
-func (m *Manager) SetWithDeploymentUpdates(secretID uint64, value []byte, author int64, updateDeployments bool, deployments []apigen.DeploymentExpectedSeq, onCommit func(Meta)) (Meta, error) {
+func (m *Manager) SetWithDeploymentUpdates(secretID uint64, value []byte, author apigen.Author, updateDeployments bool, deployments []apigen.DeploymentExpectedBlockSeq, onCommit func(Meta)) (Meta, error) {
 	if secretID == 0 {
 		return Meta{}, ErrNotFound
 	}
@@ -480,7 +456,7 @@ func (m *Manager) DeleteInternalWith(name string, w InternalWrite) error {
 
 // Rename renames the stable secret identity. The AAD binds the identity id,
 // not the name, so no re-encryption happens.
-func (m *Manager) Rename(secretID uint64, newName string) error {
+func (m *Manager) Rename(secretID uint64, newName string, author apigen.Author) error {
 	newName = strings.TrimSpace(newName)
 	if newName == "" {
 		return errors.New("secret name is required")
@@ -490,7 +466,7 @@ func (m *Manager) Rename(secretID uint64, newName string) error {
 	if m.smk == nil {
 		return ErrLocked
 	}
-	if err := renameSecret(m.store, secretID, newName, true); err != nil {
+	if err := renameSecret(m.store, author, secretID, newName); err != nil {
 		return err
 	}
 	for ref, rec := range m.cache {
@@ -529,6 +505,7 @@ func (m *Manager) Move(move values.ValueMove, directoryID uint64) (*values.MoveP
 			delete(m.cache, ref)
 		}
 	}
+	committed.CreatedAt = plan.Written.Acceptance.Time
 	m.cacheLocked(committed)
 	slog.InfoContext(m.ctx, fmt.Sprintf("moved secret %d to space %d as secret %d", move.SourceID, move.DestSpace, committed.SecretID))
 	return plan, nil
@@ -555,10 +532,10 @@ func (m *Manager) RevealInternal(name string) ([]byte, error) {
 
 // Delete removes a user secret with all its versions. Safe to call while
 // locked (no decryption needed).
-func (m *Manager) Delete(secretID uint64, inlockValidate func(*pq.Queries) error) error {
+func (m *Manager) Delete(secretID uint64, author apigen.Author, inlockValidate func(*pq.Queries) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := deleteSecret(m.store, secretID, inlockValidate); err != nil {
+	if err := deleteSecret(m.store, author, secretID, inlockValidate); err != nil {
 		return err
 	}
 	for ref, rec := range m.cache {
@@ -569,29 +546,43 @@ func (m *Manager) Delete(secretID uint64, inlockValidate func(*pq.Queries) error
 	return nil
 }
 
-// Forget drops a secret that a commit outside the manager deleted.
-func (m *Manager) Forget(secretID uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for ref, rec := range m.cache {
-		if rec.SecretID == secretID {
-			delete(m.cache, ref)
-		}
-	}
-}
-
-func (m *Manager) Status() (unlocked, recoveryConfigured bool) {
+func (m *Manager) Status() (unlocked, rootKeyConfigured bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	unlocked = m.smk != nil
-	_, recoveryConfigured = findSlot(listKeyslots(m.q), slotRecovery, 0)
+	_, rootKeyConfigured = findSlot(listKeyslots(m.q), slotRecovery, 0)
 	return
 }
 
-// GenerateRecoveryCode creates (or rotates) the recovery keyslot and returns
-// the new break-glass code. The code is returned exactly once and is never
-// stored — only its Argon2id-wrapped SMK is persisted.
-func (m *Manager) GenerateRecoveryCode(author int64) (string, error) {
+// RootKeyRotationDue reports whether the root key is one no user made: the
+// one the installer printed, or the one a command on the host printed.
+func (m *Manager) RootKeyRotationDue() bool {
+	slot, ok := findSlot(listKeyslots(m.q), slotRecovery, 0)
+	if !ok {
+		return false
+	}
+	md := erru.Must(m.q.MetadataOf(context.Background(), apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, slot.ID))
+	return md.Authorship.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_USER
+}
+
+// VerifyRootKey reports whether code is the root key: it is when it opens
+// the recovery keyslot.
+func (m *Manager) VerifyRootKey(code string) error {
+	rec, ok := findSlot(listKeyslots(m.q), slotRecovery, 0)
+	if !ok {
+		return ErrNoRootKey
+	}
+	kek := argon2.IDKey([]byte(normalizeCode(code)), rec.KDFSalt, argon2Time, argon2Memory, argon2Threads, keyLen)
+	if _, err := aeadOpen(kek, rec.WrappedSMK, rec.Nonce, slotAAD(slotRecovery)); err != nil {
+		return ErrInvalidRootKey
+	}
+	return nil
+}
+
+// RotateRootKey creates or replaces the recovery keyslot and returns the new
+// root key. The key is returned exactly once and is never stored: only the
+// SMK wrapped under its Argon2id key is persisted.
+func (m *Manager) RotateRootKey(author apigen.Author) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.smk == nil {
@@ -622,27 +613,27 @@ func (m *Manager) GenerateRecoveryCode(author int64) (string, error) {
 	return code, nil
 }
 
-// Unlock recovers a locked store using the recovery code, then re-establishes a
+// Unlock recovers a locked store using the root key, then re-establishes a
 // fresh local machine key (and machine keyslot) so subsequent boots are
 // unattended again.
-func (m *Manager) Unlock(code string, author int64) error {
+func (m *Manager) Unlock(code string, author apigen.Author) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, ok := findSlot(listKeyslots(m.q), slotRecovery, 0)
 	if !ok {
-		return ErrNoRecoveryCode
+		return ErrNoRootKey
 	}
 	kek := argon2.IDKey([]byte(normalizeCode(code)), rec.KDFSalt, argon2Time, argon2Memory, argon2Threads, keyLen)
 	smk, err := aeadOpen(kek, rec.WrappedSMK, rec.Nonce, slotAAD(slotRecovery))
 	if err != nil {
-		return ErrInvalidRecoveryCode
+		return ErrInvalidRootKey
 	}
 	if err := m.rewriteMachineSlot(smk, rec.SMKVersion, author); err != nil {
 		return err
 	}
 	m.smk = smk
 	m.version = rec.SMKVersion
-	slog.InfoContext(m.ctx, "secrets store unlocked via recovery code; machine key re-established")
+	slog.InfoContext(m.ctx, "secrets store unlocked with the root key; machine key re-established")
 	return nil
 }
 
@@ -651,7 +642,7 @@ func (m *Manager) initFirstRun() error {
 	if _, err := rand.Read(smk); err != nil {
 		return err
 	}
-	if err := m.rewriteMachineSlot(smk, 1, 0); err != nil {
+	if err := m.rewriteMachineSlot(smk, 1, m.store.Self()); err != nil {
 		return err
 	}
 	m.smk = smk
@@ -659,7 +650,7 @@ func (m *Manager) initFirstRun() error {
 	return nil
 }
 
-func (m *Manager) rewriteMachineSlot(smk []byte, version uint32, author int64) error {
+func (m *Manager) rewriteMachineSlot(smk []byte, version uint32, author apigen.Author) error {
 	machineKey, err := m.machineKey.Establish()
 	if err != nil {
 		return err
@@ -769,6 +760,5 @@ func (r Record) meta() Meta {
 		Version:   r.Version,
 		SpaceID:   r.SpaceID,
 		CreatedAt: time.UnixMilli(r.CreatedAt),
-		Author:    r.Author,
 	}
 }

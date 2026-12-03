@@ -8,85 +8,119 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-// CoreWriteUpdate is one commit: every row it wrote, as mutations over
-// entities, under one seq, one clock reading, and one actor.
-message CoreWriteUpdate {
-  int64 seq = 1 [(cp.js_type) = "number"];
-  int64 time = 2 [(cp.js_type) = "number"];   // epoch ms, equal to event_time on every row of the commit
-  int64 actor = 3 [(cp.js_type) = "number"];  // user id; 0 = system, negative = agent of user -actor
-  repeated CoreMutation mutations = 4;
+// AuthorKind is who can author a write. A node covers the primary. An invite
+// authors the create of the user that follows it, and a recovery the write
+// that sets the new credentials of its user.
+enum AuthorKind {
+  AUTHOR_KIND_UNSPECIFIED = 0;
+  AUTHOR_KIND_USER = 1;
+  AUTHOR_KIND_NODE = 2;
+  AUTHOR_KIND_ROOT_KEY = 3;
+  AUTHOR_KIND_USER_INVITE = 4;
+  AUTHOR_KIND_USER_RECOVERY = 5;
 }
 
-message CoreMutation {
+// EventSession names the session an event of a user was made in.
+message EventSession {
   oneof value {
     option (buf.validate.oneof).required = true;
-    CreateMutation create = 1;
-    UpdateMutation update = 2;
-    DeleteMutation delete = 3;
-    CloneMutation clone = 4;
+    uint64 user_session = 1 [(cp.js_type) = "number"];
+    uint64 agent_session = 2 [(cp.js_type) = "number"];
   }
 }
 
-message CreateMutation {
+// EventHeader is what one author states about the mutations it wrote to one
+// stream in one block. Its encoding is the bytes the hash of the event is
+// over.
+message EventHeader {
+  int64 time = 1 [(cp.js_type) = "number"]; // the leader's clock, epoch ms
+  AuthorKind author_kind = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  uint64 author = 3 [(cp.js_type) = "number"];
+  EventSession session = 4;
+  int64 author_time = 6 [(cp.js_type) = "number"]; // the author's clock at the write, epoch ms
+  reserved 5;
+}
+
+// WriteEvent is the mutations of one author to one stream. An operation that
+// writes both streams leaves an event in each.
+message WriteEvent {
+  EventHeader header = 1 [(cp.go_value) = true];
+  repeated Mutation mutations = 2;
+  reserved 3;
+}
+
+// StreamBlock is the events one block writes to one stream, in the order they
+// were written. It does not state its write_seq: the first event takes the
+// number after the head of the stream in the seal of the block before, and
+// each event takes the next.
+message StreamBlock {
+  repeated WriteEvent events = 1;
+}
+
+// StreamHead is where one stream is after a block: the number of its last
+// event and the hash of its log.
+message StreamHead {
+  uint64 write_seq = 1 [(cp.js_type) = "number"];
+  bytes hash = 2;
+  reserved 3;
+  reserved "state_root";
+}
+
+message BlockSeal {
+  StreamHead core = 1 [(cp.go_value) = true];
+  StreamHead reported = 2 [(cp.go_value) = true];
+  reserved 3, 4;
+  reserved "sessions", "signature";
+}
+
+// Block is what the primary writes at one cut: the events of each stream it
+// writes, and the head of every stream after it. A stream the block does not
+// write is absent and its head repeats the block before. Within a block the
+// streams have no order between them. The first block is 1.
+message Block {
+  int64 block_seq = 1 [(cp.js_type) = "number"];
+  uint64 epoch = 2 [(cp.js_type) = "number"]; // 1 until an elector names a leader
+  StreamBlock core = 3;
+  StreamBlock reported = 4;
+  BlockSeal seal = 6 [(cp.go_value) = true];
+  reserved 5;
+  reserved "sessions";
+}
+
+// Mutation is one write to one entity: a header that names the entity and
+// the change, and a body that holds the entity. The one union is in the
+// entity of the body.
+message Mutation {
+  MutationHeader header = 1 [(cp.go_value) = true];
+  MutationBody body = 2 [(cp.go_value) = true];
+  reserved 3, 4;
+  reserved "entity_meta", "signature";
+}
+
+enum MutationKind {
+  MUTATION_KIND_UNSPECIFIED = 0;
+  MUTATION_KIND_CREATE = 1;
+  MUTATION_KIND_UPDATE = 2;
+  MUTATION_KIND_DELETE = 3;
+  MUTATION_KIND_CLONE = 5; // a create that names the entity it is made from; the same write deletes that entity
+  reserved 4;
+}
+
+message MutationHeader {
   CoreEntityType entity_type = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
-  uint64 entity_id = 2 [(cp.js_type) = "number"];
-  CoreEntity entity = 3 [(cp.go_value) = true];
-  EntityMeta meta = 4;
+  MutationKind kind = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  uint64 entity_id = 3 [(cp.js_type) = "number"];
+  // The version the write makes: 1 in a create or a clone, and the one after
+  // the current version in an update or a delete. A write to the reported
+  // stream states none.
+  uint32 version = 4;
+  uint64 source_id = 5 [(cp.js_type) = "number"]; // a clone alone: the entity it is made from
 }
 
-message UpdateMutation {
-  CoreEntityType entity_type = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
-  uint64 entity_id = 2 [(cp.js_type) = "number"];
-  CoreEntity entity = 3 [(cp.go_value) = true];
-  EntityMeta meta = 4;
-}
-
-message DeleteMutation {
-  CoreEntityType entity_type = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
-  uint64 entity_id = 2 [(cp.js_type) = "number"];
-}
-
-// CloneMutation is a create that names the entity it is made from. A browser
-// never receives one: the server sends it a create without the source.
-message CloneMutation {
-  CoreEntityType entity_type = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
-  uint64 entity_id = 2 [(cp.js_type) = "number"];
-  CoreEntity entity = 3 [(cp.go_value) = true];
-  EntityMeta meta = 4;
-  uint64 source_id = 5 [(cp.js_type) = "number", (buf.validate.field).uint64.gte = 1]; // the entity it is made from; the same write deletes it
-}
-
-// EntityMeta is what the write log says about an entity besides its payload,
-// derived by the reducer and never stored in the entity: when it was first
-// written, the commit that last wrote it, whether it has since been deleted,
-// and the counters that number its versions.
-message EntityMeta {
-  int64 created_time = 1 [(cp.js_type) = "number"];   // epoch ms of the entity's first mutation
-  int64 updated_time = 2 [(cp.js_type) = "number"];   // epoch ms of the newest mutation
-  int64 updated_seq = 3 [(cp.js_type) = "number"];
-  int64 updated_actor = 4 [(cp.js_type) = "number"];  // user id; 0 = system, negative = agent of user -actor
-  uint32 version = 5;       // Deployment: bumps on every write
-  uint32 value_version = 7; // Secret, PlainValue, Asset: bumps when the value changes
-  bool deleted = 8;         // snapshot only: a retained version of a deleted deployment
-  reserved 6;
-  reserved "spec_version";
-}
-
-// MaterialisedEntity is one entry of a snapshot: an entity as the tables
-// hold it with its meta. A deployment or value appears once per retained
-// version, in version order.
-message MaterialisedEntity {
-  CoreEntityType entity_type = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
-  uint64 entity_id = 2 [(cp.js_type) = "number"];
-  CoreEntity entity = 3 [(cp.go_value) = true];
-  EntityMeta meta = 4 [(cp.go_value) = true];
-}
-
-// CoreSnapshot is the materialised state at seq: what a client starts from
-// before folding the commits after it.
-message CoreSnapshot {
-  int64 seq = 1 [(cp.js_type) = "number"];
-  repeated MaterialisedEntity entities = 2;
+message MutationBody {
+  CoreEntity payload = 1; // absent in a delete
+  reserved 2;
+  reserved "author_signature";
 }
 
 enum CoreEntityType { // numbers equal the CoreEntity field numbers
@@ -118,6 +152,8 @@ enum CoreEntityType { // numbers equal the CoreEntity field numbers
   CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK = 25; // never in the browser class
   CORE_ENTITY_NODE_METRICS_CHUNK = 26;       // never in the browser class
   CORE_ENTITY_ACME_ISSUANCE_ATTEMPT = 27;
+  CORE_ENTITY_USER_INVITE = 28;
+  CORE_ENTITY_USER_RECOVERY = 29;
 }
 
 message CoreEntity {
@@ -149,25 +185,28 @@ message CoreEntity {
     DeploymentMetricsChunk deployment_metrics_chunk = 25;
     NodeMetricsChunk node_metrics_chunk = 26;
     AcmeIssuanceAttempt acme_issuance_attempt = 27;
+    UserInvite user_invite = 28;
+    UserRecovery user_recovery = 29;
   }
 }
 
 // EventStreamRequest opens the stream. Every opening is a snapshot followed
-// by the live commits after it.
+// by a frame for each later block that changes something the viewer sees.
 message EventStreamRequest {}
 
-// EventStreamMsg is one frame of the event stream. A snapshot replaces the
-// client's tree with the materialised state at its seq; events carry commits
-// in seq order; synced marks the snapshot frame. The sidecars are
-// replace-style values that ride the same connection without a seq.
+// EventStreamMsg is one message of the event stream. A frame carries the
+// state trees: the first is a snapshot of the viewer's scope, and each later
+// one is the changes of a block within it. The sidecars are replace-style
+// values that ride the same connection without a block number. block_seq is
+// the block the viewer is now at.
 message EventStreamMsg {
-  repeated CoreWriteUpdate events = 1;
-  CoreSnapshot snapshot = 2;
-  bool synced = 3;
   bool heartbeat = 4;
   BackupStatus backup_status = 5;
   IngressDiagnosticList ingress_diagnostics = 6;
   SecretsStatusResponse secrets_status = 7;
-  int64 seq = 8 [(cp.js_type) = "number"];
+  int64 block_seq = 8 [(cp.js_type) = "number"];
   NodeAccessList node_access = 9;
+  StateFrame frame = 10;
+  reserved 1, 2, 3;
+  reserved "events", "snapshot", "synced", "seq";
 }

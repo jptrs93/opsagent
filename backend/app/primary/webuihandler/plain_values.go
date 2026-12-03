@@ -34,7 +34,7 @@ func mapPlainValueStoreErr(err error) error {
 	return err
 }
 
-func (h *Handler) PostV1PlainValuesCreate(ctx apigen.Context, req *apigen.PlainValueCreateRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1PlainValuesCreate(ctx apigen.Context, req *apigen.PlainValueCreateRequest) (*apigen.StateFrame, error) {
 	name := strings.TrimSpace(req.Key)
 	if name == "" {
 		return nil, PlainValueNameRequiredErr
@@ -42,15 +42,15 @@ func (h *Handler) PostV1PlainValuesCreate(ctx apigen.Context, req *apigen.PlainV
 	if err := h.requireAccess(ctx, vCreate, ePlainValue, valueSpace(req.SpaceID), 0); err != nil {
 		return nil, err
 	}
-	meta, err := values.CreatePlainValue(h.Store, name, req.SpaceID, values.DirectoryID(req.VaultDirectoryID), requestUserID(ctx), req.Value)
+	meta, err := values.CreatePlainValue(h.Store, name, req.SpaceID, values.DirectoryID(req.VaultDirectoryID), ctx.Author(), req.Value)
 	if err != nil {
 		return nil, mapPlainValueStoreErr(err)
 	}
 
-	return h.written(ctx, meta.Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, meta.PlainValueID), nil
 }
 
-func (h *Handler) PostV1PlainValuesSet(ctx apigen.Context, req *apigen.PlainValueSetRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1PlainValuesSet(ctx apigen.Context, req *apigen.PlainValueSetRequest) (*apigen.StateFrame, error) {
 	if req.PlainValueID == 0 {
 		return nil, PlainValueIDRequiredErr
 	}
@@ -66,7 +66,7 @@ func (h *Handler) PostV1PlainValuesSet(ctx apigen.Context, req *apigen.PlainValu
 	meta, _, err := values.AppendPlainValueVersion(h.Store,
 		req.PlainValueID,
 		req.Value,
-		requestUserID(ctx),
+		ctx.Author(),
 		req.UpdateReferencingDeployments,
 		expected,
 	)
@@ -77,10 +77,10 @@ func (h *Handler) PostV1PlainValuesSet(ctx apigen.Context, req *apigen.PlainValu
 		return nil, versionedValueSetError(err)
 	}
 
-	return h.written(ctx, meta.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, meta.PlainValueID), nil
 }
 
-func (h *Handler) PostV1PlainValuesRename(ctx apigen.Context, req *apigen.PlainValueRenameRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1PlainValuesRename(ctx apigen.Context, req *apigen.PlainValueRenameRequest) (*apigen.StateFrame, error) {
 	if req.PlainValueID == 0 {
 		return nil, PlainValueIDRequiredErr
 	}
@@ -92,18 +92,18 @@ func (h *Handler) PostV1PlainValuesRename(ctx apigen.Context, req *apigen.PlainV
 	} else if err := h.requireEntityAccess(ctx, vUpdate, ePlainValue, existing.SpaceID(), existing.PlainValueID, PlainValueNotFoundErr); err != nil {
 		return nil, err
 	}
-	meta, err := values.RenamePlainValue(h.Store, req.PlainValueID, strings.TrimSpace(req.NewKey))
+	meta, err := values.RenamePlainValue(h.Store, ctx.Author(), req.PlainValueID, strings.TrimSpace(req.NewKey))
 	if err != nil {
 		return nil, mapPlainValueStoreErr(err)
 	}
 
-	return h.written(ctx, meta.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, meta.PlainValueID), nil
 }
 
 // PostV1PlainValuesMove relocates a plain value within its space's folder
 // tree. When space_id names another space it moves the plain value there as a
 // clone under a new id, with every pin rewritten and the old one deleted.
-func (h *Handler) PostV1PlainValuesMove(ctx apigen.Context, req *apigen.PlainValueMoveRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1PlainValuesMove(ctx apigen.Context, req *apigen.PlainValueMoveRequest) (*apigen.StateFrame, error) {
 	if req.PlainValueID == 0 {
 		return nil, PlainValueIDRequiredErr
 	}
@@ -117,7 +117,7 @@ func (h *Handler) PostV1PlainValuesMove(ctx apigen.Context, req *apigen.PlainVal
 	if err := h.requireAccess(ctx, vUpdate, ePlainValue, s.spaceID, s.id); err != nil {
 		return nil, err
 	}
-	if err := values.MovePlainVaultDirectory(h.Store, req.PlainValueID, values.DirectoryID(req.VaultDirectoryID)); err != nil {
+	if err := values.MovePlainVaultDirectory(h.Store, ctx.Author(), req.PlainValueID, values.DirectoryID(req.VaultDirectoryID)); err != nil {
 		return nil, mapPlainValueStoreErr(err)
 	}
 	meta, ok := values.GetPlainValue(h.Store.Queries(), req.PlainValueID)
@@ -125,7 +125,7 @@ func (h *Handler) PostV1PlainValuesMove(ctx apigen.Context, req *apigen.PlainVal
 		return nil, PlainValueNotFoundErr
 	}
 
-	return h.written(ctx, meta.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, meta.PlainValueID), nil
 }
 
 func (h *Handler) PostV1PlainValuesDelete(ctx apigen.Context, req *apigen.PlainValueDeleteRequest) error {
@@ -152,7 +152,7 @@ func (h *Handler) PostV1PlainValuesDelete(ctx apigen.Context, req *apigen.PlainV
 		}
 		return nil
 	}
-	if _, err := values.DeletePlainValue(h.Store, req.PlainValueID, validate); err != nil {
+	if _, err := values.DeletePlainValue(h.Store, ctx.Author(), req.PlainValueID, validate); err != nil {
 		return mapPlainValueStoreErr(err)
 	}
 

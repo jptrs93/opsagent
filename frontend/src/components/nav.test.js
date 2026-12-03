@@ -17,6 +17,6 @@ test("groupOfPage and itemOfPage resolve the tree", () => {
     assert.equal(groupOfPage("status").key, "workloads");
     assert.equal(groupOfPage("settings").key, "cluster");
     assert.equal(groupOfPage("missing"), undefined);
-    assert.equal(itemOfPage("users").label, "Users & roles");
+    assert.equal(itemOfPage("users").label, "Users & access");
     assert.equal(itemOfPage("missing"), null);
 });

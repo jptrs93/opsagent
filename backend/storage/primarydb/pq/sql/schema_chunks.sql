@@ -13,10 +13,7 @@ CREATE TABLE IF NOT EXISTS log_chunks (
     is_local      INTEGER NOT NULL,
     archive       INTEGER NOT NULL,  -- 0 = none, 1 = s3
     archived_time INTEGER NOT NULL,  -- epoch ms of the write that first set archive; 0 = never
-    created_time  INTEGER NOT NULL,  -- epoch ms
-    seq           INTEGER NOT NULL,
-    event_time    INTEGER NOT NULL,  -- epoch ms
-    author        INTEGER NOT NULL
+    metadata      BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_log_chunks_identity ON log_chunks (node_id, deployment_id, day, file_seq);
@@ -39,10 +36,7 @@ CREATE TABLE IF NOT EXISTS deployment_metrics_chunks (
     is_local      INTEGER NOT NULL,
     archive       INTEGER NOT NULL,  -- 0 = none, 1 = s3
     archived_time INTEGER NOT NULL,  -- epoch ms of the write that first set archive; 0 = never
-    created_time  INTEGER NOT NULL,  -- epoch ms
-    seq           INTEGER NOT NULL,
-    event_time    INTEGER NOT NULL,  -- epoch ms
-    author        INTEGER NOT NULL
+    metadata      BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_deployment_metrics_chunks_identity ON deployment_metrics_chunks (node_id, deployment_id, day, file_seq);
@@ -64,10 +58,7 @@ CREATE TABLE IF NOT EXISTS node_metrics_chunks (
     is_local      INTEGER NOT NULL,
     archive       INTEGER NOT NULL,  -- 0 = none, 1 = s3
     archived_time INTEGER NOT NULL,  -- epoch ms of the write that first set archive; 0 = never
-    created_time  INTEGER NOT NULL,  -- epoch ms
-    seq           INTEGER NOT NULL,
-    event_time    INTEGER NOT NULL,  -- epoch ms
-    author        INTEGER NOT NULL
+    metadata      BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_node_metrics_chunks_identity ON node_metrics_chunks (node_id, day, file_seq);

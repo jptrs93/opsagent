@@ -3,12 +3,14 @@ import {test} from "node:test";
 import {
     containerWorkload,
     dedicatedScheduling,
+    deletedRecord,
     deploymentDeleted,
     deploymentId,
     deploymentRestartEvent,
-    deploymentSeq,
+    deploymentBlockSeq,
     deploymentSpecsEqual,
     describeDeploymentChange,
+    historyRecords,
     isSelfDeployment,
     placementNodeId,
     statusWithRunningVersion,
@@ -16,7 +18,7 @@ import {
 
 const record = ({generation = 1, spec, name = 'api', spaceId = 1, running = true, nodes = [2], deleted = false, version = 2} = {}) => ({
     deployment: {id: 7, name, spaceId, ...(spec ? {spec} : {}), scheduling: {running, restartGeneration: generation, placement: {value: {dedicatedNodes: {nodes}}}}},
-    meta: {version, updatedSeq: 40, deleted},
+    meta: {version, blockSeq: 40, deleted},
 });
 
 const literal = value => ({value: {literal: {value}}});
@@ -86,7 +88,7 @@ test("creates and deletes are not restarts", () => {
 test("record readers follow the DeploymentRecord shape", () => {
     const item = record();
     assert.equal(deploymentId(item), 7);
-    assert.equal(deploymentSeq(item), 40);
+    assert.equal(deploymentBlockSeq(item), 40);
     assert.equal(placementNodeId(item), 2);
     assert.equal(deploymentDeleted(item), false);
     assert.equal(deploymentDeleted(record({deleted: true})), true);
@@ -97,4 +99,40 @@ test("record readers follow the DeploymentRecord shape", () => {
     assert.equal(isSelfDeployment(record({spaceId: 1, name: 'opendeploy'})), false);
     assert.deepEqual(dedicatedScheduling(true, 4), {running: true, placement: {value: {dedicatedNodes: {nodes: [4]}}}});
     assert.deepEqual(dedicatedScheduling(false, 0), {running: false, placement: {value: {dedicatedNodes: {nodes: []}}}});
+});
+
+const wrapper = (version, blockSeq, deployment) => ({
+    metadata: {
+        acceptance: {blockSeq, writeSeq: 1, time: blockSeq * 1000},
+        authorship: {authorKind: 1, author: 3, version, time: blockSeq * 1000, session: {value: {userSession: 8}}},
+        createdTime: 1000,
+    },
+    ...(deployment ? {deployment} : {}),
+});
+
+test("a history answer reads as records, and the version that deletes as the document before it", () => {
+    const status = {instanceId: 4, updatedAt: new Date(5)};
+    const instances = [{id: 4}];
+    const history = historyRecords({instances, entries: [
+        {value: {version: wrapper(3, 30)}},
+        {value: {status}},
+        {value: {version: wrapper(2, 20, {id: 7, name: 'second'})}},
+        {value: {version: wrapper(1, 10, {id: 7, name: 'first'})}},
+    ]});
+    assert.equal(history.instances, instances);
+    assert.deepEqual(history.entries.map(e => e.value.deployment ? [e.value.deployment.meta.version, e.value.deployment.meta.deleted, e.value.deployment.deployment.name] : 'status'),
+        [[3, true, 'second'], 'status', [2, false, 'second'], [1, false, 'first']]);
+    assert.deepEqual(history.entries[0].value.deployment.meta, {createdTime: 1000, updatedTime: 30000, blockSeq: 30, author: {user: 3, agent: false}, version: 3, deleted: true});
+    assert.equal(history.entries[1].value.status, status);
+    assert.equal(describeDeploymentChange(history.entries[0].value.deployment, history.entries[2].value.deployment), 'deleted');
+    assert.deepEqual(historyRecords(undefined).entries, []);
+});
+
+test("a recently deleted deployment reads as the version that deleted it over its last document", () => {
+    const last = {id: 7, name: 'api'};
+    const got = deletedRecord({last: wrapper(4, 40, last), deleted: wrapper(5, 50).metadata});
+    assert.equal(got.deployment, last);
+    assert.deepEqual(got.meta, {createdTime: 1000, updatedTime: 50000, blockSeq: 50, author: {user: 3, agent: false}, version: 5, deleted: true});
+    assert.equal(deploymentDeleted(got), true);
+    assert.equal(deletedRecord({}).deployment, undefined);
 });

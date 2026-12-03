@@ -57,8 +57,8 @@ func TestSessionRejectsCrossMachineStatusWrite(t *testing.T) {
 	spec.Container().Source = apigen.ContainerSource{Value: apigen.ContainerSourceValueOneof{RemoteImage: &apigen.RemoteImage{Image: "docker.io/library/nginx"}}}
 	m1 := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "web", m1Node.ID, spec)
 	m2 := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "web", m2Node.ID, spec)
-	m1Inst := statetest.CreateInstance(store, m1.Deployment.ID, m1.Meta.Version, m1Node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	m2Inst := statetest.CreateInstance(store, m2.Deployment.ID, m2.Meta.Version, m2Node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	m1Inst := statetest.CreateInstance(store, m1.Deployment.ID, m1.Version(), m1Node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	m2Inst := statetest.CreateInstance(store, m2.Deployment.ID, m2.Version(), m2Node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
 	sess := newSession(context.Background(), func() {}, m1Node.ID, "m1", instancePredicateForNode(m1Node.ID), store, &sessionNetMapProvider{})
 	crossMachine := &apigen.InstanceStatus{
@@ -178,7 +178,7 @@ func TestSessionRejectsClusterProtocolMismatch(t *testing.T) {
 	}
 }
 
-func nodeAddresses(t *testing.T, store *state.Service, nodeID uint64) []string {
+func nodeAddresses(t *testing.T, store *state.Engine, nodeID uint64) []string {
 	t.Helper()
 	for _, node := range nodes.ListNodes(store.Queries()) {
 		if node.ID == nodeID {

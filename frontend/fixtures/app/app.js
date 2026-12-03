@@ -4,11 +4,11 @@ import {capi} from "/src/capi/index.js";
 import "/src/state/deployments.js";
 import {loginS} from "/src/state/login.js";
 import {currentPath} from "/src/lib/router.js";
-import {isRootSession} from "/src/lib/userSessions.js";
 import {dashboard} from "/src/pages/dashboard.js";
 import {loginPage} from "/src/pages/login.js";
-import {enrolPage} from "/src/pages/enrol.js";
-import {enrolLandingPage} from "/src/pages/enrolLanding.js";
+import {rootKeyPage} from "/src/pages/rootKey.js";
+import {linkLandingPage} from "/src/pages/linkLanding.js";
+import {lockedPage} from "/src/pages/locked.js";
 import {CURRENT_SESSION_ID, SIGNED_IN_USER} from "./data.js";
 import {installServer} from "./server.js";
 
@@ -39,14 +39,19 @@ van.derive(() => {
 });
 
 const signIn = () => {
-    loginS.val = {token: "fixture-0-1", userId: SIGNED_IN_USER, name: "joss", expiry: new Date(Date.now() + 6 * 864e5), kind: 0, sessionId: CURRENT_SESSION_ID};
+    loginS.val = {token: "fixture-0-1", userId: SIGNED_IN_USER, name: "joss", expiry: new Date(Date.now() + 6 * 864e5), status: 1, sessionId: CURRENT_SESSION_ID};
 };
 
 const views = {
-    app: () => { signIn(); return () => loginS.val && !isRootSession(loginS.val) ? dashboard() : loginPage(); },
-    login: () => () => loginS.val && !isRootSession(loginS.val) ? dashboard() : loginPage(),
-    enrol: () => enrolPage(),
-    landing: () => enrolLandingPage("l_fixture0e1f04b7d2a9c3"),
+    app: () => { signIn(); return () => loginS.val ? dashboard() : loginPage(); },
+    login: () => () => loginS.val ? dashboard() : loginPage(),
+    rootKey: () => rootKeyPage(),
+    invite: () => linkLandingPage("invite", "i_1.fixture0e1f04b7d2a9c3"),
+    recover: () => linkLandingPage("recovery", "r_1.fixture0e1f04b7d2a9c3"),
+    locked: () => {
+        loginS.val = {token: "fixture-0-7", userId: 7, name: "nina", expiry: new Date(Date.now() + 6 * 864e5), status: 2, sessionId: "us_locked_fixture"};
+        return lockedPage();
+    },
 };
 
 const chrome = () => {

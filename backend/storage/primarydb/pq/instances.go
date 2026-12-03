@@ -5,19 +5,18 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-const instanceColumns = `e.id, e.deployment_id, e.deployment_version, e.node_id, e.instance_ordinal, e.state, e.created_time, e.seq, e.event_time, e.author`
+const instanceColumns = `e.id, e.deployment_id, e.deployment_version, e.node_id, e.instance_ordinal, e.state, e.metadata`
 
 const latestInstanceStatusJoin = ` LEFT JOIN scheduled_instance_status s ON s.scheduled_instance_id = e.id`
 
 func scanInstanceEventInto(event *InstanceEvent, extra []any, row scanner) error {
 	var state int64
 	dest := []any{&event.InstanceID, &event.Value.Deployment.DeploymentID, &event.Value.Deployment.Version,
-		&event.Value.NodeID, &event.Value.InstanceOrdinal, &state, &event.CreatedTime, &event.Seq, &event.EventTime, &event.Author}
+		&event.Value.NodeID, &event.Value.InstanceOrdinal, &state, metadataInto(&event.Meta)}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return err
 	}
@@ -102,11 +101,11 @@ const pinnedDeploymentVersionJoin = ` JOIN deployment_versions v ON v.deployment
 func scanInstanceState(row scanner) (*apigen.InstanceState, error) {
 	var event InstanceEvent
 	var status instanceStatusRow
-	var version deploymentVersionRow
+	var version deploymentVersionScan
 	if err := scanInstanceEventInto(&event, append(status.fields(), version.fields()...), row); err != nil {
 		return nil, err
 	}
-	cfg, err := version.toRecord()
+	cfg, err := version.record()
 	if err != nil {
 		return nil, err
 	}
@@ -146,18 +145,17 @@ func (q *Queries) GetInstanceState(ctx context.Context, id uint64) (*apigen.Inst
 	return &states[0], nil
 }
 
-// PrunedInstanceState is the state of an instance that the commit
-// u finalized and retention pruned in the same commit, so its rows are gone
-// by the time subscribers read it: the instance comes from u's own payload,
-// the pinned version from the tables while another instance still pins it
-// and from the write log otherwise, and the status from u or the log. It
-// returns nil when u carries no instance payload for id, which is a late
+// PrunedInstanceState is the state of an instance that block b finalized
+// and retention pruned in the same block, so its rows are gone by the time
+// subscribers read it: the instance comes from the block's own payload, the
+// pinned version from the tables while another instance still pins it and
+// from the write log otherwise, and the status from the block or the log. It
+// returns nil when b carries no instance payload for id, which is a late
 // status report for an instance pruned earlier.
-func (q *Queries) PrunedInstanceState(ctx context.Context, u *apigen.CoreWriteUpdate, id uint64) (*apigen.InstanceState, error) {
+func (q *Queries) PrunedInstanceState(ctx context.Context, b *apigen.Block, id uint64) (*apigen.InstanceState, error) {
 	var inst *apigen.Instance
 	var status *apigen.InstanceStatus
-	for i := range u.Mutations {
-		m := &u.Mutations[i]
+	for m := range b.Mutations() {
 		if m.EntityID() != id || m.Entity() == nil {
 			continue
 		}
@@ -198,8 +196,8 @@ func (q *Queries) PrunedInstanceState(ctx context.Context, u *apigen.CoreWriteUp
 
 func (q *Queries) GetLoggedInstance(ctx context.Context, id uint64) (*apigen.Instance, error) {
 	var payload []byte
-	if err := q.db.QueryRowContext(ctx, `SELECT payload FROM write_event_mutations WHERE entity_type = ? AND entity_id = ? AND op != ? ORDER BY seq DESC, idx DESC LIMIT 1`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE), id, int64(apigen.AuthzVerb_AUTHZ_VERB_DELETE)).Scan(&payload); err != nil {
+	if err := q.db.QueryRowContext(ctx, `SELECT payload FROM core_write_event_mutations WHERE entity_type = ? AND entity_id = ? AND kind != ? ORDER BY write_seq DESC, idx DESC LIMIT 1`,
+		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE), id, int64(Delete)).Scan(&payload); err != nil {
 		return nil, err
 	}
 	entity, err := apigen.DecodeCoreEntity(payload)
@@ -212,8 +210,8 @@ func (q *Queries) GetLoggedInstance(ctx context.Context, id uint64) (*apigen.Ins
 }
 
 func (q *Queries) ListLoggedInstancesForDeployment(ctx context.Context, deploymentID uint64) ([]apigen.Instance, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT entity_id, payload FROM write_event_mutations WHERE entity_type = ? AND op = ? ORDER BY entity_id`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE), int64(apigen.AuthzVerb_AUTHZ_VERB_CREATE))
+	rows, err := q.db.QueryContext(ctx, `SELECT entity_id, payload FROM core_write_event_mutations WHERE entity_type = ? AND kind = ? ORDER BY entity_id`,
+		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE), int64(Create))
 	if err != nil {
 		return nil, err
 	}
@@ -253,44 +251,21 @@ func (q *Queries) ListLiveInstanceStates(ctx context.Context) ([]apigen.Instance
 	return q.queryInstanceStates(ctx, `WHERE e.state != ?`, int64(apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED))
 }
 
-// NewInstanceEvent is the create of an instance whose id the caller
-// allocated; its created time is the commit's. Nothing is written.
-func NewInstanceEvent(seq int64, inst *apigen.Instance, state apigen.InstanceTarget, at time.Time) *InstanceEvent {
-	eventTime := at.UnixMilli()
-	value := *inst
-	value.State = state
-	return &InstanceEvent{InstanceID: inst.ID, Seq: seq, CreatedTime: eventTime, EventTime: eventTime, Value: value}
-}
-
-// InstanceTransition is the instance after a state change, under
-// the commit's seq and time. Nothing is written.
-func InstanceTransition(seq int64, current *InstanceEvent, state apigen.InstanceTarget, at time.Time) *InstanceEvent {
-	next := *current
-	next.Seq, next.EventTime, next.Author = seq, at.UnixMilli(), 0
-	next.Value.State = state
-	return &next
-}
-
-func (q *Queries) reduceInstance(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, inst *apigen.Instance) error {
+func (q *Queries) reduceInstance(ctx context.Context, md *apigen.WriteMetadata, id uint64, inst *apigen.Instance) error {
 	if inst == nil {
 		return fmt.Errorf("payload has no instance")
 	}
-	return q.upsert(ctx, meta, `INSERT INTO scheduled_instances (id, deployment_id, deployment_version, node_id, instance_ordinal, state, created_time, seq, event_time, author)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.exec(ctx, `INSERT INTO scheduled_instances (id, deployment_id, deployment_version, node_id, instance_ordinal, state, metadata)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET deployment_id = excluded.deployment_id, deployment_version = excluded.deployment_version,
   node_id = excluded.node_id, instance_ordinal = excluded.instance_ordinal, state = excluded.state,
-  seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_time`,
+  metadata = excluded.metadata`,
 		id, inst.Deployment.DeploymentID, inst.Deployment.Version, inst.NodeID, int64(inst.InstanceOrdinal), int64(inst.State),
-		env.EventTime, env.Seq, env.EventTime, env.Author)
+		metadataBlob(md))
 }
 
-func (q *Queries) deleteInstanceRows(ctx context.Context, id uint64) error {
-	if err := q.deleteInstanceStatusRow(ctx, id); err != nil {
-		return err
-	}
-	_, err := q.db.ExecContext(ctx, `DELETE FROM scheduled_instances WHERE id = ?`, id)
-	return err
+func (q *Queries) deleteInstanceRow(ctx context.Context, id uint64) error {
+	return q.exec(ctx, `DELETE FROM scheduled_instances WHERE id = ?`, id)
 }
 
 func (q *Queries) instanceDeploymentID(ctx context.Context, id uint64) (uint64, bool, error) {

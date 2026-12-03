@@ -2,6 +2,7 @@ package apigen
 
 import (
 	"fmt"
+	"iter"
 	"path/filepath"
 	"time"
 
@@ -14,8 +15,10 @@ import (
 // sections: a node on 15 reads a projection with none of them as a node with
 // no instances. Bumped to 17 when the live leaf of a node's branch became a
 // list of deployment and volume pairs: a node on 16 reads it as an empty list
-// and removes every volume.
-const ClusterProtocolVersion uint32 = 18
+// and removes every volume. Bumped to 19 when a deployment record came to
+// carry the metadata of its write in place of the former meta: a node on 18
+// reads every assignment as version 0.
+const ClusterProtocolVersion uint32 = 19
 
 // WantsRunning reports whether a node should be running this placement. The
 // three RUN_* states are deliberately indistinguishable here: they differ only
@@ -70,8 +73,18 @@ func LogWALDeploymentDir(deploymentID uint64) string {
 	return filepath.Join(ainit.StaticConfig.LogWALDir, fmt.Sprintf("%d", deploymentID))
 }
 
+// Version is the version of the deployment the record holds.
+func (d *DeploymentRecord) Version() uint32 {
+	return d.Metadata.Authorship.Version
+}
+
+// BlockSeq is the block that wrote the version.
+func (d *DeploymentRecord) BlockSeq() int64 {
+	return d.Metadata.Acceptance.BlockSeq
+}
+
 func (d *DeploymentRecord) PrepareOutputPath() string {
-	return prepareOutputFile(d.Deployment.ID, d.Meta.Version)
+	return prepareOutputFile(d.Deployment.ID, d.Version())
 }
 
 func (d *DeploymentRecord) WorkloadVersion() string {
@@ -80,10 +93,6 @@ func (d *DeploymentRecord) WorkloadVersion() string {
 
 func (d *DeploymentRecord) WorkloadRunning() bool {
 	return d.Deployment.Scheduling.Running
-}
-
-func (d *DeploymentRecord) Deleted() bool {
-	return d.Meta.Deleted
 }
 
 func (d *DeploymentRecord) EffectiveUpgradeStrategy() ContainerUpgradeStrategy {
@@ -271,19 +280,6 @@ func (s ImageStatus) String() string {
 	}
 }
 
-func (k UserSessionKind) String() string {
-	switch k {
-	case UserSessionKind_USER_SESSION_KIND_FULL:
-		return "FULL"
-	case UserSessionKind_USER_SESSION_KIND_ROOT:
-		return "ROOT"
-	case UserSessionKind_USER_SESSION_KIND_LINK:
-		return "LINK"
-	default:
-		return fmt.Sprintf("UserSessionKind(%d)", int32(k))
-	}
-}
-
 func (s AccessPolicyType) String() string {
 	switch s {
 	case AccessPolicyType_ACCESS_POLICY_TYPE_UNSPECIFIED:
@@ -299,137 +295,186 @@ func (s AccessPolicyType) String() string {
 	}
 }
 
-func (u *CoreWriteUpdate) IsEmpty() bool {
-	return u == nil || len(u.Mutations) == 0
+// Kind returns the kind the header states. A mutation that states none has
+// no kind.
+func (m *Mutation) Kind() MutationKind {
+	if m == nil {
+		return MutationKind_MUTATION_KIND_UNSPECIFIED
+	}
+	return m.Header.Kind
 }
 
-// Kind returns the mutation kind as the matching AuthzVerb. A clone is a
-// create. A mutation with no alternative set has no kind.
-func (m *CoreMutation) Kind() AuthzVerb {
-	switch {
-	case m == nil:
-		return AuthzVerb_AUTHZ_VERB_UNSPECIFIED
-	case m.Value.Delete != nil:
-		return AuthzVerb_AUTHZ_VERB_DELETE
-	case m.Value.Create != nil, m.Value.Clone != nil:
+// Verb returns the kind as the matching AuthzVerb. A clone is a create.
+func (m *Mutation) Verb() AuthzVerb {
+	switch m.Kind() {
+	case MutationKind_MUTATION_KIND_CREATE, MutationKind_MUTATION_KIND_CLONE:
 		return AuthzVerb_AUTHZ_VERB_CREATE
-	case m.Value.Update != nil:
+	case MutationKind_MUTATION_KIND_UPDATE:
 		return AuthzVerb_AUTHZ_VERB_UPDATE
+	case MutationKind_MUTATION_KIND_DELETE:
+		return AuthzVerb_AUTHZ_VERB_DELETE
 	}
 	return AuthzVerb_AUTHZ_VERB_UNSPECIFIED
 }
 
-func (m *CoreMutation) Type() CoreEntityType {
-	switch {
-	case m == nil:
+func (m *Mutation) Type() CoreEntityType {
+	if m == nil {
 		return CoreEntityType_CORE_ENTITY_UNSPECIFIED
-	case m.Value.Create != nil:
-		return m.Value.Create.EntityType
-	case m.Value.Clone != nil:
-		return m.Value.Clone.EntityType
-	case m.Value.Update != nil:
-		return m.Value.Update.EntityType
-	case m.Value.Delete != nil:
-		return m.Value.Delete.EntityType
 	}
-	return CoreEntityType_CORE_ENTITY_UNSPECIFIED
+	return m.Header.EntityType
 }
 
-func (m *CoreMutation) EntityID() uint64 {
-	switch {
-	case m == nil:
+func (m *Mutation) EntityID() uint64 {
+	if m == nil {
 		return 0
-	case m.Value.Create != nil:
-		return m.Value.Create.EntityID
-	case m.Value.Clone != nil:
-		return m.Value.Clone.EntityID
-	case m.Value.Update != nil:
-		return m.Value.Update.EntityID
-	case m.Value.Delete != nil:
-		return m.Value.Delete.EntityID
 	}
-	return 0
+	return m.Header.EntityID
 }
 
-func (m *CoreMutation) SourceID() (id uint64, ok bool) {
-	if m == nil || m.Value.Clone == nil {
+func (m *Mutation) SourceID() (id uint64, ok bool) {
+	if m.Kind() != MutationKind_MUTATION_KIND_CLONE {
 		return 0, false
 	}
-	return m.Value.Clone.SourceID, true
+	return m.Header.SourceID, true
 }
 
 // Entity returns the payload of a create, clone or update, and nil for a
 // delete.
-func (m *CoreMutation) Entity() *CoreEntity {
-	switch {
-	case m == nil:
-		return nil
-	case m.Value.Create != nil:
-		return &m.Value.Create.Entity
-	case m.Value.Clone != nil:
-		return &m.Value.Clone.Entity
-	case m.Value.Update != nil:
-		return &m.Value.Update.Entity
-	}
-	return nil
-}
-
-// Meta returns what the log says about the entity after a create, clone or
-// update, and nil for a delete or before the reducer stamped it.
-func (m *CoreMutation) Meta() *EntityMeta {
-	var meta *Maybe[EntityMeta]
-	switch {
-	case m == nil:
-		return nil
-	case m.Value.Create != nil:
-		meta = &m.Value.Create.Meta
-	case m.Value.Clone != nil:
-		meta = &m.Value.Clone.Meta
-	case m.Value.Update != nil:
-		meta = &m.Value.Update.Meta
-	default:
+func (m *Mutation) Entity() *CoreEntity {
+	if m == nil || !m.Body.Payload.Present {
 		return nil
 	}
-	if !meta.Present {
-		return nil
-	}
-	return &meta.Value
+	return &m.Body.Payload.Value
 }
 
-func (m *CoreMutation) SetMeta(meta EntityMeta) {
-	switch {
-	case m == nil:
-	case m.Value.Create != nil:
-		m.Value.Create.Meta = Maybe[EntityMeta]{Value: meta, Present: true}
-	case m.Value.Clone != nil:
-		m.Value.Clone.Meta = Maybe[EntityMeta]{Value: meta, Present: true}
-	case m.Value.Update != nil:
-		m.Value.Update.Meta = Maybe[EntityMeta]{Value: meta, Present: true}
+func mutationOf(kind MutationKind, t CoreEntityType, id, source uint64, entity CoreEntity) Mutation {
+	return Mutation{
+		Header: MutationHeader{EntityType: t, Kind: kind, EntityID: id, SourceID: source},
+		Body:   MutationBody{Payload: Some(entity)},
 	}
 }
 
-func CreateMutationOf(t CoreEntityType, id uint64, entity CoreEntity) CoreMutation {
-	return CoreMutation{Value: CoreMutationValueOneof{Create: &CreateMutation{EntityType: t, EntityID: id, Entity: entity}}}
+func CreateMutationOf(t CoreEntityType, id uint64, entity CoreEntity) Mutation {
+	return mutationOf(MutationKind_MUTATION_KIND_CREATE, t, id, 0, entity)
 }
 
-func CloneMutationOf(t CoreEntityType, id, source uint64, entity CoreEntity) CoreMutation {
-	return CoreMutation{Value: CoreMutationValueOneof{Clone: &CloneMutation{EntityType: t, EntityID: id, Entity: entity, SourceID: source}}}
+func CloneMutationOf(t CoreEntityType, id, source uint64, entity CoreEntity) Mutation {
+	return mutationOf(MutationKind_MUTATION_KIND_CLONE, t, id, source, entity)
 }
 
-func UpdateMutationOf(t CoreEntityType, id uint64, entity CoreEntity) CoreMutation {
-	return CoreMutation{Value: CoreMutationValueOneof{Update: &UpdateMutation{EntityType: t, EntityID: id, Entity: entity}}}
+func UpdateMutationOf(t CoreEntityType, id uint64, entity CoreEntity) Mutation {
+	return mutationOf(MutationKind_MUTATION_KIND_UPDATE, t, id, 0, entity)
 }
 
-func DeleteMutationOf(t CoreEntityType, id uint64) CoreMutation {
-	return CoreMutation{Value: CoreMutationValueOneof{Delete: &DeleteMutation{EntityType: t, EntityID: id}}}
+func DeleteMutationOf(t CoreEntityType, id uint64) Mutation {
+	return Mutation{Header: MutationHeader{EntityType: t, Kind: MutationKind_MUTATION_KIND_DELETE, EntityID: id}}
 }
 
-// Has reports whether the update carries a mutation of the given type.
-func (u *CoreWriteUpdate) Has(t CoreEntityType) bool {
-	if u == nil {
-		return false
+// Author is who states a write: a user, a node or the root key, and for a
+// user the session the write was made in. A node covers the primary.
+type Author struct {
+	Kind    AuthorKind
+	ID      uint64
+	Session Maybe[EventSession]
+}
+
+func UserAuthor(id uint64) Author {
+	return Author{Kind: AuthorKind_AUTHOR_KIND_USER, ID: id}
+}
+
+func NodeAuthor(id uint64) Author {
+	return Author{Kind: AuthorKind_AUTHOR_KIND_NODE, ID: id}
+}
+
+// RootKeyAuthor is the author of a write a request made with the root key.
+func RootKeyAuthor() Author {
+	return Author{Kind: AuthorKind_AUTHOR_KIND_ROOT_KEY}
+}
+
+// UserInviteAuthor is the author of the create of a user that follows the
+// invite.
+func UserInviteAuthor(id uint64) Author {
+	return Author{Kind: AuthorKind_AUTHOR_KIND_USER_INVITE, ID: id}
+}
+
+// UserRecoveryAuthor is the author of the write that sets the new
+// credentials of the user the recovery names.
+func UserRecoveryAuthor(id uint64) Author {
+	return Author{Kind: AuthorKind_AUTHOR_KIND_USER_RECOVERY, ID: id}
+}
+
+func (a Author) InUserSession(id uint64) Author {
+	a.Session = Some(EventSession{Value: EventSessionValueOneof{UserSession: &id}})
+	return a
+}
+
+func (a Author) InAgentSession(id uint64) Author {
+	a.Session = Some(EventSession{Value: EventSessionValueOneof{AgentSession: &id}})
+	return a
+}
+
+// User is the id of the user who wrote, or 0 when the author is not a user.
+func (a Author) User() uint64 {
+	if a.Kind != AuthorKind_AUTHOR_KIND_USER {
+		return 0
 	}
-	for _, m := range u.Mutations {
+	return a.ID
+}
+
+// Header is the header of an event the author writes at time, on the
+// leader's clock. No author states a time of its own yet.
+func (a Author) Header(time int64) EventHeader {
+	return EventHeader{Time: time, AuthorKind: a.Kind, Author: a.ID, Session: a.Session, AuthorTime: time}
+}
+
+func (h *EventHeader) AuthorOf() Author {
+	return Author{Kind: h.AuthorKind, ID: h.Author, Session: h.Session}
+}
+
+func (a *WriteAuthorship) AuthorOf() Author {
+	return Author{Kind: a.AuthorKind, ID: a.Author, Session: a.Session}
+}
+
+// User is the id of the user who made the write, or 0 when the author is
+// not a user.
+func (a *WriteAuthorship) User() uint64 {
+	if a.AuthorKind != AuthorKind_AUTHOR_KIND_USER {
+		return 0
+	}
+	return a.Author
+}
+
+// Events is the events of a block: those of the core stream, then those of
+// the reported stream.
+func (b *Block) Events() iter.Seq[*WriteEvent] {
+	return func(yield func(*WriteEvent) bool) {
+		for _, stream := range []*Maybe[StreamBlock]{&b.Core, &b.Reported} {
+			for i := range stream.Value.Events {
+				if !yield(&stream.Value.Events[i]) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// Mutations is every mutation of a block: those of the core stream, then
+// those of the reported stream, each stream in the order it was written.
+func (b *Block) Mutations() iter.Seq[*Mutation] {
+	return func(yield func(*Mutation) bool) {
+		for event := range b.Events() {
+			for i := range event.Mutations {
+				if !yield(&event.Mutations[i]) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// Has reports whether the block carries a mutation of the given type.
+func (b *Block) Has(t CoreEntityType) bool {
+	for m := range b.Mutations() {
 		if m.Type() == t {
 			return true
 		}
@@ -496,4 +541,41 @@ func (s *ClusterSettings) SecretRefs() []SettingSecretRef {
 		{"backup S3 secret access key", s.Backup.S3SecretAccessKey},
 		{"large-assets S3 secret access key", s.LargeAssets.S3SecretAccessKey},
 	}
+}
+
+// Applied is a mutation as the store applied it, with the metadata the
+// entity holds after it. The metadata of a delete is that of the write that
+// deleted the entity.
+type Applied struct {
+	Mutation Mutation
+	Metadata WriteMetadata
+}
+
+// BlockSeq is the number of the block that wrote the entity: what a write
+// names as its expected_block_seq.
+func (m *WriteMetadata) BlockSeq() int64 { return m.Acceptance.BlockSeq }
+
+// DeploymentRecord is the version a write to a deployment made. The version
+// that deletes a deployment holds no document.
+func (a *Applied) DeploymentRecord() *DeploymentRecord {
+	r := &DeploymentRecord{Metadata: a.Metadata, Deleted: a.Mutation.Kind() == MutationKind_MUTATION_KIND_DELETE}
+	if e := a.Mutation.Entity(); e != nil && e.Value.Deployment != nil {
+		r.Deployment = *e.Value.Deployment
+	}
+	r.Deployment.ID = a.Mutation.EntityID()
+	return r
+}
+
+// EntityRow is an entity as a table holds it: the document and the metadata
+// of the write that made it. ValueVersion is the version of the value a row
+// of a secret, a plain value or an asset holds, and 0 for every other
+// entity. Deleted marks the version that deletes a deployment, which holds
+// no document.
+type EntityRow struct {
+	Type         CoreEntityType
+	ID           uint64
+	Entity       CoreEntity
+	Metadata     WriteMetadata
+	ValueVersion uint32
+	Deleted      bool
 }

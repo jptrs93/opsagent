@@ -19,7 +19,7 @@ func bg() apigen.Context { return apigen.Context{Ctx: context.Background()} }
 
 func (h *Handler) operatorCtx(t *testing.T, user *apigen.User) apigen.Context {
 	t.Helper()
-	ctx, err := h.verifyToken(h.mustToken(t, user.ID, fullSession, 48*time.Hour))
+	ctx, err := h.verifyToken(h.mustToken(t, user.ID, 48*time.Hour))
 	if err != nil {
 		t.Fatalf("VerifyAuth on a fresh session: %v", err)
 	}
@@ -288,14 +288,14 @@ func TestAgentInstructionsRender(t *testing.T) {
 		t.Fatalf("instructions did not carry the user id: %s", body)
 	}
 	// The page is an agent's only map of the API, so it has to name the
-	// shapes the server actually serves: the event stream's mutation envelope
-	// and the log/metrics endpoints an operator may grant.
-	for _, want := range []string{"/v1/global/events", "`snapshot`", "`meta`", "`updated_seq`", "`mutations`", "`entity_type`", "`entity_id`", "value_version", `"restart": {}`, "dedicated_nodes", "/v1/deployments/log-query", "/v1/deployments/run-report", "/v1/metrics/query", "/v1/metrics/latest", "/v1/metrics/nodes/query", "/v1/metrics/nodes/latest", "/v1/user-sessions/*"} {
+	// shapes the server actually serves: the frame of leaves and the
+	// log/metrics endpoints an operator may grant.
+	for _, want := range []string{"/v1/global/events", "`snapshot`", "`frame`", "`changes`", "`leaf`", "`metadata`", "`acceptance.block_seq`", "`removed`", "`entity_type`", "`entity_id`", "`secrets_status`", `"restart": {}`, "dedicated_nodes", "/v1/deployments/log-query", "/v1/deployments/run-report", "/v1/metrics/query", "/v1/metrics/latest", "/v1/metrics/nodes/query", "/v1/metrics/nodes/latest", "/v1/user-sessions/*"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("instructions omit %s", want)
 		}
 	}
-	for _, retired := range []string{"deployment_configs", "/v1/global/snapshot", "deployment_events", "after_seq", "/v1/nodes/list", "/v1/network-policies/list", "/v1/personal-sessions", "SecretEvent", "DeploymentEvent", "`reset`"} {
+	for _, retired := range []string{"deployment_configs", "/v1/global/snapshot", "deployment_events", "after_seq", "/v1/nodes/list", "/v1/network-policies/list", "/v1/personal-sessions", "SecretEvent", "DeploymentEvent", "`reset`", "`mutations`", "`meta`", "updated_seq", "value_version", "/v1/deployments/get", "/v1/secrets/status", "/list"} {
 		if strings.Contains(body, retired) {
 			t.Fatalf("instructions still describe the retired %s shape", retired)
 		}

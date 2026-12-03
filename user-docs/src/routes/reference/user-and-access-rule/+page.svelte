@@ -14,7 +14,14 @@
             data: bytes
         }
     }
-    activated_at: ?i64
+    status: UserStatus
+    invite: ?u64
+}
+
+enum UserStatus {
+    Active
+    UnapprovedLocked
+    RecoveringLocked
 }
 `;
 
@@ -166,7 +173,7 @@ enum AuthzEntityKind {
 
 <CodeBlock code={userDefinition} language="typedef" title="User" />
 
-<p>A user signs in with a name and password, and may register passkeys from their own account page; the cluster can be set to require a passkey, which turns password sign-in off. A user is created by an administrator with grants already attached, or invited with a single-use enrol link, and stays pending until their first full session. The name must be unique and is absent only while an invitee has yet to pick it. The password hash and passkey credentials are never sent to a browser. A user who is locked out is let back in with a recovery link issued from a root session opened with the master password; see <a href="{base}/design/access-control/">access control</a>.</p>
+<p>A user signs in with a name and password, and may register passkeys from their own account page; the cluster can be set to require a passkey, which turns password sign-in off. A user comes into existence by following an invite, a link a cluster administrator creates that may make one user or many. The new user chooses a name and credentials and is <code class="inl">UnapprovedLocked</code>: it can sign in and reaches its own account and nothing else, until a cluster administrator approves it, with grants given in the same step, or rejects it, which deletes it. <code class="inl">invite</code> names the invite the user followed. The name must be unique. The password hash and passkey credentials are never sent to a browser. A user who is locked out is given a recovery link by a cluster administrator: following it sets new credentials, drops every passkey and session the user had, and leaves the user <code class="inl">RecoveringLocked</code> until a cluster administrator approves. A cluster administrator whom no other administrator can help is recovered with the root key on the sign-in page, which also creates a cluster administrator directly; see <a href="{base}/design/access-control/">access control</a>.</p>
 
 <p>What a user may do is decided by access rules, which have the following type definitions:</p>
 

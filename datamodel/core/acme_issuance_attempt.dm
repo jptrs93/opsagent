@@ -59,8 +59,8 @@
 //   the hostname to its certificate, and its last attempt. Older ones are
 //   deleted. Every attempt of a hostname is deleted once no route claims it.
 // - A node reads the attempts of a hostname from its projection, under acme
-//   in materialised_projection_tree. It stores the projection and reads it
-//   at agent start. What a node does for a hostname is a function of that
+//   in the node projection tree of the state_trees module. It stores the
+//   projection and reads it at agent start. What a node does for a hostname is a function of that
 //   projection and of the certificate secrets it holds, and it starts
 //   nothing of its own:
 //       no attempt                            nothing

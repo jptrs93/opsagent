@@ -21,13 +21,17 @@ hand-picks the nodes it runs on (exactly one today), and `restartGeneration`
 counts forced restarts. An auto-scheduled variant will sit beside
 `dedicatedNodes` later.
 
-The API hands a deployment out as a `DeploymentRecord {deployment, meta}`:
-`deployment` is the document above with its `id`, `name`, and `spaceId`, and
-`meta` is the shared `EntityMeta` (`version`, `updatedSeq`,
-`updatedTime`, `updatedActor`, `createdTime`, and `deleted` on a retained
-version of a deleted deployment). The state stream, the history, and the
-deleted list all carry records; nothing else is stored on the
-envelope. Zero-valued numerics are absent on the wire, so an omitted
+The API hands a version of a deployment out as a
+`DeploymentWrapper {metadata, deployment}`: `deployment` is the document
+above with its `id`, `name`, and `spaceId`, and `metadata` is the
+`WriteMetadata` of the write that made the version (`acceptance.block_seq`,
+`acceptance.time`, the author as `authorship.author_kind`,
+`authorship.author` and `authorship.session`, `authorship.version` and
+`created_time`). The version that deletes a deployment holds no
+`deployment`. The state stream, the history, and the deleted list all carry
+wrappers; a wrapper holds nothing else. The Web UI reads a
+wrapper as a record `{deployment, meta}` with `version`, `blockSeq`,
+`updatedTime`, `author`, `createdTime` and `deleted`. Zero-valued numerics are absent on the wire, so an omitted
 `hostPort`, `devShmSizeKb`, or `flushIntervalMs` means the default, and
 every enum must be set to a defined non-zero value.
 
@@ -80,7 +84,8 @@ running state changes through `running_only`, its version alone through
 `version_only`, and a forced restart is the `restart` kind (see Config
 versioning). A move to another space is a separate operation that makes a new
 deployment (see [Space moves](#space-moves)). Every kind
-carries the `expected_seq` the caller observed; 0 skips the check.
+carries the `expected_block_seq` the caller observed, the block of the
+deployment's last write; 0 skips the check.
 
 `scheduling.placement.dedicatedNodes.nodes` is the required canonical placement and
 references the node's entity id; validation accepts exactly one positive node id
@@ -158,7 +163,7 @@ forks from deleted deployments, follow the same checks as any other create.
 
 Human cluster admins have both permissions across all spaces. Space admins and
 agent sessions do not inherit them from the built-in roles. Cluster admins can
-grant them for selected spaces or existing deployments through Users & roles.
+grant them for selected spaces or existing deployments through Users & access.
 Agent access requires an explicitly delegable grant. Existing workloads keep
 running when the built-in policy updates; subsequent create/update requests
 use the new permissions.
@@ -199,17 +204,19 @@ generation moved is a restart.
 
 Storage is the write log plus two materialised tables: `deployments`
 holds the current row of every live deployment (`version`,
-`space_id`, `name`, `created_time`) and `deployment_versions` holds each
+`space_id`, `name`, and the `metadata` of its last write) and `deployment_versions` holds each
 retained version with its full `Deployment` snapshot, keyed by
 `(deployment_id, version)`. A version is retained while it is current or a
 retained instance pins it. Every change is one logged mutation
 carrying the whole document, and the UI reconstructs the sequence of
 changes from the deployment's logged history.
 
-Deleting is its own event, `POST /v1/deployments/delete`, guarded by the
-`expected_seq` the caller observed. It changes no version: the delete is a
-delete mutation in the log, and the history and the deleted list
-render it as a last record whose `meta.deleted` is set. Delete is
+Deleting is its own request, `POST /v1/deployments/delete`, guarded by the
+`expected_block_seq` the caller observed. The delete is the next version of the
+deployment: a delete mutation in the log, and a wrapper with no document
+in the stream, the history and the deleted list. The Web UI shows it as a
+last record at that version with `meta.deleted` set, over the document of
+the version before it. Delete is
 terminal: the current row goes, the versions a live instance still pins
 stay until that instance is finalized, and any further write attempt finds
 no current row.
@@ -250,7 +257,7 @@ it: a spec update that carries another `spaceId` is refused with
 version of a deployment has the same space, so the scheduler compares no
 spaces.
 
-A move to another space is `POST /v1/deployments/move`. One commit writes a
+A move to another space is `POST /v1/deployments/move`. One block writes a
 clone of the deployment in the destination, rewrites every reference to the
 old deployment, and deletes the old deployment.
 
@@ -264,9 +271,9 @@ old deployment, and deletes the old deployment.
   reported `STOPPED`. Two deployments never run on one volume.
 - Address env vars and cross-deployment mounts of other deployments, and
   network policy peers that name the deployment, are rewritten to the clone
-  in the same commit. A rewritten deployment gets a new version, so a running
+  in the same block. A rewritten deployment gets a new version, so a running
   one restarts through its upgrade strategy. The request lists every
-  referrer with the seq the caller saw.
+  referrer with the block of its last write as the caller saw it.
 - The move is refused when a referencing deployment could not reference the
   clone: it must be in the destination space, or the destination must be the
   global space.
@@ -323,8 +330,8 @@ Each deployment's runtime state is structured into sections owned by different c
 Set by user actions (deploy or stop). The `ContainerSpec` contains the
 target `version`; `scheduling.running` is the desired running state, and
 the opendeploy self-deployment is always running.
-Audit fields (`updatedTime`, `updatedActor`) and the version counters live
-on the record's `EntityMeta`.
+The time and the author of a write and the version it made are in the
+`WriteMetadata` beside the document.
 
 Nix desired versions, when set, are full immutable commit hashes. Branch selection and the 25 most recent commits are discovery aids and are not persisted as source authority. Creating a running Nix deployment, starting one, changing its target commit, or changing its Nix source while it remains running performs synchronous remote commit and flake verification before persistence. Stopped Nix deployments still require structurally valid source fields but may omit the desired version and do not require remote accessibility until they transition to running; a stopped deployment may also retarget its version for its next start.
 

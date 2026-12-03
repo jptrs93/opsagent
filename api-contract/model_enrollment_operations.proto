@@ -31,7 +31,7 @@ message EnrollmentRequestList {
 message EnrollmentAcceptRequest {
   uint64 id = 1 [(cp.js_type) = "number"];
   string node_name = 2;
-  int64 expected_seq = 3 [(cp.js_type) = "number"]; // 0 = no check
+  int64 expected_block_seq = 3 [(cp.js_type) = "number"]; // 0 = no check
 }
 
 message EnrollmentAccepted {

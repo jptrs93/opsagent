@@ -63,7 +63,7 @@ export function streamStatus() {
             line("Last update", age(() => stats.lastUpdate)),
             line("Total updates", ticking(() => stats.updates.toLocaleString("en-US")), "stream-status-updates"),
             line("Received", ticking(() => formatByteCount(stats.bytes))),
-            line("Write sequence", ticking(() => stats.seq ? stats.seq.toLocaleString("en-US") : "—")),
+            line("Block", ticking(() => stats.blockSeq ? stats.blockSeq.toLocaleString("en-US") : "—")),
         );
     };
 

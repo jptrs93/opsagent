@@ -4,6 +4,7 @@ import {
     deploymentLabel, entityLabel, grantLabel, hiddenGrantsLine, moveBlocked, moveMethod, movePreviewRequest, moveRequest,
     movedId, movedSelectionKey, networkPolicyLabel, referrersChangedError, referrersDiffer, refusalView,
 } from "./spaceMove.js";
+import {goneElement, idLeaf, put, receipt} from "../state/frames.js";
 
 const DEPLOYMENT = 1, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7;
 
@@ -20,8 +21,8 @@ const stores = {
 };
 
 const preview = {
-    referencingDeployments: [{deploymentId: 10, expectedSeq: 41}, {deploymentId: 11, expectedSeq: 57}],
-    referencingNetworkPolicies: [{networkPolicyId: 4, expectedSeq: 12}],
+    referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 41}, {deploymentId: 11, expectedBlockSeq: 57}],
+    referencingNetworkPolicies: [{networkPolicyId: 4, expectedBlockSeq: 12}],
     refusals: [],
     grantIds: [6],
     hiddenGrants: 2,
@@ -36,20 +37,20 @@ test("the preview request names the entity, the destination space and a folder o
     assert.throws(() => movePreviewRequest({kind: "folder", id: 1}, {spaceId: 1}), /unknown move kind/);
 });
 
-test("a deployment move sends the lists of the preview with their sequences", () => {
-    assert.deepEqual(moveRequest({kind: "deployment", id: 9, expectedSeq: 88}, {spaceId: 3}, preview), {
-        deploymentId: 9, expectedSeq: 88, spaceId: 3,
-        referencingDeployments: [{deploymentId: 10, expectedSeq: 41}, {deploymentId: 11, expectedSeq: 57}],
-        referencingNetworkPolicies: [{networkPolicyId: 4, expectedSeq: 12}],
+test("a deployment move sends the lists of the preview with their blocks", () => {
+    assert.deepEqual(moveRequest({kind: "deployment", id: 9, expectedBlockSeq: 88}, {spaceId: 3}, preview), {
+        deploymentId: 9, expectedBlockSeq: 88, spaceId: 3,
+        referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 41}, {deploymentId: 11, expectedBlockSeq: 57}],
+        referencingNetworkPolicies: [{networkPolicyId: 4, expectedBlockSeq: 12}],
     });
     assert.deepEqual(moveRequest({kind: "deployment", id: 9}, {spaceId: 3}, {}), {
-        deploymentId: 9, expectedSeq: 0, spaceId: 3, referencingDeployments: [], referencingNetworkPolicies: [],
+        deploymentId: 9, expectedBlockSeq: 0, spaceId: 3, referencingDeployments: [], referencingNetworkPolicies: [],
     });
     assert.equal(moveMethod("deployment"), "postV1DeploymentsMove");
 });
 
 test("a value move names its folder field and never sends the policy list", () => {
-    const lists = {referencingDeployments: [{deploymentId: 10, expectedSeq: 41}, {deploymentId: 11, expectedSeq: 57}]};
+    const lists = {referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 41}, {deploymentId: 11, expectedBlockSeq: 57}]};
     assert.deepEqual(moveRequest({kind: "secret", id: 2}, {spaceId: 1, directoryId: 7}, preview), {secretId: 2, spaceId: 1, vaultDirectoryId: 7, ...lists});
     assert.deepEqual(moveRequest({kind: "plainValue", id: 2}, {spaceId: 1}, preview), {plainValueId: 2, spaceId: 1, ...lists});
     assert.deepEqual(moveRequest({kind: "asset", id: 2}, {spaceId: 1, directoryId: 3}, preview), {assetId: 2, spaceId: 1, assetDirectoryId: 3, ...lists});
@@ -58,11 +59,12 @@ test("a value move names its folder field and never sends the policy list", () =
 });
 
 test("the clone is found by the create in the receipt", () => {
-    const create = (entityType, entityId) => ({value: {create: {entityType, entityId, entity: {value: {}}, meta: {version: 1}}}});
-    assert.equal(movedId({seq: 9, mutations: [create(DEPLOYMENT, 31)]}, "deployment"), 31);
-    assert.equal(movedId({seq: 9, mutations: [create(PLAIN_VALUE, 8)]}, "plainValue"), 8);
-    assert.equal(movedId({seq: 9, mutations: [create(PLAIN_VALUE, 8)]}, "secret"), 0);
-    assert.equal(movedId({seq: 9, mutations: []}, "asset"), 0);
+    const moved = (type, from, to, entity) => receipt(9, [goneElement(type, from, {space: 2}), goneElement(type, to, {space: 3}), idLeaf(type, to, {space: 3}), put(type, to, entity, {blockSeq: 9}, {space: 3})]);
+    assert.equal(movedId(moved(DEPLOYMENT, 30, 31, {id: 31, name: "api", spaceId: 3}), "deployment"), 31);
+    assert.equal(movedId(moved(PLAIN_VALUE, 7, 8, {id: 8, spaceId: 3}), "plainValue"), 8);
+    assert.equal(movedId(moved(PLAIN_VALUE, 7, 8, {id: 8, spaceId: 3}), "secret"), 0);
+    assert.equal(movedId(receipt(9, [goneElement(ASSET, 7, {space: 2})]), "asset"), 0, "a caller who may not view the destination is told of the removal alone");
+    assert.equal(movedId(receipt(9, []), "asset"), 0);
     assert.equal(movedId(undefined, "asset"), 0);
     assert.equal(movedSelectionKey("plainValue", 8), "plainValue:8");
     assert.equal(movedSelectionKey("asset", 8), "asset:8");
@@ -76,7 +78,7 @@ test("referrer changes are recognised from the answer and from a second preview"
     assert.equal(referrersChangedError({status: 400, message: "Referencing deployments changed; refresh and try again"}), false);
     assert.equal(referrersDiffer(preview, structuredClone(preview)), false);
     assert.equal(referrersDiffer(preview, {...preview, referencingDeployments: [...preview.referencingDeployments].reverse()}), false);
-    assert.equal(referrersDiffer(preview, {...preview, referencingDeployments: [{deploymentId: 10, expectedSeq: 42}, {deploymentId: 11, expectedSeq: 57}]}), true);
+    assert.equal(referrersDiffer(preview, {...preview, referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 42}, {deploymentId: 11, expectedBlockSeq: 57}]}), true);
     assert.equal(referrersDiffer(preview, {...preview, referencingNetworkPolicies: []}), true);
     assert.equal(referrersDiffer({}, {}), false);
 });
@@ -122,7 +124,7 @@ test("a refusal reads as a sentence with the entities it names", () => {
     });
     assert.equal(refusalView({code: "move_pins_old_version", entities: []}, context).text.endsWith("first."), true);
     assert.equal(refusalView({code: "secrets_locked", message: "Secrets store is locked"}, context).text,
-        "The secrets store is locked. Unlock it with the recovery code first: the new secret has to be sealed again.");
+        "The secrets store is locked. Unlock it with the root key first: the new secret has to be sealed again.");
     assert.equal(refusalView({code: "secret_name_exists"}, context).text,
         "The destination folder already holds a secret, plain value or folder named postgres_password.");
 });

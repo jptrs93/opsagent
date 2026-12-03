@@ -3,7 +3,6 @@ package webuihandler
 import (
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -12,22 +11,11 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 )
 
-const (
-	testMasterPassword = "opendeploy-test-master-password"
-	testUserPassword   = "correct horse battery"
-)
+const testUserPassword = "correct horse battery"
 
-// setupAuth stores the master password, wires authz, and gives the test
-// user a password.
+// setupAuth wires authz and gives the test user a password.
 func setupAuth(t *testing.T, h *Handler, user *apigen.User) {
 	t.Helper()
-	hash, err := authu.HashPassword(testMasterPassword)
-	if err != nil {
-		t.Fatalf("HashPassword: %v", err)
-	}
-	if err := h.SystemConfig.SetMasterPasswordHash(hash, 0); err != nil {
-		t.Fatalf("SetMasterPasswordHash: %v", err)
-	}
 	authzService, err := authz.Open(h.Store)
 	if err != nil {
 		t.Fatalf("authz.Open: %v", err)
@@ -44,7 +32,7 @@ func setPassword(t *testing.T, h *Handler, userID uint64, password string) {
 	if err != nil {
 		t.Fatalf("HashPassword: %v", err)
 	}
-	if _, err := users.Update(h.Store, userID, 0, func(u *apigen.User) error {
+	if _, err := users.Update(h.Store, userID, h.Store.Self(), func(u *apigen.User) error {
 		u.PasswordHash = apigen.Some(hash)
 		return nil
 	}); err != nil {
@@ -56,7 +44,7 @@ func setRequirePasskey(t *testing.T, h *Handler, on bool) {
 	t.Helper()
 	settings := h.SystemConfig.Snapshot().Settings
 	settings.Auth.RequirePasskey = systemconfig.BoolLiteral(on)
-	if err := h.SystemConfig.UpdateSettings(settings, 0, nil); err != nil {
+	if err := h.SystemConfig.UpdateSettings(settings, h.Store.Self(), nil); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 }
@@ -77,18 +65,14 @@ func TestPasswordLoginUsesTheUsersOwnPassword(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostV1AuthPasswordLogin: %v", err)
 	}
-	if res.UserID != user.ID || res.Kind != fullSession || res.Name != " operator " {
-		t.Fatalf("login response = %+v, want a full session for user %d", res, user.ID)
+	if res.UserID != user.ID || res.Status != apigen.UserStatus_USER_STATUS_ACTIVE || res.Name != " operator " {
+		t.Fatalf("login response = %+v, want a session of the active user %d", res, user.ID)
 	}
 	if _, err := h.verifyToken(res.Token); err != nil {
 		t.Fatalf("issued token does not verify: %v", err)
 	}
 	if sessions, _ := users.ListUserSessions(h.Store.Queries(), user.ID); len(sessions) != 1 {
 		t.Fatalf("user sessions = %d, want 1", len(sessions))
-	}
-	// The first full session activates the user.
-	if activated, err := users.ByID(h.Store.Queries(), user.ID); err != nil || !activated.ActivatedAt.Present {
-		t.Fatalf("user after login = %+v, %v; want activated", activated, err)
 	}
 
 	// Nothing is created on the fly any more, and a user without a password
@@ -99,7 +83,6 @@ func TestPasswordLoginUsesTheUsersOwnPassword(t *testing.T) {
 		want                 error
 	}{
 		{"wrong password", "operator", "not the password", InvalidPasswordLoginErr},
-		{"master password is not a user password", "operator", testMasterPassword, InvalidPasswordLoginErr},
 		{"empty password", "operator", "", InvalidPasswordLoginErr},
 		{"unknown user", "newcomer", testUserPassword, InvalidPasswordLoginErr},
 		{"user without a password", "passkey-only", testUserPassword, InvalidPasswordLoginErr},
@@ -129,52 +112,6 @@ func TestRequirePasskeyTurnsPasswordLoginOff(t *testing.T) {
 	setRequirePasskey(t, h, false)
 	if _, err := h.PostV1AuthPasswordLogin(bg(), &apigen.PasswordLoginRequest{Username: "operator", Password: testUserPassword}); err != nil {
 		t.Fatalf("login after turning the setting off: %v", err)
-	}
-}
-
-// The master password opens a root session: a real row of the ROOT kind
-// with no user and a short life, accepted only by the root routes.
-func TestMasterPasswordOpensRootSession(t *testing.T) {
-	h, _ := newAuthTestHandler(t)
-	setupAuth(t, h, nil)
-
-	if _, err := h.PostV1AuthMaster(bg(), &apigen.MasterPasswordRequest{Password: "wrong"}); !errors.Is(err, InvalidMasterPasswordErr) {
-		t.Fatalf("wrong master password err = %v", err)
-	}
-	res, err := h.PostV1AuthMaster(bg(), &apigen.MasterPasswordRequest{Password: testMasterPassword})
-	if err != nil {
-		t.Fatalf("PostV1AuthMaster: %v", err)
-	}
-	if res.Kind != rootSession || res.UserID != 0 || res.Name != "" {
-		t.Fatalf("response = %+v, want a ROOT session with no user", res)
-	}
-	if until := time.Until(res.Expiry); until > rootSessionTTL || until < rootSessionTTL-time.Minute {
-		t.Fatalf("expiry in %v, want about %v", until, rootSessionTTL)
-	}
-	ctx, err := h.verifyToken(res.Token)
-	if err != nil {
-		t.Fatalf("root token does not verify: %v", err)
-	}
-	if ctx.User != nil || ctx.SessionKind != rootSession {
-		t.Fatalf("resolved context = user %v kind %v", ctx.User, ctx.SessionKind)
-	}
-	if err := fullSessionPolicy.CanAccess(ctx.SessionKind); err == nil {
-		t.Fatal("root session passed a full-session policy")
-	}
-	rootPolicy := apigen.AccessPolicy{PolicyType: apigen.AccessPolicyType_ANY_OF, Scopes: []string{"full", "root"}}
-	if err := rootPolicy.CanAccess(ctx.SessionKind); err != nil {
-		t.Fatalf("root session failed a root policy: %v", err)
-	}
-	current, err := h.GetV1AuthCurrentSession(ctx)
-	if err != nil || current.Kind != rootSession || current.SessionID != res.SessionID {
-		t.Fatalf("current session = %+v, %v", current, err)
-	}
-	// Root rows belong to nobody, so no user's session list carries them.
-	if sessions, err := h.Queries.ListAllUserSessions(ctx); err != nil || len(sessions) != 1 || sessions[0].UserID != 0 || sessions[0].Kind != int64(rootSession) {
-		t.Fatalf("stored sessions = %+v, %v", sessions, err)
-	}
-	if err := requireHuman(ctx); !errors.Is(err, InvalidAuthTokenErr) {
-		t.Fatalf("requireHuman on root = %v, want InvalidAuthTokenErr", err)
 	}
 }
 

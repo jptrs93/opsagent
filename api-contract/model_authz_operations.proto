@@ -8,10 +8,6 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-message AuthzGrantTemplateList {
-  repeated AuthzGrantTemplate items = 1;
-}
-
 message AuthzGrantTemplateCreateRequest {
   string name = 1;
   AuthzGrantTemplateSpec spec = 2 [(cp.go_value) = true];
@@ -27,10 +23,6 @@ message AuthzGrantTemplateDeleteRequest {
   uint64 id = 1 [(cp.js_type) = "number"];
 }
 
-message AuthzGrantList {
-  repeated AuthzGrant items = 1;
-}
-
 message AuthzGrantCreateRequest {
   optional string name = 1;
   bool disabled = 2;
@@ -40,7 +32,7 @@ message AuthzGrantCreateRequest {
 
 message AuthzGrantUpdateRequest {
   uint64 id = 1 [(cp.js_type) = "number"];
-  int64 expected_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
+  int64 expected_block_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
   optional string name = 3;
   bool disabled = 4;
   AuthzUserSelector users = 5 [(cp.go_value) = true];

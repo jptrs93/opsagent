@@ -5,6 +5,7 @@ import {explainable, explainerWidth, renderExplainer} from "./ruleExplainer.js";
 import {describeGrant, grantsHeldBy} from "../lib/authz.js";
 import {grantSubject} from "../lib/authzExplain.js";
 import {formatDate} from "../lib/date.js";
+import {userLocked} from "../lib/userLinks.js";
 import {browserSupportsPasskeys} from "../util/webauthn.js";
 import {closeIcon, eyeOffIcon, eyeOpenIcon, fingerprintIcon, keyRoundIcon, plusIcon} from "../lib/icons.js";
 
@@ -256,7 +257,7 @@ export function accountPanel({self, users, grants, templates, spaces, spaceNames
                 div({class: "min-w-0"},
                     div({class: "flex items-center gap-2"},
                         h2({class: "truncate text-base font-semibold text-white"}, () => displayName(me())),
-                        () => me().pending ? tag("pending", "bg-amber-500/15 text-amber-300") : ""),
+                        () => userLocked(me()) ? tag("locked", "bg-amber-500/15 text-amber-300") : ""),
                     p({class: "text-xs text-gray-500"}, "Your account. What you see here is yours to change; your access is not."))),
             () => error.val ? p({class: "rounded-md border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-300"}, error.val) : "",
             () => done.val ? p({class: "rounded-md border border-emerald-900/60 bg-emerald-950/30 px-3 py-1.5 text-xs text-emerald-200/90"}, done.val) : "",

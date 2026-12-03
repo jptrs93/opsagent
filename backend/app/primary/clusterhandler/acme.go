@@ -46,7 +46,7 @@ func (p *Handler) PostV1ClusterAcmeChallenge(authCtx apigen.Context, req *apigen
 	if err != nil {
 		return err
 	}
-	return acmeErr(acmeissue.PostChallenge(authCtx, p.store, time.Now(), nodeID, req.AttemptID, apigen.AcmeChallengeAnswer{Token: req.Token, KeyAuthorization: req.KeyAuthorization}))
+	return acmeErr(acmeissue.PostChallenge(authCtx, p.store, nodeID, req.AttemptID, apigen.AcmeChallengeAnswer{Token: req.Token, KeyAuthorization: req.KeyAuthorization}))
 }
 
 func (p *Handler) PostV1ClusterAcmeReady(authCtx apigen.Context, req *apigen.ClusterAcmeReadyRequest) error {

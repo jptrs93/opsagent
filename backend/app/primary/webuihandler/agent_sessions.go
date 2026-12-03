@@ -95,7 +95,7 @@ func (h *Handler) PostV1AgentSessionsCreate(ctx apigen.Context) (*apigen.AgentSe
 		RequestingAddress: clientaddr.From(ctx),
 		ApprovedAt:        now,
 	}
-	if err := h.agentSessions().InsertAgentSession(rec, ctx.AttributionUserID()); err != nil {
+	if err := h.agentSessions().InsertAgentSession(rec, ctx.Author()); err != nil {
 		return nil, fmt.Errorf("storing agent session: %w", err)
 	}
 	slog.InfoContext(ctx, fmt.Sprintf("started agent session ttl=%s", agentSessionTTL), "session", sessionID)
@@ -130,7 +130,7 @@ func (h *Handler) PostV1AgentSessionsRequestStart(ctx apigen.Context, req *apige
 		if now.Sub(rec.CreatedAt) < agentSessionPendingTTL {
 			return nil, AgentSessionRequestPendingErr
 		}
-		if err := h.agentSessions().SetAgentSessionStatus(rec.ID, apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REJECTED, time.Time{}, 0); err != nil {
+		if err := h.agentSessions().SetAgentSessionStatus(rec.ID, apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REJECTED, time.Time{}, h.Store.Self()); err != nil {
 			return nil, fmt.Errorf("closing stale agent session request: %w", err)
 		}
 		slog.InfoContext(ctx, "closed stale agent session request", "session", rec.ID)
@@ -153,7 +153,7 @@ func (h *Handler) PostV1AgentSessionsRequestStart(ctx apigen.Context, req *apige
 		RequestingAddress: clientaddr.From(ctx),
 		ApprovalCode:      code,
 	}
-	if err := h.agentSessions().InsertAgentSession(rec, 0); err != nil {
+	if err := h.agentSessions().InsertAgentSession(rec, h.Store.Self()); err != nil {
 		return nil, fmt.Errorf("storing agent session request: %w", err)
 	}
 	slog.InfoContext(ctx, fmt.Sprintf("agent session requested address=%s", rec.RequestingAddress), "session", sessionID, "user", user.ID)
@@ -205,7 +205,7 @@ func (h *Handler) PostV1AgentSessionsGetSession(ctx apigen.Context, req *apigen.
 }
 
 func (h *Handler) closeAgentSession(ctx apigen.Context, rec agentsessions.Record, now time.Time, msg string) (*apigen.AgentSessionPickup, error) {
-	if err := h.agentSessions().SetAgentSessionStatus(rec.ID, apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REJECTED, rec.ApprovedAt, 0); err != nil {
+	if err := h.agentSessions().SetAgentSessionStatus(rec.ID, apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REJECTED, rec.ApprovedAt, h.Store.Self()); err != nil {
 		return nil, fmt.Errorf("closing agent session: %w", err)
 	}
 	slog.InfoContext(ctx, msg, "session", rec.ID)
@@ -253,7 +253,7 @@ func (h *Handler) PostV1AgentSessionsApprove(ctx apigen.Context, req *apigen.Age
 	if now.Sub(rec.CreatedAt) >= agentSessionPendingTTL {
 		return nil, AgentSessionNotPendingErr
 	}
-	approved, err := h.agentSessions().ApproveAgentSession(rec.ID, ctx.User.ID, now)
+	approved, err := h.agentSessions().ApproveAgentSession(rec.ID, ctx.User.ID, now, ctx.Author())
 	if err != nil {
 		return nil, fmt.Errorf("approving agent session: %w", err)
 	}
@@ -266,23 +266,6 @@ func (h *Handler) PostV1AgentSessionsApprove(ctx apigen.Context, req *apigen.Age
 	}
 	slog.InfoContext(ctx, fmt.Sprintf("approved agent session address=%s", rec.RequestingAddress), "session", rec.ID)
 	return agentsessions.ToProto(updated), nil
-}
-
-// PostV1AgentSessionsList returns the caller's own sessions, newest first.
-// There is no cross-user view: sessions are only ever managed by their owner.
-func (h *Handler) PostV1AgentSessionsList(ctx apigen.Context) (*apigen.AgentSessionList, error) {
-	if err := requireHuman(ctx); err != nil {
-		return nil, err
-	}
-	records, err := h.agentSessions().ListAgentSessionsForUser(ctx.User.ID)
-	if err != nil {
-		return nil, fmt.Errorf("listing agent sessions: %w", err)
-	}
-	items := make([]apigen.AgentSession, 0, len(records))
-	for _, rec := range records {
-		items = append(items, *agentsessions.ToProto(rec))
-	}
-	return &apigen.AgentSessionList{Items: items}, nil
 }
 
 // PostV1AgentSessionsRevoke stops a session immediately: a pending request is
@@ -303,7 +286,7 @@ func (h *Handler) PostV1AgentSessionsRevoke(ctx apigen.Context, req *apigen.Agen
 	if rec.Status == apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING {
 		status = apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REJECTED
 	}
-	if err := h.agentSessions().RevokeAgentSession(req.SessionID, ctx.User.ID, status, ctx.AttributionUserID()); err != nil {
+	if err := h.agentSessions().RevokeAgentSession(req.SessionID, ctx.User.ID, status, ctx.Author()); err != nil {
 		return fmt.Errorf("revoking agent session: %w", err)
 	}
 	slog.InfoContext(ctx, fmt.Sprintf("stopped agent session status=%v", status), "session", req.SessionID)

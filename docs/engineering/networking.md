@@ -15,7 +15,7 @@ Implemented today:
 - The host routes `O` to the run for its full lifetime and routes `I` only to the current run.
 - OpenDeploy-owned host routes use a dedicated route-protocol tag, and an `unreachable` cluster ULA `/48` route prevents unknown logical destinations from reaching the host default route.
 - Each node records one underlay address. The primary uses `--underlay-address` or derives it from its cluster listener; a worker uses the flag or derives the source address selected for its primary cluster connection and includes it in enrollment.
-- The primary holds one projection tree for the cluster. Each node receives the tree pruned to the paths it takes and reads its network from it (`projection.ReadNet`): the remote routes and WireGuard peers of the node's reachability scope, the policy rules, the node's ingress publish set and the DNS catalog. There is no network map between the tree and the kernel. What a node reports as applied is the sequence of the frame it read. The tree is derived state, rebuilt from the tables on every boot, and nothing of it is persisted on the primary: its hashes cover content alone, so a rebuilt tree has the same root. The pruned tree travels inside the node projection (`app/primary/nodepublisher`): a snapshot at the head of every session, then one update per commit that changed a path the node takes, with the node's ACME subset beside it when that changed. A node takes its instance rows, its live deployments and its network from the tree. Enrollment includes the node's id and its snapshot, and fails if the snapshot does not verify or holds no cluster prefix.
+- The primary holds one projection tree for the cluster. Each node receives the tree pruned to the paths it takes and reads its network from it (`projection.ReadNet`): the remote routes and WireGuard peers of the node's reachability scope, the policy rules, the node's ingress publish set and the DNS catalog. There is no network map between the tree and the kernel. What a node reports as applied is the block of the frame it read. The tree is derived state, rebuilt from the tables on every boot, and nothing of it is persisted on the primary: its hashes cover content alone, so a rebuilt tree has the same root. The pruned tree travels inside the node projection (`app/primary/nodepublisher`): a snapshot at the head of every session, then one update per block that changed a path the node takes. A node takes its instance rows, its live deployments and its network from the tree. Enrollment includes the node's id and its snapshot, and fails if the snapshot does not verify or holds no cluster prefix.
 - Cluster routes are prefixes, not addresses, and are derived from instance assignments alone. No runner status is read, so container restarts and crashes never move a route or republish the map.
 - A worker stores every frame that verifies, with its instance rows, in one local transaction. It then reads the network from the tree it holds and programs the kernel. A tree whose network cannot be read (an invalid WireGuard key, a remote host with no underlay address or in no peer group, mixed underlay families, a prefix routed twice, another cluster prefix) programs nothing: the kernel keeps what it had and the node reports the error in `NetMapStatus`. At agent start the worker reads the stored tree and programs its network from it, so routing survives primary outages and agent restarts. A worker last run by a release before v0.0.634 has no stored tree; it reads the cluster prefix from the map that release cached (`worker_cluster_net_map`) and programs its network when the primary sends a snapshot.
 - Cross-node traffic rides a single managed WireGuard device per node (`odwg0`, alias `opendeploy:wg`, MTU 1420, fixed listen port 51833). Each node mints a static Curve25519 keypair at first boot (`<DataDir>/wireguard.key`, 0600); the private key never leaves the machine, and the public key is registered on the node row — carried in enrollment and re-reported in every cluster hello. A key that fails to load or parse blocks boot: WireGuard is the only cross-node transport, and every member node must be keyed. Enrollment and the session hello reject a node without a valid key, and the primary loads its own key before it writes its node row, so the render never sees a keyless member and does not check for one. The same holds for the underlay address family: the cluster has one, enrollment and the hello reject a node of the other family, and the primary refuses to boot when its own underlay address differs from the enrolled nodes. Worker map validation and topology conversion hard-error on a keyless or mixed-family map.
@@ -178,7 +178,7 @@ branch for each node with its assigned instances, its live deployments, its
 scope and its own peer entry with its ingress publish set, the peers by
 group, the routes by space and deployment, the DNS catalog by space, and the
 policy rules by source and by destination. The tree is built from the tables
-at start. From then on `q.Apply` folds the mutations of every commit into it
+at start. From then on `b.Apply` folds the mutations of every write into it
 inside the transaction, with no table reads. The fold keeps a cache of member
 nodes, live instances, the deployment versions that are current or
 pinned by a live instance, network policies, and the status watermarks, and
@@ -192,18 +192,18 @@ node that takes the routes of a space takes the group of that space, so it
 holds the entry of every node its routes name.
 
 The hash of a leaf or a branch covers its content alone. The tree holds no
-sequence number. The fold keeps the scope of each node, the list of every
+block number. The fold keeps the scope of each node, the list of every
 path it takes, and the inverse. The scope is a leaf of the node's own branch.
-While a commit edits the tree the fold records the paths it touches, and
-after the commit it resolves them into a dirty set: each path that changed,
+While a block edits the tree the fold records the paths it touches, and
+when the block is published it resolves them into a dirty set: each path that changed,
 marked as changed or as removed. A path written back to the same bytes is not
 in it. The node publisher (`app/primary/nodepublisher`) takes the dirty set
 split by the node that takes each path. A node whose part is empty is sent
 nothing. A node whose scope leaf changed is sent a snapshot. Any other node
-is sent an update with its part of the dirty set. Every map-input write, node
-registry changes included, advances the sequence in its own transaction.
-Status writes advance the watermarks and the applied sequence and produce no
-update.
+is sent an update with its part of the dirty set. A frame states the number
+of the block that caused it, whatever the block wrote, node registry changes
+included. A status write advances the watermarks and the applied block and
+produces no update.
 
 A frame (`NodeProjection.tree`) carries every level between the root and the
 paths of the node's scope, with hashes that stand for the rest. A snapshot
@@ -214,8 +214,9 @@ every path of its scope is held in full. A frame that fails the check ends
 the session, and the node connects again for a snapshot. The node then reads
 what the frame changed (`projection.Follower`): instance rows, with an
 instance that is no longer assigned as a `FINALIZED` row; its live
-deployments; and, when the frame changed anything else, a map assembled from
-the whole tree and stamped with the sequence of the frame. The primary
+deployments; its ACME attempts; and, when the frame changed anything else,
+that its network changed. The node then reads its network from the tree it
+holds (`Follower.Net`) and reports the block of the frame as applied. The primary
 follows the frames of its own node in process in the same way. The root is
 not signed.
 
@@ -255,7 +256,7 @@ the cluster's underlay family, every live placement sits on a member, and one
 placement at most serves an ordinal, because the writers guarantee each of
 those: enrollment and the session hello reject a keyless or mixed-family
 node, the primary loads its key and checks its family before it writes its
-own row, eviction finalizes a node's placements in the commit that removes
+own row, eviction finalizes a node's placements in the block that removes
 its membership, and the scheduler flips an ordinal atomically. The fold
 copies the rows as they are and carries no assertions of its own; it is
 checked by the oracles in its tests, not at runtime. The
@@ -285,8 +286,8 @@ cannot divert its traffic.
 
 Session delivery sends the mTLS-authenticated node's own projection at the
 head of every session as one complete `NodeProjection` (its pruned tree with
-the status watermark the primary holds for each instance, at one sequence),
-then one `NodeProjection` per later commit that changed a
+the status watermark the primary holds for each instance, at one block),
+then one `NodeProjection` per later block that changed a
 path the node takes, carrying only what changed, from a bounded per-session queue; a session that cannot drain
 the queue is dropped and reconnects to a fresh snapshot. The map carries the
 cluster ULA prefix, which is the only place the secondary learns it. The
@@ -302,11 +303,12 @@ by the CA it enrolled under, and the per-install CA is the cluster's identity.
 `NetMapStatus` reports durable acceptance and the stamp successfully applied to
 the worker kernel; the primary tracks those reports per connected node and uses
 them as the barrier described under Rollover: a drain decision is in force once
-the publisher has applied the decision's own write sequence and every reporting node
-whose routes changed at or after that sequence has applied a map stamped at or
-after that change. The publisher keeps, for each node, the sequence of the last
-commit that changed a route the node takes or its scope; after a restart that
-is the current sequence. A node whose routes last changed before the decision
+every reporting node
+whose routes changed at or after that block has applied a map stamped at or
+after that change. The engine (`state.Engine`) keeps, for each node, the
+number of the last block that changed a route the node takes or its scope;
+after a restart that is the number of the last block. A report and the end of a session reach the engine
+as queued operations (`Engine.RecordApplied`, `Engine.ForgetNode`). A node whose routes last changed before the decision
 was not changed by it and is not consulted. Only a clean apply counts, and a disconnected node stops holding
 the barrier because it is served a complete snapshot when it returns.
 
@@ -367,13 +369,15 @@ destination node, after decryption — same-node and cross-node paths see
 identical policy. Enforcement is stateful: an allow means "may initiate connections
 toward"; replies and ICMPv6 errors ride conntrack.
 
-Override policies are global first-class entities (`network_policies` table)
-with per-row optimistic-concurrency versions, an append-only version log
-carrying the acting user, and soft delete; they are not part of any deployment
+Override policies are global first-class entities (`network_policies` table,
+one row for each live policy with the metadata of its last write). An update
+is guarded by `expected_block_seq`, every write is in the write log under
+its author, and a delete removes the row; they are not part of any deployment
 spec, HCL form, or config history. Peers are single-id anchors — a whole space,
 or a deployment whose space resolves at render time. A space move rewrites
-a peer that names the moved deployment to its clone in the same commit. Every write advances the global write sequence in its own
-transaction because policies are netmap render inputs. Writes require update
+a peer that names the moved deployment to its clone in the same block. Every
+policy write is a write operation of the engine, and its block changes the
+projection tree where the write changed a rule a node takes. Writes require update
 access on the destination's space (destination consent); naming a cross-space
 source requires view access on that space; rules whose source and destination
 resolve to the same space are rejected as redundant with the same-space
@@ -419,8 +423,8 @@ the DNS catalog for the node's reachability scope: one entry per virtual-mode
 deployment with an instance (name, space, deployment id) that a
 workload on the node may initiate toward, listing its established ordinals. A
 name outside the scope misses upstream, which is accepted. An ordinal is established when it has a target-`RUN_SERVING`
-placement, or when a standby+draining pair exists. The promotion commits
-atomically, so no store snapshot shows that pair without a serving placement;
+placement, or when a standby+draining pair exists. The promotion is written
+in one block, so no store snapshot shows that pair without a serving placement;
 the pair rule is defense-in-depth that keeps the render correct against any
 writer not routed through the atomic flip. The catalog is deliberately
 locality-free —
@@ -495,8 +499,8 @@ The cluster map does not change across a same-node promotion: both placements
 already point their `/120` at this node, and the `/100` never moves. No route
 leaf of the projection tree changes. The node itself receives the two instance
 rows and assembles no map, no other node receives anything,
-and the wait collapses as soon as the publisher has handled the flip's write
-sequence. The tree keys the serving route by ordinal and node for this: a
+and the drain decision is in force at once, because the block of the flip
+changed no route (see [The scheduler in a block](api.md#the-scheduler-in-a-block)). The tree keys the serving route by ordinal and node for this: a
 serving flag on each placement would change two leaves on every promotion.
 
 ### Cross-node rollover
@@ -505,8 +509,8 @@ A replacement on another node is an ordinary placement running a full runner
 there, not a rollover candidate. The handoff is driven centrally:
 
 1. The standby starts on the new node. It owns its `/120` immediately, so its outbound traffic is routable, but it does **not** claim `I`.
-2. It reports `RUNNING`. The scheduler moves the old placement to `RUN_DRAINING` and the standby to `RUN_SERVING` in one atomic store commit (`FlipInstanceServing`: one lock hold, one transaction, per-row sequence numbers), which re-renders the map with `/100` pointing at the new node. No snapshot fetched from the store can observe the flip half-applied, so no rendered map ever transiently drops the ordinal's `/100` or its DNS record.
-3. The scheduler waits for its own decision's write sequence to be in force — rendered, and the resulting map applied by every node holding network state — then tells the drained placement to terminate. A timeout backstops a node that is connected but wedged. The barrier gates only the termination, never the flip: every node sends to the new placement as soon as it applies the map, and a node that fires the backstop early costs stale clients a fast ICMP unreachable on new connections until they catch up (same-node senders only today: the host has no address inside the cluster prefix, so a cross-node error is dropped by the sender's cryptokey routing and the client times out instead; the node address in `docs/future-work/networking.md`, Endpoint selection and health, closes this). Planned refinements for large clusters (membership by apply progress rather than a fixed clock, membership scoped by policy-derived reachability) are recorded in `docs/future-work/networking.md`.
+2. It reports `RUNNING`. The scheduler moves the old placement to `RUN_DRAINING` and the standby to `RUN_SERVING` in one block (`schedulerPass.promote`: both instance updates are in one event of the primary's node), which points the `/100` route at the new node. No snapshot fetched from the store can observe the flip half-applied, so no node's network ever transiently drops the ordinal's `/100` or its DNS record.
+3. The scheduler waits for the block of its own decision to be in force — the resulting routes applied by every reporting node whose routes the decision changed — then tells the drained placement to terminate. A timeout backstops a node that is connected but wedged. The barrier gates only the termination, never the flip: every node sends to the new placement as soon as it applies the map, and a node that fires the backstop early costs stale clients a fast ICMP unreachable on new connections until they catch up (same-node senders only today: the host has no address inside the cluster prefix, so a cross-node error is dropped by the sender's cryptokey routing and the client times out instead; the node address in `docs/future-work/networking.md`, Endpoint selection and health, closes this). Planned refinements for large clusters (membership by apply progress rather than a fixed clock, membership scoped by policy-derived reachability) are recorded in `docs/future-work/networking.md`.
 
 Snapshot atomicity ends at the store: the cluster stream re-serializes state as
 per-instance messages, so a worker's local cache still applies the flip as two
@@ -753,7 +757,7 @@ publish time, kept by two checks under the write lock:
   message lists up to five of them and names the version when it is not the
   current one. Disabling a policy is an update and is checked the same way.
 
-Because both run inside `Commit`, neither can slip past the other, and the
+Because both run inside one write operation of the engine, neither can slip past the other, and the
 node publisher does not evaluate policies: every route of a current version
 and of a version an instance runs is allowed.
 
@@ -835,11 +839,11 @@ It names the hostname, the attempt number, the method, the initiator node and
 the answering nodes. Its states are `Requested`, `ChallengePosted`,
 `ChallengeReady`, `Issued` and `Failed`. The primary is the only writer
 (`app/primary/domain/acmeissue`). The primary keeps the last issued attempt and
-the last attempt of a hostname, and deletes the older ones in the commit that
+the last attempt of a hostname, and deletes the older ones in the block that
 makes them old.
 
-**The manager.** `acmeissue.Manager` runs on the primary. It wakes on a commit
-that touches a deployment, an instance, an attempt, a node or a node status,
+**The manager.** `acmeissue.Manager` runs on the primary. It wakes on a block
+that writes a deployment, an instance, an attempt, a node or a node status,
 and at the next due time. For each hostname an ACME route claims
 (`Fold.AcmeClaims`):
 
@@ -873,10 +877,10 @@ of its own.
   every answering node receives it in its projection.
 - An answering node reports ready (`/v1/cluster/acme/ready`) once the net
   state file with the answer is written. The mutation that applies the last
-  report sets `ChallengeReady`. The write of a node's disconnect runs the same
-  evaluation (`acmeissue.DisconnectTrigger`): an attempt whose initiator
-  disconnected fails, and an attempt that waited for that node alone becomes
-  ready.
+  report sets `ChallengeReady`. The mutation that writes a node's disconnect,
+  and the eviction of a node, call the same evaluation
+  (`acmeattempts.NodeDisconnected`): an attempt whose initiator disconnected
+  fails, and an attempt that waited for that node alone becomes ready.
 - The initiator asks the CA to validate, generates the certificate key,
   finalises the order and registers the chain and the key
   (`/v1/cluster/acme/certificate`). It reports a failure with
@@ -897,7 +901,7 @@ key for either.
 
 **The certificate.** The primary checks that the registered chain is for the
 hostname and matches the key, and stores both as a version of the internal
-secret `internal.acme.cert.<hostname>` in space 0. The same commit sets the
+secret `internal.acme.cert.<hostname>` in space 0. The same block sets the
 attempt to `Issued` with a reference to that version. A node finds the
 certificate of a hostname through its last issued attempt, never by name.
 See [secrets.md](secrets.md#space-0) for who may read it.
@@ -927,19 +931,14 @@ on disk.
 A supplied certificate (`cert_source: secret`) takes steps 2 and 3 as well.
 
 **Upgrade.** A hostname whose certificate the primary obtained before this
-design (`acme.cert.<hostname>` in the default space) is carried over by the
-manager once the secrets store is unlocked: one commit writes the internal
-secret with the same value and an `Issued` attempt, and deletes the old secret
-when no deployment and no setting binds it. No certificate is issued again.
-
-The carry-over runs only while the primary's old ACME account key exists, as
-the internal secret `internal.acme_account_key`. The manager deletes that key
-at the end of the first pass that carried over every certificate it tried.
-After that a secret named `acme.cert.<hostname>` is an ordinary secret and is
-never read as a certificate. The old secret is in the default space, where a
-user can create one, so without this bound a user could plant a certificate
-for a hostname that has no attempt yet. A cluster that held no account key
-carries nothing over.
+design (`acme.cert.<hostname>` in the default space) was carried over by the
+manager of v0.0.637 and v0.0.638, once the secrets store was unlocked: the
+internal secret with the same value and an `Issued` attempt. That step was
+removed on 2026-12-02, with v0.0.638 as a required release (see
+[api.md](api.md#required-release-v00638)). A secret named
+`acme.cert.<hostname>` is an ordinary secret and is never read as a
+certificate. A claimed hostname with no attempt gets one in the ordinary way,
+and a node orders its certificate.
 
 `OPENDEPLOY_ACME_DIRECTORY` overrides the directory endpoint on a node.
 `lib/acmenode/acmetest` is an in-process CA for tests.

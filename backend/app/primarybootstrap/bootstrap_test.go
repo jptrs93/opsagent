@@ -18,7 +18,6 @@ import (
 func TestInitializeCreatesCompletePrimaryState(t *testing.T) {
 	dir := t.TempDir()
 	initial := systemconfig.DefaultInitial()
-	initial.MasterPasswordHash = "test-hash"
 	initial.WebTLSSelfManaged = true
 	service := Service{DataDir: dir}
 	result, err := service.Initialize(context.Background(), Options{
@@ -45,16 +44,15 @@ func TestInitializeCreatesCompletePrimaryState(t *testing.T) {
 
 	store := state.Open(filepath.Join(dir, "primary.db"))
 	defer store.Close()
-	configService, err := systemconfig.NewService(store)
-	if err != nil {
+	if _, err := systemconfig.NewService(store); err != nil {
 		t.Fatalf("systemconfig.NewService: %v", err)
-	}
-	if got := configService.Snapshot().MasterPasswordHash; !got.Present || got.Value != "test-hash" {
-		t.Fatalf("MasterPasswordHash = %v, want test-hash", got)
 	}
 	secretsMgr, err := secrets.Open(dir, store)
 	if err != nil {
 		t.Fatalf("secrets.Open: %v", err)
+	}
+	if err := secretsMgr.VerifyRootKey(result.RootKey); err != nil || !secretsMgr.RootKeyRotationDue() {
+		t.Fatalf("the root key of a new cluster: verify %v, rotation due %v; want it to verify and be due a rotation", err, secretsMgr.RootKeyRotationDue())
 	}
 	clusterMaterial, err := pki.LoadPrimary(secretsMgr)
 	if err != nil {
@@ -82,7 +80,6 @@ func TestInitializeCreatesCompletePrimaryState(t *testing.T) {
 func TestInitializeRejectsExistingDatabase(t *testing.T) {
 	dir := t.TempDir()
 	initial := systemconfig.DefaultInitial()
-	initial.MasterPasswordHash = "test-hash"
 	service := Service{DataDir: dir}
 	if _, err := service.Initialize(context.Background(), Options{Initial: initial}); err != nil {
 		t.Fatalf("first Initialize: %v", err)

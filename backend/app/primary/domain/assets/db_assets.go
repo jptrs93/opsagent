@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -138,18 +137,16 @@ func latestAsset(ctx context.Context, q *pq.Queries, assetID uint64) (currentAss
 }
 
 type assetWrite struct {
-	verb   apigen.AuthzVerb
-	author int64
-	id     uint64
-	asset  apigen.Asset
+	kind  apigen.MutationKind
+	id    uint64
+	asset apigen.Asset
 }
 
-// commitAssetWrite commits the mutation build returns; build receives the
-// commit time in unix milliseconds and returns nil to write nothing.
-func commitAssetWrite(store *state.Service, ctx context.Context, inlockValidate func(*pq.Queries) error, build func(q *pq.Queries, now int64) (*assetWrite, error)) error {
-	return store.Commit(ctx, nil, func(q *pq.Queries, u *state.WriteUpdate) error {
-		now := time.Now().UnixMilli()
-		w, err := build(q, now)
+// commitAssetWrite writes the mutation build returns as author; build
+// returns nil to write nothing.
+func commitAssetWrite(store *state.Engine, ctx context.Context, author apigen.Author, inlockValidate func(*pq.Queries) error, build func(q *pq.Queries) (*assetWrite, error)) error {
+	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
+		w, err := build(q)
 		if err != nil || w == nil {
 			return err
 		}
@@ -158,22 +155,23 @@ func commitAssetWrite(store *state.Service, ctx context.Context, inlockValidate 
 				return err
 			}
 		}
-		meta := pq.EventMeta{GlobalSeq: u.Seq, EventTime: now, Author: w.author, EventType: w.verb}
-		if w.verb == apigen.AuthzVerb_AUTHZ_VERB_DELETE {
-			return q.Apply(ctx, u, pq.DeleteMutation(meta, assetType, w.id))
+		if w.kind == pq.Delete {
+			b.Apply(ctx, pq.DeleteMutation(assetType, w.id))
+			return nil
 		}
-		return q.Apply(ctx, u, pq.AssetMutation(meta, w.id, w.asset))
+		b.Apply(ctx, pq.AssetMutation(w.kind, w.id, w.asset))
+		return nil
 	})
 }
 
-func CreateAssetWithVersion(store *state.Service, key string, spaceID, directoryID uint64, author int64, sha256, storageKey string, sizeBytes int64) (*pq.AssetEvent, error) {
+func CreateAssetWithVersion(store *state.Engine, key string, spaceID, directoryID uint64, author apigen.Author, sha256, storageKey string, sizeBytes int64) (*pq.AssetEvent, error) {
 	if !ValidAssetKey(key) {
 		return nil, ErrAssetKeyInvalid
 	}
 	ctx := context.Background()
 	space := nodes.NormalizedUserSpaceID(spaceID)
 	var assetID uint64
-	err := commitAssetWrite(store, ctx, nil, func(q *pq.Queries, now int64) (*assetWrite, error) {
+	err := commitAssetWrite(store, ctx, author, nil, func(q *pq.Queries) (*assetWrite, error) {
 		if err := requireStoredContent(ctx, q, sha256, storageKey); err != nil {
 			return nil, err
 		}
@@ -188,7 +186,7 @@ func CreateAssetWithVersion(store *state.Service, key string, spaceID, directory
 		if err != nil {
 			return nil, err
 		}
-		return &assetWrite{verb: apigen.AuthzVerb_AUTHZ_VERB_CREATE, author: author, id: assetID, asset: apigen.Asset{
+		return &assetWrite{kind: pq.Create, id: assetID, asset: apigen.Asset{
 			Fs: apigen.AssetFs{Key: key, DirectoryID: directoryRef(dirID)}, SpaceID: space, SizeBytes: uint64(sizeBytes), Sha256: pq.Sha256Bytes(sha256), StorageKey: storageKey,
 		}}, nil
 	})
@@ -202,9 +200,9 @@ func CreateAssetWithVersion(store *state.Service, key string, spaceID, directory
 	return asset, nil
 }
 
-func AppendAssetVersion(store *state.Service, assetID uint64, author int64, sha256, storageKey string, sizeBytes int64) (*pq.AssetEvent, error) {
+func AppendAssetVersion(store *state.Engine, assetID uint64, author apigen.Author, sha256, storageKey string, sizeBytes int64) (*pq.AssetEvent, error) {
 	ctx := context.Background()
-	err := commitAssetWrite(store, ctx, nil, func(q *pq.Queries, now int64) (*assetWrite, error) {
+	err := commitAssetWrite(store, ctx, author, nil, func(q *pq.Queries) (*assetWrite, error) {
 		if err := requireStoredContent(ctx, q, sha256, storageKey); err != nil {
 			return nil, err
 		}
@@ -217,7 +215,7 @@ func AppendAssetVersion(store *state.Service, assetID uint64, author int64, sha2
 		}
 		next := prev.entity()
 		next.SizeBytes, next.Sha256, next.StorageKey = uint64(sizeBytes), pq.Sha256Bytes(sha256), storageKey
-		return &assetWrite{verb: apigen.AuthzVerb_AUTHZ_VERB_UPDATE, author: author, id: prev.Asset.ID, asset: next}, nil
+		return &assetWrite{kind: pq.Update, id: prev.Asset.ID, asset: next}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -229,12 +227,12 @@ func AppendAssetVersion(store *state.Service, assetID uint64, author int64, sha2
 	return asset, nil
 }
 
-func RenameAssetKey(store *state.Service, assetID uint64, newKey string) (*pq.AssetEvent, error) {
+func RenameAssetKey(store *state.Engine, author apigen.Author, assetID uint64, newKey string) (*pq.AssetEvent, error) {
 	if !ValidAssetKey(newKey) {
 		return nil, ErrAssetKeyInvalid
 	}
 	ctx := context.Background()
-	err := commitAssetWrite(store, ctx, nil, func(q *pq.Queries, now int64) (*assetWrite, error) {
+	err := commitAssetWrite(store, ctx, author, nil, func(q *pq.Queries) (*assetWrite, error) {
 		prev, ok := latestAsset(ctx, q, assetID)
 		if !ok {
 			return nil, ErrAssetNotFound
@@ -247,7 +245,7 @@ func RenameAssetKey(store *state.Service, assetID uint64, newKey string) (*pq.As
 		}
 		next := prev.entity()
 		next.Fs.Key = newKey
-		return &assetWrite{verb: apigen.AuthzVerb_AUTHZ_VERB_UPDATE, id: prev.Asset.ID, asset: next}, nil
+		return &assetWrite{kind: pq.Update, id: prev.Asset.ID, asset: next}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -259,10 +257,10 @@ func RenameAssetKey(store *state.Service, assetID uint64, newKey string) (*pq.As
 	return asset, nil
 }
 
-func MoveAssetDirectory(store *state.Service, assetID, newDirectoryID uint64) error {
+func MoveAssetDirectory(store *state.Engine, author apigen.Author, assetID, newDirectoryID uint64) error {
 	ctx := context.Background()
 	dirID := newDirectoryID
-	return commitAssetWrite(store, ctx, nil, func(q *pq.Queries, now int64) (*assetWrite, error) {
+	return commitAssetWrite(store, ctx, author, nil, func(q *pq.Queries) (*assetWrite, error) {
 		prev, ok := latestAsset(ctx, q, assetID)
 		if !ok {
 			return nil, ErrAssetNotFound
@@ -284,11 +282,11 @@ func MoveAssetDirectory(store *state.Service, assetID, newDirectoryID uint64) er
 		}
 		next := prev.entity()
 		next.Fs.DirectoryID = directoryRef(dirID)
-		return &assetWrite{verb: apigen.AuthzVerb_AUTHZ_VERB_UPDATE, id: prev.Asset.ID, asset: next}, nil
+		return &assetWrite{kind: pq.Update, id: prev.Asset.ID, asset: next}, nil
 	})
 }
 
-func moveAsset(store *state.Service, move values.ValueMove, directoryID uint64) (*values.MovePlan, error) {
+func moveAsset(store *state.Engine, move values.ValueMove, directoryID uint64) (*values.MovePlan, error) {
 	move.Type = values.AssetReference
 	move.DestSpace = nodes.NormalizedUserSpaceID(move.DestSpace)
 	return values.MoveValue(store, move, func(ctx context.Context, q *pq.Queries) (*values.ValueSource, error) {
@@ -318,23 +316,23 @@ func moveAsset(store *state.Service, move values.ValueMove, directoryID uint64) 
 		if err := requireStoredContent(ctx, q, prev.Version.Sha256, prev.Version.StorageKey); err != nil {
 			refuse(err)
 		}
-		src.Clone = func(cloneID uint64, meta pq.EventMeta) (pq.Mutation, error) {
+		src.Clone = func(cloneID uint64) (pq.Mutation, error) {
 			clone := prev.entity()
 			clone.Fs.DirectoryID, clone.SpaceID = directoryRef(directoryID), move.DestSpace
-			return pq.AssetMutation(meta, cloneID, clone), nil
+			return pq.AssetMutation(pq.Create, cloneID, clone), nil
 		}
 		return src, nil
 	})
 }
 
-func DeleteAsset(store *state.Service, assetID uint64, inlockValidate func(*pq.Queries) error) error {
+func DeleteAsset(store *state.Engine, author apigen.Author, assetID uint64, inlockValidate func(*pq.Queries) error) error {
 	ctx := context.Background()
-	return commitAssetWrite(store, ctx, inlockValidate, func(q *pq.Queries, now int64) (*assetWrite, error) {
+	return commitAssetWrite(store, ctx, author, inlockValidate, func(q *pq.Queries) (*assetWrite, error) {
 		prev, ok := latestAsset(ctx, q, assetID)
 		if !ok {
 			return nil, nil
 		}
-		return &assetWrite{verb: apigen.AuthzVerb_AUTHZ_VERB_DELETE, id: prev.Asset.ID}, nil
+		return &assetWrite{kind: pq.Delete, id: prev.Asset.ID}, nil
 	})
 }
 

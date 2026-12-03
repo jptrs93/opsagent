@@ -1,6 +1,9 @@
 package webuihandler
 
 import (
+	"bytes"
+	"context"
+	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"reflect"
 	"testing"
 	"time"
@@ -77,15 +80,21 @@ func expectedBrowserEntity(e *apigen.CoreEntity) *apigen.CoreEntity {
 	if e.Value.UserSession != nil {
 		e.Value.UserSession.TokenHash = apigen.Maybe[[]byte]{}
 	}
-	if e.Value.SystemConfig != nil {
-		e.Value.SystemConfig.MasterPasswordHash = apigen.Maybe[string]{}
+	if e.Value.UserInvite != nil {
+		e.Value.UserInvite.TokenHash = apigen.Maybe[[]byte]{}
+	}
+	if e.Value.UserRecovery != nil {
+		e.Value.UserRecovery.TokenHash = apigen.Maybe[[]byte]{}
 	}
 	return e
 }
 
-var sensitiveEntityFields = map[string]bool{"Secret": true, "User": true, "AgentSession": true, "UserSession": true, "SystemConfig": true}
+var sensitiveEntityFields = map[string]bool{"Secret": true, "User": true, "AgentSession": true, "UserSession": true, "UserInvite": true, "UserRecovery": true}
 
-func TestBrowserMutationStripsOnlySensitiveFieldsOfEveryEntity(t *testing.T) {
+// A viewer receives every entity as the tree holds it but for the fields
+// named here. The check runs over every kind of entity, so a new one is
+// covered when it is added.
+func TestAPublicLeafClearsOnlySensitiveFieldsOfEveryEntity(t *testing.T) {
 	oneofType := reflect.TypeOf(apigen.CoreEntityValueOneof{})
 	if oneofType.NumField() == 0 {
 		t.Fatal("CoreEntityValueOneof has no fields")
@@ -99,54 +108,52 @@ func TestBrowserMutationStripsOnlySensitiveFieldsOfEveryEntity(t *testing.T) {
 		if reflect.DeepEqual(want, filledEntity(i)) != !sensitiveEntityFields[name] {
 			t.Fatalf("%s: sensitive field expectation does not match the fill", name)
 		}
-		typ := apigen.CoreEntityType(i + 1)
-		meta := apigen.Some(apigen.EntityMeta{CreatedTime: 5, UpdatedSeq: 7})
-		for kind, build := range map[string]func() *apigen.CoreMutation{
-			"create": func() *apigen.CoreMutation {
-				return &apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Create: &apigen.CreateMutation{EntityType: typ, EntityID: 42, Entity: *filledEntity(i), Meta: meta}}}
-			},
-			"update": func() *apigen.CoreMutation {
-				return &apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Update: &apigen.UpdateMutation{EntityType: typ, EntityID: 42, Entity: *filledEntity(i), Meta: meta}}}
-			},
-			"clone": func() *apigen.CoreMutation {
-				return &apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Clone: &apigen.CloneMutation{EntityType: typ, EntityID: 42, Entity: *filledEntity(i), Meta: meta, SourceID: 41}}}
-			},
-		} {
-			input, original := build(), build()
-			got, ok := browserMutation(input)
-			if !ok {
-				t.Fatalf("%s %s: browserMutation dropped the mutation", name, kind)
-			}
-			if !reflect.DeepEqual(input, original) {
-				t.Fatalf("%s %s: browserMutation modified its input", name, kind)
-			}
-			if got.Kind() != input.Kind() || got.Type() != typ || got.EntityID() != 42 {
-				t.Fatalf("%s %s: envelope changed: %+v", name, kind, got)
-			}
-			if got.Meta() == nil || !reflect.DeepEqual(*got.Meta(), meta.Value) {
-				t.Fatalf("%s %s: meta changed: %+v", name, kind, got.Meta())
-			}
-			if !reflect.DeepEqual(got.Entity(), want) {
-				t.Fatalf("%s %s: browser entity = %+v, want %+v", name, kind, got.Entity(), want)
-			}
-			if _, named := got.SourceID(); named || got.Value.Clone != nil || (kind == "update") != (got.Value.Update != nil) || (kind != "update") != (got.Value.Create != nil) {
-				t.Fatalf("%s %s: a browser receives %+v", name, kind, got)
-			}
+		meta := apigen.WriteMetadata{Acceptance: apigen.WriteAcceptance{BlockSeq: 7, Time: 9}, Authorship: apigen.WriteAuthorship{AuthorKind: apigen.AuthorKind_AUTHOR_KIND_USER, Author: 3}, CreatedTime: 5}
+		leaf, ok := statetree.LeafOf(&apigen.EntityRow{Type: apigen.CoreEntityType(i + 1), ID: 42, Entity: *filledEntity(i), Metadata: meta})
+		if !ok {
+			t.Fatalf("%s: an entity has no leaf", name)
 		}
-		del := &apigen.CoreMutation{Value: apigen.CoreMutationValueOneof{Delete: &apigen.DeleteMutation{EntityType: typ, EntityID: 42}}}
-		if got, ok := browserMutation(del); !ok || !reflect.DeepEqual(got, *del) {
-			t.Fatalf("%s delete: browserMutation changed a delete: %+v", name, got)
+		held := statetree.Encode(leaf)
+		if changed := statetree.Public(&leaf); changed != sensitiveEntityFields[name] {
+			t.Fatalf("%s: Public reports a change = %v", name, changed)
 		}
-		if got, ok := browserMutation(&apigen.CoreMutation{}); ok || !reflect.DeepEqual(got, apigen.CoreMutation{}) {
-			t.Fatalf("%s: a mutation with no kind reaches a browser as %+v", name, got)
+		got, md, ok := statetree.EntityOf(&leaf)
+		if !ok || !reflect.DeepEqual(&got, want) {
+			t.Fatalf("%s: a viewer receives %+v, want %+v", name, got, want)
+		}
+		if !reflect.DeepEqual(md, apigen.WriteMetadata{}) && !reflect.DeepEqual(md, meta) {
+			t.Fatalf("%s: the metadata changed: %+v", name, md)
+		}
+		sent := statetree.PublicLeaf(held)
+		if bytes.Equal(sent, held) == sensitiveEntityFields[name] {
+			t.Fatalf("%s: the bytes a viewer receives are the bytes the tree holds = %v", name, bytes.Equal(sent, held))
+		}
+		decoded, err := apigen.DecodeStateLeaf(sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleared, err := apigen.DecodeStateLeaf(statetree.Encode(leaf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(decoded, cleared) {
+			t.Fatalf("%s: the bytes a viewer receives are not the leaf with its sensitive fields cleared", name)
 		}
 	}
 }
 
 func TestKeyslotsNeverReachTheBrowser(t *testing.T) {
-	v := &streamVisibility{}
-	keyslot := &apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{SecretKeyslot: &apigen.SecretKeyslot{ID: 1, SmkVersion: 1}}}
-	if v.entityVisible(apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, 1, keyslot) {
-		t.Fatal("secret keyslot was visible to an admin stream")
+	h, _ := newEnforcementTestHandler(t)
+	var held int
+	h.Store.View(func() { held = len(h.Store.Trees().Forest.Children(statetree.Keyslots())) })
+	if held == 0 {
+		t.Fatal("the core tree holds no keyslot")
+	}
+	if got := visibleOpening(t, h, enforceCtx(1, false))[apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT]; len(got) != 0 {
+		t.Fatal("a keyslot is in the snapshot of an admin")
+	}
+	unchecked := newGlobalStateTestHandler(t)
+	if got := visibleOpening(t, unchecked, apigen.Context{Ctx: context.Background()})[apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT]; len(got) != 0 {
+		t.Fatal("a keyslot is in the snapshot of a viewer that is not checked")
 	}
 }

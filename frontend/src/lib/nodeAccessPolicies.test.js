@@ -28,7 +28,7 @@ import {
 const exactSpaces = (...values) => ({exactSpaces: {values}});
 const allSpacesBut = (...values) => ({allSpacesExcluding: {values}});
 const policy = (name, effect, nodes, spaces, extra = {}) =>
-    ({id: 10, seq: 7, name, disabled: false, builtin: 0, nodes, rule: {effect, selector: {permissions: runPermission(), spaces}}, ...extra});
+    ({id: 10, blockSeq: 7, name, disabled: false, builtin: 0, nodes, rule: {effect, selector: {permissions: runPermission(), spaces}}, ...extra});
 
 const system = policy("system_everywhere", allowEffect(), allNodesExcluding(), exactSpaces(0), {id: 1, builtin: BUILTIN_SYSTEM});
 const everything = policy("all_spaces_everywhere", allowEffect(), allNodesExcluding(), allSpacesBut(), {id: 2, builtin: BUILTIN_DEFAULT});
@@ -114,7 +114,7 @@ test("a draft round-trips a policy into its update payload", () => {
     assert.equal(draft.nodesMode, MODE_EXACT);
     assert.equal(draft.spacesMode, MODE_EXCEPT);
     assert.deepEqual(updatePayload(stored, draft), {
-        id: 10, expectedSeq: 7, name: "edge is prod only", disabled: false, nodes: stored.nodes, rule: stored.rule,
+        id: 10, expectedBlockSeq: 7, name: "edge is prod only", disabled: false, nodes: stored.nodes, rule: stored.rule,
     });
 });
 
@@ -128,6 +128,6 @@ test("createPayload trims the name and carries the run permission", () => {
 
 test("togglePayload flips only the switch", () => {
     assert.deepEqual(togglePayload(everything), {
-        id: 2, expectedSeq: 7, name: "all_spaces_everywhere", disabled: true, nodes: everything.nodes, rule: everything.rule,
+        id: 2, expectedBlockSeq: 7, name: "all_spaces_everywhere", disabled: true, nodes: everything.nodes, rule: everything.rule,
     });
 });

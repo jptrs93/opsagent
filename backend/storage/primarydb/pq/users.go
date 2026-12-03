@@ -15,12 +15,10 @@ type UserRow struct {
 	Name         string
 	Email        string
 	PasswordHash string
-	ActivatedAt  int64
+	Status       apigen.UserStatus
+	Invite       uint64
 	DataBlob     []byte
-	CreatedTime  int64
-	Seq          int64
-	EventTime    int64
-	Author       int64
+	Meta         apigen.WriteMetadata
 }
 
 func maybeString(s string) apigen.Maybe[string] {
@@ -40,7 +38,7 @@ func maybeID(id uint64) apigen.Maybe[uint64] {
 // Public is the account without its authentication material or password
 // hash.
 func (r UserRow) Public() apigen.User {
-	return apigen.User{ID: r.ID, Name: maybeString(r.Name), Email: maybeString(r.Email), ActivatedAt: millisToTime(r.ActivatedAt)}
+	return apigen.User{ID: r.ID, Name: maybeString(r.Name), Email: maybeString(r.Email), Status: r.Status, Invite: maybeID(r.Invite)}
 }
 
 // UserEntity is the row as the event stream carries it: the account with
@@ -56,11 +54,11 @@ func UserEntity(r UserRow) (apigen.User, error) {
 	return u, nil
 }
 
-const userColumns = `id, name, email, password_hash, activated_at, data_blob, created_time, seq, event_time, author`
+const userColumns = `id, name, email, password_hash, status, invite, data_blob, metadata`
 
 func scanUserRow(row scanner) (UserRow, error) {
 	var r UserRow
-	err := row.Scan(&r.ID, &r.Name, &r.Email, &r.PasswordHash, &r.ActivatedAt, &r.DataBlob, &r.CreatedTime, &r.Seq, &r.EventTime, &r.Author)
+	err := row.Scan(&r.ID, &r.Name, &r.Email, &r.PasswordHash, &r.Status, &r.Invite, &r.DataBlob, metadataInto(&r.Meta))
 	return r, err
 }
 
@@ -135,15 +133,14 @@ func (q *Queries) ListFullUsers(ctx context.Context) ([]*apigen.User, error) {
 	return out, nil
 }
 
-func (q *Queries) reduceUser(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, u *apigen.User) error {
+func (q *Queries) reduceUser(ctx context.Context, md *apigen.WriteMetadata, id uint64, u *apigen.User) error {
 	if u == nil {
 		return fmt.Errorf("payload has no user")
 	}
-	return q.upsert(ctx, meta, `INSERT INTO users (id, name, email, password_hash, activated_at, data_blob, created_time, seq, event_time, author) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email, password_hash = excluded.password_hash, activated_at = excluded.activated_at,
-  data_blob = excluded.data_blob, seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_time`,
-		id, u.Name.Value, u.Email.Value, u.PasswordHash.Value, timeToMillis(u.ActivatedAt), notNullBlob(u.Authentication.Encode()), env.EventTime, env.Seq, env.EventTime, env.Author)
+	return q.exec(ctx, `INSERT INTO users (id, name, email, password_hash, status, invite, data_blob, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email, password_hash = excluded.password_hash, status = excluded.status,
+  invite = excluded.invite, data_blob = excluded.data_blob, metadata = excluded.metadata`,
+		id, u.Name.Value, u.Email.Value, u.PasswordHash.Value, int64(u.Status), u.Invite.Value, notNullBlob(u.Authentication.Encode()), metadataBlob(md))
 }
 
 func (q *Queries) deleteUserRow(ctx context.Context, id uint64) error {

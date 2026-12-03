@@ -48,10 +48,10 @@ This note replaces its open point on the origin of a clone.
 |---|---|---|
 | 1. The volume id | `Deployment.volume_id`, `Deployment.ResolvedVolumeID()`, the `live` leaf as pairs, cluster protocol 17 | [engine.md](../engineering/engine.md), [node-projection-tree.md](node-projection-tree.md) |
 | 2. Deleted deployments | `webuihandler/deployments.go` (`readableDeployment`), the paged list, the read-only view in the Web UI | [deployments.md](../product/deployments.md#deleted-deployments), [api.md](../engineering/api.md) |
-| 3. The clone mutation | `CoreMutation.clone`, `pq.CloneMutation`, `write_event_mutations.source_id` | [api.md](../engineering/api.md) |
+| 3. The clone mutation | Built as `CoreMutation.clone` with `write_event_mutations.source_id`. Since 2026-12-02 it is the kind `MUTATION_KIND_CLONE` of a `Mutation`, with the source in `MutationHeader.source_id` and in the `source_id` column of the mutation tables of the log. `pq.CloneMutation` builds it | [api.md](../engineering/api.md#clone) |
 | 4. The move | `webuihandler/moves.go`, `domain/deployments/move.go`, `domain/values/move.go`, the rewriter in `domain/values/references.go`, `authz.GrantsNamingEntity` | [api.md](../engineering/api.md#space-moves) |
 | 5. The true move removed | The update kind `assigned_space`, `Manager.MoveSpace`, `MovePlainValueSpace`, `MoveAssetSpace`, the fold's space change, the browser stream's reset cases | |
-| 6. Format 4 | `pq/convert_format4.go`. `Instance.space_id` is removed | [api.md](../engineering/api.md) |
+| 6. Format 4 | `pq/convert_format4.go`, removed on 2026-12-02. `Instance.space_id` is removed | [api.md](../engineering/api.md) |
 
 Departures from the plan and points the plan left open. None of them was
 discussed before it was built.
@@ -304,6 +304,11 @@ change@2: type Create@1 { ... } | type Update@2 { ... } | type Delete@3 { ... }
     }
 ```
 
+The sketch is the proposal of 2026-11-30. `Append` was a kind of the model
+until 2026-12-02 and is dropped, with its number 4 reserved. In the built
+`Mutation` the kind and the source are fields of the header (see
+[In the code today](#in-the-code-today)).
+
 | Mutation | What a replay checks for a deployment |
 |---|---|
 | `Create` | `volume_id` is absent |
@@ -339,6 +344,13 @@ The cost is one number in the mutation. It is not in the entity and is not
 sent to a browser.
 
 #### In the code today
+
+This is the code as it was when the plan was written. Since 2026-12-02 the
+type is `Mutation`: a header and a body with the kind as an enum in the
+header, and a clone is the kind `MUTATION_KIND_CLONE` with `source_id` in the
+header (see [Mutation](../engineering/api.md#mutation)). `CoreMutation`, the
+`op` column and `write_event_mutations` are gone. The log holds a mutation
+table for each stream, with a `kind` and a `source_id` column.
 
 `CoreMutation` is a oneof of `create`, `update` and `delete`. `Kind()` maps
 it to an `AuthzVerb`, and the verb is stored in `write_event_mutations.op`.
@@ -454,7 +466,7 @@ The result decides whether phase 6 needs a fallback.
 |---|---|
 | Model | `Deployment.volume_id` in `api-contract/model/deployments.proto` and `datamodel/core/deployment.dm`. `VolumeID()` in `apigen/model_ext.go` |
 | Primary | A create and an update with a `volume_id` are refused. Nothing sets it yet |
-| Projection tree | `NodeDeployments` carries pairs. `refreshLive` (`lib/projection/fold.go:926`), `projection.Live` (`assemble.go:208`), the leaf in `datamodel/materialised_projection_tree/node_projection_tree.dm` |
+| Projection tree | `NodeDeployments` carries pairs. `refreshLive` (`lib/projection/fold.go:926`), `projection.Live` (`assemble.go:208`), the leaf in `datamodel/state_trees/node_projection_tree.dm` |
 | Sweeper | `SetLive` takes pairs. `placed()` uses the resolved volume of each instance's config (`runner/volume_sweep.go`) |
 | Runner | `containerMounts` uses the resolved volume. A cross-deployment mount resolves its source through the live pairs (`runner/container.go:1635`) |
 | Metrics | The volume walk gives a reading to the deployment that holds the volume (`lib/metrics/volume.go`) |
@@ -508,11 +520,17 @@ because the conversion strips the field from the logged payloads.
 
 - `docs/product/deployments.md`, `docs/engineering/api.md`, `networking.md`,
   `secrets.md`, `assets.md`, `engine.md` and `auth.md` describe a move today.
-- `datamodel/`: the changes above, `scheduling.dm` without `space_id`,
+- `datamodel/`: the changes above, `scheduling.dm` (since 2026-12-01
+  `instance.dm`) without `space_id`,
   `Clone` in `block_log_proposed/block.dm`. `e2e check datamodel` passes.
 - A full wipe and run of the VM end-to-end suite.
 
 ## Conversion to format 4
+
+The conversion shipped in v0.0.636 to v0.0.638 and was removed on
+2026-12-02, with v0.0.638 as a required release
+([api.md](../engineering/api.md#required-release-v00638)). This section
+is the record of it.
 
 The conversion is the migration of the primary's database. It runs once, when
 the primary first starts on the release that holds this work and finds its

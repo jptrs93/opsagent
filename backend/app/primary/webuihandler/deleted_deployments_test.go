@@ -33,13 +33,13 @@ type deletedFixture struct {
 func newDeletedFixture(t *testing.T) *deletedFixture {
 	t.Helper()
 	h, staging := newEnforcementTestHandler(t)
-	users.Write(h.Store, &apigen.User{ID: deploymentViewerID, Name: apigen.Some("depviewer"), ActivatedAt: apigen.Some(time.Now())})
+	users.Write(h.Store, &apigen.User{ID: deploymentViewerID, Name: apigen.Some("depviewer")})
 	if _, err := h.Authz.CreateGrant(ruleGrant(deploymentViewerID, allowRule(apigen.AuthzSelector{
 		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
 		Spaces:      exactSpaces(nodes.DefaultSpaceID),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT),
 		EntityRefs:  allEntityRefs(),
-	})), 0); err != nil {
+	})), h.Store.Self()); err != nil {
 		t.Fatalf("seed deployment viewer grant: %v", err)
 	}
 	node := ensureTestNode(h.Store, "primary", "primary-id")
@@ -69,7 +69,7 @@ func runAndDelete(t *testing.T, h *Handler, spaceID uint64, name string, nodeID 
 
 func runStoppedInstance(t *testing.T, h *Handler, cfg *apigen.DeploymentRecord, nodeID uint64) *apigen.Instance {
 	t.Helper()
-	inst := statetest.CreateInstance(h.Store, cfg.Deployment.ID, cfg.Meta.Version, nodeID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	inst := statetest.CreateInstance(h.Store, cfg.Deployment.ID, cfg.Version(), nodeID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	started := time.Now().Add(-time.Minute)
 	for _, step := range []struct {
 		status   apigen.RunningStatus
@@ -113,9 +113,9 @@ func TestDeletedDeploymentHistory(t *testing.T) {
 	var configs, deleted, statuses int
 	for _, e := range got.Entries {
 		switch {
-		case e.Value.Deployment != nil && e.Value.Deployment.Meta.Deleted:
+		case e.Value.Version != nil && !e.Value.Version.Deployment.Present:
 			deleted++
-		case e.Value.Deployment != nil:
+		case e.Value.Version != nil:
 			configs++
 		case e.Value.Status != nil:
 			statuses++
@@ -124,7 +124,7 @@ func TestDeletedDeploymentHistory(t *testing.T) {
 	if configs != 1 || deleted != 1 || statuses != 2 {
 		t.Fatalf("entries = %d configs, %d deletes, %d statuses, want 1, 1, 2", configs, deleted, statuses)
 	}
-	if first := got.Entries[0].Value.Deployment; first == nil || !first.Meta.Deleted || first.Meta.UpdatedActor != 1 {
+	if first := got.Entries[0].Value.Version; first == nil || first.Deployment.Present || first.Metadata.Authorship.User() != 1 || first.Metadata.Authorship.Version != f.web.Version() || !f.web.Deleted {
 		t.Fatalf("newest entry = %+v, want the delete by user 1", got.Entries[0].Value)
 	}
 	if len(got.Instances) != 1 || got.Instances[0].ID != f.webInst.ID || got.Instances[0].NodeID != f.nodeID ||
@@ -209,17 +209,21 @@ func TestDeletedDeploymentNodes(t *testing.T) {
 
 	moved := statetest.MustCreateStoppedDeploymentForNode(h.Store, apigen.Context{}, nodes.DefaultSpaceID, "moved", node.ID, &spec)
 	for _, on := range []uint64{formerNode, formerNode, node.ID} {
-		inst := statetest.CreateInstance(h.Store, moved.Deployment.ID, moved.Meta.Version, on, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+		inst := statetest.CreateInstance(h.Store, moved.Deployment.ID, moved.Version(), on, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 		statetest.SetInstanceState(h.Store, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	}
 	never := statetest.MustCreateStoppedDeploymentForNode(h.Store, apigen.Context{}, nodes.DefaultSpaceID, "never-ran", node.ID, &spec)
+	deleted := func(id uint64) *apigen.DeploymentRecord {
+		statetest.DeleteDeployment(h.Store, apigen.Context{}, id)
+		return h.readableDeployment(id)
+	}
 
 	for _, tc := range []struct {
 		cfg  *apigen.DeploymentRecord
 		want []uint64
 	}{
-		{statetest.DeleteDeployment(h.Store, apigen.Context{}, moved.Deployment.ID), []uint64{node.ID, formerNode}},
-		{statetest.DeleteDeployment(h.Store, apigen.Context{}, never.Deployment.ID), []uint64{node.ID}},
+		{deleted(moved.Deployment.ID), []uint64{node.ID, formerNode}},
+		{deleted(never.Deployment.ID), []uint64{node.ID}},
 	} {
 		got, err := h.deletedDeploymentNodes(context.Background(), tc.cfg)
 		if err != nil || !slices.Equal(got, tc.want) {
@@ -267,7 +271,7 @@ func TestDeletedDeploymentRunReport(t *testing.T) {
 		if err != nil {
 			t.Fatalf("user %d reads a run of the deleted deployment: %v", user, err)
 		}
-		if got.DeploymentID != f.web.Deployment.ID || got.NodeID != f.nodeID || got.DeploymentVersion != f.web.Meta.Version ||
+		if got.DeploymentID != f.web.Deployment.ID || got.NodeID != f.nodeID || got.DeploymentVersion != f.web.Version()-1 ||
 			got.Status != apigen.RunningStatus_RUNNING_STATUS_STOPPED ||
 			!got.ExitCode.Present || got.ExitCode.Value != 0 || got.Running {
 			t.Fatalf("report = %+v, want the stopped run of deployment %d on node %d", got, f.web.Deployment.ID, f.nodeID)
@@ -319,9 +323,6 @@ func TestDeletedDeploymentStaysClosedToWritesAndLiveViews(t *testing.T) {
 	if err := f.h.PostV1DeploymentsDelete(admin, &apigen.DeploymentDeleteRequest{DeploymentID: id}); !errors.Is(err, deployments.NotFoundErr) {
 		t.Fatalf("second delete: err = %v, want NotFoundErr", err)
 	}
-	if _, err := f.h.PostV1DeploymentsGet(admin, &apigen.DeploymentGetRequest{ID: id}); !errors.Is(err, deployments.NotFoundErr) {
-		t.Fatalf("get of a deleted deployment: err = %v, want NotFoundErr", err)
-	}
 }
 
 func TestDeletedDeploymentsListPagesAndFiltersBySpace(t *testing.T) {
@@ -338,7 +339,7 @@ func TestDeletedDeploymentsListPagesAndFiltersBySpace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("list %+v: %v", req, err)
 		}
-		return deletedNames(res.Items), res.Total
+		return deletedNames(deletedRecords(res.Items)), res.Total
 	}
 	admin, spaceop, viewer := enforceCtx(1, false), enforceCtx(2, false), enforceCtx(3, false)
 	inStaging := apigen.Some(staging.ID)

@@ -17,10 +17,7 @@ type SecretRow struct {
 	DirectoryID  uint64
 	Key          string
 	ValueVersion uint32
-	Seq          int64
-	EventTime    int64
-	Author       int64
-	CreatedTime  int64
+	Meta         apigen.WriteMetadata
 }
 
 // SecretVersionRow is one sealed value of a live secret with the envelope of
@@ -28,9 +25,7 @@ type SecretRow struct {
 type SecretVersionRow struct {
 	SecretID     uint64
 	ValueVersion uint32
-	Seq          int64
-	EventTime    int64
-	Author       int64
+	Meta         apigen.WriteMetadata
 	SmkVersion   uint32
 	Ciphertext   []byte
 	Nonce        []byte
@@ -42,18 +37,13 @@ type PlainValueRow struct {
 	DirectoryID  uint64
 	Key          string
 	ValueVersion uint32
-	Seq          int64
-	EventTime    int64
-	Author       int64
-	CreatedTime  int64
+	Meta         apigen.WriteMetadata
 }
 
 type PlainValueVersionRow struct {
 	PlainValueID uint64
 	ValueVersion uint32
-	Seq          int64
-	EventTime    int64
-	Author       int64
+	Meta         apigen.WriteMetadata
 	Value        string
 }
 
@@ -67,32 +57,32 @@ type ValueKey struct {
 	ID       uint64
 }
 
-const secretColumns = `id, space_id, directory_id, key, value_version, seq, event_time, author, created_time`
-const secretVersionColumns = `secret_id, value_version, seq, event_time, author, smk_version, ciphertext, nonce`
-const plainValueColumns = `id, space_id, directory_id, key, value_version, seq, event_time, author, created_time`
-const plainValueVersionColumns = `config_id, value_version, seq, event_time, author, value`
+const secretColumns = `id, space_id, directory_id, key, value_version, metadata`
+const secretVersionColumns = `secret_id, value_version, metadata, smk_version, ciphertext, nonce`
+const plainValueColumns = `id, space_id, directory_id, key, value_version, metadata`
+const plainValueVersionColumns = `config_id, value_version, metadata, value`
 
 func scanSecretRow(row scanner) (SecretRow, error) {
 	var r SecretRow
-	err := row.Scan(&r.ID, &r.SpaceID, &r.DirectoryID, &r.Key, &r.ValueVersion, &r.Seq, &r.EventTime, &r.Author, &r.CreatedTime)
+	err := row.Scan(&r.ID, &r.SpaceID, &r.DirectoryID, &r.Key, &r.ValueVersion, metadataInto(&r.Meta))
 	return r, err
 }
 
 func scanSecretVersionRow(row scanner) (SecretVersionRow, error) {
 	var r SecretVersionRow
-	err := row.Scan(&r.SecretID, &r.ValueVersion, &r.Seq, &r.EventTime, &r.Author, &r.SmkVersion, &r.Ciphertext, &r.Nonce)
+	err := row.Scan(&r.SecretID, &r.ValueVersion, metadataInto(&r.Meta), &r.SmkVersion, &r.Ciphertext, &r.Nonce)
 	return r, err
 }
 
 func scanPlainValueRow(row scanner) (PlainValueRow, error) {
 	var r PlainValueRow
-	err := row.Scan(&r.ID, &r.SpaceID, &r.DirectoryID, &r.Key, &r.ValueVersion, &r.Seq, &r.EventTime, &r.Author, &r.CreatedTime)
+	err := row.Scan(&r.ID, &r.SpaceID, &r.DirectoryID, &r.Key, &r.ValueVersion, metadataInto(&r.Meta))
 	return r, err
 }
 
 func scanPlainValueVersionRow(row scanner) (PlainValueVersionRow, error) {
 	var r PlainValueVersionRow
-	err := row.Scan(&r.PlainValueID, &r.ValueVersion, &r.Seq, &r.EventTime, &r.Author, &r.Value)
+	err := row.Scan(&r.PlainValueID, &r.ValueVersion, metadataInto(&r.Meta), &r.Value)
 	return r, err
 }
 
@@ -241,7 +231,7 @@ func SecretEntity(s SecretRow, v SecretVersionRow) apigen.Secret {
 // newest value version, never the sealed bytes.
 func SecretEventOf(s SecretRow) *SecretEvent {
 	return &SecretEvent{
-		SecretID: s.ID, Seq: s.Seq, Author: s.Author, CreatedTime: s.CreatedTime, EventTime: s.EventTime, ValueVersion: s.ValueVersion,
+		SecretID: s.ID, Meta: s.Meta, ValueVersion: s.ValueVersion,
 		Value: apigen.Secret{ID: s.ID, Fs: apigen.SecretFs{Key: s.Key, DirectoryID: directoryRef(s.DirectoryID)}, SpaceID: s.SpaceID},
 	}
 }
@@ -250,7 +240,7 @@ func SecretEventOf(s SecretRow) *SecretEvent {
 // envelope under the identity's current key, directory, and space.
 func SecretVersionEventOf(j SecretVersionJoined) *SecretEvent {
 	e := SecretEventOf(j.Secret)
-	e.Seq, e.Author, e.EventTime, e.ValueVersion = j.Version.Seq, j.Version.Author, j.Version.EventTime, j.Version.ValueVersion
+	e.Meta, e.ValueVersion = j.Version.Meta, j.Version.ValueVersion
 	return e
 }
 
@@ -263,12 +253,12 @@ func PlainValueEntity(c PlainValueRow, v PlainValueVersionRow) apigen.PlainValue
 
 func PlainValueEventOf(j PlainValueVersionJoined) *PlainValueEvent {
 	c, v := j.PlainValue, j.Version
-	seq, author, eventTime := c.Seq, c.Author, c.EventTime
+	meta := c.Meta
 	if v.ValueVersion != c.ValueVersion {
-		seq, author, eventTime = v.Seq, v.Author, v.EventTime
+		meta = v.Meta
 	}
 	return &PlainValueEvent{
-		PlainValueID: c.ID, Seq: seq, Author: author, CreatedTime: c.CreatedTime, EventTime: eventTime, ValueVersion: v.ValueVersion,
+		PlainValueID: c.ID, Meta: meta, ValueVersion: v.ValueVersion,
 		Value: PlainValueEntity(c, v),
 	}
 }

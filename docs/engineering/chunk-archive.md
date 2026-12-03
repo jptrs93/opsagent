@@ -48,7 +48,7 @@ Chunk records are never sent to a browser. `Snapshot` leaves them out, `Snapshot
 | The node no longer lists the file, and an archive holds it | `local` cleared |
 | The node no longer lists the file, and no archive holds it | deleted |
 | The node lists the file again | `local` set |
-| The node is evicted | as if the node listed nothing (`pq.NodeChunkReleases`, in the evict commit) |
+| The node is evicted | as if the node listed nothing (`pq.NodeChunkReleases`, in the block of the eviction) |
 
 ## Sealed files
 
@@ -56,7 +56,7 @@ A node lists only files that no later step rewrites.
 
 - Logs: files whose catalog row has a hash. See [log-storage.md](log-storage.md), Sealing.
 - Run metrics: per-deployment files named in a compaction manifest. See [metrics.md](metrics.md), Compaction.
-- Node metrics: per-day files named in a compaction manifest. Files sealed before manifests existed get one from the maintenance loop.
+- Node metrics: per-day files named in a compaction manifest. A file sealed before manifests existed (before v0.0.632) was given one by the releases up to v0.0.638, and one that has none is not listed.
 
 Two kinds of file are never listed: the system log (deployment 0), and run metrics files written before the per-deployment split (one file per node and day, holding every deployment).
 
@@ -100,7 +100,7 @@ A presigned URL is a credential. The archiver never logs it: a transport error i
 
 ### Sync
 
-One commit makes the node's records within the request's days match the listing.
+One write operation makes the node's records within the request's days match the listing. It is authored by the node.
 
 | Listed file | Record | Result |
 | --- | --- | --- |
@@ -112,7 +112,7 @@ One commit makes the node's records within the request's days match the listing.
 | absent | `local`, archived | `local` cleared |
 | absent | `local`, not archived | record deleted |
 
-A listing with nothing to change commits nothing.
+A listing with nothing to change writes nothing.
 
 ### UploadWork
 

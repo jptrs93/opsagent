@@ -111,7 +111,7 @@ func (p *Handler) requireInstancePredicate(ctx context.Context) (storage.Instanc
 // and connected secondaries. It implements apigen.OpsagentClusterV1Handler; the
 // generated mux invokes PostV1ClusterConnect once per secondary connection.
 type Handler struct {
-	store             *state.Service
+	store             *state.Engine
 	assets            assetProvider
 	githubCredentials githubcredentials.Provider
 	secrets           *secrets.Manager
@@ -143,14 +143,16 @@ type nixStoreResetProvider interface {
 
 type nodeProjectionProvider interface {
 	Subscribe(nodeID uint64) (apigen.NodeProjection, <-chan *apigen.NodeProjection, func(), error)
-	// RecordApplied and ForgetNode drive the barrier that holds back retiring a
-	// draining placement until every secondary has programmed the routing that
-	// replaced it.
+}
+
+// routeBarrier is what holds back retiring a draining placement until every
+// secondary has programmed the routing that replaced it. The engine is it.
+type routeBarrier interface {
 	RecordApplied(nodeID uint64, appliedSequence int64)
 	ForgetNode(nodeID uint64)
 }
 
-func New(store *state.Service, assets assetProvider, githubCredentials githubcredentials.Provider, secretsMgr *secrets.Manager, networkPrefix network.Prefix, projection nodeProjectionProvider, nixStores nixStoreResetProvider, issuedTLS *pki.Issuer) *Handler {
+func New(store *state.Engine, assets assetProvider, githubCredentials githubcredentials.Provider, secretsMgr *secrets.Manager, networkPrefix network.Prefix, projection nodeProjectionProvider, nixStores nixStoreResetProvider, issuedTLS *pki.Issuer) *Handler {
 	return &Handler{
 		store:             store,
 		assets:            assets,
@@ -461,19 +463,19 @@ func (p *Handler) PostV1ClusterConnect(authCtx apigen.Context, reqs iter.Seq2[*a
 }
 
 func (p *Handler) RunEvictionWatch(ctx context.Context) {
-	updates, unsubscribe := p.store.SubscribeUpdates()
+	blocks, unsubscribe := state.SubscribeBlocks(p.store)
 	defer func() { unsubscribe() }()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case update, ok := <-updates:
+		case block, ok := <-blocks:
 			if !ok {
 				unsubscribe()
-				updates, unsubscribe = p.store.SubscribeUpdates()
+				blocks, unsubscribe = state.SubscribeBlocks(p.store)
 				continue
 			}
-			for _, m := range update.Mutations {
+			for m := range block.Mutations() {
 				if e := m.Entity(); e != nil && e.Value.Node != nil && e.Value.Node.Status == apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED {
 					p.evictSession(m.EntityID())
 				}

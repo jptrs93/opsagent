@@ -1,0 +1,329 @@
+syntax = "proto3";
+
+package opsagent.v1;
+
+import "api-contract/options.proto";
+import "buf/validate/validate.proto";
+
+option go_package = "github.com/jptrs93/opsagent/backend/apigen";
+
+// The state trees of the primary: one for each stream. A leaf of the core
+// tree is an entity in a wrapper with the metadata of the write that
+// produced it. A leaf of the reported tree is the entity alone. The sessions
+// are entities of core, in a branch of the core tree. The shapes are datamodel/state_trees; the path of a leaf is a list
+// of integers made of the tags below and the ids of the elements.
+enum StateTree {
+  STATE_TREE_UNSPECIFIED = 0;
+  STATE_TREE_CORE = 1;
+  STATE_TREE_REPORTED = 2;
+  reserved 3;
+  reserved "STATE_TREE_SESSION";
+}
+
+enum CoreTreeTag {
+  CORE_TREE_TAG_UNSPECIFIED = 0;
+  CORE_TREE_TAG_CLUSTER = 1;
+  CORE_TREE_TAG_SPACES = 2;
+  CORE_TREE_TAG_USERS = 3;
+  // The sessions of each user: an element for each user that holds one.
+  CORE_TREE_TAG_SESSIONS = 4;
+  reserved 5;
+  reserved "CORE_TREE_TAG_UNOWNED_SESSIONS";
+}
+
+enum CoreClusterTag {
+  CORE_CLUSTER_TAG_UNSPECIFIED = 0;
+  CORE_CLUSTER_TAG_SYSTEM_CONFIG = 1;
+  CORE_CLUSTER_TAG_NODES = 2;
+  CORE_CLUSTER_TAG_NETWORK_POLICIES = 3;
+  CORE_CLUSTER_TAG_SPACE_DOMAIN_POLICIES = 4;
+  CORE_CLUSTER_TAG_NODE_ACCESS_POLICIES = 5;
+  CORE_CLUSTER_TAG_GRANT_TEMPLATES = 6;
+  CORE_CLUSTER_TAG_GRANTS = 7;
+  CORE_CLUSTER_TAG_NIX_STORE_RESETS = 8;
+  CORE_CLUSTER_TAG_KEYSLOTS = 9;
+  // 10 is root_keys in the data model, which is not built.
+  CORE_CLUSTER_TAG_ACME = 11;
+  CORE_CLUSTER_TAG_USER_INVITES = 12;
+  CORE_CLUSTER_TAG_USER_RECOVERIES = 13;
+}
+
+enum CoreSpaceTag {
+  CORE_SPACE_TAG_UNSPECIFIED = 0;
+  CORE_SPACE_TAG_SPACE = 1;
+  CORE_SPACE_TAG_DEPLOYMENTS = 2;
+  CORE_SPACE_TAG_SECRETS = 3;
+  CORE_SPACE_TAG_PLAIN_VALUES = 4;
+  CORE_SPACE_TAG_VAULT_DIRECTORIES = 5;
+  CORE_SPACE_TAG_ASSETS = 6;
+  CORE_SPACE_TAG_ASSET_DIRECTORIES = 7;
+}
+
+enum CoreDeploymentTag {
+  CORE_DEPLOYMENT_TAG_UNSPECIFIED = 0;
+  CORE_DEPLOYMENT_TAG_ID = 1;
+  CORE_DEPLOYMENT_TAG_LIVE_VERSIONS = 2;
+  CORE_DEPLOYMENT_TAG_VERSIONS = 3;
+  CORE_DEPLOYMENT_TAG_INSTANCES = 4;
+}
+
+// CoreValueTag is the element of a secret, a plain value or an asset.
+enum CoreValueTag {
+  CORE_VALUE_TAG_UNSPECIFIED = 0;
+  CORE_VALUE_TAG_ID = 1;
+  CORE_VALUE_TAG_VERSIONS = 2;
+}
+
+enum CoreAcmeTag {
+  CORE_ACME_TAG_UNSPECIFIED = 0;
+  CORE_ACME_TAG_HOSTNAME = 1;
+  CORE_ACME_TAG_ATTEMPTS = 2;
+}
+
+enum ReportedTreeTag {
+  REPORTED_TREE_TAG_UNSPECIFIED = 0;
+  REPORTED_TREE_TAG_SPACES = 1;
+  REPORTED_TREE_TAG_NODE_STATUSES = 2;
+  REPORTED_TREE_TAG_LOG_CHUNKS = 3;
+  REPORTED_TREE_TAG_DEPLOYMENT_METRICS_CHUNKS = 4;
+  REPORTED_TREE_TAG_NODE_METRICS_CHUNKS = 5;
+}
+
+enum ReportedSpaceTag {
+  REPORTED_SPACE_TAG_UNSPECIFIED = 0;
+  REPORTED_SPACE_TAG_SPACE_ID = 1;
+  REPORTED_SPACE_TAG_DEPLOYMENTS = 2;
+}
+
+enum ReportedDeploymentTag {
+  REPORTED_DEPLOYMENT_TAG_UNSPECIFIED = 0;
+  REPORTED_DEPLOYMENT_TAG_DEPLOYMENT_ID = 1;
+  REPORTED_DEPLOYMENT_TAG_INSTANCE_STATUSES = 2;
+}
+
+enum CoreSessionsTag {
+  CORE_SESSIONS_TAG_UNSPECIFIED = 0;
+  CORE_SESSIONS_TAG_USER_ID = 1;
+  CORE_SESSIONS_TAG_AGENT_SESSIONS = 2;
+  CORE_SESSIONS_TAG_USER_SESSIONS = 3;
+}
+
+// WriteMetadata is what is stated about the write that produced an entity.
+// It is beside the entity in its leaf and is not a field of it.
+message WriteMetadata {
+  WriteAcceptance acceptance = 1 [(cp.go_value) = true];
+  WriteAuthorship authorship = 2 [(cp.go_value) = true];
+  // The leader's clock at the first write of the entity. For a version of a
+  // deployment, a secret, a plain value or an asset it is the first write of
+  // the identity, so it is the same on every version.
+  int64 created_time = 3 [(cp.js_type) = "number"];
+}
+
+// WriteAcceptance is stated by the primary.
+message WriteAcceptance {
+  // The block that wrote the entity. A write names it as expected_block_seq.
+  int64 block_seq = 1 [(cp.js_type) = "number"];
+  // The number of the event of the write in the stream of the entity.
+  uint64 write_seq = 2 [(cp.js_type) = "number"];
+  int64 time = 3 [(cp.js_type) = "number"]; // epoch ms, the primary's clock
+}
+
+// WriteAuthorship is stated by the author.
+message WriteAuthorship {
+  uint64 author = 1 [(cp.js_type) = "number"]; // the id of the user, the node, the invite or the recovery; 0 for the root key
+  // Counts the writes of the entity. Version 1 is the create.
+  uint32 version = 2;
+  int64 time = 3 [(cp.js_type) = "number"]; // epoch ms, the author's clock at the write
+  AuthorKind author_kind = 5;
+  // The session the write was made in, for a user alone. An agent is a user
+  // whose session is an agent session.
+  EventSession session = 6;
+  reserved 4;
+  reserved "signature";
+}
+
+message SystemConfigWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  SystemConfig system_config = 2 [(cp.go_value) = true];
+}
+
+message NodeWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  Node node = 2 [(cp.go_value) = true];
+}
+
+message NetworkPolicyWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  NetworkPolicy network_policy = 2 [(cp.go_value) = true];
+}
+
+message SpaceDomainPolicyWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  SpaceDomainPolicy space_domain_policy = 2 [(cp.go_value) = true];
+}
+
+message NodeAccessPolicyWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  NodeAccessPolicy node_access_policy = 2 [(cp.go_value) = true];
+}
+
+message AuthzGrantTemplateWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  AuthzGrantTemplate grant_template = 2 [(cp.go_value) = true];
+}
+
+message AuthzGrantWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  AuthzGrant grant = 2 [(cp.go_value) = true];
+}
+
+message NixStoreResetWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  NixStoreReset nix_store_reset = 2 [(cp.go_value) = true];
+}
+
+message SecretKeyslotWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  SecretKeyslot keyslot = 2 [(cp.go_value) = true];
+}
+
+message SpaceWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  Space space = 2 [(cp.go_value) = true];
+}
+
+// DeploymentWrapper is one version of a deployment. The version that deletes
+// a deployment holds no deployment: it is the last version, and its metadata
+// is the write of the delete.
+message DeploymentWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  Deployment deployment = 2;
+}
+
+message InstanceWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  Instance instance = 2 [(cp.go_value) = true];
+}
+
+message SecretWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  Secret secret = 2 [(cp.go_value) = true];
+}
+
+message PlainValueWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  PlainValue plain_value = 2 [(cp.go_value) = true];
+}
+
+message VaultDirectoryWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  VaultDirectory vault_directory = 2 [(cp.go_value) = true];
+}
+
+message AssetWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  Asset asset = 2 [(cp.go_value) = true];
+}
+
+message AssetDirectoryWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  AssetDirectory asset_directory = 2 [(cp.go_value) = true];
+}
+
+message UserInviteWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  UserInvite invite = 2 [(cp.go_value) = true];
+}
+
+message UserRecoveryWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  UserRecovery recovery = 2 [(cp.go_value) = true];
+}
+
+message UserWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  User user = 2 [(cp.go_value) = true];
+}
+
+message AcmeIssuanceAttemptWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  AcmeIssuanceAttempt attempt = 2 [(cp.go_value) = true];
+}
+
+message AgentSessionWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  AgentSession session = 2 [(cp.go_value) = true];
+}
+
+message UserSessionWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  UserSession session = 2 [(cp.go_value) = true];
+}
+
+message DeploymentVersionList {
+  repeated uint32 values = 1;
+}
+
+// StateLeaf is one leaf as a frame carries it: the kind is stated, and the
+// value is the leaf. In a tree the kind of a leaf is a function of its path.
+message StateLeaf {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    SystemConfigWrapper system_config = 1;
+    NodeWrapper node = 2;
+    NetworkPolicyWrapper network_policy = 3;
+    SpaceDomainPolicyWrapper space_domain_policy = 4;
+    NodeAccessPolicyWrapper node_access_policy = 5;
+    AuthzGrantTemplateWrapper grant_template = 6;
+    AuthzGrantWrapper grant = 7;
+    NixStoreResetWrapper nix_store_reset = 8;
+    SecretKeyslotWrapper keyslot = 9;
+    AcmeIssuanceAttemptWrapper acme_attempt = 11;
+    SpaceWrapper space = 12;
+    DeploymentWrapper deployment = 13;
+    InstanceWrapper instance = 14;
+    SecretWrapper secret = 15;
+    PlainValueWrapper plain_value = 16;
+    VaultDirectoryWrapper vault_directory = 17;
+    AssetWrapper asset = 18;
+    AssetDirectoryWrapper asset_directory = 19;
+    UserWrapper user = 20;
+    AgentSessionWrapper agent_session = 21;
+    UserSessionWrapper user_session = 22;
+    InstanceStatus instance_status = 23;
+    NodeStatus node_status = 24;
+    LogChunk log_chunk = 25;
+    DeploymentMetricsChunk deployment_metrics_chunk = 26;
+    NodeMetricsChunk node_metrics_chunk = 27;
+    UserInviteWrapper user_invite = 31;
+    UserRecoveryWrapper user_recovery = 32;
+    // The id leaf of an element: a deployment, a secret, a plain value, an
+    // asset, the user of a group of sessions, a space or a deployment of the
+    // reported tree.
+    uint64 id = 28 [(cp.js_type) = "number"];
+    // The versions of a deployment the tree holds: the current one and each
+    // one a retained instance pins.
+    DeploymentVersionList live_versions = 29;
+    string hostname = 30;
+  }
+}
+
+// StateChange is one change to a tree. A removed path is gone with
+// everything under it; any other change sets the leaf at the path.
+message StateChange {
+  StateTree tree = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  repeated uint64 path = 2 [(cp.js_type) = "number"];
+  bool removed = 3;
+  bytes leaf = 4; // an encoded StateLeaf; a JSON response carries the leaf itself
+}
+
+// StateFrame is the trees of a viewer at a block. A snapshot holds every leaf
+// of the viewer's scope and replaces what the viewer holds. Any other frame
+// holds the changes of one block within the scope, with the changes of the
+// scope itself: a path the viewer gained arrives with its leaves, and a path
+// it lost is removed.
+message StateFrame {
+  int64 block_seq = 1 [(cp.js_type) = "number"];
+  bool snapshot = 2;
+  repeated StateChange changes = 3;
+}

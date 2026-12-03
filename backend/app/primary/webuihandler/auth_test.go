@@ -46,32 +46,21 @@ func newAuthTestHandler(t *testing.T) (*Handler, *apigen.User) {
 	return h, user
 }
 
-// fullSessionPolicy is what every ordinary route declares: a full session,
-// never a root one.
+// fullSessionPolicy is what every ordinary route declares: an active user,
+// never a locked one.
 var fullSessionPolicy = apigen.AccessPolicy{PolicyType: apigen.AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
 
-const (
-	fullSession = apigen.UserSessionKind_USER_SESSION_KIND_FULL
-	rootSession = apigen.UserSessionKind_USER_SESSION_KIND_ROOT
-	linkSession = apigen.UserSessionKind_USER_SESSION_KIND_LINK
-)
-
-// mustToken opens a user session of the given kind and lifetime and returns
-// its bearer token. A negative ttl yields an already-expired session; user
-// id 0 opens a root session.
-func (h *Handler) mustToken(t *testing.T, userID uint64, kind apigen.UserSessionKind, ttl time.Duration) string {
+// mustToken opens a session of the user with the given lifetime and returns
+// its bearer token. A negative ttl yields an already-expired session.
+func (h *Handler) mustToken(t *testing.T, userID uint64, ttl time.Duration) string {
 	t.Helper()
-	var user *apigen.User
-	if userID != 0 {
-		var err error
-		user, err = users.ByID(h.Store.Queries(), userID)
-		if err != nil {
-			t.Fatalf("users.ByID(%d): %v", userID, err)
-		}
-	}
-	res, err := h.startUserSession(bg(), user, kind, ttl)
+	user, err := users.ByID(h.Store.Queries(), userID)
 	if err != nil {
-		t.Fatalf("startUserSession: %v", err)
+		t.Fatalf("users.ByID(%d): %v", userID, err)
+	}
+	res, err := h.openUserSession(bg(), user, ttl)
+	if err != nil {
+		t.Fatalf("openUserSession: %v", err)
 	}
 	return res.Token
 }
@@ -121,7 +110,7 @@ func TestPostV1AgentSessionsCreateMintsShortLivedToken(t *testing.T) {
 // Every way a token can be wrong must fail closed at VerifyAuth.
 func TestVerifyAuthRejectsBadTokens(t *testing.T) {
 	h, user := newAuthTestHandler(t)
-	good := h.mustToken(t, user.ID, fullSession, time.Hour)
+	good := h.mustToken(t, user.ID, time.Hour)
 	kind, id, ok := splitToken(good)
 	if !ok || kind != userTokenKind {
 		t.Fatalf("splitToken(%q) = %q %q %v", good, kind, id, ok)
@@ -133,7 +122,7 @@ func TestVerifyAuthRejectsBadTokens(t *testing.T) {
 		"wrong secret":     userTokenKind + id + ".wrong",
 		"kind swapped":     agentTokenKind + strings.TrimPrefix(good, userTokenKind),
 		"no separator":     userTokenKind + id,
-		"expired":          h.mustToken(t, user.ID, fullSession, -time.Minute),
+		"expired":          h.mustToken(t, user.ID, -time.Minute),
 		"pending agent id": agentTokenKind + h.mustRequestStart(t, user.ID).SessionID + ".secret",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -151,8 +140,8 @@ func TestVerifyAuthRejectsBadTokens(t *testing.T) {
 // its next request, and must not affect the user's other sessions.
 func TestRevokedUserSessionTokenFailsVerifyAuth(t *testing.T) {
 	h, user := newAuthTestHandler(t)
-	first := h.mustToken(t, user.ID, fullSession, time.Hour)
-	second := h.mustToken(t, user.ID, fullSession, time.Hour)
+	first := h.mustToken(t, user.ID, time.Hour)
+	second := h.mustToken(t, user.ID, time.Hour)
 	ctx, err := h.verifyToken(first)
 	if err != nil {
 		t.Fatalf("VerifyAuth: %v", err)
@@ -170,7 +159,7 @@ func TestRevokedUserSessionTokenFailsVerifyAuth(t *testing.T) {
 
 // Exercises the real generated route, so routing and policy enforcement are
 // covered rather than just the handler method.
-func TestAgentSessionsCreateRouteRejectsRootSession(t *testing.T) {
+func TestAgentSessionsCreateRouteRejectsALockedUser(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 	mux := apigen.CreateApiServerMux(h, &apigen.MuxConfig{VerifyAuth: h.VerifyAuth})
 
@@ -185,7 +174,7 @@ func TestAgentSessionsCreateRouteRejectsRootSession(t *testing.T) {
 	}
 
 	t.Run("full session succeeds", func(t *testing.T) {
-		w := call("Bearer " + h.mustToken(t, user.ID, fullSession, time.Hour))
+		w := call("Bearer " + h.mustToken(t, user.ID, time.Hour))
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
 		}
@@ -204,23 +193,24 @@ func TestAgentSessionsCreateRouteRejectsRootSession(t *testing.T) {
 		}
 	})
 
-	// A root token exists only to enrol and recover users. It must not be
-	// able to mint a general-access agent token.
-	t.Run("root session is rejected", func(t *testing.T) {
-		w := call("Bearer " + h.mustToken(t, 0, rootSession, time.Hour))
+	// A locked user reaches the routes of its own account and no other.
+	t.Run("locked user is rejected", func(t *testing.T) {
+		users.Write(h.Store, &apigen.User{ID: 2, Name: apigen.Some("waiting"), Status: apigen.UserStatus_USER_STATUS_UNAPPROVED_LOCKED})
+		w := call("Bearer " + h.mustToken(t, 2, time.Hour))
 		if w.Code != http.StatusForbidden {
 			t.Fatalf("status = %d, want 403 (body %s)", w.Code, w.Body.String())
 		}
 	})
 
-	// A link token is never a bearer, whichever route it is presented to.
-	t.Run("link token is rejected", func(t *testing.T) {
-		rec, token, err := newSessionRecord(bg(), linkTokenKind, linkSession, time.Hour)
+	// The token of an invite is never a bearer, whichever route it is
+	// presented to.
+	t.Run("invite token is rejected", func(t *testing.T) {
+		var token string
+		hashOf, err := linkToken(inviteTokenKind, &token)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rec.UserID, rec.Author = user.ID, int64(user.ID)
-		if err := users.InsertUserSession(h.Store, rec); err != nil {
+		if _, err := users.CreateInvite(h.Store, apigen.UserAuthor(user.ID), apigen.UserInvite{ExpiresAt: time.Now().Add(time.Hour)}, hashOf); err != nil {
 			t.Fatal(err)
 		}
 		if w := call("Bearer " + token); w.Code != http.StatusUnauthorized {
@@ -309,11 +299,8 @@ func TestAgentSessionsListReturnsOnlyTheCallersSessions(t *testing.T) {
 		t.Fatalf("PostV1AgentSessionsCreate for other user: %v", err)
 	}
 
-	list, err := h.PostV1AgentSessionsList(apigen.Context{Ctx: context.Background(), User: user})
-	if err != nil {
-		t.Fatalf("PostV1AgentSessionsList: %v", err)
-	}
-	if len(list.Items) != 1 || list.Items[0].ID != mine.Session.ID {
+	list := struct{ Items []apigen.AgentSession }{heldAgentSessions(t, h, apigen.Context{Ctx: context.Background(), User: user})}
+	if len(list.Items) != 1 || list.Items[0].SessionID != mine.Session.SessionID {
 		t.Fatalf("list = %#v, want only the caller's own session", list.Items)
 	}
 	// The list is metadata only; the token never reappears.
@@ -351,10 +338,7 @@ func TestRevokedAgentSessionTokenFailsVerifyAuth(t *testing.T) {
 		t.Fatal("revoked token still authenticates")
 	}
 
-	list, err := h.PostV1AgentSessionsList(apigen.Context{Ctx: context.Background(), User: user})
-	if err != nil {
-		t.Fatalf("PostV1AgentSessionsList: %v", err)
-	}
+	list := struct{ Items []apigen.AgentSession }{heldAgentSessions(t, h, apigen.Context{Ctx: context.Background(), User: user})}
 	if len(list.Items) != 1 || list.Items[0].Status != apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REVOKED {
 		t.Fatalf("list = %#v, want the session marked revoked", list.Items)
 	}

@@ -18,10 +18,7 @@ type AssetRow struct {
 	DirectoryID  uint64
 	Key          string
 	ValueVersion uint32
-	Seq          int64
-	EventTime    int64
-	Author       int64
-	CreatedTime  int64
+	Meta         apigen.WriteMetadata
 }
 
 // AssetVersionRow is one content version of a live asset with the envelope
@@ -30,9 +27,7 @@ type AssetRow struct {
 type AssetVersionRow struct {
 	AssetID      uint64
 	ValueVersion uint32
-	Seq          int64
-	EventTime    int64
-	Author       int64
+	Meta         apigen.WriteMetadata
 	Sha256       string
 	SizeBytes    int64
 	StorageKey   string
@@ -62,18 +57,18 @@ type AssetKey struct {
 	ID       uint64
 }
 
-const assetColumns = `id, space_id, directory_id, key, value_version, seq, event_time, author, created_time`
-const assetVersionColumns = `asset_id, value_version, seq, event_time, author, sha256, size_bytes, storage_key`
+const assetColumns = `id, space_id, directory_id, key, value_version, metadata`
+const assetVersionColumns = `asset_id, value_version, metadata, sha256, size_bytes, storage_key`
 
 func scanAssetRow(row scanner) (AssetRow, error) {
 	var r AssetRow
-	err := row.Scan(&r.ID, &r.SpaceID, &r.DirectoryID, &r.Key, &r.ValueVersion, &r.Seq, &r.EventTime, &r.Author, &r.CreatedTime)
+	err := row.Scan(&r.ID, &r.SpaceID, &r.DirectoryID, &r.Key, &r.ValueVersion, metadataInto(&r.Meta))
 	return r, err
 }
 
 func scanAssetVersionRow(row scanner) (AssetVersionRow, error) {
 	var r AssetVersionRow
-	err := row.Scan(&r.AssetID, &r.ValueVersion, &r.Seq, &r.EventTime, &r.Author, &r.Sha256, &r.SizeBytes, &r.StorageKey)
+	err := row.Scan(&r.AssetID, &r.ValueVersion, metadataInto(&r.Meta), &r.Sha256, &r.SizeBytes, &r.StorageKey)
 	return r, err
 }
 
@@ -97,10 +92,10 @@ func (q *Queries) ListAssetVersions(ctx context.Context) ([]AssetVersionRow, err
 // the placement of its content.
 func (q *Queries) GetAssetVersionJoined(ctx context.Context, ref apigen.ValueRef) (AssetVersionJoined, error) {
 	var j AssetVersionJoined
-	err := q.db.QueryRowContext(ctx, `SELECT v.asset_id, v.value_version, v.seq, v.event_time, v.author, v.sha256, v.size_bytes, v.storage_key, s.id, s.local_status, s.remote_status
+	err := q.db.QueryRowContext(ctx, `SELECT v.asset_id, v.value_version, v.metadata, v.sha256, v.size_bytes, v.storage_key, s.id, s.local_status, s.remote_status
 FROM asset_versions v JOIN asset_store s ON s.id = v.storage_key
 WHERE v.asset_id = ? AND v.value_version = ?`, ref.ID, ref.Version).Scan(
-		&j.Version.AssetID, &j.Version.ValueVersion, &j.Version.Seq, &j.Version.EventTime, &j.Version.Author, &j.Version.Sha256, &j.Version.SizeBytes, &j.Version.StorageKey,
+		&j.Version.AssetID, &j.Version.ValueVersion, metadataInto(&j.Version.Meta), &j.Version.Sha256, &j.Version.SizeBytes, &j.Version.StorageKey,
 		&j.Store.ID, &j.Store.LocalStatus, &j.Store.RemoteStatus)
 	if err != nil {
 		return j, err
@@ -161,12 +156,12 @@ func AssetEntity(a AssetRow, v AssetVersionRow) apigen.Asset {
 // identity's envelope when that is its newest version, the version's
 // otherwise.
 func AssetEventOf(a AssetRow, v AssetVersionRow) *AssetEvent {
-	seq, author, eventTime := a.Seq, a.Author, a.EventTime
+	meta := a.Meta
 	if v.ValueVersion != a.ValueVersion {
-		seq, author, eventTime = v.Seq, v.Author, v.EventTime
+		meta = v.Meta
 	}
 	return &AssetEvent{
-		AssetID: a.ID, Seq: seq, Author: author, CreatedTime: a.CreatedTime, EventTime: eventTime, ValueVersion: v.ValueVersion,
+		AssetID: a.ID, Meta: meta, ValueVersion: v.ValueVersion,
 		Value: AssetEntity(a, v),
 	}
 }

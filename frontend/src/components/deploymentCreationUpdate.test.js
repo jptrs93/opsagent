@@ -84,7 +84,7 @@ const nixDeployment = ({version = SHA_A, running = true} = {}) => ({
             source: {value: {nixImageBuild: {repo: REPO, flake: FLAKE, target: ""}}},
         }}}, networking: {mode: 1}},
     },
-    meta: {version: 3, updatedSeq: 30},
+    meta: {version: 3, blockSeq: 30},
 });
 const nixRow = ({version = SHA_A, running = true} = {}) => ({
     id: 7, version: 3, spaceId: 1, name: "web", variant: SOURCE_NIX_IMAGE_BUILD, deployedVersion: version, desiredRunning: running, runnerType: "container",
@@ -402,7 +402,7 @@ test("the volume id of a deployment is not in the document and is not sent", () 
     document.spec.networking = {mode: 2};
     model.replaceDocument(document);
     const update = model.toUpdatePayload();
-    assert.deepEqual(Object.keys(update).sort(), ["deploymentId", "expectedSeq", "update"]);
+    assert.deepEqual(Object.keys(update).sort(), ["deploymentId", "expectedBlockSeq", "update"]);
     assert.deepEqual(Object.keys(update.update), ["spec"]);
     assert.ok(!JSON.stringify(update).includes("volumeId"));
     assert.deepEqual(Object.keys(model.toCreatePayload()).sort(), ["name", "scheduling", "spaceId", "spec"]);

@@ -37,7 +37,7 @@ type restoreOptions struct {
 	Path            string
 	Region          string
 	Endpoint        string
-	RecoveryCode    string
+	RootKey         string
 }
 
 func (o restoreOptions) validate() error {
@@ -50,7 +50,7 @@ func (o restoreOptions) validate() error {
 		{"--restore-s3-bucket", o.Bucket},
 		{"--restore-s3-path", o.Path},
 		{"--restore-s3-region", o.Region},
-		{"--recovery-code", o.RecoveryCode},
+		{"--root-key", o.RootKey},
 	}
 	for _, field := range fields {
 		if field.value == "" {
@@ -106,7 +106,7 @@ func restorePrimaryBackup(opts restoreOptions, install installOptions) error {
 		return err
 	}
 
-	if err := unlockRestoredSecrets(dbPath, opts.RecoveryCode); err != nil {
+	if err := unlockRestoredSecrets(dbPath, opts.RootKey); err != nil {
 		return fmt.Errorf("%w; delete %s, %s, %s, and %s before trying install recovery again", err, dbPath, dbPath+"-wal", dbPath+"-shm", filepath.Join(dataDir, "machine.key"))
 	}
 	if err := (primarybootstrap.Service{DataDir: dataDir}).Validate(context.Background()); err != nil {
@@ -224,7 +224,7 @@ func applyRestoredSystemConfigOverrides(dbPath string, opts installOptions) erro
 				_ = store.Close()
 				return fmt.Errorf("restored Web TLS certificate PEM must contain a certificate chain and private key: %w", err)
 			}
-			meta, err := secretsMgr.SetByName(secrets.TLSCertPEMSecretName, bundle, 0)
+			meta, err := secretsMgr.SetByName(secrets.TLSCertPEMSecretName, bundle, store.Self())
 			if err != nil {
 				_ = store.Close()
 				return fmt.Errorf("creating restored Web TLS certificate secret: %w", err)
@@ -289,7 +289,7 @@ func sqliteArtifactPaths(dbPath string) []string {
 	return []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
 }
 
-func unlockRestoredSecrets(dbPath, recoveryCode string) error {
+func unlockRestoredSecrets(dbPath, rootKey string) error {
 	store := state.Open(dbPath)
 
 	mgr, err := secrets.Open(dataDir, store)
@@ -297,7 +297,7 @@ func unlockRestoredSecrets(dbPath, recoveryCode string) error {
 		_ = store.Close()
 		return fmt.Errorf("open restored secrets store: %w", err)
 	}
-	if err := mgr.Unlock(recoveryCode, 0); err != nil {
+	if err := mgr.Unlock(rootKey, apigen.RootKeyAuthor()); err != nil {
 		_ = store.Close()
 		return fmt.Errorf("unlock restored secrets store: %w", err)
 	}

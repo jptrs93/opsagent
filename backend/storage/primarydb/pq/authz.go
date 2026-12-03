@@ -18,14 +18,11 @@ func notNullBlob(b []byte) []byte {
 // the encoded AuthzGrantTemplateSpec as DataBlob, and the envelope of the
 // last write.
 type AuthzGrantTemplateRow struct {
-	ID          uint64
-	Name        string
-	Builtin     bool
-	DataBlob    []byte
-	CreatedTime int64
-	Seq         int64
-	EventTime   int64
-	Author      int64
+	ID       uint64
+	Name     string
+	Builtin  bool
+	DataBlob []byte
+	Meta     apigen.WriteMetadata
 }
 
 // AuthzGrantTemplateEntity is the row as the event stream carries it.
@@ -37,11 +34,11 @@ func AuthzGrantTemplateEntity(r AuthzGrantTemplateRow) (apigen.AuthzGrantTemplat
 	return apigen.AuthzGrantTemplate{ID: r.ID, Name: r.Name, Builtin: r.Builtin, Spec: *spec}, nil
 }
 
-const authzGrantTemplateColumns = `id, name, builtin, data_blob, created_time, seq, event_time, author`
+const authzGrantTemplateColumns = `id, name, builtin, data_blob, metadata`
 
 func scanAuthzGrantTemplateRow(row scanner) (AuthzGrantTemplateRow, error) {
 	var r AuthzGrantTemplateRow
-	err := row.Scan(&r.ID, &r.Name, &r.Builtin, &r.DataBlob, &r.CreatedTime, &r.Seq, &r.EventTime, &r.Author)
+	err := row.Scan(&r.ID, &r.Name, &r.Builtin, &r.DataBlob, metadataInto(&r.Meta))
 	return r, err
 }
 
@@ -67,15 +64,14 @@ func (q *Queries) ListAuthzGrantTemplates(ctx context.Context) ([]AuthzGrantTemp
 	return out, rows.Err()
 }
 
-func (q *Queries) reduceAuthzGrantTemplate(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, t *apigen.AuthzGrantTemplate) error {
+func (q *Queries) reduceAuthzGrantTemplate(ctx context.Context, md *apigen.WriteMetadata, id uint64, t *apigen.AuthzGrantTemplate) error {
 	if t == nil {
 		return fmt.Errorf("payload has no template")
 	}
-	return q.upsert(ctx, meta, `INSERT INTO authz_grant_templates (id, name, builtin, data_blob, created_time, seq, event_time, author) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	return q.exec(ctx, `INSERT INTO authz_grant_templates (id, name, builtin, data_blob, metadata) VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET name = excluded.name, builtin = excluded.builtin, data_blob = excluded.data_blob,
-  seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_time`,
-		id, t.Name, t.Builtin, notNullBlob(t.Spec.Encode()), env.EventTime, env.Seq, env.EventTime, env.Author)
+  metadata = excluded.metadata`,
+		id, t.Name, t.Builtin, notNullBlob(t.Spec.Encode()), metadataBlob(md))
 }
 
 func (q *Queries) deleteAuthzGrantTemplateRow(ctx context.Context, id uint64) error {
@@ -88,16 +84,13 @@ func (q *Queries) deleteAuthzGrantTemplateRow(ctx context.Context, id uint64) er
 // Name is empty for a grant without one, and TemplateID is 0 for a grant
 // that carries its own rule.
 type AuthzGrantRow struct {
-	ID          uint64
-	Name        string
-	Disabled    bool
-	Builtin     apigen.AuthzGrantBuiltin
-	TemplateID  uint64
-	DataBlob    []byte
-	CreatedTime int64
-	Seq         int64
-	EventTime   int64
-	Author      int64
+	ID         uint64
+	Name       string
+	Disabled   bool
+	Builtin    apigen.AuthzGrantBuiltin
+	TemplateID uint64
+	DataBlob   []byte
+	Meta       apigen.WriteMetadata
 }
 
 // AuthzGrantEntity is the row as the event stream carries it.
@@ -110,11 +103,11 @@ func AuthzGrantEntity(r AuthzGrantRow) (apigen.AuthzGrant, error) {
 	return *grant, nil
 }
 
-const authzGrantColumns = `id, name, disabled, builtin, template_id, data_blob, created_time, seq, event_time, author`
+const authzGrantColumns = `id, name, disabled, builtin, template_id, data_blob, metadata`
 
 func scanAuthzGrantRow(row scanner) (AuthzGrantRow, error) {
 	var r AuthzGrantRow
-	err := row.Scan(&r.ID, &r.Name, &r.Disabled, &r.Builtin, &r.TemplateID, &r.DataBlob, &r.CreatedTime, &r.Seq, &r.EventTime, &r.Author)
+	err := row.Scan(&r.ID, &r.Name, &r.Disabled, &r.Builtin, &r.TemplateID, &r.DataBlob, metadataInto(&r.Meta))
 	return r, err
 }
 
@@ -140,7 +133,7 @@ func (q *Queries) ListAuthzGrants(ctx context.Context) ([]AuthzGrantRow, error) 
 	return out, rows.Err()
 }
 
-func (q *Queries) reduceAuthzGrant(ctx context.Context, env rowEnvelope, meta *apigen.EntityMeta, id uint64, g *apigen.AuthzGrant) error {
+func (q *Queries) reduceAuthzGrant(ctx context.Context, md *apigen.WriteMetadata, id uint64, g *apigen.AuthzGrant) error {
 	if g == nil {
 		return fmt.Errorf("payload has no grant")
 	}
@@ -148,11 +141,10 @@ func (q *Queries) reduceAuthzGrant(ctx context.Context, env rowEnvelope, meta *a
 	if t := g.Grant.Value.Template; t != nil {
 		templateID = t.TemplateID
 	}
-	return q.upsert(ctx, meta, `INSERT INTO authz_grants (id, name, disabled, builtin, template_id, data_blob, created_time, seq, event_time, author) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.exec(ctx, `INSERT INTO authz_grants (id, name, disabled, builtin, template_id, data_blob, metadata) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET name = excluded.name, disabled = excluded.disabled, builtin = excluded.builtin, template_id = excluded.template_id,
-  data_blob = excluded.data_blob, seq = excluded.seq, event_time = excluded.event_time, author = excluded.author
-RETURNING created_time`,
-		id, g.Name.Value, g.Disabled, int64(g.Builtin), templateID, notNullBlob(g.Encode()), env.EventTime, env.Seq, env.EventTime, env.Author)
+  data_blob = excluded.data_blob, metadata = excluded.metadata`,
+		id, g.Name.Value, g.Disabled, int64(g.Builtin), templateID, notNullBlob(g.Encode()), metadataBlob(md))
 }
 
 func (q *Queries) deleteAuthzGrantRow(ctx context.Context, id uint64) error {

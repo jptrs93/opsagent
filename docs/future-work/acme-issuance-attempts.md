@@ -19,7 +19,7 @@ built and the limits found. The current behaviour is described in
 
 The entity is in `datamodel/core/acme_issuance_attempt.dm` and the branch of
 the projection tree is in
-`datamodel/materialised_projection_tree/node_projection_tree.dm`.
+`datamodel/state_trees/node_projection_tree.dm`.
 
 The table states what was agreed in the discussion. A row marked Proposed was
 built as proposed and was not confirmed.
@@ -275,10 +275,13 @@ primary decides `ChallengeReady` from the reports.
   initiator it is goes to `Failed`. An attempt in `ChallengePosted` goes to
   `ChallengeReady` when every answering node still connected has an entry.
   Without this an attempt waits on a node that has left, until its deadline.
+  Since 2026-12-02 the mutation that writes the disconnect calls the
+  evaluation itself (`acmeattempts.NodeDisconnected`), and so does the
+  eviction of a node, with the ordinary retry delay.
 - **Not used.** The applied report of a network map
   (`NetMapStatus.applied_seq`, `RecordApplied`). It says that a node has
   programmed its kernel routes from a map. Its one user is the barrier of
-  the scheduler (`DecisionInForce`).
+  the scheduler (`decisionInForce`, in the engine since 2026-12-02).
 - **Cost.** One commit for each answering node of an attempt. Each changes
   the attempt, which every node of the hostname receives. The cost grows
   with the square of the number of answering nodes.
@@ -573,7 +576,7 @@ None of these was discussed. Each can be changed.
 |---|---|
 | The deadline of an open attempt is 5 minutes from its last write, not from its creation | Each report of a node moves the attempt, so a slow CA does not fail an attempt that is making progress |
 | A failure by deadline or by a lost initiator takes the ordinary retry delay. A change of method takes none and starts the attempt number at 1 | The method is the developer's change, not a failure of the hostname |
-| The disconnect evaluation is an update trigger of the store | It runs in the commit of the disconnect, as agreed, with no call in each writer of a node status |
+| The disconnect evaluation is an update trigger of the store | It runs in the commit of the disconnect, as agreed, with no call in each writer of a node status. Replaced on 2026-12-02 at the user's request: update triggers are removed, and the two writers of a disconnect (`nodes.SetNodeStatusByIdentifier`, `nodes.MarkEnrollmentDisconnected`) and `nodes.EvictNode` call `acmeattempts.NodeDisconnected` after their write. The rules they need moved to `domain/acmeattempts`, below `nodes`. The trigger also ran on the status written when a node's spaces change and on a metadata write of a node that was already disconnected; those no longer evaluate |
 | The primary writes `is_connected = false` for every worker when it starts | A session does not survive a restart of the primary. This answers an open question of the plan |
 | The manager creates no attempt while the secrets store is locked, and looks again each minute | A certificate could not be registered |
 | The conversion runs in the manager's pass, once the store is unlocked. The initiator and the answering node of the converted attempt are the primary's node | The attempt needs a node and the primary obtained the certificate |
@@ -744,6 +747,11 @@ confirmation for the occasion.
   `lib/acmestate` and `LocalKVAcmeState`. A worker deletes the `acme_state`
   key at agent start.
 - Cluster protocol 18. v0.0.636 is 17.
+- Proposed on 2026-12-01: the `NodeProjection` message goes with its `acme`
+  field, and a session carries `ProjectionFrame` messages. Without the ACME
+  state the wrapper holds a number the frame repeats (the block number,
+  `block_seq`, since 2026-12-02) and a tree that is always present. The data model states this in
+  `datamodel/wire/node_projection.dm`.
 
 ### Phase 5. The primary's manager
 
@@ -857,7 +865,10 @@ the step would run for any hostname with no attempt, at any time after the
 upgrade. `acme.cert.<hostname>` is an ordinary secret of the default space,
 so a user with `secret:create` there could write one for a hostname that has
 no attempt yet, and the primary would take it as the certificate of the
-hostname. As built:
+hostname. The step, the rename and the reservation below were removed on
+2026-12-02, with v0.0.638 as a required release
+([api.md](../engineering/api.md#required-release-v00638)). As built in
+v0.0.637:
 
 - `secrets.Open` renames `acme_account_key` to `internal.acme_account_key`
   and does not delete it.
@@ -877,7 +888,8 @@ Proposed: a node takes no step of its own at the upgrade. The steps of
 - The agent of the release starts with a stored tree that has no `acme`
   branch. It knows no issued attempt, so it leaves each entry of the bundle
   as it is.
-- It deletes the `acme_state` key and does not read it.
+- It deletes the `acme_state` key and does not read it. The delete was
+  removed on 2026-12-02 with the conversion.
 - The upgraded primary sends the issued attempts of the conversion in the
   node's projection. The certificates are under new secret ids. The node
   fetches them and replaces the entries.
@@ -908,7 +920,7 @@ converted certificates.
   that names an admin's secret, a secret of another space and an internal
   secret.
 - The projection: the scope of a node as its hostnames change, the dirty set
-  of an attempt write, `Service.CheckProjection`.
+  of an attempt write, `Engine.CheckProjection`.
 - The node's issuer against an ACME test server, for both methods, with one
   node and with two.
 - opendeploy-net: the `acme-tls/1` handshake, and a hello for the same

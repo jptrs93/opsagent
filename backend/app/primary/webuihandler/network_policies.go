@@ -5,19 +5,19 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/networkpolicies"
 )
 
-func (h *Handler) PostV1NetworkPoliciesCreate(ctx apigen.Context, req *apigen.NetworkPolicyCreateRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1NetworkPoliciesCreate(ctx apigen.Context, req *apigen.NetworkPolicyCreateRequest) (*apigen.StateFrame, error) {
 	policy := &apigen.NetworkPolicy{Action: req.Action, Source: req.Source, Destination: req.Destination, Ports: req.Ports}
 	if err := h.validateNetworkPolicyContent(ctx, policy); err != nil {
 		return nil, err
 	}
-	event, err := networkpolicies.Create(h.Store, authorID(ctx), policy)
+	event, err := networkpolicies.Create(h.Store, ctx.Author(), policy)
 	if err != nil {
 		return nil, err
 	}
-	return h.written(ctx, event.Mutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, event.NetworkPolicyID), nil
 }
 
-func (h *Handler) PostV1NetworkPoliciesUpdate(ctx apigen.Context, req *apigen.NetworkPolicyUpdateRequest) (*apigen.CoreWriteUpdate, error) {
+func (h *Handler) PostV1NetworkPoliciesUpdate(ctx apigen.Context, req *apigen.NetworkPolicyUpdateRequest) (*apigen.StateFrame, error) {
 	current := networkpolicies.ByID(h.Queries, req.ID)
 	if current == nil || !h.networkPolicyVisible(ctx, &current.Value) {
 		return nil, networkpolicies.NotFoundErr
@@ -29,11 +29,11 @@ func (h *Handler) PostV1NetworkPoliciesUpdate(ctx apigen.Context, req *apigen.Ne
 	if err := h.validateNetworkPolicyContent(ctx, policy); err != nil {
 		return nil, err
 	}
-	event, err := networkpolicies.Update(h.Store, req.ID, req.ExpectedSeq, authorID(ctx), policy)
+	event, err := networkpolicies.Update(h.Store, req.ID, req.ExpectedBlockSeq, ctx.Author(), policy)
 	if err != nil {
 		return nil, err
 	}
-	return h.written(ctx, event.Mutation(apigen.AuthzVerb_AUTHZ_VERB_UPDATE)), nil
+	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, event.NetworkPolicyID), nil
 }
 
 func (h *Handler) PostV1NetworkPoliciesDelete(ctx apigen.Context, req *apigen.NetworkPolicyDeleteRequest) error {
@@ -44,14 +44,7 @@ func (h *Handler) PostV1NetworkPoliciesDelete(ctx apigen.Context, req *apigen.Ne
 	if err := h.requireNetworkPolicyWriteAccess(ctx, &current.Value); err != nil {
 		return err
 	}
-	return networkpolicies.Delete(h.Store, req.ID, authorID(ctx))
-}
-
-func authorID(ctx apigen.Context) int64 {
-	if ctx.User == nil {
-		return 0
-	}
-	return int64(ctx.User.ID)
+	return networkpolicies.Delete(h.Store, req.ID, ctx.Author())
 }
 
 func (h *Handler) validateNetworkPolicyContent(ctx apigen.Context, policy *apigen.NetworkPolicy) error {

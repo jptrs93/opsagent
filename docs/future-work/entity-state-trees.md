@@ -7,9 +7,23 @@ browser stream, and its root is the state root of the stream.
 
 ## Status
 
-Nothing in this note is built. It records a discussion held on 2026-11-28,
-with the form of the definition and the deployment branch from 2026-11-29
-and the grant model from 2026-11-30.
+The trees, the scope of a viewer, the frame wire of the browser stream
+and the frontend that follows it were built on 2026-12-01, as three trees.
+On 2026-12-02 the user decided that sessions are part of core, and the
+session tree became a branch of the core tree, in the data model files and
+in the code (see
+[Sessions are part of core](block-log-tables.md#sessions-are-part-of-core)).
+Later that day the write log was built as blocks, and the types from before
+it were deleted: `EntityMeta`, `MaterialisedEntity` and `CoreWriteUpdate`.
+`WriteMetadata` is the one metadata of an entity (see
+[Agreed for the second pass](block-log-tables.md#agreed-for-the-second-pass)).
+What is built, what was chosen while building and what is not built are in
+[Implementation](#implementation). Hashes, signatures and scope by interest
+are not built.
+
+The rest of the note records a discussion held on 2026-11-28, with the form
+of the definition and the deployment branch from 2026-11-29, the grant model
+from 2026-11-30 and the scope from 2026-12-01.
 
 | Topic | Section | Standing |
 |---|---|---|
@@ -24,19 +38,25 @@ and the grant model from 2026-11-30.
 | The author and the write of an entity are special data that belong to the entity and are under its hash | [The write facts of an entity](#the-write-facts-of-an-entity) | Preferred by the user. On 2026-11-30 the user chose a wrapper type for every entity, written in the data model files |
 | The author's signature is over the version, the author's time and the canonical encoding of the entity. The leader's facts are outside it | [What the author signs](event-log-storage.md#what-the-author-signs) | Agreed. The leader's facts on 2026-11-28, the version, the author's time and the canonical encoding on 2026-11-30 |
 | The author states the time of a write. It is in `authorship`, and `acceptance.time - authorship.time` is the lag of the write | [The write facts of an entity](#the-write-facts-of-an-entity) | Agreed 2026-11-30 |
-| `EntityMeta` is retired, and the implementation follows the data model | [Entity meta](#entity-meta) | Stated by the user 2026-11-30. Not built |
+| `EntityMeta` is retired, and the implementation follows the data model | [Entity meta](#entity-meta) | Stated by the user 2026-11-30. Built in part on 2026-12-01: a browser receives `WriteMetadata` and no `EntityMeta`. Built in full on 2026-12-02: `EntityMeta` is deleted, and `WriteMetadata` is in the tables, in the leaves, in a `DeploymentRecord` and on the cluster protocol |
 | `spec_version` is removed | [The spec version](#the-spec-version) | Decided by the user 2026-11-30. Built on the same day |
 | The assignment leaf of the node projection tree carries the write metadata of the entities it embeds, as sibling fields | [The pair and the node projection tree](#the-pair-and-the-node-projection-tree) | Raised by the user 2026-11-30. A field for each embedded entity is proposed. Not built |
 | A deployment version is retained while it is current or a retained instance pins it | [Retained versions and history](#retained-versions-and-history) | Agreed. It is the rule in force today |
 | A deployment is an element with its id, a `live_versions` leaf of version numbers, and a leaf for each version | [Retained versions and history](#retained-versions-and-history) | Shape given by the user on 2026-11-30. It replaces the two leaves `live` and `history` of 2026-11-29 |
-| The version of an entity is in its write metadata, counts its writes, and takes the place of `replaces` | [The write facts of an entity](#the-write-facts-of-an-entity) | Agreed 2026-11-30. A delete as the next version is proposed |
+| The version of an entity is in its write metadata, counts its writes, and takes the place of `replaces` | [The write facts of an entity](#the-write-facts-of-an-entity) | Agreed 2026-11-30. A delete as the next version was my recommendation, which the user told me to use on 2026-12-01. Built for deployments on 2026-12-01. Since 2026-12-02 the reducer counts the version of every core entity and states it in the mutation header, which the user agreed that day. A delete that states the next version for every core entity was chosen while building |
 | A user does not take the versions of a deployment that are not live. The store of old versions may be compressed and columnar | [Old versions](#old-versions) | Direction from the user for the store. The rest is proposed and follows the shape of 2026-11-30 |
-| A grant is an entity under `cluster` that selects its users. There are no global rules and no branch for each user in the core tree. A user's scope takes the grants that select it | [Grants select users](#grants-select-users) | Agreed 2026-11-30. The grant entity is built; the tree is not |
+| A grant is an entity under `cluster` that selects its users. There are no global rules and no branch for each user in the core tree. A user's scope takes the grants that select it | [Grants select users](#grants-select-users) | Agreed 2026-11-30. Built |
 | Groups are deferred. Users are not placed under groups | [Grants select users](#grants-select-users) | Agreed 2026-11-30 |
-| The scope of a user is what its grants allow. A narrower scope by interest comes later | [Scope](#scope) | Proposed; not confirmed |
+| The scope of a user is what its grants allow. A narrower scope by interest comes later | [Scope](#scope) | Scope by permission was agreed and built on 2026-12-01. Scope by interest is proposed |
 | Where the direct translation is not enough | [Pressure on the direct translation](#pressure-on-the-direct-translation) | Open. Each point lists candidates and no choice |
+| The sessions have no branch for sessions that name no user | [Shape](#shape) | The user called the `unowned` branch not clean on 2026-12-01. It is removed from the data model files with the root session. The user agreed on 2026-12-02 that the branch `unowned_sessions` of the code was interim, until a root key replaces the master password. It was removed on 2026-12-03 with the root sessions (see [user-invites-approval-and-recovery.md](user-invites-approval-and-recovery.md)) |
+| Sessions are entities of core, in a `sessions` branch of the core tree | [One tree for each stream](#one-tree-for-each-stream) | Decided by the user 2026-12-02. Built |
+| The `sessions` branch holds write sessions alone. A read session, which a sign-in creates, is outside core and in no tree a verifier holds | [Read sessions and write sessions](user-signed-mutations-and-two-key-secrets.md#read-sessions-and-write-sessions) | Agreed by the user 2026-12-03 as the final form. Not built. How a page is sent the read sessions of its user is open |
+| The author of a write is a kind (`User`, `Node`, `RootKey`), an id and the session that signed | [The author of a write](user-signed-mutations-and-two-key-secrets.md#the-author-of-a-write) | Proposed 2026-12-01 and written in the data model files (`state_trees/write_metadata.dm`, `block_log_proposed/block.dm`). Built on 2026-12-02 with no signature: `WriteAuthorship` holds `author_kind`, `author` and `session`, and every write names its author |
+| A holder of a part of a tree is sent no hashes in the base case. Hashes and the signature are for a holder of the full tree, which computes them itself | [Hashes for a holder of a part](#hashes-for-a-holder-of-a-part) | Stated by the user 2026-12-02 for verification in general. Not confirmed for the trees of a user in particular |
 
-The shape is defined in `datamodel/materialised_state_trees_proposed/`. The
+The shape is defined in `datamodel/state_trees/`, beside the node projection
+tree. The
 mechanism it reuses is recorded in
 [node-projection-tree.md](node-projection-tree.md). The streams are recorded
 in [event-log-storage.md](event-log-storage.md#streams).
@@ -53,7 +73,7 @@ structure (`webuihandler/visibility.go`).
 | `entityVisible` decides each mutation. Each connection keeps a map from deployment to space and from instance to deployment | The path of a leaf holds its space. The delta of a user is the dirty set of the commit within its scope |
 | `needsReset` finds a commit that changes what the viewer may see, and the stream sends a fresh snapshot | The scope of the user changed, and a snapshot follows |
 | A delete is forwarded only if the connection sent the entity. Each connection keeps the set it sent | A removed path within the scope |
-| Sessions reach only their owner | A branch for each user in the session tree |
+| Sessions reach only their owner | A branch of sessions for each user |
 | A grant reaches the users it selects and a viewer with View on Access | The scope of a user holds the path of each grant that selects it |
 | The `node_access` sidecar is derived for each viewer | Open. See [Visibility through a relation](#visibility-through-a-relation) |
 | `browserEntity` clears the fields a browser may not read | Open. See [Entities with parts of different visibility](#entities-with-parts-of-different-visibility) |
@@ -64,13 +84,13 @@ the new part.
 
 ## One tree for each stream
 
-A tenant has three state trees, one for each stream that holds entities.
+A tenant has two state trees, one for each stream that holds entities. Until
+2026-12-02 the sessions were a third stream with a tree of their own.
 
 | Tree | Stream | Holds |
 |---|---|---|
-| `CoreStateTree` | Core | Deployments and their versions, instances, nodes, spaces, values, policies, users, grants, settings, keyslots |
+| `CoreStateTree` | Core | Deployments and their versions, instances, nodes, spaces, values, policies, users, grants, settings, keyslots, agent sessions and user sessions |
 | `ReportedStateTree` | Node-reported | The newest status of each instance and node, and the chunk records |
-| `SessionStateTree` | Sessions | Agent sessions and user sessions |
 
 - Each tree has its own root. The roots are not combined into one tree.
 - The leader signs once for a tenant block. One signature was confirmed on
@@ -85,11 +105,15 @@ A tenant has three state trees, one for each stream that holds entities.
   values a worker is sent six hashes, about 190 bytes, with each signature.
 - The signed value can be a hash over two levels, for example
   `H(header, H(core head), H(reported head), H(sessions head))`. A holder of
-  one stream is then sent its head and two hashes. This is proposed and not
-  confirmed.
+  one stream is then sent its head and two hashes. Agreed on 2026-12-02, for
+  a verifier that holds the core stream alone.
 - A frame carries the block number of the tenant (see
   [Numbers](event-log-storage.md#numbers)). It carries the root of each tree
   it holds a part of.
+- Since 2026-12-02 the node state root leaves the head of core, and the node
+  projection tree has no hashes (see
+  [The projection tree as a local concern](node-projection-tree.md#the-projection-tree-as-a-local-concern)).
+  The counts of values in the two points above predate this.
 - The node projection tree stays a fourth tree. It is derived from the core
   stream alone. One tree for nodes and users was explored and set aside (see
   [One tree for nodes and users](node-projection-tree.md#one-tree-for-nodes-and-users)).
@@ -99,7 +123,8 @@ A tenant has three state trees, one for each stream that holds entities.
 
 [Two roots](node-projection-tree.md#two-roots) names a live-state root that is
 needed once a stream is pruned, and defers it with pruning. The roots of the
-three state trees are that root, one for each stream. A stream that is pruned
+state trees are that root, one for each stream: two since 2026-12-02, when
+the sessions became a branch of the core tree. A stream that is pruned
 records the root of its own tree at the checkpoint. No further tree is
 planned.
 
@@ -138,6 +163,10 @@ CoreStateTree
     grants[grant]
     nix_store_resets[reset]
     keyslots[keyslot]
+    root_keys[key]
+    acme[hostname]                           grouped by hostname, as in the node projection tree
+      hostname
+      attempts[attempt]
   spaces[space]
     space
     deployments[deployment]
@@ -151,6 +180,10 @@ CoreStateTree
     assets[asset][version]
     asset_directories[directory]
   users[user]
+  sessions[user]
+    user_id
+    agent_sessions[session]
+    user_sessions[session]
 
 ReportedStateTree
   spaces[space]
@@ -160,13 +193,16 @@ ReportedStateTree
   log_chunks[chunk]
   deployment_metrics_chunks[chunk]
   node_metrics_chunks[chunk]
-
-SessionStateTree
-  users[user]
-    agent_sessions[session]
-    user_sessions[session]
-  unowned[session]
 ```
+
+The sessions had a branch `unowned` for the root sessions, which a master
+password exchange opens: a session is under the user it names, and a
+`UserSession` of kind `Root` names none. On 2026-12-01 the user called the
+branch not clean and proposed a root key that signs each request, with no root
+session (see [Root key](user-signed-mutations-and-two-key-secrets.md#root-key)).
+The data model files state that target since the same day: the kind `Root`,
+the branch and the session with no user are removed. The code still has root
+sessions.
 
 The node projection tree has built conventions for hashes and paths: a hash
 that covers content alone, lists in the order of the id of their elements,
@@ -336,12 +372,14 @@ Two effects of the selector on what a user sees:
 
 ## Entity meta
 
-The stream today sends `EntityMeta` beside each entity. It mixes two kinds of
-fact.
+When this section was written the stream sent `EntityMeta` beside each
+entity. It mixed two kinds of fact. The table records its fields as they
+were. `EntityMeta` is deleted since 2026-12-02, and what is built in its
+place is stated below the table.
 
-| Field | Kind | Use today | In the trees |
+| Field | Kind | Use then | In the trees, as proposed |
 |---|---|---|---|
-| `updated_time`, `updated_seq`, `updated_actor` | The write that produced the entity | Shown in lists and pages. `updated_seq` is the token a write names as `expected_seq` | See [The write facts of an entity](#the-write-facts-of-an-entity) |
+| `updated_time`, `updated_seq`, `updated_actor` | The write that produced the entity | Shown in lists and pages. `updated_seq` was the token a write named as `expected_seq` | See [The write facts of an entity](#the-write-facts-of-an-entity) |
 | `created_time` | The first write | Shown | For a versioned entity, the write facts of version 1. For the others it is read from history, or kept as a second write fact. Not decided |
 | `version` | A count | Counts the writes of a deployment | `metadata.authorship.version` of every entity (see [The write facts of an entity](#the-write-facts-of-an-entity)) |
 | `spec_version` | A count | Counted the spec changes of a deployment. The preparer status named it | Removed (see [The spec version](#the-spec-version)) |
@@ -353,6 +391,16 @@ The counts and the flag are not carried.
 Stated by the user on 2026-11-30: `EntityMeta` is retired, and the
 implementation is aligned with the data model. The write metadata of an
 entity takes its place.
+
+What is built since 2026-12-02 for each field:
+
+| Field | Built |
+|---|---|
+| `updated_time`, `updated_seq`, `updated_actor` | `metadata.acceptance.time`, `metadata.acceptance.block_seq`, and the author in `metadata.authorship` as a kind, an id and a session. A write names the block as `expected_block_seq` |
+| `created_time` | `metadata.created_time`, kept as a field of the built `WriteMetadata`. The data model's `WriteMetadata` has none. Chosen while building |
+| `version` | `metadata.authorship.version`, which counts the writes of every core entity |
+| `value_version` | The value version of a secret, a plain value or an asset is the position of the leaf in its path and the `value_version` column. It does not move on a rename. Chosen while building |
+| `deleted` | The version that deletes a deployment is a `DeploymentWrapper` with no deployment, and `DeploymentRecord.deleted` on the cluster protocol |
 
 ### The spec version
 
@@ -391,9 +439,11 @@ case would use it today.
 
 ### The write facts of an entity
 
-Earlier notes touch this and none settles it.
+Earlier notes touched this and none settled it. The table records what each
+stated when this section was written, in the names of that time
+(`EntityMeta`, `seq`, `actor`).
 
-| Note | What it records |
+| Note | What it recorded |
 |---|---|
 | [api.md](../engineering/api.md) | A payload holds authored facts only. `author` and `created_time` were payload fields and were removed. Meta is stamped from the rows and is never in the log. The newest version of a renamed value carries the rename's write and not its own |
 | [write-log-state-hash-and-protocol-version.md](write-log-state-hash-and-protocol-version.md#thin-base-state) | The committed state maps an entity key to the hash of its payload and its sequence. `EntityMeta` stays out as derived |
@@ -437,7 +487,7 @@ with the special field as the way the data model language reads it.
 
 In the data model files the write facts are the type `WriteMetadata`, with
 the leader's part as `acceptance` and the author's part as `authorship`.
-Every entity of the core tree and the session tree has a wrapper type, such
+Every entity of the core tree has a wrapper type, such
 as `DeploymentWrapper { metadata, deployment }`, and a leaf holds the
 wrapper. The files held such wrappers at first, dropped them on 2026-11-29 in
 favour of a rule, and hold them again since 2026-11-30 at the user's choice.
@@ -455,7 +505,7 @@ Proposed content, which is the header of the event that wrote the leaf:
 | `write_seq` | The stream block | The number of the write in the entity's stream. It names the write, and it is the write token |
 | `acceptance.time` | The write | The leader's clock. Kept in the leaf, because a pruned stream no longer holds the write |
 | `authorship.time` | The write event | The author's clock at the write, inside the author's signature. Agreed 2026-11-30. `acceptance.time - authorship.time` is the lag of the write |
-| `author` | The write event | An event has one author. A reaction of the primary, such as the scheduler, is an event of its own, authored by the primary (see [Streams and writes](event-log-storage.md#streams-and-writes)) |
+| `author` | The write event | An event has one author. A reaction of the primary, such as the scheduler, is an event of its own, authored by the primary (see [Streams and writes](event-log-storage.md#streams-and-writes)). A kind, an id and the session that signed were proposed in place of the one signed integer (see [The author of a write](user-signed-mutations-and-two-key-secrets.md#the-author-of-a-write)), and are built since 2026-12-02 |
 | `version` | The mutation | Counts the writes of the entity. Version 1 is the create. The author states it and signs it with the entity. The leader accepts version n only when the current version is n - 1. Agreed 2026-11-30 |
 | The author's signature | The mutation | When signed mutations exist. It covers `version`, `authorship.time` and the canonical encoding of the entity, with the id left out at version 1 |
 
@@ -472,6 +522,26 @@ cannot be applied twice or on another base.
 - Proposed and not confirmed: a delete is the next version with no content,
   so that a signed delete cannot be replayed.
 
+Built on 2026-12-02, with the write log as blocks:
+
+- `WriteMetadata` is `{acceptance{block_seq, write_seq, time},
+  authorship{author_kind, author, session, version, time}, created_time}`.
+  It is built from the header of the event that wrote the entity and from
+  the row before it (`storedEvent.metadata` and `reduction.reduce` in
+  `backend/storage/primarydb/pq`).
+- The version is in the header of the mutation and under the hash of the
+  stream. No request states it. The reducer counts it for every core entity:
+  1, or the version before plus 1. Agreed by the user on 2026-12-02. A write
+  to the reported stream states 0, which was chosen while building.
+- The token of an API write stays the block number, `expected_block_seq`,
+  and not the version. Agreed by the user on 2026-12-02.
+- The header of a delete states the next version. Chosen while building. For
+  a deployment the version that deletes is held as a leaf with no
+  deployment. For every other entity the delete leaves no leaf.
+- `authorship.time` equals `acceptance.time`. No author states a time yet.
+- No signature is built.
+- `created_time` is kept in the built `WriteMetadata`. Chosen while building.
+
 ### What the leader's signature covers
 
 The leader signs once for a block, over the chain head of each stream and the
@@ -482,7 +552,7 @@ author states. The rest of this section is proposed.
 
 | Holder | How it checks the write facts of an entity |
 |---|---|
-| A holder of the log | The chain of a stream covers the numbers, the time, the actor and the mutations of every write. Nothing more is needed |
+| A holder of the log | The chain of a stream covers the numbers, the time, the author and the mutations of every write. Nothing more is needed |
 | A holder of a pruned tree | It has no event. The facts are checked only if the hash of the leaf covers them |
 
 So the hash of a leaf covers the wrapped form:
@@ -548,8 +618,11 @@ What each fact amounts to under the signature:
 
 ### Write metadata in the assignment
 
-Raised by the user on 2026-11-30. Not built. The leaf embeds two entities
-from two writes, so a field for each is proposed here.
+Raised by the user on 2026-11-30. The two sibling fields are not built. Since
+2026-12-02 the `DeploymentRecord` of the built leaf carries the
+`WriteMetadata` of the deployment version, and the instance has none. The
+leaf embeds two entities from two writes, so a field for each is proposed
+here.
 
 ```
 assigned: []leaf type Assignment {
@@ -564,12 +637,12 @@ assigned: []leaf type Assignment {
 | Point | Statement | Standing |
 |---|---|---|
 | `config_metadata` | The deployment version is what a user signs. Its `authorship` is the input of the check a node makes | Follows from the request |
-| `instance_metadata` | An instance is written by the primary, author 0. There is no user signature to check, and the leader's signature over the projection root covers it. It is carried for one form of every embedded entity and for the lag of a write | Proposed |
+| `instance_metadata` | An instance is written by the primary, as the node of the primary. There is no user signature to check, and the leader's signature over the projection root covers it. It is carried for one form of every embedded entity and for the lag of a write | Proposed |
 | Change of the leaf | The metadata of a write changes only when the entity does, and the metadata of a pinned version never changes. The leaf changes no more often than before | |
 | The version | The path of the leaf ends at the instance id, so the version of the config is in the leaf, as `authorship.version` | |
 | The config in the leaf | A typed value. The node builds the signed input from it with the canonical encoding and the prune rules | Agreed 2026-11-30, as part of [What the author signs](event-log-storage.md#what-the-author-signs) |
 | `acceptance` in the leaf | The leaf then holds the block and write numbers of the two writes. The tree holds no stamp of its own, and these numbers do not change while the leaf stands. Authorship alone would be enough for the check | Open |
-| The built leaf | It holds a `DeploymentRecord`: the deployment and `EntityMeta`. `WriteMetadata` takes the place of `EntityMeta` there | Follows from the retirement of `EntityMeta` |
+| The built leaf | It holds a `NodeInstance`: the instance and a `DeploymentRecord`. Until 2026-12-02 the record held the deployment and `EntityMeta`. It holds the deployment, its `WriteMetadata` (field 3) and a `deleted` mark since then, with cluster protocol 19 | Followed from the retirement of `EntityMeta`. Built |
 
 The wrappers of the state tree, `config: DeploymentWrapper`, are the other
 form. The content is the same. The user asked for sibling fields.
@@ -654,6 +727,83 @@ takes the branch of that entity.
 A scope is derived, so it is not in a state tree. See
 [Where a scope is held](#where-a-scope-is-held).
 
+#### Deny rules and the form of a scope
+
+Agreed on 2026-12-01: deny rules stay in the access model. A deny always
+wins, and rules have no order and no priority. That is the property the form
+below depends on.
+
+Agreed on 2026-12-01: a scope is a list of paths taken and a list of paths
+left out under them. The statements below are from a reading of
+`authz/evaluate.go` and `webuihandler/visibility.go`:
+
+- Each position of a selector is an exact list or all but a list. For one
+  user, one space and one entity kind, the ids a user may view are therefore
+  a finite set, or every id but a finite set.
+- Each list of a tree holds one kind in one space or in `cluster`. A list has
+  one of four verdicts: none, all, all but some elements, only some elements.
+- A scope is a list of paths taken and a list of paths left out under them.
+  A deny on one entity is one path left out. A create under a path taken
+  changes no scope. The size of a scope follows the number of spaces and the
+  size of the rules, and not the number of entities.
+- An element left out is sent as a hash beside the others in the trie, so its
+  id is not stated.
+- The verdict comes from one function of `authz` over the matchers the
+  endpoints use, with a table from each list to its kind.
+
+The entities that no rule decides, and the form each takes:
+
+| Entity | Visible through | Form |
+|---|---|---|
+| `Node`, `NodeStatus` | The node access policies over the spaces the user sees | All but some, or only some. The policies use the same selector shape |
+| `AuthzGrant` | The grants that select the user, unless the user may view access | One path for each grant |
+| `NetworkPolicy` | A peer whose space the user sees | One path for each policy |
+| A hostname of `acme` | A deployment the user sees with a route for the hostname | One path for each hostname. A write of a deployment that changes routes can change a scope |
+| A link `UserSession` | The issuer, beside the user it is for | One path for each link |
+| `VaultDirectory`, `AssetDirectory` | A view of the whole list of values or assets of the space | As that list |
+
+#### A rule names single deployments and no other entity
+
+Agreed on 2026-12-01. Built on the same day.
+
+- The entity position of a selector names deployments alone. The other
+  targets of `AuthzEntityRefTarget` are removed: space, secret, plain value,
+  asset, node, system config, user, grant template, grant, space domain
+  policy and node access policy.
+- An allow and a deny may both name deployments. The cases it serves: a deny
+  that keeps most users of a space from changing one deployment, a delegated
+  deny that leaves an agent session one deployment, and an allow that shows
+  one deployment to a user outside its space.
+- A secret, a plain value or an asset that needs other readers belongs in
+  another space. A user who may update a deployment of a space reads what a
+  workload of that space is given (AP-1 in
+  [auth.md](../engineering/auth.md)), and the space is the unit a user holds
+  a key for in the two-key design.
+- In a tree, only a list of deployments has the verdict all but some or only
+  some. Every other list a rule decides is taken whole or not at all.
+- Grant templates, grants and node access policies share the `ACCESS` kind
+  and have ids of their own, so a rule that names grant 5 matches template 5
+  and node access policy 5 today. With no such target the case is gone.
+- A user who is allowed one deployment of a space it does not otherwise see
+  receives the element of that deployment and the space leaf. The secrets,
+  plain values and assets the deployment names are not in its scope. It
+  reads their ids in the deployment and not their names.
+- A write of a deployment that adds a reference to a secret, a plain value
+  or an asset requires `view` on that kind in the space. A reference the
+  deployment already holds stays. Today a reference is checked against the
+  space alone, so a user allowed to update one deployment can bind any
+  secret of its space.
+
+Before the targets are removed, the stored rules of each cluster are read for
+a use of them. Read on 2026-12-01 on a copy of the flippingcopilot database:
+its two grant templates and six grants name no single entity of any type.
+The allevia database is not read.
+
+Open:
+
+- Whether network policies and the hostnames of `acme` stay one path each or
+  move in the tree. See [Visibility through a relation](#visibility-through-a-relation).
+
 ### By interest
 
 A browser folds everything it may see. That does not hold at the size the
@@ -690,10 +840,42 @@ the way is a hash.
 - It learns no key, name or content outside its scope.
 
 A user that takes a path receives the hash of each leaf beside it. A leaf
-that a user may not read therefore holds nothing that can be guessed from its
-hash.
+with few possible values could be confirmed from its hash by a guess of its
+whole content, with the time and the sequence numbers of its write.
+
+Agreed on 2026-12-01: this is accepted, and no salt or nonce is added to a
+leaf.
+
+- The worst case is a compromised account of the cluster that learns a small
+  fact about the space of another team. That fact is not sensitive.
+- No secret can be learned this way. A sealed secret holds a random nonce,
+  and a password hash and a token hash cannot be guessed.
+- Once writes are signed, the signature of the author is in the metadata of
+  the leaf and its hash cannot be confirmed by a guess. A salt is considered
+  again at that time, for the leaves the leader writes with no signature of
+  an author.
 
 Tenants share no tree.
+
+### Hashes for a holder of a part
+
+Stated by the user on 2026-12-02: a state tree has value with no hashes. It
+records which change matters to which consumer, it supports pruning, and it
+is a formal structure of the data. A consumer then receives its pruned
+projection and is not aware of the rest of the tree or of the changes to it.
+
+- In the base case of 2026-12-02 verification is performed by a holder of the
+  full state. An identity with a view of the full tree can receive it, compute
+  the hashes itself and check the signed root. An identity with a view of a
+  part receives the changes to its part and nothing else.
+- A user that is sent no hashes learns none of the points in
+  [What a user learns outside its scope](#what-a-user-learns-outside-its-scope).
+  The user named those points on 2026-12-02 as a cost of sending hashes to a
+  holder of a part.
+- The statements in this note that a user checks its part against a root
+  describe the partial direction, which stays possible. See
+  [Partial projection tree verification](user-signed-mutations-and-two-key-secrets.md#partial-projection-tree-verification).
+- Not decided: whether the frame for a user carries hashes.
 
 ## Pressure on the direct translation
 
@@ -789,13 +971,15 @@ matters once scope follows interest. No candidate is proposed before then.
 ## Wire and frontend
 
 - A connection opens with a snapshot of its scope and then receives a frame
-  for each commit that changes something in it, as a node does.
+  for each block that changes something in it, as a node does.
 - The proposed first step leaves the frontend stores as they are. A follower
   in the browser applies each frame and yields the creates, updates and
   deletes the stores fold today. A worker's `Follower` does the same for the
   shapes a node used before the tree.
-- A write endpoint answers with a `CoreWriteUpdate` receipt today. What a
-  write answers with is open.
+- A write endpoint answered with a `CoreWriteUpdate` receipt when this was
+  written, and what a write answers with was open. It answers with a
+  `StateFrame` since 2026-12-01 (see [Implementation](#implementation)), and
+  `CoreWriteUpdate` is deleted since 2026-12-02.
 - `/v1/global/events`, the one-shot form for agents and scripts, is a
   snapshot frame.
 
@@ -811,10 +995,12 @@ matters once scope follows interest. No candidate is proposed before then.
 
 - How is the path of a write resolved in a state tree, and does the
   definition ever state how an element of a list is identified?
-- Is a delete the next version of an entity, with no content?
+- Is a delete the next version of an entity, with no content? Built that way
+  on 2026-12-02 for every core entity, as a choice made while building.
 - Are the time and the author of a write shown in lists, and from where?
 - What replaces `value_version`: a hash, or a field? `spec_version` is
-  removed.
+  removed. Built on 2026-12-02 as neither: the value version is the position
+  of the leaf in its path, as a choice made while building.
 - Does the assignment leaf carry `acceptance`, or `authorship` alone?
 - An agent session acts for its user with fewer rights (`Delegated`). Is its
   scope computed apart from the user's?
@@ -830,3 +1016,193 @@ matters once scope follows interest. No candidate is proposed before then.
   state.
 - The order of this work against the readers of a worker's stored tree and
   the scheduler work in the mutation.
+
+## Implementation
+
+Built on 2026-12-01 on the branch `state-trees`. It is on `main` since
+2026-12-02 and is not released. The second pass of the block log on
+2026-12-02 changed what the trees are built from, the metadata of a leaf and
+how a block is published (see
+[Agreed for the second pass](block-log-tables.md#agreed-for-the-second-pass)).
+This section states the code after it.
+
+### What is built
+
+| Part | Where |
+|---|---|
+| Paths, leaves, the forest of trees, a scope, the frame of a viewer | `backend/lib/statetree` (`paths.go`, `leaf.go`, `forest.go`, `scope.go`). The tree type is `lib/projection.Tree` |
+| The path tags, `StateLeaf`, the wrappers, `WriteMetadata`, `StateChange`, `StateFrame` | `api-contract/model/state_trees.proto`. `apigen/state_trees_ext.go` holds `PlaceOf` and the JSON form of a change |
+| The trees of a primary and their index | `backend/storage/primarydb/state/trees.go` (`Trees`, `Index`) |
+| The publication of a block with the changes of the trees | `state.Commit` and `state.Subscribe` in `state/write.go` and `state/updates.go` |
+| The scope of a viewer | `backend/app/primary/domain/viewscope`. The rules without a lock are `authz.Rules` in `authz/rules.go` |
+| The browser stream, the one-shot form and the receipts | `webuihandler/state_stream.go`, `webuihandler/viewer.go` |
+| Storage format 5 and its conversion from format 4 | `pq/convert_format5.go` (see [The conversion of history](block-log-tables.md#the-conversion-of-history)) |
+| The follower in the browser | `frontend/src/state/tree.js`. `frames.js` builds frames for the tests |
+
+- The engineering description is in
+  [api.md](../engineering/api.md#state-trees),
+  [auth.md](../engineering/auth.md#a-rule-names-single-deployments) and
+  [frontend.md](../engineering/frontend.md#global-state).
+- The trees are seeded from the tables at start. `Trees.seed` reads
+  `pq.SnapshotAll`, a list of `apigen.EntityRow`: an entity as a table holds
+  it, with its `WriteMetadata`, the value version of a secret, a plain value
+  or an asset, and the mark of the version that deletes a deployment.
+- The trees are updated from the mutations of a block. `Trees.apply` takes
+  the block number and a list of `apigen.Applied`: a mutation as the store
+  applied it, with the metadata the entity holds after it. The engine calls
+  it at the close of the events of an author: once for the operation, and
+  once for the scheduler's event that follows.
+- `statetree.LeafOf` makes the leaf of an `apigen.EntityRow`. Every leaf of
+  the core tree that holds an entity is a wrapper of the entity and its
+  `WriteMetadata`. A leaf of the reported tree holds the entity alone.
+- `WriteMetadata` is `{acceptance{block_seq, write_seq, time},
+  authorship{author_kind, author, session, version, time}, created_time}`.
+  It is the one metadata of an entity: in the `metadata` column of a table,
+  in a leaf, in a `DeploymentRecord` and on the wire. `EntityMeta`,
+  `MaterialisedEntity` and `CoreWriteUpdate` are deleted. One metadata and
+  the deletion of the three types were agreed by the user on 2026-12-02. The
+  `created_time` field is a choice made while building.
+- A block is published once, as a `state.Commit`: the block, the changes of
+  the trees, a mark of a rebuild, and the changes of the node projection
+  tree. `state.Subscribe` is the one subscription. Agreed by the user on
+  2026-12-02. `SubscribeTrees` and `TreeCommit` are removed.
+- A browser opens with a snapshot of its scope and then receives a frame for
+  each block that changes something in it, as a node does. A frame states its
+  block as `block_seq`.
+- A write endpoint answers with a frame of the entity it wrote, cut to the
+  scope of the writer.
+- A write names the block that last wrote the entity as `expected_block_seq`,
+  which is `metadata.acceptance.block_seq`. The token stays the block number.
+  Agreed by the user on 2026-12-02.
+- The core tree kept an `unowned_sessions` branch for the root sessions
+  until 2026-12-03. The user had agreed on 2026-12-02 that it was interim.
+  It went with the root sessions when the root key took the place of the
+  master password: every session names a user, and tag 5 of the core tree
+  is reserved. The cluster branch gained `user_invites` and
+  `user_recoveries`.
+- A rule names single deployments and no other entity. The conversion to
+  format 5 refuses a database whose rules name another.
+- A deployment write that adds a reference to a secret, a plain value or an
+  asset requires `view` on that kind in the space of the value.
+- The delete of a deployment is its next version, held as a row with no
+  document while a retained instance pins an older version.
+- Ten read endpoints are removed. The list is in
+  [api.md](../engineering/api.md#write-responses).
+
+### Chosen while building
+
+These were not discussed. Each is a choice of mine and can be changed.
+
+Three rows of the first build are gone. `expected_block_seq` as the block
+number and the `unowned_sessions` branch as interim were agreed by the user
+on 2026-12-02 and are stated under [What is built](#what-is-built). The row
+that kept `EntityMeta`, `MaterialisedEntity` and `CoreWriteUpdate` inside the
+primary no longer holds: the three are deleted.
+
+Four rows were added on 2026-12-02: `created_time`, `authorship.time`, the
+value version, and the close of an event. They repeat choices listed in
+[block-log-tables.md](block-log-tables.md#choices-made-while-building), and
+their reasons are my reading of the code.
+
+| Choice | Reason | Alternative |
+|---|---|---|
+| A leaf is an encoded `StateLeaf`, one message with an alternative for each kind of leaf | A viewer decodes a leaf without knowing the tags of its path | The wrapper alone, with the kind read from the path |
+| An element holds a leaf that states its key (`id`, `hostname`) while it holds anything else | The data model states these leaves | No key leaves, since the path holds the key |
+| `live_versions` lists every version the element holds, the version that deletes among them | The tree then states which versions it holds in one leaf | The current version and the pinned ones, without the delete |
+| The trees hold what the tables hold. A version that retention pruned is not in a tree, and a deleted deployment leaves the tree with its last pin | The tables are the state today and the fold is checked against them | An element that stays for a deleted deployment, as the data model file states |
+| The fold reads a deployment, a value and a status back from their rows. An error in the fold rebuilds the trees from the tables, and every stream then sends a snapshot | Retention and a stale report change rows that no mutation describes | A fold from the mutations alone |
+| `created_time` stays a field of the built `WriteMetadata` | The pages show it, and the reducer carries it from the row before a write | `WriteMetadata` as the data model file states it, which has no `created_time` |
+| `authorship.time` equals `acceptance.time` | No author states a time yet | The author's own clock, as the data model file states |
+| The value version of a secret, a plain value or an asset is the position of the leaf in its path. `authorship.version` counts the writes of the value, a rename among them | A rename is a write and makes no new value | One version for an entity, as the data model file states |
+| The trees take the mutations at the close of the events of an author, and not at each `b.Apply` | The fold reads rows back, and the retention rules change those rows at the close | A fold at each apply, as the node projection tree has |
+| A receipt is read from the trees after the block, by entity type and id (`written`), and a deployment or a value is stated whole | One code path makes a frame, and a receipt needs no knowledge of what the write changed | The changes of the block for that entity |
+| The version that deletes is a row of `deployment_versions` with `deleted = 1` and an empty document | The rule that a version is held while pinned then covers it | A column on the deployment |
+| The conversion to format 5 refuses a database with a rule that names an entity that is not a deployment | Dropping the reference would widen or narrow the rule without the operator | A conversion that drops the reference or disables the grant |
+| Ten read endpoints are removed and none is added | The stream states what they returned | Keeping them beside the stream |
+| A connection computes its scope again in full for every block that writes a grant, a template, a space, a node, a node access policy, a network policy, a deployment or a user session, and for every receipt | It is simple and correct | A scope updated from the mutations of the block |
+| A change of scope is sent in the frame of its own block, as removals and gained leaves, with no snapshot and no debounce | A viewer never holds a state between two blocks, and the 200 ms wait is gone | A snapshot of the scope |
+| A network policy and an ACME hostname group are one scope path each | Recommended by me and taken by the user's instruction to use my recommendations | Moving them in the tree |
+| `node_access` rides the opening message and the message of a block where it changed. A message may hold it with no frame | It is derived from the scope and not a leaf | A leaf of a tree |
+| Over JSON a change also holds `entity_type`, `entity_id` and `version`, and `leaf` is decoded | An agent then needs no table of path tags | The binary form as JSON |
+| The group of an ACME hostname is keyed by 53 bits of the SHA-256 of the hostname | The decoder of the browser refuses a number above 2^53. The first wipe run failed on the 64-bit key | A path of bigints in the browser |
+| The browser does not apply a receipt to its tree | The stream delivers the same block in order | Applying it, with a floor for each entity so a late frame cannot undo it |
+| The browser names the entity of a leaf from the kind of the leaf and the position of the id in the path | It is a short rule with a test for each kind | A port of `apigen.PlaceOf` |
+| The browser compares no clock on a status | The reported tree holds one status for each instance and node | The clock merge of the old stream |
+| An agent that waited on `/v1/deployments/get` reads `/v1/global/events` again | No read of one entity exists | A read of one path |
+| The check on an added reference is in the handler before the lock. A reference the saved spec holds is kept at any version, and a reference to a value that does not exist is left for the write to refuse | It is an access check, and the access checks are in the handler | A check under the lock |
+| The status row of an instance holds the crash reason (`runner_crash_reason`). The conversion to format 5 builds the row from the report in the log | The trees read a status from its row, and the row did not hold the reason. The second wipe run failed on it | A status leaf made from the mutation, which a rebuild from the tables would lose |
+| Two versions of the same millisecond are ordered by version in a history answer | The order was the order of the rows | No change |
+| Six list messages with no endpoint are removed from the contract | Nothing reads them | Keeping them |
+
+### Not built
+
+- A hash or a proof sent to a browser, an agent or a script. An element left
+  out of a scope is absent and not a hash.
+- A signature of any kind.
+- Scope by interest.
+- A time stated by the author of a write, and a version stated by the
+  author. The primary sets both.
+- The store of old versions. `/v1/deployments/history` reads the log as
+  before.
+- The write metadata of the instance in the assignment leaf of the node
+  projection tree, and the two sibling fields. The user left the leaf shapes
+  of that tree as they are. The `DeploymentRecord` of the leaf carries the
+  `WriteMetadata` of the deployment version since 2026-12-02.
+- A read of one path for a client that does not hold a stream.
+- A scope held in a tree. A scope is in the memory of its connection.
+- The tree as the data model files state it. `datamodel/state_trees/` states
+  the target: `core_state_tree.dm` names the branch of the sessions that
+  name no user as a part of the built tree that is not part of the
+  definition, and `write_metadata.dm` has no `created_time`. `AuthzEntityRef`
+  there names deployments alone, and `DeploymentWrapper.deployment` is
+  optional, as built.
+
+### Limits found
+
+- Every deployment write makes every connection compute its scope again,
+  because the hostnames of a deployment and the peers of a network policy
+  are read from deployments. The cost grows with connections times spaces.
+  It was not measured.
+- The newest version of a value carries the last write of the value. After a
+  rename the list of versions shows the time of the rename for the newest
+  version. The old stream showed the same after a reconnect.
+- Until 2026-12-02 a rename or a move of a plain value inside its space
+  recorded author 0, which showed as the author of the newest version after
+  a rename. Every write names its author since then, and the rename and the
+  move state the author of their request.
+- Two hostnames may share a 53-bit key and with it a group. The `hostname`
+  leaf then states one of them. A reader selects an attempt by the hostname
+  the attempt states.
+- The rules of the allevia cluster were not read for a reference to an
+  entity that is not a deployment. The flippingcopilot copy holds none. A
+  cluster with one stops at the conversion to format 5, which names it.
+- A database below format 4 is refused since 2026-12-02 and names v0.0.638
+  as the release to start first.
+
+### Verification
+
+The results in this section are of the state trees as they were built on
+2026-12-01, before the write log was built as blocks. The checks of the block
+log, which changed the metadata the trees hold, are in the Checks section of
+[block-log-tables.md](block-log-tables.md#checks).
+
+- `go test ./...` and `go vet ./...` passed in `backend/`, and `pnpm test`
+  passed in `frontend/`.
+- `Engine.CheckProjection` compares the trees with a set built from the
+  tables. Every test that calls `statetest.AssertBlockMatchesLog` runs it.
+  The helper was named `AssertUpdateMatchesRows` when this section was
+  written.
+- A test follower in `webuihandler` applies every frame and is compared with
+  a snapshot after each step (`assertCurrent`). It refuses a path element
+  above 2^53 - 1.
+- `TestAStatusReadsBackFromItsRowAsItWasReported` states every field of an
+  instance status and a node status and compares the row with the report.
+- The app fixture (`frontend/fixtures/app/`) answers with frames. Its 60
+  shots render in the Slate theme.
+- A wipe run of the VM harness passed on 2026-12-02: 1,098 flow steps, 28
+  minutes. It was the third run. The first failed at the ACME status row on
+  the 64-bit group key. The second failed at the reason of a failed start on
+  the status row with no `crash_reason`.
+- Not run against a real cluster, and not against a database of a real
+  cluster.
+

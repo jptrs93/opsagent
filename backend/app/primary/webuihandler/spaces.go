@@ -24,7 +24,7 @@ func (h *Handler) PostV1SpacesCreate(ctx apigen.Context, req *apigen.SpaceSetReq
 	if err := h.requireAccess(ctx, vCreate, eSpace, 0, 0); err != nil {
 		return nil, err
 	}
-	space, err := nodes.CreateSpace(h.Store, name, ctx.AttributionUserID())
+	space, err := nodes.CreateSpace(h.Store, name, ctx.Author())
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func (h *Handler) PostV1SpacesUpdate(ctx apigen.Context, req *apigen.SpaceSetReq
 	if err := h.requireEntityAccess(ctx, vUpdate, eSpace, req.ID, req.ID, SpaceNotFoundErr); err != nil {
 		return nil, err
 	}
-	space, err := nodes.UpdateSpace(h.Store, req.ID, name, ctx.AttributionUserID())
+	space, err := nodes.UpdateSpace(h.Store, req.ID, name, ctx.Author())
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, SpaceNotFoundErr
 	}
@@ -56,7 +56,7 @@ func (h *Handler) PostV1SpacesDelete(ctx apigen.Context, req *apigen.SpaceDelete
 	if err := h.requireEntityAccess(ctx, vDelete, eSpace, req.ID, req.ID, SpaceNotFoundErr); err != nil {
 		return err
 	}
-	err := nodes.DeleteSpace(h.Store, req.ID, ctx.AttributionUserID())
+	err := nodes.DeleteSpace(h.Store, req.ID, ctx.Author())
 	var inUse *nodes.SpaceInUseError
 	if errors.As(err, &inUse) {
 		return apigen.NewApiErr(inUse.Error(), "space_in_use", http.StatusConflict)

@@ -3,26 +3,28 @@ package pq
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-// Snapshot is the materialised state as a stream opening: every live entity
-// with its meta, in type then id order. A deployment or value appears once
-// per retained version, in version order, each entry carrying that version's
-// document with the identity's current key, directory, and space; a
-// retained version of a deleted deployment carries deleted with the
-// envelope of the delete. Chunk records are not part of an opening.
-func (q *Queries) Snapshot(ctx context.Context) ([]*apigen.MaterialisedEntity, error) {
+// Snapshot is the materialised state: every live entity with its metadata, in
+// type then id order. A deployment or value appears once per retained
+// version, in version order, each entry carrying that version's document
+// with the identity's current key, directory, and space. The version that
+// deletes a deployment is an entry with deleted set and no document. Chunk
+// records are left out.
+func (q *Queries) Snapshot(ctx context.Context) ([]*apigen.EntityRow, error) {
 	return q.snapshot(ctx, false)
 }
 
-func (q *Queries) SnapshotAll(ctx context.Context) ([]*apigen.MaterialisedEntity, error) {
+func (q *Queries) SnapshotAll(ctx context.Context) ([]*apigen.EntityRow, error) {
 	return q.snapshot(ctx, true)
 }
 
-func (q *Queries) snapshot(ctx context.Context, chunks bool) ([]*apigen.MaterialisedEntity, error) {
-	var out []*apigen.MaterialisedEntity
+func (q *Queries) snapshot(ctx context.Context, chunks bool) ([]*apigen.EntityRow, error) {
+	var out []*apigen.EntityRow
 	for _, t := range reducedTypes {
 		if IsChunkKind(t) && !chunks {
 			continue
@@ -36,62 +38,150 @@ func (q *Queries) snapshot(ctx context.Context, chunks bool) ([]*apigen.Material
 	return out, nil
 }
 
-func entry(t apigen.CoreEntityType, id uint64, e apigen.CoreEntity, meta apigen.EntityMeta) *apigen.MaterialisedEntity {
-	return &apigen.MaterialisedEntity{EntityType: t, EntityID: id, Entity: e, Meta: meta}
+func entry(t apigen.CoreEntityType, id uint64, e apigen.CoreEntity, md apigen.WriteMetadata) *apigen.EntityRow {
+	return &apigen.EntityRow{Type: t, ID: id, Entity: e, Metadata: md}
 }
 
-// valueVersionMeta is the meta of one version of a value: the identity's
-// creation, the version's write, or the identity's own later write for the
-// newest version when a rename or move followed the last value change.
-func valueVersionMeta(created, identitySeq, identityTime, identityAuthor, versionSeq, versionTime, versionAuthor int64, version uint32, newest bool) apigen.EntityMeta {
-	meta := rowMeta(created, versionSeq, versionTime, versionAuthor)
-	if newest && identitySeq > versionSeq {
-		meta = rowMeta(created, identitySeq, identityTime, identityAuthor)
+// valueEntry is one version of a value: the metadata of the write that made
+// the version, or of the identity's last write for the newest version, which
+// a rename or a move may have followed.
+func valueEntry(t apigen.CoreEntityType, id uint64, e apigen.CoreEntity, identity, written apigen.WriteMetadata, version uint32, newest bool) *apigen.EntityRow {
+	md := written
+	if newest {
+		md = identity
 	}
-	meta.ValueVersion = version
-	return meta
+	return &apigen.EntityRow{Type: t, ID: id, Entity: e, Metadata: md, ValueVersion: version}
 }
 
-func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*apigen.MaterialisedEntity, error) {
-	var out []*apigen.MaterialisedEntity
+func deploymentEntries(versions []*apigen.DeploymentRecord) []*apigen.EntityRow {
+	out := make([]*apigen.EntityRow, 0, len(versions))
+	for _, r := range versions {
+		value := r.Deployment
+		out = append(out, &apigen.EntityRow{
+			Type: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, ID: r.Deployment.ID,
+			Entity: entityOf(apigen.CoreEntityValueOneof{Deployment: &value}), Metadata: r.Metadata, Deleted: r.Deleted,
+		})
+	}
+	return out
+}
+
+func instanceEntries(rows []*InstanceEvent) []*apigen.EntityRow {
+	t := apigen.CoreEntityType_CORE_ENTITY_INSTANCE
+	out := make([]*apigen.EntityRow, 0, len(rows))
+	for _, e := range rows {
+		out = append(out, entry(t, e.InstanceID, InstanceMutation(Create, &e.Value).Entity, e.Meta))
+	}
+	return out
+}
+
+func secretEntries(s SecretRow, vs []SecretVersionRow) []*apigen.EntityRow {
+	t := apigen.CoreEntityType_CORE_ENTITY_SECRET
+	out := make([]*apigen.EntityRow, 0, len(vs))
+	for i, v := range vs {
+		out = append(out, valueEntry(t, s.ID, SecretMutation(Create, s.ID, SecretEntity(s, v)).Entity, s.Meta, v.Meta, v.ValueVersion, i == len(vs)-1))
+	}
+	return out
+}
+
+func plainValueEntries(c PlainValueRow, vs []PlainValueVersionRow) []*apigen.EntityRow {
+	t := apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE
+	out := make([]*apigen.EntityRow, 0, len(vs))
+	for i, v := range vs {
+		out = append(out, valueEntry(t, c.ID, PlainValueMutation(Create, c.ID, PlainValueEntity(c, v)).Entity, c.Meta, v.Meta, v.ValueVersion, i == len(vs)-1))
+	}
+	return out
+}
+
+func assetEntries(a AssetRow, vs []AssetVersionRow) []*apigen.EntityRow {
+	t := apigen.CoreEntityType_CORE_ENTITY_ASSET
+	out := make([]*apigen.EntityRow, 0, len(vs))
+	for i, v := range vs {
+		out = append(out, valueEntry(t, a.ID, AssetMutation(Create, a.ID, AssetEntity(a, v)).Entity, a.Meta, v.Meta, v.ValueVersion, i == len(vs)-1))
+	}
+	return out
+}
+
+// DeploymentRows is what the tables hold of one deployment: its retained
+// versions in version order, then its retained instances in id order.
+func (q *Queries) DeploymentRows(ctx context.Context, id uint64) ([]*apigen.EntityRow, error) {
+	versions, err := q.ListRetainedVersionsOf(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	instances, err := q.queryInstanceEvents(ctx, `WHERE e.deployment_id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	return append(deploymentEntries(versions), instanceEntries(instances)...), nil
+}
+
+// ValueRows is what the tables hold of one secret, plain value or asset: an
+// entry for each version, in version order, and none once it is deleted.
+func (q *Queries) ValueRows(ctx context.Context, t apigen.CoreEntityType, id uint64) ([]*apigen.EntityRow, error) {
+	switch t {
+	case apigen.CoreEntityType_CORE_ENTITY_SECRET:
+		row, err := q.GetSecretRowByID(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		versions, err := listRows(ctx, q, scanSecretVersionRow, `SELECT `+secretVersionColumns+` FROM secret_versions WHERE secret_id = ? ORDER BY value_version`, id)
+		if err != nil {
+			return nil, err
+		}
+		return secretEntries(row, versions), nil
+	case apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:
+		row, err := q.GetPlainValueRowByID(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		versions, err := listRows(ctx, q, scanPlainValueVersionRow, `SELECT `+plainValueVersionColumns+` FROM config_versions WHERE config_id = ? ORDER BY value_version`, id)
+		if err != nil {
+			return nil, err
+		}
+		return plainValueEntries(row, versions), nil
+	case apigen.CoreEntityType_CORE_ENTITY_ASSET:
+		row, err := q.GetAssetRowByID(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		versions, err := listRows(ctx, q, scanAssetVersionRow, `SELECT `+assetVersionColumns+` FROM asset_versions WHERE asset_id = ? ORDER BY value_version`, id)
+		if err != nil {
+			return nil, err
+		}
+		return assetEntries(row, versions), nil
+	}
+	return nil, fmt.Errorf("value rows of %v: not a value type", t)
+}
+
+// SnapshotOf is the part of a snapshot that holds one entity type.
+func (q *Queries) SnapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*apigen.EntityRow, error) {
+	return q.snapshotOf(ctx, t)
+}
+
+func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*apigen.EntityRow, error) {
+	var out []*apigen.EntityRow
 	switch t {
 	case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
 		versions, err := q.ListRetainedDeploymentVersions(ctx)
 		if err != nil {
 			return nil, err
 		}
-		live, err := q.ListActiveDeployments(ctx)
-		if err != nil {
-			return nil, err
-		}
-		current := map[uint64]bool{}
-		for _, r := range live {
-			current[r.Deployment.ID] = true
-		}
-		deletions := map[uint64]rowEnvelope{}
-		for _, r := range versions {
-			id := r.Deployment.ID
-			meta := r.Meta
-			if !current[id] {
-				env, ok := deletions[id]
-				if !ok {
-					if env, err = q.deletionEnvelope(ctx, t, id); err != nil {
-						return nil, err
-					}
-					deletions[id] = env
-				}
-				meta.UpdatedSeq, meta.UpdatedTime, meta.UpdatedActor, meta.Deleted = env.Seq, env.EventTime, env.Author, true
-			}
-			out = append(out, entry(t, id, DeploymentMutationOf(apigen.AuthzVerb_AUTHZ_VERB_CREATE, r).Entity, meta))
-		}
+		out = deploymentEntries(versions)
 	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
 		rows, err := q.ListRetainedInstances(ctx)
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range rows {
-			out = append(out, entry(t, e.InstanceID, InstanceMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, e).Entity, rowMeta(e.CreatedTime, e.Seq, e.EventTime, e.Author)))
-		}
+		out = instanceEntries(rows)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE:
 		rows, err := q.ListNodeRows(ctx, AllNodeStatuses)
 		if err != nil {
@@ -99,7 +189,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 		}
 		for i := range rows {
 			e := &rows[i].Event
-			out = append(out, entry(t, e.NodeID, NodeMutation(apigen.AuthzVerb_AUTHZ_VERB_CREATE, e).Entity, rowMeta(e.CreatedTime, e.Seq, e.EventTime, e.Author)))
+			out = append(out, entry(t, e.NodeID, NodeMutation(Create, &e.Value).Entity, e.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 		rows, err := q.listInstanceStatusRows(ctx)
@@ -107,7 +197,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, entry(t, r.Status.InstanceID, entityOf(apigen.CoreEntityValueOneof{InstanceStatus: r.Status}), r.meta()))
+			out = append(out, entry(t, r.Status.InstanceID, entityOf(apigen.CoreEntityValueOneof{InstanceStatus: r.Status}), r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
 		rows, err := q.listNodeStatusRows(ctx)
@@ -115,7 +205,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, entry(t, r.Status.NodeID, entityOf(apigen.CoreEntityValueOneof{NodeStatus: r.Status}), r.meta()))
+			out = append(out, entry(t, r.Status.NodeID, entityOf(apigen.CoreEntityValueOneof{NodeStatus: r.Status}), r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET:
 		rows, err := q.ListSecretRows(ctx)
@@ -131,11 +221,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			byID[v.SecretID] = append(byID[v.SecretID], v)
 		}
 		for _, s := range rows {
-			vs := byID[s.ID]
-			for i, v := range vs {
-				meta := valueVersionMeta(s.CreatedTime, s.Seq, s.EventTime, s.Author, v.Seq, v.EventTime, v.Author, v.ValueVersion, i == len(vs)-1)
-				out = append(out, entry(t, s.ID, SecretMutation(EventMeta{}, s.ID, SecretEntity(s, v)).Entity, meta))
-			}
+			out = append(out, secretEntries(s, byID[s.ID])...)
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:
 		rows, err := q.ListPlainValueRows(ctx)
@@ -151,11 +237,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			byID[v.PlainValueID] = append(byID[v.PlainValueID], v)
 		}
 		for _, c := range rows {
-			vs := byID[c.ID]
-			for i, v := range vs {
-				meta := valueVersionMeta(c.CreatedTime, c.Seq, c.EventTime, c.Author, v.Seq, v.EventTime, v.Author, v.ValueVersion, i == len(vs)-1)
-				out = append(out, entry(t, c.ID, PlainValueMutation(EventMeta{}, c.ID, PlainValueEntity(c, v)).Entity, meta))
-			}
+			out = append(out, plainValueEntries(c, byID[c.ID])...)
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET:
 		rows, err := q.ListAssetRows(ctx)
@@ -171,11 +253,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			byID[v.AssetID] = append(byID[v.AssetID], v)
 		}
 		for _, a := range rows {
-			vs := byID[a.ID]
-			for i, v := range vs {
-				meta := valueVersionMeta(a.CreatedTime, a.Seq, a.EventTime, a.Author, v.Seq, v.EventTime, v.Author, v.ValueVersion, i == len(vs)-1)
-				out = append(out, entry(t, a.ID, AssetMutation(EventMeta{}, a.ID, AssetEntity(a, v)).Entity, meta))
-			}
+			out = append(out, assetEntries(a, byID[a.ID])...)
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY:
 		rows, err := q.listVaultDirectoryRows(ctx)
@@ -183,7 +261,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, entry(t, r.Directory.ID, VaultDirectoryMutation(EventMeta{}, r.Directory).Entity, r.meta()))
+			out = append(out, entry(t, r.Directory.ID, VaultDirectoryMutation(Create, r.Directory).Entity, r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY:
 		rows, err := q.listAssetDirectoryRows(ctx)
@@ -191,7 +269,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, entry(t, r.Directory.ID, AssetDirectoryMutation(EventMeta{}, r.Directory).Entity, r.meta()))
+			out = append(out, entry(t, r.Directory.ID, AssetDirectoryMutation(Create, r.Directory).Entity, r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_SPACE:
 		rows, err := q.listSpaceRows(ctx)
@@ -199,7 +277,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, entry(t, r.Space.ID, SpaceMutation(EventMeta{}, r.Space).Entity, r.meta()))
+			out = append(out, entry(t, r.Space.ID, SpaceMutation(Create, r.Space).Entity, r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_USER:
 		rows, err := q.ListUserRows(ctx)
@@ -211,7 +289,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, entry(t, r.ID, UserMutation(EventMeta{}, u).Entity, rowMeta(r.CreatedTime, r.Seq, r.EventTime, r.Author)))
+			out = append(out, entry(t, r.ID, UserMutation(Create, u).Entity, r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
 		rows, err := q.ListNetworkPolicies(ctx)
@@ -219,7 +297,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, e := range rows {
-			out = append(out, entry(t, e.NetworkPolicyID, NetworkPolicyMutation(EventMeta{}, e.NetworkPolicyID, e.Value).Entity, rowMeta(e.CreatedTime, e.Seq, e.EventTime, e.Author)))
+			out = append(out, entry(t, e.NetworkPolicyID, NetworkPolicyMutation(Create, e.NetworkPolicyID, e.Value).Entity, e.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY:
 		rows, err := q.ListSpaceDomainPolicies(ctx)
@@ -227,7 +305,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, e := range rows {
-			out = append(out, entry(t, e.SpaceDomainPolicyID, SpaceDomainPolicyMutation(EventMeta{}, e.SpaceDomainPolicyID, e.Value).Entity, rowMeta(e.CreatedTime, e.Seq, e.EventTime, e.Author)))
+			out = append(out, entry(t, e.SpaceDomainPolicyID, SpaceDomainPolicyMutation(Create, e.SpaceDomainPolicyID, e.Value).Entity, e.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY:
 		rows, err := q.ListNodeAccessPolicies(ctx)
@@ -235,7 +313,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, e := range rows {
-			out = append(out, entry(t, e.NodeAccessPolicyID, NodeAccessPolicyMutation(EventMeta{}, e.NodeAccessPolicyID, e.Value).Entity, rowMeta(e.CreatedTime, e.Seq, e.EventTime, e.Author)))
+			out = append(out, entry(t, e.NodeAccessPolicyID, NodeAccessPolicyMutation(Create, e.NodeAccessPolicyID, e.Value).Entity, e.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT:
 		rows, err := q.ListAcmeIssuanceAttempts(ctx)
@@ -243,7 +321,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, e := range rows {
-			out = append(out, entry(t, e.AttemptID, AcmeIssuanceAttemptMutation(EventMeta{}, e.AttemptID, e.Value).Entity, rowMeta(e.CreatedTime, e.Seq, e.EventTime, e.Author)))
+			out = append(out, entry(t, e.AttemptID, AcmeIssuanceAttemptMutation(Create, e.AttemptID, e.Value).Entity, e.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE:
 		rows, err := q.ListAuthzGrantTemplates(ctx)
@@ -255,7 +333,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, entry(t, r.ID, AuthzGrantTemplateMutation(EventMeta{}, record).Entity, rowMeta(r.CreatedTime, r.Seq, r.EventTime, r.Author)))
+			out = append(out, entry(t, r.ID, AuthzGrantTemplateMutation(Create, record).Entity, r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT:
 		rows, err := q.ListAuthzGrants(ctx)
@@ -267,7 +345,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, entry(t, r.ID, AuthzGrantMutation(EventMeta{}, r.ID, value).Entity, rowMeta(r.CreatedTime, r.Seq, r.EventTime, r.Author)))
+			out = append(out, entry(t, r.ID, AuthzGrantMutation(Create, r.ID, value).Entity, r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION:
 		rows, err := q.ListAllAgentSessions(ctx)
@@ -275,7 +353,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, entry(t, r.ID, entityOf(apigen.CoreEntityValueOneof{AgentSession: r.Entity()}), rowMeta(r.CreatedAt, r.Seq, r.EventTime, r.Author)))
+			out = append(out, entry(t, r.ID, entityOf(apigen.CoreEntityValueOneof{AgentSession: r.Entity()}), r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_USER_SESSION:
 		rows, err := q.ListAllUserSessions(ctx)
@@ -283,7 +361,23 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, entry(t, r.ID, entityOf(apigen.CoreEntityValueOneof{UserSession: r.Entity()}), rowMeta(r.CreatedAt, r.Seq, r.EventTime, r.Author)))
+			out = append(out, entry(t, r.ID, entityOf(apigen.CoreEntityValueOneof{UserSession: r.Entity()}), r.Meta))
+		}
+	case apigen.CoreEntityType_CORE_ENTITY_USER_INVITE:
+		rows, err := q.ListUserInvites(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out = append(out, entry(t, r.Invite.ID, UserInviteMutation(Create, r.Invite.ID, r.Invite).Entity, r.Meta))
+		}
+	case apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY:
+		rows, err := q.ListUserRecoveries(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out = append(out, entry(t, r.Recovery.ID, UserRecoveryMutation(Create, r.Recovery.ID, r.Recovery).Entity, r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET:
 		rows, err := q.ListNixStoreResetRows(ctx)
@@ -291,7 +385,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, entry(t, r.ID, entityOf(apigen.CoreEntityValueOneof{NixStoreReset: r.Entity()}), rowMeta(r.CreatedTime, r.Seq, r.EventTime, r.Author)))
+			out = append(out, entry(t, r.ID, entityOf(apigen.CoreEntityValueOneof{NixStoreReset: r.Entity()}), r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT:
 		rows, err := q.listSecretKeyslotRows(ctx)
@@ -300,7 +394,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 		}
 		for _, r := range rows {
 			k := r.Keyslot
-			out = append(out, entry(t, k.ID, entityOf(apigen.CoreEntityValueOneof{SecretKeyslot: &k}), r.meta()))
+			out = append(out, entry(t, k.ID, entityOf(apigen.CoreEntityValueOneof{SecretKeyslot: &k}), r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:
 		r, err := q.GetSystemConfig(ctx)
@@ -316,7 +410,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 		}
 		cfg.ID = uint32(SystemConfigEntityID)
 		apigen.FillClusterSettingDefaults(&cfg.Settings)
-		out = append(out, entry(t, SystemConfigEntityID, entityOf(apigen.CoreEntityValueOneof{SystemConfig: cfg}), rowMeta(r.CreatedTime, r.Seq, r.UpdatedAt, r.Author)))
+		out = append(out, entry(t, SystemConfigEntityID, entityOf(apigen.CoreEntityValueOneof{SystemConfig: cfg}), r.Meta))
 	case apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK, apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK:
 		rows, err := q.ListChunks(ctx, t)
 		if err != nil {
@@ -324,7 +418,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 		}
 		for i := range rows {
 			r := &rows[i]
-			out = append(out, entry(t, r.ID, r.Entity(), rowMeta(r.CreatedTime, r.Seq, r.EventTime, r.Author)))
+			out = append(out, entry(t, r.ID, r.Entity(), r.Meta))
 		}
 	}
 	return out, nil

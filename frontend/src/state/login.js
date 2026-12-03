@@ -1,5 +1,6 @@
 import van from "vanjs-core";
 import {navigate} from "../lib/router.js";
+import {userLocked} from "../lib/userLinks.js";
 
 /**
  * @typedef {Object} LoginState
@@ -7,12 +8,16 @@ import {navigate} from "../lib/router.js";
  * @property {number} userId - The authenticated user ID
  * @property {string} name - The authenticated user name
  * @property {Date} expiry - The expiration date of the token
- * @property {number} kind - UserSessionKind: 0 full, 1 root (master password; enrol and recover only, userId 0)
+ * @property {number} status - UserStatus: 1 active, 2 unapproved and locked, 3 recovering and locked
  * @property {string} sessionId - The user session this token belongs to
  */
 
 /** @type {State<LoginState|null>} */
 export const loginS = van.state(null)
+
+// A locked user is signed in and reaches its own account and nothing else,
+// until a cluster admin approves it.
+export const isLocked = (login) => userLocked(login)
 
 const logoutHandlers = new Set()
 let logoutTimer = null
@@ -34,7 +39,7 @@ const normalizeLoginResponse = (response) => {
         userId: response.userId || 0,
         name: response.name || '',
         expiry,
-        kind: Number(response.kind || 0),
+        status: Number(response.status || 0),
         sessionId: response.sessionId || '',
     }
 }
@@ -109,7 +114,7 @@ export function setLoginFromResponse(response) {
         userId: nextState.userId,
         name: nextState.name,
 		expiry: nextState.expiry.toISOString(),
-		kind: nextState.kind,
+		status: nextState.status,
 		sessionId: nextState.sessionId,
 	}))
 }

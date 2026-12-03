@@ -68,9 +68,11 @@ func TestALoggedInstanceStatusWithASpecVersionDecodes(t *testing.T) {
 }
 
 // A worker caches the InstanceState of each assignment. One cached by a
-// release up to v0.0.635 has spec_version as field 6 of the config's meta and
-// the status fields above.
-func TestAWorkerCachedDeploymentRecordWithASpecVersionDecodes(t *testing.T) {
+// release up to v0.0.638 holds the config's meta in field 2 of the record,
+// and one cached up to v0.0.635 has spec_version as field 6 of that meta and
+// the status fields above. The record decodes, and AdoptFormerMeta gives it
+// the version it stated.
+func TestAWorkerCachedDeploymentRecordWithTheFormerMetaConverts(t *testing.T) {
 	record := apigen.DeploymentRecord{
 		Deployment: apigen.Deployment{
 			ID: 7, SpaceID: 2, Name: "api",
@@ -84,17 +86,40 @@ func TestAWorkerCachedDeploymentRecordWithASpecVersionDecodes(t *testing.T) {
 				Networking: apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_HOST},
 			},
 		},
-		Meta: apigen.EntityMeta{CreatedTime: 1000, UpdatedTime: 2000, UpdatedSeq: 31, UpdatedActor: 3, Version: 9},
 	}
-	old, err := apigen.DecodeDeploymentRecord(apigentest.WithVarint(record.Encode(), 6, 4, 2))
+	var former []byte
+	for _, f := range []struct {
+		field apigen.Number
+		value uint64
+	}{{1, 1000}, {2, 2000}, {3, 31}, {4, 3}, {5, 9}, {6, 4}} {
+		former = apigen.AppendVarint(apigen.AppendTag(former, f.field, apigen.VarintType), f.value)
+	}
+	old, err := apigen.DecodeDeploymentRecord(apigentest.WithBytes(record.Encode(), 2, former))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if old.Meta.Version != 9 || old.Meta.UpdatedSeq != 31 || old.Meta.CreatedTime != 1000 || old.Meta.UpdatedTime != 2000 || old.Meta.UpdatedActor != 3 {
-		t.Fatalf("decoded meta = %+v, want version 9 at seq 31", old.Meta)
+	if found, err := old.AdoptFormerMeta(); err != nil || !found {
+		t.Fatalf("AdoptFormerMeta = %v, %v", found, err)
+	}
+	if old.Version() != 9 || old.Metadata.CreatedTime != 1000 || old.Metadata.Acceptance.Time != 2000 || old.Deleted {
+		t.Fatalf("converted metadata = %+v, want version 9", old.Metadata)
 	}
 	if !reflect.DeepEqual(old.Deployment, record.Deployment) {
 		t.Fatalf("decoded deployment = %+v, want %+v", old.Deployment, record.Deployment)
+	}
+	again, err := apigen.DecodeDeploymentRecord(old.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := again.AdoptFormerMeta(); err != nil || found || again.Version() != 9 {
+		t.Fatalf("a converted record read back: former meta found=%v err=%v version=%d", found, err, again.Version())
+	}
+	deleted, err := apigen.DecodeDeploymentRecord(apigentest.WithBytes(record.Encode(), 2, apigen.AppendVarint(apigen.AppendTag(former, 8, apigen.VarintType), 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deleted.AdoptFormerMeta(); err != nil || !deleted.Deleted {
+		t.Fatalf("the delete mark of the former meta was not carried: %v", err)
 	}
 
 	state := apigen.InstanceState{
@@ -102,14 +127,17 @@ func TestAWorkerCachedDeploymentRecordWithASpecVersionDecodes(t *testing.T) {
 		Config:   record,
 		Status:   apigen.Some(statusWithoutSpecVersion()),
 	}
-	cached := apigentest.WithVarint(state.Encode(), 6, 4, 2, 2)
+	cached := apigentest.WithBytes(state.Encode(), 2, former, 2)
 	cached = apigentest.WithVarint(cached, 1, 4, 3, 3)
 	cached = apigentest.WithVarint(cached, 1, 4, 3, 4)
 	decoded, err := apigen.DecodeInstanceState(cached)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Config.Meta.Version != 9 || decoded.Instance.Deployment.Version != 9 || !reflect.DeepEqual(decoded.Config.Deployment, record.Deployment) {
+	if found, err := decoded.Config.AdoptFormerMeta(); err != nil || !found {
+		t.Fatalf("AdoptFormerMeta on the cached assignment = %v, %v", found, err)
+	}
+	if decoded.Config.Version() != 9 || decoded.Instance.Deployment.Version != 9 || !reflect.DeepEqual(decoded.Config.Deployment, record.Deployment) {
 		t.Fatalf("decoded assignment = %+v, want the config of version 9", decoded)
 	}
 	if !decoded.Status.Present {

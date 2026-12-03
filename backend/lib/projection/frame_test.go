@@ -26,7 +26,7 @@ func ownScope(paths ...Path) []Path {
 
 func newFixture() *fixture {
 	f := &fixture{Fold: NewFold()}
-	f.seq = 1
+	f.blockSeq = 1
 	f.nodes[testNode] = &apigen.Node{ID: testNode}
 	f.put(Path{BranchCluster}, []byte("fd00:0:1::/48"))
 	for node := uint64(1); node <= 8; node++ {
@@ -61,7 +61,7 @@ func wire(t testing.TB, frame *apigen.ProjectionFrame, err error) *apigen.Projec
 
 func (f *fixture) snapshot(t testing.TB) *apigen.ProjectionFrame {
 	t.Helper()
-	frame, err := Snapshot(f.tree, f.scopes[testNode], f.seq)
+	frame, err := Snapshot(f.tree, f.scopes[testNode], f.blockSeq)
 	return wire(t, frame, err)
 }
 
@@ -74,7 +74,7 @@ func (f *fixture) next(t testing.TB) *apigen.ProjectionFrame {
 	case delta.Snapshot:
 		return f.snapshot(t)
 	}
-	frame, err := Update(f.tree, f.scopes[testNode], f.seq, delta.Changes)
+	frame, err := Update(f.tree, f.scopes[testNode], f.blockSeq, delta.Changes)
 	return wire(t, frame, err)
 }
 
@@ -146,14 +146,14 @@ func TestUpdateCarriesTheLevelsAboveTheScopeAndTheChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.seq++
+	f.blockSeq++
 	f.put(Path{BranchDns, 30, 300}, []byte("elsewhere"))
 	f.put(Path{BranchNodeExclusive, 5, NodeLive}, []byte("other node"))
 	if frame := f.next(t); frame != nil {
 		t.Fatalf("a commit outside the scope produced a frame with %d changes", len(frame.Changes))
 	}
 
-	f.seq++
+	f.blockSeq++
 	f.put(Path{BranchDns, 10, 101}, []byte("dns-changed"))
 	f.put(Path{BranchDns, 10, 102}, []byte("dns-102"))
 	f.put(Path{BranchDns, 40, 400}, []byte("elsewhere"))
@@ -189,7 +189,7 @@ func TestUpdateCarriesTheLevelsAboveTheScopeAndTheChanges(t *testing.T) {
 
 func TestAPathWrittenBackIsNotAChange(t *testing.T) {
 	f := newFixture()
-	f.seq++
+	f.blockSeq++
 	f.put(Path{BranchDns, 10, 101}, []byte("other"))
 	f.put(Path{BranchDns, 10, 101}, []byte("dns-101"))
 	f.del(Path{BranchDns, 10, 102})
@@ -207,7 +207,7 @@ func TestScopeChangeIsSentAsASnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.seq++
+	f.blockSeq++
 	f.setScope(testNode, ownScope(Path{BranchRoutes, 10}, Path{BranchPeers, PeersBySpace, 10}, Path{BranchRoutes, 30}, Path{BranchDns, 30}))
 	frame := f.next(t)
 	if frame == nil || !frame.Snapshot {
@@ -236,7 +236,7 @@ func TestRandomEditsKeepTheReceivedTreeEqualToTheFullTree(t *testing.T) {
 		}
 		sent, skipped := 0, 0
 		for step := 0; step < 400; step++ {
-			f.seq++
+			f.blockSeq++
 			for edits := 1 + rng.Intn(4); edits > 0; edits-- {
 				space := uint64(10 * (1 + rng.Intn(6)))
 				dep := space*10 + uint64(rng.Intn(6))
@@ -365,7 +365,7 @@ func TestReceiveRefusesAScopePathWithAChildWithheld(t *testing.T) {
 		}
 		narrow = append(narrow, p)
 	}
-	frame, err := Snapshot(f.tree, narrow, f.seq)
+	frame, err := Snapshot(f.tree, narrow, f.blockSeq)
 	_, err = Receive(nil, testNode, wire(t, frame, err))
 	if err == nil || !strings.Contains(err.Error(), "not received in full") {
 		t.Fatalf("a frame that hashes to the root but withholds a route in scope: %v", err)
@@ -374,7 +374,7 @@ func TestReceiveRefusesAScopePathWithAChildWithheld(t *testing.T) {
 
 func TestReceiveRefusesAnUpdateItCannotApply(t *testing.T) {
 	change := func(f *fixture) *apigen.ProjectionFrame {
-		f.seq++
+		f.blockSeq++
 		f.put(Path{BranchDns, 10, 101}, []byte("dns-changed"))
 		return f.next(t)
 	}
@@ -401,9 +401,9 @@ func TestReceiveRefusesAnUpdateItCannotApply(t *testing.T) {
 	f = newFixture()
 	base := held(f)
 	update := change(f)
-	update.Seq = base.Seq
+	update.BlockSeq = base.BlockSeq
 	if _, err := Receive(base, testNode, update); err == nil {
-		t.Fatal("an update at the seq of the held tree was accepted")
+		t.Fatal("an update at the block of the held tree was accepted")
 	}
 
 	cases := map[string]func(*apigen.ProjectionFrame){

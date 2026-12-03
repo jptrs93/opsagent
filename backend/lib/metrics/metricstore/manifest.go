@@ -1,15 +1,10 @@
 package metricstore
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -157,82 +152,4 @@ func RunFilePath(metricsDir string, day uint32, deploymentID, nodeID int32, seq 
 
 func NodeFilePath(metricsDir string, day uint32, nodeID int32, seq int) string {
 	return filepath.Join(dayDir(NodeDir(metricsDir), dayOfNumber(day)), parquetName(nodeID, seq))
-}
-
-func backfillManifests[S any, R any](ctx context.Context, t *table[S, R], dir string, nodeID int32) error {
-	if t.split != nil {
-		return nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	var firstErr error
-	for _, e := range entries {
-		if _, ok := parseDay(e.Name()); !ok || !e.IsDir() {
-			continue
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		dd := filepath.Join(dir, e.Name())
-		files, err := os.ReadDir(dd)
-		if err != nil {
-			return err
-		}
-		described := map[int]bool{}
-		for _, f := range files {
-			if n, seq, ok := parseManifestName(f.Name()); ok && n == nodeID {
-				described[seq] = true
-			}
-		}
-		for _, f := range files {
-			n, ok := parseParquetName(f.Name())
-			if !ok || n.split || n.nodeID != nodeID || described[n.seq] {
-				continue
-			}
-			mf, err := describeSealed(ctx, t, dd, f.Name())
-			if err == nil {
-				err = writeManifest(dd, manifest{NodeID: nodeID, Seq: n.seq, Files: []manifestFile{mf}})
-			}
-			if err != nil {
-				slog.WarnContext(ctx, fmt.Sprintf("describing sealed %s file %s failed", t.name, f.Name()), "err", err)
-				if firstErr == nil {
-					firstErr = err
-				}
-			}
-		}
-	}
-	return firstErr
-}
-
-func describeSealed[S any, R any](ctx context.Context, t *table[S, R], dd, name string) (manifestFile, error) {
-	path := filepath.Join(dd, name)
-	out := manifestFile{Name: name, MinTime: math.MaxInt64, MaxTime: math.MinInt64}
-	_, err := scanParquet(ctx, t, path, scanSpec[S]{}, func(*S) bool { return true }, func(s *S) bool {
-		ts := t.timeOf(s)
-		out.MinTime, out.MaxTime = min(out.MinTime, ts), max(out.MaxTime, ts)
-		out.Rows++
-		return true
-	})
-	if err != nil {
-		return manifestFile{}, err
-	}
-	if out.Rows == 0 {
-		return manifestFile{}, errors.New("file has no rows")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return manifestFile{}, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if out.SizeBytes, err = io.Copy(h, f); err != nil {
-		return manifestFile{}, err
-	}
-	out.Sha256 = hex.EncodeToString(h.Sum(nil))
-	return out, nil
 }

@@ -284,7 +284,7 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 
 	// Every pin is held from the team space, so nothing may move to another
 	// team's space. The refusal names the deployments.
-	before := globalSeq(t, h)
+	before := lastBlockSeq(t, h)
 	for _, c := range []struct {
 		typ       apigen.CoreEntityType
 		id        uint64
@@ -309,8 +309,8 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: optID(1)}); !errors.Is(err, ReferencingDeploymentsChangedErr) {
 		t.Fatalf("a move without its referrer list: err = %v, want %v", err, ReferencingDeploymentsChangedErr)
 	}
-	if after := globalSeq(t, h); after != before {
-		t.Fatalf("refused moves wrote: seq %d, was %d", after, before)
+	if after := lastBlockSeq(t, h); after != before {
+		t.Fatalf("refused moves wrote: block %d, was %d", after, before)
 	}
 	// A pinned value blocks deletion, and the refusal names the deployment.
 	if err := h.PostV1SecretsDelete(ctx, &apigen.SecretDeleteRequest{SecretID: certSecret.SecretID}); !errors.Is(err, deployments.ReferenceInUseErr) {
@@ -335,8 +335,8 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 		if cert.SecretID != movedCert.SecretID || cert.Version != 1 {
 			t.Fatalf("%s: certificate pin = %+v, want the clone %d at version 1", referrer.Deployment.Name, cert, movedCert.SecretID)
 		}
-		if now.Meta.Version != referrer.Meta.Version+1 {
-			t.Fatalf("%s: rewritten to v%d, want v%d", referrer.Deployment.Name, now.Meta.Version, referrer.Meta.Version+1)
+		if now.Version() != referrer.Version()+1 {
+			t.Fatalf("%s: rewritten to v%d, want v%d", referrer.Deployment.Name, now.Version(), referrer.Version()+1)
 		}
 	}
 	if token := h.deploymentByID(web.Deployment.ID).Deployment.Spec.Container().Runtime.EnvVars["TOKEN"].Value.Secret.Secret; token.SecretID != secret.SecretID {
@@ -360,7 +360,7 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 	}
 	preview = previewOf(t, h, ctx, secretType, secret.SecretID, 1)
 	refusedWith(t, preview, values.MovePinsOldVersionErr, web.Deployment.ID)
-	before = globalSeq(t, h)
+	before = lastBlockSeq(t, h)
 	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, values.MovePinsOldVersionErr) {
 		t.Fatalf("move with a pin on an old version: err = %v, want %v", err, values.MovePinsOldVersionErr)
 	}
@@ -390,13 +390,13 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 	if err := h.SystemConfig.UpdateSettingsInternal(settings); err != nil {
 		t.Fatalf("UpdateSettingsInternal: %v", err)
 	}
-	before = globalSeq(t, h)
+	before = lastBlockSeq(t, h)
 	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: pinned.SecretID, SpaceID: optID(team.ID)}); !errors.Is(err, MoveReferencedBySettingsErr) || !strings.Contains(displayOf(err), "GitHub token") {
 		t.Fatalf("settings-referenced secret move err = %v (%q), want %v naming the setting", err, displayOf(err), MoveReferencedBySettingsErr)
 	}
 	refusedWith(t, previewOf(t, h, ctx, secretType, pinned.SecretID, team.ID), MoveReferencedBySettingsErr)
-	if after := globalSeq(t, h); after != before {
-		t.Fatalf("refused moves wrote: seq %d, was %d", after, before)
+	if after := lastBlockSeq(t, h); after != before {
+		t.Fatalf("refused moves wrote: block %d, was %d", after, before)
 	}
 }
 
@@ -488,11 +488,7 @@ func TestDeleteDirectoryOnlyWhenEmpty(t *testing.T) {
 		t.Fatalf("delete of emptied directory: %v", err)
 	}
 
-	list, err := h.PostV1VaultDirectoriesList(testCtx(user))
-	if err != nil {
-		t.Fatalf("PostV1VaultDirectoriesList: %v", err)
-	}
-	for _, d := range list.Items {
+	for _, d := range heldVaultDirectories(t, h, testCtx(user)) {
 		if d.ID == dir.ID {
 			t.Fatalf("deleted directory still listed: %+v", d)
 		}

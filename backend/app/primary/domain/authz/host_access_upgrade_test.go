@@ -61,7 +61,7 @@ func TestBuiltinHostAccessUpgrade(t *testing.T) {
 		{Users: ExactUsers(1), Grant: templateSource(ClusterAdminTemplateID)},
 		{Users: ExactUsers(2), Grant: templateSource(SpaceAdminTemplateID, spaceBinding(1, 2))},
 	} {
-		if _, err := insertGrant(store, old, 0, 1000); err != nil {
+		if _, err := insertGrant(store, apigen.RootKeyAuthor(), old); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,7 +73,7 @@ func TestBuiltinHostAccessUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seqBefore, err := store.Queries().GetGlobalSeq(context.Background())
+	blockBefore, err := store.Queries().LastBlockSeq(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,10 +100,10 @@ func TestBuiltinHostAccessUpgrade(t *testing.T) {
 	}
 	for i, row := range updated {
 		before := templatesBefore[i]
-		if row.ID != before.ID || row.Seq <= seqBefore || row.CreatedTime != before.CreatedTime || !row.Builtin || bytes.Equal(row.DataBlob, before.DataBlob) {
+		if row.ID != before.ID || row.Meta.BlockSeq() <= blockBefore || row.Meta.CreatedTime != before.Meta.CreatedTime || !row.Builtin || bytes.Equal(row.DataBlob, before.DataBlob) {
 			t.Fatalf("template %d: %+v after %+v, want one update keeping the creation time", row.ID, row, before)
 		}
-		if m, err := store.Queries().LatestMutation(context.Background(), apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, row.ID); err != nil || m.Kind() != apigen.AuthzVerb_AUTHZ_VERB_UPDATE {
+		if m, err := store.Queries().LatestMutation(context.Background(), apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, row.ID); err != nil || m.Kind() != apigen.MutationKind_MUTATION_KIND_UPDATE {
 			t.Fatalf("template %d: newest logged mutation %v %v, want an update", row.ID, m, err)
 		}
 	}

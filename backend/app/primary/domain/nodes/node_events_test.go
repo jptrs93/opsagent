@@ -18,7 +18,7 @@ func TestUnknownHostInventoryPreservesLastReport(t *testing.T) {
 	defer store.Close()
 	reported := apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2"), HostAddresses: addrs("203.0.113.2")}
 	req, _ := mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
-	before := globalSeq(t, store)
+	before := lastBlock(t, store)
 	reported.HostAddresses = nil
 	reported.HostAddressesUnknown = true
 	wire, err := apigen.DecodeNodeReported(reported.Encode())
@@ -26,7 +26,7 @@ func TestUnknownHostInventoryPreservesLastReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	node := ReportNode(store, reported.Identifier, *wire)
-	if !reflect.DeepEqual(addrStrings(node.HostAddresses), []string{"203.0.113.2"}) || node.Seq != before {
+	if !reflect.DeepEqual(addrStrings(node.HostAddresses), []string{"203.0.113.2"}) || node.Meta.BlockSeq() != before {
 		t.Fatal("unknown inventory cleared addresses or appended an event")
 	}
 	mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", *wire)
@@ -48,7 +48,7 @@ func TestEnrollmentCleanupGuardsRequestInsteadOfNodeVersion(t *testing.T) {
 	at := req.CreatedAt.UnixMilli()
 	reported.HostAddresses = addrs("203.0.113.2")
 	ReportNode(store, reported.Identifier, reported)
-	if err := EndEnrollmentRequest(store, req.ID, at, false); err != nil {
+	if err := EndEnrollmentRequest(store, store.Self(), req.ID, at, false); err != nil {
 		t.Fatal(err)
 	}
 	if node := latestNodeEvent(t, store, reported.Identifier); node.Value.EnrollmentRequestedAt.Present || nodeVersion(t, store, node.NodeID) != 3 {
@@ -58,7 +58,7 @@ func TestEnrollmentCleanupGuardsRequestInsteadOfNodeVersion(t *testing.T) {
 	if fresh.CreatedAt.UnixMilli() <= at {
 		t.Fatal("new request reused the old timestamp")
 	}
-	if err := EndEnrollmentRequest(store, req.ID, at, true); err != nil {
+	if err := EndEnrollmentRequest(store, store.Self(), req.ID, at, true); err != nil {
 		t.Fatal(err)
 	}
 	if node := latestNodeEvent(t, store, reported.Identifier); node.Value.EnrollmentRequestedAt.Value.UnixMilli() != fresh.CreatedAt.UnixMilli() {
@@ -71,10 +71,10 @@ func TestEnrollmentReportsHaveNoTrailingEvents(t *testing.T) {
 	defer store.Close()
 	reported := apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2"), HostAddresses: addrs("203.0.113.2")}
 	req, version := mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
-	if version != globalSeq(t, store) || nodeVersion(t, store, latestNodeEvent(t, store, reported.Identifier).NodeID) != 1 {
-		t.Fatalf("request seq = %d, want the seq of the first node event", version)
+	if version != lastBlock(t, store) || nodeVersion(t, store, latestNodeEvent(t, store, reported.Identifier).NodeID) != 1 {
+		t.Fatalf("request block = %d, want the block of the first node event", version)
 	}
-	if _, err := AcceptEnrollmentRequest(store, req.ID, "worker", reported.Identifier, version); err != nil {
+	if _, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), req.ID, "worker", reported.Identifier, version); err != nil {
 		t.Fatal(err)
 	}
 	hello := ReportNode(store, reported.Identifier, reported)
@@ -93,14 +93,14 @@ func TestEnrollmentReportsHaveNoTrailingEvents(t *testing.T) {
 	if node := ReportNode(store, reported.Identifier, reported); nodeVersion(t, store, node.ID) != 3 {
 		t.Fatal("equivalent address set appended an event")
 	}
-	sub, unsub := store.SubscribeUpdates()
+	sub, unsub := state.SubscribeBlocks(store)
 	defer unsub()
 	before := fingerprint(t, store)
 	if _, _, err := UpsertEnrollmentRequest(store, "192.0.2.2", "v2", reported); !errors.Is(err, ErrEnrollmentIdentifierEnrolled) {
 		t.Fatalf("member hello = %v, want ErrEnrollmentIdentifierEnrolled", err)
 	}
 	if !bytes.Equal(before, fingerprint(t, store)) {
-		t.Fatal("rejected member hello changed state or sequence")
+		t.Fatal("rejected member hello changed state or the last block")
 	}
 	select {
 	case <-sub:
@@ -116,7 +116,7 @@ func TestNodeObservedClockMonotonic(t *testing.T) {
 	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	node := EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
-	seq := globalSeq(t, store)
+	before := lastBlock(t, store)
 	SetNodeStatusByIdentifier(store, node.Identifier, true, node.CreatedAt)
 	first := erru.Must(store.Queries().ListLatestNodeStatuses(context.Background()))[0]
 	SetNodeStatusByIdentifier(store, node.Identifier, false, node.CreatedAt)
@@ -124,8 +124,8 @@ func TestNodeObservedClockMonotonic(t *testing.T) {
 	if !second.UpdatedAt.Value.After(first.UpdatedAt.Value) || !first.UpdatedAt.Present {
 		t.Fatalf("node clocks: %v, %v", first.UpdatedAt, second.UpdatedAt)
 	}
-	if globalSeq(t, store) != seq+2 {
-		t.Fatal("observed writes did not each consume one sequence")
+	if lastBlock(t, store) != before+2 {
+		t.Fatal("observed writes did not each cut one block")
 	}
 }
 
@@ -134,7 +134,7 @@ func TestEnrollmentCancellationExpiryAndAcceptedSessionCleanup(t *testing.T) {
 	defer store.Close()
 	reported := apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2")}
 	req, version := mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
-	if err := EndEnrollmentRequest(store, req.ID, req.CreatedAt.UnixMilli(), false); err != nil {
+	if err := EndEnrollmentRequest(store, store.Self(), req.ID, req.CreatedAt.UnixMilli(), false); err != nil {
 		t.Fatal(err)
 	}
 	node := latestNodeEvent(t, store, reported.Identifier)
@@ -142,7 +142,7 @@ func TestEnrollmentCancellationExpiryAndAcceptedSessionCleanup(t *testing.T) {
 		t.Fatalf("cancelled node: %+v", node)
 	}
 	req, version = mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
-	if err := EndEnrollmentRequest(store, req.ID, req.CreatedAt.UnixMilli(), true); err != nil {
+	if err := EndEnrollmentRequest(store, store.Self(), req.ID, req.CreatedAt.UnixMilli(), true); err != nil {
 		t.Fatal(err)
 	}
 	node = latestNodeEvent(t, store, reported.Identifier)
@@ -151,7 +151,7 @@ func TestEnrollmentCancellationExpiryAndAcceptedSessionCleanup(t *testing.T) {
 	}
 	req, version = mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
 	requestedVersion := nodeVersion(t, store, latestNodeEvent(t, store, reported.Identifier).NodeID)
-	if _, err := AcceptEnrollmentRequest(store, req.ID, "worker", reported.Identifier, version); err != nil {
+	if _, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), req.ID, "worker", reported.Identifier, version); err != nil {
 		t.Fatal(err)
 	}
 	accepted := latestNodeEvent(t, store, reported.Identifier)
@@ -159,7 +159,7 @@ func TestEnrollmentCancellationExpiryAndAcceptedSessionCleanup(t *testing.T) {
 	if acceptedVersion != requestedVersion+1 {
 		t.Fatalf("accept appended %d versions, want one", acceptedVersion-requestedVersion)
 	}
-	if err := EndEnrollmentRequest(store, req.ID, req.CreatedAt.UnixMilli(), false); err != nil {
+	if err := EndEnrollmentRequest(store, store.Self(), req.ID, req.CreatedAt.UnixMilli(), false); err != nil {
 		t.Fatal(err)
 	}
 	if node = latestNodeEvent(t, store, reported.Identifier); nodeVersion(t, store, node.NodeID) != acceptedVersion {
@@ -174,15 +174,14 @@ func TestEnrollmentCancellationExpiryAndAcceptedSessionCleanup(t *testing.T) {
 	}
 }
 
-// nodeVersion counts the node's authored writes in the log: the version the
-// node row used to carry.
-func nodeVersion(t testing.TB, store *state.Service, id uint64) int {
+// nodeVersion counts the node's writes in the log.
+func nodeVersion(t testing.TB, store *state.Engine, id uint64) int {
 	t.Helper()
 	ctx := context.Background()
 	count := 0
-	for _, e := range erru.Must(store.Queries().WriteEventsInRange(ctx, -1, erru.Must(store.Queries().GetGlobalSeq(ctx)))) {
-		for i := range e.Mutations {
-			if m := &e.Mutations[i]; m.Type() == apigen.CoreEntityType_CORE_ENTITY_NODE && m.EntityID() == id {
+	for _, b := range erru.Must(store.Queries().Blocks(ctx, 0, lastBlock(t, store))) {
+		for m := range b.Mutations() {
+			if m.Type() == apigen.CoreEntityType_CORE_ENTITY_NODE && m.EntityID() == id {
 				count++
 			}
 		}

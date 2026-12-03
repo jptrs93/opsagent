@@ -27,7 +27,7 @@ func (q *Queries) ListAssetDirectories(ctx context.Context) ([]apigen.AssetDirec
 }
 
 type assetDirectoryRow struct {
-	rowEnvelope
+	Meta      apigen.WriteMetadata
 	Directory apigen.AssetDirectory
 }
 
@@ -35,10 +35,10 @@ func (q *Queries) listAssetDirectoryRows(ctx context.Context) ([]assetDirectoryR
 	return listRows(ctx, q, func(row scanner) (assetDirectoryRow, error) {
 		var r assetDirectoryRow
 		var parent uint64
-		if err := row.Scan(&r.Directory.ID, &r.Directory.SpaceID, &parent, &r.Directory.Key, &r.Seq, &r.EventTime, &r.Author, &r.CreatedTime); err != nil {
+		if err := row.Scan(&r.Directory.ID, &r.Directory.SpaceID, &parent, &r.Directory.Key, metadataInto(&r.Meta)); err != nil {
 			return r, err
 		}
 		r.Directory.ParentID = directoryRef(parent)
 		return r, nil
-	}, `SELECT `+assetDirectoryColumns+`, seq, event_time, author, created_time FROM asset_directories ORDER BY id`)
+	}, `SELECT `+assetDirectoryColumns+`, metadata FROM asset_directories ORDER BY id`)
 }

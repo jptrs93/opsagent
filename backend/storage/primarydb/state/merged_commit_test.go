@@ -15,43 +15,43 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
-func TestMergedCommitConditionallyStoresSequence(t *testing.T) {
+func TestMergedCommitConditionallyStoresABlock(t *testing.T) {
 	s := Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	ctx := context.Background()
 	node := testNode(s, "primary")
-	before := erru.Must(s.q.GetGlobalSeq(ctx))
-	sub, unsub := s.SubscribeUpdates()
+	before := erru.Must(s.q.LastBlockSeq(ctx))
+	sub, unsub := subscribePublished(s)
 	defer unsub()
 	setNodeStatusForTest(s, node.Identifier, true, time.Now())
 	observed := <-sub
-	if len(observed.Mutations) != 1 || !observed.Has(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS) || observed.Seq != before+1 {
-		t.Fatalf("observed-only publication: %+v", observed)
+	if len(mutationsOfBlock(observed.Block)) != 1 || !observed.Has(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS) || observed.Core.Present || observed.BlockSeq != before+1 {
+		t.Fatalf("observed-only publication: %+v", observed.Block)
 	}
-	assertUpdateMatchesRows(t, s, observed)
-	if erru.Must(s.q.GetGlobalSeq(ctx)) != before+1 {
-		t.Fatal("observed-only write did not consume sequence")
+	assertBlockMatchesLog(t, s, observed)
+	if erru.Must(s.q.LastBlockSeq(ctx)) != before+1 {
+		t.Fatal("observed-only write did not make a block")
 	}
-	err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
-		if u.Seq != before+2 {
-			t.Errorf("candidate = %d, want %d", u.Seq, before+2)
+	err := Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
+		if b.Seq() != before+2 {
+			t.Errorf("candidate = %d, want %d", b.Seq(), before+2)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if erru.Must(s.q.GetGlobalSeq(ctx)) != before+1 {
-		t.Fatal("empty update consumed sequence")
+	if erru.Must(s.q.LastBlockSeq(ctx)) != before+1 {
+		t.Fatal("a write that applied nothing made a block")
 	}
 	select {
 	case <-sub:
-		t.Fatal("empty update published")
+		t.Fatal("a write that applied nothing published")
 	default:
 	}
 	createSpaceForTest(s, "next")
-	if update := <-sub; update.Seq != before+2 {
-		t.Fatalf("next core seq = %d", update.Seq)
+	if block := <-sub; block.BlockSeq != before+2 || block.Reported.Present {
+		t.Fatalf("next core block = %d", block.BlockSeq)
 	}
 }
 
@@ -60,7 +60,7 @@ func TestMergedReadThenWriteConcurrentWithSessionCommits(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	node := testNode(s, "primary")
-	before := erru.Must(s.q.GetGlobalSeq(ctx))
+	before := erru.Must(s.q.LastBlockSeq(ctx))
 	const writes = 80
 	start := make(chan struct{})
 	failures := make(chan error, 2)
@@ -70,13 +70,14 @@ func TestMergedReadThenWriteConcurrentWithSessionCommits(t *testing.T) {
 		defer wg.Done()
 		<-start
 		for i := 0; i < writes; i++ {
-			err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+			err := Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 				runtime.Gosched()
 				status, err := q.NodeConnectionStatus(ctx, node.Identifier, true, time.Now())
 				if err != nil {
 					return err
 				}
-				return q.Apply(ctx, u, pq.NodeStatusMutation(u.Seq, time.Now().UnixMilli(), status))
+				b.Apply(ctx, pq.NodeStatusMutation(status))
+				return nil
 			})
 			if err != nil {
 				failures <- err
@@ -89,13 +90,13 @@ func TestMergedReadThenWriteConcurrentWithSessionCommits(t *testing.T) {
 		<-start
 		for i := 0; i < writes; i++ {
 			id := fmt.Sprintf("session-%d", i)
-			err := s.Commit(ctx, nil, func(q *pq.Queries, u *WriteUpdate) error {
+			err := Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 				entityID, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION)
 				if err != nil {
 					return err
 				}
-				meta := pq.EventMeta{GlobalSeq: u.Seq, EventType: apigen.AuthzVerb_AUTHZ_VERB_CREATE}
-				return q.Apply(ctx, u, pq.AgentSessionMutation(meta, entityID, &apigen.AgentSession{SessionID: id, UserID: 1, Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING}))
+				b.Apply(ctx, pq.AgentSessionMutation(pq.Create, entityID, &apigen.AgentSession{SessionID: id, UserID: 1, Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING}))
+				return nil
 			})
 			if err != nil {
 				failures <- err
@@ -109,16 +110,16 @@ func TestMergedReadThenWriteConcurrentWithSessionCommits(t *testing.T) {
 	for err := range failures {
 		t.Error(err)
 	}
-	if erru.Must(s.q.GetGlobalSeq(ctx)) != before+2*writes {
-		t.Fatal("every session and observation commit must consume one seq")
+	if erru.Must(s.q.LastBlockSeq(ctx)) != before+2*writes {
+		t.Fatal("every session and observation write must make one block")
 	}
 	sessions, err := s.q.ListAgentSessionsForUser(context.Background(), 1)
 	if err != nil || len(sessions) != writes {
 		t.Fatalf("sessions=%d err=%v", len(sessions), err)
 	}
 	for _, row := range sessions {
-		if row.Seq <= before {
-			t.Fatalf("session %s carries seq %d, before the run started", row.SessionID, row.Seq)
+		if row.Meta.BlockSeq() <= before {
+			t.Fatalf("session %s carries block %d, before the run started", row.SessionID, row.Meta.BlockSeq())
 		}
 	}
 	if len(erru.Must(s.q.ListNodeStatusHistorySince(context.Background(), node.ID, time.Time{}))) != writes {
