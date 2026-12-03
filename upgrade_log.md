@@ -196,9 +196,18 @@ and what to expect during and after the rollout.
   log does not show that a user generated the recovery code. That is the
   case for an old code, whose keyslot an earlier upgrade wrote into the
   log. Rotating gives a new key, shown once, and ends the old code. A code
-  a user generated since is not asked about: rotate it
-  under Settings if it may have been seen by someone who should not hold
-  it.
+  a user generated since is not asked about: rotate it under Settings if it
+  may have been seen by someone who should not hold it.
+- Observed on a cluster of two nodes on 2026-12-03, with 7,836 blocks after
+  the conversion. The worker restarted on this release, retried the
+  v0.0.638 primary, and started its workloads from the cache after 15
+  seconds. The primary converted its database in 1.7 seconds. The worker
+  connected at its next retry, 8 seconds after the primary restarted, and
+  applied a snapshot.
+  Every container on both nodes kept its process, and no ingress hostname
+  stopped answering. An agent session approved before the upgrade stayed
+  valid. A recovery code had been generated on v0.0.638 just before, so
+  the dashboard did not ask for a rotation.
 
 ### After upgrading
 
@@ -219,6 +228,10 @@ and what to expect during and after the rollout.
 - A release before this one refuses the converted database. To go back,
   stop the primary and put `primary.db.pre-format-5` in place of
   `primary.db`. Writes made since the conversion are lost.
+- `primary.db.pre-format-5` stays in the data directory after a conversion
+  that succeeded. It is written with mode `0644` inside a directory that
+  only root and its group reach. Delete it once the cluster is known to
+  be good.
 - A node that has started this release holds `secondary.db` at format 3.
   v0.0.638 refuses it: `this database was written by a newer release
   (format 3, this binary reads 2)`.
