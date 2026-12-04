@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,9 +75,31 @@ func TestTheLogRestoredFromTheBucketIsTheLogThePrimaryWrote(t *testing.T) {
 		t.Fatalf("the bucket does not hold closed files and a growing file: %v", keys)
 	}
 
+	copied := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(copied, formatDir(opts.Format)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range keys {
+		key := formatDir(opts.Format) + "/" + name
+		body, err := bucket.Get(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(copied, key), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(copied, formatDir(opts.Format), "notes.txt"), []byte("not a block file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	restored := filepath.Join(t.TempDir(), "primary.db")
 	last, err := pq.CreateFromBlocks(ctx, restored, func(appendFile func(io.Reader) error) error {
-		_, err := restore(ctx, bucket, opts.Format, appendFile)
+		_, err := RestoreDir(ctx, copied, opts.Format, appendFile)
 		return err
 	})
 	if err != nil || last != 36 {
@@ -102,6 +125,24 @@ func TestTheLogRestoredFromTheBucketIsTheLogThePrimaryWrote(t *testing.T) {
 	}
 	if spaces, err := got.ListSpaces(ctx); err != nil || len(spaces) != 37 {
 		t.Fatalf("the restored tables hold %d spaces, %v", len(spaces), err)
+	}
+}
+
+func TestARestoreRefusesADirectoryWithNoBlockOfTheFormat(t *testing.T) {
+	ctx := context.Background()
+	none := func(io.Reader) error { return nil }
+	dir := t.TempDir()
+	if _, err := RestoreDir(ctx, dir, 6, none); err == nil || !strings.Contains(err.Error(), "no block of storage format 6") {
+		t.Fatalf("an empty directory: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "format5"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreDir(ctx, dir, 6, none); err == nil || !strings.Contains(err.Error(), "it holds storage formats [5]") {
+		t.Fatalf("a directory of another format: %v", err)
+	}
+	if _, err := RestoreDir(ctx, filepath.Join(dir, "absent"), 6, none); err == nil {
+		t.Fatal("a directory that does not exist was restored")
 	}
 }
 

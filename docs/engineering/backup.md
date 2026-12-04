@@ -1,8 +1,8 @@
 # Backup of the primary
 
 The backup of the primary is its write log. The primary uploads the blocks
-of the log to a bucket, and a restore downloads them and builds the
-database from them. The log is the only durable truth of a cluster: every
+of the log to a bucket, and a restore builds the database from a copy of
+the files. The log is the only durable truth of a cluster: every
 table is a function of it ([api.md](api.md#the-write-log)).
 
 What is not built, and the standing of each decision, is in
@@ -139,48 +139,84 @@ healthy while the last sync is not older than 30 seconds
 
 ## Restore
 
-`opendeploy install primary --restore-backup true` with the
-`--restore-s3-*` flags and `--root-key` builds the database of a
-replacement primary (`app/installer/restore.go`):
+A restore is two steps on the node that becomes the primary. The first
+copies the block files, and the second builds the primary from the copy.
+The installer reaches no bucket and takes no bucket credential.
 
-1. `backup.Restore` lists the directory of the storage format of the
-   release and takes the cover. A bucket with no block of that format is
-   refused, and the error names the other formats it holds. A file after a
-   gap is refused.
-2. `pq.CreateFromBlocks` makes a new database and hands each file of the
+### The copy
+
+The copy is a local directory that holds the directories of the backup
+path: `<directory>/format6/` with the files of the bucket under their
+names. Any tool that copies the objects of a bucket makes it. The restore
+command of the Settings page shows the AWS CLI:
+
+```
+aws s3 sync s3://<bucket>/<backup path> opendeploy-blocks --exclude '*' --include 'format*/*'
+```
+
+- The restore reads the directory of the storage format of its release and
+  takes the cover, as a reader of the bucket does. A redundant file, a file
+  that is not a block file and the directory of another format are passed
+  over.
+- A closed file stays compressed in the copy. The restore reads `.bin.gz`
+  and `.bin`.
+
+### The restore
+
+`opendeploy install primary --restore-blocks <directory>` builds the
+primary (`app/installer/restore.go`). `scripts/restore_primary.sh`
+downloads the release and runs it with the flags it is given.
+
+1. The installer reads the root key of the cluster
+   (`app/installer/rootkey.go`). It asks for it at the terminal with the
+   echo off. It opens `/dev/tty`, since the standard input is the script
+   when the installer runs as `curl ... | bash`. `--root-key-file <file>`
+   reads the key from a file in place of the terminal, for a restore with
+   no terminal. The key is never an argument of the command.
+2. `backup.RestoreDir` lists the directory of the storage format and takes
+   the cover. A copy with no block of that format is refused, and the error
+   names the other formats it holds. A file after a gap is refused.
+3. `pq.CreateFromBlocks` makes a new database and hands each file of the
    cover to `pq.AppendBlocks`, which writes the rows of each block. It
    passes over a block the log holds already, refuses a block that leaves a
    gap, and refuses a block whose seal is not what its events give after
    the seal of the block before. A file whose frame does not verify stops
    the restore, and the error names the file.
-3. `pq.RebuildFromLog` builds every table from the log, in the same
+4. `pq.RebuildFromLog` builds every table from the log, in the same
    transaction.
-4. The installer adopts the node, unlocks the secrets store with the root
+5. The installer adopts the node, unlocks the secrets store with the root
    key and writes a new machine key, applies the listener flags of the
    install, and clears the runtime state of the old primary's deployments.
+   A key typed at the terminal that is not the root key is asked for again,
+   three times in all. A key of a file that is not the root key ends the
+   restore.
 
-The restore replays every block, so its time grows with the log. The
-replacement primary continues the same directory of the bucket from the
-block after the last one it restored.
+The primary starts unlocked. The unlock of the Settings page is no step of
+a restore ([secrets.md](secrets.md) has the locked state).
+
+The restore replays every block, so its time grows with the log. With
+Backup enabled, the replacement primary continues the same directory of
+the bucket from the block after the last one it restored. The copy can be
+deleted once the primary runs.
 
 ## What Litestream left
 
 Up to v0.0.640 Litestream copied `primary.db` to the bucket. v0.0.641
-removed it and deleted nothing. The release after v0.0.641 removes what it
-left, once, and the release after that one does not hold the code
-(`backup/litestream_cleanup.go` and two statements of
-`pq/sql/migrations.sql`).
+removed it and deleted nothing. v0.0.642 removed what it left, and no
+other release holds that code. A cluster that ran Litestream starts
+v0.0.642 once for the removal.
 
-| What | Where | When it is removed |
+| What Litestream left | Where | When v0.0.642 removed it |
 |---|---|---|
-| The tables `_litestream_seq` and `_litestream_lock` | `primary.db` | At each open (`DROP TABLE IF EXISTS`) |
-| The directory `.primary.db-litestream` and the file `primary.db.litestream-lock` | The data directory | At each start of the primary, with the backup on or off |
-| The files `<backup path>/<four hex digits>/<16 hex digits>-<16 hex digits>.ltx` | The bucket | After an upload, once the directory of the run's format holds the whole local log. The backup must be enabled |
+| The tables `_litestream_seq` and `_litestream_lock` | `primary.db` | At an open |
+| The directory `.primary.db-litestream` and the file `primary.db.litestream-lock` | The data directory | At a start of the primary, with the backup on or off |
+| The files `<backup path>/<four hex digits>/<16 hex digits>-<16 hex digits>.ltx` | The bucket | After an upload, once `format6/` held the whole local log. The backup had to be enabled |
 
-- A file of the bucket is deleted by its name. Any other object of such a
-  directory, and any other directory, is left.
-- A bucket that held the Litestream copy alone is restored with v0.0.640.
-  Once the files are deleted, the blocks are the one backup.
+A cluster that did not start v0.0.642, or started it with the backup off,
+keeps what the row names. Nothing reads it: the tables and the local state
+take space, the replicator passes over a directory that is not the
+directory of a format, and a copy for a restore leaves the files out. An
+operator removes it by hand.
 
 ## Tests
 
@@ -189,6 +225,6 @@ left, once, and the release after that one does not hold the code
 | `lib/blockfile` | A record reads back as written. A file that is cut or changed is refused |
 | `pq/blockfile_test.go` | A database made from files (one per block, one file, files that overlap) holds the rows of the log and of every entity table the writes made. A gap and a changed block are refused |
 | `backup/replicator_test.go` | Upload, the cut at the target size, compaction, a gap, a bucket past the log, the formats, start and stop, with a source and a bucket in memory |
-| `backup/litestream_cleanup_test.go` | The files of Litestream are deleted after the log is in the bucket, and no other object is. The state beside the database is removed |
-| `backup/restore_test.go` | The log a replicator uploaded from a database makes a database with the same blocks. A bucket of another format and a bucket with a gap are refused |
-| The VM harness | The Backup settings against MinIO, and with `OPD_BACKUP_RESTORE=true` a restore onto a replacement primary |
+| `backup/restore_test.go` | The log a replicator uploaded from a database, copied to a directory, makes a database with the same blocks. A directory with no block of the format, a copy of another format and files with a gap are refused |
+| `installer/restore_test.go` | The restore flags. A restore from block files and the root key in a file makes a data directory with the database, `machine.id` and a new machine key, and a key that is not the root key is refused |
+| The VM harness | The Backup settings against MinIO, and with `OPD_BACKUP_RESTORE=true` a restore onto a replacement primary: the harness copies the objects of the bucket to a directory of the new VM (`test-orchestrator/blockcopy.go`) and runs the installer with `--restore-blocks` and `--root-key-file` |

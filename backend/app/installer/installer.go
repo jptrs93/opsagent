@@ -103,22 +103,13 @@ func parseInstallPrimary(args []string) (string, installOptions, error) {
 	enrollmentListenRaw := fs.String("enrollment-listen", "", "set the initial enrollment listen address (for example :9444)")
 	webHostsRaw := fs.String("web-hosts", "", "hostnames the web UI is reached by; they name the certificate and the passkey origin (comma-separated)")
 	underlayAddressRaw := fs.String("underlay-address", "", "set the node address used for cross-node tunnels")
-	restoreBackupRaw := fs.String("restore-backup", "", "restore primary.db from S3 before first boot (true or false)")
-	restoreS3AccessKeyIDRaw := fs.String("restore-s3-access-key-id", "", "S3 access key id for backup restore")
-	restoreS3SecretAccessKeyRaw := fs.String("restore-s3-secret-access-key", "", "S3 secret access key for backup restore")
-	restoreS3BucketRaw := fs.String("restore-s3-bucket", "", "S3 bucket for backup restore")
-	restoreS3PathRaw := fs.String("restore-s3-path", "", "S3 path/prefix for backup restore")
-	restoreS3RegionRaw := fs.String("restore-s3-region", "", "S3 region for backup restore")
-	restoreS3EndpointRaw := fs.String("restore-s3-endpoint", "", "optional S3 endpoint for backup restore")
-	rootKeyRaw := fs.String("root-key", "", "root key of the cluster, used to unlock the restored database")
+	restoreBlocksRaw := fs.String("restore-blocks", "", "restore the primary from a local copy of its backup path: the directory that holds format<N>/ with the block files")
+	rootKeyFileRaw := fs.String("root-key-file", "", "with --restore-blocks, read the root key of the cluster from this file in place of asking for it at the terminal")
 	fs.BoolVar(&dryRun, "dry-run", false, "print the actions that would be taken without performing them")
 	_ = fs.Parse(args)
 
 	opts := installOptions{role: "primary"}
 	var parseErr error
-	restoreBackupSet := false
-	restoreBackup := false
-	restoreValuesSet := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "http-only":
@@ -212,16 +203,6 @@ func parseInstallPrimary(args []string) (string, installOptions, error) {
 				return
 			}
 			opts.underlayAddress = &v
-		case "restore-backup":
-			restoreBackupSet = true
-			v, err := strconv.ParseBool(*restoreBackupRaw)
-			if err != nil && parseErr == nil {
-				parseErr = fmt.Errorf("invalid --restore-backup value %q: use true or false", *restoreBackupRaw)
-				return
-			}
-			restoreBackup = v
-		case "restore-s3-access-key-id", "restore-s3-secret-access-key", "restore-s3-bucket", "restore-s3-path", "restore-s3-region", "restore-s3-endpoint", "root-key":
-			restoreValuesSet[f.Name] = true
 		}
 	})
 	if parseErr != nil {
@@ -230,23 +211,12 @@ func parseInstallPrimary(args []string) (string, installOptions, error) {
 	if err := opts.validateWebTLS(); err != nil {
 		return "", installOptions{}, err
 	}
-	if restoreBackup || len(restoreValuesSet) > 0 {
-		if !restoreBackupSet || !restoreBackup {
-			return "", installOptions{}, fmt.Errorf("restore options require --restore-backup true")
-		}
-		restore := &restoreOptions{
-			AccessKeyID:     strings.TrimSpace(*restoreS3AccessKeyIDRaw),
-			SecretAccessKey: strings.TrimSpace(*restoreS3SecretAccessKeyRaw),
-			Bucket:          strings.TrimSpace(*restoreS3BucketRaw),
-			Path:            strings.TrimSpace(*restoreS3PathRaw),
-			Region:          strings.TrimSpace(*restoreS3RegionRaw),
-			Endpoint:        strings.TrimSpace(*restoreS3EndpointRaw),
-			RootKey:         strings.TrimSpace(*rootKeyRaw),
-		}
-		if err := restore.validate(); err != nil {
-			return "", installOptions{}, err
-		}
-		opts.restore = restore
+	blocksDir, rootKeyFile := strings.TrimSpace(*restoreBlocksRaw), strings.TrimSpace(*rootKeyFileRaw)
+	if rootKeyFile != "" && blocksDir == "" {
+		return "", installOptions{}, fmt.Errorf("--root-key-file requires --restore-blocks")
+	}
+	if blocksDir != "" {
+		opts.restore = &restoreOptions{BlocksDir: blocksDir, RootKey: rootKeySource{file: rootKeyFile}}
 	}
 	return *version, opts, nil
 }
@@ -332,7 +302,7 @@ func usage(prog string) {
 	fmt.Fprintf(os.Stderr, `%[1]s install / upgrade / uninstall — provision, upgrade, and remove opendeploy
 
 Usage:
-  %[1]s install primary [--version vX.Y.Z|latest] [--http-only true] [--require-passkey true] [--web-listen :8080] [--web-tls-self-signed true] [--web-tls-cert-pem-file cert.pem] [--passkey-extra-origins https://host:8443] [--cluster-listen :9443] [--enrollment-listen :9444] [--underlay-address 10.0.0.1] [--web-hosts host1,host2] [--restore-backup true --restore-s3-access-key-id ... --restore-s3-secret-access-key ... --restore-s3-bucket ... --restore-s3-path ... --restore-s3-region ... --root-key ...] [--dry-run]
+  %[1]s install primary [--version vX.Y.Z|latest] [--http-only true] [--require-passkey true] [--web-listen :8080] [--web-tls-self-signed true] [--web-tls-cert-pem-file cert.pem] [--passkey-extra-origins https://host:8443] [--cluster-listen :9443] [--enrollment-listen :9444] [--underlay-address 10.0.0.1] [--web-hosts host1,host2] [--restore-blocks dir [--root-key-file file]] [--dry-run]
   %[1]s install secondary --cluster-addr host:9443 --enrollment-addr host:9444 --enrollment-fingerprint sha256:<hex> [--underlay-address 10.0.0.2] [--version vX.Y.Z|latest] [--dry-run]
   %[1]s upgrade [--version vX.Y.Z|latest] [--dry-run]
   %[1]s uninstall [--purge] [--yes] [--dry-run]

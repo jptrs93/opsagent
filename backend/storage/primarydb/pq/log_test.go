@@ -91,23 +91,6 @@ func TestOpenRefusesADatabaseThatDidNotStartTheRequiredRelease(t *testing.T) {
 	}
 }
 
-func TestOpenDropsTheTablesLitestreamLeft(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	openForTest(dbPath).Close()
-	execForTest(t, dbPath,
-		`CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)`,
-		`CREATE TABLE _litestream_lock (id INTEGER)`,
-		`INSERT INTO _litestream_seq (id, seq) VALUES (1, 13542)`)
-	Open(dbPath).Close()
-	Open(dbPath).Close()
-	db := sqlitedb.MustOpen(dbPath)
-	defer db.Close()
-	var left int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '\_litestream\_%' ESCAPE '\'`).Scan(&left); err != nil || left != 0 {
-		t.Fatalf("%d tables of Litestream are left, %v", left, err)
-	}
-}
-
 func TestOpenRefusesADatabaseFromANewerRelease(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	openForTest(dbPath).Close()

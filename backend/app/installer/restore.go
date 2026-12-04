@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -33,48 +34,22 @@ const (
 	primaryConfigAcmeHosts         = "ACME_HOSTS"
 )
 
+// restoreOptions is a restore of the primary from a local copy of its
+// backup path. BlocksDir holds the directory of each storage format
+// (format<N>) with the block files, as any tool that copies the objects of
+// the bucket leaves them. The installer reaches no bucket.
 type restoreOptions struct {
-	AccessKeyID     string
-	SecretAccessKey string
-	Bucket          string
-	Path            string
-	Region          string
-	Endpoint        string
-	RootKey         string
+	BlocksDir string
+	RootKey   rootKeySource
 }
 
-func (o restoreOptions) validate() error {
-	fields := []struct {
-		flag  string
-		value string
-	}{
-		{"--restore-s3-access-key-id", o.AccessKeyID},
-		{"--restore-s3-secret-access-key", o.SecretAccessKey},
-		{"--restore-s3-bucket", o.Bucket},
-		{"--restore-s3-path", o.Path},
-		{"--restore-s3-region", o.Region},
-		{"--root-key", o.RootKey},
-	}
-	for _, field := range fields {
-		if field.value == "" {
-			return fmt.Errorf("%s is required when --restore-backup true", field.flag)
-		}
-		if err := validateInstallStringFlag(field.flag, field.value); err != nil {
-			return err
-		}
-	}
-	if o.Endpoint != "" {
-		if err := validateInstallStringFlag("--restore-s3-endpoint", o.Endpoint); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func restorePrimaryBackup(opts restoreOptions, install installOptions) error {
-	dbPath := filepath.Join(dataDir, "primary.db")
+// restorePrimaryBackup builds the primary of this machine in the data
+// directory dir.
+func restorePrimaryBackup(dir string, opts restoreOptions, install installOptions) error {
+	dbPath := filepath.Join(dir, "primary.db")
 	if dryRun {
-		planned("restore the write log from s3://%s/%s (storage format %d) and build %s from it", opts.Bucket, opts.Path, pq.DataModelFormatVersion, dbPath)
+		planned("restore the write log from the block files in %s (storage format %d) and build %s from it", filepath.Join(opts.BlocksDir, fmt.Sprintf("format%d", pq.DataModelFormatVersion)), pq.DataModelFormatVersion, dbPath)
+		planned("%s", opts.RootKey.describe())
 		planned("unlock restored secrets store and write new local machine key")
 		planned("invalidate restored runtime state for the replacement primary node")
 		for _, override := range restoredSystemConfigOverrides(install) {
@@ -86,26 +61,25 @@ func restorePrimaryBackup(opts restoreOptions, install installOptions) error {
 	if err := ensureNoExistingPrimaryDB(dbPath); err != nil {
 		return err
 	}
+	if st, err := os.Stat(opts.BlocksDir); err != nil || !st.IsDir() {
+		return fmt.Errorf("--restore-blocks %s is not a directory", opts.BlocksDir)
+	}
+	rootKey, err := opts.RootKey.read()
+	if err != nil {
+		return err
+	}
 
-	tmpPath := filepath.Join(dataDir, ".primary.db.restore")
+	tmpPath := filepath.Join(dir, ".primary.db.restore")
 	cleanupRestoreArtifacts(tmpPath)
 	defer cleanupRestoreArtifacts(tmpPath)
 
-	restoreCfg := backup.Config{
-		AccessKeyID:     opts.AccessKeyID,
-		SecretAccessKey: opts.SecretAccessKey,
-		Bucket:          opts.Bucket,
-		Path:            opts.Path,
-		Region:          opts.Region,
-		Endpoint:        opts.Endpoint,
-	}
 	ctx := context.Background()
 	last, err := pq.CreateFromBlocks(ctx, tmpPath, func(appendFile func(io.Reader) error) error {
-		_, err := backup.Restore(ctx, restoreCfg, pq.DataModelFormatVersion, appendFile)
+		_, err := backup.RestoreDir(ctx, opts.BlocksDir, pq.DataModelFormatVersion, appendFile)
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("restore primary database: %w", err)
+		return fmt.Errorf("restore primary database from the block files in %s: %w", filepath.Join(opts.BlocksDir, fmt.Sprintf("format%d", pq.DataModelFormatVersion)), err)
 	}
 	info("restored the write log to block %d and built the tables from it", last)
 	if err := os.Rename(tmpPath, dbPath); err != nil {
@@ -115,13 +89,13 @@ func restorePrimaryBackup(opts restoreOptions, install installOptions) error {
 		return err
 	}
 
-	if err := primarybootstrap.AdoptPrimaryNode(dataDir); err != nil {
+	if err := primarybootstrap.AdoptPrimaryNode(dir); err != nil {
 		return err
 	}
-	if err := unlockRestoredSecrets(dbPath, opts.RootKey); err != nil {
-		return fmt.Errorf("%w; delete %s, %s, %s, and %s before trying install recovery again", err, dbPath, dbPath+"-wal", dbPath+"-shm", filepath.Join(dataDir, "machine.key"))
+	if err := unlockRestored(dbPath, rootKey, opts.RootKey); err != nil {
+		return fmt.Errorf("%w; delete %s, %s, %s, and %s before trying install recovery again", err, dbPath, dbPath+"-wal", dbPath+"-shm", filepath.Join(dir, "machine.key"))
 	}
-	if err := (primarybootstrap.Service{DataDir: dataDir}).Validate(context.Background()); err != nil {
+	if err := (primarybootstrap.Service{DataDir: dir}).Validate(context.Background()); err != nil {
 		return fmt.Errorf("validating restored primary bootstrap state: %w", err)
 	}
 	if err := applyRestoredSystemConfigOverrides(dbPath, install); err != nil {
@@ -218,7 +192,7 @@ func applyRestoredSystemConfigOverrides(dbPath string, opts installOptions) erro
 	}
 	var secretsMgr *secrets.Manager
 	if opts.webTLSCertPEM != nil {
-		secretsMgr, err = secrets.Open(dataDir, store)
+		secretsMgr, err = secrets.Open(filepath.Dir(dbPath), store)
 		if err != nil {
 			_ = store.Close()
 			return fmt.Errorf("open restored secrets store: %w", err)
@@ -263,7 +237,7 @@ func applyRestoredSystemConfigOverrides(dbPath string, opts installOptions) erro
 	}
 	if service.MustLoadBoolSetting(settings.HttpsWeb.Enabled) && service.MustLoadBoolSetting(settings.HttpsWeb.TlsSelfManaged) && !(settings.HttpsWeb.TlsCertPem.Present && settings.HttpsWeb.TlsCertPem.Value.Valid()) {
 		if secretsMgr == nil {
-			secretsMgr, err = secrets.Open(dataDir, store)
+			secretsMgr, err = secrets.Open(filepath.Dir(dbPath), store)
 			if err != nil {
 				_ = store.Close()
 				return fmt.Errorf("open restored secrets store: %w", err)
@@ -276,7 +250,7 @@ func applyRestoredSystemConfigOverrides(dbPath string, opts installOptions) erro
 			_ = store.Close()
 			return fmt.Errorf("creating restored self-managed Web TLS certificate: %w", err)
 		}
-		if err := certu.WriteWebUILocalCAFile(dataDir, caCertPEM); err != nil {
+		if err := certu.WriteWebUILocalCAFile(filepath.Dir(dbPath), caCertPEM); err != nil {
 			_ = store.Close()
 			return fmt.Errorf("exporting restored Web UI CA certificate: %w", err)
 		}
@@ -295,7 +269,7 @@ func applyRestoredSystemConfigOverrides(dbPath string, opts installOptions) erro
 func ensureNoExistingPrimaryDB(dbPath string) error {
 	for _, path := range sqliteArtifactPaths(dbPath) {
 		if pathExists(path) {
-			return fmt.Errorf("refusing to restore backup because %s already exists; delete %s, %s, %s, and %s before trying install recovery again", path, dbPath, dbPath+"-wal", dbPath+"-shm", filepath.Join(dataDir, "machine.key"))
+			return fmt.Errorf("refusing to restore backup because %s already exists; delete %s, %s, %s, and %s before trying install recovery again", path, dbPath, dbPath+"-wal", dbPath+"-shm", filepath.Join(filepath.Dir(dbPath), "machine.key"))
 		}
 	}
 	return nil
@@ -311,13 +285,28 @@ func sqliteArtifactPaths(dbPath string) []string {
 	return []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
 }
 
+// unlockRestored unlocks the secrets store of the restored database. A key
+// typed at the terminal that is not the root key is asked for again.
+func unlockRestored(dbPath, rootKey string, source rootKeySource) error {
+	for attempt := 1; ; attempt++ {
+		err := unlockRestoredSecrets(dbPath, rootKey)
+		if !errors.Is(err, secrets.ErrInvalidRootKey) || !source.interactive() || attempt == rootKeyAttempts {
+			return err
+		}
+		info("that is not the root key of the restored cluster")
+		if rootKey, err = source.read(); err != nil {
+			return err
+		}
+	}
+}
+
 func unlockRestoredSecrets(dbPath, rootKey string) error {
 	store, err := openRestored(dbPath)
 	if err != nil {
 		return err
 	}
 
-	mgr, err := secrets.Open(dataDir, store)
+	mgr, err := secrets.Open(filepath.Dir(dbPath), store)
 	if err != nil {
 		_ = store.Close()
 		return fmt.Errorf("open restored secrets store: %w", err)

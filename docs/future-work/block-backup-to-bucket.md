@@ -36,7 +36,11 @@ Chosen by the assistant was chosen while building and is not confirmed.
 | The shape of `BackupStatus`: `last_sync_at` as the last upload that left the bucket whole, `db_size_bytes` as the file with its write-ahead log | Chosen by the assistant |
 | The dashboard draws a backup as healthy while the last sync is not older than 30 seconds | Chosen by the assistant |
 | The Litestream restore is not kept | Chosen by the assistant |
-| The release after v0.0.641 removes what Litestream left: its tables, its state beside the database and its files in the bucket | Stated by the user on 2026-12-04. That the files of the bucket are deleted once the blocks hold the whole log, and by name, was chosen by the assistant |
+| v0.0.642 removes what Litestream left: its tables, its state beside the database and its files in the bucket. The release after it drops that code, and v0.0.642 is the required release for the removal | Stated by the user on 2026-12-04. That the files of the bucket were deleted once the blocks held the whole log, and by name, was chosen by the assistant |
+| A restore is two steps: a copy of the block files to a directory, made with any S3 tool, and the installer run on that directory. The Settings page shows an example of both | Stated by the user on 2026-12-04 |
+| The installer asks for the root key on the command line and unlocks there. The unlock in the UI is no step of a restore, and the primary has no locked start mode | Agreed on 2026-12-04 |
+| The copy mirrors the backup path (`<directory>/format<N>/`), the restore takes the cover and passes over other files, and the installer has no download command | Agreed on 2026-12-04 |
+| The flags `--restore-blocks` and `--root-key-file`, with `--restore-backup`, the `--restore-s3-*` flags and `--root-key` removed and not accepted. Three attempts at the terminal. The AWS CLI as the tool of the example | Chosen by the assistant |
 
 ## Not built
 

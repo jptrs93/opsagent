@@ -15,6 +15,7 @@ import {secretRefsS, secretsStatusS, systemConfigS, plainValueRefsS} from "../st
 const {button, col, colgroup, div, h2, input, label: labelEl, option, p, select, span, table, tbody, td, tr} = van.tags;
 
 const boolValue = (value) => value ? "true" : "false";
+const RESTORE_BLOCKS_DIR = "opendeploy-blocks";
 const shellQuote = (value) => {
     const s = String(value ?? "");
     if (!s) return "''";
@@ -515,27 +516,30 @@ export function settingsPage() {
             ["--web-listen", webListen || ":443"],
             ["--cluster-listen", effectiveStringSettingValue(cfg.cluster?.listen, ":9443")],
             ["--enrollment-listen", effectiveStringSettingValue(cfg.cluster?.enrollmentListen, ":9444")],
-            ["--restore-backup", "true"],
-            ["--restore-s3-access-key-id", effectiveStringSettingValue(backup.s3AccessKeyId, "$S3_ACCESS_KEY_ID")],
-            ["--restore-s3-secret-access-key", "$S3_SECRET_ACCESS_KEY"],
-            ["--restore-s3-bucket", effectiveStringSettingValue(backup.s3Bucket, "$S3_BUCKET")],
-            ["--restore-s3-path", effectiveStringSettingValue(backup.s3Path, "opendeploy/primary")],
-            ["--restore-s3-region", effectiveStringSettingValue(backup.s3Region, "us-east-1")],
-            ["--root-key", "$ROOT_KEY"],
+            ["--restore-blocks", RESTORE_BLOCKS_DIR],
         ];
-        const s3Endpoint = effectiveStringSettingValue(backup.s3Endpoint, "");
-        if (s3Endpoint) args.splice(args.length - 1, 0, ["--restore-s3-endpoint", s3Endpoint]);
         const acmeHosts = effectiveStringSettingValue(httpsWeb.acmeHosts, "");
         if (acmeHosts) args.push(["--web-hosts", acmeHosts]);
-        const invocation = [
-            "curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/restore_primary.sh | bash -s --",
-            ...args.map(([flag, value]) => `  ${flag} ${shellQuote(value)}`),
-        ].join(" \\\n");
+        const bucket = effectiveStringSettingValue(backup.s3Bucket, "");
+        const path = effectiveStringSettingValue(backup.s3Path, "opendeploy/primary").replace(/^\/+|\/+$/g, "");
+        const copyArgs = [
+            ["--exclude", "*"],
+            ["--include", "format*/*"],
+            ["--region", effectiveStringSettingValue(backup.s3Region, "us-east-1")],
+        ];
+        const s3Endpoint = effectiveStringSettingValue(backup.s3Endpoint, "");
+        if (s3Endpoint) copyArgs.push(["--endpoint-url", s3Endpoint]);
+        const lines = (first, pairs) => [first, ...pairs.map(([flag, value]) => `  ${flag} ${shellQuote(value)}`)].join(" \\\n");
         return [
-            "# Set S3_SECRET_ACCESS_KEY and ROOT_KEY before running it.",
-            "# OPENDEPLOY_VERSION defaults to the latest GitHub release; set it to vX.Y.Z to pin a version.",
+            "# 1. Copy the block files of the backup to the new node. Any S3 tool that keeps the",
+            "#    format<N>/ directories does it; this is the AWS CLI. Set AWS_SECRET_ACCESS_KEY first.",
+            `export AWS_ACCESS_KEY_ID=${shellQuote(effectiveStringSettingValue(backup.s3AccessKeyId, "$S3_ACCESS_KEY_ID"))}`,
+            lines(`aws s3 sync ${bucket ? shellQuote(`s3://${bucket}/${path}`) : `"s3://$S3_BUCKET/${path}"`} ${RESTORE_BLOCKS_DIR}`, copyArgs),
             "",
-            invocation,
+            "# 2. Restore the primary from the copy. It asks for the root key at the terminal;",
+            "#    --root-key-file <file> reads it from a file.",
+            "#    OPENDEPLOY_VERSION defaults to the latest GitHub release; set it to vX.Y.Z to pin a version.",
+            lines("curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/restore_primary.sh | bash -s --", args),
         ].join("\n");
     };
 
@@ -753,7 +757,7 @@ export function settingsPage() {
     };
 
     const restoreCommandRow = div({class: "flex max-w-4xl flex-col gap-1.5 py-1"},
-        p({class: mutedClass}, "Restores this primary on a new node from its S3 backup, with the current settings filled in. Set the placeholders before running."),
+        p({class: mutedClass}, "Restores this primary on a new node in two steps, with the current settings filled in: copy the block files of the backup to the node, then run the installer on the copy. The installer reaches no bucket and asks for the root key."),
         codeBlock({
             title: "restore_primary.sh",
             value: recoveryInstallExample,

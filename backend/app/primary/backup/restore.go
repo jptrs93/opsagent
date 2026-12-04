@@ -5,25 +5,73 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path"
+	"path/filepath"
 	"slices"
 )
 
-// Restore reads the log from the directory of a storage format in the
-// bucket: the files that hold every block from 1, in order, each handed to
-// appendFile uncompressed. It returns the last block the files hold. A
-// bucket with a file after a gap is refused.
-func Restore(ctx context.Context, cfg Config, format int, appendFile func(io.Reader) error) (int64, error) {
-	if err := cfg.validate(); err != nil {
-		return 0, err
-	}
-	bucket, err := newS3Bucket(cfg)
-	if err != nil {
-		return 0, err
-	}
-	return restore(ctx, bucket, format, appendFile)
+// blockFiles is what a restore reads: a copy of the backup path, in a
+// bucket or in a local directory.
+type blockFiles interface {
+	Dirs(ctx context.Context) ([]string, error)
+	List(ctx context.Context, dir string) ([]Object, error)
+	Get(ctx context.Context, key string) (io.ReadCloser, error)
 }
 
-func restore(ctx context.Context, bucket Bucket, format int, appendFile func(io.Reader) error) (int64, error) {
+// localCopy is a copy of the backup path in a local directory: the
+// directory of each storage format with its files.
+type localCopy struct{ root string }
+
+func (c localCopy) Dirs(context.Context) ([]string, error) {
+	entries, err := os.ReadDir(c.root)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs = append(dirs, e.Name())
+		}
+	}
+	return dirs, nil
+}
+
+func (c localCopy) List(_ context.Context, dir string) ([]Object, error) {
+	entries, err := os.ReadDir(filepath.Join(c.root, dir))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var objects []Object
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().IsRegular() {
+			objects = append(objects, Object{Key: path.Join(dir, e.Name()), Size: info.Size()})
+		}
+	}
+	return objects, nil
+}
+
+func (c localCopy) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	return os.Open(filepath.Join(c.root, filepath.FromSlash(key)))
+}
+
+// RestoreDir reads the log from a local copy of the backup path, in the
+// directory of a storage format (dir/format<N>): the files that hold every
+// block from 1, in order, each handed to appendFile uncompressed. It
+// returns the last block the files hold. A copy with a file after a gap is
+// refused. Any tool that copies the objects of the bucket makes the copy.
+func RestoreDir(ctx context.Context, dir string, format int, appendFile func(io.Reader) error) (int64, error) {
+	return restore(ctx, localCopy{root: dir}, format, appendFile)
+}
+
+func restore(ctx context.Context, bucket blockFiles, format int, appendFile func(io.Reader) error) (int64, error) {
 	dir := formatDir(format)
 	objects, err := bucket.List(ctx, dir)
 	if err != nil {
@@ -45,7 +93,7 @@ func restore(ctx context.Context, bucket Bucket, format int, appendFile func(io.
 	return end, nil
 }
 
-func restoreFile(ctx context.Context, bucket Bucket, f file, appendFile func(io.Reader) error) error {
+func restoreFile(ctx context.Context, bucket blockFiles, f file, appendFile func(io.Reader) error) error {
 	body, err := bucket.Get(ctx, f.Key)
 	if err != nil {
 		return err
@@ -63,7 +111,7 @@ func restoreFile(ctx context.Context, bucket Bucket, f file, appendFile func(io.
 	return appendFile(r)
 }
 
-func otherFormatsNote(ctx context.Context, bucket Bucket, format int) string {
+func otherFormatsNote(ctx context.Context, bucket blockFiles, format int) string {
 	dirs, err := bucket.Dirs(ctx)
 	if err != nil {
 		return ""

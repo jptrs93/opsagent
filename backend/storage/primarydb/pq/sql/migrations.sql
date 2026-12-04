@@ -10,8 +10,3 @@
 -- Databases migrated through v0.0.541 keep a dead NULL-only
 -- nodes.enrollment_id column: its UNIQUE constraint blocks ALTER TABLE DROP
 -- COLUMN, and no query references it.
-
--- The tables Litestream kept in a database it replicated. v0.0.641 removed
--- Litestream. The release after this one removes these statements.
-DROP TABLE IF EXISTS _litestream_seq;
-DROP TABLE IF EXISTS _litestream_lock;

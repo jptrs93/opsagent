@@ -2926,9 +2926,20 @@ func (c *config) backupRestore() error {
 	}); err != nil {
 		return err
 	}
-	cmd := []string{"sudo", "opendeploy", "install", "primary", "--web-listen", ":443", "--web-hosts", c.WebHost, "--web-tls-cert-pem-file", "/tmp/opendeploy-web.pem", "--passkey-extra-origins", "https://" + c.WebHost + ":8443", "--restore-backup", "true", "--restore-s3-access-key-id", state["OPD_RESTORE_S3_ACCESS_KEY_ID"], "--restore-s3-secret-access-key", state["OPD_RESTORE_S3_SECRET_ACCESS_KEY"], "--restore-s3-bucket", state["OPD_RESTORE_S3_BUCKET"], "--restore-s3-path", state["OPD_RESTORE_S3_PATH"], "--restore-s3-region", state["OPD_RESTORE_S3_REGION"], "--restore-s3-endpoint", state["OPD_RESTORE_S3_ENDPOINT"], "--root-key", state["OPD_RESTORE_ROOT_KEY"]}
+	const restoreBlocksDir, restoreRootKeyFile = "/tmp/opendeploy-blocks", "/tmp/opendeploy-root.key"
+	if err := c.substep("copy backup blocks", "the block files of the bucket to "+restoreBlocksDir, func() error {
+		return c.copyBackupBlocks(c.PrimaryName, state, restoreBlocksDir)
+	}); err != nil {
+		return err
+	}
+	if err := c.substep("write root key file", restoreRootKeyFile, func() error {
+		return c.vmBash(c.PrimaryName, "umask 077; printf '%s\n' "+shellQuote(state["OPD_RESTORE_ROOT_KEY"])+" >"+restoreRootKeyFile)
+	}); err != nil {
+		return err
+	}
+	cmd := []string{"sudo", "opendeploy", "install", "primary", "--web-listen", ":443", "--web-hosts", c.WebHost, "--web-tls-cert-pem-file", "/tmp/opendeploy-web.pem", "--passkey-extra-origins", "https://" + c.WebHost + ":8443", "--restore-blocks", restoreBlocksDir, "--root-key-file", restoreRootKeyFile}
 	cmd = append(cmd, "--version", restoreInstallVersion)
-	if err := c.substep("restore primary install", "opendeploy install primary --restore-backup", func() error {
+	if err := c.substep("restore primary install", "opendeploy install primary --restore-blocks", func() error {
 		return c.vmRun(c.PrimaryName, cmd...)
 	}); err != nil {
 		return err

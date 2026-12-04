@@ -8,6 +8,20 @@ and what to expect during and after the rollout.
 
 ### What changed
 
+- **A restore is two steps, and the installer reaches no bucket.** First
+  copy the block files of the backup to the new node with any S3 tool, into
+  a directory that holds `format6/` as the bucket does. Then run
+  `opendeploy install primary --restore-blocks <directory>`. The Restore
+  command of the Settings page shows both steps, the copy with the AWS CLI.
+- **The root key is asked for at the terminal.** The restore asks for it
+  with the echo off, also when it runs as `curl ... | bash`.
+  `--root-key-file <file>` reads it from a file for a restore with no
+  terminal. The key is no longer an argument of the command.
+- **The old restore flags are removed.** `--restore-backup`, the
+  `--restore-s3-*` flags and `--root-key` are not accepted. A script that
+  passes them fails at the flag.
+- **The removal of what Litestream left is removed.** v0.0.642 was the one
+  release that held it.
 - **The State page has two tabs.** Breakdown is the page as it was, and
   Replication is the Replication tab of the Nodes page, which moved here.
   The State page is shown to a cluster admin, so the backup status and the
@@ -24,8 +38,16 @@ and what to expect during and after the rollout.
 
 ### Before upgrading
 
-- Nothing to check. The storage format and the cluster protocol are
-  unchanged.
+- A cluster that ran Litestream (Backup enabled on v0.0.640 or earlier)
+  starts v0.0.642 first, with Backup enabled, and waits for the line
+  `backup deleted <n> files of Litestream` in the log of the primary. This
+  release does not remove what Litestream left. A cluster that skips
+  v0.0.642 still starts, and keeps the two tables, the directory beside the
+  database and the `.ltx` files of the bucket until an operator removes
+  them.
+- The storage format and the cluster protocol are unchanged.
+- A restore runbook or script that passes `--restore-backup` needs the two
+  steps above.
 
 ### After upgrading
 
@@ -37,6 +59,14 @@ and what to expect during and after the rollout.
 
 v0.0.642 requires v0.0.641: the primary and every node start v0.0.641
 before they start this release.
+
+v0.0.642 is a required release for the removal of what Litestream left.
+It is the one release that holds that code. A cluster that had Backup
+enabled on v0.0.640 or earlier starts its primary on v0.0.642, with Backup
+enabled, and stays on it until the primary has logged `backup deleted <n>
+files of Litestream`, before it starts a later release. A later release
+starts without this, and leaves the tables, the directory beside the
+database and the files of the bucket where they are.
 
 ### What changed
 

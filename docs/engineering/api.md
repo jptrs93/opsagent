@@ -1997,8 +1997,8 @@ Not removed, because v0.0.641 does not end what the code is for:
 - A node whose last status is numbered below the version the primary
   holds: a replaced database, an eviction and a restore make one.
 
-Added in the release after v0.0.641 and removed in the one after that: the
-removal of what Litestream left ([backup.md](backup.md#what-litestream-left)).
+v0.0.642 removed what Litestream left, and no other release holds that
+code ([backup.md](backup.md#what-litestream-left)).
 
 #### Required release v0.0.638
 

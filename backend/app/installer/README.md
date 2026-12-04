@@ -118,7 +118,8 @@ alone (they revert on reboot).
 | `assets.go` / `assets/` | embedded units, env template, config.toml renderer |
 | `sys.go` | exec, download + checksum, file ops, systemd (all dry-run aware) |
 | `install.go` | two-phase orchestration: `stageAll` (fetch+verify) then `runFreshInstall`/`runUpgrade` (apply) |
-| `restore.go` | `install primary --restore-backup`: restores `primary.db` from S3 and unlocks it with the root key before first boot |
+| `restore.go` | `install primary --restore-blocks <dir>`: builds `primary.db` from a local copy of the backup's block files and unlocks it with the root key before first boot |
+| `rootkey.go` | where a restore reads the root key: a prompt at `/dev/tty` with the echo off, or `--root-key-file` |
 | `containerd.go` | `stageDep` (phase 1) + `applyRuntime` (phase 2): versioned-dir + symlink + change-detect restart |
 | `uninstall.go` | uninstall + `--purge` orchestration |
 | `teardown.go` / `teardown_linux.go` / `teardown_other.go` | host teardown: containerd API container removal, cgroup + stray process sweeps, netns/veth/WireGuard/route/nftables cleanup, mount checks (Linux only; stubs elsewhere) |

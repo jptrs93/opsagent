@@ -186,7 +186,6 @@ type run struct {
 	mu               sync.Mutex
 	desc             *descriptor
 	otherFormats     []int
-	litestreamDirs   []string
 	lastSyncAt       time.Time
 	lastCompactionAt time.Time
 	loadErr          error
@@ -292,7 +291,6 @@ func (r *run) loadOnce(ctx context.Context) error {
 	r.mu.Lock()
 	r.desc = desc
 	r.otherFormats = others
-	r.litestreamDirs = litestreamDirsOf(dirs)
 	r.mu.Unlock()
 	return nil
 }
@@ -319,7 +317,6 @@ func (r *run) upload(ctx context.Context) {
 		return
 	}
 	r.deleteOlderFormats(ctx)
-	r.deleteLitestreamObjects(ctx)
 }
 
 // deleteOlderFormats deletes the directories of every format older than the

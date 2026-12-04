@@ -162,7 +162,7 @@ Mock mode maps `github.com`, `api.github.com`, `cache.nixos.org`, and the local 
 OPD_BACKUP_RESTORE=true bash testing-vms/run.sh
 ```
 
-The Playwright flow writes restore settings into `testing-vms/test-results/backup-restore.env`. The VM backup-restore extension then destroys only the primary VM, recreates it, and runs `opendeploy install primary --restore-backup ...` against the MinIO deployment on the worker VM.
+The Playwright flow writes restore settings into `testing-vms/test-results/backup-restore.env`. The VM backup-restore extension then destroys only the primary VM, recreates it, copies the block files from the MinIO deployment on the worker VM to a directory of the new VM (`test-orchestrator/blockcopy.go`), and runs `opendeploy install primary --restore-blocks <directory> --root-key-file <file>`.
 
 ## Cleanup
 

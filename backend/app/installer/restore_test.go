@@ -1,11 +1,19 @@
 package installer
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"github.com/jptrs93/opsagent/backend/util/stringu"
 )
@@ -83,5 +91,104 @@ func TestInvalidateRestoredPrimaryRuntimeState(t *testing.T) {
 	}
 	if err := invalidateRestoredPrimaryRuntimeState(dbPath); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRestoreFlagsNameADirectoryAndWhereTheRootKeyIsRead(t *testing.T) {
+	dir := t.TempDir()
+	_, opts, err := parseInstallPrimary([]string{"--restore-blocks", dir})
+	if err != nil || opts.restore == nil || opts.restore.BlocksDir != dir || !opts.restore.RootKey.interactive() {
+		t.Fatalf("--restore-blocks alone: %+v, %v", opts.restore, err)
+	}
+	keyFile := filepath.Join(dir, "root.key")
+	if err := os.WriteFile(keyFile, []byte("  the-root-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, opts, err = parseInstallPrimary([]string{"--restore-blocks", dir, "--root-key-file", keyFile})
+	if err != nil || opts.restore.RootKey.interactive() {
+		t.Fatalf("--root-key-file: %+v, %v", opts.restore, err)
+	}
+	if key, err := opts.restore.RootKey.read(); err != nil || key != "the-root-key" {
+		t.Fatalf("the key of the file is read as %q, %v", key, err)
+	}
+	if err := os.WriteFile(keyFile, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := opts.restore.RootKey.read(); err == nil {
+		t.Fatal("a file with no key was read as a root key")
+	}
+	if _, _, err := parseInstallPrimary([]string{"--root-key-file", keyFile}); err == nil {
+		t.Fatal("--root-key-file was accepted without --restore-blocks")
+	}
+	if _, opts, err := parseInstallPrimary(nil); err != nil || opts.restore != nil {
+		t.Fatalf("an install with no restore flag restores: %+v, %v", opts.restore, err)
+	}
+}
+
+// A restore builds the primary of a new machine from a local copy of the
+// backup path and the root key in a file: the database, machine.id and a new
+// machine key. A key that is not the root key is refused.
+func TestARestoreFromBlockFilesAndTheRootKeyMakesAPrimary(t *testing.T) {
+	ctx := context.Background()
+	source := t.TempDir()
+	made, err := (primarybootstrap.Service{DataDir: source}).Initialize(ctx, primarybootstrap.Options{Initial: systemconfig.DefaultInitial()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := filepath.Join(t.TempDir(), "copy")
+	formatDir := filepath.Join(blocks, fmt.Sprintf("format%d", pq.DataModelFormatVersion))
+	if err := os.MkdirAll(formatDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	q := pq.Open(filepath.Join(source, "primary.db"))
+	last, err := q.LastBlockSeq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file bytes.Buffer
+	if _, err := q.WriteBlocks(ctx, &file, 1, last, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(formatDir, fmt.Sprintf("blocks_%012d_%012d.bin", 1, last)), file.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	keyFile := filepath.Join(t.TempDir(), "root.key")
+	restoreInto := func(key string) (string, error) {
+		t.Helper()
+		if err := os.WriteFile(keyFile, []byte(key+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		return dir, restorePrimaryBackup(dir, restoreOptions{BlocksDir: blocks, RootKey: rootKeySource{file: keyFile}}, installOptions{role: "primary"})
+	}
+	if _, err := restoreInto(made.RootKey + "A"); !errors.Is(err, secrets.ErrInvalidRootKey) {
+		t.Fatalf("a restore with a key that is not the root key: %v", err)
+	}
+	dir, err := restoreInto(made.RootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"primary.db", "machine.id", "machine.key"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("the restored data directory holds no %s: %v", name, err)
+		}
+	}
+	if err := (primarybootstrap.Service{DataDir: dir}).Validate(ctx); err != nil {
+		t.Fatalf("the restored primary does not start unlocked: %v", err)
+	}
+	restored := pq.Open(filepath.Join(dir, "primary.db"))
+	defer restored.Close()
+	if got, err := restored.LastBlockSeq(ctx); err != nil || got < last {
+		t.Fatalf("the restored log ends at block %d, before block %d of the copy, %v", got, last, err)
+	}
+	if _, err := restoreInto(made.RootKey); err != nil {
+		t.Fatal(err)
+	}
+	empty := restoreOptions{BlocksDir: filepath.Join(blocks, "absent"), RootKey: rootKeySource{file: keyFile}}
+	if err := restorePrimaryBackup(t.TempDir(), empty, installOptions{role: "primary"}); err == nil || !strings.Contains(err.Error(), "is not a directory") {
+		t.Fatalf("a restore from a directory that does not exist: %v", err)
 	}
 }
