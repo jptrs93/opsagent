@@ -19,7 +19,6 @@ func newDomainPolicyHandler(t *testing.T) (*Handler, *apigen.Space, *nodes.Node)
 	t.Helper()
 	h, staging := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
-	seedDefaultDomainPolicy(t, h.Store)
 	return h, staging, node
 }
 
@@ -43,7 +42,7 @@ func allSpacesBut(ids ...uint64) apigen.AuthzSpaceSelector {
 	return apigen.AuthzSpaceSelector{AllSpacesExcluding: apigen.Some(apigen.SpaceIdList{Values: ids})}
 }
 
-func domainPolicyOf(u *apigen.StateFrame) *apigen.SpaceDomainPolicy {
+func domainPolicyOf(u *apigen.BlockFrame) *apigen.SpaceDomainPolicy {
 	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY)
 	if m == nil {
 		return nil
@@ -53,7 +52,7 @@ func domainPolicyOf(u *apigen.StateFrame) *apigen.SpaceDomainPolicy {
 
 func createDomainPolicy(t *testing.T, h *Handler, name string, rule apigen.SpaceDomainRule) *apigen.SpaceDomainPolicy {
 	t.Helper()
-	u, err := h.PostV1SpaceDomainPoliciesCreate(enforceCtx(1, false), &apigen.SpaceDomainPolicyCreateRequest{Name: name, Rule: rule})
+	u, err := createEntity(h, enforceCtx(1, false), &apigen.SpaceDomainPolicy{Name: name, Rule: rule})
 	if err != nil {
 		t.Fatalf("creating domain policy %q: %v", name, err)
 	}
@@ -76,12 +75,14 @@ func defaultDomainPolicy(t *testing.T, h *Handler) *apigen.SpaceDomainPolicy {
 }
 
 func setDomainPolicyDisabled(h *Handler, p *apigen.SpaceDomainPolicy, disabled bool) error {
-	_, err := h.PostV1SpaceDomainPoliciesUpdate(enforceCtx(1, false), &apigen.SpaceDomainPolicyUpdateRequest{ID: p.ID, Name: p.Name, Disabled: disabled, Rule: p.Rule})
+	next := *p
+	next.Disabled = disabled
+	_, err := updateEntity(h, enforceCtx(1, false), &next)
 	return err
 }
 
-func publishRequest(spaceID, nodeID uint64, name, hostname string) *apigen.DeploymentCreateRequest {
-	return &apigen.DeploymentCreateRequest{
+func publishRequest(spaceID, nodeID uint64, name, hostname string) *deploymentCreateRequest {
+	return &deploymentCreateRequest{
 		SpaceID: spaceID, Name: name,
 		Scheduling: apigen.DedicatedScheduling(false, nodeID),
 		Spec: remoteDeploymentSpec("nginx", apigen.NetworkingConfig{
@@ -105,14 +106,12 @@ func TestDefaultDomainPolicySeededOnce(t *testing.T) {
 	if p.Disabled || p.Rule.Effect.Value.Allow == nil {
 		t.Fatalf("default policy = %+v, want an enabled allow", p)
 	}
-	seedDefaultDomainPolicy(t, h.Store)
 	if rows, _ := h.Queries.ListSpaceDomainPolicies(t.Context()); len(rows) != 1 {
 		t.Fatalf("a second seed left %d policies, want 1", len(rows))
 	}
-	if err := h.PostV1SpaceDomainPoliciesDelete(enforceCtx(1, false), &apigen.SpaceDomainPolicyDeleteRequest{ID: p.ID}); err != nil {
+	if err := deleteEntity(h, enforceCtx(1, false), spaceDomainPolicyEntity, p.ID); err != nil {
 		t.Fatalf("deleting the default with nothing published: %v", err)
 	}
-	seedDefaultDomainPolicy(t, h.Store)
 	if rows, _ := h.Queries.ListSpaceDomainPolicies(t.Context()); len(rows) != 0 {
 		t.Fatalf("the deleted default was seeded again: %d policies", len(rows))
 	}
@@ -121,7 +120,7 @@ func TestDefaultDomainPolicySeededOnce(t *testing.T) {
 func TestDomainPolicyDenyRefusesTheSave(t *testing.T) {
 	h, staging, node := newDomainPolicyHandler(t)
 	admin := enforceCtx(1, false)
-	createDomainPolicy(t, h, "staging-names", domainRule(true, allSpacesBut(staging.ID), exactDomains("example.com", "*.example.com")))
+	createDomainPolicy(t, h, "staging-names", domainRule(true, allSpacesBut(staging.ID), exactDomains("*.example.com", "example.com")))
 
 	for _, hostname := range []string{"example.com", "api.example.com", "a.b.example.com"} {
 		_, err := h.deploymentsCreate(admin, publishRequest(nodes.DefaultSpaceID, node.ID, "squat", hostname))
@@ -150,7 +149,7 @@ func TestNoAllowRefusesIngressButNotHostNetworking(t *testing.T) {
 	if !errors.Is(err, deployments.IngressDomainNotAllowedErr) || !strings.Contains(displayOf(err), "no domain policy allows it") {
 		t.Fatalf("publishing with no enabled allow: err = %v (%q)", err, displayOf(err))
 	}
-	if _, err := h.deploymentsCreate(admin, &apigen.DeploymentCreateRequest{
+	if _, err := h.deploymentsCreate(admin, &deploymentCreateRequest{
 		SpaceID: nodes.DefaultSpaceID, Name: "plain", Scheduling: apigen.DedicatedScheduling(false, node.ID),
 		Spec: remoteDeploymentSpec("nginx", hostNetworking()),
 	}); err != nil {
@@ -175,13 +174,13 @@ func TestDomainPolicyWritesKeepStoredRoutesAllowed(t *testing.T) {
 		}
 	}
 
-	_, err := h.PostV1SpaceDomainPoliciesCreate(admin, &apigen.SpaceDomainPolicyCreateRequest{Name: "lock", Rule: domainRule(true, allSpacesBut(staging.ID), exactDomains("*.example.com"))})
+	_, err := createEntity(h, admin, &apigen.SpaceDomainPolicy{Name: "lock", Rule: domainRule(true, allSpacesBut(staging.ID), exactDomains("*.example.com"))})
 	stranding("a deny over a published name", err)
 	stranding("disabling the only allow", setDomainPolicyDisabled(h, def, true))
-	stranding("deleting the only allow", h.PostV1SpaceDomainPoliciesDelete(admin, &apigen.SpaceDomainPolicyDeleteRequest{ID: def.ID}))
+	stranding("deleting the only allow", deleteEntity(h, admin, spaceDomainPolicyEntity, def.ID))
 	narrowed := def.Rule
 	narrowed.Selector.Spaces = exactSpaces(staging.ID)
-	_, err = h.PostV1SpaceDomainPoliciesUpdate(admin, &apigen.SpaceDomainPolicyUpdateRequest{ID: def.ID, Name: def.Name, Rule: narrowed})
+	_, err = updateEntity(h, admin, &apigen.SpaceDomainPolicy{ID: def.ID, Name: def.Name, Rule: narrowed})
 	stranding("narrowing the only allow", err)
 	if rows, _ := h.Queries.ListSpaceDomainPolicies(t.Context()); len(rows) != 1 || rows[0].Value.Disabled {
 		t.Fatalf("a refused write changed the policies: %+v", rows)
@@ -207,8 +206,8 @@ func TestDomainPolicyWriteReadsTheVersionAnInstanceStillRuns(t *testing.T) {
 	withoutRoute := remoteDeploymentSpec("nginx", apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL})
 	statetest.UpdateDeploymentSpec(h.Store, apigen.Context{}, record.Deployment.ID, &withoutRoute)
 
-	lock := &apigen.SpaceDomainPolicyCreateRequest{Name: "lock", Rule: domainRule(true, allSpacesBut(staging.ID), exactDomains("db.example.com"))}
-	_, err = h.PostV1SpaceDomainPoliciesCreate(admin, lock)
+	lock := &apigen.SpaceDomainPolicy{Name: "lock", Rule: domainRule(true, allSpacesBut(staging.ID), exactDomains("db.example.com"))}
+	_, err = createEntity(h, admin, lock)
 	if !errors.Is(err, spacedomainpolicies.RoutesInUseErr) {
 		t.Fatalf("a deny over a hostname an instance still serves: err = %v, want RoutesInUseErr", err)
 	}
@@ -217,7 +216,7 @@ func TestDomainPolicyWriteReadsTheVersionAnInstanceStillRuns(t *testing.T) {
 	}
 
 	statetest.SetInstanceState(h.Store, old.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
-	if _, err := h.PostV1SpaceDomainPoliciesCreate(admin, lock); err != nil {
+	if _, err := createEntity(h, admin, lock); err != nil {
 		t.Fatalf("the deny once no instance runs the version: %v", err)
 	}
 }
@@ -240,7 +239,7 @@ func TestDomainPolicyValidation(t *testing.T) {
 	h, staging, _ := newDomainPolicyHandler(t)
 	admin := enforceCtx(1, false)
 	create := func(name string, rule apigen.SpaceDomainRule) error {
-		_, err := h.PostV1SpaceDomainPoliciesCreate(admin, &apigen.SpaceDomainPolicyCreateRequest{Name: name, Rule: rule})
+		_, err := createEntity(h, admin, &apigen.SpaceDomainPolicy{Name: name, Rule: rule})
 		return err
 	}
 	if err := create("", domainRule(false, allSpacesBut(), allDomains())); !errors.Is(err, spacedomainpolicies.InvalidErr) {
@@ -259,23 +258,30 @@ func TestDomainPolicyValidation(t *testing.T) {
 		t.Fatalf("duplicate name: err = %v, want DuplicateNameErr", err)
 	}
 
-	created := createDomainPolicy(t, h, " team ", domainRule(false, exactSpaces(staging.ID, nodes.DefaultSpaceID, staging.ID), exactDomains("B.Example.com.", "a.example.com", "b.example.com")))
-	if created.Name != "team" {
-		t.Fatalf("name = %q, want it trimmed", created.Name)
+	normal := domainRule(false, exactSpaces(nodes.DefaultSpaceID, staging.ID), exactDomains("a.example.com", "b.example.com"))
+	if err := create(" team ", normal); !errors.Is(err, spacedomainpolicies.InvalidErr) {
+		t.Fatalf("a name with surrounding space: err = %v, want InvalidErr", err)
 	}
-	if got := created.Rule.Selector.Spaces.ExactSpaces.Value.Values; !slices.Equal(got, []uint64{nodes.DefaultSpaceID, staging.ID}) {
-		t.Fatalf("spaces = %v, want them sorted without duplicates", got)
+	if err := create("team", domainRule(false, exactSpaces(staging.ID, nodes.DefaultSpaceID, staging.ID), normal.Selector.Domains)); !errors.Is(err, spacedomainpolicies.InvalidErr) {
+		t.Fatalf("spaces that are not sorted without duplicates: err = %v, want InvalidErr", err)
+	}
+	if err := create("team", domainRule(false, normal.Selector.Spaces, exactDomains("B.Example.com.", "a.example.com", "b.example.com"))); !errors.Is(err, spacedomainpolicies.InvalidErr) {
+		t.Fatalf("domains that are not canonical names: err = %v, want InvalidErr", err)
+	}
+	created := createDomainPolicy(t, h, "team", normal)
+	if got := created.Rule.Selector.Spaces.ExactSpaces.Value.Values; created.Name != "team" || !slices.Equal(got, []uint64{nodes.DefaultSpaceID, staging.ID}) {
+		t.Fatalf("created %q with spaces %v, want the policy as it was stated", created.Name, got)
 	}
 	if got := created.Rule.Selector.Domains.ExactDomains.Value.Values; !slices.Equal(got, []string{"a.example.com", "b.example.com"}) {
-		t.Fatalf("domains = %v, want canonical names", got)
+		t.Fatalf("domains = %v, want them as they were stated", got)
 	}
 
-	row := spacedomainpolicies.ByID(h.Queries, created.ID)
-	if _, err := h.PostV1SpaceDomainPoliciesUpdate(admin, &apigen.SpaceDomainPolicyUpdateRequest{ID: created.ID, ExpectedBlockSeq: row.Meta.BlockSeq(), Name: "team", Disabled: true, Rule: created.Rule}); err != nil {
-		t.Fatalf("update at the current block: %v", err)
+	read := spacedomainpolicies.ByID(h.Queries, created.ID).Meta.Authorship.Version
+	if _, err := updateEntityAt(h, admin, read+1, &apigen.SpaceDomainPolicy{ID: created.ID, Name: "team", Disabled: true, Rule: created.Rule}); err != nil {
+		t.Fatalf("update that states the next version: %v", err)
 	}
-	if _, err := h.PostV1SpaceDomainPoliciesUpdate(admin, &apigen.SpaceDomainPolicyUpdateRequest{ID: created.ID, ExpectedBlockSeq: row.Meta.BlockSeq(), Name: "team", Rule: created.Rule}); !errors.Is(err, spacedomainpolicies.VersionConflictErr) {
-		t.Fatalf("update at a stale block: err = %v, want VersionConflictErr", err)
+	if _, err := updateEntityAt(h, admin, read+1, &apigen.SpaceDomainPolicy{ID: created.ID, Name: "team", Rule: created.Rule}); !errors.Is(err, WriteVersionConflictErr) {
+		t.Fatalf("update that states a stale version: err = %v, want WriteVersionConflictErr", err)
 	}
 }
 
@@ -286,13 +292,13 @@ func TestDomainPolicyAccess(t *testing.T) {
 	rule := domainRule(false, allSpacesBut(), exactDomains("a.example.com"))
 
 	for name, ctx := range map[string]apigen.Context{"space admin": spaceop, "agent session": agent} {
-		if _, err := h.PostV1SpaceDomainPoliciesCreate(ctx, &apigen.SpaceDomainPolicyCreateRequest{Name: "mine", Rule: rule}); !errors.Is(err, AccessDeniedErr) {
+		if _, err := createEntity(h, ctx, &apigen.SpaceDomainPolicy{Name: "mine", Rule: rule}); !errors.Is(err, AccessDeniedErr) {
 			t.Fatalf("%s create: err = %v, want AccessDeniedErr", name, err)
 		}
-		if _, err := h.PostV1SpaceDomainPoliciesUpdate(ctx, &apigen.SpaceDomainPolicyUpdateRequest{ID: def.ID, Name: def.Name, Disabled: true, Rule: def.Rule}); !errors.Is(err, spacedomainpolicies.NotFoundErr) {
+		if _, err := updateEntity(h, ctx, &apigen.SpaceDomainPolicy{ID: def.ID, Name: def.Name, Disabled: true, Rule: def.Rule}); !errors.Is(err, spacedomainpolicies.NotFoundErr) {
 			t.Fatalf("%s update: err = %v, want NotFoundErr", name, err)
 		}
-		if err := h.PostV1SpaceDomainPoliciesDelete(ctx, &apigen.SpaceDomainPolicyDeleteRequest{ID: def.ID}); !errors.Is(err, spacedomainpolicies.NotFoundErr) {
+		if err := deleteEntity(h, ctx, spaceDomainPolicyEntity, def.ID); !errors.Is(err, spacedomainpolicies.NotFoundErr) {
 			t.Fatalf("%s delete: err = %v, want NotFoundErr", name, err)
 		}
 		if seen := visibleOpening(t, h, ctx)[apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY]; len(seen) != 0 {
@@ -302,7 +308,7 @@ func TestDomainPolicyAccess(t *testing.T) {
 	if seen := visibleOpening(t, h, admin)[apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY]; len(seen) != 1 {
 		t.Fatalf("the cluster admin sees %d domain policies, want 1", len(seen))
 	}
-	if err := h.PostV1SpaceDomainPoliciesDelete(admin, &apigen.SpaceDomainPolicyDeleteRequest{ID: 999}); !errors.Is(err, spacedomainpolicies.NotFoundErr) {
+	if err := deleteEntity(h, admin, spaceDomainPolicyEntity, 999); !errors.Is(err, spacedomainpolicies.NotFoundErr) {
 		t.Fatalf("deleting an unknown policy: err = %v, want NotFoundErr", err)
 	}
 }
@@ -311,14 +317,14 @@ func TestSpaceDeleteRefusedWhileADomainPolicyNamesIt(t *testing.T) {
 	h, staging, _ := newDomainPolicyHandler(t)
 	admin := enforceCtx(1, false)
 	p := createDomainPolicy(t, h, "staging-names", domainRule(false, exactSpaces(staging.ID), exactDomains("a.example.com")))
-	err := h.PostV1SpacesDelete(admin, &apigen.SpaceDeleteRequest{ID: staging.ID})
+	err := deleteEntity(h, admin, spaceEntity, staging.ID)
 	if msg := displayOf(err); !strings.Contains(msg, "1 domain policy") {
 		t.Fatalf("space delete: err = %v (%q), want it to name the domain policy", err, msg)
 	}
-	if err := h.PostV1SpaceDomainPoliciesDelete(admin, &apigen.SpaceDomainPolicyDeleteRequest{ID: p.ID}); err != nil {
+	if err := deleteEntity(h, admin, spaceDomainPolicyEntity, p.ID); err != nil {
 		t.Fatalf("deleting the policy: %v", err)
 	}
-	if err := h.PostV1SpacesDelete(admin, &apigen.SpaceDeleteRequest{ID: staging.ID}); err != nil {
+	if err := deleteEntity(h, admin, spaceEntity, staging.ID); err != nil {
 		t.Fatalf("space delete once nothing names it: %v", err)
 	}
 }

@@ -44,7 +44,7 @@ func (h *Handler) GetV1Account(ctx apigen.Context) (*apigen.AccountView, error) 
 	return view, nil
 }
 
-func (h *Handler) PostV1AccountRename(ctx apigen.Context, req *apigen.AccountRenameRequest) (*apigen.StateFrame, error) {
+func (h *Handler) PostV1AccountRename(ctx apigen.Context, req *apigen.AccountRenameRequest) (*apigen.BlockFrame, error) {
 	if err := requireHuman(ctx); err != nil {
 		return nil, err
 	}

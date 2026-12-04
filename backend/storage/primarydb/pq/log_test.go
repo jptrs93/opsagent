@@ -4,12 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"net/netip"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
 
@@ -17,7 +21,7 @@ import (
 // A new write states none and the reducer counts it from the row.
 func TestTheReducerKeepsAStatedVersionAndCountsAnUnstatedOne(t *testing.T) {
 	ctx := context.Background()
-	q := Open(filepath.Join(t.TempDir(), "primary.db"))
+	q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer q.Close()
 	stated := func(kind apigen.MutationKind, version uint32, name string) Mutation {
 		m := DeploymentMutation(kind, deploymentForTest(5, name))
@@ -83,7 +87,7 @@ func TestOpenRefusesADatabaseThatDidNotStartTheRequiredRelease(t *testing.T) {
 
 func TestOpenRefusesADatabaseFromANewerRelease(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	Open(dbPath).Close()
+	openForTest(dbPath).Close()
 	db := sqlitedb.MustOpenWriter(dbPath)
 	if _, err := db.Exec(`UPDATE format_version SET version = ?`, DataModelFormatVersion+1); err != nil {
 		t.Fatal(err)
@@ -96,19 +100,49 @@ func TestOpenRefusesADatabaseFromANewerRelease(t *testing.T) {
 	}
 }
 
-func TestAFreshDatabaseStartsWithTheGenesisBlock(t *testing.T) {
+// The genesis of a cluster is block 1: the two spaces, the built-in node
+// access policies, the default space domain policy and the node of the
+// primary, stated by the root key. Nothing writes a genesis at an open.
+func TestANewClusterStartsWithTheGenesisBlock(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
+	CreateCluster(dbPath, PrimaryNode{Name: "first", Identifier: "machine-a", Underlay: netip.MustParseAddr("192.0.2.7"), WGPublicKey: "key"})
 	q := Open(dbPath)
 	blocks, err := q.Blocks(ctx, 0, 10)
 	if err != nil || len(blocks) != 1 || blocks[0].BlockSeq != 1 {
-		t.Fatalf("a fresh log = %+v, %v", blocks, err)
+		t.Fatalf("a new log = %+v, %v", blocks, err)
 	}
-	if got := kindsOf(blocks[0].Core.Value.Events[0].Mutations); len(got) != 4 || got[0] != "SPACE:CREATE:v1" || got[1] != "SPACE:CREATE:v1" {
-		t.Fatalf("the genesis block holds %v", got)
+	var types []apigen.CoreEntityType
+	for _, m := range blocks[0].Core.Value.Events[0].Mutations {
+		if m.Kind() != apigen.MutationKind_MUTATION_KIND_CREATE {
+			t.Fatalf("the genesis holds a mutation of kind %v", m.Kind())
+		}
+		types = append(types, m.Type())
+	}
+	space, access, domain, node := apigen.CoreEntityType_CORE_ENTITY_SPACE, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, apigen.CoreEntityType_CORE_ENTITY_NODE
+	want := []apigen.CoreEntityType{space, space}
+	for range nodeaccess.Builtins() {
+		want = append(want, access)
+	}
+	if want = append(want, domain, node); !slices.Equal(types, want) {
+		t.Fatalf("the genesis block holds %v, want %v", types, want)
 	}
 	if storedFormatForTest(t, dbPath) != DataModelFormatVersion {
-		t.Fatal("a fresh database is not at the format of this release")
+		t.Fatal("a new database is not at the format of this release")
+	}
+	primary, err := q.GetNodeRowByIdentifier(ctx, "machine-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := primary.Event.Value; n.ID != 1 || n.Operator.Name != "first" || !slices.Equal(n.Operator.Roles, []apigen.NodeRole{apigen.NodeRole_NODE_ROLE_PRIMARY}) ||
+		n.Reported.UnderlayAddress.Addr() != netip.MustParseAddr("192.0.2.7") || n.Reported.WgPublicKey != "key" {
+		t.Fatalf("the node of the primary = %+v", n)
+	}
+	if identifier, err := q.PrimaryNodeIdentifier(ctx); err != nil || identifier != "machine-a" {
+		t.Fatalf("the identifier of the node with the primary role = %q, %v", identifier, err)
+	}
+	if next, err := q.PeekEntityID(ctx, node); err != nil || next != 2 {
+		t.Fatalf("the next node id = %d, %v, want 2", next, err)
 	}
 	q.Close()
 	q = Open(dbPath)
@@ -119,6 +153,27 @@ func TestAFreshDatabaseStartsWithTheGenesisBlock(t *testing.T) {
 	if err := q.VerifyLog(ctx); err != nil {
 		t.Fatal(err)
 	}
+	rebuildForTest(t, q)
+}
+
+func TestOpenRefusesAnEmptyDatabase(t *testing.T) {
+	defer func() {
+		if message := fmt.Sprint(recover()); !strings.Contains(message, "this database is empty") {
+			t.Fatalf("Open of an empty database stopped with %q", message)
+		}
+	}()
+	Open(filepath.Join(t.TempDir(), "primary.db"))
+}
+
+func TestCreateClusterRefusesADatabaseThatExists(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "primary.db")
+	openForTest(dbPath).Close()
+	defer func() {
+		if message := fmt.Sprint(recover()); !strings.Contains(message, "already holds a database") {
+			t.Fatalf("a second create stopped with %q", message)
+		}
+	}()
+	CreateCluster(dbPath, PrimaryNode{Name: "second", Identifier: "machine-b"})
 }
 
 func seedCloneForTest(t *testing.T, q *Queries) (source, clone uint64) {
@@ -136,7 +191,7 @@ func seedCloneForTest(t *testing.T, q *Queries) (source, clone uint64) {
 
 func TestCloneIsStoredAndDecodedWithItsSource(t *testing.T) {
 	ctx := context.Background()
-	q := Open(filepath.Join(t.TempDir(), "primary.db"))
+	q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer q.Close()
 	source, clone := seedCloneForTest(t, q)
 
@@ -241,7 +296,7 @@ func TestAnUnknownStoredKindIsAnError(t *testing.T) {
 		"a source on an update":      {apigen.MutationKind_MUTATION_KIND_UPDATE, 3, "names source 3"},
 		"a source on a plain create": {apigen.MutationKind_MUTATION_KIND_CREATE, 3, "names source 3"},
 	} {
-		q := Open(filepath.Join(t.TempDir(), "primary.db"))
+		q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 		if _, err := q.db.ExecContext(ctx, `INSERT INTO blocks (block_seq, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash) VALUES (2, 1, 2, x'', 0, x'');
 INSERT INTO core_write_events (write_seq, block_seq, time, author_kind, author, session_kind, session_id, author_time) VALUES (2, 2, 1000, 2, 1, 0, 0, 1000)`); err != nil {
 			t.Fatal(err)
@@ -271,7 +326,7 @@ INSERT INTO core_write_events (write_seq, block_seq, time, author_kind, author, 
 
 func TestAMutationWithNoKindOrACloneWithNoSourceIsRefused(t *testing.T) {
 	ctx := context.Background()
-	q := Open(filepath.Join(t.TempDir(), "primary.db"))
+	q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer q.Close()
 	value := plainValueForTest(1, "level", "one")
 	for name, m := range map[string]Mutation{
@@ -295,7 +350,7 @@ func TestAMutationWithNoKindOrACloneWithNoSourceIsRefused(t *testing.T) {
 }
 
 func TestPeekEntityIDIsTheNextAllocationAndTakesNothing(t *testing.T) {
-	q := Open(filepath.Join(t.TempDir(), "primary.db"))
+	q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer q.Close()
 	ctx := context.Background()
 	for range 2 {

@@ -31,6 +31,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/nodepublisher"
 	"github.com/jptrs93/opsagent/backend/app/primary/webui"
 	"github.com/jptrs93/opsagent/backend/app/primary/webuihandler"
+	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
 	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/engine"
 	"github.com/jptrs93/opsagent/backend/lib/engine/plainvaluedist"
@@ -54,6 +55,7 @@ import (
 )
 
 type runtime struct {
+	machineID             string
 	backupStatus          *backup.StatusPublisher
 	store                 *state.Engine
 	assets                *assets.Store
@@ -78,7 +80,11 @@ func newRuntime() (*runtime, error) {
 		}
 		return nil, fmt.Errorf("checking primary database: %w", err)
 	}
-	store := state.Open(dbPath)
+	machineID, err := primarybootstrap.MachineID(ainit.StaticConfig.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	store := state.Open(dbPath, machineID)
 	secretsMgr, err := secrets.Open(ainit.StaticConfig.DataDir, store)
 	if err != nil {
 		return nil, err
@@ -128,6 +134,7 @@ func newRuntime() (*runtime, error) {
 		return nil, fmt.Errorf("loading nix store resets: %w", err)
 	}
 	return &runtime{
+		machineID:             machineID,
 		backupStatus:          &backup.StatusPublisher{},
 		store:                 store,
 		assets:                assetStore,

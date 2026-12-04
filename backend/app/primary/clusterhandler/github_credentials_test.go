@@ -8,9 +8,8 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/lib/repo/githubcredentials"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -22,7 +21,7 @@ func (p *countingGithubCredentials) LoadCredentials(context.Context) (*githubcre
 }
 
 func TestGHCRWorkerCredentialAuthorization(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	provider := &countingGithubCredentials{}
 	handler := &Handler{store: store, githubCredentials: provider}
 	for _, tc := range []struct {
@@ -39,7 +38,7 @@ func TestGHCRWorkerCredentialAuthorization(t *testing.T) {
 		{"no-assignment", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			node := nodes.EnsurePrimaryNode(store, tc.name, tc.name, netip.MustParseAddr("10.0.0.1"), "")
+			node := nodestest.EnsureNode(store, tc.name, tc.name, netip.MustParseAddr("10.0.0.1"), "")
 			if tc.image != "" {
 				spec := statetest.SpecWithVersion("latest")
 				spec.Container().Source = apigen.ContainerSource{Value: apigen.ContainerSourceValueOneof{RemoteImage: &apigen.RemoteImage{Image: tc.image}}}

@@ -3,7 +3,10 @@ import "core"
 
 // Built without signatures (WriteMetadata, docs/engineering/api.md). What
 // remains is in The author of a write in
-// docs/future-work/user-signed-mutations-and-two-key-secrets.md.
+// docs/future-work/user-signed-mutations-and-two-key-secrets.md. The
+// author's signature is not a write fact: the author signs the write event,
+// a consumer of blocks checks it, and a consumer of a state tree does not
+// (decided 2026-12-03). Number 4 of Authorship was that signature.
 
 // What is stated about the write that produced an entity. It is stored once
 // in the block, in the event of the write, and is not part of the entity.
@@ -16,7 +19,7 @@ type WriteMetadata {
         // the leader's clock
         time@3: i64
     }
-    // stated and signed by the author
+    // stated by the author
     authorship@2: type Authorship {
         author_kind@5: block_log_proposed.AuthorKind
         // the id of the user, the node or the root key
@@ -30,9 +33,6 @@ type WriteMetadata {
         // the author's clock at the write; acceptance.time minus this is the
         // lag of the write
         time@3: i64
-        // over version, time and the canonical encoding of the entity, with
-        // the fields the prune rules of the protocol name left out: the id
-        // at version 1. Absent until mutations are signed
-        signature@4: ?bytes
+        reserve @4
     }
 }

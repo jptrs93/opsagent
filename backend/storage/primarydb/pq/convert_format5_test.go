@@ -27,7 +27,7 @@ func oldTablesLeftForTest(t *testing.T, q *Queries) int {
 func TestFormat5ConversionWritesTheLogAsBlocks(t *testing.T) {
 	ctx := context.Background()
 	dbPath := format4ForTest(t)
-	q := Open(dbPath)
+	q := openForTest(dbPath)
 	defer q.Close()
 	if got := storedFormatForTest(t, dbPath); got != DataModelFormatVersion {
 		t.Fatalf("format after the open: %d", got)
@@ -115,7 +115,7 @@ func TestFormat5ConversionWritesTheLogAsBlocks(t *testing.T) {
 		}
 	}
 
-	versions, err := q.ListRetainedVersionsOf(ctx, 1)
+	versions, err := q.ListViewVersionsOf(ctx, 1)
 	if err != nil || len(versions) != 2 || versions[0].Version() != 1 || versions[0].Deleted || versions[1].Version() != 3 || !versions[1].Deleted {
 		t.Fatalf("versions of the deleted deployment: %+v %v", versions, err)
 	}
@@ -202,7 +202,7 @@ func TestFormat5ConversionWritesTheLogAsBlocks(t *testing.T) {
 		t.Fatalf("a write after the conversion breaks the chain: %v", err)
 	}
 	q.Close()
-	q = Open(dbPath)
+	q = openForTest(dbPath)
 	if seq, err := q.LastBlockSeq(ctx); err != nil || seq != fixtureBlocks+1 {
 		t.Fatalf("a second open changed the log: last = %d, %v", seq, err)
 	}
@@ -219,7 +219,7 @@ func TestFormat5ConversionNumbersTheBlocksWithNoGap(t *testing.T) {
 		`UPDATE spaces SET seq = 120 WHERE seq = 98`,
 		`INSERT INTO write_events (seq, time, actor) VALUES (110, 5, 0)`,
 		`UPDATE global_seq SET value = 125`)
-	q := Open(dbPath)
+	q := openForTest(dbPath)
 	defer q.Close()
 	if seq, err := q.LastBlockSeq(ctx); err != nil || seq != fixtureBlocks {
 		t.Fatalf("the last block = %d, %v, want %d", seq, err, fixtureBlocks)
@@ -273,7 +273,7 @@ func TestFormat5ConversionRefusesARuleThatNamesARemovedTarget(t *testing.T) {
 
 	for range 2 {
 		message := openPanicForTest(dbPath)
-		if !strings.Contains(message, "format 5 conversion") || !strings.Contains(message, "left at format 4") || !strings.Contains(message, `grant 3 ("lockdown")`) {
+		if !strings.Contains(message, "conversion from format 4") || !strings.Contains(message, "left at format 4") || !strings.Contains(message, `grant 3 ("lockdown")`) {
 			t.Fatalf("the open did not refuse the rule by name: %q", message)
 		}
 		if strings.Contains(message, preFormat5Suffix) {
@@ -307,7 +307,7 @@ func TestFormat5ConversionLeavesTheDatabaseWhenATableDiffers(t *testing.T) {
 		before := dumpTablesForTest(t, dbPath, tables)
 		for range 2 {
 			message := openPanicForTest(dbPath)
-			for _, want := range []string{"format 5 conversion", "left at format 4, with a copy at " + dbPath + preFormat5Suffix, c.want} {
+			for _, want := range []string{"conversion from format 4", "left at format 4, with a copy at " + dbPath + preFormat5Suffix, c.want} {
 				if !strings.Contains(message, want) {
 					t.Fatalf("%s: the open stopped with %q, which does not say %q", name, message, want)
 				}

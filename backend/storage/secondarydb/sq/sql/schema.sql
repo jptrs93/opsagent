@@ -7,9 +7,9 @@
 -- touches this file — a copy of secondary.db carries no cluster credentials
 -- or cross-node state.
 --
--- scheduled_instance_status is the one table whose shape is shared with the
--- primary: the worker appends rows locally and streams them to the primary,
--- which stores its cluster-wide copy under the same definition in primarydb.
+-- scheduled_instance_status holds what the worker reports to the primary: the
+-- worker appends rows locally and sends them to the primary, which holds
+-- them as the statuses of the instance in primarydb.
 
 -- Small machine-local key/value state, e.g. the worker's cached cluster network
 -- parameters (programmed into the network on boot before the primary is
@@ -65,15 +65,20 @@ CREATE TABLE IF NOT EXISTS local_scheduled_instance_cache (
     blob        BLOB NOT NULL
 );
 
--- Append-only observed status for each instance this node runs.
--- Latest row per scheduled_instance_id is the current status. Same shape as the
--- primary's table of the same name; the secondary's rows are forwarded to the
--- primary over the cluster stream but this local copy is never replicated.
+-- The statuses of each instance this node runs. A status is a version the
+-- node states: 1 for the first status of an instance and the next number for
+-- each later one. The row with the greatest version is the current status.
+-- The node reports the versions above the one the primary holds, and takes
+-- the number after the primary's for its current status when it is behind
+-- (app/secondary/cluster_session.go). A row with version 0 is the last
+-- status a release before format 4 wrote, which has no number. Rows are
+-- never deleted, and this local copy is never replicated.
 --
 -- Every secondary read here is covered by the primary key.
 CREATE TABLE IF NOT EXISTS scheduled_instance_status (
     scheduled_instance_id   INTEGER NOT NULL,
-    updated_at              INTEGER NOT NULL,  -- HLC clock, unix nanoseconds
+    version                 INTEGER NOT NULL,
+    updated_at              INTEGER NOT NULL,  -- the time the node observed the status, unix nanoseconds
     preparer_artifact       TEXT,     -- NULL while no preparer status is recorded
     -- The two preparation stages. There is no stored rollup: it is derived from
     -- this pair on read, so the two cannot disagree with it. Not nullable, since
@@ -88,5 +93,6 @@ CREATE TABLE IF NOT EXISTS scheduled_instance_status (
     runner_last_restart_at  INTEGER,  -- epoch ms
     runner_extra_blob       BLOB    NOT NULL DEFAULT x'',  -- JSON list of network diagnostics, empty when none
     runner_exit_code        INTEGER,
-    PRIMARY KEY (scheduled_instance_id, updated_at)
+    runner_crash_reason     INTEGER NOT NULL DEFAULT 0,  -- CrashReason, 0 when the status gives none
+    PRIMARY KEY (scheduled_instance_id, version)
 );

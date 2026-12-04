@@ -14,6 +14,7 @@ import {clearLoginState} from "../state/login.js";
 import {navigate} from "../lib/router.js";
 import {chevronDownIcon, logOutIcon} from "../lib/icons.js";
 import {NAV_GROUPS, groupOfPage} from "./nav.js";
+import {accountS} from "../state/account.js";
 import {themePicker} from "./themePicker.js";
 import {streamStatus} from "./streamStatus.js";
 
@@ -107,7 +108,8 @@ export function sidebar(activePage, {badges = {}} = {}) {
         });
     };
 
-    const groupBody = (group) => div({class: "flex flex-col gap-0.5"}, ...group.items.map(item));
+    const groupBody = (group) => div({class: "flex flex-col gap-0.5"},
+        ...group.items.map(entry => entry.admin ? () => accountS.val?.clusterAdmin ? item(entry) : "" : item(entry)));
 
     const nav = div(
         {class: "sidebar-nav"},

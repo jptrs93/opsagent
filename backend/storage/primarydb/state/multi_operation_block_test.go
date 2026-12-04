@@ -14,6 +14,7 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -29,10 +30,10 @@ func subscribeCommits(s *state.Engine) (chan *state.Commit, func()) {
 	return ch, unsubscribe
 }
 
-func runningStatus(instanceID uint64, at time.Time, status apigen.RunningStatus) pq.Mutation {
-	return pq.InstanceStatusMutation(pq.CanonicalInstanceStatus(&apigen.InstanceStatus{
+func runningStatus(q *pq.Queries, instanceID uint64, at time.Time, status apigen.RunningStatus) pq.Mutation {
+	return erru.Must(q.NextInstanceStatus(context.Background(), pq.CanonicalInstanceStatus(&apigen.InstanceStatus{
 		InstanceID: instanceID, UpdatedAt: apigen.Some(at), Runner: apigen.Some(apigen.RunnerStatus{Status: status}),
-	}))
+	})))
 }
 
 // A block cut after three operations holds the events of each in the order
@@ -40,10 +41,10 @@ func runningStatus(instanceID uint64, at time.Time, status apigen.RunningStatus)
 // scheduler reacted. Each operation has its own time and its own number in
 // its stream, and every write of the block is at the block's number.
 func TestABlockHoldsTheEventsOfSeveralOperations(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	ctx := context.Background()
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	startScheduler(t, store)
 	var tick atomic.Int64
 	base := time.UnixMilli(1_800_000_000_000)
@@ -82,7 +83,7 @@ func TestABlockHoldsTheEventsOfSeveralOperations(t *testing.T) {
 				panic(fmt.Sprintf("the third operation reads %d instances of the deployment the second one created", len(placed)))
 			}
 			instanceID = placed[0].InstanceID
-			b.Apply(ctx, runningStatus(instanceID, b.Now(), apigen.RunningStatus_RUNNING_STATUS_RUNNING))
+			b.Apply(ctx, runningStatus(q, instanceID, b.Now(), apigen.RunningStatus_RUNNING_STATUS_RUNNING))
 		}),
 	}
 	<-ran
@@ -159,8 +160,8 @@ func TestABlockHoldsTheEventsOfSeveralOperations(t *testing.T) {
 			t.Fatalf("%v %d was written as %+v, want event %d of block %d at %d by %+v", want.typ, want.id, md, want.writeSeq, block.BlockSeq, want.at.UnixMilli(), want.author)
 		}
 	}
-	if commit.Rebuilt || len(commit.Changes) == 0 || commit.Projection.BlockSeq != block.BlockSeq {
-		t.Fatalf("the commit of the block states %d tree changes, rebuilt %v, and the projection at block %d", len(commit.Changes), commit.Rebuilt, commit.Projection.BlockSeq)
+	if len(commit.Changes) == 0 || commit.Projection.BlockSeq != block.BlockSeq {
+		t.Fatalf("the commit of the block states %d tree changes and the projection at block %d", len(commit.Changes), commit.Projection.BlockSeq)
 	}
 	statetest.AssertBlockMatchesLog(t, store, block)
 	if err := store.Queries().VerifyLog(ctx); err != nil {
@@ -178,7 +179,7 @@ func TestABlockHoldsTheEventsOfSeveralOperations(t *testing.T) {
 // An operation that wrote nothing is answered when it returns, with the
 // block still open, and the operation before it is answered at the cut.
 func TestAnOperationThatWroteNothingDoesNotWaitForTheCut(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	ctx := context.Background()
 	before := lastBlockSeq(t, store)
@@ -277,7 +278,7 @@ func walkSteps(nodeID uint64, n int) []walkStep {
 				if !inst.Value.State.WantsRunning() || inst.Value.State == apigen.InstanceTarget_INSTANCE_TARGET_RUN_DRAINING {
 					status = apigen.RunningStatus_RUNNING_STATUS_STOPPED
 				}
-				b.Apply(ctx, runningStatus(inst.InstanceID, b.Now(), status))
+				b.Apply(ctx, runningStatus(q, inst.InstanceID, b.Now(), status))
 			}
 		default:
 			step.op = func(ctx context.Context, q *pq.Queries, b *state.Block) {
@@ -337,14 +338,14 @@ type walked struct {
 func runWalk(t *testing.T, steps []walkStep, cuts []int) walked {
 	t.Helper()
 	ctx := context.Background()
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { store.Close() })
 	store.OnFatal = func(_ context.Context, err error) { panic(err) }
 	var position atomic.Int64
 	base := time.UnixMilli(1_800_000_000_000)
 	store.SetClock(func() time.Time { return base.Add(time.Duration(position.Load()) * time.Second) })
 	store.HoldBarrier(true)
-	nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	startScheduler(t, store)
 	commits, unsubscribe := subscribeCommits(store)
 	defer unsubscribe()

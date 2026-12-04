@@ -2,11 +2,12 @@ package webuihandler
 
 import (
 	"errors"
+	"testing"
+
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
-	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -65,7 +66,7 @@ func TestDeploymentRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	}
 
 	create := func(name string, spaceID uint64, ref apigen.ValueRef) (*apigen.DeploymentRecord, error) {
-		return h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+		return h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 			SpaceID: spaceID, Name: name,
 			Scheduling: apigen.DedicatedScheduling(false, node.ID),
 			Spec:       plainValueEnvSpec("nginx", ref),
@@ -100,7 +101,7 @@ func TestDeploymentAssetRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	}
 
 	create := func(name string, spaceID uint64, ref apigen.ValueRef) (*apigen.DeploymentRecord, error) {
-		return h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+		return h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 			SpaceID: spaceID, Name: name,
 			Scheduling: apigen.DedicatedScheduling(false, node.ID),
 			Spec:       assetMountSpec("nginx", ref),
@@ -134,7 +135,7 @@ func TestDeploymentAddressRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	prodTarget := createTestDeployment(h.Store, "primary", prod.ID, "prod-api", &prodSpec)
 
 	create := func(name string, spaceID uint64, target *apigen.DeploymentRecord) (*apigen.DeploymentRecord, error) {
-		return h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+		return h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 			SpaceID: spaceID, Name: name,
 			Scheduling: apigen.DedicatedScheduling(false, node.ID),
 			Spec:       addressEnvSpec("nginx", target.Deployment.ID, target.Deployment.SpaceID),
@@ -168,7 +169,7 @@ func TestDeploymentCrossMountSourcesScopedToOwnOrGlobalSpace(t *testing.T) {
 	prodSource := createTestDeployment(h.Store, "primary", prod.ID, "prod-db", &prodSpec)
 
 	create := func(name string, spaceID, sourceID uint64) (*apigen.DeploymentRecord, error) {
-		return h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+		return h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 			SpaceID: spaceID, Name: name,
 			Scheduling: apigen.DedicatedScheduling(false, node.ID),
 			Spec:       crossMountSpec("nginx", sourceID),
@@ -200,7 +201,7 @@ func TestDeploymentSpaceMoveRevalidatesRefLocality(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creating prod config: %v", err)
 	}
-	referrer, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+	referrer, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 		SpaceID: prod.ID, Name: "web",
 		Scheduling: apigen.DedicatedScheduling(false, node.ID),
 		Spec:       plainValueEnvSpec("nginx", statetest.ValueVersions(h.Store, prodConfig)[0].Ref),
@@ -208,8 +209,8 @@ func TestDeploymentSpaceMoveRevalidatesRefLocality(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creating referencing deployment: %v", err)
 	}
-	if _, err := h.deploymentsMove(apigen.Context{}, &apigen.DeploymentMoveRequest{
-		DeploymentID: referrer.Deployment.ID, ExpectedBlockSeq: referrer.BlockSeq(), SpaceID: staging.ID,
+	if _, err := h.deploymentsMove(apigen.Context{}, &deploymentMoveRequest{
+		DeploymentID: referrer.Deployment.ID, Version: referrer.Version() + 1, SpaceID: staging.ID,
 	}); !isRefOutsideSpaceErr(err, deployments.PlainValueRefOutsideSpaceErr) {
 		t.Fatalf("move with prod config ref err = %v, want %v", err, deployments.PlainValueRefOutsideSpaceErr)
 	}
@@ -222,13 +223,13 @@ func TestDeploymentSpaceMoveRevalidatesRefLocality(t *testing.T) {
 	if len(mounters) != 1 || mounters[0].DeploymentID != mounter.Deployment.ID {
 		t.Fatalf("referrers = %+v, want the mounter %d", mounters, mounter.Deployment.ID)
 	}
-	if _, err := h.deploymentsMove(apigen.Context{}, &apigen.DeploymentMoveRequest{
-		DeploymentID: source.Deployment.ID, ExpectedBlockSeq: source.BlockSeq(), SpaceID: staging.ID, ReferencingDeployments: mounters,
+	if _, err := h.deploymentsMove(apigen.Context{}, &deploymentMoveRequest{
+		DeploymentID: source.Deployment.ID, Version: source.Version() + 1, SpaceID: staging.ID, ReferencingDeployments: mounters,
 	}); !errors.Is(err, values.MoveReferencesOutsideSpaceErr) {
 		t.Fatalf("mounted source move to staging err = %v, want %v", err, values.MoveReferencesOutsideSpaceErr)
 	}
-	moved, err := h.deploymentsMove(apigen.Context{}, &apigen.DeploymentMoveRequest{
-		DeploymentID: source.Deployment.ID, ExpectedBlockSeq: source.BlockSeq(), SpaceID: nodes.DefaultSpaceID, ReferencingDeployments: mounters,
+	moved, err := h.deploymentsMove(apigen.Context{}, &deploymentMoveRequest{
+		DeploymentID: source.Deployment.ID, Version: source.Version() + 1, SpaceID: nodes.DefaultSpaceID, ReferencingDeployments: mounters,
 	})
 	if err != nil {
 		t.Fatalf("mounted source move to global: %v", err)

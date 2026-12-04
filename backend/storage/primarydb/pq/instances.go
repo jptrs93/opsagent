@@ -3,7 +3,6 @@ package pq
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -54,16 +53,40 @@ func (q *Queries) NextInstanceID(ctx context.Context) (uint64, error) {
 	return q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_INSTANCE)
 }
 
-// GetInstance returns a retained instance, or sql.ErrNoRows once
-// retention pruned it.
+// GetInstance returns an instance, final or not, or sql.ErrNoRows for an id
+// no instance has.
 func (q *Queries) GetInstance(ctx context.Context, id uint64) (*InstanceEvent, error) {
 	return scanInstanceEvent(q.db.QueryRowContext(ctx, `SELECT `+instanceColumns+` FROM scheduled_instances e WHERE e.id = ?`, id))
 }
 
-// ListRetainedInstances returns every retained instance: the
-// non-final ones plus the newest final per ordinal of a live deployment.
-func (q *Queries) ListRetainedInstances(ctx context.Context) ([]*InstanceEvent, error) {
+// ListAllInstances returns every instance.
+func (q *Queries) ListAllInstances(ctx context.Context) ([]*InstanceEvent, error) {
 	return q.queryInstanceEvents(ctx, ``)
+}
+
+// ListViewInstances returns the instances of the view state: the non-final
+// ones plus the newest final per ordinal of a live deployment.
+func (q *Queries) ListViewInstances(ctx context.Context) ([]*InstanceEvent, error) {
+	return q.queryInstanceEvents(ctx, `WHERE e.in_view = 1`)
+}
+
+// ListViewInstancesOf returns the instances of one deployment that are in
+// the view state.
+func (q *Queries) ListViewInstancesOf(ctx context.Context, deploymentID uint64) ([]*InstanceEvent, error) {
+	return q.queryInstanceEvents(ctx, `WHERE e.deployment_id = ? AND e.in_view = 1`, deploymentID)
+}
+
+// ListInstancesOfDeployment returns every instance a deployment ever had.
+func (q *Queries) ListInstancesOfDeployment(ctx context.Context, deploymentID uint64) ([]apigen.Instance, error) {
+	events, err := q.queryInstanceEvents(ctx, `WHERE e.deployment_id = ?`, deploymentID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]apigen.Instance, 0, len(events))
+	for _, e := range events {
+		out = append(out, e.Value)
+	}
+	return out, nil
 }
 
 func (q *Queries) ListNonFinalInstances(ctx context.Context) ([]*InstanceEvent, error) {
@@ -74,8 +97,15 @@ func (q *Queries) ListNonFinalInstancesForDeployment(ctx context.Context, deploy
 	return q.queryInstanceEvents(ctx, `WHERE e.deployment_id = ? AND e.state != ?`, deploymentID, int64(apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED))
 }
 
-func (q *Queries) ListRetainedInstancesForNode(ctx context.Context, nodeID uint64) ([]*InstanceEvent, error) {
+// ListInstancesForNode returns every instance a node ever ran.
+func (q *Queries) ListInstancesForNode(ctx context.Context, nodeID uint64) ([]*InstanceEvent, error) {
 	return q.queryInstanceEvents(ctx, `WHERE e.node_id = ?`, nodeID)
+}
+
+// ListViewInstancesForNode returns the instances of a node that are in the
+// view state.
+func (q *Queries) ListViewInstancesForNode(ctx context.Context, nodeID uint64) ([]*InstanceEvent, error) {
+	return q.queryInstanceEvents(ctx, `WHERE e.node_id = ? AND e.in_view = 1`, nodeID)
 }
 
 func (q *Queries) ListDrainingDeploymentIDs(ctx context.Context) ([]uint64, error) {
@@ -143,108 +173,6 @@ func (q *Queries) GetInstanceState(ctx context.Context, id uint64) (*apigen.Inst
 		return nil, sql.ErrNoRows
 	}
 	return &states[0], nil
-}
-
-// PrunedInstanceState is the state of an instance that block b finalized
-// and retention pruned in the same block, so its rows are gone by the time
-// subscribers read it: the instance comes from the block's own payload, the
-// pinned version from the tables while another instance still pins it and
-// from the write log otherwise, and the status from the block or the log. It
-// returns nil when b carries no instance payload for id, which is a late
-// status report for an instance pruned earlier.
-func (q *Queries) PrunedInstanceState(ctx context.Context, b *apigen.Block, id uint64) (*apigen.InstanceState, error) {
-	var inst *apigen.Instance
-	var status *apigen.InstanceStatus
-	for m := range b.Mutations() {
-		if m.EntityID() != id || m.Entity() == nil {
-			continue
-		}
-		switch m.Type() {
-		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
-			inst = m.Entity().Value.Instance
-		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
-			status = m.Entity().Value.InstanceStatus
-		}
-	}
-	if inst == nil {
-		return nil, nil
-	}
-	cfg, err := q.GetDeploymentVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version)
-	if errors.Is(err, sql.ErrNoRows) {
-		cfg, err = q.GetLoggedDeploymentVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if status == nil {
-		latest, err := q.LatestMutation(ctx, apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, id)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if latest != nil && latest.Entity() != nil {
-			status = latest.Entity().Value.InstanceStatus
-		}
-	}
-	value := *inst
-	value.ID = id
-	state := &apigen.InstanceState{Instance: value, Config: *cfg}
-	if status != nil {
-		state.Status = apigen.Some(*status)
-	}
-	return state, nil
-}
-
-func (q *Queries) GetLoggedInstance(ctx context.Context, id uint64) (*apigen.Instance, error) {
-	var payload []byte
-	if err := q.db.QueryRowContext(ctx, `SELECT payload FROM core_write_event_mutations WHERE entity_type = ? AND entity_id = ? AND kind != ? ORDER BY write_seq DESC, idx DESC LIMIT 1`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE), id, int64(Delete)).Scan(&payload); err != nil {
-		return nil, err
-	}
-	entity, err := apigen.DecodeCoreEntity(payload)
-	if err != nil || entity.Value.Instance == nil {
-		return nil, fmt.Errorf("instance %d: %v", id, err)
-	}
-	inst := entity.Value.Instance
-	inst.ID = id
-	return inst, nil
-}
-
-func (q *Queries) ListLoggedInstancesForDeployment(ctx context.Context, deploymentID uint64) ([]apigen.Instance, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT entity_id, payload FROM core_write_event_mutations WHERE entity_type = ? AND kind = ? ORDER BY entity_id`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_INSTANCE), int64(Create))
-	if err != nil {
-		return nil, err
-	}
-	var ids []uint64
-	for rows.Next() {
-		var id uint64
-		var payload []byte
-		if err := rows.Scan(&id, &payload); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		entity, err := apigen.DecodeCoreEntity(payload)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if inst := entity.Value.Instance; inst != nil && inst.Deployment.DeploymentID == deploymentID {
-			ids = append(ids, id)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]apigen.Instance, 0, len(ids))
-	for _, id := range ids {
-		inst, err := q.GetLoggedInstance(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *inst)
-	}
-	return out, nil
 }
 
 func (q *Queries) ListLiveInstanceStates(ctx context.Context) ([]apigen.InstanceState, error) {

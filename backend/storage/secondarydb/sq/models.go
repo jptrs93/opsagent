@@ -10,6 +10,7 @@ import (
 
 type InstanceStatus struct {
 	InstanceID           int64
+	Version              int64
 	UpdatedAt            int64
 	PreparerArtifact     sql.NullString
 	PreparerInputsStatus int64
@@ -21,6 +22,7 @@ type InstanceStatus struct {
 	RunnerLastRestartAt  sql.NullInt64
 	RunnerExtraBlob      []byte
 	RunnerExitCode       sql.NullInt64
+	RunnerCrashReason    int64
 }
 
 type LocalInstanceCache struct {

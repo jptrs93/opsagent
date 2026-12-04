@@ -6,7 +6,7 @@ import {
     allDomainsExcluding,
     allowEffect,
     canonicalDomain,
-    createPayload,
+    draftPolicy,
     decide,
     denyEffect,
     describeDomains,
@@ -22,8 +22,6 @@ import {
     patternCovers,
     readDomains,
     ruleSentence,
-    togglePayload,
-    updatePayload,
     userSpaces,
 } from "./domainPolicies.js";
 
@@ -39,7 +37,7 @@ const policy = (id, name, deny, spaces, domains, extra = {}) => ({
     ...extra,
 });
 const defaultPolicy = policy(1, "default_ingress_domains", false, allSpacesExcluding(), allDomainsExcluding());
-const prodOnly = policy(2, "prod-only", true, allSpacesExcluding(PROD), exactDomains(["example.com", "*.example.com"]));
+const prodOnly = policy(2, "prod-only", true, allSpacesExcluding(PROD), exactDomains(["*.example.com", "example.com"]));
 
 test("the effect is a oneof of two empty messages", () => {
     assert.deepEqual(allowEffect(), {value: {allow: {}}});
@@ -65,7 +63,7 @@ test("selector summaries read naturally and resolve space names", () => {
     assert.equal(describeDomains(allDomainsExcluding(["*.internal.test"])), "all domains except *.internal.test");
     assert.equal(describeDomains(exactDomains(["example.com", "*.example.com"])), "example.com, *.example.com");
     assert.equal(describeDomains(undefined), "no domains");
-    assert.equal(ruleSentence(prodOnly.rule, NAMES), "all spaces except prod may not publish example.com, *.example.com");
+    assert.equal(ruleSentence(prodOnly.rule, NAMES), "all spaces except prod may not publish *.example.com, example.com");
     assert.equal(ruleSentence(defaultPolicy.rule, NAMES), "all spaces may publish all domains");
 });
 
@@ -146,7 +144,7 @@ test("a new draft is an enabled deny that still needs a name and a domain", () =
 test("a draft builds the rule with exactly one list per position", () => {
     assert.deepEqual(draftRule({...newDraft(), spaceIds: [PROD], domainsText: "Example.com, *.example.com"}), {
         effect: {value: {deny: {}}},
-        selector: {spaces: {allSpacesExcluding: {values: [PROD]}}, domains: {exactDomains: {values: ["example.com", "*.example.com"]}}},
+        selector: {spaces: {allSpacesExcluding: {values: [PROD]}}, domains: {exactDomains: {values: ["*.example.com", "example.com"]}}},
     });
     assert.deepEqual(draftRule({...newDraft(), deny: false, spacesMode: MODE_EXACT, spaceIds: [STAGING], domainsMode: MODE_EXCEPT}), {
         effect: {value: {allow: {}}},
@@ -154,23 +152,24 @@ test("a draft builds the rule with exactly one list per position", () => {
     });
 });
 
-test("a policy round trips through its draft into the update payload", () => {
+test("a policy round trips through its draft into the fields a write states", () => {
     const draft = draftFromPolicy(prodOnly);
     assert.deepEqual(draft, {
         name: "prod-only", deny: true, enabled: true,
         spacesMode: MODE_EXCEPT, spaceIds: [PROD],
-        domainsMode: MODE_EXACT, domainsText: "example.com\n*.example.com",
+        domainsMode: MODE_EXACT, domainsText: "*.example.com\nexample.com",
     });
-    assert.deepEqual(updatePayload(prodOnly, draft), {id: 2, expectedBlockSeq: 102, name: "prod-only", disabled: false, rule: prodOnly.rule});
+    assert.deepEqual(draftPolicy(draft), {name: "prod-only", disabled: false, rule: prodOnly.rule});
     assert.deepEqual(draftFromPolicy(defaultPolicy), {
         name: "default_ingress_domains", deny: false, enabled: true,
         spacesMode: MODE_EXCEPT, spaceIds: [],
         domainsMode: MODE_EXCEPT, domainsText: "",
     });
-    assert.deepEqual(createPayload({...draft, name: "  copy ", enabled: false}), {name: "copy", disabled: true, rule: prodOnly.rule});
+    assert.deepEqual(draftPolicy({...draft, name: "  copy ", enabled: false}), {name: "copy", disabled: true, rule: prodOnly.rule});
 });
 
-test("a toggle sends the whole policy with only disabled flipped", () => {
-    assert.deepEqual(togglePayload(prodOnly), {id: 2, expectedBlockSeq: 102, name: "prod-only", disabled: true, rule: prodOnly.rule});
-    assert.equal(togglePayload({...prodOnly, disabled: true}).disabled, false);
+test("a draft states its lists sorted and without duplicates", () => {
+    const rule = draftPolicy({...newDraft(), name: "p", spaceIds: [4, 2, 4], domainsText: "b.example.com\n*.a.example.com\nB.example.com"}).rule;
+    assert.deepEqual(rule.selector.spaces, {allSpacesExcluding: {values: [2, 4]}});
+    assert.deepEqual(rule.selector.domains, {exactDomains: {values: ["*.a.example.com", "b.example.com"]}});
 });

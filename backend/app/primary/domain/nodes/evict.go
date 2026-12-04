@@ -39,44 +39,14 @@ func IsEvictedIdentifier(q *pq.Queries, identifier string) bool {
 	return err == nil
 }
 
+// IsMember reports whether the node is a member of the cluster.
+func IsMember(node *apigen.Node) bool { return isMemberStatus(node.Status) }
+
+// IsPrimary reports whether the node is the primary.
+func IsPrimary(node *apigen.Node) bool { return slices.Contains(node.Operator.Roles, NodeRolePrimary) }
+
 func isPrimaryRow(row pq.CurrentNode) bool {
 	return slices.Contains(row.Event.Value.Operator.Roles, NodeRolePrimary)
-}
-
-func SetNodeDraining(ctx apigen.Context, store *state.Engine, identifier string, draining bool) (*pq.NodeEvent, error) {
-	var row pq.CurrentNode
-	err := state.Write(store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
-		current, err := q.GetNodeRowByIdentifier(ctx, identifier)
-		if err != nil {
-			return err
-		}
-		if !isMemberStatus(current.Event.Value.Status) {
-			return ErrNodeNotMember
-		}
-		if isPrimaryRow(current) {
-			return ErrNodeIsPrimary
-		}
-		target := apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL
-		if draining {
-			target = apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_DRAINING
-		} else if current.Event.Value.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_DRAINING {
-			row = current
-			return nil
-		}
-		var changed bool
-		row, changed = appendNodeVersion(current, func(spec *nodeEventSpec) {
-			spec.Status = target
-		})
-		if !changed {
-			return nil
-		}
-		applyNode(ctx, b, pq.Update, &row)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &row.Event, nil
 }
 
 // EvictNode evicts the node as long as it has no event newer than
@@ -142,7 +112,11 @@ func EvictNode(ctx apigen.Context, store *state.Engine, identifier string, expec
 			}
 			tombstone := &apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: previous.UpdatedAt}
 			tombstone.BumpUpdatedAt()
-			ms = append(ms, pq.InstanceStatusMutation(tombstone))
+			write, err := q.NextInstanceStatus(ctx, tombstone)
+			if err != nil {
+				return err
+			}
+			ms = append(ms, write)
 		}
 		previousStatus, err := q.GetLatestNodeStatus(ctx, nodeID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -153,7 +127,11 @@ func EvictNode(ctx apigen.Context, store *state.Engine, identifier string, expec
 			statusTombstone.UpdatedAt = previousStatus.UpdatedAt
 		}
 		statusTombstone.BumpUpdatedAt()
-		ms = append(ms, pq.NodeStatusMutation(statusTombstone))
+		statusWrite, err := q.NextNodeStatus(ctx, statusTombstone)
+		if err != nil {
+			return err
+		}
+		ms = append(ms, statusWrite)
 		keyslots, err := q.NodeSecretKeyslotDeletes(ctx, nodeID)
 		if err != nil {
 			return err
@@ -201,7 +179,7 @@ func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, 
 			out.Deployments = append(out.Deployments, cfg)
 		}
 	}
-	events, err := q.ListRetainedInstancesForNode(ctx, nodeID)
+	events, err := q.ListInstancesForNode(ctx, nodeID)
 	if err != nil {
 		return out, err
 	}

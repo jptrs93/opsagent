@@ -3,16 +3,14 @@ package webuihandler
 import (
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"io"
 	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
@@ -179,78 +177,4 @@ func (h *Handler) uploadAsset(ctx apigen.Context, request *http.Request) (*pq.As
 	return asset, nil
 }
 
-func (h *Handler) PostV1AssetsRename(ctx apigen.Context, req *apigen.AssetRenameRequest) (*apigen.StateFrame, error) {
-	if req.AssetID == 0 {
-		return nil, AssetIDRequiredErr
-	}
-	newKey := strings.TrimSpace(req.NewKey)
-	if newKey == "" {
-		return nil, AssetKeyRequiredErr
-	}
-	if err := h.requireAssetAccess(ctx, vUpdate, req.AssetID); err != nil {
-		return nil, err
-	}
-	meta, err := h.Assets.RenameAsset(ctx, ctx.Author(), req.AssetID, newKey)
-	if err != nil {
-		return nil, mapAssetStoreErr(err)
-	}
-	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_ASSET, meta.AssetID), nil
-}
-
-// PostV1AssetsMove relocates an asset within its space's folder tree. When
-// space_id names another space it moves the asset there as a clone under a
-// new id that names the same stored content, with every pin and mount
-// rewritten and the old asset deleted.
-func (h *Handler) PostV1AssetsMove(ctx apigen.Context, req *apigen.AssetMoveRequest) (*apigen.StateFrame, error) {
-	if req.AssetID == 0 {
-		return nil, AssetIDRequiredErr
-	}
-	s, err := h.assetMoveSubject(ctx, req.AssetID, req.SpaceID.Value)
-	if err != nil {
-		return nil, err
-	}
-	if req.SpaceID.Present && s.destSpace != s.spaceID {
-		return h.moveValue(ctx, s, values.DirectoryID(req.AssetDirectoryID), req.ReferencingDeployments)
-	}
-	if err := h.requireAccess(ctx, vUpdate, eAsset, s.spaceID, s.id); err != nil {
-		return nil, err
-	}
-	if err := assets.MoveAssetDirectory(h.Store, ctx.Author(), req.AssetID, values.DirectoryID(req.AssetDirectoryID)); err != nil {
-		return nil, mapAssetStoreErr(err)
-	}
-	asset, ok := assets.GetAsset(h.Store.Queries(), req.AssetID)
-	if !ok {
-		return nil, AssetNotFoundErr
-	}
-
-	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_ASSET, asset.AssetID), nil
-}
-
-func (h *Handler) PostV1AssetsDelete(ctx apigen.Context, req *apigen.AssetDeleteRequest) error {
-	if req.AssetID == 0 {
-		return AssetIDRequiredErr
-	}
-	if err := h.requireAssetAccess(ctx, vDelete, req.AssetID); err != nil {
-		return err
-	}
-	// Held across the reference check and the delete so a deployment cannot pin
-	// a version of this asset in between; the asset operation lock orders ahead
-	// of the global lock, matching the upload and reclaim paths.
-	assetOps := h.Assets.AssetOperationLocker()
-	assetOps.Lock()
-	defer assetOps.Unlock()
-	validate := func(q *pq.Queries) error {
-		live, err := nodes.ReadLiveState(ctx, q)
-		if err != nil {
-			return err
-		}
-		if details := deployments.RefDetails(ctx, q, live, deployments.IDSet([]uint64{req.AssetID}), deployments.AssetRefIDs); len(details) > 0 {
-			return deployments.ReferenceInUseDetailErr("Asset", details)
-		}
-		return nil
-	}
-	if err := h.Assets.DeleteAssetLocked(ctx, ctx.Author(), req.AssetID, validate); err != nil {
-		return mapAssetStoreErr(err)
-	}
-	return nil
-}
+const assetEntity = apigen.CoreEntityType_CORE_ENTITY_ASSET

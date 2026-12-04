@@ -8,7 +8,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -50,7 +49,7 @@ func TestPrepareOutputIsReadByDeploymentVersion(t *testing.T) {
 	previous := ainit.StaticConfig.PrepareOutputDir
 	ainit.StaticConfig.PrepareOutputDir = t.TempDir()
 	t.Cleanup(func() { ainit.StaticConfig.PrepareOutputDir = previous })
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
 	spec.Workload.Value.Container.Version = "1.25"

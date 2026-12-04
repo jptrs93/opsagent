@@ -3,11 +3,13 @@ import {describeGrantUsers} from "./authz.js";
 import {deploymentDeleted} from "./deployment.js";
 import {resolvePolicyPeer} from "./networkPolicies.js";
 
+// group is the operation group of the write that moves an entity of the
+// kind. A secret has none: its move keeps a request of its own.
 export const MOVE_KINDS = {
-    deployment: {entityType: DEPLOYMENT, noun: "deployment", plural: "deployments", method: "postV1DeploymentsMove", idField: "deploymentId"},
-    secret: {entityType: SECRET, noun: "secret", plural: "secrets", method: "postV1SecretsMove", idField: "secretId", directoryField: "vaultDirectoryId"},
-    plainValue: {entityType: PLAIN_VALUE, noun: "plain value", plural: "plain values", method: "postV1PlainValuesMove", idField: "plainValueId", directoryField: "vaultDirectoryId"},
-    asset: {entityType: ASSET, noun: "asset", plural: "assets", method: "postV1AssetsMove", idField: "assetId", directoryField: "assetDirectoryId"},
+    deployment: {entityType: DEPLOYMENT, noun: "deployment", plural: "deployments", group: 2},
+    secret: {entityType: SECRET, noun: "secret", plural: "secrets"},
+    plainValue: {entityType: PLAIN_VALUE, noun: "plain value", plural: "plain values", group: 3},
+    asset: {entityType: ASSET, noun: "asset", plural: "assets", group: 4},
 };
 
 const kindOf = (kind) => {
@@ -27,22 +29,81 @@ const deploymentSeqs = (preview) => (preview?.referencingDeployments || [])
 const policySeqs = (preview) => (preview?.referencingNetworkPolicies || [])
     .map((item) => ({networkPolicyId: Number(item.networkPolicyId), expectedBlockSeq: Number(item.expectedBlockSeq || 0)}));
 
-// moveRequest is the request of the kind's move endpoint. The referrer lists
-// are the preview's, unchanged: the server refuses a move whose lists differ
-// from the referrers it derives.
-export function moveRequest({kind, id, expectedBlockSeq}, {spaceId, directoryId} = {}, preview = null) {
-    const spec = kindOf(kind);
-    const request = {[spec.idField]: Number(id), spaceId: Number(spaceId), referencingDeployments: deploymentSeqs(preview)};
-    if (kind === "deployment") {
-        request.expectedBlockSeq = Number(expectedBlockSeq || 0);
-        request.referencingNetworkPolicies = policySeqs(preview);
-        return request;
-    }
-    if (Number(directoryId || 0)) request[spec.directoryField] = Number(directoryId);
+// secretMoveRequest is the request of the move of a secret. The referrer
+// list is the preview's, unchanged: the server refuses a move whose list
+// differs from the referrers it derives.
+export function secretMoveRequest({id}, {spaceId, directoryId} = {}, preview = null) {
+    const request = {secretId: Number(id), spaceId: Number(spaceId), referencingDeployments: deploymentSeqs(preview)};
+    if (Number(directoryId || 0)) request.vaultDirectoryId = Number(directoryId);
     return request;
 }
 
-export const moveMethod = (kind) => kindOf(kind).method;
+export const moveGroup = (kind) => kindOf(kind).group;
+
+// movedClone is the entity a move creates: the entity as it is, with no id
+// and in its destination. The clone of a deployment keeps the volume of the
+// deployment it is made from.
+export function movedClone(kind, entity, {spaceId, directoryId} = {}) {
+    const out = {...entity, id: 0, spaceId: Number(spaceId)};
+    if (kind === "deployment") out.volumeId = entity.volumeId ?? Number(entity.id);
+    else out.fs = {...entity.fs, directoryId: Number(directoryId || 0) || undefined};
+    return out;
+}
+
+// rewriteReferrer changes every reference of a deployment to the moved
+// entity into a reference to the clone. A reference to a value pins version
+// 1 of the clone, and an address names the destination space beside it.
+export function rewriteReferrer(kind, deployment, id, clone, spaceId) {
+    const from = Number(id);
+    const runtime = deployment.spec?.workload?.value?.container?.runtime;
+    if (!runtime) return;
+    const repin = (ref, field) => {
+        if (ref && Number(ref[field]) === from) Object.assign(ref, {[field]: clone, version: 1});
+    };
+    for (const env of Object.values(runtime.envVars || {})) {
+        const value = env?.value || {};
+        if (kind === "plainValue") repin(value.plainValue?.plainValue, "plainValueId");
+        if (kind === "asset") repin(value.asset?.asset, "assetId");
+        if (kind === "deployment" && Number(value.address?.deploymentId) === from) Object.assign(value.address, {deploymentId: clone, spaceId: Number(spaceId)});
+    }
+    if (kind === "asset") for (const mount of runtime.assetMounts || []) repin(mount.asset, "assetId");
+    if (kind === "deployment") {
+        for (const mount of runtime.crossDeploymentMounts || []) {
+            if (Number(mount.deploymentId) === from) mount.deploymentId = clone;
+        }
+    }
+}
+
+// rewritePolicy changes the peers of a network policy that name the moved
+// deployment into peers that name the clone.
+export function rewritePolicy(policy, id, clone) {
+    for (const peer of [policy.source, policy.destination]) {
+        const named = peer?.target?.value?.deployment;
+        if (named && Number(named.deploymentId) === Number(id)) peer.target.value.deployment = {deploymentId: clone};
+    }
+}
+
+// moveMutations is the write of a move: the clone, the referrers the preview
+// lists with their references rewritten to the clone, and the delete of the
+// entity. w is the write module: held, clone, update, remove and PLACEHOLDER.
+// The primary derives the same mutations and refuses a write that differs.
+export function moveMutations({kind, id, expectedBlockSeq = 0}, target, preview, w) {
+    const type = kindOf(kind).entityType;
+    const source = w.held(type, id)?.entity;
+    if (!source) throw new Error(`The ${kindOf(kind).noun} is not loaded. Reload the page and try again.`);
+    const out = [w.clone(type, id, movedClone(kind, source, target))];
+    for (const item of deploymentSeqs(preview)) {
+        out.push(w.update(DEPLOYMENT, item.deploymentId,
+            (deployment) => rewriteReferrer(kind, deployment, id, w.PLACEHOLDER, target.spaceId), {blockSeq: item.expectedBlockSeq}));
+    }
+    if (kind === "deployment") {
+        for (const item of policySeqs(preview)) {
+            out.push(w.update(NETWORK_POLICY, item.networkPolicyId, (policy) => rewritePolicy(policy, id, w.PLACEHOLDER), {blockSeq: item.expectedBlockSeq}));
+        }
+    }
+    out.push(w.remove(type, id, {blockSeq: expectedBlockSeq}));
+    return out;
+}
 
 // movedId is the id of the clone, read from the receipt of a move. It is 0
 // when the caller may not view the destination and the receipt states no
@@ -60,11 +121,12 @@ export const referrersDiffer = (before, after) =>
     !sameSeqs(before?.referencingDeployments, after?.referencingDeployments, "deploymentId")
     || !sameSeqs(before?.referencingNetworkPolicies, after?.referencingNetworkPolicies, "networkPolicyId");
 
-// referrersChangedError recognises the answer of a move whose referrer lists
-// no longer match. The wire error carries no code, so the status and the two
-// fixed messages are what there is to read.
-export const referrersChangedError = (error) => Number(error?.status || 0) === 409
-    && /^Referencing (deployments|network policies) changed/.test(String(error?.message || ""));
+// referrersChangedError recognises the answer of a move whose mutations no
+// longer match what the primary derives: an entity of the move changed, or
+// the referrers did. The refusal of a referrer list carries no code, so the
+// status and the two fixed messages are what there is to read.
+export const referrersChangedError = (error) => ["version_conflict", "move_mutations_differ"].includes(error?.apiErr?.internalErr)
+    || (Number(error?.status || 0) === 409 && /^Referencing (deployments|network policies) changed/.test(String(error?.message || "")));
 
 const deploymentRow = (deployments, id) => (deployments || []).find((row) => {
     const record = row?.config || row;

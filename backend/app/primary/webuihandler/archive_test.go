@@ -3,9 +3,11 @@ package webuihandler
 import (
 	"bytes"
 	"context"
-	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"math"
+	"slices"
 	"testing"
+
+	"github.com/jptrs93/opsagent/backend/lib/statetree"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/chunks"
@@ -56,7 +58,7 @@ func TestChunkRecordsNeverReachABrowser(t *testing.T) {
 		var held int
 		h.Store.View(func() {
 			h.Store.Trees().Forest.Walk(statetree.Ref{Tree: statetree.Reported}, func(r statetree.Ref, _ []byte) {
-				if apigen.PlaceOf(r.Tree, r.Path).EntityType == kind {
+				if place := apigen.PlaceOf(r.Tree, r.Path); place.Kind == apigen.StatePlaceEntity && place.EntityType == kind {
 					held++
 				}
 			})
@@ -67,12 +69,20 @@ func TestChunkRecordsNeverReachABrowser(t *testing.T) {
 	}
 	admin := followUser(t, h, 1)
 	if _, err := h.Chunks.Sync(context.Background(), 4, &apigen.ClusterChunksSyncRequest{ToDay: math.MaxUint32, Logs: apigen.Some(apigen.LogChunkSet{
-		Chunks: []apigen.LogChunk{{DeploymentID: 9, Day: 20_001, Level: 2, Seq: 78, MinTime: 1, MaxTime: 2, RowCount: 3, SizeBytes: 10, Sha256: bytes.Repeat([]byte{2}, 32)}},
+		Chunks: []apigen.LogChunk{
+			{DeploymentID: 9, Day: 20_000, Level: 2, Seq: 77, MinTime: 1, MaxTime: 2, RowCount: 3, SizeBytes: 10, Sha256: bytes.Repeat([]byte{1}, 32)},
+			{DeploymentID: 9, Day: 20_001, Level: 2, Seq: 78, MinTime: 1, MaxTime: 2, RowCount: 3, SizeBytes: 10, Sha256: bytes.Repeat([]byte{2}, 32)},
+		},
 	})}); err != nil {
 		t.Fatal(err)
 	}
-	if msgs := admin.drain(); len(msgs) != 0 {
-		t.Fatalf("a write of a chunk record was sent to the cluster admin: %+v", msgs)
+	msgs := admin.drain()
+	if len(msgs) != 1 {
+		t.Fatalf("the cluster admin received %d messages for the block of a chunk record", len(msgs))
+	}
+	changes := frameOf(msgs[0]).Reported.Value.Changes
+	if len(changes) != 1 || !slices.Equal(changes[0].Path, statetree.Counts(statetree.Reported, apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK).Path) {
+		t.Fatalf("a write of a chunk record sent the cluster admin more than the count of the records: %s", frameText(msgs...))
 	}
 }
 

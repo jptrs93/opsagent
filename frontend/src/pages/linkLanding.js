@@ -5,7 +5,7 @@ import {authButtonBase, authButtonClass, authCard, authLinkClass, fieldGroup, fi
 import {newPasswordInput, offersPasskey, passkeyStep, passwordRequired} from "../components/credentialSteps.js";
 import {capi} from "../capi/index.js";
 import {setLoginFromResponse} from "../state/login.js";
-import {loadAuthMethods} from "../state/authMethods.js";
+import {authMethodsS, loadAuthMethods} from "../state/authMethods.js";
 
 const {a, div, form, p, span} = van.tags;
 
@@ -70,10 +70,14 @@ export function linkLandingPage(kind, token) {
         submit);
     };
 
+    // The form reads the login methods of the cluster. It is built once they
+    // are loaded: a form built before would be built again when they arrive,
+    // and what was typed into it would be lost.
     const body = () => {
+        const checking = () => p({class: "text-sm text-gray-400", "data-testid": "landing-checking"}, "Checking the link…");
         switch (phase.val) {
-            case "checking": return p({class: "text-sm text-gray-400", "data-testid": "landing-checking"}, "Checking the link…");
-            case "form": return credentialsForm();
+            case "checking": return checking();
+            case "form": return authMethodsS.val.status === "loading" ? checking() : credentialsForm();
             case "passkey": return passkeyStep({
                 status,
                 onDone: () => navigate("/"),

@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const DataModelFormatVersion = 5
+const DataModelFormatVersion = 6
 
 const convertedFromFormat = 4
 
@@ -21,13 +21,19 @@ func storedDataModelFormat(db *sql.DB) int64 {
 	return version
 }
 
-func requireDataModelFormat(db *sql.DB) {
+const emptyRefusal = "this database is empty: the installer creates the database of a cluster"
+
+func holdsTables(db *sql.DB) bool {
 	var tables int64
-	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_litestream_%'`).Scan(&tables); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).Scan(&tables); err != nil {
 		panic(fmt.Errorf("format check: %w", err))
 	}
-	if tables == 0 {
-		return
+	return tables != 0
+}
+
+func requireDataModelFormat(db *sql.DB) {
+	if !holdsTables(db) {
+		panic(emptyRefusal)
 	}
 	var present int64
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'format_version'`).Scan(&present); err != nil {

@@ -196,8 +196,8 @@ func (s *Session) handleIncoming(msg *apigen.MsgToPrimary) {
 	switch {
 	case msg.ClusterHello.Present:
 		s.handleClusterHello(&msg.ClusterHello.Value)
-	case msg.StatusWrite.Present:
-		s.handleStatusWrite(&msg.StatusWrite.Value)
+	case msg.StatusBatch.Present:
+		s.handleStatusBatch(&msg.StatusBatch.Value)
 	case msg.NetMapStatus.Present:
 		status := msg.NetMapStatus.Value
 		slog.InfoContext(s.sessCtx, fmt.Sprintf("secondary network map status persistedBlockSeq=%d appliedBlockSeq=%d error=%q",
@@ -284,20 +284,24 @@ func (s *Session) closeAllLogStreams() {
 	}
 }
 
-// handleStatusWrite persists a status transition reported by a secondary using the
-// secondary's UpdatedAt clock as the authoritative identity. Same clock →
-// idempotent upsert, so reconnect re-pushes do not create duplicate history
-// rows. If the primary has drifted above the secondary's latest clock, the extra
-// rows are deleted so the primary converges to the secondary's view.
-func (s *Session) handleStatusWrite(st *apigen.InstanceStatus) {
-	if st == nil || st.InstanceID == 0 {
-		return
+// handleStatusBatch writes the statuses a node reported as one write. A
+// status of an instance that is not a live instance of the node is left out.
+// Nothing is sent back: a node learns the version the primary holds from its
+// next snapshot.
+func (s *Session) handleStatusBatch(batch *apigen.StatusBatch) {
+	allowed := buildAllowedRefs(s.store.FetchScheduledSnapshot(s.predicate))
+	reports := make([]apigen.StatusVersion, 0, len(batch.Statuses))
+	for i := range batch.Statuses {
+		id := batch.Statuses[i].Status.InstanceID
+		if !allowed.instanceAllowed(id) {
+			slog.WarnContext(s.sessCtx, "leaving out a status of an instance that is not a live instance of the node", "instance_id", id)
+			continue
+		}
+		reports = append(reports, batch.Statuses[i])
 	}
-	if !buildAllowedRefs(s.store.FetchScheduledSnapshot(s.predicate)).instanceAllowed(st.InstanceID) {
-		slog.WarnContext(s.sessCtx, "rejecting cross-machine secondary status write", "instance_id", st.InstanceID)
-		return
+	if err := instances.WriteReportedStatuses(s.store, s.NodeID, reports); err != nil {
+		slog.WarnContext(s.sessCtx, fmt.Sprintf("refused a batch of %d statuses", len(reports)), "err", err)
 	}
-	instances.WriteReplicatedStatus(s.store, s.NodeID, st)
 }
 
 // requestLogs sends a log request to the secondary and returns a reader that yields

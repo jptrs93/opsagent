@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
 	"net"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/lib/wgkey"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
@@ -49,24 +49,27 @@ func (s Service) Initialize(_ context.Context, opts Options) (*Result, error) {
 		return nil, fmt.Errorf("checking primary database: %w", err)
 	}
 
-	store := state.Open(dbPath)
-	complete := false
-	defer func() {
-		_ = store.Close()
-		if !complete {
-			cleanupBootstrapArtifacts(s.DataDir)
-		}
-	}()
 	underlay, err := ResolvePrimaryUnderlayAddress(opts.UnderlayAddress, opts.Initial.ClusterListen)
 	if err != nil {
 		return nil, err
 	}
+	complete := false
+	defer func() {
+		if !complete {
+			cleanupBootstrapArtifacts(s.DataDir)
+		}
+	}()
 	primaryIdentifier := uuid.NewString()
 	nodeKey, err := wgkey.LoadOrGenerate(s.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("generating WireGuard node key: %w", err)
 	}
-	nodes.EnsurePrimaryNode(store, "primary", primaryIdentifier, underlay, nodeKey.PublicBase64())
+	if err := writeMachineID(s.DataDir, primaryIdentifier); err != nil {
+		return nil, err
+	}
+	pq.CreateCluster(dbPath, pq.PrimaryNode{Name: "primary", Identifier: primaryIdentifier, Underlay: underlay, WGPublicKey: nodeKey.PublicBase64()})
+	store := state.Open(dbPath, primaryIdentifier)
+	defer store.Close()
 	secretsMgr, err := secrets.Initialize(s.DataDir, store)
 	if err != nil {
 		return nil, err
@@ -119,7 +122,11 @@ func (s Service) Validate(_ context.Context) error {
 		}
 		return err
 	}
-	store := state.Open(dbPath)
+	machineID, err := MachineID(s.DataDir)
+	if err != nil {
+		return err
+	}
+	store := state.Open(dbPath, machineID)
 	defer store.Close()
 	secretsMgr, err := secrets.Open(s.DataDir, store)
 	if err != nil {
@@ -190,7 +197,7 @@ func enabledValue(enabled bool, value string) string {
 
 func cleanupBootstrapArtifacts(dataDir string) {
 	dbPath := filepath.Join(dataDir, "primary.db")
-	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm", filepath.Join(dataDir, "machine.key")} {
+	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm", filepath.Join(dataDir, "machine.key"), filepath.Join(dataDir, machineIDFile)} {
 		_ = os.Remove(path)
 	}
 }

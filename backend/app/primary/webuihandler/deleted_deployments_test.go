@@ -2,12 +2,13 @@ package webuihandler
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jptrs93/goutil/erru"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
@@ -42,7 +43,7 @@ func newDeletedFixture(t *testing.T) *deletedFixture {
 	})), h.Store.Self()); err != nil {
 		t.Fatalf("seed deployment viewer grant: %v", err)
 	}
-	node := ensureTestNode(h.Store, "primary", "primary-id")
+	node := ensureTestNode(h.Store, "primary", "primary")
 	h.NodeID = node.ID
 	h.GitVersions = &fakeGitSourceProvider{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -61,8 +62,8 @@ func runAndDelete(t *testing.T, h *Handler, spaceID uint64, name string, nodeID 
 	created := statetest.MustCreateStoppedDeploymentForNode(h.Store, apigen.Context{}, spaceID, name, nodeID, &spec)
 	inst := runStoppedInstance(t, h, created, nodeID)
 	deleted := statetest.DeleteDeployment(h.Store, apigen.Context{Ctx: context.Background(), User: &apigen.User{ID: 1}}, created.Deployment.ID)
-	if _, err := h.Queries.GetInstance(context.Background(), inst.ID); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("instance %d after the delete: err = %v, want its row pruned", inst.ID, err)
+	if view := erru.Must(h.Queries.ListViewInstancesOf(context.Background(), created.Deployment.ID)); len(view) != 0 {
+		t.Fatalf("instance %d after the delete: the view state holds %+v, want none", inst.ID, view)
 	}
 	return deleted, inst
 }
@@ -203,7 +204,7 @@ func TestDeletedDeploymentLogQuery(t *testing.T) {
 
 func TestDeletedDeploymentNodes(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
-	node := ensureTestNode(h.Store, "primary", "primary-id")
+	node := ensureTestNode(h.Store, "primary", "primary")
 	spec := nixDeploymentSpec("github.com/acme/app", "flake.nix")
 	const formerNode = 77
 
@@ -291,22 +292,21 @@ func TestDeletedDeploymentRunReport(t *testing.T) {
 	}
 }
 
-func TestRunReportOfAPrunedInstanceOfALiveDeploymentStaysNotFound(t *testing.T) {
+func TestRunReportOfAnInstanceOutsideTheViewState(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
-	node := ensureTestNode(h.Store, "primary", "primary-id")
+	node := ensureTestNode(h.Store, "primary", "primary")
 	h.NodeID = node.ID
 	spec := nixDeploymentSpec("github.com/acme/app", "flake.nix")
 	live := statetest.MustCreateStoppedDeploymentForNode(h.Store, apigen.Context{}, nodes.DefaultSpaceID, "live", node.ID, &spec)
 	older := runStoppedInstance(t, h, live, node.ID)
 	newer := runStoppedInstance(t, h, live, node.ID)
-	if _, err := h.Queries.GetInstance(context.Background(), older.ID); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("older final instance: err = %v, want its row pruned", err)
+	if view := erru.Must(h.Queries.ListViewInstancesOf(context.Background(), live.Deployment.ID)); len(view) != 1 || view[0].InstanceID != newer.ID {
+		t.Fatalf("the view state holds %+v, want the newer final instance alone", view)
 	}
-	if _, err := h.PostV1DeploymentsRunReport(enforceCtx(1, false), &apigen.DeploymentRunReportRequest{InstanceID: older.ID, Run: 1}); !errors.Is(err, deployments.NotFoundErr) {
-		t.Fatalf("pruned instance of a live deployment: err = %v, want NotFoundErr", err)
-	}
-	if _, err := h.PostV1DeploymentsRunReport(enforceCtx(1, false), &apigen.DeploymentRunReportRequest{InstanceID: newer.ID, Run: 1}); err != nil {
-		t.Fatalf("retained instance of a live deployment: %v", err)
+	for label, id := range map[string]uint64{"an instance outside the view state": older.ID, "an instance of the view state": newer.ID} {
+		if _, err := h.PostV1DeploymentsRunReport(enforceCtx(1, false), &apigen.DeploymentRunReportRequest{InstanceID: id, Run: 1}); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
 	}
 }
 
@@ -314,20 +314,20 @@ func TestDeletedDeploymentStaysClosedToWritesAndLiveViews(t *testing.T) {
 	f := newDeletedFixture(t)
 	admin := enforceCtx(1, false)
 	id := f.web.Deployment.ID
-	if _, err := f.h.PostV1DeploymentsUpdate(admin, &apigen.DeploymentUpdateRequest{
+	if _, err := f.h.deploymentsUpdate(admin, &deploymentUpdateRequest{
 		DeploymentID: id,
-		Update:       apigen.DeploymentUpdateRequestUpdateOneof{RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: true}},
+		Update:       deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: true}},
 	}); !errors.Is(err, deployments.NotFoundErr) {
 		t.Fatalf("update of a deleted deployment: err = %v, want NotFoundErr", err)
 	}
-	if err := f.h.PostV1DeploymentsDelete(admin, &apigen.DeploymentDeleteRequest{DeploymentID: id}); !errors.Is(err, deployments.NotFoundErr) {
+	if err := deleteEntity(f.h, admin, deploymentEntity, id); !errors.Is(err, deployments.NotFoundErr) {
 		t.Fatalf("second delete: err = %v, want NotFoundErr", err)
 	}
 }
 
 func TestDeletedDeploymentsListPagesAndFiltersBySpace(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	node := ensureTestNode(h.Store, "primary", "primary-id")
+	node := ensureTestNode(h.Store, "primary", "primary")
 	spec := nixDeploymentSpec("github.com/acme/app", "flake.nix")
 	for i, spaceID := range []uint64{nodes.DefaultSpaceID, staging.ID, nodes.DefaultSpaceID, staging.ID, nodes.DefaultSpaceID} {
 		cfg := statetest.MustCreateStoppedDeploymentForNode(h.Store, apigen.Context{}, spaceID, fmt.Sprintf("app-%d", i), node.ID, &spec)

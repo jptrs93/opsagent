@@ -9,6 +9,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func testPolicy() *apigen.NetworkPolicy {
@@ -21,7 +22,7 @@ func testPolicy() *apigen.NetworkPolicy {
 }
 
 func TestNetworkPolicyWriteAdvancesTheSequence(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	before := lastBlock(t, store)
 	createNetworkPolicyForTest(store, testPolicy(), apigen.UserAuthor(1))

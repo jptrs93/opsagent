@@ -9,10 +9,11 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/lib/machinekey"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
 
@@ -367,9 +368,9 @@ func TestRootKeyIsVerifiedAndDueARotationUntilAUserMakesOne(t *testing.T) {
 
 func TestKeyslotsAreNodeKeyedEvents(t *testing.T) {
 	dir := t.TempDir()
-	store := state.Open(filepath.Join(dir, "primary.db"))
+	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
-	primary := nodes.EnsurePrimaryNode(store, "primary", "primary-id", netip.MustParseAddr("10.0.0.1"), "")
+	primary := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	mgr, err := Initialize(dir, store)
 	if err != nil {
 		t.Fatalf("Initialize: %v", err)

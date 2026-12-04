@@ -20,7 +20,6 @@ type Deployment@1 root {
                 } | type PlainValueEnv@3 {
                     plain_value@1: PlainValueRef
                 } | type AssetEnv@4 {
-                    key@1: string
                     asset@2: AssetRef
                 } | type AddressEnv@5 {
                     deployment_id@1: Deployment.id

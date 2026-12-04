@@ -14,11 +14,11 @@ Key files:
 - `backend/lib/engine/prepare/opendeployrelease/` — internal-only OpenDeploy release preparation: the self-deployment executable and the `opendeploy-net` image built from it.
 - `backend/lib/repo/git/` — Git repo/branch/commit and checkout service used by validation, version discovery, and Nix image builds.
 - `backend/lib/repo/github/` — authenticated GitHub release and asset download client.
-- `backend/lib/engine/ctrd/` — containerd client wrapper behind Linux build tags.
+- `backend/lib/engine/ctrd/` — containerd client wrapper.
 - `backend/lib/engine/runner/runner.go` — `Runner` interface and factories.
 - `backend/lib/engine/runner/container.go` — public containerd runner.
 - `backend/lib/engine/runner/opendeploy.go` — internal-only runner for the OpenDeploy self-deployment.
-- `backend/lib/network/` — machine-local virtual networking, host routes, nftables egress NAT, and host-port DNAT.
+- `backend/lib/network/` — virtual networking: network namespaces, host routes, the WireGuard node transport, nftables egress NAT, host-port DNAT, and the policy filter.
 
 ## Data Model
 
@@ -44,7 +44,7 @@ can take those identities.
 
 Preparation is reported as two stages. `PreparerStatus.Inputs` tracks resolving assets, secrets, and plain values; `PreparerStatus.Image` tracks producing the artifact (nix build, remote image pull, or GitHub release download). Those two are the only stored and transmitted preparer state.
 
-The single status that gates runner start, that retention reads, and that holds a prepare-log stream open is `PreparerStatus.Rollup()`, derived from the pair. It is neither persisted nor sent, so the stages can never disagree with it. `PreparationStatus` field 3 held it before it became derived and is reserved.
+The single status that gates runner start, that retention reads, and that holds a prepare-log stream open is `PreparerStatus.Rollup()`, derived from the pair. It is neither persisted nor sent, so the stages can never disagree with it.
 
 The rollup ranks a ready image above a resolving inputs stage. That is what lets an input retry on an already-prepared instance publish its stage without demoting the rollup that keeps the runner running.
 
@@ -52,7 +52,7 @@ The rollup ranks a ready image above a resolving inputs stage. That is what lets
 
 `DeploymentOperator` owns concrete references to the stateful artifact preparers and the runtime-input service, along with the runner reconciliation loop. It passes the runtime-input instance to every container runner it creates or reattaches. Ordinary container-image preparation is a stateless package operation; image preparation and runners use the process-wide lazy `ctrd.Default` client directly. A single private switch selects the preparer: the self-deployment by identity (`IsSelfConfig`, the release binary), a `nix_image_build` source, the `opendeploy-net` sentinel image (the release image built from the binary), or any other `remote_image`. Primary constructs and starts its operator in `app/primary/runtime.go`; secondary does so in `app/secondary/secondary.go`.
 
-On a secondary, the operator starts behind a boot sync gate: `RunAll` is held until the primary's first assignment snapshot has been applied to the local store, or for `bootSyncTimeout` when the primary is unreachable, after which it runs from the cached assignments exactly as before. Cached assignments can be arbitrarily stale, and acting on them seconds before a fresh snapshot arrives has caused real damage — a self-deployment runner reverting a just-installed binary to the cached version, and container network namespaces derived from cached configs that had lost their space identity. The cluster session signals the gate after `applySnapshot`; `RunAll` snapshots and subscribes atomically, so everything applied before it starts is in its initial view.
+On a secondary, the operator starts behind a boot sync gate: `RunAll` is held until the primary's first assignment snapshot has been applied to the local store, or for `bootSyncTimeout` when the primary is unreachable, after which it runs from the cached assignments exactly as before. Cached assignments can be arbitrarily stale, and acting on them seconds before a fresh snapshot arrives has caused real damage — a self-deployment runner reverting a just-installed binary to the cached version, and container network namespaces derived from cached configs that had lost their space identity. The cluster session signals the gate from `applyProjectionFrame` once it has applied a snapshot (`notifySynced`); `RunAll` snapshots and subscribes atomically, so everything applied before it starts is in its initial view.
 
 `prepare.Handle` is the concrete cancellation/completion handle for the complete preparation operation. The operator owns its goroutine and all status transitions: it first ensures all runtime inputs are available, then calls the selected artifact preparer synchronously, and publishes the terminal status only after both stages complete. Concrete artifact preparers only perform strategy-specific artifact work and report an `ImageStatus`.
 
@@ -144,13 +144,13 @@ type Runner interface {
 }
 ```
 
-Public deployments run through `containerRunner`. It creates one containerd container per run, named `opendeploy-{deploymentID}-{version}-{instanceID}-{run}` (the prefix without the run is the placement's container family), wires stdout/stderr through a dedicated binary log consumer, waits for task exit, and respawns with exponential backoff on crashes. The consumer writes merged half-hourly UTC files under `{LogWALDir}/{deploymentID}/{YYYYMMDD_HHMM}_{version}_{run}.logbin`. Each binary record carries its timestamp, version, run number, and stdout/stderr stream. `version` is the deployment version of the placement's pinned config, the same number as in the container name: a placement runs exactly one deployment version and every new version (spec change, stop and start, restart, rename, space move) creates a new placement, so `(node, version, instance, run)` names one container lifetime even though each placement's runs restart at `1`. `run` starts at `1` and increments for each respawn within the placement. A rollover candidate has a newer deployment version, so it writes distinct files while it overlaps the old runner. Host-network deployments join the host network namespace. Virtual-network deployments get a pre-created Linux netns from `backend/lib/network`, and the containerd OCI spec joins that namespace.
+Public deployments run through `containerRunner`. It creates one containerd container per run, named `opendeploy-{deploymentID}-{version}-{instanceID}-{run}` (the prefix without the run is the placement's container family), wires stdout/stderr through a dedicated binary log consumer, waits for task exit, and respawns with exponential backoff on crashes. The consumer appends to the deployment's 30-minute UTC bucket files, `{LogWALDir}/{deploymentID}/{YYYYMMDD_HHMM}.wal`, which every run of the deployment on the node shares (see [log-storage.md](log-storage.md)). Each record carries its timestamp, version, run number, and stdout/stderr stream. `version` is the deployment version of the placement's pinned config, the same number as in the container name: a placement runs exactly one deployment version and every new version (spec change, stop and start, restart) creates a new placement, so `(node, version, instance, run)` names one container lifetime even though each placement's runs restart at `1`. `run` starts at `1` and increments for each respawn within the placement. A rollover candidate has a newer deployment version, so its records stay distinct from the old runner's while the two overlap. Host-network deployments join the host network namespace. Virtual-network deployments get a pre-created Linux netns from `backend/lib/network`, and the containerd OCI spec joins that namespace.
 
-Run-log reads go through `lib/log/logreader`. It identifies all candidate `.logbin` files for a deployment, turns each into a chronological `LogLine` stream, and merges those streams by timestamp for historical searches. It only scans existing files and does not tail active writes.
+Run-log reads go through `lib/log/logmanager`, which queries the WAL buckets and the sealed parquet files of a deployment (see [log-storage.md](log-storage.md)).
 
 Container runner behavior:
 
-- Environment variables are `EnvVar` entries whose `value` is a union: `literal{value}`, `secret{secret: SecretRef}`, `plain_value{plain_value: PlainValueRef}`, `asset{key, asset: AssetRef}` (each ref the stable entity id and value version; `key` is the asset key copied at write time for display), or `address{deployment_id, space_id}`. An asset env ref resolves to the read-only implicit mount path `/opendeploy-env-assets/<asset_id>_<version>`. An address ref, at spawn, derives the target's stable inbound virtual IPv6 address `I` from the local cluster ULA prefix without fetching target deployment state. Address refs never expose `O`. Targets must be virtual-networked on the same node; target deletion, removal of virtual networking, and space moves are rejected while references exist.
+- Environment variables are `EnvVar` entries whose `value` is a union: `literal{value}`, `secret{secret: SecretRef}`, `plain_value{plain_value: PlainValueRef}`, `asset{key, asset: AssetRef}` (each ref the stable entity id and value version; `key` is the asset key copied at write time for display), or `address{deployment_id, space_id}`. An asset env ref resolves to the read-only implicit mount path `/opendeploy-env-assets/<asset_id>_<version>`. An address ref, at spawn, derives the target's stable inbound virtual IPv6 address `I` from the local cluster ULA prefix without fetching target deployment state. Address refs never expose `O`. A target must be virtual-networked and live in the referencing deployment's space or the global space (space 1). Target deletion and removal of virtual networking are rejected while references exist; a space move of the target rewrites the references to its clone (see [Space moves](api.md#space-moves)).
 - Default data volume is created under `{dataDir}-volumes/{volumeID}/default` and mounted at `/data`, unless `runtime.default_volume.disabled` is set or `runtime.default_volume.container_path` overrides the destination. `{volumeID}` is the resolved volume of the deployment's config, `Deployment.ResolvedVolumeID()`; see [The volume id](#the-volume-id). Before each start the directory is given to the uid and gid the container runs as; the owner change is not recursive, so files written under an earlier `user` keep their owner. The directory is removed when no deployment holds the volume; see [Volume removal](#volume-removal).
 - A cross-deployment mount names its source by deployment id and binds `{dataDir}-volumes/{volumeID}/default` of the source's volume. The node resolves the source through `runner.VolumeSweeper.VolumeOf`; see [The volume id](#the-volume-id). The source directory is not created by the mounting deployment. A source directory that does not exist fails the start.
 - A container that cannot be created or started publishes `CRASHED` with the reason `START_FAILED` and is retried with the backoff. This covers a `user` name the image does not have, a mount source that cannot be prepared, and a task that containerd refuses to create. A missing image is not given the reason: it has its own handling and is not retried.
@@ -220,9 +220,9 @@ A block that deletes a deployment and creates another with the same volume chang
 
 Three rules keep the sweep from removing a live volume:
 
-- **No list, no sweep.** The list is held in memory only. A node that starts while the primary is unreachable runs from cached assignments and removes nothing until a session delivers a list. A primary that predates the list never sends one, so its nodes remove nothing.
+- **No list, no sweep.** The list is held in memory only. A node that starts while the primary is unreachable runs from cached assignments and removes nothing until a session delivers a list.
 - **Absent is not empty.** An update omits an unchanged list. A list that is present and empty means the node has no live deployment.
-- **The list arrives before the instances.** A deployment is in the list from the block that creates it, so no later than the projection that carries its first instance. The secondary records the list before it applies the rows of the same frame, and keeps it when the frame is refused. The sweep reads the directory listing before the list, so a directory it finds is of a volume the list has already named, unless no deployment holds the volume any more. The runner depends on the same order: the list names the volume of a mount source before the runner prepares the container that mounts it.
+- **The list arrives before the instances.** A deployment is in the list from the block that creates it, so no later than the projection that carries its first instance. The secondary records the list of a frame its follower accepts before it applies the rows of the same frame. A refused frame records nothing. The sweep reads the directory listing before the list, so a directory it finds is of a volume the list has already named, unless no deployment holds the volume any more. The runner depends on the same order: the list names the volume of a mount source before the runner prepares the container that mounts it.
 
 The delete is refused while another deployment mounts the volume through `crossDeploymentMounts`, so a sweep never removes a volume a live deployment mounts.
 
@@ -230,11 +230,11 @@ A primary restored from a backup taken before a deployment was created does not 
 
 ## Networking
 
-The current networking implementation is machine-local. See `docs/engineering/networking.md` for details.
+Each node runs its containers in local network namespaces and routes to other nodes over WireGuard. See `docs/engineering/networking.md` for details.
 
-The runner only consumes networking primitives. It derives `I` from cluster prefix, space, deployment, and ordinal, and derives `O` from those fields plus normalized nonzero config-version and run slots. Raw versions and run numbers remain full-width outside address derivation. The runner asks the network manager to prepare both addresses and the `O` route, activates `I` for the published run, passes the netns path to containerd, writes a generated `resolv.conf` when netproxy DNS is known, and writes endpoint status back to storage. DNS, endpoint state, ingress, and typed Address refs expose `I`, never `O`.
+The runner only consumes networking primitives. It derives `I` from cluster prefix, space, deployment, and ordinal, and derives `O` from those fields plus normalized nonzero placement and run slots, the placement slot taken from the instance id. Raw instance ids and run numbers remain full-width outside address derivation. The runner asks the network manager to prepare both addresses and the `O` route, activates `I` for the published run, passes the netns path to containerd, and writes a generated `resolv.conf` when netproxy DNS is known. Endpoints are derived from instance assignments, not written by the runner. DNS, endpoint state, ingress, and typed Address refs expose `I`, never `O`.
 
-Cross-machine IP-in-IP routing, ingress, and policy enforcement are outside the current runner path.
+Cross-node WireGuard routing, ingress, and policy enforcement are outside the runner path: the network manager applies them from the node's projection.
 
 `opendeployRunner` is internal-only for the OpenDeploy self-deployment. It symlinks the downloaded binary to the fixed bin path, writes `STARTING`, and asks systemd to restart the unit. The old process does not poll systemd after requesting restart; the restarted process marks itself `RUNNING` when the operator reattaches. Public API validation rejects opendeploy spec config.
 
@@ -252,9 +252,11 @@ Container crash backoff is 1 second to 1 hour, doubling per consecutive crash. I
 
 ## Storage Failure Policy
 
-All DB calls go through `Must*` variants when failure is an internal invariant violation. The process is expected to run under a supervisor that restarts it; startup rebuilds in-memory state from the database.
+On a worker, calls to the local store (`storage/secondarydb`) go through `Must*` variants when failure is an internal invariant violation. The process is expected to run under a supervisor that restarts it; startup rebuilds in-memory state from the database.
 
-Rules for new code:
+The primary's store has no `Must*` variants. Every statement of `pq` passes one SQL seam, and an error there other than no row, an ended context or a busy lock stops the process (see [A storage error stops the process](api.md#a-storage-error-stops-the-process)).
+
+Rules for new code on the worker store:
 
 - Writes use `Must*`.
 - Reads where the key is an internal invariant use `Must*`.

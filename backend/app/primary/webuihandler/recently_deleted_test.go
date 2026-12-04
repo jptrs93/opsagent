@@ -3,13 +3,13 @@ package webuihandler
 import (
 	"context"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"path/filepath"
 	"testing"
 
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -21,10 +21,7 @@ func deleteDeployment(t *testing.T, h *Handler, cfg *apigen.DeploymentRecord) {
 	if current == nil {
 		t.Fatalf("deployment %d not found", cfg.Deployment.ID)
 	}
-	err := h.PostV1DeploymentsDelete(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentDeleteRequest{
-		DeploymentID:     current.Deployment.ID,
-		ExpectedBlockSeq: current.BlockSeq(),
-	})
+	err := deleteEntity(h, apigen.Context{Ctx: context.Background()}, deploymentEntity, current.Deployment.ID)
 	if err != nil {
 		t.Fatalf("delete %d: %v", cfg.Deployment.ID, err)
 	}
@@ -69,7 +66,7 @@ func deletedNames(items []apigen.DeploymentRecord) []string {
 
 func newRecentlyDeletedHandler(t *testing.T) (*Handler, uint64) {
 	t.Helper()
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	node := ensureTestNode(store, "primary", "primary")
 	return &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), GitVersions: &fakeGitSourceProvider{}}, node.ID
 }

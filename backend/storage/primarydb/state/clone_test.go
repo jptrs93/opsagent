@@ -86,7 +86,7 @@ func cloneEveryMovableKindForTest(s *Engine, ctx apigen.Context, to uint64, depl
 
 func TestACloneAndTheDeleteOfItsSourceInOneCommit(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	s := Open(dbPath)
+	s := openForTest(dbPath)
 	defer s.Close()
 	ctx := apigen.Context{Ctx: context.Background(), User: &apigen.User{ID: 1}}
 	node := testNode(s, "node-a")
@@ -158,9 +158,9 @@ func TestACloneAndTheDeleteOfItsSourceInOneCommit(t *testing.T) {
 		t.Fatalf("the source deployment is still live: %+v", record)
 	}
 	for _, entries := range [][]*apigen.EntityRow{
-		snapshotEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_SECRET, clones[1].clone),
-		snapshotEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, clones[2].clone),
-		snapshotEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_ASSET, clones[3].clone),
+		viewEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_SECRET, clones[1].clone),
+		viewEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, clones[2].clone),
+		viewEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_ASSET, clones[3].clone),
 	} {
 		if len(entries) != 1 || entries[0].ValueVersion != 1 {
 			t.Fatalf("a value clone holds %d versions, want version 1 alone", len(entries))

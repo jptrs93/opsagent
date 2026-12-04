@@ -7,15 +7,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"io"
 	"log/slog"
 	"math"
 	"os"
 	"sync"
 
+	"github.com/jptrs93/opsagent/backend/lib/s3util"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -295,10 +296,6 @@ func (s *Store) OpenAsset(ctx context.Context, ref apigen.ValueRef) (sizeBytes i
 	return 0, nil, fmt.Errorf("asset %s content is unavailable", ref)
 }
 
-func (s *Store) DeleteAssetLocked(ctx context.Context, author apigen.Author, assetID uint64, inlockValidate func(*pq.Queries) error) error {
-	return DeleteAsset(s.DB, author, assetID, inlockValidate)
-}
-
 // MoveAsset moves an asset to directoryID (0 = the root) of another space.
 // The clone names the storage key of the source's current version and no
 // content is copied. The asset operation lock is held across the commit, so
@@ -308,18 +305,6 @@ func (s *Store) MoveAsset(move values.ValueMove, directoryID uint64) (*values.Mo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return moveAsset(s.DB, move, directoryID)
-}
-
-func (s *Store) RenameAsset(ctx context.Context, author apigen.Author, assetID uint64, newKey string) (*pq.AssetEvent, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	asset, err := RenameAssetKey(s.DB, author, assetID, newKey)
-	if err != nil {
-		return nil, err
-	}
-
-	return asset, nil
 }
 
 func (s *Store) openS3Asset(ctx context.Context, storeID string) (io.ReadCloser, error) {
@@ -361,16 +346,7 @@ func (s *Store) s3Client(cfg *apigen.ClusterSettings) (*s3.Client, string, error
 	if accessKeyID == "" || secretAccessKey == "" || bucket == "" || region == "" {
 		return nil, "", fmt.Errorf("%w: access key ID, secret access key, bucket, and region are required", ErrLargeAssetS3Config)
 	}
-	awsCfg := aws.Config{
-		Region:      region,
-		Credentials: credentials.NewStaticCredentialsProvider(accessKeyID, secretAccessKey, ""),
-	}
-	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
-		if endpoint != "" {
-			o.BaseEndpoint = aws.String(endpoint)
-			o.UsePathStyle = true
-		}
-	})
+	client := s3util.NewClient(s3util.Config{AccessKeyID: accessKeyID, SecretAccessKey: secretAccessKey, Region: region, Endpoint: endpoint})
 	return client, bucket, nil
 }
 

@@ -2,8 +2,6 @@ package state
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"log/slog"
 	"slices"
 	"sync"
@@ -72,10 +70,7 @@ func (s *Engine) MustFetchScheduledSnapshotAndSubscribe(predicate storage.Instan
 		var out []apigen.InstanceState
 		for _, id := range affectedInstanceIDs(c.Block) {
 			state, err := q.GetInstanceState(ctx, id)
-			if errors.Is(err, sql.ErrNoRows) {
-				state, err = q.PrunedInstanceState(ctx, c.Block, id)
-			}
-			if err != nil || state == nil {
+			if err != nil {
 				continue
 			}
 			if predicate == nil || predicate(*state) {

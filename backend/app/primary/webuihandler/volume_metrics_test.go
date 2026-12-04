@@ -13,7 +13,7 @@ import (
 
 func TestMetricsLatestListsTheVolumesTheViewerCanSee(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	node := ensureTestNode(h.Store, "primary", "primary-id")
+	node := ensureTestNode(h.Store, "primary", "primary")
 	h.NodeID = node.ID
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
 	web := createTestDeployment(h.Store, "primary", nodes.DefaultSpaceID, "web", &spec)

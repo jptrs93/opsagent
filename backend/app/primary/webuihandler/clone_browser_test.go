@@ -63,7 +63,7 @@ func cloneValuesForTest(t *testing.T, h *Handler, to, secret, plainValue uint64)
 
 // assertCloneLeaves checks a frame states a cloned value as a new object at
 // version 1 written by the commit, with no sealed bytes.
-func assertCloneLeaves(t *testing.T, label string, frame *apigen.StateFrame, want pq.Mutation, blockSeq int64) {
+func assertCloneLeaves(t *testing.T, label string, frame *apigen.BlockFrame, want pq.Mutation, blockSeq int64) {
 	t.Helper()
 	leaf := writtenLeaf(frame, want.Type)
 	if leaf == nil || leaf.place.EntityID != want.ID {
@@ -89,18 +89,18 @@ func TestABrowserReceivesACloneAsANewObjectWithoutItsSource(t *testing.T) {
 	}
 	admin, scoped := followUser(t, h, 1), followUser(t, h, 2)
 	const secretKind, plainKind = apigen.CoreEntityType_CORE_ENTITY_SECRET, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE
-	names := func(frame *apigen.StateFrame, ids ...uint64) bool {
-		for i := range frame.Changes {
-			if place := frame.Changes[i].Place(); slices.Contains(ids, place.EntityID) && (place.EntityType == secretKind || place.EntityType == plainKind) {
-				return true
-			}
-		}
-		return false
+	names := func(frame *apigen.BlockFrame, ids ...uint64) bool {
+		named := false
+		sentOf(frame).Each(func(tree apigen.StateTree, c *apigen.StateChange) {
+			place := apigen.PlaceOf(tree, c.Path)
+			named = named || slices.Contains(ids, place.EntityID) && (place.EntityType == secretKind || place.EntityType == plainKind)
+		})
+		return named
 	}
 
 	in := cloneValuesForTest(t, h, nodes.DefaultSpaceID, secret.SecretID, plainValue.PlainValueID)
 	msgs := scoped.drain()
-	if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || len(frameOf(msgs[0]).Changes) != 4 {
+	if len(msgs) != 1 || sentOf(frameOf(msgs[0])).Len() != 4 {
 		t.Fatalf("a viewer of the destination alone received %+v, want the id leaf and the version of each clone", msgs)
 	}
 	assertCloneLeaves(t, "stream", frameOf(msgs[0]), in.secret, in.blockSeq)
@@ -109,8 +109,8 @@ func TestABrowserReceivesACloneAsANewObjectWithoutItsSource(t *testing.T) {
 		t.Fatalf("a viewer of the destination alone received a change of a source: %+v", msgs[0])
 	}
 	msgs = admin.drain()
-	if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || len(frameOf(msgs[0]).Changes) != 6 {
-		t.Fatalf("a viewer of both spaces received %+v, want the clones and two removals", msgs)
+	if len(msgs) != 1 || sentOf(frameOf(msgs[0])).Len() != 8 {
+		t.Fatalf("a viewer of both spaces received %+v, want the clones, two removals and the counts of the two types", msgs)
 	}
 	assertCloneLeaves(t, "stream", frameOf(msgs[0]), in.secret, in.blockSeq)
 	assertCloneLeaves(t, "stream", frameOf(msgs[0]), in.plainValue, in.blockSeq)
@@ -120,30 +120,30 @@ func TestABrowserReceivesACloneAsANewObjectWithoutItsSource(t *testing.T) {
 	admin.assertCurrent("after the clone")
 	scoped.assertCurrent("after the clone")
 
-	for label, receipt := range map[string]func(apigen.Context, apigen.CoreEntityType, uint64) *apigen.StateFrame{"receipt": h.written, "writer receipt": h.writtenToWriter} {
+	for label, receipt := range map[string]func(apigen.Context, apigen.CoreEntityType, uint64) *apigen.BlockFrame{"receipt": h.written, "writer receipt": h.writtenToWriter} {
 		for _, user := range []uint64{1, 2} {
 			for _, want := range []pq.Mutation{in.secret, in.plainValue} {
 				u := receipt(enforceCtx(user, false), want.Type, want.ID)
-				if u.BlockSeq != in.blockSeq || len(u.Changes) != 3 || !u.Changes[0].Removed {
+				if u.BlockSeq != in.blockSeq || sentOf(u).Len() != 3 || !u.Core.Value.Changes[0].Removed {
 					t.Fatalf("%s for user %d = %+v", label, user, u)
 				}
 				assertCloneLeaves(t, label, u, want, in.blockSeq)
 			}
 		}
 	}
-	if u := h.written(enforceCtx(3, false), in.secret.Type, in.secret.ID); len(u.Changes) != 0 {
+	if u := h.written(enforceCtx(3, false), in.secret.Type, in.secret.ID); sentOf(u).Len() != 0 {
 		t.Fatalf("a caller who may not see the clone received %+v", u)
 	}
 
 	out := cloneValuesForTest(t, h, staging.ID, in.secret.ID, in.plainValue.ID)
 	msgs = scoped.drain()
-	if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || len(frameOf(msgs[0]).Changes) != 2 {
+	if len(msgs) != 1 || sentOf(frameOf(msgs[0])).Len() != 2 {
 		t.Fatalf("a viewer of the source alone received %+v, want the two removals", msgs)
 	}
 	if !slices.Equal(scoped.lost(secretKind), []uint64{in.secret.ID}) || !slices.Equal(scoped.lost(plainKind), []uint64{in.plainValue.ID}) {
 		t.Fatalf("a viewer of the source alone did not receive the removal of each: %+v", msgs[0])
 	}
-	if u := h.written(enforceCtx(2, false), out.secret.Type, out.secret.ID); len(u.Changes) != 0 {
+	if u := h.written(enforceCtx(2, false), out.secret.Type, out.secret.ID); sentOf(u).Len() != 0 {
 		t.Fatalf("a caller who may not see the destination received %+v", u)
 	}
 	scoped.assertCurrent("after the clone back")

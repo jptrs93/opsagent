@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"net/netip"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -48,35 +49,6 @@ func isMemberStatus(status apigen.NodeLifecycleStatus) bool {
 		}
 	}
 	return false
-}
-func EnsurePrimaryNode(store *state.Engine, name, identifier string, underlay netip.Addr, wgPublicKey string) *Node {
-	ctx := context.Background()
-	_, err := store.Queries().GetNodeRowByIdentifier(ctx, identifier)
-	if err == nil {
-		return ReportNode(store, identifier, apigen.NodeReported{Identifier: identifier, UnderlayAddress: apigen.AddrOf(underlay), WgPublicKey: wgPublicKey, HostAddressesUnknown: true})
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		panic(fmt.Sprintf("ensure primary node: %v", err))
-	}
-	var row pq.CurrentNode
-	err = state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
-		now := b.Now().UnixMilli()
-		var txErr error
-		row, txErr = q.NewNode(ctx, apigen.Node{
-			Status:   apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
-			Operator: apigen.NodeOperator{Name: name, EnrolledTime: millisToMaybe(now), Roles: []apigen.NodeRole{NodeRolePrimary}},
-			Reported: apigen.NodeReported{Identifier: identifier, UnderlayAddress: apigen.AddrOf(underlay), WgPublicKey: wgPublicKey, HostAddresses: []apigen.IpAddress{}},
-		})
-		if txErr != nil {
-			return txErr
-		}
-		applyNode(ctx, b, pq.Create, &row)
-		return nil
-	})
-	if err != nil {
-		panic(fmt.Sprintf("ensure primary node: %v", err))
-	}
-	return nodeRowToNode(row)
 }
 
 type nodeEventSpec struct {
@@ -124,6 +96,20 @@ func parseRoles(s string) []apigen.NodeRole {
 	return out
 }
 
+// lastEnrollmentRequestedAt is the time of the newest enrolment request the
+// node holds, open or ended, in epoch ms.
+func lastEnrollmentRequestedAt(row pq.CurrentNode) int64 {
+	return max(maybeToMillis(row.Event.Value.LastEnrollmentRequestedAt), maybeToMillis(row.Event.Value.EnrollmentRequestedAt))
+}
+
+// nextEnrollmentRequestedAt preserves request identity even when two requests
+// start in one millisecond or the primary's wall clock moves backwards: it is
+// above the time of the node's newest request, which the node keeps once the
+// request ends. Times are epoch ms.
+func nextEnrollmentRequestedAt(current pq.CurrentNode, now int64) int64 {
+	return max(now, lastEnrollmentRequestedAt(current)+1)
+}
+
 // applyNode writes the node of row, with any other mutations of the same
 // write after it, and gives the row the metadata of the write.
 func applyNode(ctx context.Context, b *state.Block, kind apigen.MutationKind, row *pq.CurrentNode, more ...pq.Mutation) {
@@ -143,6 +129,7 @@ func appendNodeVersion(current pq.CurrentNode, mutate func(*nodeEventSpec)) (pq.
 	next := current
 	e := &next.Event
 	e.Value.EnrollmentRequestedAt = millisToMaybe(spec.EnrollmentRequestedAt)
+	e.Value.LastEnrollmentRequestedAt = millisToMaybe(max(lastEnrollmentRequestedAt(current), spec.EnrollmentRequestedAt))
 	e.Value.Status = spec.Status
 	e.Value.Operator = apigen.NodeOperator{Name: spec.Name, EnrolledTime: millisToMaybe(spec.EnrolledTime), Roles: parseRoles(spec.RolesJSON)}
 	e.Value.Reported = apigen.NodeReported{Identifier: current.Event.Value.Reported.Identifier, UnderlayAddress: apigen.AddrOf(spec.UnderlayAddress), WgPublicKey: spec.WGPublicKey, HostAddresses: parseAddressList(spec.HostAddressesJSON)}
@@ -232,7 +219,11 @@ func SetNodeStatusByIdentifier(store *state.Engine, identifier string, connected
 		if err != nil {
 			return err
 		}
-		b.Apply(ctx, pq.NodeStatusMutation(status))
+		write, err := q.NextNodeStatus(ctx, status)
+		if err != nil {
+			return err
+		}
+		b.Apply(ctx, write)
 		if !connected {
 			acmeattempts.NodeDisconnected(ctx, q, b, b.Now(), status.NodeID)
 		}
@@ -273,38 +264,6 @@ func NodeIDByIdentifier(q *pq.Queries, identifier string) (uint64, error) {
 	return q.GetNodeIDByIdentifier(context.Background(), identifier)
 }
 
-func PrimaryNodeID(q *pq.Queries) (uint64, error) {
-	return q.GetNodeIDWithRole(context.Background(), NodeRolePrimary, pq.MemberNodeStatuses)
-}
-
-func RenameNode(store *state.Engine, author apigen.Author, identifier, name string) (*pq.NodeEvent, error) {
-	ctx := context.Background()
-	var row pq.CurrentNode
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		current, err := q.GetNodeRowByIdentifier(ctx, identifier)
-		if err != nil {
-			return err
-		}
-		taken, err := q.CountNodesWithName(ctx, name, current.Event.NodeID)
-		if err != nil {
-			return err
-		}
-		if taken > 0 {
-			return ErrDuplicateNodeName
-		}
-		var applied bool
-		row, applied = appendNodeVersion(current, func(spec *nodeEventSpec) { spec.Name = name })
-		if !applied {
-			return nil
-		}
-		applyNode(ctx, b, pq.Update, &row)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &row.Event, nil
-}
 func UpdateNodeObservedMeta(store *state.Engine, identifier, remoteAddress, opendeployVersion, runtimeVersions string) {
 	ctx := context.Background()
 	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
@@ -332,7 +291,11 @@ func UpdateNodeObservedMeta(store *state.Engine, identifier, remoteAddress, open
 			return nil
 		}
 		status.BumpUpdatedAt()
-		b.Apply(ctx, pq.NodeStatusMutation(&status))
+		write, err := q.NextNodeStatus(ctx, &status)
+		if err != nil {
+			return err
+		}
+		b.Apply(ctx, write)
 		return nil
 	}); err != nil {
 		panic(err)

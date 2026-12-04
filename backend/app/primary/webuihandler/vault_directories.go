@@ -2,15 +2,13 @@ package webuihandler
 
 import (
 	"errors"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"net/http"
-	"strings"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-var VaultDirectoryNameRequiredErr = apigen.NewApiErr("Folder name is required", "vault_directory_name_required", http.StatusBadRequest)
-var VaultDirectoryIDRequiredErr = apigen.NewApiErr("Folder id is required", "vault_directory_id_required", http.StatusBadRequest)
 var VaultDirectoryNameInvalidErr = apigen.NewApiErr("Folder name is not a valid file name", "vault_directory_name_invalid", http.StatusBadRequest)
 var VaultDirectoryNotFoundErr = apigen.NewApiErr("Folder not found", "vault_directory_not_found", http.StatusNotFound)
 var VaultDirectoryNotEmptyErr = apigen.NewApiErr("Folder is not empty", "vault_directory_not_empty", http.StatusBadRequest)
@@ -34,100 +32,4 @@ func mapVaultDirectoryErr(err error) error {
 		return VaultDirectoryNameInvalidErr
 	}
 	return err
-}
-
-func (h *Handler) PostV1VaultDirectoriesCreate(ctx apigen.Context, req *apigen.VaultDirectoryCreateRequest) (*apigen.VaultDirectory, error) {
-	name := strings.TrimSpace(req.Key)
-	if name == "" {
-		return nil, VaultDirectoryNameRequiredErr
-	}
-	// Folders hold secrets and plain values, so either create right suffices.
-	if err := h.requireAnyAccess(ctx, vCreate, eValues, valueSpace(req.SpaceID), 0); err != nil {
-		return nil, err
-	}
-	row, err := values.CreateDirectory(h.Store, req.SpaceID, values.DirectoryID(req.ParentID), name, ctx.Author())
-	if err != nil {
-		return nil, mapVaultDirectoryErr(err)
-	}
-
-	dir, ok := values.DirectoryMeta(h.Store.Queries(), row.ID)
-	if !ok {
-		return nil, VaultDirectoryNotFoundErr
-	}
-	return dir, nil
-}
-
-func (h *Handler) PostV1VaultDirectoriesMove(ctx apigen.Context, req *apigen.VaultDirectoryMoveRequest) (*apigen.VaultDirectory, error) {
-	if req.DirectoryID == 0 {
-		return nil, VaultDirectoryIDRequiredErr
-	}
-	existing, ok := values.DirectoryMeta(h.Store.Queries(), req.DirectoryID)
-	if !ok {
-		return nil, VaultDirectoryNotFoundErr
-	}
-	if err := h.requireAnyEntityAccess(ctx, vUpdate, eValues, existing.SpaceID, 0, VaultDirectoryNotFoundErr); err != nil {
-		return nil, err
-	}
-	if req.SpaceID.Present && req.SpaceID.Value != existing.SpaceID {
-		if err := h.requireAnyAccess(ctx, vCreate, eValues, valueSpace(req.SpaceID.Value), 0); err != nil {
-			return nil, err
-		}
-	}
-	// The space gate runs first: a rejected cross-space move must not leave the
-	// directory reparented into its own space's root as a side effect.
-	if req.SpaceID.Present {
-		if err := values.MoveDirectorySpace(h.Store, req.DirectoryID, req.SpaceID.Value); err != nil {
-			return nil, mapVaultDirectoryErr(err)
-		}
-	}
-	row, err := values.MoveDirectory(h.Store, req.DirectoryID, values.DirectoryID(req.NewParentID), ctx.Author())
-	if err != nil {
-		return nil, mapVaultDirectoryErr(err)
-	}
-
-	dir, ok := values.DirectoryMeta(h.Store.Queries(), row.ID)
-	if !ok {
-		return nil, VaultDirectoryNotFoundErr
-	}
-	return dir, nil
-}
-
-func (h *Handler) PostV1VaultDirectoriesRename(ctx apigen.Context, req *apigen.VaultDirectoryRenameRequest) (*apigen.VaultDirectory, error) {
-	if req.DirectoryID == 0 {
-		return nil, VaultDirectoryIDRequiredErr
-	}
-	if strings.TrimSpace(req.NewKey) == "" {
-		return nil, VaultDirectoryNameRequiredErr
-	}
-	if existing, ok := values.DirectoryMeta(h.Store.Queries(), req.DirectoryID); !ok {
-		return nil, VaultDirectoryNotFoundErr
-	} else if err := h.requireAnyEntityAccess(ctx, vUpdate, eValues, existing.SpaceID, 0, VaultDirectoryNotFoundErr); err != nil {
-		return nil, err
-	}
-	row, err := values.RenameDirectory(h.Store, req.DirectoryID, strings.TrimSpace(req.NewKey), ctx.Author())
-	if err != nil {
-		return nil, mapVaultDirectoryErr(err)
-	}
-
-	dir, ok := values.DirectoryMeta(h.Store.Queries(), row.ID)
-	if !ok {
-		return nil, VaultDirectoryNotFoundErr
-	}
-	return dir, nil
-}
-
-func (h *Handler) PostV1VaultDirectoriesDelete(ctx apigen.Context, req *apigen.VaultDirectoryDeleteRequest) error {
-	if req.DirectoryID == 0 {
-		return VaultDirectoryIDRequiredErr
-	}
-	if existing, ok := values.DirectoryMeta(h.Store.Queries(), req.DirectoryID); !ok {
-		return VaultDirectoryNotFoundErr
-	} else if err := h.requireAnyEntityAccess(ctx, vDelete, eValues, existing.SpaceID, 0, VaultDirectoryNotFoundErr); err != nil {
-		return err
-	}
-	if err := values.DeleteDirectory(h.Store, req.DirectoryID, ctx.Author()); err != nil {
-		return mapVaultDirectoryErr(err)
-	}
-
-	return nil
 }

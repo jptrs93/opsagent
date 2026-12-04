@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
@@ -168,7 +169,8 @@ func TestGenerateSecretNeverEchoesTheValue(t *testing.T) {
 		t.Fatalf("generate: status %d, want 200", status)
 	}
 	// The receipt states the secret as a typed leaf under its version.
-	changes, _ := generated["changes"].([]any)
+	core, _ := generated["core"].(map[string]any)
+	changes, _ := core["changes"].([]any)
 	var id, valueVersion float64
 	var secret map[string]any
 	for _, c := range changes {

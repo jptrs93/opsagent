@@ -16,7 +16,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 // newAuthTestHandler builds a Handler with just enough wiring to mint and
@@ -24,7 +24,7 @@ import (
 func newAuthTestHandler(t *testing.T) (*Handler, *apigen.User) {
 	t.Helper()
 	dir := t.TempDir()
-	store := state.Open(filepath.Join(dir, "primary.db"))
+	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	secretManager, err := secrets.Initialize(dir, store)
 	if err != nil {
 		t.Fatalf("secrets.Initialize: %v", err)

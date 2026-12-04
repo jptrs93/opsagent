@@ -3,13 +3,14 @@ package webuihandler
 import (
 	"context"
 	"errors"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
@@ -17,7 +18,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 // newEnforcementTestHandler wires enough of a Handler for authz enforcement to
@@ -27,7 +27,7 @@ import (
 func newEnforcementTestHandler(t *testing.T) (*Handler, *apigen.Space) {
 	t.Helper()
 	dir := t.TempDir()
-	store := state.Open(filepath.Join(dir, "primary.db"))
+	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	t.Cleanup(func() { store.Close() })
 	secretManager, err := secrets.Initialize(dir, store)
 	if err != nil {
@@ -74,22 +74,20 @@ func TestEnforcementConfigsBySpace(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	admin, spaceop, viewer := enforceCtx(1, false), enforceCtx(2, false), enforceCtx(3, false)
 
-	hidden, err := h.plainValuesCreate(admin, &apigen.PlainValueCreateRequest{Key: "staging.conf", SpaceID: staging.ID, Value: "a"})
+	hidden, err := h.plainValuesCreate(admin, staging.ID, 0, "staging.conf", "a")
 	if err != nil {
 		t.Fatalf("admin create in staging: %v", err)
 	}
-	granted, err := h.plainValuesCreate(admin, &apigen.PlainValueCreateRequest{Key: "app.conf", SpaceID: nodes.DefaultSpaceID, Value: "b"})
+	granted, err := h.plainValuesCreate(admin, nodes.DefaultSpaceID, 0, "app.conf", "b")
 	if err != nil {
 		t.Fatalf("admin create in default space: %v", err)
 	}
 
-	if _, err := h.plainValuesCreate(spaceop, &apigen.PlainValueCreateRequest{Key: "denied.conf", SpaceID: staging.ID, Value: "x"}); !errors.Is(err, AccessDeniedErr) {
+	if _, err := h.plainValuesCreate(spaceop, staging.ID, 0, "denied.conf", "x"); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("space-limited create in staging: got %v, want AccessDeniedErr", err)
 	}
-	// Space id 0 normalizes to the default space for values, so the check must
-	// pass for a user whose rights cover the effective space.
-	if _, err := h.plainValuesCreate(spaceop, &apigen.PlainValueCreateRequest{Key: "allowed.conf", SpaceID: 0, Value: "y"}); err != nil {
-		t.Fatalf("space-limited create with space id 0: %v", err)
+	if _, err := h.plainValuesCreate(spaceop, nodes.DefaultSpaceID, 0, "allowed.conf", "y"); err != nil {
+		t.Fatalf("space-limited create in the default space: %v", err)
 	}
 
 	listed := visibleOpening(t, h, spaceop)[apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE]
@@ -103,14 +101,14 @@ func TestEnforcementConfigsBySpace(t *testing.T) {
 	}
 
 	// Entities outside the caller's view read as absent, not forbidden.
-	if _, err := h.plainValuesRename(spaceop, &apigen.PlainValueRenameRequest{PlainValueID: hidden.PlainValueID, NewKey: "sneaky.conf"}); !errors.Is(err, PlainValueNotFoundErr) {
+	if _, err := h.plainValuesChange(spaceop, hidden.PlainValueID, func(p *apigen.PlainValue) { p.Fs.Key = "sneaky.conf" }); !errors.Is(err, PlainValueNotFoundErr) {
 		t.Fatalf("rename of hidden config: got %v, want PlainValueNotFoundErr", err)
 	}
-	if _, err := h.plainValuesRename(spaceop, &apigen.PlainValueRenameRequest{PlainValueID: granted.PlainValueID, NewKey: "renamed.conf"}); err != nil {
+	if _, err := h.plainValuesChange(spaceop, granted.PlainValueID, func(p *apigen.PlainValue) { p.Fs.Key = "renamed.conf" }); err != nil {
 		t.Fatalf("rename in granted space: %v", err)
 	}
 	// A viewable entity without the requested verb reads as forbidden.
-	if _, err := h.plainValuesRename(viewer, &apigen.PlainValueRenameRequest{PlainValueID: granted.PlainValueID, NewKey: "viewer.conf"}); !errors.Is(err, AccessDeniedErr) {
+	if _, err := h.plainValuesChange(viewer, granted.PlainValueID, func(p *apigen.PlainValue) { p.Fs.Key = "viewer.conf" }); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("view-only rename: got %v, want AccessDeniedErr", err)
 	}
 }
@@ -119,16 +117,16 @@ func TestEnforcementSpaces(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	admin, spaceop := enforceCtx(1, false), enforceCtx(2, false)
 
-	if _, err := h.PostV1SpacesCreate(spaceop, &apigen.SpaceSetRequest{Name: "rogue"}); !errors.Is(err, AccessDeniedErr) {
+	if _, err := h.spacesCreate(spaceop, "rogue"); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("space-limited space create: got %v, want AccessDeniedErr", err)
 	}
-	if _, err := h.PostV1SpacesUpdate(spaceop, &apigen.SpaceSetRequest{ID: staging.ID, Name: "hidden"}); !errors.Is(err, SpaceNotFoundErr) {
+	if _, err := updateEntity(h, spaceop, &apigen.Space{ID: staging.ID, Name: "hidden"}); !errors.Is(err, SpaceNotFoundErr) {
 		t.Fatalf("update of hidden space: got %v, want SpaceNotFoundErr", err)
 	}
-	if err := h.PostV1SpacesDelete(spaceop, &apigen.SpaceDeleteRequest{ID: staging.ID}); !errors.Is(err, SpaceNotFoundErr) {
+	if err := deleteEntity(h, spaceop, spaceEntity, staging.ID); !errors.Is(err, SpaceNotFoundErr) {
 		t.Fatalf("delete of hidden space: got %v, want SpaceNotFoundErr", err)
 	}
-	if _, err := h.PostV1SpacesUpdate(admin, &apigen.SpaceSetRequest{ID: staging.ID, Name: "staging2"}); err != nil {
+	if _, err := updateEntity(h, admin, &apigen.Space{ID: staging.ID, Name: "staging2"}); err != nil {
 		t.Fatalf("admin space update: %v", err)
 	}
 }
@@ -139,10 +137,10 @@ func TestEnforcementDelegated(t *testing.T) {
 
 	// cluster_admin's delegable rule excludes space 0 entirely, so cluster-level
 	// operations are human-only even for a fully privileged agent.
-	if _, err := h.PostV1ClusterSettingsUpdate(agent, &apigen.ClusterSettings{}); !errors.Is(err, AccessDeniedErr) {
+	if _, err := h.clusterSettingsUpdate(agent, &apigen.ClusterSettings{}); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("delegated cluster settings update: got %v, want AccessDeniedErr", err)
 	}
-	if _, err := h.plainValuesCreate(agent, &apigen.PlainValueCreateRequest{Key: "agent.conf", SpaceID: nodes.DefaultSpaceID, Value: "x"}); err != nil {
+	if _, err := h.plainValuesCreate(agent, nodes.DefaultSpaceID, 0, "agent.conf", "x"); err != nil {
 		t.Fatalf("delegated create in default space: %v", err)
 	}
 
@@ -168,7 +166,7 @@ func TestEnforcementDelegated(t *testing.T) {
 	if _, err := h.secretsSet(agent, &apigen.SecretSetRequest{SecretID: meta.SecretID, Value: []byte("x")}); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("delegated set: got %v, want AccessDeniedErr", err)
 	}
-	if err := h.PostV1SecretsDelete(agent, &apigen.SecretDeleteRequest{SecretID: meta.SecretID}); !errors.Is(err, AccessDeniedErr) {
+	if err := deleteEntity(h, agent, secretEntity, meta.SecretID); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("delegated delete: got %v, want AccessDeniedErr", err)
 	}
 	// Supplying the value on create is a read in disguise — it needs reveal on
@@ -256,11 +254,11 @@ func TestEnforcementStreamFiltering(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	admin := enforceCtx(1, false)
 
-	hidden, err := h.plainValuesCreate(admin, &apigen.PlainValueCreateRequest{Key: "staging.conf", SpaceID: staging.ID, Value: "a"})
+	hidden, err := h.plainValuesCreate(admin, staging.ID, 0, "staging.conf", "a")
 	if err != nil {
 		t.Fatalf("create in staging: %v", err)
 	}
-	visible, err := h.plainValuesCreate(admin, &apigen.PlainValueCreateRequest{Key: "app.conf", SpaceID: nodes.DefaultSpaceID, Value: "b"})
+	visible, err := h.plainValuesCreate(admin, nodes.DefaultSpaceID, 0, "app.conf", "b")
 	if err != nil {
 		t.Fatalf("create in default space: %v", err)
 	}
@@ -289,16 +287,16 @@ func TestEnforcementStreamFiltering(t *testing.T) {
 	}
 
 	// A hidden-space update must be dropped; the next visible one still flows.
-	if _, err := h.plainValuesCreate(admin, &apigen.PlainValueCreateRequest{Key: "staging2.conf", SpaceID: staging.ID, Value: "c"}); err != nil {
+	if _, err := h.plainValuesCreate(admin, staging.ID, 0, "staging2.conf", "c"); err != nil {
 		t.Fatalf("create in staging: %v", err)
 	}
-	visible2, err := h.plainValuesCreate(admin, &apigen.PlainValueCreateRequest{Key: "app2.conf", SpaceID: nodes.DefaultSpaceID, Value: "d"})
+	visible2, err := h.plainValuesCreate(admin, nodes.DefaultSpaceID, 0, "app2.conf", "d")
 	if err != nil {
 		t.Fatalf("create in default space: %v", err)
 	}
 	update := recvMsg(t, states)
 	plainValues := foldMsg(update, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)
-	if frameOf(update).Snapshot || len(plainValues) != 1 || plainValues[visible2.PlainValueID] == nil || update.BlockSeq != visible2.Meta.BlockSeq() {
+	if len(plainValues) != 1 || plainValues[visible2.PlainValueID] == nil || update.BlockSeq != visible2.Meta.BlockSeq() {
 		t.Fatalf("update = %+v, want the default-space config update only", update)
 	}
 
@@ -307,9 +305,6 @@ func TestEnforcementStreamFiltering(t *testing.T) {
 		t.Fatalf("CreateGrant: %v", err)
 	}
 	gained := recvMsg(t, states)
-	if frameOf(gained).Snapshot {
-		t.Fatalf("a grant change sent a snapshot: %+v", gained)
-	}
 	if plainValues := foldMsg(gained, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); len(plainValues) != 2 || plainValues[hidden.PlainValueID] == nil {
 		t.Fatalf("the frame of the grant has %d configs, want the 2 of the staging space", len(plainValues))
 	}
@@ -330,37 +325,37 @@ func TestEnforcementDerivedNodeVisibility(t *testing.T) {
 	// The default policy lets a new node run every space, so the space-limited
 	// operator sees it through the derived path — no node:view grant exists
 	// below cluster_admin.
-	if nodes := visibleOpening(t, h, spaceop)[apigen.CoreEntityType_CORE_ENTITY_NODE]; len(nodes) != 1 || nodes[node.ID] == nil {
+	if nodes := visibleOpening(t, h, spaceop)[apigen.CoreEntityType_CORE_ENTITY_NODE]; len(nodes) != 2 || nodes[node.ID] == nil {
 		t.Fatalf("space-limited operator should see the node via the spaces it may run, got %+v", nodes)
 	}
 	agent := enforceCtx(2, true)
-	if nodes := visibleOpening(t, h, agent)[apigen.CoreEntityType_CORE_ENTITY_NODE]; len(nodes) != 1 {
+	if nodes := visibleOpening(t, h, agent)[apigen.CoreEntityType_CORE_ENTITY_NODE]; len(nodes) != 2 || nodes[node.ID] == nil {
 		t.Fatalf("the delegated session should inherit derived node visibility, got %+v", nodes)
 	}
 
 	// Seeing a node is not editing it: a visible node without node:edit reads
 	// as forbidden, not absent.
-	if _, err := h.nodesRename(spaceop, &apigen.NodeRenameRequest{Identifier: "secondary-id", Name: "sneaky"}); !errors.Is(err, AccessDeniedErr) {
+	if _, err := h.nodesRename(spaceop, node.ID, "sneaky"); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("derived-visible rename: got %v, want AccessDeniedErr", err)
 	}
 
 	// Narrowing the node to staging removes it from the operator's world.
-	if _, err := h.PostV1NodeAccessPoliciesCreate(admin, &apigen.NodeAccessPolicyCreateRequest{
+	if _, err := createEntity(h, admin, &apigen.NodeAccessPolicy{
 		Name: "staging only", Nodes: exactNodes(node.ID), Rule: nodeAccessRule(true, allSpacesBut(staging.ID)),
 	}); err != nil {
 		t.Fatalf("narrow the node to staging: %v", err)
 	}
 	narrowed := visibleOpening(t, h, spaceop)
-	if nodes := narrowed[apigen.CoreEntityType_CORE_ENTITY_NODE]; len(nodes) != 0 {
+	if nodes := narrowed[apigen.CoreEntityType_CORE_ENTITY_NODE]; nodes[node.ID] != nil {
 		t.Fatalf("node narrowed to staging should be hidden, got %+v", nodes)
 	}
-	if statuses := narrowed[apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS]; len(statuses) != 0 {
+	if statuses := narrowed[apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS]; statuses[node.ID] != nil {
 		t.Fatalf("node statuses should filter with the node, got %+v", statuses)
 	}
-	if _, err := h.nodesRename(spaceop, &apigen.NodeRenameRequest{Identifier: "secondary-id", Name: "sneaky"}); !errors.Is(err, NodeNotFoundErr) {
+	if _, err := h.nodesRename(spaceop, node.ID, "sneaky"); !errors.Is(err, NodeNotFoundErr) {
 		t.Fatalf("hidden-node rename: got %v, want NodeNotFoundErr", err)
 	}
-	if nodes := visibleOpening(t, h, admin)[apigen.CoreEntityType_CORE_ENTITY_NODE]; len(nodes) != 1 {
+	if nodes := visibleOpening(t, h, admin)[apigen.CoreEntityType_CORE_ENTITY_NODE]; len(nodes) != 2 || nodes[node.ID] == nil {
 		t.Fatalf("cluster_admin keeps explicit node visibility, got %+v", nodes)
 	}
 }
@@ -462,7 +457,7 @@ func TestSpaceZeroSecretsOnTheUserPaths(t *testing.T) {
 			return err
 		}},
 		{"delete", func(ctx apigen.Context, id uint64, _ uint32) error {
-			return h.PostV1SecretsDelete(ctx, &apigen.SecretDeleteRequest{SecretID: id})
+			return deleteEntity(h, ctx, secretEntity, id)
 		}},
 	}
 	for _, r := range refusals {
@@ -490,34 +485,8 @@ func TestSpaceZeroSecretsOnTheUserPaths(t *testing.T) {
 		}
 	}
 
-	if _, err := h.deploymentsCreate(admin, &apigen.DeploymentCreateRequest{SpaceID: 0, Name: "rogue", Scheduling: apigen.DedicatedScheduling(false, 1)}); err == nil || !strings.Contains(err.Error(), "spaceId must be between 1") {
+	if _, err := h.deploymentsCreate(admin, &deploymentCreateRequest{SpaceID: 0, Name: "rogue", Scheduling: apigen.DedicatedScheduling(false, 1)}); err == nil || !strings.Contains(err.Error(), "spaceId must be between 1") {
 		t.Fatalf("deployment create in space 0 err = %v, want space 0 rejection", err)
-	}
-}
-
-func TestAClusterSettingNamesAnySecretButAnInternalOne(t *testing.T) {
-	h, staging := newEnforcementTestHandler(t)
-	if err := h.Secrets.SetInternal("internal.cluster.ca.key", []byte("ca-key")); err != nil {
-		t.Fatalf("SetInternal: %v", err)
-	}
-	internal := spaceZeroSecret(t, h, "internal.cluster.ca.key")
-	own, err := h.Secrets.CreateInSystemSpace("bucket.key", []byte("k"), apigen.UserAuthor(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := h.Secrets.Create("bucket.key", []byte("k"), apigen.UserAuthor(1), staging.ID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.validateSecretRef(apigen.Some(own.Ref().Secret())); err != nil {
-		t.Fatalf("a setting that names a cluster admin's space 0 secret: %v", err)
-	}
-	if err := h.validateSecretRef(apigen.Some(other.Ref().Secret())); err != nil {
-		t.Fatalf("a setting that names a secret of another space: %v", err)
-	}
-	ref := apigen.ValueRef{ID: internal.SecretID, Version: internal.ValueVersion}
-	if err := h.validateSecretRef(apigen.Some(ref.Secret())); !errors.Is(err, SecretReservedNameErr) {
-		t.Fatalf("a setting that names an internal secret: err = %v, want %v", err, SecretReservedNameErr)
 	}
 }
 

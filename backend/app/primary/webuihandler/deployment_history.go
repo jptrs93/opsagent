@@ -21,15 +21,15 @@ func (h *Handler) PostV1DeploymentsHistory(ctx apigen.Context, req *apigen.Deplo
 		return nil, err
 	}
 
-	configs, err := h.Queries.ListDeploymentHistory(ctx, req.DeploymentID)
+	configs, err := h.Queries.ListDeploymentVersions(ctx, req.DeploymentID)
 	if err != nil {
 		return nil, err
 	}
-	instances, err := h.Queries.ListLoggedInstancesForDeployment(ctx, req.DeploymentID)
+	instances, err := h.Queries.ListInstancesOfDeployment(ctx, req.DeploymentID)
 	if err != nil {
 		return nil, err
 	}
-	statuses, err := h.Queries.ListInstanceStatusHistoryForInstances(ctx, instances)
+	statuses, err := h.Queries.ListInstanceStatusHistoryOfDeployment(ctx, req.DeploymentID)
 	if err != nil {
 		return nil, err
 	}

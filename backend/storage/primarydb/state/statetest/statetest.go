@@ -3,16 +3,20 @@ package statetest
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/jptrs93/goutil/erru"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq/pqtest"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
@@ -269,13 +273,13 @@ func AssertBlockMatchesLog(t testing.TB, s *state.Engine, block *apigen.Block) {
 }
 
 // AssertRebuildReproducesSnapshot checks that a rebuild of the tables from
-// the write log leaves the opening snapshot as it is. The rebuild runs in a
-// transaction that is rolled back.
+// the write log leaves the state as it is, and the view state with it. The
+// rebuild runs in a transaction that is rolled back.
 func AssertRebuildReproducesSnapshot(t testing.TB, q *pq.Queries) {
 	t.Helper()
 	ctx := context.Background()
-	live := erru.Must(q.SnapshotAll(ctx))
-	var rebuilt []*apigen.EntityRow
+	live, liveView := erru.Must(q.SnapshotAll(ctx)), erru.Must(q.ViewSnapshot(ctx))
+	var rebuilt, rebuiltView []*apigen.EntityRow
 	rollback := errors.New("rollback")
 	if err := q.Tx(ctx, func(tx *pq.Queries) error {
 		if err := tx.RebuildFromLog(ctx); err != nil {
@@ -285,16 +289,22 @@ func AssertRebuildReproducesSnapshot(t testing.TB, q *pq.Queries) {
 		if rebuilt, err = tx.SnapshotAll(ctx); err != nil {
 			return err
 		}
+		if rebuiltView, err = tx.ViewSnapshot(ctx); err != nil {
+			return err
+		}
 		return rollback
 	}); !errors.Is(err, rollback) {
 		t.Fatalf("rebuild: %v", err)
 	}
-	if len(live) != len(rebuilt) {
-		t.Fatalf("snapshot holds %d entries, rebuilt %d", len(live), len(rebuilt))
-	}
-	for i := range live {
-		if !bytes.Equal(EncodeEntry(live[i]), EncodeEntry(rebuilt[i])) {
-			t.Fatalf("snapshot entry %d differs from the rebuild\nlive: %+v %+v\nrebuilt: %+v %+v", i, live[i].Metadata, live[i].Entity, rebuilt[i].Metadata, rebuilt[i].Entity)
+	for label, pair := range map[string][2][]*apigen.EntityRow{"snapshot": {live, rebuilt}, "view state": {liveView, rebuiltView}} {
+		live, rebuilt := pair[0], pair[1]
+		if len(live) != len(rebuilt) {
+			t.Fatalf("%s holds %d entries, rebuilt %d", label, len(live), len(rebuilt))
+		}
+		for i := range live {
+			if !bytes.Equal(EncodeEntry(live[i]), EncodeEntry(rebuilt[i])) {
+				t.Fatalf("%s entry %d differs from the rebuild\nlive: %+v %+v\nrebuilt: %+v %+v", label, i, live[i].Metadata, live[i].Entity, rebuilt[i].Metadata, rebuilt[i].Entity)
+			}
 		}
 	}
 }
@@ -340,8 +350,8 @@ func Snapshot(t testing.TB, q *pq.Queries) []*apigen.EntityRow {
 }
 
 // FoldSnapshot returns, by type and id, the live entity payloads the tables
-// hold: the newest retained version of each entity, and nothing for a
-// deployment whose last version deletes it.
+// hold: the newest version of each entity, and nothing for a deployment
+// whose last version deletes it.
 func FoldSnapshot(entries []*apigen.EntityRow) map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity {
 	out := map[apigen.CoreEntityType]map[uint64]*apigen.CoreEntity{}
 	for _, e := range entries {
@@ -362,4 +372,45 @@ func FoldSnapshot(entries []*apigen.EntityRow) map[apigen.CoreEntityType]map[uin
 func Live(t testing.TB, q *pq.Queries, typ apigen.CoreEntityType) map[uint64]*apigen.CoreEntity {
 	t.Helper()
 	return FoldSnapshot(Snapshot(t, q))[typ]
+}
+
+// Open opens the database of a test cluster at dbPath as the node of its
+// primary, node 1, and creates the cluster when no file is there.
+func Open(dbPath string) *state.Engine {
+	pqtest.CreateCluster(dbPath)
+	return state.Open(dbPath, pqtest.PrimaryIdentifier)
+}
+
+// EnsureNode returns the id of the node with the identifier. A node that
+// exists is given the name, the underlay address and the WireGuard key, and
+// one that does not is created as a member with no role.
+func EnsureNode(s *state.Engine, name, identifier string, underlay netip.Addr, wgPublicKey string) uint64 {
+	ctx := context.Background()
+	var id uint64
+	err := state.Write(s, s.Self(), func(q *pq.Queries, b *state.Block) error {
+		kind := pq.Update
+		row, err := q.GetNodeRowByIdentifier(ctx, identifier)
+		if errors.Is(err, sql.ErrNoRows) {
+			kind = pq.Create
+			row, err = q.NewNode(ctx, apigen.Node{
+				Status:   apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
+				Operator: apigen.NodeOperator{EnrolledTime: apigen.TimeOf(time.UnixMilli(b.Now().UnixMilli()))},
+				Reported: apigen.NodeReported{Identifier: identifier, HostAddresses: []apigen.IpAddress{}},
+			})
+		}
+		if err != nil {
+			return err
+		}
+		node := row.Event.Value
+		node.Operator.Name = name
+		node.Reported.UnderlayAddress = apigen.AddrOf(underlay)
+		node.Reported.WgPublicKey = wgPublicKey
+		id = node.ID
+		b.Apply(ctx, pq.NodeMutation(kind, &node))
+		return nil
+	})
+	if err != nil {
+		panic(fmt.Sprintf("ensure node %q: %v", identifier, err))
+	}
+	return id
 }

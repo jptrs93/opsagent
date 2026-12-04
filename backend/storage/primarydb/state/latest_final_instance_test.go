@@ -50,7 +50,7 @@ func writeRunnerStatus(t *testing.T, store *Engine, instanceID uint64, status ap
 // owns no address and running anything for it would be wrong, while the UI has
 // nothing else to show for a deployment that is deliberately stopped.
 func TestFinalizedInstanceIsRetainedForDisplay(t *testing.T) {
-	store := Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
 	cfg := seedDeployment(t, store, "app")
@@ -80,7 +80,7 @@ func TestFinalizedInstanceIsRetainedForDisplay(t *testing.T) {
 // restarted.
 func TestRetainedFinalInstanceSurvivesRestart(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := Open(dbPath)
+	store := openForTest(dbPath)
 	store.HoldScheduler(true)
 	cfg := seedDeployment(t, store, "app")
 	inst := createInstanceForTest(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
@@ -90,7 +90,7 @@ func TestRetainedFinalInstanceSurvivesRestart(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	store = Open(dbPath)
+	store = openForTest(dbPath)
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
 
@@ -110,7 +110,7 @@ func TestRetainedFinalInstanceSurvivesRestart(t *testing.T) {
 // ordinal. Without eviction every incarnation a deployment ever ran would stack
 // up in the row.
 func TestNewInstanceEvictsTheRetainedRun(t *testing.T) {
-	store := Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
 	cfg := seedDeployment(t, store, "app")
@@ -137,7 +137,7 @@ func TestNewInstanceEvictsTheRetainedRun(t *testing.T) {
 // TestRetainedRunIsPerOrdinal: ordinals are independent slots, so one stopping
 // must not blank out another's last run.
 func TestRetainedRunIsPerOrdinal(t *testing.T) {
-	store := Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
 	cfg := seedDeployment(t, store, "app")
 
@@ -155,7 +155,7 @@ func TestRetainedRunIsPerOrdinal(t *testing.T) {
 // TestDisplaySnapshotAppliesPredicate: the predicate is an access boundary on
 // every other snapshot path, so the retained entries must not slip past it.
 func TestDisplaySnapshotAppliesPredicate(t *testing.T) {
-	store := Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
 	visible := seedDeployment(t, store, "visible")
@@ -176,7 +176,7 @@ func TestDisplaySnapshotAppliesPredicate(t *testing.T) {
 }
 
 func snapshotInstances(store *Engine, predicate storage.InstancePredicate) []apigen.InstanceState {
-	entries := erru.Must(store.q.Snapshot(context.Background()))
+	entries := erru.Must(store.q.ViewSnapshot(context.Background()))
 	type pin struct {
 		deployment uint64
 		version    uint32

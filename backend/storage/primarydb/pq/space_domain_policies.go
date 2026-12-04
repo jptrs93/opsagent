@@ -46,31 +46,6 @@ func (q *Queries) ListSpaceDomainPolicies(ctx context.Context) ([]*SpaceDomainPo
 	return out, rows.Err()
 }
 
-// SpaceDomainPolicyNameEverLogged reports whether the write log ever carried
-// a policy with this name, deleted ones included, so a seeded policy an
-// operator removed is not seeded again.
-func (q *Queries) SpaceDomainPolicyNameEverLogged(ctx context.Context, name string) (bool, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT payload FROM core_write_event_mutations WHERE entity_type = ? AND payload IS NOT NULL`, int64(apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY))
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			return false, err
-		}
-		e, err := apigen.DecodeCoreEntity(payload)
-		if err != nil {
-			return false, err
-		}
-		if p := e.Value.SpaceDomainPolicy; p != nil && p.Name == name {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
-}
-
 func (q *Queries) reduceSpaceDomainPolicy(ctx context.Context, md *apigen.WriteMetadata, id uint64, p *apigen.SpaceDomainPolicy) error {
 	if p == nil {
 		return fmt.Errorf("payload has no policy")

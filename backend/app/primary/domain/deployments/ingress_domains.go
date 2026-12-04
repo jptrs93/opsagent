@@ -15,8 +15,7 @@ var IngressDomainNotAllowedErr = apigen.NewApiErr("This space may not publish th
 // do not allow one of its ingress hostnames. It runs under the write lock, as
 // policy writes do, so neither can slip past the other.
 func validateIngressDomains(ctx context.Context, q *pq.Queries, dep *apigen.Deployment) error {
-	hostnames := domainpolicy.Hostnames(&dep.Spec)
-	if len(hostnames) == 0 {
+	if len(domainpolicy.Hostnames(&dep.Spec)) == 0 {
 		return nil
 	}
 	rows, err := q.ListSpaceDomainPolicies(ctx)
@@ -27,17 +26,23 @@ func validateIngressDomains(ctx context.Context, q *pq.Queries, dep *apigen.Depl
 	for _, row := range rows {
 		policies = append(policies, row.Value)
 	}
-	for _, hostname := range hostnames {
+	space, err := q.GetSpace(ctx, dep.SpaceID)
+	if err != nil {
+		return err
+	}
+	return IngressDomainsAllowed(policies, space.Name, dep)
+}
+
+// IngressDomainsAllowed refuses a deployment whose space the policies do not
+// allow one of its ingress hostnames.
+func IngressDomainsAllowed(policies []apigen.SpaceDomainPolicy, spaceName string, dep *apigen.Deployment) error {
+	for _, hostname := range domainpolicy.Hostnames(&dep.Spec) {
 		decision := domainpolicy.Decide(policies, dep.SpaceID, hostname)
 		if decision.Allowed {
 			continue
 		}
-		space, err := q.GetSpace(ctx, dep.SpaceID)
-		if err != nil {
-			return err
-		}
 		e := IngressDomainNotAllowedErr
-		e.DisplayErr = "networking.ingress: " + domainpolicy.Refusal(space.Name, hostname, decision)
+		e.DisplayErr = "networking.ingress: " + domainpolicy.Refusal(spaceName, hostname, decision)
 		return e
 	}
 	return nil

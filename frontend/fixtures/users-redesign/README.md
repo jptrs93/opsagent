@@ -21,9 +21,9 @@ Nothing of the page is forked. It reads the real state stores (`usersMapS`,
 `spacesS`, `authzTemplatesS`, `authzGrantsS`), renders
 rules with the real `ruleDisplay`, and opens the real editor dialogs from
 `src/components/accessEditors.js`. `mock.js` writes the datasets into those
-stores and replaces the seven `/v1/access/*` methods on the generated `capi`
+stores and replaces the six `/v1/access/*` methods on the generated `capi`
 object with in-memory ones (with the backend's refusal cases: built-in grant
-templates, grant templates still granted, the last access-managing grant, a deny targeting access
+templates, grant templates still granted, built-in grants, the last access-managing grant, a deny targeting access
 control), so creating, editing, granting, revoking and deleting all work end
 to end and the tables update live.
 
@@ -31,11 +31,14 @@ to end and the tables update live.
 
 - **Set** — `typical` (six users, the two built-in grant templates plus four custom
   ones including a cluster-level `node_operator`, a direct rule for
-  `deploy-bot`, the seeded `default_user_visibility` allow rule and two
-  denies, one agent-only), `busy` (sixteen users with several grants each, nine
-  grant templates including a two-argument `release_manager`, seven spaces, five global
-  rules: wrapping and the pill phrasing ladder under load), `empty` (a fresh
-  install: one user, built-ins only, one seeded rule; the empty states).
+  `deploy-bot`, the built-in `default_user_visibility` grant, two deny grants
+  that select all users, one agent-only, and a `dev_team` grant to two users),
+  `busy` (sixteen users with several grants each, nine grant templates
+  including a two-argument `release_manager`, seven spaces besides `_system`,
+  five grants that select all users, one disabled: wrapping and the pill
+  phrasing ladder under load), `empty` (a fresh install: one user, the built-in grant templates, its
+  `cluster_admin` grant and the built-in `default_user_visibility` grant; the
+  empty states).
 - **You** — which user is signed in: the "you" badge and the padlock on your
   own `cluster_admin` grant.
 

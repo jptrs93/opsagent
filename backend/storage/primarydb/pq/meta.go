@@ -87,23 +87,24 @@ func (q *Queries) MetadataOf(ctx context.Context, t apigen.CoreEntityType, id ui
 	return &md, nil
 }
 
-// reduceStatus runs the upsert of a status, which keeps the row with the
-// greater clock. A stale report changes nothing, and its metadata is the
-// row's.
-func (q *Queries) reduceStatus(ctx context.Context, md *apigen.WriteMetadata, t apigen.CoreEntityType, id uint64, query string, args ...any) error {
-	res, err := q.db.ExecContext(ctx, query, args...)
-	if err != nil {
+// reduceStatus writes a status as the latest of its parent with query, and
+// as the entry of its history that has the version of the write as its
+// number with history.
+func (q *Queries) reduceStatus(ctx context.Context, md *apigen.WriteMetadata, id uint64, history, query string, args ...any) error {
+	if err := q.exec(ctx, query, args...); err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil || n != 0 {
-		return err
+	return q.exec(ctx, history, md.Authorship.Version, id)
+}
+
+// StatusVersion is the version of the latest status of an instance or a
+// node, and 0 when it has none.
+func (q *Queries) StatusVersion(ctx context.Context, t apigen.CoreEntityType, id uint64) (uint32, error) {
+	md, err := q.MetadataOf(ctx, t, id)
+	if err != nil || md == nil {
+		return 0, err
 	}
-	kept, err := q.MetadataOf(ctx, t, id)
-	if err != nil || kept == nil {
-		return err
-	}
-	*md = *kept
-	return nil
+	return md.Authorship.Version, nil
 }
 
 func (q *Queries) exec(ctx context.Context, query string, args ...any) error {

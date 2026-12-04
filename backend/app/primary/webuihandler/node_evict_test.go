@@ -36,17 +36,17 @@ func TestDrainingNodeRefusesNewDeployments(t *testing.T) {
 	node := acceptSecondaryNode(t, h.Store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
-	if _, err := h.nodesDrain(ctx, &apigen.NodeDrainRequest{Identifier: node.Identifier, Draining: true}); err != nil {
+	if _, err := h.nodesDrain(ctx, node.ID, true); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	_, err := h.deploymentsCreate(ctx, &apigen.DeploymentCreateRequest{SpaceID: nodes.DefaultSpaceID, Name: "web", Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec})
+	_, err := h.deploymentsCreate(ctx, &deploymentCreateRequest{SpaceID: nodes.DefaultSpaceID, Name: "web", Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec})
 	if err == nil || !strings.Contains(err.Error(), "node_draining") {
 		t.Fatalf("create on draining node: got %v, want node_draining", err)
 	}
-	if _, err := h.nodesDrain(ctx, &apigen.NodeDrainRequest{Identifier: node.Identifier, Draining: false}); err != nil {
+	if _, err := h.nodesDrain(ctx, node.ID, false); err != nil {
 		t.Fatalf("undrain: %v", err)
 	}
-	if _, err := h.deploymentsCreate(ctx, &apigen.DeploymentCreateRequest{SpaceID: nodes.DefaultSpaceID, Name: "web", Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec}); err != nil {
+	if _, err := h.deploymentsCreate(ctx, &deploymentCreateRequest{SpaceID: nodes.DefaultSpaceID, Name: "web", Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec}); err != nil {
 		t.Fatalf("create after undrain: %v", err)
 	}
 }
@@ -55,7 +55,7 @@ func TestEvictEndpointRefusesPinnedDeploymentsThenForces(t *testing.T) {
 	h, _ := newNodeSpacesHandler(t)
 	node := acceptSecondaryNode(t, h.Store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
-	cfg, err := h.deploymentsCreate(ctx, &apigen.DeploymentCreateRequest{SpaceID: nodes.DefaultSpaceID, Name: "web", Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: remoteDeploymentSpec("nginx", hostNetworking())})
+	cfg, err := h.deploymentsCreate(ctx, &deploymentCreateRequest{SpaceID: nodes.DefaultSpaceID, Name: "web", Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: remoteDeploymentSpec("nginx", hostNetworking())})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -82,8 +82,8 @@ func TestEvictEndpointRefusesPinnedDeploymentsThenForces(t *testing.T) {
 			t.Fatalf("evicted node's machine keyslot still live: %+v", slot)
 		}
 	}
-	if _, err := h.nodesDrain(ctx, &apigen.NodeDrainRequest{Identifier: node.Identifier, Draining: true}); !errors.Is(err, NodeNotFoundErr) {
-		t.Fatalf("drain evicted node: got %v, want NodeNotFoundErr", err)
+	if _, err := h.nodesDrain(ctx, node.ID, true); !errors.Is(err, NodeNotMemberErr) {
+		t.Fatalf("drain evicted node: got %v, want NodeNotMemberErr", err)
 	}
 	exposure, err := h.PostV1NodesExposure(ctx, &apigen.NodeExposureRequest{Identifier: node.Identifier})
 	if err != nil {
@@ -107,7 +107,7 @@ func TestEvictionRequiresNodeDelete(t *testing.T) {
 	if _, err := h.PostV1NodesExposure(spaceop, &apigen.NodeExposureRequest{Identifier: node.Identifier}); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("space operator exposure: got %v, want AccessDeniedErr", err)
 	}
-	if _, err := h.nodesDrain(spaceop, &apigen.NodeDrainRequest{Identifier: node.Identifier, Draining: true}); !errors.Is(err, AccessDeniedErr) {
+	if _, err := h.nodesDrain(spaceop, node.ID, true); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("space operator drain: got %v, want AccessDeniedErr", err)
 	}
 	if _, err := h.nodesEvict(admin, &apigen.NodeEvictRequest{Identifier: node.Identifier, ExpectedBlockSeq: node.Meta.BlockSeq()}); err != nil {

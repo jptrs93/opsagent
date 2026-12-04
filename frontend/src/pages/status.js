@@ -16,6 +16,7 @@ import {spaceMoveOverlay} from "../components/spaceMoveOverlay.js";
 import {deletedLine, deletedTag} from "../components/deletedDeployment.js";
 import {formatDeploymentLabel, restartDeploymentOverlay, restartDeploymentPayload} from "../components/restartDeploymentOverlay.js";
 import {capi} from "../capi/index.js";
+import {deleteDeployment, updateDeployment} from "../state/deploymentWrites.js";
 import {nodeDisplayName} from "../lib/machines.js";
 import {containerWorkload, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyRecords, isSelfDeployment, placementNodeId, desiredRunning} from "../lib/deployment.js";
 import {deploymentUsages} from "../lib/referenceUsage.js";
@@ -166,7 +167,7 @@ function deleteDeploymentOverlay(deploymentRow, close) {
         error.val = '';
         saving.val = true;
         try {
-            await capi.postV1DeploymentsDelete({
+            await deleteDeployment({
                 deploymentId: deploymentRow.id,
                 expectedBlockSeq: Number(deploymentRow.blockSeq || 0),
             });
@@ -298,7 +299,7 @@ function revertDeploymentTargetVersionOverlay(deploymentId, historyConfig, getCu
             } else {
                 request.update = {versionOnly: {targetVersion}};
             }
-            await capi.postV1DeploymentsUpdate(request);
+            await updateDeployment(request);
             close();
         } catch (e) {
             error.val = e?.message || 'Reverting target version failed.';
@@ -798,7 +799,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         overlayNode.val = restartDeploymentOverlay({
             deploymentRow,
             rawConfig: findRawConfig(deploymentRow.id),
-            restart: () => capi.postV1DeploymentsUpdate(restartDeploymentPayload(deploymentRow)),
+            restart: () => updateDeployment(restartDeploymentPayload(deploymentRow)),
             close: closeOverlay,
         });
     };

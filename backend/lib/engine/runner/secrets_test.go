@@ -29,7 +29,7 @@ func TestResolveEnv(t *testing.T) {
 		"DB_PASS": secretEnv(1, 1),
 		"TOKEN":   secretEnv(2, 1),
 		"HOST":    plainValueEnv(3, 1),
-		"CONFIG":  assetEnv("app.conf", 12, 1),
+		"CONFIG":  assetEnv(12, 1),
 	}
 	provider := fakeRuntimeInputProvider{
 		secrets:     map[apigen.ValueRef]string{{ID: 1, Version: 1}: "s3cret", {ID: 2, Version: 1}: "abc"},
@@ -85,7 +85,7 @@ func TestResolveEnvRejectsAmbiguousValue(t *testing.T) {
 }
 
 func TestResolveEnvRejectsUnresolvedAsset(t *testing.T) {
-	if _, err := resolveEnv(runtimeinputs.New(nil, nil, nil), map[string]apigen.EnvVar{"X": assetEnv("app.conf", 0, 0)}); err == nil {
+	if _, err := resolveEnv(runtimeinputs.New(nil, nil, nil), map[string]apigen.EnvVar{"X": assetEnv(0, 0)}); err == nil {
 		t.Fatal("expected error for unresolved asset")
 	}
 }
@@ -134,7 +134,7 @@ func TestResolveEnvAddressRefRejectsOutOfRangeIdentity(t *testing.T) {
 }
 
 func TestContainerMountsIncludesImplicitAssetEnvMount(t *testing.T) {
-	dep := containerDeployment(0, 0, apigen.ContainerRuntime{DefaultVolume: apigen.DefaultVolumeMount{Disabled: true}, EnvVars: map[string]apigen.EnvVar{"APP_CONFIG": assetEnv("app.conf", 12, 1), "APP_CONFIG_2": assetEnv("app.conf", 12, 1)}})
+	dep := containerDeployment(0, 0, apigen.ContainerRuntime{DefaultVolume: apigen.DefaultVolumeMount{Disabled: true}, EnvVars: map[string]apigen.EnvVar{"APP_CONFIG": assetEnv(12, 1), "APP_CONFIG_2": assetEnv(12, 1)}})
 	mounts, _, _ := containerMounts(dep)
 	if len(mounts) != 1 {
 		t.Fatalf("mounts len = %d; want 1", len(mounts))
@@ -156,8 +156,8 @@ func plainValueEnv(id uint64, version uint32) apigen.EnvVar {
 	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{PlainValue: &apigen.PlainValueEnv{PlainValue: apigen.PlainValueRef{PlainValueID: id, Version: version}}}}
 }
 
-func assetEnv(key string, id uint64, version uint32) apigen.EnvVar {
-	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Asset: &apigen.AssetEnv{Key: key, Asset: apigen.AssetRef{AssetID: id, Version: version}}}}
+func assetEnv(id uint64, version uint32) apigen.EnvVar {
+	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Asset: &apigen.AssetEnv{Asset: apigen.AssetRef{AssetID: id, Version: version}}}}
 }
 
 func addressEnv(deploymentID, spaceID uint64) apigen.EnvVar {

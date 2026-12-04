@@ -28,19 +28,19 @@ trap 'rm -f "$COMBINED_PROTO"' EXIT
                api-contract/model/logs.proto api-contract/model_logs_operations.proto \
                api-contract/model/metrics.proto api-contract/model_metrics_operations.proto \
                api-contract/model/secrets.proto api-contract/model_secrets_operations.proto \
-               api-contract/model/plain_values.proto api-contract/model_plain_values_operations.proto \
-               api-contract/model/assets.proto api-contract/model_assets_operations.proto \
-               api-contract/model_directories_operations.proto \
+               api-contract/model/plain_values.proto \
+               api-contract/model/assets.proto \
                api-contract/model_spaces_operations.proto \
+               api-contract/model_write_operations.proto \
                api-contract/model/auth.proto api-contract/model_auth_operations.proto \
                api-contract/model/sessions.proto api-contract/model_sessions_operations.proto \
-               api-contract/model/authz.proto api-contract/model_authz_operations.proto \
+               api-contract/model/authz.proto \
                api-contract/model_users_operations.proto \
                api-contract/model/nodes.proto api-contract/model_nodes_operations.proto \
                api-contract/model/networking.proto \
-               api-contract/model/network_policies.proto api-contract/model_network_policies_operations.proto \
-               api-contract/model/space_domain_policies.proto api-contract/model_space_domain_policies_operations.proto \
-               api-contract/model/node_access_policies.proto api-contract/model_node_access_policies_operations.proto \
+               api-contract/model/network_policies.proto \
+               api-contract/model/space_domain_policies.proto \
+               api-contract/model/node_access_policies.proto \
                api-contract/model/chunks.proto api-contract/model_chunks_operations.proto \
                api-contract/model/acme.proto \
                api-contract/model_cluster_operations.proto \

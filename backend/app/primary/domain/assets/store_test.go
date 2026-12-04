@@ -7,8 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,10 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
+
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 type testLoader struct{}
@@ -62,7 +62,7 @@ func (s testSecrets) RevealByRef(ref apigen.ValueRef) ([]byte, error) {
 func newTestStore(t *testing.T, settings **apigen.ClusterSettings) *Store {
 	t.Helper()
 	dir := t.TempDir()
-	db := state.Open(filepath.Join(dir, "primary.db"))
+	db := statetest.Open(filepath.Join(dir, "primary.db"))
 	t.Cleanup(func() { _ = db.Close() })
 	useTempAssetRoot(t)
 	return &Store{
@@ -136,7 +136,7 @@ func TestLargeAssetStoredLocallyWhenBackupDisabled(t *testing.T) {
 		t.Fatal("opened asset did not match upload")
 	}
 
-	if err := store.DeleteAssetLocked(context.Background(), store.DB.Self(), asset.AssetID, nil); err != nil {
+	if err := deleteAsset(store.DB, asset.AssetID); err != nil {
 		t.Fatalf("DeleteAsset: %v", err)
 	}
 	// Deletes are soft: surviving version rows keep the content referenced.
@@ -173,13 +173,13 @@ func TestDuplicateContentSharesOneStoreRow(t *testing.T) {
 		t.Fatalf("store rows = %d, want 1", len(rows))
 	}
 
-	if err := store.DeleteAssetLocked(context.Background(), store.DB.Self(), first.AssetID, nil); err != nil {
+	if err := deleteAsset(store.DB, first.AssetID); err != nil {
 		t.Fatalf("delete first: %v", err)
 	}
 	if _, ok := GetAssetStoreRowBySha(store.DB.Queries(), firstSha); !ok {
 		t.Fatal("shared content row deleted while still referenced")
 	}
-	if err := store.DeleteAssetLocked(context.Background(), store.DB.Self(), second.AssetID, nil); err != nil {
+	if err := deleteAsset(store.DB, second.AssetID); err != nil {
 		t.Fatalf("delete second: %v", err)
 	}
 	// Deletes are soft: the surviving version rows keep the content referenced.
@@ -300,7 +300,7 @@ func TestLargeAssetReconcilesBetweenLocalAndSharedS3(t *testing.T) {
 	if !retained {
 		t.Fatal("S3 object was not retained after migration to local storage")
 	}
-	if err := store.DeleteAssetLocked(context.Background(), store.DB.Self(), asset.AssetID, nil); err != nil {
+	if err := deleteAsset(store.DB, asset.AssetID); err != nil {
 		t.Fatalf("DeleteAsset: %v", err)
 	}
 	mu.Lock()
@@ -742,13 +742,6 @@ func TestEveryVersionCarriesTheStorageKeyOfItsContent(t *testing.T) {
 	}
 	if second.Value.StorageKey != row.ID {
 		t.Fatalf("deduplicated storage key = %q, want %q", second.Value.StorageKey, row.ID)
-	}
-	renamed, err := store.RenameAsset(context.Background(), store.DB.Self(), first.AssetID, "c.conf")
-	if err != nil {
-		t.Fatalf("rename: %v", err)
-	}
-	if renamed.Value.StorageKey != row.ID || hex.EncodeToString(renamed.Value.Sha256) != row.Sha256 {
-		t.Fatalf("renamed event content = %q %q, want carried forward", renamed.Value.StorageKey, renamed.Value.Sha256)
 	}
 	if rows := ListAssetStoreRowMetas(store.DB.Queries()); len(rows) != 1 {
 		t.Fatalf("store rows = %d, want 1", len(rows))

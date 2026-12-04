@@ -7,13 +7,14 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func TestNormalizeEnrollmentUnderlay(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	primary := nodes.EnsurePrimaryNode(store, "primary", "primary-id", netip.MustParseAddr("192.0.2.1"), "")
+	primary := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("192.0.2.1"), "")
 	nodes.ReportNode(store, primary.Identifier, apigen.NodeReported{Identifier: primary.Identifier, UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("192.0.2.1")), WgPublicKey: primary.WGPublicKey, HostAddresses: primary.HostAddresses})
 
 	got, err := nodes.NormalizeNodeUnderlay(store.Queries(), "secondary-id", " 192.0.2.2 ")

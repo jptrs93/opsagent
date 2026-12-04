@@ -19,7 +19,7 @@ import (
 )
 
 var materialisedTablesForTest = []string{
-	"entity_ids", "value_keys", "secrets", "secret_versions", "configs", "config_versions", "value_directories",
+	"entity_ids", "pruned_counts", "value_keys", "secrets", "secret_versions", "configs", "config_versions", "value_directories",
 	"asset_keys", "assets", "asset_versions", "asset_directories",
 	"spaces", "users", "network_policies", "authz_grant_templates", "authz_grants",
 	"agent_sessions", "user_sessions", "nix_store_resets", "secret_keyslots", "system_config",
@@ -123,7 +123,7 @@ func seedValueHistory(t *testing.T, s *Engine) {
 
 func TestRebuildFromLogReproducesMaterialisedTables(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	s := Open(dbPath)
+	s := openForTest(dbPath)
 	defer s.Close()
 	seedValueHistory(t, s)
 	ctx := context.Background()
@@ -160,4 +160,31 @@ func TestRebuildFromLogReproducesMaterialisedTables(t *testing.T) {
 	if next <= uint64(maxID.Int64) {
 		t.Fatalf("id %d allocated after the rebuild reuses an id at or below %d", next, maxID.Int64)
 	}
+}
+
+// The engine writes as the node whose identifier it is opened with, whatever
+// roles the nodes of the database have, and stops when no node has it.
+func TestTheEngineIsTheNodeItsMachineIDNames(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "primary.db")
+	s := openForTest(dbPath)
+	if self := s.Self(); self.Kind != apigen.AuthorKind_AUTHOR_KIND_NODE || self.ID != 1 {
+		t.Fatalf("the engine of a new cluster writes as %+v, want node 1", s.Self())
+	}
+	other := testNode(s, "other")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(dbPath, "other")
+	if self := s.Self(); self.Kind != apigen.AuthorKind_AUTHOR_KIND_NODE || self.ID != other.ID {
+		t.Fatalf("the engine opened as %q writes as %+v, want node %d", "other", s.Self(), other.ID)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if message := fmt.Sprint(recover()); !strings.Contains(message, `no node of this database has the identifier "absent"`) {
+			t.Fatalf("an open with an identifier no node has stopped with %q", message)
+		}
+	}()
+	Open(dbPath, "absent")
 }

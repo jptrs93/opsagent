@@ -1,7 +1,7 @@
 import van from 'vanjs-core';
 import {capi} from '../capi/index.js';
 import {isLocked, loginS} from './login.js';
-import {createTree, applyMessage, resetTree} from './tree.js';
+import {createTree, applyMessage, resetTree, entityOf} from './tree.js';
 import {publishDerived, SEEDED_SPACES} from './derive.js';
 import {createStreamStats} from '../lib/streamStats.js';
 import {bytesReceivedOn} from '../lib/netBytes.js';
@@ -24,6 +24,10 @@ let streamAbortController = null;
 let streamRetryTimer = null;
 let streamInactivityTimer = null;
 const tree = createTree();
+
+// heldEntity is an entity as the tree holds it, {entity, version, blockSeq},
+// or undefined.
+export const heldEntity = (type, id) => entityOf(tree, type, id);
 const streamStats = createStreamStats(bytesReceivedOn(EVENT_STREAM_PATH));
 
 export const deploymentsStreamStats = streamStats.stats;
@@ -110,6 +114,7 @@ async function startDeploymentsStream(generation = sessionGeneration) {
     );
 
     let connected = false;
+    let framed = false;
     streamStats.opening();
     try {
         const stream = capi.postV1GlobalEventStream({}, { signal: streamAbortController.signal });
@@ -122,7 +127,9 @@ async function startDeploymentsStream(generation = sessionGeneration) {
             }
             streamStats.frame(message);
             armInactivityTimer(generation);
-            publishDerived(tree, applyMessage(tree, message));
+            const opening = !framed && !!message.block;
+            framed ||= opening;
+            publishDerived(tree, applyMessage(tree, message, opening));
         }
         throw new Error('stream closed by server');
     } catch (e) {
@@ -154,7 +161,7 @@ van.derive(() => {
     sessionGeneration += 1;
     stopDeploymentsStream();
     // A new session opens from scratch: the retained tree belongs to whichever
-    // session filled it, and the server's opening snapshot replaces it.
+    // session filled it, and the first frame of the stream replaces it.
     resetTree(tree);
     void startDeploymentsStream(sessionGeneration);
 });

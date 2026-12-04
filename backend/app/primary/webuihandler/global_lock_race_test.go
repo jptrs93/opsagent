@@ -3,11 +3,12 @@ package webuihandler
 import (
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
@@ -21,7 +22,7 @@ func TestConcurrentCreatesRejectDuplicateIdentity(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+			_, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 				SpaceID: 1, Name: "raced",
 				Scheduling: apigen.DedicatedScheduling(false, 1),
 				Spec:       remoteDeploymentSpec("nginx", hostNetworking()),
@@ -58,7 +59,7 @@ func TestConcurrentCreatesRejectDuplicateIngressClaim(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+			_, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 				SpaceID: 1, Name: fmt.Sprintf("claimant-%d", i),
 				Scheduling: apigen.DedicatedScheduling(false, 1),
 				Spec:       spec,
@@ -104,7 +105,7 @@ func TestSecretMoveRacingDeploymentCreateKeepsLocality(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			created, createErr = h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+			created, createErr = h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 				SpaceID: prod.ID, Name: fmt.Sprintf("pinner-%d", round),
 				Scheduling: apigen.DedicatedScheduling(false, node.ID),
 				Spec:       secretEnvSpec("nginx", sec.Ref()),

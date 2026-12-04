@@ -4,6 +4,8 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"net/netip"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -54,7 +56,7 @@ func execForTest(t *testing.T, dbPath string, statements ...string) {
 	}
 }
 
-var entityTablesForTest = append([]string{"entity_ids"}, materialisedTables...)
+var entityTablesForTest = append([]string{"entity_ids", "pruned_counts"}, materialisedTables...)
 
 var logTablesForTest = []string{"blocks", "core_write_events", "core_write_event_mutations", "reported_write_events", "reported_write_event_mutations"}
 
@@ -120,7 +122,7 @@ func openPanicForTest(dbPath string) (message string) {
 			message = fmt.Sprint(r)
 		}
 	}()
-	Open(dbPath).Close()
+	openForTest(dbPath).Close()
 	return ""
 }
 
@@ -217,4 +219,13 @@ func nodeForTest(id uint64, name string, roles ...apigen.NodeRole) *apigen.Node 
 	return &apigen.Node{ID: id, Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
 		Operator: apigen.NodeOperator{Name: name, Roles: roles},
 		Reported: apigen.NodeReported{Identifier: name, UnderlayAddress: apigen.IpAddress{Value: apigen.IpAddressValueOneof{Ipv4: &apigen.IPv4Address{Octets: []byte{10, 0, 0, byte(id)}}}}}}
+}
+
+// openForTest opens the database at dbPath, and creates a cluster there
+// first when no file is.
+func openForTest(dbPath string) *Queries {
+	if _, err := os.Stat(dbPath); err != nil {
+		CreateCluster(dbPath, PrimaryNode{Name: "primary", Identifier: "primary", Underlay: netip.MustParseAddr("192.0.2.1")})
+	}
+	return Open(dbPath)
 }

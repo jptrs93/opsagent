@@ -1501,175 +1501,6 @@ func (m *RunnerStatus) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *DeploymentUpdateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *DeploymentUpdateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if err := m.Update.Validate(); err != nil {
-		return wrapValidationError(err, "update")
-	}
-	{
-		value := m.Update.VersionOnly
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "version_only")
-			}
-		}
-		_ = value
-	}
-	{
-		value := m.Update.RunningOnly
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "running_only")
-			}
-		}
-		_ = value
-	}
-	{
-		value := m.Update.Spec
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "spec")
-			}
-		}
-		_ = value
-	}
-	{
-		value := m.Update.Restart
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "restart")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *VersionOnlyUpdate) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *VersionOnlyUpdate) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *RunningOnlyUpdate) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *RunningOnlyUpdate) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *SpecUpdate) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *SpecUpdate) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Spec
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "spec")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *RestartUpdate) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *RestartUpdate) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *DeploymentCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *DeploymentCreateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Spec
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "spec")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.Scheduling
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "scheduling")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *DeploymentMoveRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *DeploymentMoveRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	for i, item := range m.ReferencingDeployments {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("referencing_deployments[%d]", i))
-		}
-	}
-	for i, item := range m.ReferencingNetworkPolicies {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("referencing_network_policies[%d]", i))
-		}
-	}
-	return nil
-}
-
 func (m *DeploymentRecord) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *DeploymentRecord) validate(seen map[any]bool) error {
 	if m == nil {
@@ -1698,19 +1529,6 @@ func (m *DeploymentRecord) validate(seen map[any]bool) error {
 		}
 		_ = value
 	}
-	return nil
-}
-
-func (m *DeploymentDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *DeploymentDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
 	return nil
 }
 
@@ -4070,19 +3888,6 @@ func (m *SecretMoveRequest) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *SecretDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *SecretDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
 func (m *SecretRevealRequest) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *SecretRevealRequest) validate(seen map[any]bool) error {
 	if m == nil {
@@ -4224,107 +4029,6 @@ func (m *VaultDirectory) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *PlainValueCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *PlainValueCreateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.VaultDirectoryID.Value, m.VaultDirectoryID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *PlainValueSetRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *PlainValueSetRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	for i, item := range m.ReferencingDeployments {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("referencing_deployments[%d]", i))
-		}
-	}
-	return nil
-}
-
-func (m *PlainValueRenameRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *PlainValueRenameRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *PlainValueDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *PlainValueDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *PlainValueMoveRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *PlainValueMoveRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.VaultDirectoryID.Value, m.VaultDirectoryID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	{
-		v, present := m.SpaceID.Value, m.SpaceID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	for i, item := range m.ReferencingDeployments {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("referencing_deployments[%d]", i))
-		}
-	}
-	return nil
-}
-
 func (m *Asset) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *Asset) validate(seen map[any]bool) error {
 	if m == nil {
@@ -4410,219 +4114,6 @@ func (m *AssetDirectory) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *AssetRenameRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AssetRenameRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *AssetDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AssetDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *AssetMoveRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AssetMoveRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.AssetDirectoryID.Value, m.AssetDirectoryID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	{
-		v, present := m.SpaceID.Value, m.SpaceID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	for i, item := range m.ReferencingDeployments {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("referencing_deployments[%d]", i))
-		}
-	}
-	return nil
-}
-
-func (m *VaultDirectoryCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *VaultDirectoryCreateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.ParentID.Value, m.ParentID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *VaultDirectoryMoveRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *VaultDirectoryMoveRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.NewParentID.Value, m.NewParentID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	{
-		v, present := m.SpaceID.Value, m.SpaceID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *VaultDirectoryRenameRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *VaultDirectoryRenameRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *VaultDirectoryDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *VaultDirectoryDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *AssetDirectoryCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AssetDirectoryCreateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.ParentID.Value, m.ParentID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AssetDirectoryMoveRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AssetDirectoryMoveRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.NewParentID.Value, m.NewParentID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	{
-		v, present := m.SpaceID.Value, m.SpaceID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AssetDirectoryRenameRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AssetDirectoryRenameRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *AssetDirectoryDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AssetDirectoryDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
 func (m *SpaceList) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *SpaceList) validate(seen map[any]bool) error {
 	if m == nil {
@@ -4639,32 +4130,6 @@ func (m *SpaceList) validate(seen map[any]bool) error {
 			return wrapValidationError(err, fmt.Sprintf("items[%d]", i))
 		}
 	}
-	return nil
-}
-
-func (m *SpaceSetRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *SpaceSetRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *SpaceDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *SpaceDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
 	return nil
 }
 
@@ -4764,6 +4229,39 @@ func (m *MovePreview) validate(seen map[any]bool) error {
 		if err := item.validate(seen); err != nil {
 			return wrapValidationError(err, fmt.Sprintf("refusals[%d]", i))
 		}
+	}
+	return nil
+}
+
+func (m *WriteRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *WriteRequest) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	if len(m.Mutations) < 1 {
+		return newValidationError([]string{"mutations"}, "must contain at least 1 item")
+	}
+	if len(m.Mutations) > 4096 {
+		return newValidationError([]string{"mutations"}, "must contain at most 4096 items")
+	}
+	for i, item := range m.Mutations {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("mutations[%d]", i))
+		}
+	}
+	switch int32(m.OperationGroupID) {
+	case 0, 1, 2, 3, 4:
+	default:
+		return newValidationError([]string{"operation_group_id"}, "must be a defined enum value")
+	}
+	if slices.Contains([]int32{0}, int32(m.OperationGroupID)) {
+		return newValidationError([]string{"operation_group_id"}, "must not be one of the disallowed values")
 	}
 	return nil
 }
@@ -6680,154 +6178,6 @@ func (m *AuthzGrant) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *AuthzGrantTemplateCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGrantTemplateCreateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Spec
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "spec")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzGrantTemplateUpdateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGrantTemplateUpdateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Spec
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "spec")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzGrantTemplateDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGrantTemplateDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *AuthzGrantCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGrantCreateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.Name.Value, m.Name.Present
-		var value *string
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	{
-		value := &m.Users
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "users")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.Grant
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "grant")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzGrantUpdateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGrantUpdateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		v, present := m.Name.Value, m.Name.Present
-		var value *string
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	{
-		value := &m.Users
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "users")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.Grant
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "grant")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *AuthzGrantDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *AuthzGrantDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
 func (m *UserInviteCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *UserInviteCreateRequest) validate(seen map[any]bool) error {
 	if m == nil {
@@ -7004,6 +6354,14 @@ func (m *Node) validate(seen map[any]bool) error {
 		}
 		_ = value
 	}
+	{
+		v, present := m.LastEnrollmentRequestedAt.Value, m.LastEnrollmentRequestedAt.Present
+		var value *time.Time
+		if present {
+			value = &v
+		}
+		_ = value
+	}
 	return nil
 }
 
@@ -7111,32 +6469,6 @@ func (m *EnrollmentRequestStatus) validate(seen map[any]bool) error {
 
 func (m *NodeEnrollmentInfo) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *NodeEnrollmentInfo) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *NodeRenameRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *NodeRenameRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *NodeDrainRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *NodeDrainRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -7492,14 +6824,6 @@ func (m *ProjectionWatermark) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
-	{
-		v, present := m.UpdatedAt.Value, m.UpdatedAt.Present
-		var value *time.Time
-		if present {
-			value = &v
-		}
-		_ = value
-	}
 	return nil
 }
 
@@ -7947,93 +7271,6 @@ func (m *PortRange) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *NetworkPolicyCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *NetworkPolicyCreateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Source
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "source")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.Destination
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "destination")
-			}
-		}
-		_ = value
-	}
-	for i, item := range m.Ports {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("ports[%d]", i))
-		}
-	}
-	return nil
-}
-
-func (m *NetworkPolicyUpdateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *NetworkPolicyUpdateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Source
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "source")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.Destination
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "destination")
-			}
-		}
-		_ = value
-	}
-	for i, item := range m.Ports {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("ports[%d]", i))
-		}
-	}
-	return nil
-}
-
-func (m *NetworkPolicyDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *NetworkPolicyDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
 func (m *SpaceDomainPolicy) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *SpaceDomainPolicy) validate(seen map[any]bool) error {
 	if m == nil {
@@ -8225,63 +7462,6 @@ func (m *DomainSelector) validate(seen map[any]bool) error {
 
 func (m *DomainList) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *DomainList) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	return nil
-}
-
-func (m *SpaceDomainPolicyCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *SpaceDomainPolicyCreateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Rule
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "rule")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *SpaceDomainPolicyUpdateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *SpaceDomainPolicyUpdateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Rule
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "rule")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *SpaceDomainPolicyDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *SpaceDomainPolicyDeleteRequest) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -8601,81 +7781,6 @@ func (m *NodeAccessList) validate(seen map[any]bool) error {
 			return wrapValidationError(err, fmt.Sprintf("items[%d]", i))
 		}
 	}
-	return nil
-}
-
-func (m *NodeAccessPolicyCreateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *NodeAccessPolicyCreateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Nodes
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "nodes")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.Rule
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "rule")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *NodeAccessPolicyUpdateRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *NodeAccessPolicyUpdateRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Nodes
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "nodes")
-			}
-		}
-		_ = value
-	}
-	{
-		value := &m.Rule
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "rule")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *NodeAccessPolicyDeleteRequest) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *NodeAccessPolicyDeleteRequest) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
 	return nil
 }
 
@@ -9581,6 +8686,47 @@ func (m *ClusterHello) validate(seen map[any]bool) error {
 	return nil
 }
 
+func (m *StatusVersion) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *StatusVersion) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		value := &m.Status
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "status")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *StatusBatch) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *StatusBatch) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	for i, item := range m.Statuses {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("statuses[%d]", i))
+		}
+	}
+	return nil
+}
+
 func (m *MsgToPrimary) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *MsgToPrimary) validate(seen map[any]bool) error {
 	if m == nil {
@@ -9591,19 +8737,6 @@ func (m *MsgToPrimary) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
-	{
-		v, present := m.StatusWrite.Value, m.StatusWrite.Present
-		var value *InstanceStatus
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "status_write")
-			}
-		}
-		_ = value
-	}
 	{
 		v, present := m.LogData.Value, m.LogData.Present
 		var value *[]byte
@@ -9727,6 +8860,19 @@ func (m *MsgToPrimary) validate(seen map[any]bool) error {
 		}
 		_ = value
 	}
+	{
+		v, present := m.StatusBatch.Value, m.StatusBatch.Present
+		var value *StatusBatch
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "status_batch")
+			}
+		}
+		_ = value
+	}
 	return nil
 }
 
@@ -9799,14 +8945,6 @@ func (m *NodeInstance) validate(seen map[any]bool) error {
 			if err := value.validate(seen); err != nil {
 				return wrapValidationError(err, "config")
 			}
-		}
-		_ = value
-	}
-	{
-		v, present := m.StatusWatermark.Value, m.StatusWatermark.Present
-		var value *time.Time
-		if present {
-			value = &v
 		}
 		_ = value
 	}
@@ -10886,7 +10024,15 @@ func (m *BackupStatus) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	{
-		v, present := m.LastSuccessfulSyncAt.Value, m.LastSuccessfulSyncAt.Present
+		v, present := m.LastSyncAt.Value, m.LastSyncAt.Present
+		var value *time.Time
+		if present {
+			value = &v
+		}
+		_ = value
+	}
+	{
+		v, present := m.LastCompactionAt.Value, m.LastCompactionAt.Present
 		var value *time.Time
 		if present {
 			value = &v
@@ -10950,6 +10096,11 @@ func (m *EventHeader) validate(seen map[any]bool) error {
 			}
 		}
 		_ = value
+	}
+	switch int32(m.OperationGroupID) {
+	case 0, 1, 2, 3, 4:
+	default:
+		return newValidationError([]string{"operation_group_id"}, "must be a defined enum value")
 	}
 	return nil
 }
@@ -11523,14 +10674,14 @@ func (m *EventStreamMsg) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		v, present := m.Frame.Value, m.Frame.Present
-		var value *StateFrame
+		v, present := m.Block.Value, m.Block.Present
+		var value *BlockFrame
 		if present {
 			value = &v
 		}
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "frame")
+				return wrapValidationError(err, "block")
 			}
 		}
 		_ = value
@@ -12325,8 +11476,112 @@ func (m *UserSessionWrapper) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *DeploymentVersionList) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *DeploymentVersionList) validate(seen map[any]bool) error {
+func (m *EntityCounts) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *EntityCounts) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *ReconcilingEntityCounts) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ReconcilingEntityCounts) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *DeploymentCounts) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *DeploymentCounts) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *InstanceCounts) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *InstanceCounts) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *NodeCounts) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *NodeCounts) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *ValueCounts) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ValueCounts) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *InstanceStatusCounts) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *InstanceStatusCounts) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *NodeStatusCounts) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *NodeStatusCounts) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	return nil
+}
+
+func (m *ListDescriptor) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ListDescriptor) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -12608,16 +11863,88 @@ func (m *StateLeaf) validate(seen map[any]bool) error {
 		_ = value
 	}
 	{
-		value := m.Value.LiveVersions
+		value := m.Value.Hostname
+		_ = value
+	}
+	{
+		value := m.Value.List
 		if value != nil {
 			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "live_versions")
+				return wrapValidationError(err, "list")
 			}
 		}
 		_ = value
 	}
 	{
-		value := m.Value.Hostname
+		value := m.Value.Counts
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "counts")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.DeploymentCounts
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "deployment_counts")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.InstanceCounts
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "instance_counts")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.NodeCounts
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "node_counts")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.ValueCounts
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "value_counts")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.InstanceStatusCounts
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "instance_status_counts")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.NodeStatusCounts
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "node_status_counts")
+			}
+		}
+		_ = value
+	}
+	{
+		value := m.Value.ReconcilingCounts
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "reconciling_counts")
+			}
+		}
 		_ = value
 	}
 	return nil
@@ -12633,19 +11960,69 @@ func (m *StateChange) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
-	switch int32(m.Tree) {
-	case 0, 1, 2:
-	default:
-		return newValidationError([]string{"tree"}, "must be a defined enum value")
+	return nil
+}
+
+func (m *BlockFrame) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *BlockFrame) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
 	}
-	if slices.Contains([]int32{0}, int32(m.Tree)) {
-		return newValidationError([]string{"tree"}, "must not be one of the disallowed values")
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		v, present := m.Core.Value, m.Core.Present
+		var value *CoreFrame
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "core")
+			}
+		}
+		_ = value
+	}
+	{
+		v, present := m.Reported.Value, m.Reported.Present
+		var value *ReportedFrame
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "reported")
+			}
+		}
+		_ = value
 	}
 	return nil
 }
 
-func (m *StateFrame) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *StateFrame) validate(seen map[any]bool) error {
+func (m *CoreFrame) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *CoreFrame) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	for i, item := range m.Changes {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("changes[%d]", i))
+		}
+	}
+	return nil
+}
+
+func (m *ReportedFrame) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ReportedFrame) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}

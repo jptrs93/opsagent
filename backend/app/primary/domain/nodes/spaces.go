@@ -5,19 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
-
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/ptru"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/domainpolicy"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
-	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
@@ -41,15 +35,12 @@ func InvalidateNodeRuntimeState(store *state.Engine, nodeID uint64) (int64, erro
 			return err
 		}
 		var ms []pq.Mutation
-		instances, err := q.ListRetainedInstances(ctx)
+		instances, err := q.ListViewInstancesForNode(ctx, nodeID)
 		if err != nil {
 			return err
 		}
 		for _, event := range instances {
 			inst := event.Value
-			if inst.NodeID != nodeID {
-				continue
-			}
 			cfg, err := q.GetDeploymentVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version)
 			if err != nil {
 				return err
@@ -66,7 +57,11 @@ func InvalidateNodeRuntimeState(store *state.Engine, nodeID uint64) (int64, erro
 			}
 			tombstone := &apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: previous.UpdatedAt}
 			tombstone.BumpUpdatedAt()
-			ms = append(ms, pq.InstanceStatusMutation(tombstone))
+			write, err := q.NextInstanceStatus(ctx, tombstone)
+			if err != nil {
+				return err
+			}
+			ms = append(ms, write)
 			invalidated++
 		}
 		previous, err := q.GetLatestNodeStatus(ctx, nodeID)
@@ -78,7 +73,11 @@ func InvalidateNodeRuntimeState(store *state.Engine, nodeID uint64) (int64, erro
 			tombstone.UpdatedAt = previous.UpdatedAt
 		}
 		tombstone.BumpUpdatedAt()
-		ms = append(ms, pq.NodeStatusMutation(tombstone))
+		statusWrite, err := q.NextNodeStatus(ctx, tombstone)
+		if err != nil {
+			return err
+		}
+		ms = append(ms, statusWrite)
 		b.Apply(ctx, ms...)
 		return nil
 	})
@@ -110,160 +109,4 @@ func CreateSpace(store *state.Engine, name string, author apigen.Author) (*apige
 		return nil
 	})
 	return space, err
-}
-
-func UpdateSpace(store *state.Engine, id uint64, name string, author apigen.Author) (*apigen.Space, error) {
-	ctx := context.Background()
-	var space *apigen.Space
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		if _, err := q.GetSpace(ctx, id); err != nil {
-			return err
-		}
-		space = &apigen.Space{ID: id, Name: name}
-		b.Apply(ctx, pq.SpaceMutation(pq.Update, *space))
-		return nil
-	})
-	return space, err
-}
-
-// SpaceInUseError refuses a space delete while anything still lives in the
-// space or names it by id. Uses lists every kind that stands in the way, so
-// the operator sees the whole job at once rather than one kind per attempt.
-type SpaceInUseError struct {
-	Uses []SpaceUse
-}
-
-type SpaceUse struct {
-	Singular string
-	Plural   string
-	Count    int
-}
-
-func (e *SpaceInUseError) Error() string {
-	parts := make([]string, 0, len(e.Uses))
-	for _, use := range e.Uses {
-		name := use.Plural
-		if use.Count == 1 {
-			name = use.Singular
-		}
-		parts = append(parts, fmt.Sprintf("%d %s", use.Count, name))
-	}
-	return "Space is still in use: " + strings.Join(parts, ", ")
-}
-
-func DeleteSpace(store *state.Engine, id uint64, author apigen.Author) error {
-	ctx := context.Background()
-	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		if _, err := q.GetSpace(ctx, id); err != nil {
-			return err
-		}
-		if err := requireSpaceUnused(ctx, q, id); err != nil {
-			return err
-		}
-		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_SPACE, id))
-		return nil
-	})
-}
-
-// requireSpaceUnused runs under the write lock so nothing can land in the
-// space between the check and the delete.
-func requireSpaceUnused(ctx context.Context, q *pq.Queries, id uint64) error {
-	var uses []SpaceUse
-	add := func(singular, plural string, count int) {
-		if count > 0 {
-			uses = append(uses, SpaceUse{Singular: singular, Plural: plural, Count: count})
-		}
-	}
-	countIn := func(singular, plural string, list func() (int, error)) error {
-		count, err := list()
-		if err != nil {
-			return err
-		}
-		add(singular, plural, count)
-		return nil
-	}
-	if err := countIn("deployment", "deployments", func() (int, error) {
-		rows, err := q.ListActiveDeployments(ctx)
-		return countWhere(rows, func(r *apigen.DeploymentRecord) bool { return r.Deployment.SpaceID == id }), err
-	}); err != nil {
-		return err
-	}
-	if err := countIn("secret", "secrets", func() (int, error) {
-		rows, err := q.ListSecretRows(ctx)
-		return countWhere(rows, func(r pq.SecretRow) bool { return r.SpaceID == id }), err
-	}); err != nil {
-		return err
-	}
-	if err := countIn("plain value", "plain values", func() (int, error) {
-		rows, err := q.ListPlainValueRows(ctx)
-		return countWhere(rows, func(r pq.PlainValueRow) bool { return r.SpaceID == id }), err
-	}); err != nil {
-		return err
-	}
-	if err := countIn("vault directory", "vault directories", func() (int, error) {
-		rows, err := q.ListVaultDirectories(ctx)
-		return countWhere(rows, func(r *apigen.VaultDirectory) bool { return r.SpaceID == id }), err
-	}); err != nil {
-		return err
-	}
-	if err := countIn("asset", "assets", func() (int, error) {
-		rows, err := q.ListAssetRows(ctx)
-		return countWhere(rows, func(r pq.AssetRow) bool { return r.SpaceID == id }), err
-	}); err != nil {
-		return err
-	}
-	if err := countIn("asset directory", "asset directories", func() (int, error) {
-		rows, err := q.ListAssetDirectories(ctx)
-		return countWhere(rows, func(r apigen.AssetDirectory) bool { return r.SpaceID == id }), err
-	}); err != nil {
-		return err
-	}
-	if err := countIn("network policy", "network policies", func() (int, error) {
-		rows, err := q.ListNetworkPolicies(ctx)
-		return countWhere(rows, func(r *pq.NetworkPolicyEvent) bool {
-			return policyPeerIsSpace(r.Value.Source, id) || policyPeerIsSpace(r.Value.Destination, id)
-		}), err
-	}); err != nil {
-		return err
-	}
-	if err := countIn("domain policy", "domain policies", func() (int, error) {
-		rows, err := q.ListSpaceDomainPolicies(ctx)
-		return countWhere(rows, func(r *pq.SpaceDomainPolicyEvent) bool {
-			return slices.Contains(domainpolicy.NamedSpaces(&r.Value.Rule), id)
-		}), err
-	}); err != nil {
-		return err
-	}
-	if err := countIn("node access policy", "node access policies", func() (int, error) {
-		rows, err := q.ListNodeAccessPolicies(ctx)
-		return countWhere(rows, func(r *pq.NodeAccessPolicyEvent) bool {
-			return slices.Contains(nodeaccess.NamedSpaces(&r.Value), id)
-		}), err
-	}); err != nil {
-		return err
-	}
-	refs, err := authz.CountSpaceReferences(ctx, q, id)
-	if err != nil {
-		return err
-	}
-	add("access grant", "access grants", refs.Grants)
-	add("access grant template", "access grant templates", refs.Templates)
-	if len(uses) == 0 {
-		return nil
-	}
-	return &SpaceInUseError{Uses: uses}
-}
-
-func policyPeerIsSpace(peer apigen.NetworkPolicyPeer, id uint64) bool {
-	return peer.Target.Value.Space != nil && peer.Target.Value.Space.SpaceID == id
-}
-
-func countWhere[T any](rows []T, match func(T) bool) int {
-	n := 0
-	for _, row := range rows {
-		if match(row) {
-			n++
-		}
-	}
-	return n
 }

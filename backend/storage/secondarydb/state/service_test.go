@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"path/filepath"
 	"testing"
 	"time"
@@ -70,7 +71,45 @@ func TestSecondaryFreshBootAndRoundTrip(t *testing.T) {
 		t.Fatalf("runner diagnostics not round-tripped: %+v", runner.NetworkDiagnostics)
 	}
 	if !rs.UpdatedAt.Present || rs.UpdatedAt.Value.IsZero() {
-		t.Fatalf("expected non-zero HLC clock, got zero")
+		t.Fatalf("expected a non-zero time on the status, got zero")
+	}
+}
+
+// A node sends a status from the row it stored, so the row holds every field
+// of the status.
+func TestAStoredStatusIsTheStatusThatWasWritten(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "secondary.db"))
+	const instanceID uint64 = 11
+	store.MustApplyAssignments([]apigen.InstanceState{{
+		Instance: apigen.Instance{ID: instanceID, NodeID: 23, Deployment: apigen.DeploymentRef{DeploymentID: 7, Version: 3}, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING},
+		Config: apigen.DeploymentRecord{
+			Deployment: apigen.Deployment{ID: 7, Scheduling: apigen.DedicatedScheduling(true, 23), SpaceID: 1, Name: "api", Spec: *testSpecWithVersion("v3")},
+			Metadata:   apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 3}},
+		},
+	}}, nil, nil, nil)
+	var written apigen.InstanceStatus
+	store.MustWriteInstanceStatus(instanceID, func(s *apigen.InstanceStatus) bool {
+		s.BumpUpdatedAt()
+		s.Preparer = apigen.Some(apigen.PreparerStatus{Artifact: "art", Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY)})
+		s.Runner = apigen.Some(apigen.RunnerStatus{
+			RunningPid:         apigen.Some(uint32(4242)),
+			RunningArtifact:    "art",
+			Status:             apigen.RunningStatus_RUNNING_STATUS_CRASHED,
+			NumberOfRestarts:   3,
+			LastRestartAt:      apigen.Some(time.UnixMilli(1_700_000_000_000)),
+			NetworkDiagnostics: []string{"listener is IPv4-only"},
+			ExitCode:           apigen.Some(int32(2)),
+			CrashReason:        apigen.CrashReason_CRASH_REASON_START_FAILED,
+		})
+		written = *s
+		return true
+	})
+	stored := store.StatusesAbove(instanceID, 0)
+	if len(stored) != 1 {
+		t.Fatalf("the store holds %d statuses, want 1", len(stored))
+	}
+	if got, want := stored[0].Status.Encode(), written.Encode(); !bytes.Equal(got, want) {
+		t.Fatalf("the stored status is %+v, the status written is %+v", stored[0].Status, written)
 	}
 }
 

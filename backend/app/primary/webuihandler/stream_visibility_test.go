@@ -87,11 +87,11 @@ func TestSpaceScopedStreamSeesOnlyItsSpace(t *testing.T) {
 	msgs := f.drain()
 	var deleted bool
 	for _, msg := range msgs {
-		for _, leaf := range leavesOfChanges(frameOf(msg).Changes) {
+		for _, leaf := range leavesOfFrame(frameOf(msg)) {
 			deleted = deleted || (leaf.place.EntityType == deployment && leaf.place.EntityID == visible.deployment && leaf.entity.Value.Deployment == nil)
 		}
 	}
-	if !deleted || f.holds(deployment, visible.deployment) || f.snapshots != 1 {
+	if !deleted || f.holds(deployment, visible.deployment) {
 		t.Fatalf("delete of a held deployment did not arrive as its last version: %+v", msgs)
 	}
 	f.assertCurrent("after the delete of a held deployment")
@@ -105,9 +105,6 @@ func TestSpaceScopedStreamSeesOnlyItsSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	fold = f.fold()
-	if f.snapshots != 1 {
-		t.Fatal("a grant change sent a snapshot")
-	}
 	for typ, id := range hidden.byType() {
 		if typ == deployment {
 			continue
@@ -168,7 +165,7 @@ func TestStreamsOpenedDuringCommitsSeeEveryBlockOnce(t *testing.T) {
 	const plainValue = apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE
 	for k, s := range streams {
 		seen := map[uint64]int64{}
-		for _, leaf := range leavesOfChanges(frameOf(s.opening).Changes) {
+		for _, leaf := range leavesOfFrame(frameOf(s.opening)) {
 			if leaf.place.EntityType != plainValue {
 				continue
 			}
@@ -180,14 +177,11 @@ func TestStreamsOpenedDuringCommitsSeeEveryBlockOnce(t *testing.T) {
 		last := s.opening.BlockSeq
 		for seen[marker.PlainValueID] == 0 {
 			msg := recvMsg(t, s.ch)
-			if frameOf(msg).Snapshot {
-				t.Fatalf("stream %d sent a second snapshot", k)
-			}
-			if msg.BlockSeq <= last || !msg.Frame.Present || msg.Frame.Value.BlockSeq != msg.BlockSeq {
+			if msg.BlockSeq <= last || !hasFrames(msg) {
 				t.Fatalf("stream %d: live message at block %d after %d: %+v", k, msg.BlockSeq, last, msg)
 			}
 			last = msg.BlockSeq
-			for _, leaf := range leavesOfChanges(msg.Frame.Value.Changes) {
+			for _, leaf := range leavesOfFrame(frameOf(msg)) {
 				if leaf.place.EntityType != plainValue {
 					continue
 				}
@@ -233,8 +227,8 @@ func TestAMoveReachesEachViewerAsTheLeavesOrTheRemovalItMaySee(t *testing.T) {
 	expect := func(who string, f *testFollower, put, removed []uint64) {
 		t.Helper()
 		msgs := f.drain()
-		if len(msgs) != 1 || frameOf(msgs[0]).Snapshot {
-			t.Fatalf("%s: a move sent a snapshot or %d messages, want one frame", who, len(msgs))
+		if len(msgs) != 1 {
+			t.Fatalf("%s: a move sent %d messages, want one frame", who, len(msgs))
 		}
 		var puts []uint64
 		for id := range foldMsg(msgs[0], kind) {

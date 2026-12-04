@@ -4,24 +4,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
+
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 func newGlobalStateTestHandler(t *testing.T) *Handler {
 	t.Helper()
 	dir := t.TempDir()
-	store := state.Open(filepath.Join(dir, "primary.db"))
+	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	secretManager, err := secrets.Initialize(dir, store)
 	if err != nil {
 		t.Fatalf("secrets.Initialize: %v", err)
@@ -45,7 +45,7 @@ func TestPostV1GlobalEventsReturnsEachSection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostV1GlobalEvents: %v", err)
 	}
-	if res.BlockSeq == 0 || !res.Frame.Present || !res.Frame.Value.Snapshot || len(res.Frame.Value.Changes) == 0 || res.Frame.Value.BlockSeq != res.BlockSeq || !res.NodeAccess.Present {
+	if res.BlockSeq == 0 || !hasFrames(res) || sentOf(frameOf(res)).Len() == 0 || !res.NodeAccess.Present {
 		t.Fatalf("expected a snapshot with leaves and the node access list, got %+v", res)
 	}
 	fold := foldOpening(res)
@@ -95,7 +95,7 @@ func TestPostV1GlobalEventsHoldsTheVersionsOfADeletedDeployment(t *testing.T) {
 	}
 	var versions []uint32
 	var deleted bool
-	for _, leaf := range leavesOfChanges(res.Frame.Value.Changes) {
+	for _, leaf := range leavesOfFrame(frameOf(res)) {
 		if leaf.place.EntityType != apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT || leaf.place.EntityID != cfg.Deployment.ID {
 			continue
 		}
@@ -138,13 +138,15 @@ func TestGlobalStateRoutesSpeakJSON(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatalf("body is not JSON: %v (%s)", err, w.Body.String())
 		}
-		for _, key := range []string{"frame", "block_seq", "node_access"} {
+		for _, key := range []string{"block", "block_seq", "node_access"} {
 			if _, ok := body[key]; !ok {
 				t.Errorf("missing %q in JSON body, got keys %v", key, keysOf(body))
 			}
 		}
-		frame, _ := body["frame"].(map[string]any)
-		changes, _ := frame["changes"].([]any)
+		frame, _ := body["block"].(map[string]any)
+		core, _ := frame["core"].(map[string]any)
+		reported, _ := frame["reported"].(map[string]any)
+		changes, _ := core["changes"].([]any)
 		var found bool
 		for _, c := range changes {
 			change := c.(map[string]any)
@@ -161,8 +163,8 @@ func TestGlobalStateRoutesSpeakJSON(t *testing.T) {
 			}
 			found = true
 		}
-		if frame["snapshot"] != true || !found {
-			t.Errorf("the JSON frame is not a snapshot with the deployment as a typed leaf: %v", frame)
+		if _, stated := reported["changes"].([]any); !stated || !found || frame["block_seq"] != body["block_seq"] || frame["time"] == float64(0) || core["write_seq"] == float64(0) {
+			t.Errorf("the JSON block frame does not state its block, its time and both trees with the deployment as a typed leaf of core: %v", frame)
 		}
 	})
 

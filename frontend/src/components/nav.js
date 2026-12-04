@@ -5,6 +5,7 @@
 // "soon" and the dashboard renders as a planned-page explanation. `badge`
 // names a pending count the sidebar shows beside the item, and beside a
 // collapsed group as the sum of its items, so an inbox is never hidden.
+// `admin` marks a page the sidebar shows to a cluster admin alone.
 
 export const NAV_GROUPS = [
     {
@@ -48,6 +49,7 @@ export const NAV_GROUPS = [
             {key: "spaces", label: "Spaces"},
             {key: "cluster", label: "Nodes"},
             {key: "settings", label: "Settings"},
+            {key: "state", label: "State", admin: true},
         ],
     },
 ];

@@ -139,26 +139,15 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 
 func (h *Handler) runReportInstance(ctx apigen.Context, instanceID uint64) (apigen.Instance, *apigen.DeploymentRecord, error) {
 	event, err := h.Queries.GetInstance(ctx, instanceID)
-	if err == nil {
-		if cfg := h.findConfigByID(event.Value.Deployment.DeploymentID); cfg != nil {
-			return event.Value, cfg, nil
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return apigen.Instance{}, nil, err
-	}
-	logged, err := h.Queries.GetLoggedInstance(ctx, instanceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return apigen.Instance{}, nil, deployments.NotFoundErr
 	}
 	if err != nil {
 		return apigen.Instance{}, nil, err
 	}
-	cfg, err := h.Queries.GetDeletedDeployment(ctx, logged.Deployment.DeploymentID)
-	if errors.Is(err, sql.ErrNoRows) {
+	cfg := h.readableDeployment(event.Value.Deployment.DeploymentID)
+	if cfg == nil {
 		return apigen.Instance{}, nil, deployments.NotFoundErr
 	}
-	if err != nil {
-		return apigen.Instance{}, nil, err
-	}
-	return *logged, cfg, nil
+	return event.Value, cfg, nil
 }

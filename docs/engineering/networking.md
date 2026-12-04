@@ -16,21 +16,21 @@ Implemented today:
 - OpenDeploy-owned host routes use a dedicated route-protocol tag, and an `unreachable` cluster ULA `/48` route prevents unknown logical destinations from reaching the host default route.
 - Each node records one underlay address. The primary uses `--underlay-address` or derives it from its cluster listener; a worker uses the flag or derives the source address selected for its primary cluster connection and includes it in enrollment.
 - The primary holds one projection tree for the cluster. Each node receives the tree pruned to the paths it takes and reads its network from it (`projection.ReadNet`): the remote routes and WireGuard peers of the node's reachability scope, the policy rules, the node's ingress publish set and the DNS catalog. There is no network map between the tree and the kernel. What a node reports as applied is the block of the frame it read. The tree is derived state, rebuilt from the tables on every boot, and nothing of it is persisted on the primary: its hashes cover content alone, so a rebuilt tree has the same root. The pruned tree travels inside the node projection (`app/primary/nodepublisher`): a snapshot at the head of every session, then one update per block that changed a path the node takes. A node takes its instance rows, its live deployments and its network from the tree. Enrollment includes the node's id and its snapshot, and fails if the snapshot does not verify or holds no cluster prefix.
-- Cluster routes are prefixes, not addresses, and are derived from instance assignments alone. No runner status is read, so container restarts and crashes never move a route or republish the map.
-- A worker stores every frame that verifies, with its instance rows, in one local transaction. It then reads the network from the tree it holds and programs the kernel. A tree whose network cannot be read (an invalid WireGuard key, a remote host with no underlay address or in no peer group, mixed underlay families, a prefix routed twice, another cluster prefix) programs nothing: the kernel keeps what it had and the node reports the error in `NetMapStatus`. At agent start the worker reads the stored tree and programs its network from it, so routing survives primary outages and agent restarts. A worker last run by a release before v0.0.634 has no stored tree; it reads the cluster prefix from the map that release cached (`worker_cluster_net_map`) and programs its network when the primary sends a snapshot.
-- Cross-node traffic rides a single managed WireGuard device per node (`odwg0`, alias `opendeploy:wg`, MTU 1420, fixed listen port 51833). Each node mints a static Curve25519 keypair at first boot (`<DataDir>/wireguard.key`, 0600); the private key never leaves the machine, and the public key is registered on the node row — carried in enrollment and re-reported in every cluster hello. A key that fails to load or parse blocks boot: WireGuard is the only cross-node transport, and every member node must be keyed. Enrollment and the session hello reject a node without a valid key, and the primary loads its own key before it writes its node row, so the render never sees a keyless member and does not check for one. The same holds for the underlay address family: the cluster has one, enrollment and the hello reject a node of the other family, and the primary refuses to boot when its own underlay address differs from the enrolled nodes. Worker map validation and topology conversion hard-error on a keyless or mixed-family map.
-- Workers reconcile the WireGuard device, one peer per remote node, and remote routed prefixes from accepted maps, then report the applied stamp. Each peer's allowed-ips are exactly the routed prefixes the map assigns to that node, so cryptokey routing enforces node-level source attribution: the kernel drops decrypted packets whose source lies outside the sending node's routed prefixes.
-- The primary applies its own map through an in-process applier: it subscribes to the node publisher's map feed, reconciles the same WireGuard peers and remote routes as workers, retries failed reconciliation on a timer (there is no session reconnect to redeliver a map in-process), and records its applied stamp into the same barrier only after a successful kernel apply. It never persists maps — the primary re-renders from its database on every boot.
-- The primary consumes those reports as a barrier: a superseded placement keeps running, and keeps its routes, until every node whose map the change reached has applied the map that replaced it.
+- Cluster routes are prefixes, not addresses, and are derived from instance assignments alone. No runner status is read, so container restarts and crashes never move a route or send a frame.
+- A worker stores every frame that verifies, with its instance rows, in one local transaction. It then reads the network from the tree it holds and programs the kernel. A tree whose network cannot be read (an invalid WireGuard key, a remote host with no underlay address or in no peer group, mixed underlay families, a prefix routed twice, another cluster prefix) programs nothing: the kernel keeps what it had and the node reports the error in `NetMapStatus`. At agent start the worker reads the stored tree and programs its network from it, so routing survives primary outages and agent restarts.
+- Cross-node traffic rides a single managed WireGuard device per node (`odwg0`, alias `opendeploy:wg`, MTU 1420, fixed listen port 51833). Each node mints a static Curve25519 keypair at first boot (`<DataDir>/wireguard.key`, 0600); the private key never leaves the machine, and the public key is registered on the node row — carried in enrollment and re-reported in every cluster hello. A key that fails to load or parse blocks boot: WireGuard is the only cross-node transport, and every member node must be keyed. Enrollment and the session hello reject a node without a valid key, and the primary loads its own key before it writes its node row, so the fold never sees a keyless member and does not check for one. The same holds for the underlay address family: the cluster has one, enrollment and the hello reject a node of the other family, and the primary refuses to boot when its own underlay address differs from the enrolled nodes. `projection.ReadNet` returns an error for a peer without a valid key or of the other family.
+- Workers reconcile the WireGuard device, one peer per remote node, and remote routed prefixes from the network they read from the tree, then report the block of the frame as applied (`NetMapStatus.applied_block_seq`). Each peer's allowed-ips are exactly the routed prefixes the tree assigns to that node, so cryptokey routing enforces node-level source attribution: the kernel drops decrypted packets whose source lies outside the sending node's routed prefixes.
+- The primary applies the network of its own node through an in-process applier: it follows the frames of its node (`Publisher.SnapshotAndSubscribeNet`), reconciles the same WireGuard peers and remote routes as workers, retries failed reconciliation on a timer (there is no session reconnect to redeliver a frame in-process), and records the applied block into the same barrier only after a successful kernel apply. It persists no tree: the primary rebuilds the tree from its tables on every boot.
+- The primary consumes those reports as a barrier: a superseded placement keeps running, and keeps its routes, until every node whose routes the change reached has applied the block that changed them.
 - External egress is masqueraded for both families. IPv6 flows leaving the cluster `/48` are masqueraded to the host's outgoing-interface address, so a workload dials the internet from `O` and the world sees the node; flows staying inside the `/48` (same node or WireGuard) are never translated. A node with no global IPv6 address has no IPv6 egress path. IPv4 egress is masqueraded from a fixed machine-local private range.
 - `portForwarding` publishes virtual-mode container TCP/UDP ports through nftables DNAT on the machine's host interfaces, optionally restricted to an allow list of source IPs/CIDRs.
 - ROLLOVER in virtual mode starts a candidate with both addresses and promotes it by flipping the stable inbound-address host route. Promotion does not change source-address preference: `O` remains preferred for the promoted run's full lifetime.
 - A placement claims the stable inbound address only when its target state is `RUN_SERVING`, so a replacement warming up on another node cannot hold the same address as the placement it is replacing.
 - Endpoints are derived, not reported, and health-free. A placement's inbound address is a pure function of its space, deployment, and ordinal, and it is published exactly when the placement is target-`RUN_SERVING` — the same condition that emits the instance's `/100` route — so DNS and ingress never read runner status. A crashed workload keeps its records. Health is never distributed: node reachability is decided by the connecting node's own probes and an unready instance rejects connections, both planned (see `docs/future-work/networking.md`, Endpoint selection and health).
 - The space in that function is the space of the deployment version the placement pins. An instance row holds no space of its own. A deployment keeps one space for life, so every version it has carries the same space. A move to another space creates a new deployment under a new id and deletes the old one, which must be stopped (see [Space moves](api.md#space-moves)).
-- A per-machine internal netproxy deployment runs the built-in DNS process and answers `.internal` AAAA records for the whole cluster from the map's DNS catalog.
+- A per-machine internal netproxy deployment runs the built-in DNS process and answers `.internal` AAAA records from the DNS catalog of the node's projection, which is scoped to what the node's workloads may reach.
 - Virtual-mode deployments can declare `TLS_PASSTHROUGH` and `HTTPS` ingress routes. The local agent renders them and their catalog-derived IPv6 backends into `netstate.pb`, derives netproxy TCP forwarding from their host-port set, and netproxy forwards TLS streams by SNI without termination or terminates HTTPS itself (see Ingress Shape).
-- The logical network policy boundary: per-attachment source anti-spoofing, destination-side default connectivity rules (same-space, global-space, DNS, `_system` egress paths), explicit cross-space override policies stored as global entities and distributed via the cluster network map, and the machine-local IPv4 close (see Network Policy).
+- The logical network policy boundary: per-attachment source anti-spoofing, destination-side default connectivity rules (same-space, global-space, DNS, `_system` egress paths), explicit cross-space override policies stored as global entities and distributed as the `rules` leaves of the projection tree, and the machine-local IPv4 close (see Network Policy).
 
 Not implemented yet:
 
@@ -43,7 +43,7 @@ Deployment networking is configured on `DeploymentSpec.networking`.
 
 - `NETWORKING_MODE_HOST` runs the container in the host network namespace.
 - `NETWORKING_MODE_VIRTUAL` runs the container in a managed network namespace.
-- `NETWORKING_MODE_UNSPECIFIED` is normalised to `NETWORKING_MODE_VIRTUAL` on create/update. Virtual mode is the default; host mode is the explicit opt-out. Every stored spec carries an explicit mode.
+- `NETWORKING_MODE_UNSPECIFIED` is rejected on create and update, so every stored spec carries an explicit mode. Virtual mode is the default of the HCL form and the editor; host mode is the explicit opt-out.
 
 `networking.portForwarding` maps one host-interface TCP or UDP port to one container port and requires virtual mode. TCP and UDP claims are independent, so the same numeric host port can be published once for TCP and once for UDP.
 
@@ -71,9 +71,7 @@ flow-scoped, tightening a filter does not terminate already-established
 connections, the same as removing a forward entirely. `ipFilter.deny` exists
 in the schema (deny is defined to win over allow) but is not implemented and
 is rejected on config writes, so a restriction can never be saved silently
-unenforced. In the mixed-version window an older agent decodes the spec but
-ignores `ipFilter` and publishes the port unfiltered — upgrade agents before
-relying on a filter. The HCL form is a `port_forward` block inside `ingress`
+unenforced. The HCL form is a `port_forward` block inside `ingress`
 with `protocol`, `container_port`, optional `host_port` (default
 `container_port`), and `allow` (see Ingress Shape).
 
@@ -170,18 +168,20 @@ When an agent restarts, containerd tasks and their network namespaces can remain
 
 Kernel state is written event-wise and assumed to persist, so `backend/lib/netaudit` audits it every 60 seconds: it compares the manager's desired DNAT/masquerade rules, filter rules, set/map elements, and `/128` workload routes against the live nftables ruleset and protocol-200 route table, rechecking once after 2 seconds before reporting. It also compares the WireGuard device: the local key, the listen port, the set of peers by public key, and each peer's allowed IPs. A peer's endpoint is not compared. WireGuard moves a peer's endpoint to the source address of that peer's last authenticated packet, so on a node with several addresses the live endpoint can differ from the registered underlay address while the tunnel is healthy. It is strictly log-only (`netaudit: kernel network state in sync` / `diverged`) — divergence is evidence of a bug or external interference and must stay visible, not be silently repaired.
 
-The map is a pure derivation and is not persisted on the primary. The store
+The tree is a pure derivation and is not persisted on the primary. The store
 (`storage/primarydb/state`) holds one projection tree for the cluster
 (`lib/projection`): the items a node uses, keyed by what each is about and
 never by the node that receives it. Its branches are the cluster prefix, a
 branch for each node with its assigned instances, its live deployments, its
 scope and its own peer entry with its ingress publish set, the peers by
-group, the routes by space and deployment, the DNS catalog by space, and the
-policy rules by source and by destination. The tree is built from the tables
+group, the routes by space and deployment, the DNS catalog by space, the
+policy rules by source and by destination, and the ACME attempts by hostname
+(see [ACME certificates](#acme-certificates)). The tree is built from the tables
 at start. From then on `b.Apply` folds the mutations of every write into it
 inside the transaction, with no table reads. The fold keeps a cache of member
 nodes, live instances, the deployment versions that are current or
-pinned by a live instance, network policies, and the status watermarks, and
+pinned by a live instance, network policies, and the version of the latest
+status of each live instance, and
 rewrites the leaves a mutation affects. The ingress plan is recomputed only
 when a plan input changed.
 
@@ -202,8 +202,8 @@ split by the node that takes each path. A node whose part is empty is sent
 nothing. A node whose scope leaf changed is sent a snapshot. Any other node
 is sent an update with its part of the dirty set. A frame states the number
 of the block that caused it, whatever the block wrote, node registry changes
-included. A status write advances the watermarks and the applied block and
-produces no update.
+included. A status write advances the status version of its instance and the
+applied block and produces no update.
 
 A frame (`NodeProjection.tree`) carries every level between the root and the
 paths of the node's scope, with hashes that stand for the rest. A snapshot
@@ -225,7 +225,7 @@ stores the pruned tree it holds, in the transaction that applies each frame:
 one row of `projection_tree` in `secondary.db` for each leaf and each branch
 with no child under its scope, and the levels above the scope as one
 `local_kv` value. The worker reads the stored tree at agent start for the
-cluster prefix and for its network (`applyStoredNet`). The kernel topology,
+cluster prefix and for its network (`applyStoredProjection`). The kernel topology,
 the policy rules and the DNS catalog of `NetState` are read from the tree a
 node holds, on a worker and on the primary's own node. The directions for
 the tree that are not built are in
@@ -248,8 +248,8 @@ space, toward a space a policy allows from its own, and toward the global
 space; a node's `opendeploy-net` may initiate toward the backends of every
 ingress route the node publishes through a listen selector. Space 0
 contributes nothing beyond that: the agent is host-mode, the netproxies never
-reach each other, and the build container is egress-only. The node's map
-carries the routes of every placement in its forward or reverse set, its own
+reach each other, and the build container is egress-only. The node's pruned
+tree carries the routes of every placement in its forward or reverse set, its own
 placements, the backends it publishes, and the netproxies of the nodes that
 publish a route to one of its placements; its peers are the nodes hosting
 those placements; its DNS catalog is the forward set plus the published
@@ -258,8 +258,8 @@ node hosting a global-space placement carries every placement's routes, since
 every cluster source may reach it. `TestScopeClosureProperty` checks the
 per-node render that the tests keep as an oracle against a brute-force form
 of the relation on random topologies, and
-`TestPublisherFoldMatchesTablesAndFullRender` checks the map assembled from
-the tree against that render.
+`TestPublisherFoldMatchesTablesAndFullRender` checks the network each node
+reads from the frames it receives against that render.
 
 The fold does not check its inputs. Every member has a WireGuard key and
 the cluster's underlay family, every live placement sits on a member, and one
@@ -270,7 +270,7 @@ own row, eviction finalizes a node's placements in the block that removes
 its membership, and the scheduler flips an ordinal atomically. The fold
 copies the rows as they are and carries no assertions of its own; it is
 checked by the oracles in its tests, not at runtime. The
-same holds for the spec fields the map, the node's ACME hostnames, and the
+same holds for the spec fields the tree, the node's ACME hostnames, and the
 node-local netstate are rendered from: deployment validation stores the canonical
 hostname (trimmed, lowercased, no trailing dot) and the normalised path
 prefix, rejects a TLS passthrough port on the netproxy DNS port and a cert
@@ -291,31 +291,35 @@ container restart is invisible cluster-wide.
 Two routed prefix lengths are legal — `/100` and `/120`. Workers reject anything
 else: a `/128` would pin one run, and a deployment-wide prefix would send every
 ordinal to a single node. Local workload routes remain `/128` and always win
-over a routed prefix, so a map that lags a placement arriving on this node
+over a routed prefix, so a projection that lags a placement arriving on this node
 cannot divert its traffic.
 
 Session delivery sends the mTLS-authenticated node's own projection at the
 head of every session as one complete `NodeProjection` (its pruned tree with
-the status watermark the primary holds for each instance, at one block),
+the version of the latest status the primary holds for each instance, at one block),
 then one `NodeProjection` per later block that changed a
 path the node takes, carrying only what changed, from a bounded per-session queue; a session that cannot drain
-the queue is dropped and reconnects to a fresh snapshot. The map carries the
-cluster ULA prefix, which is the only place the secondary learns it. The
-secondary applies a snapshot or an update atomically: the map is validated
-first and the rows, the map, and the pruned tree are written in one
-transaction, so a rejected map leaves the rows unwritten too. The live deployments are the exception: they are held in memory and recorded even from a rejected frame (see [Volume removal](engine.md#volume-removal)). Worker acceptance is session-based: the
-snapshot served at connect replaces the persisted map unconditionally — a
-primary restored from backup republishes with a rolled-back counter, and its
-snapshot is authoritative even so — while a later in-session map with a lower
-stamp is refused and one with an equal stamp is a no-op. That unconditional acceptance is scoped by the cluster mTLS
+the queue is dropped and reconnects to a fresh snapshot. The tree carries the
+cluster ULA prefix, which is the only place the secondary learns it. A frame
+the follower refuses writes nothing, not even the live deployments, and ends
+the session. A frame that verifies is stored first: its rows and the pruned
+tree are written in one transaction. The network is then read from the tree,
+and a network that cannot be read leaves the rows written and programs
+nothing. The live deployments are held in memory and recorded from every frame
+that verifies (see [Volume removal](engine.md#volume-removal)). Worker acceptance is session-based: the
+snapshot served at connect replaces the stored tree unconditionally — a
+primary restored from backup republishes with a rolled-back block number, and its
+snapshot is authoritative even so — while a later in-session update whose
+block does not follow the block of the tree held is refused and ends the
+session. That unconditional acceptance is scoped by the cluster mTLS
 material alone: the worker only reaches a primary holding a certificate signed
 by the CA it enrolled under, and the per-install CA is the cluster's identity.
-`NetMapStatus` reports durable acceptance and the stamp successfully applied to
+`NetMapStatus` reports the block stored and the block successfully applied to
 the worker kernel; the primary tracks those reports per connected node and uses
 them as the barrier described under Rollover: a drain decision is in force once
 every reporting node
-whose routes changed at or after that block has applied a map stamped at or
-after that change. The engine (`state.Engine`) keeps, for each node, the
+whose routes changed at or after that block has applied a frame of a block at
+or after that change. The engine (`state.Engine`) keeps, for each node, the
 number of the last block that changed a route the node takes or its scope;
 after a restart that is the number of the last block. A report and the end of a session reach the engine
 as queued operations (`Engine.RecordApplied`, `Engine.ForgetNode`). A node whose routes last changed before the decision
@@ -342,12 +346,13 @@ the first reconcile after agent start and persists for the process lifetime, so
 the counters on its drop rules survive steady-state reconciles. The ip6
 masquerade rule (`ip6 saddr <cluster /48> ip6 daddr != <cluster /48>
 masquerade` in the ip6 `postrouting` chain) is keyed on the cluster prefix, so
-it is rendered with the DNAT rules and rebuilt when the NAT signature changes;
-`SetPrefix` triggers that rebuild on secondaries, which learn the prefix from
-their first accepted map after the base ruleset exists. The ip6 forward
+it is rendered with the DNAT rules and rebuilt when the NAT signature changes.
+A worker creates its network manager with the prefix of its stored tree; the
+primary sets the prefix from its config (`SetPrefix`), which rebuilds the
+ruleset when the skeleton already exists. The ip6 forward
 chain is: conntrack `established,related` accept; `oifname @blocked_out`
 counted drop; `iifname @managed iifname . ip6 saddr != @src_ok` counted drop;
-`ip6 daddr vmap @dst_dispatch`. The anti-spoofing root of trust for every
+`iifname @build jump build_egress`; `ip6 daddr vmap @dst_dispatch`. The anti-spoofing root of trust for every
 address-based rule is the `src_ok` concatenated set holding each attachment's
 `(veth, I)` and `(veth, O)` pairs — a packet entering from a managed veth with
 any other source drops. `dst_dispatch` maps each locally attached workload
@@ -357,9 +362,9 @@ into that deployment's `wl_dst_<deploymentID>` chain.
 The default rules are implicit system intent, written directly into the render
 (`RenderFilterState` in `backend/lib/network/filter.go`) and never distributed.
 Per locally attached destination deployment `D` in space `S`, the
-`wl_dst_<deploymentID>` chain evaluates: same-space `/64` accept, `_system`
-(space 0) `/64` accept, DNS `udp/53` + `tcp/53` accept on the netproxy
-deployment's own chain only, explicit override rules, then a counted drop of
+`wl_dst_<deploymentID>` chain evaluates: DNS `udp/53` + `tcp/53` accept on the
+netproxy deployment's own chain only, same-space `/64` accept, `_system`
+(space 0) `/64` accept, explicit override rules, then a counted drop of
 any remaining cluster-`/48` source. A global-space (space 1) destination
 accepts every cluster source instead. Non-cluster sources fall through and are
 accepted: externally DNAT'd `portForwarding` and terminated ingress traffic are
@@ -394,7 +399,7 @@ resolve to the same space are rejected as redundant with the same-space
 default. The action enum defines `ALLOW` only, and a write with any other
 action is rejected (`networkpolicies.ValidateShape`). A deny action is not
 implemented. Adding one is acceptable; what it means for a node that verifies
-its map is recorded in
+its inputs is recorded in
 [the trust note](../future-work/user-signed-mutations-and-two-key-secrets.md#deny-rules-and-omission).
 The FE presents policies globally on the Network tab of the Policies page (the edit surface, which
 also flags dangling rules referencing deleted entities) and as a derived
@@ -408,8 +413,7 @@ apply them via `Manager.SetPolicyRules` after topology reconciliation; the
 primary's in-process applier does the same. The manager merges the rules
 matching each locally attached destination into that deployment's `wl_dst`
 chain as source-prefix (`/64` space or `/88` deployment) accepts with optional
-protocol/port matches. Old agents drop the unknown field and simply keep not
-enforcing overrides; a rule anchored to a deleted entity compiles to
+protocol/port matches. A rule anchored to a deleted entity compiles to
 permanently vacant prefixes — fail-closed until cleaned up.
 
 Filter state is re-derived, not persisted: on agent restart the first nftables
@@ -427,8 +431,8 @@ place and fails container setup rather than running an attachment unfiltered.
 
 ## Netproxy Services
 
-Node-local network state is deliberately separate from the cluster map, but
-the map is now its DNS input. The node's map carries cross-node routing plus
+Node-local network state is deliberately separate from the projection tree,
+but the tree is its DNS input. The node's pruned tree carries cross-node routing plus
 the DNS catalog for the node's reachability scope: one entry per virtual-mode
 deployment with an instance (name, space, deployment id) that a
 workload on the node may initiate toward, listing its established ordinals. A
@@ -443,7 +447,7 @@ health, is a load-balancing concern, not a naming one. `netstate.pb`
 renders its DNS services and ingress backends from that catalog — the whole
 render is a pure function of target state, with runner status not an input.
 The catalog is the only source of DNS records: the netstate writer does not
-write until the node holds a map, and an empty catalog renders no services.
+write until the node has read a network from its projection, and an empty catalog renders no services.
 Ingress route definitions and the cert bundle still come from the local
 placements. Outside the promotion window an ordinal's endpoint is published
 exactly when its `/100` route exists, so a name can never resolve to an
@@ -505,10 +509,10 @@ Virtual-mode ROLLOVER on one node uses the route-flip model:
 
 This avoids binding conflicts on published ports. Existing TCP connections to the old container can still break on promotion; ingress-level graceful handoff is part of future work.
 
-The cluster map does not change across a same-node promotion: both placements
+The routes do not change across a same-node promotion: both placements
 already point their `/120` at this node, and the `/100` never moves. No route
 leaf of the projection tree changes. The node itself receives the two instance
-rows and assembles no map, no other node receives anything,
+rows and reads no network, no other node receives anything,
 and the drain decision is in force at once, because the block of the flip
 changed no route (see [The scheduler in a block](api.md#the-scheduler-in-a-block)). The tree keys the serving route by ordinal and node for this: a
 serving flag on each placement would change two leaves on every promotion.
@@ -520,14 +524,14 @@ there, not a rollover candidate. The handoff is driven centrally:
 
 1. The standby starts on the new node. It owns its `/120` immediately, so its outbound traffic is routable, but it does **not** claim `I`.
 2. It reports `RUNNING`. The scheduler moves the old placement to `RUN_DRAINING` and the standby to `RUN_SERVING` in one block (`schedulerPass.promote`: both instance updates are in one event of the primary's node), which points the `/100` route at the new node. No snapshot fetched from the store can observe the flip half-applied, so no node's network ever transiently drops the ordinal's `/100` or its DNS record.
-3. The scheduler waits for the block of its own decision to be in force — the resulting routes applied by every reporting node whose routes the decision changed — then tells the drained placement to terminate. A timeout backstops a node that is connected but wedged. The barrier gates only the termination, never the flip: every node sends to the new placement as soon as it applies the map, and a node that fires the backstop early costs stale clients a fast ICMP unreachable on new connections until they catch up (same-node senders only today: the host has no address inside the cluster prefix, so a cross-node error is dropped by the sender's cryptokey routing and the client times out instead; the node address in `docs/future-work/networking.md`, Endpoint selection and health, closes this). A planned refinement for large clusters (membership by apply progress rather than a fixed clock) is recorded in `docs/future-work/networking.md`.
+3. The scheduler waits for the block of its own decision to be in force — the resulting routes applied by every reporting node whose routes the decision changed — then tells the drained placement to terminate. A timeout backstops a node that is connected but wedged. The barrier gates only the termination, never the flip: every node sends to the new placement as soon as it applies the frame of that block, and a node that fires the backstop early costs stale clients a fast ICMP unreachable on new connections until they catch up (same-node senders only today: the host has no address inside the cluster prefix, so a cross-node error is dropped by the sender's cryptokey routing and the client times out instead; the node address in `docs/future-work/networking.md`, Endpoint selection and health, closes this). A planned refinement for large clusters (membership by apply progress rather than a fixed clock) is recorded in `docs/future-work/networking.md`.
 
-Snapshot atomicity ends at the store: the cluster stream re-serializes state as
-per-instance messages, so a worker's local cache still applies the flip as two
-steps. The invariant that keeps this sound is that aggregate views derive from
-atomic documents — a store snapshot fetched in one critical section on the
-primary, the published cluster map everywhere else — while the per-instance
-stream only feeds actuators, which are intermediate-tolerant by design (a
+Snapshot atomicity ends at the store: each node receives the instance rows it
+hosts, and its runners are notified of each instance on its own, so the
+actuators still apply the flip as two steps. The invariant that keeps this
+sound is that aggregate views derive from atomic documents — a store snapshot
+fetched in one critical section on the primary, the pruned tree of one block
+everywhere else — while the per-instance rows only feed actuators, which are intermediate-tolerant by design (a
 draining runner keeps its routes; a runner claims `I` only on `RUN_SERVING`).
 
 Claiming `I` locally is gated on target state, not on local readiness: a runner
@@ -535,7 +539,7 @@ installs the host route for `I` only once its placement is `RUN_SERVING`
 (`Runner.Serve`, which is idempotent). Without that gate the standby would
 install a host route for `I` on its own node while the old node still had one,
 and traffic originating on each node would reach a different container until the
-map propagated.
+routes propagated.
 
 If the serving placement dies for good while a standby is warming, the standby
 is promoted immediately rather than waiting for a readiness signal that a dead
@@ -664,7 +668,7 @@ to the hosting node until cross-node dialling exists, at which point routes
 carrying it widen without a config change.
 
 `lib/ingressplan` evaluates every virtual deployment's routes. Both the
-save-time validation (`webuihandler`) and the network map publisher call it,
+save-time validation (`webuihandler`) and the fold of the projection tree call it,
 so the answer given at save cannot differ from the publish set distributed to
 nodes. Each route expands into selector claims: the node selector intersected
 with the nodes that can reach the backend (today the hosting node only), each
@@ -723,7 +727,7 @@ with `network.Manager.SetNetproxyPublish`, which renders one `HostPortRule`
 per port with `Dest` set to that port's addresses; the primary applies its
 own entry through the same path. `netaudit` parses the `daddr` match
 into its DNAT keys so restricted rules audit clean. Warnings and exclusions
-are published on the state stream (`ingress_diagnostics` in `Snapshot` / `Update`) and shown
+are published on the event stream as a sidecar (`EventStreamMsg.ingress_diagnostics`) and shown
 in the deployment editor's networking pane.
 
 ### Domain policies
@@ -788,10 +792,10 @@ the hostname to that space.
 
 A cluster starts with `default_ingress_domains`, an enabled allow for every
 space and every hostname, so nothing needs configuring before the first
-route. It is seeded once by `spacedomainpolicies.SeedDefault` from
-`webuihandler.New`, like the seeded global access rule: the write log is
-asked whether the name was ever written, so a deleted default stays deleted.
-An upgrade seeds it too, which is why existing routes pass. With the default
+route. The default is in the genesis block of the cluster
+([api.md](api.md#the-write-log)) and nothing writes it again, so a deleted
+default stays deleted. A cluster that v0.0.640 or an earlier release
+installed was given the default by a start of such a release. With the default
 in place any space can publish any unclaimed hostname; an operator narrows
 that with a deny per protected domain, or replaces the default with exact
 allows.
@@ -839,7 +843,9 @@ agent restarts.
 ### ACME certificates
 
 A node obtains the certificate of a hostname from the ACME CA. The primary
-opens no order and holds no ACME account. No order has been made against a
+opens no order and holds no ACME account for an ingress hostname. The Web UI's
+own certificate, when its TLS is not self-managed, comes from `autocert` on the
+primary, with its account cached in `<DataDir>/.certs`. No order has been made against a
 real CA; the VM harness orders from a test CA (see the end of this section).
 
 **The attempt.** Each try is an `AcmeIssuanceAttempt` entity (type 27,
@@ -847,7 +853,8 @@ real CA; the VM harness orders from a test CA (see the end of this section).
 It names the hostname, the attempt number, the method, the initiator node and
 the answering nodes. Its states are `Requested`, `ChallengePosted`,
 `ChallengeReady`, `Issued` and `Failed`. The primary is the only writer
-(`app/primary/domain/acmeissue`). The primary keeps the last issued attempt and
+(`app/primary/domain/acmeissue`, and `app/primary/domain/acmeattempts` for the
+evaluation that a node's disconnect and eviction run). The primary keeps the last issued attempt and
 the last attempt of a hostname, and deletes the older ones in the block that
 makes them old.
 

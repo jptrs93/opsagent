@@ -18,19 +18,45 @@ func refOutsideSpace(valueSpace, spaceID uint64) bool {
 	return valueSpace == internaldeploy.SpaceID || valueSpace != spaceID && valueSpace != nodes.DefaultSpaceID
 }
 
+// StagedValue is a value version that a write is about to make.
+type StagedValue struct {
+	Type    apigen.CoreEntityType
+	Ref     apigen.ValueRef
+	SpaceID uint64
+	Key     string
+}
+
+// Staged is the value versions a write is about to make. A pin on one of
+// them is read from it and not from a row.
+type Staged []StagedValue
+
+func (s Staged) at(t apigen.CoreEntityType, ref apigen.ValueRef) (StagedValue, bool) {
+	for _, v := range s {
+		if v.Type == t && v.Ref == ref {
+			return v, true
+		}
+	}
+	return StagedValue{}, false
+}
+
+// stagedClone is the clone a move is about to write, at its first version.
+func stagedClone(c *values.StagedClone) Staged {
+	if c == nil {
+		return nil
+	}
+	return Staged{{Type: c.Type, Ref: apigen.ValueRef{ID: c.ID, Version: 1}, SpaceID: c.SpaceID, Key: c.Key}}
+}
+
 // validateRefSpaces checks that every value a spec pins is in the
 // deployment's space or the global space, from the rows as they are under the
-// write lock. Secret values are never loaded. staged is the clone a move is
-// about to write: a pin on it at version 1 is read from it and not from a row.
-func validateRefSpaces(ctx context.Context, q *pq.Queries, spec *apigen.DeploymentSpec, spaceID uint64, staged *values.StagedClone) error {
+// write lock and from the value versions the write stages. Secret values are
+// never loaded.
+func validateRefSpaces(ctx context.Context, q *pq.Queries, spec *apigen.DeploymentSpec, spaceID uint64, staged Staged) error {
 	cfg := &apigen.DeploymentRecord{Deployment: apigen.Deployment{Spec: *spec}}
-	stagedAt := func(t apigen.CoreEntityType, ref apigen.ValueRef) bool {
-		return staged != nil && staged.Type == t && staged.ID == ref.ID && ref.Version == 1
-	}
 	for _, ref := range runtimeinputs.SecretRefs(cfg) {
 		key, space := "", uint64(0)
-		if stagedAt(apigen.CoreEntityType_CORE_ENTITY_SECRET, ref) {
-			key, space = staged.Key, staged.SpaceID
+		if v, ok := staged.at(apigen.CoreEntityType_CORE_ENTITY_SECRET, ref); ok {
+			key, space = v.Key, v.SpaceID
 		} else {
 			joined, err := q.GetSecretVersionJoined(ctx, ref)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -49,8 +75,8 @@ func validateRefSpaces(ctx context.Context, q *pq.Queries, spec *apigen.Deployme
 	}
 	for _, ref := range runtimeinputs.PlainValueRefs(cfg) {
 		key, space := "", uint64(0)
-		if stagedAt(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, ref) {
-			key, space = staged.Key, staged.SpaceID
+		if v, ok := staged.at(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, ref); ok {
+			key, space = v.Key, v.SpaceID
 		} else {
 			joined, err := q.GetPlainValueVersionJoined(ctx, ref)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -69,8 +95,8 @@ func validateRefSpaces(ctx context.Context, q *pq.Queries, spec *apigen.Deployme
 	}
 	for _, ref := range runtimeinputs.RequiredAssetRefs(cfg) {
 		key, space := "", uint64(0)
-		if stagedAt(apigen.CoreEntityType_CORE_ENTITY_ASSET, ref.Ref) {
-			key, space = staged.Key, staged.SpaceID
+		if v, ok := staged.at(apigen.CoreEntityType_CORE_ENTITY_ASSET, ref.Ref); ok {
+			key, space = v.Key, v.SpaceID
 		} else {
 			version, err := q.GetAssetVersionJoined(ctx, ref.Ref)
 			if errors.Is(err, sql.ErrNoRows) {

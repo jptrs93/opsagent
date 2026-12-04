@@ -1,36 +1,31 @@
 package nodes
 
 import (
-	"context"
 	"errors"
-	"github.com/jptrs93/goutil/erru"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func testNode(store *state.Engine, identifier string) *Node {
-	return EnsurePrimaryNode(store, identifier, identifier, testUnderlay, "")
+	return ensureNode(store, identifier, identifier, testUnderlay, "")
 }
 
-func TestEnsurePrimaryNodeCreatesPrimaryRole(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-
-	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+func TestANewClusterHoldsTheNodeOfThePrimary(t *testing.T) {
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	defer store.Close()
 
 	nodes := ListNodes(store.Queries())
 	if len(nodes) != 1 {
 		t.Fatalf("node count = %d, want 1: %+v", len(nodes), nodes)
 	}
 	node := nodes[0]
-	if node.Name != "primary" || node.Identifier != "primary-id" {
-		t.Fatalf("node identity = name %q identifier %q, want primary/primary-id", node.Name, node.Identifier)
+	if node.Name != "primary" || node.Identifier != "primary" {
+		t.Fatalf("node identity = name %q identifier %q, want primary/primary", node.Name, node.Identifier)
 	}
 	if node.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL {
 		t.Fatalf("primary status = %v, want member normal", node.Status)
@@ -40,38 +35,8 @@ func TestEnsurePrimaryNodeCreatesPrimaryRole(t *testing.T) {
 	}
 }
 
-func TestEnsurePrimaryNodeUsesCertificateIdentifier(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
-	defer store.Close()
-	for _, seed := range []struct {
-		name  string
-		roles []apigen.NodeRole
-	}{
-		{"coflip-prod", []apigen.NodeRole{NodeRoleSecondary}},
-		{"primary", []apigen.NodeRole{NodeRolePrimary}},
-	} {
-		if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
-			row, err := q.NewNode(context.Background(), apigen.Node{Status: apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
-				Operator: apigen.NodeOperator{Name: seed.name, Roles: seed.roles}, Reported: apigen.NodeReported{Identifier: seed.name, UnderlayAddress: apigen.AddrOf(testUnderlay)}})
-			if err != nil {
-				return err
-			}
-			b.Apply(context.Background(), pq.NodeMutation(pq.Create, &row.Event.Value))
-			return nil
-		}); err != nil {
-			t.Fatalf("seed node %s: %v", seed.name, err)
-		}
-	}
-
-	node := EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
-	if node.Name != "primary" || node.Identifier != "primary" {
-		t.Fatalf("primary node = %+v, want primary certificate identity", node)
-	}
-}
-
 func TestAcceptEnrollmentRequestCreatesNode(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	const wgPublicKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
 	req, expectedVersion := mustUpsertEnrollmentRequest(t, store, "127.0.0.1", "v0.0.200", apigen.NodeReported{Identifier: "requesting-id", UnderlayAddress: mustAddr("10.0.0.2"), WgPublicKey: wgPublicKey})
 	if req.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED || !req.IsConnected {
@@ -80,7 +45,7 @@ func TestAcceptEnrollmentRequestCreatesNode(t *testing.T) {
 	if req.RequestingIpAddress != "127.0.0.1" || req.OpendeployVersion != "v0.0.200" {
 		t.Fatalf("request observed meta = %+v, want 127.0.0.1/v0.0.200", req)
 	}
-	if members := ListNodes(store.Queries()); len(members) != 0 {
+	if members := ListNodes(store.Queries()); len(members) != 1 || members[0].ID != store.Self().ID {
 		t.Fatalf("requested node listed as member: %+v", members)
 	}
 
@@ -95,10 +60,10 @@ func TestAcceptEnrollmentRequestCreatesNode(t *testing.T) {
 		t.Fatalf("underlay address = %q, want 10.0.0.2", status.UnderlayAddress)
 	}
 	nodes := ListNodes(store.Queries())
-	if len(nodes) != 1 {
-		t.Fatalf("node count = %d, want 1: %+v", len(nodes), nodes)
+	if len(nodes) != 2 {
+		t.Fatalf("node count = %d, want the primary and the accepted node: %+v", len(nodes), nodes)
 	}
-	node := nodes[0]
+	node := nodes[1]
 	if node.Name != "secondary-1" || node.Identifier != "requesting-id" {
 		t.Fatalf("node identity = name %q identifier %q, want secondary-1/requesting-id", node.Name, node.Identifier)
 	}
@@ -120,9 +85,9 @@ func TestAcceptEnrollmentRequestCreatesNode(t *testing.T) {
 }
 
 func TestSetNodeWGPublicKeyIsDiffGatedAndVersioned(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	node := EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	node := ensureNode(store, "primary", "primary", testUnderlay, "")
 
 	const keyA = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
 	const keyB = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
@@ -150,7 +115,7 @@ func TestSetNodeWGPublicKeyIsDiffGatedAndVersioned(t *testing.T) {
 }
 
 func TestAcceptEnrollmentRequestRejectsReplacedSessionRevision(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	first, firstVersion := mustUpsertEnrollmentRequest(t, store, "127.0.0.1", "v1", apigen.NodeReported{Identifier: "requesting-id", UnderlayAddress: mustAddr("10.0.0.2"), WgPublicKey: ""})
 	second, secondVersion := mustUpsertEnrollmentRequest(t, store, "127.0.0.2", "v2", apigen.NodeReported{Identifier: "requesting-id", UnderlayAddress: mustAddr("10.0.0.3"), WgPublicKey: ""})
@@ -164,35 +129,16 @@ func TestAcceptEnrollmentRequestRejectsReplacedSessionRevision(t *testing.T) {
 	if !errors.Is(err, ErrEnrollmentRequestChanged) {
 		t.Fatalf("accept error = %v, want ErrEnrollmentRequestChanged", err)
 	}
-	if nodes := ListNodes(store.Queries()); len(nodes) != 0 {
+	if nodes := ListNodes(store.Queries()); len(nodes) != 1 || nodes[0].ID != store.Self().ID {
 		t.Fatalf("stale enrollment created nodes: %+v", nodes)
 	}
 }
 
-func TestRenameNodePreservesIdentifier(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	defer store.Close()
-	primaryNode := EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
-	statetest.MustCreateDeploymentForNode(store, apigen.Context{}, internaldeploy.SpaceID, internaldeploy.SelfName, primaryNode.ID, statetest.SpecWithVersion("v1"))
-
-	node, err := RenameNode(store, apigen.UserAuthor(1), "primary-id", "control plane")
-	if err != nil {
-		t.Fatalf("RenameNode: %v", err)
-	}
-	if node.Value.Operator.Name != "control plane" || node.Value.Reported.Identifier != "primary-id" {
-		t.Fatalf("renamed node = %+v", node)
-	}
-	configs := erru.Must(store.Queries().ListActiveDeployments(context.Background()))
-	if len(configs) == 0 || configs[0].Deployment.PlacementNodeID() != primaryNode.ID {
-		t.Fatalf("deployment targets after rename = %+v", configs)
-	}
-}
-
 func TestSpaceCreateWritesNoNode(t *testing.T) {
-	s := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
-	EnsurePrimaryNode(s, "one", "one", testUnderlay, "")
-	EnsurePrimaryNode(s, "two", "two", testUnderlay, "")
+	ensureNode(s, "one", "one", testUnderlay, "")
+	ensureNode(s, "two", "two", testUnderlay, "")
 	before := lastBlock(t, s)
 	sub, unsub := state.SubscribeBlocks(s)
 	defer unsub()

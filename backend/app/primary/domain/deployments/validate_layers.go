@@ -3,11 +3,11 @@ package deployments
 import (
 	"context"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"net/http"
 
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
@@ -44,24 +44,6 @@ func SystemSpaceErr() error {
 	return InvalidConfigErrf("spaceId must be between 1 and %d", network.MaxSpaceID)
 }
 
-func preLockValidateDeploymentCreate(q *pq.Queries, secretStore *secrets.Manager, gitVersions NixSourceVerifier, ctx apigen.Context, updated *apigen.DeploymentRecord) error {
-	if updated.Deployment.SpaceID == internaldeploy.SpaceID {
-		return SystemSpaceErr()
-	}
-	if err := validateDeployment(&updated.Deployment); err != nil {
-		return err
-	}
-	spec, err := ValidateSpec(q, secretStore, &updated.Deployment.Spec)
-	if err != nil {
-		return err
-	}
-	updated.Deployment.Spec = *spec
-	if updated.WorkloadRunning() {
-		return verifyRunningNixSource(gitVersions, ctx, spec)
-	}
-	return nil
-}
-
 // validateScheduling accepts exactly one dedicated node until multi-node
 // placement lands: the node is part of a deployment's identity, so an empty
 // list is not yet a legal draft.
@@ -75,39 +57,6 @@ func validateScheduling(scheduling *apigen.Scheduling) error {
 	}
 	if nodes[0] == 0 {
 		return InvalidConfigErrf("scheduling.dedicatedNodes.nodes: node id must be positive")
-	}
-	return nil
-}
-
-func preLockValidateDeploymentUpdate(q *pq.Queries, secretStore *secrets.Manager, gitVersions NixSourceVerifier, ctx apigen.Context, existing *apigen.DeploymentRecord, req *apigen.DeploymentUpdateRequest, updated *apigen.DeploymentRecord) error {
-	if req.Update.Spec != nil {
-		if err := validateInternalSpecUnchanged(existing, updated); err != nil {
-			return err
-		}
-		spec, err := ValidateSpec(q, secretStore, &updated.Deployment.Spec)
-		if err != nil {
-			return err
-		}
-		updated.Deployment.Spec = *spec
-	}
-	if !updated.WorkloadRunning() && !sameDesiredVersionSource(&existing.Deployment.Spec, &updated.Deployment.Spec) {
-		if err := updated.SetWorkloadState("", false); err != nil {
-			return InvalidConfigErrf("spec: %v", err)
-		}
-	}
-	if updated.Deployment.PlacementNodeID() != existing.Deployment.PlacementNodeID() {
-		return InvalidConfigErrf("scheduling.dedicatedNodes.nodes: the node cannot be changed after creation")
-	}
-	if updated.WorkloadRunning() && updated.WorkloadVersion() == "" {
-		return InvalidConfigErrf("deployment has no version to start; set a target version")
-	}
-	if err := validateDeployment(&updated.Deployment); err != nil {
-		return err
-	}
-	nixChanged := !sameNixBuildConfig(nixSource(&existing.Deployment.Spec), nixSource(&updated.Deployment.Spec))
-	if updated.WorkloadRunning() && nixSource(&updated.Deployment.Spec) != nil &&
-		(!existing.WorkloadRunning() || updated.WorkloadVersion() != existing.WorkloadVersion() || nixChanged) {
-		return verifyRunningNixSource(gitVersions, ctx, &updated.Deployment.Spec)
 	}
 	return nil
 }
@@ -221,23 +170,6 @@ func deploymentCreateChecks(ctx context.Context, q *pq.Queries, live nodes.LiveS
 	}
 }
 
-func inLockValidateDeploymentCreate(ctx context.Context, q *pq.Queries, live nodes.LiveState, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord) error {
-	for _, check := range deploymentCreateChecks(ctx, q, live, reservations, updated) {
-		if err := check(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func inLockValidateDeploymentUpdate(ctx context.Context, q *pq.Queries, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord, expectedBlockSeq int64) error {
-	live, err := nodes.ReadLiveState(ctx, q)
-	if err != nil {
-		return err
-	}
-	return validateDeploymentUpdate(ctx, q, live, reservations, updated, expectedBlockSeq, nil)
-}
-
 func validateDeploymentUpdate(ctx context.Context, q *pq.Queries, live nodes.LiveState, reservations []ingressplan.Reservation, updated *apigen.DeploymentRecord, expectedBlockSeq int64, staged *values.StagedClone) error {
 	existing := live.Deployments[updated.Deployment.ID]
 	if existing == nil || existing.Deleted {
@@ -246,76 +178,48 @@ func validateDeploymentUpdate(ctx context.Context, q *pq.Queries, live nodes.Liv
 	if expectedBlockSeq != 0 && existing.BlockSeq() > expectedBlockSeq {
 		return InvalidConfigErrf("deployment %d changed since it was loaded", existing.Deployment.ID)
 	}
-	if updated.Deployment.VolumeID != existing.Deployment.VolumeID {
-		return VolumeIDFixedErr
+	if err := CheckChange(existing, updated); err != nil {
+		return err
 	}
-	if updated.Deployment.SpaceID != existing.Deployment.SpaceID {
-		return SpaceFixedErr
+	dep := &updated.Deployment
+	if err := validateIngressDomains(ctx, q, dep); err != nil {
+		return err
 	}
+	return updateRules(ctx, q, live, reservations, existing, updated, stagedClone(staged))
+}
+
+// updateRules is the rules of an update that read other entities, but for
+// the hostnames the space may publish.
+func updateRules(ctx context.Context, q *pq.Queries, live nodes.LiveState, reservations []ingressplan.Reservation, existing, updated *apigen.DeploymentRecord, staged Staged) error {
+	dep := &updated.Deployment
 	if err := validateNodeNotDraining(live, updated, existing); err != nil {
 		return err
 	}
-	if err := validateInternalSpecUnchanged(existing, updated); err != nil {
-		return err
-	}
-	if internaldeploy.IsSelfConfig(existing) && !updated.WorkloadRunning() {
-		return InvalidConfigErrf("the opendeploy system deployment cannot be stopped")
-	}
-	if updated.Deployment.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL &&
-		UsesAddressID(live, IDSet([]uint64{existing.Deployment.ID})) {
+	if dep.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL &&
+		UsesAddressID(live, IDSet([]uint64{dep.ID})) {
 		return InvalidConfigErrf("deployment networking cannot leave virtual mode while address references exist")
 	}
-	if err := ValidateNodeNetworkingClaims(live, reservations, updated.Deployment.PlacementNodeID(), updated.Deployment.ID, &updated.Deployment.Spec); err != nil {
-		return err
-	}
-	if err := validateAddressEnvRefs(live, updated.Deployment.PlacementNodeID(), updated.Deployment.ID, updated.Deployment.SpaceID, &updated.Deployment.Spec); err != nil {
-		return err
-	}
-	if err := validateCrossDeploymentMountSources(live, &updated.Deployment.Spec, updated.Deployment.PlacementNodeID(), updated.Deployment.ID, updated.Deployment.SpaceID); err != nil {
-		return err
-	}
-	if err := validateIssuedTLSNames(&updated.Deployment.Spec, updated.Deployment.ID, updated.Deployment.SpaceID); err != nil {
-		return err
-	}
-	if err := validateIngressDomains(ctx, q, &updated.Deployment); err != nil {
-		return err
-	}
-	if err := validateAcmeMethods(live, &updated.Deployment); err != nil {
-		return err
-	}
-	return validateRefSpaces(ctx, q, &updated.Deployment.Spec, updated.Deployment.SpaceID, staged)
+	return specRules(ctx, q, live, reservations, dep, staged)
 }
 
-func inLockValidateDeploymentDelete(ctx context.Context, q *pq.Queries, cluster NodeConnectivity, primaryNodeID, deploymentID uint64, expectedBlockSeq int64) error {
-	live, err := nodes.ReadLiveState(ctx, q)
-	if err != nil {
+// specRules is the rules of a spec that read other entities: the claims of
+// the node, the deployments it names, and the values it pins.
+func specRules(ctx context.Context, q *pq.Queries, live nodes.LiveState, reservations []ingressplan.Reservation, dep *apigen.Deployment, staged Staged) error {
+	node := dep.PlacementNodeID()
+	if err := ValidateNodeNetworkingClaims(live, reservations, node, dep.ID, &dep.Spec); err != nil {
 		return err
 	}
-	existing := live.Deployments[deploymentID]
-	if existing == nil || existing.Deleted {
-		return NotFoundErr
+	if err := validateAddressEnvRefs(live, node, dep.ID, dep.SpaceID, &dep.Spec); err != nil {
+		return err
 	}
-	if expectedBlockSeq != 0 && existing.BlockSeq() > expectedBlockSeq {
-		return InvalidConfigErrf("deployment %d changed since it was loaded", existing.Deployment.ID)
+	if err := validateCrossDeploymentMountSources(live, &dep.Spec, node, dep.ID, dep.SpaceID); err != nil {
+		return err
 	}
-	statuses := []apigen.InstanceStatus{}
-	for _, entry := range live.Scheduled {
-		if entry.Instance.Deployment.DeploymentID == existing.Deployment.ID {
-			statuses = append(statuses, entry.Status.Value)
-		}
+	if err := validateIssuedTLSNames(&dep.Spec, dep.ID, dep.SpaceID); err != nil {
+		return err
 	}
-	if internaldeploy.IsInternalConfig(existing) {
-		if !canDeleteStaleDisconnectedSystemDeployment(cluster, primaryNodeID, existing) {
-			return InvalidConfigErrf("opendeploy system deployment is internal-only")
-		}
-	} else if !canDeleteDeployment(cluster, primaryNodeID, existing, statuses) {
-		return InvalidConfigErrf("deployment must be stopped before deletion")
+	if err := validateAcmeMethods(live, dep); err != nil {
+		return err
 	}
-	if details := RefDetails(ctx, q, live, IDSet([]uint64{existing.Deployment.ID}), AddressRefIDs); len(details) > 0 {
-		return ReferenceInUseDetailErr("Deployment address", details)
-	}
-	if details := RefDetails(ctx, q, live, IDSet([]uint64{existing.Deployment.ID}), CrossDeploymentMountSourceIDs); len(details) > 0 {
-		return ReferenceInUseDetailErr("Deployment volume", details)
-	}
-	return nil
+	return validateRefSpaces(ctx, q, &dep.Spec, dep.SpaceID, staged)
 }

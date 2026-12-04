@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
@@ -137,13 +136,13 @@ func (f *Follower) apply(in *apigen.ProjectionFrame) (*Derived, error) {
 		}
 		maps.Copy(after, rows)
 	}
-	watermarks := make(map[uint64]apigen.Maybe[time.Time], len(in.StatusWatermarks))
+	watermarks := make(map[uint64]uint32, len(in.StatusWatermarks))
 	for i := range in.StatusWatermarks {
-		watermarks[in.StatusWatermarks[i].InstanceID] = in.StatusWatermarks[i].UpdatedAt
+		watermarks[in.StatusWatermarks[i].InstanceID] = in.StatusWatermarks[i].Version
 	}
 	for _, id := range slices.Sorted(maps.Keys(after)) {
 		row := after[id]
-		row.StatusWatermark = watermarks[id]
+		row.StatusVersion = watermarks[id]
 		out.Instances = append(out.Instances, row)
 	}
 	for _, id := range slices.Sorted(maps.Keys(before)) {

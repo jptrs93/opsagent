@@ -23,7 +23,7 @@ func testConfigBlob(prefix []byte, hash string) []byte {
 }
 
 func TestAppendRevisionRunsValidationInsideTheCommit(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
 	prefix := network.GeneratePrefix().Bytes()
 	oldID, err := AppendRevision(store, store.Self(), testConfigBlob(prefix, "old"), nil)
@@ -41,7 +41,7 @@ func TestAppendRevisionRunsValidationInsideTheCommit(t *testing.T) {
 }
 
 func TestRevisionWritersPublishSequencedPersistedState(t *testing.T) {
-	s := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	sub, unsub := state.SubscribeBlocks(s)
 	defer unsub()

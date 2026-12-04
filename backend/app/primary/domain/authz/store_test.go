@@ -17,7 +17,7 @@ func minimalTemplateSpec() *apigen.AuthzGrantTemplateSpec {
 
 func TestAuthzStoreRoundTrip(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 
 	seedUsers(t, store, 7, 8)
 	svc, err := Open(store)
@@ -53,7 +53,7 @@ func TestAuthzStoreRoundTrip(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	store = state.Open(dbPath)
+	store = statetest.Open(dbPath)
 	defer store.Close()
 	svc, err = Open(store)
 	if err != nil {
@@ -116,7 +116,7 @@ func TestAuthzStoreRoundTrip(t *testing.T) {
 }
 
 func TestDeleteAuthzRowsThroughStore(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	seedUsers(t, store, 7)
 
@@ -141,7 +141,7 @@ func TestDeleteAuthzRowsThroughStore(t *testing.T) {
 
 func TestBuiltinGrantIsWrittenOnceAndRepaired(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 	if _, err := Open(store); err != nil {
 		t.Fatalf("authz.Open: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestBuiltinGrantIsWrittenOnceAndRepaired(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store = state.Open(dbPath)
+	store = statetest.Open(dbPath)
 	defer store.Close()
 	svc, err := Open(store)
 	if err != nil {
@@ -194,7 +194,7 @@ func TestBuiltinGrantIsWrittenOnceAndRepaired(t *testing.T) {
 }
 
 func TestAuthzWriterPublicationMatchesPersistedRows(t *testing.T) {
-	s := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	sub, unsub := state.SubscribeBlocks(s)
 	defer unsub()

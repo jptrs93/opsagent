@@ -1,6 +1,7 @@
 package assets
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -46,10 +47,18 @@ func storedContent(t *testing.T, joined pq.AssetVersionJoined) string {
 	return string(got)
 }
 
+func deleteAsset(s *state.Engine, id uint64) error {
+	ctx := context.Background()
+	return state.Write(s, s.Self(), func(_ *pq.Queries, b *state.Block) error {
+		b.Apply(ctx, pq.DeleteMutation(assetType, id))
+		return nil
+	})
+}
+
 func openTestStore(t *testing.T) *state.Engine {
 	t.Helper()
 	useTempAssetRoot(t)
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
 	return store
 }
@@ -137,7 +146,7 @@ func TestAssetsAreVersionedAndImmutable(t *testing.T) {
 		t.Fatalf("asset content versions = %+v", statetest.ValueVersions(store, asset))
 	}
 
-	DeleteAsset(store, store.Self(), a1.AssetID, nil)
+	deleteAsset(store, a1.AssetID)
 	if _, ok := GetAsset(store.Queries(), a1.AssetID); ok {
 		t.Fatal("asset still found after delete")
 	}
@@ -179,83 +188,6 @@ func TestAssetVersionRequiresStoredContent(t *testing.T) {
 	}
 }
 
-func TestRenameAssetPreservesVersions(t *testing.T) {
-	store := openTestStore(t)
-	a := setAssetByKey(store, "old-name", []byte("one"))
-	v1 := statetest.LatestValue(store, a)
-	largeSha := contentSha([]byte("large"))
-	InsertAssetStoreRow(store.Queries(), "large-store", largeSha, 12_000_000, 1, 0)
-	appended, err := AppendAssetVersion(store, a.AssetID, store.Self(), largeSha, "large-store", 12_000_000)
-	if err != nil {
-		t.Fatalf("append version: %v", err)
-	}
-	v2 := statetest.LatestValue(store, appended)
-	if v2.Version != 2 || v2.Sha256 != largeSha || v2.SizeBytes != 12_000_000 || appended.Value.StorageKey != "large-store" {
-		t.Fatalf("large version = %+v key %q, want version 2 of 12MB with the store sha and key", v2, appended.Value.StorageKey)
-	}
-
-	renamed, err := RenameAssetKey(store, store.Self(), a.AssetID, "new-name")
-	if err != nil {
-		t.Fatalf("rename asset: %v", err)
-	}
-	if renamed.AssetID != a.AssetID || renamed.Value.Fs.Key != "new-name" ||
-		len(statetest.ValueVersions(store, renamed)) != 2 || statetest.ValueVersions(store, renamed)[0].Ref != v2.Ref || statetest.ValueVersions(store, renamed)[0].Version != 2 {
-		t.Fatalf("renamed asset = %+v", renamed)
-	}
-	if _, ok := GetAssetInDirectory(store.Queries(), nodes.DefaultSpaceID, 0, "old-name"); ok {
-		t.Fatal("old asset key still exists")
-	}
-
-	// Version rows are untouched by the rename: ids, metadata, and content all
-	// survive; only the key changed.
-	want := []*statetest.ValueVersion{v2, v1} // newest first
-	for i, got := range statetest.ValueVersions(store, renamed) {
-		if got.Ref != want[i].Ref || got.Version != want[i].Version ||
-			got.SizeBytes != want[i].SizeBytes || got.Sha256 != want[i].Sha256 ||
-			!got.CreatedAt.Equal(want[i].CreatedAt) {
-			t.Fatalf("renamed version %d = %+v, want original metadata %+v", i, got, want[i])
-		}
-		ref, ok := GetAssetVersionRef(store.Queries(), got.Ref)
-		if !ok || ref.Key != "new-name" || ref.Ref.ID != renamed.AssetID || ref.SpaceID != nodes.DefaultSpaceID {
-			t.Fatalf("version ref %d = %+v ok=%v, want the new key", i, ref, ok)
-		}
-	}
-	if joined, ok := GetAssetValueJoined(store.Queries(), v1.Ref); !ok || storedContent(t, joined) != "one" {
-		t.Fatalf("old content after rename ok=%v", ok)
-	}
-
-	threeSha, threeKey := mustPutAssetContent(store, []byte("three"))
-	after, err := AppendAssetVersion(store, a.AssetID, store.Self(), threeSha, threeKey, 5)
-	if err != nil {
-		t.Fatalf("append after rename: %v", err)
-	}
-	if statetest.LatestValue(store, after).Version != 3 || after.Value.Fs.Key != "new-name" {
-		t.Fatalf("version after rename = v%d key %q, want v3 new-name", statetest.LatestValue(store, after).Version, after.Value.Fs.Key)
-	}
-}
-
-func TestRenameAssetRejectsExistingKey(t *testing.T) {
-	store := openTestStore(t)
-	source := setAssetByKey(store, "source", []byte("source"))
-	destination := setAssetByKey(store, "destination", []byte("destination"))
-
-	if _, err := RenameAssetKey(store, store.Self(), source.AssetID, "destination"); !errors.Is(err, ErrAssetAlreadyExists) {
-		t.Fatalf("rename collision error = %v, want %v", err, ErrAssetAlreadyExists)
-	}
-	if got, ok := GetAssetInDirectory(store.Queries(), nodes.DefaultSpaceID, 0, "source"); !ok || got.ID != source.AssetID {
-		t.Fatalf("source after collision = %+v, ok=%v", got, ok)
-	}
-	if got, ok := GetAssetInDirectory(store.Queries(), nodes.DefaultSpaceID, 0, "destination"); !ok || got.ID != destination.AssetID {
-		t.Fatalf("destination after collision = %+v, ok=%v", got, ok)
-	}
-	if _, err := RenameAssetKey(store, store.Self(), 999_999, "unused"); !errors.Is(err, ErrAssetNotFound) {
-		t.Fatalf("missing source error = %v, want %v", err, ErrAssetNotFound)
-	}
-	if _, err := RenameAssetKey(store, store.Self(), source.AssetID, "bad/name"); !errors.Is(err, ErrAssetKeyInvalid) {
-		t.Fatalf("invalid key error = %v, want %v", err, ErrAssetKeyInvalid)
-	}
-}
-
 func TestCreateAssetRejectsDuplicateAndInvalidKeys(t *testing.T) {
 	store := openTestStore(t)
 	sha, storageKey := mustPutAssetContent(store, []byte("x"))
@@ -280,7 +212,7 @@ func TestSoftDeleteHidesRowAndFreesName(t *testing.T) {
 	store := openTestStore(t)
 
 	v := setAssetByKey(store, "app.conf", []byte("v1"))
-	DeleteAsset(store, store.Self(), v.AssetID, nil)
+	deleteAsset(store, v.AssetID)
 	if _, ok := GetAsset(store.Queries(), v.AssetID); ok {
 		t.Fatal("deleted asset still resolves by id")
 	}

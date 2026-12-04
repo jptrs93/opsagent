@@ -14,28 +14,44 @@ func (m *CoreEntity) EncodeUnchecked() []byte { return m.encodeUnchecked() }
 // EncodeUnchecked encodes the settings of history without validating them.
 func (m *SystemConfig) EncodeUnchecked() []byte { return m.encodeUnchecked() }
 
-// MarshalJSON states a change as the entity it names and the entity its leaf
-// holds, where the binary form carries a path and an encoded leaf.
-func (c StateChange) MarshalJSON() ([]byte, error) {
-	out := struct {
-		Tree       StateTree            `json:"tree"`
-		Path       []uint64             `json:"path"`
-		EntityType CoreEntityType       `json:"entity_type,omitempty"`
-		EntityID   uint64               `json:"entity_id,omitempty"`
-		Version    uint32               `json:"version,omitempty"`
-		Removed    bool                 `json:"removed,omitempty"`
-		Leaf       *StateLeafValueOneof `json:"leaf,omitempty"`
-	}{Tree: c.Tree, Path: c.Path, Removed: c.Removed}
-	place := c.Place()
-	out.EntityType, out.EntityID, out.Version = place.EntityType, place.EntityID, place.Version
-	if !c.Removed {
-		leaf, err := DecodeStateLeaf(c.Leaf)
-		if err != nil {
-			return nil, err
+type stateChangeJSON struct {
+	Path       []uint64             `json:"path"`
+	EntityType CoreEntityType       `json:"entity_type,omitempty"`
+	EntityID   uint64               `json:"entity_id,omitempty"`
+	Version    uint32               `json:"version,omitempty"`
+	Removed    bool                 `json:"removed,omitempty"`
+	Leaf       *StateLeafValueOneof `json:"leaf,omitempty"`
+}
+
+// stateFrameJSON states each change of a frame as the entity it names and
+// the entity its leaf holds, where the binary form carries a path and an
+// encoded leaf.
+func stateFrameJSON(tree StateTree, writeSeq uint64, changes []StateChange) ([]byte, error) {
+	out := make([]stateChangeJSON, len(changes))
+	for i := range changes {
+		c := &changes[i]
+		place := PlaceOf(tree, c.Path)
+		out[i] = stateChangeJSON{Path: c.Path, EntityType: place.EntityType, EntityID: place.EntityID, Version: place.Version, Removed: c.Removed}
+		if !c.Removed {
+			leaf, err := DecodeStateLeaf(c.Leaf)
+			if err != nil {
+				return nil, err
+			}
+			out[i].Leaf = &leaf.Value
 		}
-		out.Leaf = &leaf.Value
 	}
-	return json.Marshal(out)
+	return json.Marshal(struct {
+		WriteSeq uint64            `json:"write_seq"`
+		Changes  []stateChangeJSON `json:"changes"`
+	}{writeSeq, out})
+}
+
+func (f CoreFrame) MarshalJSON() ([]byte, error) {
+	return stateFrameJSON(StateTree_STATE_TREE_CORE, f.WriteSeq, f.Changes)
+}
+
+func (f ReportedFrame) MarshalJSON() ([]byte, error) {
+	return stateFrameJSON(StateTree_STATE_TREE_REPORTED, f.WriteSeq, f.Changes)
 }
 
 // StatePlaceKind is what a path of a state tree is.
@@ -44,11 +60,14 @@ type StatePlaceKind int
 const (
 	// A list or a group, which is not one entity.
 	StatePlaceBranch StatePlaceKind = iota
-	// Every leaf of one deployment, or of one secret, plain value or asset.
+	// Every leaf of one deployment, of one secret, plain value or asset, or
+	// of the statuses of one instance or one node.
 	StatePlaceElement
-	// The leaf of an entity, or of one version of it.
+	// The leaf of an entity, or of one version of it. A status is a version
+	// of the statuses of its instance or its node.
 	StatePlaceEntity
-	// A leaf that states the key of its element or the versions it holds.
+	// A leaf that states the key of its element, the descriptor of a list, or
+	// the count of an entity type.
 	StatePlaceKey
 )
 
@@ -86,7 +105,6 @@ var statePlaceDirectories = map[uint64]CoreEntityType{
 }
 
 var statePlaceReported = map[uint64]CoreEntityType{
-	uint64(ReportedTreeTag_REPORTED_TREE_TAG_NODE_STATUSES):             CoreEntityType_CORE_ENTITY_NODE_STATUS,
 	uint64(ReportedTreeTag_REPORTED_TREE_TAG_LOG_CHUNKS):                CoreEntityType_CORE_ENTITY_LOG_CHUNK,
 	uint64(ReportedTreeTag_REPORTED_TREE_TAG_DEPLOYMENT_METRICS_CHUNKS): CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK,
 	uint64(ReportedTreeTag_REPORTED_TREE_TAG_NODE_METRICS_CHUNKS):       CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK,
@@ -110,6 +128,10 @@ func statePlaceCore(p []uint64) StatePlace {
 			return StatePlace{Kind: StatePlaceKey}
 		case len(p) == 5 && p[1] == uint64(CoreClusterTag_CORE_CLUSTER_TAG_ACME) && p[3] == uint64(CoreAcmeTag_CORE_ACME_TAG_ATTEMPTS):
 			return statePlaceEntity(CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, p[4])
+		}
+	case uint64(CoreTreeTag_CORE_TREE_TAG_COUNTS):
+		if len(p) == 2 {
+			return StatePlace{Kind: StatePlaceKey, EntityType: CoreEntityType(p[1])}
 		}
 	case uint64(CoreTreeTag_CORE_TREE_TAG_USERS):
 		if len(p) == 2 {
@@ -139,7 +161,7 @@ func statePlaceCore(p []uint64) StatePlace {
 			switch {
 			case len(p) == 4:
 				return StatePlace{Kind: StatePlaceElement, EntityType: t, EntityID: p[3]}
-			case len(p) == 5 && (p[4] == uint64(CoreDeploymentTag_CORE_DEPLOYMENT_TAG_ID) || p[4] == uint64(CoreDeploymentTag_CORE_DEPLOYMENT_TAG_LIVE_VERSIONS)):
+			case len(p) == 5 && (p[4] == uint64(CoreDeploymentTag_CORE_DEPLOYMENT_TAG_ID) || p[4] == uint64(CoreDeploymentTag_CORE_DEPLOYMENT_TAG_VERSIONS_DESCRIPTOR) || p[4] == uint64(CoreDeploymentTag_CORE_DEPLOYMENT_TAG_INSTANCES_DESCRIPTOR)):
 				return StatePlace{Kind: StatePlaceKey, EntityType: t, EntityID: p[3]}
 			case len(p) == 6 && p[4] == uint64(CoreDeploymentTag_CORE_DEPLOYMENT_TAG_VERSIONS):
 				return StatePlace{Kind: StatePlaceEntity, EntityType: t, EntityID: p[3], Version: uint32(p[5])}
@@ -161,7 +183,27 @@ func statePlaceCore(p []uint64) StatePlace {
 	return StatePlace{}
 }
 
+// statePlaceStatuses is a path at or under the element of the statuses of an
+// instance or a node, where p starts at the id of the element.
+func statePlaceStatuses(t CoreEntityType, p []uint64) StatePlace {
+	switch {
+	case len(p) == 1:
+		return StatePlace{Kind: StatePlaceElement, EntityType: t, EntityID: p[0]}
+	case len(p) == 2 && (p[1] == uint64(ReportedStatusTag_REPORTED_STATUS_TAG_ID) || p[1] == uint64(ReportedStatusTag_REPORTED_STATUS_TAG_VERSIONS_DESCRIPTOR)):
+		return StatePlace{Kind: StatePlaceKey, EntityType: t, EntityID: p[0]}
+	case len(p) == 3 && p[1] == uint64(ReportedStatusTag_REPORTED_STATUS_TAG_VERSIONS):
+		return StatePlace{Kind: StatePlaceEntity, EntityType: t, EntityID: p[0], Version: uint32(p[2])}
+	}
+	return StatePlace{}
+}
+
 func statePlaceReportedTree(p []uint64) StatePlace {
+	if p[0] == uint64(ReportedTreeTag_REPORTED_TREE_TAG_COUNTS) && len(p) == 2 {
+		return StatePlace{Kind: StatePlaceKey, EntityType: CoreEntityType(p[1])}
+	}
+	if p[0] == uint64(ReportedTreeTag_REPORTED_TREE_TAG_NODE_STATUSES) && len(p) >= 2 {
+		return statePlaceStatuses(CoreEntityType_CORE_ENTITY_NODE_STATUS, p[1:])
+	}
 	if t, ok := statePlaceReported[p[0]]; ok {
 		if len(p) == 2 {
 			return statePlaceEntity(t, p[1])
@@ -176,8 +218,8 @@ func statePlaceReportedTree(p []uint64) StatePlace {
 		return StatePlace{Kind: StatePlaceKey}
 	case len(p) == 5 && p[2] == uint64(ReportedSpaceTag_REPORTED_SPACE_TAG_DEPLOYMENTS) && p[4] == uint64(ReportedDeploymentTag_REPORTED_DEPLOYMENT_TAG_DEPLOYMENT_ID):
 		return StatePlace{Kind: StatePlaceKey}
-	case len(p) == 6 && p[2] == uint64(ReportedSpaceTag_REPORTED_SPACE_TAG_DEPLOYMENTS) && p[4] == uint64(ReportedDeploymentTag_REPORTED_DEPLOYMENT_TAG_INSTANCE_STATUSES):
-		return statePlaceEntity(CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, p[5])
+	case len(p) >= 6 && p[2] == uint64(ReportedSpaceTag_REPORTED_SPACE_TAG_DEPLOYMENTS) && p[4] == uint64(ReportedDeploymentTag_REPORTED_DEPLOYMENT_TAG_INSTANCE_STATUSES):
+		return statePlaceStatuses(CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, p[5:])
 	}
 	return StatePlace{}
 }
@@ -195,5 +237,3 @@ func PlaceOf(tree StateTree, path []uint64) StatePlace {
 	}
 	return StatePlace{}
 }
-
-func (c *StateChange) Place() StatePlace { return PlaceOf(c.Tree, c.Path) }

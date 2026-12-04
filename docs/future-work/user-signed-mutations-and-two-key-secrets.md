@@ -77,6 +77,16 @@ A second follow-up on 2026-12-03 recorded what can be claimed about secrets.
 | The web UI is the gap only because of the claim. The web app can be turned off, with key operations in a signed client | [Claims, clients and key custody](#claims-clients-and-key-custody) | Stated by the user |
 | The signed client holds a device-bound key that no browser unlock reaches, so the primary's origin cannot unlock it at no further cost | [Key custody](#key-custody) | Agreed |
 
+A third follow-up on 2026-12-03 moved the signature from the mutation to the
+write event, with the one write endpoint
+([one-write-endpoint.md](one-write-endpoint.md)).
+
+| Topic | Section | Standing |
+|---|---|---|
+| The author signs a write event: one signature for each event, over the hashes of the header and the body of each mutation | [What is signed](#what-is-signed) | Decided by the user. The docs and shapes are set up for it. Signatures stay future |
+| A leaf of a state tree holds no signature. A consumer of a state tree does not verify. Verification is by a consumer of blocks | [What is signed](#what-is-signed) | Decided by the user |
+| An id that a create in the event assigns is replaced by the position of that create in the signed input | [What is signed](#what-is-signed) | Agreed |
+
 The state hash of the write log, the verification of a snapshot, and the
 protocol version that names the rules of the fold are recorded in
 [write-log-state-hash-and-protocol-version.md](write-log-state-hash-and-protocol-version.md).
@@ -921,14 +931,20 @@ independently of the proof.
   block number, and the clock, so the client cannot sign the event that the
   primary logs. The logged unit was a `CoreWriteUpdate` when this was
   written, and is a `WriteEvent` of a block since 2026-12-02.
-- For the entity types that nodes act on, the client signs the entity. The
-  signed input is the version it makes, the client's time and the canonical
-  encoding of the entity. Agreed on 2026-11-30 (see
+- Since 2026-12-03 the client signs the write event: one signature over the
+  author, the session, the client's time and the hash of the header and of
+  the body of each mutation, with the ids its creates are assigned replaced
+  by their positions. A consumer of blocks checks it, and a leaf of a state
+  tree holds none (see
   [What the author signs](event-log-storage.md#what-the-author-signs)).
-- One canonical encoding is specified for the client, the primary and a node.
-  A few prune rules, which are part of the protocol, name what the server
-  sets, and that is left out of the signed input. The id of a create is the
-  case known: the primary assigns it, so it is left out at version 1.
+- The form of 2026-11-30 was a signature for each mutation of the entity
+  types that nodes act on, over the version, the client's time and the
+  canonical encoding of the entity.
+- One canonical encoding was specified for the client, the primary and a node,
+  with prune rules naming what the server sets. Proposed on 2026-12-03 in its
+  place: the stored bytes are the bytes the author sent, so no encoding is
+  repeated (see
+  [Stored bytes as signed bytes](one-write-endpoint.md#stored-bytes-as-signed-bytes)).
 - The position of 2026-11-23 was that protobuf encoding is not canonical, so
   the stored bytes are the signed bytes and are never re-encoded. It is
   replaced. A checker builds the signed input from the entity it holds.
@@ -1290,8 +1306,9 @@ code, and old entries would have to replay identically under new code.
 - **One block mixes authors.** When this was written the scheduler appended
   its own mutations to the user's update, and the update carried one
   `actor`. Since 2026-12-02 the scheduler's mutations are an event of their
-  own in the same block, authored by the primary's node. Signatures are per
-  mutation, and the scheduler's mutations are attributed to the primary.
+  own in the same block, authored by the primary's node. Since 2026-12-03 a
+  signature is for each write event, and the scheduler's events are the
+  primary's.
 - **The log can never be rewritten.** The v0.0.616 conversion rewrote every
   payload once. A rewrite invalidates every signature. The payload evolution
   rule in `api.md` becomes a hard guarantee. A change to how events are
@@ -1314,7 +1331,7 @@ primary's signature.
 
 | Signature | Statement | Prevents |
 |---|---|---|
-| The author, on the entity | A user decided this | A primary that forges a decision |
+| The author, on the write event | A user decided this | A primary that forges a decision |
 | The primary, on the commit | The commit was accepted at this sequence, with these ids and versions, after this log head, and it passed validation | An author that presents a rejected payload or one that was never submitted |
 
 - **The signature covers the server-assigned facts.** The entity id, the
@@ -1680,7 +1697,9 @@ checks its pruned projection against a root the leader signed, or checks each
 entity it is given against the signature of its author.
 
 Standing, stated by the user on 2026-12-02: this is a possible direction that
-can still be explored. The current view is that its complexity and its
+can still be explored. Since 2026-12-03 the author signs a write event and a
+leaf holds no signature, so the check of each entity below would need a form
+of signature that is no longer kept. The current view is that its complexity and its
 difficulties are not worth what it gives. The base case is
 [Verifier nodes](#verifier-nodes).
 

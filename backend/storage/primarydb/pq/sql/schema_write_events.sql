@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS core_write_events (
     author       INTEGER NOT NULL,     -- the id of the user or the node. 0 for the root key
     session_kind INTEGER NOT NULL,     -- 0 for a write made in no session / 1 user session / 2 agent session
     session_id   INTEGER NOT NULL,     -- 0 where the session is not recorded
-    author_time  INTEGER NOT NULL      -- the author's clock, epoch ms
+    author_time  INTEGER NOT NULL,     -- the author's clock, epoch ms
+    operation_group INTEGER NOT NULL DEFAULT 0  -- OperationGroup value. 0 where no group is stated
 );
 
 CREATE INDEX IF NOT EXISTS idx_core_write_events_block ON core_write_events (block_seq);
@@ -52,7 +53,8 @@ CREATE TABLE IF NOT EXISTS reported_write_events (
     author       INTEGER NOT NULL,
     session_kind INTEGER NOT NULL,
     session_id   INTEGER NOT NULL,
-    author_time  INTEGER NOT NULL
+    author_time  INTEGER NOT NULL,
+    operation_group INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_reported_write_events_block ON reported_write_events (block_seq);

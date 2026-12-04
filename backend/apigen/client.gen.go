@@ -130,28 +130,6 @@ func (c *ApiServerCapi) GetV1Healthz(ctx context.Context) error {
 	return nil
 }
 
-func (c *ApiServerCapi) PostV1ClusterSettingsUpdate(ctx context.Context, req *ClusterSettings) (*ClusterSettings, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1ClusterSettingsUpdate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/cluster-settings/update", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeClusterSettings(body)
-}
-
 func (c *ApiServerCapi) PostV1ArchiveStatus(ctx context.Context, req *ArchiveStatusRequest) (*ArchiveStatusResponse, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1ArchiveStatus request is nil")
@@ -428,7 +406,7 @@ func (c *ApiServerCapi) PostV1UserInvitesCreate(ctx context.Context, req *UserIn
 	return DecodeUserLinkCreated(body)
 }
 
-func (c *ApiServerCapi) PostV1UserInvitesRevoke(ctx context.Context, req *UserInviteRevokeRequest) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1UserInvitesRevoke(ctx context.Context, req *UserInviteRevokeRequest) (*BlockFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1UserInvitesRevoke request is nil")
 	}
@@ -447,7 +425,7 @@ func (c *ApiServerCapi) PostV1UserInvitesRevoke(ctx context.Context, req *UserIn
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
+	return DecodeBlockFrame(body)
 }
 
 func (c *ApiServerCapi) PostV1UserRecoveriesCreate(ctx context.Context, req *UserRecoveryCreateRequest) (*UserLinkCreated, error) {
@@ -472,7 +450,7 @@ func (c *ApiServerCapi) PostV1UserRecoveriesCreate(ctx context.Context, req *Use
 	return DecodeUserLinkCreated(body)
 }
 
-func (c *ApiServerCapi) PostV1UserRecoveriesRevoke(ctx context.Context, req *UserRecoveryRevokeRequest) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1UserRecoveriesRevoke(ctx context.Context, req *UserRecoveryRevokeRequest) (*BlockFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1UserRecoveriesRevoke request is nil")
 	}
@@ -491,10 +469,10 @@ func (c *ApiServerCapi) PostV1UserRecoveriesRevoke(ctx context.Context, req *Use
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
+	return DecodeBlockFrame(body)
 }
 
-func (c *ApiServerCapi) PostV1UsersApprove(ctx context.Context, req *UserApproveRequest) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1UsersApprove(ctx context.Context, req *UserApproveRequest) (*BlockFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1UsersApprove request is nil")
 	}
@@ -513,7 +491,7 @@ func (c *ApiServerCapi) PostV1UsersApprove(ctx context.Context, req *UserApprove
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
+	return DecodeBlockFrame(body)
 }
 
 func (c *ApiServerCapi) PostV1UsersReject(ctx context.Context, req *UserRejectRequest) error {
@@ -550,7 +528,7 @@ func (c *ApiServerCapi) GetV1Account(ctx context.Context) (*AccountView, error) 
 	return DecodeAccountView(body)
 }
 
-func (c *ApiServerCapi) PostV1AccountRename(ctx context.Context, req *AccountRenameRequest) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1AccountRename(ctx context.Context, req *AccountRenameRequest) (*BlockFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1AccountRename request is nil")
 	}
@@ -569,7 +547,7 @@ func (c *ApiServerCapi) PostV1AccountRename(ctx context.Context, req *AccountRen
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
+	return DecodeBlockFrame(body)
 }
 
 func (c *ApiServerCapi) PostV1AccountPassword(ctx context.Context, req *AccountPasswordRequest) error {
@@ -814,130 +792,6 @@ func (c *ApiServerCapi) PostV1UserSessionsRevoke(ctx context.Context, req *UserS
 	return nil
 }
 
-func (c *ApiServerCapi) PostV1AccessGrantTemplatesCreate(ctx context.Context, req *AuthzGrantTemplateCreateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1AccessGrantTemplatesCreate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/access/grant-templates/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1AccessGrantTemplatesUpdate(ctx context.Context, req *AuthzGrantTemplateUpdateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1AccessGrantTemplatesUpdate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/access/grant-templates/update", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1AccessGrantTemplatesDelete(ctx context.Context, req *AuthzGrantTemplateDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1AccessGrantTemplatesDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/access/grant-templates/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
-}
-
-func (c *ApiServerCapi) PostV1AccessGrantsCreate(ctx context.Context, req *AuthzGrantCreateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1AccessGrantsCreate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/access/grants/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1AccessGrantsUpdate(ctx context.Context, req *AuthzGrantUpdateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1AccessGrantsUpdate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/access/grants/update", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1AccessGrantsDelete(ctx context.Context, req *AuthzGrantDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1AccessGrantsDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/access/grants/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
-}
-
 func (c *ApiServerCapi) PostV1GlobalEvents(ctx context.Context, req *EventStreamRequest) (*EventStreamMsg, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1GlobalEvents request is nil")
@@ -1016,90 +870,6 @@ func (c *ApiServerCapi) PostV1GlobalExportedConfig(ctx context.Context) (*Export
 		return nil, err
 	}
 	return DecodeExportedConfigBlob(body)
-}
-
-func (c *ApiServerCapi) PostV1DeploymentsCreate(ctx context.Context, req *DeploymentCreateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1DeploymentsCreate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/deployments/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1DeploymentsUpdate(ctx context.Context, req *DeploymentUpdateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1DeploymentsUpdate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/deployments/update", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1DeploymentsMove(ctx context.Context, req *DeploymentMoveRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1DeploymentsMove request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/deployments/move", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1DeploymentsDelete(ctx context.Context, req *DeploymentDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1DeploymentsDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/deployments/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
 }
 
 func (c *ApiServerCapi) PostV1MovesPreview(ctx context.Context, req *MovePreviewRequest) (*MovePreview, error) {
@@ -1386,51 +1156,7 @@ func (c *ApiServerCapi) PostV1ReposValidate(ctx context.Context, req *RepoValida
 	return DecodeRepoValidateResponse(body)
 }
 
-func (c *ApiServerCapi) PostV1NodesRename(ctx context.Context, req *NodeRenameRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1NodesRename request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/nodes/rename", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1NodesDrain(ctx context.Context, req *NodeDrainRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1NodesDrain request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/nodes/drain", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1NodesEvict(ctx context.Context, req *NodeEvictRequest) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1NodesEvict(ctx context.Context, req *NodeEvictRequest) (*BlockFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1NodesEvict request is nil")
 	}
@@ -1449,7 +1175,7 @@ func (c *ApiServerCapi) PostV1NodesEvict(ctx context.Context, req *NodeEvictRequ
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
+	return DecodeBlockFrame(body)
 }
 
 func (c *ApiServerCapi) PostV1NodesExposure(ctx context.Context, req *NodeExposureRequest) (*NodeExposure, error) {
@@ -1512,14 +1238,14 @@ func (c *ApiServerCapi) PostV1NodesEnrollmentsAccept(ctx context.Context, req *E
 	return DecodeEnrollmentRequestStatus(body)
 }
 
-func (c *ApiServerCapi) PostV1SpacesCreate(ctx context.Context, req *SpaceSetRequest) (*Space, error) {
+func (c *ApiServerCapi) PostV1Write(ctx context.Context, req *WriteRequest) (*BlockFrame, error) {
 	if req == nil {
-		return nil, fmt.Errorf("PostV1SpacesCreate request is nil")
+		return nil, fmt.Errorf("PostV1Write request is nil")
 	}
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	resp, err := c.do(ctx, "POST", "/v1/spaces/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
+	resp, err := c.do(ctx, "POST", "/v1/write", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
 	if err != nil {
 		return nil, err
 	}
@@ -1531,236 +1257,10 @@ func (c *ApiServerCapi) PostV1SpacesCreate(ctx context.Context, req *SpaceSetReq
 	if err != nil {
 		return nil, err
 	}
-	return DecodeSpace(body)
+	return DecodeBlockFrame(body)
 }
 
-func (c *ApiServerCapi) PostV1SpacesUpdate(ctx context.Context, req *SpaceSetRequest) (*Space, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1SpacesUpdate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/spaces/update", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeSpace(body)
-}
-
-func (c *ApiServerCapi) PostV1SpacesDelete(ctx context.Context, req *SpaceDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1SpacesDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/spaces/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
-}
-
-func (c *ApiServerCapi) PostV1NetworkPoliciesCreate(ctx context.Context, req *NetworkPolicyCreateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1NetworkPoliciesCreate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/network-policies/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1NetworkPoliciesUpdate(ctx context.Context, req *NetworkPolicyUpdateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1NetworkPoliciesUpdate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/network-policies/update", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1NetworkPoliciesDelete(ctx context.Context, req *NetworkPolicyDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1NetworkPoliciesDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/network-policies/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
-}
-
-func (c *ApiServerCapi) PostV1SpaceDomainPoliciesCreate(ctx context.Context, req *SpaceDomainPolicyCreateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1SpaceDomainPoliciesCreate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/space-domain-policies/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1SpaceDomainPoliciesUpdate(ctx context.Context, req *SpaceDomainPolicyUpdateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1SpaceDomainPoliciesUpdate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/space-domain-policies/update", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1SpaceDomainPoliciesDelete(ctx context.Context, req *SpaceDomainPolicyDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1SpaceDomainPoliciesDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/space-domain-policies/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
-}
-
-func (c *ApiServerCapi) PostV1NodeAccessPoliciesCreate(ctx context.Context, req *NodeAccessPolicyCreateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1NodeAccessPoliciesCreate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/node-access-policies/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1NodeAccessPoliciesUpdate(ctx context.Context, req *NodeAccessPolicyUpdateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1NodeAccessPoliciesUpdate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/node-access-policies/update", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1NodeAccessPoliciesDelete(ctx context.Context, req *NodeAccessPolicyDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1NodeAccessPoliciesDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/node-access-policies/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
-}
-
-func (c *ApiServerCapi) PostV1SecretsCreate(ctx context.Context, req *SecretCreateRequest) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1SecretsCreate(ctx context.Context, req *SecretCreateRequest) (*BlockFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1SecretsCreate request is nil")
 	}
@@ -1779,10 +1279,10 @@ func (c *ApiServerCapi) PostV1SecretsCreate(ctx context.Context, req *SecretCrea
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
+	return DecodeBlockFrame(body)
 }
 
-func (c *ApiServerCapi) PostV1SecretsSet(ctx context.Context, req *SecretSetRequest) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1SecretsSet(ctx context.Context, req *SecretSetRequest) (*BlockFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1SecretsSet request is nil")
 	}
@@ -1801,10 +1301,10 @@ func (c *ApiServerCapi) PostV1SecretsSet(ctx context.Context, req *SecretSetRequ
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
+	return DecodeBlockFrame(body)
 }
 
-func (c *ApiServerCapi) PostV1SecretsGenerate(ctx context.Context, req *SecretGenerateRequest) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1SecretsGenerate(ctx context.Context, req *SecretGenerateRequest) (*BlockFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1SecretsGenerate request is nil")
 	}
@@ -1823,10 +1323,10 @@ func (c *ApiServerCapi) PostV1SecretsGenerate(ctx context.Context, req *SecretGe
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
+	return DecodeBlockFrame(body)
 }
 
-func (c *ApiServerCapi) PostV1SecretsRename(ctx context.Context, req *SecretRenameRequest) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1SecretsRename(ctx context.Context, req *SecretRenameRequest) (*BlockFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1SecretsRename request is nil")
 	}
@@ -1845,10 +1345,10 @@ func (c *ApiServerCapi) PostV1SecretsRename(ctx context.Context, req *SecretRena
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
+	return DecodeBlockFrame(body)
 }
 
-func (c *ApiServerCapi) PostV1SecretsMove(ctx context.Context, req *SecretMoveRequest) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1SecretsMove(ctx context.Context, req *SecretMoveRequest) (*BlockFrame, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1SecretsMove request is nil")
 	}
@@ -1867,7 +1367,7 @@ func (c *ApiServerCapi) PostV1SecretsMove(ctx context.Context, req *SecretMoveRe
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
+	return DecodeBlockFrame(body)
 }
 
 func (c *ApiServerCapi) PostV1SecretsReveal(ctx context.Context, req *SecretRevealRequest) (*SecretRevealResponse, error) {
@@ -1892,24 +1392,6 @@ func (c *ApiServerCapi) PostV1SecretsReveal(ctx context.Context, req *SecretReve
 	return DecodeSecretRevealResponse(body)
 }
 
-func (c *ApiServerCapi) PostV1SecretsDelete(ctx context.Context, req *SecretDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1SecretsDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/secrets/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
-}
-
 func (c *ApiServerCapi) PostV1SecretsUnlock(ctx context.Context, req *SecretUnlockRequest) (*SecretsStatusResponse, error) {
 	if req == nil {
 		return nil, fmt.Errorf("PostV1SecretsUnlock request is nil")
@@ -1932,196 +1414,6 @@ func (c *ApiServerCapi) PostV1SecretsUnlock(ctx context.Context, req *SecretUnlo
 	return DecodeSecretsStatusResponse(body)
 }
 
-func (c *ApiServerCapi) PostV1PlainValuesCreate(ctx context.Context, req *PlainValueCreateRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1PlainValuesCreate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/plain-values/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1PlainValuesSet(ctx context.Context, req *PlainValueSetRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1PlainValuesSet request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/plain-values/set", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1PlainValuesRename(ctx context.Context, req *PlainValueRenameRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1PlainValuesRename request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/plain-values/rename", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1PlainValuesDelete(ctx context.Context, req *PlainValueDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1PlainValuesDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/plain-values/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
-}
-
-func (c *ApiServerCapi) PostV1PlainValuesMove(ctx context.Context, req *PlainValueMoveRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1PlainValuesMove request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/plain-values/move", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1VaultDirectoriesCreate(ctx context.Context, req *VaultDirectoryCreateRequest) (*VaultDirectory, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1VaultDirectoriesCreate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/vault-directories/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeVaultDirectory(body)
-}
-
-func (c *ApiServerCapi) PostV1VaultDirectoriesMove(ctx context.Context, req *VaultDirectoryMoveRequest) (*VaultDirectory, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1VaultDirectoriesMove request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/vault-directories/move", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeVaultDirectory(body)
-}
-
-func (c *ApiServerCapi) PostV1VaultDirectoriesRename(ctx context.Context, req *VaultDirectoryRenameRequest) (*VaultDirectory, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1VaultDirectoriesRename request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/vault-directories/rename", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeVaultDirectory(body)
-}
-
-func (c *ApiServerCapi) PostV1VaultDirectoriesDelete(ctx context.Context, req *VaultDirectoryDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1VaultDirectoriesDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/vault-directories/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
-}
-
 func (c *ApiServerCapi) GetV1AssetsContent(ctx context.Context) error {
 	resp, err := c.do(ctx, "GET", "/v1/assets/content", nil, "application/protobuf", "application/protobuf")
 	if err != nil {
@@ -2134,7 +1426,7 @@ func (c *ApiServerCapi) GetV1AssetsContent(ctx context.Context) error {
 	return nil
 }
 
-func (c *ApiServerCapi) PostV1AssetsUpload(ctx context.Context) (*StateFrame, error) {
+func (c *ApiServerCapi) PostV1AssetsUpload(ctx context.Context) (*BlockFrame, error) {
 	resp, err := c.do(ctx, "POST", "/v1/assets/upload", nil, "application/protobuf", "application/protobuf")
 	if err != nil {
 		return nil, err
@@ -2147,153 +1439,7 @@ func (c *ApiServerCapi) PostV1AssetsUpload(ctx context.Context) (*StateFrame, er
 	if err != nil {
 		return nil, err
 	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1AssetsRename(ctx context.Context, req *AssetRenameRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1AssetsRename request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/assets/rename", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1AssetsDelete(ctx context.Context, req *AssetDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1AssetsDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/assets/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
-}
-
-func (c *ApiServerCapi) PostV1AssetsMove(ctx context.Context, req *AssetMoveRequest) (*StateFrame, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1AssetsMove request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/assets/move", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeStateFrame(body)
-}
-
-func (c *ApiServerCapi) PostV1AssetDirectoriesCreate(ctx context.Context, req *AssetDirectoryCreateRequest) (*AssetDirectory, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1AssetDirectoriesCreate request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/asset-directories/create", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeAssetDirectory(body)
-}
-
-func (c *ApiServerCapi) PostV1AssetDirectoriesMove(ctx context.Context, req *AssetDirectoryMoveRequest) (*AssetDirectory, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1AssetDirectoriesMove request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/asset-directories/move", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeAssetDirectory(body)
-}
-
-func (c *ApiServerCapi) PostV1AssetDirectoriesRename(ctx context.Context, req *AssetDirectoryRenameRequest) (*AssetDirectory, error) {
-	if req == nil {
-		return nil, fmt.Errorf("PostV1AssetDirectoriesRename request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/asset-directories/rename", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, c.ErrorHandler(ctx, resp)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeAssetDirectory(body)
-}
-
-func (c *ApiServerCapi) PostV1AssetDirectoriesDelete(ctx context.Context, req *AssetDirectoryDeleteRequest) error {
-	if req == nil {
-		return fmt.Errorf("PostV1AssetDirectoriesDelete request is nil")
-	}
-	if err := req.Validate(); err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, "POST", "/v1/asset-directories/delete", bytes.NewReader(req.Encode()), "application/protobuf", "application/protobuf")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.ErrorHandler(ctx, resp)
-	}
-	return nil
+	return DecodeBlockFrame(body)
 }
 
 type OpsagentClusterV1Capi struct {

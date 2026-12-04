@@ -2,17 +2,18 @@ package webuihandler
 
 import (
 	"errors"
+	"path/filepath"
+	"testing"
+
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-	"path/filepath"
-	"testing"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
 
@@ -23,9 +24,8 @@ func isSecretRefOutsideSpaceErr(err error) bool {
 
 func newSecretLocalityHandler(t *testing.T) (*Handler, *nodes.Node) {
 	t.Helper()
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	node := ensureTestNode(store, "primary", "primary")
-	seedDefaultDomainPolicy(t, store)
 	secretsManager, err := secrets.Initialize(t.TempDir(), store)
 	if err != nil {
 		t.Fatalf("secrets.Initialize: %v", err)
@@ -65,7 +65,7 @@ func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	}
 
 	create := func(name string, spaceID uint64, ref apigen.ValueRef) (*apigen.DeploymentRecord, error) {
-		return h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+		return h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 			SpaceID: spaceID, Name: name,
 			Scheduling: apigen.DedicatedScheduling(false, node.ID),
 			Spec:       secretEnvSpec("nginx", ref),
@@ -85,7 +85,7 @@ func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 		t.Fatalf("staging deployment with prod secret err = %v, want %v", err, deployments.SecretRefOutsideSpaceErr)
 	}
 
-	clean, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+	clean, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 		SpaceID: staging.ID, Name: "clean",
 		Scheduling: apigen.DedicatedScheduling(false, node.ID),
 		Spec:       remoteDeploymentSpec("nginx", hostNetworking()),
@@ -93,17 +93,17 @@ func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creating clean deployment: %v", err)
 	}
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     clean.Deployment.ID,
-		ExpectedBlockSeq: clean.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: secretEnvSpec("nginx", prodSecret.Ref())}},
+	if _, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: clean.Deployment.ID,
+		Version:      clean.Version() + 1,
+		Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: secretEnvSpec("nginx", prodSecret.Ref())}},
 	}); !isSecretRefOutsideSpaceErr(err) {
 		t.Fatalf("update adding prod secret err = %v, want %v", err, deployments.SecretRefOutsideSpaceErr)
 	}
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     clean.Deployment.ID,
-		ExpectedBlockSeq: clean.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: secretEnvSpec("nginx", globalSecret.Ref())}},
+	if _, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: clean.Deployment.ID,
+		Version:      clean.Version() + 1,
+		Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: secretEnvSpec("nginx", globalSecret.Ref())}},
 	}); err != nil {
 		t.Fatalf("update adding global secret ref: %v", err)
 	}
@@ -138,14 +138,14 @@ func TestIngressCertSecretRefScopedToSpace(t *testing.T) {
 		})
 	}
 
-	if _, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+	if _, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 		SpaceID: nodes.DefaultSpaceID, Name: "web-global",
 		Scheduling: apigen.DedicatedScheduling(false, node.ID),
 		Spec:       httpsSpec(),
 	}); !isSecretRefOutsideSpaceErr(err) {
 		t.Fatalf("global deployment with prod cert secret err = %v, want %v", err, deployments.SecretRefOutsideSpaceErr)
 	}
-	if _, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+	if _, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 		SpaceID: prod.ID, Name: "web-prod",
 		Scheduling: apigen.DedicatedScheduling(false, node.ID),
 		Spec:       httpsSpec(),
@@ -168,7 +168,7 @@ func TestSecretMoveToGlobalAllowedWithOutsideRefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creating secret: %v", err)
 	}
-	if _, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+	if _, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 		SpaceID: prod.ID, Name: "db",
 		Scheduling: apigen.DedicatedScheduling(false, node.ID),
 		Spec:       secretEnvSpec("postgres", secret.Ref()),
@@ -205,7 +205,7 @@ func TestNoDeploymentBindsASpaceZeroSecret(t *testing.T) {
 	}
 	internalID, _ := secrets.IDByNameInSpace(h.Store.Queries(), 0, "internal.cluster.ca.key")
 	for name, ref := range map[string]apigen.ValueRef{"admin": own.Ref(), "internal": {ID: internalID, Version: 1}} {
-		_, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+		_, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 			SpaceID: nodes.DefaultSpaceID, Name: "binds-" + name,
 			Scheduling: apigen.DedicatedScheduling(false, node.ID),
 			Spec:       secretEnvSpec("nginx", ref),

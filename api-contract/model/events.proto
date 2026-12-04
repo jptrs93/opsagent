@@ -29,6 +29,28 @@ message EventSession {
   }
 }
 
+// OperationGroup names the pathway of a write. A group is a definition of
+// the combinations of mutations it allows, and one implementation that
+// checks a write against it. Its number is an input of the hash of an event,
+// so it does not change.
+enum OperationGroup {
+  // No group is stated: a write of an endpoint that is not a group, a write
+  // the primary authors, and every write before groups.
+  OPERATION_GROUP_UNSPECIFIED = 0;
+  // Any number of creates, updates and deletes of separate entities, each of
+  // an entity type and a kind the group takes.
+  OPERATION_GROUP_ENTITY_WRITES = 1;
+  // The move of a deployment to another space: the clone, the update of
+  // every deployment and network policy that names the source, and the
+  // delete of the source.
+  OPERATION_GROUP_DEPLOYMENT_MOVE = 2;
+  // The move of a plain value to another space: the clone, the update of
+  // every deployment that pins the source, and the delete of the source.
+  OPERATION_GROUP_PLAIN_VALUE_MOVE = 3;
+  // The move of an asset to another space, as the move of a plain value.
+  OPERATION_GROUP_ASSET_MOVE = 4;
+}
+
 // EventHeader is what one author states about the mutations it wrote to one
 // stream in one block. Its encoding is the bytes the hash of the event is
 // over.
@@ -38,6 +60,7 @@ message EventHeader {
   uint64 author = 3 [(cp.js_type) = "number"];
   EventSession session = 4;
   int64 author_time = 6 [(cp.js_type) = "number"]; // the author's clock at the write, epoch ms
+  OperationGroup operation_group_id = 7 [(buf.validate.field).enum = {defined_only: true}];
   reserved 5;
 }
 
@@ -111,8 +134,7 @@ message MutationHeader {
   MutationKind kind = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
   uint64 entity_id = 3 [(cp.js_type) = "number"];
   // The version the write makes: 1 in a create or a clone, and the one after
-  // the current version in an update or a delete. A write to the reported
-  // stream states none.
+  // the current version in an update or a delete.
   uint32 version = 4;
   uint64 source_id = 5 [(cp.js_type) = "number"]; // a clone alone: the entity it is made from
 }
@@ -194,11 +216,11 @@ message CoreEntity {
 // by a frame for each later block that changes something the viewer sees.
 message EventStreamRequest {}
 
-// EventStreamMsg is one message of the event stream. A frame carries the
-// state trees: the first is a snapshot of the viewer's scope, and each later
-// one is the changes of a block within it. The sidecars are replace-style
-// values that ride the same connection without a block number. block_seq is
-// the block the viewer is now at.
+// EventStreamMsg is one message of the event stream. A block frame carries
+// the state trees: the first is a snapshot of the viewer's scope, and each
+// later one is the changes of a block within it. The sidecars are
+// replace-style values that ride the same connection without a block number.
+// block_seq is the block the viewer is now at.
 message EventStreamMsg {
   bool heartbeat = 4;
   BackupStatus backup_status = 5;
@@ -206,7 +228,7 @@ message EventStreamMsg {
   SecretsStatusResponse secrets_status = 7;
   int64 block_seq = 8 [(cp.js_type) = "number"];
   NodeAccessList node_access = 9;
-  StateFrame frame = 10;
-  reserved 1, 2, 3;
-  reserved "events", "snapshot", "synced", "seq";
+  BlockFrame block = 11;
+  reserved 1, 2, 3, 10;
+  reserved "events", "snapshot", "synced", "seq", "frame";
 }

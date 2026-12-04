@@ -227,65 +227,6 @@ func AppendAssetVersion(store *state.Engine, assetID uint64, author apigen.Autho
 	return asset, nil
 }
 
-func RenameAssetKey(store *state.Engine, author apigen.Author, assetID uint64, newKey string) (*pq.AssetEvent, error) {
-	if !ValidAssetKey(newKey) {
-		return nil, ErrAssetKeyInvalid
-	}
-	ctx := context.Background()
-	err := commitAssetWrite(store, ctx, author, nil, func(q *pq.Queries) (*assetWrite, error) {
-		prev, ok := latestAsset(ctx, q, assetID)
-		if !ok {
-			return nil, ErrAssetNotFound
-		}
-		if prev.Asset.Key == newKey {
-			return nil, nil
-		}
-		if assetSiblingKeyTaken(ctx, q, prev.Asset.SpaceID, prev.Asset.DirectoryID, newKey, assetType, prev.Asset.ID) {
-			return nil, ErrAssetAlreadyExists
-		}
-		next := prev.entity()
-		next.Fs.Key = newKey
-		return &assetWrite{kind: pq.Update, id: prev.Asset.ID, asset: next}, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	asset, ok := GetAsset(store.Queries(), assetID)
-	if !ok {
-		return nil, ErrAssetNotFound
-	}
-	return asset, nil
-}
-
-func MoveAssetDirectory(store *state.Engine, author apigen.Author, assetID, newDirectoryID uint64) error {
-	ctx := context.Background()
-	dirID := newDirectoryID
-	return commitAssetWrite(store, ctx, author, nil, func(q *pq.Queries) (*assetWrite, error) {
-		prev, ok := latestAsset(ctx, q, assetID)
-		if !ok {
-			return nil, ErrAssetNotFound
-		}
-		if prev.Asset.DirectoryID == dirID {
-			return nil, nil
-		}
-		if dirID != 0 {
-			dir, err := getAssetDirectory(ctx, q, dirID)
-			if err != nil {
-				return nil, err
-			}
-			if dir.SpaceID != prev.Asset.SpaceID {
-				return nil, ErrSpaceMoveUnsupported
-			}
-		}
-		if assetSiblingKeyTaken(ctx, q, prev.Asset.SpaceID, dirID, prev.Asset.Key, assetType, prev.Asset.ID) {
-			return nil, ErrAssetAlreadyExists
-		}
-		next := prev.entity()
-		next.Fs.DirectoryID = directoryRef(dirID)
-		return &assetWrite{kind: pq.Update, id: prev.Asset.ID, asset: next}, nil
-	})
-}
-
 func moveAsset(store *state.Engine, move values.ValueMove, directoryID uint64) (*values.MovePlan, error) {
 	move.Type = values.AssetReference
 	move.DestSpace = nodes.NormalizedUserSpaceID(move.DestSpace)
@@ -322,17 +263,6 @@ func moveAsset(store *state.Engine, move values.ValueMove, directoryID uint64) (
 			return pq.AssetMutation(pq.Create, cloneID, clone), nil
 		}
 		return src, nil
-	})
-}
-
-func DeleteAsset(store *state.Engine, author apigen.Author, assetID uint64, inlockValidate func(*pq.Queries) error) error {
-	ctx := context.Background()
-	return commitAssetWrite(store, ctx, author, inlockValidate, func(q *pq.Queries) (*assetWrite, error) {
-		prev, ok := latestAsset(ctx, q, assetID)
-		if !ok {
-			return nil, nil
-		}
-		return &assetWrite{kind: pq.Delete, id: prev.Asset.ID}, nil
 	})
 }
 

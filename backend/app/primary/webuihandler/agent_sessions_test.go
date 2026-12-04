@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
@@ -290,7 +291,7 @@ func TestAgentInstructionsRender(t *testing.T) {
 	// The page is an agent's only map of the API, so it has to name the
 	// shapes the server actually serves: the frame of leaves and the
 	// log/metrics endpoints an operator may grant.
-	for _, want := range []string{"/v1/global/events", "`snapshot`", "`frame`", "`changes`", "`leaf`", "`metadata`", "`acceptance.block_seq`", "`removed`", "`entity_type`", "`entity_id`", "`secrets_status`", `"restart": {}`, "dedicated_nodes", "/v1/deployments/log-query", "/v1/deployments/run-report", "/v1/metrics/query", "/v1/metrics/latest", "/v1/metrics/nodes/query", "/v1/metrics/nodes/latest", "/v1/user-sessions/*"} {
+	for _, want := range []string{"/v1/global/events", "`block`", "`core`", "`reported`", "`write_seq`", "`changes`", "`leaf`", "`metadata`", "`acceptance.block_seq`", "`removed`", "`entity_type`", "`entity_id`", "`secrets_status`", "`scheduling.restart_generation`", "/v1/write", "`operation_group_id`", "dedicated_nodes", "/v1/deployments/log-query", "/v1/deployments/run-report", "/v1/metrics/query", "/v1/metrics/latest", "/v1/metrics/nodes/query", "/v1/metrics/nodes/latest", "/v1/user-sessions/*"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("instructions omit %s", want)
 		}

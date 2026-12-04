@@ -16,7 +16,7 @@ import (
 )
 
 func TestMergedCommitConditionallyStoresABlock(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	ctx := context.Background()
 	node := testNode(s, "primary")
@@ -56,7 +56,7 @@ func TestMergedCommitConditionallyStoresABlock(t *testing.T) {
 }
 
 func TestMergedReadThenWriteConcurrentWithSessionCommits(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	ctx := context.Background()
 	node := testNode(s, "primary")
@@ -76,7 +76,11 @@ func TestMergedReadThenWriteConcurrentWithSessionCommits(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				b.Apply(ctx, pq.NodeStatusMutation(status))
+				write, err := q.NextNodeStatus(ctx, status)
+				if err != nil {
+					return err
+				}
+				b.Apply(ctx, write)
 				return nil
 			})
 			if err != nil {

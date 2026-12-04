@@ -9,6 +9,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -63,10 +64,10 @@ func fetchState(t *testing.T, store *state.Engine, instanceID uint64) apigen.Ins
 }
 
 func TestOlderRunningStatusCannotDrainReplacement(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	store.HoldBarrier(true)
@@ -87,10 +88,10 @@ func TestOlderRunningStatusCannotDrainReplacement(t *testing.T) {
 }
 
 func TestStartupReconcileDoesNotLetOlderRunningKillReplacement(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
 	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
@@ -120,10 +121,10 @@ func TestStartupReconcileDoesNotLetOlderRunningKillReplacement(t *testing.T) {
 // serving, because that would point the instance's inbound route at a node
 // whose container does not exist yet.
 func TestRolloverReplacementWarmsUpAsStandby(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
@@ -174,10 +175,10 @@ func TestRolloverReplacementWarmsUpAsStandby(t *testing.T) {
 // this each pushed version added another live placement to the deployment, all
 // of them rendered in the UI alongside the one actually being worked on.
 func TestFailedRolloutDoesNotAccumulateStandbys(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 	serving := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markRunning(t, store, serving.ID, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
@@ -236,10 +237,10 @@ func TestFailedRolloutDoesNotAccumulateStandbys(t *testing.T) {
 // a superseded placement keeps running, and keeps its routes, until every node
 // has programmed the routing that replaced it.
 func TestDrainedInstanceWaitsForTheBarrier(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	updated := statetest.UpdateDeploymentSpec(store, apigen.Context{}, cfg.Deployment.ID, rolloverSpec("v2"))
@@ -270,10 +271,10 @@ func TestDrainedInstanceWaitsForTheBarrier(t *testing.T) {
 // readiness signal is ever coming, and leaving the inbound address pointed at
 // it would blackhole the deployment.
 func TestStandbyPromotedWhenServingDies(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
@@ -301,10 +302,10 @@ func TestStandbyPromotedWhenServingDies(t *testing.T) {
 // a stopped deployment must retire standbys and draining placements too, not
 // just the serving one.
 func TestTerminateDeploymentStopsEveryRunnableState(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 
 	serving := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
@@ -377,10 +378,10 @@ func TestRestartHandlesEveryInstanceState(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+			store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 			store.HoldScheduler(true)
 			t.Cleanup(func() { _ = store.Close() })
-			node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+			node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 			cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 			// Instances are always born runnable; non-runnable targets are reached
 			// by transition, so build the fixture the same way.
@@ -408,10 +409,10 @@ func TestRestartHandlesEveryInstanceState(t *testing.T) {
 // when the new barrier has no acknowledgements and reports vacuous success.
 func TestRestartAdoptsDrainingInstances(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(path)
+	store := statetest.Open(path)
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 
 	// Mid-rollover, as found on disk: the superseded placement draining, its
@@ -429,7 +430,7 @@ func TestRestartAdoptsDrainingInstances(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store = state.Open(path)
+	store = statetest.Open(path)
 	store.HoldScheduler(true)
 	s := startScheduler(t, store)
 
@@ -458,10 +459,10 @@ func TestRestartAdoptsDrainingInstances(t *testing.T) {
 }
 
 func TestRestartEventReplacesThePlacement(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
 	serving := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markRunning(t, store, serving.ID, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
@@ -488,10 +489,10 @@ func TestRestartEventReplacesThePlacement(t *testing.T) {
 }
 
 func TestRestartEventRollsOverThePlacement(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
 	serving := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	markRunning(t, store, serving.ID, apigen.RunningStatus_RUNNING_STATUS_RUNNING)
@@ -524,10 +525,10 @@ func TestRestartEventRollsOverThePlacement(t *testing.T) {
 // placement stayed live, and left it there forever — finalization is driven by an
 // instance's own status updates, and a stopped instance produces no more of them.
 func TestStoppedInstanceIsFinalized(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
 	inst := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
@@ -552,10 +553,10 @@ func TestStoppedInstanceIsFinalized(t *testing.T) {
 // nothing re-examined it once something did, so the old run sat in the UI beside
 // the new one indefinitely.
 func TestRestartingAfterStopLeavesOnlyTheReplacement(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
 	older := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
@@ -583,10 +584,10 @@ func TestRestartingAfterStopLeavesOnlyTheReplacement(t *testing.T) {
 // did not retire them, and by a crash between the node stopping and the primary
 // reacting. Nothing else will ever revisit them.
 func TestStartupFinalizesStoppedInstances(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
 
@@ -613,10 +614,10 @@ func TestStartupFinalizesStoppedInstances(t *testing.T) {
 // A stop, a start and a forced restart are each a new deployment version with
 // the spec unchanged, and each run after one is a new instance pinned to it.
 func TestStopStartAndRestartEachMakeAVersionAndAnInstance(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	startScheduler(t, store)
 	created := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
 	only := func(step string, version uint32, not ...uint64) *apigen.Instance {

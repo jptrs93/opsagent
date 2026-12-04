@@ -15,9 +15,12 @@ import (
 // holds and the node access list it was last sent. Every method runs under
 // the state lock.
 type treeFollower struct {
-	h          *Handler
-	ctx        apigen.Context
-	scope      *statetree.Scope
+	h     *Handler
+	ctx   apigen.Context
+	scope *statetree.Scope
+	// admin is whether the viewer is a cluster admin, who is sent the block
+	// frame of every block.
+	admin      bool
 	nodeAccess []byte
 	// An empty list encodes to no bytes, so whether a list was sent is held
 	// apart from the bytes of the last one.
@@ -32,43 +35,55 @@ func (f *treeFollower) attachNodeAccess(trees *state.Trees, viewer viewscope.Vie
 	}
 }
 
-// open is the first message of a connection: every leaf of its scope.
+// open is the first block frame of a connection: a frame for each tree, with
+// every leaf of the scope, at the head of its stream.
 func (f *treeFollower) open() *apigen.EventStreamMsg {
 	trees := f.h.Store.Trees()
 	viewer := f.h.viewerLocked(f.ctx, trees)
-	f.scope = viewscope.Compute(trees, viewer)
+	f.scope, f.admin = viewscope.Compute(trees, viewer), viewer.Admin()
 	msg := &apigen.EventStreamMsg{BlockSeq: trees.BlockSeq()}
-	msg.Frame = apigen.Some(apigen.StateFrame{BlockSeq: trees.BlockSeq(), Snapshot: true, Changes: trees.Forest.Snapshot(f.scope)})
+	sent := &statetree.Sent{}
+	trees.Forest.Snapshot(f.scope, sent)
+	core, reported := f.h.Store.Heads()
+	msg.Block = apigen.Some(apigen.BlockFrame{
+		BlockSeq: trees.BlockSeq(), Time: f.h.Store.LastBlockTime(),
+		Core:     apigen.Some(apigen.CoreFrame{WriteSeq: core, Changes: sent.Core}),
+		Reported: apigen.Some(apigen.ReportedFrame{WriteSeq: reported, Changes: sent.Reported}),
+	})
 	f.attachNodeAccess(trees, viewer, msg)
 	return msg
 }
 
-// step is the message of a block: its changes within the scope, with the
-// change of scope before them when the block wrote something a scope is
-// computed from. A block that changes nothing the viewer holds sends
-// nothing.
+// step is the message of a block: its block frame, with a frame for each
+// tree the block changed within the scope, at the head of its stream, and the
+// change of scope before the changes when the block wrote something a scope
+// is computed from. A block that changes nothing the viewer holds sends
+// nothing. A cluster admin is sent the block frame of every block with both
+// frames, whatever they hold.
 func (f *treeFollower) step(c *state.Commit) (*apigen.EventStreamMsg, bool) {
-	if c.Rebuilt {
-		return f.open(), true
-	}
 	trees := f.h.Store.Trees()
 	msg := &apigen.EventStreamMsg{BlockSeq: c.Block.BlockSeq}
-	frame := apigen.StateFrame{BlockSeq: c.Block.BlockSeq}
+	sent := &statetree.Sent{}
 	if viewscope.MayRescope(c.Block) {
 		viewer := f.h.viewerLocked(f.ctx, trees)
 		next := viewscope.Compute(trees, viewer)
-		frame.Changes = trees.Forest.Step(c.Changes, f.scope, next)
-		f.scope = next
+		trees.Forest.Step(c.Changes, f.scope, next, sent)
+		f.scope, f.admin = next, viewer.Admin()
 		f.attachNodeAccess(trees, viewer, msg)
 	} else {
-		frame.Changes = statetree.Within(c.Changes, f.scope)
+		statetree.Within(c.Changes, f.scope, sent)
 	}
-	if len(frame.Changes) == 0 && !msg.NodeAccess.Present {
-		return nil, false
+	if !f.admin && sent.Len() == 0 {
+		return msg, msg.NodeAccess.Present
 	}
-	if len(frame.Changes) > 0 {
-		msg.Frame = apigen.Some(frame)
+	frame := apigen.BlockFrame{BlockSeq: c.Block.BlockSeq, Time: state.BlockTime(c.Block)}
+	if f.admin || len(sent.Core) > 0 {
+		frame.Core = apigen.Some(apigen.CoreFrame{WriteSeq: c.Block.Seal.Core.WriteSeq, Changes: sent.Core})
 	}
+	if f.admin || len(sent.Reported) > 0 {
+		frame.Reported = apigen.Some(apigen.ReportedFrame{WriteSeq: c.Block.Seal.Reported.WriteSeq, Changes: sent.Reported})
+	}
+	msg.Block = apigen.Some(frame)
 	return msg, true
 }
 

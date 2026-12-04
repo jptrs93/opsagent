@@ -9,6 +9,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/write"
 )
 
 const (
@@ -71,7 +72,7 @@ func TestDeploymentCreateHostAccessDefaults(t *testing.T) {
 	} {
 		for features := 0; features < 4; features++ {
 			t.Run(fmt.Sprintf("%s/%d", caller.name, features), func(t *testing.T) {
-				created, err := h.deploymentsCreate(enforceCtx(caller.id, caller.delegated), &apigen.DeploymentCreateRequest{
+				created, err := h.deploymentsCreate(enforceCtx(caller.id, caller.delegated), &deploymentCreateRequest{
 					Name: fmt.Sprintf("%s_%d", caller.name, features), SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID),
 					Spec: hostAccessSpec(features&1 != 0, features&2 != 0),
 				})
@@ -101,7 +102,7 @@ func TestDeploymentHostPermissionsAreIndependentAndAdditional(t *testing.T) {
 				grantDeploymentAccess(t, h, 2, nodes.DefaultSpaceID, 0, false, hostNetworkPermission)
 			}
 			for features := 0; features < 4; features++ {
-				_, err := h.deploymentsCreate(enforceCtx(2, false), &apigen.DeploymentCreateRequest{
+				_, err := h.deploymentsCreate(enforceCtx(2, false), &deploymentCreateRequest{
 					Name: fmt.Sprintf("web_%d", features), SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID),
 					Spec: hostAccessSpec(features&1 != 0, features&2 != 0),
 				})
@@ -121,7 +122,7 @@ func TestDeploymentHostPermissionsAreIndependentAndAdditional(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
 	grantDeploymentAccess(t, h, 3, nodes.DefaultSpaceID, 0, false, vView, hostMountPermission, hostNetworkPermission)
-	request := &apigen.DeploymentCreateRequest{Name: "web", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: hostAccessSpec(true, true)}
+	request := &deploymentCreateRequest{Name: "web", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: hostAccessSpec(true, true)}
 	if _, err := h.deploymentsCreate(enforceCtx(3, false), request); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("host permissions without create: %v", err)
 	}
@@ -129,9 +130,9 @@ func TestDeploymentHostPermissionsAreIndependentAndAdditional(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.deploymentsUpdate(enforceCtx(3, false), &apigen.DeploymentUpdateRequest{
-		DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq(),
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}},
+	if _, err := h.deploymentsUpdate(enforceCtx(3, false), &deploymentUpdateRequest{
+		DeploymentID: created.Deployment.ID, Version: created.Version() + 1,
+		Update: deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.30"}},
 	}); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("host permissions without update: %v", err)
 	}
@@ -150,26 +151,26 @@ func TestDeploymentHostAccessChecksEveryUpdateKind(t *testing.T) {
 				node := ensureTestNode(h.Store, "primary", "primary")
 				spec := hostAccessSpec(feature.mounts, feature.network)
 				running := kind == "stop"
-				created, err := h.deploymentsCreate(enforceCtx(1, false), &apigen.DeploymentCreateRequest{
+				created, err := h.deploymentsCreate(enforceCtx(1, false), &deploymentCreateRequest{
 					Name: "web", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(running, node.ID), Spec: spec,
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq()}
+				req := &deploymentUpdateRequest{DeploymentID: created.Deployment.ID, Version: created.Version() + 1}
 				switch kind {
 				case "version":
-					req.Update = apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}}
+					req.Update = deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.30"}}
 				case "start":
-					req.Update = apigen.DeploymentUpdateRequestUpdateOneof{RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: true}}
+					req.Update = deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: true}}
 				case "stop":
-					req.Update = apigen.DeploymentUpdateRequestUpdateOneof{RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: false}}
+					req.Update = deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: false}}
 				case "spec":
 					next := hostAccessSpec(feature.mounts, feature.network)
 					next.Workload.Value.Container.Runtime.OverrideCommand = []string{"/bin/sh", "-c", "cat /data/file"}
-					req.Update = apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: next}}
+					req.Update = deploymentUpdateOneof{Spec: &specUpdate{Spec: next}}
 				case "remove_host_access":
-					req.Update = apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: hostAccessSpec(false, false)}}
+					req.Update = deploymentUpdateOneof{Spec: &specUpdate{Spec: hostAccessSpec(false, false)}}
 				}
 				for _, ctx := range []apigen.Context{enforceCtx(2, false), enforceCtx(1, true), enforceCtx(2, true)} {
 					_, err := h.deploymentsUpdate(ctx, req)
@@ -189,14 +190,14 @@ func TestDeploymentHostAccessChecksEveryUpdateKind(t *testing.T) {
 func TestDeploymentHostAccessChecksProposedSpecAndScope(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
-	created, err := h.deploymentsCreate(enforceCtx(2, false), &apigen.DeploymentCreateRequest{
+	created, err := h.deploymentsCreate(enforceCtx(2, false), &deploymentCreateRequest{
 		Name: "web", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: hostAccessSpec(false, false),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq(),
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: hostAccessSpec(true, true)}}}
+	req := &deploymentUpdateRequest{DeploymentID: created.Deployment.ID, Version: created.Version() + 1,
+		Update: deploymentUpdateOneof{Spec: &specUpdate{Spec: hostAccessSpec(true, true)}}}
 	_, err = h.deploymentsUpdate(enforceCtx(2, false), req)
 	requireHostAccessDenied(t, err, "use_host_mounts")
 	// A grant for another space or deployment cannot authorize this update.
@@ -212,8 +213,8 @@ func TestDeploymentHostAccessChecksProposedSpecAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("explicit deployment grants: %v", err)
 	}
-	req = &apigen.DeploymentUpdateRequest{DeploymentID: updated.Deployment.ID, ExpectedBlockSeq: updated.BlockSeq(),
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}}}
+	req = &deploymentUpdateRequest{DeploymentID: updated.Deployment.ID, Version: updated.Version() + 1,
+		Update: deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.30"}}}
 	_, err = h.deploymentsUpdate(enforceCtx(2, true), req)
 	requireHostAccessDenied(t, err, "use_host_mounts")
 	grantDeploymentAccess(t, h, 2, nodes.DefaultSpaceID, created.Deployment.ID, true, hostMountPermission, hostNetworkPermission)
@@ -227,13 +228,13 @@ func TestDeploymentHostAccessRequiredInDestinationSpace(t *testing.T) {
 	node := ensureTestNode(h.Store, "primary", "primary")
 	grantDeploymentAccess(t, h, 2, nodes.DefaultSpaceID, 0, false, hostMountPermission, hostNetworkPermission)
 	grantDeploymentAccess(t, h, 2, staging.ID, 0, false, vCreate, vView)
-	created, err := h.deploymentsCreate(enforceCtx(2, false), &apigen.DeploymentCreateRequest{
+	created, err := h.deploymentsCreate(enforceCtx(2, false), &deploymentCreateRequest{
 		Name: "web", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: hostAccessSpec(true, true),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &apigen.DeploymentMoveRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq(), SpaceID: staging.ID}
+	req := &deploymentMoveRequest{DeploymentID: created.Deployment.ID, Version: created.Version() + 1, SpaceID: staging.ID}
 	denied := func(permission string) {
 		t.Helper()
 		_, err := h.deploymentsMove(enforceCtx(2, false), req)
@@ -267,14 +268,14 @@ func TestDeploymentHostAccessRequiredInDestinationSpace(t *testing.T) {
 func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
-	created, err := h.deploymentsCreate(enforceCtx(1, false), &apigen.DeploymentCreateRequest{
+	created, err := h.deploymentsCreate(enforceCtx(1, false), &deploymentCreateRequest{
 		Name: "web", SpaceID: staging.ID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: hostAccessSpec(true, false),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq(),
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}}}
+	req := &deploymentUpdateRequest{DeploymentID: created.Deployment.ID, Version: created.Version() + 1,
+		Update: deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.30"}}}
 	if _, err := h.deploymentsUpdate(enforceCtx(2, false), req); !errors.Is(err, deployments.NotFoundErr) {
 		t.Fatalf("hidden deployment: %v", err)
 	}
@@ -299,13 +300,13 @@ func TestDeploymentHostAccessDefaultsAndManagedVolumes(t *testing.T) {
 	node := ensureTestNode(h.Store, "primary", "primary")
 	spec := hostAccessSpec(false, false)
 	spec.Networking = apigen.NetworkingConfig{}
-	if _, err := h.deploymentsCreate(enforceCtx(2, false), &apigen.DeploymentCreateRequest{
+	if _, err := h.deploymentsCreate(enforceCtx(2, false), &deploymentCreateRequest{
 		Name: "source", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec,
 	}); err == nil || !strings.Contains(err.Error(), "networking.mode") {
 		t.Fatalf("create with unspecified networking mode: err = %v, want a mode rejection", err)
 	}
 	spec.Networking = virtualNetworking()
-	source, err := h.deploymentsCreate(enforceCtx(2, false), &apigen.DeploymentCreateRequest{
+	source, err := h.deploymentsCreate(enforceCtx(2, false), &deploymentCreateRequest{
 		Name: "source", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec,
 	})
 	if err != nil {
@@ -314,15 +315,15 @@ func TestDeploymentHostAccessDefaultsAndManagedVolumes(t *testing.T) {
 	spec.Workload.Value.Container.Runtime.CrossDeploymentMounts = []apigen.CrossDeploymentMount{{
 		DeploymentID: source.Deployment.ID, ContainerPath: "/data", Permission: apigen.FilePermission_FILE_PERMISSION_READ_WRITE,
 	}}
-	consumer, err := h.deploymentsCreate(enforceCtx(2, true), &apigen.DeploymentCreateRequest{
+	consumer, err := h.deploymentsCreate(enforceCtx(2, true), &deploymentCreateRequest{
 		Name: "consumer", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec,
 	})
 	if err != nil {
 		t.Fatalf("managed volumes without host permissions: %v", err)
 	}
-	if _, err := h.deploymentsUpdate(enforceCtx(2, true), &apigen.DeploymentUpdateRequest{
-		DeploymentID: consumer.Deployment.ID, ExpectedBlockSeq: consumer.BlockSeq(),
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}},
+	if _, err := h.deploymentsUpdate(enforceCtx(2, true), &deploymentUpdateRequest{
+		DeploymentID: consumer.Deployment.ID, Version: consumer.Version() + 1,
+		Update: deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.30"}},
 	}); err != nil {
 		t.Fatalf("ordinary update without host permissions: %v", err)
 	}
@@ -364,7 +365,7 @@ func TestPrivilegedPortClaims(t *testing.T) {
 		{"passthrough on 8443", passthroughHostPortSpec(apigen.Some(uint32(8443))), false},
 		{"host mode", hostAccessSpec(false, true), false},
 	} {
-		if got := claimsPrivilegedPort(&tc.spec); got != tc.want {
+		if got := write.ClaimsPrivilegedPort(&tc.spec); got != tc.want {
 			t.Errorf("%s: claimsPrivilegedPort = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -375,7 +376,7 @@ func TestPrivilegedPortsDefaultsAndGrant(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "worker", "worker")
 	create := func(ctx apigen.Context, name string, spec apigen.DeploymentSpec) (*apigen.DeploymentRecord, error) {
-		return h.deploymentsCreate(ctx, &apigen.DeploymentCreateRequest{Name: name, SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec})
+		return h.deploymentsCreate(ctx, &deploymentCreateRequest{Name: name, SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec})
 	}
 	for i, ctx := range []apigen.Context{enforceCtx(2, false), enforceCtx(1, true), enforceCtx(2, true)} {
 		_, err := create(ctx, fmt.Sprintf("low_%d", i), forwardSpec(tcp, 22))
@@ -408,28 +409,28 @@ func TestPrivilegedPortsCheckedOnEveryUpdateKind(t *testing.T) {
 			if kind == "add_port" {
 				spec = hostAccessSpec(false, false)
 			}
-			created, err := h.deploymentsCreate(enforceCtx(1, false), &apigen.DeploymentCreateRequest{
+			created, err := h.deploymentsCreate(enforceCtx(1, false), &deploymentCreateRequest{
 				Name: "web", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(kind == "stop", node.ID), Spec: spec,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := &apigen.DeploymentUpdateRequest{DeploymentID: created.Deployment.ID, ExpectedBlockSeq: created.BlockSeq()}
+			req := &deploymentUpdateRequest{DeploymentID: created.Deployment.ID, Version: created.Version() + 1}
 			switch kind {
 			case "version":
-				req.Update = apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}}
+				req.Update = deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.30"}}
 			case "start":
-				req.Update = apigen.DeploymentUpdateRequestUpdateOneof{RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: true}}
+				req.Update = deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: true}}
 			case "stop":
-				req.Update = apigen.DeploymentUpdateRequestUpdateOneof{RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: false}}
+				req.Update = deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: false}}
 			case "spec":
 				next := forwardSpec(tcp, 53)
 				next.Workload.Value.Container.Runtime.OverrideCommand = []string{"/bin/true"}
-				req.Update = apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: next}}
+				req.Update = deploymentUpdateOneof{Spec: &specUpdate{Spec: next}}
 			case "remove_port":
-				req.Update = apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: hostAccessSpec(false, false)}}
+				req.Update = deploymentUpdateOneof{Spec: &specUpdate{Spec: hostAccessSpec(false, false)}}
 			case "add_port":
-				req.Update = apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: forwardSpec(tcp, 53)}}
+				req.Update = deploymentUpdateOneof{Spec: &specUpdate{Spec: forwardSpec(tcp, 53)}}
 			}
 			for _, ctx := range []apigen.Context{enforceCtx(2, false), enforceCtx(1, true), enforceCtx(2, true)} {
 				_, err := h.deploymentsUpdate(ctx, req)

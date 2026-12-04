@@ -61,7 +61,7 @@ func TestPlainValueRefsFindsUniqueSortedEnvRefs(t *testing.T) {
 }
 
 func TestRequiredAssetRefsIncludesExplicitAndEnvAssets(t *testing.T) {
-	dep := containerDeployment(apigen.ContainerRuntime{AssetMounts: []apigen.AssetMount{{Asset: vr(8).Asset(), Permission: apigen.FilePermission_FILE_PERMISSION_READ_EXECUTE}}, EnvVars: map[string]apigen.EnvVar{"APP_CONFIG": assetEnv("implicit.conf", 12, 1), "PLAIN": literalEnv("value")}})
+	dep := containerDeployment(apigen.ContainerRuntime{AssetMounts: []apigen.AssetMount{{Asset: vr(8).Asset(), Permission: apigen.FilePermission_FILE_PERMISSION_READ_EXECUTE}}, EnvVars: map[string]apigen.EnvVar{"APP_CONFIG": assetEnv(12, 1), "PLAIN": literalEnv("value")}})
 
 	refs := RequiredAssetRefs(dep)
 	if len(refs) != 2 {
@@ -320,8 +320,8 @@ func plainValueEnv(id uint64, version uint32) apigen.EnvVar {
 	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{PlainValue: &apigen.PlainValueEnv{PlainValue: apigen.PlainValueRef{PlainValueID: id, Version: version}}}}
 }
 
-func assetEnv(key string, id uint64, version uint32) apigen.EnvVar {
-	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Asset: &apigen.AssetEnv{Key: key, Asset: apigen.AssetRef{AssetID: id, Version: version}}}}
+func assetEnv(id uint64, version uint32) apigen.EnvVar {
+	return apigen.EnvVar{Value: apigen.EnvVarValueOneof{Asset: &apigen.AssetEnv{Asset: apigen.AssetRef{AssetID: id, Version: version}}}}
 }
 
 func literalEnv(value string) apigen.EnvVar {

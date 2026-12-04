@@ -30,7 +30,7 @@ func requireEveryFieldSet(t *testing.T, v reflect.Value, path string) {
 // The state trees read a status back from its row, so a field the row does
 // not hold never reaches a viewer.
 func TestAStatusReadsBackFromItsRowAsItWasReported(t *testing.T) {
-	q := Open(filepath.Join(t.TempDir(), "primary.db"))
+	q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer q.Close()
 	ctx := t.Context()
 	now := time.UnixMilli(time.Now().UnixMilli())
@@ -54,7 +54,7 @@ func TestAStatusReadsBackFromItsRowAsItWasReported(t *testing.T) {
 		}),
 	}
 	requireEveryFieldSet(t, reflect.ValueOf(*reported), "InstanceStatus")
-	writeBlockForTest(t, q, by(worker, now.UnixMilli(), InstanceStatusMutation(reported)))
+	writeBlockForTest(t, q, by(worker, now.UnixMilli(), InstanceStatusMutation(1, reported)))
 	got, err := q.GetLatestInstanceStatus(ctx, 5)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestAStatusReadsBackFromItsRowAsItWasReported(t *testing.T) {
 		RemoteAddress: "192.0.2.7:4411", OpendeployVersion: "v0.0.1", RuntimeVersions: "containerd 2.0.4, runc 1.2.6",
 	}
 	requireEveryFieldSet(t, reflect.ValueOf(*node), "NodeStatus")
-	writeBlockForTest(t, q, by(primary, now.UnixMilli(), NodeStatusMutation(node)))
+	writeBlockForTest(t, q, by(primary, now.UnixMilli(), NodeStatusMutation(1, node)))
 	gotNode, err := q.GetLatestNodeStatus(ctx, 3)
 	if err != nil {
 		t.Fatal(err)

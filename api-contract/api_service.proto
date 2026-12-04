@@ -19,11 +19,6 @@ service ApiServer {
     option (cp.policy) = { policy_type: NO_AUTH };
   }
 
-  rpc PostV1ClusterSettingsUpdate(ClusterSettings) returns (ClusterSettings) {
-    option (cp.url) = "/v1/cluster-settings/update";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
   rpc PostV1ArchiveStatus(ArchiveStatusRequest) returns (ArchiveStatusResponse) {
     option (cp.url) = "/v1/archive/status";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
@@ -93,7 +88,7 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1UserInvitesRevoke(UserInviteRevokeRequest) returns (StateFrame) {
+  rpc PostV1UserInvitesRevoke(UserInviteRevokeRequest) returns (BlockFrame) {
     option (cp.url) = "/v1/user-invites/revoke";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
@@ -103,12 +98,12 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1UserRecoveriesRevoke(UserRecoveryRevokeRequest) returns (StateFrame) {
+  rpc PostV1UserRecoveriesRevoke(UserRecoveryRevokeRequest) returns (BlockFrame) {
     option (cp.url) = "/v1/user-recoveries/revoke";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1UsersApprove(UserApproveRequest) returns (StateFrame) {
+  rpc PostV1UsersApprove(UserApproveRequest) returns (BlockFrame) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
@@ -120,7 +115,7 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
   }
 
-  rpc PostV1AccountRename(AccountRenameRequest) returns (StateFrame) {
+  rpc PostV1AccountRename(AccountRenameRequest) returns (BlockFrame) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
   }
 
@@ -184,36 +179,6 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "locked" };
   }
 
-  rpc PostV1AccessGrantTemplatesCreate(AuthzGrantTemplateCreateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/access/grant-templates/create";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AccessGrantTemplatesUpdate(AuthzGrantTemplateUpdateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/access/grant-templates/update";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AccessGrantTemplatesDelete(AuthzGrantTemplateDeleteRequest) returns (cp.Empty) {
-    option (cp.url) = "/v1/access/grant-templates/delete";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AccessGrantsCreate(AuthzGrantCreateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/access/grants/create";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AccessGrantsUpdate(AuthzGrantUpdateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/access/grants/update";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AccessGrantsDelete(AuthzGrantDeleteRequest) returns (cp.Empty) {
-    option (cp.url) = "/v1/access/grants/delete";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
   rpc PostV1GlobalEvents(EventStreamRequest) returns (EventStreamMsg) {
     option (cp.url) = "/v1/global/events";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "root" };
@@ -226,22 +191,6 @@ service ApiServer {
 
   rpc PostV1GlobalExportedConfig(cp.Empty) returns (ExportedConfigBlob) {
     option (cp.url) = "/v1/global/exported-config";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1DeploymentsCreate(DeploymentCreateRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1DeploymentsUpdate(DeploymentUpdateRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1DeploymentsMove(DeploymentMoveRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1DeploymentsDelete(DeploymentDeleteRequest) returns (cp.Empty) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
@@ -301,15 +250,7 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1NodesRename(NodeRenameRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1NodesDrain(NodeDrainRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1NodesEvict(NodeEvictRequest) returns (StateFrame) {
+  rpc PostV1NodesEvict(NodeEvictRequest) returns (BlockFrame) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
@@ -325,80 +266,30 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1SpacesCreate(SpaceSetRequest) returns (Space) {
+  // PostV1Write is the one write of whole-entity mutations. The frame it
+  // answers with holds every entity the write touched, within what the
+  // caller takes.
+  rpc PostV1Write(WriteRequest) returns (BlockFrame) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1SpacesUpdate(SpaceSetRequest) returns (Space) {
+  rpc PostV1SecretsCreate(SecretCreateRequest) returns (BlockFrame) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1SpacesDelete(SpaceDeleteRequest) returns (cp.Empty) {
+  rpc PostV1SecretsSet(SecretSetRequest) returns (BlockFrame) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1NetworkPoliciesCreate(NetworkPolicyCreateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/network-policies/create";
+  rpc PostV1SecretsGenerate(SecretGenerateRequest) returns (BlockFrame) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1NetworkPoliciesUpdate(NetworkPolicyUpdateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/network-policies/update";
+  rpc PostV1SecretsRename(SecretRenameRequest) returns (BlockFrame) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1NetworkPoliciesDelete(NetworkPolicyDeleteRequest) returns (cp.Empty) {
-    option (cp.url) = "/v1/network-policies/delete";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SpaceDomainPoliciesCreate(SpaceDomainPolicyCreateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/space-domain-policies/create";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SpaceDomainPoliciesUpdate(SpaceDomainPolicyUpdateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/space-domain-policies/update";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SpaceDomainPoliciesDelete(SpaceDomainPolicyDeleteRequest) returns (cp.Empty) {
-    option (cp.url) = "/v1/space-domain-policies/delete";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1NodeAccessPoliciesCreate(NodeAccessPolicyCreateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/node-access-policies/create";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1NodeAccessPoliciesUpdate(NodeAccessPolicyUpdateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/node-access-policies/update";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1NodeAccessPoliciesDelete(NodeAccessPolicyDeleteRequest) returns (cp.Empty) {
-    option (cp.url) = "/v1/node-access-policies/delete";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SecretsCreate(SecretCreateRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SecretsSet(SecretSetRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SecretsGenerate(SecretGenerateRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SecretsRename(SecretRenameRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SecretsMove(SecretMoveRequest) returns (StateFrame) {
+  rpc PostV1SecretsMove(SecretMoveRequest) returns (BlockFrame) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
@@ -406,56 +297,7 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1SecretsDelete(SecretDeleteRequest) returns (cp.Empty) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
   rpc PostV1SecretsUnlock(SecretUnlockRequest) returns (SecretsStatusResponse) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1PlainValuesCreate(PlainValueCreateRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/plain-values/create";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1PlainValuesSet(PlainValueSetRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/plain-values/set";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1PlainValuesRename(PlainValueRenameRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/plain-values/rename";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1PlainValuesDelete(PlainValueDeleteRequest) returns (cp.Empty) {
-    option (cp.url) = "/v1/plain-values/delete";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1PlainValuesMove(PlainValueMoveRequest) returns (StateFrame) {
-    option (cp.url) = "/v1/plain-values/move";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1VaultDirectoriesCreate(VaultDirectoryCreateRequest) returns (VaultDirectory) {
-    option (cp.url) = "/v1/vault-directories/create";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1VaultDirectoriesMove(VaultDirectoryMoveRequest) returns (VaultDirectory) {
-    option (cp.url) = "/v1/vault-directories/move";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1VaultDirectoriesRename(VaultDirectoryRenameRequest) returns (VaultDirectory) {
-    option (cp.url) = "/v1/vault-directories/rename";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1VaultDirectoriesDelete(VaultDirectoryDeleteRequest) returns (cp.Empty) {
-    option (cp.url) = "/v1/vault-directories/delete";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
@@ -467,41 +309,10 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1AssetsUpload(cp.Empty) returns (StateFrame) {
+  rpc PostV1AssetsUpload(cp.Empty) returns (BlockFrame) {
     option (cp.url) = "/v1/assets/upload";
     option (cp.go_custom) = true;
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1AssetsRename(AssetRenameRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AssetsDelete(AssetDeleteRequest) returns (cp.Empty) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AssetsMove(AssetMoveRequest) returns (StateFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AssetDirectoriesCreate(AssetDirectoryCreateRequest) returns (AssetDirectory) {
-    option (cp.url) = "/v1/asset-directories/create";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AssetDirectoriesMove(AssetDirectoryMoveRequest) returns (AssetDirectory) {
-    option (cp.url) = "/v1/asset-directories/move";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AssetDirectoriesRename(AssetDirectoryRenameRequest) returns (AssetDirectory) {
-    option (cp.url) = "/v1/asset-directories/rename";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1AssetDirectoriesDelete(AssetDirectoryDeleteRequest) returns (cp.Empty) {
-    option (cp.url) = "/v1/asset-directories/delete";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
 }

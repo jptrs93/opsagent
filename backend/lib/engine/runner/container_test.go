@@ -100,7 +100,7 @@ func TestCountEnvVars(t *testing.T) {
 		"PLAIN":  literalEnv(plain),
 		"SECRET": secretEnv(1, 1),
 		"CONFIG": plainValueEnv(2, 1),
-		"ASSET":  assetEnv("bundle", 3, 1),
+		"ASSET":  assetEnv(3, 1),
 		"EMPTY":  {},
 	})
 

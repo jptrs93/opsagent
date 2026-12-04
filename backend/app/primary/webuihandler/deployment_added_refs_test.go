@@ -32,7 +32,7 @@ func TestADeploymentWriteNeedsViewOfAReferenceItAdds(t *testing.T) {
 		spec.Workload.Value.Container.Runtime.EnvVars = env
 		return spec
 	}
-	created, err := h.deploymentsCreate(admin, &apigen.DeploymentCreateRequest{
+	created, err := h.deploymentsCreate(admin, &deploymentCreateRequest{
 		Name: "api", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID),
 		Spec: withEnv(map[string]apigen.EnvVar{"TOKEN": secretEnv(secretRef)}),
 	})
@@ -45,15 +45,15 @@ func TestADeploymentWriteNeedsViewOfAReferenceItAdds(t *testing.T) {
 		users.Write(h.Store, &apigen.User{ID: id, Name: apigen.Some(name)})
 	}
 	grantDeploymentAccess(t, h, holder, nodes.DefaultSpaceID, created.Deployment.ID, false, vView, vUpdate)
-	seq := created.BlockSeq()
+	version := created.Version()
 	update := func(spec apigen.DeploymentSpec) error {
 		t.Helper()
-		next, err := h.deploymentsUpdate(enforceCtx(holder, false), &apigen.DeploymentUpdateRequest{
-			DeploymentID: created.Deployment.ID, ExpectedBlockSeq: seq,
-			Update: apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: spec}},
+		next, err := h.deploymentsUpdate(enforceCtx(holder, false), &deploymentUpdateRequest{
+			DeploymentID: created.Deployment.ID, Version: version + 1,
+			Update: deploymentUpdateOneof{Spec: &specUpdate{Spec: spec}},
 		})
 		if err == nil {
-			seq = next.BlockSeq()
+			version = next.Version()
 		}
 		return err
 	}
@@ -93,7 +93,7 @@ func TestADeploymentWriteNeedsViewOfAReferenceItAdds(t *testing.T) {
 
 	grantDeploymentAccess(t, h, creator, nodes.DefaultSpaceID, 0, false, vView, vCreate)
 	create := func(name string, spec apigen.DeploymentSpec) error {
-		_, err := h.deploymentsCreate(enforceCtx(creator, false), &apigen.DeploymentCreateRequest{
+		_, err := h.deploymentsCreate(enforceCtx(creator, false), &deploymentCreateRequest{
 			Name: name, SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec,
 		})
 		return err

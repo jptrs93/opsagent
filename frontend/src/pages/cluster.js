@@ -6,6 +6,8 @@
 // an in-memory node API.
 import van from "vanjs-core";
 import {capi} from "../capi/index.js";
+import {NODE} from "../state/tree.js";
+import {update, write} from "../state/write.js";
 import {inlineEditableInput} from "../components/inlineEditableInput.js";
 import {evictNodeOverlay, pinnedUserDeployments} from "../components/evictNodeOverlay.js";
 import {explorerBand} from "../components/sectionBand.js";
@@ -13,13 +15,15 @@ import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {backupStatusS, deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, systemConfigS, spacesS, plainValueRefsS} from "../state/deployments.js";
 import {deploymentWorkload, isSelfDeployment, placementNodeId} from "../lib/deployment.js";
 import {allowedSpaceNames, runsEverySpace} from "../lib/nodeSpaces.js";
-import {databaseSizeHint, databaseSizeText} from "../lib/backupStatus.js";
+import {blocksBehind, databaseSizeText, syncFresh} from "../lib/backupStatus.js";
 import {archiveLabel, archiveRows, archiveSentence, archiveTone, kindHint, kindText, pendingText} from "../lib/archiveStatus.js";
 import {dataDiskUsage, extraDiskUsages, latestByNode, usageTone} from "../lib/nodeMetrics.js";
 import {formatValue} from "../components/lineChart.js";
 import {nodeAccessPoliciesPage} from "./nodeAccessPolicies.js";
 import {formatDateTime} from "../lib/date.js";
 import {checkIcon, closeIcon, copyIcon, searchIcon} from "../lib/icons.js";
+
+const MEMBER_NORMAL = 4, MEMBER_DRAINING = 6;
 
 const {button, code, col, colgroup, div, input, p, span, table, tbody, td, th, thead, tr} = van.tags;
 
@@ -334,7 +338,7 @@ export function clusterPage() {
             saving.val = true;
             error.val = "";
             try {
-                await capi.postV1NodesRename({identifier: machine.identifier, name: next});
+                await write(update(NODE, machine.id, node => { node.operator.name = next; }));
                 originalName.val = next;
             } catch (e) {
                 error.val = e.message || "Failed to rename node";
@@ -404,7 +408,7 @@ export function clusterPage() {
             busy.val = true;
             error.val = "";
             try {
-                await capi.postV1NodesDrain({identifier: machine.identifier, draining: !machine.draining});
+                await write(update(NODE, machine.id, node => { node.status = machine.draining ? MEMBER_NORMAL : MEMBER_DRAINING; }));
             } catch (e) {
                 error.val = e?.message || "Updating node failed.";
             } finally {
@@ -643,25 +647,26 @@ export function clusterPage() {
         const status = backupStatusS.val;
         const configured = Boolean(status?.configured);
         const sizeTile = () => tile("Database size", databaseSizeText(status),
-            {tone: status?.dbSizeBytes ? "" : "off", testId: "backup-replication-db-size", hint: databaseSizeHint(status)});
+            {tone: status?.dbSizeBytes ? "" : "off", testId: "backup-replication-db-size", hint: "primary.db with its write-ahead log"});
         if (!configured && !assetsSyncing(status) && !status?.assetError) {
             return div({class: "flex flex-col gap-3 px-3 py-3", "data-testid": "backup-replication-unconfigured"},
                 div({class: "flex flex-col gap-2 py-1"},
                     p({class: "text-sm text-gray-300"}, "Backups are not configured."),
-                    p({class: "text-xs text-gray-500"}, "Set a backup target under Settings to replicate the primary database and assets off this node.")),
+                    p({class: "text-xs text-gray-500"}, "Set a backup target under Settings to copy the write log of the primary and the assets off this node.")),
                 div({class: "grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5"}, sizeTile()));
         }
-        const lag = Math.max(0, Number(status.localTxid || 0) - Number(status.remoteTxid || 0));
-        const lastSync = asDate(status.lastSuccessfulSyncAt);
+        const lag = blocksBehind(status);
+        const lastSync = asDate(status.lastSyncAt);
         return div({class: "flex flex-col gap-3 px-3 py-3", "data-testid": "backup-replication-card"},
             div({class: "flex flex-wrap items-center gap-2"},
                 backupStatusBadge(status),
                 span({class: "text-xs text-gray-400"}, backupStatusSentence(status))),
             div({class: "grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5"},
-                tile("Local TXID", String(status.localTxid || 0), {testId: "backup-replication-local-txid"}),
-                tile("Remote TXID", String(status.remoteTxid || 0), {testId: "backup-replication-remote-txid"}),
-                tile("Lag", lag === 0 ? "0" : `${lag} tx`, {tone: lag === 0 ? "ok" : "warn", hint: "Transactions the remote copy is behind the primary"}),
-                tile("Last successful sync", lastSync ? `${formatDateTime(lastSync)} · ${relativeTime(lastSync)}` : "never",
+                tile("Last block", `#${status.localBlockSeq || 0}`, {testId: "backup-replication-local-block", hint: "The last block of the write log"}),
+                tile("Backed up block", `#${status.remoteBlockSeq || 0}`,
+                    {testId: "backup-replication-remote-block", hint: `The last block the bucket holds, in ${status.files || 0} file(s) of storage format ${status.format || 0}`}),
+                tile("Lag", lag === 0 ? "0" : `${lag} ${lag === 1 ? "block" : "blocks"}`, {tone: lag === 0 || syncFresh(status) ? "ok" : "warn", hint: "Blocks of the write log the bucket does not hold yet"}),
+                tile("Last sync", lastSync ? `${formatDateTime(lastSync)} · ${relativeTime(lastSync)}` : "never",
                     {tone: lastSync ? "" : "off", testId: "backup-replication-last-sync", hint: absoluteTime(lastSync)}),
                 sizeTile()),
             assetsSyncing(status)
@@ -674,7 +679,7 @@ export function clusterPage() {
                 : "",
             status.error
                 ? div({class: "rounded border border-red-900/60 bg-red-950/30 px-3 py-2 text-xs text-red-200 break-words slate:rounded-md slate:border-red-500/30 slate:bg-red-500/[0.08] graphite:border-red-500/30 graphite:bg-red-500/[0.06]", "data-testid": "backup-replication-error"},
-                    span({class: "font-semibold"}, "Database replication: "), status.error)
+                    span({class: "font-semibold"}, "Log backup: "), status.error)
                 : "");
     };
 
@@ -780,21 +785,26 @@ function backupStatusLabel(status) {
     if (assetsSyncing(status)) return assetSyncLabel(status);
     if (!status || !status.configured) return "not configured";
     if (!status.running) return "not running";
-    if (status.inSync) return "in sync";
+    if (following(status)) return "in sync";
     return "syncing";
 }
+
+// The log moves between two uploads, so a bucket that is a few blocks behind
+// with a fresh sync follows the log.
+const following = (status) => Boolean(status?.inSync) || syncFresh(status);
 
 function backupStatusSentence(status) {
     if (status?.error || status?.assetError) return "Replication is reporting an error; the details are below.";
     if (assetsSyncing(status)) return "Assets are still being moved to their configured target.";
-    if (!status?.running) return "Backups are configured but the replication worker is not running.";
-    if (status.inSync) return "The remote copy matches the primary database.";
-    return "The remote copy is catching up with the primary database.";
+    if (!status?.running) return "Backups are configured but the replicator is not running.";
+    if (status.inSync) return "The bucket holds every block of the write log.";
+    if (syncFresh(status)) return "The bucket follows the write log, a few seconds behind it.";
+    return "The bucket is catching up with the write log.";
 }
 
 function backupToneDot(status) {
     if (status?.error || status?.assetError) return "bg-red-400";
-    if (status?.inSync && !assetsSyncing(status)) return "bg-green-400";
+    if (following(status) && !assetsSyncing(status)) return "bg-green-400";
     if (status?.configured || assetsSyncing(status)) return "bg-yellow-400";
     return "bg-gray-600";
 }
@@ -802,7 +812,7 @@ function backupToneDot(status) {
 function backupStatusBadge(status) {
     const tone = status?.error || status?.assetError
         ? "error"
-        : status?.inSync && !assetsSyncing(status)
+        : following(status) && !assetsSyncing(status)
             ? "ok"
             : status?.configured || assetsSyncing(status)
                 ? "warn"

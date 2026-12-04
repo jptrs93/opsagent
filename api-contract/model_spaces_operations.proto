@@ -12,15 +12,6 @@ message SpaceList {
   repeated Space items = 1;
 }
 
-message SpaceSetRequest {
-  uint64 id = 1 [(cp.js_type) = "number"];
-  string name = 2;
-}
-
-message SpaceDeleteRequest {
-  uint64 id = 1 [(cp.js_type) = "number"];
-}
-
 // EntityRef names one entity by its type and id.
 message EntityRef {
   CoreEntityType entity_type = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];

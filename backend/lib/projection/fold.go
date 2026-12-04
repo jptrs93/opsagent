@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
@@ -55,8 +54,11 @@ type Inputs struct {
 	Nodes       []*apigen.Node
 	Deployments []*apigen.DeploymentRecord
 	Instances   []apigen.InstanceState
-	Policies    []*apigen.NetworkPolicy
-	Attempts    []*apigen.AcmeIssuanceAttempt
+	// StatusVersions is the version of the latest status of each instance
+	// that has one.
+	StatusVersions map[uint64]uint32
+	Policies       []*apigen.NetworkPolicy
+	Attempts       []*apigen.AcmeIssuanceAttempt
 }
 
 // A removed path is the highest one that ceased to exist.
@@ -103,7 +105,7 @@ type Fold struct {
 	versions   map[versionKey]*versionEntry
 	current    map[uint64]*apigen.DeploymentRecord
 	policies   map[uint64]*apigen.NetworkPolicy
-	watermarks map[uint64]time.Time
+	watermarks map[uint64]uint32
 
 	byDeployment map[uint64]map[uint64]struct{}
 	byNode       map[uint64]map[uint64]struct{}
@@ -150,7 +152,7 @@ func (f *Fold) reset() {
 		versions:     make(map[versionKey]*versionEntry),
 		current:      make(map[uint64]*apigen.DeploymentRecord),
 		policies:     make(map[uint64]*apigen.NetworkPolicy),
-		watermarks:   make(map[uint64]time.Time),
+		watermarks:   make(map[uint64]uint32),
 		byDeployment: make(map[uint64]map[uint64]struct{}),
 		byNode:       make(map[uint64]map[uint64]struct{}),
 		attempts:     make(map[uint64]string),
@@ -363,8 +365,8 @@ func (f *Fold) Seed(blockSeq int64, in Inputs) {
 		}
 		entry.pins++
 		f.instances[inst.ID] = &inst
-		if st.Status.Present {
-			f.watermarks[inst.ID] = st.Status.Value.UpdatedAt.Value
+		if version := in.StatusVersions[inst.ID]; version != 0 {
+			f.watermarks[inst.ID] = version
 		}
 		addTo(f.byDeployment, inst.Deployment.DeploymentID, inst.ID)
 		addTo(f.byNode, inst.NodeID, inst.ID)
@@ -582,7 +584,7 @@ func (f *Fold) applyStatus(m *apigen.Mutation) {
 	if _, live := f.instances[id]; !live {
 		return
 	}
-	f.watermarks[id] = m.Entity().Value.InstanceStatus.UpdatedAt.Value
+	f.watermarks[id] = m.Header.Version
 }
 
 func (f *Fold) unpin(key versionKey) {
@@ -1274,8 +1276,8 @@ func (f *Fold) dropScope(nodeID uint64) {
 func (f *Fold) Watermarks(nodeID uint64) []apigen.ProjectionWatermark {
 	var out []apigen.ProjectionWatermark
 	for id, inst := range f.instances {
-		if at, ok := f.watermarks[id]; ok && inst.NodeID == nodeID {
-			out = append(out, apigen.ProjectionWatermark{InstanceID: id, UpdatedAt: apigen.Some(at)})
+		if version, ok := f.watermarks[id]; ok && inst.NodeID == nodeID {
+			out = append(out, apigen.ProjectionWatermark{InstanceID: id, Version: version})
 		}
 	}
 	slices.SortFunc(out, func(a, b apigen.ProjectionWatermark) int { return cmp.Compare(a.InstanceID, b.InstanceID) })

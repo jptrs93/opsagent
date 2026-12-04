@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -68,35 +67,36 @@ func (q *Queries) ListLatestNodeStatuses(ctx context.Context) ([]*apigen.NodeSta
 	return out, nil
 }
 
-// ListNodeStatusHistorySince is a node's observed history after since,
-// oldest first, read from the write log.
+const nodeStatusHistoryFields = `updated_at, is_connected, last_connected_at, opendeploy_version, remote_address, runtime_versions, metadata`
+
+const appendNodeStatusHistory = `INSERT INTO node_status_history (node_id, n, ` + nodeStatusHistoryFields + `)
+SELECT node_id, ?,
+ ` + nodeStatusHistoryFields + ` FROM node_status WHERE node_id = ?`
+
+// CountNodeStatusHistory is the number of statuses a node had.
+func (q *Queries) CountNodeStatusHistory(ctx context.Context, nodeID uint64) (uint64, error) {
+	var n uint64
+	err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_status_history WHERE node_id = ?`, nodeID).Scan(&n)
+	return n, err
+}
+
+// ListNodeStatusHistorySince is every status a node had after since, oldest
+// first.
 func (q *Queries) ListNodeStatusHistorySince(ctx context.Context, nodeID uint64, since time.Time) ([]*apigen.NodeStatus, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT payload FROM reported_write_event_mutations WHERE entity_type = ? AND entity_id = ? AND kind != ? ORDER BY write_seq, idx`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS), nodeID, int64(Delete))
+	rows, err := q.db.QueryContext(ctx, `SELECT `+nodeStatusColumns+` FROM node_status_history WHERE node_id = ? AND updated_at > ? ORDER BY n`, nodeID, clockToNanos(apigen.TimeOf(since)))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []*apigen.NodeStatus
 	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
+		var st apigen.NodeStatus
+		if err := scanNodeStatusInto(&st, nil, rows); err != nil {
 			return nil, err
 		}
-		entity, err := apigen.DecodeCoreEntity(payload)
-		if err != nil || entity.Value.NodeStatus == nil {
-			return nil, fmt.Errorf("node %d status: %v", nodeID, err)
-		}
-		if st := entity.Value.NodeStatus; st.UpdatedAt.Value.After(since) {
-			st.NodeID = nodeID
-			out = append(out, st)
-		}
+		out = append(out, &st)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt.Value.Before(out[j].UpdatedAt.Value) })
-	return out, nil
+	return out, rows.Err()
 }
 
 func (q *Queries) latestNodeStatusOrEmpty(ctx context.Context, nodeID uint64) (*apigen.NodeStatus, error) {
@@ -138,22 +138,24 @@ func (q *Queries) NodeObservedMetaStatus(ctx context.Context, nodeID uint64, con
 	return st, nil
 }
 
-// reduceNodeStatus keeps the report with the greater clock.
+// reduceNodeStatus makes a status the latest of its node and the next entry
+// of its history.
 func (q *Queries) reduceNodeStatus(ctx context.Context, md *apigen.WriteMetadata, id uint64, st *apigen.NodeStatus) error {
 	if st == nil {
 		return fmt.Errorf("payload has no status")
 	}
-	return q.reduceStatus(ctx, md, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, id, `INSERT INTO node_status (node_id, updated_at, is_connected, last_connected_at, opendeploy_version, remote_address, runtime_versions, metadata)
+	return q.reduceStatus(ctx, md, id, appendNodeStatusHistory, `INSERT INTO node_status (node_id, updated_at, is_connected, last_connected_at, opendeploy_version, remote_address, runtime_versions, metadata)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (node_id) DO UPDATE SET updated_at = excluded.updated_at, is_connected = excluded.is_connected, last_connected_at = excluded.last_connected_at,
   opendeploy_version = excluded.opendeploy_version, remote_address = excluded.remote_address, runtime_versions = excluded.runtime_versions,
-  metadata = excluded.metadata
-WHERE excluded.updated_at >= node_status.updated_at`,
+  metadata = excluded.metadata`,
 		id, clockToNanos(st.UpdatedAt), boolToInt(st.IsConnected), timeToMillis(st.LastConnectedAt), st.OpendeployVersion, st.RemoteAddress, st.RuntimeVersions,
 		metadataBlob(md))
 }
 
 func (q *Queries) deleteNodeStatusRow(ctx context.Context, id uint64) error {
-	_, err := q.db.ExecContext(ctx, `DELETE FROM node_status WHERE node_id = ?`, id)
-	return err
+	if err := q.exec(ctx, `DELETE FROM node_status_history WHERE node_id = ?`, id); err != nil {
+		return err
+	}
+	return q.exec(ctx, `DELETE FROM node_status WHERE node_id = ?`, id)
 }

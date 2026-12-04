@@ -13,14 +13,24 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
+
+// writeSettings writes the settings as a write of the cluster settings
+// does, and has the service read them again.
+func writeSettings(s *Service, settings apigen.ClusterSettings) error {
+	cfg := s.Snapshot()
+	cfg.Settings = NormalizeSettings(settings)
+	if _, err := AppendRevision(s.Storage, s.Storage.Self(), cfg.Encode(), nil); err != nil {
+		return err
+	}
+	return s.Reload()
+}
 
 func TestConfigSubscriptionDeliversPersistedRevisions(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	initial := DefaultInitial()
-	service, err := InitializeService(state.Open(dbPath), *Default(initial))
+	service, err := InitializeService(statetest.Open(dbPath), *Default(initial))
 	if err != nil {
 		t.Fatalf("InitializeService: %v", err)
 	}
@@ -48,7 +58,7 @@ func TestConfigSubscriptionDeliversPersistedRevisions(t *testing.T) {
 
 	changed := service.Snapshot().Settings
 	changed.HttpsWeb.AcmeEmail = StringLiteral("changed@example.com")
-	if err := service.UpdateSettings(changed, service.Storage.Self(), nil); err != nil {
+	if err := writeSettings(service, changed); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 	select {
@@ -66,7 +76,7 @@ func TestConfigSubscriptionDeliversPersistedRevisions(t *testing.T) {
 }
 
 func TestNewServiceRejectsUninitializedConfig(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	if _, err := NewService(store); err == nil || !strings.Contains(err.Error(), "not initialized") {
 		t.Fatalf("NewService error = %v, want not initialized", err)
@@ -76,7 +86,7 @@ func TestNewServiceRejectsUninitializedConfig(t *testing.T) {
 func TestSecretConfigReferencesExistingSecret(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "primary.db")
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 	secretMgr, err := secrets.Initialize(dir, store)
 	if err != nil {
 		t.Fatalf("secrets.Open: %v", err)
@@ -92,7 +102,7 @@ func TestSecretConfigReferencesExistingSecret(t *testing.T) {
 
 	settings := DefaultSettings(DefaultInitial())
 	settings.Repo.GithubToken = apigen.Some(secretMeta.Ref().Secret())
-	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
+	if err := writeSettings(service, *settings); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 
@@ -104,7 +114,7 @@ func TestSecretConfigReferencesExistingSecret(t *testing.T) {
 
 func TestBackupEnabledDefaultsFalseAndCanBeEnabled(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 	service, err := InitializeService(store, *Default(DefaultInitial()))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -118,7 +128,7 @@ func TestBackupEnabledDefaultsFalseAndCanBeEnabled(t *testing.T) {
 	}
 	settings := DefaultSettings(DefaultInitial())
 	settings.Backup.Enabled = BoolLiteral(true)
-	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
+	if err := writeSettings(service, *settings); err != nil {
 		t.Fatalf("UpdateSettings BackupEnabled: %v", err)
 	}
 	if !service.MustLoadBoolSetting(service.Snapshot().Settings.Backup.Enabled) {
@@ -129,7 +139,7 @@ func TestBackupEnabledDefaultsFalseAndCanBeEnabled(t *testing.T) {
 	default:
 		t.Fatal("BackupEnabled update did not wake the asset reconciler")
 	}
-	if err := service.UpdateSettings(service.Snapshot().Settings, service.Storage.Self(), nil); err != nil {
+	if err := writeSettings(service, service.Snapshot().Settings); err != nil {
 		t.Fatalf("UpdateSettings with the same target: %v", err)
 	}
 	select {
@@ -141,7 +151,7 @@ func TestBackupEnabledDefaultsFalseAndCanBeEnabled(t *testing.T) {
 
 func TestStoredSettingsPreservePlainValueRefWithoutResolution(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 	service, err := InitializeService(store, *Default(DefaultInitial()))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -154,7 +164,7 @@ func TestStoredSettingsPreservePlainValueRefWithoutResolution(t *testing.T) {
 
 	settings := DefaultSettings(DefaultInitial())
 	settings.Cluster.Listen = StringPlainValueRef(userCfg.Ref.PlainValue())
-	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
+	if err := writeSettings(service, *settings); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 
@@ -168,7 +178,7 @@ func TestStoredSettingsPreservePlainValueRefWithoutResolution(t *testing.T) {
 }
 
 func TestWebUIDefaultsPreserveExistingHTTPSInstall(t *testing.T) {
-	service, err := InitializeService(state.Open(filepath.Join(t.TempDir(), "primary.db")), *Default(DefaultInitial()))
+	service, err := InitializeService(statetest.Open(filepath.Join(t.TempDir(), "primary.db")), *Default(DefaultInitial()))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -190,7 +200,7 @@ func TestWebUIDefaultsPreserveExistingHTTPSInstall(t *testing.T) {
 
 func TestKeepLocalCopyTogglesWakeTheReconcilerOnlyWhileBackupEnabled(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 	service, err := InitializeService(store, *Default(DefaultInitial()))
 	if err != nil {
 		t.Fatalf("InitializeService: %v", err)
@@ -209,7 +219,7 @@ func TestKeepLocalCopyTogglesWakeTheReconcilerOnlyWhileBackupEnabled(t *testing.
 
 	settings := DefaultSettings(DefaultInitial())
 	settings.LargeAssets.KeepLocalCopy = BoolLiteral(true)
-	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
+	if err := writeSettings(service, *settings); err != nil {
 		t.Fatalf("UpdateSettings keep local while backup disabled: %v", err)
 	}
 	if woke() {
@@ -217,7 +227,7 @@ func TestKeepLocalCopyTogglesWakeTheReconcilerOnlyWhileBackupEnabled(t *testing.
 	}
 
 	settings.Backup.Enabled = BoolLiteral(true)
-	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
+	if err := writeSettings(service, *settings); err != nil {
 		t.Fatalf("UpdateSettings enable backup: %v", err)
 	}
 	if !woke() {
@@ -225,7 +235,7 @@ func TestKeepLocalCopyTogglesWakeTheReconcilerOnlyWhileBackupEnabled(t *testing.
 	}
 
 	settings.LargeAssets.KeepLocalCopy = BoolLiteral(false)
-	if err := service.UpdateSettings(*settings, service.Storage.Self(), nil); err != nil {
+	if err := writeSettings(service, *settings); err != nil {
 		t.Fatalf("UpdateSettings clear keep local while backup enabled: %v", err)
 	}
 	if !woke() {

@@ -13,7 +13,7 @@ import (
 
 func TestDeploymentWritesKeepTheAuthorAndTheVersionOfEachWrite(t *testing.T) {
 	ctx := context.Background()
-	q := Open(filepath.Join(t.TempDir(), "primary.db"))
+	q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer q.Close()
 	agent := apigen.UserAuthor(7).InAgentSession(4)
 	write := func(at int64, m Mutation) *apigen.DeploymentRecord {
@@ -61,8 +61,11 @@ func TestDeploymentWritesKeepTheAuthorAndTheVersionOfEachWrite(t *testing.T) {
 	if updated.Deleted || !stated(updated, 3, 2, 2000, 1000) {
 		t.Fatalf("the record of the update = %+v", updated.Metadata)
 	}
-	if rows, err := q.ListRetainedDeploymentVersions(ctx); err != nil || len(rows) != 1 || rows[0].Version() != 2 {
-		t.Fatalf("a superseded version that nothing pins is retained: %+v, %v", rows, err)
+	if rows, err := q.ListViewDeploymentVersions(ctx); err != nil || len(rows) != 1 || rows[0].Version() != 2 {
+		t.Fatalf("a superseded version that nothing pins is in the view state: %+v, %v", rows, err)
+	}
+	if rows, err := q.ListAllDeploymentVersions(ctx); err != nil || len(rows) != 2 {
+		t.Fatalf("a superseded version is not kept: %+v, %v", rows, err)
 	}
 	var stored []byte
 	if err := q.db.QueryRowContext(ctx, `SELECT value FROM deployment_versions WHERE deployment_id = 42 AND version = 2`).Scan(&stored); err != nil {
@@ -81,15 +84,18 @@ func TestDeploymentWritesKeepTheAuthorAndTheVersionOfEachWrite(t *testing.T) {
 	if _, err := q.GetLatestDeployment(ctx, 42); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("a deleted deployment is still current: %v", err)
 	}
-	if rows, err := q.ListRetainedDeploymentVersions(ctx); err != nil || len(rows) != 0 {
-		t.Fatalf("versions that nothing pins are retained after the delete: %d, %v", len(rows), err)
+	if rows, err := q.ListViewDeploymentVersions(ctx); err != nil || len(rows) != 0 {
+		t.Fatalf("versions that nothing pins are in the view state after the delete: %d, %v", len(rows), err)
+	}
+	if rows, err := q.ListAllDeploymentVersions(ctx); err != nil || len(rows) != 3 || !rows[2].Deleted {
+		t.Fatalf("the versions of a deleted deployment are not kept: %+v, %v", rows, err)
 	}
 	for _, id := range []uint64{42, 43} {
 		if next, err := q.DeploymentUpdate(ctx, id, def); !errors.Is(err, sql.ErrNoRows) || next != nil {
 			t.Fatalf("the update of deleted or missing deployment %d: %+v %v", id, next, err)
 		}
 	}
-	history, err := q.ListDeploymentHistory(ctx, 42)
+	history, err := q.ListDeploymentVersions(ctx, 42)
 	if err != nil || len(history) != 3 {
 		t.Fatalf("history = %d rows, %v", len(history), err)
 	}
@@ -99,8 +105,8 @@ func TestDeploymentWritesKeepTheAuthorAndTheVersionOfEachWrite(t *testing.T) {
 	if last := history[2]; !last.Deleted || !reflect.DeepEqual(last.Metadata, deleted.Metadata) || !reflect.DeepEqual(last.Deployment, updated.Deployment) {
 		t.Fatalf("the history ends with %+v, want the delete with the document it removed", last)
 	}
-	if version, err := q.GetLoggedDeploymentVersion(ctx, 42, 1); err != nil || !reflect.DeepEqual(version, created) {
-		t.Fatalf("version 1 read from the log = %+v, %v", version, err)
+	if version, err := q.GetDeploymentVersion(ctx, 42, 1); err != nil || !reflect.DeepEqual(version, created) {
+		t.Fatalf("version 1 of the deleted deployment = %+v, %v", version, err)
 	}
 	tombstones, err := q.ListDeletedDeployments(ctx)
 	if err != nil || len(tombstones) != 1 || !reflect.DeepEqual(tombstones[0].Deleted, history[2]) || !reflect.DeepEqual(tombstones[0].Last, updated) {

@@ -66,8 +66,12 @@ Shots:
   refused because `worker` pins an older version.
 - `secrets`, `secrets-inspector` and `dialog-secret-value` are Vault.
 - `assets` and `assets-inspector` are Assets.
-- `logs`, `metrics`, `metrics-deployment`, `metrics-nodes` and `metrics-node` are Logs and Metrics.
-- `users`, `users-grants`, `users-templates`, `users-you`, `sessions` and `sessions-user` are Users & access and Sessions.
+- `logs`, `metrics`, `metrics-info-tip`, `metrics-deployment`, `metrics-chart-expanded`, `metrics-three-columns`,
+  `metrics-nodes` and `metrics-node` are Logs and Metrics.
+- `users`, `users-grants`, `users-templates`, `users-invites`, `users-you`, `sessions` and `sessions-user` are
+  Users & access and Sessions. `users-link-choice` is the choice the Invite or recover user button opens,
+  `users-invite-dialog` the invite dialog, `users-recover-pick` and `users-recover-link` the recovery dialog
+  before and after a user is picked, and `users-approve-dialog` the approval of nina.
 - `spaces`, `spaces-domain`, `dialog-add-space` and `policies` are Spaces and network policies.
 - `cluster`, `cluster-disk-loading`, `cluster-inspector`, `cluster-access`, `dialog-node-access-policy`,
   `cluster-enrollments` and `cluster-replication` are Nodes.
@@ -103,8 +107,9 @@ The data is built in `data.js`: spaces `_system`, global, prod, staging and
 dev; five nodes (worker-c draining, edge-1 disconnected), a pending enrolment
 and an evicted node; about 15 deployments in different states plus the system
 deployments (the stopped staging `reports` is referenced by the staging `api`,
-by network policy 5 and by the grant `reports_readers`); secrets, plain values and assets in folders with versions; six users
-(sam pending), roles and grants; agent and user sessions;
+by network policy 5 and by the grant `reports_readers`); secrets, plain values and assets in folders with versions; seven users
+(nina waiting for approval after an invite, sam after a recovery link), two invites, two recovery links, grant templates
+and grants; agent and user sessions;
 network, domain and node access policies; and backup, secrets and ingress status. Logs,
 metrics, run reports, prepare output and version lists are generated.
 

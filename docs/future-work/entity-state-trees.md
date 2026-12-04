@@ -2,21 +2,23 @@
 
 The core and reported state trees are built: the primary holds them beside
 the tables, a viewer's scope is computed from its grants, and the browser
-stream sends `StateFrame`s of the paths in that scope. What is built is
+stream sends `BlockFrame`s of the paths in that scope. What is built is
 described in [api.md](../engineering/api.md) (the event stream and the state
 trees) and [frontend.md](../engineering/frontend.md). The shape is defined in
 `datamodel/state_trees/`. This note keeps what is not built, from discussions
-held between 2026-11-28 and 2026-12-02.
+held between 2026-11-28 and 2026-12-03.
 
 ## Status
 
 | Topic | Section | Standing |
 |---|---|---|
 | An independent tree for each stream, each with its own root | [One tree for each stream](#one-tree-for-each-stream) | Agreed. Built without hashes or roots in the seal |
-| The roots of the state trees are the live-state root. No further tree | [The live-state root](#the-live-state-root) | Stated by the user |
+| The root of a state tree is the state root of its stream. No further tree | [The state root](#the-state-root) | Stated by the user. Named the state root on 2026-12-03 |
 | The author and the write of an entity are special data that belong to the entity and are under its hash. A wrapper type for every entity | [The write facts of an entity](#the-write-facts-of-an-entity) | Preferred by the user. `WriteMetadata` is built without signatures |
 | The assignment leaf of the node projection tree carries the write metadata of the entities it embeds, as sibling fields | [Write metadata in the assignment](#write-metadata-in-the-assignment) | Raised by the user 2026-11-30. A field for each embedded entity is proposed. Not built. The user left the leaf shapes as they are; the `DeploymentRecord` of the leaf carries the `WriteMetadata` of the deployment version |
-| A user does not take the versions of a deployment that are not live. The store of old versions may be compressed and columnar | [Old versions](#old-versions) | Direction from the user for the store. The rest is proposed. Not built: `/v1/deployments/history` reads the log |
+| A tree holds everything that is not pruned. A frame carries the view state and a descriptor for the rest | [What a frame leaves out](#what-a-frame-leaves-out) | Agreed 2026-12-03. Built with a count as the descriptor. The section lists what is not built |
+| The identity of an entity is independent of its path, and a scope selects entities | [Identity and paths](#identity-and-paths) | Stated by the user 2026-12-03. The built scope is a list of paths derived from the rules |
+| The store of old versions and statuses may be compressed and columnar | [The store](#the-store) | Direction from the user. Not built |
 | A narrower scope by interest | [By interest](#by-interest) | Proposed. Scope by permission is built |
 | A holder of a part of a tree is sent no hashes in the base case | [Hashes for a holder of a part](#hashes-for-a-holder-of-a-part) | Stated by the user 2026-12-02 for verification in general. Not confirmed for the trees of a user. No hash is sent to a browser today |
 | Where the direct translation is not enough | [Pressure on the direct translation](#pressure-on-the-direct-translation) | Open. Each point lists candidates and no choice |
@@ -42,7 +44,7 @@ A tenant has two state trees, one for each stream that holds entities. Until
 | Tree | Stream | Holds |
 |---|---|---|
 | `CoreStateTree` | Core | Deployments and their versions, instances, nodes, spaces, values, policies, users, grants, settings, keyslots, agent sessions and user sessions |
-| `ReportedStateTree` | Node-reported | The newest status of each instance and node, and the chunk records |
+| `ReportedStateTree` | Node-reported | Every status of each instance and node, and the chunk records |
 
 - Each tree has its own root. The roots are not combined into one tree.
 - The leader signs once for a tenant block. One signature was confirmed on
@@ -71,18 +73,19 @@ A tenant has two state trees, one for each stream that holds entities. Until
   and set aside.
 - The control stream has no tree.
 
-### The live-state root
+### The state root
 
-[Two roots](node-projection-tree.md#two-roots) names a live-state root that is
-needed once a stream is pruned, and defers it with pruning. The roots of the
-state trees are that root, one for each stream: two since 2026-12-02, when
-the sessions became a branch of the core tree. A stream that is pruned
-records the root of its own tree at the checkpoint. No further tree is
-planned.
+[Two roots](node-projection-tree.md#two-roots) names a state root that is
+needed once the blocks of a stream are no longer kept, and defers it. The
+roots of the state trees are that root, one for each stream: two since
+2026-12-02, when the sessions became a branch of the core tree. A stream
+whose blocks are dropped records the root of its own tree at the checkpoint.
+No further tree is planned. Until 2026-12-03 the notes called it the
+live-state root.
 
-A state tree holds every logged entity of its stream, so it is complete by
-construction. What a user may not read is outside the user's scope. It is not
-outside the tree.
+A state tree holds every entity of its stream that is not pruned, so it is
+complete by construction. What a user may not read is outside the user's
+scope. It is not outside the tree.
 
 A tree whose leaves are base entities did not fit a node, which needs a
 transformation of them. A user reads the entities themselves.
@@ -107,15 +110,13 @@ with the special field as the way the data model language reads it.
   version and its own time. The leader states the numbers and its own time.
   The author cannot sign what the leader assigns, so the author's signature
   covers the entity without the leader's facts in either form.
-- A signature cannot be inside what it signs. The author's signature is a
-  write fact too, and it travels with the entity to a node that checks it.
+- The author's signature is not a write fact of a leaf. Decided by the user
+  on 2026-12-03: the author signs the write event, a consumer of blocks
+  checks it, and a consumer of a state tree does not verify (see
+  [What the author signs](event-log-storage.md#what-the-author-signs)). Until then the signature was a write fact that
+  travelled with the entity to a node that checked it.
 - The wrapper holds the entity as it is, with the write facts beside it and
-  not among its fields. Until 2026-11-30 the rule was that the logged payload
-  is never encoded again and the wrapper holds those bytes whole. The
-  author's signature is now checked against the canonical encoding of the
-  entity under the prune rules of the protocol, so the bytes need not be kept
-  whole (see
-  [What the author signs](event-log-storage.md#what-the-author-signs)).
+  not among its fields.
 - An entity in a leaf of a state tree is already the wrapper: the entity and
   the write facts. No type is added for each entity.
 - An entity embedded in another leaf, such as the deployment in an assignment
@@ -148,7 +149,6 @@ Proposed content, which is the header of the event that wrote the leaf:
 | `authorship.time` | The write event | The author's clock at the write, inside the author's signature. Agreed 2026-11-30. `acceptance.time - authorship.time` is the lag of the write |
 | `author` | The write event | An event has one author. A reaction of the primary, such as the scheduler, is an event of its own, authored by the primary (see [Streams and writes](event-log-storage.md#streams-and-writes)). A kind, an id and the session that signed were proposed in place of the one signed integer (see [The author of a write](user-signed-mutations-and-two-key-secrets.md#the-author-of-a-write)), and are built since 2026-12-02 |
 | `version` | The mutation | Counts the writes of the entity. Version 1 is the create. The author states it and signs it with the entity. The leader accepts version n only when the current version is n - 1. Agreed 2026-11-30 |
-| The author's signature | The mutation | When signed mutations exist. It covers `version`, `authorship.time` and the canonical encoding of the entity, with the id left out at version 1 |
 
 `version` takes the place of `replaces`, the `write_seq` of the replaced
 write, which was the proposal of 2026-11-29 (see
@@ -188,8 +188,9 @@ Built on 2026-12-02, with the write log as blocks:
 The leader signs once for a block, over the chain head of each stream and the
 roots. It does not sign an entity. The discussion of 2026-11-28 agreed that
 the author's signature is over the entity without the leader's facts. Since
-2026-11-30 it also covers the version and the author's time, which the
-author states. The rest of this section is proposed.
+2026-12-03 it is over the write event and is checked by a consumer of blocks
+alone, so no holder of a tree checks it. The rest of this section is
+proposed.
 
 | Holder | How it checks the write facts of an entity |
 |---|---|
@@ -204,9 +205,8 @@ leaf hash = H(write facts, H(payload bytes))
 
 - The leader's signature covers the root, and through the path it covers the
   write facts of every leaf.
-- The author's signature is checked against the signed input, which a holder
-  builds from the entity: the canonical encoding under the prune rules, with
-  the version and the author's time.
+- A holder of a tree does not check the author's signature. A leaf holds
+  none (decided 2026-12-03).
 - The entity id is not a write fact. The path of the leaf holds it, and the
   path is under the root. The version is in `authorship`. For a versioned
   entity it is also an element of the path.
@@ -221,7 +221,7 @@ payload's hash. Raised by the user on 2026-11-28; the split below is proposed.
 | Part | Stated by | Hash | Read by |
 |---|---|---|---|
 | Payload | The author | `H(payload bytes)` | Nodes and users |
-| Authorship: the author, the version, the author's time and the author's signature | The author | With the payload wherever a reader checks it | Nodes and users, once mutations are signed |
+| Authorship: the author, the version and the author's time | The author | With the payload wherever a reader checks it | Nodes and users |
 | Acceptance: `block_seq`, `write_seq` and `time` | The leader | In the leaf of a state tree only | Users |
 
 - The node projection tree was built with payloads and no write facts. Raised
@@ -229,6 +229,8 @@ payload's hash. Raised by the user on 2026-11-28; the split below is proposed.
   check the author's signature, so the assignment leaf carries it as a
   sibling field of the entity (see
   [Write metadata in the assignment](#write-metadata-in-the-assignment)).
+  Since 2026-12-03 a node does not check the author's signature from a leaf,
+  so that reason goes.
 - A state tree binds the pair in one leaf. A user that takes the leaf has
   both.
 - `H(payload bytes)` is the same value in both trees. It is the handle of the
@@ -248,7 +250,7 @@ What each fact amounts to under the signature:
 |---|---|
 | `block_seq`, `write_seq` | That the leader stated them, and states the same to every holder. A holder that follows the frames checks that a leaf changed by the frame of a block carries the number of that block. A replica that folds the log reaches the same leaf |
 | `time` | That the leader stated it. It is the leader's clock and cannot be checked further |
-| `author` | With signed mutations, the author's signature against the author's key. Without them, and for a mutation of the system, that the leader stated it |
+| `author` | That the leader stated it. The author's signature is on the write event, which a consumer of blocks checks |
 
 - The facts are a fixed function of the log, so every holder of the log
   reaches the same root. A tree then holds a sequence number, which the node
@@ -259,7 +261,9 @@ What each fact amounts to under the signature:
 
 ### Write metadata in the assignment
 
-Raised by the user on 2026-11-30. The two sibling fields are not built. Since
+Raised by the user on 2026-11-30. The two sibling fields are not built.
+Since 2026-12-03 a node does not check the author's signature from a leaf, so
+the reason given for them below goes. The section is kept as the record. Since
 2026-12-02 the `DeploymentRecord` of the built leaf carries the
 `WriteMetadata` of the deployment version, and the instance has none. The
 leaf embeds two entities from two writes, so a field for each is proposed
@@ -288,35 +292,82 @@ assigned: []leaf type Assignment {
 The wrappers of the state tree, `config: DeploymentWrapper`, are the other
 form. The content is the same. The user asked for sibling fields.
 
-## Old versions
+## What a frame leaves out
+
+Agreed on 2026-12-03, as the terms of the project
+([State trees](../engineering/api.md#state-trees) holds the table):
+
+- A state tree holds every entity of its stream that is not pruned. Pruned
+  means gone from the tree by a rule of the protocol. A start from a snapshot
+  does not see what was pruned, and a replay of the blocks gives the same
+  tree and the same tables. Whether the blocks are kept is a separate
+  matter.
+- No rule prunes a version of a deployment, an instance, a status or a
+  deleted deployment for now. A deleted secret is pruned at once.
+- A scope is what a user may see of a tree.
+- A frame carries the full structure of a scope. It carries the data of the
+  view state, and a descriptor in place of the rest, which is requested
+  apart. A field no user receives is cleared.
+- The view state is what a page shows with no further request. It is decided
+  by the server, it is the same for every browser, and it is not a subset of
+  the reconciliation state.
+- The reconciliation state is the part of the trees that the cluster is
+  reconciled against. It need not be held as a set of paths. The user called
+  it the live state and left the name open. "Reconciliation state" is the
+  name recommended here, because every version of a secret would count as
+  live under the other name.
+- A descriptor can stand for a branch, so the implementation needs no object
+  for each element behind it. The user sketched one with the length of the
+  list, a read of one element and an append.
+- No hot and cold split is enforced at first. Every element is read from the
+  tables in the same way, and SQLite's cache decides what stays in memory.
+
+Built on 2026-12-03 (storage format 6, in [api.md](../engineering/api.md)):
+the tables hold the trees whole, the reducer marks the view state, the
+in-memory trees hold the view state, and a frame carries a descriptor with
+the count of each list it holds in part. The form of the descriptor and its
+paths were chosen while building and are not confirmed by the user.
+
+Not built:
+
+| Point | Statement | Standing |
+|---|---|---|
+| The descriptor as the handle of the implementation | The built descriptor is a count in a leaf. The elements are read by a function for each entity (`pq.ListDeploymentVersions`, `pq.ListInstancesOfDeployment`, the status history readers). No object stands for a branch with a read and an append | Sketched by the user. Not built |
+| The descriptor in place of the list | The built descriptor of the versions and of the instances is a sibling of the list (tags 2 and 5 of a deployment), so that the paths of v0.0.640 stay as they are. In the agreed picture the list itself is one structure: the elements of the view state and a statement of the rest | Open. The sibling form is a choice made while building |
+| A request for one element by its path | A page reads history through `/v1/deployments/history`, which returns every version, instance and status of one deployment. No request names a path behind a descriptor, and no page reads a descriptor | Not built |
+| The statuses a node had | They are in `node_status_history`, with a descriptor on the wire. No endpoint returns them | Not built |
+| A descriptor for the deployments of a space | The list holds deleted deployments too, as one list keyed by id (agreed 2026-12-03, in place of a split into active and deleted). A frame carries those of the view state and no descriptor, because a count of the list would have to be the count the viewer may see. [state-page-and-admin-stream.md](state-page-and-admin-stream.md#new-descriptors) proposes one for a viewer that takes the whole list, with the deleted deployments and what they held | Open. Proposed 2026-12-04 |
+| A prune rule with a condition | Every built rule prunes at a delete or never. A rule by age or by count, for statuses first, is not designed. It would be part of the protocol and would run in the fold | Not designed |
+| The bytes of a deleted secret | The row is pruned at its delete. The sealed bytes stay in the blocks that wrote them. The user asked for a crypto shred of the ciphertext as the ideal | Not built. [Hard deletion after a removal](user-signed-mutations-and-two-key-secrets.md#hard-deletion-after-a-removal) holds candidates for a related goal |
+| The deleted values | A delete of a secret, a plain value or an asset prunes every version of it. Whether a plain value or an asset is kept after its delete, as a deployment is, was not discussed | Open |
+| The reconciliation state as a defined set | The node projection tree is derived from the tables by its own fold. Nothing states the reconciliation state as a rule of the data model | Not built. The user does not require it |
+
+### Identity and paths
+
+Stated by the user on 2026-12-03: the identity of an entity is independent of
+its path, the same entity can be in more than one place of a tree, and a
+scope is a selector of entities. A scope stated as positions would need a
+large update to select the same entities after a list shifts.
+
+- Every list of the built trees is keyed by the id of its element, so no
+  path shifts.
+- The built scope is a list of paths, derived from the rules at each
+  computation and not stored ([Scope](../engineering/api.md#scope)).
+- An entity is at one path today. A move to another space is a clone and a
+  delete, so the entity at the new path has a new id.
+
+### The store
 
 The agreed direction for leaf bodies is a handle into a pool, hot in memory
 and cold on disk, with no change to the logical model (see
-[Bodies behind handles](node-projection-tree.md#bodies-behind-handles)). A
-version of a deployment that is not live is the main case for it.
-
-The form of 2026-11-29 made history one leaf behind a handle, which needed a
-special case in the definition. With a leaf for each version there is none.
-What follows is proposed and not confirmed.
-
-- A user takes the versions that `live_versions` names. The other versions
-  are in the tree and are not sent.
-- A read of an old version is a request for one deployment. It is one answer
-  and not a subscription.
-- The leader holds the body of a version that is not live cold. The live
-  versions stay in memory, since the node projection tree reads them.
-- This makes what a user takes depend on the content of a leaf,
-  `live_versions`. How that is expressed belongs with the open question of
-  how paths and scopes are resolved.
-
-### The store
+[Bodies behind handles](node-projection-tree.md#bodies-behind-handles)).
 
 | Point | Statement | Standing |
 |---|---|---|
 | Columns | The versions of one deployment differ little, so a columnar store with compression fits them | Direction from the user |
 | A column of version hashes | A hash over the versions of a deployment and the proof of one version are computed from the hashes alone, with no body read | Proposed |
-| One copy | A version is a logged payload. The store is the compacted file of the core stream with an index by entity, or it replaces the `deployment_versions` table. It is not a third copy | Proposed |
-| Status history | The history of a status is the log of the node-reported stream, which is pruned as a prefix. It is not under a root. It is the larger and more uniform data, and the same store serves it | Proposed |
+| One copy | A version is a logged payload and a row of `deployment_versions`, so the database holds it twice today. The store is the compacted file of the core stream with an index by entity, or it replaces the table. It is not a third copy | Proposed |
+| Status history | Every status is state since 2026-12-03, so the history is under the state root of the reported tree. It is the larger and more uniform data, and the same store serves it | Proposed |
 
 ## Scope
 
@@ -369,10 +420,9 @@ leaf.
   fact about the space of another team. That fact is not sensitive.
 - No secret can be learned this way. A sealed secret holds a random nonce,
   and a password hash and a token hash cannot be guessed.
-- Once writes are signed, the signature of the author is in the metadata of
-  the leaf and its hash cannot be confirmed by a guess. A salt is considered
-  again at that time, for the leaves the leader writes with no signature of
-  an author.
+- A leaf holds no signature of its author (decided 2026-12-03), so a
+  signature does not make the hash of a leaf unguessable. A salt is
+  considered for every leaf before leaf hashes are sent.
 
 Tenants share no tree.
 
@@ -473,8 +523,9 @@ matters once scope follows interest. No candidate is proposed before then.
 - Does a browser check hashes, or only agents and scripts?
 - Does a snapshot after a scope change send the whole scope, as for a node,
   or only the paths gained?
-- Is the status history given a root at a checkpoint when the node-reported
-  stream is pruned?
-- Do the old versions of a deployment have a counterpart for secrets, plain
-  values and assets that were deleted? Today a delete removes their versions
-  from the state.
+- Which rule prunes a status, and when? The histories grow with every
+  report, and no rule prunes one today.
+- Is a deleted plain value or asset kept in the tree as a deleted deployment
+  is? Today a delete prunes every version of it.
+- Is the descriptor of a list a sibling of the list, as built, or the list
+  itself?

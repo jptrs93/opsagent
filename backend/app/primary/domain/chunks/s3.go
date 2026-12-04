@@ -12,11 +12,11 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/s3util"
 )
 
 var ErrArchiveS3Config = errors.New("archive bucket is not configured")
@@ -46,15 +46,7 @@ func (s *Service) openS3(cfg *apigen.ClusterSettings) (Target, error) {
 	if accessKeyID == "" || secret == "" || bucket == "" || region == "" {
 		return nil, fmt.Errorf("%w: access key ID, secret access key, bucket, and region are required", ErrArchiveS3Config)
 	}
-	client := s3.NewFromConfig(aws.Config{
-		Region:      region,
-		Credentials: credentials.NewStaticCredentialsProvider(accessKeyID, secret, ""),
-	}, func(o *s3.Options) {
-		if endpoint != "" {
-			o.BaseEndpoint = aws.String(endpoint)
-			o.UsePathStyle = true
-		}
-	})
+	client := s3util.NewClient(s3util.Config{AccessKeyID: accessKeyID, SecretAccessKey: secret, Region: region, Endpoint: endpoint})
 	return newS3Target(client, bucket, s.Loader.MustLoadStringSetting(cfg.Archive.S3Path)), nil
 }
 

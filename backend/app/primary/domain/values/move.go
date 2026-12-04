@@ -1,6 +1,7 @@
 package values
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -23,14 +24,94 @@ var MoveReferencesOutsideSpaceErr = apigen.NewApiErr("The object is referenced f
 
 var ErrMovePreview = errors.New("move preview")
 
+// MoveMutationsDifferErr refuses a write of a move whose mutations are not
+// the ones the move makes.
+var MoveMutationsDifferErr = apigen.NewApiErr("The mutations of the write are not the move it states", "move_mutations_differ", http.StatusBadRequest)
+
+// ErrStatedVersion refuses a write of a move that states, for an entity it
+// updates or deletes, a version other than the one after the version the
+// entity is at.
+var ErrStatedVersion = errors.New("the entity is not at the version before the one this write states")
+
+// Stated is a move as its caller stated it in a write: the clone, the update
+// of each referrer and the delete of the source. The move derives the same
+// mutations from the state, and the write is the move when they are equal.
+type Stated struct {
+	Group     apigen.OperationGroup
+	Mutations []apigen.Mutation
+	// Resolve gives an entity the caller stated the id of the clone: in the
+	// clone itself, and wherever a referrer names the placeholder of the
+	// clone.
+	Resolve func(e *apigen.CoreEntity, cloneID uint64)
+}
+
+type statedKey struct {
+	t  apigen.CoreEntityType
+	id uint64
+}
+
+// Check compares the mutations the caller stated with made, the mutations
+// of the move. The clone states no id, so it is held under id 0.
+func (s *Stated) Check(ctx context.Context, q *pq.Queries, cloneID uint64, made []pq.Mutation) error {
+	if len(s.Mutations) != len(made) {
+		return MoveMutationsDifferErr
+	}
+	stated := make(map[statedKey]*apigen.Mutation, len(s.Mutations))
+	for i := range s.Mutations {
+		m := &s.Mutations[i]
+		stated[statedKey{m.Type(), m.EntityID()}] = m
+	}
+	for i := range made {
+		m := &made[i]
+		key, version := statedKey{m.Type, m.ID}, uint32(1)
+		if m.Kind == pq.Clone {
+			key.id = 0
+		} else {
+			md, err := q.MetadataOf(ctx, m.Type, m.ID)
+			if err != nil {
+				return err
+			}
+			version = md.Authorship.Version + 1
+		}
+		got := stated[key]
+		if got == nil || got.Kind() != m.Kind || got.Header.SourceID != m.Source {
+			return MoveMutationsDifferErr
+		}
+		if got.Header.Version != version {
+			return ErrStatedVersion
+		}
+		entity := got.Entity()
+		if m.Kind == pq.Delete {
+			if entity != nil {
+				return MoveMutationsDifferErr
+			}
+			continue
+		}
+		if entity == nil {
+			return MoveMutationsDifferErr
+		}
+		resolved, err := apigen.DecodeCoreEntity(entity.EncodeUnchecked())
+		if err != nil {
+			return MoveMutationsDifferErr
+		}
+		s.Resolve(resolved, cloneID)
+		if !bytes.Equal(resolved.EncodeUnchecked(), m.Entity.EncodeUnchecked()) {
+			return MoveMutationsDifferErr
+		}
+	}
+	return nil
+}
+
 type Refusal struct {
 	Err      error
 	Entities []apigen.EntityRef
 }
 
 type MovePlan struct {
-	CloneID     uint64
-	Clone       pq.Mutation
+	CloneID uint64
+	Clone   pq.Mutation
+	// Applied is the mutations of the move as the log holds them.
+	Applied     []apigen.Applied
 	Written     apigen.WriteMetadata
 	Deployments []apigen.DeploymentExpectedBlockSeq
 	Policies    []apigen.NetworkPolicyExpectedBlockSeq
@@ -144,6 +225,7 @@ func RewriteReferrer(prev *apigen.DeploymentRecord, t ReferenceType, from uint64
 	if err != nil {
 		return nil, err
 	}
+	def.DropRemovedFields()
 	RewriteReferences(&def.Spec, t, from, to)
 	next, _ := pq.BuildDeploymentUpdate(prev, def)
 	return &apigen.DeploymentRecord{Deployment: *next, Metadata: apigen.WriteMetadata{
@@ -159,7 +241,10 @@ type ValueMove struct {
 	Expected  []apigen.DeploymentExpectedBlockSeq
 	Preview   bool
 	Author    apigen.Author
-	Validate  func(q *pq.Queries, clone StagedClone, referrers []*apigen.DeploymentRecord) ([]Refusal, error)
+	// Stated is the move as a write stated it. It is nil for a move the
+	// primary derives from a request of its own.
+	Stated   *Stated
+	Validate func(q *pq.Queries, clone StagedClone, referrers []*apigen.DeploymentRecord) ([]Refusal, error)
 }
 
 type ValueSource struct {
@@ -243,7 +328,14 @@ func MoveValue(store *state.Engine, m ValueMove, source func(ctx context.Context
 			ms = append(ms, pq.DeploymentMutation(pq.Update, &record.Deployment))
 		}
 		ms = append(ms, pq.DeleteMutation(entityType, m.SourceID))
-		plan.Written = b.Apply(ctx, ms...)[0].Metadata
+		if m.Stated != nil {
+			if err := m.Stated.Check(ctx, q, cloneID, ms); err != nil {
+				return err
+			}
+			b.Group(m.Stated.Group)
+		}
+		plan.Applied = b.Apply(ctx, ms...)
+		plan.Written = plan.Applied[0].Metadata
 		return nil
 	})
 	if m.Preview && errors.Is(err, ErrMovePreview) {

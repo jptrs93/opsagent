@@ -24,12 +24,13 @@ var InvalidReferencingPoliciesErr = apigen.NewApiErr("Referencing network polici
 var ReferencingPoliciesChangedErr = apigen.NewApiErr("Referencing network policies changed; refresh and try again", "referencing_network_policies_changed", http.StatusConflict)
 
 type MoveRequest struct {
-	DeploymentID     uint64
-	ExpectedBlockSeq int64
-	SpaceID          uint64
-	Deployments      []apigen.DeploymentExpectedBlockSeq
-	Policies         []apigen.NetworkPolicyExpectedBlockSeq
-	Preview          bool
+	DeploymentID uint64
+	SpaceID      uint64
+	Deployments  []apigen.DeploymentExpectedBlockSeq
+	Policies     []apigen.NetworkPolicyExpectedBlockSeq
+	Preview      bool
+	// Stated is the move as a write stated it.
+	Stated *values.Stated
 }
 
 func refusalOf(err error, entities ...apigen.EntityRef) (values.Refusal, error) {
@@ -132,9 +133,6 @@ func (s *Service) Move(ctx apigen.Context, req MoveRequest) (*values.MovePlan, e
 		if source == nil || source.Deleted {
 			return NotFoundErr
 		}
-		if req.ExpectedBlockSeq != 0 && source.BlockSeq() > req.ExpectedBlockSeq {
-			return InvalidConfigErrf("deployment %d changed since it was loaded", source.Deployment.ID)
-		}
 		refuse := func(err error, entities ...apigen.EntityRef) error {
 			refusal, err := refusalOf(err, entities...)
 			if err != nil {
@@ -193,6 +191,7 @@ func (s *Service) Move(ctx apigen.Context, req MoveRequest) (*values.MovePlan, e
 		if err != nil {
 			return err
 		}
+		def.DropRemovedFields()
 		def.SpaceID = req.SpaceID
 		def.VolumeID = apigen.Some(source.Deployment.ResolvedVolumeID())
 		cloneID, err := q.PeekEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT)
@@ -272,7 +271,14 @@ func (s *Service) Move(ctx apigen.Context, req MoveRequest) (*values.MovePlan, e
 			return finish()
 		}
 		plan.Clone = ms[0]
-		b.Apply(ctx, append(ms, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, source.Deployment.ID))...)
+		ms = append(ms, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, source.Deployment.ID))
+		if req.Stated != nil {
+			if err := req.Stated.Check(ctx, q, cloneID, ms); err != nil {
+				return err
+			}
+			b.Group(req.Stated.Group)
+		}
+		plan.Applied = b.Apply(ctx, ms...)
 		return nil
 	})
 	if req.Preview && errors.Is(err, values.ErrMovePreview) {

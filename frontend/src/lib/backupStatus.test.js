@@ -1,23 +1,25 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {databaseSize, databaseSizeHint, databaseSizeText} from "./backupStatus.js";
+import {blocksBehind, databaseSizeText, syncFresh} from "./backupStatus.js";
 
-test("the database size is the file plus its write-ahead log", () => {
-    assert.deepEqual(databaseSize({dbSizeBytes: 5_877_760, walSizeBytes: 1_870_512}), {db: 5_877_760, wal: 1_870_512, total: 7_748_272});
-    assert.equal(databaseSizeText({dbSizeBytes: 5_877_760, walSizeBytes: 1_870_512}), "7.75 MB (1.87 MB WAL)");
-    assert.equal(databaseSizeHint({dbSizeBytes: 5_877_760, walSizeBytes: 1_870_512}), "primary.db 5.88 MB + write-ahead log 1.87 MB");
-});
-
-test("a database with no write-ahead log still shows the bracket", () => {
-    assert.equal(databaseSizeText({dbSizeBytes: 4096}), "4.1 KB (0 B WAL)");
-});
-
-test("a status with no size reads as unknown", () => {
+test("the database size is one number, and unknown when the status has none", () => {
+    assert.equal(databaseSizeText({dbSizeBytes: 7_748_272}), "7.75 MB");
+    assert.equal(databaseSizeText({dbSizeBytes: 3_204_000_000}), "3.20 GB");
     assert.equal(databaseSizeText(undefined), "unknown");
     assert.equal(databaseSizeText({configured: true}), "unknown");
-    assert.equal(databaseSizeHint(null), "");
 });
 
-test("a large database is shown in gigabytes", () => {
-    assert.equal(databaseSizeText({dbSizeBytes: 3_200_000_000, walSizeBytes: 4_000_000}), "3.20 GB (4.00 MB WAL)");
+test("the bucket is behind by the blocks it does not hold", () => {
+    assert.equal(blocksBehind({localBlockSeq: 120, remoteBlockSeq: 117}), 3);
+    assert.equal(blocksBehind({localBlockSeq: 120, remoteBlockSeq: 120}), 0);
+    assert.equal(blocksBehind(null), 0);
+});
+
+test("a sync is fresh for thirty seconds while the replicator runs with no error", () => {
+    const now = 1_800_000_000_000;
+    assert.equal(syncFresh({running: true, lastSyncAt: new Date(now - 6_000)}, now), true);
+    assert.equal(syncFresh({running: true, lastSyncAt: new Date(now - 31_000)}, now), false);
+    assert.equal(syncFresh({running: true}, now), false);
+    assert.equal(syncFresh({running: false, lastSyncAt: new Date(now)}, now), false);
+    assert.equal(syncFresh({running: true, error: "upload failed", lastSyncAt: new Date(now)}, now), false);
 });

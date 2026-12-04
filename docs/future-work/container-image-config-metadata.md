@@ -102,9 +102,9 @@ Dev Container metadata defines development environment configuration. It is adja
 
 OpenDeploy should define a schema format based on JSON Schema. JSON Schema already represents types, required fields, enums, defaults, descriptions, string formats, numeric bounds, arrays, and objects. OpenDeploy can add extension fields for deployment-specific semantics.
 
-For source-built deployments, OpenDeploy should support a schema file in the repository next to `fleet.next`, for example `opendeploy.schema.json`.
+For source-built deployments, OpenDeploy should support a schema file in the repository next to the `flake.nix` the image is built from, for example `opendeploy.schema.json`.
 
-When OpenDeploy builds an image, it should attach the schema to the produced image digest as an OCI artifact when the target registry supports it. It can also add a small label that points to the schema artifact or to a schema file inside the image.
+An image OpenDeploy builds is imported into the node's containerd image store and pushed to no registry (`backend/lib/engine/prepare/nixdocker`), so there is no registry to attach an artifact to. Such an image can carry a small label that points to a schema file inside the image, or a small inline schema. If built images are later pushed to a registry, OpenDeploy should attach the schema to the produced image digest as an OCI artifact when that registry supports it.
 
 For externally supplied images, OpenDeploy should discover schemas in this order:
 

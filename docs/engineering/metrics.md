@@ -17,8 +17,8 @@ second table; everything before it is about the per-container table.
 ## Direction
 
 - **Node-level sampler, not per-runner collectors.** One sampler per agent
-  process owns the tick, the run registry, per-read timeouts, and the slow disk
-  tier. Runners contribute only registration and deregistration.
+  process owns the tick, the run registry, and the slow disk tier. Runners
+  contribute only registration and deregistration.
 - **cgroup-direct reads, not `task.Metrics`.** containerd is not in the
   sampling path. The kernel's cgroup v2 files are read directly from
   `/sys/fs/cgroup`. This removes the shim/gRPC dependency (a wedged shim cannot
@@ -40,7 +40,8 @@ second table; everything before it is about the per-container table.
   OCI spec, for created and adopted containers alike. The installer's
   containerd config uses the cgroupfs driver, under which the path is taken
   literally. `/proc/<pid>/cgroup` is read once at registration as a tripwire
-  that logs a mismatch; it is verification, not resolution.
+  that logs a mismatch; the runner's path is still the one sampled, and the
+  path from `/proc` is used only for a target registered without one.
 - **Placement in the key.** Container IDs, volume dirs, and log dirs are
   keyed on deployment ID alone and would collide if two placements of one
   deployment landed on a node. The metrics key carries
@@ -209,7 +210,7 @@ have, so a walk stays the fallback either way.
 
 - Fast tier: 10 seconds (`metrics.DefaultInterval`), matching cAdvisor's
   housekeeping interval and the 10-second window of the kernel's PSI `avg10`
-  fields. Cost per container per tick is 9 cgroup file reads plus 4 procfs
+  fields. Cost per container per tick is 10 cgroup file reads plus 4 procfs
   reads; the cgroup reads are microseconds, the TCP tables and fd listing
   scale with the container's socket and descriptor counts but stay in the
   low milliseconds even for busy servers — well under 0.1% of a core for
@@ -241,7 +242,7 @@ Metric kinds, which fix what the query layer does with each field:
   last value): `cpu_usage/user/system/throttled_usec`, `cpu_nr_throttled`,
   `io_*_bytes/ops`, `net_*`, `mem_oom`, `mem_oom_kill`,
   `psi_*_total_usec`.
-- Gauges (point-in-time; rollups keep min/max/last): `mem_current`,
+- Gauges (point-in-time; a rollup takes the bucket mean): `mem_current`,
   `mem_peak`, `mem_anon/file/kernel/shmem`, `pids`, `tcp_*`, `open_fds`.
 - Kernel-computed averages (already rates; never differenced or summed):
   `psi_*_avg10/60/300`.
@@ -267,10 +268,9 @@ drops what the log design pays for those problems.
 One `MetricsSample` message in `api-contract/model/metrics.proto` defines
 the row for the WAL payload, the parquet schema, and any later API shape.
 Metric fields are `optional` scalars so absence is presence-encoded, never
-zero. (cleanproto before v1.24.0 dropped zero-valued optionals on encode, so
-a fresh cgroup's `cpu_usage_usec = 0` decoded as absent; the generator pin
-was raised to v1.24.0 for this.) `apigen.MetricsSample` is the store's only
-public row type; the parquet struct is an internal mirror with snake_case
+zero: the generated encoder writes a present zero, so a fresh cgroup's
+`cpu_usage_usec = 0` decodes as present. `apigen.MetricsSample` is the
+store's only public row type; the parquet struct is an internal mirror with snake_case
 column tags, copied field-for-field by name and checked complete by a test.
 The parquet row is a flat mirror of the message:
 
@@ -278,7 +278,7 @@ The parquet row is a flat mirror of the message:
 time                  TIMESTAMP(ms)   deployment_id          INT32
 scheduled_instance_id INT32           ordinal                INT32
 spec_version          INT32           run                    INT32
-(spec_version holds the top-level deployment version; the column name predates that)
+(scheduled_instance_id and spec_version hold the message's instance_id and deployment_version)
 node_id               INT32           terminal               BOOLEAN
 
 cpu_usage_usec cpu_user_usec cpu_system_usec cpu_throttled_usec cpu_nr_throttled
@@ -294,12 +294,12 @@ volume_bytes volume_inodes                                  INT64 optional
 psi_{cpu,mem,io}_{some,full}_{avg10,avg60,avg300}           DOUBLE optional
 ```
 
-About 57 columns. A wide row is chosen over narrow `(key, time, metric,
+64 columns. A wide row is chosen over narrow `(key, time, metric,
 value)` rows because the metric set is fixed; there is no shredding,
 threshold, or spill machinery. Rows within a file are sorted by the full
 key `(deployment_id, scheduled_instance_id, ordinal, spec_version, run)`
-(the `spec_version` column carries the placement's top-level deployment
-version since v0.0.611; older files hold the spec version)
+(the `spec_version` column carries the deployment version; files written
+before v0.0.611 hold the spec version)
 then `time`, key-major rather than the log store's time-major: a run's
 counters are then monotonic within a column run and delta-encode to a few
 bytes per row, row-group statistics on `deployment_id` prune per-deployment
@@ -408,7 +408,7 @@ manifest is read by queries and is not listed as a chunk.
 
 Sealed days are read from parquet; today from the WAL. The union is
 complete because a WAL is deleted only after its parquet is committed. The
-query primitives in `metricstore` (no endpoints yet):
+query primitives in `metricstore`:
 
 - `Scan(ctx, dir, node, Query, yield)` streams matching samples in file
   order over the days a `Query{From, To, DeploymentID, InstanceID}`
@@ -426,22 +426,23 @@ query primitives in `metricstore` (no endpoints yet):
 - `Collect` runs `Scan`, sorts by key then time, and drops exact
   `(key, time)` duplicates, which is what the double-commit case above
   produces. `GroupByKey` splits that into per-run series.
-- `Fields` lists every metric with its kind (`Counter`, `Gauge`, `Average`)
-  and accessor; `Rate(prev, cur, field)` is the only counter arithmetic:
+- `Fields` lists every metric with its kind (`Counter`, `Gauge`, `Average`,
+  `Held`) and accessor; `Rate(prev, cur, field)` is the only counter arithmetic:
   same key, later time, non-decreasing value, else no result.
 - `Store.Latest()` is the last non-terminal sample per registered run, kept
   in memory by `Consume`; a terminal sample removes its key. It is a cache
   over the WAL for the live view, not a store. `LatestPairs` also keeps the
   sample before it, so `LatestEntry` can report a per-second rate for every
   counter without touching disk.
-- `Store.LatestResponse` also returns `volumes`: the last reading of every
-  volume directory on the node that a deployment holds, under the id of that
-  deployment, with when it was taken and how long the walk took. It comes
+- `Store.LatestResponse` answers `POST /v1/metrics/latest` on a node from
+  these in-memory pairs, with no scan and no rollup. It also returns
+  `volumes`: the last reading of every volume directory on the node that a
+  deployment holds, under the id of that deployment, with when it was taken and how long the walk took. It comes
   from the sampler through `Store.Volumes`, not from the rows, so it lists a
   volume whose deployment is stopped.
 - `Rollup(ctx, dir, node, RollupRequest)` is the query-time engine behind
-  the API: it aligns the range to the step (`ChooseStep` picks from a 10 s
-  to 24 h ladder for about 300 points when none is given; `AlignRange`
+  `POST /v1/metrics/query`: it aligns the range to the step (`ChooseStep`
+  picks from a 10 s to 24 h ladder for about 300 points when none is given; `AlignRange`
   truncates the start to the step), scans `[start - 3 min, end)` so the
   first bucket's rate has a predecessor, and emits one `Series` per (run,
   field). Samples are folded into per-field bucket sums as the scan streams
@@ -480,16 +481,12 @@ storage under the same key scheme ([chunk-archive.md](chunk-archive.md)).
 Reading history from the bucket, after which local retention is a cache
 window, is not built.
 
-A later rollup pass over sealed days exists for query efficiency on long
-time ranges, not for space. A 30-day chart at 10s resolution reads 259,200
-rows per run; at 5-minute resolution it reads 8,640 and the plotted result
-is the same. The pass emits 5-minute rows into the same schema with a
-`resolution` column: for counters that is keeping every tenth sample (the
-raw counter still carries exact totals, so rates over any window at or above
-the rollup resolution are exact), for gauges min/max/last, for kernel
-averages last. The query planner picks the coarsest resolution that
-satisfies the requested range and step. This falls out of storing raw
-counters; it would not with pre-differenced deltas.
+Rollups are computed at query time from raw samples (`Rollup`, above);
+nothing stores a coarser resolution. A 30-day chart at 10s resolution reads
+259,200 rows per run. A stored rollup pass over sealed days, which would cut
+that for long ranges, is not built. Because the store keeps raw counters,
+such a pass could keep a subset of samples and rates over any window at or
+above its resolution would stay exact.
 
 ## Node metrics
 
@@ -635,7 +632,7 @@ host-mount paths of deployments as a source for that map.
 Not yet: the writable snapshot layer's usage, the self-deployment target,
 stored rollup (the rollup engine runs at query time), and reading from the
 bucket. Sealed files are recorded as chunks and sent to the bucket when the
-archive is on ([chunk-archive.md](chunk-archive.md)). A leaked-cgroup sweep is no longer needed: a cgroup belongs to a
+archive is on ([chunk-archive.md](chunk-archive.md)). A leaked-cgroup sweep is not needed: a cgroup belongs to a
 container, and the runner removes leftover containers of its family before
 every start.
 

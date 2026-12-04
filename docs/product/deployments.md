@@ -35,8 +35,9 @@ wrapper as a record `{deployment, meta}` with `version`, `blockSeq`,
 `hostPort`, `devShmSizeKb`, or `flushIntervalMs` means the default, and
 every enum must be set to a defined non-zero value.
 
-A deployment is created by posting a `DeploymentCreateRequest` to
-`POST /v1/deployments/create`:
+A deployment is created by a create mutation of the one write
+(`POST /v1/write`, [api.md](../engineering/api.md#the-one-write)). The body
+of the mutation is the `Deployment`:
 
 ```json
 {
@@ -77,15 +78,16 @@ A deployment is created by posting a `DeploymentCreateRequest` to
 client reads and writes them as `{value: {alternative}}`, so the workload is
 `spec.workload.value.container` and an env var is `envVar.value.literal`.)
 
-The spec of an existing deployment is updated by posting a
-`DeploymentUpdateRequest` to `POST /v1/deployments/update` whose `update`
-oneof is `spec`. Its name, space and node placement are fixed at creation. Its
-running state changes through `running_only`, its version alone through
-`version_only`, and a forced restart is the `restart` kind (see Config
-versioning). A move to another space is a separate operation that makes a new
-deployment (see [Space moves](#space-moves)). Every kind
-carries the `expected_block_seq` the caller observed, the block of the
-deployment's last write; 0 skips the check.
+An existing deployment is changed by an update mutation of the one write
+that states the deployment whole. Its name, space and node placement are
+fixed at creation. Its spec, its running state (`scheduling.running`) and its
+version change by stating them, and a forced restart is
+`scheduling.restartGeneration` plus one (see Config versioning). There is no
+partial update. A move to another space is a separate operation that makes a
+new deployment (see [Space moves](#space-moves)). The mutation states the
+version it makes, the one after the version the caller read, and is refused
+when the deployment was written since. A write states a spec in normal form,
+and the primary refuses one that is not and rewrites nothing.
 
 `scheduling.placement.dedicatedNodes.nodes` is the required canonical placement and
 references the node's entity id; validation accepts exactly one positive node id
@@ -100,9 +102,6 @@ deployment's current identity and node placement as display metadata.
 | `remoteImage` | `image` | Pulls `image:version` (version is the workload's desired tag/digest) into containerd's content store and unpacks it. GHCR images (`ghcr.io/owner/image`) use the configured GitHub token for validation, tag discovery, and pulls on primary and secondary nodes. Other registries use anonymous access. |
 
 For private GHCR images, configure the GitHub token in Settings with a classic personal access token that has `read:packages` and access to the package (authorize organization SSO where required). No separate registry credential is needed. Without a configured token, GHCR requests are anonymous. Token changes apply to the next validation or pull. See [GitHub’s container registry authentication documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry).
-
-`githubRelease` remains as an internal-only source for the `OPENDEPLOY`
-self-deployment. Public create/update validation rejects it.
 
 ### Container runtime
 
@@ -133,14 +132,14 @@ the internal identities, and the self-deployment cannot be stopped.
 
 `spec.networking` controls container network mode and published ports.
 
-- An unspecified networking mode defaults to `VIRTUAL` during validation.
+- An unspecified networking mode is rejected on create and update. The editor and the HCL form default to `VIRTUAL`.
 - `HOST` joins the host network namespace and requires `use_host_network` when creating or updating the deployment.
 - `VIRTUAL` creates a per-run network namespace with stable inbound IPv6 address `I`, run-scoped preferred outbound IPv6 address `O`, and a machine-local IPv4 egress address. Both IPv6 addresses are preassigned; `I` is non-preferred and routed only to the current run, while `O` remains preferred and routed for that run's full lifetime.
-- `portForwarding` publishes host-interface TCP or UDP ports to container ports through nftables DNAT and requires `VIRTUAL`, e.g. `{protocol: TCP, hostPort: 8443, containerPort: 443}`. A `hostPort` below 1024 requires `use_privileged_ports`. A save is refused when another deployment on the node already forwards the same protocol and port, or when the platform listens there (the Web UI, cluster and enrollment listeners on the primary, the WireGuard port on every node). Its `ipFilter` is a list of `{mode: ALLOW | DENY, prefix: IpPrefix}` entries; a bare address is a host prefix. The HCL form writes them as `allow = [...]` and `deny = [...]` lists, and the UI form edits the allow list and carries deny entries through unchanged.
+- `portForwarding` publishes host-interface TCP or UDP ports to container ports through nftables DNAT and requires `VIRTUAL`, e.g. `{protocol: TCP, hostPort: 8443, containerPort: 443}`. A `hostPort` below 1024 requires `use_privileged_ports`. A save is refused when another deployment on the node already forwards the same protocol and port, or when the platform listens there (the Web UI, cluster and enrollment listeners on the primary, the WireGuard port on every node). Its `ipFilter` is a list of `{mode: ALLOW | DENY, prefix: IpPrefix}` entries; a bare address is a host prefix. The HCL form writes them as `allow = [...]` and `deny = [...]` lists, and the UI form edits the allow list and carries deny entries through unchanged. A `DENY` entry is rejected on write: deny filters are not implemented.
 - `ingress` accepts passthrough and HTTPS routes in virtual mode; the route's `config` oneof is `tlsPassthrough {hostPort, containerPort}` (an absent `hostPort` means `443`) or `https {containerPort, pathPrefix, stripPrefix, backendProtocol, maxRequestBodyBytes, flushIntervalMs, certSource}`. Netproxy selects a passthrough route by TLS SNI and relays the original TCP stream to a READY backend without termination; an HTTPS route is terminated by netproxy and routed by hostname and path prefix, with `certSource` either `acme {challenge: HTTP_01 | TLS_ALPN_01}` or `secret {secret: SecretRef}`. An absent `certSource` is `acme` with HTTP-01. With `acme`, a node that publishes the hostname obtains the certificate from the ACME CA, and every route of a hostname states the same challenge method across the cluster. The deployment's networking pane shows, for each such hostname, the expiry of its certificate and what the last attempt is doing or why it failed ([ACME certificates](../engineering/networking.md#acme-certificates)). Every route carries `listen` entries `{node: any | specific {nodeId}, addresses: IpPrefix[]}` choosing which node addresses it is published on; no entries means every address of the node the deployment is scheduled on, an empty `addresses` list means every address of the selected node, and the whole-family prefixes `0.0.0.0/0` and `::/0` (HCL `ipv4()` and `ipv6()`) select one family. `any_node()` opts into every node that can reach the backend. The primary Web UI's listener is a reserved claim: routes that would land on it are excluded (wildcard selectors) or rejected (literal selectors).
-- Virtual-mode deployments publish endpoint status for `.internal` DNS discovery through the per-machine netproxy deployment.
-- An environment variable of type `Address` selects a same-node virtual deployment and stores its deployment and space IDs. The consuming container receives that target's stable inbound IPv6 address `I` when it starts; run-scoped `O` is never exposed through Address refs. A target cannot be deleted or changed out of virtual networking while Address references remain (see Config versioning). A move of the target to another space rewrites the references to the clone (see [Space moves](#space-moves)).
-- Workers reconcile cross-machine fixed tunnels and workload routes. Equivalent primary-node remote routing, unpublished candidate `O` distribution, policy, and public ingress remain incomplete.
+- Virtual-mode deployments are discoverable by `.internal` DNS names, which the per-machine netproxy deployment answers from endpoints derived from instance assignments.
+- An environment variable of type `Address` selects a virtual deployment in the deployment's own space or the global space and stores its deployment and space IDs. The consuming container receives that target's stable inbound IPv6 address `I` when it starts; run-scoped `O` is never exposed through Address refs. A target cannot be deleted or changed out of virtual networking while Address references remain (see Config versioning). A move of the target to another space rewrites the references to the clone (see [Space moves](#space-moves)).
+- Every node, the primary included, reconciles its WireGuard peers and remote workload routes from its projection and enforces the network policies (see [networking.md](../engineering/networking.md)).
 
 ### Host access permissions
 
@@ -161,11 +160,11 @@ destination, as a create does. A grant scoped to the old deployment does not
 reach the clone, which has a new id. Forks, including
 forks from deleted deployments, follow the same checks as any other create.
 
-Human cluster admins have both permissions across all spaces. Space admins and
-agent sessions do not inherit them from the built-in roles. Cluster admins can
+Human cluster admins have all three permissions across all spaces. Space admins and
+agent sessions do not inherit them from the built-in grant templates. Cluster admins can
 grant them for selected spaces or existing deployments through Users & access.
 Agent access requires an explicitly delegable grant. Existing workloads keep
-running when the built-in policy updates; subsequent create/update requests
+running when a built-in grant template changes; subsequent create/update requests
 use the new permissions.
 
 Custom paths are a privileged escape hatch. Validation requires clean absolute
@@ -186,8 +185,9 @@ underlying node; it does not confine host access to that space.
 
 A deployment has one version, `version` on the record's `meta`. It is a
 per-deployment integer that starts at 1 and goes up by one on every write
-of any kind: a spec change, a stop, a start, a forced restart, a rename, a
-placement change. Nothing counts spec changes apart from it.
+of any kind: a spec change (a pin rewritten by a value update or a space
+move included), a stop, a start, a forced restart. Nothing counts spec changes
+apart from it.
 
 An instance pins one version and runs that version for its whole life, and
 every new version gets a new instance. The status of an instance therefore
@@ -202,17 +202,18 @@ spec of the version before it. The history tab words a row that way: a
 version whose spec is equal to the one before it and whose restart
 generation moved is a restart.
 
-Storage is the write log plus two materialised tables: `deployments`
-holds the current row of every live deployment (`version`,
-`space_id`, `name`, and the `metadata` of its last write) and `deployment_versions` holds each
-retained version with its full `Deployment` snapshot, keyed by
-`(deployment_id, version)`. A version is retained while it is current or a
-retained instance pins it. Every change is one logged mutation
+Storage is the write log plus two tables built from it: `deployments`
+holds the current row of every deployment that is not deleted (`version`,
+`space_id`, `name`, and the `metadata` of its last write) and `deployment_versions` holds every
+version with its full `Deployment` snapshot, keyed by
+`(deployment_id, version)`. No version is pruned. The stream sends a browser
+the current version and each version a shown instance pins, with a count of
+the versions the deployment has. Every change is one logged mutation
 carrying the whole document, and the UI reconstructs the sequence of
-changes from the deployment's logged history.
+changes from the versions `/v1/deployments/history` returns.
 
-Deleting is its own request, `POST /v1/deployments/delete`, guarded by the
-`expected_block_seq` the caller observed. The delete is the next version of the
+Deleting is a delete mutation of the one write (`POST /v1/write`), which
+states the version after the one the caller observed. The delete is the next version of the
 deployment: a delete mutation in the log, and a wrapper with no document
 in the stream, the history and the deleted list. The Web UI shows it as a
 last record at that version with `meta.deleted` set, over the document of
@@ -227,8 +228,8 @@ deployment keeps them. The delete is refused with `reference_in_use` while
 another deployment mounts the volume through `crossDeploymentMounts`, as it
 is while an Address reference remains.
 
-A forced restart is the `restart` kind of `POST /v1/deployments/update`.
-It increments `scheduling.restartGeneration` and leaves everything else as
+A forced restart is an update that increments
+`scheduling.restartGeneration` and leaves everything else as
 it was, so the version advances and the spec is the spec of the version
 before. The scheduler keys placements on the
 version, so the running placement is superseded exactly as it would be by a
@@ -252,12 +253,13 @@ The selected workload's `version` inside the persisted `DeploymentSpec` and
 
 A deployment keeps one space for life. The space is part of the workload's
 inbound address, DNS name and issued TLS identity, and no update kind changes
-it: a spec update that carries another `spaceId` is refused with
-`deployment_space_fixed`. An instance pins one deployment version and every
+it: no update request carries a space, and the update check refuses a record
+in another space with `deployment_space_fixed`. An instance pins one deployment version and every
 version of a deployment has the same space, so the scheduler compares no
 spaces.
 
-A move to another space is `POST /v1/deployments/move`. One block writes a
+A move to another space is a write of the deployment move group
+(`POST /v1/write`). One block writes a
 clone of the deployment in the destination, rewrites every reference to the
 old deployment, and deletes the old deployment.
 
@@ -350,11 +352,13 @@ moved past alive until some later version happened to succeed. This is what keep
 a rollout that fails repeatedly — a prepare that errors, a container that never
 reports ready — from leaving one live placement per pushed version.
 
-Finalized instances are therefore not display state. Storage retains the last
-instance of each `(deployment, instance_ordinal)` after it is finalized, evicting
-it once a newer instance is created for that ordinal, and rebuilds that view from
-SQL on boot. It is offered only to the Web UI state stream; reconciliation and
-routing snapshots never include a finalized placement, which owns no address.
+Finalized instances are therefore not display state. Storage keeps every
+instance. The Web UI state stream carries the last instance of each
+`(deployment, instance_ordinal)` after it is finalized, until a newer
+instance is created for that ordinal or the deployment is deleted (the view
+state, see [api.md](../engineering/api.md#state-trees)). The history of a
+deployment lists the others. Reconciliation and routing snapshots never
+include a finalized placement, which owns no address.
 
 ### PreparerStatus
 
@@ -392,7 +396,7 @@ has none.
 
 ## Deployment identification
 
-Each deployment has an integer `id` (primary key) assigned when it is created via `POST /v1/deployments/create`. Human-readable metadata lives directly on `Deployment` (`name`, `spaceId`), and application identity is `{scheduling.placement.dedicatedNodes.nodes[0], spaceId, name}`. Active-identity uniqueness is a Go-level check under the store mutex on create and on the clone of a space move (the identity lives inside the event snapshots, so it cannot be a SQL constraint). All API requests, storage keys, and log file paths use the integer `id`.
+Each deployment has an integer `id` (primary key) assigned when it is created. Human-readable metadata lives directly on `Deployment` (`name`, `spaceId`), and application identity is `{scheduling.placement.dedicatedNodes.nodes[0], spaceId, name}`. Active-identity uniqueness is a Go-level check under the store mutex on create and on the clone of a space move (the identity lives inside the event snapshots, so it cannot be a SQL constraint). All API requests, storage keys, and log file paths use the integer `id`.
 
 Deleting a deployment releases its human-readable identity tuple and removes its volumes from its node. It retains the ID, configuration history, status history, logs, and other ID-owned records. Creating a deployment later with the same space, node, and name creates a completely new and independent deployment with a fresh ID and version history. It does not restore, continue, or otherwise inherit the deleted deployment.
 
@@ -463,8 +467,8 @@ accepts a deleted deployment.
 
 What can be read is what a delete keeps:
 
-- The history and the instances come from the write log, which is never
-  pruned.
+- The versions, the instances and their statuses stay in the tables. No rule
+  prunes them.
 - Logs and metrics come from the nodes the deployment ran on, for as long as
   those nodes retain them (30 days of logs). A log search reads the node of
   the deployment's last instance. A metrics query reads every node an instance
@@ -528,7 +532,7 @@ document; Code is the default and the last choice is remembered per browser.
 In HCL, `name` and `space` sit directly in the `deployment` block; the
 `scheduling` block mirrors the API (`running = true` and
 `dedicated_nodes { nodes = [node("name")] }`), and the version sits in
-the source block, `nix_image_build { repo, flake, commit }` or
+the source block, `nix_image_build { repo, flake, version }` or
 `remote_image { image = "repository:tag" }`: a Nix commit beside its
 repository, or the tag or digest of the container image reference itself.
 The older `nix_docker_build` and `container_image` block names are rejected
@@ -561,13 +565,13 @@ stopped requires only well-formed fields.
    repository or flake path requires Validate before the deployment can be
    saved running.
 2. The user picks a version (and optionally edits the deployment spec) and submits.
-3. The frontend calls `POST /v1/deployments/update` — a `version_only`
-   update carrying the target version (which also marks the deployment
-   running), or a `spec` update with the new typed `spec` (which carries the
-   workload version inside it) if the spec was edited. A spec update never
-   changes the running state; when the toggle moved as well, a `running_only`
-   update follows as a second request.
-4. For an effective running Nix transition, the backend verifies the exact remote commit and regular `flake.nix` tree entry, then writes the spec with the selected workload's version and `scheduling.running=true`, and bumps `Deployment.Version`. Verification failure writes nothing.
+3. The frontend sends an update of the deployment through the write: the
+   target version with the deployment marked running, or the new typed
+   `spec` (which carries the workload version inside it) if the spec was
+   edited. A spec update never
+   changes the running state; when the toggle moved as well, an update of
+   the running state follows as a second request.
+4. For an effective running Nix transition, the backend verifies the exact remote commit and regular `flake.nix` tree entry, then writes the spec with the selected workload's version and `scheduling.running=true`, which advances the deployment's version (`authorship.version`). Verification failure writes nothing.
 5. The operator's reconciliation loop picks up the change and starts a
    preparer.
 6. The preparer resolves runtime inputs, then clones/fetches, pulls, or
@@ -598,7 +602,7 @@ under the facts of the run, and the history shows it on the status line.
 
 ## Deployment history
 
-The history sidebar shows a chronological log of all deployment config and status changes. Config entries show the version number and what changed (version deployed, running toggled, restarted, deleted). A space move is not an entry of its own: the history of the old deployment ends in its delete, and the history of the clone starts at "created". Status entries show preparer and runner state transitions (diff-rendered against the previous entry so unchanged sections aren't repeated). All entries are fetched via `POST /v1/deployments/history` with the integer deployment ID. History is read from the write log: the deployment's own mutations (one full-snapshot document per change: spec updates and the delete; a space move is the delete of the old deployment and the first record of the clone) and the status mutations of every instance the deployment ever had, found through the instances' logged creates. A deleted deployment keeps its history; it is shown read-only, without revert links ([Deleted deployments](#deleted-deployments)).
+The history sidebar shows a chronological log of all deployment config and status changes. Config entries show the version number and what changed (version deployed, running toggled, restarted, deleted). A space move is not an entry of its own: the history of the old deployment ends in its delete, and the history of the clone starts at "created". Status entries show preparer and runner state transitions (diff-rendered against the previous entry so unchanged sections aren't repeated). All entries are fetched via `POST /v1/deployments/history` with the integer deployment ID. History is read from the tables, which keep all of it: the versions of the deployment (one full-snapshot document per change: spec updates and the delete; a space move is the delete of the old deployment and the first record of the clone) and every status of every instance the deployment ever had. A deleted deployment keeps its history; it is shown read-only, without revert links ([Deleted deployments](#deleted-deployments)).
 
 ## Empty state
 

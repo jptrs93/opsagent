@@ -8,7 +8,7 @@ import {
     allNodesExcluding,
     allowEffect,
     alwaysEnabled,
-    createPayload,
+    draftPolicy,
     decide,
     denyEffect,
     describeNodes,
@@ -20,8 +20,6 @@ import {
     newDraft,
     policySentence,
     runPermission,
-    togglePayload,
-    updatePayload,
     userSpaces,
 } from "./nodeAccessPolicies.js";
 
@@ -108,26 +106,24 @@ test("a new draft needs a name and a node before it can be saved", () => {
     assert.deepEqual(draftProblems({...draft, name: "p", nodesMode: MODE_EXCEPT}), []);
 });
 
-test("a draft round-trips a policy into its update payload", () => {
+test("a draft round-trips a policy into the fields a write states", () => {
     const stored = policy("edge is prod only", denyEffect(), exactNodes([2]), allSpacesBut(2));
     const draft = draftFromPolicy(stored);
     assert.equal(draft.nodesMode, MODE_EXACT);
     assert.equal(draft.spacesMode, MODE_EXCEPT);
-    assert.deepEqual(updatePayload(stored, draft), {
-        id: 10, expectedBlockSeq: 7, name: "edge is prod only", disabled: false, nodes: stored.nodes, rule: stored.rule,
-    });
+    assert.deepEqual(draftPolicy(draft), {name: "edge is prod only", disabled: false, nodes: stored.nodes, rule: stored.rule});
 });
 
-test("createPayload trims the name and carries the run permission", () => {
-    const payload = createPayload({...newDraft(), name: "  p  ", enabled: false, deny: false, nodesMode: MODE_EXCEPT, nodeIds: [1], spacesMode: MODE_EXACT, spaceIds: [2]});
+test("draftPolicy trims the name, carries the run permission and states its lists in canonical form", () => {
+    const payload = draftPolicy({...newDraft(), name: "  p  ", enabled: false, deny: false, nodesMode: MODE_EXCEPT, nodeIds: [1], spacesMode: MODE_EXACT, spaceIds: [2]});
     assert.deepEqual(payload, {
         name: "p", disabled: true, nodes: allNodesExcluding([1]),
         rule: {effect: allowEffect(), selector: {permissions: runPermission(), spaces: exactSpaces(2)}},
     });
 });
 
-test("togglePayload flips only the switch", () => {
-    assert.deepEqual(togglePayload(everything), {
-        id: 2, expectedBlockSeq: 7, name: "all_spaces_everywhere", disabled: true, nodes: everything.nodes, rule: everything.rule,
-    });
+test("draftPolicy states its lists sorted and without duplicates", () => {
+    const payload = draftPolicy({...newDraft(), name: "p", nodeIds: [3, 1, 3], spacesMode: MODE_EXACT, spaceIds: [5, 2, 2]});
+    assert.deepEqual(payload.nodes, exactNodes([1, 3]));
+    assert.deepEqual(payload.rule.selector.spaces, {exactSpaces: {values: [2, 5]}});
 });

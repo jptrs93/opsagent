@@ -61,41 +61,62 @@ func WriteStatus(store *state.Engine, instanceID uint64, f func(*apigen.Instance
 			return nil
 		}
 		current.InstanceID = instanceID
-		return writeStatus(ctx, q, b, current)
+		write, err := q.NextInstanceStatus(ctx, pq.CanonicalInstanceStatus(current))
+		if err != nil {
+			return err
+		}
+		b.Apply(ctx, write)
+		return nil
 	}); err != nil {
 		panic(fmt.Sprintf("write instance status: %v", err))
 	}
 }
 
-// WriteReplicatedStatus writes the status a node reported, as a write of
-// that node.
-func WriteReplicatedStatus(store *state.Engine, nodeID uint64, st *apigen.InstanceStatus) {
-	if st == nil || st.InstanceID == 0 || !st.UpdatedAt.Present {
-		return
-	}
-	ctx := context.Background()
-	current := *st
-	if err := state.Write(store, apigen.NodeAuthor(nodeID), func(q *pq.Queries, b *state.Block) error {
-		return writeStatus(ctx, q, b, &current)
-	}); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		panic(fmt.Sprintf("write replicated instance status: %v", err))
-	}
+// StatusGapError refuses a batch of statuses: the batch does not state the
+// version after the one the primary holds of an instance.
+type StatusGapError struct {
+	InstanceID    uint64
+	Held, Version uint32
 }
 
-func writeStatus(ctx context.Context, q *pq.Queries, b *state.Block, st *apigen.InstanceStatus) error {
-	event, err := q.GetInstance(ctx, st.InstanceID)
-	if err != nil {
-		return err
-	}
-	previous, err := q.GetLatestInstanceStatus(ctx, event.Value.ID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if previous != nil && st.UpdatedAt.Value.Before(previous.UpdatedAt.Value) {
+func (e *StatusGapError) Error() string {
+	return fmt.Sprintf("instance %d is at status version %d and the batch states version %d next", e.InstanceID, e.Held, e.Version)
+}
+
+// WriteReportedStatuses writes the statuses a node reported as one write of
+// that node, so one block holds them and the scheduler runs once after the
+// last. A version the primary holds is skipped. The version after the one it
+// holds must come next: a batch that states another is refused whole.
+func WriteReportedStatuses(store *state.Engine, nodeID uint64, reports []apigen.StatusVersion) error {
+	ctx := context.Background()
+	return state.Write(store, apigen.NodeAuthor(nodeID), func(q *pq.Queries, b *state.Block) error {
+		held := map[uint64]uint32{}
+		var writes []pq.Mutation
+		for i := range reports {
+			report := &reports[i]
+			id := report.Status.InstanceID
+			current, read := held[id]
+			if !read {
+				var err error
+				if current, err = q.StatusVersion(ctx, apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, id); err != nil {
+					return err
+				}
+				held[id] = current
+			}
+			if report.Version <= current {
+				continue
+			}
+			if report.Version != current+1 {
+				return &StatusGapError{InstanceID: id, Held: current, Version: report.Version}
+			}
+			held[id] = report.Version
+			writes = append(writes, pq.InstanceStatusMutation(report.Version, pq.CanonicalInstanceStatus(&report.Status)))
+		}
+		for _, write := range writes {
+			b.Apply(ctx, write)
+		}
 		return nil
-	}
-	b.Apply(ctx, pq.InstanceStatusMutation(pq.CanonicalInstanceStatus(st)))
-	return nil
+	})
 }
 
 func EnsureRunInstance(store *state.Engine, deploymentID uint64, deploymentVersion uint32, nodeID uint64, instanceOrdinal uint32, initial apigen.InstanceTarget) (*apigen.Instance, bool) {

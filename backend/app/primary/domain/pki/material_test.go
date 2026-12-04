@@ -8,14 +8,14 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
 
 func newTestSecrets(t *testing.T) *secrets.Manager {
 	t.Helper()
 	dir := t.TempDir()
-	store := state.Open(filepath.Join(dir, "primary.db"))
+	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
 	mgr, err := secrets.Initialize(dir, store)
 	if err != nil {

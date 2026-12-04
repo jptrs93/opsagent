@@ -37,7 +37,7 @@ A chunk that is neither local nor archived has no record.
 
 The records are entities in the write log, reduced into `log_chunks`, `deployment_metrics_chunks` and `node_metrics_chunks` (`storage/primarydb/pq/chunks.go`, `sql/schema_chunks.sql`). `pq.ChunkRow` is the one Go shape for the three tables. `archived_time` is set by the reducer when a record first gains an archive.
 
-Chunk records are never sent to a browser. `Snapshot` leaves them out, `SnapshotAll` includes them, and the event stream has no visibility rule that admits them.
+Chunk records are never sent to a browser. The reported state tree holds them in the branches `log_chunks`, `deployment_metrics_chunks` and `node_metrics_chunks`, and no viewer's scope (`viewscope.Compute`) takes those branches, so the event stream sends none of them (see [api.md](api.md)).
 
 ### Lifetime
 

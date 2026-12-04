@@ -162,7 +162,8 @@ func runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Capi, store *
 		out.Send(&apigen.MsgToPrimary{NetMapStatus: apigen.Some(apigen.NetMapStatus{PersistedBlockSeq: held.BlockSeq})})
 	}
 
-	go statusPushLoop(sessCtx, out, store, instancePredicateForNode(nodeID))
+	statuses := newStatusSender(out, store)
+	go statusPushLoop(sessCtx, statuses, store, instancePredicateForNode(nodeID))
 
 	tracker := newLogStreamTracker()
 
@@ -183,7 +184,7 @@ func runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Capi, store *
 
 	connected := false
 	protocolConfirmed := false
-	sess := &primarySessionState{}
+	sess := &primarySessionState{statuses: statuses}
 	var sessErr error
 	for msg, err := range capi.PostV1ClusterConnect(sessCtx, reqs) {
 		if err != nil {
@@ -215,6 +216,7 @@ func runSession(ctx context.Context, capi *apigen.OpsagentClusterV1Capi, store *
 type primarySessionState struct {
 	follower *projection.Follower
 	treeErr  error
+	statuses *statusSender
 }
 
 func dispatchFromPrimary(ctx context.Context, out *outbox, store *state.Service, tracker *logStreamTracker, sess *primarySessionState, msg *apigen.MsgToSecondary, nodeID uint64, acme *acmenode.Holder, netMaps *netmapstate.Holder, volumes liveDeploymentSink, notifySynced func()) {
@@ -344,20 +346,73 @@ type instanceSubscriber interface {
 	MustFetchScheduledSnapshotAndSubscribe(predicate storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func())
 }
 
-func statusPushLoop(ctx context.Context, out *outbox, store instanceSubscriber, predicate storage.InstancePredicate) {
-	lastSent := make(map[uint64]time.Time)
-	push := func(state apigen.InstanceState) bool {
-		if !state.Status.Present {
-			return true
-		}
-		id := state.Instance.ID
-		updatedAt := state.Status.Value.UpdatedAt.Value
-		if !updatedAt.After(lastSent[id]) {
-			return true
-		}
-		lastSent[id] = updatedAt
-		return out.Send(&apigen.MsgToPrimary{StatusWrite: state.Status})
+type statusStore interface {
+	AdoptStatusVersion(instanceID uint64, held uint32)
+	StatusesAbove(instanceID uint64, version uint32) []apigen.StatusVersion
+}
+
+// statusSender is the one sender of statuses of a session. sent holds, for
+// each instance, the highest version handed to the outbox: it starts at the
+// version the primary states in a snapshot, and at 0 for an instance that
+// arrives later, which has no status on the primary. Nothing is sent before
+// the first snapshot of the session. Each send is one batch, which the
+// primary writes as one block.
+type statusSender struct {
+	mu     sync.Mutex
+	out    *outbox
+	store  statusStore
+	sent   map[uint64]uint32
+	synced bool
+}
+
+func newStatusSender(out *outbox, store statusStore) *statusSender {
+	return &statusSender{out: out, store: store, sent: make(map[uint64]uint32)}
+}
+
+// snapshot takes the version the primary holds for each instance of a
+// snapshot and sends every status above it.
+func (s *statusSender) snapshot(items []apigen.NodeInstance) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]uint64, len(items))
+	for i := range items {
+		id, held := items[i].Instance.ID, items[i].StatusVersion
+		s.store.AdoptStatusVersion(id, held)
+		s.sent[id] = held
+		ids[i] = id
 	}
+	s.synced = true
+	return s.send(ids)
+}
+
+// changed sends the statuses of the given instances that are not sent yet.
+func (s *statusSender) changed(ids []uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.synced {
+		return true
+	}
+	return s.send(ids)
+}
+
+func (s *statusSender) send(ids []uint64) bool {
+	var batch apigen.StatusBatch
+	for _, id := range ids {
+		reports := s.store.StatusesAbove(id, s.sent[id])
+		if len(reports) == 0 {
+			continue
+		}
+		s.sent[id] = reports[len(reports)-1].Version
+		batch.Statuses = append(batch.Statuses, reports...)
+	}
+	if len(batch.Statuses) == 0 {
+		return true
+	}
+	slog.InfoContext(s.out.ctx, fmt.Sprintf("reporting %d statuses to the primary", len(batch.Statuses)))
+	return s.out.Send(&apigen.MsgToPrimary{StatusBatch: apigen.Some(batch)})
+}
+
+func statusPushLoop(ctx context.Context, statuses *statusSender, store instanceSubscriber, predicate storage.InstancePredicate) {
 	_, ch, unsub := store.MustFetchScheduledSnapshotAndSubscribe(predicate)
 	defer func() { unsub() }()
 	for {
@@ -370,10 +425,12 @@ func statusPushLoop(ctx context.Context, out *outbox, store instanceSubscriber, 
 				slog.WarnContext(ctx, "instance subscription closed; resubscribing")
 				batch, ch, unsub = store.MustFetchScheduledSnapshotAndSubscribe(predicate)
 			}
-			for _, state := range batch {
-				if !push(state) {
-					return
-				}
+			ids := make([]uint64, len(batch))
+			for i := range batch {
+				ids[i] = batch[i].Instance.ID
+			}
+			if !statuses.changed(ids) {
+				return
 			}
 		}
 	}
@@ -503,22 +560,5 @@ func applyProjectionFrame(ctx context.Context, out *outbox, store *state.Service
 	if notifySynced != nil {
 		notifySynced()
 	}
-	replayStatusHistory(ctx, out, store, frame.instances)
-}
-
-func replayStatusHistory(ctx context.Context, out *outbox, store *state.Service, items []apigen.NodeInstance) {
-	for i := range items {
-		id := items[i].Instance.ID
-		primaryClock := items[i].StatusWatermark.Value
-		backlog := store.FetchInstanceStatusHistorySince(id, primaryClock)
-		if len(backlog) == 0 {
-			continue
-		}
-		slog.InfoContext(ctx, fmt.Sprintf("replaying %d status history entries to primary from %s", len(backlog), primaryClock), "instance_id", id)
-		for _, st := range backlog {
-			if !out.Send(&apigen.MsgToPrimary{StatusWrite: apigen.Some(*st)}) {
-				return
-			}
-		}
-	}
+	sess.statuses.snapshot(frame.instances)
 }

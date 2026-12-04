@@ -6,9 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/goutil/erru"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"io"
 	"iter"
 	"net/http"
@@ -16,12 +13,16 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jptrs93/goutil/erru"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/write"
+	"github.com/jptrs93/opsagent/backend/lib/statetree"
+
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/clusterhandler"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare"
 	"github.com/jptrs93/opsagent/backend/lib/engine/versionprovider"
-	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
 )
 
 var InvalidRequestBodyErr = apigen.NewApiErr("Invalid request body", "invalid_request_body", http.StatusBadRequest)
@@ -38,188 +39,12 @@ func (h *Handler) deploymentService() *deployments.Service {
 
 const githubReleaseVersionsDisplayErr = "Releases could not be loaded from GitHub. Please try again."
 
-func (h *Handler) PostV1DeploymentsCreate(ctx apigen.Context, req *apigen.DeploymentCreateRequest) (*apigen.StateFrame, error) {
-	if req.SpaceID == internaldeploy.SpaceID {
-		return nil, deployments.SystemSpaceErr()
-	}
-	newDep := apigen.Deployment{Scheduling: req.Scheduling, SpaceID: req.SpaceID, Name: req.Name, Spec: req.Spec}
-	if err := h.requireAccess(ctx, vCreate, eDeployment, req.SpaceID, 0); err != nil {
-		return nil, err
-	}
-	if err := h.requireDeploymentHostAccess(ctx, nil, &req.Spec, req.SpaceID, 0); err != nil {
-		return nil, err
-	}
-	if err := h.requireViewOfAddedRefs(ctx, nil, &req.Spec); err != nil {
-		return nil, err
-	}
-	event, err := h.deploymentService().Create(ctx, &newDep)
-	if err != nil {
-		return nil, err
-	}
-	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, event.Deployment.ID), nil
-}
-
-func (h *Handler) PostV1DeploymentsUpdate(ctx apigen.Context, req *apigen.DeploymentUpdateRequest) (*apigen.StateFrame, error) {
-	if err := req.Validate(); err != nil {
-		return nil, deployments.InvalidConfigErrf("%s", err.Error())
-	}
-	cfg := h.deploymentByID(req.DeploymentID)
-	if cfg == nil {
-		return nil, deployments.NotFoundErr
-	}
-	if err := h.requireEntityAccess(ctx, vUpdate, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
-		return nil, err
-	}
-	var proposed *apigen.DeploymentSpec
-	if req.Update.Spec != nil {
-		proposed = &req.Update.Spec.Spec
-	}
-	// Authorize the saved spec even when this update removes host access or
-	// only changes the workload version/running state.
-	if err := h.requireDeploymentHostAccess(ctx, &cfg.Deployment.Spec, proposed, cfg.Deployment.SpaceID, cfg.Deployment.ID); err != nil {
-		return nil, err
-	}
-	if err := h.requireViewOfAddedRefs(ctx, &cfg.Deployment.Spec, proposed); err != nil {
-		return nil, err
-	}
-	event, err := h.deploymentService().Update(ctx, cfg, req)
-	if err != nil {
-		return nil, err
-	}
-	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, event.Deployment.ID), nil
-}
-
-// A spec may name a secret, a plain value or an asset the writer cannot see,
-// since a user may hold one deployment of a space and nothing else in it. A
-// write that adds such a reference needs view on that kind in the space of
-// the value. A reference the saved spec already holds is kept without it, at
-// any version. A value that does not exist is left to the write to refuse.
-func (h *Handler) requireViewOfAddedRefs(ctx apigen.Context, saved, proposed *apigen.DeploymentSpec) error {
-	if proposed == nil {
-		return nil
-	}
-	record := func(spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
-		if spec == nil {
-			return nil
-		}
-		return &apigen.DeploymentRecord{Deployment: apigen.Deployment{Spec: *spec}}
-	}
-	before, after := record(saved), record(proposed)
-	q := h.Store.Queries()
-	for _, kind := range []struct {
-		entity apigen.AuthzEntityKind
-		name   string
-		ids    func(*apigen.DeploymentRecord) []uint64
-		space  func(uint64) (uint64, error)
-	}{
-		{eSecret, "secret", deployments.SecretRefIDs, func(id uint64) (uint64, error) {
-			row, err := q.GetSecretRowByID(ctx, id)
-			return row.SpaceID, err
-		}},
-		{ePlainValue, "plain value", deployments.PlainValueRefIDs, func(id uint64) (uint64, error) {
-			row, err := q.GetPlainValueRowByID(ctx, id)
-			return row.SpaceID, err
-		}},
-		{eAsset, "asset", deployments.AssetRefIDs, func(id uint64) (uint64, error) {
-			row, err := q.GetAssetRowByID(ctx, id)
-			return row.SpaceID, err
-		}},
-	} {
-		var held []uint64
-		if before != nil {
-			held = kind.ids(before)
-		}
-		for _, id := range kind.ids(after) {
-			if slices.Contains(held, id) {
-				continue
-			}
-			space, err := kind.space(id)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if !h.canAccess(ctx, vView, kind.entity, space, id) {
-				denied := AccessDeniedErr
-				denied.DisplayErr = fmt.Sprintf("Adding a reference to %s %d requires view permission on it in space %d", kind.name, id, space)
-				return denied
-			}
-		}
-	}
-	return nil
-}
+const deploymentEntity = apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT
 
 // Host access is derived from the spec, and is additional to ordinary
 // deployment permissions. Managed volumes and assets do not use raw host paths.
 func (h *Handler) requireDeploymentHostAccess(ctx apigen.Context, saved, proposed *apigen.DeploymentSpec, spaceID, deploymentID uint64) error {
-	for _, spec := range []*apigen.DeploymentSpec{saved, proposed} {
-		if spec == nil {
-			continue
-		}
-		if container := spec.Container(); container != nil && len(container.Runtime.Mounts) > 0 {
-			if !h.canAccess(ctx, apigen.AuthzVerb_AUTHZ_VERB_USE_HOST_MOUNTS, eDeployment, spaceID, deploymentID) {
-				err := AccessDeniedErr
-				err.DisplayErr = fmt.Sprintf("Creating or updating a deployment with custom host mounts requires use_host_mounts permission in space %d", spaceID)
-				return err
-			}
-		}
-	}
-	hostNetwork := saved != nil && saved.Networking.Mode == apigen.NetworkingMode_NETWORKING_MODE_HOST ||
-		proposed != nil && proposed.Networking.Mode == apigen.NetworkingMode_NETWORKING_MODE_HOST
-	if hostNetwork {
-		if !h.canAccess(ctx, apigen.AuthzVerb_AUTHZ_VERB_USE_HOST_NETWORK, eDeployment, spaceID, deploymentID) {
-			err := AccessDeniedErr
-			err.DisplayErr = fmt.Sprintf("Creating or updating a deployment with host networking requires use_host_network permission in space %d", spaceID)
-			return err
-		}
-	}
-	if saved != nil && claimsPrivilegedPort(saved) || proposed != nil && claimsPrivilegedPort(proposed) {
-		if !h.canAccess(ctx, apigen.AuthzVerb_AUTHZ_VERB_USE_PRIVILEGED_PORTS, eDeployment, spaceID, deploymentID) {
-			err := AccessDeniedErr
-			err.DisplayErr = fmt.Sprintf("Creating or updating a deployment that claims a host port below %d requires use_privileged_ports permission in space %d", privilegedPortLimit, spaceID)
-			return err
-		}
-	}
-	return nil
-}
-
-const privilegedPortLimit = 1024
-
-func claimsPrivilegedPort(spec *apigen.DeploymentSpec) bool {
-	if spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL {
-		return false
-	}
-	for _, pf := range spec.Networking.PortForwarding {
-		if pf.HostPort < privilegedPortLimit {
-			return true
-		}
-	}
-	for _, route := range spec.Networking.Ingress {
-		passthrough := route.Config.Value.TlsPassthrough
-		if passthrough == nil || !passthrough.HostPort.Present {
-			continue
-		}
-		if port := passthrough.HostPort.Value; port < privilegedPortLimit && port != ingressplan.DefaultHTTPSPort {
-			return true
-		}
-	}
-	return false
-}
-
-func (h *Handler) PostV1DeploymentsDelete(ctx apigen.Context, req *apigen.DeploymentDeleteRequest) error {
-	if req.DeploymentID == 0 {
-		return MissingKeyErr
-	}
-	cfg := h.deploymentByID(req.DeploymentID)
-	if cfg == nil || cfg.Deleted {
-		return deployments.NotFoundErr
-	}
-	if err := h.requireEntityAccess(ctx, vDelete, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
-		return err
-	}
-
-	return h.deploymentService().Delete(ctx, req.DeploymentID, req.ExpectedBlockSeq)
+	return mapDenied(write.HostAccess(callerAccess{h, ctx}, saved, proposed, spaceID, deploymentID))
 }
 
 func (h *Handler) PostV1DeploymentsRecentlyDeleted(ctx apigen.Context, req *apigen.RecentlyDeletedDeploymentsRequest) (*apigen.RecentlyDeletedDeployments, error) {
@@ -558,9 +383,10 @@ func (h *Handler) findConfigByID(deploymentID uint64) *apigen.DeploymentRecord {
 	return cfg
 }
 
-// readableDeployment also answers for a deleted deployment, with its last
-// logged record. Only a read endpoint may use it: a write endpoint must keep
-// findConfigByID, which answers nil for a deleted deployment.
+// readableDeployment also answers for a deleted deployment, with the version
+// that deleted it and the document that version removed. Only a read endpoint
+// may use it: a write endpoint must keep findConfigByID, which answers nil
+// for a deleted deployment.
 func (h *Handler) readableDeployment(deploymentID uint64) *apigen.DeploymentRecord {
 	if cfg := h.findConfigByID(deploymentID); cfg != nil {
 		return cfg
@@ -573,9 +399,9 @@ func (h *Handler) readableDeployment(deploymentID uint64) *apigen.DeploymentReco
 }
 
 // deletedDeploymentNodes never returns an empty list: the log query reads
-// its first entry, the node of the newest logged instance.
+// its first entry, the node of the newest instance the deployment had.
 func (h *Handler) deletedDeploymentNodes(ctx context.Context, cfg *apigen.DeploymentRecord) ([]uint64, error) {
-	instances, err := h.Queries.ListLoggedInstancesForDeployment(ctx, cfg.Deployment.ID)
+	instances, err := h.Queries.ListInstancesOfDeployment(ctx, cfg.Deployment.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -603,8 +429,9 @@ func (h *Handler) deploymentByID(deploymentID uint64) *apigen.DeploymentRecord {
 // that has reported a status, newest instance first, falling back to the last
 // instance an ordinal ran once it has none. A deployment mid-rollover has more
 // than one, so callers must not treat the newest as speaking for all of them: it
-// can be STOPPED or STARTING while an older instance still serves. The retained
-// entries are what keep prepare output and logs reachable after a stop.
+// can be STOPPED or STARTING while an older instance still serves. The final
+// instances of the view state are what keep prepare output and logs reachable
+// after a stop.
 func (h *Handler) deploymentInstances(deploymentID uint64) []apigen.InstanceState {
 	states := make([]apigen.InstanceState, 0, 2)
 	for _, state := range h.Store.FetchScheduledSnapshot(nil) {

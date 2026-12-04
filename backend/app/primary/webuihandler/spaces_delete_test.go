@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
@@ -18,7 +17,7 @@ import (
 func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	h.Assets = testAssetStore(t, h)
-	node := ensureTestNode(h.Store, "primary", "primary-id")
+	node := ensureTestNode(h.Store, "primary", "primary")
 	admin := enforceCtx(1, false)
 
 	cases := []struct {
@@ -27,7 +26,7 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 		fill func(t *testing.T, space *apigen.Space)
 	}{
 		{"deployment", "1 deployment", func(t *testing.T, space *apigen.Space) {
-			if _, err := h.deploymentsCreate(admin, &apigen.DeploymentCreateRequest{
+			if _, err := h.deploymentsCreate(admin, &deploymentCreateRequest{
 				SpaceID: space.ID, Name: "web",
 				Scheduling: apigen.DedicatedScheduling(false, node.ID),
 				Spec:       remoteDeploymentSpec("nginx", hostNetworking()),
@@ -48,7 +47,7 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 			}
 		}},
 		{"vault directory", "1 vault directory", func(t *testing.T, space *apigen.Space) {
-			if _, err := values.CreateDirectory(h.Store, space.ID, 0, "dir", h.Store.Self()); err != nil {
+			if _, err := createEntity(h, admin, &apigen.VaultDirectory{SpaceID: space.ID, Key: "dir"}); err != nil {
 				t.Fatalf("create vault directory: %v", err)
 			}
 		}},
@@ -58,12 +57,12 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 			}
 		}},
 		{"asset directory", "1 asset directory", func(t *testing.T, space *apigen.Space) {
-			if _, err := assets.CreateDirectory(h.Store, space.ID, 0, "dir", h.Store.Self()); err != nil {
+			if _, err := createEntity(h, admin, &apigen.AssetDirectory{SpaceID: space.ID, Key: "dir"}); err != nil {
 				t.Fatalf("create asset directory: %v", err)
 			}
 		}},
 		{"network policy", "1 network policy", func(t *testing.T, space *apigen.Space) {
-			if _, err := h.networkPoliciesCreate(admin, allowCreateRequest(spacePeer(nodes.DefaultSpaceID), spacePeer(space.ID))); err != nil {
+			if _, err := h.networkPoliciesCreate(admin, allowPolicy(spacePeer(nodes.DefaultSpaceID), spacePeer(space.ID))); err != nil {
 				t.Fatalf("create network policy: %v", err)
 			}
 		}},
@@ -101,7 +100,7 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 				t.Fatalf("CreateSpace: %v", err)
 			}
 			tc.fill(t, space)
-			err = h.PostV1SpacesDelete(admin, &apigen.SpaceDeleteRequest{ID: space.ID})
+			err = deleteEntity(h, admin, spaceEntity, space.ID)
 			var apiErr apigen.ApiErr
 			if !errors.As(err, &apiErr) || apiErr.InternalErr != "space_in_use" {
 				t.Fatalf("err = %v, want space_in_use", err)
@@ -118,7 +117,7 @@ func TestSpaceDeleteIsRefusedWhileInUse(t *testing.T) {
 
 func TestSpaceDeleteRemovesAnEmptySpace(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	node := ensureTestNode(h.Store, "primary", "primary-id")
+	node := ensureTestNode(h.Store, "primary", "primary")
 	admin := enforceCtx(1, false)
 	space, err := nodes.CreateSpace(h.Store, "scratch", h.Store.Self())
 	if err != nil {
@@ -132,13 +131,13 @@ func TestSpaceDeleteRemovesAnEmptySpace(t *testing.T) {
 	if _, err := h.Authz.CreateGrant(templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, staging.ID)), h.Store.Self()); err != nil {
 		t.Fatalf("create grant: %v", err)
 	}
-	if err := h.PostV1SpacesDelete(admin, &apigen.SpaceDeleteRequest{ID: space.ID}); err != nil {
+	if err := deleteEntity(h, admin, spaceEntity, space.ID); err != nil {
 		t.Fatalf("delete empty space: %v", err)
 	}
 	if got := runSpacesByNode(h.nodeAccessList(admin))[node.ID]; slices.Contains(got, space.ID) {
 		t.Fatalf("the deleted space is still listed for the node: it runs %v", got)
 	}
-	if err := h.PostV1SpacesDelete(admin, &apigen.SpaceDeleteRequest{ID: space.ID}); !errors.Is(err, SpaceNotFoundErr) {
+	if err := deleteEntity(h, admin, spaceEntity, space.ID); !errors.Is(err, SpaceNotFoundErr) {
 		t.Fatalf("second delete err = %v, want SpaceNotFoundErr", err)
 	}
 }

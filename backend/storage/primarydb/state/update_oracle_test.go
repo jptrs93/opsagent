@@ -49,12 +49,11 @@ func mutationsOfBlock(b *apigen.Block) []*apigen.Mutation {
 }
 
 // assertBlockMetadata checks the metadata of what a block wrote. Every
-// mutation of the core stream states a version and none of the reported
-// stream does, and a delete carries no payload. The row of an entity the
-// block wrote carries a creation time and the acceptance, the author and the
-// version of the last event of the block that wrote it, unless a stale status
-// report lost to the row it holds. A delete, an instance the block finalized
-// and a status may be left with no row.
+// mutation states a version, and a delete carries no payload. The row of an
+// entity the block wrote carries a creation time and the acceptance, the
+// author and the version of the last event of the block that wrote it. A
+// delete, an instance the block finalized and a status may be left with no
+// row.
 func assertBlockMetadata(t *testing.T, published publishedBlock) {
 	t.Helper()
 	type write struct {
@@ -68,9 +67,8 @@ func assertBlockMetadata(t *testing.T, published publishedBlock) {
 		}
 		for i := range event.Mutations {
 			m := &event.Mutations[i]
-			reported := pq.StreamOf(m.Type()) == pq.StreamReported
-			if (m.Header.Version == 0) != reported {
-				t.Fatalf("%v %d states version %d in block %d", m.Type(), m.EntityID(), m.Header.Version, published.BlockSeq)
+			if m.Header.Version == 0 {
+				t.Fatalf("%v %d states no version in block %d", m.Type(), m.EntityID(), published.BlockSeq)
 			}
 			if (m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE) != (m.Entity() == nil) {
 				t.Fatalf("%v %d: a %v carries the payload %+v in block %d", m.Type(), m.EntityID(), m.Kind(), m.Entity(), published.BlockSeq)
@@ -94,10 +92,7 @@ func assertBlockMetadata(t *testing.T, published publishedBlock) {
 			t.Fatalf("%v %d holds no write metadata after block %d: %+v", key.t, key.id, published.BlockSeq, md)
 		}
 		if md.BlockSeq() < published.BlockSeq {
-			if pq.StreamOf(key.t) != pq.StreamReported {
-				t.Fatalf("%v %d kept the metadata of block %d after block %d wrote it", key.t, key.id, md.BlockSeq(), published.BlockSeq)
-			}
-			continue
+			t.Fatalf("%v %d kept the metadata of block %d after block %d wrote it", key.t, key.id, md.BlockSeq(), published.BlockSeq)
 		}
 		if md.Acceptance.Time != w.header.Time || md.Authorship.Time != w.header.AuthorTime || !reflect.DeepEqual(md.Authorship.AuthorOf(), w.header.AuthorOf()) || md.Authorship.Version != w.m.Header.Version {
 			t.Fatalf("%v %d metadata %+v differs from its event %+v at version %d in block %d", key.t, key.id, md, *w.header, w.m.Header.Version, published.BlockSeq)
@@ -154,12 +149,22 @@ func fullFold(t *testing.T, q *pq.Queries) foldState {
 	return state
 }
 
-// snapshotFold is the live state the tables hold: the newest entry of every
+// snapshotFold is the state the tables hold: the newest entry of every
 // entity, and nothing for a deployment whose last version deletes it.
 func snapshotFold(t *testing.T, q *pq.Queries) foldState {
 	t.Helper()
+	return foldEntries(erru.Must(q.SnapshotAll(context.Background())))
+}
+
+// viewFold is the same fold of the view state alone.
+func viewFold(t *testing.T, q *pq.Queries) foldState {
+	t.Helper()
+	return foldEntries(erru.Must(q.ViewSnapshot(context.Background())))
+}
+
+func foldEntries(entries []*apigen.EntityRow) foldState {
 	state := foldState{}
-	for _, e := range erru.Must(q.SnapshotAll(context.Background())) {
+	for _, e := range entries {
 		if e.Deleted {
 			delete(state[e.Type], e.ID)
 			continue
@@ -174,34 +179,39 @@ func snapshotFold(t *testing.T, q *pq.Queries) foldState {
 
 // assertSnapshotMatchesRebuild is the metadata oracle: the snapshot of the
 // live tables, entry for entry including metadata, equals the snapshot of
-// tables rebuilt from the write log alone. The rebuild runs in a transaction
-// that is rolled back.
+// tables rebuilt from the write log alone, and so does the view state. The
+// rebuild runs in a transaction that is rolled back.
 func assertSnapshotMatchesRebuild(t *testing.T, q *pq.Queries) {
 	t.Helper()
 	ctx := context.Background()
-	live := erru.Must(q.SnapshotAll(ctx))
+	live, liveView := erru.Must(q.SnapshotAll(ctx)), erru.Must(q.ViewSnapshot(ctx))
 	assertSnapshotWellFormed(t, live)
-	var rebuilt []*apigen.EntityRow
+	var rebuilt, rebuiltView []*apigen.EntityRow
 	rollback := errors.New("rollback")
 	if err := q.Tx(ctx, func(tx *pq.Queries) error {
 		if err := tx.RebuildFromLog(ctx); err != nil {
 			return err
 		}
 		var err error
-		rebuilt, err = tx.SnapshotAll(ctx)
-		if err != nil {
+		if rebuilt, err = tx.SnapshotAll(ctx); err != nil {
+			return err
+		}
+		if rebuiltView, err = tx.ViewSnapshot(ctx); err != nil {
 			return err
 		}
 		return rollback
 	}); !errors.Is(err, rollback) {
 		t.Fatalf("rebuild: %v", err)
 	}
-	if len(live) != len(rebuilt) {
-		t.Fatalf("snapshot holds %d entries, rebuilt %d", len(live), len(rebuilt))
-	}
-	for i := range live {
-		if !bytes.Equal(encodeEntry(live[i]), encodeEntry(rebuilt[i])) {
-			t.Fatalf("snapshot entry %d differs from the rebuild\nlive: %+v %+v\nrebuilt: %+v %+v", i, live[i].Metadata, live[i].Entity, rebuilt[i].Metadata, rebuilt[i].Entity)
+	for label, pair := range map[string][2][]*apigen.EntityRow{"snapshot": {live, rebuilt}, "view state": {liveView, rebuiltView}} {
+		live, rebuilt := pair[0], pair[1]
+		if len(live) != len(rebuilt) {
+			t.Fatalf("%s holds %d entries, rebuilt %d", label, len(live), len(rebuilt))
+		}
+		for i := range live {
+			if !bytes.Equal(encodeEntry(live[i]), encodeEntry(rebuilt[i])) {
+				t.Fatalf("%s entry %d differs from the rebuild\nlive: %+v %+v\nrebuilt: %+v %+v", label, i, live[i].Metadata, live[i].Entity, rebuilt[i].Metadata, rebuilt[i].Entity)
+			}
 		}
 	}
 }
@@ -243,7 +253,7 @@ func assertSnapshotWellFormed(t *testing.T, entries []*apigen.EntityRow) {
 		if closed[e.Type] {
 			t.Fatalf("snapshot entry %d (%v) reopens a type", i, e.Type)
 		}
-		if (md.Authorship.Version > 0) != (pq.StreamOf(e.Type) == pq.StreamCore) || (e.ValueVersion > 0) != isValueType(e.Type) {
+		if md.Authorship.Version == 0 || (e.ValueVersion > 0) != isValueType(e.Type) {
 			t.Fatalf("%v %d carries the wrong counters: version %d, value version %d", e.Type, e.ID, md.Authorship.Version, e.ValueVersion)
 		}
 		k := key{e.Type, e.ID}
@@ -266,11 +276,12 @@ func assertSnapshotWellFormed(t *testing.T, entries []*apigen.EntityRow) {
 	}
 }
 
-// snapshotEntries returns the entries of one entity in snapshot order.
-func snapshotEntries(t *testing.T, q *pq.Queries, typ apigen.CoreEntityType, id uint64) []*apigen.EntityRow {
+// viewEntries returns the entries of one entity that are in the view state,
+// in snapshot order.
+func viewEntries(t *testing.T, q *pq.Queries, typ apigen.CoreEntityType, id uint64) []*apigen.EntityRow {
 	t.Helper()
 	var out []*apigen.EntityRow
-	for _, e := range erru.Must(q.Snapshot(context.Background())) {
+	for _, e := range erru.Must(q.ViewSnapshot(context.Background())) {
 		if e.Type == typ && e.ID == id {
 			out = append(out, e)
 		}
@@ -318,10 +329,10 @@ func assertFoldEqual(t *testing.T, label string, got, want foldState) {
 	}
 }
 
-// retainForSnapshot applies the snapshot retention rule to a full fold:
-// finalized instances stay only as the newest final of an ordinal with no
-// live instance under a live deployment, and statuses follow their instance.
-func retainForSnapshot(full foldState) foldState {
+// viewStateOf applies the rule of the view state to a full fold: finalized
+// instances stay only as the newest final of an ordinal with no live
+// instance under a live deployment, and statuses follow their instance.
+func viewStateOf(full foldState) foldState {
 	out := foldState{}
 	for typ, entities := range full {
 		out[typ] = maps.Clone(entities)
@@ -374,10 +385,9 @@ var oracleTypes = []apigen.CoreEntityType{
 	apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT,
 }
 
-// assertFoldMatchesLiveTables checks a fold of the full event range, under
-// the retention rule, against the live tables: the same entity ids as the pq
-// getters list, the payload of the newest row, and the getter's own view of
-// the entity.
+// assertFoldMatchesLiveTables checks a fold of the full event range against
+// the live tables: the same entity ids as the pq getters list, the payload of
+// the newest row, and the getter's own view of the entity.
 func assertFoldMatchesLiveTables(t *testing.T, s *Engine, fold foldState) {
 	t.Helper()
 	ctx := context.Background()
@@ -390,11 +400,10 @@ func assertFoldMatchesLiveTables(t *testing.T, s *Engine, fold foldState) {
 		}
 		live[typ][id] = e
 	}
-	fold = retainForSnapshot(fold)
 	for _, e := range erru.Must(q.ListActiveDeployments(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, e.Deployment.ID, entity(pq.DeploymentMutation(pq.Create, &e.Deployment)))
 	}
-	for _, e := range erru.Must(q.ListRetainedInstances(ctx)) {
+	for _, e := range erru.Must(q.ListAllInstances(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_INSTANCE, e.InstanceID, entity(pq.InstanceMutation(pq.Create, &e.Value)))
 	}
 	for _, row := range erru.Must(q.ListNodeRows(ctx, allNodeStatuses)) {
@@ -403,10 +412,10 @@ func assertFoldMatchesLiveTables(t *testing.T, s *Engine, fold foldState) {
 		put(apigen.CoreEntityType_CORE_ENTITY_NODE, node.ID, entity(pq.NodeMutation(pq.Create, &node)))
 	}
 	for _, st := range erru.Must(q.ListLatestInstanceStatuses(ctx)) {
-		put(apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, st.InstanceID, entity(pq.InstanceStatusMutation(st)))
+		put(apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, st.InstanceID, entity(pq.InstanceStatusMutation(1, st)))
 	}
 	for _, st := range erru.Must(q.ListLatestNodeStatuses(ctx)) {
-		put(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, st.NodeID, entity(pq.NodeStatusMutation(st)))
+		put(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, st.NodeID, entity(pq.NodeStatusMutation(1, st)))
 	}
 	for _, row := range erru.Must(q.ListSecretRows(ctx)) {
 		v := erru.Must(q.GetSecretVersion(ctx, apigen.ValueRef{ID: row.ID, Version: row.ValueVersion}))
@@ -800,7 +809,7 @@ func seedEquivalenceScenario(t *testing.T, s *Engine) equivalenceScenario {
 }
 
 func TestFullRangeFoldMatchesLiveTables(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	seedEquivalenceScenario(t, s)
 	fold := fullFold(t, s.q)
@@ -813,34 +822,35 @@ func TestFullRangeFoldMatchesLiveTables(t *testing.T) {
 }
 
 func TestSnapshotFoldMatchesFullRangeFold(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	s.HoldScheduler(true)
 	defer s.Close()
 	scenario := seedEquivalenceScenario(t, s)
 	full := fullFold(t, s.q)
-	want := retainForSnapshot(full)
+	want := viewStateOf(full)
 	if len(want[apigen.CoreEntityType_CORE_ENTITY_INSTANCE]) >= len(full[apigen.CoreEntityType_CORE_ENTITY_INSTANCE]) {
-		t.Fatal("scenario left nothing for the snapshot to compact")
+		t.Fatal("scenario left nothing outside the view state")
 	}
-	assertFoldEqual(t, "snapshot", snapshotFold(t, s.q), want)
+	assertFoldEqual(t, "snapshot", snapshotFold(t, s.q), full)
+	assertFoldEqual(t, "view state", viewFold(t, s.q), want)
 	assertSnapshotMatchesRebuild(t, s.q)
 	deployment := apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT
-	if got := snapshotEntries(t, s.q, deployment, scenario.pinned.Deployment.ID); len(got) != 2 || got[0].Metadata.Authorship.Version != 1 || got[1].Metadata.Authorship.Version != 2 || got[0].Deleted || got[1].Deleted {
+	if got := viewEntries(t, s.q, deployment, scenario.pinned.Deployment.ID); len(got) != 2 || got[0].Metadata.Authorship.Version != 1 || got[1].Metadata.Authorship.Version != 2 || got[0].Deleted || got[1].Deleted {
 		t.Fatalf("snapshot holds %+v for the pinned deployment, want the pinned and the newest version", got)
 	}
-	if got := snapshotEntries(t, s.q, deployment, scenario.released.Deployment.ID); len(got) != 0 {
+	if got := viewEntries(t, s.q, deployment, scenario.released.Deployment.ID); len(got) != 0 {
 		t.Fatalf("snapshot holds %d entries of the released deployment", len(got))
 	}
-	if got := snapshotEntries(t, s.q, deployment, scenario.draining.Deployment.ID); len(got) != 2 || got[0].Deleted || got[0].Metadata.Authorship.Version != 1 || !got[1].Deleted || got[1].Metadata.Authorship.Version != 2 {
+	if got := viewEntries(t, s.q, deployment, scenario.draining.Deployment.ID); len(got) != 2 || got[0].Deleted || got[0].Metadata.Authorship.Version != 1 || !got[1].Deleted || got[1].Metadata.Authorship.Version != 2 {
 		t.Fatalf("snapshot holds %+v for the draining deployment, want the pinned version and the version that deletes it", got)
 	}
-	if got := snapshotEntries(t, s.q, deployment, scenario.empty.Deployment.ID); len(got) != 0 {
+	if got := viewEntries(t, s.q, deployment, scenario.empty.Deployment.ID); len(got) != 0 {
 		t.Fatalf("snapshot holds %d entries of the deleted empty deployment", len(got))
 	}
 }
 
 func TestPublishedBlocksMatchReplayedEvents(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	ctx := context.Background()
 	before := erru.Must(s.q.LastBlockSeq(ctx))

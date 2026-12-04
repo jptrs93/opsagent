@@ -2,6 +2,12 @@ import "block_log_proposed"
 
 // What a holder of the core stream alone is sent: a verifier node.
 //
+// Not built. No node is a verifier, the primary signs no block, and a head
+// holds no state root. The design is Verifier nodes in
+// docs/future-work/user-signed-mutations-and-two-key-secrets.md. A browser
+// is not sent this frame: what a viewer is sent is BlockFrame, in
+// block_frame.dm.
+//
 // - A frame is sent for each block that writes core. A block that writes no
 //   core leaves the head of core as it was, and the holder is not sent it.
 // - A frame with no events is sent at an interval while core is quiet. It

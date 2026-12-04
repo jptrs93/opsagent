@@ -10,7 +10,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 var InvalidErr = apigen.NewApiErr("Invalid network policy", "invalid_network_policy", http.StatusBadRequest)
@@ -122,73 +121,6 @@ func RewriteDeployment(policy apigen.NetworkPolicy, from, to uint64) apigen.Netw
 }
 
 func UpdateMutation(prev *pq.NetworkPolicyEvent, policy apigen.NetworkPolicy) pq.Mutation {
-	return view(prev.NetworkPolicyID, policy).Mutation(pq.Update)
-}
-
-func view(id uint64, policy apigen.NetworkPolicy) *pq.NetworkPolicyEvent {
-	policy.ID = id
-	return &pq.NetworkPolicyEvent{NetworkPolicyID: id, Value: policy}
-}
-
-func Create(store *state.Engine, author apigen.Author, policy *apigen.NetworkPolicy) (*pq.NetworkPolicyEvent, error) {
-	ctx := context.Background()
-	var created *pq.NetworkPolicyEvent
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)
-		if err != nil {
-			return err
-		}
-		created = view(id, *policy)
-		created.Meta = b.Apply(ctx, created.Mutation(pq.Create))[0].Metadata
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return created, nil
-}
-
-// Update replaces the policy as long as it has no write newer than
-// expectedBlockSeq; zero skips the check.
-func Update(store *state.Engine, id uint64, expectedBlockSeq int64, author apigen.Author, policy *apigen.NetworkPolicy) (*pq.NetworkPolicyEvent, error) {
-	ctx := context.Background()
-	var updated *pq.NetworkPolicyEvent
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		prev, err := livePrevious(ctx, q, id)
-		if err != nil {
-			return err
-		}
-		if expectedBlockSeq != 0 && prev.Meta.BlockSeq() > expectedBlockSeq {
-			return VersionConflictErr
-		}
-		updated = view(id, *policy)
-		updated.Meta = b.Apply(ctx, updated.Mutation(pq.Update))[0].Metadata
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return updated, nil
-}
-
-func Delete(store *state.Engine, id uint64, author apigen.Author) error {
-	ctx := context.Background()
-	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		if _, err := livePrevious(ctx, q, id); err != nil {
-			return err
-		}
-		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY, id))
-		return nil
-	})
-}
-
-func livePrevious(ctx context.Context, q *pq.Queries, id uint64) (*pq.NetworkPolicyEvent, error) {
-	prev, err := q.GetNetworkPolicy(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, NotFoundErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	return prev, nil
+	policy.ID = prev.NetworkPolicyID
+	return (&pq.NetworkPolicyEvent{NetworkPolicyID: prev.NetworkPolicyID, Value: policy}).Mutation(pq.Update)
 }

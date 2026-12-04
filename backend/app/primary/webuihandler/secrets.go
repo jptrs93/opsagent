@@ -3,14 +3,13 @@ package webuihandler
 import (
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
@@ -63,7 +62,7 @@ func (h *Handler) secretsStatus() apigen.SecretsStatusResponse {
 	}
 }
 
-func (h *Handler) PostV1SecretsCreate(ctx apigen.Context, req *apigen.SecretCreateRequest) (*apigen.StateFrame, error) {
+func (h *Handler) PostV1SecretsCreate(ctx apigen.Context, req *apigen.SecretCreateRequest) (*apigen.BlockFrame, error) {
 	if strings.TrimSpace(req.Key) == "" {
 		return nil, SecretNameRequiredErr
 	}
@@ -88,7 +87,7 @@ func (h *Handler) PostV1SecretsCreate(ctx apigen.Context, req *apigen.SecretCrea
 	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_SECRET, proto.SecretID), nil
 }
 
-func (h *Handler) PostV1SecretsSet(ctx apigen.Context, req *apigen.SecretSetRequest) (*apigen.StateFrame, error) {
+func (h *Handler) PostV1SecretsSet(ctx apigen.Context, req *apigen.SecretSetRequest) (*apigen.BlockFrame, error) {
 	if req.SecretID == 0 {
 		return nil, SecretIDRequiredErr
 	}
@@ -126,7 +125,7 @@ func (h *Handler) PostV1SecretsSet(ctx apigen.Context, req *apigen.SecretSetRequ
 // is what makes secret:create a safe verb to delegate — an agent holding it can
 // mint a credential and reference it from deployment env without ever being
 // able to read one back.
-func (h *Handler) PostV1SecretsGenerate(ctx apigen.Context, req *apigen.SecretGenerateRequest) (*apigen.StateFrame, error) {
+func (h *Handler) PostV1SecretsGenerate(ctx apigen.Context, req *apigen.SecretGenerateRequest) (*apigen.BlockFrame, error) {
 	name := strings.TrimSpace(req.Key)
 	if name == "" {
 		return nil, SecretNameRequiredErr
@@ -181,7 +180,7 @@ func generateSecretValue(req *apigen.SecretGenerateRequest) ([]byte, error) {
 	}
 }
 
-func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRenameRequest) (*apigen.StateFrame, error) {
+func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRenameRequest) (*apigen.BlockFrame, error) {
 	if req.SecretID == 0 {
 		return nil, SecretIDRequiredErr
 	}
@@ -207,7 +206,7 @@ func (h *Handler) PostV1SecretsRename(ctx apigen.Context, req *apigen.SecretRena
 // new id, sealed again, with every pin rewritten and the old secret deleted.
 // A secret of space 0 stays in space 0, and an internal one is not moved at
 // all.
-func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRequest) (*apigen.StateFrame, error) {
+func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRequest) (*apigen.BlockFrame, error) {
 	if req.SecretID == 0 {
 		return nil, SecretIDRequiredErr
 	}
@@ -246,31 +245,7 @@ func (h *Handler) PostV1SecretsReveal(ctx apigen.Context, req *apigen.SecretReve
 	return &apigen.SecretRevealResponse{Value: value}, nil
 }
 
-func (h *Handler) PostV1SecretsDelete(ctx apigen.Context, req *apigen.SecretDeleteRequest) error {
-	if req.SecretID == 0 {
-		return SecretIDRequiredErr
-	}
-	if _, err := h.userSecret(ctx, vDelete, req.SecretID); err != nil {
-		return err
-	}
-	validate := func(q *pq.Queries) error {
-		ids := deployments.IDSet([]uint64{req.SecretID})
-		live, err := nodes.ReadLiveState(ctx, q)
-		if err != nil {
-			return err
-		}
-		details := append(h.settingsSecretRefDetails(ids), deployments.RefDetails(ctx, q, live, ids, deployments.SecretRefIDs)...)
-		if len(details) > 0 {
-			return deployments.ReferenceInUseDetailErr("Secret", details)
-		}
-		return nil
-	}
-	if err := h.Secrets.Delete(req.SecretID, ctx.Author(), validate); err != nil {
-		return mapSecretErr(err)
-	}
-
-	return nil
-}
+const secretEntity = apigen.CoreEntityType_CORE_ENTITY_SECRET
 
 // userSecret reads a secret for a user's request and is the one check of the
 // user path. The grants decide the verb in the secret's space, where space 0

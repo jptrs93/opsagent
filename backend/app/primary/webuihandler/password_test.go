@@ -44,7 +44,7 @@ func setRequirePasskey(t *testing.T, h *Handler, on bool) {
 	t.Helper()
 	settings := h.SystemConfig.Snapshot().Settings
 	settings.Auth.RequirePasskey = systemconfig.BoolLiteral(on)
-	if err := h.SystemConfig.UpdateSettings(settings, h.Store.Self(), nil); err != nil {
+	if err := h.SystemConfig.UpdateSettingsInternal(settings); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 }

@@ -31,7 +31,8 @@ func TestAPathNamesItsEntity(t *testing.T) {
 		{Space(7), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_SPACE, EntityID: 7}},
 		{Deployment(7, 4), apigen.StatePlace{Kind: element, EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, EntityID: 4}},
 		{DeploymentID(7, 4), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, EntityID: 4}},
-		{DeploymentLiveVersions(7, 4), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, EntityID: 4}},
+		{DeploymentVersionsDescriptor(7, 4), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, EntityID: 4}},
+		{DeploymentInstancesDescriptor(7, 4), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, EntityID: 4}},
 		{DeploymentVersion(7, 4, 3), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, EntityID: 4, Version: 3}},
 		{Instance(7, 4, 9), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_INSTANCE, EntityID: 9}},
 		{Value(Secrets, 7, 4), apigen.StatePlace{Kind: element, EntityType: apigen.CoreEntityType_CORE_ENTITY_SECRET, EntityID: 4}},
@@ -42,8 +43,14 @@ func TestAPathNamesItsEntity(t *testing.T) {
 		{User(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_USER, EntityID: 4}},
 		{ReportedSpaceID(7), apigen.StatePlace{Kind: key}},
 		{ReportedDeploymentID(7, 4), apigen.StatePlace{Kind: key}},
-		{InstanceStatus(7, 4, 9), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, EntityID: 9}},
-		{NodeStatus(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, EntityID: 4}},
+		{InstanceStatus(7, 4, 9), apigen.StatePlace{Kind: element, EntityType: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, EntityID: 9}},
+		{StatusID(InstanceStatus(7, 4, 9)), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, EntityID: 9}},
+		{StatusVersionsDescriptor(InstanceStatus(7, 4, 9)), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, EntityID: 9}},
+		{StatusVersion(InstanceStatus(7, 4, 9), 5), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, EntityID: 9, Version: 5}},
+		{NodeStatus(4), apigen.StatePlace{Kind: element, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, EntityID: 4}},
+		{StatusID(NodeStatus(4)), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, EntityID: 4}},
+		{StatusVersionsDescriptor(NodeStatus(4)), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, EntityID: 4}},
+		{StatusVersion(NodeStatus(4), 5), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, EntityID: 4, Version: 5}},
 		{LogChunk(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK, EntityID: 4}},
 		{DeploymentMetricsChunk(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK, EntityID: 4}},
 		{NodeMetricsChunk(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK, EntityID: 4}},
@@ -205,14 +212,16 @@ func newWorld() world {
 		w.rules = append(w.rules, SpaceElement(s), Space(s), Deployments(s), Values(Secrets, s), ReportedSpace(s))
 		for d := uint64(1); d <= 3; d++ {
 			id := s*10 + d
-			w.leaves = append(w.leaves, DeploymentID(s, id), DeploymentLiveVersions(s, id), DeploymentVersion(s, id, 1), DeploymentVersion(s, id, 2),
-				Instance(s, id, 1), Instance(s, id, 2), ReportedDeploymentID(s, id), InstanceStatus(s, id, 1), InstanceStatus(s, id, 2),
+			w.leaves = append(w.leaves, DeploymentID(s, id), DeploymentVersionsDescriptor(s, id), DeploymentInstancesDescriptor(s, id), DeploymentVersion(s, id, 1), DeploymentVersion(s, id, 2),
+				Instance(s, id, 1), Instance(s, id, 2), ReportedDeploymentID(s, id),
+				StatusID(InstanceStatus(s, id, 1)), StatusVersionsDescriptor(InstanceStatus(s, id, 1)), StatusVersion(InstanceStatus(s, id, 1), 3),
+				StatusID(InstanceStatus(s, id, 2)), StatusVersionsDescriptor(InstanceStatus(s, id, 2)), StatusVersion(InstanceStatus(s, id, 2), 1),
 				ValueID(Secrets, s, id), ValueVersion(Secrets, s, id, 1), ValueVersion(Secrets, s, id, 2))
 			w.rules = append(w.rules, Deployment(s, id), DeploymentVersion(s, id, 1), ReportedDeployment(s, id), Value(Secrets, s, id))
 		}
 	}
 	for i := uint64(1); i <= 4; i++ {
-		w.leaves = append(w.leaves, Grant(i), User(i), NodeStatus(i), AgentSession(i, 1), UserSession(i, 1), SessionUserID(i))
+		w.leaves = append(w.leaves, Grant(i), User(i), StatusID(NodeStatus(i)), StatusVersionsDescriptor(NodeStatus(i)), StatusVersion(NodeStatus(i), 2), AgentSession(i, 1), UserSession(i, 1), SessionUserID(i))
 		w.rules = append(w.rules, Grant(i), User(i), NodeStatus(i), SessionUser(i), UserSession(i, 1))
 	}
 	w.rules = append(w.rules, Grants(), Users(), Spaces(), NodeStatuses(), Ref{Tree: Core}, Ref{Tree: Reported}, at(Core, coreSessions))
@@ -279,7 +288,8 @@ func TestAFollowerHoldsWhatAFreshViewerIsSent(t *testing.T) {
 			if r.Intn(2) == 0 {
 				next = w.scope(r)
 			}
-			frame := &apigen.StateFrame{Changes: f.Step(f.Take(), scope, next)}
+			frame := &Sent{}
+			f.Step(f.Take(), scope, next, frame)
 			held.Apply(frame)
 			if want := f.HeldOf(next); !reflect.DeepEqual(map[string][]byte(held), map[string][]byte(want)) {
 				t.Fatalf("seed %d step %d: the follower holds%s\na fresh viewer holds%s", seed, step, describeHeld(held), describeHeld(want))
@@ -301,17 +311,23 @@ func TestAnElementReplacesWhatAViewerHeld(t *testing.T) {
 	held := f.HeldOf(scope)
 	f.Delete(DeploymentVersion(1, 5, 1))
 	f.Put(DeploymentVersion(1, 5, 3), IDLeaf(3))
-	held.Apply(&apigen.StateFrame{Changes: f.Element(Deployment(1, 5), scope, true)})
+	receipt := &Sent{}
+	f.Element(Deployment(1, 5), scope, true, receipt)
+	held.Apply(receipt)
 	if want := f.HeldOf(scope); !reflect.DeepEqual(map[string][]byte(held), map[string][]byte(want)) {
 		t.Fatalf("after the receipt the viewer holds%s", describeHeld(held))
 	}
 	other := NewScope()
 	other.Take(Deployments(2))
-	if got := f.Element(Deployment(1, 5), other, true); len(got) != 0 {
-		t.Fatalf("a viewer that takes nothing of the element is sent %+v", got)
+	unseen := &Sent{}
+	f.Element(Deployment(1, 5), other, true, unseen)
+	if unseen.Len() != 0 {
+		t.Fatalf("a viewer that takes nothing of the element is sent %+v", unseen)
 	}
-	if got := f.Element(Grant(1), nil, false); len(got) != 0 {
-		t.Fatalf("an element with no leaf: %+v", got)
+	empty := &Sent{}
+	f.Element(Grant(1), nil, false, empty)
+	if empty.Len() != 0 {
+		t.Fatalf("an element with no leaf: %+v", empty)
 	}
 }
 

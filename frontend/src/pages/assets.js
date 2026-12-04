@@ -1,10 +1,11 @@
 import van from "vanjs-core";
-import {written, ASSET} from "../state/tree.js";
+import {written, ASSET, ASSET_DIRECTORY} from "../state/tree.js";
+import {create, created, remove, update, write} from "../state/write.js";
 import {spaceMoveOverlay} from "../components/spaceMoveOverlay.js";
 import {movedSelectionKey} from "../lib/spaceMove.js";
 import {capi} from "../capi/index.js";
 import {handleErr} from "../capi/err.js";
-import {decodeStateFrame} from "../capi/model.js";
+import {decodeBlockFrame} from "../capi/model.js";
 import {assetEditorOverlay, preloadAssetCodeEditor} from "../components/assetEditor.js";
 import {loadAssetPreview, uploadAsset} from "../lib/assetContent.js";
 import {referenceUsageOverlay} from "../components/referenceUsageOverlay.js";
@@ -75,7 +76,7 @@ async function uploadAssetFile(file, params, token, onProgress) {
         xhr.onload = async () => {
             if (xhr.status >= 200 && xhr.status < 300) {
                 onProgress(file.size, file.size);
-                resolve(decodeStateFrame(xhr.response));
+                resolve(decodeBlockFrame(xhr.response));
                 return;
             }
             try {
@@ -313,10 +314,10 @@ export function assetsPage() {
         dialogSaving.val = true;
         try {
             error.val = null;
-            const dir = await capi.postV1AssetDirectoriesCreate({spaceId, parentId: dirIdForWire(directoryId), key});
+            const id = created(await write(create(ASSET_DIRECTORY, {id: 0, spaceId, key, parentId: dirIdForWire(directoryId)})), ASSET_DIRECTORY);
             folderDialog.val = null;
-            expandTo(spaceId, dir.id);
-            selectedKey.val = `dir:${dir.id}`;
+            expandTo(spaceId, id);
+            selectedKey.val = `dir:${id}`;
         } catch (e) {
             error.val = e.message;
         } finally {
@@ -339,9 +340,9 @@ export function assetsPage() {
         try {
             error.val = null;
             if (sel.type === "dir") {
-                await capi.postV1AssetDirectoriesRename({directoryId: Number(sel.dir.id), newKey: name});
+                await write(update(ASSET_DIRECTORY, sel.dir.id, entity => { entity.key = name; }));
             } else if (sel.type === "item") {
-                await capi.postV1AssetsRename({assetId: sel.item.id, newKey: name});
+                await write(update(ASSET, sel.item.id, entity => { entity.fs.key = name; }));
             }
             renameState.val = null;
         } catch (e) {
@@ -361,7 +362,7 @@ export function assetsPage() {
                 options: () => folderOptions(currentDirs(), dir.spaceId, Number(dir.id)),
                 currentId: () => Number(dir.parentId || 0),
                 apply: async (destination) => {
-                    await capi.postV1AssetDirectoriesMove({directoryId: Number(dir.id), newParentId: dirIdForWire(destination)});
+                    await write(update(ASSET_DIRECTORY, dir.id, entity => { entity.parentId = dirIdForWire(destination); }));
                     expandTo(Number(dir.spaceId), destination);
                 },
             };
@@ -382,7 +383,7 @@ export function assetsPage() {
                     openSpaceMove(item, {spaceId: spaceId.val, directoryId: destination});
                     return;
                 }
-                await capi.postV1AssetsMove({assetId: item.id, assetDirectoryId: dirIdForWire(destination)});
+                await write(update(ASSET, item.id, entity => { entity.fs.directoryId = dirIdForWire(destination); }));
                 expandTo(spaceId.val, destination);
             },
         };
@@ -433,7 +434,7 @@ export function assetsPage() {
             deleteTarget.val = {
                 label: `folder ${sel.dir.key}`,
                 apply: async () => {
-                    await capi.postV1AssetDirectoriesDelete({directoryId: Number(sel.dir.id)});
+                    await write(remove(ASSET_DIRECTORY, sel.dir.id));
                     selectedKey.val = null;
                 },
             };
@@ -443,7 +444,7 @@ export function assetsPage() {
         deleteTarget.val = {
             label: `asset ${item.name}`,
             apply: async () => {
-                await capi.postV1AssetsDelete({assetId: item.id});
+                await write(remove(ASSET, item.id));
                 selectedKey.val = null;
             },
         };
@@ -865,13 +866,13 @@ export function assetsPage() {
         }
         try {
             if (drag.type === "dir") {
-                await capi.postV1AssetDirectoriesMove({
-                    directoryId: drag.id, newParentId: dirIdForWire(destination.directoryId), spaceId: destination.spaceId,
-                });
+                // A folder keeps its space: the write refuses another one.
+                await write(update(ASSET_DIRECTORY, drag.id, entity => {
+                    entity.spaceId = Number(destination.spaceId);
+                    entity.parentId = dirIdForWire(destination.directoryId);
+                }));
             } else {
-                await capi.postV1AssetsMove({
-                    assetId: drag.id, assetDirectoryId: dirIdForWire(destination.directoryId), spaceId: destination.spaceId,
-                });
+                await write(update(ASSET, drag.id, entity => { entity.fs.directoryId = dirIdForWire(destination.directoryId); }));
             }
             expandTo(destination.spaceId, destination.directoryId);
             selectedKey.val = drag.key;

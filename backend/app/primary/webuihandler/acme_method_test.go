@@ -15,8 +15,8 @@ func acmeCertSource(method apigen.AcmeChallenge) apigen.Maybe[apigen.CertSource]
 	return apigen.Some(apigen.CertSource{Value: apigen.CertSourceValueOneof{Acme: &apigen.AcmeCertSource{Challenge: method}}})
 }
 
-func acmeRequest(spaceID, nodeID uint64, name string, routes ...apigen.Ingress) *apigen.DeploymentCreateRequest {
-	return &apigen.DeploymentCreateRequest{
+func acmeRequest(spaceID, nodeID uint64, name string, routes ...apigen.Ingress) *deploymentCreateRequest {
+	return &deploymentCreateRequest{
 		SpaceID: spaceID, Name: name,
 		Scheduling: apigen.DedicatedScheduling(false, nodeID),
 		Spec:       remoteDeploymentSpec("nginx", apigen.NetworkingConfig{Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: routes}),
@@ -64,20 +64,20 @@ func TestEveryRouteOfAHostnameStatesOneAcmeMethod(t *testing.T) {
 		t.Fatalf("another hostname with another method: %v", err)
 	}
 
-	update := func(method apigen.AcmeChallenge) error {
-		_, err := h.deploymentsUpdate(admin, &apigen.DeploymentUpdateRequest{
+	update := func(method apigen.AcmeChallenge, path string) error {
+		_, err := h.deploymentsUpdate(admin, &deploymentUpdateRequest{
 			DeploymentID: api.Deployment.ID,
-			Update: apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: remoteDeploymentSpec("nginx", apigen.NetworkingConfig{
-				Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{httpsPath("app.example.com", "/api", acmeCertSource(method))}})}},
+			Update: deploymentUpdateOneof{Spec: &specUpdate{Spec: remoteDeploymentSpec("nginx", apigen.NetworkingConfig{
+				Mode: apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL, Ingress: []apigen.Ingress{httpsPath("app.example.com", path, acmeCertSource(method))}})}},
 		})
 		return err
 	}
-	refused(update(http01), "app.example.com")
-	if err := update(tlsAlpn01); err != nil {
+	refused(update(http01, "/api"), "app.example.com")
+	if err := update(tlsAlpn01, "/v2"); err != nil {
 		t.Fatalf("an update that keeps the method: %v", err)
 	}
 
-	moved, err := h.deploymentsMove(admin, &apigen.DeploymentMoveRequest{DeploymentID: web.Deployment.ID, SpaceID: staging.ID})
+	moved, err := h.deploymentsMove(admin, &deploymentMoveRequest{DeploymentID: web.Deployment.ID, SpaceID: staging.ID})
 	if err != nil {
 		t.Fatalf("moving a deployment whose clone states the method its source stated: %v", err)
 	}

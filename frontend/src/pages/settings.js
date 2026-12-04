@@ -1,5 +1,6 @@
 import van from "vanjs-core";
-import {written, SECRET} from "../state/tree.js";
+import {written, SECRET, SYSTEM_CONFIG} from "../state/tree.js";
+import {update, write} from "../state/write.js";
 import {capi} from "../capi/index.js";
 import {rootKeyDialog} from "../components/rootKeyRotate.js";
 import {codeBlock} from "../components/codeBlock.js";
@@ -38,7 +39,6 @@ const secretRefFromKey = (key) => {
     const {id, version} = refFromKey(key);
     return {secretId: id, version};
 };
-const deepClone = (value) => JSON.parse(JSON.stringify(value));
 // A bool or string setting holds exactly one of a literal or a plain value
 // reference; a secret-valued setting is a SecretRef that is absent when unset.
 const literalSetting = (literal) => ({value: {value: {literal}}});
@@ -118,6 +118,40 @@ const emptySettings = () => ({
         s3Path: stringSetting("opendeploy/archive"),
     },
 });
+
+// releaseDefaults is the settings whose default a release states. The other
+// settings take their first value from the install.
+const releaseDefaults = () => {
+    const {auth, backup, largeAssets, archive} = emptySettings();
+    return {auth, backup, largeAssets, archive};
+};
+
+const isStated = (setting) => {
+    const value = settingValue(setting);
+    return value.literal !== undefined || value.plainValueRef !== undefined;
+};
+
+// statedSettings is the settings with every setting stated. A setting that a
+// later release added is absent until the settings are written, and takes its
+// default here. A secret setting is optional and stays absent.
+const statedSettings = (current) => {
+    const out = current || {};
+    for (const [group, fields] of Object.entries(releaseDefaults())) {
+        for (const [field, value] of Object.entries(fields)) {
+            if (value !== undefined && !isStated(out[group]?.[field])) (out[group] ||= {})[field] = value;
+        }
+    }
+    return out;
+};
+
+// defaultOf is the default of a setting as a draft holds a value, or
+// undefined for a setting with no default of a release.
+const defaultOf = (setting) => {
+    if (setting.type === "secret") return undefined;
+    const literal = settingValue(setting.setting(releaseDefaults())).literal;
+    if (literal === undefined) return undefined;
+    return setting.type === "bool" ? boolValue(literal) : literal;
+};
 
 const resolvedPlainValue = (key) => findRef(plainValueRefsS.val, key)?.value || "";
 
@@ -240,7 +274,10 @@ const draftValue = (setting, cfg) => {
     };
 };
 
-const configDraft = (cfg) => Object.fromEntries(settings.map((setting) => [setting.key, draftValue(setting, cfg)]));
+const configDraft = (cfg) => {
+    const stated = statedSettings(structuredClone(cfg || {}));
+    return Object.fromEntries(settings.map((setting) => [setting.key, draftValue(setting, stated)]));
+};
 
 const isDirty = (setting, item) => {
     if (setting.type === "secret") return (item.secretKey || "") !== (item.originalSecretKey || "");
@@ -440,10 +477,12 @@ export function settingsPage() {
         try {
             saving.val = true;
             error.val = null;
-            const payload = deepClone(currentSettings() || emptySettings());
-            dirtySettings().forEach(({setting, item}) => setting.apply(payload, item, setting));
-            const res = await capi.postV1ClusterSettingsUpdate(payload);
-            setDraft(configDraft(res));
+            const changes = dirtySettings();
+            const receipt = await write(update(SYSTEM_CONFIG, 1, (config) => {
+                config.settings = statedSettings(config.settings);
+                changes.forEach(({setting, item}) => setting.apply(config.settings, item, setting));
+            }));
+            setDraft(configDraft(written(receipt, SYSTEM_CONFIG)?.entity?.settings || currentSettings()));
             settingsChangedElsewhere.val = false;
         } catch (e) {
             error.val = e.message;
@@ -642,9 +681,26 @@ export function settingsPage() {
         );
     };
 
+    // defaultControl returns a setting to the default of its release. The
+    // save writes the default as the value of the setting.
+    const defaultControl = (setting, item, patch) => {
+        const value = defaultOf(setting);
+        if (value === undefined) return "";
+        return () => {
+            const it = item();
+            if (!it || (it.mode === "value" && it.value === value)) return "";
+            return button({
+                type: "button", class: `${rowButtonBase} ${rowButtonTone}`, "data-testid": `setting-default-${setting.key}`,
+                title: `Return to the default: ${value === "" ? "empty" : value}`,
+                onclick: () => patch({mode: "value", value, plainValueRefKey: ""}),
+            }, "Default");
+        };
+    };
+
     const valueCell = (setting, item, patch) => td({class: cellClass},
         div({class: "flex min-w-0 items-center gap-3"},
             control(setting, item, patch),
+            defaultControl(setting, item, patch),
             span({class: hintClass}, () => rowHint(setting, item()))));
 
     const settingRow = (section, setting) => {

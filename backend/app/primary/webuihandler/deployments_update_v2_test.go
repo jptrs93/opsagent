@@ -3,23 +3,26 @@ package webuihandler
 import (
 	"context"
 	"errors"
-	"github.com/jptrs93/goutil/erru"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jptrs93/goutil/erru"
+
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func newV2DeploymentHandler(t *testing.T) (*Handler, *apigen.DeploymentRecord, *state.Engine) {
 	t.Helper()
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := ensureTestNode(store, "primary", "primary-id")
-	seedDefaultDomainPolicy(t, store)
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	node := ensureTestNode(store, "primary", "primary")
 	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries()}
-	cfg, err := h.deploymentsCreate(apigen.Context{}, &apigen.DeploymentCreateRequest{
+	cfg, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 		SpaceID: 1, Name: "web",
 		Scheduling: apigen.DedicatedScheduling(false, node.ID),
 		Spec:       remoteDeploymentSpec("nginx", hostNetworking()),
@@ -30,27 +33,12 @@ func newV2DeploymentHandler(t *testing.T) (*Handler, *apigen.DeploymentRecord, *
 	return h, cfg, store
 }
 
-func TestPostV2DeploymentsUpdateRequiresExactlyOneKind(t *testing.T) {
-	h, cfg, _ := newV2DeploymentHandler(t)
-	for name, req := range map[string]*apigen.DeploymentUpdateRequest{
-		"none": {DeploymentID: cfg.Deployment.ID, ExpectedBlockSeq: cfg.BlockSeq()},
-		"two": {DeploymentID: cfg.Deployment.ID, ExpectedBlockSeq: cfg.BlockSeq(),
-			Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.29"}, RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: true}}},
-	} {
-		_, err := h.deploymentsUpdate(apigen.Context{}, req)
-		var apiErr apigen.ApiErr
-		if !errors.As(err, &apiErr) || !strings.Contains(apiErr.DisplayErr, "exactly one alternative") {
-			t.Fatalf("%s kinds err = %v, want exactly-one rejection", name, err)
-		}
-	}
-}
-
 func TestPostV2DeploymentsUpdateVersionOnly(t *testing.T) {
 	h, cfg, _ := newV2DeploymentHandler(t)
-	updated, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: cfg.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.29"}},
+	updated, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      cfg.Version() + 1,
+		Update:       deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.29"}},
 	})
 	if err != nil {
 		t.Fatalf("version-only update: %v", err)
@@ -65,10 +53,10 @@ func TestPostV2DeploymentsUpdateVersionOnly(t *testing.T) {
 	if updated.Deployment.Spec.Workload.Value.Container.Source.Value.RemoteImage.Image != "nginx" {
 		t.Fatalf("image = %q, rest of spec must be untouched", updated.Deployment.Spec.Workload.Value.Container.Source.Value.RemoteImage.Image)
 	}
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: updated.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{}},
+	if _, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      updated.Version() + 1,
+		Update:       deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{}},
 	}); err == nil || !strings.Contains(err.Error(), "no version to start") {
 		t.Fatalf("empty target version err = %v, want rejection", err)
 	}
@@ -77,26 +65,26 @@ func TestPostV2DeploymentsUpdateVersionOnly(t *testing.T) {
 func TestPostV2DeploymentsUpdateRunningOnly(t *testing.T) {
 	h, cfg, _ := newV2DeploymentHandler(t)
 
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: cfg.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: true}},
+	if _, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      cfg.Version() + 1,
+		Update:       deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: true}},
 	}); err == nil || !strings.Contains(err.Error(), "no version to start") {
 		t.Fatalf("start without version err = %v, want rejection", err)
 	}
 
-	running, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: cfg.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.29"}},
+	running, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      cfg.Version() + 1,
+		Update:       deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.29"}},
 	})
 	if err != nil {
 		t.Fatalf("version-only update: %v", err)
 	}
-	stopped, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: running.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: false}},
+	stopped, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      running.Version() + 1,
+		Update:       deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: false}},
 	})
 	if err != nil {
 		t.Fatalf("stop: %v", err)
@@ -104,10 +92,10 @@ func TestPostV2DeploymentsUpdateRunningOnly(t *testing.T) {
 	if stopped.WorkloadRunning() || stopped.WorkloadVersion() != "1.29" {
 		t.Fatalf("stopped state = %q/%v, want version preserved and not running", stopped.WorkloadVersion(), stopped.WorkloadRunning())
 	}
-	started, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: stopped.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: true}},
+	started, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      stopped.Version() + 1,
+		Update:       deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: true}},
 	})
 	if err != nil {
 		t.Fatalf("start: %v", err)
@@ -119,25 +107,25 @@ func TestPostV2DeploymentsUpdateRunningOnly(t *testing.T) {
 
 func TestPostV2DeploymentsUpdateRestart(t *testing.T) {
 	h, cfg, _ := newV2DeploymentHandler(t)
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: cfg.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Restart: &apigen.RestartUpdate{}},
+	if _, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      cfg.Version() + 1,
+		Update:       deploymentUpdateOneof{Restart: &restartUpdate{}},
 	}); err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Fatalf("restart stopped err = %v, want rejection", err)
 	}
-	running, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: cfg.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.29"}},
+	running, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      cfg.Version() + 1,
+		Update:       deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.29"}},
 	})
 	if err != nil {
 		t.Fatalf("version-only update: %v", err)
 	}
-	restarted, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: running.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Restart: &apigen.RestartUpdate{}},
+	restarted, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      running.Version() + 1,
+		Update:       deploymentUpdateOneof{Restart: &restartUpdate{}},
 	})
 	if err != nil {
 		t.Fatalf("restart: %v", err)
@@ -148,12 +136,12 @@ func TestPostV2DeploymentsUpdateRestart(t *testing.T) {
 	if !restarted.WorkloadRunning() || restarted.WorkloadVersion() != "1.29" {
 		t.Fatalf("restart state = %q/%v, want 1.29 running", restarted.WorkloadVersion(), restarted.WorkloadRunning())
 	}
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: running.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Restart: &apigen.RestartUpdate{}},
-	}); err == nil || !strings.Contains(err.Error(), "changed since it was loaded") {
-		t.Fatalf("stale restart err = %v, want changed since it was loaded", err)
+	if _, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      running.Version() + 1,
+		Update:       deploymentUpdateOneof{Restart: &restartUpdate{}},
+	}); !errors.Is(err, WriteVersionConflictErr) {
+		t.Fatalf("stale restart err = %v, want %v", err, WriteVersionConflictErr)
 	}
 }
 
@@ -162,10 +150,10 @@ func TestPostV2DeploymentsUpdateSpec(t *testing.T) {
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
 	spec.Workload.Value.Container.Version = "2.8"
 	spec.Workload.Value.Container.Runtime.User = "1000"
-	updated, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: cfg.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: spec}},
+	updated, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      cfg.Version() + 1,
+		Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: spec}},
 	})
 	if err != nil {
 		t.Fatalf("spec update: %v", err)
@@ -179,34 +167,36 @@ func TestPostV2DeploymentsUpdateSpec(t *testing.T) {
 	}
 
 	before := lastBlockSeq(t, h)
-	same, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: updated.BlockSeq(),
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: spec}},
-	})
-	if err != nil || same.BlockSeq() != updated.BlockSeq() || same.Version() != updated.Version() || lastBlockSeq(t, h) != before {
-		t.Fatalf("no-op spec update = %+v, %v, want the current event without a write", same, err)
+	if _, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      updated.Version() + 1,
+		Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: spec}},
+	}); !errors.Is(err, WriteUnchangedErr) || lastBlockSeq(t, h) != before {
+		t.Fatalf("no-op spec update = %v at block %d, want %v and no write past block %d", err, lastBlockSeq(t, h), WriteUnchangedErr, before)
+	}
+	if current := h.findConfigByID(cfg.Deployment.ID); current.Version() != updated.Version() {
+		t.Fatalf("version after a no-op spec update = %d, want %d", current.Version(), updated.Version())
 	}
 }
 
 func TestPostV2DeploymentsUpdateGuardCoversAllKinds(t *testing.T) {
 	h, cfg, _ := newV2DeploymentHandler(t)
-	staleExpected := cfg.BlockSeq()
+	stale := cfg.Version() + 1
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
 	spec.Workload.Value.Container.Version = "2.8"
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: staleExpected,
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: spec}},
+	if _, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      stale,
+		Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: spec}},
 	}); err != nil {
 		t.Fatalf("spec update: %v", err)
 	}
-	if _, err := h.deploymentsUpdate(apigen.Context{}, &apigen.DeploymentUpdateRequest{
-		DeploymentID:     cfg.Deployment.ID,
-		ExpectedBlockSeq: staleExpected,
-		Update:           apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.29"}},
-	}); err == nil || !strings.Contains(err.Error(), "changed since it was loaded") {
-		t.Fatalf("stale guard after a spec update err = %v, want changed since it was loaded", err)
+	if _, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
+		DeploymentID: cfg.Deployment.ID,
+		Version:      stale,
+		Update:       deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.29"}},
+	}); !errors.Is(err, WriteVersionConflictErr) {
+		t.Fatalf("stale guard after a spec update err = %v, want %v", err, WriteVersionConflictErr)
 	}
 }
 
@@ -214,10 +204,10 @@ func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
 	t.Run("starting stopped verifies and failure does not update", func(t *testing.T) {
 		h, cfg, provider := newNixDeploymentHandler(t, false)
 		provider.sourceErr = errors.New("remote unavailable")
-		req := &apigen.DeploymentUpdateRequest{
-			DeploymentID:     cfg.Deployment.ID,
-			ExpectedBlockSeq: cfg.BlockSeq(),
-			Update:           apigen.DeploymentUpdateRequestUpdateOneof{RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: true}},
+		req := &deploymentUpdateRequest{
+			DeploymentID: cfg.Deployment.ID,
+			Version:      cfg.Version() + 1,
+			Update:       deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: true}},
 		}
 		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, req); err == nil {
 			t.Fatal("expected source verification failure")
@@ -239,10 +229,10 @@ func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
 	t.Run("target version change verifies", func(t *testing.T) {
 		h, cfg, provider := newNixDeploymentHandler(t, true)
 		provider.validateCalls = nil
-		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentUpdateRequest{
-			DeploymentID:     cfg.Deployment.ID,
-			ExpectedBlockSeq: cfg.BlockSeq(),
-			Update:           apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: testNixCommit2}},
+		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &deploymentUpdateRequest{
+			DeploymentID: cfg.Deployment.ID,
+			Version:      cfg.Version() + 1,
+			Update:       deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: testNixCommit2}},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -255,10 +245,10 @@ func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
 		h, cfg, provider := newNixDeploymentHandler(t, true)
 		provider.validateCalls = nil
 		provider.sourceErr = errors.New("must not be called")
-		stopped, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentUpdateRequest{
-			DeploymentID:     cfg.Deployment.ID,
-			ExpectedBlockSeq: cfg.BlockSeq(),
-			Update:           apigen.DeploymentUpdateRequestUpdateOneof{RunningOnly: &apigen.RunningOnlyUpdate{DesiredRunning: false}},
+		stopped, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &deploymentUpdateRequest{
+			DeploymentID: cfg.Deployment.ID,
+			Version:      cfg.Version() + 1,
+			Update:       deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: false}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -275,10 +265,10 @@ func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
 		h, cfg, provider := newNixDeploymentHandler(t, true)
 		provider.validateCalls = nil
 		spec := nixDeploymentSpec("github.com/acme/other", "nix/app/flake.nix")
-		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentUpdateRequest{
-			DeploymentID:     cfg.Deployment.ID,
-			ExpectedBlockSeq: cfg.BlockSeq(),
-			Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: spec}},
+		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &deploymentUpdateRequest{
+			DeploymentID: cfg.Deployment.ID,
+			Version:      cfg.Version() + 1,
+			Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: spec}},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -290,13 +280,13 @@ func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
 	t.Run("no-op version update skips provider and store", func(t *testing.T) {
 		h, cfg, provider := newNixDeploymentHandler(t, true)
 		provider.validateCalls = nil
-		same, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentUpdateRequest{
-			DeploymentID:     cfg.Deployment.ID,
-			ExpectedBlockSeq: cfg.BlockSeq(),
-			Update:           apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: testNixCommit}},
+		_, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &deploymentUpdateRequest{
+			DeploymentID: cfg.Deployment.ID,
+			Version:      cfg.Version() + 1,
+			Update:       deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: testNixCommit}},
 		})
-		if err != nil || same.BlockSeq() != cfg.BlockSeq() || len(provider.validateCalls) != 0 {
-			t.Fatalf("no-op = %+v err %v calls %+v, want the current event without a write and no source calls", same, err, provider.validateCalls)
+		if !errors.Is(err, WriteUnchangedErr) || len(provider.validateCalls) != 0 {
+			t.Fatalf("no-op err %v calls %+v, want %v and no source calls", err, provider.validateCalls, WriteUnchangedErr)
 		}
 		if current := erru.Must(h.Store.Queries().GetLatestDeployment(context.Background(), cfg.Deployment.ID)); current.Version() != cfg.Version() {
 			t.Fatalf("store version = %d, want unchanged %d", current.Version(), cfg.Version())
@@ -304,11 +294,11 @@ func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
 	})
 
 	t.Run("stopped source kind change clears incompatible version", func(t *testing.T) {
-		store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+		store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 		node := ensureTestNode(store, "primary", "primary")
 		provider := &fakeGitSourceProvider{sourceErr: errors.New("must not be called")}
 		h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), GitVersions: provider}
-		cfg, err := h.deploymentsCreate(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentCreateRequest{
+		cfg, err := h.deploymentsCreate(apigen.Context{Ctx: context.Background()}, &deploymentCreateRequest{
 			SpaceID: 1, Name: "web",
 			Scheduling: apigen.DedicatedScheduling(false, node.ID),
 			Spec: func() apigen.DeploymentSpec {
@@ -320,10 +310,10 @@ func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentUpdateRequest{
-			DeploymentID:     cfg.Deployment.ID,
-			ExpectedBlockSeq: cfg.BlockSeq(),
-			Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: nixDeploymentSpecWithVersion("github.com/acme/app", "flake.nix", "latest")}},
+		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &deploymentUpdateRequest{
+			DeploymentID: cfg.Deployment.ID,
+			Version:      cfg.Version() + 1,
+			Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: nixDeploymentSpecWithVersion("github.com/acme/app", "flake.nix", "latest")}},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -340,10 +330,10 @@ func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
 		h, cfg, provider := newNixDeploymentHandler(t, false)
 		provider.validateCalls = nil
 		spec := nixDeploymentSpecWithVersion("github.com/acme/other", "flake.nix", testNixCommit)
-		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &apigen.DeploymentUpdateRequest{
-			DeploymentID:     cfg.Deployment.ID,
-			ExpectedBlockSeq: cfg.BlockSeq(),
-			Update:           apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: spec}},
+		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &deploymentUpdateRequest{
+			DeploymentID: cfg.Deployment.ID,
+			Version:      cfg.Version() + 1,
+			Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: spec}},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -355,4 +345,34 @@ func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
 			t.Fatalf("source calls = %+v", provider.validateCalls)
 		}
 	})
+}
+
+func TestADeploymentWriteStatesTheNormalForm(t *testing.T) {
+	h, cfg, _ := newV2DeploymentHandler(t)
+	ctx := apigen.Context{}
+	unclean := remoteDeploymentSpec("nginx", hostNetworking())
+	unclean.Container().Runtime.OverrideCommand = []string{" nginx ", "-g"}
+	before := lastBlockSeq(t, h)
+
+	create := &apigen.Deployment{SpaceID: 1, Name: "api", Scheduling: cfg.Deployment.Scheduling, Spec: unclean}
+	if _, err := writeEntity(h, ctx, pq.Create, deploymentEntity, 0, apigen.CoreEntityValueOneof{Deployment: create}); !errors.Is(err, deployments.NotNormalErr) {
+		t.Fatalf("a create whose spec is not in normal form: err = %v, want %v", err, deployments.NotNormalErr)
+	}
+	update := copyDeployment(&cfg.Deployment)
+	update.Spec = unclean
+	if _, err := writeEntity(h, ctx, pq.Update, deploymentEntity, update.ID, apigen.CoreEntityValueOneof{Deployment: update}); !errors.Is(err, deployments.NotNormalErr) {
+		t.Fatalf("a spec update that is not in normal form: err = %v, want %v", err, deployments.NotNormalErr)
+	}
+	if after := lastBlockSeq(t, h); after != before {
+		t.Fatalf("refused writes wrote: block %d, was %d", after, before)
+	}
+
+	created, err := h.deploymentsCreate(ctx, &deploymentCreateRequest{SpaceID: 1, Name: "api", Scheduling: cfg.Deployment.Scheduling, Spec: unclean})
+	if err != nil || !slices.Equal(created.Deployment.Spec.Container().Runtime.OverrideCommand, []string{"nginx", "-g"}) {
+		t.Fatalf("the create in normal form = %+v, %v, want the command without its surrounding space", created, err)
+	}
+	updated, err := h.deploymentsUpdate(ctx, &deploymentUpdateRequest{DeploymentID: cfg.Deployment.ID, Update: deploymentUpdateOneof{Spec: &specUpdate{Spec: unclean}}})
+	if err != nil || !slices.Equal(updated.Deployment.Spec.Container().Runtime.OverrideCommand, []string{"nginx", "-g"}) {
+		t.Fatalf("the spec update in normal form = %+v, %v, want the command without its surrounding space", updated, err)
+	}
 }

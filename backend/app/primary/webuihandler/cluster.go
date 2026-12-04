@@ -4,10 +4,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"net/http"
 	"strings"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
@@ -16,39 +17,7 @@ var InvalidNodeRenameErr = apigen.NewApiErr("Node name and identifier are requir
 var NodeNotFoundErr = apigen.NewApiErr("Node not found", "node_not_found", http.StatusNotFound)
 var DuplicateNodeNameErr = apigen.NewApiErr("A node with this display name already exists", "duplicate_node_name", http.StatusConflict)
 
-func (h *Handler) PostV1NodesRename(ctx apigen.Context, req *apigen.NodeRenameRequest) (*apigen.StateFrame, error) {
-	if req == nil {
-		return nil, InvalidNodeRenameErr
-	}
-	identifier := strings.TrimSpace(req.Identifier)
-	name := strings.TrimSpace(req.Name)
-	if identifier == "" || name == "" {
-		return nil, InvalidNodeRenameErr
-	}
-	existing := h.nodeByIdentifier(identifier)
-	if existing == nil {
-		return nil, NodeNotFoundErr
-	}
-	// Derived visibility counts as viewable: a space operator who can see the
-	// node gets a 403 here, not a 404.
-	if !h.nodeVisible(ctx, existing.ID) {
-		return nil, NodeNotFoundErr
-	}
-	if err := h.requireAccess(ctx, vUpdate, eNode, 0, existing.ID); err != nil {
-		return nil, err
-	}
-	node, err := nodes.RenameNode(h.Store, ctx.Author(), identifier, name)
-	if err == nil {
-		return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE, node.NodeID), nil
-	}
-	if err == sql.ErrNoRows {
-		return nil, NodeNotFoundErr
-	}
-	if errors.Is(err, nodes.ErrDuplicateNodeName) {
-		return nil, DuplicateNodeNameErr
-	}
-	return nil, err
-}
+const nodeEntity = apigen.CoreEntityType_CORE_ENTITY_NODE
 
 var NodeNotMemberErr = apigen.NewApiErr("Node is not a cluster member", "node_not_member", http.StatusConflict)
 var NodeIsPrimaryErr = apigen.NewApiErr("The primary node cannot be drained or evicted", "node_is_primary", http.StatusBadRequest)
@@ -89,25 +58,7 @@ func mapNodeLifecycleErr(err error) error {
 	return err
 }
 
-func (h *Handler) PostV1NodesDrain(ctx apigen.Context, req *apigen.NodeDrainRequest) (*apigen.StateFrame, error) {
-	if req == nil {
-		return nil, InvalidNodeRequestErr
-	}
-	node, err := h.visibleMemberNode(ctx, req.Identifier)
-	if err != nil {
-		return nil, err
-	}
-	if err := h.requireAccess(ctx, vUpdate, eNode, 0, node.ID); err != nil {
-		return nil, err
-	}
-	event, err := nodes.SetNodeDraining(ctx, h.Store, node.Identifier, req.Draining)
-	if err != nil {
-		return nil, mapNodeLifecycleErr(err)
-	}
-	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE, event.NodeID), nil
-}
-
-func (h *Handler) PostV1NodesEvict(ctx apigen.Context, req *apigen.NodeEvictRequest) (*apigen.StateFrame, error) {
+func (h *Handler) PostV1NodesEvict(ctx apigen.Context, req *apigen.NodeEvictRequest) (*apigen.BlockFrame, error) {
 	if req == nil {
 		return nil, InvalidNodeRequestErr
 	}

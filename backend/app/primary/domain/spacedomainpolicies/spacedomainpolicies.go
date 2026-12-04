@@ -5,6 +5,7 @@
 package spacedomainpolicies
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -16,7 +17,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/domainpolicy"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 var InvalidErr = apigen.NewApiErr("Invalid domain policy", "invalid_space_domain_policy", http.StatusBadRequest)
@@ -68,152 +68,31 @@ func Values(ctx context.Context, q *pq.Queries) ([]apigen.SpaceDomainPolicy, err
 	return out, nil
 }
 
-func view(id uint64, policy apigen.SpaceDomainPolicy) *pq.SpaceDomainPolicyEvent {
-	policy.ID = id
-	return &pq.SpaceDomainPolicyEvent{SpaceDomainPolicyID: id, Value: policy}
-}
-
-func Create(store *state.Engine, author apigen.Author, policy *apigen.SpaceDomainPolicy) (*pq.SpaceDomainPolicyEvent, error) {
-	ctx := context.Background()
-	var created *pq.SpaceDomainPolicyEvent
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		current, err := Values(ctx, q)
-		if err != nil {
-			return err
-		}
-		if err := validateWrite(ctx, q, current, 0, policy); err != nil {
-			return err
-		}
-		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY)
-		if err != nil {
-			return err
-		}
-		created = view(id, *policy)
-		created.Meta = b.Apply(ctx, created.Mutation(pq.Create))[0].Metadata
-		return nil
-	})
+// RequireNormal refuses a policy that Normalize would change: a write states
+// the policy as it is stored.
+func RequireNormal(policy *apigen.SpaceDomainPolicy) error {
+	stated, err := policy.EncodeChecked()
 	if err != nil {
-		return nil, err
+		return invalidf("%s", err)
 	}
-	return created, nil
-}
-
-// Update replaces the policy as long as it has no write newer than
-// expectedBlockSeq; zero skips the check.
-func Update(store *state.Engine, id uint64, expectedBlockSeq int64, author apigen.Author, policy *apigen.SpaceDomainPolicy) (*pq.SpaceDomainPolicyEvent, error) {
-	ctx := context.Background()
-	var updated *pq.SpaceDomainPolicyEvent
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		prev, err := livePrevious(ctx, q, id)
-		if err != nil {
-			return err
-		}
-		if expectedBlockSeq != 0 && prev.Meta.BlockSeq() > expectedBlockSeq {
-			return VersionConflictErr
-		}
-		current, err := Values(ctx, q)
-		if err != nil {
-			return err
-		}
-		if err := validateWrite(ctx, q, current, id, policy); err != nil {
-			return err
-		}
-		updated = view(id, *policy)
-		updated.Meta = b.Apply(ctx, updated.Mutation(pq.Update))[0].Metadata
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return updated, nil
-}
-
-func Delete(store *state.Engine, id uint64, author apigen.Author) error {
-	ctx := context.Background()
-	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		if _, err := livePrevious(ctx, q, id); err != nil {
-			return err
-		}
-		current, err := Values(ctx, q)
-		if err != nil {
-			return err
-		}
-		if err := requireRoutesAllowed(ctx, q, without(current, id)); err != nil {
-			return err
-		}
-		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, id))
-		return nil
-	})
-}
-
-// SeedDefault creates the allow-everything policy unless the write log has
-// ever carried one by that name, so an operator's deletion sticks.
-func SeedDefault(store *state.Engine) error {
-	ctx := context.Background()
-	return state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
-		seen, err := q.SpaceDomainPolicyNameEverLogged(ctx, domainpolicy.DefaultName)
-		if err != nil || seen {
-			return err
-		}
-		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY)
-		if err != nil {
-			return err
-		}
-		b.Apply(ctx, view(id, domainpolicy.Default()).Mutation(pq.Create))
-		return nil
-	})
-}
-
-func livePrevious(ctx context.Context, q *pq.Queries, id uint64) (*pq.SpaceDomainPolicyEvent, error) {
-	prev, err := q.GetSpaceDomainPolicy(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, NotFoundErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	return prev, nil
-}
-
-func without(policies []apigen.SpaceDomainPolicy, id uint64) []apigen.SpaceDomainPolicy {
-	out := make([]apigen.SpaceDomainPolicy, 0, len(policies))
-	for _, p := range policies {
-		if p.ID != id {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// validateWrite runs under the write lock: the policy replaces the one with
-// its id, or joins the set when id is zero.
-func validateWrite(ctx context.Context, q *pq.Queries, current []apigen.SpaceDomainPolicy, id uint64, policy *apigen.SpaceDomainPolicy) error {
-	others := without(current, id)
-	for _, other := range others {
-		if other.Name == policy.Name {
-			return DuplicateNameErr
-		}
-	}
-	for _, spaceID := range domainpolicy.NamedSpaces(&policy.Rule) {
-		if _, err := q.GetSpace(ctx, spaceID); errors.Is(err, sql.ErrNoRows) {
-			return SpaceNotFoundErr
-		} else if err != nil {
-			return err
-		}
-	}
-	next := *policy
-	next.ID = id
-	return requireRoutesAllowed(ctx, q, append(others, next))
-}
-
-// requireRoutesAllowed refuses a policy set under which a hostname would no
-// longer be allowed to a deployment that holds it: the current version of
-// every deployment, and the version every instance that is not final runs.
-func requireRoutesAllowed(ctx context.Context, q *pq.Queries, policies []apigen.SpaceDomainPolicy) error {
-	deployments, err := q.ListActiveDeployments(ctx)
+	normal, err := apigen.DecodeSpaceDomainPolicy(stated)
 	if err != nil {
 		return err
 	}
+	if err := Normalize(normal); err != nil {
+		return err
+	}
+	if !bytes.Equal(normal.Encode(), stated) {
+		return invalidf("the name has surrounding space, or a list is not in canonical form")
+	}
+	return nil
+}
+
+// RequireRoutesAllowed refuses a policy set under which a hostname would no
+// longer be allowed to a deployment that holds it: the current version of
+// every deployment, which the caller gives, and the version every instance
+// that is not final runs.
+func RequireRoutesAllowed(ctx context.Context, q *pq.Queries, policies []apigen.SpaceDomainPolicy, deployments []*apigen.DeploymentRecord) error {
 	type versionKey struct {
 		deploymentID uint64
 		version      uint32

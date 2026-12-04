@@ -11,10 +11,12 @@
 // signed-in user's own account.
 import van from "vanjs-core";
 import {capi} from "../capi/index.js";
+import {AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE} from "../state/tree.js";
+import {remove, update, write} from "../state/write.js";
 import {loginS} from "../state/login.js";
 import {authzGrantsS, authzTemplatesS, spacesS, userInvitesS, userRecoveriesS, usersMapS} from "../state/deployments.js";
 import {
-    describeGrant, describeGrantUsers, exactUsersSelector, grantFields, grantForAllUsers, grantRevokeBlock, grantRule, grantTemplateId,
+    describeGrant, describeGrantUsers, exactUsersSelector, grantForAllUsers, grantRevokeBlock, grantRule, grantTemplateId,
     grantUserIds, groupGrantsByUser, isClusterAdminGrant, templateArguments,
 } from "../lib/authz.js";
 import {grantSubject} from "../lib/authzExplain.js";
@@ -254,8 +256,8 @@ export function usersPage({account, isAdmin = () => false} = {}) {
         // A grant that lists other users too stays, without this user.
         const remaining = grantUserIds(grant).filter((id) => id !== user.id);
         const revoke = () => remaining.length
-            ? capi.postV1AccessGrantsUpdate({...grantFields(grant), users: exactUsersSelector(remaining)})
-            : capi.postV1AccessGrantsDelete({id: grant.id});
+            ? write(update(AUTHZ_GRANT, grant.id, entity => { entity.users = exactUsersSelector(remaining); }, {blockSeq: grant.blockSeq}))
+            : write(remove(AUTHZ_GRANT, grant.id));
         return button({
             type: "button",
             title: remaining.length ? `Remove ${who} from this grant` : "Revoke grant",
@@ -493,7 +495,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
                                 body: holders.length
                                     ? `The grant template ${record.name} is granted to ${holders.join(", ")}. Revoke those grants first; a grant template that a grant refers to cannot be deleted.`
                                     : `Delete the grant template ${record.name}?`,
-                                onConfirm: () => capi.postV1AccessGrantTemplatesDelete({id: record.id}),
+                                onConfirm: () => write(remove(AUTHZ_GRANT_TEMPLATE, record.id)),
                             };
                         }, "hover:text-red-400"))),
         );
@@ -522,7 +524,8 @@ export function usersPage({account, isAdmin = () => false} = {}) {
 
     const grantName = (grant) => grant.name || `grant ${grant.id}`;
 
-    const setDisabled = (grant, disabled) => capi.postV1AccessGrantsUpdate({...grantFields(grant), disabled});
+    const setDisabled = (grant, disabled) =>
+        write(update(AUTHZ_GRANT, grant.id, entity => { entity.disabled = disabled; }, {blockSeq: grant.blockSeq}));
 
     // A grant's status is a switch: a disabled grant stays in the table and
     // gives nothing. A built-in grant is always enabled and has no switch.
@@ -594,7 +597,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
                                     type: "confirm",
                                     title: "Delete grant",
                                     body: `Delete ${grantName(grant)}? It applies to ${users}.`,
-                                    onConfirm: () => capi.postV1AccessGrantsDelete({id: grant.id}),
+                                    onConfirm: () => write(remove(AUTHZ_GRANT, grant.id)),
                                 };
                             }, "hover:text-red-400"))),
         );

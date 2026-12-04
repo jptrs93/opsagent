@@ -63,18 +63,25 @@ func foldLeaves(leaves []heldLeaf) entityFold {
 	return out
 }
 
-func leavesOfChanges(changes []apigen.StateChange) []heldLeaf {
+func leavesOfFrame(frame *apigen.BlockFrame) []heldLeaf {
 	var out []heldLeaf
-	for i := range changes {
-		c := &changes[i]
+	sentOf(frame).Each(func(tree apigen.StateTree, c *apigen.StateChange) {
 		if c.Removed {
-			continue
+			return
 		}
-		if leaf, ok := decodeLeaf(c.Tree, c.Path, c.Leaf); ok {
+		if leaf, ok := decodeLeaf(tree, c.Path, c.Leaf); ok {
 			out = append(out, leaf)
 		}
-	}
+	})
 	return out
+}
+
+// sentOf is the changes a block frame holds.
+func sentOf(frame *apigen.BlockFrame) *statetree.Sent {
+	if frame == nil {
+		return &statetree.Sent{}
+	}
+	return &statetree.Sent{Core: frame.Core.Value.Changes, Reported: frame.Reported.Value.Changes}
 }
 
 func leavesOfHeld(held statetree.Held) []heldLeaf {
@@ -87,16 +94,20 @@ func leavesOfHeld(held statetree.Held) []heldLeaf {
 	return out
 }
 
-func frameOf(msg *apigen.EventStreamMsg) *apigen.StateFrame {
-	if msg == nil || !msg.Frame.Present {
-		return &apigen.StateFrame{}
+// frameOf is the block frame of a message, and an empty one for a message
+// that holds none.
+func frameOf(msg *apigen.EventStreamMsg) *apigen.BlockFrame {
+	if msg == nil || !msg.Block.Present {
+		return &apigen.BlockFrame{}
 	}
-	return &msg.Frame.Value
+	return &msg.Block.Value
 }
+
+func hasFrames(msg *apigen.EventStreamMsg) bool { return msg.Block.Present }
 
 // foldOpening is the entities the frame of a message states.
 func foldOpening(msg *apigen.EventStreamMsg) entityFold {
-	return foldLeaves(leavesOfChanges(frameOf(msg).Changes))
+	return foldLeaves(leavesOfFrame(frameOf(msg)))
 }
 
 func foldMsg(msg *apigen.EventStreamMsg, typ apigen.CoreEntityType) map[uint64]*apigen.CoreEntity {
@@ -104,12 +115,12 @@ func foldMsg(msg *apigen.EventStreamMsg, typ apigen.CoreEntityType) map[uint64]*
 }
 
 // writtenLeaf is the newest leaf of a type in a receipt.
-func writtenLeaf(frame *apigen.StateFrame, typ apigen.CoreEntityType) *heldLeaf {
+func writtenLeaf(frame *apigen.BlockFrame, typ apigen.CoreEntityType) *heldLeaf {
 	if frame == nil {
 		return nil
 	}
 	var out *heldLeaf
-	for _, leaf := range leavesOfChanges(frame.Changes) {
+	for _, leaf := range leavesOfFrame(frame) {
 		if leaf.place.EntityType == typ && (out == nil || leaf.place.Version >= out.place.Version) {
 			out = &leaf
 		}
@@ -125,7 +136,7 @@ func visibleOpening(t *testing.T, h *Handler, ctx apigen.Context) entityFold {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !msg.Frame.Present || !msg.Frame.Value.Snapshot {
+	if !hasFrames(msg) {
 		t.Fatalf("the events answer carries no snapshot: %+v", msg)
 	}
 	return foldOpening(msg)
@@ -144,15 +155,15 @@ func (h *Handler) nodeAccessList(ctx apigen.Context) apigen.NodeAccessList {
 // every commit in order. A commit hands its message to a subscriber before
 // it returns, so after a write nothing is in flight.
 type testFollower struct {
-	t          *testing.T
-	h          *Handler
-	ctx        apigen.Context
-	updates    chan *apigen.EventStreamMsg
-	held       statetree.Held
-	blockSeq   int64
-	snapshots  int
-	nodeAccess apigen.Maybe[apigen.NodeAccessList]
-	lostByType map[apigen.CoreEntityType][]uint64
+	coreSeq, reportedSeq uint64
+	t                    *testing.T
+	h                    *Handler
+	ctx                  apigen.Context
+	updates              chan *apigen.EventStreamMsg
+	held                 statetree.Held
+	blockSeq             int64
+	nodeAccess           apigen.Maybe[apigen.NodeAccessList]
+	lostByType           map[apigen.CoreEntityType][]uint64
 }
 
 // lost is the ids of the entities of a type that the messages of the last
@@ -167,7 +178,7 @@ func followAs(t *testing.T, h *Handler, ctx apigen.Context) *testFollower {
 	opening, updates, unsubscribe := state.Subscribe(h.Store, follower.open, follower.step)
 	t.Cleanup(unsubscribe)
 	f.updates = updates
-	if !opening.Frame.Present || !opening.Frame.Value.Snapshot || opening.Frame.Value.BlockSeq != opening.BlockSeq {
+	if !hasFrames(opening) {
 		t.Fatalf("a stream does not open with a snapshot at its block: %+v", opening)
 	}
 	f.apply(opening)
@@ -188,23 +199,33 @@ func (f *testFollower) apply(msg *apigen.EventStreamMsg) {
 	if msg.NodeAccess.Present {
 		f.nodeAccess = msg.NodeAccess
 	}
-	if !msg.Frame.Present {
+	if !hasFrames(msg) {
 		return
 	}
-	if msg.Frame.Value.BlockSeq != msg.BlockSeq {
-		f.t.Fatalf("a frame at block %d in a message at block %d", msg.Frame.Value.BlockSeq, msg.BlockSeq)
+	block := &msg.Block.Value
+	if block.BlockSeq != msg.BlockSeq || block.Time == 0 {
+		f.t.Fatalf("a block frame at block %d and time %d in a message at block %d", block.BlockSeq, block.Time, msg.BlockSeq)
 	}
-	if msg.Frame.Value.Snapshot {
-		f.snapshots++
+	if !block.Core.Present && !block.Reported.Present {
+		f.t.Fatalf("a block frame at block %d holds no frame", block.BlockSeq)
 	}
-	for _, change := range msg.Frame.Value.Changes {
+	if block.Core.Present && block.Core.Value.WriteSeq < f.coreSeq || block.Reported.Present && block.Reported.Value.WriteSeq < f.reportedSeq {
+		f.t.Fatalf("a frame at event %d of core and %d of reported followed one at %d and %d", block.Core.Value.WriteSeq, block.Reported.Value.WriteSeq, f.coreSeq, f.reportedSeq)
+	}
+	if block.Core.Present {
+		f.coreSeq = block.Core.Value.WriteSeq
+	}
+	if block.Reported.Present {
+		f.reportedSeq = block.Reported.Value.WriteSeq
+	}
+	sentOf(frameOf(msg)).Each(func(_ apigen.StateTree, change *apigen.StateChange) {
 		for _, key := range change.Path {
 			if key > maxBrowserInteger {
 				f.t.Fatalf("path %v holds %d, which a browser cannot read as a number", change.Path, key)
 			}
 		}
-	}
-	f.held.Apply(&msg.Frame.Value)
+	})
+	f.held.Apply(sentOf(frameOf(msg)))
 }
 
 // drain applies the messages of the commits so far and returns them.
@@ -264,7 +285,7 @@ func (f *testFollower) assertCurrent(step string) {
 		f.t.Fatal(err)
 	}
 	want := statetree.Held{}
-	want.Apply(&msg.Frame.Value)
+	want.Apply(sentOf(frameOf(msg)))
 	if reflect.DeepEqual(map[string][]byte(f.held), map[string][]byte(want)) {
 		return
 	}
@@ -326,7 +347,7 @@ func heldUserSessions(t *testing.T, h *Handler, ctx apigen.Context) []apigen.Use
 
 // frameText is a frame as its JSON form, for a failure message.
 func frameText(msgs ...*apigen.EventStreamMsg) string {
-	var out []*apigen.StateFrame
+	var out []*apigen.BlockFrame
 	for _, msg := range msgs {
 		out = append(out, frameOf(msg))
 	}

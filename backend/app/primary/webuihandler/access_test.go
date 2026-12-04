@@ -9,13 +9,15 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func newAccessTestHandler(t *testing.T) (*Handler, apigen.Context) {
 	t.Helper()
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { store.Close() })
 	authzService, err := authz.Open(store)
 	if err != nil {
@@ -62,7 +64,7 @@ func TestAccessGrantTemplateCRUD(t *testing.T) {
 
 	viewer := anySelector()
 	viewer.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW)
-	created, err := h.accessGrantTemplatesCreate(ctx, &apigen.AuthzGrantTemplateCreateRequest{
+	created, err := h.accessGrantTemplatesCreate(ctx, &apigen.AuthzGrantTemplate{
 		Name: "viewer",
 		Spec: templateRules(allowTemplateRule(viewer)),
 	})
@@ -73,14 +75,14 @@ func TestAccessGrantTemplateCRUD(t *testing.T) {
 		t.Fatalf("unexpected created template: %+v", created)
 	}
 
-	if _, err := h.accessGrantTemplatesCreate(ctx, &apigen.AuthzGrantTemplateCreateRequest{
+	if _, err := h.accessGrantTemplatesCreate(ctx, &apigen.AuthzGrantTemplate{
 		Name: "viewer",
 		Spec: templateRules(allowTemplateRule(anySelector())),
 	}); !errors.Is(err, AccessNameTakenErr) {
 		t.Fatalf("duplicate name should map to AccessNameTakenErr, got %v", err)
 	}
 
-	if _, err := h.accessGrantTemplatesCreate(ctx, &apigen.AuthzGrantTemplateCreateRequest{
+	if _, err := h.accessGrantTemplatesCreate(ctx, &apigen.AuthzGrantTemplate{
 		Name: "empty",
 		Spec: apigen.AuthzGrantTemplateSpec{},
 	}); err == nil {
@@ -91,7 +93,7 @@ func TestAccessGrantTemplateCRUD(t *testing.T) {
 
 	viewerPlus := anySelector()
 	viewerPlus.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzVerb_AUTHZ_VERB_VIEW_LOGS)
-	updated, err := h.accessGrantTemplatesUpdate(ctx, &apigen.AuthzGrantTemplateUpdateRequest{
+	updated, err := h.accessGrantTemplatesUpdate(ctx, &apigen.AuthzGrantTemplate{
 		ID:   created.ID,
 		Name: "viewer_plus",
 		Spec: templateRules(allowTemplateRule(viewerPlus)),
@@ -103,21 +105,22 @@ func TestAccessGrantTemplateCRUD(t *testing.T) {
 		t.Fatalf("update did not apply: %+v", updated)
 	}
 
-	if _, err := h.accessGrantTemplatesUpdate(ctx, &apigen.AuthzGrantTemplateUpdateRequest{
-		ID:   authz.ClusterAdminTemplateID,
-		Name: "cluster_admin",
-		Spec: templateRules(allowTemplateRule(anySelector())),
+	if _, err := h.accessGrantTemplatesUpdate(ctx, &apigen.AuthzGrantTemplate{
+		ID:      authz.ClusterAdminTemplateID,
+		Name:    "cluster_admin",
+		Builtin: true,
+		Spec:    templateRules(allowTemplateRule(anySelector())),
 	}); !errors.Is(err, AccessBuiltinErr) {
 		t.Fatalf("builtin update should map to AccessBuiltinErr, got %v", err)
 	}
 
-	if err := h.PostV1AccessGrantTemplatesDelete(ctx, &apigen.AuthzGrantTemplateDeleteRequest{ID: authz.ClusterAdminTemplateID}); !errors.Is(err, AccessBuiltinErr) {
+	if err := deleteEntity(h, ctx, grantTemplateEntity, authz.ClusterAdminTemplateID); !errors.Is(err, AccessBuiltinErr) {
 		t.Fatalf("builtin delete should map to AccessBuiltinErr, got %v", err)
 	}
-	if err := h.PostV1AccessGrantTemplatesDelete(ctx, &apigen.AuthzGrantTemplateDeleteRequest{ID: created.ID}); err != nil {
+	if err := deleteEntity(h, ctx, grantTemplateEntity, created.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if err := h.PostV1AccessGrantTemplatesDelete(ctx, &apigen.AuthzGrantTemplateDeleteRequest{ID: created.ID}); !errors.Is(err, AccessNotFoundErr) {
+	if err := deleteEntity(h, ctx, grantTemplateEntity, created.ID); !errors.Is(err, AccessNotFoundErr) {
 		t.Fatalf("second delete should map to AccessNotFoundErr, got %v", err)
 	}
 }
@@ -125,9 +128,9 @@ func TestAccessGrantTemplateCRUD(t *testing.T) {
 func TestAccessGrantCRUD(t *testing.T) {
 	h, ctx := newAccessTestHandler(t)
 
-	grant, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrantCreateRequest{
+	grant, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Users: authz.ExactUsers(7),
-		Grant: templateSource(authz.SpaceAdminTemplateID, spaceBinding(1, 2)),
+		Grant: templateSource(authz.SpaceAdminTemplateID, spaceBinding(1, nodes.DefaultSpaceID)),
 	})
 	if err != nil {
 		t.Fatalf("create template grant: %v", err)
@@ -136,7 +139,7 @@ func TestAccessGrantCRUD(t *testing.T) {
 		t.Fatalf("grant = %+v", grant)
 	}
 
-	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrantCreateRequest{
+	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Users: authz.ExactUsers(7),
 		Grant: templateSource(authz.SpaceAdminTemplateID),
 	}); err == nil {
@@ -144,9 +147,9 @@ func TestAccessGrantCRUD(t *testing.T) {
 	} else if apiErr, ok := err.(apigen.ApiErr); !ok || apiErr.Code != 400 {
 		t.Fatalf("missing bindings should map to a 400 ApiErr, got %v", err)
 	}
-	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrantCreateRequest{
+	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Users: authz.ExactUsers(70),
-		Grant: templateSource(authz.SpaceAdminTemplateID, spaceBinding(1, 2)),
+		Grant: templateSource(authz.SpaceAdminTemplateID, spaceBinding(1, nodes.DefaultSpaceID)),
 	}); err == nil {
 		t.Fatal("a grant for a user that does not exist should be rejected")
 	} else if apiErr, ok := err.(apigen.ApiErr); !ok || apiErr.Code != 400 {
@@ -155,8 +158,12 @@ func TestAccessGrantCRUD(t *testing.T) {
 
 	directSel := anySelector()
 	directSel.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW)
-	directSel.Spaces = exactSpaces(3)
-	direct, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrantCreateRequest{
+	three, err := nodes.CreateSpace(h.Store, "three", h.Store.Self())
+	if err != nil {
+		t.Fatal(err)
+	}
+	directSel.Spaces = exactSpaces(three.ID)
+	direct, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Name:  apigen.Some("view_three"),
 		Users: authz.ExactUsers(7),
 		Grant: ruleSource(allowRule(directSel)),
@@ -164,7 +171,7 @@ func TestAccessGrantCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create direct grant: %v", err)
 	}
-	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrantCreateRequest{
+	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Name:  apigen.Some("view_three"),
 		Users: authz.ExactUsers(8),
 		Grant: ruleSource(allowRule(directSel)),
@@ -180,15 +187,14 @@ func TestAccessGrantCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	update := &apigen.AuthzGrantUpdateRequest{
-		ID: direct.ID, ExpectedBlockSeq: row.Meta.BlockSeq() - 1, Name: apigen.Some("view_three"), Disabled: true,
+	update := &apigen.AuthzGrant{
+		ID: direct.ID, Name: apigen.Some("view_three"), Disabled: true,
 		Users: authz.ExactUsers(7, 8), Grant: ruleSource(allowRule(directSel)),
 	}
-	if _, err := h.PostV1AccessGrantsUpdate(ctx, update); !errors.Is(err, AccessGrantVersionConflictErr) {
-		t.Fatalf("update with a stale expected_block_seq: got %v, want AccessGrantVersionConflictErr", err)
+	if _, err := updateEntityAt(h, ctx, row.Meta.Authorship.Version, update); !errors.Is(err, WriteVersionConflictErr) {
+		t.Fatalf("update that states a stale version: got %v, want WriteVersionConflictErr", err)
 	}
-	update.ExpectedBlockSeq = row.Meta.BlockSeq()
-	written, err := h.PostV1AccessGrantsUpdate(ctx, update)
+	written, err := updateEntity(h, ctx, update)
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
@@ -199,10 +205,10 @@ func TestAccessGrantCRUD(t *testing.T) {
 		t.Fatalf("update receipt carries the grant as written at block %d, after %d in a frame at %d", m.meta.BlockSeq(), row.Meta.BlockSeq(), written.BlockSeq)
 	}
 
-	if err := h.PostV1AccessGrantsDelete(ctx, &apigen.AuthzGrantDeleteRequest{ID: direct.ID}); err != nil {
+	if err := deleteEntity(h, ctx, grantEntity, direct.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if err := h.PostV1AccessGrantsDelete(ctx, &apigen.AuthzGrantDeleteRequest{ID: direct.ID}); !errors.Is(err, AccessNotFoundErr) {
+	if err := deleteEntity(h, ctx, grantEntity, direct.ID); !errors.Is(err, AccessNotFoundErr) {
 		t.Fatalf("second delete should map to AccessNotFoundErr, got %v", err)
 	}
 }
@@ -213,7 +219,7 @@ func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 	noReveal := anySelector()
 	noReveal.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_REVEAL)
 	noReveal.EntityTypes = exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET)
-	rule, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrantCreateRequest{
+	rule, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Name:  apigen.Some("no_reveal"),
 		Users: authz.AllUsersExcluding(8),
 		Grant: ruleSource(denyRule(noReveal)),
@@ -227,7 +233,7 @@ func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 
 	targetsAccess := anySelector()
 	targetsAccess.EntityTypes = exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS)
-	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrantCreateRequest{
+	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Name:  apigen.Some("targets_access"),
 		Users: authz.AllUsersExcluding(),
 		Grant: ruleSource(denyRule(targetsAccess)),
@@ -258,19 +264,20 @@ func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 		t.Fatalf("user 8 holds %+v, want the builtin grant alone", excluded)
 	}
 
-	if err := h.PostV1AccessGrantsDelete(ctx, &apigen.AuthzGrantDeleteRequest{ID: builtin.ID}); !errors.Is(err, AccessBuiltinGrantErr) {
+	if err := deleteEntity(h, ctx, grantEntity, builtin.ID); !errors.Is(err, AccessBuiltinGrantErr) {
 		t.Fatalf("deleting the builtin grant: got %v, want AccessBuiltinGrantErr", err)
 	}
-	edit := &apigen.AuthzGrantUpdateRequest{ID: builtin.ID, Name: builtin.Name, Users: authz.ExactUsers(7), Grant: builtin.Grant}
-	if _, err := h.PostV1AccessGrantsUpdate(ctx, edit); !errors.Is(err, AccessBuiltinGrantErr) {
+	edit := *builtin
+	edit.Users = authz.ExactUsers(7)
+	if _, err := updateEntity(h, ctx, &edit); !errors.Is(err, AccessBuiltinGrantErr) {
 		t.Fatalf("editing the builtin grant: got %v, want AccessBuiltinGrantErr", err)
 	}
 	edit.Users, edit.Disabled = builtin.Users, true
-	if _, err := h.PostV1AccessGrantsUpdate(ctx, edit); !errors.Is(err, AccessBuiltinGrantErr) {
+	if _, err := updateEntity(h, ctx, &edit); !errors.Is(err, AccessBuiltinGrantErr) {
 		t.Fatalf("disabling the builtin grant: got %v, want AccessBuiltinGrantErr", err)
 	}
 
-	if err := h.PostV1AccessGrantsDelete(ctx, &apigen.AuthzGrantDeleteRequest{ID: rule.ID}); err != nil {
+	if err := deleteEntity(h, ctx, grantEntity, rule.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 }
@@ -281,7 +288,7 @@ func TestAccessChangeSubscription(t *testing.T) {
 	sub, unsub := state.SubscribeBlocks(h.Store)
 	defer unsub()
 
-	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrantCreateRequest{
+	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Users: authz.ExactUsers(3),
 		Grant: templateSource(authz.ClusterAdminTemplateID),
 	}); err != nil {

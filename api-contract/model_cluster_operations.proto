@@ -55,9 +55,27 @@ message ClusterHello {
   reserved 5;
 }
 
+// StatusVersion is a status of an instance as the version the node states
+// for it: the one after the status before it, and 1 for the first.
+message StatusVersion {
+  uint32 version = 1;
+  InstanceStatus status = 2 [(cp.go_value) = true];
+}
+
+// StatusBatch is the statuses a node reports in one write, of any number of
+// instances, those of one instance in order of version. The primary takes a
+// batch whole as one write, or refuses it whole. It skips a version it
+// holds, and the version after the one it holds must come next. A batch
+// holds at most 1000 statuses: a node with more to report drops the oldest
+// of an instance and numbers the rest again.
+message StatusBatch {
+  repeated StatusVersion statuses = 1;
+}
+
 // MsgToPrimary frames carry one field each. cluster_hello keeps tag 6.
 message MsgToPrimary {
-  InstanceStatus status_write = 1;
+  reserved 1;
+  reserved "status_write";
   optional bytes log_data = 2;
   optional bool log_end = 3;
   optional string log_request_id = 4;        // tags log_data, log_end, and query replies with the originating request_id
@@ -69,6 +87,7 @@ message MsgToPrimary {
   MetricsLatestResponse metrics_latest_response = 10;
   NodeMetricsQueryResponse node_metrics_query_response = 11;
   NodeMetricsLatestResponse node_metrics_latest_response = 12;
+  StatusBatch status_batch = 13;
 }
 
 // InstanceState is the authoritative runtime assignment view: the
@@ -82,7 +101,9 @@ message InstanceState {
 message NodeInstance {
   Instance instance = 1 [(cp.go_value) = true];
   DeploymentRecord config = 2 [(cp.go_value) = true];
-  google.protobuf.Timestamp status_watermark = 3;  // the updated_at of the newest status the primary holds; the node replays its history above it
+  reserved 3;
+  reserved "status_watermark";
+  uint32 status_version = 4;  // the version of the latest status the primary holds, 0 when it holds none; the node reports the versions above it
 }
 
 // LiveDeployment names the volume a live deployment holds: its volume_id, or

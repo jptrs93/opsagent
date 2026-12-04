@@ -189,6 +189,9 @@ func (h *Handler) refusalErr(refusals []values.Refusal, mapErr func(error) error
 }
 
 func (h *Handler) moveErr(err error, mapErr func(error) error) error {
+	if errors.Is(err, values.ErrStatedVersion) {
+		return WriteVersionConflictErr
+	}
 	var refused *values.MoveRefusedError
 	if errors.As(err, &refused) {
 		return h.refusalErr(refused.Refusals, mapErr)
@@ -236,7 +239,7 @@ func (h *Handler) runValueMove(s moveSubject, move values.ValueMove, directoryID
 
 // moveValue moves a secret, a plain value or an asset to another space and
 // answers with the create of the clone.
-func (h *Handler) moveValue(ctx apigen.Context, s moveSubject, directoryID uint64, expected []apigen.DeploymentExpectedBlockSeq) (*apigen.StateFrame, error) {
+func (h *Handler) moveValue(ctx apigen.Context, s moveSubject, directoryID uint64, expected []apigen.DeploymentExpectedBlockSeq) (*apigen.BlockFrame, error) {
 	if refusals := h.moveAccessRefusals(ctx, s, expected, nil); len(refusals) > 0 {
 		return nil, h.refusalErr(refusals, s.mapErr)
 	}
@@ -247,30 +250,150 @@ func (h *Handler) moveValue(ctx apigen.Context, s moveSubject, directoryID uint6
 	return h.written(ctx, plan.Clone.Type, plan.Clone.ID), nil
 }
 
-// PostV1DeploymentsMove moves a stopped deployment to another space as a
-// clone under a new id, and answers with the create of the clone.
-func (h *Handler) PostV1DeploymentsMove(ctx apigen.Context, req *apigen.DeploymentMoveRequest) (*apigen.StateFrame, error) {
-	if req.DeploymentID == 0 {
-		return nil, MissingKeyErr
+var MoveMalformedErr = apigen.NewApiErr("The mutations are not those of a move: the clone first, the update of each deployment or network policy that names its source, and the delete of the source last", "move_malformed", http.StatusBadRequest)
+
+// statedMove is a move as a write states it.
+type statedMove struct {
+	clone       *apigen.CoreEntity
+	sourceID    uint64
+	deployments []apigen.DeploymentExpectedBlockSeq
+	policies    []apigen.NetworkPolicyExpectedBlockSeq
+}
+
+func entityIs(e *apigen.CoreEntity, t apigen.CoreEntityType) bool {
+	if e == nil {
+		return false
 	}
-	s, err := h.deploymentMoveSubject(ctx, req.DeploymentID, req.SpaceID)
+	switch v := e.Value; t {
+	case deploymentEntity:
+		return v.Deployment != nil
+	case plainValueEntity:
+		return v.PlainValue != nil
+	case assetEntity:
+		return v.Asset != nil
+	case networkPolicyEntity:
+		return v.NetworkPolicy != nil
+	}
+	return false
+}
+
+const networkPolicyEntity = apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY
+
+// readMove reads the mutations of the move of an entity of type t: the clone
+// of the source first, the delete of the source last, and between them the
+// update of each referrer. A referrer is a deployment, and for the move of a
+// deployment a network policy as well.
+func readMove(t apigen.CoreEntityType, mutations []apigen.Mutation) (*statedMove, error) {
+	if len(mutations) < 2 {
+		return nil, MoveMalformedErr
+	}
+	first, last := &mutations[0], &mutations[len(mutations)-1]
+	if first.Kind() != pq.Clone || first.Type() != t || first.EntityID() != 0 || first.Header.SourceID == 0 || !entityIs(first.Entity(), t) {
+		return nil, MoveMalformedErr
+	}
+	if last.Kind() != pq.Delete || last.Type() != t || last.EntityID() != first.Header.SourceID {
+		return nil, MoveMalformedErr
+	}
+	out := &statedMove{clone: first.Entity(), sourceID: first.Header.SourceID}
+	for i := 1; i < len(mutations)-1; i++ {
+		m := &mutations[i]
+		if m.Kind() != pq.Update || m.EntityID() == 0 || !entityIs(m.Entity(), m.Type()) {
+			return nil, MoveMalformedErr
+		}
+		switch {
+		case m.Type() == deploymentEntity:
+			out.deployments = append(out.deployments, apigen.DeploymentExpectedBlockSeq{DeploymentID: m.EntityID()})
+		case m.Type() == networkPolicyEntity && t == deploymentEntity:
+			out.policies = append(out.policies, apigen.NetworkPolicyExpectedBlockSeq{NetworkPolicyID: m.EntityID()})
+		default:
+			return nil, MoveMalformedErr
+		}
+	}
+	return out, nil
+}
+
+// statedAs is the stated move as the move function checks it. A referrer
+// names the clone by the placeholder of the first mutation of the write, and
+// the id of the clone takes its place. Everything else is as stated.
+func statedAs(group apigen.OperationGroup, mutations []apigen.Mutation, t values.ReferenceType) *values.Stated {
+	placeholder := apigen.PlaceholderID(0)
+	return &values.Stated{Group: group, Mutations: mutations, Resolve: func(e *apigen.CoreEntity, cloneID uint64) {
+		switch v := &e.Value; {
+		case v.Deployment != nil && v.Deployment.ID == 0, v.PlainValue != nil, v.Asset != nil:
+			pq.StampEntityID(e, cloneID)
+		case v.Deployment != nil:
+			values.RenameReferences(&v.Deployment.Spec, t, placeholder, cloneID)
+		case v.NetworkPolicy != nil:
+			policy := networkpolicies.RewriteDeployment(*v.NetworkPolicy, placeholder, cloneID)
+			v.NetworkPolicy = &policy
+		}
+	}}
+}
+
+// writeDeploymentMove is the pathway of the group that moves a stopped
+// deployment to another space as a clone under a new id.
+func (h *Handler) writeDeploymentMove(ctx apigen.Context, mutations []apigen.Mutation) (*apigen.BlockFrame, error) {
+	stated, err := readMove(deploymentEntity, mutations)
 	if err != nil {
 		return nil, err
 	}
-	if req.SpaceID == internaldeploy.SpaceID {
+	dest := stated.clone.Value.Deployment.SpaceID
+	s, err := h.deploymentMoveSubject(ctx, stated.sourceID, dest)
+	if err != nil {
+		return nil, err
+	}
+	if dest == internaldeploy.SpaceID {
 		return nil, deployments.MoveSystemSpaceErr
 	}
-	if refusals := h.moveAccessRefusals(ctx, s, req.ReferencingDeployments, req.ReferencingNetworkPolicies); len(refusals) > 0 {
+	if refusals := h.moveAccessRefusals(ctx, s, stated.deployments, stated.policies); len(refusals) > 0 {
 		return nil, h.refusalErr(refusals, s.mapErr)
 	}
 	plan, err := h.deploymentService().Move(ctx, deployments.MoveRequest{
-		DeploymentID: req.DeploymentID, ExpectedBlockSeq: req.ExpectedBlockSeq, SpaceID: req.SpaceID,
-		Deployments: h.authorisedDeployments(req.ReferencingDeployments), Policies: h.authorisedPolicies(req.ReferencingNetworkPolicies),
+		DeploymentID: stated.sourceID, SpaceID: dest,
+		Deployments: h.authorisedDeployments(stated.deployments), Policies: h.authorisedPolicies(stated.policies),
+		Stated: statedAs(apigen.OperationGroup_OPERATION_GROUP_DEPLOYMENT_MOVE, mutations, values.DeploymentReference),
 	})
 	if err != nil {
 		return nil, h.moveErr(err, s.mapErr)
 	}
-	return h.written(ctx, plan.Clone.Type, plan.Clone.ID), nil
+	return h.writtenAll(ctx, plan.Applied), nil
+}
+
+// writeValueMove is the pathway of the groups that move a plain value or an
+// asset to another space as a clone under a new id.
+func (h *Handler) writeValueMove(ctx apigen.Context, group apigen.OperationGroup, mutations []apigen.Mutation) (*apigen.BlockFrame, error) {
+	t, reference := plainValueEntity, values.PlainValueReference
+	if group == apigen.OperationGroup_OPERATION_GROUP_ASSET_MOVE {
+		t, reference = assetEntity, values.AssetReference
+	}
+	stated, err := readMove(t, mutations)
+	if err != nil {
+		return nil, err
+	}
+	var s moveSubject
+	var directoryID uint64
+	if t == plainValueEntity {
+		clone := stated.clone.Value.PlainValue
+		directoryID = values.DirectoryID(clone.Fs.DirectoryID)
+		s, err = h.plainValueMoveSubject(ctx, stated.sourceID, clone.SpaceID)
+	} else {
+		clone := stated.clone.Value.Asset
+		directoryID = values.DirectoryID(clone.Fs.DirectoryID)
+		s, err = h.assetMoveSubject(ctx, stated.sourceID, clone.SpaceID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if refusals := h.moveAccessRefusals(ctx, s, stated.deployments, nil); len(refusals) > 0 {
+		return nil, h.refusalErr(refusals, s.mapErr)
+	}
+	move := h.valueMove(ctx, s, h.authorisedDeployments(stated.deployments), false)
+	move.Stated = statedAs(group, mutations, reference)
+	plan, err := h.runValueMove(s, move, directoryID)
+	if err != nil {
+		return nil, h.moveErr(err, s.mapErr)
+	}
+	return h.writtenAll(ctx, plan.Applied), nil
 }
 
 func (h *Handler) deploymentMoveSubject(ctx apigen.Context, deploymentID, destSpace uint64) (moveSubject, error) {

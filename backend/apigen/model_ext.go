@@ -18,7 +18,7 @@ import (
 // and removes every volume. Bumped to 19 when a deployment record came to
 // carry the metadata of its write in place of the former meta: a node on 18
 // reads every assignment as version 0.
-const ClusterProtocolVersion uint32 = 19
+const ClusterProtocolVersion uint32 = 20
 
 // WantsRunning reports whether a node should be running this placement. The
 // three RUN_* states are deliberately indistinguishable here: they differ only
@@ -543,6 +543,43 @@ func (s *ClusterSettings) SecretRefs() []SettingSecretRef {
 	}
 }
 
+// SettingPlainValueRef is a plain value a cluster setting names.
+type SettingPlainValueRef struct {
+	Field string
+	Ref   *PlainValueRef
+}
+
+func (s *ClusterSettings) PlainValueRefs() []SettingPlainValueRef {
+	return []SettingPlainValueRef{
+		{"HTTP web enabled", s.HttpWeb.Enabled.Value.Value.PlainValueRef},
+		{"HTTP web listen", s.HttpWeb.Listen.Value.Value.PlainValueRef},
+		{"HTTPS web enabled", s.HttpsWeb.Enabled.Value.Value.PlainValueRef},
+		{"HTTPS web listen", s.HttpsWeb.Listen.Value.Value.PlainValueRef},
+		{"HTTPS web self-managed TLS", s.HttpsWeb.TlsSelfManaged.Value.Value.PlainValueRef},
+		{"HTTPS web ACME hosts", s.HttpsWeb.AcmeHosts.Value.Value.PlainValueRef},
+		{"HTTPS web ACME email", s.HttpsWeb.AcmeEmail.Value.Value.PlainValueRef},
+		{"password login enabled", s.Auth.PasswordLoginEnabled.Value.Value.PlainValueRef},
+		{"require passkey sign-in", s.Auth.RequirePasskey.Value.Value.PlainValueRef},
+		{"cluster listen", s.Cluster.Listen.Value.Value.PlainValueRef},
+		{"cluster enrollment listen", s.Cluster.EnrollmentListen.Value.Value.PlainValueRef},
+		{"backup enabled", s.Backup.Enabled.Value.Value.PlainValueRef},
+		{"backup S3 access key id", s.Backup.S3AccessKeyID.Value.Value.PlainValueRef},
+		{"backup S3 bucket", s.Backup.S3Bucket.Value.Value.PlainValueRef},
+		{"backup S3 path", s.Backup.S3Path.Value.Value.PlainValueRef},
+		{"backup S3 region", s.Backup.S3Region.Value.Value.PlainValueRef},
+		{"backup S3 endpoint", s.Backup.S3Endpoint.Value.Value.PlainValueRef},
+		{"large-assets separate S3", s.LargeAssets.UseSeparateS3.Value.Value.PlainValueRef},
+		{"large-assets S3 access key id", s.LargeAssets.S3AccessKeyID.Value.Value.PlainValueRef},
+		{"large-assets S3 bucket", s.LargeAssets.S3Bucket.Value.Value.PlainValueRef},
+		{"large-assets S3 path", s.LargeAssets.S3Path.Value.Value.PlainValueRef},
+		{"large-assets S3 region", s.LargeAssets.S3Region.Value.Value.PlainValueRef},
+		{"large-assets S3 endpoint", s.LargeAssets.S3Endpoint.Value.Value.PlainValueRef},
+		{"large-assets keep local copy", s.LargeAssets.KeepLocalCopy.Value.Value.PlainValueRef},
+		{"archive logs and metrics", s.Archive.Enabled.Value.Value.PlainValueRef},
+		{"archive S3 path", s.Archive.S3Path.Value.Value.PlainValueRef},
+	}
+}
+
 // Applied is a mutation as the store applied it, with the metadata the
 // entity holds after it. The metadata of a delete is that of the write that
 // deleted the entity.
@@ -578,4 +615,23 @@ type EntityRow struct {
 	Metadata     WriteMetadata
 	ValueVersion uint32
 	Deleted      bool
+}
+
+// PlaceholderID names, in a write, the entity that the create at position of
+// the same write makes: the create states no id, and a mutation of the write
+// that refers to what it makes names this id.
+func PlaceholderID(position int) uint64 { return 1<<52 + uint64(position) }
+
+// DropRemovedFields drops the bytes a stored deployment holds of a field
+// that a release removed: the key of an asset environment variable.
+func (d *Deployment) DropRemovedFields() {
+	container := d.Spec.Container()
+	if container == nil {
+		return
+	}
+	for _, v := range container.Runtime.EnvVars {
+		if v.Value.Asset != nil {
+			v.Value.Asset.unknownFields = nil
+		}
+	}
 }

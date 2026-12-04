@@ -14,8 +14,8 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/networkpolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
@@ -35,7 +35,7 @@ type testCluster struct {
 
 func newTestCluster(t *testing.T, dbPath string) *testCluster {
 	t.Helper()
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 	store.HoldScheduler(true)
 	t.Cleanup(func() { store.Close() })
 	c := &testCluster{t: t, store: store, prefix: network.GeneratePrefix()}
@@ -44,13 +44,13 @@ func newTestCluster(t *testing.T, dbPath string) *testCluster {
 	if _, err := systemconfig.InitializeService(store, *config); err != nil {
 		t.Fatal(err)
 	}
-	c.nodes = append(c.nodes, c.addPrimaryNode("primary", "primary-id", "192.0.2.10", testWGKeyA, "192.0.2.10", "2001:db8::10"))
+	c.nodes = append(c.nodes, c.addPrimaryNode("primary", "primary", "192.0.2.10", testWGKeyA, "192.0.2.10", "2001:db8::10"))
 	c.nodes = append(c.nodes, c.addPrimaryNode("second", "second-id", "192.0.2.20", testWGKeyB, "192.0.2.20"))
 	return c
 }
 
 func (c *testCluster) addPrimaryNode(name, identifier, underlay, wgKey string, hostAddresses ...string) *nodes.Node {
-	node := nodes.EnsurePrimaryNode(c.store, name, identifier, netip.MustParseAddr(underlay), wgKey)
+	node := nodestest.EnsureNode(c.store, name, identifier, netip.MustParseAddr(underlay), wgKey)
 	return c.report(node, underlay, wgKey, hostAddresses...)
 }
 
@@ -353,7 +353,7 @@ func (s *shadow) assertEquals(t *testing.T, snapshot apigen.NodeProjection, node
 	}
 	for _, row := range derived.Instances {
 		got, ok := s.instances[row.Instance.ID]
-		got.StatusWatermark, row.StatusWatermark = apigen.Maybe[time.Time]{}, apigen.Maybe[time.Time]{}
+		got.StatusVersion, row.StatusVersion = 0, 0
 		if !ok || !bytes.Equal(got.Encode(), row.Encode()) {
 			t.Fatalf("node %d: folded instance %d = %+v, snapshot %+v", nodeID, row.Instance.ID, got, row)
 		}
@@ -607,7 +607,10 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 		case choice == 11 && len(created) > 0:
 			run("replicated status", func() {
 				inst := created[rng.Intn(len(created))]
-				instances.WriteReplicatedStatus(c.store, inst.node, &apigen.InstanceStatus{InstanceID: inst.id, UpdatedAt: apigen.Some(time.Now())})
+				held := erru.Must(c.store.Queries().StatusVersion(context.Background(), apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, inst.id))
+				if err := instances.WriteReportedStatuses(c.store, inst.node, []apigen.StatusVersion{{Version: held + 1, Status: apigen.InstanceStatus{InstanceID: inst.id, UpdatedAt: apigen.Some(time.Now())}}}); err != nil {
+					t.Fatal(err)
+				}
 			})
 		case choice == 12:
 			run("policy", func() {
@@ -619,21 +622,13 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 				}
 				switch {
 				case len(policies) == 0 || rng.Intn(3) == 0:
-					event, err := networkpolicies.Create(c.store, apigen.UserAuthor(1), policy)
-					if err != nil {
-						t.Fatal(err)
-					}
-					policies = append(policies, event.NetworkPolicyID)
+					policies = append(policies, applyNetworkPolicy(c.store, pq.Create, 0, policy))
 				case rng.Intn(2) == 0:
 					id := policies[rng.Intn(len(policies))]
-					if _, err := networkpolicies.Update(c.store, id, 0, apigen.UserAuthor(1), policy); err != nil {
-						t.Fatal(err)
-					}
+					applyNetworkPolicy(c.store, pq.Update, id, policy)
 				default:
 					index := rng.Intn(len(policies))
-					if err := networkpolicies.Delete(c.store, policies[index], apigen.UserAuthor(1)); err != nil {
-						t.Fatal(err)
-					}
+					applyNetworkPolicy(c.store, pq.Delete, policies[index], policy)
 					policies = slices.Delete(policies, index, index+1)
 				}
 			})
@@ -678,19 +673,24 @@ func TestPublisherStatusWritesProduceNoUpdate(t *testing.T) {
 	defer p.Close()
 	_, updates, unsubscribe := mustSubscribe(t, p, node.ID)
 	defer unsubscribe()
-	if snapshot := mustDerived(t, p, node.ID); len(snapshot.Instances) != 1 || snapshot.Instances[0].StatusWatermark.Present {
+	if snapshot := mustDerived(t, p, node.ID); len(snapshot.Instances) != 1 || snapshot.Instances[0].StatusVersion != 0 {
 		t.Fatalf("instances before any status = %+v", snapshot.Instances)
 	}
-	at := time.Now().Truncate(time.Millisecond)
-	instances.WriteReplicatedStatus(c.store, node.ID, &apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: apigen.Some(at)})
-	if update := drainOne(t, updates, node.ID, "status"); update != nil {
-		t.Fatalf("status write produced update %+v", update)
+	for version := uint32(1); version <= 2; version++ {
+		if err := instances.WriteReportedStatuses(c.store, node.ID, []apigen.StatusVersion{{Version: version, Status: apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: apigen.Some(time.Now())}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if update := drainOne(t, updates, node.ID, "status"); update != nil {
+			t.Fatalf("status write produced update %+v", update)
+		}
 	}
 	if p.AppliedBlockSeq() != c.blockSeq() {
 		t.Fatalf("applied block %d after the status write, store at %d", p.AppliedBlockSeq(), c.blockSeq())
 	}
 	fresh := mustDerived(t, p, node.ID)
-	if len(fresh.Instances) != 1 || !fresh.Instances[0].StatusWatermark.Present || !fresh.Instances[0].StatusWatermark.Value.Equal(at) {
+	if len(fresh.Instances) != 1 || fresh.Instances[0].StatusVersion != 2 {
 		t.Fatalf("instances after the status = %+v", fresh.Instances)
 	}
 }
@@ -780,7 +780,7 @@ func TestPublisherRestartCountsEveryRouteAsChangedAtTheCurrentBlock(t *testing.T
 		t.Fatal(err)
 	}
 
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 	defer store.Close()
 	restarted, err := New(store)
 	if err != nil {
@@ -1085,4 +1085,23 @@ func TestPromotionOnOneNodeChangesNoRoute(t *testing.T) {
 		t.Fatal("a promotion that both nodes applied is still held by the barrier")
 	}
 
+}
+
+// applyNetworkPolicy writes a network policy with no check of its content,
+// which the publisher must take as it finds it.
+func applyNetworkPolicy(store *state.Engine, kind apigen.MutationKind, id uint64, policy *apigen.NetworkPolicy) uint64 {
+	ctx := context.Background()
+	err := state.Write(store, apigen.UserAuthor(1), func(q *pq.Queries, b *state.Block) error {
+		if kind == pq.Create {
+			id = erru.Must(q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY))
+		}
+		value := *policy
+		value.ID = id
+		b.Apply(ctx, (&pq.NetworkPolicyEvent{NetworkPolicyID: id, Value: value}).Mutation(kind))
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	return id
 }

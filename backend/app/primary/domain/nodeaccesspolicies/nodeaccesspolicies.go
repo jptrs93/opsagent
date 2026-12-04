@@ -1,12 +1,12 @@
 package nodeaccesspolicies
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
@@ -37,6 +37,26 @@ func Normalize(policy *apigen.NodeAccessPolicy) error {
 	return nil
 }
 
+// RequireNormal refuses a policy that Normalize would change: a write states
+// the policy as it is stored.
+func RequireNormal(policy *apigen.NodeAccessPolicy) error {
+	stated, err := policy.EncodeChecked()
+	if err != nil {
+		return invalidf("%s", err)
+	}
+	normal, err := apigen.DecodeNodeAccessPolicy(stated)
+	if err != nil {
+		return err
+	}
+	if err := Normalize(normal); err != nil {
+		return err
+	}
+	if !bytes.Equal(normal.Encode(), stated) {
+		return invalidf("the name has surrounding space, or a list is not in canonical form")
+	}
+	return nil
+}
+
 func ByID(q *pq.Queries, id uint64) *pq.NodeAccessPolicyEvent {
 	row, err := q.GetNodeAccessPolicy(context.Background(), id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -51,93 +71,6 @@ func ByID(q *pq.Queries, id uint64) *pq.NodeAccessPolicyEvent {
 func view(id uint64, policy apigen.NodeAccessPolicy) *pq.NodeAccessPolicyEvent {
 	policy.ID = id
 	return &pq.NodeAccessPolicyEvent{NodeAccessPolicyID: id, Value: policy}
-}
-
-func Create(store *state.Engine, author apigen.Author, policy *apigen.NodeAccessPolicy) (*pq.NodeAccessPolicyEvent, error) {
-	ctx := context.Background()
-	var created *pq.NodeAccessPolicyEvent
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		current, err := q.NodeAccessPolicyValues(ctx)
-		if err != nil {
-			return err
-		}
-		next := *policy
-		next.Builtin = apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_NONE
-		if err := validateWrite(ctx, q, current, 0, &next); err != nil {
-			return err
-		}
-		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY)
-		if err != nil {
-			return err
-		}
-		created = view(id, next)
-		created.Meta = b.Apply(ctx, created.Mutation(pq.Create))[0].Metadata
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return created, nil
-}
-
-func Update(store *state.Engine, id uint64, expectedBlockSeq int64, author apigen.Author, policy *apigen.NodeAccessPolicy) (*pq.NodeAccessPolicyEvent, error) {
-	ctx := context.Background()
-	var updated *pq.NodeAccessPolicyEvent
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		prev, err := livePrevious(ctx, q, id)
-		if err != nil {
-			return err
-		}
-		if expectedBlockSeq != 0 && prev.Meta.BlockSeq() > expectedBlockSeq {
-			return VersionConflictErr
-		}
-		next := *policy
-		next.Builtin = prev.Value.Builtin
-		if next.Builtin != apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_NONE {
-			if !nodeaccess.SameDefinition(prev.Value, next) {
-				return BuiltinErr
-			}
-			if next.Disabled && next.Builtin == apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_SYSTEM {
-				return AlwaysEnabledErr
-			}
-		}
-		current, err := q.NodeAccessPolicyValues(ctx)
-		if err != nil {
-			return err
-		}
-		if err := validateWrite(ctx, q, current, id, &next); err != nil {
-			return err
-		}
-		updated = view(id, next)
-		updated.Meta = b.Apply(ctx, updated.Mutation(pq.Update))[0].Metadata
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return updated, nil
-}
-
-func Delete(store *state.Engine, id uint64, author apigen.Author) error {
-	ctx := context.Background()
-	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		prev, err := livePrevious(ctx, q, id)
-		if err != nil {
-			return err
-		}
-		if prev.Value.Builtin != apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_NONE {
-			return BuiltinErr
-		}
-		current, err := q.NodeAccessPolicyValues(ctx)
-		if err != nil {
-			return err
-		}
-		if err := requirePlacementsAllowed(ctx, q, without(current, id)); err != nil {
-			return err
-		}
-		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, id))
-		return nil
-	})
 }
 
 func EnsureBuiltins(store *state.Engine) error {
@@ -174,98 +107,4 @@ func EnsureBuiltins(store *state.Engine) error {
 		b.Apply(ctx, mutations...)
 		return nil
 	})
-}
-
-func livePrevious(ctx context.Context, q *pq.Queries, id uint64) (*pq.NodeAccessPolicyEvent, error) {
-	prev, err := q.GetNodeAccessPolicy(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, NotFoundErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	return prev, nil
-}
-
-func without(policies []apigen.NodeAccessPolicy, id uint64) []apigen.NodeAccessPolicy {
-	out := make([]apigen.NodeAccessPolicy, 0, len(policies))
-	for _, p := range policies {
-		if p.ID != id {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func validateWrite(ctx context.Context, q *pq.Queries, current []apigen.NodeAccessPolicy, id uint64, policy *apigen.NodeAccessPolicy) error {
-	others := without(current, id)
-	for _, other := range others {
-		if other.Name == policy.Name {
-			return DuplicateNameErr
-		}
-	}
-	for _, spaceID := range nodeaccess.NamedSpaces(policy) {
-		if _, err := q.GetSpace(ctx, spaceID); errors.Is(err, sql.ErrNoRows) {
-			return SpaceNotFoundErr
-		} else if err != nil {
-			return err
-		}
-	}
-	for _, nodeID := range nodeaccess.NamedNodes(policy) {
-		if _, err := q.GetNodeRowByID(ctx, nodeID); errors.Is(err, sql.ErrNoRows) {
-			return NodeNotFoundErr
-		} else if err != nil {
-			return err
-		}
-	}
-	next := *policy
-	next.ID = id
-	return requirePlacementsAllowed(ctx, q, append(others, next))
-}
-
-func requirePlacementsAllowed(ctx context.Context, q *pq.Queries, policies []apigen.NodeAccessPolicy) error {
-	deployments, err := q.ListActiveDeployments(ctx)
-	if err != nil {
-		return err
-	}
-	spaceNames := map[uint64]string{}
-	nodeNames := map[uint64]string{}
-	var stranded []string
-	for _, record := range deployments {
-		dep := &record.Deployment
-		nodeID := dep.PlacementNodeID()
-		if nodeaccess.Decide(policies, nodeID, nodeaccess.Run, dep.SpaceID).Allowed {
-			continue
-		}
-		spaceName, ok := spaceNames[dep.SpaceID]
-		if !ok {
-			space, err := q.GetSpace(ctx, dep.SpaceID)
-			if err != nil {
-				return err
-			}
-			spaceName = space.Name
-			spaceNames[dep.SpaceID] = spaceName
-		}
-		nodeName, ok := nodeNames[nodeID]
-		if !ok {
-			node, err := q.GetNodeRowByID(ctx, nodeID)
-			if err != nil {
-				return err
-			}
-			nodeName = node.Event.Value.Operator.Name
-			nodeNames[nodeID] = nodeName
-		}
-		stranded = append(stranded, fmt.Sprintf("deployment %q of space %q on node %q", dep.Name, spaceName, nodeName))
-	}
-	if len(stranded) == 0 {
-		return nil
-	}
-	const maxShown = 5
-	total := len(stranded)
-	if total > maxShown {
-		stranded = append(stranded[:maxShown:maxShown], fmt.Sprintf("%d more", total-maxShown))
-	}
-	e := PlacementsInUseErr
-	e.DisplayErr = "This change would leave deployments on nodes that may no longer run them: " + strings.Join(stranded, "; ")
-	return e
 }

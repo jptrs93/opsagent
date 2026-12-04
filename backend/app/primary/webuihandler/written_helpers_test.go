@@ -10,7 +10,7 @@ import (
 
 // writtenEntity is the newest leaf of a type in a receipt. A receipt states
 // the write metadata of every entity it holds.
-func writtenEntity(u *apigen.StateFrame, t apigen.CoreEntityType) *heldLeaf {
+func writtenEntity(u *apigen.BlockFrame, t apigen.CoreEntityType) *heldLeaf {
 	leaf := writtenLeaf(u, t)
 	if leaf != nil && leaf.meta.CreatedTime == 0 {
 		panic(fmt.Sprintf("receipt for %v %d carries no metadata: %+v", t, leaf.place.EntityID, leaf))
@@ -18,8 +18,11 @@ func writtenEntity(u *apigen.StateFrame, t apigen.CoreEntityType) *heldLeaf {
 	return leaf
 }
 
-func deploymentOf(u *apigen.StateFrame) *apigen.DeploymentRecord {
-	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT)
+func deploymentOf(u *apigen.BlockFrame) *apigen.DeploymentRecord {
+	return deploymentOfLeaf(writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT))
+}
+
+func deploymentOfLeaf(m *heldLeaf) *apigen.DeploymentRecord {
 	if m == nil || m.entity.Value.Deployment == nil {
 		return nil
 	}
@@ -28,7 +31,7 @@ func deploymentOf(u *apigen.StateFrame) *apigen.DeploymentRecord {
 	return &apigen.DeploymentRecord{Deployment: d, Metadata: m.meta}
 }
 
-func secretOf(u *apigen.StateFrame) *pq.SecretEvent {
+func secretOf(u *apigen.BlockFrame) *pq.SecretEvent {
 	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_SECRET)
 	if m == nil || m.entity.Value.Secret == nil {
 		return nil
@@ -36,7 +39,7 @@ func secretOf(u *apigen.StateFrame) *pq.SecretEvent {
 	return &pq.SecretEvent{SecretID: m.place.EntityID, Meta: m.meta, ValueVersion: m.place.Version, Value: *m.entity.Value.Secret}
 }
 
-func configOf(u *apigen.StateFrame) *pq.PlainValueEvent {
+func configOf(u *apigen.BlockFrame) *pq.PlainValueEvent {
 	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)
 	if m == nil || m.entity.Value.PlainValue == nil {
 		return nil
@@ -44,7 +47,7 @@ func configOf(u *apigen.StateFrame) *pq.PlainValueEvent {
 	return &pq.PlainValueEvent{PlainValueID: m.place.EntityID, Meta: m.meta, ValueVersion: m.place.Version, Value: *m.entity.Value.PlainValue}
 }
 
-func assetOf(u *apigen.StateFrame) *pq.AssetEvent {
+func assetOf(u *apigen.BlockFrame) *pq.AssetEvent {
 	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_ASSET)
 	if m == nil || m.entity.Value.Asset == nil {
 		return nil
@@ -52,7 +55,7 @@ func assetOf(u *apigen.StateFrame) *pq.AssetEvent {
 	return &pq.AssetEvent{AssetID: m.place.EntityID, Meta: m.meta, ValueVersion: m.place.Version, Value: *m.entity.Value.Asset}
 }
 
-func nodeOf(u *apigen.StateFrame) *pq.NodeEvent {
+func nodeOf(u *apigen.BlockFrame) *pq.NodeEvent {
 	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_NODE)
 	if m == nil || m.entity.Value.Node == nil {
 		return nil
@@ -60,7 +63,7 @@ func nodeOf(u *apigen.StateFrame) *pq.NodeEvent {
 	return &pq.NodeEvent{NodeID: m.place.EntityID, Meta: m.meta, Value: *m.entity.Value.Node}
 }
 
-func networkPolicyOf(u *apigen.StateFrame) *pq.NetworkPolicyEvent {
+func networkPolicyOf(u *apigen.BlockFrame) *pq.NetworkPolicyEvent {
 	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY)
 	if m == nil || m.entity.Value.NetworkPolicy == nil {
 		return nil
@@ -68,7 +71,7 @@ func networkPolicyOf(u *apigen.StateFrame) *pq.NetworkPolicyEvent {
 	return &pq.NetworkPolicyEvent{NetworkPolicyID: m.place.EntityID, Meta: m.meta, Value: *m.entity.Value.NetworkPolicy}
 }
 
-func grantTemplateOf(u *apigen.StateFrame) *apigen.AuthzGrantTemplate {
+func grantTemplateOf(u *apigen.BlockFrame) *apigen.AuthzGrantTemplate {
 	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE)
 	if m == nil {
 		return nil
@@ -76,36 +79,12 @@ func grantTemplateOf(u *apigen.StateFrame) *apigen.AuthzGrantTemplate {
 	return m.entity.Value.AuthzGrantTemplate
 }
 
-func grantOf(u *apigen.StateFrame) *apigen.AuthzGrant {
+func grantOf(u *apigen.BlockFrame) *apigen.AuthzGrant {
 	m := writtenEntity(u, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
 	if m == nil {
 		return nil
 	}
 	return m.entity.Value.AuthzGrant
-}
-
-func (h *Handler) deploymentsCreate(ctx apigen.Context, req *apigen.DeploymentCreateRequest) (*apigen.DeploymentRecord, error) {
-	u, err := h.PostV1DeploymentsCreate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return deploymentOf(u), nil
-}
-
-func (h *Handler) deploymentsUpdate(ctx apigen.Context, req *apigen.DeploymentUpdateRequest) (*apigen.DeploymentRecord, error) {
-	u, err := h.PostV1DeploymentsUpdate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return deploymentOf(u), nil
-}
-
-func (h *Handler) deploymentsMove(ctx apigen.Context, req *apigen.DeploymentMoveRequest) (*apigen.DeploymentRecord, error) {
-	u, err := h.PostV1DeploymentsMove(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return deploymentOf(u), nil
 }
 
 // moveRefusals is what a move preview refuses, as the ids each refusal code
@@ -138,44 +117,12 @@ func moveReferrers(t *testing.T, h *Handler, ctx apigen.Context, entityType apig
 	return preview.ReferencingDeployments, preview.ReferencingNetworkPolicies
 }
 
-func (h *Handler) nodesRename(ctx apigen.Context, req *apigen.NodeRenameRequest) (*pq.NodeEvent, error) {
-	u, err := h.PostV1NodesRename(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return nodeOf(u), nil
-}
-
-func (h *Handler) nodesDrain(ctx apigen.Context, req *apigen.NodeDrainRequest) (*pq.NodeEvent, error) {
-	u, err := h.PostV1NodesDrain(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return nodeOf(u), nil
-}
-
 func (h *Handler) nodesEvict(ctx apigen.Context, req *apigen.NodeEvictRequest) (*pq.NodeEvent, error) {
 	u, err := h.PostV1NodesEvict(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	return nodeOf(u), nil
-}
-
-func (h *Handler) networkPoliciesCreate(ctx apigen.Context, req *apigen.NetworkPolicyCreateRequest) (*pq.NetworkPolicyEvent, error) {
-	u, err := h.PostV1NetworkPoliciesCreate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return networkPolicyOf(u), nil
-}
-
-func (h *Handler) networkPoliciesUpdate(ctx apigen.Context, req *apigen.NetworkPolicyUpdateRequest) (*pq.NetworkPolicyEvent, error) {
-	u, err := h.PostV1NetworkPoliciesUpdate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return networkPolicyOf(u), nil
 }
 
 func (h *Handler) secretsCreate(ctx apigen.Context, req *apigen.SecretCreateRequest) (*pq.SecretEvent, error) {
@@ -208,60 +155,4 @@ func (h *Handler) secretsMove(ctx apigen.Context, req *apigen.SecretMoveRequest)
 		return nil, err
 	}
 	return secretOf(u), nil
-}
-
-func (h *Handler) plainValuesCreate(ctx apigen.Context, req *apigen.PlainValueCreateRequest) (*pq.PlainValueEvent, error) {
-	u, err := h.PostV1PlainValuesCreate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return configOf(u), nil
-}
-
-func (h *Handler) plainValuesRename(ctx apigen.Context, req *apigen.PlainValueRenameRequest) (*pq.PlainValueEvent, error) {
-	u, err := h.PostV1PlainValuesRename(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return configOf(u), nil
-}
-
-func (h *Handler) plainValuesMove(ctx apigen.Context, req *apigen.PlainValueMoveRequest) (*pq.PlainValueEvent, error) {
-	u, err := h.PostV1PlainValuesMove(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return configOf(u), nil
-}
-
-func (h *Handler) assetsMove(ctx apigen.Context, req *apigen.AssetMoveRequest) (*pq.AssetEvent, error) {
-	u, err := h.PostV1AssetsMove(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return assetOf(u), nil
-}
-
-func (h *Handler) accessGrantTemplatesCreate(ctx apigen.Context, req *apigen.AuthzGrantTemplateCreateRequest) (*apigen.AuthzGrantTemplate, error) {
-	u, err := h.PostV1AccessGrantTemplatesCreate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return grantTemplateOf(u), nil
-}
-
-func (h *Handler) accessGrantTemplatesUpdate(ctx apigen.Context, req *apigen.AuthzGrantTemplateUpdateRequest) (*apigen.AuthzGrantTemplate, error) {
-	u, err := h.PostV1AccessGrantTemplatesUpdate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return grantTemplateOf(u), nil
-}
-
-func (h *Handler) accessGrantsCreate(ctx apigen.Context, req *apigen.AuthzGrantCreateRequest) (*apigen.AuthzGrant, error) {
-	u, err := h.PostV1AccessGrantsCreate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return grantOf(u), nil
 }

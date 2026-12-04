@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 // The builtins shipped before host permissions existed. Keep this independent
@@ -38,7 +38,7 @@ func builtinBeforeHostPermissions(operatorSpaces, agentSpaces apigen.AuthzTempla
 
 func TestBuiltinHostAccessUpgrade(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 	cluster := builtinBeforeHostPermissions(templateSpaces(allSpacesExcluding()), templateSpaces(allSpacesExcluding(0)))
 	space := builtinBeforeHostPermissions(templateSpacesArgument(1), templateSpacesArgument(1))
 	space.Arguments = []apigen.AuthzTemplateArgument{spaceArg(1, "spaces")}
@@ -81,7 +81,7 @@ func TestBuiltinHostAccessUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store = state.Open(dbPath)
+	store = statetest.Open(dbPath)
 	svc := mustOpen(t, store)
 	assertHostAccessDefaults(t, svc)
 	grantsAfter, err := store.Queries().ListAuthzGrants(context.Background())
@@ -111,7 +111,7 @@ func TestBuiltinHostAccessUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store = state.Open(dbPath)
+	store = statetest.Open(dbPath)
 	defer store.Close()
 	svc = mustOpen(t, store)
 	assertHostAccessDefaults(t, svc)

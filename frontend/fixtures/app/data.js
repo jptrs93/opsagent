@@ -494,9 +494,9 @@ export function buildDataset(now = Date.now()) {
 
     const sidecars = {
         backupStatus: {
-            configured: true, running: true, inSync: false, localTxid: 184231, remoteTxid: 184229,
-            lastSuccessfulSyncAt: new Date(ago(40e3)), assetPending: 2, assetTargetS3: true, assetKeepLocal: true,
-            dbSizeBytes: 5877760, walSizeBytes: 1870512,
+            configured: true, running: true, inSync: false, format: 6, files: 4, localBlockSeq: 2, remoteBlockSeq: 1,
+            lastSyncAt: new Date(ago(4e3)), assetPending: 2, assetTargetS3: true, assetKeepLocal: true,
+            dbSizeBytes: 7748272,
         },
         secretsStatus: {unlocked: true, rootKeyConfigured: true, rootKeyRotationDue: false},
         ingressDiagnostics: {items: [{deploymentId: 8, message: "hostname staging.example.com is refused for space staging by space domain policy example_com_is_prod"}]},

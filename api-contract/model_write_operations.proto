@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package opsagent.v1;
+
+import "api-contract/options.proto";
+import "buf/validate/validate.proto";
+
+option go_package = "github.com/jptrs93/opsagent/backend/apigen";
+
+// WriteRequest is one write: the mutations are applied in one event of the
+// caller, all of them or none. The operation group names the pathway that
+// checks the write, and the mutations are a combination the group allows.
+// Each mutation states the whole entity it leaves and the version it makes,
+// which is the one after the version the entity is at. A create states id 0
+// and version 1. A mutation that names an entity the same write creates
+// names it by the placeholder of the create: 2^52 plus the position of the
+// create in the write.
+message WriteRequest {
+  repeated Mutation mutations = 1 [(buf.validate.field).repeated = {min_items: 1, max_items: 4096}];
+  OperationGroup operation_group_id = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+}

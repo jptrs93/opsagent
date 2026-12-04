@@ -4,8 +4,8 @@ import (
 	"cmp"
 	"context"
 	"slices"
-	"time"
 
+	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
@@ -26,7 +26,7 @@ type cache struct {
 	versions   map[versionKey]*versionEntry
 	current    map[uint64]*apigen.DeploymentRecord
 	policies   map[uint64]*apigen.NetworkPolicy
-	watermarks map[uint64]time.Time
+	watermarks map[uint64]uint32
 }
 
 func newCache() *cache {
@@ -36,7 +36,7 @@ func newCache() *cache {
 		versions:   make(map[versionKey]*versionEntry),
 		current:    make(map[uint64]*apigen.DeploymentRecord),
 		policies:   make(map[uint64]*apigen.NetworkPolicy),
-		watermarks: make(map[uint64]time.Time),
+		watermarks: make(map[uint64]uint32),
 	}
 }
 
@@ -83,8 +83,8 @@ func seedCache(ctx context.Context, q *pq.Queries) (*cache, int64, error) {
 			c.versions[key] = entry
 		}
 		entry.pins++
-		if st.Status.Present {
-			c.watermarks[inst.ID] = st.Status.Value.UpdatedAt.Value
+		if version := erru.Must(q.StatusVersion(ctx, apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, inst.ID)); version != 0 {
+			c.watermarks[inst.ID] = version
 		}
 	}
 	policies, err := q.ListNetworkPolicies(ctx)
@@ -204,7 +204,7 @@ func (c *cache) applyStatus(m *apigen.Mutation) {
 	if _, live := c.instances[id]; !live {
 		return
 	}
-	c.watermarks[id] = m.Entity().Value.InstanceStatus.UpdatedAt.Value
+	c.watermarks[id] = m.Header.Version
 }
 
 func (c *cache) inputs() renderInputs {
@@ -231,9 +231,7 @@ func (c *cache) inputs() renderInputs {
 
 func (c *cache) nodeInstance(row *apigen.InstanceState) apigen.NodeInstance {
 	out := apigen.NodeInstance{Instance: row.Instance, Config: row.Config}
-	if at, ok := c.watermarks[row.Instance.ID]; ok {
-		out.StatusWatermark = apigen.Some(at)
-	}
+	out.StatusVersion = c.watermarks[row.Instance.ID]
 	return out
 }
 

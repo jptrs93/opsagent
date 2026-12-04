@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {
-    deploymentLabel, entityLabel, grantLabel, hiddenGrantsLine, moveBlocked, moveMethod, movePreviewRequest, moveRequest,
-    movedId, movedSelectionKey, networkPolicyLabel, referrersChangedError, referrersDiffer, refusalView,
+    deploymentLabel, entityLabel, grantLabel, hiddenGrantsLine, moveBlocked, moveGroup, moveMutations, movePreviewRequest,
+    movedId, movedSelectionKey, networkPolicyLabel, referrersChangedError, referrersDiffer, refusalView, secretMoveRequest,
 } from "./spaceMove.js";
 import {goneElement, idLeaf, put, receipt} from "../state/frames.js";
 
@@ -37,25 +37,90 @@ test("the preview request names the entity, the destination space and a folder o
     assert.throws(() => movePreviewRequest({kind: "folder", id: 1}, {spaceId: 1}), /unknown move kind/);
 });
 
-test("a deployment move sends the lists of the preview with their blocks", () => {
-    assert.deepEqual(moveRequest({kind: "deployment", id: 9, expectedBlockSeq: 88}, {spaceId: 3}, preview), {
-        deploymentId: 9, expectedBlockSeq: 88, spaceId: 3,
-        referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 41}, {deploymentId: 11, expectedBlockSeq: 57}],
-        referencingNetworkPolicies: [{networkPolicyId: 4, expectedBlockSeq: 12}],
-    });
-    assert.deepEqual(moveRequest({kind: "deployment", id: 9}, {spaceId: 3}, {}), {
-        deploymentId: 9, expectedBlockSeq: 0, spaceId: 3, referencingDeployments: [], referencingNetworkPolicies: [],
-    });
-    assert.equal(moveMethod("deployment"), "postV1DeploymentsMove");
+const PLACEHOLDER = 2 ** 52;
+
+// A write module over a fixed set of held entities. Its mutations are plain
+// records of what the move stated.
+const writesOver = (entities) => ({
+    PLACEHOLDER,
+    held: (type, id) => entities[`${type}/${id}`],
+    clone: (type, sourceId, entity) => ({kind: "clone", type, sourceId, entity}),
+    update: (type, id, change, {blockSeq}) => {
+        const entity = structuredClone(entities[`${type}/${id}`].entity);
+        change(entity);
+        return {kind: "update", type, id, blockSeq, entity};
+    },
+    remove: (type, id, {blockSeq}) => ({kind: "delete", type, id, blockSeq}),
 });
 
-test("a value move names its folder field and never sends the policy list", () => {
+const runtimeOf = (runtime) => ({workload: {value: {container: {runtime}}}});
+
+test("a deployment move states the clone, the referrers that name it and the delete", () => {
+    const w = writesOver({
+        [`${DEPLOYMENT}/9`]: {entity: {id: 9, name: "db", spaceId: 2, spec: runtimeOf({envVars: {}}), volumeId: undefined}},
+        [`${DEPLOYMENT}/10`]: {entity: {id: 10, spaceId: 2, spec: runtimeOf({
+            envVars: {DB: {value: {address: {deploymentId: 9, spaceId: 2}}}, OTHER: {value: {address: {deploymentId: 8, spaceId: 2}}}},
+            crossDeploymentMounts: [{deploymentId: 9, containerPath: "/db"}, {deploymentId: 8, containerPath: "/other"}],
+        })}},
+        [`${DEPLOYMENT}/11`]: {entity: {id: 11, spaceId: 3, spec: runtimeOf({envVars: {DB: {value: {address: {deploymentId: 9, spaceId: 2}}}}})}},
+        [`${NETWORK_POLICY}/4`]: {entity: {id: 4, source: {target: {value: {space: {spaceId: 3}}}}, destination: {target: {value: {deployment: {deploymentId: 9}}}}}},
+    });
+    const [clone, api, worker, policy, remove] = moveMutations({kind: "deployment", id: 9, expectedBlockSeq: 88}, {spaceId: 3}, preview, w);
+    assert.deepEqual(clone, {kind: "clone", type: DEPLOYMENT, sourceId: 9, entity: {id: 0, name: "db", spaceId: 3, spec: runtimeOf({envVars: {}}), volumeId: 9}});
+    assert.deepEqual(api.entity.spec, runtimeOf({
+        envVars: {DB: {value: {address: {deploymentId: PLACEHOLDER, spaceId: 3}}}, OTHER: {value: {address: {deploymentId: 8, spaceId: 2}}}},
+        crossDeploymentMounts: [{deploymentId: PLACEHOLDER, containerPath: "/db"}, {deploymentId: 8, containerPath: "/other"}],
+    }));
+    assert.deepEqual([api.blockSeq, worker.blockSeq, policy.blockSeq], [41, 57, 12]);
+    assert.deepEqual(worker.entity.spec.workload.value.container.runtime.envVars.DB.value.address, {deploymentId: PLACEHOLDER, spaceId: 3});
+    assert.deepEqual(policy.entity.destination.target.value.deployment, {deploymentId: PLACEHOLDER});
+    assert.deepEqual(policy.entity.source.target.value, {space: {spaceId: 3}});
+    assert.deepEqual(remove, {kind: "delete", type: DEPLOYMENT, id: 9, blockSeq: 88});
+    assert.equal(moveGroup("deployment"), 2);
+});
+
+test("the clone of a deployment keeps a volume the deployment states", () => {
+    const w = writesOver({[`${DEPLOYMENT}/9`]: {entity: {id: 9, spaceId: 2, volumeId: 5}}});
+    const [clone] = moveMutations({kind: "deployment", id: 9}, {spaceId: 3}, {}, w);
+    assert.equal(clone.entity.volumeId, 5);
+});
+
+test("a value move states the clone in its folder and pins version 1 of it in the referrers", () => {
+    const refs = {referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 41}]};
+    const w = writesOver({
+        [`${PLAIN_VALUE}/2`]: {entity: {id: 2, fs: {key: "url", directoryId: 4}, spaceId: 2, value: "x"}},
+        [`${ASSET}/2`]: {entity: {id: 2, fs: {key: "ca.pem", directoryId: undefined}, spaceId: 2, sizeBytes: 3, storageKey: "k"}},
+        [`${DEPLOYMENT}/10`]: {entity: {id: 10, spaceId: 2, spec: runtimeOf({
+            envVars: {
+                URL: {value: {plainValue: {plainValue: {plainValueId: 2, version: 6}}}},
+                CA: {value: {asset: {asset: {assetId: 2, version: 3}}}},
+            },
+            assetMounts: [{asset: {assetId: 2, version: 3}, containerPath: "/ca.pem"}, {asset: {assetId: 7, version: 1}, containerPath: "/b"}],
+        })}},
+    });
+    const [valueClone, valueRef, valueRemove] = moveMutations({kind: "plainValue", id: 2}, {spaceId: 1}, refs, w);
+    assert.deepEqual(valueClone.entity, {id: 0, fs: {key: "url", directoryId: undefined}, spaceId: 1, value: "x"});
+    const env = valueRef.entity.spec.workload.value.container.runtime.envVars;
+    assert.deepEqual(env.URL.value.plainValue.plainValue, {plainValueId: PLACEHOLDER, version: 1});
+    assert.deepEqual(env.CA.value.asset.asset, {assetId: 2, version: 3});
+    assert.deepEqual(valueRemove, {kind: "delete", type: PLAIN_VALUE, id: 2, blockSeq: 0});
+
+    const [assetClone, assetRef] = moveMutations({kind: "asset", id: 2}, {spaceId: 1, directoryId: 3}, {...refs, referencingNetworkPolicies: [{networkPolicyId: 4}]}, w);
+    assert.deepEqual(assetClone.entity.fs, {key: "ca.pem", directoryId: 3});
+    const runtime = assetRef.entity.spec.workload.value.container.runtime;
+    assert.deepEqual(runtime.envVars.CA.value.asset.asset, {assetId: PLACEHOLDER, version: 1});
+    assert.deepEqual(runtime.assetMounts.map((mount) => mount.asset), [{assetId: PLACEHOLDER, version: 1}, {assetId: 7, version: 1}]);
+    assert.deepEqual([moveGroup("plainValue"), moveGroup("asset"), moveGroup("secret")], [3, 4, undefined]);
+});
+
+test("a move of an entity the page does not hold is not sent", () => {
+    assert.throws(() => moveMutations({kind: "asset", id: 2}, {spaceId: 1}, {}, writesOver({})), /not loaded/);
+});
+
+test("a secret move sends the list of the preview with its blocks and its folder", () => {
     const lists = {referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 41}, {deploymentId: 11, expectedBlockSeq: 57}]};
-    assert.deepEqual(moveRequest({kind: "secret", id: 2}, {spaceId: 1, directoryId: 7}, preview), {secretId: 2, spaceId: 1, vaultDirectoryId: 7, ...lists});
-    assert.deepEqual(moveRequest({kind: "plainValue", id: 2}, {spaceId: 1}, preview), {plainValueId: 2, spaceId: 1, ...lists});
-    assert.deepEqual(moveRequest({kind: "asset", id: 2}, {spaceId: 1, directoryId: 3}, preview), {assetId: 2, spaceId: 1, assetDirectoryId: 3, ...lists});
-    assert.deepEqual([moveMethod("secret"), moveMethod("plainValue"), moveMethod("asset")],
-        ["postV1SecretsMove", "postV1PlainValuesMove", "postV1AssetsMove"]);
+    assert.deepEqual(secretMoveRequest({kind: "secret", id: 2}, {spaceId: 1, directoryId: 7}, preview), {secretId: 2, spaceId: 1, vaultDirectoryId: 7, ...lists});
+    assert.deepEqual(secretMoveRequest({kind: "secret", id: 2}, {spaceId: 1}, {}), {secretId: 2, spaceId: 1, referencingDeployments: []});
 });
 
 test("the clone is found by the create in the receipt", () => {
@@ -76,6 +141,8 @@ test("referrer changes are recognised from the answer and from a second preview"
     assert.equal(referrersChangedError({status: 409, message: "Referencing network policies changed; refresh and try again: network policy 4"}), true);
     assert.equal(referrersChangedError({status: 409, message: "A deployment must be stopped before it is moved"}), false);
     assert.equal(referrersChangedError({status: 400, message: "Referencing deployments changed; refresh and try again"}), false);
+    assert.equal(referrersChangedError({status: 409, apiErr: {internalErr: "version_conflict"}}), true);
+    assert.equal(referrersChangedError({status: 400, apiErr: {internalErr: "move_mutations_differ"}}), true);
     assert.equal(referrersDiffer(preview, structuredClone(preview)), false);
     assert.equal(referrersDiffer(preview, {...preview, referencingDeployments: [...preview.referencingDeployments].reverse()}), false);
     assert.equal(referrersDiffer(preview, {...preview, referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 42}, {deploymentId: 11, expectedBlockSeq: 57}]}), true);

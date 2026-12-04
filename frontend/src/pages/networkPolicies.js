@@ -1,5 +1,6 @@
 import van from "vanjs-core";
-import {capi} from "../capi/index.js";
+import {NETWORK_POLICY} from "../state/tree.js";
+import {create, remove, update, write} from "../state/write.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
 import {trashIcon} from "../lib/icons.js";
 import {deploymentsS, networkPoliciesS, spacesS} from "../state/deployments.js";
@@ -111,9 +112,9 @@ export function networkPoliciesPage() {
             saving.val = true;
             error.val = null;
             if (editing.val) {
-                await capi.postV1NetworkPoliciesUpdate({...body, id: editing.val.id, expectedBlockSeq: Number(editing.val.blockSeq || 0)});
+                await write(update(NETWORK_POLICY, editing.val.id, () => ({...body, id: editing.val.id}), {blockSeq: editing.val.blockSeq}));
             } else {
-                await capi.postV1NetworkPoliciesCreate(body);
+                await write(create(NETWORK_POLICY, {...body, id: 0}));
             }
             formOpen.val = false;
             editing.val = null;
@@ -130,7 +131,7 @@ export function networkPoliciesPage() {
         try {
             deleteSaving.val = true;
             error.val = null;
-            await capi.postV1NetworkPoliciesDelete({id: target.id});
+            await write(remove(NETWORK_POLICY, target.id));
             deleteTarget.val = null;
         } catch (e) {
             error.val = e.message;

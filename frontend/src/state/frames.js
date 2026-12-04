@@ -4,11 +4,11 @@
 import {encodeStateLeaf} from '../capi/model.js';
 import {
     ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, INSTANCE,
-    INSTANCE_STATUS, NETWORK_POLICY, NODE, NODE_ACCESS_POLICY, NODE_STATUS, PLAIN_VALUE, SECRET, SPACE, SPACE_DOMAIN_POLICY,
-    SYSTEM_CONFIG, USER, USER_INVITE, USER_RECOVERY, USER_SESSION, VAULT_DIRECTORY,
+    INSTANCE_STATUS, NETWORK_POLICY, NIX_STORE_RESET, NODE, NODE_ACCESS_POLICY, NODE_STATUS, PLAIN_VALUE, SECRET, SPACE,
+    SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER, USER_INVITE, USER_RECOVERY, USER_SESSION, VAULT_DIRECTORY,
 } from './tree.js';
 
-export const CORE = 1, REPORTED = 2, SESSION = 3;
+export const CORE = 1, REPORTED = 2;
 
 // kind is the field of a leaf that states an entity type, and field the
 // entity beside its metadata. A status is the leaf itself.
@@ -34,8 +34,8 @@ export const elementOf = (type, id, {space = 1} = {}) => ({tree: CORE, path: [2,
 
 // pathOf is where the leaf of an entity sits. where names what the id does
 // not: the space of a space-owned entity, the version of a deployment or a
-// value, the deployment of an instance or a status, the user of a session,
-// the group of an ACME attempt.
+// value, the deployment of an instance or a status, the version a status is,
+// the user of a session, the group of an ACME attempt.
 export function pathOf(type, id, where = {}) {
     const {space = 1, version = 1, deployment = 0, user = 0, group = 1} = where;
     if (type === SYSTEM_CONFIG) return {tree: CORE, path: [1, 1]};
@@ -47,10 +47,10 @@ export function pathOf(type, id, where = {}) {
     if (valueLists[type]) return {tree: CORE, path: [2, space, valueLists[type], id, 2, version]};
     if (directoryLists[type]) return {tree: CORE, path: [2, space, directoryLists[type], id]};
     if (type === USER) return {tree: CORE, path: [3, id]};
-    if (type === INSTANCE_STATUS) return {tree: REPORTED, path: [1, space, 2, deployment, 2, id]};
-    if (type === NODE_STATUS) return {tree: REPORTED, path: [2, id]};
-    if (type === AGENT_SESSION) return {tree: SESSION, path: [1, user, 2, id]};
-    if (type === USER_SESSION) return {tree: SESSION, path: [1, user, 3, id]};
+    if (type === INSTANCE_STATUS) return {tree: REPORTED, path: [1, space, 2, deployment, 2, id, 3, version]};
+    if (type === NODE_STATUS) return {tree: REPORTED, path: [2, id, 3, version]};
+    if (type === AGENT_SESSION) return {tree: CORE, path: [4, user, 2, id]};
+    if (type === USER_SESSION) return {tree: CORE, path: [4, user, 3, id]};
     throw new Error(`no path for entity type ${type}`);
 }
 
@@ -67,13 +67,47 @@ export const metadataOf = ({blockSeq = 0, time = blockSeq * 1000, author = 0, ag
 });
 
 // put states an entity. write is the block, time, author and creation time of
-// its write. An undefined entity under DEPLOYMENT is the version that
-// deletes the deployment.
+// its write, and in written the count of the writes of the entity when that
+// is not its place in the path. An undefined entity under DEPLOYMENT is the
+// version that deletes the deployment.
 export function put(type, id, entity, write = {}, where = {}) {
     const [kind, field] = kinds[type];
     const version = type === DEPLOYMENT || valueLists[type] ? where.version ?? 1 : 0;
-    const body = field ? {metadata: metadataOf({...write, version}), ...(entity === undefined ? {} : {[field]: entity})} : entity;
+    const body = field ? {metadata: metadataOf({...write, version: write.written ?? version}), ...(entity === undefined ? {} : {[field]: entity})} : entity;
     return {...pathOf(type, id, where), removed: false, leaf: encodeStateLeaf({value: {[kind]: body}})};
+}
+
+// descriptor states how many elements the list beside a path holds.
+export const descriptor = (tree, path, count) => ({tree, path, removed: false, leaf: encodeStateLeaf({value: {list: {count}}})});
+
+// The field of a leaf that is the count leaf of an entity type. A type that
+// is not listed states `counts`: a total and what was pruned.
+const reconcilingCounts = [SYSTEM_CONFIG, NETWORK_POLICY, SPACE_DOMAIN_POLICY, NODE_ACCESS_POLICY, SPACE, NIX_STORE_RESET, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE];
+const countFields = {
+    [DEPLOYMENT]: 'deploymentCounts', [INSTANCE]: 'instanceCounts', [NODE]: 'nodeCounts',
+    [SECRET]: 'valueCounts', [PLAIN_VALUE]: 'valueCounts', [ASSET]: 'valueCounts',
+    [INSTANCE_STATUS]: 'instanceStatusCounts', [NODE_STATUS]: 'nodeStatusCounts',
+    ...Object.fromEntries(reconcilingCounts.map(type => [type, 'reconcilingCounts'])),
+};
+
+// counts states the count leaf of an entity type, which is at the root of
+// the tree of its stream, with the fields its type counts.
+export const counts = (tree, type, fields = {}) =>
+    ({tree, path: [tree === CORE ? 6 : 7, type], removed: false, leaf: encodeStateLeaf({value: {[countFields[type] || 'counts']: fields}})});
+
+// status states the statuses of an instance or a node as a frame of the
+// whole part does: the id of the element, the descriptor of its versions,
+// and the latest status as the version it is. The change that makes a later
+// version also removes the one before: gone() with that version.
+export function status(type, id, entity, where = {}) {
+    const version = where.version ?? 1;
+    const at = pathOf(type, id, {...where, version});
+    const element = at.path.slice(0, -2);
+    return [
+        {tree: REPORTED, path: [...element, 1], removed: false, leaf: encodeStateLeaf({value: {id}})},
+        descriptor(REPORTED, [...element, 2], version),
+        put(type, id, entity, {}, {...where, version}),
+    ];
 }
 
 // idLeaf states the id of an element, which the tree folds nothing from.
@@ -83,7 +117,15 @@ export const gone = (type, id, where = {}) => ({...pathOf(type, id, where), remo
 export const goneElement = (type, id, where = {}) => ({...elementOf(type, id, where), removed: true, leaf: new Uint8Array()});
 export const gonePath = (tree, path) => ({tree, path, removed: true, leaf: new Uint8Array()});
 
-export const frame = (blockSeq, changes, extra = {}) => ({blockSeq, frame: {blockSeq, snapshot: false, changes}, ...extra});
-export const snapshot = (blockSeq, changes, extra = {}) => ({blockSeq, frame: {blockSeq, snapshot: true, changes}, ...extra});
-// receipt is the answer of a write endpoint: the frame alone.
-export const receipt = (blockSeq, changes) => ({blockSeq, snapshot: false, changes});
+// blockFrame is the changes as a block frame states them: a frame for each
+// tree, in the order given. The builders above name the tree of a change,
+// and a block frame states it by the frame the change is in. The event
+// number of each stream stands at the block number.
+export const blockFrame = (blockSeq, changes) => {
+    const of = tree => ({writeSeq: blockSeq, changes: changes.filter(change => change.tree === tree).map(({tree: _, ...change}) => change)});
+    return {blockSeq, time: blockSeq * 1000, core: of(CORE), reported: of(REPORTED)};
+};
+
+export const frame = (blockSeq, changes, extra = {}) => ({blockSeq, block: blockFrame(blockSeq, changes), ...extra});
+// receipt is the answer of a write endpoint: the block frame alone.
+export const receipt = blockFrame;

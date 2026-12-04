@@ -11,10 +11,9 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -22,14 +21,14 @@ import (
 // is issued the names of the version it pins.
 func TestIssuedTLSIsIssuedFromTheRequestedDeploymentVersion(t *testing.T) {
 	dir := t.TempDir()
-	store := state.Open(filepath.Join(dir, "primary.db"))
+	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
 	mgr, err := secrets.Initialize(dir, store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := &Handler{store: store, issuedTLS: &pki.Issuer{Secrets: mgr}}
-	node := nodes.EnsurePrimaryNode(store, "worker", "worker", netip.MustParseAddr("10.0.0.1"), "")
+	node := nodestest.EnsureNode(store, "worker", "worker", netip.MustParseAddr("10.0.0.1"), "")
 	spec := func(extraName string) *apigen.DeploymentSpec {
 		s := statetest.SpecWithVersion("latest")
 		s.Networking.Mode = apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL

@@ -1,5 +1,6 @@
 import van from "vanjs-core";
-import {capi} from "../capi/index.js";
+import {SPACE} from "../state/tree.js";
+import {create, remove, update, write} from "../state/write.js";
 import {inlineEditableInput} from "../components/inlineEditableInput.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
 import {trashIcon} from "../lib/icons.js";
@@ -81,12 +82,13 @@ function spacesTab() {
         mutatingID.val = Number(space.id);
         try {
             error.val = null;
-            const updated = await capi.postV1SpacesUpdate({id: space.id, name});
+            const stated = name.trim();
+            await write(update(SPACE, space.id, entity => { entity.name = stated; }));
             // The state stream carries the change too, but adopting the
-            // response immediately keeps the input from flicking back to the
+            // name immediately keeps the input from flicking back to the
             // old name before it arrives.
-            draft.originalName.val = updated?.name || name;
-            draft.name.val = updated?.name || name;
+            draft.originalName.val = stated;
+            draft.name.val = stated;
         } catch (e) {
             error.val = e.message;
             draft.name.val = draft.originalName.val;
@@ -101,7 +103,7 @@ function spacesTab() {
         try {
             error.val = null;
             creating.val = true;
-            await capi.postV1SpacesCreate({name});
+            await write(create(SPACE, {id: 0, name}));
             addingSpace.val = false;
             newSpaceName.val = "";
         } catch (e) {
@@ -133,7 +135,7 @@ function spacesTab() {
         try {
             deleteSaving.val = true;
             error.val = null;
-            await capi.postV1SpacesDelete({id: target.id});
+            await write(remove(SPACE, target.id));
             nameDrafts.delete(Number(target.id));
             deleteTarget.val = null;
         } catch (e) {

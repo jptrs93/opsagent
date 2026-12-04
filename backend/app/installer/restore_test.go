@@ -1,30 +1,32 @@
 package installer
 
 import (
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"net/netip"
 	"path/filepath"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"github.com/jptrs93/opsagent/backend/util/stringu"
 )
 
 func TestApplyRestoredSystemConfigOverrides(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 	service, err := systemconfig.InitializeService(store, *systemconfig.Default(systemconfig.DefaultInitial()))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
 	settings := systemconfig.DefaultSettings(systemconfig.DefaultInitial())
 	settings.HttpWeb.Listen = systemconfig.StringLiteral("10.0.0.1:443")
-	if updateErr := service.UpdateSettings(*settings, store.Self(), nil); updateErr != nil {
+	if updateErr := service.UpdateSettingsInternal(*settings); updateErr != nil {
 		t.Fatalf("seed web listen: %v", updateErr)
 	}
 	if closeErr := store.Close(); closeErr != nil {
 		t.Fatalf("close seed store: %v", closeErr)
+	}
+	if err := primarybootstrap.AdoptPrimaryNode(filepath.Dir(dbPath)); err != nil {
+		t.Fatal(err)
 	}
 
 	httpOnly := true
@@ -43,7 +45,7 @@ func TestApplyRestoredSystemConfigOverrides(t *testing.T) {
 		t.Fatalf("apply overrides: %v", err)
 	}
 
-	store = state.Open(dbPath)
+	store = statetest.Open(dbPath)
 	defer store.Close()
 	service, err = systemconfig.NewService(store)
 	if err != nil {
@@ -72,9 +74,11 @@ func TestApplyRestoredSystemConfigOverrides(t *testing.T) {
 
 func TestInvalidateRestoredPrimaryRuntimeState(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
-	nodes.EnsurePrimaryNode(store, "primary", "primary-id", netip.MustParseAddr("192.0.2.1"), "")
+	store := statetest.Open(dbPath)
 	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := primarybootstrap.AdoptPrimaryNode(filepath.Dir(dbPath)); err != nil {
 		t.Fatal(err)
 	}
 	if err := invalidateRestoredPrimaryRuntimeState(dbPath); err != nil {

@@ -8,12 +8,11 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func TestRunReportCarriesTheCrashReasonOfARunTheAgentEnded(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
 	spec.Workload.Value.Container.Version = "1.25"
@@ -73,7 +72,7 @@ func TestRunReportCarriesTheCrashReasonOfARunTheAgentEnded(t *testing.T) {
 }
 
 func TestAViewerReceivesTheCrashReasonWithTheReport(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
 	spec.Workload.Value.Container.Version = "1.25"

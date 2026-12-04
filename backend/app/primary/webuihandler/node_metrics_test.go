@@ -15,7 +15,7 @@ import (
 func newNodeMetricsHandler(t *testing.T) (*Handler, *apigen.Space, time.Time) {
 	t.Helper()
 	h, staging := newEnforcementTestHandler(t)
-	node := ensureTestNode(h.Store, "primary", "primary-id")
+	node := ensureTestNode(h.Store, "primary", "primary")
 	h.NodeID = node.ID
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -33,7 +33,7 @@ func newNodeMetricsHandler(t *testing.T) (*Handler, *apigen.Space, time.Time) {
 
 func hideNodeFromDefaultSpace(t *testing.T, h *Handler, staging *apigen.Space) {
 	t.Helper()
-	if _, err := h.PostV1NodeAccessPoliciesCreate(enforceCtx(1, false), &apigen.NodeAccessPolicyCreateRequest{
+	if _, err := createEntity(h, enforceCtx(1, false), &apigen.NodeAccessPolicy{
 		Name: "staging only", Nodes: exactNodes(h.NodeID), Rule: nodeAccessRule(true, allSpacesBut(staging.ID)),
 	}); err != nil {
 		t.Fatalf("narrow the node to staging: %v", err)

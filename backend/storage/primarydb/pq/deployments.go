@@ -56,8 +56,8 @@ func (q *Queries) NextDeploymentID(ctx context.Context) (uint64, error) {
 	return q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT)
 }
 
-// GetDeploymentVersion returns a retained version: the current one of a
-// deployment or one a retained instance pins.
+// GetDeploymentVersion returns one version of a deployment. The version that
+// deletes a deployment holds no document.
 func (q *Queries) GetDeploymentVersion(ctx context.Context, deploymentID uint64, version uint32) (*apigen.DeploymentRecord, error) {
 	return scanDeploymentRecord(q.db.QueryRowContext(ctx, `SELECT `+deploymentVersionColumns+` FROM deployment_versions v WHERE v.deployment_id = ? AND v.version = ?`, deploymentID, version))
 }
@@ -73,17 +73,23 @@ func (q *Queries) ListActiveDeployments(ctx context.Context) ([]*apigen.Deployme
 	return q.queryDeploymentRecords(ctx, `SELECT `+deploymentVersionColumns+` `+liveDeploymentVersionsFrom+` ORDER BY d.id`)
 }
 
-// ListRetainedDeploymentVersions returns every retained version row in
+// ListAllDeploymentVersions returns every version of every deployment in
 // (deployment, version) order. The last row of a deleted deployment is the
 // version that deleted it.
-func (q *Queries) ListRetainedDeploymentVersions(ctx context.Context) ([]*apigen.DeploymentRecord, error) {
+func (q *Queries) ListAllDeploymentVersions(ctx context.Context) ([]*apigen.DeploymentRecord, error) {
 	return q.queryDeploymentRecords(ctx, `SELECT `+deploymentVersionColumns+` FROM deployment_versions v ORDER BY v.deployment_id, v.version`)
 }
 
-// ListRetainedVersionsOf returns the retained version rows of one deployment
-// in version order.
-func (q *Queries) ListRetainedVersionsOf(ctx context.Context, deploymentID uint64) ([]*apigen.DeploymentRecord, error) {
-	return q.queryDeploymentRecords(ctx, `SELECT `+deploymentVersionColumns+` FROM deployment_versions v WHERE v.deployment_id = ? ORDER BY v.version`, deploymentID)
+// ListViewDeploymentVersions returns the versions of the view state in
+// (deployment, version) order.
+func (q *Queries) ListViewDeploymentVersions(ctx context.Context) ([]*apigen.DeploymentRecord, error) {
+	return q.queryDeploymentRecords(ctx, `SELECT `+deploymentVersionColumns+` FROM deployment_versions v WHERE v.in_view = 1 ORDER BY v.deployment_id, v.version`)
+}
+
+// ListViewVersionsOf returns the versions of one deployment that are in the
+// view state, in version order.
+func (q *Queries) ListViewVersionsOf(ctx context.Context, deploymentID uint64) ([]*apigen.DeploymentRecord, error) {
+	return q.queryDeploymentRecords(ctx, `SELECT `+deploymentVersionColumns+` FROM deployment_versions v WHERE v.deployment_id = ? AND v.in_view = 1 ORDER BY v.version`, deploymentID)
 }
 
 func (q *Queries) queryDeploymentRecords(ctx context.Context, query string, args ...any) ([]*apigen.DeploymentRecord, error) {
@@ -103,127 +109,75 @@ func (q *Queries) queryDeploymentRecords(ctx context.Context, query string, args
 	return records, rows.Err()
 }
 
-// deploymentLogRecords is a deployment's history, oldest first, read from
-// the write log: every write states the version it makes. A delete is the
-// version after the last one; its record carries the document it removed,
-// which the version itself does not hold.
-func (q *Queries) deploymentLogRecords(ctx context.Context, deploymentID uint64) ([]*apigen.DeploymentRecord, error) {
-	events, err := q.storedEvents(ctx, StreamCore, `m.entity_type = ? AND m.entity_id = ?`, int64(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT), deploymentID)
+// ListDeploymentVersions is every version of a deployment, oldest first. The
+// version that deletes a deployment is the last one: its record carries the
+// document it removed, which the version itself does not hold.
+func (q *Queries) ListDeploymentVersions(ctx context.Context, deploymentID uint64) ([]*apigen.DeploymentRecord, error) {
+	records, err := q.queryDeploymentRecords(ctx, `SELECT `+deploymentVersionColumns+` FROM deployment_versions v WHERE v.deployment_id = ? ORDER BY v.version`, deploymentID)
 	if err != nil {
 		return nil, err
 	}
-	var records []*apigen.DeploymentRecord
-	var previous *apigen.Deployment
-	var created int64
-	for _, e := range events {
-		for i := range e.mutations {
-			m, err := decodeStoredMutation(&e.mutations[i])
-			if err != nil {
-				return nil, fmt.Errorf("deployment %d in block %d: %w", deploymentID, e.blockSeq, err)
-			}
-			deleted := m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE
-			if deleted && previous == nil {
-				continue
-			}
-			if !deleted {
-				entity := m.Entity()
-				if entity.Value.Deployment == nil {
-					return nil, fmt.Errorf("deployment %d in block %d: payload has no deployment", deploymentID, e.blockSeq)
-				}
-				if previous == nil {
-					created = e.header.Time
-				}
-				previous = entity.Value.Deployment
-			}
-			record := &apigen.DeploymentRecord{Deployment: *previous, Metadata: e.metadata(m.Header.Version, created), Deleted: deleted}
-			record.Deployment.ID = deploymentID
-			records = append(records, record)
+	for i, r := range records {
+		if r.Deleted && i > 0 {
+			r.Deployment = records[i-1].Deployment
 		}
 	}
 	return records, nil
 }
 
-// GetLoggedDeploymentVersion is one version of a deployment read from the write
-// log, for a version the tables no longer retain.
-func (q *Queries) GetLoggedDeploymentVersion(ctx context.Context, deploymentID uint64, version uint32) (*apigen.DeploymentRecord, error) {
-	records, err := q.deploymentLogRecords(ctx, deploymentID)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range records {
-		if r.Version() == version && !r.Deleted {
-			return r, nil
-		}
-	}
-	return nil, sql.ErrNoRows
-}
-
-// ListDeploymentHistory is a deployment's history, oldest first.
-func (q *Queries) ListDeploymentHistory(ctx context.Context, deploymentID uint64) ([]*apigen.DeploymentRecord, error) {
-	return q.deploymentLogRecords(ctx, deploymentID)
-}
-
-// GetDeletedDeployment returns the version that deleted a deployment, with
-// the document it removed.
-func (q *Queries) GetDeletedDeployment(ctx context.Context, deploymentID uint64) (*apigen.DeploymentRecord, error) {
-	deleted, err := q.deletedDeployment(ctx, deploymentID)
-	if err != nil {
-		return nil, err
-	}
-	if deleted == nil {
-		return nil, sql.ErrNoRows
-	}
-	return deleted.Deleted, nil
-}
-
-// DeletedDeployment is a deleted deployment as its log ends: the last
-// version with a document, and the version that deleted it.
+// DeletedDeployment is a deleted deployment as its versions end: the last
+// version with a document, and the version that deleted it, which carries
+// that document.
 type DeletedDeployment struct {
 	Last    *apigen.DeploymentRecord
 	Deleted *apigen.DeploymentRecord
 }
 
-func (q *Queries) deletedDeployment(ctx context.Context, deploymentID uint64) (*DeletedDeployment, error) {
-	history, err := q.deploymentLogRecords(ctx, deploymentID)
-	if err != nil {
-		return nil, err
-	}
-	if n := len(history); n > 1 && history[n-1].Deleted {
-		return &DeletedDeployment{Last: history[n-2], Deleted: history[n-1]}, nil
-	}
-	return nil, nil
-}
+const deletedDeploymentVersionsFrom = `FROM deployment_versions x JOIN deployment_versions v ON v.deployment_id = x.deployment_id AND v.version = x.version - 1 WHERE x.deleted = 1`
 
-// ListDeletedDeployments returns every deleted deployment, newest deletion
-// first, read from the write log.
-func (q *Queries) ListDeletedDeployments(ctx context.Context) ([]DeletedDeployment, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT DISTINCT entity_id FROM core_write_event_mutations WHERE entity_type = ? AND kind = ? ORDER BY entity_id`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT), int64(Delete))
+func (q *Queries) queryDeletedDeployments(ctx context.Context, where string, args ...any) ([]DeletedDeployment, error) {
+	rows, err := q.db.QueryContext(ctx, `SELECT `+deploymentVersionColumns+`, x.metadata `+deletedDeploymentVersionsFrom+where+` ORDER BY x.deployment_id`, args...)
 	if err != nil {
 		return nil, err
 	}
-	var ids []uint64
+	defer rows.Close()
+	var out []DeletedDeployment
 	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+		var last deploymentVersionScan
+		deleted := &apigen.DeploymentRecord{Deleted: true}
+		if err := rows.Scan(append(last.fields(), metadataInto(&deleted.Metadata))...); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	var records []DeletedDeployment
-	for _, id := range ids {
-		deleted, err := q.deletedDeployment(ctx, id)
+		record, err := last.record()
 		if err != nil {
 			return nil, err
 		}
-		if deleted != nil {
-			records = append(records, *deleted)
-		}
+		deleted.Deployment = record.Deployment
+		out = append(out, DeletedDeployment{Last: record, Deleted: deleted})
+	}
+	return out, rows.Err()
+}
+
+// GetDeletedDeployment returns the version that deleted a deployment, with
+// the document it removed, or sql.ErrNoRows for a deployment that is not
+// deleted.
+func (q *Queries) GetDeletedDeployment(ctx context.Context, deploymentID uint64) (*apigen.DeploymentRecord, error) {
+	deleted, err := q.queryDeletedDeployments(ctx, ` AND x.deployment_id = ?`, deploymentID)
+	if err != nil {
+		return nil, err
+	}
+	if len(deleted) == 0 {
+		return nil, sql.ErrNoRows
+	}
+	return deleted[0].Deleted, nil
+}
+
+// ListDeletedDeployments returns every deleted deployment, newest deletion
+// first.
+func (q *Queries) ListDeletedDeployments(ctx context.Context) ([]DeletedDeployment, error) {
+	records, err := q.queryDeletedDeployments(ctx, ``)
+	if err != nil {
+		return nil, err
 	}
 	sort.SliceStable(records, func(i, j int) bool {
 		a, b := records[i].Deleted, records[j].Deleted
@@ -307,50 +261,31 @@ func (q *Queries) deleteDeploymentRow(ctx context.Context, md *apigen.WriteMetad
 VALUES (?, ?, x'', 1, ?) ON CONFLICT (deployment_id, version) DO NOTHING`, id, md.Authorship.Version, metadataBlob(md))
 }
 
-// retainDeployment applies the retention rules to one deployment after its
-// rows changed: finals of an ordinal go when the deployment is deleted, when
-// the ordinal has a non-final instance, or when a newer final exists; a
-// version stays while it is the current one or a retained instance pins it.
-// The version that deletes a deployment stays while another version of it
-// does. It returns the instances it pruned.
-func (q *Queries) retainDeployment(ctx context.Context, id uint64) ([]uint64, error) {
+// markDeploymentView sets the marks of the view state on one deployment
+// after its rows changed. A final instance leaves the view state when the
+// deployment is deleted, when its ordinal has a non-final instance, or when
+// the ordinal has a newer final one in the view state. A version leaves it
+// when it is not the current one and no instance of the view state pins it,
+// and the version that deletes a deployment leaves it with the last other
+// version. Nothing returns to the view state, and no row is removed.
+func (q *Queries) markDeploymentView(ctx context.Context, id uint64) error {
 	var current sql.NullInt64
 	if err := q.db.QueryRowContext(ctx, `SELECT version FROM deployments WHERE id = ?`, id).Scan(&current); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+		return err
 	}
 	final := int64(apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
-	rows, err := q.db.QueryContext(ctx, `SELECT s.id FROM scheduled_instances s WHERE s.deployment_id = ? AND s.state = ? AND (? = 0
-  OR EXISTS (SELECT 1 FROM scheduled_instances o WHERE o.deployment_id = s.deployment_id AND o.instance_ordinal = s.instance_ordinal AND o.state != ?)
-  OR s.id < (SELECT MAX(n.id) FROM scheduled_instances n WHERE n.deployment_id = s.deployment_id AND n.instance_ordinal = s.instance_ordinal AND n.state = ?))`,
-		id, final, boolToInt(current.Valid), final, final)
-	if err != nil {
-		return nil, err
+	if err := q.exec(ctx, `UPDATE scheduled_instances SET in_view = 0 WHERE deployment_id = ? AND in_view = 1 AND state = ? AND (? = 0
+  OR EXISTS (SELECT 1 FROM scheduled_instances o WHERE o.deployment_id = scheduled_instances.deployment_id AND o.instance_ordinal = scheduled_instances.instance_ordinal AND o.state != ?)
+  OR id < (SELECT MAX(n.id) FROM scheduled_instances n WHERE n.deployment_id = scheduled_instances.deployment_id AND n.instance_ordinal = scheduled_instances.instance_ordinal AND n.state = ? AND n.in_view = 1))`,
+		id, final, boolToInt(current.Valid), final, final); err != nil {
+		return err
 	}
-	var pruned []uint64
-	for rows.Next() {
-		var instance uint64
-		if err := rows.Scan(&instance); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		pruned = append(pruned, instance)
+	if err := q.exec(ctx, `UPDATE deployment_versions SET in_view = 0 WHERE deployment_id = ? AND in_view = 1 AND version != ? AND deleted = 0
+  AND version NOT IN (SELECT deployment_version FROM scheduled_instances WHERE deployment_id = ? AND in_view = 1)`, id, current.Int64, id); err != nil {
+		return err
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for _, instance := range pruned {
-		if err := q.deleteInstanceRow(ctx, instance); err != nil {
-			return nil, err
-		}
-	}
-	if _, err = q.db.ExecContext(ctx, `DELETE FROM deployment_versions WHERE deployment_id = ? AND version != ? AND deleted = 0
-  AND version NOT IN (SELECT deployment_version FROM scheduled_instances WHERE deployment_id = ?)`, id, current.Int64, id); err != nil {
-		return nil, err
-	}
-	_, err = q.db.ExecContext(ctx, `DELETE FROM deployment_versions WHERE deployment_id = ? AND deleted = 1
-  AND NOT EXISTS (SELECT 1 FROM deployment_versions o WHERE o.deployment_id = ? AND o.deleted = 0)`, id, id)
-	return pruned, err
+	return q.exec(ctx, `UPDATE deployment_versions SET in_view = 0 WHERE deployment_id = ? AND in_view = 1 AND deleted = 1
+  AND NOT EXISTS (SELECT 1 FROM deployment_versions o WHERE o.deployment_id = ? AND o.deleted = 0 AND o.in_view = 1)`, id, id)
 }
 
 func boolToInt(b bool) int64 {

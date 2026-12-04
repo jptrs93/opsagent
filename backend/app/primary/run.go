@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
 	"io/fs"
 	"log/slog"
+	"path/filepath"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/logu"
@@ -59,14 +63,14 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	if err != nil {
 		return fmt.Errorf("loading cluster TLS material: %w", err)
 	}
-	certificateIdentifier := certu.MustCertCommonNameFromPEM(clusterMaterial.PrimaryCert)
 	initialConfig := primaryRuntime.configService.Snapshot()
 	clusterListen := primaryRuntime.configService.MustLoadStringSetting(initialConfig.Settings.Cluster.Listen)
 	underlayAddress, err := primarybootstrap.ResolvePrimaryUnderlayAddress(ainit.StaticConfig.UnderlayAddress, clusterListen)
 	if err != nil {
 		return err
 	}
-	if _, err := nodes.NormalizeNodeUnderlay(primaryRuntime.store.Queries(), certificateIdentifier, underlayAddress.String()); err != nil {
+	nodeIdentifier := primaryRuntime.machineID
+	if _, err := nodes.NormalizeNodeUnderlay(primaryRuntime.store.Queries(), nodeIdentifier, underlayAddress.String()); err != nil {
 		return fmt.Errorf("primary underlay address %s: %w", underlayAddress, err)
 	}
 	// The primary's WireGuard key follows the same custody rule as secondaries:
@@ -79,8 +83,7 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 		return fmt.Errorf("loading WireGuard node key: %w", err)
 	}
 	network.Default.SetWGPrivateKey(nodeKey.Private)
-	primaryNode := nodes.EnsurePrimaryNode(primaryRuntime.store, "primary", certificateIdentifier, underlayAddress, nodeKey.PublicBase64())
-	nodeIdentifier := primaryNode.Identifier
+	primaryNode := nodes.ReportNode(primaryRuntime.store, nodeIdentifier, apigen.NodeReported{Identifier: nodeIdentifier, UnderlayAddress: apigen.AddrOf(underlayAddress), WgPublicKey: nodeKey.PublicBase64(), HostAddressesUnknown: true})
 	slog.InfoContext(ctx, fmt.Sprintf("opendeploy starting primary version=%v nodeIdentifier=%v", version.Version, nodeIdentifier))
 	webUIHandler, err := webuihandler.New(staticFS, primaryNode.ID, primaryRuntime.webUIHandlerDependencies())
 	if err != nil {
@@ -96,7 +99,16 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	}
 	primaryRuntime.start(ctx, primaryNode.ID, nodeIdentifier, projection)
 	assetReconcileDone := primaryRuntime.assets.StartReconciler(ctx)
-	backupDone := backup.StartReplication(ctx, primaryRuntime.configService, primaryRuntime.secrets, primaryRuntime.backupStatus, primaryRuntime.assets)
+	backupDone := backup.StartReplication(ctx, backup.Replication{
+		Source:  blockSource{primaryRuntime.store},
+		Format:  pq.DataModelFormatVersion,
+		WorkDir: filepath.Join(ainit.StaticConfig.DataDir, "backup-work"),
+		DBPath:  filepath.Join(ainit.StaticConfig.DataDir, "primary.db"),
+		Config:  primaryRuntime.configService,
+		Secrets: primaryRuntime.secrets,
+		Status:  primaryRuntime.backupStatus,
+		Assets:  primaryRuntime.assets,
+	})
 	defer func() {
 		cancel()
 		<-backupDone
@@ -165,4 +177,15 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	err1 := g.Wait()
 	err2 := parentCtx.Err()
 	return errors.Join(err1, err2)
+}
+
+// blockSource is the write log as the backup reads it.
+type blockSource struct {
+	*state.Engine
+}
+
+func (s blockSource) LastBlockSeq() int64 {
+	var last int64
+	s.View(func() { last = s.Engine.LastBlockSeq() })
+	return last
 }

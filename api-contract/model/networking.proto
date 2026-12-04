@@ -116,9 +116,13 @@ message ProjectionChange {
   ProjectionNode node = 3;
 }
 
+// ProjectionWatermark is the version of the latest status the primary holds
+// of an instance.
 message ProjectionWatermark {
   uint64 instance_id = 1 [(cp.js_type) = "number"];
-  google.protobuf.Timestamp updated_at = 2;
+  reserved 2;
+  reserved "updated_at";
+  uint32 version = 3;
 }
 
 // ProjectionFrame carries one node's pruned projection tree at a block. root is
@@ -126,7 +130,8 @@ message ProjectionWatermark {
 // the node takes, with the hashes that stand in for the rest. In a snapshot it
 // also holds everything under those paths. In an update those paths are
 // marked as kept and changes lists what the block changed under them. A
-// snapshot carries the newest status time the primary holds for each instance.
+// snapshot carries the version of the latest status the primary holds for
+// each instance that has one.
 message ProjectionFrame {
   int64 block_seq = 1 [(cp.js_type) = "number"];
   bytes root = 2;

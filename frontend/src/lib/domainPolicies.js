@@ -152,23 +152,21 @@ export function draftProblems(draft) {
     return problems;
 }
 
+// A write states a list in canonical form: sorted, without duplicates.
+const canonicalIds = (ids) => [...new Set(ids.map(Number))].sort((a, b) => a - b);
+
 export function draftRule(draft) {
-    const {domains} = parseDomains(draft.domainsText);
+    const domains = [...parseDomains(draft.domainsText).domains].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+    const spaceIds = canonicalIds(draft.spaceIds);
     return {
         effect: draft.deny ? denyEffect() : allowEffect(),
         selector: {
-            spaces: draft.spacesMode === MODE_EXACT ? exactSelector("spaces", draft.spaceIds) : allExcludingSelector("spaces", draft.spaceIds),
+            spaces: draft.spacesMode === MODE_EXACT ? exactSelector("spaces", spaceIds) : allExcludingSelector("spaces", spaceIds),
             domains: draft.domainsMode === MODE_EXACT ? exactDomains(domains) : allDomainsExcluding(domains),
         },
     };
 }
 
-// --- request payloads -----------------------------------------------------------
-
-export const createPayload = (draft) => ({name: draft.name.trim(), disabled: !draft.enabled, rule: draftRule(draft)});
-
-// An update replaces the whole policy, so each one carries every field.
-export const updatePayload = (policy, draft) => ({id: policy.id, expectedBlockSeq: policy.blockSeq, ...createPayload(draft)});
-
-export const togglePayload = (policy) =>
-    ({id: policy.id, expectedBlockSeq: policy.blockSeq, name: policy.name, disabled: !policy.disabled, rule: policy.rule});
+// draftPolicy is the fields of a policy a draft states, in the form a write
+// states them.
+export const draftPolicy = (draft) => ({name: draft.name.trim(), disabled: !draft.enabled, rule: draftRule(draft)});

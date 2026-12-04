@@ -16,7 +16,7 @@ func TestOpenStampsAFreshDatabaseAndReopensIt(t *testing.T) {
 	Open(path).Close()
 	db := sqlitedb.MustOpen(path)
 	var raw []byte
-	if err := db.QueryRow(`SELECT value FROM local_kv WHERE key = ?`, formatVersionKey).Scan(&raw); err != nil || string(raw) != "3" {
+	if err := db.QueryRow(`SELECT value FROM local_kv WHERE key = ?`, formatVersionKey).Scan(&raw); err != nil || string(raw) != "4" {
 		t.Fatalf("format_version = %q, %v", raw, err)
 	}
 	db.Close()
@@ -113,8 +113,8 @@ func TestOpenConvertsTheCachedAssignmentsOfFormat2(t *testing.T) {
 	}
 	Open(path).Close()
 	format, converted := read()
-	if format != "3" {
-		t.Fatalf("format after the open = %q, want 3", format)
+	if format != "4" {
+		t.Fatalf("format after the open = %q, want 4", format)
 	}
 	state, err := apigen.DecodeInstanceState(converted[42])
 	if err != nil {
@@ -130,7 +130,71 @@ func TestOpenConvertsTheCachedAssignmentsOfFormat2(t *testing.T) {
 		t.Fatal("an assignment that held no former meta was rewritten")
 	}
 	Open(path).Close()
-	if format, again := read(); format != "3" || !bytes.Equal(again[42], converted[42]) || !bytes.Equal(again[43], converted[43]) {
+	if format, again := read(); format != "4" || !bytes.Equal(again[42], converted[42]) || !bytes.Equal(again[43], converted[43]) {
 		t.Fatal("a second open changed the database")
+	}
+}
+
+// A database of format 3 keyed its statuses by their time and gave them no
+// number. Open keeps the last status of each instance as version 0 and
+// drops the ones before it.
+func TestOpenGivesTheStatusesOfFormat3NoNumber(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secondary.db")
+	Open(path).Close()
+	db := sqlitedb.MustOpen(path)
+	for _, stmt := range []string{
+		`DROP TABLE scheduled_instance_status`,
+		`CREATE TABLE scheduled_instance_status (
+    scheduled_instance_id INTEGER NOT NULL, updated_at INTEGER NOT NULL, preparer_artifact TEXT,
+    preparer_inputs_status INTEGER NOT NULL DEFAULT 0, preparer_image_status INTEGER NOT NULL DEFAULT 0,
+    runner_pid INTEGER, runner_artifact TEXT, runner_status INTEGER, runner_num_restarts INTEGER,
+    runner_last_restart_at INTEGER, runner_extra_blob BLOB NOT NULL DEFAULT x'', runner_exit_code INTEGER,
+    PRIMARY KEY (scheduled_instance_id, updated_at))`,
+		`INSERT INTO scheduled_instance_status (scheduled_instance_id, updated_at, runner_status, runner_num_restarts) VALUES
+    (41, 100, 4, 0), (41, 300, 2, 1), (41, 200, 5, 0), (42, 50, 2, 7)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE local_kv SET value = ? WHERE key = ?`, []byte("3"), formatVersionKey); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	read := func() (format string, rows []string) {
+		t.Helper()
+		db := sqlitedb.MustOpen(path)
+		defer db.Close()
+		var raw []byte
+		if err := db.QueryRow(`SELECT value FROM local_kv WHERE key = ?`, formatVersionKey).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		found, err := db.Query(`SELECT scheduled_instance_id || ':' || version || ':' || updated_at || ':' || runner_status || ':' || runner_num_restarts FROM scheduled_instance_status ORDER BY 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer found.Close()
+		for found.Next() {
+			var row string
+			if err := found.Scan(&row); err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, row)
+		}
+		return string(raw), rows
+	}
+	for range 2 {
+		Open(path).Close()
+		format, rows := read()
+		if format != "4" || len(rows) != 2 || rows[0] != "41:0:300:2:1" || rows[1] != "42:0:50:2:7" {
+			t.Fatalf("after the open the database is at format %s with the statuses %v, want the last status of each instance as version 0", format, rows)
+		}
+	}
+	db = sqlitedb.MustOpen(path)
+	defer db.Close()
+	var left int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'format3%'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("the conversion left %d of the tables it replaced, %v", left, err)
 	}
 }

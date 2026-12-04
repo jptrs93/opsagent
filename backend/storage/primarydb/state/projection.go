@@ -77,6 +77,9 @@ func seedProjection(ctx context.Context, q *pq.Queries, fold *projection.Fold, s
 	if in.Instances, err = q.ListLiveInstanceStates(ctx); err != nil {
 		return err
 	}
+	if in.StatusVersions, err = q.LiveInstanceStatusVersions(ctx); err != nil {
+		return err
+	}
 	policies, err := q.ListNetworkPolicies(ctx)
 	if err != nil {
 		return err

@@ -93,7 +93,7 @@ message PlainValueEnv {
 }
 
 message AssetEnv {
-  string key = 1;                           // display key copied from the asset at write time
+  reserved 1;
   AssetRef asset = 2 [(cp.go_value) = true];
 }
 

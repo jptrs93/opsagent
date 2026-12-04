@@ -26,7 +26,6 @@ type WriteOperation func(q *pq.Queries, b *Block)
 type Commit struct {
 	Block      *apigen.Block
 	Changes    []statetree.Change
-	Rebuilt    bool
 	Projection projection.Changes
 }
 
@@ -74,7 +73,7 @@ func (s *Engine) run() {
 			}
 			s.fatal(ctx, ioErr)
 		} else if sealed != nil {
-			s.last, s.seal = sealed.BlockSeq, sealed.Seal
+			s.last, s.seal, s.lastTime = sealed.BlockSeq, sealed.Seal, BlockTime(sealed)
 			s.publishLocked(ctx, sealed)
 		}
 		s.Mu.Unlock()
@@ -106,7 +105,6 @@ func (s *Engine) processWriteOperation(ctx context.Context, b *Block, next queue
 	b.w.Begin(next.author.Header(at))
 	next.op(b.q, b)
 	written := b.endEvents(ctx)
-	s.learnSelf(ctx, b.q, written)
 	b.w.Begin(s.Self().Header(at))
 	s.reconcile(ctx, b.q, b, written)
 	scheduled := b.endEvents(ctx)
@@ -118,27 +116,13 @@ func (s *Engine) processWriteOperation(ctx context.Context, b *Block, next queue
 	return nil
 }
 
-// learnSelf reads the node of the primary once the first start has written
-// it. Until then the primary writes as node 0.
-func (s *Engine) learnSelf(ctx context.Context, q *pq.Queries, written []apigen.Applied) {
-	if s.self.Load() != 0 {
-		return
-	}
-	for i := range written {
-		if written[i].Mutation.Type() == apigen.CoreEntityType_CORE_ENTITY_NODE {
-			s.self.Store(must(q.PrimaryNodeID(ctx)))
-			return
-		}
-	}
-}
-
 // publishLocked hands a block that is on disk to every subscriber, with what
 // it changed in the state trees and in the node projection tree.
 func (s *Engine) publishLocked(ctx context.Context, sealed *apigen.Block) {
-	changes, rebuilt := s.trees.take()
+	changes := s.trees.Forest.Take()
 	projected := s.fold.Take()
 	s.scheduler.routesChanged(s.fold, projected, sealed.BlockSeq)
-	commit := &Commit{Block: sealed, Changes: changes, Rebuilt: rebuilt, Projection: projected}
+	commit := &Commit{Block: sealed, Changes: changes, Projection: projected}
 	for _, sub := range slices.Clone(s.subscribers) {
 		sub.notify(ctx, commit)
 	}

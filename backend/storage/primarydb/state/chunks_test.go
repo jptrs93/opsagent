@@ -72,7 +72,7 @@ func seedChunkHistory(t testing.TB, s *Engine) {
 }
 
 func TestChunkRowKeepsTheTimeItWasFirstArchived(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	ctx := context.Background()
 	for _, kind := range pq.ChunkKinds {
@@ -113,7 +113,7 @@ func chunkRowOfEntityForTest(e *apigen.CoreEntity) (pq.ChunkRow, bool) {
 }
 
 func TestChunkQueriesAreScopedToANodeAndItsDays(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	ctx := context.Background()
 	kind := apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK
@@ -167,7 +167,7 @@ func TestChunkQueriesAreScopedToANodeAndItsDays(t *testing.T) {
 }
 
 func TestTwoChunkRecordsCannotNameOneFile(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	var fatal error
 	s.OnFatal = func(_ context.Context, err error) { fatal = err }
@@ -188,7 +188,7 @@ func TestTwoChunkRecordsCannotNameOneFile(t *testing.T) {
 }
 
 func TestOpeningSnapshotLeavesChunkRecordsOut(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	ctx := context.Background()
 	seedChunkHistory(t, s)

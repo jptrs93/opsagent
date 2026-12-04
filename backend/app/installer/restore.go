@@ -4,17 +4,20 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/backup"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
@@ -71,7 +74,7 @@ func (o restoreOptions) validate() error {
 func restorePrimaryBackup(opts restoreOptions, install installOptions) error {
 	dbPath := filepath.Join(dataDir, "primary.db")
 	if dryRun {
-		planned("restore primary database from s3://%s/%s to %s", opts.Bucket, opts.Path, dbPath)
+		planned("restore the write log from s3://%s/%s (storage format %d) and build %s from it", opts.Bucket, opts.Path, pq.DataModelFormatVersion, dbPath)
 		planned("unlock restored secrets store and write new local machine key")
 		planned("invalidate restored runtime state for the replacement primary node")
 		for _, override := range restoredSystemConfigOverrides(install) {
@@ -88,7 +91,7 @@ func restorePrimaryBackup(opts restoreOptions, install installOptions) error {
 	cleanupRestoreArtifacts(tmpPath)
 	defer cleanupRestoreArtifacts(tmpPath)
 
-	restoreCfg := backup.S3Config{
+	restoreCfg := backup.Config{
 		AccessKeyID:     opts.AccessKeyID,
 		SecretAccessKey: opts.SecretAccessKey,
 		Bucket:          opts.Bucket,
@@ -96,9 +99,15 @@ func restorePrimaryBackup(opts restoreOptions, install installOptions) error {
 		Region:          opts.Region,
 		Endpoint:        opts.Endpoint,
 	}
-	if err := backup.Restore(context.Background(), restoreCfg, dbPath, tmpPath); err != nil {
+	ctx := context.Background()
+	last, err := pq.CreateFromBlocks(ctx, tmpPath, func(appendFile func(io.Reader) error) error {
+		_, err := backup.Restore(ctx, restoreCfg, pq.DataModelFormatVersion, appendFile)
 		return err
+	})
+	if err != nil {
+		return fmt.Errorf("restore primary database: %w", err)
 	}
+	info("restored the write log to block %d and built the tables from it", last)
 	if err := os.Rename(tmpPath, dbPath); err != nil {
 		return fmt.Errorf("install restored primary database: %w", err)
 	}
@@ -106,6 +115,9 @@ func restorePrimaryBackup(opts restoreOptions, install installOptions) error {
 		return err
 	}
 
+	if err := primarybootstrap.AdoptPrimaryNode(dataDir); err != nil {
+		return err
+	}
 	if err := unlockRestoredSecrets(dbPath, opts.RootKey); err != nil {
 		return fmt.Errorf("%w; delete %s, %s, %s, and %s before trying install recovery again", err, dbPath, dbPath+"-wal", dbPath+"-shm", filepath.Join(dataDir, "machine.key"))
 	}
@@ -122,19 +134,26 @@ func restorePrimaryBackup(opts restoreOptions, install installOptions) error {
 	return nil
 }
 
-func invalidateRestoredPrimaryRuntimeState(dbPath string) error {
-	store := state.Open(dbPath)
-	nodeID, err := nodes.PrimaryNodeID(store.Queries())
-	if err == nil {
-		count, err := nodes.InvalidateNodeRuntimeState(store, nodeID)
-		if err == nil {
-			info("invalidated runtime state for %d replacement-primary deployments", count)
-		}
+// openRestored opens the restored database as the node this machine took on.
+func openRestored(dbPath string) (*state.Engine, error) {
+	machineID, err := primarybootstrap.MachineID(filepath.Dir(dbPath))
+	if err != nil {
+		return nil, err
 	}
+	return state.Open(dbPath, machineID), nil
+}
+
+func invalidateRestoredPrimaryRuntimeState(dbPath string) error {
+	store, err := openRestored(dbPath)
+	if err != nil {
+		return err
+	}
+	count, err := nodes.InvalidateNodeRuntimeState(store, store.Self().ID)
 	if err != nil {
 		_ = store.Close()
 		return err
 	}
+	info("invalidated runtime state for %d replacement-primary deployments", count)
 	if err := store.Close(); err != nil {
 		return fmt.Errorf("close restored primary database after runtime invalidation: %w", err)
 	}
@@ -188,7 +207,10 @@ func applyRestoredSystemConfigOverrides(dbPath string, opts installOptions) erro
 	if len(overrides) == 0 {
 		return nil
 	}
-	store := state.Open(dbPath)
+	store, err := openRestored(dbPath)
+	if err != nil {
+		return err
+	}
 	service, err := systemconfig.NewService(store)
 	if err != nil {
 		_ = store.Close()
@@ -290,7 +312,10 @@ func sqliteArtifactPaths(dbPath string) []string {
 }
 
 func unlockRestoredSecrets(dbPath, rootKey string) error {
-	store := state.Open(dbPath)
+	store, err := openRestored(dbPath)
+	if err != nil {
+		return err
+	}
 
 	mgr, err := secrets.Open(dataDir, store)
 	if err != nil {

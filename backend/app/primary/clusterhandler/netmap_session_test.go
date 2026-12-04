@@ -8,6 +8,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 type sessionNetMapProvider struct {
@@ -66,7 +67,7 @@ func TestSessionRecordsOnlyCleanNetMapApplies(t *testing.T) {
 }
 
 func TestSessionReconnectSendsLatestSnapshot(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	provider := &sessionNetMapProvider{blockSeq: 1}
 

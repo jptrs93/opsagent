@@ -51,9 +51,10 @@ func UpsertEnrollmentRequest(store *state.Engine, remoteAddress, opendeployVersi
 			if isNew {
 				kind = pq.Create
 				row, err = q.NewNode(ctx, apigen.Node{
-					EnrollmentRequestedAt: millisToMaybe(now),
-					Status:                apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED,
-					Operator:              apigen.NodeOperator{Name: requestingMachineID, Roles: []apigen.NodeRole{NodeRoleSecondary}},
+					EnrollmentRequestedAt:     millisToMaybe(now),
+					LastEnrollmentRequestedAt: millisToMaybe(now),
+					Status:                    apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED,
+					Operator:                  apigen.NodeOperator{Name: requestingMachineID, Roles: []apigen.NodeRole{NodeRoleSecondary}},
 					Reported: apigen.NodeReported{Identifier: requestingMachineID, UnderlayAddress: apigen.AddrOf(underlay), WgPublicKey: reported.WgPublicKey,
 						HostAddresses: canonicalHostAddresses(reported.HostAddresses)},
 				})
@@ -62,10 +63,7 @@ func UpsertEnrollmentRequest(store *state.Engine, remoteAddress, opendeployVersi
 				}
 			} else {
 				if spec.EnrollmentRequestedAt == 0 {
-					spec.EnrollmentRequestedAt, err = q.NextEnrollmentRequestedAt(ctx, current.Event.NodeID, now)
-					if err != nil {
-						return err
-					}
+					spec.EnrollmentRequestedAt = nextEnrollmentRequestedAt(current, now)
 				}
 				row, _ = appendNodeVersion(current, func(next *nodeEventSpec) { *next = spec })
 			}
@@ -75,10 +73,14 @@ func UpsertEnrollmentRequest(store *state.Engine, remoteAddress, opendeployVersi
 			return err
 		}
 		row.Status = *status
+		statusWrite, err := q.NextNodeStatus(ctx, status)
+		if err != nil {
+			return err
+		}
 		if changed {
-			applyNode(ctx, b, kind, &row, pq.NodeStatusMutation(status))
+			applyNode(ctx, b, kind, &row, statusWrite)
 		} else {
-			b.Apply(ctx, pq.NodeStatusMutation(status))
+			b.Apply(ctx, statusWrite)
 		}
 		return nil
 	})
@@ -104,7 +106,11 @@ func MarkEnrollmentDisconnected(store *state.Engine, id uint64, requestingMachin
 		if err != nil {
 			return err
 		}
-		b.Apply(ctx, pq.NodeStatusMutation(status))
+		statusWrite, err := q.NextNodeStatus(ctx, status)
+		if err != nil {
+			return err
+		}
+		b.Apply(ctx, statusWrite)
 		acmeattempts.NodeDisconnected(ctx, q, b, b.Now(), status.NodeID)
 		return nil
 	})

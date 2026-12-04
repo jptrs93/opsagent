@@ -7,6 +7,8 @@ import path from 'node:path';
 import {expectTLSProbeRejected} from './httpsClient.js';
 
 const LONG_UI_TIMEOUT = 15_000;
+// A create and an update of a deployment are mutations of the one write.
+const DEPLOYMENT_UPDATE_PATHS = new Set(['/v1/write']);
 // Commit discovery fetches from the repo remote, and the first fetch against a
 // fresh cluster is cold: measured at ~4.5s on the mock mirror, which does not
 // support `--filter`, against 0.02s for every fetch after it. A 5s budget sat
@@ -420,7 +422,7 @@ export async function createNixDockerDeployment(page, {
     await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
     const createResponse = page.waitForResponse(response => {
       const request = response.request();
-      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/create';
+      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/write';
     }, {timeout: LONG_UI_TIMEOUT});
     await submit.click();
     expect((await createResponse).ok()).toBe(true);
@@ -475,7 +477,7 @@ export async function updateNixDockerDeployment(page, {
     await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
     const updateResponse = page.waitForResponse(response => {
       const request = response.request();
-      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
+      return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
     }, {timeout: LONG_UI_TIMEOUT});
     await submit.click();
     expect((await updateResponse).ok()).toBe(true);
@@ -503,7 +505,7 @@ export async function expectDeploymentNetworkingModeDenied(page, {name, machine 
     await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
     const updateResponse = page.waitForResponse(response => {
       const request = response.request();
-      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
+      return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
     }, {timeout: LONG_UI_TIMEOUT});
     await submit.click();
     expect((await updateResponse).ok()).toBe(false);
@@ -554,7 +556,7 @@ export async function setDeploymentHttpsRoutes(page, {name, machine = 'worker-2'
       await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
       const updateResponse = page.waitForResponse(response => {
         const request = response.request();
-        return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
+        return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
       }, {timeout: LONG_UI_TIMEOUT});
       await submit.click();
       expect((await updateResponse).ok()).toBe(false);
@@ -570,7 +572,7 @@ export async function setDeploymentHttpsRoutes(page, {name, machine = 'worker-2'
     await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
     const updateResponse = page.waitForResponse(response => {
       const request = response.request();
-      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
+      return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
     }, {timeout: LONG_UI_TIMEOUT});
     await submit.click();
     expect((await updateResponse).ok()).toBe(true);
@@ -754,7 +756,7 @@ export async function setDeploymentProcessUser(page, {name, machine = 'worker-1'
     await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
     const updateResponse = page.waitForResponse(response => {
       const request = response.request();
-      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
+      return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
     }, {timeout: LONG_UI_TIMEOUT});
     await submit.click();
     expect((await updateResponse).ok()).toBe(true);
@@ -811,7 +813,7 @@ export async function setDeploymentIssuedTLSMount(page, {name, machine = 'worker
       await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
       const updateResponse = page.waitForResponse(response => {
         const request = response.request();
-        return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
+        return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
       }, {timeout: LONG_UI_TIMEOUT});
       await submit.click();
       expect((await updateResponse).ok()).toBe(false);
@@ -827,7 +829,7 @@ export async function setDeploymentIssuedTLSMount(page, {name, machine = 'worker
     await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
     const updateResponse = page.waitForResponse(response => {
       const request = response.request();
-      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
+      return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
     }, {timeout: LONG_UI_TIMEOUT});
     await submit.click();
     expect((await updateResponse).ok()).toBe(true);
@@ -890,7 +892,7 @@ export async function setPortForwardAllowList(page, {name, machine = 'worker-1',
     await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
     const updateResponse = page.waitForResponse(response => {
       const request = response.request();
-      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
+      return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
     }, {timeout: LONG_UI_TIMEOUT});
     await submit.click();
     expect((await updateResponse).ok()).toBe(true);
@@ -1214,7 +1216,7 @@ export async function restartDeployment(page, {name, machine = 'worker-1'} = {})
   await expect(overlay).toBeVisible();
   const response = page.waitForResponse(res => {
     const request = res.request();
-    return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
+    return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
   }, {timeout: LONG_UI_TIMEOUT});
   await overlay.getByTestId('deployment-restart-confirm').click();
   expect((await response).ok()).toBe(true);
@@ -1253,7 +1255,7 @@ export async function restartDeploymentFromEditor(page, {name, machine = 'worker
   await expect(overlay).toBeVisible();
   const response = page.waitForResponse(res => {
     const request = res.request();
-    return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/update';
+    return request.method() === 'POST' && DEPLOYMENT_UPDATE_PATHS.has(new URL(request.url()).pathname);
   }, {timeout: LONG_UI_TIMEOUT});
   await overlay.getByTestId('deployment-restart-confirm').click();
   expect((await response).ok()).toBe(true);
@@ -1325,7 +1327,7 @@ export async function deleteDeployment(page, {name, machine = 'worker-1'} = {}) 
   await expect(overlay).toBeVisible();
   const response = page.waitForResponse(res => {
     const request = res.request();
-    return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/delete';
+    return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/write';
   }, {timeout: LONG_UI_TIMEOUT});
   await overlay.getByRole('button', {name: 'Delete', exact: true}).click();
   expect((await response).ok()).toBe(true);
@@ -1712,7 +1714,7 @@ export async function createContainerImageDeployment(page, {
     await expect(submit).toBeEnabled({timeout: LONG_UI_TIMEOUT});
     const createResponse = page.waitForResponse(response => {
       const request = response.request();
-      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/deployments/create';
+      return request.method() === 'POST' && new URL(request.url()).pathname === '/v1/write';
     }, {timeout: LONG_UI_TIMEOUT});
     await submit.click();
     expect((await createResponse).ok()).toBe(true);
@@ -1847,7 +1849,9 @@ export async function moveExplorerSelection(page, destination) {
 // goes through one dialog (`space-move-overlay`), which asks the server for a
 // preview first and enables its Move button only when nothing refuses.
 
-const SPACE_MOVE_ENDPOINTS = new Set(['/v1/deployments/move', '/v1/secrets/move', '/v1/plain-values/move', '/v1/assets/move']);
+// A move is a write of its operation group. The move of a secret keeps a
+// request of its own.
+const SPACE_MOVE_ENDPOINTS = new Set(['/v1/write', '/v1/secrets/move']);
 
 function spaceMoveOverlay(page) {
   return page.getByTestId('space-move-overlay');
@@ -2290,13 +2294,15 @@ function requestTLSIngress(hostname) {
   });
 }
 
-export async function expectPrepareOutput(page, name, expectedText) {
+// buildStep is for text a build prints after work of its own, which the
+// timeout of a UI reaction does not cover.
+export async function expectPrepareOutput(page, name, expectedText, {buildStep = false} = {}) {
   await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
   const row = byTestId(page, `deployment-row-${name}`, page.locator('tr').filter({hasText: name}));
   await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await row.getByTitle('View prepare output').click();
   await expect(page.getByTestId('prepare-output-overlay')).toBeVisible();
-  await expect(page.getByTestId('prepare-output-text')).toContainText(expectedText, {timeout: LONG_UI_TIMEOUT});
+  await expect(page.getByTestId('prepare-output-text')).toContainText(expectedText, {timeout: buildStep ? PREPARATION_TIMEOUT : LONG_UI_TIMEOUT});
   await page.getByRole('button', {name: 'Close'}).click();
   await expect(page.getByTestId('prepare-output-overlay')).toBeHidden();
 }

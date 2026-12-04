@@ -31,6 +31,9 @@ message Node {
   optional int64 enrollment_requested_at = 3 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
   NodeOperator operator = 4 [(cp.go_value) = true];
   NodeReported reported = 5 [(cp.go_value) = true];
+  // The time of the node's newest enrolment request, kept once the request
+  // ends. A new request takes a time above it.
+  optional int64 last_enrollment_requested_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
 }
 
 message NodeOperator {

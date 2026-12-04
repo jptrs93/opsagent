@@ -125,7 +125,7 @@ func TestAFrameWhoseNetworkDoesNotReadIsStoredAndReported(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	out := &outbox{ch: make(chan *apigen.MsgToPrimary, 64), ctx: ctx}
-	sess := &primarySessionState{}
+	sess := &primarySessionState{statuses: newStatusSender(out, store)}
 	netMaps := netmapstate.NewHolder()
 	live := &recordingLiveDeployments{}
 	dispatch := func(snapshot bool, p *apigen.NodeProjection) {
@@ -209,7 +209,7 @@ func TestANodeStartsItsNetworkFromTheStoredTree(t *testing.T) {
 	}
 
 	out := &outbox{ch: make(chan *apigen.MsgToPrimary, 64), ctx: ctx}
-	sess := &primarySessionState{}
+	sess := &primarySessionState{statuses: newStatusSender(out, store)}
 	session := netmapstate.NewHolder()
 	f := newTreeFixture(t, nodeID, prefix)
 	f.self.IngressPublish = []apigen.IngressPublish{{Address: "203.0.113.10", Port: 443}}

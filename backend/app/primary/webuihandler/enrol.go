@@ -320,7 +320,7 @@ func (h *Handler) PostV1UserInvitesCreate(ctx apigen.Context, req *apigen.UserIn
 	return &apigen.UserLinkCreated{Token: token, ID: id, ExpiresAt: invite.ExpiresAt}, nil
 }
 
-func (h *Handler) PostV1UserInvitesRevoke(ctx apigen.Context, req *apigen.UserInviteRevokeRequest) (*apigen.StateFrame, error) {
+func (h *Handler) PostV1UserInvitesRevoke(ctx apigen.Context, req *apigen.UserInviteRevokeRequest) (*apigen.BlockFrame, error) {
 	if err := h.requireAdmin(ctx); err != nil {
 		return nil, err
 	}
@@ -358,7 +358,7 @@ func (h *Handler) PostV1UserRecoveriesCreate(ctx apigen.Context, req *apigen.Use
 	return &apigen.UserLinkCreated{Token: token, ID: id, ExpiresAt: recovery.ExpiresAt}, nil
 }
 
-func (h *Handler) PostV1UserRecoveriesRevoke(ctx apigen.Context, req *apigen.UserRecoveryRevokeRequest) (*apigen.StateFrame, error) {
+func (h *Handler) PostV1UserRecoveriesRevoke(ctx apigen.Context, req *apigen.UserRecoveryRevokeRequest) (*apigen.BlockFrame, error) {
 	if err := h.requireAdmin(ctx); err != nil {
 		return nil, err
 	}
@@ -376,7 +376,7 @@ func (h *Handler) PostV1UserRecoveriesRevoke(ctx apigen.Context, req *apigen.Use
 // PostV1UsersApprove makes a locked user active. A user who followed an
 // invite gets its grants in the same write; a recovering user keeps the
 // grants it has.
-func (h *Handler) PostV1UsersApprove(ctx apigen.Context, req *apigen.UserApproveRequest) (*apigen.StateFrame, error) {
+func (h *Handler) PostV1UsersApprove(ctx apigen.Context, req *apigen.UserApproveRequest) (*apigen.BlockFrame, error) {
 	if err := h.requireAdmin(ctx); err != nil {
 		return nil, err
 	}

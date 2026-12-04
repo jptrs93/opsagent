@@ -114,21 +114,20 @@ type storedBlock struct {
 type Hash = [sha256.Size]byte
 
 // The hash of a stream is over three levels. It is the format of every
-// stored seal. A signature is not built: the hash of the empty byte string
-// stands in its place.
+// stored seal. A signature is of an event and is not built: the hash of the
+// empty byte string stands in its place.
 //
-//	mutation hash  H(H(header), H(body), H(signature))
-//	event hash     H(header, the hash of each mutation)
+//	mutation hash  H(H(header), H(body))
+//	event hash     H(header, the hash of each mutation, H(signature))
 //	stream hash    H(the stream hash before the block, the stream's field
 //	                 number, block_seq, the hash of each event)
 //
 // A header is the encoding of its message. A body is the payload as stored.
 func mutationHash(m *storedMutation) Hash {
-	header, body, signature := sha256.Sum256(m.header.Encode()), sha256.Sum256(m.payload), sha256.Sum256(nil)
+	header, body := sha256.Sum256(m.header.Encode()), sha256.Sum256(m.payload)
 	h := sha256.New()
 	h.Write(header[:])
 	h.Write(body[:])
-	h.Write(signature[:])
 	return Hash(h.Sum(nil))
 }
 
@@ -139,16 +138,39 @@ func eventHash(e *storedEvent) Hash {
 		m := mutationHash(&e.mutations[i])
 		h.Write(m[:])
 	}
+	signature := sha256.Sum256(nil)
+	h.Write(signature[:])
 	return Hash(h.Sum(nil))
 }
 
-func streamHash(before []byte, s Stream, blockSeq int64, events []*storedEvent) []byte {
+// eventHashFormat5 is the hash of an event in a log of format 5, where each
+// mutation held the place of a signature:
+//
+//	mutation hash  H(H(header), H(body), H(signature))
+//	event hash     H(header, the hash of each mutation)
+func eventHashFormat5(e *storedEvent) Hash {
+	h := sha256.New()
+	h.Write(e.header.Encode())
+	signature := sha256.Sum256(nil)
+	for i := range e.mutations {
+		m := &e.mutations[i]
+		header, body := sha256.Sum256(m.header.Encode()), sha256.Sum256(m.payload)
+		mh := sha256.New()
+		mh.Write(header[:])
+		mh.Write(body[:])
+		mh.Write(signature[:])
+		h.Write(mh.Sum(nil))
+	}
+	return Hash(h.Sum(nil))
+}
+
+func streamHash(before []byte, s Stream, blockSeq int64, events []*storedEvent, hashOf func(*storedEvent) Hash) []byte {
 	h := sha256.New()
 	h.Write(before)
 	h.Write([]byte{byte(s)})
 	h.Write(binary.BigEndian.AppendUint64(nil, uint64(blockSeq)))
 	for _, e := range events {
-		hash := eventHash(e)
+		hash := hashOf(e)
 		h.Write(hash[:])
 	}
 	return h.Sum(nil)
@@ -184,6 +206,16 @@ func (q *Queries) LastSeal(ctx context.Context) (int64, apigen.BlockSeal, error)
 }
 
 // LastBlockSeq is the number of the last block, and 0 for a log with none.
+// BlockTime is the leader's clock at a block: the time of its last event. A
+// block that does not exist is at 0.
+func (q *Queries) BlockTime(ctx context.Context, blockSeq int64) (int64, error) {
+	var at sql.NullInt64
+	err := q.db.QueryRowContext(ctx, `SELECT MAX(time) FROM (
+		SELECT time FROM core_write_events WHERE block_seq = ?1
+		UNION ALL SELECT time FROM reported_write_events WHERE block_seq = ?1)`, blockSeq).Scan(&at)
+	return at.Int64, err
+}
+
 func (q *Queries) LastBlockSeq(ctx context.Context) (int64, error) {
 	var seq int64
 	err := q.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(block_seq), 0) FROM blocks`).Scan(&seq)
@@ -224,8 +256,15 @@ func (w *BlockWriter) Begin(header apigen.EventHeader) {
 	clear(w.open)
 }
 
-// End closes the events of the current author: the retention rules run on
-// what the events touched, and a status left with nothing to attach to goes.
+// Group states the operation group of the events of the current author. An
+// operation states it before its first mutation.
+func (w *BlockWriter) Group(group apigen.OperationGroup) {
+	w.header.OperationGroupID = group
+}
+
+// End closes the events of the current author: the reducer marks the view
+// state of what the events touched, and a status left with nothing to attach
+// to goes.
 // A replay of the log runs the same steps at the end of each event.
 func (w *BlockWriter) End(ctx context.Context) {
 	if err := w.end(ctx); err != nil {
@@ -262,7 +301,7 @@ func (w *BlockWriter) event(ctx context.Context, s Stream) (*storedEvent, *apige
 
 // Apply appends mutations to the events of the current author and
 // materialises them at once, so every reader after it sees the rows those
-// mutations describe. The retention rules wait for End. It returns each
+// mutations describe. The marks of the view state wait for End. It returns each
 // mutation as the log holds it, with the version the write made, and the
 // metadata its entity now holds. It returns no error: a storage error stops
 // the process where it happens, and a mutation the reducer refuses stops it
@@ -323,7 +362,7 @@ func (w *BlockWriter) Seal(ctx context.Context) (*apigen.Block, error) {
 	for _, s := range Streams {
 		if events := w.stored[s]; len(events) > 0 {
 			head := headOf(&w.block.Seal, s)
-			head.Hash = streamHash(head.Hash, s, w.block.BlockSeq, events)
+			head.Hash = streamHash(head.Hash, s, w.block.BlockSeq, events, eventHash)
 		}
 	}
 	seal := &w.block.Seal
@@ -336,8 +375,8 @@ func (w *BlockWriter) Seal(ctx context.Context) (*apigen.Block, error) {
 
 func (q *Queries) insertEvent(ctx context.Context, s Stream, e *storedEvent) error {
 	sessionKind, sessionID := sessionColumns(e.header.Session)
-	_, err := q.db.ExecContext(ctx, `INSERT INTO `+s.events()+` (write_seq, block_seq, time, author_kind, author, session_kind, session_id, author_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.writeSeq, e.blockSeq, e.header.Time, int64(e.header.AuthorKind), e.header.Author, sessionKind, sessionID, e.header.AuthorTime)
+	_, err := q.db.ExecContext(ctx, `INSERT INTO `+s.events()+` (write_seq, block_seq, time, author_kind, author, session_kind, session_id, author_time, operation_group) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.writeSeq, e.blockSeq, e.header.Time, int64(e.header.AuthorKind), e.header.Author, sessionKind, sessionID, e.header.AuthorTime, int64(e.header.OperationGroupID))
 	return err
 }
 
@@ -383,11 +422,12 @@ func (q *Queries) storedBlocks(ctx context.Context, after, upTo int64) ([]*store
 }
 
 // storedEvents reads the events of one stream that match where, in order of
-// write_seq, each with its mutations in the order they were written.
+// write_seq, each with its mutations in the order they were written. An
+// event of a converted log may hold no mutation.
 func (q *Queries) storedEvents(ctx context.Context, s Stream, where string, args ...any) ([]*storedEvent, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT e.write_seq, e.block_seq, e.time, e.author_kind, e.author, e.session_kind, e.session_id, e.author_time,
+	rows, err := q.db.QueryContext(ctx, `SELECT e.write_seq, e.block_seq, e.time, e.author_kind, e.author, e.session_kind, e.session_id, e.author_time, e.operation_group,
 m.entity_type, m.entity_id, m.kind, m.version, m.source_id, m.payload
-FROM `+s.events()+` e JOIN `+s.mutations()+` m ON m.write_seq = e.write_seq
+FROM `+s.events()+` e LEFT JOIN `+s.mutations()+` m ON m.write_seq = e.write_seq
 WHERE `+where+`
 ORDER BY e.write_seq, m.idx`, args...)
 	if err != nil {
@@ -397,18 +437,25 @@ ORDER BY e.write_seq, m.idx`, args...)
 	var out []*storedEvent
 	for rows.Next() {
 		var writeSeq, sessionID uint64
-		var blockSeq, authorKind, sessionKind, entityType, kind int64
+		var blockSeq, authorKind, sessionKind, group int64
+		var entityType, entityID, kind, version, source sql.NullInt64
 		var header apigen.EventHeader
 		var m storedMutation
-		if err := rows.Scan(&writeSeq, &blockSeq, &header.Time, &authorKind, &header.Author, &sessionKind, &sessionID, &header.AuthorTime,
-			&entityType, &m.header.EntityID, &kind, &m.header.Version, &m.header.SourceID, &m.payload); err != nil {
+		if err := rows.Scan(&writeSeq, &blockSeq, &header.Time, &authorKind, &header.Author, &sessionKind, &sessionID, &header.AuthorTime, &group,
+			&entityType, &entityID, &kind, &version, &source, &m.payload); err != nil {
 			return nil, err
 		}
 		if n := len(out); n == 0 || out[n-1].writeSeq != writeSeq {
-			header.AuthorKind, header.Session = apigen.AuthorKind(authorKind), sessionOf(sessionKind, sessionID)
+			header.AuthorKind, header.Session, header.OperationGroupID = apigen.AuthorKind(authorKind), sessionOf(sessionKind, sessionID), apigen.OperationGroup(group)
 			out = append(out, &storedEvent{blockSeq: blockSeq, writeSeq: writeSeq, header: header})
 		}
-		m.header.EntityType, m.header.Kind = apigen.CoreEntityType(entityType), apigen.MutationKind(kind)
+		if !entityType.Valid {
+			continue
+		}
+		m.header = apigen.MutationHeader{
+			EntityType: apigen.CoreEntityType(entityType.Int64), Kind: apigen.MutationKind(kind.Int64),
+			EntityID: uint64(entityID.Int64), Version: uint32(version.Int64), SourceID: uint64(source.Int64),
+		}
 		current := out[len(out)-1]
 		current.mutations = append(current.mutations, m)
 	}
@@ -543,7 +590,22 @@ const logPageBlocks = 2_000
 // VerifyLog reads every block against its seal: the numbers of the blocks
 // and of the events of each stream have no gap, and the hash of each stream
 // is the one the log gives.
-func (q *Queries) VerifyLog(ctx context.Context) error {
+func (q *Queries) VerifyLog(ctx context.Context) error { return q.verifyLog(ctx, eventHash) }
+
+func (q *Queries) verifyLog(ctx context.Context, hashOf func(*storedEvent) Hash) error {
+	return q.walkLog(ctx, hashOf, func(b *storedBlock, s Stream, head *apigen.StreamHead) error {
+		sealed := headOf(&b.seal, s)
+		if sealed.WriteSeq != head.WriteSeq || !bytes.Equal(sealed.Hash, head.Hash) {
+			return fmt.Errorf("block %d: the seal of %s is event %d with hash %x, and the log gives event %d with hash %x", b.seq, s, sealed.WriteSeq, sealed.Hash, head.WriteSeq, head.Hash)
+		}
+		return nil
+	})
+}
+
+// walkLog reads every block in order and gives each stream of each block to
+// visit, with the head of the stream after the block as hashOf makes it. It
+// refuses a gap in the numbers of the blocks or of the events of a stream.
+func (q *Queries) walkLog(ctx context.Context, hashOf func(*storedEvent) Hash, visit func(b *storedBlock, s Stream, head *apigen.StreamHead) error) error {
 	last, _, err := q.LastSeal(ctx)
 	if err != nil {
 		return err
@@ -573,11 +635,10 @@ func (q *Queries) VerifyLog(ctx context.Context) error {
 					head.WriteSeq = e.writeSeq
 				}
 				if len(events) > 0 {
-					head.Hash = streamHash(head.Hash, s, b.seq, events)
+					head.Hash = streamHash(head.Hash, s, b.seq, events, hashOf)
 				}
-				sealed := headOf(&b.seal, s)
-				if sealed.WriteSeq != head.WriteSeq || !bytes.Equal(sealed.Hash, head.Hash) {
-					return fmt.Errorf("block %d: the seal of %s is event %d with hash %x, and the log gives event %d with hash %x", b.seq, s, sealed.WriteSeq, sealed.Hash, head.WriteSeq, head.Hash)
+				if err := visit(b, s, head); err != nil {
+					return err
 				}
 			}
 		}

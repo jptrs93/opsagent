@@ -47,8 +47,10 @@ and timings are estimates.
 
 ## Problem
 
-A cluster has one primary. Its state is a SQLite database, and Litestream
-copies that database to a bucket. Three changes are wanted, in an order that
+A cluster has one primary. Its state is a SQLite database. At the time of
+the plan Litestream copied that database to a bucket. Since v0.0.641 the
+primary uploads the blocks of its write log
+([backup.md](../engineering/backup.md)). Three changes are wanted, in an order that
 can be built step by step.
 
 - A custom event log replaces SQLite and Litestream. The backup protocol is

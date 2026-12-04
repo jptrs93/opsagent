@@ -11,7 +11,7 @@ held between 2026-11-27 and 2026-12-02.
 
 | Topic | Section | Standing |
 |---|---|---|
-| The live-state root is needed only for pruning, and pruning is deferred | [Two roots](#two-roots) | Agreed |
+| The state root is needed only once the blocks of a stream are dropped, which is deferred | [Two roots](#two-roots) | Agreed |
 | A peer keeps one leaf in each group. Content that repeats is sent once, below the tree | [Repeated peer entries](#repeated-peer-entries) | Agreed 2026-11-28; not built. The form of the table is proposed |
 | Numbering the hashes a session has sent, to send each once | [Repeated peer entries](#repeated-peer-entries) | An idea; not a decision |
 | Pruning a node from a peer group that another group covers | [Repeated peer entries](#repeated-peer-entries) | Deferred; a separate thread |
@@ -34,14 +34,17 @@ Two values are distinct.
 
 | Root | Covers | Needed by |
 |---|---|---|
-| Live-state root | The state of the data model, derived from the log by the rules of the fold | A stream whose history is pruned, and a start from a snapshot |
+| State root | The state of the data model, derived from the log by the rules of the fold. It is the root of a state tree. Until 2026-12-03 the notes called it the live-state root | A stream whose blocks before a point are not kept, and a start from a snapshot |
 | Projection root | A transformation of that state into the form a worker uses | A worker, and a node that distributes projections |
 
 - Every node that holds the full history can replay it. A signature on the
   chain heads is enough for such a node, and it needs no state root.
-- The live-state root is needed once a stream is pruned. Pruning of the
-  node-reported stream is deferred, so the live-state root is
-  deferred with it.
+- The state root is needed once the blocks of a stream are dropped. That is
+  deferred for the node-reported stream, so the state root is deferred with
+  it. Dropping blocks is not pruning in the sense of
+  [api.md](../engineering/api.md#state-trees): an entity is pruned when a
+  rule of the fold removes it from the state tree, whatever is kept of the
+  blocks.
 - The projection root is the leader's statement of what it tells workers. It
   is separate from the rules of the fold. Since 2026-12-02 the projection
   tree has no root in the seal (see
@@ -408,7 +411,9 @@ does not depend on.
   (see
   [Write metadata in the assignment](entity-state-trees.md#write-metadata-in-the-assignment)).
   The `DeploymentRecord` of the leaf holds the `WriteMetadata` of the
-  deployment version. The instance has no metadata in the leaf.
+  deployment version. The instance has no metadata in the leaf. Since
+  2026-12-03 a node does not check the author's signature from a leaf
+  (see [What the author signs](event-log-storage.md#what-the-author-signs)), so that reason goes.
 - Is `live` one list for a node or one element for each deployment?
 - Does a stopped deployment keep a stopped instance on its node, with its
   route, so that the instance retains the volume and the `live` leaf goes?

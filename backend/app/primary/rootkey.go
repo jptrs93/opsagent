@@ -7,6 +7,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
+	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
@@ -15,7 +16,11 @@ import (
 // needs the machine key of this host. It runs while the primary is stopped.
 func NewRootKey(_ context.Context) error {
 	dataDir := ainit.StaticConfig.DataDir
-	store := state.Open(filepath.Join(dataDir, "primary.db"))
+	machineID, err := primarybootstrap.MachineID(dataDir)
+	if err != nil {
+		return err
+	}
+	store := state.Open(filepath.Join(dataDir, "primary.db"), machineID)
 	defer store.Close()
 	mgr, err := secrets.Open(dataDir, store)
 	if err != nil {

@@ -43,10 +43,11 @@ const (
 	spaceAssets           = uint64(apigen.CoreSpaceTag_CORE_SPACE_TAG_ASSETS)
 	spaceAssetDirectories = uint64(apigen.CoreSpaceTag_CORE_SPACE_TAG_ASSET_DIRECTORIES)
 
-	deploymentID           = uint64(apigen.CoreDeploymentTag_CORE_DEPLOYMENT_TAG_ID)
-	deploymentLiveVersions = uint64(apigen.CoreDeploymentTag_CORE_DEPLOYMENT_TAG_LIVE_VERSIONS)
-	deploymentVersions     = uint64(apigen.CoreDeploymentTag_CORE_DEPLOYMENT_TAG_VERSIONS)
-	deploymentInstances    = uint64(apigen.CoreDeploymentTag_CORE_DEPLOYMENT_TAG_INSTANCES)
+	deploymentID                  = uint64(apigen.CoreDeploymentTag_CORE_DEPLOYMENT_TAG_ID)
+	deploymentVersionsDescriptor  = uint64(apigen.CoreDeploymentTag_CORE_DEPLOYMENT_TAG_VERSIONS_DESCRIPTOR)
+	deploymentVersions            = uint64(apigen.CoreDeploymentTag_CORE_DEPLOYMENT_TAG_VERSIONS)
+	deploymentInstances           = uint64(apigen.CoreDeploymentTag_CORE_DEPLOYMENT_TAG_INSTANCES)
+	deploymentInstancesDescriptor = uint64(apigen.CoreDeploymentTag_CORE_DEPLOYMENT_TAG_INSTANCES_DESCRIPTOR)
 
 	valueID       = uint64(apigen.CoreValueTag_CORE_VALUE_TAG_ID)
 	valueVersions = uint64(apigen.CoreValueTag_CORE_VALUE_TAG_VERSIONS)
@@ -66,7 +67,14 @@ const (
 	reportedDeploymentID       = uint64(apigen.ReportedDeploymentTag_REPORTED_DEPLOYMENT_TAG_DEPLOYMENT_ID)
 	reportedDeploymentStatuses = uint64(apigen.ReportedDeploymentTag_REPORTED_DEPLOYMENT_TAG_INSTANCE_STATUSES)
 
+	statusID                 = uint64(apigen.ReportedStatusTag_REPORTED_STATUS_TAG_ID)
+	statusVersionsDescriptor = uint64(apigen.ReportedStatusTag_REPORTED_STATUS_TAG_VERSIONS_DESCRIPTOR)
+	statusVersions           = uint64(apigen.ReportedStatusTag_REPORTED_STATUS_TAG_VERSIONS)
+
 	coreSessions = uint64(apigen.CoreTreeTag_CORE_TREE_TAG_SESSIONS)
+
+	coreCounts     = uint64(apigen.CoreTreeTag_CORE_TREE_TAG_COUNTS)
+	reportedCounts = uint64(apigen.ReportedTreeTag_REPORTED_TREE_TAG_COUNTS)
 
 	sessionUserID        = uint64(apigen.CoreSessionsTag_CORE_SESSIONS_TAG_USER_ID)
 	sessionAgentSessions = uint64(apigen.CoreSessionsTag_CORE_SESSIONS_TAG_AGENT_SESSIONS)
@@ -155,8 +163,17 @@ func Deployment(space, id uint64) Ref {
 	return Deployments(space).Then(id)
 }
 func DeploymentID(space, id uint64) Ref { return Deployment(space, id).Then(deploymentID) }
-func DeploymentLiveVersions(space, id uint64) Ref {
-	return Deployment(space, id).Then(deploymentLiveVersions)
+
+// DeploymentVersionsDescriptor is the descriptor of every version of a
+// deployment, of which the tree holds those of the view state.
+func DeploymentVersionsDescriptor(space, id uint64) Ref {
+	return Deployment(space, id).Then(deploymentVersionsDescriptor)
+}
+
+// DeploymentInstancesDescriptor is the descriptor of every instance a
+// deployment had, of which the tree holds those of the view state.
+func DeploymentInstancesDescriptor(space, id uint64) Ref {
+	return Deployment(space, id).Then(deploymentInstancesDescriptor)
 }
 func DeploymentVersions(space, id uint64) Ref {
 	return Deployment(space, id).Then(deploymentVersions)
@@ -189,6 +206,11 @@ func ValueVersion(kind ValueKind, space, id uint64, version uint32) Ref {
 	return ValueVersions(kind, space, id).Then(uint64(version))
 }
 
+// VersionOfValue is one version of a value, from the element of the value.
+func VersionOfValue(element Ref, version uint32) Ref {
+	return element.Then(valueVersions, uint64(version))
+}
+
 func VaultDirectories(space uint64) Ref { return SpaceElement(space).Then(spaceVaultDirectories) }
 func VaultDirectory(space, id uint64) Ref {
 	return VaultDirectories(space).Then(id)
@@ -215,14 +237,47 @@ func ReportedDeploymentID(space, id uint64) Ref {
 func InstanceStatuses(space, deployment uint64) Ref {
 	return ReportedDeployment(space, deployment).Then(reportedDeploymentStatuses)
 }
+
+// InstanceStatus is the element of the statuses of an instance: its id, the
+// descriptor of its versions and the versions of the view state.
 func InstanceStatus(space, deployment, id uint64) Ref {
 	return InstanceStatuses(space, deployment).Then(id)
 }
-func NodeStatuses() Ref                    { return at(Reported, reportedNodeStatuses) }
+
+// StatusID is the leaf that states the instance or the node of an element
+// of statuses.
+func StatusID(element Ref) Ref { return element.Then(statusID) }
+
+// StatusVersionsDescriptor is the descriptor of every status the instance
+// or the node of an element had.
+func StatusVersionsDescriptor(element Ref) Ref { return element.Then(statusVersionsDescriptor) }
+
+// StatusVersion is one status of an element: a version of them.
+func StatusVersion(element Ref, version uint32) Ref {
+	return element.Then(statusVersions, uint64(version))
+}
+
+func NodeStatuses() Ref { return at(Reported, reportedNodeStatuses) }
+
+// NodeStatus is the element of the statuses of a node.
 func NodeStatus(id uint64) Ref             { return NodeStatuses().Then(id) }
 func LogChunk(id uint64) Ref               { return at(Reported, reportedLogChunks, id) }
 func DeploymentMetricsChunk(id uint64) Ref { return at(Reported, reportedDeploymentMetricsChunk, id) }
 func NodeMetricsChunk(id uint64) Ref       { return at(Reported, reportedNodeMetricsChunks, id) }
+
+// AllCounts is the count leaves of a tree: one for each entity type of its
+// stream.
+func AllCounts(tree apigen.StateTree) Ref {
+	if tree == Reported {
+		return at(Reported, reportedCounts)
+	}
+	return at(Core, coreCounts)
+}
+
+// Counts is the count leaf of an entity type.
+func Counts(tree apigen.StateTree, typ apigen.CoreEntityType) Ref {
+	return AllCounts(tree).Then(uint64(typ))
+}
 
 func SessionUser(user uint64) Ref   { return at(Core, coreSessions, user) }
 func SessionUserID(user uint64) Ref { return SessionUser(user).Then(sessionUserID) }

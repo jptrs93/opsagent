@@ -22,7 +22,7 @@ const productionDataDir = "/var/lib/opendeploy"
 
 func init() {
 	initArgs()
-	if Args.Installer || Args.Command == CommandRawLogConsumer || Args.Command == CommandLitestream {
+	if Args.Installer || Args.Command == CommandRawLogConsumer {
 		return
 	}
 	StaticConfig = envu.MustParse[StaticConfiguration](os.LookupEnv)

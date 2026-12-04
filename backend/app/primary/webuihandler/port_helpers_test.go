@@ -10,8 +10,9 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/spacedomainpolicies"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -23,15 +24,7 @@ func ensureTestNode(store *state.Engine, name, identifier string) *nodes.Node {
 	h.Write([]byte(identifier))
 	sum := h.Sum32()
 	addr := netip.AddrFrom4([4]byte{10, byte(sum >> 16), byte(sum >> 8), byte(sum)})
-	return nodes.EnsurePrimaryNode(store, name, identifier, addr, "")
-}
-
-// seedDefaultDomainPolicy gives a bare test store what New seeds at startup.
-func seedDefaultDomainPolicy(t *testing.T, store *state.Engine) {
-	t.Helper()
-	if err := spacedomainpolicies.SeedDefault(store); err != nil {
-		t.Fatalf("seeding the default domain policy: %v", err)
-	}
+	return nodestest.EnsureNode(store, name, identifier, addr, "")
 }
 
 func allowEffect(delegationAllowed bool) apigen.AuthzEffect {
@@ -253,7 +246,16 @@ func liveNodes(q *pq.Queries) nodes.LiveState {
 
 func newNodeSpacesHandler(t *testing.T) (*Handler, *nodes.Node) {
 	t.Helper()
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := ensureTestNode(store, "primary", "primary-id")
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	node := ensureTestNode(store, "primary", "primary")
 	return &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries()}, node
+}
+
+func ingressAgainstSettings(t *testing.T, q *pq.Queries, primaryNodeID uint64, settings *apigen.ClusterSettings) error {
+	t.Helper()
+	live, err := nodes.ReadLiveState(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return deployments.ValidateIngressAgainstSettings(live, primaryNodeID, settings)
 }

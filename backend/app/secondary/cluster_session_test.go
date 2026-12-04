@@ -37,7 +37,7 @@ func testAssignment(id, deploymentID, nodeID uint64) apigen.NodeInstance {
 }
 
 func applySnapshotFrame(ctx context.Context, out *outbox, store *state.Service, items ...apigen.NodeInstance) {
-	applyProjectionFrame(ctx, out, store, projectionFrame{instances: items, snapshot: true}, &primarySessionState{}, nil, nil, nil, nil)
+	applyProjectionFrame(ctx, out, store, projectionFrame{instances: items, snapshot: true}, &primarySessionState{statuses: newStatusSender(out, store)}, nil, nil, nil, nil)
 }
 
 func instanceIDs(states []apigen.InstanceState) []uint64 {
@@ -124,7 +124,7 @@ func TestProjectionFrameRecordsLiveDeployments(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	out := &outbox{ch: make(chan *apigen.MsgToPrimary, 16), ctx: ctx}
-	sess := &primarySessionState{}
+	sess := &primarySessionState{statuses: newStatusSender(out, store)}
 	live := &recordingLiveDeployments{}
 	apply := func(frame projectionFrame) {
 		applyProjectionFrame(ctx, out, store, frame, sess, nil, nil, live, nil)

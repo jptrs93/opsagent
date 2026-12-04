@@ -82,8 +82,8 @@ delete events in log order, starting after the last event it handled:
    - If the key has a content row that no live version names, the pass stops.
      The sweep has not removed the row yet, and the next pass tries again.
    - Otherwise the pass deletes the bucket object.
-3. When every key of the event is handled, the pass records the event's log
-   sequence as its progress.
+3. When every key of the event is handled, the pass records the event's
+   `write_seq` (its number in the core stream) as its progress.
 
 A failed bucket delete stops the pass at that event. The next pass retries it.
 
@@ -102,7 +102,7 @@ missing object succeeds, so a repeated delete is harmless.
 
 ### Progress
 
-Progress is one number in a local table: the log sequence of the last delete
+Progress is one number in a local table: the `write_seq` of the last delete
 event the pass handled. It is not in the write log.
 
 A primary that loses the number starts the pass from the first delete event
@@ -152,8 +152,9 @@ With deletion in place, usage is a sum over state the primary holds and needs
 no bucket listing:
 
 - Assets: `size_bytes` over `asset_store` rows with `remote_status` set.
-- Log and metrics files: `size_bytes` over the planned chunk records with
-  `remote` set.
+- Log and metrics files: `size_bytes` over the chunk records (`LogChunk`,
+  `DeploymentMetricsChunk`, `NodeMetricsChunk`) whose location is archived
+  (see [chunk-archive.md](../engineering/chunk-archive.md)).
 
 The sum is what the cluster believes it uses. It omits deleted content inside
 its grace period, whose row is gone and whose object still exists. The listing
@@ -180,7 +181,7 @@ that the operator's own lifecycle rule expires.
 Content as a logged entity: an `AssetContent` entity keyed by storage key,
 with `sha256`, `size_bytes`, and a `remote` flag, created with the first
 version that names it and deleted by an event once the bucket object is
-confirmed gone. It matches the planned records for sealed log and metrics
+confirmed gone. It matches the chunk records for sealed log and metrics
 files, and it lets the write log alone say which keys the bucket holds.
 
 It is not chosen. It needs a new entity type, a conversion of every existing

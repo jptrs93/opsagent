@@ -145,11 +145,34 @@ func rewriteReferences(spec *apigen.DeploymentSpec, t ReferenceType, from uint64
 	return changed
 }
 
+// RenameReferences replaces the id of every reference to from with to. It
+// leaves what a reference states beside the id: the version it pins, and the
+// space of an address.
+func RenameReferences(spec *apigen.DeploymentSpec, t ReferenceType, from, to uint64) {
+	for _, r := range references(spec, t) {
+		if *r.id == from {
+			*r.id = to
+		}
+	}
+}
+
 // replaceDeploymentReferences is the pin rewrite of a value set: the env vars
 // that reference the value are moved to version. No other reference is
 // touched.
 func replaceDeploymentReferences(spec *apigen.DeploymentSpec, referenceType ReferenceType, stableID uint64, version uint32) bool {
 	return rewriteReferences(spec, referenceType, stableID, ReferenceTarget{ID: stableID, Version: version}, true)
+}
+
+// RepinEnv moves the env vars of a spec that reference the value to version,
+// and reports whether the spec changed.
+func RepinEnv(spec *apigen.DeploymentSpec, referenceType ReferenceType, stableID uint64, version uint32) bool {
+	return replaceDeploymentReferences(spec, referenceType, stableID, version)
+}
+
+// ReferencesInEnv reports whether an env var of the spec references the
+// value.
+func ReferencesInEnv(spec *apigen.DeploymentSpec, referenceType ReferenceType, stableID uint64) bool {
+	return deploymentUsesReferences(spec, referenceType, stableID)
 }
 
 func deploymentUsesReferences(spec *apigen.DeploymentSpec, referenceType ReferenceType, stableID uint64) bool {

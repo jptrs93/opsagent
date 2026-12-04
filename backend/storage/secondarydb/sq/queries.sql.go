@@ -47,28 +47,18 @@ func (q *Queries) GetLocalKV(ctx context.Context, key string) ([]byte, error) {
 
 const insertInstanceStatus = `-- name: InsertInstanceStatus :exec
 INSERT INTO scheduled_instance_status (
-    scheduled_instance_id, updated_at,
+    scheduled_instance_id, version, updated_at,
     preparer_artifact,
     preparer_inputs_status, preparer_image_status,
     runner_pid, runner_artifact, runner_status,
     runner_num_restarts, runner_last_restart_at, runner_extra_blob,
-    runner_exit_code
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(scheduled_instance_id, updated_at) DO UPDATE SET
-    preparer_artifact = excluded.preparer_artifact,
-    preparer_inputs_status = excluded.preparer_inputs_status,
-    preparer_image_status = excluded.preparer_image_status,
-    runner_pid = excluded.runner_pid,
-    runner_artifact = excluded.runner_artifact,
-    runner_status = excluded.runner_status,
-    runner_num_restarts = excluded.runner_num_restarts,
-    runner_last_restart_at = excluded.runner_last_restart_at,
-    runner_extra_blob = excluded.runner_extra_blob,
-    runner_exit_code = excluded.runner_exit_code
+    runner_exit_code, runner_crash_reason
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertInstanceStatusParams struct {
 	InstanceID           int64
+	Version              int64
 	UpdatedAt            int64
 	PreparerArtifact     sql.NullString
 	PreparerInputsStatus int64
@@ -80,11 +70,13 @@ type InsertInstanceStatusParams struct {
 	RunnerLastRestartAt  sql.NullInt64
 	RunnerExtraBlob      []byte
 	RunnerExitCode       sql.NullInt64
+	RunnerCrashReason    int64
 }
 
 func (q *Queries) InsertInstanceStatus(ctx context.Context, arg InsertInstanceStatusParams) error {
 	_, err := q.db.ExecContext(ctx, insertInstanceStatus,
 		arg.InstanceID,
+		arg.Version,
 		arg.UpdatedAt,
 		arg.PreparerArtifact,
 		arg.PreparerInputsStatus,
@@ -96,29 +88,30 @@ func (q *Queries) InsertInstanceStatus(ctx context.Context, arg InsertInstanceSt
 		arg.RunnerLastRestartAt,
 		arg.RunnerExtraBlob,
 		arg.RunnerExitCode,
+		arg.RunnerCrashReason,
 	)
 	return err
 }
 
-const listInstanceStatusHistorySince = `-- name: ListInstanceStatusHistorySince :many
-SELECT scheduled_instance_id, updated_at,
+const listInstanceStatusesAbove = `-- name: ListInstanceStatusesAbove :many
+SELECT scheduled_instance_id, version, updated_at,
        preparer_artifact,
        preparer_inputs_status, preparer_image_status,
        runner_pid, runner_artifact, runner_status,
        runner_num_restarts, runner_last_restart_at, runner_extra_blob,
-       runner_exit_code
+       runner_exit_code, runner_crash_reason
 FROM scheduled_instance_status
-WHERE scheduled_instance_id = ? AND updated_at > ?
-ORDER BY updated_at ASC
+WHERE scheduled_instance_id = ? AND version > ?
+ORDER BY version ASC
 `
 
-type ListInstanceStatusHistorySinceParams struct {
+type ListInstanceStatusesAboveParams struct {
 	InstanceID int64
-	UpdatedAt  int64
+	Version    int64
 }
 
-func (q *Queries) ListInstanceStatusHistorySince(ctx context.Context, arg ListInstanceStatusHistorySinceParams) ([]InstanceStatus, error) {
-	rows, err := q.db.QueryContext(ctx, listInstanceStatusHistorySince, arg.InstanceID, arg.UpdatedAt)
+func (q *Queries) ListInstanceStatusesAbove(ctx context.Context, arg ListInstanceStatusesAboveParams) ([]InstanceStatus, error) {
+	rows, err := q.db.QueryContext(ctx, listInstanceStatusesAbove, arg.InstanceID, arg.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +121,7 @@ func (q *Queries) ListInstanceStatusHistorySince(ctx context.Context, arg ListIn
 		var i InstanceStatus
 		if err := rows.Scan(
 			&i.InstanceID,
+			&i.Version,
 			&i.UpdatedAt,
 			&i.PreparerArtifact,
 			&i.PreparerInputsStatus,
@@ -139,6 +133,7 @@ func (q *Queries) ListInstanceStatusHistorySince(ctx context.Context, arg ListIn
 			&i.RunnerLastRestartAt,
 			&i.RunnerExtraBlob,
 			&i.RunnerExitCode,
+			&i.RunnerCrashReason,
 		); err != nil {
 			return nil, err
 		}
@@ -154,18 +149,18 @@ func (q *Queries) ListInstanceStatusHistorySince(ctx context.Context, arg ListIn
 }
 
 const listLatestInstanceStatuses = `-- name: ListLatestInstanceStatuses :many
-SELECT s.scheduled_instance_id, s.updated_at,
+SELECT s.scheduled_instance_id, s.version, s.updated_at,
        s.preparer_artifact,
        s.preparer_inputs_status, s.preparer_image_status,
        s.runner_pid, s.runner_artifact, s.runner_status,
        s.runner_num_restarts, s.runner_last_restart_at, s.runner_extra_blob,
-       s.runner_exit_code
+       s.runner_exit_code, s.runner_crash_reason
 FROM scheduled_instance_status s
 JOIN (
-    SELECT scheduled_instance_id, MAX(updated_at) AS updated_at
+    SELECT scheduled_instance_id, MAX(version) AS version
     FROM scheduled_instance_status
     GROUP BY scheduled_instance_id
-) latest ON latest.scheduled_instance_id = s.scheduled_instance_id AND latest.updated_at = s.updated_at
+) latest ON latest.scheduled_instance_id = s.scheduled_instance_id AND latest.version = s.version
 `
 
 func (q *Queries) ListLatestInstanceStatuses(ctx context.Context) ([]InstanceStatus, error) {
@@ -179,6 +174,7 @@ func (q *Queries) ListLatestInstanceStatuses(ctx context.Context) ([]InstanceSta
 		var i InstanceStatus
 		if err := rows.Scan(
 			&i.InstanceID,
+			&i.Version,
 			&i.UpdatedAt,
 			&i.PreparerArtifact,
 			&i.PreparerInputsStatus,
@@ -190,6 +186,7 @@ func (q *Queries) ListLatestInstanceStatuses(ctx context.Context) ([]InstanceSta
 			&i.RunnerLastRestartAt,
 			&i.RunnerExtraBlob,
 			&i.RunnerExitCode,
+			&i.RunnerCrashReason,
 		); err != nil {
 			return nil, err
 		}
@@ -263,6 +260,22 @@ func (q *Queries) ListLocalRuntimeInputs(ctx context.Context) ([]LocalRuntimeInp
 		return nil, err
 	}
 	return items, nil
+}
+
+const renumberInstanceStatus = `-- name: RenumberInstanceStatus :exec
+UPDATE scheduled_instance_status SET version = ?1
+WHERE scheduled_instance_id = ?2 AND version = ?3
+`
+
+type RenumberInstanceStatusParams struct {
+	Next       int64
+	InstanceID int64
+	Version    int64
+}
+
+func (q *Queries) RenumberInstanceStatus(ctx context.Context, arg RenumberInstanceStatusParams) error {
+	_, err := q.db.ExecContext(ctx, renumberInstanceStatus, arg.Next, arg.InstanceID, arg.Version)
+	return err
 }
 
 const upsertLocalInstanceCache = `-- name: UpsertLocalInstanceCache :exec

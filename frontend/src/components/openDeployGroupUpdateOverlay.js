@@ -1,6 +1,7 @@
 import van from "vanjs-core";
 import {written, DEPLOYMENT} from "../state/tree.js";
 import {capi} from "../capi/index.js";
+import {updateDeployment} from "../state/deploymentWrites.js";
 import {refreshIcon} from "../lib/icons.js";
 import {spinnerButton} from "./spinnerbutton.js";
 import {deploymentsS} from "../state/deployments.js";
@@ -150,7 +151,7 @@ export function openDeployGroupUpdateOverlay(group, onClose) {
                 phase.val = {state: 'updating', detail: ''};
                 let applied;
                 try {
-                    applied = await capi.postV1DeploymentsUpdate({
+                    applied = await updateDeployment({
                         deploymentId: member.id,
                         expectedBlockSeq: deploymentBlockSeq(live.config),
                         update: {versionOnly: {targetVersion: target}},

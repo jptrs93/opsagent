@@ -2005,7 +2005,7 @@ function formEnvVars(form) {
             if (v.type === 'secret') return valueRefKey(v.secretId, v.version) ? [key, {value: {secret: {secret: {secretId: Number(v.secretId), version: Number(v.version)}}}}] : null;
             if (v.type === 'plainValue') return valueRefKey(v.plainValueId, v.version) ? [key, {value: {plainValue: {plainValue: {plainValueId: Number(v.plainValueId), version: Number(v.version)}}}}] : null;
             if (v.type === 'address') return Number(v.addressDeploymentId || 0) ? [key, {value: {address: {deploymentId: Number(v.addressDeploymentId), spaceId: Number(v.addressSpaceId || 0)}}}] : null;
-            if (v.type === 'asset') return valueRefKey(v.assetId, v.version) ? [key, {value: {asset: {key: (v.asset || '').trim(), asset: {assetId: Number(v.assetId), version: Number(v.version)}}}}] : null;
+            if (v.type === 'asset') return valueRefKey(v.assetId, v.version) ? [key, {value: {asset: {asset: {assetId: Number(v.assetId), version: Number(v.version)}}}}] : null;
             return [key, {value: {literal: {value: v.value || ''}}}];
         })
         .filter(Boolean));
@@ -2216,7 +2216,7 @@ function invalidEnvVarsReason(form) {
             continue;
         }
         if (row.type === 'asset') {
-            if (!(row.asset || '').trim()) return `Select an asset for environment variable "${key}".`;
+            if (!Number(row.assetId || 0)) return `Select an asset for environment variable "${key}".`;
             continue;
         }
         if (row.type === 'address') {
@@ -2237,7 +2237,7 @@ function envVarsToFormRows(envVars) {
         const value = envVar?.value || {};
         if (value.secret) return newEnvRow({key, type: 'secret', secretId: Number(value.secret.secret?.secretId || 0), version: Number(value.secret.secret?.version || 0)});
         if (value.plainValue) return newEnvRow({key, type: 'plainValue', plainValueId: Number(value.plainValue.plainValue?.plainValueId || 0), version: Number(value.plainValue.plainValue?.version || 0)});
-        if (value.asset) return newEnvRow({key, type: 'asset', asset: value.asset.key || '', assetId: Number(value.asset.asset?.assetId || 0), version: Number(value.asset.asset?.version || 0)});
+        if (value.asset) return newEnvRow({key, type: 'asset', assetId: Number(value.asset.asset?.assetId || 0), version: Number(value.asset.asset?.version || 0)});
         if (value.address) return newEnvRow({key, type: 'address', addressDeploymentId: Number(value.address.deploymentId || 0), addressSpaceId: Number(value.address.spaceId || 0)});
         return newEnvRow({key, type: 'value', value: value.literal?.value || ''});
     });

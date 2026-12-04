@@ -18,7 +18,7 @@ func TestDeploymentCreateRejectsIssuedTLSNamesOutsideSpace(t *testing.T) {
 	create := func(name string, extraNames ...string) error {
 		spec := remoteDeploymentSpec("busybox", virtualNetworking())
 		spec.Workload.Value.Container.Runtime.IssuedTlsMount = apigen.Some(apigen.IssuedTLSMount{ContainerPath: "/opendeploy-tls", ExtraNames: extraNames})
-		_, err := h.deploymentsCreate(admin, &apigen.DeploymentCreateRequest{SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Name: name, Spec: spec})
+		_, err := h.deploymentsCreate(admin, &deploymentCreateRequest{SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Name: name, Spec: spec})
 		return err
 	}
 	otherSpace := "api." + network.SpaceDNSName(int32(staging.ID)) + ".internal"

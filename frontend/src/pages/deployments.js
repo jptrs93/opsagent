@@ -7,6 +7,7 @@ import van from "vanjs-core";
 import {statusPage} from "./status.js";
 import {deploymentEditorWidget} from "../components/deploymentEditorWidget.js";
 import {capi} from "../capi/index.js";
+import {createDeployment, updateDeployment} from "../state/deploymentWrites.js";
 import {loadAssetPreview, uploadAsset} from "../lib/assetContent.js";
 import {
     assetDirectoriesS,
@@ -32,8 +33,8 @@ const defaultEditorActions = () => ({
     loadAsset: loadAssetPreview,
     createAsset: request => uploadAsset({key: request.key, space_id: Number(request.spaceId || 0)}, request.blob),
     saveVersion: request => uploadAsset({asset_id: Number(request.assetId)}, request.blob),
-    createDeployment: request => capi.postV1DeploymentsCreate(request),
-    updateDeployment: request => capi.postV1DeploymentsUpdate(request),
+    createDeployment,
+    updateDeployment,
 });
 
 // deploymentsPage(onOpenLogs, {actions, onOpenMetrics}) — actions override the

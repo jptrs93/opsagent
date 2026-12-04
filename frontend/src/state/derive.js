@@ -1,6 +1,7 @@
 import van from 'vanjs-core';
 import {deriveDeploymentRows} from './deploymentMerge.js';
 import {formatIpAddress} from '../lib/ipaddr.js';
+import {stateStats} from '../lib/stateStats.js';
 
 // deploymentsS is the one-row-per-desired-deployment UI view. Each row merges
 // the latest desired config with all non-final instances and keeps
@@ -52,6 +53,9 @@ export const SEEDED_SPACES = [{id: 0, name: '_system'}, {id: 1, name: 'global'}]
 export const spacesS = van.state(SEEDED_SPACES);
 
 export const blockSeqS = van.state(0);
+// stateStatsS is what the State page reads: the head of the log and the
+// count of each entity table. It is null for any viewer but a cluster admin.
+export const stateStatsS = van.state(null);
 const sortByName = items => [...items].sort((a, b) => (a.name || '').localeCompare(b.name || '') || Number(a.id) - Number(b.id));
 const newestFirst = map => [...map.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 const sortAssets = items =>[...items].sort((a, b) => (a.key || '').localeCompare(b.key || '') || Number(a.id) - Number(b.id));
@@ -151,6 +155,7 @@ export function publishDerived(tree, changed) {
     if (any('authzGrants')) authzGrantsS.val = [...tree.authzGrants.values()].map(authzGrantViewModel).sort((a, b) => a.id - b.id);
     if (any('authzGrantTemplates')) authzTemplatesS.val = [...tree.authzGrantTemplates.values()].sort((a, b) => a.id - b.id);
     if (any('ingressDiagnostics')) ingressDiagnosticsS.val = tree.ingressDiagnostics?.items || [];
+    if (any('counts') || any('backupStatus') || tree.head.blockSeq !== (stateStatsS.rawVal?.head.blockSeq || 0)) stateStatsS.val = stateStats(tree);
     for (const [field, state] of [['secretsStatus', secretsStatusS], ['backupStatus', backupStatusS], ['systemConfig', systemConfigS]]) {
         if (any(field)) state.val = tree[field] || null;
     }

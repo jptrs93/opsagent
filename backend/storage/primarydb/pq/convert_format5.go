@@ -16,13 +16,15 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
 
-// The conversion from storage format 4, which v0.0.638 writes, to format 5.
-// Format 4 holds the log as one event for each sequence, in write_events and
+// The conversion from storage format 4, which v0.0.638 writes. Format 4
+// holds the log as one event for each sequence, in write_events and
 // write_event_mutations, with the sequence in global_seq, and the write of a
 // row as four columns. The conversion writes the log again as blocks, each
-// event of the old log as one block, and builds every entity table from the
-// new log. It then compares the tables with the ones it replaced, and leaves
-// the database at format 4 when they differ.
+// event of the old log as one block, which is the log of format 5, and
+// builds every entity table from the new log as this format holds them. It
+// then compares the tables with the ones it replaced, and leaves the
+// database at format 4 when they differ. Format 4 pruned rows this format
+// keeps, so the comparison is with the view state of the new tables.
 //
 // Three kinds of body are not carried as they were. A user session that is a
 // link or a root session is left out, with every write to it: a session is
@@ -138,8 +140,7 @@ func requireDeploymentRefsOnly(ctx context.Context, db *sql.DB) error {
 		total, strings.Join(named, ", "))
 }
 
-func backupBeforeFormat5(db *sql.DB, dbPath string) error {
-	target := dbPath + preFormat5Suffix
+func backupBeforeConversion(db *sql.DB, target string) error {
 	partial := target + ".partial"
 	if err := os.Remove(partial); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -366,14 +367,7 @@ func (h *historyAuthors) of(ctx context.Context, actor int64, m *apigen.Mutation
 		if !errors.Is(err, sql.ErrNoRows) {
 			return apigen.Author{}, err
 		}
-		inst, err := h.q.GetLoggedInstance(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return h.primaryNode(ctx)
-		}
-		if err != nil {
-			return apigen.Author{}, err
-		}
-		return apigen.NodeAuthor(inst.NodeID), nil
+		return h.primaryNode(ctx)
 	case apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK, apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK:
 		if e := m.Entity(); e != nil {
 			if r, ok := chunkRowOfEntity(&e.Value); ok {
@@ -390,24 +384,41 @@ func (h *historyAuthors) of(ctx context.Context, actor int64, m *apigen.Mutation
 }
 
 type format5Result struct {
-	blocks, mutations, leftOut, emptyEvents int64
-	core, reported                          uint64
+	blocks, mutations, leftOut, emptyEvents, droppedReports int64
+	core, reported                                          uint64
 }
 
-// format4Materialised is the entity tables format 4 has: those of this
-// format but for the invites and the recoveries, which are new with it.
-func format4Materialised() []string {
+// format5Materialised is the entity tables format 5 has: those of this
+// format but for the two tables of status history, which are new with it.
+func format5Materialised() []string {
 	return slices.DeleteFunc(slices.Clone(materialisedTables), func(table string) bool {
+		return table == "scheduled_instance_status_history" || table == "node_status_history"
+	})
+}
+
+// format4Materialised is the entity tables format 4 has: those of format 5
+// but for the invites and the recoveries, which were new with it.
+func format4Materialised() []string {
+	return slices.DeleteFunc(format5Materialised(), func(table string) bool {
 		return table == "user_invites" || table == "user_recoveries"
 	})
 }
 
-// format4Tables moves the entity tables of format 4 aside and creates the
-// tables of this format in their place. An index keeps its name when its
-// table is renamed, so the indexes go first: the schema creates them again
-// on the new tables.
-func format4Tables(ctx context.Context, tx *sql.Tx) error {
-	for _, table := range format4Materialised() {
+// viewStateOnly is the rows of a table that an earlier format kept, as a
+// condition on the table of this format: an earlier format pruned what has
+// left the view state.
+var viewStateOnly = map[string]string{
+	"scheduled_instances":       `in_view = 1`,
+	"deployment_versions":       `in_view = 1`,
+	"scheduled_instance_status": `scheduled_instance_id IN (SELECT id FROM scheduled_instances WHERE in_view = 1)`,
+}
+
+// moveTablesAside renames the entity tables of an earlier format with a
+// prefix and creates the tables of this format in their place. An index
+// keeps its name when its table is renamed, so the indexes go first: the
+// schema creates them again on the new tables.
+func moveTablesAside(ctx context.Context, tx *sql.Tx, tables []string, prefix string) error {
+	for _, table := range tables {
 		rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`, table)
 		if err != nil {
 			return err
@@ -429,7 +440,7 @@ func format4Tables(ctx context.Context, tx *sql.Tx) error {
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE `+table+` RENAME TO `+format4Prefix+table); err != nil {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE `+table+` RENAME TO `+prefix+table); err != nil {
 			return err
 		}
 	}
@@ -645,10 +656,11 @@ func columnsOf(ctx context.Context, tx *sql.Tx, table string) (tableColumns, err
 // table it replaced. The rows are equal on every column both hold, and the
 // write of a row is the one the old columns state: its block is the one made
 // from the old sequence, at the same time, by an author the old actor gives.
-// Two things the new tables hold and the old did not are left out: the
-// version that deletes a deployment, and the reason of a crash. The rows of
-// the old tables that are not carried are left out, and the settings are
-// compared apart, without the hash of the master password.
+// Three things the new tables hold and the old did not are left out: the
+// version that deletes a deployment, the reason of a crash, and the rows
+// that have left the view state. The rows of the old tables that are not
+// carried are left out, and the settings are compared apart, without the
+// hash of the master password.
 func checkFormat5Tables(ctx context.Context, tx *sql.Tx, seqs []int64) error {
 	blockOf := func(seq int64) int64 {
 		i, found := slices.BinarySearch(seqs, seq)
@@ -656,6 +668,9 @@ func checkFormat5Tables(ctx context.Context, tx *sql.Tx, seqs []int64) error {
 			return -1
 		}
 		return int64(i + 1)
+	}
+	if err := encodeKeptDeployments(ctx, tx, format4Prefix); err != nil {
+		return err
 	}
 	for _, table := range format4Materialised() {
 		old := format4Prefix + table
@@ -679,8 +694,11 @@ func checkFormat5Tables(ctx context.Context, tx *sql.Tx, seqs []int64) error {
 		}
 		cols := strings.Join(shared, ", ")
 		rebuilt := `SELECT ` + cols + ` FROM ` + table
-		if table == "deployment_versions" {
-			rebuilt += ` WHERE deleted = 0`
+		if view, ok := viewStateOnly[table]; ok {
+			rebuilt += ` WHERE ` + view
+			if table == "deployment_versions" {
+				rebuilt += ` AND deleted = 0`
+			}
 		}
 		var differing int64
 		carried := `SELECT ` + cols + ` FROM ` + old + format4Carried[table]
@@ -737,7 +755,7 @@ func checkFormat5Tables(ctx context.Context, tx *sql.Tx, seqs []int64) error {
 
 func convertFormat4(ctx context.Context, tx *sql.Tx) (format5Result, error) {
 	var out format5Result
-	if err := format4Tables(ctx, tx); err != nil {
+	if err := moveTablesAside(ctx, tx, format4Materialised(), format4Prefix); err != nil {
 		return out, err
 	}
 	q := &Queries{db: &conn{raw: tx, inTx: true}}
@@ -753,6 +771,9 @@ func convertFormat4(ctx context.Context, tx *sql.Tx) (format5Result, error) {
 		return out, fmt.Errorf("the old log holds %d mutations, and %d were written and %d left out", logged, out.mutations, out.leftOut)
 	}
 	if err := checkFormat5Log(ctx, tx, q, seqs); err != nil {
+		return out, err
+	}
+	if out.droppedReports, err = restateReported(ctx, q); err != nil {
 		return out, err
 	}
 	if err := q.VerifyLog(ctx); err != nil {
@@ -792,12 +813,12 @@ func runFormat5Conversion(ctx context.Context, db *sql.DB) (out format5Result, e
 	return out, tx.Commit()
 }
 
-func convertToFormat5(ctx context.Context, db *sql.DB, dbPath string) {
+func convertFromFormat4(ctx context.Context, db *sql.DB, dbPath string) {
 	start := time.Now()
-	left := "format 5 conversion: the database is left at format 4"
+	left := "conversion from format 4: the database is left at format 4"
 	err := requireDeploymentRefsOnly(ctx, db)
 	if err == nil {
-		if err = backupBeforeFormat5(db, dbPath); err != nil {
+		if err = backupBeforeConversion(db, dbPath+preFormat5Suffix); err != nil {
 			err = fmt.Errorf("backup to %s: %w", dbPath+preFormat5Suffix, err)
 		}
 	}
@@ -810,6 +831,6 @@ func convertToFormat5(ctx context.Context, db *sql.DB, dbPath string) {
 		db.Close()
 		panic(fmt.Errorf("%s: %w", left, err))
 	}
-	slog.InfoContext(ctx, fmt.Sprintf("database converted to format 5 in %s: blocks=%d, mutations=%d, core events=%d, reported events=%d, events with no mutation dropped=%d, mutations of link and root sessions left out=%d",
-		time.Since(start).Round(time.Millisecond), result.blocks, result.mutations, result.core, result.reported, result.emptyEvents, result.leftOut))
+	slog.InfoContext(ctx, fmt.Sprintf("database converted from format 4 to format %d in %s: blocks=%d, mutations=%d, core events=%d, reported events=%d, events with no mutation dropped=%d, mutations of link and root sessions left out=%d, status reports removed from the log=%d",
+		DataModelFormatVersion, time.Since(start).Round(time.Millisecond), result.blocks, result.mutations, result.core, result.reported, result.emptyEvents, result.leftOut, result.droppedReports))
 }

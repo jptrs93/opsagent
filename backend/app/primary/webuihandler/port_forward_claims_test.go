@@ -1,12 +1,10 @@
 package webuihandler
 
 import (
-	"context"
 	"strings"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/lib/network"
@@ -25,7 +23,7 @@ func TestPortForwardCollisionRejectedAtWriteTime(t *testing.T) {
 	worker := ensureTestNode(h.Store, "worker", "worker")
 	other := ensureTestNode(h.Store, "other", "other")
 	create := func(ctx apigen.Context, spaceID uint64, name string, nodeID uint64, spec apigen.DeploymentSpec) (*apigen.DeploymentRecord, error) {
-		return h.deploymentsCreate(ctx, &apigen.DeploymentCreateRequest{Name: name, SpaceID: spaceID, Scheduling: apigen.DedicatedScheduling(false, nodeID), Spec: spec})
+		return h.deploymentsCreate(ctx, &deploymentCreateRequest{Name: name, SpaceID: spaceID, Scheduling: apigen.DedicatedScheduling(false, nodeID), Spec: spec})
 	}
 	admin, operator := enforceCtx(1, false), enforceCtx(2, false)
 	first, err := create(admin, staging.ID, "first", worker.ID, forwardSpec(tcp, 18080))
@@ -51,11 +49,11 @@ func TestPortForwardCollisionRejectedAtWriteTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = h.deploymentsUpdate(operator, &apigen.DeploymentUpdateRequest{DeploymentID: free.Deployment.ID, ExpectedBlockSeq: free.BlockSeq(),
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{Spec: &apigen.SpecUpdate{Spec: forwardSpec(tcp, 18080)}}})
+	_, err = h.deploymentsUpdate(operator, &deploymentUpdateRequest{DeploymentID: free.Deployment.ID, Version: free.Version() + 1,
+		Update: deploymentUpdateOneof{Spec: &specUpdate{Spec: forwardSpec(tcp, 18080)}}})
 	requireClaimRejected(t, err, "TCP host port 18080 is already forwarded by another deployment on this node")
-	if _, err := h.deploymentsUpdate(admin, &apigen.DeploymentUpdateRequest{DeploymentID: first.Deployment.ID, ExpectedBlockSeq: first.BlockSeq(),
-		Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}}}); err != nil {
+	if _, err := h.deploymentsUpdate(admin, &deploymentUpdateRequest{DeploymentID: first.Deployment.ID, Version: first.Version() + 1,
+		Update: deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.30"}}}); err != nil {
 		t.Fatalf("the holder of an uncontested forward can still update: %v", err)
 	}
 }
@@ -77,7 +75,7 @@ func TestPortForwardOnPlatformPortRejectedAtWriteTime(t *testing.T) {
 	}
 	admin := enforceCtx(1, false)
 	create := func(name string, nodeID uint64, spec apigen.DeploymentSpec) error {
-		_, err := h.deploymentsCreate(admin, &apigen.DeploymentCreateRequest{Name: name, SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, nodeID), Spec: spec})
+		_, err := h.deploymentsCreate(admin, &deploymentCreateRequest{Name: name, SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, nodeID), Spec: spec})
 		return err
 	}
 	requireClaimRejected(t, create("wg_primary", primary.ID, forwardSpec(udp, uint32(network.DefaultWGListenPort))), "reserved by the WireGuard cluster transport")
@@ -97,16 +95,16 @@ func TestSettingsChangeRejectedWhenListenerMovesOntoAForward(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	primary := ensureTestNode(h.Store, "primary", "primary")
 	h.NodeID = primary.ID
-	if _, err := h.deploymentsCreate(enforceCtx(1, false), &apigen.DeploymentCreateRequest{Name: "db", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, primary.ID), Spec: forwardSpec(tcp, 15432)}); err != nil {
+	if _, err := h.deploymentsCreate(enforceCtx(1, false), &deploymentCreateRequest{Name: "db", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, primary.ID), Spec: forwardSpec(tcp, 15432)}); err != nil {
 		t.Fatal(err)
 	}
 	settings := func(listen string) *apigen.ClusterSettings {
 		return &apigen.ClusterSettings{HttpsWeb: apigen.HttpsWebSettings{Enabled: systemconfig.BoolLiteral(true), Listen: systemconfig.StringLiteral(listen)}}
 	}
-	if err := deployments.ValidateIngressAgainstSettings(context.Background(), h.Store.Queries(), primary.ID, settings(":8443")); err != nil {
+	if err := ingressAgainstSettings(t, h.Store.Queries(), primary.ID, settings(":8443")); err != nil {
 		t.Fatalf("a Web UI port nothing forwards: %v", err)
 	}
-	err := deployments.ValidateIngressAgainstSettings(context.Background(), h.Store.Queries(), primary.ID, settings(":15432"))
+	err := ingressAgainstSettings(t, h.Store.Queries(), primary.ID, settings(":15432"))
 	if err == nil || !strings.Contains(err.Error(), `deployment "db"`) || !strings.Contains(err.Error(), "collides with the primary Web UI") {
 		t.Fatalf("moving the Web UI onto a forwarded port must be rejected, got %v", err)
 	}

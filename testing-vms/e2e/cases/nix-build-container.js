@@ -81,7 +81,7 @@ export const nixBuildContainerCases = [
       await resetNixBuildStore(ctx.page, {name: 'hostilebuild'});
       await createNixDockerDeployment(ctx.page, {name: 'hostile-after-reset', flake: HOSTILE_FLAKE, target: '.#notimage', env: {}, expectedEnv: {}, verifyLogs: false});
       await expectPrepareOutput(ctx.page, 'hostile-after-reset', 'has an operator reset outstanding; reseeding');
-      await expectPrepareOutput(ctx.page, 'hostile-after-reset', 'store created in');
+      await expectPrepareOutput(ctx.page, 'hostile-after-reset', 'store created in', {buildStep: true});
     },
   },
 ];

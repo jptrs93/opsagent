@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -23,7 +22,9 @@ type Service struct {
 	// assignment row, pinned deployment version, and latest status. Live instances
 	// only — a finalized instance is removed, and every consumer that reconciles
 	// or routes depends on that.
-	scheduled   map[uint64]*apigen.InstanceState
+	scheduled map[uint64]*apigen.InstanceState
+	// statuses counts the statuses of each instance.
+	statuses    map[uint64]statusCount
 	subscribers []*subscriber
 	closed      bool
 
@@ -32,10 +33,21 @@ type Service struct {
 	q *sq.Queries
 }
 
+// statusCount is where the statuses of an instance stand. The next status
+// the node writes takes the version after version. With stored, version is
+// that of the last status row, and 0 is a row with no number. Without it
+// the node holds no status of the instance, and version is the one the
+// primary stated it holds.
+type statusCount struct {
+	version uint32
+	stored  bool
+}
+
 func Open(dbPath string) *Service {
 	s := &Service{
 		q:         sq.Open(dbPath),
 		scheduled: make(map[uint64]*apigen.InstanceState),
+		statuses:  make(map[uint64]statusCount),
 	}
 	s.loadLocalInstanceCache()
 	return s
@@ -52,12 +64,16 @@ func (s *Service) Close() error {
 	return s.q.Close()
 }
 
-// persistStatus durably appends a status row, panicking on failure per the
-// storage error policy.
+// persistStatus durably appends a status row as the next version of its
+// instance, panicking on failure per the storage error policy.
 func (s *Service) persistStatus(ctx context.Context, st *apigen.InstanceStatus) {
-	if err := s.q.InsertInstanceStatus(ctx, instanceStatusProtoToInsertParams(st)); err != nil {
+	version := s.statuses[st.InstanceID].version + 1
+	params := instanceStatusProtoToInsertParams(st)
+	params.Version = int64(version)
+	if err := s.q.InsertInstanceStatus(ctx, params); err != nil {
 		panic(fmt.Sprintf("InsertInstanceStatus: %v", err))
 	}
+	s.statuses[st.InstanceID] = statusCount{version: version, stored: true}
 }
 
 func (s *Service) loadLocalInstanceCache() {
@@ -78,6 +94,7 @@ func (s *Service) loadLocalInstanceCache() {
 	statuses := erru.Must(s.q.ListLatestInstanceStatuses(context.Background()))
 	for _, row := range statuses {
 		st := instanceStatusRowToProto(row)
+		s.statuses[st.InstanceID] = statusCount{version: uint32(row.Version), stored: true}
 		if state, ok := s.scheduled[st.InstanceID]; ok {
 			state.Status = apigen.Some(*st)
 		}
@@ -177,16 +194,45 @@ func (s *Service) finalizeLocked(state *apigen.InstanceState) {
 	delete(s.scheduled, id)
 }
 
-func (s *Service) FetchInstanceStatusHistorySince(instanceID uint64, since time.Time) []*apigen.InstanceStatus {
+// AdoptStatusVersion takes the version the primary holds of the statuses of
+// an instance. When the last status here has no number, or a number below
+// the primary's, it becomes the version after the primary's: the node lost
+// the count, and reports the status it has as the next one. A node with no
+// status of the instance counts on from the primary's version.
+func (s *Service) AdoptStatusVersion(instanceID uint64, held uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows := erru.Must(s.q.ListInstanceStatusHistorySince(context.Background(), sq.ListInstanceStatusHistorySinceParams{
+	count := s.statuses[instanceID]
+	if !count.stored {
+		s.statuses[instanceID] = statusCount{version: held}
+		return
+	}
+	if count.version != 0 && count.version >= held {
+		return
+	}
+	if err := s.q.RenumberInstanceStatus(context.Background(), sq.RenumberInstanceStatusParams{
+		InstanceID: int64(instanceID), Version: int64(count.version), Next: int64(held + 1),
+	}); err != nil {
+		panic(fmt.Sprintf("RenumberInstanceStatus: %v", err))
+	}
+	s.statuses[instanceID] = statusCount{version: held + 1, stored: true}
+}
+
+// StatusesAbove lists the statuses of an instance with a version above the
+// given one, in order of version.
+func (s *Service) StatusesAbove(instanceID uint64, version uint32) []apigen.StatusVersion {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if count := s.statuses[instanceID]; !count.stored || count.version <= version {
+		return nil
+	}
+	rows := erru.Must(s.q.ListInstanceStatusesAbove(context.Background(), sq.ListInstanceStatusesAboveParams{
 		InstanceID: int64(instanceID),
-		UpdatedAt:  clockToNanos(apigen.Some(since)),
+		Version:    int64(version),
 	}))
-	out := make([]*apigen.InstanceStatus, 0, len(rows))
+	out := make([]apigen.StatusVersion, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, instanceStatusRowToProto(r))
+		out = append(out, apigen.StatusVersion{Version: uint32(r.Version), Status: *instanceStatusRowToProto(r)})
 	}
 	return out
 }

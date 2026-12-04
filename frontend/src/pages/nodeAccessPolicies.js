@@ -1,5 +1,6 @@
 import van from "vanjs-core";
-import {capi} from "../capi/index.js";
+import {NODE_ACCESS_POLICY} from "../state/tree.js";
+import {create, remove, update, write} from "../state/write.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
 import {closeIcon, trashIcon} from "../lib/icons.js";
 import {machinesS, nodeAccessPoliciesS, spacesS} from "../state/deployments.js";
@@ -7,7 +8,7 @@ import {
     MODE_EXACT,
     MODE_EXCEPT,
     alwaysEnabled,
-    createPayload,
+    draftPolicy,
     describeNodes,
     describeSpaces,
     draftFromPolicy,
@@ -18,8 +19,6 @@ import {
     isDeny,
     newDraft,
     policySentence,
-    togglePayload,
-    updatePayload,
     userSpaces,
 } from "../lib/nodeAccessPolicies.js";
 
@@ -80,7 +79,7 @@ export function nodeAccessPoliciesPage() {
         busyId.val = policy.id;
         rowError.val = null;
         try {
-            await capi.postV1NodeAccessPoliciesUpdate(togglePayload(policy));
+            await write(update(NODE_ACCESS_POLICY, policy.id, entity => { entity.disabled = !policy.disabled; }, {blockSeq: policy.blockSeq}));
         } catch (e) {
             rowError.val = {id: policy.id, message: e.message};
         } finally {
@@ -209,8 +208,8 @@ export function nodeAccessPoliciesPage() {
             saving.val = true;
             error.val = null;
             try {
-                if (policy) await capi.postV1NodeAccessPoliciesUpdate(updatePayload(policy, draft()));
-                else await capi.postV1NodeAccessPoliciesCreate(createPayload(draft()));
+                if (policy) await write(update(NODE_ACCESS_POLICY, policy.id, entity => ({...entity, ...draftPolicy(draft())}), {blockSeq: policy.blockSeq}));
+                else await write(create(NODE_ACCESS_POLICY, {id: 0, builtin: 0, ...draftPolicy(draft())}));
                 editor.val = null;
             } catch (e) {
                 error.val = e.message;
@@ -318,7 +317,7 @@ export function nodeAccessPoliciesPage() {
         deleteSaving.val = true;
         deleteError.val = null;
         try {
-            await capi.postV1NodeAccessPoliciesDelete({id: target.id});
+            await write(remove(NODE_ACCESS_POLICY, target.id));
             deleteTarget.val = null;
         } catch (e) {
             deleteError.val = e.message;

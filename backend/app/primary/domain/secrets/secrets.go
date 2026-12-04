@@ -34,19 +34,19 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+
 	"golang.org/x/crypto/argon2"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/lib/machinekey"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -217,15 +217,11 @@ func Open(dataDir string, store *state.Engine) (*Manager, error) {
 }
 
 func newManager(dataDir string, store *state.Engine) *Manager {
-	nodeID, err := nodes.PrimaryNodeID(store.Queries())
-	if err != nil {
-		nodeID = 0
-	}
 	return &Manager{
 		ctx:        logu.AddTag(context.Background(), "Secrets"),
 		store:      store,
 		q:          store.Queries(),
-		nodeID:     nodeID,
+		nodeID:     store.Self().ID,
 		machineKey: &machinekey.File{Path: filepath.Join(dataDir, machinekey.FileName)},
 		cache:      make(map[apigen.ValueRef]Record),
 	}
@@ -530,20 +526,16 @@ func (m *Manager) RevealInternal(name string) ([]byte, error) {
 	return pt, nil
 }
 
-// Delete removes a user secret with all its versions. Safe to call while
-// locked (no decryption needed).
-func (m *Manager) Delete(secretID uint64, author apigen.Author, inlockValidate func(*pq.Queries) error) error {
+// Forget drops the versions of a secret the manager holds, once a write
+// deleted the secret.
+func (m *Manager) Forget(secretID uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := deleteSecret(m.store, author, secretID, inlockValidate); err != nil {
-		return err
-	}
 	for ref, rec := range m.cache {
 		if rec.SecretID == secretID {
 			delete(m.cache, ref)
 		}
 	}
-	return nil
 }
 
 func (m *Manager) Status() (unlocked, rootKeyConfigured bool) {

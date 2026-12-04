@@ -8,9 +8,9 @@ import (
 )
 
 func TestSpecComparisonSurvivesMapEncodingOrder(t *testing.T) {
-	store := Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	node := testNode(store, "primary-id")
+	node := testNode(store, "primary")
 
 	envSpec := func() *apigen.DeploymentSpec {
 		spec := nonEmptySpec()

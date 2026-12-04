@@ -1,17 +1,21 @@
 import {fmtSize} from "./assetExplorer.js";
 
-export function databaseSize(status) {
-    const db = Number(status?.dbSizeBytes || 0);
-    const wal = Number(status?.walSizeBytes || 0);
-    return {db, wal, total: db + wal};
-}
-
+// The size of the database file with its write-ahead log.
 export function databaseSizeText(status) {
-    const {wal, total} = databaseSize(status);
-    return total ? `${fmtSize(total)} (${fmtSize(wal)} WAL)` : "unknown";
+    const size = Number(status?.dbSizeBytes || 0);
+    return size ? fmtSize(size) : "unknown";
 }
 
-export function databaseSizeHint(status) {
-    const {db, wal, total} = databaseSize(status);
-    return total ? `primary.db ${fmtSize(db)} + write-ahead log ${fmtSize(wal)}` : "";
+// How many blocks of the write log the bucket does not hold yet.
+export function blocksBehind(status) {
+    return Math.max(0, Number(status?.localBlockSeq || 0) - Number(status?.remoteBlockSeq || 0));
+}
+
+// A sync is fresh while the last one is not older than a few uploads: the
+// log moves between two uploads, so a bucket that is a block behind for a
+// moment is not a backup that fell behind.
+export const SYNC_FRESH_MS = 30_000;
+export function syncFresh(status, now = Date.now()) {
+    const at = status?.lastSyncAt ? new Date(status.lastSyncAt).getTime() : 0;
+    return Boolean(status?.running) && !status?.error && now - at <= SYNC_FRESH_MS;
 }

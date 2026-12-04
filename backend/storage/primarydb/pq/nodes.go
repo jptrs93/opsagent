@@ -41,7 +41,7 @@ type CurrentNode struct {
 	Status apigen.NodeStatus
 }
 
-const nodeCurrentColumns = `n.id, n.name, n.identifier, n.status, n.roles, n.enrolled_time, n.enrollment_requested_at,
+const nodeCurrentColumns = `n.id, n.name, n.identifier, n.status, n.roles, n.enrolled_time, n.enrollment_requested_at, n.last_enrollment_requested_at,
 	n.underlay_address, n.wg_public_key, n.host_addresses, n.host_addresses_unknown, n.metadata,
 	COALESCE(ns.updated_at, 0), COALESCE(ns.is_connected, 0), COALESCE(ns.last_connected_at, 0), COALESCE(ns.opendeploy_version, ''), COALESCE(ns.remote_address, ''), COALESCE(ns.runtime_versions, '')`
 
@@ -51,8 +51,8 @@ func scanCurrentNode(row scanner) (CurrentNode, error) {
 	var r CurrentNode
 	e, st := &r.Event, &r.Status
 	var roles, hosts, underlay string
-	var status, enrolledTime, requestedAt, hostsUnknown, updatedAt, connected, connectedAt int64
-	if err := row.Scan(&e.NodeID, &e.Value.Operator.Name, &e.Value.Reported.Identifier, &status, &roles, &enrolledTime, &requestedAt,
+	var status, enrolledTime, requestedAt, lastRequestedAt, hostsUnknown, updatedAt, connected, connectedAt int64
+	if err := row.Scan(&e.NodeID, &e.Value.Operator.Name, &e.Value.Reported.Identifier, &status, &roles, &enrolledTime, &requestedAt, &lastRequestedAt,
 		&underlay, &e.Value.Reported.WgPublicKey, &hosts, &hostsUnknown, metadataInto(&e.Meta),
 		&updatedAt, &connected, &connectedAt, &st.OpendeployVersion, &st.RemoteAddress, &st.RuntimeVersions); err != nil {
 		return r, err
@@ -61,6 +61,7 @@ func scanCurrentNode(row scanner) (CurrentNode, error) {
 	e.Value.Status = apigen.NodeLifecycleStatus(status)
 	e.Value.Operator.EnrolledTime = millisToTime(enrolledTime)
 	e.Value.EnrollmentRequestedAt = millisToTime(requestedAt)
+	e.Value.LastEnrollmentRequestedAt = millisToTime(lastRequestedAt)
 	e.Value.Reported.UnderlayAddress = addressColumn(underlay)
 	decodeNodeLists(e, roles, hosts)
 	e.Value.Reported.HostAddressesUnknown = hostsUnknown != 0
@@ -134,33 +135,6 @@ func (q *Queries) GetNodeRowByIdentifier(ctx context.Context, identifier string)
 	return scanCurrentNode(q.db.QueryRowContext(ctx, `SELECT `+nodeCurrentColumns+` `+nodeCurrentFrom+` WHERE n.identifier = ?`, identifier))
 }
 
-// NextEnrollmentRequestedAt preserves request identity even when two requests
-// start in one millisecond or the primary's wall clock moves backwards: it is
-// above every request time the node's history carries. Times are epoch ms.
-func (q *Queries) NextEnrollmentRequestedAt(ctx context.Context, nodeID uint64, now int64) (int64, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT payload FROM core_write_event_mutations WHERE entity_type = ? AND entity_id = ? AND kind != ?`,
-		int64(apigen.CoreEntityType_CORE_ENTITY_NODE), nodeID, int64(Delete))
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	at := now
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			return 0, err
-		}
-		entity, err := apigen.DecodeCoreEntity(payload)
-		if err != nil {
-			return 0, err
-		}
-		if n := entity.Value.Node; n != nil && n.EnrollmentRequestedAt.Present {
-			at = max(at, n.EnrollmentRequestedAt.Value.UnixMilli()+1)
-		}
-	}
-	return at, rows.Err()
-}
-
 // NewNode allocates a node id and returns the node a create will write.
 // Nothing is written.
 func (q *Queries) NewNode(ctx context.Context, node apigen.Node) (CurrentNode, error) {
@@ -221,16 +195,19 @@ func (q *Queries) GetNodeIDByIdentifierWithStatus(ctx context.Context, identifie
 	return nodeID, err
 }
 
-func (q *Queries) GetNodeIDWithRole(ctx context.Context, role apigen.NodeRole, statuses []int64) (uint64, error) {
-	marks, args := statusPlaceholders(statuses)
-	var nodeID uint64
-	err := q.db.QueryRowContext(ctx, `SELECT id FROM nodes WHERE status IN (`+marks+`) AND EXISTS (SELECT 1 FROM json_each(roles) WHERE value = ?) ORDER BY id LIMIT 1`,
-		append(args, int64(role))...).Scan(&nodeID)
-	return nodeID, err
+// PrimaryNodeIdentifier is the identifier of the node that has the primary
+// role. A host that takes on a database it did not create reads it once, to
+// write its machine.id.
+func (q *Queries) PrimaryNodeIdentifier(ctx context.Context) (string, error) {
+	var identifier string
+	err := q.db.QueryRowContext(ctx, `SELECT identifier FROM nodes WHERE EXISTS (SELECT 1 FROM json_each(roles) WHERE value = ?) ORDER BY id LIMIT 1`,
+		int64(apigen.NodeRole_NODE_ROLE_PRIMARY)).Scan(&identifier)
+	return identifier, err
 }
 
-// PrimaryNodeID is the node of the primary, or 0 before the first start has
-// written it.
+// PrimaryNodeID is the node that has the primary role, or 0 while the log
+// has not created it. The conversion from format 4 reads it to state the
+// author of an old write.
 func (q *Queries) PrimaryNodeID(ctx context.Context) (uint64, error) {
 	var nodeID uint64
 	err := q.db.QueryRowContext(ctx, `SELECT id FROM nodes WHERE EXISTS (SELECT 1 FROM json_each(roles) WHERE value = ?) ORDER BY id LIMIT 1`,
@@ -245,15 +222,16 @@ func (q *Queries) reduceNode(ctx context.Context, md *apigen.WriteMetadata, id u
 	if n == nil {
 		return fmt.Errorf("payload has no node")
 	}
-	return q.exec(ctx, `INSERT INTO nodes (id, name, identifier, status, roles, enrolled_time, enrollment_requested_at,
+	return q.exec(ctx, `INSERT INTO nodes (id, name, identifier, status, roles, enrolled_time, enrollment_requested_at, last_enrollment_requested_at,
   underlay_address, wg_public_key, host_addresses, host_addresses_unknown, metadata)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET name = excluded.name, identifier = excluded.identifier, status = excluded.status, roles = excluded.roles,
   enrolled_time = excluded.enrolled_time, enrollment_requested_at = excluded.enrollment_requested_at,
+  last_enrollment_requested_at = excluded.last_enrollment_requested_at,
   underlay_address = excluded.underlay_address, wg_public_key = excluded.wg_public_key, host_addresses = excluded.host_addresses,
   host_addresses_unknown = excluded.host_addresses_unknown, metadata = excluded.metadata`,
 		id, n.Operator.Name, n.Reported.Identifier, int64(n.Status), jsonList(n.Operator.Roles),
-		timeToMillis(n.Operator.EnrolledTime), timeToMillis(n.EnrollmentRequestedAt),
+		timeToMillis(n.Operator.EnrolledTime), timeToMillis(n.EnrollmentRequestedAt), timeToMillis(n.LastEnrollmentRequestedAt),
 		addressText(n.Reported.UnderlayAddress), n.Reported.WgPublicKey, hostAddressesJSON(n.Reported.HostAddresses), boolToInt(n.Reported.HostAddressesUnknown), metadataBlob(md))
 }
 

@@ -7,20 +7,18 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 const netproxyFileDescriptorLimit = uint32(65_536)
 
 func TestEnsureSystemDeploymentRepairsExistingSpec(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	created := statetest.MustCreateStoppedDeploymentForNode(store, apigen.Context{}, internaldeploy.SpaceID, internaldeploy.SelfName, node.ID, statetest.SpecWithVersion(""))
 	started := statetest.SetDeploymentWorkloadState(store, apigen.Context{}, created.Deployment.ID, "v0.0.194", true)
 
@@ -48,8 +46,8 @@ func TestEnsureSystemDeploymentRepairsExistingSpec(t *testing.T) {
 }
 
 func TestEnsureNetproxyDeploymentCreatesInternalConfig(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	cfg := EnsureNetproxy(store, node.ID, "v0.0.200")
 	if cfg == nil {
 		t.Fatal("netproxy config not returned")
@@ -76,9 +74,9 @@ func TestEnsureNetproxyDeploymentCreatesInternalConfig(t *testing.T) {
 }
 
 func TestInternalDeploymentsAreScopedByNodeID(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	nodeA := nodes.EnsurePrimaryNode(store, "node-a", "node-a", netip.MustParseAddr("10.0.0.1"), "")
-	nodeB := nodes.EnsurePrimaryNode(store, "node-b", "node-b", netip.MustParseAddr("10.0.0.2"), "")
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	nodeA := nodestest.EnsureNode(store, "node-a", "node-a", netip.MustParseAddr("10.0.0.1"), "")
+	nodeB := nodestest.EnsureNode(store, "node-b", "node-b", netip.MustParseAddr("10.0.0.2"), "")
 
 	a := EnsureNetproxy(store, nodeA.ID, "v0.0.200")
 	b := EnsureNetproxy(store, nodeB.ID, "v0.0.200")
@@ -91,8 +89,8 @@ func TestInternalDeploymentsAreScopedByNodeID(t *testing.T) {
 }
 
 func TestEnsureNetproxyDeploymentRepairsExistingSpec(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	cfg := EnsureNetproxy(store, node.ID, "v0.0.200")
 	broken := internaldeploy.NetproxySpec()
 	broken.Container().Runtime.FileDescriptorLimit = apigen.Some[uint32](128)
@@ -112,8 +110,8 @@ func TestEnsureNetproxyDeploymentRepairsExistingSpec(t *testing.T) {
 }
 
 func TestEnsureNetproxyDeploymentRepairsSpecOnceConcurrently(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	cfg := EnsureNetproxy(store, node.ID, "v0.0.200")
 	broken := internaldeploy.NetproxySpec()
 	broken.Container().Runtime.FileDescriptorLimit = apigen.Some[uint32](128)
@@ -133,8 +131,8 @@ func TestEnsureNetproxyDeploymentRepairsSpecOnceConcurrently(t *testing.T) {
 }
 
 func TestEnsureNetproxyDeploymentPreservesDesiredStateConcurrently(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	cfg := EnsureNetproxy(store, node.ID, "v0.0.200")
 	statetest.SetDeploymentWorkloadState(store, apigen.Context{}, cfg.Deployment.ID, "v0.0.199", false)
 	manualVersion := erru.Must(store.Queries().GetLatestDeployment(context.Background(), cfg.Deployment.ID)).Version()
@@ -155,8 +153,8 @@ func TestEnsureNetproxyDeploymentPreservesDesiredStateConcurrently(t *testing.T)
 }
 
 func TestEnsureNetproxyDeploymentRequiresExplicitVersion(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	defer func() {
 		if recover() == nil {
 			t.Fatal("EnsureNetproxyDeployment did not panic without version")
@@ -166,8 +164,8 @@ func TestEnsureNetproxyDeploymentRequiresExplicitVersion(t *testing.T) {
 }
 
 func TestEnsureNetproxyDeploymentPreservesExistingVersion(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	cfg := EnsureNetproxy(store, node.ID, "v0.0.200")
 
 	again := EnsureNetproxy(store, node.ID, "v0.0.201")

@@ -15,7 +15,7 @@ No platform change has been made. The adopted direction is workload-side:
 a UDP server binds `I` explicitly instead of the wildcard address. A server that
 must answer on more than one address sets `IPV6_RECVPKTINFO` and replies from
 the received destination address instead. `testexamples/netprobe` binds `I`
-(`serveUDP`, `main.go:290`). The platform-side options in this note are recorded
+(`serveUDP` in `main.go`). The platform-side options in this note are recorded
 and undecided.
 
 ## Current state
@@ -36,7 +36,7 @@ Address environment references, published host ports, and direct clients use
 
 ### Address layout
 
-`backend/lib/network/addr.go:25-49` defines the bit layout:
+The constants at the top of `backend/lib/network/addr.go` define the bit layout:
 
 ```text
 [ prefix 48 ][ space 16 ][ deployment 24 ][ ordinal 12 ][ placement 20 ][ run 8 ]
@@ -54,7 +54,7 @@ only at placement `/120` or host `/128` granularity.
 
 ### Source preference
 
-`addContainerV6Addr` (`backend/lib/network/manager_linux.go:560`) assigns `I`
+`addContainerV6Addr` (`backend/lib/network/manager_linux.go`) assigns `I`
 with `preferred_lft=0` and `O` as preferred. The recorded rationale is that a
 warming rollover candidate must not source traffic from `I` before promotion,
 because the previous run still holds the host route for `I` and would receive
@@ -65,11 +65,11 @@ the kernel selects `O` whenever it chooses a source itself.
 
 ### Promotion
 
-`Manager.Activate` (`backend/lib/network/manager_linux.go:272`) routes `I` to
+`Manager.Activate` (`backend/lib/network/manager_linux.go`) routes `I` to
 one run by replacing a host-side route:
 
 ```text
-dst <I>/128 dev <hostVeth>        # localWorkloadRoute, routes_linux.go:39
+dst <I>/128 dev <hostVeth>        # localWorkloadRoute, routes_linux.go
 ```
 
 Activation and rollover promotion do not write to the container network
@@ -77,9 +77,9 @@ namespace. Both addresses are already present, so promotion is a single
 host-side route replacement.
 
 The agent does read a live container's network namespace at runtime.
-`RecoverContainerNet` (`manager_linux.go:214`) calls `findContainerVeth`
-(`:231`) and `validateContainerV6Addresses` (`:235`) against running
-containers after an agent restart, both through `netlink.NewHandleAt`.
+`RecoverContainerNet` (`manager_linux.go`) calls `findContainerVeth` and
+`validateContainerV6Addresses` against running containers after an agent
+restart, both through `netlink.NewHandleAt`.
 
 ## Defect
 
@@ -121,7 +121,7 @@ confirmed in `/proc/net/udp6`. Its replies are sourced from `I` and connected
 clients succeed.
 
 The cause is `github.com/miekg/dns`, which uses `ReadMsgUDP` and `WriteMsgUDP`
-with `IPV6_PKTINFO` ancillary data (`udp.go:43,53`). No code under `backend/`
+with `IPV6_PKTINFO` ancillary data (its `udp.go`). No code under `backend/`
 sets `IPV6_RECVPKTINFO`. The behaviour is supplied by the library, not by the
 platform.
 
@@ -135,9 +135,9 @@ platform.
 | Netproxy DNS | No | `miekg/dns` sets `IPV6_PKTINFO` |
 | Ingress (HTTPS termination, TLS passthrough) | No | TCP only |
 
-Published host ports DNAT to `I` (`hostports.go:159` and
-`backend/lib/engine/runner/container.go:1214`, both `TargetV6: cn.InboundAddr`),
-and UDP is an accepted forward protocol (`container.go:1226`). A reply sourced
+Published host ports DNAT to `I` (`backend/lib/network/hostports.go` and
+`backend/lib/engine/runner/container.go`, both `TargetV6: cn.InboundAddr`),
+and UDP is an accepted forward protocol (`container.go`). A reply sourced
 from `O` does not match the conntrack entry, so reverse translation does not
 occur. No UDP host port existed in the test cluster, so this path has not been
 exercised.
@@ -184,8 +184,9 @@ namespace, so that source address selection is bypassed:
 default via fe80::1 dev eth0 src <I>
 ```
 
-The route is created without `Src` at `manager_linux.go:543`. A route preferred
-source (`rt6i_prefsrc`) overrides selection deterministically.
+The route is created without `Src` in `configureContainerSide`
+(`manager_linux.go`). A route preferred source (`rt6i_prefsrc`) overrides
+selection deterministically.
 
 Raising `preferred_lft` on `I` achieves a similar result but is not
 deterministic. With both addresses preferred, RFC 6724 rules 1 through 7 tie,
@@ -203,11 +204,11 @@ at promotion and removed at demotion.
 
 | Work | Location |
 |---|---|
-| `Src` on the namespace default route | `manager_linux.go:543` |
-| Namespace handle in `Activate` | `manager_linux.go:272`; `NewHandleAt` pattern at `:162`, `:402`, `:431` |
-| Re-assert after agent restart | `RecoverContainerNet:214`, alongside `:242` and `:245` |
+| `Src` on the namespace default route | `configureContainerSide` in `manager_linux.go` |
+| Namespace handle in `Activate` | `Activate` in `manager_linux.go`; the `NewHandleAt` pattern of `SetupContainerNet`, `findContainerVeth` and `validateContainerV6Addresses` |
+| Re-assert after agent restart | `RecoverContainerNet`, alongside its two `reconcileLocalWorkloadRoute` calls |
 | Remove the hint at demotion | Demotion path |
-| Divergence detection | `audit_state.go:47` currently tracks host-side routes only |
+| Divergence detection | `AuditSnapshot` in `audit_state.go` currently tracks host-side routes only |
 | Tests | `routes_linux_test.go`, `manager_test.go`, and the two e2e cases above |
 
 Estimated effort is half a day for the change and its wiring, and one to two
@@ -264,8 +265,8 @@ network namespace". Proposal C retires that property. The property is internal
 to `backend/lib/network` and is not part of any workload-facing contract. The
 agent already opens live containers' namespaces for reads during recovery, so
 the change extends existing access from read to write rather than introducing
-it. If the proposal is adopted, the comment at `manager_linux.go:269` must be
-updated.
+it. If the proposal is adopted, the comment on `Activate` in `manager_linux.go`
+must be updated.
 
 ## Proposal D: conntrack translation
 
@@ -310,9 +311,9 @@ listeners — advertises the run-scoped `O`, which changes on every run.
 
 **Filter dispatch requires rework.** DNAT runs at prerouting and the filter
 forward hook runs afterwards, so policy would see `O` as the destination.
-Dispatch is keyed on `I` (`filter.go:153`, `dispatch[cn.InboundAddr] = chain`).
-Rekeying it to `O` makes the vmap churn on every rollover instead of remaining
-stable per instance.
+Dispatch is keyed on both `I` and `O` of each attachment (`filter.go`,
+`dispatch[cn.InboundAddr] = chain` and `dispatch[cn.OutboundAddr] = chain`),
+and its `O` entries already change on every run.
 
 **Diagnosis becomes indirect.** `ip -6 addr` in the container does not show `I`,
 captures show `O`, and conntrack state is required to explain what a client

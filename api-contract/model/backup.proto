@@ -8,18 +8,36 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
+// BackupStatus is the backup of the write log to the bucket as the
+// replicator of the primary states it, with the size of the database and
+// the placement of the asset content beside it.
 message BackupStatus {
+  // The Backup settings enable the backup.
   bool configured = 1;
   bool running = 2;
+  // The bucket holds every block of the log.
   bool in_sync = 3;
-  uint64 local_txid = 4 [(cp.js_type) = "number"];
-  uint64 remote_txid = 5 [(cp.js_type) = "number"];
-  optional int64 last_successful_sync_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  // The last time an upload left the bucket with every block the log held.
+  optional int64 last_sync_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
   string error = 7;
   uint32 asset_pending = 8;
   bool asset_target_s3 = 9;
   string asset_error = 10;
   bool asset_keep_local = 11;
+  // The database file with its write-ahead log.
   uint64 db_size_bytes = 12 [(cp.js_type) = "number"];
-  uint64 wal_size_bytes = 13 [(cp.js_type) = "number"];
+  // The last block of the log, and the last block the bucket holds from
+  // block 1 with no gap.
+  int64 local_block_seq = 14 [(cp.js_type) = "number"];
+  int64 remote_block_seq = 15 [(cp.js_type) = "number"];
+  // The storage format of the log, which names the directory of the bucket
+  // the replicator writes. other_formats are the directories of other
+  // formats the bucket holds.
+  uint32 format = 16;
+  repeated uint32 other_formats = 17;
+  // The files of the directory.
+  uint32 files = 18;
+  optional int64 last_compaction_at = 19 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  reserved 4, 5, 13;
+  reserved "local_txid", "remote_txid", "wal_size_bytes", "last_successful_sync_at";
 }

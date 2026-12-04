@@ -1,10 +1,9 @@
 package deployments
 
 import (
-	"context"
 	"fmt"
+
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
@@ -98,12 +97,8 @@ func ValidateNodeNetworkingClaims(live nodes.LiveState, reservations []ingresspl
 // ValidateIngressAgainstSettings rejects a settings change whose Web UI
 // listeners intersect an existing ingress claim. The caller holds the global
 // store lock (SystemConfig.LockForUpdate).
-func ValidateIngressAgainstSettings(ctx context.Context, q *pq.Queries, primaryNodeID uint64, resolved *apigen.ClusterSettings) error {
+func ValidateIngressAgainstSettings(live nodes.LiveState, primaryNodeID uint64, resolved *apigen.ClusterSettings) error {
 	reservations := ReservationsFromSettings(primaryNodeID, resolved, literalString, literalBool)
-	live, err := nodes.ReadLiveState(ctx, q)
-	if err != nil {
-		return err
-	}
 	result := ingressplan.Evaluate(ingressPlanInputs(live, reservations, 0, 0, nil))
 	for _, diag := range result.Excluded {
 		name := fmt.Sprintf("deployment %d", diag.DeploymentID)

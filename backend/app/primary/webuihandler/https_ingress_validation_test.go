@@ -1,21 +1,21 @@
 package webuihandler
 
 import (
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"path/filepath"
 	"testing"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
 
 func TestHTTPSIngressUpdateOnSecondaryWithPassthrough(t *testing.T) {
 	dir := t.TempDir()
-	store := state.Open(filepath.Join(dir, "primary.db"))
+	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	secretManager, err := secrets.Initialize(dir, store)
 	if err != nil {
 		t.Fatalf("secrets.Initialize: %v", err)

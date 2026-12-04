@@ -17,7 +17,7 @@ import (
 )
 
 func TestARejectedOperationWritesNothingAndAWriteIsPublishedAsItWasBuilt(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	s.HoldScheduler(true)
 	defer s.Close()
 	ctx := context.Background()
@@ -75,7 +75,7 @@ func TestARejectedOperationWritesNothingAndAWriteIsPublishedAsItWasBuilt(t *test
 }
 
 func TestGrantEventsMatchRowsAndBootstrapReplay(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	ctx := context.Background()
 	replay := fullFold(t, s.q)
@@ -94,7 +94,7 @@ func TestGrantEventsMatchRowsAndBootstrapReplay(t *testing.T) {
 			t.Fatalf("invalid grant mutation: %+v", m)
 		}
 		foldInto(replay, block.Block)
-		assertFoldEqual(t, "grant replay", snapshotFold(t, s.q), retainForSnapshot(replay))
+		assertFoldEqual(t, "grant replay", snapshotFold(t, s.q), replay)
 		assertSnapshotMatchesRebuild(t, s.q)
 		if entity := m.Entity(); entity != nil {
 			header := &block.Core.Value.Events[0].Header

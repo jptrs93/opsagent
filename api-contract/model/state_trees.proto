@@ -12,6 +12,11 @@ option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 // produced it. A leaf of the reported tree is the entity alone. The sessions
 // are entities of core, in a branch of the core tree. The shapes are datamodel/state_trees; the path of a leaf is a list
 // of integers made of the tags below and the ids of the elements.
+//
+// A frame carries the view state of the trees. Where a list of a tree holds
+// more than a frame carries, a descriptor leaf states how many elements the
+// list holds: a tag named DESCRIPTOR beside the list. Each tree has a frame
+// of its own, so no change states a StateTree.
 enum StateTree {
   STATE_TREE_UNSPECIFIED = 0;
   STATE_TREE_CORE = 1;
@@ -29,6 +34,8 @@ enum CoreTreeTag {
   CORE_TREE_TAG_SESSIONS = 4;
   reserved 5;
   reserved "CORE_TREE_TAG_UNOWNED_SESSIONS";
+  // The count of each entity type of the core stream, keyed by the type.
+  CORE_TREE_TAG_COUNTS = 6;
 }
 
 enum CoreClusterTag {
@@ -62,9 +69,12 @@ enum CoreSpaceTag {
 enum CoreDeploymentTag {
   CORE_DEPLOYMENT_TAG_UNSPECIFIED = 0;
   CORE_DEPLOYMENT_TAG_ID = 1;
-  CORE_DEPLOYMENT_TAG_LIVE_VERSIONS = 2;
+  // The descriptor of the versions: every version the deployment has.
+  CORE_DEPLOYMENT_TAG_VERSIONS_DESCRIPTOR = 2;
   CORE_DEPLOYMENT_TAG_VERSIONS = 3;
   CORE_DEPLOYMENT_TAG_INSTANCES = 4;
+  // The descriptor of the instances: every instance the deployment had.
+  CORE_DEPLOYMENT_TAG_INSTANCES_DESCRIPTOR = 5;
 }
 
 // CoreValueTag is the element of a secret, a plain value or an asset.
@@ -87,6 +97,10 @@ enum ReportedTreeTag {
   REPORTED_TREE_TAG_LOG_CHUNKS = 3;
   REPORTED_TREE_TAG_DEPLOYMENT_METRICS_CHUNKS = 4;
   REPORTED_TREE_TAG_NODE_METRICS_CHUNKS = 5;
+  reserved 6;
+  reserved "REPORTED_TREE_TAG_NODE_STATUS_HISTORY";
+  // The count of each entity type of the reported stream, keyed by the type.
+  REPORTED_TREE_TAG_COUNTS = 7;
 }
 
 enum ReportedSpaceTag {
@@ -99,6 +113,21 @@ enum ReportedDeploymentTag {
   REPORTED_DEPLOYMENT_TAG_UNSPECIFIED = 0;
   REPORTED_DEPLOYMENT_TAG_DEPLOYMENT_ID = 1;
   REPORTED_DEPLOYMENT_TAG_INSTANCE_STATUSES = 2;
+  reserved 3;
+  reserved "REPORTED_DEPLOYMENT_TAG_INSTANCE_STATUS_HISTORY";
+}
+
+// ReportedStatusTag is the element of the statuses of an instance or of a
+// node. A status is a version of them: its place in the list is its version.
+enum ReportedStatusTag {
+  REPORTED_STATUS_TAG_UNSPECIFIED = 0;
+  // The id of the instance, or of the node.
+  REPORTED_STATUS_TAG_ID = 1;
+  // The descriptor of the versions: every status the instance or the node
+  // had.
+  REPORTED_STATUS_TAG_VERSIONS_DESCRIPTOR = 2;
+  // The view state holds the latest version.
+  REPORTED_STATUS_TAG_VERSIONS = 3;
 }
 
 enum CoreSessionsTag {
@@ -260,8 +289,124 @@ message UserSessionWrapper {
   UserSession session = 2 [(cp.go_value) = true];
 }
 
-message DeploymentVersionList {
-  repeated uint32 values = 1;
+// The counts of an entity type, as the count leaf of the type states them.
+//
+// - total is how many were ever written: what the tree holds and what was
+//   pruned.
+// - Each other field is one class and counts what is in it. An entity, or a
+//   version of one, is in at most one class. Where two apply, deleted is the
+//   one.
+// - reconciling is what the cluster is reconciled against. deleted is held
+//   by the tree and deleted. pruned is gone from the tree by a prune rule.
+// - What the fields leave of the total is one more class, which a reader
+//   computes. The class is named with each message.
+// - The fields named versions_ count the versions of the entities.
+//
+// The classes are part of the protocol with the prune rules
+// (docs/engineering/api.md, The write log).
+
+// An entity nothing is reconciled against, held until its delete prunes it.
+// What is left of the total is held.
+message EntityCounts {
+  uint64 total = 1 [(cp.js_type) = "number"];
+  uint64 pruned = 2 [(cp.js_type) = "number"];
+}
+
+// An entity that is reconciled against. Nothing is left of the total of the
+// system config, a policy, a space or a store reset. What is left of the
+// grants is disabled, and of the grant templates unused: no grant that is
+// not disabled applies the template.
+message ReconcilingEntityCounts {
+  uint64 total = 1 [(cp.js_type) = "number"];
+  uint64 reconciling = 2 [(cp.js_type) = "number"];
+  uint64 pruned = 3 [(cp.js_type) = "number"];
+}
+
+// Nothing is left of the total of the deployments. What is left of the total
+// of the versions is history: a version of a deployment that is not deleted,
+// which is not its current version and which no instance that is not final
+// runs.
+message DeploymentCounts {
+  uint64 total = 1 [(cp.js_type) = "number"];
+  // Not deleted.
+  uint64 reconciling = 2 [(cp.js_type) = "number"];
+  uint64 deleted = 3 [(cp.js_type) = "number"];
+  uint64 pruned = 4 [(cp.js_type) = "number"];
+  uint64 versions_total = 5 [(cp.js_type) = "number"];
+  // The current version of a deployment that is not deleted, and each
+  // version an instance that is not final runs.
+  uint64 versions_reconciling = 6 [(cp.js_type) = "number"];
+  // Any other version of a deleted deployment, the version that deleted it
+  // included.
+  uint64 versions_deleted = 7 [(cp.js_type) = "number"];
+  uint64 versions_pruned = 8 [(cp.js_type) = "number"];
+}
+
+// Nothing is left of the total.
+message InstanceCounts {
+  uint64 total = 1 [(cp.js_type) = "number"];
+  // Not final. An instance of a deleted deployment that is not final is
+  // reconciling: a node still runs it.
+  uint64 reconciling = 2 [(cp.js_type) = "number"];
+  // Final, of a deployment that is not deleted.
+  uint64 finalised = 3 [(cp.js_type) = "number"];
+  // Final, of a deleted deployment.
+  uint64 deleted = 4 [(cp.js_type) = "number"];
+  uint64 pruned = 5 [(cp.js_type) = "number"];
+}
+
+// Nothing is left of the total.
+message NodeCounts {
+  uint64 total = 1 [(cp.js_type) = "number"];
+  // Not evicted.
+  uint64 reconciling = 2 [(cp.js_type) = "number"];
+  uint64 evicted = 3 [(cp.js_type) = "number"];
+  uint64 pruned = 4 [(cp.js_type) = "number"];
+}
+
+// A secret, a plain value or an asset. Its delete prunes it with its
+// versions, so it has no field deleted. What is left of each total is
+// unreferenced: a value no version of which is pinned, and a version that is
+// not pinned, the latest included.
+message ValueCounts {
+  uint64 total = 1 [(cp.js_type) = "number"];
+  // A version of it is pinned.
+  uint64 reconciling = 2 [(cp.js_type) = "number"];
+  uint64 pruned = 3 [(cp.js_type) = "number"];
+  uint64 versions_total = 4 [(cp.js_type) = "number"];
+  // Pinned: a deployment version counted in
+  // DeploymentCounts.versions_reconciling names it, or the cluster settings
+  // do.
+  uint64 versions_reconciling = 5 [(cp.js_type) = "number"];
+  uint64 versions_pruned = 6 [(cp.js_type) = "number"];
+}
+
+// A status is a version of the statuses of its instance, so the counts are
+// of versions alone. What is left of the total is history: an earlier status
+// of an instance that is not final.
+message InstanceStatusCounts {
+  uint64 total = 1 [(cp.js_type) = "number"];
+  // The latest status of an instance that is not final.
+  uint64 latest = 2 [(cp.js_type) = "number"];
+  // A status of a final instance of a deployment that is not deleted.
+  uint64 finalised = 3 [(cp.js_type) = "number"];
+  // A status of a final instance of a deleted deployment.
+  uint64 deleted = 4 [(cp.js_type) = "number"];
+  uint64 pruned = 5 [(cp.js_type) = "number"];
+}
+
+// What is left of the total is history: an earlier status of a node.
+message NodeStatusCounts {
+  uint64 total = 1 [(cp.js_type) = "number"];
+  // The latest status of a node.
+  uint64 latest = 2 [(cp.js_type) = "number"];
+  uint64 pruned = 3 [(cp.js_type) = "number"];
+}
+
+// ListDescriptor stands in a frame for a list of a state tree that the frame
+// does not carry whole: the number of elements the list holds.
+message ListDescriptor {
+  uint64 count = 1 [(cp.js_type) = "number"];
 }
 
 // StateLeaf is one leaf as a frame carries it: the kind is stated, and the
@@ -298,32 +443,69 @@ message StateLeaf {
     UserInviteWrapper user_invite = 31;
     UserRecoveryWrapper user_recovery = 32;
     // The id leaf of an element: a deployment, a secret, a plain value, an
-    // asset, the user of a group of sessions, a space or a deployment of the
-    // reported tree.
+    // asset, the user of a group of sessions, and in the reported tree a
+    // space, a deployment, and the instance or the node of a list of
+    // statuses.
     uint64 id = 28 [(cp.js_type) = "number"];
-    // The versions of a deployment the tree holds: the current one and each
-    // one a retained instance pins.
-    DeploymentVersionList live_versions = 29;
     string hostname = 30;
+    ListDescriptor list = 33;
+    // The count leaf of an entity type, at the root of its tree: one of
+    // these, by the type.
+    EntityCounts counts = 34;
+    DeploymentCounts deployment_counts = 35;
+    InstanceCounts instance_counts = 36;
+    NodeCounts node_counts = 37;
+    ValueCounts value_counts = 38;
+    InstanceStatusCounts instance_status_counts = 39;
+    NodeStatusCounts node_status_counts = 40;
+    ReconcilingEntityCounts reconciling_counts = 41;
   }
+  reserved 29;
+  reserved "live_versions";
 }
 
 // StateChange is one change to a tree. A removed path is gone with
-// everything under it; any other change sets the leaf at the path.
+// everything under it; any other change sets the leaf at the path. The
+// tree is that of the frame the change is in.
 message StateChange {
-  StateTree tree = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
   repeated uint64 path = 2 [(cp.js_type) = "number"];
   bool removed = 3;
   bytes leaf = 4; // an encoded StateLeaf; a JSON response carries the leaf itself
+  reserved 1;
+  reserved "tree";
 }
 
-// StateFrame is the trees of a viewer at a block. A snapshot holds every leaf
-// of the viewer's scope and replaces what the viewer holds. Any other frame
-// holds the changes of one block within the scope, with the changes of the
-// scope itself: a path the viewer gained arrives with its leaves, and a path
-// it lost is removed.
-message StateFrame {
+// BlockFrame is the trees of a viewer at a block: a frame for each tree.
+//
+// The first block frame of a connection holds both frames, each with every
+// leaf of the viewer's scope in its tree, and replaces what the viewer
+// holds. Every later one holds the frame of each tree the block changed
+// within the scope, with the changes of the scope itself: a path the viewer
+// gained arrives with its leaves, and a path it lost is removed.
+//
+// It is also the receipt of a write: a core frame with the leaves the tree
+// holds for what the write touched, within what the writer takes, at the
+// block they were read at.
+message BlockFrame {
   int64 block_seq = 1 [(cp.js_type) = "number"];
-  bool snapshot = 2;
-  repeated StateChange changes = 3;
+  // The primary's clock at the block: the time of its last event, epoch ms.
+  int64 time = 2 [(cp.js_type) = "number"];
+  CoreFrame core = 3;
+  ReportedFrame reported = 4;
+}
+
+// CoreFrame is the changes to the core tree of a viewer, in the order they
+// apply, at an event of the core stream.
+message CoreFrame {
+  // The number of the last event of the core stream the frame holds.
+  uint64 write_seq = 1 [(cp.js_type) = "number"];
+  repeated StateChange changes = 2;
+}
+
+// ReportedFrame is the changes to the reported tree of a viewer, in the
+// order they apply, at an event of the reported stream.
+message ReportedFrame {
+  // The number of the last event of the reported stream the frame holds.
+  uint64 write_seq = 1 [(cp.js_type) = "number"];
+  repeated StateChange changes = 2;
 }

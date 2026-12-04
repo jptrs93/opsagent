@@ -28,8 +28,8 @@ where it reads well, `key=value` for status dumps:
 slog.ErrorContext(ctx, fmt.Sprintf("creating prepare log file %s failed", logPath), "err", err)
 
 // status-dump style
-slog.InfoContext(ctx, fmt.Sprintf("Run: starting prepare configSeqNo=%d preparerSeqNo=%d",
-    config.Version, currentPreparer.Version()))
+slog.InfoContext(ctx, fmt.Sprintf("applying node snapshot from primary blockSeq=%d instances=%d",
+    frame.blockSeq, len(frame.instances)))
 ```
 
 Not this:
@@ -83,32 +83,38 @@ One tag per component boundary; PascalCase. Current tags:
 | `Ingress` | `app/netproxy/ingress.go` (`RunTLSIngress`) |
 | `Certs` | `app/netproxy/certs.go` (`certStore.Run`) |
 | `NetstateWatch` | `app/netproxy/netstatewatch/watcher.go` |
-| `NetStateWriter` | `app/netproxy/netstate.go` (`RunNetStateWriter`, agent side) |
-| `Worker` | `app/secondary` (worker agent root) |
+| `NetStateWriter` | `app/netproxy/netstate.go` (`NetStateWriter.Run`, both roles) |
+| `Secondary` | `app/secondary/startup.go` (`Run`, worker agent root) |
 | `ClusterSession` | `app/secondary/cluster_session.go` (worker→primary session) |
 | `Retention` | `app/secondary/retention.go` |
+| `Eviction` | `app/secondary/eviction.go` (`handleEviction`) |
 | `VolumeSweep` | `lib/engine/runner/volume_sweep.go` (`VolumeSweeper.Run`, both roles) |
+| `ContainerSweep` | `lib/engine/runner/sweep.go` (`SweepForeignContainers`, both roles) |
+| `NixStore` | `lib/engine/prepare/nixstore` (`New`) |
 | `ChunkArchive` | `lib/chunkarchive/archiver.go` (`Archiver.Run`, both roles) |
 | `LogShipper` | `app/secondary/logs.go` |
 | `Enrollment` | `app/secondary/enrollment.go`, `app/primary/enrollmenthandler` |
 | `CertRenewal` | `app/secondary/certrenewal.go` |
 | `Primary` | `app/primary` (primary process root) |
+| `HostAddresses` | `app/primary/runtime.go` (`runHostAddressInventory`, the primary's own node) |
 | `Backup` | `app/primary/backup` |
-| `ClusterServer` | `app/primary/clusterserver`, `app/primary/clusterhandler` |
+| `ClusterServer` | `app/primary/clusterserver` (`RunPrimary`, `RunEnrollment`; the requests that `clusterhandler` and `enrollmenthandler` serve inherit it) |
 | `NodePublisher` | `app/primary/nodepublisher` |
 | `NetmapApplier` | `app/primary/netmapapply.go` (primary's in-process map applier) |
 | `WebUI` | `app/primary/webui` |
 | `Secrets` | `app/primary/domain/secrets` |
+| `Values` | `app/primary/domain/values` (`RenamePlainValue`) |
 | `Runtime` | `lib/runtimebin` (`ReconcileAtStartup`, both roles) |
 | `Network` | `lib/network` |
 | `NetAudit` | `lib/netaudit` |
 | `AcmeIssue` | `app/primary/domain/acmeissue` |
 | `AcmeNode` | `lib/acmenode` |
 | `CertFetch` | `app/secondary` (certificate secret fetch) |
-| `LogCollector` | `lib/log/logmanager` |
-| `Metrics` | `lib/metrics` (`Sampler.Run`), `lib/metrics/metricstore` (`Start`) |
+| `LogCollector` | `lib/log/logmanager` (`NewLogStreamCollector`) |
+| `LogManager` | `lib/log/logmanager` (`newManager`) |
+| `Metrics` | `lib/metrics` (`Sampler.Run`, `Sampler.RunVolumes`, `RunNode`), `lib/metrics/metricstore` (`Start`, `StartNode`), `app/secondary/metrics.go` (metrics queries) |
 | `LocalInputs` | `app/secondary/localinputs` (`Open`, tags the worker run ctx) |
-| `Store` | storage layer fallbacks where no caller ctx exists |
+| `Store` | storage layer fallbacks where no caller ctx exists, `app/primary/domain/deployments` (`EnsureSystem`, `EnsureNetproxy`) |
 
 When adding a component, pick a new tag, create the root context in one place,
 and add a row here.
@@ -117,11 +123,13 @@ and add a row here.
 
 - HTTP handlers already receive a per-request context (`apigen.Context.Ctx`);
   use it — never build a fresh Background context inside a request handler.
-  The generated mux attaches the request path/user KVs.
+  The Web UI's `VerifyAuth` (`app/primary/webuihandler/auth.go`) attaches the
+  `user` KV; the generated mux puts the request path into the message of the
+  line it logs for a failed request.
 - `apigen/mux_util.gen.go` and other `*.gen.go` files are codegen output —
   never hand-edit their log calls.
 - Never log secret values, tokens, or PEM material; redact command lines that
-  may embed credentials (see `nixdocker.sanitizeCommandForLogs`).
+  may embed credentials (see `sanitizeCommandForLogs` in `lib/repo/git`).
 - Log levels: 4xx-class client feedback and routine progress are Info; degraded
   but self-healing conditions are Warn; faults needing attention are Error;
   per-connection/per-query noise is Debug, rate-limited where high-volume

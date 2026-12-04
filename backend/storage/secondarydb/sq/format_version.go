@@ -7,7 +7,7 @@ import (
 	"strconv"
 )
 
-const DataModelFormatVersion = 3
+const DataModelFormatVersion = 4
 
 // convertedFromFormat is the oldest format Open converts. Format 2 is what
 // v0.0.616 to v0.0.638 wrote.
@@ -54,6 +54,11 @@ func requireDataModelFormat(db *sql.DB) {
 	if version < 3 {
 		if err := convertToFormat3(db); err != nil {
 			panic(fmt.Errorf("converting the database to format 3: %w", err))
+		}
+	}
+	if version < 4 {
+		if err := convertToFormat4(db); err != nil {
+			panic(fmt.Errorf("converting the database to format 4: %w", err))
 		}
 	}
 }

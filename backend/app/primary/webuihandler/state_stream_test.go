@@ -17,6 +17,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -65,11 +66,11 @@ func openTestEventStream(t *testing.T, h *Handler, userID uint64) (<-chan *apige
 		}
 	}()
 	side := recvMsg(t, out)
-	if !side.SecretsStatus.Present || !side.BackupStatus.Present || !side.IngressDiagnostics.Present || side.Frame.Present {
+	if !side.SecretsStatus.Present || !side.BackupStatus.Present || !side.IngressDiagnostics.Present || hasFrames(side) {
 		t.Fatalf("first message is not the sidecar statuses: %+v", side)
 	}
 	opening := recvMsg(t, out)
-	if !opening.Frame.Present || !opening.Frame.Value.Snapshot || opening.Frame.Value.BlockSeq != opening.BlockSeq || !opening.NodeAccess.Present {
+	if !hasFrames(opening) || !opening.NodeAccess.Present {
 		t.Fatalf("second message is not the snapshot with the node access list: %+v", opening)
 	}
 	return out, opening
@@ -97,7 +98,7 @@ func TestBackupStatusIsIndependentOfCoreSequenceAndMutex(t *testing.T) {
 	}
 	h.Store.Mu.Unlock()
 	msg := recvMsg(t, updates)
-	if msg.Frame.Present || msg.BlockSeq != 0 || !msg.BackupStatus.Present || !reflect.DeepEqual(msg.BackupStatus.Value, status) {
+	if hasFrames(msg) || msg.BlockSeq != 0 || !msg.BackupStatus.Present || !reflect.DeepEqual(msg.BackupStatus.Value, status) {
 		t.Fatalf("backup status was sequenced or lost: %+v", msg)
 	}
 	if lastBlockSeq(t, h) != before {
@@ -129,7 +130,7 @@ func TestTheStreamSendsTheFrameOfACommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := recvMsg(t, updates)
-	if !msg.Frame.Present || msg.Frame.Value.Snapshot || msg.BlockSeq != created.Meta.BlockSeq() || msg.Frame.Value.BlockSeq != created.Meta.BlockSeq() || foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)[created.PlainValueID] == nil {
+	if !hasFrames(msg) || msg.BlockSeq != created.Meta.BlockSeq() || foldMsg(msg, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)[created.PlainValueID] == nil {
 		t.Fatalf("the commit did not arrive as one frame at its block: %+v", msg)
 	}
 }
@@ -141,15 +142,36 @@ func TestObservedStatusIsOneSequencedFrame(t *testing.T) {
 	before := lastBlockSeq(t, h)
 	nodes.SetNodeStatusByIdentifier(h.Store, node.Identifier, true, time.Now())
 	msgs := f.drain()
-	if len(msgs) != 1 || len(frameOf(msgs[0]).Changes) != 1 {
+	element := statetree.NodeStatus(node.ID)
+	counted := statetree.Counts(statetree.Reported, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS)
+	if len(msgs) != 1 || sentOf(frameOf(msgs[0])).Len() != 4 || !frameOf(msgs[0]).Core.Present {
 		t.Fatalf("observation was lost or mixed with other leaves: %+v", msgs)
 	}
 	status := foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS)[node.ID]
 	if status == nil || !status.Value.NodeStatus.IsConnected {
 		t.Fatalf("the frame does not hold the status: %+v", msgs[0])
 	}
+	changes := frameOf(msgs[0]).Reported.Value.Changes
+	leaf, err := apigen.DecodeStateLeaf(changes[1].Leaf)
+	if err != nil || !slices.Equal(changes[1].Path, statetree.StatusVersionsDescriptor(element).Path) || leaf.Value.List == nil || leaf.Value.List.Count != 1 {
+		t.Fatalf("the frame does not hold the descriptor of the statuses the node had: %+v, %v", changes[1], err)
+	}
+	if !slices.Equal(changes[0].Path, statetree.StatusID(element).Path) || !slices.Equal(changes[2].Path, statetree.StatusVersion(element, 1).Path) || !slices.Equal(changes[3].Path, counted.Path) {
+		t.Fatalf("the frame does not hold the id of the node, the status as version 1 and the count of the statuses: %+v", changes)
+	}
 	if msgs[0].BlockSeq != before+1 || lastBlockSeq(t, h) != before+1 {
 		t.Fatal("observation did not write exactly one block")
+	}
+	nodes.SetNodeStatusByIdentifier(h.Store, node.Identifier, false, time.Now())
+	changes = frameOf(f.drain()[0]).Reported.Value.Changes
+	if len(changes) != 4 || !slices.Equal(changes[0].Path, statetree.StatusVersionsDescriptor(element).Path) ||
+		!changes[1].Removed || !slices.Equal(changes[1].Path, statetree.StatusVersion(element, 1).Path) ||
+		changes[2].Removed || !slices.Equal(changes[2].Path, statetree.StatusVersion(element, 2).Path) {
+		t.Fatalf("the next status is not the descriptor, the removal of version 1 and version 2: %+v", changes)
+	}
+	leaf, err = apigen.DecodeStateLeaf(changes[3].Leaf)
+	if err != nil || !slices.Equal(changes[3].Path, counted.Path) || !reflect.DeepEqual(*leaf.Value.NodeStatusCounts, apigen.NodeStatusCounts{Total: 2, Latest: 1}) {
+		t.Fatalf("the count of the statuses of nodes is not two with one the latest: %+v, %v", leaf.Value.NodeStatusCounts, err)
 	}
 }
 
@@ -163,7 +185,7 @@ func TestCreatingCoreArrivesWithItsObservation(t *testing.T) {
 	if len(msgs) != 1 || len(foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE)) != 1 || len(foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS)) != 1 {
 		t.Fatalf("creating core and observation were not one frame: %+v", msgs)
 	}
-	if !msgs[0].NodeAccess.Present || len(msgs[0].NodeAccess.Value.Items) != 1 {
+	if !msgs[0].NodeAccess.Present || len(msgs[0].NodeAccess.Value.Items) != 2 {
 		t.Fatalf("a new node did not arrive with the node access list: %+v", msgs[0].NodeAccess)
 	}
 	f.assertCurrent("after the enrolment request")
@@ -183,9 +205,15 @@ func TestSessionUpdatesReachOnlyTheirOwner(t *testing.T) {
 	}
 	for i, f := range []*testFollower{a, b} {
 		owner := uint64(i + 1)
-		msgs := f.drain()
+		all := f.drain()
+		if want := map[uint64]int{1: 4, 2: 2}[owner]; len(all) != want {
+			t.Fatalf("user %d received %d messages for the four session writes, want %d: a cluster admin receives every block, and another user the blocks that change what it holds", owner, len(all), want)
+		}
+		msgs := slices.DeleteFunc(all, func(m *apigen.EventStreamMsg) bool {
+			return len(foldMsg(m, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION))+len(foldMsg(m, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION)) == 0
+		})
 		if len(msgs) != 2 {
-			t.Fatalf("user %d received %d messages for its two session writes: %s", owner, len(msgs), frameText(msgs...))
+			t.Fatalf("user %d received %d messages with a session for its two session writes: %s", owner, len(msgs), frameText(msgs...))
 		}
 		agents, sessions := foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION), foldMsg(msgs[1], apigen.CoreEntityType_CORE_ENTITY_USER_SESSION)
 		if len(agents) != 1 || len(sessions) != 1 || len(foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_USER_SESSION)) != 0 {
@@ -243,7 +271,7 @@ func TestAGrantChangesTheScopeOfTheUserItSelectsAndNoOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := a.drain()
-	if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)[hidden.PlainValueID] == nil ||
+	if len(msgs) != 1 || foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)[hidden.PlainValueID] == nil ||
 		foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)[grant.ID] == nil || foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_SPACE)[staging.ID] == nil {
 		t.Fatalf("the grant did not arrive with what it reveals, in one frame: %+v", msgs)
 	}
@@ -255,7 +283,7 @@ func TestAGrantChangesTheScopeOfTheUserItSelectsAndNoOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs = a.drain()
-	if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || len(foldOpening(msgs[0])) != 0 {
+	if len(msgs) != 1 || len(foldOpening(msgs[0])) != 0 {
 		t.Fatalf("a revocation is one frame of removals: %+v", msgs)
 	}
 	if a.holds(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, hidden.PlainValueID) || a.holds(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, grant.ID) || a.holds(apigen.CoreEntityType_CORE_ENTITY_SPACE, staging.ID) {
@@ -264,9 +292,6 @@ func TestAGrantChangesTheScopeOfTheUserItSelectsAndNoOther(t *testing.T) {
 	a.assertCurrent("after the revocation")
 	if msgs := b.drain(); len(msgs) != 0 {
 		t.Fatalf("a revocation for user 2 reached user 3: %+v", msgs)
-	}
-	if a.snapshots != 1 || b.snapshots != 1 {
-		t.Fatalf("a change of scope sent a snapshot: %d %d", a.snapshots, b.snapshots)
 	}
 }
 
@@ -281,7 +306,7 @@ func TestSubscriberOverflowEndsStreamAndReconnectBootstraps(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if msg.Frame.Present && msg.Frame.Value.Snapshot {
+			if hasFrames(msg) {
 				close(ready)
 				<-release
 			}
@@ -350,7 +375,7 @@ func TestANetworkPolicyLeavesAndEntersAScopeWithItsPeers(t *testing.T) {
 	}
 	changed := writeNetworkPolicyForTest(t, h.Store, created.NetworkPolicyID, policy(hidden.ID))
 	msgs := limited.drain()
-	if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || !slices.Equal(limited.lost(kind), []uint64{created.NetworkPolicyID}) || len(foldMsg(msgs[0], kind)) != 0 {
+	if len(msgs) != 1 || !slices.Equal(limited.lost(kind), []uint64{created.NetworkPolicyID}) || len(foldMsg(msgs[0], kind)) != 0 {
 		t.Fatalf("a policy that moved to a hidden space was not removed: %s", frameText(msgs...))
 	}
 	if msgs := admin.drain(); len(msgs) != 1 || len(foldMsg(msgs[0], kind)) != 1 || len(admin.lost(kind)) != 0 {
@@ -383,8 +408,8 @@ func TestAGrantDeleteIsARemovalForWhoHeldIt(t *testing.T) {
 	}
 	kind := apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT
 	msgs := admin.drain()
-	if len(msgs) != 1 || len(frameOf(msgs[0]).Changes) != 1 || !slices.Equal(admin.lost(kind), []uint64{grant.ID}) {
-		t.Fatalf("admin did not receive the removal of the grant alone: %s", frameText(msgs...))
+	if len(msgs) != 1 || sentOf(frameOf(msgs[0])).Len() != 2 || !slices.Equal(admin.lost(kind), []uint64{grant.ID}) {
+		t.Fatalf("admin did not receive the removal of the grant and the count of the grants alone: %s", frameText(msgs...))
 	}
 	affected.drain()
 	if affected.holds(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, hidden.PlainValueID) || affected.holds(kind, grant.ID) {
@@ -439,8 +464,12 @@ func TestGrantSelectorDecidesWhoHoldsTheGrant(t *testing.T) {
 	check := func(step string, id uint64, adminRemoved, twoHolds, threeHolds bool) {
 		t.Helper()
 		msgs := admin.drain()
-		if len(msgs) != 1 || frameOf(msgs[0]).Snapshot || len(frameOf(msgs[0]).Changes) != 1 {
-			t.Fatalf("%s: an access manager the grant does not select received %+v", step, msgs)
+		want := 1
+		if step == "create" || step == "delete" {
+			want = 2
+		}
+		if len(msgs) != 1 || sentOf(frameOf(msgs[0])).Len() != want {
+			t.Fatalf("%s: a cluster admin the grant does not select received %s, want the grant, and the count of the grants when it changes", step, frameText(msgs...))
 		}
 		if removed := slices.Equal(admin.lost(kind), []uint64{id}); removed != adminRemoved || (!adminRemoved && foldMsg(msgs[0], kind)[id] == nil) {
 			t.Fatalf("%s: the access manager's frame is not the grant: %s", step, frameText(msgs...))
@@ -457,9 +486,6 @@ func TestGrantSelectorDecidesWhoHoldsTheGrant(t *testing.T) {
 				t.Fatalf("%s: user %d holds the staging space = %v, want %v", step, user, got, want)
 			}
 			f.assertCurrent(step)
-			if f.snapshots != 1 {
-				t.Fatalf("%s: user %d was sent a snapshot", step, user)
-			}
 		}
 	}
 
@@ -485,4 +511,72 @@ func TestGrantSelectorDecidesWhoHoldsTheGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("delete", grant.ID, true, false, false)
+}
+
+func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
+	h, staging := newEnforcementTestHandler(t)
+	admin, other := followUser(t, h, 1), followUser(t, h, 2)
+	counts := func(f *testFollower) int {
+		n := 0
+		f.held.Each(func(r statetree.Ref, _ []byte) {
+			if len(r.Path) == 2 && r.Path[0] == statetree.AllCounts(r.Tree).Path[0] {
+				n++
+			}
+		})
+		return n
+	}
+	types := len(pq.ReducedTypes())
+	if counts(admin) != types || counts(other) != 0 {
+		t.Fatalf("the cluster admin opens with %d counts and another user with %d, want %d and none", counts(admin), counts(other), types)
+	}
+	hidden := func() {
+		t.Helper()
+		if _, err := values.CreatePlainValue(h.Store, fmt.Sprint("staging-only-", lastBlockSeq(t, h)), staging.ID, 0, apigen.UserAuthor(1), "value"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	everyBlock := func(f *testFollower, who string) {
+		t.Helper()
+		msgs := f.drain()
+		if len(msgs) != 1 {
+			t.Fatalf("%s received %d messages for one block", who, len(msgs))
+		}
+		var core, reported uint64
+		h.Store.View(func() { core, reported = h.Store.Heads() })
+		frame := frameOf(msgs[0])
+		if frame.BlockSeq != lastBlockSeq(t, h) || frame.Time == 0 || !frame.Core.Present || frame.Core.Value.WriteSeq != core ||
+			!frame.Reported.Present || frame.Reported.Value.WriteSeq != reported || len(frame.Reported.Value.Changes) != 0 {
+			t.Fatalf("%s did not receive the block with both frames at the head of each stream, the reported one with no change: %s", who, frameText(msgs...))
+		}
+	}
+	hidden()
+	everyBlock(admin, "the cluster admin")
+	if msgs := other.drain(); len(msgs) != 0 {
+		t.Fatalf("a user was sent a block that changes nothing it holds: %s", frameText(msgs...))
+	}
+	grant, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self())
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin.drain()
+	other.drain()
+	if counts(other) != types {
+		t.Fatalf("a user made a cluster admin holds %d counts, want %d", counts(other), types)
+	}
+	hidden()
+	everyBlock(other, "the user made a cluster admin")
+	other.assertCurrent("as a cluster admin")
+	admin.drain()
+	if err := h.Authz.DeleteGrant(grant.ID, h.Store.Self()); err != nil {
+		t.Fatal(err)
+	}
+	other.drain()
+	if counts(other) != 0 {
+		t.Fatalf("a user who is no longer a cluster admin holds %d counts", counts(other))
+	}
+	hidden()
+	if msgs := other.drain(); len(msgs) != 0 {
+		t.Fatalf("a user who is no longer a cluster admin was sent a block that changes nothing it holds: %s", frameText(msgs...))
+	}
+	other.assertCurrent("after the grant was deleted")
 }

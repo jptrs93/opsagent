@@ -12,7 +12,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/sq"
 )
 
-// clockToNanos serializes a status HLC clock to its DB integer form (unix
+// clockToNanos serializes the time of a status to its DB integer form (unix
 // nanoseconds). An absent clock maps to 0 — the "no status yet" placeholder.
 func clockToNanos(t apigen.Maybe[time.Time]) int64 {
 	if !t.Present || t.Value.IsZero() {
@@ -52,6 +52,7 @@ func instanceStatusRowToProto(r sq.InstanceStatus) *apigen.InstanceStatus {
 			RunningArtifact:  r.RunnerArtifact.String,
 			Status:           apigen.RunningStatus(r.RunnerStatus.Int64),
 			NumberOfRestarts: uint32(r.RunnerNumRestarts.Int64),
+			CrashReason:      apigen.CrashReason(r.RunnerCrashReason),
 		}
 		if r.RunnerPid.Valid {
 			run.RunningPid = apigen.Some(uint32(r.RunnerPid.Int64))
@@ -102,6 +103,7 @@ func instanceStatusProtoToInsertParams(st *apigen.InstanceStatus) sq.InsertInsta
 			p.RunnerLastRestartAt = nullInt(r.LastRestartAt.Value.UnixMilli(), true)
 		}
 		p.RunnerExitCode = nullInt(int64(r.ExitCode.Value), r.ExitCode.Present)
+		p.RunnerCrashReason = int64(r.CrashReason)
 		p.RunnerExtraBlob = runnerStatusExtraBlob(r)
 	}
 	return p

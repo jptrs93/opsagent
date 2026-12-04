@@ -14,7 +14,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 const (
@@ -65,7 +65,7 @@ type env struct {
 
 func newEnv(t *testing.T, archive bool) *env {
 	t.Helper()
-	db := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	db := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = db.Close() })
 	e := &env{bucket: &fakeBucket{objects: map[string]Object{}}, settings: &apigen.ClusterSettings{}}
 	e.settings.Backup.Enabled = systemconfig.BoolLiteral(true)

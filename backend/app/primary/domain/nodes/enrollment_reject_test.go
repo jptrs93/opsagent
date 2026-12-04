@@ -9,6 +9,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 const testEnrollmentWGKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
@@ -23,10 +24,10 @@ func mustUpsertEnrollmentRequest(t *testing.T, store *state.Engine, remoteAddres
 }
 
 func TestEnrollmentHelloRejectsEnrolledIdentifiers(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	ctx := context.Background()
-	primary := EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	primary := ensureNode(store, "primary", "primary", testUnderlay, "")
 	before := fingerprint(t, store)
 	_, _, err := UpsertEnrollmentRequest(store, "192.0.2.9", "v1", apigen.NodeReported{Identifier: primary.Identifier, UnderlayAddress: mustAddr("192.0.2.9"), WgPublicKey: testEnrollmentWGKey})
 	if !errors.Is(err, ErrEnrollmentIdentifierEnrolled) {

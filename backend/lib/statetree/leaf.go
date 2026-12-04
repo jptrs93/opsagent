@@ -14,8 +14,10 @@ func HostnameLeaf(hostname string) []byte {
 	return encode(apigen.StateLeafValueOneof{Hostname: &hostname})
 }
 
-func LiveVersionsLeaf(versions []uint32) []byte {
-	return encode(apigen.StateLeafValueOneof{LiveVersions: &apigen.DeploymentVersionList{Values: versions}})
+// ListLeaf is the descriptor of a list the tree does not hold whole: the
+// number of elements the list has in the tables.
+func ListLeaf(count uint64) []byte {
+	return encode(apigen.StateLeafValueOneof{List: &apigen.ListDescriptor{Count: count}})
 }
 
 // DeploymentWrapperOf is one version of a deployment in its wrapper. The

@@ -75,17 +75,45 @@ func (s *Scope) Paths() (takes, excepts []Ref) {
 	return takes, excepts
 }
 
-func put(r Ref, leaf []byte) apigen.StateChange {
-	return apigen.StateChange{Tree: r.Tree, Path: r.Path, Leaf: leaf}
+// Sent is the changes a viewer is sent: those to each tree apart, each in
+// the order they apply. No change to one tree depends on a change to the
+// other.
+type Sent struct {
+	Core     []apigen.StateChange
+	Reported []apigen.StateChange
 }
 
-func gone(r Ref) apigen.StateChange {
-	return apigen.StateChange{Tree: r.Tree, Path: r.Path, Removed: true}
+func (s *Sent) of(tree apigen.StateTree) *[]apigen.StateChange {
+	if tree == Reported {
+		return &s.Reported
+	}
+	return &s.Core
 }
 
-// Snapshot is every leaf the scope holds, as a viewer receives it.
-func (f *Forest) Snapshot(s *Scope) []apigen.StateChange {
-	out := []apigen.StateChange{}
+func (s *Sent) Len() int { return len(s.Core) + len(s.Reported) }
+
+// Each visits the changes to the core tree, then those to the reported tree.
+func (s *Sent) Each(fn func(apigen.StateTree, *apigen.StateChange)) {
+	for i := range s.Core {
+		fn(Core, &s.Core[i])
+	}
+	for i := range s.Reported {
+		fn(Reported, &s.Reported[i])
+	}
+}
+
+func put(into *Sent, r Ref, leaf []byte) {
+	list := into.of(r.Tree)
+	*list = append(*list, apigen.StateChange{Path: r.Path, Leaf: leaf})
+}
+
+func gone(into *Sent, r Ref) {
+	list := into.of(r.Tree)
+	*list = append(*list, apigen.StateChange{Path: r.Path, Removed: true})
+}
+
+// Snapshot adds every leaf the scope holds, as a viewer receives it.
+func (f *Forest) Snapshot(s *Scope, into *Sent) {
 	seen := make(map[string]struct{})
 	for _, take := range s.takes() {
 		f.Walk(take, func(r Ref, leaf []byte) {
@@ -94,34 +122,31 @@ func (f *Forest) Snapshot(s *Scope) []apigen.StateChange {
 				return
 			}
 			seen[key] = struct{}{}
-			out = append(out, put(r, PublicLeaf(leaf)))
+			put(into, r, PublicLeaf(leaf))
 		})
 	}
-	return out
 }
 
-// Within is the part of a commit's changes the scope holds. A removed path
-// above a path the viewer takes is sent as it is: the viewer drops what it
-// holds under it.
-func Within(changes []Change, s *Scope) []apigen.StateChange {
-	var out []apigen.StateChange
+// Within adds the part of a commit's changes the scope holds. A removed
+// path above a path the viewer takes is sent as it is: the viewer drops what
+// it holds under it.
+func Within(changes []Change, s *Scope, into *Sent) {
 	for i := range changes {
 		c := &changes[i]
 		switch {
 		case c.Removed:
 			if s.reaches(c.Ref) {
-				out = append(out, gone(c.Ref))
+				gone(into, c.Ref)
 			}
 		case s.Covers(c.Ref):
-			out = append(out, put(c.Ref, c.Public))
+			put(into, c.Ref, c.Public)
 		}
 	}
-	return out
 }
 
-// Rescope is what takes a viewer that holds old to next: a removal for what
-// it no longer holds and the leaves of what it gained.
-func (f *Forest) Rescope(old, next *Scope) []apigen.StateChange {
+// Rescope adds what takes a viewer that holds old to next: a removal for
+// what it no longer holds and the leaves of what it gained.
+func (f *Forest) Rescope(old, next *Scope, into *Sent) {
 	var changed []Ref
 	for key, take := range old.rules {
 		if now, ok := next.rules[key]; !ok || now != take {
@@ -134,7 +159,6 @@ func (f *Forest) Rescope(old, next *Scope) []apigen.StateChange {
 		}
 	}
 	slices.SortFunc(changed, compareRefs)
-	var out []apigen.StateChange
 	var done []Ref
 	for _, at := range changed {
 		if slices.ContainsFunc(done, func(d Ref) bool { return d.Tree == at.Tree && at.Path.HasPrefix(d.Path) }) {
@@ -143,7 +167,7 @@ func (f *Forest) Rescope(old, next *Scope) []apigen.StateChange {
 		done = append(done, at)
 		if !next.reaches(at) {
 			if old.reaches(at) {
-				out = append(out, gone(at))
+				gone(into, at)
 			}
 			continue
 		}
@@ -151,67 +175,62 @@ func (f *Forest) Rescope(old, next *Scope) []apigen.StateChange {
 			was, is := old.Covers(r), next.Covers(r)
 			switch {
 			case is && !was:
-				out = append(out, put(r, PublicLeaf(leaf)))
+				put(into, r, PublicLeaf(leaf))
 			case was && !is:
-				out = append(out, gone(r))
+				gone(into, r)
 			}
 		})
 	}
-	return out
 }
 
-// Step is what takes a viewer that held old before a commit to next after
+// Step adds what takes a viewer that held old before a commit to next after
 // it: the paths the commit removed that old reached, the change of scope,
 // and the commit's changes within next.
-func (f *Forest) Step(changes []Change, old, next *Scope) []apigen.StateChange {
+func (f *Forest) Step(changes []Change, old, next *Scope, into *Sent) {
 	if old.Equal(next) {
-		return Within(changes, next)
+		Within(changes, next, into)
+		return
 	}
-	var out []apigen.StateChange
 	for i := range changes {
 		if c := &changes[i]; c.Removed && old.reaches(c.Ref) {
-			out = append(out, gone(c.Ref))
+			gone(into, c.Ref)
 		}
 	}
-	out = append(out, f.Rescope(old, next)...)
-	return append(out, Within(changes, next)...)
+	f.Rescope(old, next, into)
+	Within(changes, next, into)
 }
 
-// Element is the leaves the scope holds at or under r, after a removal of r
-// itself when replace is set: a receipt of a write to an entity with a leaf
-// for each version states the whole element. A nil scope holds every leaf.
-func (f *Forest) Element(r Ref, s *Scope, replace bool) []apigen.StateChange {
-	var out []apigen.StateChange
+// Element adds the leaves the scope holds at or under r, after a removal of
+// r itself when replace is set: a receipt of a write to an entity with a
+// leaf for each version states the whole element. A nil scope holds every
+// leaf.
+func (f *Forest) Element(r Ref, s *Scope, replace bool, into *Sent) {
 	if replace && (s == nil || s.reaches(r)) {
-		out = append(out, gone(r))
+		gone(into, r)
 	}
 	f.Walk(r, func(at Ref, leaf []byte) {
 		if s == nil || s.Covers(at) {
-			out = append(out, put(at, PublicLeaf(leaf)))
+			put(into, at, PublicLeaf(leaf))
 		}
 	})
-	return out
 }
 
 // Held is the leaves a viewer holds, as it builds them from frames.
 type Held map[string][]byte
 
-func (h Held) Apply(frame *apigen.StateFrame) {
-	if frame.Snapshot {
-		clear(h)
-	}
-	for _, c := range frame.Changes {
-		r := Ref{Tree: c.Tree, Path: c.Path}
+func (h Held) Apply(sent *Sent) {
+	sent.Each(func(tree apigen.StateTree, c *apigen.StateChange) {
+		r := Ref{Tree: tree, Path: c.Path}
 		if !c.Removed {
 			h[r.key()] = c.Leaf
-			continue
+			return
 		}
 		for key := range h {
 			if held := refOf(key); held.Tree == r.Tree && held.Path.HasPrefix(r.Path) {
 				delete(h, key)
 			}
 		}
-	}
+	})
 }
 
 // Each visits what the viewer holds in tree then path order.
@@ -234,6 +253,8 @@ func (h Held) Leaf(r Ref) ([]byte, bool) {
 // HeldOf is what a viewer with the scope holds of the trees as they are.
 func (f *Forest) HeldOf(s *Scope) Held {
 	h := make(Held)
-	h.Apply(&apigen.StateFrame{Snapshot: true, Changes: f.Snapshot(s)})
+	sent := &Sent{}
+	f.Snapshot(s, sent)
+	h.Apply(sent)
 	return h
 }

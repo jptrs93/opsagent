@@ -10,6 +10,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -26,7 +27,7 @@ func TestBuildAllowedRefs(t *testing.T) {
 				Runtime: apigen.ContainerRuntime{EnvVars: map[string]apigen.EnvVar{
 					"SECRET": {Value: apigen.EnvVarValueOneof{Secret: &apigen.SecretEnv{Secret: secret.Secret()}}},
 					"CONFIG": {Value: apigen.EnvVarValueOneof{PlainValue: &apigen.PlainValueEnv{PlainValue: config.PlainValue()}}},
-					"ASSET":  {Value: apigen.EnvVarValueOneof{Asset: &apigen.AssetEnv{Key: "app.env", Asset: apigen.AssetRef{AssetID: 3, Version: 1}}}},
+					"ASSET":  {Value: apigen.EnvVarValueOneof{Asset: &apigen.AssetEnv{Asset: apigen.AssetRef{AssetID: 3, Version: 1}}}},
 				}, AssetMounts: []apigen.AssetMount{{Asset: apigen.AssetRef{AssetID: 4, Version: 5}, ContainerPath: "/etc/nginx/nginx.conf", Permission: apigen.FilePermission_FILE_PERMISSION_READ_ONLY}}},
 			}}}}},
 		},
@@ -49,10 +50,10 @@ func TestBuildAllowedRefs(t *testing.T) {
 	}
 }
 
-func TestSessionRejectsCrossMachineStatusWrite(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	m1Node := nodes.EnsurePrimaryNode(store, "m1", "m1", netip.MustParseAddr("10.0.0.1"), "")
-	m2Node := nodes.EnsurePrimaryNode(store, "m2", "m2", netip.MustParseAddr("10.0.0.2"), "")
+func TestSessionLeavesOutAStatusOfAnotherMachinesInstance(t *testing.T) {
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	m1Node := nodestest.EnsureNode(store, "m1", "m1", netip.MustParseAddr("10.0.0.1"), "")
+	m2Node := nodestest.EnsureNode(store, "m2", "m2", netip.MustParseAddr("10.0.0.2"), "")
 	spec := statetest.SpecWithVersion("1")
 	spec.Container().Source = apigen.ContainerSource{Value: apigen.ContainerSourceValueOneof{RemoteImage: &apigen.RemoteImage{Image: "docker.io/library/nginx"}}}
 	m1 := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "web", m1Node.ID, spec)
@@ -66,7 +67,7 @@ func TestSessionRejectsCrossMachineStatusWrite(t *testing.T) {
 		Runner:     apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING}),
 	}
 	crossMachine.BumpUpdatedAt()
-	sess.handleStatusWrite(crossMachine)
+	sess.handleStatusBatch(&apigen.StatusBatch{Statuses: []apigen.StatusVersion{{Version: 1, Status: *crossMachine}}})
 	if got, err := store.Queries().GetLatestInstanceStatus(context.Background(), m2Inst.ID); err == nil && got.Runner.Present && got.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_RUNNING {
 		t.Fatal("cross-machine status write was accepted")
 	}
@@ -76,15 +77,18 @@ func TestSessionRejectsCrossMachineStatusWrite(t *testing.T) {
 		Runner:     apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING}),
 	}
 	sameMachine.BumpUpdatedAt()
-	sess.handleStatusWrite(sameMachine)
+	sess.handleStatusBatch(&apigen.StatusBatch{Statuses: []apigen.StatusVersion{{Version: 1, Status: *crossMachine}, {Version: 1, Status: *sameMachine}}})
+	if _, err := store.Queries().GetLatestInstanceStatus(context.Background(), m2Inst.ID); err == nil {
+		t.Fatal("a status of another machine's instance was accepted in a batch with one of the node's own")
+	}
 	if got, err := store.Queries().GetLatestInstanceStatus(context.Background(), m1Inst.ID); err != nil || !got.Runner.Present || got.Runner.Value.Status != apigen.RunningStatus_RUNNING_STATUS_RUNNING {
 		t.Fatalf("same-machine status write was rejected; status = %v", got)
 	}
 }
 
 func TestSessionRoutingUsesNodeID(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := nodes.EnsurePrimaryNode(store, "secondary", "secondary-cn", netip.MustParseAddr("10.0.0.2"), "")
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	node := nodestest.EnsureNode(store, "secondary", "secondary-cn", netip.MustParseAddr("10.0.0.2"), "")
 	handler := New(store, nil, nil, nil, network.Prefix{}, nil, nil, nil)
 	sess := newSession(context.Background(), func() {}, node.ID, "secondary-cn", instancePredicateForNode(node.ID), store, &sessionNetMapProvider{})
 	handler.registerSession(node.ID, "secondary-cn", sess)
@@ -142,11 +146,11 @@ func TestSessionRoutingUsesNodeID(t *testing.T) {
 }
 
 func TestSessionClusterHelloUpdatesAuthenticatedNodeUnderlay(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	primary := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("192.0.2.1"), "")
+	primary := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("192.0.2.1"), "")
 	nodes.ReportNode(store, primary.Identifier, apigen.NodeReported{Identifier: primary.Identifier, UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("192.0.2.1")), WgPublicKey: primary.WGPublicKey, HostAddresses: primary.HostAddresses})
-	secondary := nodes.EnsurePrimaryNode(store, "secondary", "secondary-cn", netip.MustParseAddr("192.0.2.2"), "")
+	secondary := nodestest.EnsureNode(store, "secondary", "secondary-cn", netip.MustParseAddr("192.0.2.2"), "")
 	nodes.ReportNode(store, secondary.Identifier, apigen.NodeReported{Identifier: secondary.Identifier, UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("192.0.2.2")), WgPublicKey: secondary.WGPublicKey, HostAddresses: secondary.HostAddresses})
 	sess := newSession(context.Background(), func() {}, secondary.ID, secondary.Identifier, instancePredicateForNode(secondary.ID), store, &sessionNetMapProvider{})
 
@@ -166,9 +170,9 @@ func TestSessionClusterHelloUpdatesAuthenticatedNodeUnderlay(t *testing.T) {
 }
 
 func TestSessionRejectsClusterProtocolMismatch(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	secondary := nodes.EnsurePrimaryNode(store, "secondary", "secondary-cn", netip.MustParseAddr("10.0.0.2"), "")
+	secondary := nodestest.EnsureNode(store, "secondary", "secondary-cn", netip.MustParseAddr("10.0.0.2"), "")
 	cancelled := false
 	sess := newSession(context.Background(), func() { cancelled = true }, secondary.ID, secondary.Identifier, instancePredicateForNode(secondary.ID), store, &sessionNetMapProvider{})
 

@@ -1046,7 +1046,7 @@ function parseEnvVars(text, diagnostics, block, attr, catalogs, spaceId, nodeId,
         if (!item) continue;
         if (value.name === "secret") setEnv(entry.name, {value: {secret: {secret: typedRef("secret", item)}}});
         if (value.name === "plain_value") setEnv(entry.name, {value: {plainValue: {plainValue: typedRef("plainValue", item)}}});
-        if (value.name === "asset") setEnv(entry.name, {value: {asset: {key: item.key, asset: typedRef("asset", item)}}});
+        if (value.name === "asset") setEnv(entry.name, {value: {asset: {asset: typedRef("asset", item)}}});
         if (value.name === "address") {
             const record = recordOf(item);
             setEnv(entry.name, {value: {address: {deploymentId: deploymentId(record), spaceId: Number(deploymentOf(record)?.spaceId || 0)}}});

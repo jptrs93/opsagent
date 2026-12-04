@@ -50,8 +50,11 @@ and revoke cases assert.
 
 ## Addressing across nodes
 
-Cross-node DNS does not exist (`netstate.pb` is derived node-locally), so a
-cross-node probe must target a literal stable inbound address. The `address()`
+A node resolves `.internal` names only for the spaces its workloads may
+reach: it takes the `dns` branch of each of them (`lib/projection/fold.go`).
+Whether a cross-node, cross-space name resolves therefore depends on what else
+the probing node hosts, so a cross-node probe targets a literal stable inbound
+address. The `address()`
 env ref cannot supply one here: reference locality
 (`validateAddressEnvRefs`) rejects a reference to a deployment in another
 non-global space, which is exactly the shape every cross-space case needs.
@@ -82,7 +85,7 @@ on the same node.
 | `network-policy-egress-open` | the boundary is destination-side: IPv4 egress out of an isolated space still works |
 | `network-policy-allow-applied` | an override takes effect with neither workload restarted, and shows on the deployment inspector's derived view |
 | `network-policy-port-scoped` | the allow is a port and protocol match, not a blanket accept: tcp/8081 and udp/9000 stay denied |
-| `network-policy-port-range-widened` | the update path publishes (the publisher subscribes to policy updates, not only create and delete) and `PortEnd` compiles |
+| `network-policy-port-range-widened` | a policy update reaches the node (the fold applies an update to the `rules` leaves of the projection tree, as it does a create and a delete) and `PortEnd` compiles |
 | `network-policy-protocol-scoped` | a udp-only rule opens UDP and closes both TCP ports |
 | `network-policy-source-deployment-scoped` | a deployment source compiles to that deployment's prefix: a second global-space probe stays denied |
 | `network-policy-space-destination` | a space destination opens every deployment in it |
@@ -99,10 +102,10 @@ is evaluated once, on the destination node, after decapsulation.
 |---|---|
 | `network-policy-cross-node-same-space-allowed` | the cross-node path works with no policy (control for the whole group) |
 | `network-policy-cross-node-denied` | the cross-space deny is identical across nodes |
-| `network-policy-cross-node-allowed` | rules ride the cluster network map and are applied by the receiving node |
+| `network-policy-cross-node-allowed` | rules ride the `rules` leaves of the receiving node's projection and are applied by that node |
 | `network-policy-cross-node-pmtu` | a 2MB response completes through the tunnel: the ICMPv6 packet-too-big path survives as related traffic. Asserted on the exact byte count, because a lost one stalls rather than errors |
-| `network-policy-primary-node-enforced` | the primary enforces through its own in-process netmap applier, which nothing else in the suite exercises |
-| `network-policy-cross-node-revoked` | revoking republishes and re-denies both the remote worker and the primary |
+| `network-policy-primary-node-enforced` | the primary enforces through its own in-process network applier, which nothing else in the suite exercises |
+| `network-policy-cross-node-revoked` | revoking re-denies on both the remote worker and the primary |
 
 ## Group C — kernel checks (orchestrator)
 
@@ -111,8 +114,8 @@ cannot read nftables counters, enter a workload netns, or restart an agent —
 and the last two checks deliberately break kernel state, which no later flow
 could tolerate. Workload ids reach it through `test-results/netpolicy.env`,
 written by `network-policy-kernel-check-state`: the checks address workloads
-the way the kernel does (netns `opendeploy-<id>-v<version>`, veth
-`od<id>s<slot>`) and cannot authenticate to the API.
+the way the kernel does (netns named by the container id,
+`opendeploy-<id>-<version>-<instance>-<run>`, veth `od<id>s<slot>`) and cannot authenticate to the API.
 
 | check | proves |
 |---|---|
@@ -161,11 +164,12 @@ hand-encoding requests.
 
 - **Deny rules** — the action enum defines `ALLOW` only; nothing to observe end-to-end.
 - **Mixed-version policy behaviour** — the "older" release the harness installs
-  is built from the same tree, so it decodes `policy_rules` like any other
-  agent. A true old-agent test needs a pinned real release and belongs with the
-  upgrade-compat work.
-- **Stale-map enforcement during a primary outage** — the cached map must keep
-  enforcing while a new rule does not take effect until reconnect. It needs a
+  is built from the same tree, so it reads the `rules` leaves of its projection
+  like any other agent. A worker of another cluster protocol is refused at
+  connect; a test of two releases on one protocol needs a pinned real release
+  and belongs with the upgrade-compat work.
+- **Stale-projection enforcement during a primary outage** — the stored pruned
+  tree must keep enforcing while a new rule does not take effect until reconnect. It needs a
   primary-down window mid-flow, which the harness currently structures around
   backup/restore only.
 - **User-device grants and workload egress policy** — unimplemented.

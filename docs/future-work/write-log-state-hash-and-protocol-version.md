@@ -24,12 +24,12 @@ not an accepted plan.
 | A state hash carried by the log | [State hash](#state-hash) | Discussed |
 | Who vouches for the state hash | [Who vouches](#who-vouches) | Discussed; no choice made |
 | A thin, fixed definition of the committed state | [Committed state](#committed-state) | Discussed |
-| Two shapes of entity: latest-only and versioned | [Live state and versions](#live-state-and-versions) | Describes the current model |
-| Retention as derived rules, not explicit removal mutations | [Derived rules or explicit removals](#derived-rules-or-explicit-removals) | Preferred in the discussion |
+| Two shapes of entity: latest-only and versioned | [State and versions](#state-and-versions) | Describes the current model |
+| Prune rules as derived rules, not explicit removal mutations | [Derived rules or explicit removals](#derived-rules-or-explicit-removals) | Preferred in the discussion. Agreed on 2026-12-03 that a prune rule is part of the protocol. No rule of this kind is in force since storage format 6 |
 | A protocol version recorded in the log of each cluster | [Protocol version](#protocol-version) | Preferred in the discussion |
-| A live-state root and a projection root as two values, added on 2026-11-27 | [Two roots](node-projection-tree.md#two-roots) | Agreed |
+| A state root and a projection root as two values, added on 2026-11-27 | [Two roots](node-projection-tree.md#two-roots) | Agreed |
 | Proofs for a holder of partial state, added on 2026-11-27 | [Proofs for partial state](#proofs-for-partial-state) | The projection tree was chosen |
-| A state tree of entities for each stream, as the form of the live-state root and as what a user receives, added on 2026-11-28 | [entity-state-trees.md](entity-state-trees.md) | Proposed |
+| A state tree of entities for each stream, as the form of the state root and as what a user receives, added on 2026-11-28 | [entity-state-trees.md](entity-state-trees.md) | Proposed |
 | Which goal needs which commitment: a tree is needed only by a holder of partial state that verifies its part, added on 2026-12-02 | [When a state hash is needed](#when-a-state-hash-is-needed) | Stated by the user. A survey of other systems supports it |
 | A proof for a holder of partial state is no longer the base case, added on 2026-12-02 | [Proofs for partial state](#proofs-for-partial-state) | Stated by the user |
 
@@ -75,7 +75,7 @@ The receiver verifies in three steps.
 
 ### When a state hash is needed
 
-The state hash of this note is the live-state root: a hash of the state of the
+The state hash of this note is the state root: a hash of the state of the
 data model, derived from the log by the rules of the fold.
 
 - A holder of the full history replays it and checks the signed chain heads.
@@ -119,7 +119,7 @@ A survey on 2026-12-02 supports the table (see [Other systems](#other-systems)).
 
 A worker node receives a scoped view of the state. That view is proved against
 the projection root and not against the state hash, so partial snapshots of
-the live state are no longer a reason to choose the Merkle form.
+the state are no longer a reason to choose the Merkle form.
 
 ### Who vouches
 
@@ -207,7 +207,9 @@ The report lists candidates to borrow. None was discussed or chosen.
 
 An author's signature on an entity proves that the entity is genuine. It does
 not prove that the entity is the latest version, or that no entity was
-omitted. The state hash covers those two cases.
+omitted. The state hash covers those two cases. Since 2026-12-03 the author
+signs a write event and not an entity, and a consumer of blocks checks it
+(see [What the author signs](event-log-storage.md#what-the-author-signs)).
 
 ## Committed state
 
@@ -230,7 +232,10 @@ The committed state holds the base state only.
   longer over the stored bytes (see
   [What the author signs](event-log-storage.md#what-the-author-signs)), which
   makes the encoding part of the protocol. Whether a leaf hash then follows
-  the canonical encoding is not decided.
+  the canonical encoding is not decided. Since 2026-12-03 the signature is
+  over the hashes of the headers and bodies of a write event, and the
+  stored bytes as the signed bytes is proposed (see
+  [Stored bytes as signed bytes](one-write-endpoint.md#stored-bytes-as-signed-bytes)).
 - Derived facts stay out: the metadata of an entity (`EntityMeta` when this
   was written, `WriteMetadata` since 2026-12-02), the node projection, and
   the network map. Committing them would fix their render logic into the
@@ -258,20 +263,23 @@ distributes a projection builds it from core state, and a verifier node is
 the party that checks core (see
 [The projection tree as a local concern](node-projection-tree.md#the-projection-tree-as-a-local-concern)).
 
-## Live state and versions
+## State and versions
 
 ### The log and version history
 
-The log is the full history of every entity. That is a storage property, and
-it serves audit and history views (`ListDeploymentHistory` reads the log).
+The log is the full history of every entity. That is a storage property.
+Until storage format 6 it served the history views. Since 2026-12-03 every
+version of a deployment, every instance and every status is state, held in
+the tables, and no view reads the log
+([The write log](../engineering/api.md#the-write-log)).
 
-Whether an old version is part of the live state is a property of the data
+Whether an old version is part of the state is a property of the data
 model. It is not read from the event type. An update event does not by itself
 state that the previous version left the state.
 
 ### Two shapes
 
-The test is whether other live state refers to a specific version.
+The test is whether other state refers to a specific version.
 
 | Shape | Key | Used when | Entity types |
 |---|---|---|---|
@@ -282,19 +290,23 @@ For the versioned shape an update holds two facts: a new immutable version
 exists, and the current pointer moved. Semantics that differ per entity type
 are acceptable while each type has one of the two shapes.
 
-### Retention
+### Prune rules
 
-Some rows leave the live state without a delete event. The rules are in
-`api.md` (`retainDeployment`, run inside `b.Apply`).
+A prune rule removes a row from the state. It is part of the protocol
+(agreed on 2026-12-03). Until storage format 6 two derived rules removed
+rows without a delete event. Since format 6 they remove nothing: they mark
+the view state, which is what a browser is sent, and the state keeps every
+row (`markDeploymentView` in `api.md`).
 
-| Rule | Statement | Character |
+| Rule | Statement | Since format 6 |
 |---|---|---|
-| Instance retention | A finalised instance leaves when its deployment has no current row, when a non-final instance exists at its ordinal, or when a newer final instance exists at its ordinal | A policy. It may change, for example to keep more history |
-| Version liveness | A deployment version is live while it is the current one or a retained instance pins it | Structural. It is reachability from the live rows |
-| Value delete | A delete of a value removes the identity, its versions, and its key | A cascade |
+| Instance retention | A finalised instance leaves when its deployment has no current row, when a non-final instance exists at its ordinal, or when a newer final instance exists at its ordinal | A mark of the view state. No instance is pruned |
+| Version liveness | A deployment version is live while it is the current one or a retained instance pins it | A mark of the view state. No version is pruned |
+| Value delete | A delete of a value removes the identity, its versions, and its key | In force. A cascade of the delete |
+| A status with no instance | A status reported for an instance that is not in the tables at the close of its event leaves no row | In force |
 
-Retention is a function of table state alone, so the live state equals the
-retained fold of the whole log.
+The sections below were written while the first two rules removed rows. They
+apply to any prune rule that is added later.
 
 ## Derived rules or explicit removals
 
@@ -303,7 +315,7 @@ discussed.
 
 | Option | Description | Standing |
 |---|---|---|
-| Explicit removals | The primary appends a removal mutation for every row that retention removes. A deployment version has no key of its own, so this needs a new mutation kind that names a version | Set aside |
+| Explicit removals | The primary appends a removal mutation for every row that a prune rule removes. A deployment version has no key of its own, so this needs a new mutation kind that names a version | Set aside |
 | Split | Instance retention is explicit, as ordinary delete mutations. Version liveness is derived by reachability | Set aside |
 | Derived rules with a protocol version | Both rules stay derived in the fold. The rules in force are named by a [protocol version](#protocol-version) recorded in the log | Preferred in the discussion |
 
@@ -426,7 +438,7 @@ first start.
 
 - Is the state hash a Merkle tree or a set hash? A node's scoped view is
   proved against the projection root, so the choice depends only on whether a
-  partial snapshot of the live state is ever verified. Since 2026-12-02 a
+  partial snapshot of the state is ever verified. Since 2026-12-02 a
   node's scoped view is not proved at all in the base case, and the same
   condition decides.
 - How does a node check the paths it is owed against the rules? It checks

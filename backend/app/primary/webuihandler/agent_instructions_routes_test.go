@@ -25,7 +25,7 @@ func TestAgentInstructionsNameRegisteredRoutes(t *testing.T) {
 			t.Errorf("the manual names %s %s, which is not a route", method, path)
 		}
 	}
-	if len(seen) < 40 {
-		t.Fatalf("found %d routes in the manual, want at least 40", len(seen))
+	if len(seen) < 30 {
+		t.Fatalf("found %d routes in the manual, want at least 30", len(seen))
 	}
 }

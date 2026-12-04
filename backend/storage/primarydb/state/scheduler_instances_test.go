@@ -12,6 +12,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -30,12 +31,12 @@ func latestStatus(s *state.Engine, instanceID uint64) *apigen.InstanceStatus {
 
 func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	store := state.Open(dbPath)
+	store := statetest.Open(dbPath)
 	store.HoldScheduler(true)
 	defer func() { _ = store.Close() }()
 
-	primaryNode := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
-	secondaryNode := nodes.EnsurePrimaryNode(store, "secondary", "secondary", testUnderlay, "")
+	primaryNode := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
+	secondaryNode := nodestest.EnsureNode(store, "secondary", "secondary", testUnderlay, "")
 	create := func(nodeID uint64, name string, spec *apigen.DeploymentSpec) *apigen.DeploymentRecord {
 		return statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, name, nodeID, spec)
 	}
@@ -58,7 +59,7 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 	seedStatus(secondary, "example/app:v1")
 	seedStatus(system, "/var/lib/opendeploy/releases/v1/opendeploy")
 
-	primaryConfigHistoryCount := len(erru.Must(store.Queries().ListDeploymentHistory(context.Background(), primary.Deployment.ID)))
+	primaryConfigHistoryCount := len(erru.Must(store.Queries().ListDeploymentVersions(context.Background(), primary.Deployment.ID)))
 	primaryConfigVersion := primary.Version()
 
 	count, err := nodes.InvalidateNodeRuntimeState(store, primaryNode.ID)
@@ -72,7 +73,7 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 	if got != nil && (got.Preparer.Present || got.Runner.Present) {
 		t.Fatalf("primary runtime status was not cleared: %+v", got)
 	}
-	if len(erru.Must(store.Queries().ListDeploymentHistory(context.Background(), primary.Deployment.ID))) != primaryConfigHistoryCount {
+	if len(erru.Must(store.Queries().ListDeploymentVersions(context.Background(), primary.Deployment.ID))) != primaryConfigHistoryCount {
 		t.Fatal("runtime invalidation changed config history")
 	}
 	secondaryInst := statetest.NonFinalInstances(store, secondary.Deployment.ID)[0]
@@ -91,7 +92,7 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store = state.Open(dbPath)
+	store = statetest.Open(dbPath)
 	store.HoldScheduler(true)
 	got = latestStatus(store, primaryInst.ID)
 	if got != nil && (got.Preparer.Present || got.Runner.Present) {
@@ -100,10 +101,10 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 }
 
 func TestEnsureRunInstanceIsConcurrentAndIdempotent(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "api", node.ID, statetest.SpecWithVersion("v1"))
 
 	const callers = 16
@@ -143,11 +144,11 @@ func testSystemSpecWithVersion(version string) *apigen.DeploymentSpec {
 }
 
 func TestInvalidationPublishesTombstonesAndRetainsAllHistory(t *testing.T) {
-	s := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	s.HoldScheduler(true)
 	defer s.Close()
 	ctx := context.Background()
-	node := nodes.EnsurePrimaryNode(s, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(s, "primary", "primary", testUnderlay, "")
 	dep := statetest.MustCreateDeploymentForNode(s, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, statetest.SpecWithVersion("v1"))
 	inst := statetest.CreateInstance(s, dep.Deployment.ID, dep.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	nodes.SetNodeStatusByIdentifier(s, node.Identifier, true, time.Now())
@@ -191,7 +192,9 @@ func TestInvalidationPublishesTombstonesAndRetainsAllHistory(t *testing.T) {
 	}
 	// A delayed worker status remains available in history without replacing
 	// the tombstone in either the live view or a reconnect bootstrap.
-	instances.WriteReplicatedStatus(s, node.ID, beforeInst)
+	if err := instances.WriteReportedStatuses(s, node.ID, []apigen.StatusVersion{{Version: 1, Status: *beforeInst}}); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(liveEntity(t, s, instanceStatusType, inst.ID).Value.InstanceStatus.Encode(), i.Encode()) || !bytes.Equal(latestStatus(s, inst.ID).Encode(), i.Encode()) {
 		t.Fatal("late observation resurrected cleared status")
 	}

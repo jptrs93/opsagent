@@ -30,7 +30,7 @@ func memberNodeMutation(ctx context.Context, q *pq.Queries, b *Block, identifier
 
 func openForContract(t *testing.T) (*Engine, *error) {
 	t.Helper()
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { s.Close() })
 	fatal := new(error)
 	s.OnFatal = func(_ context.Context, err error) { *fatal = err }
@@ -126,7 +126,7 @@ func TestQueuedOperationsRunInOrderAndAnswerOnceWritten(t *testing.T) {
 
 func TestStorageFailureStopsTheProcess(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	s := Open(dbPath)
+	s := openForTest(dbPath)
 	t.Cleanup(func() { s.Close() })
 	var fatal error
 	s.OnFatal = func(_ context.Context, err error) { fatal = err }

@@ -5,7 +5,7 @@ The harness runs them in Docker against the Lima primary/secondary VM cluster.
 For mock remote mode, start the persistent repo mirror first:
 
 ```sh
-go run ./testing-vms/test-orchestrator repo-mirror-up
+(cd testing-vms && go run ./test-orchestrator repo-mirror-up)
 ```
 
 Then run the main harness:
@@ -51,9 +51,9 @@ that cluster_admin grant, and verifies the live state stream empties that
 session. The admin then creates the `e2e-restricted` space and
 grants space_admin bound to it, and the restricted session verifies scoped
 visibility (its space, the node/user directory, no default-space content), the
-cluster settings withheld on a fresh stream (the settings check reloads first,
-because `config_snapshot` is only sent when the caller may view cluster state
-and an already-delivered snapshot is not cleared by the live re-emit), the
+cluster settings withheld on a fresh stream (the settings check reloads first
+and reads the snapshot of a new stream, which holds the
+`cluster / system_config` path only for a viewer with `cluster:view`), the
 full create/manage lifecycle for deployments, secrets, plain values, folders, and
 assets inside its space, and access-denied errors on cluster-level actions
 (space creation, grant management, node rename). The restricted deployment and

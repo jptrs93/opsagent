@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
@@ -57,12 +56,11 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 		return wire(projection.Update(tree, scope, blockSeq, changes))
 	}
 
-	watermark := time.Unix(1700000000, 0).UTC()
 	snapshot, snapshotErr := projection.Snapshot(tree, scope, blockSeq)
 	if err := snapshotErr; err != nil {
 		t.Fatal(err)
 	}
-	snapshot.StatusWatermarks = []apigen.ProjectionWatermark{{InstanceID: 70, UpdatedAt: apigen.Some(watermark)}}
+	snapshot.StatusWatermarks = []apigen.ProjectionWatermark{{InstanceID: 70, Version: 6}}
 	sess := &primarySessionState{}
 	frame, ok := sessionFrame(ctx, sess, nodeID, wire(snapshot, nil), true)
 	if !ok || !frame.snapshot || !frame.netChanged || frame.blockSeq != 1 {
@@ -81,7 +79,7 @@ func TestSessionTakesItsRowsItsMapAndItsLiveDeploymentsFromTheTree(t *testing.T)
 	if frame.deployments == nil || len(frame.deployments.Live) != 1 || frame.deployments.Live[0].DeploymentID != 8 || frame.deployments.Live[0].VolumeID != 8 {
 		t.Fatalf("snapshot live deployments = %+v", frame.deployments)
 	}
-	if len(frame.instances) != 1 || frame.instances[0].Instance.ID != 70 || !frame.instances[0].StatusWatermark.Present || !frame.instances[0].StatusWatermark.Value.Equal(watermark) {
+	if len(frame.instances) != 1 || frame.instances[0].Instance.ID != 70 || frame.instances[0].StatusVersion != 6 {
 		t.Fatalf("snapshot instances = %+v", frame.instances)
 	}
 
@@ -183,7 +181,7 @@ func TestSessionStoresThePrunedTreeItHolds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	out := &outbox{ch: make(chan *apigen.MsgToPrimary, 64), ctx: ctx}
-	sess := &primarySessionState{}
+	sess := &primarySessionState{statuses: newStatusSender(out, store)}
 	netMaps := netmapstate.NewHolder()
 	dispatch := func(stage string, snapshot bool, p *apigen.NodeProjection) {
 		t.Helper()
@@ -257,7 +255,7 @@ func TestSessionStoresThePrunedTreeItHolds(t *testing.T) {
 	store = state.Open(dbPath)
 	assertStoredTree(t, store, sess, nodeID, "after the database is opened again")
 
-	sess = &primarySessionState{}
+	sess = &primarySessionState{statuses: newStatusSender(out, store)}
 	f.unassign(72)
 	dispatch("the snapshot of a new session", true, f.snapshot())
 	assertStoredTree(t, store, sess, nodeID, "the snapshot of a new session")

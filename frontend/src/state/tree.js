@@ -3,12 +3,14 @@ import {decodeStateLeaf} from '../capi/model.js';
 export const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7, SPACE = 8, USER = 9,
     VAULT_DIRECTORY = 10, ASSET_DIRECTORY = 11, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 15,
     INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19, SPACE_DOMAIN_POLICY = 22,
-    NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27, USER_INVITE = 28, USER_RECOVERY = 29;
+    NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27, USER_INVITE = 28, USER_RECOVERY = 29,
+    NIX_STORE_RESET = 20, SECRET_KEYSLOT = 21, LOG_CHUNK = 24, DEPLOYMENT_METRICS_CHUNK = 25, NODE_METRICS_CHUNK = 26;
 
 // The kind a leaf states, as the entity type it holds and the field of the
 // entity beside its metadata. An observed status is the leaf itself. A leaf
-// of a kind that is not listed is not folded: the id of an element, the
-// versions it holds, a hostname, a nix store reset.
+// of a kind that is not listed is not folded: the id of an element, a
+// hostname, a nix store reset. The descriptor of a list is kept as its
+// count, and the count leaf of an entity type as its counts.
 const kinds = {
     systemConfig: [SYSTEM_CONFIG, 'systemConfig'], node: [NODE, 'node'], networkPolicy: [NETWORK_POLICY, 'networkPolicy'],
     spaceDomainPolicy: [SPACE_DOMAIN_POLICY, 'spaceDomainPolicy'], nodeAccessPolicy: [NODE_ACCESS_POLICY, 'nodeAccessPolicy'],
@@ -21,6 +23,7 @@ const kinds = {
     instanceStatus: [INSTANCE_STATUS], nodeStatus: [NODE_STATUS],
 };
 const versioned = new Set([DEPLOYMENT, SECRET, PLAIN_VALUE, ASSET]);
+const observed = new Set([INSTANCE_STATUS, NODE_STATUS]);
 
 const documents = {
     [SPACE]: 'spaces', [USER]: 'users', [VAULT_DIRECTORY]: 'vaultDirectories', [ASSET_DIRECTORY]: 'assetDirectories',
@@ -31,16 +34,33 @@ const documents = {
 const histories = {[SECRET]: ['secrets', 'secretId'], [PLAIN_VALUE]: ['plainValues', 'plainValueId'], [ASSET]: ['assets', 'assetId']};
 const sidecars = ['secretsStatus', 'backupStatus', 'ingressDiagnostics', 'nodeAccess'];
 const maps = ['deployments', 'instances', 'instanceStatuses', 'nodes', 'nodeStatuses', 'secrets', 'plainValues', 'assets',
-    'networkPolicies', 'spaceDomainPolicies', 'nodeAccessPolicies', 'authzGrants', 'acmeAttempts', ...Object.values(documents)];
+    'networkPolicies', 'spaceDomainPolicies', 'nodeAccessPolicies', 'authzGrants', 'acmeAttempts', 'descriptors', 'counts', ...Object.values(documents)];
 
-const newNode = () => ({children: new Map(), place: undefined});
+const newNode = () => ({children: new Map(), place: undefined, descriptor: undefined, counts: undefined});
+
+// The fields of a leaf that are the count leaf of an entity type: one of
+// them, by the type.
+const countFields = ['counts', 'deploymentCounts', 'instanceCounts', 'nodeCounts', 'valueCounts', 'instanceStatusCounts', 'nodeStatusCounts', 'reconcilingCounts'];
+const wrote = (tree, type, blockSeq) => {
+    if (blockSeq > (tree.wrote.get(type) || 0)) tree.wrote.set(type, blockSeq);
+};
 
 // held is the paths of the leaves the tree was built from, so a removed path
 // takes every entity under it. The collections beside it are what the pages
-// read.
+// read. entities holds every entity whole with the version and the block
+// of its last write. A write of the entity states the version after.
+// descriptors holds the count each descriptor of a list states, by
+// descriptorKey. counts holds the count leaf of each entity type, which a
+// cluster admin alone is sent: {tree, entities, versions}, each a map of
+// prune class to count. wrote holds the last block that changed something of
+// an entity type, as far as the frames say. head is the last block frame:
+// its block, its time and the write_seq of each stream.
 export const createTree = () => ({
     blockSeq: 0,
     held: newNode(),
+    entities: new Map(),
+    wrote: new Map(),
+    head: {blockSeq: 0, time: 0, core: 0, reported: 0},
     ...Object.fromEntries(maps.map(name => [name, new Map()])),
     systemConfig: undefined,
     ...Object.fromEntries(sidecars.map(name => [name, undefined])),
@@ -74,24 +94,35 @@ export const deploymentRecordOf = (wrapper, previous) => ({
     meta: {...metaOf(wrapper?.metadata), version: Number(wrapper?.metadata?.authorship?.version || 0), deleted: !wrapper?.deployment},
 });
 
+// descriptorKey names a path of a tree (1 core, 2 reported) in descriptors.
+export const descriptorKey = (tree, path) => [tree, ...path].join('/');
+
 // The entity a change states. A path names its entity by position: a version
 // of a deployment or a value is [spaces, space, list, id, versions, version],
-// a space is [spaces, id, space], the system config has one place, and every
-// other entity is the last element of its path.
-export function readLeaf(change) {
-    const value = decodeStateLeaf(change.leaf).value || {};
+// a status is [..., instance or node, versions, version], a space is
+// [spaces, id, space], the system config has one place, and every other
+// entity is the last element of its path.
+export function readLeaf(change, value = decodeStateLeaf(change.leaf).value || {}) {
     const kind = Object.keys(kinds).find(name => value[name] != null);
     if (!kind) return undefined;
     const [type, field] = kinds[kind];
     const path = change.path || [];
     const body = value[kind];
-    const leaf = {type, id: Number(path.at(-1)), version: 0, entity: field ? body[field] : body, meta: metaOf(field ? body.metadata : undefined)};
+    const metadata = field ? body.metadata : undefined;
+    // written counts the writes of the entity: the version a write of it
+    // states the one after.
+    const leaf = {type, id: Number(path.at(-1)), version: 0, entity: field ? body[field] : body, meta: metaOf(metadata), written: Number(metadata?.authorship?.version || 0)};
     if (type === SYSTEM_CONFIG) leaf.id = 1;
     if (type === SPACE) leaf.id = Number(path[1]);
     if (versioned.has(type)) {
         leaf.id = Number(path[3]);
         leaf.version = Number(path[5]);
         leaf.meta[type === DEPLOYMENT ? 'version' : 'valueVersion'] = leaf.version;
+    }
+    if (observed.has(type)) {
+        leaf.id = Number(path.at(-3));
+        leaf.version = Number(path.at(-1));
+        leaf.written = leaf.version;
     }
     return leaf;
 }
@@ -116,13 +147,19 @@ const entries = (name, row) => ({
     put(tree, leaf) { tree[name].set(leaf.id, row(leaf)); return name; },
     remove(tree, place) { tree[name].delete(place.id); return name; },
 });
+// A frame holds the latest status of an instance or a node as the version it
+// is, and removes the version before. The removal of a version that is not
+// the one held changes nothing.
 const statuses = (name, cleared) => ({
     put(tree, leaf) {
         if (cleared(leaf.entity)) tree[name].delete(leaf.id);
         else tree[name].set(leaf.id, leaf.entity);
         return name;
     },
-    remove(tree, place) { tree[name].delete(place.id); return name; },
+    remove(tree, place) {
+        if (!tree.entities.has(entityKey(place.type, place.id))) tree[name].delete(place.id);
+        return name;
+    },
 });
 
 const reducers = {
@@ -176,9 +213,15 @@ for (const [type, name] of Object.entries(documents)) {
     reducers[type] = entries(name, leaf => ({...leaf.entity, createdAt: new Date(leaf.meta.createdTime), author: leaf.meta.author}));
 }
 
-const nodeAt = (tree, change, create) => {
+// The trees of a block frame: each has a frame of its own.
+const CORE = 1, REPORTED = 2;
+
+// changesOf is every change of a block frame, core then reported.
+export const changesOf = block => [...(block?.core?.changes || []), ...(block?.reported?.changes || [])];
+
+const nodeAt = (tree, root, change, create) => {
     let node = tree.held;
-    for (const key of [Number(change.tree), ...(change.path || []).map(Number)]) {
+    for (const key of [root, ...(change.path || []).map(Number)]) {
         let next = node.children.get(key);
         if (!next) {
             if (!create) return undefined;
@@ -190,28 +233,70 @@ const nodeAt = (tree, change, create) => {
     return node;
 };
 
-const drop = (tree, node, changed, deployments) => {
+const entityKey = (type, id) => `${type}/${id}`;
+
+// entityOf is an entity as the tree holds it, {entity, version, blockSeq},
+// or undefined. A deleted deployment has a version and no entity.
+export const entityOf = (tree, type, id) => tree.entities.get(entityKey(type, Number(id)));
+
+const drop = (tree, node, changed, deployments, blockSeq) => {
+    if (node.descriptor) {
+        tree.descriptors.delete(node.descriptor);
+        changed.add('descriptors');
+    }
+    if (node.counts) {
+        tree.counts.delete(node.counts);
+        changed.add('counts');
+    }
     if (node.place) {
+        wrote(tree, node.place.type, blockSeq);
+        const key = entityKey(node.place.type, node.place.id);
+        if (tree.entities.get(key)?.at === node.place.version) tree.entities.delete(key);
         changed.add(reducers[node.place.type].remove(tree, node.place));
         if (node.place.type === DEPLOYMENT) deployments.add(node.place.id);
     }
-    for (const child of node.children.values()) drop(tree, child, changed, deployments);
+    for (const child of node.children.values()) drop(tree, child, changed, deployments, blockSeq);
 };
 
-const applyChange = (tree, change, changed, deployments) => {
+// blockSeq is the block of a frame that is not the first of a connection:
+// what it changes was written by that block. The first frame states what is
+// held, so the block of a leaf there is the block of its metadata.
+const applyChange = (tree, root, change, changed, deployments, blockSeq) => {
     if (change.removed) {
-        const node = nodeAt(tree, change, false);
+        const node = nodeAt(tree, root, change, false);
         if (!node) return;
-        drop(tree, node, changed, deployments);
-        const path = [Number(change.tree), ...(change.path || []).map(Number)];
+        drop(tree, node, changed, deployments, blockSeq);
+        const path = [root, ...(change.path || []).map(Number)];
         let parent = tree.held;
         for (const key of path.slice(0, -1)) parent = parent.children.get(key);
         parent.children.delete(path.at(-1));
         return;
     }
-    const leaf = readLeaf(change);
+    const value = decodeStateLeaf(change.leaf).value || {};
+    if (value.list != null) {
+        const key = descriptorKey(root, (change.path || []).map(Number));
+        nodeAt(tree, root, change, true).descriptor = key;
+        tree.descriptors.set(key, Number(value.list.count || 0));
+        changed.add('descriptors');
+        return;
+    }
+    const counted = countFields.map(field => value[field]).find(counts => counts != null);
+    if (counted) {
+        const type = Number(change.path.at(-1));
+        nodeAt(tree, root, change, true).counts = type;
+        tree.counts.set(type, {tree: root, ...Object.fromEntries(Object.entries(counted).map(([field, n]) => [field, Number(n || 0)]))});
+        wrote(tree, type, blockSeq);
+        changed.add('counts');
+        return;
+    }
+    const leaf = readLeaf(change, value);
     if (!leaf || !reducers[leaf.type]) return;
-    nodeAt(tree, change, true).place = {type: leaf.type, id: leaf.id, version: leaf.version};
+    wrote(tree, leaf.type, blockSeq || leaf.meta.blockSeq);
+    nodeAt(tree, root, change, true).place = {type: leaf.type, id: leaf.id, version: leaf.version};
+    const key = entityKey(leaf.type, leaf.id);
+    if (leaf.written >= (tree.entities.get(key)?.version || 0)) {
+        tree.entities.set(key, {entity: leaf.entity, version: leaf.written, blockSeq: leaf.meta.blockSeq, at: leaf.version});
+    }
     changed.add(reducers[leaf.type].put(tree, leaf));
     if (leaf.type === DEPLOYMENT) deployments.add(leaf.id);
 };
@@ -239,16 +324,25 @@ export function resetTree(tree, {preserveSidecars = true} = {}) {
 }
 
 // applyMessage folds one message of the event stream and returns the names
-// of the collections it changed. A frame that is a snapshot replaces the
-// tree; any other frame is the changes of one block, in order.
-export function applyMessage(tree, message) {
+// of the collections it changed. The first block frame of a connection
+// holds the whole part of the viewer and replaces the tree: the caller
+// states it as opening. Any other block frame is the changes of one block to
+// each tree, in order.
+export function applyMessage(tree, message, opening = false) {
     const changed = new Set();
-    const frame = message.frame;
-    if (frame) {
-        if (frame.snapshot) for (const name of resetTree(tree)) changed.add(name);
+    const block = message.block;
+    if (block) {
+        if (opening) for (const name of resetTree(tree)) changed.add(name);
         const deployments = new Set();
-        for (const change of frame.changes || []) applyChange(tree, change, changed, deployments);
+        const at = opening ? 0 : Number(block.blockSeq || 0);
+        for (const change of block.core?.changes || []) applyChange(tree, CORE, change, changed, deployments, at);
+        for (const change of block.reported?.changes || []) applyChange(tree, REPORTED, change, changed, deployments, at);
         fillDeleted(tree, deployments);
+        tree.head = {
+            blockSeq: Number(block.blockSeq || 0), time: Number(block.time || 0),
+            core: block.core ? Number(block.core.writeSeq || 0) : tree.head.core,
+            reported: block.reported ? Number(block.reported.writeSeq || 0) : tree.head.reported,
+        };
     }
     for (const name of sidecars) {
         if (message[name] == null) continue;
@@ -265,7 +359,7 @@ export function applyMessage(tree, message) {
 // tree; a receipt is read for the id and the version of what was written.
 export function written(frame, type) {
     let newest;
-    for (const change of frame?.changes || []) {
+    for (const change of changesOf(frame)) {
         if (change.removed) continue;
         const leaf = readLeaf(change);
         if (!leaf || leaf.type !== type || !leaf.entity) continue;

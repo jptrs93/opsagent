@@ -1,19 +1,21 @@
 package deployments
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"net/http"
 	"net/netip"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
@@ -571,7 +573,7 @@ func validateNixWorkloadVersion(def *apigen.Deployment) error {
 	return nil
 }
 
-func verifyRunningNixSource(gitVersions NixSourceVerifier, ctx apigen.Context, spec *apigen.DeploymentSpec) error {
+func verifyRunningNixSource(gitVersions NixSourceVerifier, ctx context.Context, spec *apigen.DeploymentSpec) error {
 	nix := nixSource(spec)
 	if nix == nil {
 		return nil
@@ -730,18 +732,15 @@ func validateContainerUpgrade(cfg *apigen.ContainerSpec) error {
 		return nil
 	}
 	switch cfg.UpgradeStrategy {
-	case apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_UNSPECIFIED:
-		cfg.UpgradeStrategy = apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE
-	case apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE:
+	// A default is not written: a rollover with no readiness signal waits
+	// the default time.
+	case apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_UNSPECIFIED, apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE:
 		cfg.ReadinessSignal = apigen.Maybe[apigen.ContainerReadinessSignal]{}
 	case apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_ROLLOVER:
 		if cfg.Runtime.EnvVars != nil {
 			if _, ok := cfg.Runtime.EnvVars["OPENDEPLOY_READINESS_SOCK_PATH"]; ok {
 				return InvalidConfigErrf("container1Spec.runtime.envVars: OPENDEPLOY_READINESS_SOCK_PATH is reserved for rollover readiness")
 			}
-		}
-		if !cfg.ReadinessSignal.Present {
-			cfg.ReadinessSignal = apigen.Some(apigen.ContainerReadinessSignal{})
 		}
 		if timeout := cfg.ReadinessSignal.Value.TimeoutSeconds; timeout.Present && timeout.Value == 0 {
 			return InvalidConfigErrf("container1Spec.readinessSignal.timeoutSeconds must be at least 1 when set")
@@ -953,11 +952,9 @@ func resolveEnvAssetRefs(scope string, env map[string]apigen.EnvVar, assets Asse
 		if assets == nil {
 			return InvalidConfigErrf("%s.%s: assets cannot be resolved here", scope, key)
 		}
-		asset, ok := assets.GetAssetVersionRef(value.Value.Asset.Asset.Ref())
-		if !ok {
+		if _, ok := assets.GetAssetVersionRef(value.Value.Asset.Asset.Ref()); !ok {
 			return InvalidConfigErrf("%s.%s: asset %s not found", scope, key, value.Value.Asset.Asset)
 		}
-		value.Value.Asset.Key = asset.Key
 	}
 	return nil
 }

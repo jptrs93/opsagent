@@ -19,7 +19,6 @@ import {
     formatRule,
     formatSelector,
     grantExcludedUserIds,
-    grantFields,
     grantForAllUsers,
     grantRevokeBlock,
     grantSelectsUser,
@@ -285,12 +284,6 @@ test("a grant selects the users it lists, or all but the ones it lists", () => {
     assert.equal(describeGrantUsers(everyone, names), "all users");
     assert.deepEqual(grantsHeldBy([exact, all, {...everyone, disabled: true}], 7).map((g) => g.id), [1, 2]);
     assert.deepEqual(grantsHeldBy([exact, all, everyone], 8).map((g) => g.id), [1, 3]);
-});
-
-test("grantFields carries a grant unchanged into an update", () => {
-    const grant = {id: 4, blockSeq: 12, name: undefined, disabled: false, builtin: 0, users: exactUsersSelector([7]), grant: templateGrantSource(1, []), author: {user: 2, agent: false}};
-    assert.deepEqual(grantFields(grant), {id: 4, expectedBlockSeq: 12, name: undefined, disabled: false, users: grant.users, grant: grant.grant});
-    assert.equal(grantFields({...grant, name: "ops", disabled: true}).name, "ops");
 });
 
 test("groupGrantsByUser indexes the grants that list users by each user", () => {

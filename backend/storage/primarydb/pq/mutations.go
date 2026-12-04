@@ -1,6 +1,8 @@
 package pq
 
 import (
+	"context"
+
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
@@ -14,8 +16,9 @@ type Mutation struct {
 	Entity apigen.CoreEntity
 	// Source is the entity a clone is made from.
 	Source uint64
-	// Version is the version a replayed write states. A new write leaves it
-	// 0 and the reducer counts it.
+	// Version is the version the write states: that of a replayed write,
+	// and that of a status, whose author numbers it. Any other new write
+	// leaves it 0 and the reducer counts it.
 	Version uint32
 }
 
@@ -139,14 +142,40 @@ func SystemConfigMutation(kind apigen.MutationKind, cfg *apigen.SystemConfig) Mu
 	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG, ID: SystemConfigEntityID, Entity: entityOf(apigen.CoreEntityValueOneof{SystemConfig: &value})}
 }
 
-func InstanceStatusMutation(st *apigen.InstanceStatus) Mutation {
-	value := *st
-	return Mutation{Kind: Update, Type: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, ID: st.InstanceID, Entity: entityOf(apigen.CoreEntityValueOneof{InstanceStatus: &value})}
+// statusKind is the kind of the write that makes a version of a status: the
+// first status of an instance or a node creates the entity.
+func statusKind(version uint32) apigen.MutationKind {
+	if version == 1 {
+		return Create
+	}
+	return Update
 }
 
-func NodeStatusMutation(st *apigen.NodeStatus) Mutation {
+// InstanceStatusMutation is the write of a status as a version of the
+// statuses of its instance.
+func InstanceStatusMutation(version uint32, st *apigen.InstanceStatus) Mutation {
 	value := *st
-	return Mutation{Kind: Update, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, ID: st.NodeID, Entity: entityOf(apigen.CoreEntityValueOneof{NodeStatus: &value})}
+	return Mutation{Kind: statusKind(version), Version: version, Type: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, ID: st.InstanceID, Entity: entityOf(apigen.CoreEntityValueOneof{InstanceStatus: &value})}
+}
+
+// NodeStatusMutation is the write of a status as a version of the statuses
+// of its node.
+func NodeStatusMutation(version uint32, st *apigen.NodeStatus) Mutation {
+	value := *st
+	return Mutation{Kind: statusKind(version), Version: version, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, ID: st.NodeID, Entity: entityOf(apigen.CoreEntityValueOneof{NodeStatus: &value})}
+}
+
+// NextInstanceStatus is the write that makes st the next status of its
+// instance: the version after the latest.
+func (q *Queries) NextInstanceStatus(ctx context.Context, st *apigen.InstanceStatus) (Mutation, error) {
+	version, err := q.StatusVersion(ctx, apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, st.InstanceID)
+	return InstanceStatusMutation(version+1, st), err
+}
+
+// NextNodeStatus is the write that makes st the next status of its node.
+func (q *Queries) NextNodeStatus(ctx context.Context, st *apigen.NodeStatus) (Mutation, error) {
+	version, err := q.StatusVersion(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, st.NodeID)
+	return NodeStatusMutation(version+1, st), err
 }
 
 // AgentSessionMutation and UserSessionMutation carry the session document

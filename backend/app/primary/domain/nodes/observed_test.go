@@ -11,15 +11,20 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func TestNodeObservationHistorySurvivesRestartAndClockRegression(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "primary.db")
-	s := state.Open(path)
+	s := statetest.Open(path)
 	node := testNode(s, "primary")
 	future := time.Now().Add(24 * time.Hour).UnixNano()
 	if err := state.Write(s, s.Self(), func(q *pq.Queries, b *state.Block) error {
-		b.Apply(context.Background(), pq.NodeStatusMutation(&apigen.NodeStatus{NodeID: node.ID, UpdatedAt: apigen.TimeOf(time.Unix(0, future)), IsConnected: true}))
+		write, err := q.NextNodeStatus(context.Background(), &apigen.NodeStatus{NodeID: node.ID, UpdatedAt: apigen.TimeOf(time.Unix(0, future)), IsConnected: true})
+		if err != nil {
+			return err
+		}
+		b.Apply(context.Background(), write)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -27,7 +32,7 @@ func TestNodeObservationHistorySurvivesRestartAndClockRegression(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s = state.Open(path)
+	s = statetest.Open(path)
 	defer s.Close()
 	before := lastBlock(t, s)
 	SetNodeStatusByIdentifier(s, node.Identifier, false, time.Time{})

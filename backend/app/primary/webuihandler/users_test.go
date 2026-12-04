@@ -1,11 +1,12 @@
 package webuihandler
 
 import (
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestUserWritersPublishSequencedPersistedState(t *testing.T) {
-	s := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer s.Close()
 	sub, unsub := state.SubscribeBlocks(s)
 	defer unsub()

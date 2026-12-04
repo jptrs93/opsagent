@@ -6,7 +6,7 @@ The harness creates real Ubuntu VMs with Lima:
 
 - `opendeploy-primary` — OpenDeploy primary.
 - `opendeploy-secondary` — OpenDeploy worker.
-- `opendeploy-secondary-2` — OpenDeploy worker reserved for TLS passthrough coverage.
+- `opendeploy-secondary-2` — OpenDeploy worker that hosts the ingress, TLS passthrough and ACME coverage.
 - `opendeploy-repo-mirror` — long-lived repo mirror VM for `OPD_REMOTE=mock`.
 
 Playwright runs in Docker rather than in a Lima VM.
@@ -28,10 +28,10 @@ The primary Web UI is served over HTTPS at `https://primary.opendeploy.test` by 
 bash testing-vms/run.sh
 ```
 
-For the default `OPD_REMOTE=mock` mode, start the long-lived repo mirror first:
+For the default `OPD_REMOTE=mock` mode, start the long-lived repo mirror first. The orchestrator is its own Go module, so run it from `testing-vms/`:
 
 ```sh
-go run ./testing-vms/test-orchestrator repo-mirror-up
+(cd testing-vms && go run ./test-orchestrator repo-mirror-up)
 ```
 
 Defaults:
@@ -63,12 +63,12 @@ OPD_REMOTE=real bash testing-vms/run.sh
 OPENDEPLOY_GITHUB_TOKEN=... bash testing-vms/run.sh
 ```
 
-Repo mirror lifecycle commands:
+Repo mirror lifecycle commands, run from `testing-vms/`:
 
 ```sh
-go run ./testing-vms/test-orchestrator repo-mirror-up
-go run ./testing-vms/test-orchestrator repo-mirror-status
-go run ./testing-vms/test-orchestrator repo-mirror-down
+go run ./test-orchestrator repo-mirror-up
+go run ./test-orchestrator repo-mirror-status
+go run ./test-orchestrator repo-mirror-down
 ```
 
 The main run fails early in `OPD_REMOTE=mock` if the repo mirror is not healthy. Normal cleanup and reset leave the repo mirror and shared test certificates intact.
@@ -98,7 +98,7 @@ bash testing-vms/prepare_mock_artifacts.sh
 You can also force `repo-mirror-up` to refresh the cache before starting the fixture:
 
 ```sh
-OPD_PREPARE_MOCK_ARTIFACTS=true go run ./testing-vms/test-orchestrator repo-mirror-up
+(cd testing-vms && OPD_PREPARE_MOCK_ARTIFACTS=true go run ./test-orchestrator repo-mirror-up)
 ```
 
 After preparation, `repo-mirror-up` fails closed if required release binaries, runtime archives, OCI archives, or Lima images are still missing from `testing-vms/.mock-artifacts`.

@@ -4,10 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/jptrs93/opsagent/backend/ainit"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"io"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +13,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/ainit"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
@@ -62,11 +63,11 @@ func testAssetStore(t *testing.T, h *Handler) *assets.Store {
 
 func mustCreateAssetDir(t *testing.T, h *Handler, user *apigen.User, spaceID, parentID uint64, key string) *apigen.AssetDirectory {
 	t.Helper()
-	dir, err := h.PostV1AssetDirectoriesCreate(testCtx(user), &apigen.AssetDirectoryCreateRequest{
+	dir, err := h.assetDirectoriesWrite(testCtx(user), pq.Create, &apigen.AssetDirectory{
 		SpaceID: spaceID, ParentID: optID(parentID), Key: key,
 	})
 	if err != nil {
-		t.Fatalf("PostV1AssetDirectoriesCreate(%q): %v", key, err)
+		t.Fatalf("create asset directory %q: %v", key, err)
 	}
 	return dir
 }
@@ -148,9 +149,9 @@ func TestCreateAssetIntoMissingOrForeignDirectoryIsNotFound(t *testing.T) {
 		t.Fatalf("create into missing directory err = %v, want AssetDirectoryNotFoundErr", err)
 	}
 
-	space, err := h.PostV1SpacesCreate(testCtx(user), &apigen.SpaceSetRequest{Name: "staging"})
+	space, err := h.spacesCreate(testCtx(user), "staging")
 	if err != nil {
-		t.Fatalf("PostV1SpacesCreate: %v", err)
+		t.Fatalf("create space: %v", err)
 	}
 	foreign := mustCreateAssetDir(t, h, user, space.ID, 0, "tls")
 	// A directory in another space does not exist from this space's viewpoint.
@@ -199,11 +200,11 @@ func TestMoveAssetBetweenDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createTestAsset: %v", err)
 	}
-	moved, err := h.assetsMove(testCtx(user), &apigen.AssetMoveRequest{
+	moved, err := h.assetsMove(testCtx(user), &assetMoveRequest{
 		AssetID: asset.AssetID, AssetDirectoryID: optID(dir.ID),
 	})
 	if err != nil {
-		t.Fatalf("PostV1AssetsMove: %v", err)
+		t.Fatalf("asset move: %v", err)
 	}
 	if idOf(moved.Value.Fs.DirectoryID) != dir.ID {
 		t.Fatalf("moved asset directory = %d, want %d", idOf(moved.Value.Fs.DirectoryID), dir.ID)
@@ -218,7 +219,7 @@ func TestMoveAssetBetweenDirectories(t *testing.T) {
 	if _, err := createTestAsset(h, testCtx(user), "config.yaml", 1, 0, []byte("root")); err != nil {
 		t.Fatalf("createTestAsset at root: %v", err)
 	}
-	if _, err := h.assetsMove(testCtx(user), &apigen.AssetMoveRequest{
+	if _, err := h.assetsMove(testCtx(user), &assetMoveRequest{
 		AssetID: asset.AssetID, AssetDirectoryID: optID(0),
 	}); !errors.Is(err, AssetAlreadyExistsErr) {
 		t.Fatalf("move onto taken key err = %v, want AssetAlreadyExistsErr", err)
@@ -266,13 +267,13 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 	preview := previewOf(t, h, ctx, assetType, asset.AssetID, other.ID)
 	refusedWith(t, preview, values.MoveReferencesOutsideSpaceErr, web.Deployment.ID, old.Deployment.ID)
 	refusedWith(t, preview, values.MovePinsOldVersionErr, old.Deployment.ID)
-	if _, err := h.assetsMove(ctx, &apigen.AssetMoveRequest{AssetID: asset.AssetID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, values.MovePinsOldVersionErr) {
+	if _, err := h.assetsMove(ctx, &assetMoveRequest{AssetID: asset.AssetID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, values.MovePinsOldVersionErr) {
 		t.Fatalf("move with a mount of an old version: err = %v, want %v", err, values.MovePinsOldVersionErr)
 	}
 	if after := lastBlockSeq(t, h); after != before {
 		t.Fatalf("refused moves wrote: block %d, was %d", after, before)
 	}
-	if err := h.deploymentService().Delete(apigen.Context{Ctx: context.Background()}, old.Deployment.ID, 0); err != nil {
+	if err := deleteEntity(h, ctx, deploymentEntity, old.Deployment.ID); err != nil {
 		t.Fatalf("delete the deployment on the old version: %v", err)
 	}
 
@@ -281,7 +282,7 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 		t.Fatalf("preview = %+v, want no refusal and the one referrer", preview)
 	}
 	next := watchCommits(t, h)
-	moved, err := h.assetsMove(ctx, &apigen.AssetMoveRequest{
+	moved, err := h.assetsMove(ctx, &assetMoveRequest{
 		AssetID: asset.AssetID, AssetDirectoryID: optID(0), SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments,
 	})
 	if err != nil {
@@ -321,12 +322,12 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 	}
 
 	// A mounted asset cannot be deleted.
-	if err := h.PostV1AssetsDelete(ctx, &apigen.AssetDeleteRequest{AssetID: moved.AssetID}); !errors.Is(err, deployments.ReferenceInUseErr) {
+	if err := deleteEntity(h, ctx, assetEntity, moved.AssetID); !errors.Is(err, deployments.ReferenceInUseErr) {
 		t.Fatalf("mounted asset delete err = %v, want deployments.ReferenceInUseErr", err)
 	}
 
-	if _, err := h.PostV1AssetDirectoriesMove(ctx, &apigen.AssetDirectoryMoveRequest{
-		DirectoryID: nested.ID, NewParentID: optID(0), SpaceID: optID(other.ID),
+	if _, err := h.assetDirectoriesWrite(ctx, pq.Update, &apigen.AssetDirectory{
+		ID: nested.ID, Key: nested.Key, SpaceID: other.ID,
 	}); !errors.Is(err, AssetSpaceMoveUnsupportedErr) {
 		t.Fatalf("cross-space directory move err = %v, want AssetSpaceMoveUnsupportedErr", err)
 	}
@@ -339,12 +340,15 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 			stayed.SpaceID, idOf(stayed.ParentID), team.ID, dir.ID)
 	}
 
-	// Naming the asset's own space is a directory move of the same asset: the
-	// explorer sends the target space on every drop, and a mounted asset
-	// needs no referrer list for it.
-	same, err := h.assetsMove(ctx, &apigen.AssetMoveRequest{AssetID: moved.AssetID, AssetDirectoryID: optID(0), SpaceID: optID(1)})
-	if err != nil || same.AssetID != moved.AssetID {
-		t.Fatalf("same-space move with an explicit space = %+v, %v, want the same asset", same, err)
+	// A move inside the asset's own space is an update of the same asset,
+	// and a mounted asset needs no referrer list for it.
+	shelf := mustCreateAssetDir(t, h, user, 1, 0, "shelf")
+	same, err := h.assetsMove(ctx, &assetMoveRequest{AssetID: moved.AssetID, AssetDirectoryID: optID(shelf.ID), SpaceID: optID(1)})
+	if err != nil || same.AssetID != moved.AssetID || idOf(same.Value.Fs.DirectoryID) != shelf.ID {
+		t.Fatalf("same-space move = %+v, %v, want the same asset in directory %d", same, err, shelf.ID)
+	}
+	if _, err := h.assetsMove(ctx, &assetMoveRequest{AssetID: moved.AssetID, AssetDirectoryID: optID(shelf.ID), SpaceID: optID(1)}); !errors.Is(err, WriteUnchangedErr) {
+		t.Fatalf("a move to the directory the asset is in = %v, want %v", err, WriteUnchangedErr)
 	}
 }
 
@@ -353,11 +357,11 @@ func TestRenameAndMoveAssetDirectories(t *testing.T) {
 	parent := mustCreateAssetDir(t, h, user, 1, 0, "a")
 	child := mustCreateAssetDir(t, h, user, 1, parent.ID, "b")
 
-	renamed, err := h.PostV1AssetDirectoriesRename(testCtx(user), &apigen.AssetDirectoryRenameRequest{
-		DirectoryID: child.ID, NewKey: "c",
+	renamed, err := h.assetDirectoriesWrite(testCtx(user), pq.Update, &apigen.AssetDirectory{
+		ID: child.ID, SpaceID: 1, ParentID: optID(parent.ID), Key: "c",
 	})
 	if err != nil {
-		t.Fatalf("PostV1AssetDirectoriesRename: %v", err)
+		t.Fatalf("rename asset directory: %v", err)
 	}
 	if renamed.Key != "c" || idOf(renamed.ParentID) != parent.ID {
 		t.Fatalf("renamed = %+v, want key c under parent %d", renamed, parent.ID)
@@ -367,24 +371,24 @@ func TestRenameAndMoveAssetDirectories(t *testing.T) {
 	if _, err := createTestAsset(h, testCtx(user), "taken", 1, parent.ID, []byte("x")); err != nil {
 		t.Fatalf("createTestAsset: %v", err)
 	}
-	if _, err := h.PostV1AssetDirectoriesRename(testCtx(user), &apigen.AssetDirectoryRenameRequest{
-		DirectoryID: child.ID, NewKey: "taken",
+	if _, err := h.assetDirectoriesWrite(testCtx(user), pq.Update, &apigen.AssetDirectory{
+		ID: child.ID, SpaceID: 1, ParentID: optID(parent.ID), Key: "taken",
 	}); !errors.Is(err, AssetDirectoryKeyTakenErr) {
 		t.Fatalf("rename onto sibling asset err = %v, want AssetDirectoryKeyTakenErr", err)
 	}
 
 	// A directory cannot be moved inside its own subtree.
-	if _, err := h.PostV1AssetDirectoriesMove(testCtx(user), &apigen.AssetDirectoryMoveRequest{
-		DirectoryID: parent.ID, NewParentID: optID(child.ID),
+	if _, err := h.assetDirectoriesWrite(testCtx(user), pq.Update, &apigen.AssetDirectory{
+		ID: parent.ID, SpaceID: 1, ParentID: optID(child.ID), Key: "a",
 	}); !errors.Is(err, AssetDirectoryCycleErr) {
 		t.Fatalf("cycle move err = %v, want AssetDirectoryCycleErr", err)
 	}
 
-	moved, err := h.PostV1AssetDirectoriesMove(testCtx(user), &apigen.AssetDirectoryMoveRequest{
-		DirectoryID: child.ID, NewParentID: optID(0),
+	moved, err := h.assetDirectoriesWrite(testCtx(user), pq.Update, &apigen.AssetDirectory{
+		ID: child.ID, SpaceID: 1, Key: "c",
 	})
 	if err != nil {
-		t.Fatalf("PostV1AssetDirectoriesMove to root: %v", err)
+		t.Fatalf("move asset directory to root: %v", err)
 	}
 	if idOf(moved.ParentID) != 0 {
 		t.Fatalf("moved parent = %d, want the root", idOf(moved.ParentID))
@@ -399,18 +403,14 @@ func TestDeleteAssetDirectoryOnlyWhenEmpty(t *testing.T) {
 		t.Fatalf("createTestAsset: %v", err)
 	}
 
-	if err := h.PostV1AssetDirectoriesDelete(testCtx(user), &apigen.AssetDirectoryDeleteRequest{
-		DirectoryID: dir.ID,
-	}); !errors.Is(err, AssetDirectoryNotEmptyErr) {
+	if err := deleteEntity(h, testCtx(user), assetDirectoryEntity, dir.ID); !errors.Is(err, AssetDirectoryNotEmptyErr) {
 		t.Fatalf("delete of non-empty directory err = %v, want AssetDirectoryNotEmptyErr", err)
 	}
 
-	if _, err := h.assetsMove(testCtx(user), &apigen.AssetMoveRequest{AssetID: asset.AssetID}); err != nil {
-		t.Fatalf("PostV1AssetsMove to root: %v", err)
+	if _, err := h.assetsMove(testCtx(user), &assetMoveRequest{AssetID: asset.AssetID}); err != nil {
+		t.Fatalf("asset move to root: %v", err)
 	}
-	if err := h.PostV1AssetDirectoriesDelete(testCtx(user), &apigen.AssetDirectoryDeleteRequest{
-		DirectoryID: dir.ID,
-	}); err != nil {
+	if err := deleteEntity(h, testCtx(user), assetDirectoryEntity, dir.ID); err != nil {
 		t.Fatalf("delete of emptied directory: %v", err)
 	}
 

@@ -1,15 +1,15 @@
 -- Materialised views of the write log for the assets namespace, the same
 -- shape as the values namespace in schema_values.sql: a directory tree, an
 -- identity row per asset, every content version of a live asset, and the
--- sibling namespace that keeps keys unique across assets and directories.
+-- sibling namespace that resolves a key across assets and directories. As
+-- there, no table states that a key is unique among its siblings.
 
 CREATE TABLE IF NOT EXISTS asset_directories (
     id           INTEGER PRIMARY KEY,
     space_id     INTEGER NOT NULL,
     parent_id    INTEGER NOT NULL,  -- 0 = the implicit root
     key          TEXT    NOT NULL,
-    metadata     BLOB    NOT NULL,  -- WriteMetadata of the last write
-    UNIQUE (space_id, parent_id, key)
+    metadata     BLOB    NOT NULL   -- WriteMetadata of the last write
 );
 
 CREATE TABLE IF NOT EXISTS assets (
@@ -18,8 +18,7 @@ CREATE TABLE IF NOT EXISTS assets (
     directory_id  INTEGER NOT NULL,  -- 0 = the implicit root
     key           TEXT    NOT NULL,
     value_version INTEGER NOT NULL,
-    metadata      BLOB    NOT NULL,  -- WriteMetadata of the last write
-    UNIQUE (space_id, directory_id, key)
+    metadata      BLOB    NOT NULL   -- WriteMetadata of the last write
 );
 
 CREATE TABLE IF NOT EXISTS asset_versions (
@@ -41,9 +40,10 @@ CREATE TABLE IF NOT EXISTS asset_keys (
     parent_id INTEGER NOT NULL,  -- 0 = the implicit root
     key       TEXT    NOT NULL,
     kind      INTEGER NOT NULL,  -- CoreEntityType value
-    id        INTEGER NOT NULL,
-    PRIMARY KEY (space_id, parent_id, key)
+    id        INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_asset_keys_key ON asset_keys (space_id, parent_id, key);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_keys_entity ON asset_keys (kind, id);
 

@@ -15,6 +15,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq/pqtest"
 )
 
 func nonEmptySpec() *apigen.DeploymentSpec {
@@ -214,7 +215,11 @@ func writeInstanceStatusForTest(s *Engine, instanceID uint64, f func(*apigen.Ins
 		}
 		current.InstanceID = instanceID
 		f(current)
-		b.Apply(ctx, pq.InstanceStatusMutation(pq.CanonicalInstanceStatus(current)))
+		write, err := q.NextInstanceStatus(ctx, pq.CanonicalInstanceStatus(current))
+		if err != nil {
+			return err
+		}
+		b.Apply(ctx, write)
 		return nil
 	}))
 }
@@ -284,7 +289,11 @@ func setNodeStatusForTest(s *Engine, identifier string, connected bool, at time.
 		if err != nil {
 			return err
 		}
-		b.Apply(ctx, pq.NodeStatusMutation(status))
+		write, err := q.NextNodeStatus(ctx, status)
+		if err != nil {
+			return err
+		}
+		b.Apply(ctx, write)
 		return nil
 	}))
 }
@@ -326,4 +335,11 @@ func putAssetContentForTest(s *Engine, blob []byte) (sha, storageKey string) {
 	}
 	row := erru.Must(s.q.InsertAssetStoreRow(ctx, pq.InsertAssetStoreRowParams{ID: uuid.Must(uuid.NewV7()).String(), Sha256: sha, SizeBytes: int64(len(blob)), LocalStatus: 1, CreatedAt: time.Now().UnixMilli()}))
 	return sha, row.ID
+}
+
+// openForTest opens the cluster at dbPath as the node of its primary, and
+// creates the cluster first when no file is there.
+func openForTest(dbPath string) *Engine {
+	pqtest.CreateCluster(dbPath)
+	return Open(dbPath, pqtest.PrimaryIdentifier)
 }

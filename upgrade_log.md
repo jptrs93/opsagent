@@ -4,6 +4,251 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.641 (released 2026-12-04)
+
+v0.0.641 is a required release. Every cluster starts it once, on the
+primary and on every node, before it starts a later release. The release
+after it removes the conversions this one runs: a primary database below
+format 6, the one write of `machine.id`, and a worker database below
+format 4.
+
+### What changed
+
+- **The backup is the write log.** With Backup enabled, the primary uploads
+  the blocks of its write log to `<backup path>/format6/` every 5 seconds,
+  as files named by the range of blocks they hold, and merges small files
+  into larger ones. Litestream is removed, with the `opendeploy litestream`
+  command. The first start on this release uploads the whole log. The
+  Litestream objects under the backup path are not read, not written and
+  not deleted.
+- **A restore replays the log.** `opendeploy install primary
+  --restore-backup true` takes the same flags. It downloads the blocks,
+  checks the seal of each one, and builds the database from them. It
+  restores from the blocks alone: a bucket that holds only the Litestream
+  objects of an earlier release is restored with v0.0.640, followed by an
+  upgrade.
+- **The backup status states blocks.** The Replication tab shows the last
+  block, the last block the bucket holds and the time of the last sync, and
+  the State page has a Backup tile. In the `backup_status` of
+  `/v1/global/event-stream`, `local_block_seq`, `remote_block_seq`,
+  `last_sync_at`, `format`, `other_formats`, `files` and
+  `last_compaction_at` take the place of `local_txid`, `remote_txid`,
+  `last_successful_sync_at` and `wal_size_bytes`. `db_size_bytes` is the
+  database file with its write-ahead log.
+
+- **The primary's tables keep everything.** The database is storage format
+  6. Every version of a deployment, every instance, every status an
+  instance or a node reported and every deleted deployment stays in the
+  tables. Format 5 removed them from the tables when they left the
+  dashboard and read them back from the write log for the history views.
+  The events and the mutations of the core stream of the write log are
+  unchanged, the seal of every block is written again under a new hash
+  rule, and nothing but a replay reads the log now.
+- **A status is a version.** Each status an instance or a node reported has
+  a version, counted from 1, which the write log states. The upgrade
+  removes from the log the status reports that gave their instance no
+  status in earlier releases: a report logged before its instance was
+  created, and a report with an older time than the one before it.
+- **The history of a deployment is read from the tables.** The history
+  sidebar, Recently deleted, the run report and a node's exposure report
+  show what they showed, with two differences. A run report is answered for
+  any instance of a deployment, also an old instance of a deployment that
+  is not deleted. A status that was written to the log before its instance
+  existed is not listed (see Rollout).
+- **The stream states how many elements a list holds.** A frame carries the
+  versions and the instances the dashboard shows, as before, and a count of
+  all the versions and all the instances of the deployment, and of the
+  statuses an instance or a node had. A status is carried as a version of
+  the statuses of its instance or its node: a JSON reader of
+  `/v1/global/events` finds the number in the `version` of the entry, and
+  the path of a status is two elements longer than on v0.0.640. The `live_versions` leaf of a
+  deployment is gone. A script that reads `/v1/global/event-stream` or
+  `/v1/global/events` must skip a leaf kind it does not know (`list`).
+- **A cluster admin sees how much the cluster holds.** The State page, last
+  in the Cluster group of the sidebar, shows the last block, the last event
+  of each stream and a bar for each kind of entity, split into what is
+  reconciling, history, unreferenced, finalised, evicted or deleted. The
+  stream sends a cluster admin a count for each entity type (`counts` at
+  the root of each tree, a leaf whose kind follows the type, such as
+  `deployment_counts`) and a block frame for every block, also one with no
+  change. A count states how many entities of the type were ever written
+  and how many a delete removed from the tables. The upgrade counts the
+  removed ones from the log. A script that reads the stream as a cluster admin receives
+  more messages than on v0.0.640 and must skip a leaf kind it does not
+  know.
+- **A message of the stream holds a block frame.** `block` takes the place
+  of `frame` in a message of `/v1/global/event-stream` and in the answer of
+  `/v1/global/events`. It holds `block_seq`, the `time` of the block, and a
+  frame for each tree: `core` and `reported`, each with `write_seq`, the
+  number of the last event of its stream, and `changes`. A change no longer
+  states `tree`. The `snapshot` field is gone: the first block frame of a
+  stream, and the answer of `/v1/global/events`, hold everything the caller
+  sees, and every other block frame holds changes. The receipt of a write is
+  a block frame with `core` alone. A script that reads a frame or a receipt
+  as JSON reads `core.changes` and `reported.changes`.
+- **The primary reads which node it is from a file.** `machine.id` in the
+  data directory, next to `machine.key`, holds the identifier of the
+  primary's node. A new install writes it, and a restore writes it from the
+  restored database. The first start of this release on an existing primary
+  writes it once, from the node that has the primary role. The release after
+  this one does not, so a primary must start on this release before it moves
+  to a later one.
+- **A new cluster starts with its node and its default domain policy.** The
+  first block of a new cluster holds the primary's node and the
+  `default_ingress_domains` policy, and is authored by the root key. A start
+  no longer creates either. An existing cluster keeps its history, and a
+  default domain policy that an operator deleted stays deleted.
+- **Most entities are written through one endpoint.** `POST /v1/write`
+  takes an operation group and a list of mutations. `operation_group_id` is
+  required: `1` is a write of entities, and `2`, `3` and `4` are the move of
+  a deployment, a plain value and an asset to another space. A mutation
+  states one entity whole, as the
+  write leaves it, and the version the write makes: the entity's
+  `metadata.authorship.version` plus one, and 1 for a create. The mutations
+  of a request are accepted together or not at all. The agent instructions
+  (`/v1/agent-sessions/instructions`) describe it.
+- **42 endpoints are removed.** A script or an agent that called one of them
+  writes through `/v1/write`:
+  - `/v1/spaces/create`, `/update`, `/delete`;
+  - `/v1/vault-directories/*` and `/v1/asset-directories/*` (`create`,
+    `move`, `rename`, `delete`);
+  - `/v1/network-policies/*`, `/v1/space-domain-policies/*` and
+    `/v1/node-access-policies/*` (`create`, `update`, `delete`);
+  - `/v1/access/grants/*` and `/v1/access/grant-templates/*` (`create`,
+    `update`, `delete`);
+  - `/v1/nodes/rename`, `/v1/nodes/drain`;
+  - `/v1/deployments/create`, `/update`, `/delete`, `/move`;
+  - `/v1/plain-values/create`, `/set`, `/rename`, `/delete`, `/move`;
+  - `/v1/assets/rename`, `/v1/assets/delete`, `/v1/assets/move`;
+  - `/v1/secrets/delete`;
+  - `/v1/cluster-settings/update`.
+
+  The asset upload, node evict and every other secret endpoint, the move of
+  a secret among them, are unchanged. `/v1/moves/preview` is unchanged.
+- **A deployment is written whole.** There is no partial update of a
+  deployment. A script reads the deployment from the snapshot, changes it,
+  and sends all of it as an update mutation: a new version of the workload
+  with `scheduling.running` true to deploy it, `scheduling.running` to stop
+  or start, `scheduling.restart_generation` plus one to restart, or another
+  `spec`. The version of the mutation replaces `expected_block_seq`.
+- **The primary no longer rewrites a spec.** The create and update endpoints
+  trimmed paths and names, cleaned a flake path, made a hostname and a
+  prefix canonical, and cleared a readiness signal that the upgrade strategy
+  does not use. The write refuses a deployment that is not in this normal
+  form (`400 deployment_not_normal`). The dashboard computes the form. The
+  agent instructions list its rules.
+- **The cluster settings are written whole.** An update of the
+  `system_config` entity states every setting. A cluster installed by a
+  release that did not have them may hold no value for four settings
+  (`auth.password_login_enabled`, `auth.require_passkey`, `archive.enabled`,
+  `archive.s3_path`). They keep their defaults, and the next write of the
+  settings states them. The Settings page does this, and has a Default
+  button on each setting that has a default of the release.
+- **A move to another space is a write.** The write states the clone, each
+  rewritten referrer and the delete, and the primary refuses a write that
+  differs from the move it derives. The agent instructions describe the
+  shape. The receipt holds every entity the move touched, where the move
+  endpoints answered with the clone alone.
+- **What the write refuses that the removed endpoints accepted.**
+  - An update that changes nothing (`400 write_unchanged`). The endpoints
+    answered with the entity as it was.
+  - A body that is not in normal form: a name with surrounding space, or a
+    list of a domain policy or a node access policy that is not sorted and
+    free of duplicates. The endpoints rewrote it.
+  - A stale version (`409 version_conflict`). It replaces
+    `expected_block_seq`, which was optional and absent on most of these
+    endpoints.
+  - A space with the name of another space.
+  - A grant or a grant template that names a space that does not exist.
+  - A plain value set that moves deployments to the new version, when one of
+    those deployments has a spec that is no longer valid or the caller may
+    not update it. The set and the deployments are one write, and the caller
+    chooses the deployments: there is no check that it listed every
+    deployment that pins the value.
+- **An asset environment variable no longer carries the key of the asset.**
+  `asset.key` of an environment variable is gone from a deployment spec. A
+  stored spec keeps the bytes of the field until the deployment is written
+  again, and nothing reads them.
+- A browser tab that was open before the upgrade calls the removed
+  endpoints. Reload it.
+- **The cluster protocol is 20.** A node numbers the statuses of its
+  instances and reports them in batches, and the primary writes a batch as
+  one block. A node and a primary on different protocols do not hold a
+  session: a node on this release reconnects until the primary runs it.
+- **The worker database is format 4.** A node converts `secondary.db` at its
+  first start on this release. It keeps the last status of each instance and
+  drops the older rows, which the primary holds. A node cannot go back to
+  the previous release with the converted file.
+- Each instance on a worker gains one status at the upgrade, a copy of the
+  status before it: a node reports the status it had as a new version at
+  its first session. A status a node had not sent before it was upgraded is not
+  sent.
+
+### Before upgrading
+
+- The primary must be on v0.0.639 or v0.0.640.
+- With Backup enabled, the bucket needs room for the write log beside the
+  Litestream objects it holds. Until the Replication tab reads in sync on
+  this release, the Litestream objects are the only whole backup, and
+  v0.0.640 is the release that restores them.
+- The data directory needs free space for one more copy of `primary.db`,
+  and for its content to grow by more than half.
+
+### Rollout
+
+- Secondaries first, primary last, as for every release.
+- The conversion runs when the primary starts. It copies the database to
+  `primary.db.pre-format-6`, checks the write log against its seals,
+  removes the status reports that gave no status, builds every table again
+  from the log, writes the version of each status into the log, writes the
+  seal of every block again, and compares what the dashboard shows with the
+  tables it replaces. It changes no event and no mutation of the core
+  stream. The primary serves nothing until it is done.
+- Measured on a copy of the database of a cluster of two nodes, with 7,753
+  blocks: the conversion took about one second. The tables hold 2,091
+  deployment versions where format 5 held 21, 1,369 instances where it held
+  19, 4,985 statuses of instances and 446 of nodes. The content of the file
+  grew from 4.8 MB to 7.7 MB. The file stayed at 8.9 MB, because the
+  conversion wrote into free pages the conversion to format 5 had left.
+- On that copy 346 of 5,331 logged statuses are removed from the log and
+  are in no table: reports that a conversion of an early release placed in
+  the log before the create of their instance. For 345 instances, created
+  between 18 August and 8 September 2026, it was the only status. The
+  history of a deployment listed them on v0.0.640 and does not list them
+  now. The instances are listed.
+- A browser tab opened before the upgrade must be reloaded.
+
+### After upgrading
+
+- The primary logs `database converted from format 5 to format 6 in
+  <duration>: blocks=<n>, deployment versions=<n>, instances=<n>, instance
+  statuses=<n>, node statuses=<n>, status reports removed from the
+  log=<n>`.
+- The data directory holds `machine.id`, with mode 600. Its content is the
+  identifier of the primary's node.
+- If it stops instead, with `conversion from format 5: the database is left
+  at format 5, with a copy at <path>/primary.db.pre-format-6: <reason>`,
+  the database is unchanged at format 5, and v0.0.640 starts on it.
+- Open Deployments. The list, the history of a deployment and the list of
+  deleted deployments load, and the history shows the versions it showed
+  before the upgrade.
+- A release before this one refuses the converted database. To go back,
+  stop the primary and put `primary.db.pre-format-6` in place of
+  `primary.db`. Writes made since the conversion are lost.
+- `primary.db.pre-format-6` stays in the data directory after a conversion
+  that succeeded. Delete it once the cluster is known to be good.
+- With Backup enabled, the primary logs `backup bucket directory format6
+  holds blocks to 0 in 0 files` at its first start and uploads the whole
+  log. The Replication tab reads in sync once the bucket holds every block.
+  Delete the Litestream objects under the backup path once it does:
+  everything under the path but the `format6` directory.
+- The data directory gains `backup-work`, which holds a file while it is
+  uploaded. `.primary.db-litestream` is no longer used and can be deleted.
+  The tables `_litestream_seq` and `_litestream_lock` stay in the database
+  and nothing reads them.
+- The database grows with every status report from now on. No rule removes
+  an old status.
+
 ## v0.0.640 (released 2026-12-03)
 
 ### What changed

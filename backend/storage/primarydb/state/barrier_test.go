@@ -7,7 +7,7 @@ import (
 
 func newTestBarrier(t *testing.T, stamp int64) *Engine {
 	t.Helper()
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { s.Close() })
 	s.View(func() {
 		for _, nodeID := range []uint64{1, 2} {

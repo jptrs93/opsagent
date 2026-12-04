@@ -13,7 +13,7 @@ in [todo.md](../product/todo.md).
 ```
 <LogWALDir>/<deployment_id>/<YYYYMMDD_HHMM>.wal
 <LogArchiveDir>/<deployment_id>/<YYYYMMDD>/L<level>_<minUnixMs>-<maxUnixMs>_n<node>_<seq>.parquet
-<LogArchiveDir>/logdb.sqlite
+<LogArchiveDir>/log.db
 ```
 
 - WAL buckets are 30-minute UTC windows. Every container run of a deployment
@@ -21,11 +21,11 @@ in [todo.md](../product/todo.md).
   log. A record is routed to the bucket its own timestamp belongs to, so a
   record never lands in a bucket file outside its time window.
 - A WAL frame is `magic 0xfd | len | payload | crc32c | len`. The payload
-  carries a format-version byte, the record metadata (version, run, stream,
-  node, instance ordinal), the timestamp, a per-(run, stream) monotonic
-  `seq`, and the line bytes. Records are self-describing; nothing is
-  inferred from the file name except the bucket. Legacy `.logbin` files are
-  ignored.
+  carries a format-version byte, the record metadata (version, run,
+  deployment, node, instance ordinal, stream), the timestamp, a per-(run,
+  stream) monotonic `seq`, and the line bytes. Records are self-describing;
+  nothing is inferred from the file name except the bucket. Legacy `.logbin`
+  files are ignored.
 - Archive files never cross a UTC day. `seq` is a random 63-bit number per
   file and is the file's identity in the catalog. `level` is a processing
   ladder; each level implies everything below it, and every rewrite
@@ -102,10 +102,9 @@ files older than the rewrite grace are deleted at collector start.
 
 Every archive file has the fixed columns `time`, `version`, `run`, `node`,
 `instance_ordinal`, `stream`, `seq`, `level`, `msg` and `raw_message`.
-`version` is the top-level deployment version of the placement that wrote
-the record (records written before v0.0.611 carry the spec version); with
-`node`, `instance_ordinal` and `run` it identifies one container lifetime,
-since every top-level bump creates a new placement.
+`version` is the deployment version that the instance which wrote the
+record pins; with `node`, `instance_ordinal` and `run` it identifies one
+container lifetime, since every new version gets a new instance.
 Rows are sorted by `(time, node, instance_ordinal, run, stream, seq)`.
 `raw_message` is the original line bytes and is always present.
 
@@ -119,15 +118,13 @@ row is a page lookup rather than a decompressing walk from the chunk start.
 
 ## Catalog
 
-`logdb.sqlite` is opened through `storage/sqlitedb` and holds three tables.
+`log.db` is opened through `storage/sqlitedb` and holds three tables.
 
 - `log_files`: one row per archive file. `deployment_id`, `day`, `seq`
   identify the file; `level`, `node`, `min_time`, `max_time` (unix nanos),
   `row_count`, `byte_size`, `created_at`, `sha256`. `sha256` is the hex
   hash of the file once it is sealed and empty before (see Sealing). The
-  column is added to an existing catalog when it is opened
-  (`sql/migrations.sql`). The scan index is
-  `(deployment_id, max_time DESC, min_time)`.
+  scan index is `(deployment_id, max_time DESC, min_time)`.
 - `log_file_keys`: one row per `(file, key, type)` variant present in a
   level 1 or 2 file with its placement (dense or spill) and row count.
   Cascades on file deletion.
@@ -150,10 +147,10 @@ the catalog alone, so the loop has no state across restarts.
 Every rewrite follows one protocol: check free space for twice the input
 bytes, write provisional outputs and rename them to final names, fsync the
 day directory, verify the row count and time bounds against the input rows
-(on mismatch remove the outputs, log, and back off that input for an
-hour), then one transaction inserting the output rows and keys and
-deleting the input rows and keys. The input files are unlinked one minute
-later. The grace exists because a query snapshots the catalog and opens
+(on mismatch remove the outputs and fail the step, which the loop logs and
+retries after five seconds), then one transaction inserting the output rows
+and keys and deleting the input rows and keys. The input files are unlinked
+one minute later. The grace exists because a query snapshots the catalog and opens
 files by path afterwards. A crash before the transaction leaves rowless
 output files; a crash after leaves rowless input files; reconciliation
 removes both.
@@ -234,7 +231,7 @@ the owning secondary over the cluster session.
 The field sidebar from `log_file_keys`, the display map from columns
 instead of `raw_message`, a level 3 cross-node merge, and reading from the
 bucket. Sealed files are sent to the bucket when the archive is on
-([chunk-archive.md](chunk-archive.md)). See the implementation plan.
+([chunk-archive.md](chunk-archive.md)).
 
 ## Design decisions
 

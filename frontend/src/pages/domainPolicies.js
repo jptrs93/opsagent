@@ -2,14 +2,15 @@
 // ingress hostnames.
 
 import van from "vanjs-core";
-import {capi} from "../capi/index.js";
+import {SPACE_DOMAIN_POLICY} from "../state/tree.js";
+import {create, remove, update, write} from "../state/write.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
 import {closeIcon, infoIcon, trashIcon} from "../lib/icons.js";
 import {spaceDomainPoliciesS, spacesS} from "../state/deployments.js";
 import {
     MODE_EXACT,
     MODE_EXCEPT,
-    createPayload,
+    draftPolicy,
     describeDomains,
     describeSpaces,
     draftFromPolicy,
@@ -19,8 +20,6 @@ import {
     newDraft,
     openToEverySpace,
     ruleSentence,
-    togglePayload,
-    updatePayload,
 } from "../lib/domainPolicies.js";
 
 const {button, div, h2, input, label, p, span, textarea} = van.tags;
@@ -82,7 +81,7 @@ export function domainPoliciesPage() {
         busyId.val = policy.id;
         rowError.val = null;
         try {
-            await capi.postV1SpaceDomainPoliciesUpdate(togglePayload(policy));
+            await write(update(SPACE_DOMAIN_POLICY, policy.id, entity => { entity.disabled = !policy.disabled; }, {blockSeq: policy.blockSeq}));
         } catch (e) {
             rowError.val = {id: policy.id, message: e.message};
         } finally {
@@ -219,8 +218,8 @@ export function domainPoliciesPage() {
             saving.val = true;
             error.val = null;
             try {
-                if (policy) await capi.postV1SpaceDomainPoliciesUpdate(updatePayload(policy, draft()));
-                else await capi.postV1SpaceDomainPoliciesCreate(createPayload(draft()));
+                if (policy) await write(update(SPACE_DOMAIN_POLICY, policy.id, entity => ({...entity, ...draftPolicy(draft())}), {blockSeq: policy.blockSeq}));
+                else await write(create(SPACE_DOMAIN_POLICY, {id: 0, ...draftPolicy(draft())}));
                 editor.val = null;
             } catch (e) {
                 error.val = e.message;
@@ -333,7 +332,7 @@ export function domainPoliciesPage() {
         deleteSaving.val = true;
         deleteError.val = null;
         try {
-            await capi.postV1SpaceDomainPoliciesDelete({id: target.id});
+            await write(remove(SPACE_DOMAIN_POLICY, target.id));
             deleteTarget.val = null;
         } catch (e) {
             deleteError.val = e.message;

@@ -325,17 +325,6 @@ export function describeGrantUsers(grant, userName = (id) => `user ${id}`) {
     return ids.length ? ids.map(userName).join(", ") : "nobody";
 }
 
-// The request fields of a grant as it stands, for an update that changes one
-// of them.
-export const grantFields = (grant) => ({
-    id: Number(grant.id),
-    expectedBlockSeq: Number(grant.blockSeq || 0),
-    name: grant.name || undefined,
-    disabled: Boolean(grant.disabled),
-    users: grant.users,
-    grant: grant.grant,
-});
-
 // grantRevokeBlock returns why a grant may not be taken away, or null when it
 // may. `userId` names the one user it is taken from; without it the whole
 // grant is deleted or disabled. Only cluster_admin is protected, in the two

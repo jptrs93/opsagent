@@ -1,8 +1,9 @@
 package webuihandler
 
 import (
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"net/http"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
@@ -48,8 +49,6 @@ const (
 	eDomain     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DOMAIN_POLICY
 )
 
-var eValues = []apigen.AuthzEntityKind{eSecret, ePlainValue}
-
 func (h *Handler) canAccess(ctx apigen.Context, verb apigen.AuthzVerb, entity apigen.AuthzEntityKind, spaceID, entityID uint64) bool {
 	req := authz.RequestedAccess{Verb: verb, SpaceID: spaceID, EntityType: entity, EntityID: entityID}
 	if !authz.SystemSpaceAllows(req) {
@@ -65,15 +64,6 @@ func (h *Handler) canAccess(ctx apigen.Context, verb apigen.AuthzVerb, entity ap
 	return h.Authz.HasAccess(ctx.User.ID, req)
 }
 
-func (h *Handler) canAccessAny(ctx apigen.Context, verb apigen.AuthzVerb, entities []apigen.AuthzEntityKind, spaceID, entityID uint64) bool {
-	for _, entity := range entities {
-		if h.canAccess(ctx, verb, entity, spaceID, entityID) {
-			return true
-		}
-	}
-	return false
-}
-
 func (h *Handler) requireAccess(ctx apigen.Context, verb apigen.AuthzVerb, entity apigen.AuthzEntityKind, spaceID, entityID uint64) error {
 	if !h.canAccess(ctx, verb, entity, spaceID, entityID) {
 		return AccessDeniedErr
@@ -87,23 +77,6 @@ func (h *Handler) requireEntityAccess(ctx apigen.Context, verb apigen.AuthzVerb,
 	}
 	if verb != apigen.AuthzVerb_AUTHZ_VERB_VIEW {
 		return h.requireAccess(ctx, verb, entity, spaceID, entityID)
-	}
-	return nil
-}
-
-func (h *Handler) requireAnyEntityAccess(ctx apigen.Context, verb apigen.AuthzVerb, entities []apigen.AuthzEntityKind, spaceID, entityID uint64, notFound error) error {
-	if !h.canAccessAny(ctx, vView, entities, spaceID, entityID) {
-		return notFound
-	}
-	if verb != vView && !h.canAccessAny(ctx, verb, entities, spaceID, entityID) {
-		return AccessDeniedErr
-	}
-	return nil
-}
-
-func (h *Handler) requireAnyAccess(ctx apigen.Context, verb apigen.AuthzVerb, entities []apigen.AuthzEntityKind, spaceID, entityID uint64) error {
-	if !h.canAccessAny(ctx, verb, entities, spaceID, entityID) {
-		return AccessDeniedErr
 	}
 	return nil
 }

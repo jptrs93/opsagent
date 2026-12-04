@@ -1,5 +1,6 @@
 import van from "vanjs-core";
-import {capi} from "../capi/index.js";
+import {AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE} from "../state/tree.js";
+import {create, update, write} from "../state/write.js";
 import {spinnerButton} from "./spinnerbutton.js";
 import {ruleDisplay} from "./ruleDisplay.js";
 import {checkIcon, chevronDownIcon, closeIcon, plusIcon} from "../lib/icons.js";
@@ -354,9 +355,9 @@ export function grantTemplateOverlay({record, spaces, spaceNames, onClose}) {
             error.val = null;
             const payload = {name: name.val.trim(), spec: buildSpec()};
             if (editing) {
-                await capi.postV1AccessGrantTemplatesUpdate({id: record.id, ...payload});
+                await write(update(AUTHZ_GRANT_TEMPLATE, record.id, entity => ({...entity, ...payload})));
             } else {
-                await capi.postV1AccessGrantTemplatesCreate(payload);
+                await write(create(AUTHZ_GRANT_TEMPLATE, {id: 0, builtin: false, ...payload}));
             }
             onClose();
         } catch (e) {
@@ -620,9 +621,9 @@ export function grantOverlay({record, user, users, templates, spaces, spaceNames
                 grant: replacing.val ? editor.build() : record.grant,
             };
             if (editing) {
-                await capi.postV1AccessGrantsUpdate({id: Number(record.id), expectedBlockSeq: Number(record.blockSeq || 0), ...payload});
+                await write(update(AUTHZ_GRANT, record.id, entity => ({...entity, ...payload}), {blockSeq: record.blockSeq}));
             } else {
-                await capi.postV1AccessGrantsCreate(payload);
+                await write(create(AUTHZ_GRANT, {id: 0, builtin: 0, ...payload}));
             }
             onClose();
         } catch (e) {

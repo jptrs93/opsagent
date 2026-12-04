@@ -1,7 +1,6 @@
 package webuihandler
 
 import (
-	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,7 +10,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -45,10 +43,10 @@ func hostAddresses(values ...string) []apigen.IpAddress {
 
 func TestIngressListenOnPrimaryAgainstWebUIReservation(t *testing.T) {
 	dir := t.TempDir()
-	store := state.Open(filepath.Join(dir, "primary.db"))
+	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	defer store.Close()
-	primary := ensureTestNode(store, "primary", "primary-id")
-	nodes.ReportNode(store, "primary-id", apigen.NodeReported{Identifier: "primary-id", HostAddresses: hostAddresses("203.0.113.10", "2001:db8::10")})
+	primary := ensureTestNode(store, "primary", "primary")
+	nodes.ReportNode(store, "primary", apigen.NodeReported{Identifier: "primary", HostAddresses: hostAddresses("203.0.113.10", "2001:db8::10")})
 	echo := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "echo", primary.ID, httpsSpec("web.example.test"))
 
 	wildcardWebUI := ingressplan.WebUIReservations(primary.ID, true, ":443", false, "")
@@ -94,7 +92,7 @@ func TestIngressListenOnPrimaryAgainstWebUIReservation(t *testing.T) {
 
 func TestIngressListenCollisionBetweenDeployments(t *testing.T) {
 	dir := t.TempDir()
-	store := state.Open(filepath.Join(dir, "primary.db"))
+	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	defer store.Close()
 	worker := ensureTestNode(store, "worker-2", "worker-2-id")
 	nodes.ReportNode(store, "worker-2-id", apigen.NodeReported{Identifier: "worker-2-id", HostAddresses: hostAddresses("203.0.113.20", "203.0.113.21")})
@@ -158,10 +156,10 @@ func TestValidateIngressListenShape(t *testing.T) {
 
 func TestSettingsChangeRejectedWhenLiteralClaimBecomesReserved(t *testing.T) {
 	dir := t.TempDir()
-	store := state.Open(filepath.Join(dir, "primary.db"))
+	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	defer store.Close()
-	primary := ensureTestNode(store, "primary", "primary-id")
-	nodes.ReportNode(store, "primary-id", apigen.NodeReported{Identifier: "primary-id", HostAddresses: hostAddresses("203.0.113.10", "2001:db8::10")})
+	primary := ensureTestNode(store, "primary", "primary")
+	nodes.ReportNode(store, "primary", apigen.NodeReported{Identifier: "primary", HostAddresses: hostAddresses("203.0.113.10", "2001:db8::10")})
 	literal := listenAddresses("203.0.113.10")
 	statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "echo", primary.ID, httpsSpec("web.example.test", literal))
 
@@ -170,10 +168,10 @@ func TestSettingsChangeRejectedWhenLiteralClaimBecomesReserved(t *testing.T) {
 			HttpsWeb: apigen.HttpsWebSettings{Enabled: systemconfig.BoolLiteral(true), Listen: systemconfig.StringLiteral(listen)},
 		}
 	}
-	if err := deployments.ValidateIngressAgainstSettings(context.Background(), store.Queries(), primary.ID, settings("[2001:db8::10]:443")); err != nil {
+	if err := ingressAgainstSettings(t, store.Queries(), primary.ID, settings("[2001:db8::10]:443")); err != nil {
 		t.Fatalf("Web UI on the other address is fine: %v", err)
 	}
-	if err := deployments.ValidateIngressAgainstSettings(context.Background(), store.Queries(), primary.ID, settings(":443")); err == nil || !strings.Contains(err.Error(), `deployment "echo"`) {
+	if err := ingressAgainstSettings(t, store.Queries(), primary.ID, settings(":443")); err == nil || !strings.Contains(err.Error(), `deployment "echo"`) {
 		t.Fatalf("a wildcard Web UI listen must be rejected while a literal claim exists, got %v", err)
 	}
 }

@@ -28,4 +28,5 @@ type Node@3 root {
         host_addresses@4: [](IPv4Address@1 | IPv6Address@2)
         host_addresses_unknown@5: bool
     }
+    last_enrollment_requested_at@6: ?i64
 }

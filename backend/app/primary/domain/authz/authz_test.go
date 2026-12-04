@@ -11,11 +11,12 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func newTestStore(t *testing.T) *state.Engine {
 	t.Helper()
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
 	seedUsers(t, store, 1, 2, 3, 4, 5, 6, 7, 8, 9)
 	return store
@@ -1209,9 +1210,7 @@ func TestSystemSpaceFenceBeatsEveryGrant(t *testing.T) {
 }
 
 func deploymentIDs(s *Service, userID, spaceID uint64) IDSet {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.rules.Deployments(userID, apigen.AuthzVerb_AUTHZ_VERB_VIEW, spaceID, false)
+	return s.current().rules.Deployments(userID, apigen.AuthzVerb_AUTHZ_VERB_VIEW, spaceID, false)
 }
 
 func deploymentSelector(spaces apigen.AuthzSpaceSelector, refs apigen.AuthzEntityRefSelector) apigen.AuthzSelector {

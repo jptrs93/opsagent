@@ -46,7 +46,7 @@ were to run Raft, and was revised on 2026-11-27 for a leader and a standby
 | The id of a tenant is the hash of its first control entry. It is in the outer header to place a block, and it is under the signature without being a field of the block | [Tenant identity](#tenant-identity) | Proposed 2026-11-29 |
 | An event holds no `request_id`. An update or a delete states the version it makes, inside what the author signs, and each request is safe to repeat by its own rule | [Idempotency](#idempotency) | Agreed 2026-11-29. The version in place of `replaces` agreed 2026-11-30 |
 | The author states the time of a write and signs it. Two creates of one body are then different writes | [Idempotency](#idempotency) | Agreed 2026-11-30. The window in which a create is accepted, and the set kept for it, are proposed |
-| The author's signature is over the version, the author's time and the canonical encoding of the entity, under prune rules that are part of the protocol | [What the author signs](#what-the-author-signs) | Agreed 2026-11-30 |
+| The author signs a write event: one signature for each event, over its author, session and author's time and the hashes of the header and the body of each mutation. It replaces a signature for each mutation over the canonical encoding of the entity, agreed 2026-11-30 | [What the author signs](#what-the-author-signs) | Decided by the user 2026-12-03 as the form the docs and shapes are set up for. Signatures stay future |
 | `Block` is the name in code for a tenant block, and a mutation function is passed the block being prepared | [The block a mutation function writes to](#the-block-a-mutation-function-writes-to) | Direction from the user 2026-11-29 |
 | One writer for every stream, with the streams prepared in one thread | [Streams and writes](#streams-and-writes) | Agreed 2026-11-29 |
 | The marker, the compaction boundary, and the position of the standby refer to a tenant and a number | [Blocks and tenants](#blocks-and-tenants) | Agreed in outline; the details are proposals |
@@ -65,7 +65,7 @@ were to run Raft, and was revised on 2026-11-27 for a leader and a standby
 | The log as blocks on SQLite: a table of events for each stream, a seal of stream hashes, and the history converted | [The write log](../engineering/api.md#the-write-log) | Built 2026-12-02 without signatures or state roots, and with the epoch fixed at 1 |
 | A verifier node consumes the core stream alone, and is not sent a block that writes no core | [Streams](#streams) | Agreed 2026-12-02. `CoreStreamFrame` in `datamodel/wire/core_stream.dm`; its form is proposed |
 | The signed value is a hash over two levels: the header, and the hash of each head | [Streams](#streams) | Agreed 2026-12-02 |
-| An event is a header and its mutations, and a mutation is a header and a body. The hash of a stream is over the hash of each event, with the body of a mutation hashed apart from its header. Since later on 2026-12-02 the author's signature of a mutation is a part of its own, hashed apart, so a holder can drop it and keep the chain. An event has no session certificate since sessions are part of core | [Headers and bodies](#headers-and-bodies) | Agreed 2026-12-02 and written in `block.dm`. It keeps open a verifier that is sent some bodies as hashes, which is not designed |
+| An event is a header and its mutations, and a mutation is a header and a body. The hash of a stream is over the hash of each event, with the body of a mutation hashed apart from its header. Since later on 2026-12-02 the author's signature is a part of its own, hashed apart, so a holder can drop it and keep the chain. Since 2026-12-03 it is a part of the event and not of each mutation. An event has no session certificate since sessions are part of core | [Headers and bodies](#headers-and-bodies) | Agreed 2026-12-02 and written in `block.dm`. It keeps open a verifier that is sent some bodies as hashes, which is not designed |
 | A tenant column in that file, and not tables for each tenant, while SQLite is still used | [State store](#state-store) | Agreed for the interim |
 | The leader signs once for each tenant block. The signature covers the chain head of each stream and the node state root | [Model](#model) | Agreed; one signature confirmed 2026-11-29 |
 | The head of each stream in the seal holds the state root of that stream, and the head of core also holds the node state root | [Model](#model) | Agreed 2026-11-29 as the target. It replaces "a state root is added when a stream is pruned" |
@@ -196,10 +196,10 @@ type ControlEntry            // the control stream; never written by the leader
 - An earlier form stored the signature beside the block as a `BlockSignature`.
   A seal inside the block signs the rest of the block, so it is not inside
   what it signs.
-- The author's signature is a field of the mutation. It covers the version,
-  the author's time and the canonical encoding of the entity. For a delete it
-  covers the version, the author's time and the entity id (see
-  [What the author signs](#what-the-author-signs)).
+- The author's signature is a field of the write event. It covers the
+  author, the session, the author's time and the hashes of the header and
+  the body of each mutation (see [What the author signs](#what-the-author-signs)).
+  Until 2026-12-03 it was a field of each mutation.
 
 ### Tenant identity
 
@@ -460,8 +460,9 @@ The scheduler is a reaction of the primary.
   user as the actor of every row. Since then the scheduler's rows are a
   second event of the block, authored by the primary's node.
 - The scheduler reads the current status of an instance and never its
-  history. A prune removes history and leaves the current state, so a status
-  the scheduler needs is never pruned.
+  history. Dropping the blocks of a stream leaves the current state, and a
+  rule that prunes old statuses from the state would leave the latest one,
+  so a status the scheduler needs is never removed.
 
 | | Statement | Standing |
 |---|---|---|
@@ -493,6 +494,13 @@ version. It is not a field.
 | Node-reported | Statuses, log and metrics chunk records | Snapshot and prune |
 | Control | Control entries: the leader, the standby, and the fork point | Kept |
 
+- In this note a stream is pruned when its blocks before a point are no
+  longer kept. Since 2026-12-03 the project uses "pruned" for an entity that
+  a rule of the fold removed from the state tree
+  ([State trees](../engineering/api.md#state-trees)). The two are separate.
+  Every status an instance or a node had is state since that day, so
+  dropping the blocks of the node-reported stream removes no status, and a
+  rule that prunes statuses from the tree is not designed.
 - Until 2026-12-02 the sessions were a third stream, pruned on expiry. The
   user decided that day that they are part of core: every holder of core
   then holds the sessions, and a write needs no certificate of its session
@@ -551,28 +559,35 @@ Changed later on 2026-12-02: the author's signature leaves the body and is a
 part of the mutation, hashed apart. The separation was agreed by the user.
 The form below is my choice (see
 [Signatures apart from what they sign](#signatures-apart-from-what-they-sign)).
+
+Changed on 2026-12-03, decided by the user: the signature is a part of the
+event, one for each event, and a mutation is a header and a body (see
+[What the author signs](#what-the-author-signs)). The built chain still
+hashes an empty signature in each mutation, in the form of 2026-12-02 (see
+[The write log](../engineering/api.md#the-write-log)).
 For a few hours an event also had a session certificate, hashed apart in
 the same way. It went when the user decided that sessions are part of core.
 
 ```text
-mutation hash = H( H(header bytes), H(body bytes), H(signature bytes) )
-event hash    = H( header bytes, mutation hash of each mutation )
+mutation hash = H( H(header bytes), H(body bytes) )
+event hash    = H( header bytes, mutation hash of each mutation,
+                   H(signature bytes) )
 stream hash   = H( stream hash before the block, stream tag, block_seq,
                    event hash of each event )
 ```
 
 A signature that is absent is hashed as the empty byte string. The log on
-SQLite computes this chain with SHA-256 since 2026-12-02, with every
-signature absent, the stream tag as the number of the stream's field in
-`Block` and `block_seq` as 8 bytes (see
+SQLite computes the chain of 2026-12-02 with SHA-256, with the signature in
+each mutation hash and absent, the stream tag as the number of the stream's
+field in `Block` and `block_seq` as 8 bytes (see
 [The write log](../engineering/api.md#the-write-log)).
 
 | Part | Holds |
 |---|---|
 | Event header | The leader's time, the author with its kind, the session, the author's time |
+| Event signature | The author's signature |
 | Mutation header | The entity type, the kind of change, the entity id, the version the write makes, the source of a clone |
 | Mutation body | The payload |
-| Mutation signature | The author's signature |
 
 - The earlier rule was one hash over the bytes of the events of a stream
   block.
@@ -635,7 +650,7 @@ Set aside:
 
 | Option | Why |
 |---|---|
-| One witness for an event, holding the certificate and the signature of each mutation, under one hash | One hash for an event in place of one for each mutation. A holder with one hidden body of an event could then check no signature of that event |
+| One witness for an event, holding the certificate and the signature of each mutation, under one hash | One hash for an event in place of one for each mutation. A holder with one hidden body of an event could then check no signature of that event. Not the form chosen on 2026-12-03: that signature is over the hash of each body, which such a holder holds |
 | Signatures outside the hash of the stream | Which signature the leader accepted would not be committed |
 
 Open:
@@ -757,9 +772,10 @@ The author also states the time of the write and signs it.
 | A request that sets a state needs nothing | A rename, a move, a revoke, a status report, the chunk sync | Agreed |
 
 - The version and the author's time are write facts of an entity. They are in
-  the `authorship` of `WriteMetadata` in a state tree, so that a holder of
-  the leaf checks the author's signature without the log (see
+  the `authorship` of `WriteMetadata` in a state tree (see
   [The write facts of an entity](entity-state-trees.md#the-write-facts-of-an-entity)).
+  The author's signature is not: a consumer of a state tree does not check
+  it (decided 2026-12-03).
 - The version is in the write metadata. It is not a field of each entity
   type.
 - `acceptance.time - authorship.time` is the lag of a write: the time from
@@ -851,7 +867,26 @@ The replay of a signed create has no earlier write to name. Its rule is in
 
 ### What the author signs
 
-Agreed on 2026-11-30.
+Decided by the user on 2026-12-03: the author signs a write event and not
+each mutation. The docs and the data model shapes are set up for this form.
+Signatures are not built. See
+[Signatures](one-write-endpoint.md#signatures) for the reasoning.
+
+```text
+signed input = H( author kind, author id, session, author time,
+                  for each mutation: H(mutation header), H(mutation body) )
+```
+
+| Point | Statement | Standing |
+|---|---|---|
+| The unit | One signature for each write event. A write is one decision of one author: a move is a clone, its referrers and a delete, and no subset of them is a signed statement | Decided 2026-12-03 |
+| Over hashes | The input holds the hash of each header and each body, so a holder sent the hash of a body in place of the body checks the signature | Decided 2026-12-03 |
+| Placeholders | Every id that a create in the event assigns is replaced by the position of that create, wherever it occurs in the event. The leader assigns the ids and a checker reverses the substitution | Agreed 2026-12-03 |
+| Who checks | A consumer of blocks: the leader at acceptance, a verifier, a distributor. A consumer of a state tree does not, and a leaf holds no signature | Decided 2026-12-03 |
+| The bytes | The stored header and body are the bytes the author sent, with placeholders unresolved and no field the server fills. The signed bytes and the stored bytes are then the same, and no canonical encoding is needed for signing | Proposed in [Stored bytes as signed bytes](one-write-endpoint.md#stored-bytes-as-signed-bytes). Not confirmed |
+
+The form agreed on 2026-11-30, a signature for each mutation over the entity,
+follows. It is kept as the record of the previous form.
 
 | Point | Statement |
 |---|---|
@@ -994,7 +1029,8 @@ tenant and stream.
 
 - The compacted format is free to regroup, index, and compress. It must
   reproduce the stream blocks of each chain exactly, with their boundaries.
-  The author's signature does not depend on the stored bytes (see
+  The chain and the author's signature are over the hashes of the stored
+  headers and bodies, so compaction keeps those bytes (see
   [What the author signs](#what-the-author-signs)).
 - Compaction is deterministic. The boundary of a file is a function of the
   stream blocks of its tenant alone, such as a count of `write_seq` or a total
@@ -1477,6 +1513,8 @@ and a request number that makes a retried request apply once.
   [The replay of a create](#the-replay-of-a-create))?
 - Which fields does the server set, beyond the id of a create, and is a prune
   rule needed for each (see [What the author signs](#what-the-author-signs))?
+  The survey of 2026-12-03 lists them in
+  [Normal form](one-write-endpoint.md#normal-form).
 - Where does a signature on a request, as opposed to an entity, go?
 - Is the `Block` passed to a mutation function beside `q`, or does `q` hold
   it (see

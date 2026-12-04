@@ -39,15 +39,15 @@ func seedBlocksForTest(t *testing.T, q *Queries) {
 		return &apigen.InstanceStatus{InstanceID: 5, UpdatedAt: apigen.Some(at), Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING, NumberOfRestarts: restarts})}
 	}
 	writeBlockForTest(t, q,
-		by(primary, 5000, InstanceMutation(Create, instance), InstanceStatusMutation(status(0))),
-		by(worker, 5001, InstanceStatusMutation(status(1))),
+		by(primary, 5000, InstanceMutation(Create, instance), InstanceStatusMutation(1, status(0))),
+		by(worker, 5001, InstanceStatusMutation(2, status(1))),
 		by(user, 5002, PlainValueMutation(Create, 3, plainValueForTest(1, "other", "two"))))
-	writeBlockForTest(t, q, by(worker, 6000, InstanceStatusMutation(status(2))))
+	writeBlockForTest(t, q, by(worker, 6000, InstanceStatusMutation(3, status(2))))
 }
 
 func TestTheLogReadsBackAsBlocksAndAsEachStream(t *testing.T) {
 	ctx := context.Background()
-	q := Open(filepath.Join(t.TempDir(), "primary.db"))
+	q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer q.Close()
 	seedBlocksForTest(t, q)
 
@@ -70,8 +70,8 @@ func TestTheLogReadsBackAsBlocksAndAsEachStream(t *testing.T) {
 	if genesis.Reported.Present || genesis.Seal.Core.WriteSeq != 1 || genesis.Seal.Reported.WriteSeq != 0 || !bytes.Equal(genesis.Seal.Reported.Hash, make([]byte, 32)) {
 		t.Fatalf("the genesis: %+v", genesis.Seal)
 	}
-	if h := genesis.Core.Value.Events[0].Header; h.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_NODE || h.Author != 0 || h.Session.Present {
-		t.Fatalf("the genesis is stated by %+v, want node 0", h)
+	if h := genesis.Core.Value.Events[0].Header; h.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_ROOT_KEY || h.Author != 0 || h.Session.Present {
+		t.Fatalf("the genesis is stated by %+v, want the root key", h)
 	}
 	if user.Reported.Present || !user.Core.Present || len(user.Core.Value.Events) != 1 {
 		t.Fatalf("a write to core alone holds %+v", user)
@@ -113,8 +113,8 @@ func TestTheLogReadsBackAsBlocksAndAsEachStream(t *testing.T) {
 			t.Fatalf("core event %d of block 4: %v", i, got)
 		}
 	}
-	for i := range statuses {
-		if got := kindsOf(statuses[i].Mutations); !reflect.DeepEqual(got, []string{"INSTANCE_STATUS:UPDATE:v0"}) {
+	for i, want := range [][]string{{"INSTANCE_STATUS:CREATE:v1"}, {"INSTANCE_STATUS:UPDATE:v2"}} {
+		if got := kindsOf(statuses[i].Mutations); !reflect.DeepEqual(got, want) {
 			t.Fatalf("reported event %d of block 4: %v", i, got)
 		}
 	}
@@ -184,7 +184,7 @@ func TestTheLogReadsBackAsBlocksAndAsEachStream(t *testing.T) {
 // several.
 func TestARebuildFromTheLogGivesTheTablesTheWritesMade(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	q := Open(dbPath)
+	q := openForTest(dbPath)
 	defer q.Close()
 	seedBlocksForTest(t, q)
 	primary := apigen.NodeAuthor(1)
@@ -194,8 +194,11 @@ func TestARebuildFromTheLogGivesTheTablesTheWritesMade(t *testing.T) {
 		by(apigen.UserAuthor(7).InUserSession(3), 7001, DeleteMutation(deploymentType, 42)),
 		by(primary, 7001, DeleteMutation(instanceType, 5)))
 	want := dumpTablesForTest(t, dbPath, entityTablesForTest)
-	if len(want["scheduled_instance_status"]) != 0 || len(want["deployment_versions"]) != 0 || len(want["deployments"]) != 0 {
-		t.Fatalf("the delete of the deployment and its instance left rows: %v %v %v", want["deployments"], want["deployment_versions"], want["scheduled_instance_status"])
+	if len(want["scheduled_instance_status"]) != 0 || len(want["scheduled_instance_status_history"]) != 0 || len(want["scheduled_instances"]) != 0 || len(want["deployments"]) != 0 {
+		t.Fatalf("the delete of the deployment and its instance left rows: %v %v %v %v", want["deployments"], want["scheduled_instances"], want["scheduled_instance_status"], want["scheduled_instance_status_history"])
+	}
+	if versions := want["deployment_versions"]; len(versions) != 3 || strings.Contains(strings.Join(versions, "\n"), "in_view=1") {
+		t.Fatalf("a deleted deployment keeps its versions, and none is in the view state: %v", versions)
 	}
 	log := dumpTablesForTest(t, dbPath, logTablesForTest)
 	rebuildForTest(t, q)
@@ -210,11 +213,12 @@ func TestARebuildFromTheLogGivesTheTablesTheWritesMade(t *testing.T) {
 	}
 }
 
-// The retention rules run at the close of an event, so a version that an
-// event of the same block still pins is kept until the event that unpins it.
-func TestRetentionRunsAtTheCloseOfEachEvent(t *testing.T) {
+// The marks of the view state are set at the close of an event, so a version
+// that an event of the same block still pins stays in the view state until
+// the event that unpins it. No version is removed.
+func TestViewStateIsMarkedAtTheCloseOfEachEvent(t *testing.T) {
 	ctx := context.Background()
-	q := Open(filepath.Join(t.TempDir(), "primary.db"))
+	q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer q.Close()
 	user, primary := apigen.UserAuthor(7), apigen.NodeAuthor(1)
 	instance := &apigen.Instance{ID: 5, Deployment: apigen.DeploymentRef{DeploymentID: 42, Version: 1}, NodeID: 1, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING}
@@ -222,7 +226,7 @@ func TestRetentionRunsAtTheCloseOfEachEvent(t *testing.T) {
 		by(user, 1000, DeploymentMutation(Create, deploymentForTest(42, "app"))),
 		by(primary, 1000, InstanceMutation(Create, instance)),
 		by(user, 1001, DeploymentMutation(Update, deploymentForTest(42, "renamed"))))
-	versions, err := q.ListRetainedVersionsOf(ctx, 42)
+	versions, err := q.ListViewVersionsOf(ctx, 42)
 	if err != nil || len(versions) != 2 || versions[0].Version() != 1 || versions[1].Version() != 2 {
 		t.Fatalf("versions while the instance pins the first = %+v, %v", versions, err)
 	}
@@ -232,7 +236,10 @@ func TestRetentionRunsAtTheCloseOfEachEvent(t *testing.T) {
 	gone := *instance
 	gone.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
 	writeBlockForTest(t, q, by(primary, 2000, InstanceMutation(Update, &gone)), by(primary, 2001, DeleteMutation(instanceType, 5)))
-	if versions, err := q.ListRetainedVersionsOf(ctx, 42); err != nil || len(versions) != 1 || versions[0].Version() != 2 {
+	if versions, err := q.ListViewVersionsOf(ctx, 42); err != nil || len(versions) != 1 || versions[0].Version() != 2 {
+		t.Fatalf("versions of the view state after the instance went = %+v, %v", versions, err)
+	}
+	if versions, err := q.ListDeploymentVersions(ctx, 42); err != nil || len(versions) != 2 || versions[0].Version() != 1 {
 		t.Fatalf("versions after the instance went = %+v, %v", versions, err)
 	}
 }
@@ -253,7 +260,7 @@ func TestVerifyLogFindsAChangedRow(t *testing.T) {
 		"a block of no event": {`INSERT INTO blocks (block_seq, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash) SELECT 6, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash FROM blocks WHERE block_seq = 5`, "block 6: no event"},
 		"a renumbered block":  {`UPDATE blocks SET block_seq = 7 WHERE block_seq = 5; UPDATE reported_write_events SET block_seq = 7 WHERE block_seq = 5`, "block 7 follows block 4"},
 	} {
-		q := Open(filepath.Join(t.TempDir(), "primary.db"))
+		q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 		seedBlocksForTest(t, q)
 		if err := q.VerifyLog(ctx); err != nil {
 			t.Fatalf("%s: the log as written does not verify: %v", name, err)
@@ -270,7 +277,7 @@ func TestVerifyLogFindsAChangedRow(t *testing.T) {
 
 func TestABlockOfNoMutationIsNotSealed(t *testing.T) {
 	ctx := context.Background()
-	q := Open(filepath.Join(t.TempDir(), "primary.db"))
+	q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	defer q.Close()
 	if _, err := tryBlockForTest(q, by(apigen.UserAuthor(7), 1000)); err == nil || !strings.Contains(err.Error(), "no mutation") {
 		t.Fatalf("a block of no mutation was sealed: %v", err)

@@ -2,8 +2,6 @@ package state
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,7 +13,7 @@ import (
 )
 
 func TestSubscriberOverflowClosesOnlyTheSlowSubscriber(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	s.HoldScheduler(true)
 	defer s.Close()
 	node := testNode(s, "primary")
@@ -64,7 +62,7 @@ func TestSubscriberOverflowClosesOnlyTheSlowSubscriber(t *testing.T) {
 }
 
 func TestScheduledSubscriberDeliversCommittedStates(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	s.HoldScheduler(true)
 	defer s.Close()
 	node := testNode(s, "primary")
@@ -93,8 +91,8 @@ func TestScheduledSubscriberDeliversCommittedStates(t *testing.T) {
 	}
 }
 
-func TestScheduledSubscriberDeliversAnInstancePrunedByItsFinalizingCommit(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+func TestScheduledSubscriberDeliversAnInstanceThatLeftTheViewStateInItsFinalizingCommit(t *testing.T) {
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	s.HoldScheduler(true)
 	defer s.Close()
 	ctx := context.Background()
@@ -128,11 +126,17 @@ func TestScheduledSubscriberDeliversAnInstancePrunedByItsFinalizingCommit(t *tes
 		b.Apply(ctx, pq.InstanceMutation(pq.Update, &finalized), pq.InstanceMutation(pq.Create, inst))
 		return nil
 	}))
-	if _, err := s.q.GetInstance(ctx, old.ID); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("finalized instance row survived its replacement: %v", err)
+	if kept, err := s.q.GetInstance(ctx, old.ID); err != nil || kept.Value.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
+		t.Fatalf("the finalized instance is not kept: %+v, %v", kept, err)
 	}
-	if _, err := s.q.GetDeploymentVersion(ctx, dep.Deployment.ID, dep.Version()); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("unpinned version row survived: %v", err)
+	if _, err := s.q.GetDeploymentVersion(ctx, dep.Deployment.ID, dep.Version()); err != nil {
+		t.Fatalf("the unpinned version is not kept: %v", err)
+	}
+	if view := erru.Must(s.q.ListViewInstancesOf(ctx, dep.Deployment.ID)); len(view) != 1 || view[0].InstanceID != created {
+		t.Fatalf("the view state holds %+v, want the new instance alone", view)
+	}
+	if view := erru.Must(s.q.ListViewVersionsOf(ctx, dep.Deployment.ID)); len(view) != 1 || view[0].Version() != next.Version() {
+		t.Fatalf("the view state holds the versions %+v, want the current one alone", view)
 	}
 	select {
 	case got, ok := <-updates:
@@ -145,13 +149,13 @@ func TestScheduledSubscriberDeliversAnInstancePrunedByItsFinalizingCommit(t *tes
 		}
 		gone, ok := byID[old.ID]
 		if !ok || gone.Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
-			t.Fatalf("pruned instance %d not delivered as finalized: %+v", old.ID, got)
+			t.Fatalf("instance %d, which left the view state, not delivered as finalized: %+v", old.ID, got)
 		}
 		if gone.Config.Deployment.ID != dep.Deployment.ID || gone.Config.Version() != dep.Version() || gone.Config.Deployment.Name != "rollover" {
-			t.Fatalf("pruned instance config = %+v, want version %d of deployment %d from the log", gone.Config, dep.Version(), dep.Deployment.ID)
+			t.Fatalf("config of the instance that left the view state = %+v, want version %d of deployment %d", gone.Config, dep.Version(), dep.Deployment.ID)
 		}
 		if !gone.Status.Present || gone.Status.Value.Runner.Value.Status != apigen.RunningStatus_RUNNING_STATUS_STOPPED {
-			t.Fatalf("pruned instance status = %+v, want the STOPPED it ended on", gone.Status)
+			t.Fatalf("status of the instance that left the view state = %+v, want the STOPPED it ended on", gone.Status)
 		}
 		fresh, ok := byID[created]
 		if !ok || fresh.Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING || fresh.Config.Version() != next.Version() {

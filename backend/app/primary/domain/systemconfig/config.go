@@ -210,37 +210,55 @@ func (s *Service) loadConfig() (apigen.SystemConfig, pq.SystemConfigRevision, er
 	return normalizeConfig(*cfg), r, nil
 }
 
-func (s *Service) UpdateSettings(settings apigen.ClusterSettings, author apigen.Author, inlockValidate func(*pq.Queries) error) error {
-	if s.AssetOperationMu != nil {
-		s.AssetOperationMu.Lock()
-		defer s.AssetOperationMu.Unlock()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	settings = NormalizeSettings(settings)
-	cfg := s.Snapshot()
+// CheckSettingsChange is the rules on a change of the cluster settings that
+// read beside the state: the asset store refuses a change of the large asset
+// storage while content is held remotely, and the storage of both settings
+// loads.
+func (s *Service) CheckSettingsChange(current, next apigen.ClusterSettings) error {
 	if s.ValidateSettingsUpdate != nil {
-		if err := s.ValidateSettingsUpdate(cfg.Settings, settings); err != nil {
+		if err := s.ValidateSettingsUpdate(current, next); err != nil {
 			return err
 		}
 	}
-	oldTarget, err := s.largeAssetStorageTarget(cfg.Settings)
-	if err != nil {
+	if _, err := s.largeAssetStorageTarget(current); err != nil {
 		return fmt.Errorf("load current large asset storage settings: %w", err)
 	}
-	newTarget, err := s.largeAssetStorageTarget(settings)
-	if err != nil {
+	if _, err := s.largeAssetStorageTarget(next); err != nil {
 		return fmt.Errorf("load new large asset storage settings: %w", err)
 	}
-	cfg.Settings = settings
-	cfg = normalizeConfig(cfg)
-	versionID, err := AppendRevision(s.Storage, author, cfg.Encode(), inlockValidate)
+	return nil
+}
+
+// LockAssetOperations holds the asset operation lock across a write of the
+// cluster settings, so that no upload lands between the rule on the change
+// of the large asset storage and the write. It orders ahead of the engine's
+// lock.
+func (s *Service) LockAssetOperations() (unlock func()) {
+	if s.AssetOperationMu == nil {
+		return func() {}
+	}
+	s.AssetOperationMu.Lock()
+	return s.AssetOperationMu.Unlock
+}
+
+// Reload reads the cluster settings the engine holds once a write changed
+// them, and tells the subscribers.
+func (s *Service) Reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := s.Snapshot()
+	cfg, row, err := s.loadConfig()
 	if err != nil {
 		return err
 	}
-	s.versionID = versionID
+	if row.Meta.BlockSeq() == s.versionID {
+		return nil
+	}
+	oldTarget, oldErr := s.largeAssetStorageTarget(before.Settings)
+	newTarget, newErr := s.largeAssetStorageTarget(cfg.Settings)
+	s.versionID = row.Meta.BlockSeq()
 	s.Subs.Notify(cfg)
-	if oldTarget != newTarget {
+	if oldErr != nil || newErr != nil || oldTarget != newTarget {
 		select {
 		case s.targetWake <- struct{}{}:
 		default:

@@ -3,10 +3,11 @@ package webuihandler
 import (
 	"bytes"
 	"context"
-	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/lib/statetree"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )

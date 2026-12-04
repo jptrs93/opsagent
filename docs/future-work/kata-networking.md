@@ -51,10 +51,10 @@ These components should not depend on runc or Kata:
 | Component | Responsibility |
 |---|---|
 | ULA address derivation | Stable inbound `I` and run-scoped preferred outbound `O` under the clean workload ABI |
-| Endpoint state | `READY`, `DRAINING`, `DOWN` membership in endpoint sets |
+| Endpoint state | The established ordinals of each deployment, derived from instance target state; DNS and ingress backends list only those |
 | Host routes | Route local workload addresses to the active attachment |
 | nftables | Host ports, IPv4 egress masquerade, anti-spoofing, policy |
-| Fixed `ip6tnl` or SIT interfaces | Cross-machine IPv6-in-IPv6 or IPv6-in-IPv4 transport between hosts |
+| WireGuard device (`odwg0`) | Cross-machine transport between hosts |
 | DNS netstate | Service discovery from endpoint sets |
 | Ingress routing state | Public route claims, backend endpoint selection, ACME material distribution |
 
@@ -227,7 +227,7 @@ Recommended split to evaluate:
 | Networking reconciler | Host agent |
 | DNS | Host-side service, or isolated workload if security requires it |
 | Ingress proxy | Isolated Kata workload |
-| ACME issuance | Primary agent, with certificates distributed through netstate |
+| ACME issuance | The node that publishes the hostname, as built (see [ACME certificates](../engineering/networking.md#acme-certificates)) |
 
 Host-side DNS avoids a circular dependency where workload networking depends on a workload-hosted DNS service. It also reduces per-query VM overhead. The ingress proxy is internet-facing and should remain isolated if performance allows.
 
@@ -245,7 +245,7 @@ Important bottlenecks:
 |---|---|
 | virtio-net and guest kernel overhead | All Kata workload traffic |
 | TC redirect overhead | Kata netns/veth to TAP attachment |
-| IP-in-IP encapsulation and underlay | Cross-machine traffic |
+| WireGuard encapsulation and underlay | Cross-machine traffic |
 | conntrack pressure | DNAT, host ports, service VIPs, IPv4 egress |
 | nftables rule scale | Host ports, policies, anti-spoofing |
 | proxy CPU and memory | Ingress and L7 east-west traffic |

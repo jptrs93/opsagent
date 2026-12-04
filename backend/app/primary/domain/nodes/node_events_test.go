@@ -11,10 +11,11 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func TestUnknownHostInventoryPreservesLastReport(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	reported := apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2"), HostAddresses: addrs("203.0.113.2")}
 	req, _ := mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
@@ -41,7 +42,7 @@ func TestUnknownHostInventoryPreservesLastReport(t *testing.T) {
 }
 
 func TestEnrollmentCleanupGuardsRequestInsteadOfNodeVersion(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	reported := apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2")}
 	req, _ := mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
@@ -66,8 +67,33 @@ func TestEnrollmentCleanupGuardsRequestInsteadOfNodeVersion(t *testing.T) {
 	}
 }
 
+// The time of the newest enrolment request is state: it stays on the node
+// once the request ends, and the next request is given a later time.
+func TestTheTimeOfTheLastEnrollmentRequestIsKeptOnTheNode(t *testing.T) {
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
+	defer store.Close()
+	reported := apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2")}
+	req, _ := mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
+	at := req.CreatedAt.UnixMilli()
+	if node := latestNodeEvent(t, store, reported.Identifier); node.Value.LastEnrollmentRequestedAt.Value.UnixMilli() != at {
+		t.Fatalf("the node of a new request holds %+v as the time of its last request, want %d", node.Value.LastEnrollmentRequestedAt, at)
+	}
+	if err := EndEnrollmentRequest(store, store.Self(), req.ID, at, false); err != nil {
+		t.Fatal(err)
+	}
+	node := latestNodeEvent(t, store, reported.Identifier)
+	if node.Value.EnrollmentRequestedAt.Present || node.Value.LastEnrollmentRequestedAt.Value.UnixMilli() != at {
+		t.Fatalf("the ended request left %+v and %+v", node.Value.EnrollmentRequestedAt, node.Value.LastEnrollmentRequestedAt)
+	}
+	fresh, _ := mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
+	node = latestNodeEvent(t, store, reported.Identifier)
+	if fresh.CreatedAt.UnixMilli() <= at || node.Value.LastEnrollmentRequestedAt.Value.UnixMilli() != fresh.CreatedAt.UnixMilli() {
+		t.Fatalf("the next request is at %d after one at %d, and the node holds %+v", fresh.CreatedAt.UnixMilli(), at, node.Value.LastEnrollmentRequestedAt)
+	}
+}
+
 func TestEnrollmentReportsHaveNoTrailingEvents(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	reported := apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2"), HostAddresses: addrs("203.0.113.2")}
 	req, version := mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)
@@ -113,9 +139,9 @@ func TestEnrollmentReportsHaveNoTrailingEvents(t *testing.T) {
 }
 
 func TestNodeObservedClockMonotonic(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	node := EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := ensureNode(store, "primary", "primary", testUnderlay, "")
 	before := lastBlock(t, store)
 	SetNodeStatusByIdentifier(store, node.Identifier, true, node.CreatedAt)
 	first := erru.Must(store.Queries().ListLatestNodeStatuses(context.Background()))[0]
@@ -130,7 +156,7 @@ func TestNodeObservedClockMonotonic(t *testing.T) {
 }
 
 func TestEnrollmentCancellationExpiryAndAcceptedSessionCleanup(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	reported := apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2")}
 	req, version := mustUpsertEnrollmentRequest(t, store, "192.0.2.2", "v1", reported)

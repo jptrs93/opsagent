@@ -2,8 +2,9 @@ package webuihandler
 
 import (
 	"errors"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"testing"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )

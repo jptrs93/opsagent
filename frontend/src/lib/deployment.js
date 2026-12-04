@@ -41,6 +41,17 @@ export function containerWorkload(record) {
     return record?.deployment?.spec?.workload?.value?.container || null;
 }
 
+// repinEnv moves the environment variables of a deployment that name the
+// value to version. kind is the field of an environment variable that holds
+// the reference: secret or plainValue.
+export function repinEnv(deployment, kind, id, version) {
+    const idField = kind === 'secret' ? 'secretId' : 'plainValueId';
+    for (const envVar of Object.values(deployment?.spec?.workload?.value?.container?.runtime?.envVars || {})) {
+        const ref = envVar?.value?.[kind]?.[kind];
+        if (ref && Number(ref[idField]) === Number(id)) ref.version = Number(version);
+    }
+}
+
 export function deploymentWorkload(record) {
     return containerWorkload(record);
 }

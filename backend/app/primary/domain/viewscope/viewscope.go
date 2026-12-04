@@ -35,9 +35,10 @@ type Viewer struct {
 	Rules     *authz.Rules
 }
 
-// admin reports whether the viewer is a cluster admin: the users who
-// approve a locked user and see the invites and the recoveries.
-func (v Viewer) admin() bool {
+// Admin reports whether the viewer is a cluster admin: the users who
+// approve a locked user, see the invites and the recoveries, and take the
+// counts of the trees and the frame of every block.
+func (v Viewer) Admin() bool {
 	if !v.Checked {
 		return true
 	}
@@ -174,10 +175,12 @@ func (v Viewer) policyVisible(ix *state.Index, policy *apigen.NetworkPolicy) boo
 func Compute(trees *state.Trees, v Viewer) *statetree.Scope {
 	ix := &trees.Index
 	s := statetree.NewScope()
-	admin := v.admin()
+	admin := v.Admin()
 	if admin {
 		s.Take(statetree.UserInvites())
 		s.Take(statetree.UserRecoveries())
+		s.Take(statetree.AllCounts(statetree.Core))
+		s.Take(statetree.AllCounts(statetree.Reported))
 	}
 	if v.can(kCluster, 0) {
 		s.Take(statetree.SystemConfig())

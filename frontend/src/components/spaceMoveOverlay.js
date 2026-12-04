@@ -2,9 +2,10 @@ import van from "vanjs-core";
 import {capi} from "../capi/index.js";
 import {authzGrantsS, deploymentsS, networkPoliciesS, spacesS, usersMapS} from "../state/deployments.js";
 import {DEPLOYMENT, NETWORK_POLICY} from "../state/tree.js";
+import * as writes from "../state/write.js";
 import {
-    MOVE_KINDS, entityLabel, grantLabel, hiddenGrantsLine, moveBlocked, moveMethod, movePreviewRequest, moveRequest,
-    movedId, referrersChangedError, referrersDiffer, refusalView,
+    MOVE_KINDS, entityLabel, grantLabel, hiddenGrantsLine, moveBlocked, moveGroup, moveMutations, movePreviewRequest,
+    movedId, referrersChangedError, referrersDiffer, refusalView, secretMoveRequest,
 } from "../lib/spaceMove.js";
 import {spaceTag} from "./spacesFilter.js";
 
@@ -48,8 +49,9 @@ const whatHappens = (kind, noun, from, to, folder) => {
  * @param {(newId: number, destination: object, receipt: object) => void} opts.onMoved
  * @param {() => void} opts.onClose
  * @param {object} [opts.api]
+ * @param {object} [opts.write] the write module
  */
-export function spaceMoveOverlay({kind, id, name, spaceId, expectedBlockSeq = 0, destination = null, spaceChoices = null, onMoved, onClose, api = capi}) {
+export function spaceMoveOverlay({kind, id, name, spaceId, expectedBlockSeq = 0, destination = null, spaceChoices = null, onMoved, onClose, api = capi, write = writes}) {
     const spec = MOVE_KINDS[kind];
     const subject = {kind, id: Number(id), expectedBlockSeq: Number(expectedBlockSeq || 0)};
     const dest = van.state(destination ? {...destination, spaceId: Number(destination.spaceId)} : null);
@@ -103,7 +105,9 @@ export function spaceMoveOverlay({kind, id, name, spaceId, expectedBlockSeq = 0,
         notice.val = "";
         saving.val = true;
         try {
-            const receipt = await api[moveMethod(kind)](moveRequest(subject, target, shown));
+            const receipt = kind === "secret"
+                ? await api.postV1SecretsMove(secretMoveRequest(subject, target, shown))
+                : await write.writeGroup(moveGroup(kind), moveMutations(subject, target, shown, write));
             onMoved?.(movedId(receipt, kind), target, receipt);
             onClose();
         } catch (e) {

@@ -162,7 +162,7 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	client := createTestDeployment(h.Store, "node1", team.ID, "client", &clientSpec)
 	mounterSpec := crossMountSpec("backup", source.Deployment.ID)
 	mounter := createTestDeployment(h.Store, "node1", team.ID, "backup", &mounterSpec)
-	policy, err := h.networkPoliciesCreate(ctx, &apigen.NetworkPolicyCreateRequest{
+	policy, err := h.networkPoliciesCreate(ctx, &apigen.NetworkPolicy{
 		Action: apigen.NetworkPolicyAction_NETWORK_POLICY_ACTION_ALLOW, Source: spacePeer(other.ID), Destination: deploymentPeer(source.Deployment.ID),
 	})
 	if err != nil {
@@ -191,7 +191,7 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	if again := previewOf(t, h, ctx, deploymentType, source.Deployment.ID, global); !sameSeqs(again.ReferencingDeployments, wantDeployments) || lastBlockSeq(t, h) != before {
 		t.Fatalf("a second preview answered %+v at block %d, want the same referrers and no write past block %d", again.ReferencingDeployments, lastBlockSeq(t, h), before)
 	}
-	afterPreviews, err := h.deploymentsCreate(ctx, &apigen.DeploymentCreateRequest{
+	afterPreviews, err := h.deploymentsCreate(ctx, &deploymentCreateRequest{
 		Name: "after-preview", SpaceID: global, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: remoteDeploymentSpec("nginx", virtualNetworking()),
 	})
 	if err != nil || afterPreviews.Deployment.ID != mounter.Deployment.ID+1 {
@@ -199,18 +199,15 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	}
 	before = lastBlockSeq(t, h)
 
-	for name, req := range map[string]*apigen.DeploymentMoveRequest{
+	for name, req := range map[string]*deploymentMoveRequest{
 		"no list":        {DeploymentID: source.Deployment.ID, SpaceID: global},
 		"a missing item": {DeploymentID: source.Deployment.ID, SpaceID: global, ReferencingDeployments: wantDeployments[:1], ReferencingNetworkPolicies: preview.ReferencingNetworkPolicies},
-		"a stale block": {DeploymentID: source.Deployment.ID, SpaceID: global, ReferencingNetworkPolicies: preview.ReferencingNetworkPolicies, ReferencingDeployments: []apigen.DeploymentExpectedBlockSeq{
-			{DeploymentID: client.Deployment.ID, ExpectedBlockSeq: client.BlockSeq() - 1}, wantDeployments[1],
-		}},
 	} {
 		if _, err := h.deploymentsMove(ctx, req); !errors.Is(err, ReferencingDeploymentsChangedErr) {
 			t.Fatalf("%s: err = %v, want %v", name, err, ReferencingDeploymentsChangedErr)
 		}
 	}
-	if _, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{DeploymentID: source.Deployment.ID, SpaceID: global, ReferencingDeployments: wantDeployments}); !errors.Is(err, deployments.ReferencingPoliciesChangedErr) {
+	if _, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: source.Deployment.ID, SpaceID: global, ReferencingDeployments: wantDeployments}); !errors.Is(err, deployments.ReferencingPoliciesChangedErr) {
 		t.Fatalf("no policy list: err = %v, want %v", err, deployments.ReferencingPoliciesChangedErr)
 	}
 	if after := lastBlockSeq(t, h); after != before {
@@ -218,8 +215,8 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	}
 
 	next := watchCommits(t, h)
-	moved, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{
-		DeploymentID: source.Deployment.ID, ExpectedBlockSeq: source.BlockSeq(), SpaceID: global,
+	moved, err := h.deploymentsMove(ctx, &deploymentMoveRequest{
+		DeploymentID: source.Deployment.ID, Version: source.Version() + 1, SpaceID: global,
 		ReferencingDeployments: preview.ReferencingDeployments, ReferencingNetworkPolicies: preview.ReferencingNetworkPolicies,
 	})
 	if err != nil {
@@ -278,11 +275,11 @@ func TestASecondMoveKeepsTheFirstHoldersVolume(t *testing.T) {
 	spec := remoteDeploymentSpec("db", hostNetworking())
 	source := createTestDeployment(h.Store, "node1", nodes.DefaultSpaceID, "db", &spec)
 
-	first, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{DeploymentID: source.Deployment.ID, SpaceID: team.ID})
+	first, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: source.Deployment.ID, SpaceID: team.ID})
 	if err != nil {
 		t.Fatalf("first move: %v", err)
 	}
-	second, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{DeploymentID: first.Deployment.ID, SpaceID: other.ID})
+	second, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: first.Deployment.ID, SpaceID: other.ID})
 	if err != nil {
 		t.Fatalf("second move: %v", err)
 	}
@@ -300,7 +297,7 @@ func TestASecondMoveKeepsTheFirstHoldersVolume(t *testing.T) {
 func TestDeploymentMoveRefusals(t *testing.T) {
 	h, _ := newAuthTestHandler(t)
 	ctx := apigen.Context{Ctx: context.Background()}
-	team := mustSpace(t, h, "team")
+	team, free := mustSpace(t, h, "team"), mustSpace(t, h, "free")
 	node := ensureTestNode(h.Store, "node1", "node1")
 	spec := remoteDeploymentSpec("web", hostNetworking())
 	stopped := createTestDeployment(h.Store, "node1", nodes.DefaultSpaceID, "web", &spec)
@@ -325,12 +322,12 @@ func TestDeploymentMoveRefusals(t *testing.T) {
 		{"a space that does not exist", stopped.Deployment.ID, 999, values.MoveSpaceNotFoundErr},
 		{"out of the system space", system.Deployment.ID, team.ID, deployments.MoveSystemDeploymentErr},
 	} {
-		if _, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{DeploymentID: c.id, SpaceID: c.space}); !errors.Is(err, c.want) {
+		if _, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: c.id, SpaceID: c.space}); !errors.Is(err, c.want) {
 			t.Fatalf("%s: move err = %v, want %v", c.name, err, c.want)
 		}
 		refusedWith(t, previewOf(t, h, ctx, deploymentType, c.id, c.space), c.want)
 	}
-	if _, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{DeploymentID: 999, SpaceID: team.ID}); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: 999, SpaceID: team.ID}); !errors.Is(err, deployments.NotFoundErr) {
 		t.Fatalf("an unknown deployment: err = %v, want %v", err, deployments.NotFoundErr)
 	}
 	if _, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: deploymentType, EntityID: 999, SpaceID: team.ID}); !errors.Is(err, deployments.NotFoundErr) {
@@ -339,15 +336,15 @@ func TestDeploymentMoveRefusals(t *testing.T) {
 	if _, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: policyType, EntityID: 1, SpaceID: team.ID}); !errors.Is(err, MovePreviewTypeErr) {
 		t.Fatalf("a preview of a network policy: err = %v, want %v", err, MovePreviewTypeErr)
 	}
-	if _, err := h.deploymentsMove(ctx, &apigen.DeploymentMoveRequest{DeploymentID: stopped.Deployment.ID, ExpectedBlockSeq: stopped.BlockSeq() - 1, SpaceID: team.ID}); err == nil || !strings.Contains(err.Error(), "changed since it was loaded") {
-		t.Fatalf("a stale expected block: err = %v", err)
+	if _, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: stopped.Deployment.ID, Version: stopped.Version(), SpaceID: free.ID}); !errors.Is(err, WriteVersionConflictErr) {
+		t.Fatalf("a stale version of the source: err = %v, want %v", err, WriteVersionConflictErr)
 	}
 	if after := lastBlockSeq(t, h); after != before {
 		t.Fatalf("refused moves wrote: block %d, was %d", after, before)
 	}
 
-	if _, err := h.deploymentsUpdate(ctx, &apigen.DeploymentUpdateRequest{
-		DeploymentID: stopped.Deployment.ID, Update: apigen.DeploymentUpdateRequestUpdateOneof{VersionOnly: &apigen.VersionOnlyUpdate{TargetVersion: "1.30"}},
+	if _, err := h.deploymentsUpdate(ctx, &deploymentUpdateRequest{
+		DeploymentID: stopped.Deployment.ID, Update: deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.30"}},
 	}); err != nil {
 		t.Fatalf("an update after refused moves: %v", err)
 	}
@@ -366,7 +363,7 @@ func TestMovePermissions(t *testing.T) {
 	}
 	pinning := remoteDeploymentSpec("nginx", virtualNetworking())
 	pinning.Workload.Value.Container.Runtime.EnvVars = map[string]apigen.EnvVar{"TOKEN": secretEnv(apigen.ValueRef{ID: secret.SecretID, Version: 1})}
-	referrer, err := h.deploymentsCreate(admin, &apigen.DeploymentCreateRequest{
+	referrer, err := h.deploymentsCreate(admin, &deploymentCreateRequest{
 		Name: "web", SpaceID: staging.ID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: pinning,
 	})
 	if err != nil {
@@ -444,13 +441,13 @@ func TestMovePreviewListsTheGrantsThatNameTheObject(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	admin, spaceop := enforceCtx(1, false), enforceCtx(2, false)
 	node := ensureTestNode(h.Store, "primary", "primary")
-	created, err := h.deploymentsCreate(admin, &apigen.DeploymentCreateRequest{
+	created, err := h.deploymentsCreate(admin, &deploymentCreateRequest{
 		Name: "web", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: hostAccessSpec(false, false),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := h.deploymentsCreate(admin, &apigen.DeploymentCreateRequest{
+	other, err := h.deploymentsCreate(admin, &deploymentCreateRequest{
 		Name: "other", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: hostAccessSpec(false, false),
 	})
 	if err != nil {

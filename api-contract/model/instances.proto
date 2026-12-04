@@ -91,7 +91,8 @@ message DeploymentRef {
 }
 
 // InstanceStatus is the newest observation of one placement.
-// updated_at is an HLC assigned by the owning node: max(now, prev + 1ns).
+// updated_at is the time the owning node observed it: max(now, prev + 1ns).
+// It orders nothing. A status is a version of the statuses of its instance.
 // A half that nothing has reported yet is absent.
 message InstanceStatus {
   uint64 instance_id = 1 [(cp.js_type) = "number"];

@@ -281,7 +281,7 @@ test("references carry the space, the folder path, and a positional version", ()
             KEY: {value: {plainValue: {plainValue: {plainValueId: 105, version: 3}}}},
             SECRET: {value: {secret: {secret: {secretId: 101, version: 2}}}},
             ROOT_SECRET: {value: {secret: {secret: {secretId: 102, version: 1}}}},
-            DB: {value: {asset: {key: "db", asset: {assetId: 50, version: 1}}}},
+            DB: {value: {asset: {asset: {assetId: 50, version: 1}}}},
             PLAIN: {value: {literal: {value: "text"}}},
         },
         assetMounts: [{asset: {assetId: 50, version: 2}, containerPath: "/geo", permission: 2}],

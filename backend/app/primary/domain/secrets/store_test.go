@@ -13,14 +13,16 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func openTestStore(t *testing.T) *state.Engine {
 	t.Helper()
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
 	return store
 }
@@ -56,7 +58,7 @@ func latestDeploymentEvent(t *testing.T, store *state.Engine, id uint64) *apigen
 
 func TestInsertSecretAtomicallyUpdatesAllHistoricalReferences(t *testing.T) {
 	store := openTestStore(t)
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 
 	first, err := CreateWithVersion(store, "token", nodes.DefaultSpaceID, 0, store.Self(), testSealFunc(1))
 	if err != nil {
@@ -97,7 +99,7 @@ func TestInsertSecretAtomicallyUpdatesAllHistoricalReferences(t *testing.T) {
 
 func TestRotationIgnoresDeletedDeploymentReferences(t *testing.T) {
 	store := openTestStore(t)
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 
 	first, err := CreateWithVersion(store, "pgpassword", nodes.DefaultSpaceID, 0, store.Self(), testSealFunc(1))
 	if err != nil {
@@ -138,7 +140,7 @@ func TestRotationIgnoresDeletedDeploymentReferences(t *testing.T) {
 
 func TestRotationChecksExpectedSeqsBeforeSealingAndPreservesRenames(t *testing.T) {
 	store := openTestStore(t)
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	secret, err := CreateWithVersion(store, "token", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), testSealFunc(1))
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +189,7 @@ func TestRotationChecksExpectedSeqsBeforeSealingAndPreservesRenames(t *testing.T
 func TestTransactionUpdateIncludesRotationAndAllDeploymentEvents(t *testing.T) {
 	store := openTestStore(t)
 	store.HoldScheduler(true)
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
+	node := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("10.0.0.1"), "")
 	secret, err := CreateWithVersion(store, "password", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), testSealFunc(1))
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +243,10 @@ func TestSecretSoftDeleteHidesRowAndFreesName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create secret: %v", err)
 	}
-	if err := deleteSecret(store, apigen.UserAuthor(1), sec.SecretID, nil); err != nil {
+	if err := state.Write(store, apigen.UserAuthor(1), func(_ *pq.Queries, b *state.Block) error {
+		b.Apply(context.Background(), pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_SECRET, sec.SecretID))
+		return nil
+	}); err != nil {
 		t.Fatalf("delete secret: %v", err)
 	}
 	if _, ok := IDByName(store.Queries(), nodes.DefaultSpaceID, "token"); ok {

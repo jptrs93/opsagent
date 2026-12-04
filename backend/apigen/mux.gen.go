@@ -71,7 +71,6 @@ func buildHandlerFunc(config *MuxConfig, verifyAuth VerifyAuthFunc, policy Acces
 type ApiServerHandler interface {
 	Get(Context, *http.Request, http.ResponseWriter) error
 	GetV1Healthz(Context, *http.Request, http.ResponseWriter) error
-	PostV1ClusterSettingsUpdate(Context, *ClusterSettings) (*ClusterSettings, error)
 	PostV1ArchiveStatus(Context, *ArchiveStatusRequest) (*ArchiveStatusResponse, error)
 	PostV1NixStoreReset(Context, *NixStoreResetRequest) error
 	PostV1RootAdminsList(Context, *RootAdminListRequest) (*RootAdminList, error)
@@ -86,13 +85,13 @@ type ApiServerHandler interface {
 	PostV1AuthInviteAccept(Context, *InviteAcceptRequest) (*LoginResponse, error)
 	PostV1AuthRecoveryRedeem(Context, *RecoveryRedeemRequest) (*LoginResponse, error)
 	PostV1UserInvitesCreate(Context, *UserInviteCreateRequest) (*UserLinkCreated, error)
-	PostV1UserInvitesRevoke(Context, *UserInviteRevokeRequest) (*StateFrame, error)
+	PostV1UserInvitesRevoke(Context, *UserInviteRevokeRequest) (*BlockFrame, error)
 	PostV1UserRecoveriesCreate(Context, *UserRecoveryCreateRequest) (*UserLinkCreated, error)
-	PostV1UserRecoveriesRevoke(Context, *UserRecoveryRevokeRequest) (*StateFrame, error)
-	PostV1UsersApprove(Context, *UserApproveRequest) (*StateFrame, error)
+	PostV1UserRecoveriesRevoke(Context, *UserRecoveryRevokeRequest) (*BlockFrame, error)
+	PostV1UsersApprove(Context, *UserApproveRequest) (*BlockFrame, error)
 	PostV1UsersReject(Context, *UserRejectRequest) error
 	GetV1Account(Context) (*AccountView, error)
-	PostV1AccountRename(Context, *AccountRenameRequest) (*StateFrame, error)
+	PostV1AccountRename(Context, *AccountRenameRequest) (*BlockFrame, error)
 	PostV1AccountPassword(Context, *AccountPasswordRequest) error
 	PostV1AccountPasskeysDelete(Context, *AccountPasskeyDeleteRequest) error
 	PostV1AuthPasskeyRegisterStart(Context) (*WebAuthNOptionsResponse, error)
@@ -106,19 +105,9 @@ type ApiServerHandler interface {
 	PostV1AgentSessionsCreate(Context) (*AgentSessionCreated, error)
 	PostV1AgentSessionsRevoke(Context, *AgentSessionRevokeRequest) error
 	PostV1UserSessionsRevoke(Context, *UserSessionRevokeRequest) error
-	PostV1AccessGrantTemplatesCreate(Context, *AuthzGrantTemplateCreateRequest) (*StateFrame, error)
-	PostV1AccessGrantTemplatesUpdate(Context, *AuthzGrantTemplateUpdateRequest) (*StateFrame, error)
-	PostV1AccessGrantTemplatesDelete(Context, *AuthzGrantTemplateDeleteRequest) error
-	PostV1AccessGrantsCreate(Context, *AuthzGrantCreateRequest) (*StateFrame, error)
-	PostV1AccessGrantsUpdate(Context, *AuthzGrantUpdateRequest) (*StateFrame, error)
-	PostV1AccessGrantsDelete(Context, *AuthzGrantDeleteRequest) error
 	PostV1GlobalEvents(Context, *EventStreamRequest) (*EventStreamMsg, error)
 	PostV1GlobalEventStream(Context, *EventStreamRequest) iter.Seq2[*EventStreamMsg, error]
 	PostV1GlobalExportedConfig(Context) (*ExportedConfigBlob, error)
-	PostV1DeploymentsCreate(Context, *DeploymentCreateRequest) (*StateFrame, error)
-	PostV1DeploymentsUpdate(Context, *DeploymentUpdateRequest) (*StateFrame, error)
-	PostV1DeploymentsMove(Context, *DeploymentMoveRequest) (*StateFrame, error)
-	PostV1DeploymentsDelete(Context, *DeploymentDeleteRequest) error
 	PostV1MovesPreview(Context, *MovePreviewRequest) (*MovePreview, error)
 	PostV1DeploymentsRecentlyDeleted(Context, *RecentlyDeletedDeploymentsRequest) (*RecentlyDeletedDeployments, error)
 	PostV1DeploymentsHistory(Context, *DeploymentHistoryRequest) (*DeploymentHistory, error)
@@ -131,50 +120,20 @@ type ApiServerHandler interface {
 	PostV1MetricsNodesLatest(Context, *NodeMetricsLatestRequest) (*NodeMetricsLatestResponse, error)
 	PostV1DeploymentsPrepareOutput(Context, *PrepareOutputRequest) iter.Seq2[*PrepareOutputChunk, error]
 	PostV1ReposValidate(Context, *RepoValidateRequest) (*RepoValidateResponse, error)
-	PostV1NodesRename(Context, *NodeRenameRequest) (*StateFrame, error)
-	PostV1NodesDrain(Context, *NodeDrainRequest) (*StateFrame, error)
-	PostV1NodesEvict(Context, *NodeEvictRequest) (*StateFrame, error)
+	PostV1NodesEvict(Context, *NodeEvictRequest) (*BlockFrame, error)
 	PostV1NodesExposure(Context, *NodeExposureRequest) (*NodeExposure, error)
 	GetV1NodesEnrollmentsInfo(Context) (*NodeEnrollmentInfo, error)
 	PostV1NodesEnrollmentsAccept(Context, *EnrollmentAcceptRequest) (*EnrollmentRequestStatus, error)
-	PostV1SpacesCreate(Context, *SpaceSetRequest) (*Space, error)
-	PostV1SpacesUpdate(Context, *SpaceSetRequest) (*Space, error)
-	PostV1SpacesDelete(Context, *SpaceDeleteRequest) error
-	PostV1NetworkPoliciesCreate(Context, *NetworkPolicyCreateRequest) (*StateFrame, error)
-	PostV1NetworkPoliciesUpdate(Context, *NetworkPolicyUpdateRequest) (*StateFrame, error)
-	PostV1NetworkPoliciesDelete(Context, *NetworkPolicyDeleteRequest) error
-	PostV1SpaceDomainPoliciesCreate(Context, *SpaceDomainPolicyCreateRequest) (*StateFrame, error)
-	PostV1SpaceDomainPoliciesUpdate(Context, *SpaceDomainPolicyUpdateRequest) (*StateFrame, error)
-	PostV1SpaceDomainPoliciesDelete(Context, *SpaceDomainPolicyDeleteRequest) error
-	PostV1NodeAccessPoliciesCreate(Context, *NodeAccessPolicyCreateRequest) (*StateFrame, error)
-	PostV1NodeAccessPoliciesUpdate(Context, *NodeAccessPolicyUpdateRequest) (*StateFrame, error)
-	PostV1NodeAccessPoliciesDelete(Context, *NodeAccessPolicyDeleteRequest) error
-	PostV1SecretsCreate(Context, *SecretCreateRequest) (*StateFrame, error)
-	PostV1SecretsSet(Context, *SecretSetRequest) (*StateFrame, error)
-	PostV1SecretsGenerate(Context, *SecretGenerateRequest) (*StateFrame, error)
-	PostV1SecretsRename(Context, *SecretRenameRequest) (*StateFrame, error)
-	PostV1SecretsMove(Context, *SecretMoveRequest) (*StateFrame, error)
+	PostV1Write(Context, *WriteRequest) (*BlockFrame, error)
+	PostV1SecretsCreate(Context, *SecretCreateRequest) (*BlockFrame, error)
+	PostV1SecretsSet(Context, *SecretSetRequest) (*BlockFrame, error)
+	PostV1SecretsGenerate(Context, *SecretGenerateRequest) (*BlockFrame, error)
+	PostV1SecretsRename(Context, *SecretRenameRequest) (*BlockFrame, error)
+	PostV1SecretsMove(Context, *SecretMoveRequest) (*BlockFrame, error)
 	PostV1SecretsReveal(Context, *SecretRevealRequest) (*SecretRevealResponse, error)
-	PostV1SecretsDelete(Context, *SecretDeleteRequest) error
 	PostV1SecretsUnlock(Context, *SecretUnlockRequest) (*SecretsStatusResponse, error)
-	PostV1PlainValuesCreate(Context, *PlainValueCreateRequest) (*StateFrame, error)
-	PostV1PlainValuesSet(Context, *PlainValueSetRequest) (*StateFrame, error)
-	PostV1PlainValuesRename(Context, *PlainValueRenameRequest) (*StateFrame, error)
-	PostV1PlainValuesDelete(Context, *PlainValueDeleteRequest) error
-	PostV1PlainValuesMove(Context, *PlainValueMoveRequest) (*StateFrame, error)
-	PostV1VaultDirectoriesCreate(Context, *VaultDirectoryCreateRequest) (*VaultDirectory, error)
-	PostV1VaultDirectoriesMove(Context, *VaultDirectoryMoveRequest) (*VaultDirectory, error)
-	PostV1VaultDirectoriesRename(Context, *VaultDirectoryRenameRequest) (*VaultDirectory, error)
-	PostV1VaultDirectoriesDelete(Context, *VaultDirectoryDeleteRequest) error
 	GetV1AssetsContent(Context, *http.Request, http.ResponseWriter) error
 	PostV1AssetsUpload(Context, *http.Request, http.ResponseWriter) error
-	PostV1AssetsRename(Context, *AssetRenameRequest) (*StateFrame, error)
-	PostV1AssetsDelete(Context, *AssetDeleteRequest) error
-	PostV1AssetsMove(Context, *AssetMoveRequest) (*StateFrame, error)
-	PostV1AssetDirectoriesCreate(Context, *AssetDirectoryCreateRequest) (*AssetDirectory, error)
-	PostV1AssetDirectoriesMove(Context, *AssetDirectoryMoveRequest) (*AssetDirectory, error)
-	PostV1AssetDirectoriesRename(Context, *AssetDirectoryRenameRequest) (*AssetDirectory, error)
-	PostV1AssetDirectoriesDelete(Context, *AssetDirectoryDeleteRequest) error
 }
 
 func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
@@ -207,21 +166,6 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		}
 	}
 	m.HandleFunc("GET /v1/healthz", buildHandlerFunc(config, verifyAuth, getV1HealthzAccessPolicy, postAuthHandlerGetV1Healthz, compressionModeAuto, false))
-	postV1ClusterSettingsUpdateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1ClusterSettingsUpdate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeClusterSettings)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1ClusterSettingsUpdate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/cluster-settings/update", buildHandlerFunc(config, verifyAuth, postV1ClusterSettingsUpdateAccessPolicy, postAuthHandlerPostV1ClusterSettingsUpdate, compressionModeAuto, false))
 	postV1ArchiveStatusAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
 	postAuthHandlerPostV1ArchiveStatus := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeArchiveStatusRequest)
@@ -681,104 +625,6 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		w.WriteHeader(http.StatusNoContent)
 	}
 	m.HandleFunc("POST /v1/user-sessions/revoke", buildHandlerFunc(config, verifyAuth, postV1UserSessionsRevokeAccessPolicy, postAuthHandlerPostV1UserSessionsRevoke, compressionModeAuto, false))
-	postV1AccessGrantTemplatesCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AccessGrantTemplatesCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAuthzGrantTemplateCreateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1AccessGrantTemplatesCreate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/access/grant-templates/create", buildHandlerFunc(config, verifyAuth, postV1AccessGrantTemplatesCreateAccessPolicy, postAuthHandlerPostV1AccessGrantTemplatesCreate, compressionModeAuto, false))
-	postV1AccessGrantTemplatesUpdateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AccessGrantTemplatesUpdate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAuthzGrantTemplateUpdateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1AccessGrantTemplatesUpdate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/access/grant-templates/update", buildHandlerFunc(config, verifyAuth, postV1AccessGrantTemplatesUpdateAccessPolicy, postAuthHandlerPostV1AccessGrantTemplatesUpdate, compressionModeAuto, false))
-	postV1AccessGrantTemplatesDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AccessGrantTemplatesDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAuthzGrantTemplateDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1AccessGrantTemplatesDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/access/grant-templates/delete", buildHandlerFunc(config, verifyAuth, postV1AccessGrantTemplatesDeleteAccessPolicy, postAuthHandlerPostV1AccessGrantTemplatesDelete, compressionModeAuto, false))
-	postV1AccessGrantsCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AccessGrantsCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAuthzGrantCreateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1AccessGrantsCreate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/access/grants/create", buildHandlerFunc(config, verifyAuth, postV1AccessGrantsCreateAccessPolicy, postAuthHandlerPostV1AccessGrantsCreate, compressionModeAuto, false))
-	postV1AccessGrantsUpdateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AccessGrantsUpdate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAuthzGrantUpdateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1AccessGrantsUpdate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/access/grants/update", buildHandlerFunc(config, verifyAuth, postV1AccessGrantsUpdateAccessPolicy, postAuthHandlerPostV1AccessGrantsUpdate, compressionModeAuto, false))
-	postV1AccessGrantsDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AccessGrantsDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAuthzGrantDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1AccessGrantsDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/access/grants/delete", buildHandlerFunc(config, verifyAuth, postV1AccessGrantsDeleteAccessPolicy, postAuthHandlerPostV1AccessGrantsDelete, compressionModeAuto, false))
 	postV1GlobalEventsAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full", "root"}}
 	postAuthHandlerPostV1GlobalEvents := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeEventStreamRequest)
@@ -832,70 +678,6 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("POST /v1/global/exported-config", buildHandlerFunc(config, verifyAuth, postV1GlobalExportedConfigAccessPolicy, postAuthHandlerPostV1GlobalExportedConfig, compressionModeAuto, false))
-	postV1DeploymentsCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1DeploymentsCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeDeploymentCreateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1DeploymentsCreate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/deployments/create", buildHandlerFunc(config, verifyAuth, postV1DeploymentsCreateAccessPolicy, postAuthHandlerPostV1DeploymentsCreate, compressionModeAuto, false))
-	postV1DeploymentsUpdateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1DeploymentsUpdate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeDeploymentUpdateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1DeploymentsUpdate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/deployments/update", buildHandlerFunc(config, verifyAuth, postV1DeploymentsUpdateAccessPolicy, postAuthHandlerPostV1DeploymentsUpdate, compressionModeAuto, false))
-	postV1DeploymentsMoveAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1DeploymentsMove := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeDeploymentMoveRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1DeploymentsMove(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/deployments/move", buildHandlerFunc(config, verifyAuth, postV1DeploymentsMoveAccessPolicy, postAuthHandlerPostV1DeploymentsMove, compressionModeAuto, false))
-	postV1DeploymentsDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1DeploymentsDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeDeploymentDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1DeploymentsDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/deployments/delete", buildHandlerFunc(config, verifyAuth, postV1DeploymentsDeleteAccessPolicy, postAuthHandlerPostV1DeploymentsDelete, compressionModeAuto, false))
 	postV1MovesPreviewAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
 	postAuthHandlerPostV1MovesPreview := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeMovePreviewRequest)
@@ -1093,36 +875,6 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("POST /v1/repos/validate", buildHandlerFunc(config, verifyAuth, postV1ReposValidateAccessPolicy, postAuthHandlerPostV1ReposValidate, compressionModeAuto, false))
-	postV1NodesRenameAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1NodesRename := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeNodeRenameRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1NodesRename(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/nodes/rename", buildHandlerFunc(config, verifyAuth, postV1NodesRenameAccessPolicy, postAuthHandlerPostV1NodesRename, compressionModeAuto, false))
-	postV1NodesDrainAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1NodesDrain := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeNodeDrainRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1NodesDrain(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/nodes/drain", buildHandlerFunc(config, verifyAuth, postV1NodesDrainAccessPolicy, postAuthHandlerPostV1NodesDrain, compressionModeAuto, false))
 	postV1NodesEvictAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
 	postAuthHandlerPostV1NodesEvict := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeNodeEvictRequest)
@@ -1174,9 +926,9 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("POST /v1/nodes/enrollments/accept", buildHandlerFunc(config, verifyAuth, postV1NodesEnrollmentsAcceptAccessPolicy, postAuthHandlerPostV1NodesEnrollmentsAccept, compressionModeAuto, false))
-	postV1SpacesCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1SpacesCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeSpaceSetRequest)
+	postV1WriteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
+	postAuthHandlerPostV1Write := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
+		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeWriteRequest)
 		if err != nil {
 			HandleReqErr(authCtx, err, r, w)
 			return
@@ -1185,191 +937,10 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 			HandleReqErr(authCtx, err, r, w)
 			return
 		}
-		res, err := h.PostV1SpacesCreate(authCtx, req)
+		res, err := h.PostV1Write(authCtx, req)
 		Respond(authCtx, r, w, res, err)
 	}
-	m.HandleFunc("POST /v1/spaces/create", buildHandlerFunc(config, verifyAuth, postV1SpacesCreateAccessPolicy, postAuthHandlerPostV1SpacesCreate, compressionModeAuto, false))
-	postV1SpacesUpdateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1SpacesUpdate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeSpaceSetRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1SpacesUpdate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/spaces/update", buildHandlerFunc(config, verifyAuth, postV1SpacesUpdateAccessPolicy, postAuthHandlerPostV1SpacesUpdate, compressionModeAuto, false))
-	postV1SpacesDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1SpacesDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeSpaceDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1SpacesDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/spaces/delete", buildHandlerFunc(config, verifyAuth, postV1SpacesDeleteAccessPolicy, postAuthHandlerPostV1SpacesDelete, compressionModeAuto, false))
-	postV1NetworkPoliciesCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1NetworkPoliciesCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeNetworkPolicyCreateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1NetworkPoliciesCreate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/network-policies/create", buildHandlerFunc(config, verifyAuth, postV1NetworkPoliciesCreateAccessPolicy, postAuthHandlerPostV1NetworkPoliciesCreate, compressionModeAuto, false))
-	postV1NetworkPoliciesUpdateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1NetworkPoliciesUpdate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeNetworkPolicyUpdateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1NetworkPoliciesUpdate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/network-policies/update", buildHandlerFunc(config, verifyAuth, postV1NetworkPoliciesUpdateAccessPolicy, postAuthHandlerPostV1NetworkPoliciesUpdate, compressionModeAuto, false))
-	postV1NetworkPoliciesDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1NetworkPoliciesDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeNetworkPolicyDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1NetworkPoliciesDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/network-policies/delete", buildHandlerFunc(config, verifyAuth, postV1NetworkPoliciesDeleteAccessPolicy, postAuthHandlerPostV1NetworkPoliciesDelete, compressionModeAuto, false))
-	postV1SpaceDomainPoliciesCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1SpaceDomainPoliciesCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeSpaceDomainPolicyCreateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1SpaceDomainPoliciesCreate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/space-domain-policies/create", buildHandlerFunc(config, verifyAuth, postV1SpaceDomainPoliciesCreateAccessPolicy, postAuthHandlerPostV1SpaceDomainPoliciesCreate, compressionModeAuto, false))
-	postV1SpaceDomainPoliciesUpdateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1SpaceDomainPoliciesUpdate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeSpaceDomainPolicyUpdateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1SpaceDomainPoliciesUpdate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/space-domain-policies/update", buildHandlerFunc(config, verifyAuth, postV1SpaceDomainPoliciesUpdateAccessPolicy, postAuthHandlerPostV1SpaceDomainPoliciesUpdate, compressionModeAuto, false))
-	postV1SpaceDomainPoliciesDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1SpaceDomainPoliciesDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeSpaceDomainPolicyDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1SpaceDomainPoliciesDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/space-domain-policies/delete", buildHandlerFunc(config, verifyAuth, postV1SpaceDomainPoliciesDeleteAccessPolicy, postAuthHandlerPostV1SpaceDomainPoliciesDelete, compressionModeAuto, false))
-	postV1NodeAccessPoliciesCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1NodeAccessPoliciesCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeNodeAccessPolicyCreateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1NodeAccessPoliciesCreate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/node-access-policies/create", buildHandlerFunc(config, verifyAuth, postV1NodeAccessPoliciesCreateAccessPolicy, postAuthHandlerPostV1NodeAccessPoliciesCreate, compressionModeAuto, false))
-	postV1NodeAccessPoliciesUpdateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1NodeAccessPoliciesUpdate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeNodeAccessPolicyUpdateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1NodeAccessPoliciesUpdate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/node-access-policies/update", buildHandlerFunc(config, verifyAuth, postV1NodeAccessPoliciesUpdateAccessPolicy, postAuthHandlerPostV1NodeAccessPoliciesUpdate, compressionModeAuto, false))
-	postV1NodeAccessPoliciesDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1NodeAccessPoliciesDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeNodeAccessPolicyDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1NodeAccessPoliciesDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/node-access-policies/delete", buildHandlerFunc(config, verifyAuth, postV1NodeAccessPoliciesDeleteAccessPolicy, postAuthHandlerPostV1NodeAccessPoliciesDelete, compressionModeAuto, false))
+	m.HandleFunc("POST /v1/write", buildHandlerFunc(config, verifyAuth, postV1WriteAccessPolicy, postAuthHandlerPostV1Write, compressionModeAuto, false))
 	postV1SecretsCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
 	postAuthHandlerPostV1SecretsCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeSecretCreateRequest)
@@ -1460,25 +1031,6 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("POST /v1/secrets/reveal", buildHandlerFunc(config, verifyAuth, postV1SecretsRevealAccessPolicy, postAuthHandlerPostV1SecretsReveal, compressionModeAuto, false))
-	postV1SecretsDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1SecretsDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeSecretDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1SecretsDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/secrets/delete", buildHandlerFunc(config, verifyAuth, postV1SecretsDeleteAccessPolicy, postAuthHandlerPostV1SecretsDelete, compressionModeAuto, false))
 	postV1SecretsUnlockAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
 	postAuthHandlerPostV1SecretsUnlock := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeSecretUnlockRequest)
@@ -1494,149 +1046,6 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		Respond(authCtx, r, w, res, err)
 	}
 	m.HandleFunc("POST /v1/secrets/unlock", buildHandlerFunc(config, verifyAuth, postV1SecretsUnlockAccessPolicy, postAuthHandlerPostV1SecretsUnlock, compressionModeAuto, false))
-	postV1PlainValuesCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1PlainValuesCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodePlainValueCreateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1PlainValuesCreate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/plain-values/create", buildHandlerFunc(config, verifyAuth, postV1PlainValuesCreateAccessPolicy, postAuthHandlerPostV1PlainValuesCreate, compressionModeAuto, false))
-	postV1PlainValuesSetAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1PlainValuesSet := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodePlainValueSetRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1PlainValuesSet(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/plain-values/set", buildHandlerFunc(config, verifyAuth, postV1PlainValuesSetAccessPolicy, postAuthHandlerPostV1PlainValuesSet, compressionModeAuto, false))
-	postV1PlainValuesRenameAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1PlainValuesRename := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodePlainValueRenameRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1PlainValuesRename(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/plain-values/rename", buildHandlerFunc(config, verifyAuth, postV1PlainValuesRenameAccessPolicy, postAuthHandlerPostV1PlainValuesRename, compressionModeAuto, false))
-	postV1PlainValuesDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1PlainValuesDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodePlainValueDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1PlainValuesDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/plain-values/delete", buildHandlerFunc(config, verifyAuth, postV1PlainValuesDeleteAccessPolicy, postAuthHandlerPostV1PlainValuesDelete, compressionModeAuto, false))
-	postV1PlainValuesMoveAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1PlainValuesMove := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodePlainValueMoveRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1PlainValuesMove(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/plain-values/move", buildHandlerFunc(config, verifyAuth, postV1PlainValuesMoveAccessPolicy, postAuthHandlerPostV1PlainValuesMove, compressionModeAuto, false))
-	postV1VaultDirectoriesCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1VaultDirectoriesCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeVaultDirectoryCreateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1VaultDirectoriesCreate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/vault-directories/create", buildHandlerFunc(config, verifyAuth, postV1VaultDirectoriesCreateAccessPolicy, postAuthHandlerPostV1VaultDirectoriesCreate, compressionModeAuto, false))
-	postV1VaultDirectoriesMoveAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1VaultDirectoriesMove := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeVaultDirectoryMoveRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1VaultDirectoriesMove(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/vault-directories/move", buildHandlerFunc(config, verifyAuth, postV1VaultDirectoriesMoveAccessPolicy, postAuthHandlerPostV1VaultDirectoriesMove, compressionModeAuto, false))
-	postV1VaultDirectoriesRenameAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1VaultDirectoriesRename := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeVaultDirectoryRenameRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1VaultDirectoriesRename(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/vault-directories/rename", buildHandlerFunc(config, verifyAuth, postV1VaultDirectoriesRenameAccessPolicy, postAuthHandlerPostV1VaultDirectoriesRename, compressionModeAuto, false))
-	postV1VaultDirectoriesDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1VaultDirectoriesDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeVaultDirectoryDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1VaultDirectoriesDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/vault-directories/delete", buildHandlerFunc(config, verifyAuth, postV1VaultDirectoriesDeleteAccessPolicy, postAuthHandlerPostV1VaultDirectoriesDelete, compressionModeAuto, false))
 	getV1AssetsContentAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
 	postAuthHandlerGetV1AssetsContent := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
 		err := h.GetV1AssetsContent(authCtx, r, w)
@@ -1655,119 +1064,6 @@ func CreateApiServerMux(h ApiServerHandler, config *MuxConfig) *http.ServeMux {
 		}
 	}
 	m.HandleFunc("POST /v1/assets/upload", buildHandlerFunc(config, verifyAuth, postV1AssetsUploadAccessPolicy, postAuthHandlerPostV1AssetsUpload, compressionModeAuto, false))
-	postV1AssetsRenameAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AssetsRename := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAssetRenameRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1AssetsRename(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/assets/rename", buildHandlerFunc(config, verifyAuth, postV1AssetsRenameAccessPolicy, postAuthHandlerPostV1AssetsRename, compressionModeAuto, false))
-	postV1AssetsDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AssetsDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAssetDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1AssetsDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/assets/delete", buildHandlerFunc(config, verifyAuth, postV1AssetsDeleteAccessPolicy, postAuthHandlerPostV1AssetsDelete, compressionModeAuto, false))
-	postV1AssetsMoveAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AssetsMove := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAssetMoveRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1AssetsMove(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/assets/move", buildHandlerFunc(config, verifyAuth, postV1AssetsMoveAccessPolicy, postAuthHandlerPostV1AssetsMove, compressionModeAuto, false))
-	postV1AssetDirectoriesCreateAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AssetDirectoriesCreate := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAssetDirectoryCreateRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1AssetDirectoriesCreate(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/asset-directories/create", buildHandlerFunc(config, verifyAuth, postV1AssetDirectoriesCreateAccessPolicy, postAuthHandlerPostV1AssetDirectoriesCreate, compressionModeAuto, false))
-	postV1AssetDirectoriesMoveAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AssetDirectoriesMove := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAssetDirectoryMoveRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1AssetDirectoriesMove(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/asset-directories/move", buildHandlerFunc(config, verifyAuth, postV1AssetDirectoriesMoveAccessPolicy, postAuthHandlerPostV1AssetDirectoriesMove, compressionModeAuto, false))
-	postV1AssetDirectoriesRenameAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AssetDirectoriesRename := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAssetDirectoryRenameRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		res, err := h.PostV1AssetDirectoriesRename(authCtx, req)
-		Respond(authCtx, r, w, res, err)
-	}
-	m.HandleFunc("POST /v1/asset-directories/rename", buildHandlerFunc(config, verifyAuth, postV1AssetDirectoriesRenameAccessPolicy, postAuthHandlerPostV1AssetDirectoriesRename, compressionModeAuto, false))
-	postV1AssetDirectoriesDeleteAccessPolicy := AccessPolicy{PolicyType: AccessPolicyType_ANY_OF, Scopes: []string{"full"}}
-	postAuthHandlerPostV1AssetDirectoriesDelete := func(authCtx Context, w http.ResponseWriter, r *http.Request) {
-		req, err := decodeWithMaxBodySize(r, config.MaxRequestBodySize, DecodeAssetDirectoryDeleteRequest)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		if err := req.Validate(); err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		err = h.PostV1AssetDirectoriesDelete(authCtx, req)
-		if err != nil {
-			HandleReqErr(authCtx, err, r, w)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-	m.HandleFunc("POST /v1/asset-directories/delete", buildHandlerFunc(config, verifyAuth, postV1AssetDirectoriesDeleteAccessPolicy, postAuthHandlerPostV1AssetDirectoriesDelete, compressionModeAuto, false))
 	return m
 }
 

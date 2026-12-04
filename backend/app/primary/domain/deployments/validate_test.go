@@ -105,14 +105,6 @@ func TestValidateDeploymentSpecCanonicalizesSafeFlakePath(t *testing.T) {
 	}
 }
 
-func nixCreateRequest(nodeID uint64, name string, running bool) *apigen.DeploymentCreateRequest {
-	return &apigen.DeploymentCreateRequest{
-		SpaceID: 1, Name: name,
-		Scheduling: apigen.DedicatedScheduling(running, nodeID),
-		Spec:       nixDeploymentSpecWithVersion("github.com/acme/app", "flake.nix", testNixCommit),
-	}
-}
-
 func nixDeploymentSpec(repo, flake string) apigen.DeploymentSpec {
 	return nixDeploymentSpecWithVersion(repo, flake, testNixCommit)
 }
@@ -183,7 +175,7 @@ func TestValidateDeploymentSpecResolvesAssetMounts(t *testing.T) {
 	}
 }
 
-func TestValidateDeploymentSpecResolvesEnvAssetRefs(t *testing.T) {
+func TestValidateDeploymentSpecAcceptsAKnownEnvAssetRef(t *testing.T) {
 	assets := fakeAssetResolver{
 		"app.conf": {
 			Ref: apigen.ValueRef{ID: 2, Version: 51},
@@ -197,8 +189,8 @@ func TestValidateDeploymentSpecResolvesEnvAssetRefs(t *testing.T) {
 		t.Fatalf("ValidateSpecWithResolvers failed: %v", err)
 	}
 	value := spec.Container().Runtime.EnvVars["APP_CONFIG"].Value.Asset
-	if value == nil || value.Key != "app.conf" || value.Asset.Ref() != (apigen.ValueRef{ID: 2, Version: 51}) {
-		t.Fatalf("env asset ref not resolved: %+v", value)
+	if value == nil || value.Asset.Ref() != (apigen.ValueRef{ID: 2, Version: 51}) {
+		t.Fatalf("env asset ref not kept: %+v", value)
 	}
 }
 

@@ -50,33 +50,42 @@ func (h *Handler) viewerLocked(ctx apigen.Context, trees *state.Trees) viewscope
 	return v
 }
 
-func (h *Handler) receipt(ctx apigen.Context, typ apigen.CoreEntityType, id uint64, filtered bool) *apigen.StateFrame {
-	frame := &apigen.StateFrame{}
+// receiptFrame is a receipt: the changes to the core tree at the last block.
+// The caller holds the write lock.
+func (h *Handler) receiptFrame(sent *statetree.Sent) *apigen.BlockFrame {
+	head, _ := h.Store.Heads()
+	return &apigen.BlockFrame{
+		BlockSeq: h.Store.LastBlockSeq(), Time: h.Store.LastBlockTime(),
+		Core: apigen.Some(apigen.CoreFrame{WriteSeq: head, Changes: sent.Core}),
+	}
+}
+
+func (h *Handler) receipt(ctx apigen.Context, typ apigen.CoreEntityType, id uint64, filtered bool) *apigen.BlockFrame {
+	var frame *apigen.BlockFrame
 	h.Store.View(func() {
 		trees := h.Store.Trees()
-		frame.BlockSeq = trees.BlockSeq()
-		element, ok := trees.Element(typ, id)
-		if !ok {
-			return
+		sent := &statetree.Sent{}
+		if element, ok := trees.Element(typ, id); ok {
+			var scope *statetree.Scope
+			if filtered {
+				scope = viewscope.Compute(trees, h.viewerLocked(ctx, trees))
+			}
+			trees.Forest.Element(element, scope, state.Versioned(typ), sent)
 		}
-		var scope *statetree.Scope
-		if filtered {
-			scope = viewscope.Compute(trees, h.viewerLocked(ctx, trees))
-		}
-		frame.Changes = trees.Forest.Element(element, scope, state.Versioned(typ))
+		frame = h.receiptFrame(sent)
 	})
 	return frame
 }
 
-// written is the receipt of a write: the leaves the trees now hold for the
-// written entity, within what the writer takes, at the block they were read
-// at. A deployment or a value is stated whole.
-func (h *Handler) written(ctx apigen.Context, typ apigen.CoreEntityType, id uint64) *apigen.StateFrame {
+// written is the receipt of a write: the leaves the core tree now holds for
+// the written entity, within what the writer takes, at the block they were
+// read at. A deployment or a value is stated whole.
+func (h *Handler) written(ctx apigen.Context, typ apigen.CoreEntityType, id uint64) *apigen.BlockFrame {
 	return h.receipt(ctx, typ, id, true)
 }
 
 // writtenToWriter is the receipt of a write the writer always gets to see,
 // whatever its grants.
-func (h *Handler) writtenToWriter(ctx apigen.Context, typ apigen.CoreEntityType, id uint64) *apigen.StateFrame {
+func (h *Handler) writtenToWriter(ctx apigen.Context, typ apigen.CoreEntityType, id uint64) *apigen.BlockFrame {
 	return h.receipt(ctx, typ, id, false)
 }

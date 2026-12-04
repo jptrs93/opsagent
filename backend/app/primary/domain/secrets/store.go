@@ -404,19 +404,3 @@ func moveSecret(store *state.Engine, move values.ValueMove, directoryID uint64, 
 		return src, nil
 	})
 }
-
-func deleteSecret(store *state.Engine, author apigen.Author, secretID uint64, inlockValidate func(*pq.Queries) error) error {
-	ctx := context.Background()
-	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		if inlockValidate != nil {
-			if err := inlockValidate(q); err != nil {
-				return err
-			}
-		}
-		if _, err := currentSecret(ctx, q, secretID); err != nil {
-			return err
-		}
-		b.Apply(ctx, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_SECRET, secretID))
-		return nil
-	})
-}

@@ -8,63 +8,6 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-// DeploymentUpdateRequest applies exactly one kind of change to a deployment,
-// guarded by the seq of the last mutation the caller saw.
-message DeploymentUpdateRequest {
-  uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  int64 expected_block_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
-  oneof update {
-    option (buf.validate.oneof).required = true;
-    VersionOnlyUpdate version_only = 3;
-    RunningOnlyUpdate running_only = 4;
-    SpecUpdate spec = 5;
-    RestartUpdate restart = 7;
-  }
-  reserved 6;
-  reserved "assigned_space";
-}
-
-// VersionOnlyUpdate deploys target_version: the workload version is set and
-// the workload is marked running, leaving the rest of the spec untouched.
-message VersionOnlyUpdate {
-  string target_version = 1;
-}
-
-// RunningOnlyUpdate starts or stops the workload at its current version.
-message RunningOnlyUpdate {
-  bool desired_running = 1;
-}
-
-// SpecUpdate replaces the deployment spec wholesale, including the workload
-// version.
-message SpecUpdate {
-  DeploymentSpec spec = 1 [(cp.go_value) = true];
-}
-
-// RestartUpdate replaces the running placement without changing anything:
-// only the restart generation advances. Rejected for a stopped workload.
-message RestartUpdate {}
-
-message DeploymentCreateRequest {
-  string name = 1;
-  uint64 space_id = 2 [(cp.js_type) = "number"];
-  DeploymentSpec spec = 3 [(cp.go_value) = true];
-  Scheduling scheduling = 4 [(cp.go_value) = true];
-}
-
-// DeploymentMoveRequest moves a stopped deployment to another space. The move
-// creates a clone under a new id in space_id, rewrites every reference to the
-// deployment and deletes it, in one commit. The two lists name every referrer
-// the move rewrites with the seq the caller saw; the move is refused when
-// they differ from the referrers the server derives.
-message DeploymentMoveRequest {
-  uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  int64 expected_block_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
-  uint64 space_id = 3 [(cp.js_type) = "number"];    // the destination space
-  repeated DeploymentExpectedBlockSeq referencing_deployments = 4;
-  repeated NetworkPolicyExpectedBlockSeq referencing_network_policies = 5;
-}
-
 // DeploymentRecord is one version of a deployment with the metadata of the
 // write that made it. It stays inside the primary and in the assignment a
 // node receives; a response carries a DeploymentWrapper. The version that
@@ -75,11 +18,6 @@ message DeploymentRecord {
   bool deleted = 4;
   reserved 2;
   reserved "meta";
-}
-
-message DeploymentDeleteRequest {
-  uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  int64 expected_block_seq = 2 [(cp.js_type) = "number"]; // 0 = no check
 }
 
 message DeploymentHistoryRequest {

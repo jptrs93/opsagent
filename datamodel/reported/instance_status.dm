@@ -2,6 +2,8 @@ import "core"
 
 type InstanceStatus@16 root {
     instance_id@1: core.Instance.id [key]
+    // The time the node observed the status. It orders nothing: a status is
+    // a version of the statuses of its instance, and the write states it.
     updated_at@2: i64
     preparer@3: ?type PreparerStatus {
         artifact@2: string
@@ -32,10 +34,5 @@ type InstanceStatus@16 root {
         last_restart_at@6: ?i64
         network_diagnostics@7: []string
         exit_code@8: ?i32
-    }
-    laws {
-        clock_monotonic on update {
-            assert after.updated_at >= before.updated_at
-        }
     }
 }

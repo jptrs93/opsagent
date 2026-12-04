@@ -26,15 +26,19 @@ per-row id besides the pair.
 
 Secrets and plain values share **one file system per space**: a key must be unique
 among sibling secrets, plain values, and `value_directories` under the same parent
-directory (absent = the implicit root). The `value_keys` table (primary key
-`(space_id, parent_id, key)`, unique `(kind, id)`) holds that law as a
-constraint, and the writers check it first (`values.NameTaken`) to return
-the user-facing error. Assets have their
+directory (absent = the implicit root). The `value_keys` table (indexed by
+`(space_id, parent_id, key)`, unique `(kind, id)`) holds one row per sibling
+key. No table states the law as a constraint: it holds at the end of a write
+event and not between its mutations, and the writers check it
+(`values.NameTaken`, and the key law of the write for a directory). Assets have their
 own independent per-space file system.
 
-The directory tree is exposed over `/v1/vault-directories/*` (list, create,
-move, rename, delete — delete only when empty, contents are never cascaded),
-and items relocate with `PostV1SecretsMove` / `PostV1PlainValuesMove`. A move
+A `VaultDirectory` is written through the one write (`POST /v1/write`,
+[api.md](api.md#the-one-write): create, move, rename, delete — delete only
+when empty, contents are never cascaded). A secret relocates with
+`PostV1SecretsMove`, and a plain value with an update through the one write
+(a write of the plain value move group for another space,
+[api.md](api.md#space-moves)). A move
 between directories of one space and a rename touch only the identity row, so
 the id and every pinned reference survive unchanged.
 
@@ -79,8 +83,8 @@ subtree move needs a move of each item. The gates run before any
 reparenting, so a refused move never lands the row at its own
 space's root, and the explorer's drag-and-drop and Move dialog surface the
 refusal. An internal secret cannot be moved at all, and no secret moves into
-or out of space 0 (see [Space 0](#space-0)). Directories ride the event stream
-as `VAULT_DIRECTORY` entities.
+or out of space 0 (see [Space 0](#space-0)). Directories reach the browser as
+leaves of the core tree, at `vault_directories/<id>` under their space.
 
 Values are decrypted during deployment preparation, cached on the node that
 runs the deployment — in memory, and additionally encrypted at rest on a
@@ -88,9 +92,12 @@ secondary — and expanded at process spawn time. They never appear in stored
 deployment config, the UI state stream, the cluster replication feed, or logs.
 The event stream states every version of each live secret and plain value
 as a leaf of the core tree, at `secrets/<id>/versions/<version>` and
-`plain_values/<id>/versions/<version>` under its space. The version is
-`metadata.authorship.version` and the creation time is
-`metadata.created_time`; neither is on the entity. The plaintext of a plain
+`plain_values/<id>/versions/<version>` under its space. The version is the
+value version, the last element of the path of the leaf
+(`statetree.ValueVersion`), and not `metadata.authorship.version`, which
+counts every write of the value and rises on a rename too (see
+[api.md, The value version](api.md#the-value-version)). The creation time of
+the value is `metadata.created_time`. Neither is on the entity. The plaintext of a plain
 value is `PlainValue.value`; the browser's `Secret` is metadata only: the
 sealed `smk_version`, `ciphertext`, and `nonce` are on the row and in the
 tree of the primary, and `statetree.PublicLeaf` clears them from every leaf
@@ -100,8 +107,9 @@ place and keeps the versions.
 
 A signed-in operator can also decrypt a single value on demand via the explicit
 `PostV1SecretsReveal` endpoint (surfaced as the per-row "Reveal" button in the
-UI). This is the **only** API path that returns a plaintext value — `List`
-returns metadata only, and `Set` is write-only. Reveal requests carry
+UI). This is the **only** API path that returns a plaintext value — no
+endpoint lists secrets (their metadata reaches the browser as leaves of the
+state tree on the event stream), and `Set` is write-only. Reveal requests carry
 `{secret_id, version}`, the same pair a reference pins, for exact-version reads. A value is decrypted into a response
 solely on this explicit request; it is still never logged, replicated, or
 persisted outside the encrypted store.
@@ -131,8 +139,8 @@ Two properties make that narrow permission safe:
   version rather than replacing one, so without this guard a caller could bury
   an operator's credential under a value that neither of them can read back.
   Rotation stays an operator action in the browser.
-- **Nothing is echoed.** The response is `Secret` metadata; the generated buffer is
-  zeroed once sealed.
+- **Nothing is echoed.** The response is a `BlockFrame` that states the new
+  secret's metadata; the generated buffer is zeroed once sealed.
 
 Passwords are drawn from the same alphabet as the browser generator
 (`frontend/src/components/secretGenerator.js`) by rejection sampling, 16–4096
@@ -171,8 +179,9 @@ Key files:
 - `backend/lib/engine/prepare/runtimeinputs/secrets.go` — finds the
   `SecretRef` and `PlainValueRef` pins (as `apigen.ValueRef` pairs), fetches each
   needed batch, validates it, and owns the prepared in-memory caches.
-- `backend/lib/engine/secretdist/secretdist.go` — primary-side encrypted-secret
-  fetch adapter.
+- `backend/app/primary/domain/secrets/node_access.go` — `secrets.NodeProvider`,
+  the secret provider of the primary's own node, which fetches through the
+  same check as every node (`ResolveForNode`).
 - `backend/app/secondary/secrets.go` — secondary-side mTLS batch fetcher.
 - `backend/lib/engine/runner/secrets.go` — typed secret/plain value env ref expansion
   through the injected runtime-input service at spawn time.
@@ -279,7 +288,7 @@ machine KEK (provider-supplied) ────────────────
   secret are not bound apart from each other: every value of a secret is
   revealable under the same grants, so that binding would protect nothing,
   and `value_version` is a projection the server derives from the rows
-  (`value_changed`), not a fact to seal against.
+  (`nextValueVersion` in `pq/materialise.go`), not a fact to seal against.
 
   History note: rows written before the identity split were sealed under a
   name-bound AAD (`opendeploy-secret:user:<name>`); a re-seal sweep at every
@@ -313,8 +322,11 @@ machine KEK (provider-supplied) ────────────────
     salt))`, the break-glass path. Its code is the **root key** of the
     cluster: the same key creates or recovers a cluster admin when nobody
     can sign in ([auth.md](auth.md#root-key)). The root key is shown once
-    and never stored. A cluster always has this slot: the installer writes
-    it with the database.
+    and never stored. The installer writes this slot with the database. A
+    cluster can be without it: the primary then logs a warning at start, an
+    unlock or a root key request is refused (`ErrNoRootKey`), and the
+    dashboard asks a cluster admin to make one
+    ([auth.md](auth.md#root-key)).
 
   Every keyslot write is a write operation with an author: the first run
   creates the primary's machine slot as the primary's node (`initFirstRun`),
@@ -335,8 +347,8 @@ Adding or rotating a keyslot never re-encrypts the secrets themselves.
 
 ### Why the machine key sits outside the DB
 
-The machine KEK is *not* in the database and *not* in backups (litestream
-replicates only `primary.db`; see `backend/app/primary/backup/litestream.go`). So a leaked
+The machine KEK is *not* in the database and *not* in backups (the backup
+holds the blocks of the write log alone; see [backup.md](backup.md)). So a leaked
 DB or backup holds only `AEAD(SMK, KEK)` and `AEAD(SMK, recoveryKEK)` — useless
 without either the on-box machine KEK or the root key.
 
@@ -364,10 +376,13 @@ without either the on-box machine KEK or the root key.
 - **Normal restart** — load the machine KEK via the provider, unwrap the SMK.
   Unattended.
 - **Locked** — if the machine KEK cannot be recovered on this node (e.g. a
-  backup restored onto a fresh machine, where the machine-key file is absent),
-  the store stays locked: the server still runs, but `Resolve` returns
-  not-found (deployments referencing secrets **fail closed** at spawn) and
-  writes are rejected until an unlock.
+  backup restored onto a fresh machine, where the machine-key file is absent;
+  the installer's restore writes `machine.id` from the restored database
+  first, so the store is opened as the node whose machine slot it replaces),
+  the store stays locked: the server still runs, but `resolveMany`,
+  `RevealByRef` and `ResolveForNode` return `ErrLocked` (deployments
+  referencing secrets **fail closed** at preparation) and writes are rejected
+  until an unlock.
 - **Recovery** — `Unlock(code)` derives the recovery KEK, unwraps the SMK, then
   re-establishes a fresh machine slot via the provider so subsequent boots are
   unattended again.
@@ -469,7 +484,9 @@ what it no longer needs, so a periodic sweep
 (`backend/app/secondary/retention.go`) drops every stored value and cached asset
 file that no instance assigned to the node still references. The reference set is
 the union over the durable assignment cache, which is already the authoritative
-answer to "what does this node run".
+answer to "what does this node run", and the certificate secrets of the ACME
+attempts in the node's projection. While the node lacks one of those
+certificate secrets, the sweep drops no secret or plain value.
 
 The sweep runs only when every instance on the node is settled: its preparer
 status is `READY` and its runner has reported a status, or the instance is not

@@ -1,48 +1,41 @@
 -- name: InsertInstanceStatus :exec
 INSERT INTO scheduled_instance_status (
-    scheduled_instance_id, updated_at,
+    scheduled_instance_id, version, updated_at,
     preparer_artifact,
     preparer_inputs_status, preparer_image_status,
     runner_pid, runner_artifact, runner_status,
     runner_num_restarts, runner_last_restart_at, runner_extra_blob,
-    runner_exit_code
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(scheduled_instance_id, updated_at) DO UPDATE SET
-    preparer_artifact = excluded.preparer_artifact,
-    preparer_inputs_status = excluded.preparer_inputs_status,
-    preparer_image_status = excluded.preparer_image_status,
-    runner_pid = excluded.runner_pid,
-    runner_artifact = excluded.runner_artifact,
-    runner_status = excluded.runner_status,
-    runner_num_restarts = excluded.runner_num_restarts,
-    runner_last_restart_at = excluded.runner_last_restart_at,
-    runner_extra_blob = excluded.runner_extra_blob,
-    runner_exit_code = excluded.runner_exit_code;
+    runner_exit_code, runner_crash_reason
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: ListLatestInstanceStatuses :many
-SELECT s.scheduled_instance_id, s.updated_at,
+SELECT s.scheduled_instance_id, s.version, s.updated_at,
        s.preparer_artifact,
        s.preparer_inputs_status, s.preparer_image_status,
        s.runner_pid, s.runner_artifact, s.runner_status,
        s.runner_num_restarts, s.runner_last_restart_at, s.runner_extra_blob,
-       s.runner_exit_code
+       s.runner_exit_code, s.runner_crash_reason
 FROM scheduled_instance_status s
 JOIN (
-    SELECT scheduled_instance_id, MAX(updated_at) AS updated_at
+    SELECT scheduled_instance_id, MAX(version) AS version
     FROM scheduled_instance_status
     GROUP BY scheduled_instance_id
-) latest ON latest.scheduled_instance_id = s.scheduled_instance_id AND latest.updated_at = s.updated_at;
+) latest ON latest.scheduled_instance_id = s.scheduled_instance_id AND latest.version = s.version;
 
--- name: ListInstanceStatusHistorySince :many
-SELECT scheduled_instance_id, updated_at,
+-- name: ListInstanceStatusesAbove :many
+SELECT scheduled_instance_id, version, updated_at,
        preparer_artifact,
        preparer_inputs_status, preparer_image_status,
        runner_pid, runner_artifact, runner_status,
        runner_num_restarts, runner_last_restart_at, runner_extra_blob,
-       runner_exit_code
+       runner_exit_code, runner_crash_reason
 FROM scheduled_instance_status
-WHERE scheduled_instance_id = ? AND updated_at > ?
-ORDER BY updated_at ASC;
+WHERE scheduled_instance_id = ? AND version > ?
+ORDER BY version ASC;
+
+-- name: RenumberInstanceStatus :exec
+UPDATE scheduled_instance_status SET version = sqlc.arg(next)
+WHERE scheduled_instance_id = sqlc.arg(instance_id) AND version = sqlc.arg(version);
 
 -- name: UpsertLocalInstanceCache :exec
 INSERT INTO local_scheduled_instance_cache (instance_id, blob)

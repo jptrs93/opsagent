@@ -2,11 +2,13 @@ import * as model from "/src/capi/model.js";
 import {Capi} from "/src/capi/capi.js";
 import {AGENT_VERSION, CURRENT_SESSION_ID, NODE, SIGNED_IN_USER, SPACE, T, buildDataset, bytesOf, commitSha} from "./data.js";
 import {runSpaces, writePolicies} from "/fixtures/nodeAccess.js";
-import {CORE, REPORTED, gone, goneElement, gonePath, metadataOf, put} from "/src/state/frames.js";
+import {CORE, REPORTED, counts, gone, goneElement, blockFrame, gonePath, metadataOf, put, status} from "/src/state/frames.js";
 
 const NODE_ACCESS_INPUTS = new Set([T.NODE, T.SPACE, T.NODE_ACCESS_POLICY]);
 const VERSIONED = new Set([T.DEPLOYMENT, T.SECRET, T.PLAIN_VALUE, T.ASSET]);
 const VALUES = new Set([T.SECRET, T.PLAIN_VALUE, T.ASSET]);
+const STATUSES = new Set([T.INSTANCE_STATUS, T.NODE_STATUS]);
+const RECONCILING_WHOLE = new Set([T.SYSTEM_CONFIG, T.NETWORK_POLICY, T.SPACE_DOMAIN_POLICY, T.NODE_ACCESS_POLICY, T.SPACE]);
 const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
 
 export const rt = (name, value) => model[`decode${name}`](model[`encode${name}`](value).buffer);
@@ -21,7 +23,7 @@ const by = (user, agent = false) => ({user, agent});
 // blockSeq, author} with version or valueVersion, author being {user, agent}
 // as the pages read one. These state it as the wire does.
 const writeOf = (meta) => ({blockSeq: meta.blockSeq, time: meta.updatedTime, author: meta.author.user, agentSession: meta.author.agent ? 1 : 0, createdTime: meta.createdTime});
-const versionOf = (type, meta) => type === T.DEPLOYMENT ? Number(meta.version || 1) : VALUES.has(type) ? Number(meta.valueVersion || 1) : 0;
+const versionOf = (type, meta) => type === T.DEPLOYMENT || STATUSES.has(type) ? Number(meta.version || 1) : VALUES.has(type) ? Number(meta.valueVersion || 1) : 0;
 // wrapperOf is a version of a deployment in a history answer. With no entity
 // it is the version that deletes.
 const wrapperOf = (entity, meta, version = Number(meta.version || 1)) =>
@@ -36,7 +38,10 @@ class Store {
         this.entries = new Map();
         this.subscribers = new Set();
         this.sidecars = dataset.sidecars;
+        this.deleted = dataset.deleted || [];
+        this.counted = new Map();
         for (const row of dataset.rows) this.#record(row.type, row.id, row.entity, by(row.author, row.agent), row.at, row.meta);
+        if (this.sidecars.backupStatus) Object.assign(this.sidecars.backupStatus, {localBlockSeq: this.blockSeq, remoteBlockSeq: this.blockSeq - 1});
     }
 
     key(type, id) { return `${type}:${id}`; }
@@ -45,7 +50,10 @@ class Store {
         const key = this.key(type, id);
         const list = this.entries.get(key) || [];
         const first = list[0]?.meta;
+        // A status is a version of the statuses of its instance or its node.
+        if (STATUSES.has(type)) extra = {...extra, version: Number(first?.version || 0) + 1};
         const meta = {createdTime: first ? first.createdTime : at, updatedTime: at, blockSeq: ++this.blockSeq, author, ...extra};
+        this.lastTime = Math.max(this.lastTime || 0, Number(at) || 0);
         const item = {type, id, entity: clone(entity), meta};
         if (VERSIONED.has(type)) list.push(item);
         else list.splice(0, list.length, item);
@@ -79,7 +87,7 @@ class Store {
         if (type === T.INSTANCE || type === T.INSTANCE_STATUS) {
             const instance = type === T.INSTANCE ? entity : this.latest(T.INSTANCE, entity.instanceId)?.entity;
             const deployment = this.latest(T.DEPLOYMENT, instance?.deployment?.deploymentId)?.entity;
-            return deployment ? {space: Number(deployment.spaceId || 0), deployment: Number(deployment.id)} : undefined;
+            return deployment ? {space: Number(deployment.spaceId || 0), deployment: Number(deployment.id), version: versionOf(type, meta)} : undefined;
         }
         if (type === T.AGENT_SESSION || type === T.USER_SESSION) return {user: Number(entity.userId || 0)};
         return {space: Number(entity.spaceId || 0), version: versionOf(type, meta)};
@@ -87,7 +95,9 @@ class Store {
 
     leaves(item) {
         const where = this.where(item.type, item.entity, item.meta);
-        return where ? [put(item.type, item.id, item.entity, writeOf(item.meta), where)] : [];
+        if (!where) return [];
+        if (STATUSES.has(item.type)) return status(item.type, item.id, item.entity, where);
+        return [put(item.type, item.id, item.entity, writeOf(item.meta), where)];
     }
 
     removal(type, id) {
@@ -96,7 +106,77 @@ class Store {
         if (!where) return [];
         if (type === T.SPACE) return [gonePath(CORE, [2, id]), gonePath(REPORTED, [1, id])];
         if (type === T.DEPLOYMENT) return [goneElement(type, id, where), gonePath(REPORTED, [1, where.space, 2, id])];
+        if (STATUSES.has(type)) return [gonePath(REPORTED, status(type, id, item.entity, where)[0].path.slice(0, -1))];
         return [VERSIONED.has(type) ? goneElement(type, id, where) : gone(type, id, where)];
+    }
+
+    // counts is the count leaf of each entity type, which a cluster admin is
+    // sent. The fixture counts what it holds, and the versions of the
+    // deployments its dataset lists as deleted. It prunes nothing.
+    counts() {
+        const by = new Map();
+        const add = (type, field, n = 1) => {
+            const counted = by.get(type) || {};
+            counted[field] = (counted[field] || 0) + n;
+            by.set(type, counted);
+        };
+        const running = new Map();
+        for (const item of this.all(T.INSTANCE)) {
+            if (item.entity.state === 2) continue;
+            const deployment = Number(item.entity.deployment?.deploymentId);
+            running.set(deployment, (running.get(deployment) || new Set()).add(Number(item.entity.deployment.version)));
+        }
+        // A version of a value is reconciling while the current version of
+        // a deployment pins it.
+        const pinned = new Set();
+        for (const item of this.all(T.DEPLOYMENT)) {
+            for (const env of Object.values(item.entity?.spec?.workload?.value?.container?.runtime?.envVars || {})) {
+                const secret = env.value?.secret?.secret, plain = env.value?.plainValue?.plainValue, asset = env.value?.asset?.asset;
+                if (secret) pinned.add(`${T.SECRET}:${secret.secretId}:${secret.version}`);
+                if (plain) pinned.add(`${T.PLAIN_VALUE}:${plain.plainValueId}:${plain.version}`);
+                if (asset) pinned.add(`${T.ASSET}:${asset.assetId}:${asset.version}`);
+            }
+        }
+        const applied = new Set(this.all(T.AUTHZ_GRANT).filter((item) => !item.entity.disabled).map((item) => Number(item.entity.grant?.value?.template?.templateId || 0)));
+        for (const list of this.entries.values()) {
+            const {type, id, entity, meta} = list[list.length - 1];
+            const versions = Number(meta.version || 1);
+            if (STATUSES.has(type)) {
+                add(type, "total", versions);
+                if (type === T.INSTANCE_STATUS && this.latest(T.INSTANCE, id)?.entity.state === 2) add(type, "finalised", versions);
+                else add(type, "latest");
+                continue;
+            }
+            add(type, "total");
+            if (type === T.DEPLOYMENT) {
+                add(type, "reconciling");
+                add(type, "versionsTotal", list.length);
+                add(type, "versionsReconciling", Math.min(list.length, new Set([versions, ...(running.get(Number(id)) || [])]).size));
+            } else if (type === T.INSTANCE) add(type, entity.state === 2 ? "finalised" : "reconciling");
+            else if (type === T.NODE) add(type, entity.status === 8 ? "evicted" : "reconciling");
+            else if (VALUES.has(type)) {
+                const held = new Set(list.map((item) => Number(item.meta.valueVersion || 1)));
+                const reconciling = [...held].filter((v) => pinned.has(`${type}:${id}:${v}`)).length;
+                add(type, "versionsTotal", held.size);
+                add(type, "versionsReconciling", reconciling);
+                add(type, "reconciling", reconciling ? 1 : 0);
+            } else if (type === T.AUTHZ_GRANT) add(type, "reconciling", entity.disabled ? 0 : 1);
+            else if (type === T.AUTHZ_GRANT_TEMPLATE) add(type, "reconciling", applied.has(Number(id)) ? 1 : 0);
+            else if (RECONCILING_WHOLE.has(type)) add(type, "reconciling");
+        }
+        const deletedVersions = this.deleted.reduce((sum, d) => sum + Number(d.version || 1), 0);
+        for (const [field, n] of [["total", this.deleted.length], ["deleted", this.deleted.length], ["versionsTotal", deletedVersions], ["versionsDeleted", deletedVersions]]) add(T.DEPLOYMENT, field, n);
+        return [...by].map(([type, counted]) => counts(STATUSES.has(type) ? REPORTED : CORE, type, counted));
+    }
+
+    // countChanges is the count leaves that differ from the ones last sent.
+    countChanges() {
+        return this.counts().filter((change) => {
+            const key = `${change.tree}/${change.path[1]}`, leaf = change.leaf.join(",");
+            if (this.counted.get(key) === leaf) return false;
+            this.counted.set(key, leaf);
+            return true;
+        });
     }
 
     snapshot() {
@@ -104,7 +184,9 @@ class Store {
         for (const list of this.entries.values()) {
             for (const item of VERSIONED.has(list[0].type) ? list : [list[list.length - 1]]) changes.push(...this.leaves(item));
         }
-        return {blockSeq: this.blockSeq, snapshot: true, changes};
+        this.counted.clear();
+        changes.push(...this.countChanges());
+        return {...blockFrame(this.blockSeq, changes), time: this.lastTime};
     }
 
     // receipt is the answer of a write endpoint: each entity whole, a
@@ -118,7 +200,7 @@ class Store {
             if (VERSIONED.has(type)) changes.push(goneElement(type, id, this.where(type, list[0].entity, list[0].meta)));
             for (const item of VERSIONED.has(type) ? list : list.slice(-1)) changes.push(...this.leaves(item));
         }
-        return rt("StateFrame", {blockSeq: this.blockSeq, snapshot: false, changes});
+        return rt("BlockFrame", blockFrame(this.blockSeq, changes));
     }
 
     // ops: [{op: "create"|"update"|"delete", type, id, entity, valueChanged}]
@@ -141,10 +223,13 @@ class Store {
                 extra.valueVersion = Number(prev.valueVersion || 0) + (op.valueChanged === false && prev.valueVersion ? 0 : 1);
             }
             const item = this.#record(op.type, op.id, op.entity, by(user), time, extra);
+            const before = STATUSES.has(op.type) && prev.version && this.where(op.type, item.entity, prev);
+            if (before) changes.push(gone(op.type, op.id, before));
             changes.push(...this.leaves(item));
             written.push(item);
         }
-        const message = {frame: {blockSeq: this.blockSeq, snapshot: false, changes}, blockSeq: this.blockSeq};
+        this.lastTime = time;
+        const message = {block: {...blockFrame(this.blockSeq, [...changes, ...this.countChanges()]), time}, blockSeq: this.blockSeq};
         if (ops.some((op) => NODE_ACCESS_INPUTS.has(op.type))) {
             this.sidecars.nodeAccess = this.nodeAccess();
             message.nodeAccess = this.sidecars.nodeAccess;
@@ -177,7 +262,7 @@ class Store {
             const push = (message) => { queue.push(message); wake?.(); };
             store.subscribers.add(push);
             try {
-                yield rt("EventStreamMsg", {frame: store.snapshot(), blockSeq: store.blockSeq, ...store.sidecars});
+                yield rt("EventStreamMsg", {block: store.snapshot(), blockSeq: store.blockSeq, ...store.sidecars});
                 while (true) {
                     if (signal?.aborted) throw abortError();
                     if (!queue.length) {
@@ -797,35 +882,10 @@ export function installServer(capi, {log = console} = {}) {
             entity.fs = {key: entity.fs.key, ...(directoryId ? {directoryId: Number(directoryId)} : {})};
             return store.commit(SIGNED_IN_USER, [{op: "update", type, id, entity, valueChanged: false}]);
         },
-        remove: (id) => { store.commit(SIGNED_IN_USER, [{op: "delete", type, id}]); },
     });
     const secrets = valueOps(T.SECRET, null);
     const plainValues = valueOps(T.PLAIN_VALUE, "value");
     const assets = valueOps(T.ASSET, null);
-
-    const dirOps = (type, decodeName) => ({
-        create: ({spaceId, parentId, key}) => {
-            const id = store.nextId(type);
-            const entity = {id, spaceId: Number(spaceId || 0), key, ...(parentId ? {parentId: Number(parentId)} : {})};
-            store.commit(SIGNED_IN_USER, [{op: "create", type, id, entity}]);
-            return rt(decodeName, entity);
-        },
-        rename: ({directoryId, newKey}) => {
-            const entity = {...store.get(type, directoryId), key: newKey};
-            store.commit(SIGNED_IN_USER, [{op: "update", type, id: Number(directoryId), entity}]);
-            return rt(decodeName, entity);
-        },
-        move: ({directoryId, newParentId, spaceId}) => {
-            const current = store.get(type, directoryId);
-            if (spaceId != null && Number(spaceId) !== Number(current.spaceId)) throw refuse(400, "Moving between spaces is not supported");
-            const entity = {id: current.id, key: current.key, spaceId: current.spaceId, ...(newParentId ? {parentId: Number(newParentId)} : {})};
-            store.commit(SIGNED_IN_USER, [{op: "update", type, id: Number(directoryId), entity}]);
-            return rt(decodeName, entity);
-        },
-        remove: ({directoryId}) => { store.commit(SIGNED_IN_USER, [{op: "delete", type, id: Number(directoryId)}]); },
-    });
-    const vaultDirs = dirOps(T.VAULT_DIRECTORY, "VaultDirectory");
-    const assetDirs = dirOps(T.ASSET_DIRECTORY, "AssetDirectory");
 
     const nodeByIdentifier = (identifier) => {
         const item = store.all(T.NODE).find((n) => n.entity.reported?.identifier === identifier);
@@ -836,6 +896,29 @@ export function installServer(capi, {log = console} = {}) {
         const item = nodeByIdentifier(identifier);
         const entity = patch(clone(item.entity));
         return store.commit(SIGNED_IN_USER, [{op: "update", type: T.NODE, id: item.id, entity}]);
+    };
+
+    const refuseWrite = (type, kind, id, entity) => {
+        const current = kind === 2 ? store.get(type, id) : undefined;
+        if (kind === 2 && !current) throw refuse(404, "Not found");
+        if (type === T.SPACE && store.all(T.SPACE).some((s) => Number(s.id) !== id && s.entity.name === entity.name)) {
+            throw refuse(409, `A space named ${entity.name} already exists`);
+        }
+        if (type === T.AUTHZ_GRANT_TEMPLATE && current?.builtin) throw refuse(409, "Built-in roles cannot be changed");
+        if (type === T.AUTHZ_GRANT && current?.builtin) throw refuse(409, "A built-in grant cannot be changed");
+        if ((type === T.VAULT_DIRECTORY || type === T.ASSET_DIRECTORY) && current && Number(current.spaceId) !== Number(entity.spaceId)) {
+            throw refuse(400, "Moving between spaces is not supported");
+        }
+        if (type === T.NODE_ACCESS_POLICY) checkNodeAccessWrite({op: kind === 1 ? "create" : "update", id, policy: entity});
+    };
+    const refuseDelete = (type, id) => {
+        if (type === T.SPACE && store.all(T.DEPLOYMENT).some((d) => Number(d.entity.spaceId) === id)) throw refuse(409, "The space still holds deployments");
+        if (type === T.AUTHZ_GRANT_TEMPLATE) {
+            if (store.get(type, id)?.builtin) throw refuse(409, "Built-in roles cannot be deleted");
+            if (store.all(T.AUTHZ_GRANT).some((g) => Number(g.entity.grant?.value?.template?.templateId) === id)) throw refuse(409, "Roles referenced by grants cannot be deleted");
+        }
+        if (type === T.AUTHZ_GRANT && store.get(type, id)?.builtin) throw refuse(409, "A built-in grant cannot be changed");
+        if (type === T.NODE_ACCESS_POLICY) checkNodeAccessWrite({op: "delete", id});
     };
 
     const checkNodeAccessWrite = (write) => {
@@ -999,7 +1082,7 @@ export function installServer(capi, {log = console} = {}) {
         });
     };
 
-    // executeMove answers as the move endpoints do: the first refusal as an
+    // executeMove answers as a move does: the first refusal as an
     // error, or the receipt that states the clone alone.
     const executeMove = (type, id, destSpace, directoryId, listed = {}) => {
         const plan = planMove(type, id, destSpace, directoryId);
@@ -1050,6 +1133,18 @@ export function installServer(capi, {log = console} = {}) {
         store.commit(SIGNED_IN_USER, ops);
         for (const referrer of referrers) if (referrer.entity.scheduling?.running) setTimeout(() => void rollout(referrer.id), 600);
         return store.receipt([{type, id: cloneId}]);
+    };
+
+    // statedMove is a write of a move group: the clone names the moved
+    // entity and its destination, and the updates name the referrers.
+    const statedMove = async (mutations) => {
+        await sleep(250);
+        const head = mutations[0].header, stated = Object.values(mutations[0].body.payload.value)[0];
+        const type = Number(head.entityType), id = Number(head.sourceId);
+        if (!store.get(type, id)) throw refuse(404, `${MOVED[type].noun} not found`);
+        const listed = (of, idField) => mutations.slice(1, -1).filter((m) => Number(m.header.entityType) === of).map((m) => ({[idField]: Number(m.header.entityId)}));
+        return executeMove(type, id, Number(stated.spaceId), Number(stated.fs?.directoryId || 0),
+            {deployments: listed(T.DEPLOYMENT, "deploymentId"), policies: listed(T.NETWORK_POLICY, "networkPolicyId")});
     };
 
     const moveValue = (ops, type, id, directoryId, spaceId, referencingDeployments) => {
@@ -1135,32 +1230,35 @@ export function installServer(capi, {log = console} = {}) {
         },
         async postV1UsersReject({userId}) { store.commit(SIGNED_IN_USER, [{op: "delete", type: T.USER, id: Number(userId)}]); },
 
-        async postV1AccessGrantTemplatesCreate({name, spec}) {
-            const id = store.nextId(T.AUTHZ_GRANT_TEMPLATE);
-            return store.commit(SIGNED_IN_USER, [{op: "create", type: T.AUTHZ_GRANT_TEMPLATE, id, entity: {id, name, builtin: false, spec}}]);
-        },
-        async postV1AccessGrantTemplatesUpdate({id, name, spec}) {
-            const current = store.get(T.AUTHZ_GRANT_TEMPLATE, id);
-            if (current?.builtin) throw refuse(409, "Built-in roles cannot be changed");
-            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.AUTHZ_GRANT_TEMPLATE, id: Number(id), entity: {...current, name, spec}}]);
-        },
-        async postV1AccessGrantTemplatesDelete({id}) {
-            if (store.get(T.AUTHZ_GRANT_TEMPLATE, id)?.builtin) throw refuse(409, "Built-in roles cannot be deleted");
-            if (store.all(T.AUTHZ_GRANT).some((g) => Number(g.entity.grant?.value?.template?.templateId) === Number(id))) throw refuse(409, "Roles referenced by grants cannot be deleted");
-            store.commit(SIGNED_IN_USER, [{op: "delete", type: T.AUTHZ_GRANT_TEMPLATE, id: Number(id)}]);
-        },
-        async postV1AccessGrantsCreate({name, disabled, users, grant}) {
-            const id = store.nextId(T.AUTHZ_GRANT);
-            return store.commit(SIGNED_IN_USER, [{op: "create", type: T.AUTHZ_GRANT, id, entity: {id, name: name || undefined, disabled: Boolean(disabled), builtin: 0, users, grant}}]);
-        },
-        async postV1AccessGrantsUpdate({id, name, disabled, users, grant}) {
-            const current = store.get(T.AUTHZ_GRANT, id);
-            if (current?.builtin) throw refuse(409, "A built-in grant cannot be changed");
-            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.AUTHZ_GRANT, id: Number(id), entity: {...current, name: name || undefined, disabled: Boolean(disabled), users, grant}}]);
-        },
-        async postV1AccessGrantsDelete({id}) {
-            if (store.get(T.AUTHZ_GRANT, id)?.builtin) throw refuse(409, "A built-in grant cannot be changed");
-            store.commit(SIGNED_IN_USER, [{op: "delete", type: T.AUTHZ_GRANT, id: Number(id)}]);
+        // The one write. The fixture checks no version and no law but the
+        // few refusals its screens show.
+        async postV1Write({operationGroupId, mutations}) {
+            if (Number(operationGroupId) !== 1) return statedMove(mutations);
+            const ops = [], started = [];
+            for (const m of mutations) {
+                const type = Number(m.header.entityType), kind = Number(m.header.kind);
+                if (kind === 3) {
+                    const id = Number(m.header.entityId);
+                    refuseDelete(type, id);
+                    if (type === T.DEPLOYMENT) {
+                        const item = deploymentOf(id);
+                        ops.push(...instancesOf(id).map((inst) => ({op: "update", type: T.INSTANCE, id: inst.id, entity: {...inst.entity, state: 2}})));
+                        recordDeleted(item);
+                    }
+                    ops.push({op: "delete", type, id});
+                    continue;
+                }
+                const id = kind === 1 ? store.nextId(type) : Number(m.header.entityId);
+                const entity = {...Object.values(m.body.payload.value)[0], id};
+                refuseWrite(type, kind, id, entity);
+                const op = {op: kind === 1 ? "create" : "update", type, id, entity};
+                if (kind === 2 && VALUES.has(type)) op.valueChanged = type === T.PLAIN_VALUE && store.get(type, id)?.value !== entity.value;
+                ops.push(op);
+                if (type === T.DEPLOYMENT) started.push(id);
+            }
+            const receipt = store.commit(SIGNED_IN_USER, ops);
+            for (const id of started) setTimeout(() => void rollout(id), 600);
+            return receipt;
         },
 
         async postV1AgentSessionsApprove({sessionId}) {
@@ -1179,43 +1277,6 @@ export function installServer(capi, {log = console} = {}) {
             store.commit(SIGNED_IN_USER, [{op: "update", type: T.USER_SESSION, id: item.id, entity: {...item.entity, revokedAt: new Date()}}]);
         },
 
-        async postV1DeploymentsCreate({name, spaceId, spec, scheduling}) {
-            const id = store.nextId(T.DEPLOYMENT);
-            const update = store.commit(SIGNED_IN_USER, [{op: "create", type: T.DEPLOYMENT, id, entity: {id, name, spaceId: Number(spaceId || 0), spec, scheduling}}]);
-            void rollout(id);
-            return update;
-        },
-        async postV1DeploymentsUpdate({deploymentId, expectedBlockSeq, update: change}) {
-            const item = deploymentOf(deploymentId);
-            if (expectedBlockSeq && Number(expectedBlockSeq) < Number(item.meta.blockSeq)) throw refuse(409, "Deployment was modified concurrently");
-            const entity = clone(item.entity);
-            if (change.versionOnly) {
-                entity.spec.workload.value.container.version = change.versionOnly.targetVersion;
-                entity.scheduling.running = true;
-            } else if (change.runningOnly) {
-                entity.scheduling.running = Boolean(change.runningOnly.desiredRunning);
-            } else if (change.spec) {
-                entity.spec = change.spec.spec;
-            } else if (change.restart) {
-                entity.scheduling.restartGeneration = Number(entity.scheduling.restartGeneration || 0) + 1;
-            }
-            const receipt = store.commit(SIGNED_IN_USER, [{op: "update", type: T.DEPLOYMENT, id: item.id, entity}]);
-            setTimeout(() => void rollout(item.id), 600);
-            return receipt;
-        },
-        async postV1DeploymentsDelete({deploymentId}) {
-            const item = deploymentOf(deploymentId);
-            const ops = instancesOf(item.id).map((inst) => ({op: "update", type: T.INSTANCE, id: inst.id, entity: {...inst.entity, state: 2}}));
-            ops.push({op: "delete", type: T.DEPLOYMENT, id: item.id});
-            recordDeleted(item);
-            store.commit(SIGNED_IN_USER, ops);
-        },
-        async postV1DeploymentsMove({deploymentId, expectedBlockSeq, spaceId, referencingDeployments, referencingNetworkPolicies}) {
-            await sleep(250);
-            const item = deploymentOf(deploymentId);
-            if (expectedBlockSeq && Number(expectedBlockSeq) < Number(item.meta.blockSeq)) throw refuse(400, `deployment ${item.id} changed since it was loaded`);
-            return executeMove(T.DEPLOYMENT, item.id, Number(spaceId), 0, {deployments: referencingDeployments, policies: referencingNetworkPolicies});
-        },
         async postV1MovesPreview({entityType, entityId, spaceId, directoryId}) {
             await sleep(180);
             if (!MOVED[Number(entityType)]) throw refuse(400, "A move preview takes a deployment, a secret, a plain value or an asset");
@@ -1330,7 +1391,6 @@ export function installServer(capi, {log = console} = {}) {
         },
         async postV1SecretsRename({secretId, newKey}) { return secrets.rename(Number(secretId), newKey); },
         async postV1SecretsMove({secretId, vaultDirectoryId, spaceId, referencingDeployments}) { return moveValue(secrets, T.SECRET, Number(secretId), vaultDirectoryId, spaceId, referencingDeployments); },
-        async postV1SecretsDelete({secretId}) { secrets.remove(Number(secretId)); },
         async postV1SecretsReveal({secretId, version}) {
             await sleep(150);
             const value = secretValues.get(`${secretId}:${version}`) ?? revealDefault(Number(secretId), Number(version));
@@ -1345,77 +1405,10 @@ export function installServer(capi, {log = console} = {}) {
             store.publishSidecar("secretsStatus", {unlocked: true, rootKeyConfigured: true, rootKeyRotationDue: false});
             return rt("SecretsStatusResponse", {unlocked: true, rootKeyConfigured: true, rootKeyRotationDue: false});
         },
-        async postV1PlainValuesCreate(request) { return plainValues.create(request, request.value).update; },
-        async postV1PlainValuesSet({plainValueId, value, updateReferencingDeployments}) { return plainValues.set(Number(plainValueId), value, updateReferencingDeployments, "plainValue"); },
-        async postV1PlainValuesRename({plainValueId, newKey}) { return plainValues.rename(Number(plainValueId), newKey); },
-        async postV1PlainValuesMove({plainValueId, vaultDirectoryId, spaceId, referencingDeployments}) { return moveValue(plainValues, T.PLAIN_VALUE, Number(plainValueId), vaultDirectoryId, spaceId, referencingDeployments); },
-        async postV1PlainValuesDelete({plainValueId}) { plainValues.remove(Number(plainValueId)); },
-        async postV1VaultDirectoriesCreate(request) { return vaultDirs.create(request); },
-        async postV1VaultDirectoriesRename(request) { return vaultDirs.rename(request); },
-        async postV1VaultDirectoriesMove(request) { return vaultDirs.move(request); },
-        async postV1VaultDirectoriesDelete(request) { vaultDirs.remove(request); },
 
-        async postV1AssetsRename({assetId, newKey}) { return assets.rename(Number(assetId), newKey); },
-        async postV1AssetsMove({assetId, assetDirectoryId, spaceId, referencingDeployments}) { return moveValue(assets, T.ASSET, Number(assetId), assetDirectoryId, spaceId, referencingDeployments); },
-        async postV1AssetsDelete({assetId}) { assets.remove(Number(assetId)); },
-        async postV1AssetDirectoriesCreate(request) { return assetDirs.create(request); },
-        async postV1AssetDirectoriesRename(request) { return assetDirs.rename(request); },
-        async postV1AssetDirectoriesMove(request) { return assetDirs.move(request); },
-        async postV1AssetDirectoriesDelete(request) { assetDirs.remove(request); },
 
-        async postV1NetworkPoliciesCreate({action, source, destination, ports}) {
-            const id = store.nextId(T.NETWORK_POLICY);
-            return store.commit(SIGNED_IN_USER, [{op: "create", type: T.NETWORK_POLICY, id, entity: {id, action: action || 1, source, destination, ports: ports || []}}]);
-        },
-        async postV1NetworkPoliciesUpdate({id, action, source, destination, ports}) {
-            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.NETWORK_POLICY, id: Number(id), entity: {id: Number(id), action: action || 1, source, destination, ports: ports || []}}]);
-        },
-        async postV1NetworkPoliciesDelete({id}) { store.commit(SIGNED_IN_USER, [{op: "delete", type: T.NETWORK_POLICY, id: Number(id)}]); },
-        async postV1SpaceDomainPoliciesCreate({name, disabled, rule}) {
-            const id = store.nextId(T.SPACE_DOMAIN_POLICY);
-            return store.commit(SIGNED_IN_USER, [{op: "create", type: T.SPACE_DOMAIN_POLICY, id, entity: {id, name, disabled, rule}}]);
-        },
-        async postV1SpaceDomainPoliciesUpdate({id, name, disabled, rule}) {
-            await sleep(200);
-            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.SPACE_DOMAIN_POLICY, id: Number(id), entity: {id: Number(id), name, disabled, rule}}]);
-        },
-        async postV1SpaceDomainPoliciesDelete({id}) { store.commit(SIGNED_IN_USER, [{op: "delete", type: T.SPACE_DOMAIN_POLICY, id: Number(id)}]); },
-
-        async postV1NodeAccessPoliciesCreate({name, disabled, nodes, rule}) {
-            const id = store.nextId(T.NODE_ACCESS_POLICY);
-            const entity = {id, name, disabled: Boolean(disabled), builtin: 0, nodes, rule};
-            checkNodeAccessWrite({op: "create", id, policy: entity});
-            return store.commit(SIGNED_IN_USER, [{op: "create", type: T.NODE_ACCESS_POLICY, id, entity}]);
-        },
-        async postV1NodeAccessPoliciesUpdate({id, name, disabled, nodes, rule}) {
-            const builtin = store.get(T.NODE_ACCESS_POLICY, Number(id))?.builtin || 0;
-            const entity = {id: Number(id), name, disabled: Boolean(disabled), builtin, nodes, rule};
-            checkNodeAccessWrite({op: "update", id: Number(id), policy: entity});
-            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.NODE_ACCESS_POLICY, id: Number(id), entity}]);
-        },
-        async postV1NodeAccessPoliciesDelete({id}) {
-            checkNodeAccessWrite({op: "delete", id: Number(id)});
-            store.commit(SIGNED_IN_USER, [{op: "delete", type: T.NODE_ACCESS_POLICY, id: Number(id)}]);
-        },
-
-        async postV1SpacesCreate({name}) {
-            if (store.all(T.SPACE).some((s) => s.entity.name === name)) throw refuse(409, `A space named ${name} already exists`);
-            const id = store.nextId(T.SPACE);
-            store.commit(SIGNED_IN_USER, [{op: "create", type: T.SPACE, id, entity: {id, name}}]);
-            return rt("Space", {id, name});
-        },
-        async postV1SpacesUpdate({id, name}) {
-            store.commit(SIGNED_IN_USER, [{op: "update", type: T.SPACE, id: Number(id), entity: {id: Number(id), name}}]);
-            return rt("Space", {id: Number(id), name});
-        },
-        async postV1SpacesDelete({id}) {
-            if (store.all(T.DEPLOYMENT).some((d) => Number(d.entity.spaceId) === Number(id))) throw refuse(409, "The space still holds deployments");
-            store.commit(SIGNED_IN_USER, [{op: "delete", type: T.SPACE, id: Number(id)}]);
-        },
 
         async getV1NodesEnrollmentsInfo() { return rt("NodeEnrollmentInfo", {enrollmentTlsSpkiSha256: "4f2a9c1e7b3d5a8f0c6e2b9d1a7f3c5e8b0d2f4a6c8e0b1d3f5a7c9e1b3d5f7a"}); },
-        async postV1NodesRename({identifier, name}) { return updateNode(identifier, (n) => ({...n, operator: {...n.operator, name}})); },
-        async postV1NodesDrain({identifier, draining}) { return updateNode(identifier, (n) => ({...n, status: draining ? 6 : 4})); },
         async postV1NodesEvict({identifier}) {
             const item = nodeByIdentifier(identifier);
             const update = updateNode(identifier, (n) => ({...n, status: 8}));
@@ -1440,12 +1433,6 @@ export function installServer(capi, {log = console} = {}) {
             delete entity.enrollmentRequestedAt;
             store.commit(SIGNED_IN_USER, [{op: "update", type: T.NODE, id: item.id, entity}]);
             return rt("EnrollmentRequestStatus", {id: item.id, createdAt: new Date(), requestingMachineId: entity.reported.identifier, opendeployVersion: AGENT_VERSION, status: 4, isConnected: true});
-        },
-
-        async postV1ClusterSettingsUpdate(settings) {
-            const current = store.get(T.SYSTEM_CONFIG, 1);
-            store.commit(SIGNED_IN_USER, [{op: "update", type: T.SYSTEM_CONFIG, id: 1, entity: {...current, settings}}]);
-            return rt("ClusterSettings", settings);
         },
     };
 
@@ -1481,7 +1468,7 @@ export function installServer(capi, {log = console} = {}) {
         const entity = {id, fs: {key, ...(directoryId ? {directoryId} : {})}, spaceId, sizeBytes: bytes.length, sha256, storageKey: `a/${commitSha(`up${id}${Date.now()}`).slice(0, 32)}`};
         const update = store.commit(SIGNED_IN_USER, [{op: existing ? "update" : "create", type: T.ASSET, id, entity, valueChanged: true}]);
         assetContent.set(`${id}:${store.latest(T.ASSET, id).meta.valueVersion}`, bytes);
-        return model.encodeStateFrame(update);
+        return model.encodeBlockFrame(update);
     };
     installXhr(upload);
 
@@ -1511,7 +1498,7 @@ export function installServer(capi, {log = console} = {}) {
             {op: "update", type: T.INSTANCE_STATUS, id: crash.id, entity: {...current, updatedAt: new Date(), runner}},
             {op: "update", type: T.NODE_STATUS, id: NODE.a, entity: {...nodeStatus, updatedAt: new Date()}},
         ]);
-        store.publishSidecar("backupStatus", {...store.sidecars.backupStatus, localTxid: store.blockSeq + 180000, remoteTxid: store.blockSeq + 180000, inSync: true, lastSuccessfulSyncAt: new Date()});
+        store.publishSidecar("backupStatus", {...store.sidecars.backupStatus, localBlockSeq: store.blockSeq, remoteBlockSeq: store.blockSeq, inSync: true, lastSyncAt: new Date()});
     }, 20000);
 
     return {store, unmocked};

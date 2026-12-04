@@ -17,15 +17,19 @@ import "core"
 //   of a shard, and a reader that holds a seal without the log has no chain
 //   to tell one tenant's seal from another's.
 // - The streams are core and reported. A session is an entity of core.
-// - An event is a header and its mutations. A mutation is a header, a body
-//   and the author's signature. The header of a mutation names the entity
-//   and the change. The body holds the entity.
+// - An event is a header, its mutations and the author's signature. A
+//   mutation is a header and a body. The header of a mutation names the
+//   entity and the change. The body holds the entity.
 // - The hash of a stream is over three levels, each over bytes as stored:
-//       mutation hash   H(H(header), H(body), H(signature))
-//       event hash      H(header, the hash of each mutation)
+//       mutation hash   H(H(header), H(body))
+//       event hash      H(header, the hash of each mutation, H(signature))
 //       stream hash     H(the stream hash before the block, the tag of the
 //                         stream's field, block_seq, the hash of each event)
-//   A signature that is absent is hashed as the empty byte string.
+//   A signature that is absent is hashed as the empty byte string. The
+//   built chain has this form since storage format 6.
+// - The header of an event states the operation group of the write it is
+//   the event of, so the group is under the hash and under the signature. 0
+//   is an event of a write that states no group.
 // - A holder that is sent the hash of a body in place of the body checks
 //   the chain the same way. The form in which it is sent is not defined.
 // - A signature is hashed apart from what it signs, so a holder that no
@@ -44,8 +48,7 @@ import "core"
 //   and a recovery authors the new credentials of its user. An event of a
 //   user names the session it was made in. A write made outside a session,
 //   such as a sign-in, names none.
-// - The mutations of an event made in a session are signed by the key of
-//   that session. The session is an entity of core and holds its public key,
+// - An event made in a session is signed by the key of that session. The session is an entity of core and holds its public key,
 //   so a holder of core checks the event against the session it names. An
 //   event carries no certificate. The public key of a session is not a field
 //   of the session entities yet. The reserved numbers (3 in an event, 5 in a
@@ -59,10 +62,15 @@ import "core"
 //   create that names the entity it is made from. The number 4 of the kind
 //   was an append: a write that names no entity and states no version. No
 //   entity is written that way, so the kind is not part of the model.
-// - The author states the time of the write and signs it. The signature of a
-//   mutation is over the version, the author's time and the canonical
-//   encoding of the entity, with the fields the prune rules of the protocol
-//   name left out: the id at version 1.
+// - The author states the time of the write and signs it. Since 2026-12-03
+//   the author signs the event, once: over the author, the session, the
+//   author's time and the hash of the header and of the body of each
+//   mutation. Every id that a create in the event assigns is replaced by the
+//   position of that create wherever it occurs in the event. A consumer of
+//   blocks checks it. A leaf of a state tree holds no signature. Until
+//   2026-12-03 each mutation was signed over the version, the author's time
+//   and the canonical encoding of the entity, and number 4 of a mutation was
+//   that signature.
 // - A stream block does not state its write_seq. The first event of a stream
 //   block takes the number after the head of the stream in the seal of the
 //   block before, and each event takes the next. The last number is the head
@@ -99,6 +107,8 @@ type StreamBlock {
             reserve @5
             // the author's clock at the write
             author_time@6: i64
+            // the operation group of the write. 0 where the write states none
+            operation_group_id@7: u32
             laws {
                 session_of_a_user {
                     forbid author_kind != User && session is present
@@ -118,7 +128,7 @@ type StreamBlock {
                 }
                 entity_id@3: u64
                 // the version the write makes: 1 in a create or a clone.
-                // Required in core. 0 where the write states none
+                // Required in both streams.
                 version@4: u32
                 source_id@5: u64
                 laws {
@@ -133,8 +143,7 @@ type StreamBlock {
                 payload@1: ?bytes
             }
             reserve @3
-            // the author's. Absent until mutations are signed
-            signature@4: ?bytes [min_length = 1]
+            reserve @4
             laws {
                 payload_of_a_change {
                     forbid header.kind == Delete && body.payload is present
@@ -143,6 +152,8 @@ type StreamBlock {
             }
         } [min_items = 1]
         reserve @3
+        // the author's, over the event. Absent until writes are signed
+        signature@4: ?bytes [min_length = 1]
     } [min_items = 1]
 }
 

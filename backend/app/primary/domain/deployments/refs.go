@@ -113,7 +113,12 @@ func UsesAddressID(live nodes.LiveState, ids map[uint64]struct{}) bool {
 // for every deployment pinning one of ids — the human-readable half of the
 // reference_in_use refusal.
 func RefDetails(ctx context.Context, q *pq.Queries, live nodes.LiveState, ids map[uint64]struct{}, refs func(*apigen.DeploymentRecord) []uint64) []string {
-	cfgs := Referencing(live, ids, refs)
+	return Details(ctx, q, live, Referencing(live, ids, refs))
+}
+
+// Details renders the "deployment <space> / <node> / <name>" line of each
+// deployment.
+func Details(ctx context.Context, q *pq.Queries, live nodes.LiveState, cfgs []*apigen.DeploymentRecord) []string {
 	if len(cfgs) == 0 {
 		return nil
 	}

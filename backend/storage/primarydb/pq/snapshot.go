@@ -9,27 +9,35 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-// Snapshot is the materialised state: every live entity with its metadata, in
-// type then id order. A deployment or value appears once per retained
-// version, in version order, each entry carrying that version's document
-// with the identity's current key, directory, and space. The version that
-// deletes a deployment is an entry with deleted set and no document. Chunk
-// records are left out.
+// Snapshot is the state the tables hold: every entity with its metadata, in
+// type then id order. A deployment or value appears once per version, in
+// version order, each entry carrying that version's document with the
+// identity's current key, directory, and space. The version that deletes a
+// deployment is an entry with deleted set and no document. A status appears
+// once, as the latest one. Chunk records are left out.
 func (q *Queries) Snapshot(ctx context.Context) ([]*apigen.EntityRow, error) {
-	return q.snapshot(ctx, false)
+	return q.snapshot(ctx, false, false)
 }
 
 func (q *Queries) SnapshotAll(ctx context.Context) ([]*apigen.EntityRow, error) {
-	return q.snapshot(ctx, true)
+	return q.snapshot(ctx, true, false)
 }
 
-func (q *Queries) snapshot(ctx context.Context, chunks bool) ([]*apigen.EntityRow, error) {
+// ViewSnapshot is the part of the state that is the view state: of the
+// deployments, the versions and the instances the reducer marks, with the
+// latest status of each such instance, and every other entity whole. Chunk
+// records are included.
+func (q *Queries) ViewSnapshot(ctx context.Context) ([]*apigen.EntityRow, error) {
+	return q.snapshot(ctx, true, true)
+}
+
+func (q *Queries) snapshot(ctx context.Context, chunks, view bool) ([]*apigen.EntityRow, error) {
 	var out []*apigen.EntityRow
 	for _, t := range reducedTypes {
 		if IsChunkKind(t) && !chunks {
 			continue
 		}
-		entries, err := q.snapshotOf(ctx, t)
+		entries, err := q.snapshotOf(ctx, t, view)
 		if err != nil {
 			return nil, err
 		}
@@ -101,18 +109,27 @@ func assetEntries(a AssetRow, vs []AssetVersionRow) []*apigen.EntityRow {
 	return out
 }
 
-// DeploymentRows is what the tables hold of one deployment: its retained
-// versions in version order, then its retained instances in id order.
-func (q *Queries) DeploymentRows(ctx context.Context, id uint64) ([]*apigen.EntityRow, error) {
-	versions, err := q.ListRetainedVersionsOf(ctx, id)
+// ViewDeploymentRows is the part of one deployment that is the view state:
+// its versions in version order, its instances in id order, then the latest
+// status of each of those instances.
+func (q *Queries) ViewDeploymentRows(ctx context.Context, id uint64) ([]*apigen.EntityRow, error) {
+	versions, err := q.ListViewVersionsOf(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	instances, err := q.queryInstanceEvents(ctx, `WHERE e.deployment_id = ?`, id)
+	instances, err := q.ListViewInstancesOf(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return append(deploymentEntries(versions), instanceEntries(instances)...), nil
+	statuses, err := q.listViewInstanceStatusRowsOf(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := append(deploymentEntries(versions), instanceEntries(instances)...)
+	for _, s := range statuses {
+		out = append(out, entry(apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, s.Status.InstanceID, entityOf(apigen.CoreEntityValueOneof{InstanceStatus: s.Status}), s.Meta))
+	}
+	return out, nil
 }
 
 // ValueRows is what the tables hold of one secret, plain value or asset: an
@@ -164,20 +181,28 @@ func (q *Queries) ValueRows(ctx context.Context, t apigen.CoreEntityType, id uin
 
 // SnapshotOf is the part of a snapshot that holds one entity type.
 func (q *Queries) SnapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*apigen.EntityRow, error) {
-	return q.snapshotOf(ctx, t)
+	return q.snapshotOf(ctx, t, false)
 }
 
-func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*apigen.EntityRow, error) {
+func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType, view bool) ([]*apigen.EntityRow, error) {
 	var out []*apigen.EntityRow
 	switch t {
 	case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
-		versions, err := q.ListRetainedDeploymentVersions(ctx)
+		list := q.ListAllDeploymentVersions
+		if view {
+			list = q.ListViewDeploymentVersions
+		}
+		versions, err := list(ctx)
 		if err != nil {
 			return nil, err
 		}
 		out = deploymentEntries(versions)
 	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
-		rows, err := q.ListRetainedInstances(ctx)
+		list := q.ListAllInstances
+		if view {
+			list = q.ListViewInstances
+		}
+		rows, err := list(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -192,7 +217,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType) ([]*a
 			out = append(out, entry(t, e.NodeID, NodeMutation(Create, &e.Value).Entity, e.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
-		rows, err := q.listInstanceStatusRows(ctx)
+		rows, err := q.listInstanceStatusRows(ctx, view)
 		if err != nil {
 			return nil, err
 		}

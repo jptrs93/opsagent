@@ -49,7 +49,8 @@ var materialisedTables = []string{
 	"asset_keys", "asset_versions", "assets", "asset_directories",
 	"spaces", "users", "network_policies", "space_domain_policies", "node_access_policies", "authz_grant_templates", "authz_grants",
 	"agent_sessions", "user_sessions", "nix_store_resets", "secret_keyslots", "system_config",
-	"deployments", "deployment_versions", "scheduled_instances", "scheduled_instance_status", "nodes", "node_status",
+	"deployments", "deployment_versions", "scheduled_instances", "scheduled_instance_status", "scheduled_instance_status_history",
+	"nodes", "node_status", "node_status_history",
 	"log_chunks", "deployment_metrics_chunks", "node_metrics_chunks",
 	"acme_issuance_attempts",
 	"user_invites", "user_recoveries",
@@ -84,8 +85,9 @@ ON CONFLICT (entity_type) DO UPDATE SET next = MAX(next, excluded.next)`, int64(
 }
 
 // reduction is the fold of the log into the tables over one stretch of
-// mutations. It notes which deployments the mutations touched, for the
-// retention rules, and which statuses may be left with nothing to attach to.
+// mutations. It notes which deployments the mutations touched, for the marks
+// of the view state, and which statuses may be left with nothing to attach
+// to.
 type reduction struct {
 	q                *Queries
 	deployments      map[uint64]struct{}
@@ -100,33 +102,49 @@ func note(set *map[uint64]struct{}, id uint64) {
 	(*set)[id] = struct{}{}
 }
 
-// close ends an event: the retention rules run on the deployments its
-// mutations touched, and the status of an instance or a node that is not in
-// the tables goes. A report for a pruned instance has nothing to attach to,
-// and a status goes with what it reports on.
+// close ends an event: the marks of the view state are set again on the
+// deployments its mutations touched, and the statuses of an instance or a
+// node that is not in the tables go. A report on an instance or a node that
+// does not exist has nothing to attach to, and the statuses of an instance
+// or a node are pruned with it. No rule prunes a deployment, a version of
+// one or an instance.
 func (r *reduction) close(ctx context.Context) error {
 	for id := range r.deployments {
-		pruned, err := r.q.retainDeployment(ctx, id)
-		if err != nil {
-			return fmt.Errorf("retaining deployment %d: %w", id, err)
-		}
-		for _, instance := range pruned {
-			note(&r.instanceStatuses, instance)
+		if err := r.q.markDeploymentView(ctx, id); err != nil {
+			return fmt.Errorf("view state of deployment %d: %w", id, err)
 		}
 	}
 	r.deployments = nil
 	for id := range r.instanceStatuses {
-		if err := r.q.exec(ctx, `DELETE FROM scheduled_instance_status WHERE scheduled_instance_id = ? AND NOT EXISTS (SELECT 1 FROM scheduled_instances WHERE id = ?)`, id, id); err != nil {
+		if err := r.pruneUnheld(ctx, apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, "scheduled_instance_status", "scheduled_instance_id", "scheduled_instances", id); err != nil {
 			return err
 		}
 	}
 	for id := range r.nodeStatuses {
-		if err := r.q.exec(ctx, `DELETE FROM node_status WHERE node_id = ? AND NOT EXISTS (SELECT 1 FROM nodes WHERE id = ?)`, id, id); err != nil {
+		if err := r.pruneUnheld(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, "node_status", "node_id", "nodes", id); err != nil {
 			return err
 		}
 	}
 	r.instanceStatuses, r.nodeStatuses = nil, nil
 	return nil
+}
+
+// pruneUnheld removes the statuses of an instance or a node the tables do
+// not hold, and counts the versions that went.
+func (r *reduction) pruneUnheld(ctx context.Context, t apigen.CoreEntityType, table, column, parents string, id uint64) error {
+	unheld := ` WHERE ` + column + ` = ? AND NOT EXISTS (SELECT 1 FROM ` + parents + ` WHERE id = ?)`
+	res, err := r.q.db.ExecContext(ctx, `DELETE FROM `+table+`_history`+unheld, id, id)
+	if err != nil {
+		return err
+	}
+	versions, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if err := r.q.addPruned(ctx, t, 0, versions); err != nil {
+		return err
+	}
+	return r.q.exec(ctx, `DELETE FROM `+table+unheld, id, id)
 }
 
 func (r *reduction) touched(ctx context.Context, m *apigen.Mutation) error {
@@ -167,8 +185,7 @@ func (r *reduction) touched(ctx context.Context, m *apigen.Mutation) error {
 // reduce applies one mutation of an event to the tables of its entity type:
 // a create, clone or update writes the rows the payload describes, a delete
 // removes them. It states the version the write makes in the header, when
-// the mutation states none, and returns the metadata of the write. A write
-// to the reported stream states no version.
+// the mutation states none, and returns the metadata of the write.
 func (r *reduction) reduce(ctx context.Context, event *storedEvent, m *apigen.Mutation) (apigen.WriteMetadata, error) {
 	q := r.q
 	t, id, kind := m.Type(), m.EntityID(), m.Kind()
@@ -194,25 +211,28 @@ func (r *reduction) reduce(ctx context.Context, event *storedEvent, m *apigen.Mu
 	if prev != nil {
 		md.CreatedTime = prev.CreatedTime
 	}
-	if StreamOf(t) == StreamCore {
-		if m.Header.Version == 0 {
-			m.Header.Version = 1
-			if prev != nil {
-				m.Header.Version = prev.Authorship.Version + 1
-			}
+	if m.Header.Version == 0 {
+		m.Header.Version = 1
+		if prev != nil {
+			m.Header.Version = prev.Authorship.Version + 1
 		}
-		md.Authorship.Version = m.Header.Version
 	}
+	md.Authorship.Version = m.Header.Version
 	if err := r.touched(ctx, m); err != nil {
 		return md, err
 	}
 	if deleted {
-		err = q.reduceDelete(ctx, &md, t, id)
+		if err = q.countDelete(ctx, t, id, prev != nil); err == nil {
+			err = q.reduceDelete(ctx, &md, t, id)
+		}
 	} else {
 		err = q.reduceWrite(ctx, &md, t, id, &e.Value)
 	}
 	if err != nil {
 		return md, fmt.Errorf("reduce %v %d in block %d: %w", t, id, event.blockSeq, err)
+	}
+	if _, status := statusParents[t]; status {
+		return md, nil
 	}
 	return md, q.bumpEntityID(ctx, t, id)
 }
@@ -336,8 +356,9 @@ func (q *Queries) reduceDelete(ctx context.Context, md *apigen.WriteMetadata, t 
 // replayBlock folds one stored block into the tables: the events of the
 // core stream, then the events of the reported stream, each closed as the
 // writer closed it. Within a block the streams have no order between them,
-// and core reads nothing of reported.
-func (q *Queries) replayBlock(ctx context.Context, b *storedBlock) error {
+// and core reads nothing of reported. With restate, the version of each
+// write to the reported stream is counted again and written to the log.
+func (q *Queries) replayBlock(ctx context.Context, b *storedBlock, restate bool) error {
 	fold := reduction{q: q}
 	for _, s := range Streams {
 		for _, e := range b.events[s] {
@@ -346,8 +367,17 @@ func (q *Queries) replayBlock(ctx context.Context, b *storedBlock) error {
 				if err != nil {
 					return fmt.Errorf("block %d: %w", b.seq, err)
 				}
+				stated := m.Header.Version
+				if restate && s == StreamReported {
+					m.Header.Version = 0
+				}
 				if _, err := fold.reduce(ctx, e, &m); err != nil {
 					return err
+				}
+				if m.Header.Version != stated {
+					if err := q.exec(ctx, `UPDATE `+s.mutations()+` SET version = ? WHERE write_seq = ? AND idx = ?`, m.Header.Version, e.writeSeq, i); err != nil {
+						return err
+					}
 				}
 			}
 			if err := fold.close(ctx); err != nil {
@@ -360,7 +390,9 @@ func (q *Queries) replayBlock(ctx context.Context, b *storedBlock) error {
 
 // RebuildFromLog empties every table the reducer owns and replays the write
 // log into them. The caller runs it inside a transaction.
-func (q *Queries) RebuildFromLog(ctx context.Context) error {
+func (q *Queries) RebuildFromLog(ctx context.Context) error { return q.rebuildFromLog(ctx, false) }
+
+func (q *Queries) rebuildFromLog(ctx context.Context, restate bool) error {
 	for _, table := range materialisedTables {
 		if _, err := q.db.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 			return err
@@ -370,6 +402,9 @@ func (q *Queries) RebuildFromLog(ctx context.Context) error {
 		if _, err := q.db.ExecContext(ctx, `DELETE FROM entity_ids WHERE entity_type = ?`, int64(t)); err != nil {
 			return err
 		}
+	}
+	if _, err := q.db.ExecContext(ctx, `DELETE FROM pruned_counts`); err != nil {
+		return err
 	}
 	last, err := q.LastBlockSeq(ctx)
 	if err != nil {
@@ -382,7 +417,7 @@ func (q *Queries) RebuildFromLog(ctx context.Context) error {
 			return err
 		}
 		for _, b := range blocks {
-			if err := q.replayBlock(ctx, b); err != nil {
+			if err := q.replayBlock(ctx, b, restate); err != nil {
 				return err
 			}
 		}

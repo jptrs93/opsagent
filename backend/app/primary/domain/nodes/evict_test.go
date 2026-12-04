@@ -40,10 +40,10 @@ func nodeRow(t *testing.T, store *state.Engine, identifier string) *Node {
 }
 
 func TestEvictNodeRefusesPinnedDeploymentsWithoutForce(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	defer store.Close()
-	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, DefaultSpaceID, "web", node.ID, statetest.SpecWithVersion("v1"))
 	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
@@ -62,9 +62,9 @@ func TestEvictNodeRefusesPinnedDeploymentsWithoutForce(t *testing.T) {
 }
 
 func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
 	web := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "web", node.ID, statetest.SpecWithVersion("v1"))
@@ -74,7 +74,11 @@ func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing
 	if err := state.Write(store, apigen.NodeAuthor(node.ID), func(q *pq.Queries, b *state.Block) error {
 		st := &apigen.InstanceStatus{InstanceID: webInst.ID, Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})}
 		st.BumpUpdatedAt()
-		b.Apply(ctx, pq.InstanceStatusMutation(st))
+		write, err := q.NextInstanceStatus(ctx, st)
+		if err != nil {
+			return err
+		}
+		b.Apply(ctx, write)
 		return nil
 	}); err != nil {
 		t.Fatalf("seed instance status: %v", err)
@@ -129,9 +133,9 @@ func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing
 }
 
 func TestEvictNodeRefusesPrimaryAndStaleSeq(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	primary := EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	primary := ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
 	if _, err := EvictNode(ctx, store, primary.Identifier, primary.Meta.BlockSeq(), true); !errors.Is(err, ErrNodeIsPrimary) {
@@ -140,15 +144,12 @@ func TestEvictNodeRefusesPrimaryAndStaleSeq(t *testing.T) {
 	if _, err := EvictNode(ctx, store, node.Identifier, node.Meta.BlockSeq()-1, true); !errors.Is(err, ErrNodeVersionChanged) {
 		t.Fatalf("stale block: got %v, want ErrNodeVersionChanged", err)
 	}
-	if _, err := SetNodeDraining(ctx, store, primary.Identifier, true); !errors.Is(err, ErrNodeIsPrimary) {
-		t.Fatalf("drain primary: got %v, want ErrNodeIsPrimary", err)
-	}
 }
 
 func TestEvictedIdentifierCanNeverReenroll(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	if _, err := EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Meta.BlockSeq(), false); err != nil {
 		t.Fatalf("EvictNode: %v", err)
@@ -165,29 +166,10 @@ func TestEvictedIdentifierCanNeverReenroll(t *testing.T) {
 	}
 }
 
-func TestSetNodeDrainingTogglesCordon(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
-	defer store.Close()
-	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
-	node := acceptSecondary(t, store, "secondary-id")
-	ctx := apigen.Context{Ctx: context.Background()}
-	event, err := SetNodeDraining(ctx, store, node.Identifier, true)
-	if err != nil || event.Value.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_DRAINING {
-		t.Fatalf("drain: event=%+v err=%v", event, err)
-	}
-	if _, err := MemberNodeIDByIdentifier(store.Queries(), node.Identifier); err != nil {
-		t.Fatalf("draining node must stay a member: %v", err)
-	}
-	event, err = SetNodeDraining(ctx, store, node.Identifier, false)
-	if err != nil || event.Value.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL {
-		t.Fatalf("undrain: event=%+v err=%v", event, err)
-	}
-}
-
 func TestNodeExposureListsDeliveredData(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
 	cfg := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "web", node.ID, statetest.EnvRefSpec(map[string]apigen.ValueRef{"CONF": {ID: 9, Version: 2}}, map[string]apigen.ValueRef{"SECRET": {ID: 7, Version: 3}}))
@@ -213,9 +195,9 @@ func TestNodeExposureListsDeliveredData(t *testing.T) {
 }
 
 func TestEvictNodeReleasesItsChunkRecords(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	primary := EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	primary := ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
 	kind := apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK
@@ -253,9 +235,9 @@ func TestEvictNodeReleasesItsChunkRecords(t *testing.T) {
 }
 
 func TestNodeExposureListsTheHostnamesWithAnIssuedCertificate(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
-	EnsurePrimaryNode(store, "primary", "primary-id", testUnderlay, "")
+	ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
 	spec := statetest.NonEmptySpec()

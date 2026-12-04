@@ -1,8 +1,8 @@
 # User Documentation
 
-Networking and logging documentation built with SvelteKit, Svelte 5, and
-`adapter-static`. The output is a complete static site; no application server
-is needed in production.
+OpenDeploy user documentation (guides, concepts and design, and reference)
+built with SvelteKit, Svelte 5, and `adapter-static`. The output is a complete
+static site; no application server is needed in production.
 
 ## Commands
 
@@ -22,20 +22,30 @@ pnpm preview
 ```
 
 Publish the contents of `build/` to a static host with directory-index support.
-The site includes `/`, `/networking/`, `/logging/`, and the existing
-`/data-model/index.html` reference. The old `/networking.html` and `/logging.html`
-URLs redirect to the corresponding article. With JavaScript enabled, these
-redirects also retain query strings and anchors.
+The site includes `/`, the guides under `/guides/`, the concepts and design
+articles under `/design/` (networking at `/design/networking/`, logging at
+`/design/logging/`), the reference pages under `/reference/`, and the
+`/data-model/index.html` viewer. The old `/networking.html` and `/logging.html`
+URLs redirect to `/design/networking/` and `/design/logging/`. With JavaScript
+enabled, these redirects also retain query strings and anchors.
 
 Run checks and builds sequentially: both SvelteKit commands write generated
 files under `.svelte-kit/`.
 
 ## Editing
 
-- Articles: `src/routes/networking/+page.svelte` and `src/routes/logging/+page.svelte`.
-- Shared navigation and layout: `src/routes/+layout.svelte`.
+- Pages: `src/routes/<group>/<slug>/+page.svelte`, with `<group>` one of `guides`,
+  `design` and `reference`; the home page is `src/routes/+page.svelte`.
+- Navigation: the groups, pages and section anchors in `src/lib/nav.ts`; the
+  layout that renders them is `src/routes/+layout.svelte`.
 - Article styles: `src/app.css`.
-- Code examples: `src/lib/networking-snippets.ts` and `src/lib/logging-snippets.ts`.
+- Code examples: `networking-snippets.ts`, `logging-snippets.ts`,
+  `dsl-snippets.ts`, `getting-started-snippets.ts` and
+  `deployment-reference-snippets.ts` in `src/lib/`.
+- Diagrams: `NetworkDiagram.svelte`, `NodeDiagram.svelte` and
+  `ClusterStateDiagram.svelte` in `src/lib/`. Each also has a page of its own:
+  `/design/networking/diagram/`, `/design/networking/node-diagram/` and
+  `/design/introduction/diagram/`.
 - Log-event definitions: `src/lib/log-event.ts`, with Protobuf, Smithy, and TypeScript tabs.
 - Code rendering: `CodeBlock.svelte`, `CodeTabs.svelte`, and `languages.ts` in `src/lib/`.
 
@@ -66,7 +76,9 @@ pnpm build
 pnpm test
 ```
 
-The tests serve `build/`, not the SvelteKit development server. They cover both
-articles in desktop/mobile and light/dark modes, JavaScript-disabled content,
-CodeMirror highlighting and read-only behavior, schema tabs and copying,
-navigation, legacy redirects, and the data-model viewer.
+The tests serve `build/`, not the SvelteKit development server. Each test runs
+in desktop/mobile and light/dark modes. They cover the networking and logging
+articles, JavaScript-disabled content, CodeMirror highlighting and read-only
+behavior, schema tabs and copying, navigation, legacy redirects, every page in
+`src/lib/nav.ts` with its title and section anchors, and the certificate
+choice of the getting started guide.

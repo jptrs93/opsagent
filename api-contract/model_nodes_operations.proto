@@ -8,16 +8,6 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-message NodeRenameRequest {
-  string identifier = 1;
-  string name = 2;
-}
-
-message NodeDrainRequest {
-  string identifier = 1;
-  bool draining = 2;
-}
-
 message NodeEvictRequest {
   string identifier = 1;
   bool force = 2;

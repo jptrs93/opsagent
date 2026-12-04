@@ -14,6 +14,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
@@ -35,10 +36,10 @@ func assertInstanceMutationsMatchRows(t *testing.T, store *state.Engine, block *
 }
 
 func TestDesiredAndStatusChangesIncludeImmediateSchedule(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	defer store.Close()
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	startScheduler(t, store)
 	sub, unsub := state.SubscribeBlocks(store)
 	defer unsub()
@@ -93,11 +94,11 @@ func TestDesiredAndStatusChangesIncludeImmediateSchedule(t *testing.T) {
 	}
 }
 
-func TestStaleReportIsDroppedAndCannotDriveScheduler(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+func TestAReportOfAHeldVersionIsSkippedAndCannotDriveScheduler(t *testing.T) {
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	defer store.Close()
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	store.HoldBarrier(true)
 	startScheduler(t, store)
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, rolloverSpec("v1"))
@@ -116,9 +117,10 @@ func TestStaleReportIsDroppedAndCannotDriveScheduler(t *testing.T) {
 	sub, unsub := state.SubscribeBlocks(store)
 	defer unsub()
 	stale := current
-	stale.UpdatedAt = apigen.TimeOf(current.UpdatedAtTime().Add(-time.Nanosecond))
 	stale.Runner.Value.Status = apigen.RunningStatus_RUNNING_STATUS_STOPPED
-	instances.WriteReplicatedStatus(store, node.ID, &stale)
+	if err := instances.WriteReportedStatuses(store, node.ID, []apigen.StatusVersion{{Version: 1, Status: stale}}); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(before, fingerprint(t, store)) {
 		t.Fatal("delayed STOPPED report changed the bootstrap or the last block")
 	}
@@ -142,10 +144,10 @@ func TestStaleReportIsDroppedAndCannotDriveScheduler(t *testing.T) {
 }
 
 func TestDrainDeadlineSurvivesRepeatedSweeps(t *testing.T) {
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	defer store.Close()
-	node := nodes.EnsurePrimaryNode(store, "primary", "primary", testUnderlay, "")
+	node := nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	store.HoldBarrier(true)
 	now := time.Now().Truncate(time.Millisecond)
 	store.SetClock(func() time.Time { return now })

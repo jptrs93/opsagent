@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/jptrs93/opsagent/backend/lib/s3util"
 )
 
 func testTarget(endpoint string) *s3Target {
@@ -114,14 +115,11 @@ func realBucketTarget(t *testing.T) *s3Target {
 	if region == "" {
 		region = "us-east-1"
 	}
-	client := s3.New(s3.Options{
-		Region:      region,
-		Credentials: credentials.NewStaticCredentialsProvider(os.Getenv("ARCHIVE_S3_TEST_ACCESS_KEY_ID"), os.Getenv("ARCHIVE_S3_TEST_SECRET_ACCESS_KEY"), ""),
-	}, func(o *s3.Options) {
-		if endpoint != "" {
-			o.BaseEndpoint = aws.String(endpoint)
-			o.UsePathStyle = true
-		}
+	client := s3util.NewClient(s3util.Config{
+		AccessKeyID:     os.Getenv("ARCHIVE_S3_TEST_ACCESS_KEY_ID"),
+		SecretAccessKey: os.Getenv("ARCHIVE_S3_TEST_SECRET_ACCESS_KEY"),
+		Region:          region,
+		Endpoint:        endpoint,
 	})
 	return newS3Target(client, bucket, fmt.Sprintf("opendeploy/archive-test/%d", time.Now().UnixNano()))
 }

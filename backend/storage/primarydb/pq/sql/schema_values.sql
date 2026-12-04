@@ -10,14 +10,28 @@ CREATE TABLE IF NOT EXISTS entity_ids (
     next        INTEGER NOT NULL
 );
 
+-- What the prune rules removed, per CoreEntityType: the entities, and the
+-- versions of them. A status is counted as a version. The tables no longer
+-- hold what a rule removed, so the count is state: the reducer adds to it in
+-- the transaction that removes the rows, and RebuildFromLog builds it again.
+CREATE TABLE IF NOT EXISTS pruned_counts (
+    entity_type INTEGER PRIMARY KEY,
+    entities    INTEGER NOT NULL DEFAULT 0,
+    versions    INTEGER NOT NULL DEFAULT 0
+);
+
 -- Plain values and secrets share one file system per space with these folders.
+--
+-- No table of this namespace states that a key is unique among its siblings.
+-- The law holds at the end of a write event and not between its mutations
+-- (two entities of one event may exchange keys), and SQLite checks a unique
+-- constraint at each statement. The write checks the law before it applies.
 CREATE TABLE IF NOT EXISTS value_directories (
     id           INTEGER PRIMARY KEY,
     space_id     INTEGER NOT NULL,
     parent_id    INTEGER NOT NULL,  -- 0 = the implicit root
     key          TEXT    NOT NULL,
-    metadata     BLOB    NOT NULL,  -- WriteMetadata of the last write
-    UNIQUE (space_id, parent_id, key)
+    metadata     BLOB    NOT NULL   -- WriteMetadata of the last write
 );
 
 -- The identity: placement, key, and the newest value version. metadata is
@@ -28,8 +42,7 @@ CREATE TABLE IF NOT EXISTS secrets (
     directory_id  INTEGER NOT NULL,  -- 0 = the implicit root
     key           TEXT    NOT NULL,
     value_version INTEGER NOT NULL,
-    metadata      BLOB    NOT NULL,  -- WriteMetadata of the last write
-    UNIQUE (space_id, directory_id, key)
+    metadata      BLOB    NOT NULL   -- WriteMetadata of the last write
 );
 
 -- One row per value write, every version of a live secret. metadata is the
@@ -50,8 +63,7 @@ CREATE TABLE IF NOT EXISTS configs (
     directory_id  INTEGER NOT NULL,  -- 0 = the implicit root
     key           TEXT    NOT NULL,
     value_version INTEGER NOT NULL,
-    metadata      BLOB    NOT NULL,  -- WriteMetadata of the last write
-    UNIQUE (space_id, directory_id, key)
+    metadata      BLOB    NOT NULL   -- WriteMetadata of the last write
 );
 
 CREATE TABLE IF NOT EXISTS config_versions (
@@ -63,15 +75,16 @@ CREATE TABLE IF NOT EXISTS config_versions (
 );
 
 -- The sibling namespace: one row per directory, secret, and plain value under its
--- path component, which is what makes a key unique across the three tables
--- and resolves a path in one lookup. kind is the CoreEntityType value.
+-- path component, which resolves a path in one lookup across the three
+-- tables. kind is the CoreEntityType value.
 CREATE TABLE IF NOT EXISTS value_keys (
     space_id  INTEGER NOT NULL,
     parent_id INTEGER NOT NULL,  -- 0 = the implicit root
     key       TEXT    NOT NULL,
     kind      INTEGER NOT NULL,
-    id        INTEGER NOT NULL,
-    PRIMARY KEY (space_id, parent_id, key)
+    id        INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_value_keys_key ON value_keys (space_id, parent_id, key);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_value_keys_entity ON value_keys (kind, id);

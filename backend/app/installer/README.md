@@ -2,7 +2,8 @@
 
 `app/installer` provisions, upgrades, and removes an opendeploy deployment on
 a host. It is built into the main `opendeploy` binary and invoked as the
-`opendeploy install` / `opendeploy uninstall` subcommands.
+`opendeploy install` / `opendeploy upgrade` / `opendeploy uninstall`
+subcommands.
 
 This is the **only** supported install logic — it replaced the former
 `deploy/ubuntu_server_{install,uninstall}.sh` shell scripts, which have been
@@ -26,8 +27,8 @@ are passed as typed values rather than process environment variables.
 ## Use
 
 ```sh
-# Fresh install (needs root) or in-place upgrade — auto-detected by whether
-# /etc/systemd/system/opendeploy.service already exists.
+# Fresh install (needs root). Refused where
+# /etc/systemd/system/opendeploy.service already exists; use `upgrade` there.
 sudo opendeploy install primary                 # this executable
 sudo opendeploy install primary --version v0.1.0
 sudo opendeploy install primary --version latest # latest release
@@ -84,8 +85,9 @@ alone (they revert on reboot).
 
 ## Design notes (vs. the former shell scripts)
 
-- **One typed source of truth** (`config.go`) for every path, pinned version,
-  and checksum — no drift between installer and runtime layout.
+- **One typed source of truth** (`config.go`) for every path, and
+  `lib/runtimebin` for the pinned containerd and runc versions and checksums —
+  no drift between installer and runtime layout.
 - **Embedded assets** (`assets/`) instead of `curl`-ing unit files from
   raw.githubusercontent at install time.
 - **`--dry-run`** prints every command, file write, and symlink before
@@ -95,8 +97,9 @@ alone (they revert on reboot).
   is supplied, or downloads + checksum-verifies an explicit release; it always
   downloads and verifies runtime dependencies. Phase 2 only does local
   filesystem + systemctl work. A network or checksum failure aborts before the
-  host is touched, instead of leaving a half-provisioned machine. (The shell
-  installer downloads the runtime binaries late, after mutating the system.)
+  host is touched, instead of leaving a half-provisioned machine. (The former
+  shell installer downloaded the runtime binaries late, after mutating the
+  system.)
 - Same semantics otherwise: versioned-dir + symlink for both the agent binary
   and the containerd/runc runtime, change-detected containerd restart,
   generated root key printed once, service start on fresh install,
@@ -111,10 +114,11 @@ alone (they revert on reboot).
 | File | Responsibility |
 |---|---|
 | `installer.go` | `IsSubcommand` + `Run`: subcommand dispatch and flags |
-| `config.go` | paths, pinned versions, checksums, runtime dep descriptors |
+| `config.go` | paths, unit names and the containerd namespace (pinned runtime versions and checksums are in `lib/runtimebin`) |
 | `assets.go` / `assets/` | embedded units, env template, config.toml renderer |
 | `sys.go` | exec, download + checksum, file ops, systemd (all dry-run aware) |
 | `install.go` | two-phase orchestration: `stageAll` (fetch+verify) then `runFreshInstall`/`runUpgrade` (apply) |
+| `restore.go` | `install primary --restore-backup`: restores `primary.db` from S3 and unlocks it with the root key before first boot |
 | `containerd.go` | `stageDep` (phase 1) + `applyRuntime` (phase 2): versioned-dir + symlink + change-detect restart |
 | `uninstall.go` | uninstall + `--purge` orchestration |
 | `teardown.go` / `teardown_linux.go` / `teardown_other.go` | host teardown: containerd API container removal, cgroup + stray process sweeps, netns/veth/WireGuard/route/nftables cleanup, mount checks (Linux only; stubs elsewhere) |

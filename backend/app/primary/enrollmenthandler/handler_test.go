@@ -13,8 +13,10 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/lib/enrollment"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
 
@@ -22,7 +24,7 @@ const testWGKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
 
 func newTestHandler(t *testing.T) (*Handler, *state.Engine) {
 	t.Helper()
-	store := state.Open(filepath.Join(t.TempDir(), "primary.db"))
+	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { store.Close() })
 	return New(store, nil, nil, "", nil), store
 }
@@ -143,7 +145,7 @@ func TestHelloRejectsEnrolledIdentifier(t *testing.T) {
 	h, store := newTestHandler(t)
 	ctx := context.Background()
 	id := newTestIdentity(t)
-	member := nodes.EnsurePrimaryNode(store, "primary", id.identifier, netip.MustParseAddr("192.0.2.1"), "")
+	member := nodestest.EnsureNode(store, "primary", id.identifier, netip.MustParseAddr("192.0.2.1"), "")
 	before, err := store.Queries().GetNodeRowByIdentifier(ctx, member.Identifier)
 	if err != nil {
 		t.Fatal(err)
@@ -191,8 +193,8 @@ func TestHelloRejectsCSRNotBoundToIdentifier(t *testing.T) {
 		}
 		run.stop(t)
 	}
-	if n := len(nodes.ListNodes(store.Queries())); n != 0 {
-		t.Fatalf("invalid CSRs created %d node rows", n)
+	if n := len(nodes.ListNodes(store.Queries())); n != 1 {
+		t.Fatalf("invalid CSRs left %d member nodes, want the primary alone", n)
 	}
 }
 

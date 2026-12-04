@@ -96,21 +96,21 @@ export function draftProblems(draft) {
     return problems;
 }
 
+// A write states a list in canonical form: sorted, without duplicates.
+const canonicalIds = (ids) => [...new Set(ids.map(Number))].sort((a, b) => a - b);
+
 export const draftNodes = (draft) =>
-    draft.nodesMode === MODE_EXACT ? exactNodes(draft.nodeIds) : allNodesExcluding(draft.nodeIds);
+    draft.nodesMode === MODE_EXACT ? exactNodes(canonicalIds(draft.nodeIds)) : allNodesExcluding(canonicalIds(draft.nodeIds));
 
 export const draftRule = (draft) => ({
     effect: draft.deny ? denyEffect() : allowEffect(),
     selector: {
         permissions: draft.permissions,
-        spaces: draft.spacesMode === MODE_EXACT ? exactSelector("spaces", draft.spaceIds) : allExcludingSelector("spaces", draft.spaceIds),
+        spaces: draft.spacesMode === MODE_EXACT ? exactSelector("spaces", canonicalIds(draft.spaceIds)) : allExcludingSelector("spaces", canonicalIds(draft.spaceIds)),
     },
 });
 
-export const createPayload = (draft) =>
+// draftPolicy is the fields of a policy a draft states, in the form a write
+// states them.
+export const draftPolicy = (draft) =>
     ({name: draft.name.trim(), disabled: !draft.enabled, nodes: draftNodes(draft), rule: draftRule(draft)});
-
-export const updatePayload = (policy, draft) => ({id: policy.id, expectedBlockSeq: policy.blockSeq, ...createPayload(draft)});
-
-export const togglePayload = (policy) =>
-    ({id: policy.id, expectedBlockSeq: policy.blockSeq, name: policy.name, disabled: !policy.disabled, nodes: policy.nodes, rule: policy.rule});

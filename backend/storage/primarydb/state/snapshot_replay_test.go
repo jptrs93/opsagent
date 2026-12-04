@@ -13,7 +13,7 @@ import (
 )
 
 func TestSnapshotEqualsReplayThroughCreateUpdateDeleteAndFinalization(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "primary.db"))
+	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	s.HoldScheduler(true)
 	defer s.Close()
 	ctx := context.Background()
@@ -40,7 +40,8 @@ func TestSnapshotEqualsReplayThroughCreateUpdateDeleteAndFinalization(t *testing
 					t.Fatalf("%s published %d blocks, want one", label, count)
 				}
 				assertFoldMatchesLiveTables(t, s, replay)
-				assertFoldEqual(t, label, snapshotFold(t, s.q), retainForSnapshot(replay))
+				assertFoldEqual(t, label, snapshotFold(t, s.q), replay)
+				assertFoldEqual(t, label+" (view state)", viewFold(t, s.q), viewStateOf(replay))
 				assertSnapshotMatchesRebuild(t, s.q)
 				return
 			}
@@ -63,13 +64,13 @@ func TestSnapshotEqualsReplayThroughCreateUpdateDeleteAndFinalization(t *testing
 	check("update desired while pinned")
 	deleteDeployment(s, apigen.Context{}, cfg.Deployment.ID)
 	check("delete while pinned")
-	if got := snapshotEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID); len(got) != 2 || got[0].Deleted || got[0].Metadata.Authorship.Version != 1 || !got[1].Deleted || got[1].Metadata.Authorship.Version != 3 {
-		t.Fatalf("deleted deployment must retain the pinned version and the version that deletes it, snapshot holds %+v", got)
+	if got := viewEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID); len(got) != 2 || got[0].Deleted || got[0].Metadata.Authorship.Version != 1 || !got[1].Deleted || got[1].Metadata.Authorship.Version != 3 {
+		t.Fatalf("the view state of a deleted deployment must hold the pinned version and the version that deletes it, it holds %+v", got)
 	}
 	setInstanceState(s, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	check("finalization releases deleted deployment")
-	if got := snapshotEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID); len(got) != 0 {
-		t.Fatalf("unreferenced versions not pruned, snapshot holds %d entries", len(got))
+	if got := viewEntries(t, s.q, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID); len(got) != 0 {
+		t.Fatalf("unreferenced versions stay in the view state, which holds %d entries", len(got))
 	}
 	cfg = mustCreateDeploymentForNodeRunning(s, apigen.Context{}, 1, "api", node.ID, false, testSpecWithVersion("v1"))
 	check("create another deployment")
