@@ -155,7 +155,7 @@ export function publishDerived(tree, changed) {
     if (any('authzGrants')) authzGrantsS.val = [...tree.authzGrants.values()].map(authzGrantViewModel).sort((a, b) => a.id - b.id);
     if (any('authzGrantTemplates')) authzTemplatesS.val = [...tree.authzGrantTemplates.values()].sort((a, b) => a.id - b.id);
     if (any('ingressDiagnostics')) ingressDiagnosticsS.val = tree.ingressDiagnostics?.items || [];
-    if (any('counts') || any('backupStatus') || tree.head.blockSeq !== (stateStatsS.rawVal?.head.blockSeq || 0)) stateStatsS.val = stateStats(tree);
+    if (any('counts') || tree.head.blockSeq !== (stateStatsS.rawVal?.head.blockSeq || 0)) stateStatsS.val = stateStats(tree);
     for (const [field, state] of [['secretsStatus', secretsStatusS], ['backupStatus', backupStatusS], ['systemConfig', systemConfigS]]) {
         if (any(field)) state.val = tree[field] || null;
     }

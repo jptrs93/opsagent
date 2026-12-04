@@ -4,6 +4,35 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## Next release (not released)
+
+### What changed
+
+- **The State page has two tabs.** Breakdown is the page as it was, and
+  Replication is the Replication tab of the Nodes page, which moved here.
+  The State page is shown to a cluster admin, so the backup status and the
+  archive status are now shown to a cluster admin alone.
+- **The size of the write log.** The Breakdown tab has a Log size card in
+  place of the Backup card: the bytes of every block before compression.
+  The primary keeps the size in the table `log_size` and sends it to a
+  cluster admin in each block frame (`log_size_bytes`).
+- **Hide minor tables.** A checkbox of the Breakdown tab, checked at first,
+  leaves seven small tables out of the core tree: the cluster settings, the
+  Nix store resets, the ACME issuance attempts, the invites, the recoveries
+  and the two directory tables.
+- **The Access policies tab of the Nodes page is named Space policies.**
+
+### Before upgrading
+
+- Nothing to check. The storage format and the cluster protocol are
+  unchanged.
+
+### After upgrading
+
+- At its first start the primary measures the write log once: it reads and
+  encodes every block and writes the size to `log_size`. The start takes
+  longer by the time of that read, which grows with the log.
+
 ## v0.0.642 (released 2026-12-04)
 
 v0.0.642 requires v0.0.641: the primary and every node start v0.0.641

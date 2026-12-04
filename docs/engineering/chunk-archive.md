@@ -169,7 +169,7 @@ Turning the archive off stops uploads. Records and objects stay.
 
 `POST /v1/archive/status` returns, per node and chunk type, the count and bytes of records that are local, archived, and pending (local and not archived), with the time of the newest archive confirmation. It needs view permission on nodes in every space.
 
-The Nodes page shows it on the Replication tab: one row per node, files in the bucket out of files recorded, and what is still to send (`frontend/src/lib/archiveStatus.js`).
+The State page shows it on the Replication tab: one row per node, files in the bucket out of files recorded, and what is still to send (`frontend/src/lib/archiveStatus.js`).
 
 ## Failure handling
 

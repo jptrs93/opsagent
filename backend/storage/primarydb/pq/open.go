@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"embed"
 	"errors"
+	"fmt"
 	"sync/atomic"
 
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
@@ -144,7 +145,11 @@ func Open(dbPath string) *Queries {
 	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema*.sql")
 	sqlitedb.ApplyMigrations(db, migrations)
 	markFormatVersion(db)
-	return &Queries{db: &conn{raw: db, root: db, failure: &failure{}}}
+	q := &Queries{db: &conn{raw: db, root: db, failure: &failure{}}}
+	if err := q.measureLog(context.Background()); err != nil {
+		panic(fmt.Sprintf("measuring the write log: %v", err))
+	}
+	return q
 }
 
 func (q *Queries) sqlDB() *sql.DB {

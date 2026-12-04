@@ -1,11 +1,11 @@
 // In-memory backend for the nodes fixture. The datasets are written straight
-// into the real state stores (machinesS, enrollmentsS, backupStatusS, spacesS,
+// into the real state stores (machinesS, enrollmentsS, spacesS,
 // systemConfigS, deploymentsS) and installMockApi() replaces the node
 // endpoints on the generated capi object with functions that mutate those
 // stores, so rename, node access policies, drain, evict and enrollment accept
 // all work end to end and the tables update live. A node's allowedSpaces is
 // derived from the policies, as the server derives it.
-import {backupStatusS, deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, spacesS, systemConfigS, plainValueRefsS} from "/src/state/deployments.js";
+import {deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, spacesS, systemConfigS, plainValueRefsS} from "/src/state/deployments.js";
 import {denyEffect, exactNodes, runPermission} from "/src/lib/nodeAccessPolicies.js";
 import {builtinPolicies, runSpaces, writePolicies} from "/fixtures/nodeAccess.js";
 
@@ -139,13 +139,6 @@ export const DATASETS = {
             selfDeployment(1, "v0.0.617"),
             userDeployment("api", 3, 2), userDeployment("worker", 3, 2), userDeployment("api", 2, 3),
         ],
-        backup: {
-            configured: true, running: true, inSync: true,
-            format: 6, files: 5, localBlockSeq: 184223, remoteBlockSeq: 184223,
-            lastSyncAt: ago(42e3),
-            assetPending: 0, assetKeepLocal: false, assetTargetS3: true,
-            dbSizeBytes: 5877760,
-        },
     }),
 
     busy: () => ({
@@ -179,13 +172,6 @@ export const DATASETS = {
             selfDeployment(1, "v0.0.617"),
             ...Array.from({length: 24}, (_, i) => userDeployment(`svc-${i}`, 1 + (i % 6), 2 + (i % 11))),
         ],
-        backup: {
-            configured: true, running: true, inSync: false,
-            format: 6, files: 5, localBlockSeq: 991204, remoteBlockSeq: 990877,
-            lastSyncAt: ago(7 * MIN),
-            assetPending: 14, assetKeepLocal: false, assetTargetS3: true,
-            dbSizeBytes: 3200000000,
-        },
     }),
 
     empty: () => ({
@@ -193,7 +179,6 @@ export const DATASETS = {
         machines: [primary(1, "primary", "7c1f0a6e-primary-0001")],
         enrollments: [],
         deployments: [selfDeployment(1, "v0.0.617")],
-        backup: {dbSizeBytes: 421888},
     }),
 
     trouble: () => ({
@@ -208,15 +193,6 @@ export const DATASETS = {
             enrollment(8, "f5b1d9e3-2c7a-4b8f-a6e0-4d9c3b7f1a00", "10.0.0.18", ago(2 * DAY), {opendeployVersion: "v0.0.611"}),
         ],
         deployments: [selfDeployment(1, "v0.0.617"), userDeployment("api", 3, 2)],
-        backup: {
-            configured: true, running: false, inSync: false,
-            format: 6, files: 5, localBlockSeq: 184223, remoteBlockSeq: 181900,
-            lastSyncAt: ago(2 * DAY),
-            assetPending: 3, assetKeepLocal: true, assetTargetS3: true,
-            dbSizeBytes: 5877760,
-            error: "dial tcp 10.7.20.100:5432: connect: connection refused",
-            assetError: "s3 put backups/assets/9f3b7d1e: RequestTimeout after 30s",
-        },
     }),
 };
 
@@ -242,7 +218,6 @@ export function populate(name) {
     machinesS.val = withAccess(data.machines);
     enrollmentsS.val = data.enrollments;
     deploymentsS.val = data.deployments;
-    backupStatusS.val = data.backup;
     systemConfigS.val = systemConfig();
     plainValueRefsS.val = [];
     deploymentsStreamS.val = {status: "connected", sentence: "connected", lastError: ""};

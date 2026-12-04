@@ -21,6 +21,9 @@ row marked Chosen by the assistant was built without a confirmation.
 | A page named State, shown to a cluster admin alone | Stated by the user |
 | The page is a nice to have: information that is awkward to send is left off it | Stated by the user |
 | Header cards: the block, the last block, the `write_seq` of each stream | Stated by the user |
+| Two tabs: the breakdown, and the Replication tab moved from the Nodes page. No backup card in the header | Stated by the user on 2026-12-04. The name Breakdown was chosen by the assistant from the three the user offered |
+| A card with the size of the uncompressed blocks, kept as materialised state and sent in the block frame | Stated by the user on 2026-12-04. The table `log_size`, the measure of a database with no row at its open, the size as records of a block file and the field for a cluster admin alone were chosen by the assistant |
+| A checkbox, on at first, that hides `system_config`, `nix_store_resets`, `acme_issuance_attempts`, the invites, the recoveries and the directories from the core tree | Stated by the user on 2026-12-04. The label Hide minor tables was chosen by the assistant |
 | No hash, no mutation count and no blocks per minute on the page | Stated by the user |
 | A bar for each entity table, no tree chart, no map, no inspector | Stated by the user |
 | A versioned entity and its versions as a pair, ordered by the larger of the two | Stated by the user |

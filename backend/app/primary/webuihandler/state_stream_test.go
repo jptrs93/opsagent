@@ -542,12 +542,33 @@ func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
 			t.Fatalf("%s received %d messages for one block", who, len(msgs))
 		}
 		var core, reported uint64
-		h.Store.View(func() { core, reported = h.Store.Heads() })
+		var logBytes int64
+		h.Store.View(func() {
+			core, reported = h.Store.Heads()
+			logBytes = h.Store.LogBytes()
+		})
 		frame := frameOf(msgs[0])
 		if frame.BlockSeq != lastBlockSeq(t, h) || frame.Time == 0 || !frame.Core.Present || frame.Core.Value.WriteSeq != core ||
 			!frame.Reported.Present || frame.Reported.Value.WriteSeq != reported || len(frame.Reported.Value.Changes) != 0 {
 			t.Fatalf("%s did not receive the block with both frames at the head of each stream, the reported one with no change: %s", who, frameText(msgs...))
 		}
+		if logBytes == 0 || frame.LogSizeBytes != uint64(logBytes) {
+			t.Fatalf("%s was sent a log of %d bytes at a block where it is %d", who, frame.LogSizeBytes, logBytes)
+		}
+	}
+	opensWith := func(userID uint64) uint64 {
+		t.Helper()
+		msg, err := h.PostV1GlobalEvents(apigen.Context{Ctx: context.Background(), User: &apigen.User{ID: userID}}, &apigen.EventStreamRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg.Block.Value.LogSizeBytes
+	}
+	if size := opensWith(1); size == 0 || size != uint64(h.Store.LogBytes()) {
+		t.Fatalf("the cluster admin opens with a log of %d bytes, and it is %d", size, h.Store.LogBytes())
+	}
+	if size := opensWith(2); size != 0 {
+		t.Fatalf("a user who is no cluster admin opens with the size of the log, %d bytes", size)
 	}
 	hidden()
 	everyBlock(admin, "the cluster admin")

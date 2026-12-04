@@ -74,7 +74,7 @@ Shots:
   before and after a user is picked, and `users-approve-dialog` the approval of nina.
 - `spaces`, `spaces-domain`, `dialog-add-space` and `policies` are Spaces and network policies.
 - `cluster`, `cluster-disk-loading`, `cluster-inspector`, `cluster-access`, `dialog-node-access-policy`,
-  `cluster-enrollments` and `cluster-replication` are Nodes.
+  and `cluster-enrollments` are Nodes. `state-replication` is the Replication tab of State.
 - `settings` is Settings.
 - `shell-stream-card` (bottom-left crop) and `shell-theme-menu` are the sidebar footer.
 - `space-filter`, `space-filter-presets` and `space-filter-search` are the space filter open: plain, with

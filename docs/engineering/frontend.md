@@ -130,9 +130,11 @@ The dashboard uses a split-pane layout:
 
 ### The State page
 
-`pages/state.js` shows a cluster admin the head of the write log and how
-much the state trees hold. It makes no request: everything it shows comes
-from the state stream.
+`pages/state.js` is for a cluster admin and has two tabs. **Breakdown**
+shows the head of the write log and how much the state trees hold. It makes
+no request: everything it shows comes from the state stream.
+**Replication** (`pages/replication.js`) shows the backup of the write log
+and the archive of the log and metrics files.
 
 - **Who sees it.** The nav item (`state`, last in the Cluster group) has
   `admin: true`, and the sidebar shows such an item when
@@ -146,19 +148,20 @@ from the state stream.
   alone ([api.md](api.md#state-trees)).
 - **Header.** Tiles: the block, the age and the time of the last block,
   the `write_seq` of the core and of the reported stream in one tile, the
-  rows of all tables, the rows that are reconciling, and the backup.
-- **The backup tile** reads the backup status sidecar
-  ([backup.md](backup.md#settings-and-status)), which `stateStats` puts in
-  `backup`. With the backup disabled it reads Backup off. With it enabled
-  it reads Up to date, or how many blocks the bucket is behind the last
-  block frame, with the last block the bucket holds, the age of the last
-  sync and the error. It is red with an error or when the last sync is
-  older than 30 seconds.
-- **The Replication tab** of the Nodes page reads the same sidecar: the
-  last block, the last block the bucket holds, the lag in blocks, the time
-  of the last sync and the size of the database (`lib/backupStatus.js`).
-  Its label reads in sync while the bucket holds every block, or while the
-  last sync is not older than 30 seconds.
+  rows of all tables, the rows that are reconciling, and the size of the
+  log. The size is `log_size_bytes` of the last block frame: the blocks of
+  the write log before compression, with the mean size of a block under it
+  ([api.md](api.md#the-write-log)).
+- **The Replication tab** reads the backup status sidecar
+  ([backup.md](backup.md#settings-and-status)): the last block, the last
+  block the bucket holds, the lag in blocks, the time of the last sync and
+  the size of the database (`lib/backupStatus.js`). Its label reads in
+  sync while the bucket holds every block, or while the last sync is not
+  older than 30 seconds, and the dot on the tab has the tone of the label.
+  Under it is the archive of each node
+  ([chunk-archive.md](chunk-archive.md)), which the tab requests from
+  `/v1/archive/status` when it is shown and what it holds is older than 10
+  seconds. The tab was on the Nodes page until v0.0.642.
 - **Bars.** For each tree shown, a bar for each entity table, longest
   first, split by the states of its rows. The count sits inside the bar, or
   to its right when the bar is too short. The tables the last block wrote
@@ -187,14 +190,22 @@ from the state stream.
   | evicted | grey | The field of the leaf |
   | deleted | red | The fields `deleted` and `pruned` |
 - **Controls.** A checkbox for each tree (the last one checked cannot be
-  cleared), the scale (Linear, Log) and a menu of what the bars count: All
+  cleared), the scale (Linear, Log), a menu of what the bars count: All
   state, All non deleted (every state but deleted) and Reconciling only
-  (the solid parts; a table with none is left out).
+  (the solid parts; a table with none is left out), and the checkbox Hide
+  minor tables. It is checked at first and leaves these tables out of the
+  core tree: `system_config`, `nix_store_resets`,
+  `acme_issuance_attempts`, `user_invites`, `user_recoveries`,
+  `vault_directories` and `asset_directories` (`MINOR` in
+  `pages/state.js`). The line of the tree says how many are hidden. The
+  tiles of the header count every table.
 - The bar layout and the number formats are in `lib/stateBars.js`, and the
   styles in `styles/state.css`.
 - `fixtures/app/` has the page, fed by frames with count leaves as the app
   is. `fixtures/state-page/` (`pnpm run dev:state-page`) runs the page over
-  an in-memory cluster of a chosen size and hands it the stats directly.
+  an in-memory cluster of a chosen size and hands it the stats directly. It
+  fills the backup status, the nodes and the archive status for the
+  Replication tab.
 
 ### Sessions (`pages/sessions.js`)
 

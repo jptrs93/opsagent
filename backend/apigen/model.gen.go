@@ -3841,6 +3841,10 @@ type BlockFrame struct {
 	Time     int64                `json:"time"`
 	Core     Maybe[CoreFrame]     `json:"core,omitzero"`
 	Reported Maybe[ReportedFrame] `json:"reported,omitzero"`
+	// The size of the write log at the block: the bytes of every block up to
+	// it, each as a record of a file of blocks, uncompressed. Sent to a
+	// cluster admin and 0 for any other viewer and in a receipt.
+	LogSizeBytes uint64 `json:"log_size_bytes"`
 }
 
 // CoreFrame is the changes to the core tree of a viewer, in the order they

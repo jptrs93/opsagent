@@ -50,6 +50,9 @@ func (f *treeFollower) open() *apigen.EventStreamMsg {
 		Core:     apigen.Some(apigen.CoreFrame{WriteSeq: core, Changes: sent.Core}),
 		Reported: apigen.Some(apigen.ReportedFrame{WriteSeq: reported, Changes: sent.Reported}),
 	})
+	if f.admin {
+		msg.Block.Value.LogSizeBytes = uint64(f.h.Store.LogBytes())
+	}
 	f.attachNodeAccess(trees, viewer, msg)
 	return msg
 }
@@ -77,6 +80,9 @@ func (f *treeFollower) step(c *state.Commit) (*apigen.EventStreamMsg, bool) {
 		return msg, msg.NodeAccess.Present
 	}
 	frame := apigen.BlockFrame{BlockSeq: c.Block.BlockSeq, Time: state.BlockTime(c.Block)}
+	if f.admin {
+		frame.LogSizeBytes = uint64(c.LogBytes)
+	}
 	if f.admin || len(sent.Core) > 0 {
 		frame.Core = apigen.Some(apigen.CoreFrame{WriteSeq: c.Block.Seal.Core.WriteSeq, Changes: sent.Core})
 	}

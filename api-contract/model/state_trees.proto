@@ -492,6 +492,10 @@ message BlockFrame {
   int64 time = 2 [(cp.js_type) = "number"];
   CoreFrame core = 3;
   ReportedFrame reported = 4;
+  // The size of the write log at the block: the bytes of every block up to
+  // it, each as a record of a file of blocks, uncompressed. Sent to a
+  // cluster admin and 0 for any other viewer and in a receipt.
+  uint64 log_size_bytes = 5 [(cp.js_type) = "number"];
 }
 
 // CoreFrame is the changes to the core tree of a viewer, in the order they

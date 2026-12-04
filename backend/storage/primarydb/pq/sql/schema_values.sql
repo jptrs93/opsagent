@@ -20,6 +20,14 @@ CREATE TABLE IF NOT EXISTS pruned_counts (
     versions    INTEGER NOT NULL DEFAULT 0
 );
 
+-- The size of the write log: the bytes of every block, each as a record of a
+-- file of blocks (pq/blockfile.go). The write of a block adds the size of the
+-- block in its transaction. A database with no row is measured at Open.
+CREATE TABLE IF NOT EXISTS log_size (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    bytes INTEGER NOT NULL
+);
+
 -- Plain values and secrets share one file system per space with these folders.
 --
 -- No table of this namespace states that a key is unique among its siblings.

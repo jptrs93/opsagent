@@ -4,13 +4,15 @@
 // The floating panel switches the dataset, the viewer and the clock; it
 // persists in the URL hash. The fixture hands the page its stats directly:
 // in the app they are built from the state stream (src/lib/stateStats.js).
+// The Replication tab reads the backup status and the nodes from their
+// stores and requests the archive status, so the fixture fills all three.
 import "/src/state/theme.js";
 import van from "vanjs-core";
 import {capi} from "/src/capi/index.js";
 import {sidebar} from "/src/components/sidebar.js";
 import {accountS} from "/src/state/account.js";
-import {deploymentsStreamS} from "/src/state/deployments.js";
-import {DATASETS, createCluster, statsOf, syncBackup, writeBlock} from "./mock.js";
+import {backupStatusS, deploymentsStreamS, machinesS} from "/src/state/deployments.js";
+import {DATASETS, archiveStatusOf, backupStatusOf, createCluster, statsOf, syncBackup, writeBlock} from "./mock.js";
 import {statePage} from "/src/pages/state.js";
 
 const {button, div, label, option, p, select, span} = van.tags;
@@ -53,7 +55,12 @@ const isAdmin = () => viewer.val === "admin";
 // The stats the app builds from the block frames and the count leaves a
 // cluster admin is sent. Any other viewer has none.
 const statsS = van.state(null);
-const publish = () => { statsS.val = isAdmin() ? statsOf(cluster) : null; };
+const publish = () => {
+    statsS.val = isAdmin() ? statsOf(cluster) : null;
+    backupStatusS.val = backupStatusOf(cluster);
+    machinesS.val = cluster.nodes.map((n) => ({id: n.id, name: n.name, evicted: n.evicted}));
+};
+capi.postV1ArchiveStatus = async () => archiveStatusOf(cluster);
 
 let cluster = createCluster(dataset.val);
 cluster.backupMode = backup.val;

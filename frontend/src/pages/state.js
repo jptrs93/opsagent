@@ -1,13 +1,17 @@
-// The State page: the head of the write log as tiles, and a bar for each
-// entity table of the core and reported streams, split by the prune class of
-// its rows, with the part the cluster is reconciled against drawn solid. A
-// versioned entity and its versions are one pair. It is for a cluster admin
-// and makes no request: it reads `statsS`, which lib/stateStats.js builds
-// from the block frames and the count leaves of the state stream.
+// The State page, for a cluster admin, in two tabs. Breakdown is the head of
+// the write log as tiles, and a bar for each entity table of the core and
+// reported streams, split by the prune class of its rows, with the part the
+// cluster is reconciled against drawn solid. A versioned entity and its
+// versions are one pair. It makes no request: it reads `statsS`, which
+// lib/stateStats.js builds from the block frames and the count leaves of the
+// state stream. Replication is pages/replication.js.
 import van from "vanjs-core";
 import {checkIcon, chevronDownIcon} from "../lib/icons.js";
 import {activateOnKey, anchoredMenu, menuTrigger, roveFocus} from "../components/selectMenu.js";
 import {age, barLength, formatCompact, formatCount, percent, splitBar} from "../lib/stateBars.js";
+import {fmtSize} from "../lib/assetExplorer.js";
+import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
+import {replicationDot, replicationPanel} from "./replication.js";
 
 const {button, div, input, label, p, span} = van.tags;
 
@@ -25,6 +29,12 @@ const ACCENTS = {
     node_status_history: "#818cf8",
 };
 const accentOf = (t) => ACCENTS[t.branch] || "#8791a1";
+
+const BREAKDOWN = "breakdown";
+const REPLICATION = "replication";
+
+// The tables of the core tree that Hide minor tables leaves out.
+const MINOR = new Set(["system_config", "nix_store_resets", "acme_issuance_attempts", "user_invites", "user_recoveries", "vault_directories", "asset_directories"]);
 
 const TREES = [
     {id: "core", label: "Core", hint: "Every entity of the core stream, the sessions included"},
@@ -52,6 +62,8 @@ export function statePage({isAdmin = () => false, statsS}) {
     const scale = van.state("linear");
     const shown = van.state(new Set(TREES.map((t) => t.id)));
     const scope = van.state("all");
+    const hideMinor = van.state(true);
+    const activeTab = van.state(BREAKDOWN);
     const now = van.state(Date.now());
     const box = van.state({w: 900, h: 520});
 
@@ -79,28 +91,6 @@ export function statePage({isAdmin = () => false, statsS}) {
         span({class: `cluster-tone font-mono text-sm ${tone ? "" : "text-gray-200"}`, "data-tone": tone}, value),
         span({class: "truncate text-[11px] text-gray-500", title: sub}, sub));
 
-    // The backup of the log to a bucket, when the stats state one: off, up to
-    // date, or how many blocks the bucket is behind.
-    const backupTile = (backup, head) => {
-        if (!backup) return '';
-        if (!backup.enabled) {
-            return tile("Backup", "Backup off", "the log is not copied to a bucket", {tone: "off", testId: "state-tile-backup"});
-        }
-        const behind = Math.max(0, head.blockSeq - backup.blockSeq);
-        const stale = now.val - backup.lastSyncTime > 30_000;
-        const tone = backup.error || stale ? "error" : behind === 0 ? "ok" : "";
-        const value = behind === 0 ? "Up to date" : `${formatCount(behind)} ${behind === 1 ? "block" : "blocks"} behind`;
-        const line = (name, text, rowTone = "") => div({class: "flex items-baseline justify-between gap-2 text-[11px]"},
-            span({class: "text-gray-500"}, name),
-            span({class: `cluster-tone truncate font-mono ${rowTone ? "" : "text-gray-300"}`, "data-tone": rowTone, title: text}, text));
-        return div({class: "cluster-tile", "data-testid": "state-tile-backup", title: "The blocks of the log copied to the backup bucket"},
-            span({class: "col-head classic:text-[10px]"}, "Backup"),
-            span({class: `cluster-tone font-mono text-sm ${tone ? "" : "text-gray-200"}`, "data-tone": tone}, value),
-            line("Backed up block", `#${formatCount(backup.blockSeq)}`),
-            line("Last sync", backup.lastSyncTime ? age(backup.lastSyncTime, now.val) : "never", stale ? "error" : ""),
-            backup.error ? line("Error", backup.error, "error") : '');
-    };
-
     const header = () => {
         const {data} = overview.val;
         if (!data) return div({class: "px-3 py-3 text-xs text-gray-500"}, "Waiting for the state stream...");
@@ -121,7 +111,8 @@ export function statePage({isAdmin = () => false, statsS}) {
                     {title: "Rows of the entity tables: every entity that is not pruned", testId: "state-tile-entities"}),
                 tile("Reconciling", formatCount(reconciling), `core ${formatCompact(reconcilingIn(data.tables.core))} · reported ${formatCompact(reconcilingIn(data.tables.reported))} · ${percent(reconciling, rows)}`,
                     {title: "Rows the cluster is reconciled against: what the node projections are derived from, and the current statuses the scheduler reads", testId: "state-tile-reconciling"}),
-                backupTile(data.backup, head)),
+                tile("Log size", fmtSize(head.logBytes), `uncompressed · ${fmtSize(Math.round(head.logBytes / Math.max(1, head.blockSeq)))} a block`,
+                    {title: "The bytes of every block of the write log, each as a record of a block file before compression", testId: "state-tile-log-size"})),
         );
     };
 
@@ -202,7 +193,11 @@ export function statePage({isAdmin = () => false, statsS}) {
             seg(scale, "linear", "Linear", {"data-testid": "state-scale-linear", title: "Bar length in proportion to the count"}),
             seg(scale, "log", "Log", {"data-testid": "state-scale-log", title: "Bar length by the order of magnitude, so the small tables show"})),
         span({class: "h-4 w-px bg-gray-700 slate:bg-line graphite:bg-line"}),
-        scopeMenu);
+        scopeMenu,
+        span({class: "h-4 w-px bg-gray-700 slate:bg-line graphite:bg-line"}),
+        label({class: "st-check", "data-testid": "state-hide-minor", title: `Leaves out the small bookkeeping tables of the core tree: ${[...MINOR].join(", ")}`},
+            input({type: "checkbox", checked: () => hideMinor.val, onchange: (e) => { hideMinor.val = e.target.checked; }}),
+            "Hide minor tables"));
 
     // --- bars ---------------------------------------------------------------------
 
@@ -261,8 +256,10 @@ export function statePage({isAdmin = () => false, statsS}) {
             .sort((a, b) => Math.max(...b.map((t) => t.entities)) - Math.max(...a.map((t) => t.entities)) || a[0].key.localeCompare(b[0].key));
     };
 
-    const section = (tree, allOfTree, trackW) => {
+    const section = (tree, everyTable, trackW) => {
         const sc = scope.val;
+        const allOfTree = hideMinor.val && tree.id === "core" ? everyTable.filter((t) => !MINOR.has(t.key)) : everyTable;
+        const minor = everyTable.length - allOfTree.length;
         const reconciling = reconcilingIn(allOfTree);
         const filtered = allOfTree.map((t) => scoped(sc, t));
         const tables = sc === "reconciling" ? filtered.filter((t) => t.entities) : filtered;
@@ -276,7 +273,8 @@ export function statePage({isAdmin = () => false, statsS}) {
                 span({class: "text-xs text-gray-500"},
                     sc === "reconciling"
                         ? `${percent(reconciling, sumRows(allOfTree))} of ${formatCount(sumRows(allOfTree))} rows · ${hidden ? `${hidden} tables with nothing reconciling are left out` : "every table has rows reconciling"}`
-                        : `${formatCount(reconciling)} reconciling (${percent(reconciling, total)}) · ${tables.filter((t) => t.entities).length} of ${tables.length} tables hold rows · ${tree.hint.toLowerCase()}`)),
+                        : `${formatCount(reconciling)} reconciling (${percent(reconciling, total)}) · ${tables.filter((t) => t.entities).length} of ${tables.length} tables hold rows · ${tree.hint.toLowerCase()}`),
+                minor ? span({class: "text-xs text-gray-500", "data-testid": `state-minor-hidden-${tree.id}`}, `· ${minor} minor tables hidden`) : ""),
             ...groupsOf(tables).map((group) => group.length === 1
                 ? barRow(group[0], {max, trackW})
                 : div({class: "st-pair", "data-testid": `state-pair-${group[0].key}`},
@@ -316,19 +314,21 @@ export function statePage({isAdmin = () => false, statsS}) {
 
     const forbidden = van.derive(() => !isAdmin());
 
+    const strip = tabStrip({label: "State"},
+        tabButton({id: BREAKDOWN, activeTab, title: "Breakdown", testid: `state-tab-${BREAKDOWN}`}),
+        tabButton({id: REPLICATION, activeTab, title: "Replication", testid: `state-tab-${REPLICATION}`, trailing: replicationDot()}));
+    const tabs = div({class: "flex h-full min-h-0 flex-col"},
+        strip,
+        div({class: "page-body"},
+            tabPanel(activeTab, BREAKDOWN, div({class: "flex h-full min-h-0 flex-col"}, () => header(), toolbar(), chartHost, legend())),
+            tabPanel(activeTab, REPLICATION, replicationPanel({shown: () => !forbidden.val && activeTab.val === REPLICATION}))));
+
     const page = div({class: "page", "data-testid": "state-page"},
-        () => {
-            if (forbidden.val) {
-                return div({class: "flex flex-col gap-1 px-4 py-6", "data-testid": "state-forbidden"},
-                    p({class: "text-sm text-gray-300"}, "The State page is for cluster admins."),
-                    p({class: "text-xs text-gray-500"}, "It counts every entity of the core and reported trees, so it needs a scope of the whole cluster."));
-            }
-            return div({class: "flex h-full min-h-0 flex-col"},
-                () => header(),
-                toolbar(),
-                chartHost,
-                legend());
-        });
+        () => forbidden.val
+            ? div({class: "flex flex-col gap-1 px-4 py-6", "data-testid": "state-forbidden"},
+                p({class: "text-sm text-gray-300"}, "The State page is for cluster admins."),
+                p({class: "text-xs text-gray-500"}, "It counts every entity of the core and reported trees, so it needs a scope of the whole cluster."))
+            : tabs);
 
     const tick = setInterval(() => {
         if (!page.isConnected) { clearInterval(tick); return; }

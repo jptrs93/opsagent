@@ -161,6 +161,7 @@ export function createCluster(dataset) {
         nodeStatusHistory: nodeNames.map((name) => ({name, n: fresh ? 3 : int(shape.uptimeDays * 40, shape.uptimeDays * 160)})),
         chunks: {log_chunks: chunk(3), deployment_metrics_chunks: chunk(2.2), node_metrics_chunks: chunk(1)},
         lastWrite: {},
+        logBytes: head * (fresh ? 900 : 2_350),
         backupMode: "on",
         backup: {blockSeq: head, lastSyncTime: now - 2_000},
         rand,
@@ -213,6 +214,7 @@ export function writeBlock(cluster) {
     }
 
     cluster.blockSeq = seq;
+    cluster.logBytes += 300 + Math.floor(rand() * (streams.includes("core") ? 6_000 : 900));
     for (const stream of streams) cluster.writeSeq[stream] += 1;
     for (const key of changedTables) cluster.lastWrite[key] = seq;
     cluster.lastBlock = {time: Date.now(), changedTables};
@@ -402,11 +404,36 @@ export function syncBackup(cluster) {
     cluster.backup = {blockSeq: cluster.blockSeq, lastSyncTime: Date.now()};
 }
 
-function backupOf(cluster) {
-    if (cluster.backupMode === "off") return {enabled: false};
+// The backup status sidecar of the cluster, which the Replication tab reads.
+export function backupStatusOf(cluster) {
+    const dbSizeBytes = Math.round(cluster.logBytes * 2.6);
+    if (cluster.backupMode === "off") return {configured: false, dbSizeBytes, localBlockSeq: cluster.blockSeq};
+    const stalled = cluster.backupMode === "stalled";
     return {
-        enabled: true, ...cluster.backup,
-        error: cluster.backupMode === "stalled" ? "bucket unreachable: connection refused" : "",
+        configured: true, running: true, inSync: cluster.backup.blockSeq === cluster.blockSeq, dbSizeBytes,
+        localBlockSeq: cluster.blockSeq, remoteBlockSeq: cluster.backup.blockSeq, lastSyncAt: new Date(cluster.backup.lastSyncTime),
+        format: 6, files: 3, error: stalled ? "bucket unreachable: connection refused" : "",
+    };
+}
+
+// The archive status the Replication tab requests: the chunk records of the
+// cluster split over its nodes.
+export function archiveStatusOf(cluster) {
+    const nodes = cluster.nodes.filter((n) => !n.evicted);
+    const counts = (chunks, each) => ({chunks, bytes: chunks * each});
+    const kind = (c, each, first) => {
+        const total = Math.floor(c.n / nodes.length) + (first ? c.n % nodes.length : 0);
+        const archived = Math.floor(c.archived / nodes.length) + (first ? c.archived % nodes.length : 0);
+        return {local: counts(total, each), archived: counts(archived, each), pending: counts(total - archived, each), lastArchivedAt: Date.now() - 40 * 60_000};
+    };
+    return {
+        enabled: true,
+        nodes: nodes.map((n, i) => ({
+            nodeId: n.id,
+            logs: kind(cluster.chunks.log_chunks, 38e6, i === 0),
+            deploymentMetrics: kind(cluster.chunks.deployment_metrics_chunks, 410e3, i === 0),
+            nodeMetrics: kind(cluster.chunks.node_metrics_chunks, 1.2e6, i === 0),
+        })),
     };
 }
 
@@ -419,9 +446,9 @@ export function statsOf(cluster) {
             blockSeq: cluster.blockSeq,
             writeSeq: {...cluster.writeSeq},
             lastBlockTime: cluster.lastBlock.time,
+            logBytes: cluster.logBytes,
         },
         tables: tablesOf(cluster),
-        backup: backupOf(cluster),
         changedTables: [...cluster.lastBlock.changedTables],
     };
 }

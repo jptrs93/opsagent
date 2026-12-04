@@ -164,8 +164,10 @@ described under [State trees](#state-trees).
 - A cluster admin is sent the block frame of every block, with both frames
   and the `write_seq` of each stream, also when a frame holds no change
   (`treeFollower.step`). The frames give it the head of the log: the block,
-  its time and the last event of each stream. The State page reads it
-  there ([frontend.md](frontend.md#the-state-page)).
+  its time, the last event of each stream, and the size of the log in
+  `log_size_bytes` ([The write log](#the-write-log)). The State page reads
+  it there ([frontend.md](frontend.md#the-state-page)). `log_size_bytes`
+  is 0 in the frame of any other viewer and in a receipt.
 - A heartbeat message every five seconds carries `heartbeat` and the current
   `block_seq`.
 - A frame carries the view state. What a tree holds beyond it is served by
@@ -1518,6 +1520,22 @@ The readers:
 | `pq.LastSeal()` and `pq.LastBlockSeq()` | The number and the seal of the last block. A log with no block is at 0 with the empty seal |
 | `pq.LatestMutation(type, id)` | The newest logged mutation of one entity, through the `(entity_type, entity_id, write_seq)` index of its stream |
 | `pq.VerifyLog()` | Every block against its seal: the blocks and the events of each stream numbered with no gap, and each hash chained from the first block. Nothing calls it at start. The tests call it |
+| `pq.LogBytes()` | The size of the log, from the table `log_size` |
+
+The size of the log is the bytes of every block, each as a record of a
+file of blocks before compression ([backup.md](backup.md#the-file-format)):
+the size of one file that holds the whole log.
+
+- The table `log_size` holds it in one row. The write of the row of a
+  block adds the size of the block in the same transaction
+  (`pq.insertBlock`, which `Seal` and `AppendBlocks` call), so a restore
+  counts each block it appends.
+- A database with no row is measured when it is opened (`measureLog` in
+  `pq.Open`): every block is read and encoded once. A database that
+  v0.0.642 or an earlier release wrote last has no row.
+- `state.Engine` reads the size at a start and adds the size of each block
+  it seals (`Engine.LogBytes`). A `state.Commit` carries it as `LogBytes`,
+  and the event stream sends it to a cluster admin in each block frame.
 
 The entity tables hold the state trees: a row for every entity that is not
 pruned ([State trees](#state-trees)). They are a function of the log, and a

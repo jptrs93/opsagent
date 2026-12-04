@@ -31,7 +31,9 @@ test('the stats are the head of the last block frame and a row for each table fr
     const tree = createTree();
     applyMessage(tree, opening(), true);
     const stats = stateStats(tree);
-    assert.deepEqual(stats.head, {blockSeq: 40, writeSeq: {core: 40, reported: 40}, lastBlockTime: 40_000});
+    assert.deepEqual(stats.head, {blockSeq: 40, writeSeq: {core: 40, reported: 40}, lastBlockTime: 40_000, logBytes: 0});
+    applyMessage(tree, {blockSeq: 41, block: {blockSeq: 41, time: 41_000, logSizeBytes: 96_000, core: {writeSeq: 41, changes: []}, reported: {writeSeq: 40, changes: []}}});
+    assert.deepEqual(stateStats(tree).head, {blockSeq: 41, writeSeq: {core: 41, reported: 40}, lastBlockTime: 41_000, logBytes: 96_000});
     assert.deepEqual(states(table(stats, 'core', 'deployments')), [['reconciling', 'main', 3], ['deleted', 'bad', 1]]);
     assert.deepEqual(states(table(stats, 'core', 'deployment_versions')), [['reconciling', 'main', 4], ['history', 'soft', 9], ['deleted', 'bad', 6]], 'what the classes leave of the versions is history');
     assert.equal(table(stats, 'core', 'deployment_versions').versionsOf, 'deployments');
@@ -48,16 +50,6 @@ test('the stats are the head of the last block frame and a row for each table fr
     assert.deepEqual([table(stats, 'core', 'spaces').entities, table(stats, 'core', 'spaces').states], [0, []], 'a type with no count is an empty table');
     assert.deepEqual(stats.changedTables, [], 'the first frame names no table as written by its block');
     assert.equal(new Set(Object.values(stats.tables).flat().map(t => `${t.stream}/${t.key}`)).size, 32);
-});
-
-test('the backup of the stats is the backup status sidecar, and absent until one is sent', () => {
-    const tree = createTree();
-    applyMessage(tree, opening(), true);
-    assert.equal(stateStats(tree).backup, null);
-    applyMessage(tree, {backupStatus: {configured: true, running: true, localBlockSeq: 40, remoteBlockSeq: 38, lastSyncAt: new Date(39_000), error: 'upload failed'}});
-    assert.deepEqual(stateStats(tree).backup, {enabled: true, blockSeq: 38, lastSyncTime: 39_000, error: 'upload failed'});
-    applyMessage(tree, {backupStatus: {configured: false, localBlockSeq: 40}});
-    assert.deepEqual(stateStats(tree).backup, {enabled: false, blockSeq: 0, lastSyncTime: 0, error: ''});
 });
 
 test('the tables a block wrote are those of the types its frame changes', () => {

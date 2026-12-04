@@ -1346,8 +1346,8 @@ export async function runBackupRestoreSetup(page, opts = {}) {
 
 async function waitForBackupReplicationInSync(page) {
   await step('wait for backup replication in sync', async () => {
-    await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
-    await page.getByTestId('nodes-tab-replication').click();
+    await page.getByTestId('nav-state').click();
+    await page.getByTestId('state-tab-replication').click();
     // No text fallback here: the Metrics page stays in the document while
     // hidden, and a "not running" row there comes first in document order.
     const status = page.getByTestId('backup-replication-status');
@@ -1430,8 +1430,8 @@ export async function expectNodeMetricsArchived(page, {nodes, timeout = ARCHIVE_
 }
 
 async function openArchiveStatus(page) {
-  await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
-  await page.getByTestId('nodes-tab-replication').click();
+  await page.getByTestId('nav-state').click();
+  await page.getByTestId('state-tab-replication').click();
   await expect(page.getByTestId('archive-card')).toHaveAttribute('data-state', 'loaded', {timeout: LONG_UI_TIMEOUT});
 }
 
@@ -1455,8 +1455,8 @@ function writeArchiveState(cfg) {
 
 export async function expectBackupStorageDisabled(page) {
   await step('verify backup storage is disabled', async () => {
-    await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
-    await page.getByTestId('nodes-tab-replication').click();
+    await page.getByTestId('nav-state').click();
+    await page.getByTestId('state-tab-replication').click();
     await expect(page.getByTestId('backup-replication-unconfigured')).toContainText('not configured', {timeout: LONG_UI_TIMEOUT});
   });
 }

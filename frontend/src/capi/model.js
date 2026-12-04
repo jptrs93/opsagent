@@ -2730,6 +2730,7 @@
  * @property {number} time
  * @property {CoreFrame} core
  * @property {ReportedFrame} reported
+ * @property {number} logSizeBytes
  */
 /**
  * @typedef {Object} CoreFrame
@@ -33982,6 +33983,9 @@ export function writeBlockFrame(message, writer) {
         writeReportedFrame(message.reported, writer);
         writer.ldelim();
     }
+    if (message.logSizeBytes !== undefined && message.logSizeBytes !== null && message.logSizeBytes !== 0) {
+        writer.uint32(tag(5, WIRE.VARINT)).uint64(Math.trunc(message.logSizeBytes));
+    }
 }
 
 
@@ -34003,7 +34007,7 @@ export function encodeBlockFrame(message) {
  */
 function decodeBlockFrameMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {blockSeq: 0, time: 0, core: undefined, reported: undefined };
+    const message = {blockSeq: 0, time: 0, core: undefined, reported: undefined, logSizeBytes: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -34021,6 +34025,10 @@ function decodeBlockFrameMessage(reader, length) {
             }
             case 4: {
                 message.reported = decodeReportedFrameMessage(reader, reader.uint32());
+                break;
+            }
+            case 5: {
+                message.logSizeBytes = readInt64(reader, "uint64");
                 break;
             }
             default:

@@ -39,6 +39,8 @@ type Engine struct {
 	seal apigen.BlockSeal
 	// lastTime is the time of the last block: that of its last event.
 	lastTime int64
+	// logBytes is the size of the write log up to the last block.
+	logBytes int64
 	// self is the node of this machine: the author of what the primary
 	// writes of its own accord.
 	self uint64
@@ -70,6 +72,10 @@ func Open(dbPath, machineID string) *Engine {
 	s.lastTime, err = s.q.BlockTime(ctx, last)
 	if err != nil {
 		panic(fmt.Sprintf("reading the time of the last block: %v", err))
+	}
+	s.logBytes, err = s.q.LogBytes(ctx)
+	if err != nil {
+		panic(fmt.Sprintf("reading the size of the write log: %v", err))
 	}
 	s.self, err = s.q.GetNodeIDByIdentifier(ctx, machineID)
 	if err != nil {
@@ -118,6 +124,10 @@ func (s *Engine) WriteBlocks(ctx context.Context, w io.Writer, from, to, stopAtS
 // LastBlockTime is the time of the last block on disk. A caller reads it as
 // it reads LastBlockSeq.
 func (s *Engine) LastBlockTime() int64 { return s.lastTime }
+
+// LogBytes is the size of the write log up to the last block on disk
+// (pq.LogBytes). A caller reads it as it reads LastBlockSeq.
+func (s *Engine) LogBytes() int64 { return s.logBytes }
 
 // Heads is where each stream is after the last block on disk: the number of
 // its last event. A caller reads it as it reads LastBlockSeq.

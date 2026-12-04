@@ -291,7 +291,7 @@ const SHOTS = {
         await p.getByTestId("node-access-policy-editor").waitFor();
     }},
     "cluster-enrollments": {steps: async (p) => { await nav(p, "cluster"); await tab(p, "nodes-tab-enrollments"); await p.locator("[data-testid^='enrollment-request-']").first().waitFor(); await noLoading(p); }},
-    "cluster-replication": {steps: async (p) => { await nav(p, "cluster"); await tab(p, "nodes-tab-replication"); await p.getByTestId("backup-replication-status").waitFor(); }},
+    "state-replication": {steps: async (p) => { await nav(p, "state"); await tab(p, "state-tab-replication"); await p.getByTestId("backup-replication-status").waitFor(); }},
     "settings": {steps: async (p) => { await nav(p, "settings"); await p.getByTestId("settings-page").waitFor(); await p.locator("[data-testid^='setting-row-']").first().waitFor(); }},
     "shell-stream-card": {clip: (w, h) => ({x: 0, y: h - 300, width: 520, height: 300}), steps: async (p) => {
         await p.getByTestId("stream-status").hover();

@@ -24,7 +24,9 @@ type WriteOperation func(q *pq.Queries, b *Block)
 // of changes and every holder takes its scope again. Projection is what the
 // block changed in the node projection tree, for each node that takes it.
 type Commit struct {
-	Block      *apigen.Block
+	Block *apigen.Block
+	// LogBytes is the size of the write log up to the block.
+	LogBytes   int64
 	Changes    []statetree.Change
 	Projection projection.Changes
 }
@@ -74,6 +76,7 @@ func (s *Engine) run() {
 			s.fatal(ctx, ioErr)
 		} else if sealed != nil {
 			s.last, s.seal, s.lastTime = sealed.BlockSeq, sealed.Seal, BlockTime(sealed)
+			s.logBytes += b.w.Bytes()
 			s.publishLocked(ctx, sealed)
 		}
 		s.Mu.Unlock()
@@ -122,7 +125,7 @@ func (s *Engine) publishLocked(ctx context.Context, sealed *apigen.Block) {
 	changes := s.trees.Forest.Take()
 	projected := s.fold.Take()
 	s.scheduler.routesChanged(s.fold, projected, sealed.BlockSeq)
-	commit := &Commit{Block: sealed, Changes: changes, Projection: projected}
+	commit := &Commit{Block: sealed, LogBytes: s.logBytes, Changes: changes, Projection: projected}
 	for _, sub := range slices.Clone(s.subscribers) {
 		sub.notify(ctx, commit)
 	}

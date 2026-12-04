@@ -44,21 +44,39 @@ type ViewerMessage mat {
     block_seq@8: i64
     reserve @10
     block@11: ?BlockFrame
+    // the backup of the write log to the bucket, as the replicator of the
+    // leader states it, with the placement of the asset content. Sent to a
+    // viewer who may view the cluster
     backup_status@5: ?type BackupStatus {
+        reserve @4, @5, @13
+        // the Backup settings enable the backup
         configured@1: bool
         running@2: bool
+        // the bucket holds every block of the log
         in_sync@3: bool
-        local_txid@4: u64
-        remote_txid@5: u64
-        // epoch ms
-        last_successful_sync_at@6: ?i64
+        // the last time an upload left the bucket with every block the log
+        // held, epoch ms
+        last_sync_at@6: ?i64
         error@7: string
         asset_pending@8: u32
         asset_target_s3@9: bool
         asset_error@10: string
         asset_keep_local@11: bool
+        // the database file with its write-ahead log
         db_size_bytes@12: u64
-        wal_size_bytes@13: u64
+        // the last block of the log
+        local_block_seq@14: i64
+        // the last block the bucket holds from block 1 with no gap
+        remote_block_seq@15: i64
+        // the storage format of the log, which names the directory of the
+        // bucket the replicator writes
+        format@16: u32
+        // the directories of other formats the bucket holds
+        other_formats@17: []u32
+        // the files of the directory
+        files@18: u32
+        // epoch ms
+        last_compaction_at@19: ?i64
     }
     // a message for each deployment whose ingress the primary cannot serve
     // as stated, within the deployments the viewer takes
@@ -105,6 +123,11 @@ type BlockFrame mat {
     time@2: i64
     core@3: ?CoreFrame
     reported@4: ?ReportedFrame
+    // The size of the write log at the block: the bytes of every block up
+    // to it, each as a record of a file of blocks, uncompressed. Stated
+    // for a cluster admin, and 0 for any other viewer and in the receipt
+    // of a write.
+    log_size_bytes@5: u64
 }
 
 // The changes to CoreStateTree, applied in order.

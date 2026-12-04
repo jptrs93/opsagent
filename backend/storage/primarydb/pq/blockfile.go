@@ -271,8 +271,7 @@ func (q *Queries) AppendBlocks(ctx context.Context, r io.Reader) error {
 				}
 			}
 		}
-		if _, err := q.db.ExecContext(ctx, `INSERT INTO blocks (block_seq, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash) VALUES (?, ?, ?, ?, ?, ?)`,
-			b.seq, b.epoch, seal.Core.WriteSeq, seal.Core.Hash, seal.Reported.WriteSeq, seal.Reported.Hash); err != nil {
+		if _, err := q.insertBlock(ctx, b); err != nil {
 			return err
 		}
 		last = b.seq

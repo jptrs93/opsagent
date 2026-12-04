@@ -38784,6 +38784,7 @@ func (m *BlockFrame) encodeUnchecked() []byte {
 			}
 		}
 	}
+	b = AppendUint64Field(b, m.LogSizeBytes, 5)
 	return append(b, m.unknownFields...)
 }
 
@@ -38846,6 +38847,8 @@ func mergeBlockFrame(b []byte, m *BlockFrame) (*BlockFrame, error) {
 			if err == nil {
 				m.Reported = Maybe[ReportedFrame]{Value: *value, Present: true}
 			}
+		case 5:
+			b, m.LogSizeBytes, err = ConsumeVarUint64(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {

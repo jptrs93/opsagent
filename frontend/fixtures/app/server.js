@@ -22,6 +22,7 @@ const by = (user, agent = false) => ({user, agent});
 // The store keeps the write of an entity as {createdTime, updatedTime,
 // blockSeq, author} with version or valueVersion, author being {user, agent}
 // as the pages read one. These state it as the wire does.
+const LOG_BYTES_A_BLOCK = 2_350;
 const writeOf = (meta) => ({blockSeq: meta.blockSeq, time: meta.updatedTime, author: meta.author.user, agentSession: meta.author.agent ? 1 : 0, createdTime: meta.createdTime});
 const versionOf = (type, meta) => type === T.DEPLOYMENT || STATUSES.has(type) ? Number(meta.version || 1) : VALUES.has(type) ? Number(meta.valueVersion || 1) : 0;
 // wrapperOf is a version of a deployment in a history answer. With no entity
@@ -186,7 +187,7 @@ class Store {
         }
         this.counted.clear();
         changes.push(...this.countChanges());
-        return {...blockFrame(this.blockSeq, changes), time: this.lastTime};
+        return {...blockFrame(this.blockSeq, changes), time: this.lastTime, logSizeBytes: this.blockSeq * LOG_BYTES_A_BLOCK};
     }
 
     // receipt is the answer of a write endpoint: each entity whole, a
@@ -229,7 +230,7 @@ class Store {
             written.push(item);
         }
         this.lastTime = time;
-        const message = {block: {...blockFrame(this.blockSeq, [...changes, ...this.countChanges()]), time}, blockSeq: this.blockSeq};
+        const message = {block: {...blockFrame(this.blockSeq, [...changes, ...this.countChanges()]), time, logSizeBytes: this.blockSeq * LOG_BYTES_A_BLOCK}, blockSeq: this.blockSeq};
         if (ops.some((op) => NODE_ACCESS_INPUTS.has(op.type))) {
             this.sidecars.nodeAccess = this.nodeAccess();
             message.nodeAccess = this.sidecars.nodeAccess;

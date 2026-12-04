@@ -88,6 +88,47 @@ func TestADatabaseMadeFromBlockFilesHoldsWhatTheWritesMade(t *testing.T) {
 	}
 }
 
+// The size of the log is the bytes of a file that holds every block. A
+// database made from files of the log holds the same size, and a database
+// that holds no size is measured when it is opened.
+func TestTheSizeOfTheLogIsTheBytesOfAFileOfEveryBlock(t *testing.T) {
+	dbPath, last, files := blockFilesForTest(t)
+	ctx := context.Background()
+	sizeOf := func(path string) int64 {
+		t.Helper()
+		q := Open(path)
+		defer q.Close()
+		size, err := q.LogBytes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return size
+	}
+	q := Open(dbPath)
+	var whole bytes.Buffer
+	if _, err := q.WriteBlocks(ctx, &whole, 1, last, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want := int64(whole.Len())
+	if got := sizeOf(dbPath); got != want {
+		t.Fatalf("the log is %d bytes and a file of its %d blocks is %d", got, last, want)
+	}
+	restored := filepath.Join(t.TempDir(), "primary.db")
+	if _, err := CreateFromBlocks(ctx, restored, readFilesForTest(files...)); err != nil {
+		t.Fatal(err)
+	}
+	if got := sizeOf(restored); got != want {
+		t.Fatalf("the log of a database made from files is %d bytes, want %d", got, want)
+	}
+	execForTest(t, dbPath, `DELETE FROM log_size`)
+	if got := sizeOf(dbPath); got != want {
+		t.Fatalf("a database that held no size was measured as %d bytes, want %d", got, want)
+	}
+}
+
 func TestBlockFilesWithAGapOrAChangedBlockAreRefused(t *testing.T) {
 	_, _, files := blockFilesForTest(t)
 	ctx := context.Background()

@@ -133,8 +133,9 @@ event stream sends it as a sidecar to a viewer of the cluster
 | `asset_*` | The placement of the asset content ([assets.md](assets.md)) |
 
 The log moves between two uploads, so `in_sync` is false for a few seconds
-after most blocks. The dashboard draws a backup as healthy while the last
-sync is not older than 30 seconds ([frontend.md](frontend.md)).
+after most blocks. The Replication tab of the State page draws a backup as
+healthy while the last sync is not older than 30 seconds
+([frontend.md](frontend.md#the-state-page)).
 
 ## Restore
 

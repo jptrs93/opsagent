@@ -102,21 +102,13 @@ const tableOf = (tree, stream, [key, type, name, branch, leftover, note, version
 };
 
 // stateStats is null for a viewer who is sent no count: any viewer but a
-// cluster admin. changedTables names the tables the last block wrote, and
-// backup is the backup of the log as the backup status sidecar states it.
+// cluster admin. changedTables names the tables the last block wrote.
 export function stateStats(tree) {
     if (!tree.counts.size) return null;
     const tables = Object.fromEntries(Object.entries(TABLES).map(([stream, defs]) => [stream, defs.map(def => tableOf(tree, stream, def))]));
     const head = tree.head;
-    const backup = tree.backupStatus;
     return {
-        head: {blockSeq: head.blockSeq, writeSeq: {core: head.core, reported: head.reported}, lastBlockTime: head.time},
-        backup: backup ? {
-            enabled: Boolean(backup.configured),
-            blockSeq: Number(backup.remoteBlockSeq || 0),
-            lastSyncTime: backup.lastSyncAt ? new Date(backup.lastSyncAt).getTime() : 0,
-            error: backup.error || "",
-        } : null,
+        head: {blockSeq: head.blockSeq, writeSeq: {core: head.core, reported: head.reported}, lastBlockTime: head.time, logBytes: head.logBytes},
         tables,
         changedTables: Object.values(tables).flat().filter(t => t.lastBlock === head.blockSeq).map(t => `${t.stream}/${t.key}`),
     };

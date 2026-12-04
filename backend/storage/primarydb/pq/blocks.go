@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/blockfile"
 )
 
 // The value of a Stream is the number of its field in apigen.Block. It is an
@@ -212,6 +213,7 @@ type BlockWriter struct {
 	header apigen.EventHeader
 	open   map[Stream]bool
 	fold   reduction
+	bytes  int64
 }
 
 // OpenBlock starts the block after the one numbered last, whose seal is
@@ -344,12 +346,68 @@ func (w *BlockWriter) Seal(ctx context.Context) (*apigen.Block, error) {
 			head.Hash = streamHash(head.Hash, s, w.block.BlockSeq, events)
 		}
 	}
-	seal := &w.block.Seal
-	if _, err := w.q.db.ExecContext(ctx, `INSERT INTO blocks (block_seq, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash) VALUES (?, ?, ?, ?, ?, ?)`,
-		w.block.BlockSeq, w.block.Epoch, seal.Core.WriteSeq, seal.Core.Hash, seal.Reported.WriteSeq, seal.Reported.Hash); err != nil {
+	var err error
+	if w.bytes, err = w.q.insertBlock(ctx, &storedBlock{seq: w.block.BlockSeq, epoch: w.block.Epoch, events: w.stored, seal: w.block.Seal}); err != nil {
 		return nil, err
 	}
 	return &w.block, nil
+}
+
+// Bytes is the size of the block Seal wrote, as LogBytes counts it.
+func (w *BlockWriter) Bytes() int64 { return w.bytes }
+
+// insertBlock writes the row of a block whose events are written, adds the
+// size of the block to the size of the log, and returns that size: the bytes
+// of the block as a record of a file of blocks.
+func (q *Queries) insertBlock(ctx context.Context, b *storedBlock) (int64, error) {
+	if _, err := q.db.ExecContext(ctx, `INSERT INTO blocks (block_seq, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash) VALUES (?, ?, ?, ?, ?, ?)`,
+		b.seq, b.epoch, b.seal.Core.WriteSeq, b.seal.Core.Hash, b.seal.Reported.WriteSeq, b.seal.Reported.Hash); err != nil {
+		return 0, err
+	}
+	size := blockBytes(b)
+	_, err := q.db.ExecContext(ctx, `INSERT INTO log_size (id, bytes) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes`, size)
+	return size, err
+}
+
+func blockBytes(b *storedBlock) int64 {
+	return int64(blockfile.RecordSize(len(encodeBlockRecord(b))))
+}
+
+// LogBytes is the size of the write log: the bytes of every block, each as a
+// record of a file of blocks.
+func (q *Queries) LogBytes(ctx context.Context) (int64, error) {
+	var size int64
+	err := q.db.QueryRowContext(ctx, `SELECT bytes FROM log_size WHERE id = 1`).Scan(&size)
+	return size, err
+}
+
+// measureLog writes the size of the log of a database that holds none: one
+// that a release up to v0.0.642 wrote last.
+func (q *Queries) measureLog(ctx context.Context) error {
+	return q.Tx(ctx, func(tx *Queries) error {
+		var held int
+		if err := tx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM log_size`).Scan(&held); err != nil || held > 0 {
+			return err
+		}
+		last, err := tx.LastBlockSeq(ctx)
+		if err != nil {
+			return err
+		}
+		var size int64
+		for after := int64(0); after < last; {
+			upTo := min(after+logPageBlocks, last)
+			blocks, err := tx.storedBlocks(ctx, after, upTo)
+			if err != nil {
+				return err
+			}
+			for _, b := range blocks {
+				size += blockBytes(b)
+			}
+			after = upTo
+		}
+		_, err = tx.db.ExecContext(ctx, `INSERT INTO log_size (id, bytes) VALUES (1, ?)`, size)
+		return err
+	})
 }
 
 func (q *Queries) insertEvent(ctx context.Context, s Stream, e *storedEvent) error {

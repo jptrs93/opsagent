@@ -54,13 +54,14 @@ const wrote = (tree, type, blockSeq) => {
 // cluster admin alone is sent: {tree, entities, versions}, each a map of
 // prune class to count. wrote holds the last block that changed something of
 // an entity type, as far as the frames say. head is the last block frame:
-// its block, its time and the write_seq of each stream.
+// its block, its time, the write_seq of each stream and the size of the write
+// log, which a cluster admin alone is sent.
 export const createTree = () => ({
     blockSeq: 0,
     held: newNode(),
     entities: new Map(),
     wrote: new Map(),
-    head: {blockSeq: 0, time: 0, core: 0, reported: 0},
+    head: {blockSeq: 0, time: 0, core: 0, reported: 0, logBytes: 0},
     ...Object.fromEntries(maps.map(name => [name, new Map()])),
     systemConfig: undefined,
     ...Object.fromEntries(sidecars.map(name => [name, undefined])),
@@ -342,6 +343,7 @@ export function applyMessage(tree, message, opening = false) {
             blockSeq: Number(block.blockSeq || 0), time: Number(block.time || 0),
             core: block.core ? Number(block.core.writeSeq || 0) : tree.head.core,
             reported: block.reported ? Number(block.reported.writeSeq || 0) : tree.head.reported,
+            logBytes: Number(block.logSizeBytes || 0),
         };
     }
     for (const name of sidecars) {

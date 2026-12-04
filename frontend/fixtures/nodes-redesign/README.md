@@ -6,7 +6,7 @@
 > `docs/engineering/frontend.md` (Nodes).
 
 Nothing of the page is forked. It reads the real stores (`machinesS`,
-`nodeAccessPoliciesS`, `enrollmentsS`, `backupStatusS`, `spacesS`,
+`nodeAccessPoliciesS`, `enrollmentsS`, `spacesS`,
 `systemConfigS`, `deploymentsS`) and calls the real `capi` methods.
 
 Run from `frontend/`:
@@ -33,10 +33,10 @@ A tab strip in the Users & access style with four pinned tabs:
   inspector on the right (resizable, close with × or by clicking the row
   again): editable name, identifier, timestamps, every address with a copy
   button, the full transport key, agent and runtime versions, the spaces
-  the node may run (read-only, with a link to the Access policies tab), and
+  the node may run (read-only, with a link to the Space policies tab), and
   Drain / Evict for secondaries. Evicted nodes are hidden behind the
   `Evicted (n)` toggle in the toolbar and render muted at the bottom.
-- **Access policies** — the node access policies: one row per policy with
+- **Space policies** — the node access policies: one row per policy with
   its effect, name, nodes, spaces and an enable switch. The two built-ins
   carry a `built-in` tag and have no Edit or Delete; the switch of
   `system_everywhere` is locked on. The toolbar checks one node against one
@@ -47,10 +47,6 @@ A tab strip in the Users & access style with four pinned tabs:
   remote IP, agent version, requested, accept-as name and button; Enter in
   the name field accepts) and, under its own band, the secondary install
   command with a Copy button.
-- **Replication** — the backup status badge and sentence, tiles for local
-  and remote TXID, lag, and last successful sync, then the asset-pending
-  notice and any database or asset error. The tab's dot mirrors the badge
-  tone. Not-configured shows a short pointer to Settings.
 
 `mock.js` writes the datasets into the stores and replaces
 `getV1NodesEnrollmentsInfo`, `postV1NodesRename`, the three
@@ -69,14 +65,12 @@ to see a refusal.
 
 - `typical` — primary plus four secondaries (one draining, one disconnected,
   two narrowed by a deny policy, one more deny switched off), one evicted
-  node, one pending enrollment, backups in sync.
+  node, one pending enrollment.
 - `busy` — twelve live nodes with several host addresses each, two evicted,
-  three pending enrollments, backups catching up with assets moving to S3.
-- `empty` — a fresh install: the primary alone, nothing pending, backups not
-  configured.
+  three pending enrollments.
+- `empty` — a fresh install: the primary alone, nothing pending.
 - `trouble` — two disconnected secondaries, one draining on an old agent
-  with no runtime and unknown host addresses, a stale enrollment, replication not running with
-  a database error and an asset error.
+  with no runtime and unknown host addresses, a stale enrollment.
 
 ## Open questions
 

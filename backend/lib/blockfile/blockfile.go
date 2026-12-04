@@ -26,6 +26,9 @@ const (
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
+// RecordSize is the bytes of a record whose payload has payloadSize bytes.
+func RecordSize(payloadSize int) int { return headerSize + payloadSize }
+
 // WriteRecord writes one record and returns the bytes it wrote.
 func WriteRecord(w io.Writer, payload []byte) (int, error) {
 	if len(payload) > math.MaxUint32 {

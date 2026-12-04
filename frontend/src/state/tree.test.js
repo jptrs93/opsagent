@@ -246,19 +246,19 @@ test('a count leaf is kept by entity type, with the head of the log and the last
     assert.deepEqual([...changed].filter(name => name === 'counts'), ['counts']);
     assert.deepEqual(tree.counts.get(DEPLOYMENT), {tree: CORE, total: 3, reconciling: 2, deleted: 1, pruned: 0, versionsTotal: 12, versionsReconciling: 3, versionsDeleted: 4, versionsPruned: 0});
     assert.deepEqual(tree.counts.get(NODE_STATUS), {tree: REPORTED, total: 42, latest: 2, pruned: 0});
-    assert.deepEqual(tree.head, {blockSeq: 9, time: 9000, core: 9, reported: 9});
+    assert.deepEqual(tree.head, {blockSeq: 9, time: 9000, core: 9, reported: 9, logBytes: 0});
     assert.deepEqual([tree.wrote.get(DEPLOYMENT), tree.wrote.get(NODE_STATUS) || 0], [6, 0], 'the first frame states what is held: the block of a leaf is the block of its metadata');
 
-    assert.deepEqual([...applyMessage(tree, {blockSeq: 10, block: {blockSeq: 10, time: 10_500, core: {writeSeq: 9, changes: []}, reported: {writeSeq: 10, changes: [
+    assert.deepEqual([...applyMessage(tree, {blockSeq: 10, block: {blockSeq: 10, time: 10_500, logSizeBytes: 52_000, core: {writeSeq: 9, changes: []}, reported: {writeSeq: 10, changes: [
         ...status(NODE_STATUS, 1, {isConnected: false}, {version: 22}).slice(1).map(({tree: _, ...change}) => change),
         (({tree: _, ...change}) => change)(counts(REPORTED, NODE_STATUS, {total: 43, latest: 2})),
     ]}}})].sort(), ['counts', 'descriptors', 'nodeStatuses']);
-    assert.deepEqual(tree.head, {blockSeq: 10, time: 10_500, core: 9, reported: 10});
+    assert.deepEqual(tree.head, {blockSeq: 10, time: 10_500, core: 9, reported: 10, logBytes: 52_000}, 'a cluster admin is sent the size of the log in each block frame');
     assert.deepEqual([tree.wrote.get(DEPLOYMENT), tree.wrote.get(NODE_STATUS)], [6, 10]);
     assert.equal(tree.counts.get(NODE_STATUS).total, 43);
 
-    assert.deepEqual([...applyMessage(tree, {blockSeq: 11, block: {blockSeq: 11, time: 11_000, core: {writeSeq: 10, changes: []}}})], [], 'a block frame with no change moves the head alone');
-    assert.deepEqual(tree.head, {blockSeq: 11, time: 11_000, core: 10, reported: 10}, 'a frame that is not sent leaves the write_seq of its stream');
+    assert.deepEqual([...applyMessage(tree, {blockSeq: 11, block: {blockSeq: 11, time: 11_000, logSizeBytes: 52_400, core: {writeSeq: 10, changes: []}}})], [], 'a block frame with no change moves the head alone');
+    assert.deepEqual(tree.head, {blockSeq: 11, time: 11_000, core: 10, reported: 10, logBytes: 52_400}, 'a frame that is not sent leaves the write_seq of its stream');
 
     applyMessage(tree, frame(12, [gonePath(CORE, [6]), gonePath(REPORTED, [7])]));
     assert.equal(tree.counts.size, 0, 'a viewer who is no longer a cluster admin loses the counts');
