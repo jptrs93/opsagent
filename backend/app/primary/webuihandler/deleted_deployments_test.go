@@ -14,7 +14,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/lib/metrics/metricstore"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
@@ -34,8 +33,8 @@ type deletedFixture struct {
 func newDeletedFixture(t *testing.T) *deletedFixture {
 	t.Helper()
 	h, staging := newEnforcementTestHandler(t)
-	users.Write(h.Store, &apigen.User{ID: deploymentViewerID, Name: apigen.Some("depviewer")})
-	if _, err := h.Authz.CreateGrant(ruleGrant(deploymentViewerID, allowRule(apigen.AuthzSelector{
+	statetest.WriteUser(h.Store, &apigen.User{ID: deploymentViewerID, Name: apigen.Some("depviewer")})
+	if _, err := seedGrant(h.Store, ruleGrant(deploymentViewerID, allowRule(apigen.AuthzSelector{
 		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
 		Spaces:      exactSpaces(nodes.DefaultSpaceID),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT),

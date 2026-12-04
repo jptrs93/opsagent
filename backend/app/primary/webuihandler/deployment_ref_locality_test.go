@@ -52,15 +52,15 @@ func crossMountSpec(image string, sourceDeploymentID uint64) apigen.DeploymentSp
 
 func TestDeploymentRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	globalConfig, err := values.CreatePlainValue(h.Store, "global-endpoint", nodes.DefaultSpaceID, 0, h.Store.Self(), "https://global")
+	globalConfig, err := seedPlainValue(h.Store, "global-endpoint", nodes.DefaultSpaceID, 0, h.Store.Self(), "https://global")
 	if err != nil {
 		t.Fatalf("creating global config: %v", err)
 	}
-	prodConfig, err := values.CreatePlainValue(h.Store, "prod-endpoint", prod.ID, 0, h.Store.Self(), "https://prod")
+	prodConfig, err := seedPlainValue(h.Store, "prod-endpoint", prod.ID, 0, h.Store.Self(), "https://prod")
 	if err != nil {
 		t.Fatalf("creating prod config: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestDeploymentRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 
 func TestDeploymentAssetRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -121,11 +121,11 @@ func TestDeploymentAssetRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 
 func TestDeploymentAddressRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := nodes.CreateSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -155,11 +155,11 @@ func TestDeploymentAddressRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 
 func TestDeploymentCrossMountSourcesScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := nodes.CreateSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -189,15 +189,15 @@ func TestDeploymentCrossMountSourcesScopedToOwnOrGlobalSpace(t *testing.T) {
 
 func TestDeploymentSpaceMoveRevalidatesRefLocality(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := nodes.CreateSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	prodConfig, err := values.CreatePlainValue(h.Store, "prod-endpoint", prod.ID, 0, h.Store.Self(), "https://prod")
+	prodConfig, err := seedPlainValue(h.Store, "prod-endpoint", prod.ID, 0, h.Store.Self(), "https://prod")
 	if err != nil {
 		t.Fatalf("creating prod config: %v", err)
 	}

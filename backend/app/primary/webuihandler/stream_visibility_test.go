@@ -9,7 +9,6 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -37,7 +36,7 @@ func seedSpaceEntities(t *testing.T, h *Handler, spaceID uint64, tag string) spa
 	if err != nil {
 		t.Fatalf("create secret: %v", err)
 	}
-	plainValue, err := values.CreatePlainValue(h.Store, "config-"+tag, spaceID, 0, apigen.UserAuthor(1), "c")
+	plainValue, err := seedPlainValue(h.Store, "config-"+tag, spaceID, 0, apigen.UserAuthor(1), "c")
 	if err != nil {
 		t.Fatalf("create config: %v", err)
 	}
@@ -101,7 +100,7 @@ func TestSpaceScopedStreamSeesOnlyItsSpace(t *testing.T) {
 		t.Fatalf("delete of a deployment outside the scope was sent: %+v", msgs)
 	}
 
-	if _, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self()); err != nil {
+	if _, err := seedGrant(h.Store, clusterAdminGrant(2), h.Store.Self()); err != nil {
 		t.Fatal(err)
 	}
 	fold = f.fold()
@@ -133,7 +132,7 @@ func TestStreamsOpenedDuringCommitsSeeEveryBlockOnce(t *testing.T) {
 			defer wg.Done()
 			<-start
 			for i := range perWriter {
-				event, err := values.CreatePlainValue(h.Store, fmt.Sprintf("c-%d-%d", w, i), nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), "v")
+				event, err := seedPlainValue(h.Store, fmt.Sprintf("c-%d-%d", w, i), nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), "v")
 				if err != nil {
 					t.Error(err)
 					return
@@ -158,7 +157,7 @@ func TestStreamsOpenedDuringCommitsSeeEveryBlockOnce(t *testing.T) {
 		streams = append(streams, stream{ch, opening})
 	}
 	wg.Wait()
-	marker, err := values.CreatePlainValue(h.Store, "marker", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), "ready")
+	marker, err := seedPlainValue(h.Store, "marker", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), "ready")
 	if err != nil {
 		t.Fatal(err)
 	}

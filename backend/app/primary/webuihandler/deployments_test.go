@@ -405,7 +405,7 @@ func TestDeploymentAddressEnvRefsValidateAndBlockTargetChanges(t *testing.T) {
 		t.Fatalf("cross-node address ref = %+v", got)
 	}
 
-	nextSpace, err := nodes.CreateSpace(store, "other", store.Self())
+	nextSpace, err := seedSpace(store, "other", store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -587,7 +587,7 @@ func TestDeploymentIdentityIsScopedByNodeID(t *testing.T) {
 	if _, err := create(nodeB.ID, 1); err != nil {
 		t.Fatalf("same identity on another node: %v", err)
 	}
-	extraSpace, err := nodes.CreateSpace(store, "other", store.Self())
+	extraSpace, err := seedSpace(store, "other", store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}

@@ -191,7 +191,7 @@ func TestDeploymentCannotBePlacedOnANodeDeniedItsSpace(t *testing.T) {
 	}
 	createNodeAccessPolicy(t, h, "global only", exactNodes(node.ID), nodeAccessRule(true, allSpacesBut(nodes.DefaultSpaceID, staging.ID)))
 
-	later, err := nodes.CreateSpace(h.Store, "later", h.Store.Self())
+	later, err := seedSpace(h.Store, "later", h.Store.Self())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +420,7 @@ func TestStreamResendsNodeAccessWhenAPolicyChangesIt(t *testing.T) {
 		t.Fatalf("the list beside the node = %+v, want the new node listed", next.NodeAccess)
 	}
 
-	scratch, err := nodes.CreateSpace(h.Store, "scratch", h.Store.Self())
+	scratch, err := seedSpace(h.Store, "scratch", h.Store.Self())
 	if err != nil {
 		t.Fatal(err)
 	}

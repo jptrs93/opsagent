@@ -28,32 +28,6 @@ func userMutation(ctx context.Context, q *pq.Queries, user *apigen.User) (pq.Mut
 	return pq.UserMutation(kind, *user), nil
 }
 
-// Write stores the account, allocating its id when it has none, as a write
-// of the primary. An account that states no status is active.
-func Write(store *state.Engine, user *apigen.User) {
-	ctx := context.Background()
-	if user.Status == apigen.UserStatus_USER_STATUS_UNSPECIFIED {
-		user.Status = apigen.UserStatus_USER_STATUS_ACTIVE
-	}
-	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
-		if user.ID == 0 {
-			id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER)
-			if err != nil {
-				return err
-			}
-			user.ID = id
-		}
-		m, err := userMutation(ctx, q, user)
-		if err != nil {
-			return err
-		}
-		b.Apply(ctx, m)
-		return nil
-	}); err != nil {
-		panic(err)
-	}
-}
-
 // Create writes a new account and whatever extra mutations the caller
 // builds for its id (its grants) in one write, as the given author. The
 // name, when set, must be free. It returns the user mutation for the

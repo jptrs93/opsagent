@@ -47,11 +47,11 @@ func secretEnvSpec(image string, ref apigen.ValueRef) apigen.DeploymentSpec {
 
 func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := nodes.CreateSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 
 func TestIngressCertSecretRefScopedToSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -156,11 +156,11 @@ func TestIngressCertSecretRefScopedToSpace(t *testing.T) {
 
 func TestSecretMoveToGlobalAllowedWithOutsideRefs(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := nodes.CreateSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}

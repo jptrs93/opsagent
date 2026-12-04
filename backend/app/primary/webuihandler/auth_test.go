@@ -42,7 +42,7 @@ func newAuthTestHandler(t *testing.T) (*Handler, *apigen.User) {
 		t.Fatalf("GenerateWebAuthnID: %v", err)
 	}
 	user := &apigen.User{ID: 1, Authentication: apigen.UserAuthentication{WebAuthnID: webAuthNID}, Name: apigen.Some("operator")}
-	users.Write(store, user)
+	statetest.WriteUser(store, user)
 	return h, user
 }
 
@@ -195,7 +195,7 @@ func TestAgentSessionsCreateRouteRejectsALockedUser(t *testing.T) {
 
 	// A locked user reaches the routes of its own account and no other.
 	t.Run("locked user is rejected", func(t *testing.T) {
-		users.Write(h.Store, &apigen.User{ID: 2, Name: apigen.Some("waiting"), Status: apigen.UserStatus_USER_STATUS_UNAPPROVED_LOCKED})
+		statetest.WriteUser(h.Store, &apigen.User{ID: 2, Name: apigen.Some("waiting"), Status: apigen.UserStatus_USER_STATUS_UNAPPROVED_LOCKED})
 		w := call("Bearer " + h.mustToken(t, 2, time.Hour))
 		if w.Code != http.StatusForbidden {
 			t.Fatalf("status = %d, want 403 (body %s)", w.Code, w.Body.String())
@@ -289,7 +289,7 @@ func TestAgentSessionStoresOnlyTokenHash(t *testing.T) {
 func TestAgentSessionsListReturnsOnlyTheCallersSessions(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 	other := &apigen.User{ID: 2, Authentication: apigen.UserAuthentication{WebAuthnID: user.Authentication.WebAuthnID}, Name: apigen.Some("other")}
-	users.Write(h.Store, other)
+	statetest.WriteUser(h.Store, other)
 
 	mine, err := h.PostV1AgentSessionsCreate(h.operatorCtx(t, user))
 	if err != nil {
@@ -348,7 +348,7 @@ func TestRevokedAgentSessionTokenFailsVerifyAuth(t *testing.T) {
 func TestAgentSessionRevokeIsScopedToTheOwner(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 	other := &apigen.User{ID: 2, Authentication: apigen.UserAuthentication{WebAuthnID: user.Authentication.WebAuthnID}, Name: apigen.Some("other")}
-	users.Write(h.Store, other)
+	statetest.WriteUser(h.Store, other)
 
 	res, err := h.PostV1AgentSessionsCreate(h.operatorCtx(t, user))
 	if err != nil {

@@ -31,7 +31,7 @@ func TestUserWritersPublishSequencedPersistedState(t *testing.T) {
 			t.Fatal("user publication differs from persisted public state")
 		}
 	}
-	users.Write(s, &apigen.User{ID: 1, Name: apigen.Some("user")})
+	statetest.WriteUser(s, &apigen.User{ID: 1, Name: apigen.Some("user")})
 	check()
 	users.UpdateMatching(s, func(u *apigen.User) bool { return u.ID == 1 }, func(u *apigen.User) { u.Name = apigen.Some("renamed") })
 	check()

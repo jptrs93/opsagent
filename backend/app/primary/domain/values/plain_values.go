@@ -86,44 +86,6 @@ func currentPlainValue(ctx context.Context, q *pq.Queries, plainValueID uint64) 
 	return pq.PlainValueVersionJoined{PlainValue: c, Version: v}, nil
 }
 
-// plainValueWrite is the view of a plain value a write makes, and the
-// mutation of that write. The view takes its metadata once the mutation is
-// applied.
-func plainValueWrite(kind apigen.MutationKind, id uint64, valueVersion uint32, c apigen.PlainValue) (*pq.PlainValueEvent, pq.Mutation) {
-	c.ID = id
-	return &pq.PlainValueEvent{PlainValueID: id, ValueVersion: valueVersion, Value: c}, pq.PlainValueMutation(kind, id, c)
-}
-
-func CreatePlainValue(store *state.Engine, key string, spaceID, directoryID uint64, author apigen.Author, value string) (*pq.PlainValueEvent, error) {
-	if !ValidName(key) {
-		return nil, ErrNameInvalid
-	}
-	ctx := context.Background()
-	space := nodes.NormalizedUserSpaceID(spaceID)
-	var created *pq.PlainValueEvent
-	if err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		dirID, err := ResolveDirectory(ctx, q, space, directoryID)
-		if err != nil {
-			return err
-		}
-		if err := requireNameFree(ctx, q, space, dirID, key, 0, 0); err != nil {
-			return err
-		}
-		id, err := q.NextEntityID(ctx, plainValueType)
-		if err != nil {
-			return err
-		}
-		var m pq.Mutation
-		created, m = plainValueWrite(pq.Create, id, 1,
-			apigen.PlainValue{Fs: apigen.PlainValueFs{Key: key, DirectoryID: DirectoryRef(dirID)}, SpaceID: space, Value: value})
-		created.Meta = b.Apply(ctx, m)[0].Metadata
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return created, nil
-}
-
 func MovePlainValue(store *state.Engine, move ValueMove, directoryID uint64) (*MovePlan, error) {
 	move.Type = PlainValueReference
 	move.DestSpace = nodes.NormalizedUserSpaceID(move.DestSpace)

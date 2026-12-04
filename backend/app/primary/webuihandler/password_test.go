@@ -9,6 +9,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 const testUserPassword = "correct horse battery"
@@ -77,7 +78,7 @@ func TestPasswordLoginUsesTheUsersOwnPassword(t *testing.T) {
 
 	// Nothing is created on the fly any more, and a user without a password
 	// cannot use the route.
-	users.Write(h.Store, &apigen.User{ID: 2, Name: apigen.Some("passkey-only")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 2, Name: apigen.Some("passkey-only")})
 	for _, tc := range []struct {
 		name, user, password string
 		want                 error

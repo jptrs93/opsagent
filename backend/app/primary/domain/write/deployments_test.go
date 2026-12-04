@@ -111,11 +111,8 @@ func TestAWriteCreatesUpdatesAndDeletesADeployment(t *testing.T) {
 	}
 	refused(t, w, deployments.DuplicateErr, 0, createDeployment(stopped("web", node.ID)))
 
-	second, err := nodes.CreateSpace(store, "second", store.Self())
-	if err != nil {
-		t.Fatal(err)
-	}
-	refused(t, w, deployments.SpaceFixedErr, 0, updateDeployment(t, w, id, func(r *apigen.DeploymentRecord) { r.Deployment.SpaceID = second.ID }))
+	second := created(mustRun(t, w, space(pq.Create, 0, 1, "second")), 0)
+	refused(t, w, deployments.SpaceFixedErr, 0, updateDeployment(t, w, id, func(r *apigen.DeploymentRecord) { r.Deployment.SpaceID = second }))
 	refused(t, w, deployments.VolumeIDFixedErr, 0, updateDeployment(t, w, id, func(r *apigen.DeploymentRecord) { r.Deployment.VolumeID = apigen.Some[uint64](9) }))
 	refusedWith(t, w, "the name cannot be changed", updateDeployment(t, w, id, func(r *apigen.DeploymentRecord) { r.Deployment.Name = "other" }))
 	refusedWith(t, w, "the node cannot be changed", updateDeployment(t, w, id, func(r *apigen.DeploymentRecord) {

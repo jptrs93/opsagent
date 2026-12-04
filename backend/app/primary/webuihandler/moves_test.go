@@ -29,7 +29,7 @@ const (
 
 func mustSpace(t *testing.T, h *Handler, name string) *apigen.Space {
 	t.Helper()
-	space, err := nodes.CreateSpace(h.Store, name, h.Store.Self())
+	space, err := seedSpace(h.Store, name, h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -395,7 +395,7 @@ func TestMovePermissions(t *testing.T) {
 
 	grant := func(kind apigen.AuthzEntityKind, spaceID uint64, verbs ...apigen.AuthzVerb) {
 		t.Helper()
-		if _, err := h.Authz.CreateGrant(ruleGrant(2, &apigen.AuthzRule{
+		if _, err := seedGrant(h.Store, ruleGrant(2, &apigen.AuthzRule{
 			Effect:   allowEffect(false),
 			Selector: apigen.AuthzSelector{Permissions: exactVerbs(verbs...), Spaces: exactSpaces(spaceID), EntityTypes: exactEntityTypes(kind), EntityRefs: allEntityRefs()},
 		}), h.Store.Self()); err != nil {
@@ -455,7 +455,7 @@ func TestMovePreviewListsTheGrantsThatNameTheObject(t *testing.T) {
 	}
 	named := func(userID, deploymentID uint64) uint64 {
 		t.Helper()
-		grant, err := h.Authz.CreateGrant(ruleGrant(userID, &apigen.AuthzRule{
+		grant, err := seedGrant(h.Store, ruleGrant(userID, &apigen.AuthzRule{
 			Effect: allowEffect(false),
 			Selector: apigen.AuthzSelector{
 				Permissions: exactVerbs(vView), Spaces: exactSpaces(nodes.DefaultSpaceID), EntityTypes: exactEntityTypes(eDeployment), EntityRefs: exactRefs(deploymentRef(deploymentID)),

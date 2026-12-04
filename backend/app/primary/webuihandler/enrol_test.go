@@ -12,6 +12,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 const (
@@ -32,10 +33,10 @@ func newEnrolHandler(t *testing.T) (h *Handler, rootKey string, admin, plain api
 	if err != nil {
 		t.Fatalf("RotateRootKey: %v", err)
 	}
-	if _, err := h.Authz.CreateGrant(clusterAdminGrant(user.ID), h.Store.Self()); err != nil {
+	if _, err := seedGrant(h.Store, clusterAdminGrant(user.ID), h.Store.Self()); err != nil {
 		t.Fatal(err)
 	}
-	users.Write(h.Store, &apigen.User{ID: 2, Name: apigen.Some("plain")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 2, Name: apigen.Some("plain")})
 	setPassword(t, h, 2, testUserPassword)
 	return h, rootKey, h.operatorCtx(t, user), h.operatorCtx(t, &apigen.User{ID: 2})
 }
@@ -426,7 +427,7 @@ func TestRejectDeletesAUserWhoWasNeverApproved(t *testing.T) {
 	if err := h.PostV1UsersReject(admin, &apigen.UserRejectRequest{UserID: 999}); !errors.Is(err, UserNotFoundErr) {
 		t.Fatalf("rejecting an unknown user err = %v", err)
 	}
-	if _, err := h.Authz.CreateGrant(clusterAdminGrant(held.UserID), admin.Author()); err != nil {
+	if _, err := seedGrant(h.Store, clusterAdminGrant(held.UserID), admin.Author()); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.PostV1UsersReject(admin, &apigen.UserRejectRequest{UserID: held.UserID}); !errors.Is(err, UserHoldsGrantsErr) {
@@ -451,7 +452,7 @@ func TestRejectDeletesAUserWhoWasNeverApproved(t *testing.T) {
 
 func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	h, _, admin, plain := newEnrolHandler(t)
-	if _, err := h.Authz.CreateGrant(ruleGrant(2, allowRule(apigen.AuthzSelector{Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW), Spaces: exactSpaces(0),
+	if _, err := seedGrant(h.Store, ruleGrant(2, allowRule(apigen.AuthzSelector{Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW), Spaces: exactSpaces(0),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER), EntityRefs: allEntityRefs()})), h.Store.Self()); err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +626,7 @@ func TestAccountRoutesKeepAWayIn(t *testing.T) {
 	}
 
 	// Rename refuses a taken name, trimmed.
-	users.Write(h.Store, &apigen.User{ID: 2, Name: apigen.Some("taken")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 2, Name: apigen.Some("taken")})
 	if _, err := h.PostV1AccountRename(ctx, &apigen.AccountRenameRequest{Name: " taken "}); !errors.Is(err, UserNameTakenErr) {
 		t.Fatalf("rename to taken err = %v", err)
 	}

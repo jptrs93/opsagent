@@ -33,17 +33,6 @@ func NameTaken(ctx context.Context, q *pq.Queries, spaceID, directoryID uint64, 
 	return q.ValueKeyTaken(ctx, spaceID, directoryID, key, self, selfID)
 }
 
-func requireNameFree(ctx context.Context, q *pq.Queries, spaceID, directoryID uint64, key string, self apigen.CoreEntityType, selfID uint64) error {
-	taken, err := NameTaken(ctx, q, spaceID, directoryID, key, self, selfID)
-	if err != nil {
-		return err
-	}
-	if taken {
-		return ErrAlreadyExists
-	}
-	return nil
-}
-
 // DirectoryRef is the wire form of a directory id: absent for the space root.
 func DirectoryRef(id uint64) apigen.Maybe[uint64] {
 	if id == 0 {

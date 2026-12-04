@@ -7,7 +7,6 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -83,7 +82,7 @@ func TestABrowserReceivesACloneAsANewObjectWithoutItsSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plainValue, err := values.CreatePlainValue(h.Store, "level", staging.ID, 0, apigen.UserAuthor(1), "one")
+	plainValue, err := seedPlainValue(h.Store, "level", staging.ID, 0, apigen.UserAuthor(1), "one")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"slices"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
@@ -40,18 +39,6 @@ func upsertBuiltinGrantTemplate(store *state.Engine, id uint64, name string, blo
 		b.Apply(ctx, pq.AuthzGrantTemplateMutation(kind, entity))
 		return nil
 	})
-}
-
-func requireUsers(ctx context.Context, q *pq.Queries, sel apigen.AuthzUserSelector) error {
-	for _, id := range append(slices.Clone(sel.ExactUsers.Value.Values), sel.AllUsersExcluding.Value.Values...) {
-		if _, err := q.GetUser(ctx, id); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return invalidf("authz: user %d does not exist", id)
-			}
-			return err
-		}
-	}
-	return nil
 }
 
 func ensureBuiltinGrants(store *state.Engine) error {

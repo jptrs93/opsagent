@@ -414,3 +414,31 @@ func EnsureNode(s *state.Engine, name, identifier string, underlay netip.Addr, w
 	}
 	return id
 }
+
+// WriteUser stores the account, allocating its id when it has none, as a
+// write of the primary. An account that states no status is active.
+func WriteUser(s *state.Engine, user *apigen.User) {
+	ctx := context.Background()
+	if user.Status == apigen.UserStatus_USER_STATUS_UNSPECIFIED {
+		user.Status = apigen.UserStatus_USER_STATUS_ACTIVE
+	}
+	erru.Must(0, state.Write(s, s.Self(), func(q *pq.Queries, b *state.Block) error {
+		if user.ID == 0 {
+			id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER)
+			if err != nil {
+				return err
+			}
+			user.ID = id
+		}
+		kind := pq.Update
+		_, err := q.GetUserRow(ctx, user.ID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			kind = pq.Create
+		case err != nil:
+			return err
+		}
+		b.Apply(ctx, pq.UserMutation(kind, *user))
+		return nil
+	}))
+}

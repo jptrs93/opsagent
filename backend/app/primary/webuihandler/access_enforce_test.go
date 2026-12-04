@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -42,15 +41,15 @@ func newEnforcementTestHandler(t *testing.T) (*Handler, *apigen.Space) {
 		t.Fatalf("authz.Open: %v", err)
 	}
 	for id, name := range map[uint64]string{1: "admin", 2: "spaceop", 3: "viewer"} {
-		users.Write(store, &apigen.User{ID: id, Name: apigen.Some(name)})
+		statetest.WriteUser(store, &apigen.User{ID: id, Name: apigen.Some(name)})
 	}
-	if _, err := authzService.CreateGrant(clusterAdminGrant(1), store.Self()); err != nil {
+	if _, err := seedGrant(store, clusterAdminGrant(1), store.Self()); err != nil {
 		t.Fatalf("seed admin grant: %v", err)
 	}
-	if _, err := authzService.CreateGrant(templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, nodes.DefaultSpaceID)), store.Self()); err != nil {
+	if _, err := seedGrant(store, templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, nodes.DefaultSpaceID)), store.Self()); err != nil {
 		t.Fatalf("seed space_admin grant: %v", err)
 	}
-	if _, err := authzService.CreateGrant(ruleGrant(3, allowRule(apigen.AuthzSelector{
+	if _, err := seedGrant(store, ruleGrant(3, allowRule(apigen.AuthzSelector{
 		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
 		Spaces:      exactSpaces(nodes.DefaultSpaceID),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE),
@@ -58,7 +57,7 @@ func newEnforcementTestHandler(t *testing.T) (*Handler, *apigen.Space) {
 	})), store.Self()); err != nil {
 		t.Fatalf("seed viewer grant: %v", err)
 	}
-	staging, err := nodes.CreateSpace(store, "staging", store.Self())
+	staging, err := seedSpace(store, "staging", store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -215,7 +214,7 @@ func TestEnforcementSystemLogIsTheSystemDeploymentsLog(t *testing.T) {
 	}
 	grantRule := func(userID uint64, entity apigen.AuthzEntityKind) {
 		t.Helper()
-		if _, err := h.Authz.CreateGrant(ruleGrant(userID, allowRule(apigen.AuthzSelector{
+		if _, err := seedGrant(h.Store, ruleGrant(userID, allowRule(apigen.AuthzSelector{
 			Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzVerb_AUTHZ_VERB_VIEW_LOGS),
 			Spaces:      exactSpaces(0),
 			EntityTypes: exactEntityTypes(entity),
@@ -224,8 +223,8 @@ func TestEnforcementSystemLogIsTheSystemDeploymentsLog(t *testing.T) {
 			t.Fatalf("grant %v to user %d: %v", entity, userID, err)
 		}
 	}
-	users.Write(h.Store, &apigen.User{ID: 4, Name: apigen.Some("deploylogs")})
-	users.Write(h.Store, &apigen.User{ID: 5, Name: apigen.Some("nodelogs")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 4, Name: apigen.Some("deploylogs")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 5, Name: apigen.Some("nodelogs")})
 	grantRule(4, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT)
 	grantRule(5, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE)
 
@@ -301,7 +300,7 @@ func TestEnforcementStreamFiltering(t *testing.T) {
 	}
 
 	// A grant change arrives as one frame with what the grant reveals.
-	if _, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self()); err != nil {
+	if _, err := seedGrant(h.Store, clusterAdminGrant(2), h.Store.Self()); err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
 	gained := recvMsg(t, states)
@@ -381,7 +380,7 @@ func TestEnforcementUserRoster(t *testing.T) {
 			Effect:   apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}},
 			Selector: g.Grant.Value.Rule.Selector,
 		}
-		if _, err := h.Authz.CreateGrant(&apigen.AuthzGrant{
+		if _, err := seedGrant(h.Store, &apigen.AuthzGrant{
 			Name:  apigen.Some("closed_roster"),
 			Users: authz.AllUsersExcluding(1),
 			Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: deny}},

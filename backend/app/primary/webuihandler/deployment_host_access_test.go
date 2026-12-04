@@ -37,7 +37,7 @@ func grantDeploymentAccess(t *testing.T, h *Handler, userID, spaceID, deployment
 	if deploymentID != 0 {
 		refs = exactRefs(deploymentRef(deploymentID))
 	}
-	_, err := h.Authz.CreateGrant(ruleGrant(userID, &apigen.AuthzRule{
+	_, err := seedGrant(h.Store, ruleGrant(userID, &apigen.AuthzRule{
 		Effect: allowEffect(delegated),
 		Selector: apigen.AuthzSelector{
 			Permissions: exactVerbs(verbs...),
@@ -279,7 +279,7 @@ func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 	if _, err := h.deploymentsUpdate(enforceCtx(2, false), req); !errors.Is(err, deployments.NotFoundErr) {
 		t.Fatalf("hidden deployment: %v", err)
 	}
-	_, err = h.Authz.CreateGrant(grantForAll("deny_host_mounts", &apigen.AuthzRule{
+	_, err = seedGrant(h.Store, grantForAll("deny_host_mounts", &apigen.AuthzRule{
 		Effect: denyEffect(false),
 		Selector: apigen.AuthzSelector{
 			Permissions: exactVerbs(hostMountPermission),

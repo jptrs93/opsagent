@@ -6,8 +6,6 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -21,7 +19,7 @@ func TestADeploymentWriteNeedsViewOfAReferenceItAdds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := values.CreatePlainValue(h.Store, "level", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), "debug")
+	plain, err := seedPlainValue(h.Store, "level", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), "debug")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +40,7 @@ func TestADeploymentWriteNeedsViewOfAReferenceItAdds(t *testing.T) {
 
 	const holder, creator = 4, 5
 	for id, name := range map[uint64]string{holder: "holder", creator: "creator"} {
-		users.Write(h.Store, &apigen.User{ID: id, Name: apigen.Some(name)})
+		statetest.WriteUser(h.Store, &apigen.User{ID: id, Name: apigen.Some(name)})
 	}
 	grantDeploymentAccess(t, h, holder, nodes.DefaultSpaceID, created.Deployment.ID, false, vView, vUpdate)
 	version := created.Version()
@@ -78,7 +76,7 @@ func TestADeploymentWriteNeedsViewOfAReferenceItAdds(t *testing.T) {
 	}
 	requireHostAccessDenied(t, update(kept), "secret")
 
-	if _, err := h.Authz.CreateGrant(ruleGrant(holder, allowRule(apigen.AuthzSelector{
+	if _, err := seedGrant(h.Store, ruleGrant(holder, allowRule(apigen.AuthzSelector{
 		Permissions: exactVerbs(vView),
 		Spaces:      exactSpaces(nodes.DefaultSpaceID),
 		EntityTypes: exactEntityTypes(ePlainValue),

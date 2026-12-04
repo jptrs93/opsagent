@@ -3,7 +3,6 @@ package nodes
 import (
 	"errors"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -131,25 +130,5 @@ func TestAcceptEnrollmentRequestRejectsReplacedSessionRevision(t *testing.T) {
 	}
 	if nodes := ListNodes(store.Queries()); len(nodes) != 1 || nodes[0].ID != store.Self().ID {
 		t.Fatalf("stale enrollment created nodes: %+v", nodes)
-	}
-}
-
-func TestSpaceCreateWritesNoNode(t *testing.T) {
-	s := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
-	defer s.Close()
-	ensureNode(s, "one", "one", testUnderlay, "")
-	ensureNode(s, "two", "two", testUnderlay, "")
-	before := lastBlock(t, s)
-	sub, unsub := state.SubscribeBlocks(s)
-	defer unsub()
-	space, err := CreateSpace(s, "new", s.Self())
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := <-sub
-	statetest.AssertBlockMatchesLog(t, s, block)
-	spaces := mutationsOf(block, apigen.CoreEntityType_CORE_ENTITY_SPACE)
-	if block.BlockSeq != before+1 || len(spaces) != 1 || spaces[0].EntityID() != space.ID || len(slices.Collect(block.Mutations())) != 1 {
-		t.Fatalf("space transaction: %+v", block)
 	}
 }

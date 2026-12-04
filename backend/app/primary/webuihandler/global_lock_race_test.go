@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
@@ -85,11 +84,11 @@ func TestConcurrentCreatesRejectDuplicateIngressClaim(t *testing.T) {
 
 func TestSecretMoveRacingDeploymentCreateKeepsLocality(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := nodes.CreateSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := nodes.CreateSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}

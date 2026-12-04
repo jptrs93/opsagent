@@ -11,9 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
-
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func bg() apigen.Context { return apigen.Context{Ctx: context.Background()} }
@@ -198,7 +197,7 @@ func TestApprovedSessionExpiresUncollected(t *testing.T) {
 func TestApproveIsScopedToTheRequestedUser(t *testing.T) {
 	h, user := newAuthTestHandler(t)
 	other := &apigen.User{ID: 2, Authentication: apigen.UserAuthentication{WebAuthnID: user.Authentication.WebAuthnID}, Name: apigen.Some("other")}
-	users.Write(h.Store, other)
+	statetest.WriteUser(h.Store, other)
 	req := h.mustRequestStart(t, user.ID)
 
 	if _, err := h.PostV1AgentSessionsApprove(h.operatorCtx(t, other), &apigen.AgentSessionApproveRequest{SessionID: req.SessionID}); err == nil {

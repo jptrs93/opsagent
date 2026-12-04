@@ -95,18 +95,3 @@ func ListSpaces(q *pq.Queries) []*apigen.Space {
 	}
 	return out
 }
-
-func CreateSpace(store *state.Engine, name string, author apigen.Author) (*apigen.Space, error) {
-	ctx := context.Background()
-	var space *apigen.Space
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SPACE)
-		if err != nil {
-			return err
-		}
-		space = &apigen.Space{ID: id, Name: name}
-		b.Apply(ctx, pq.SpaceMutation(pq.Create, *space))
-		return nil
-	})
-	return space, err
-}
