@@ -4,7 +4,10 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-## Next release (not released)
+## v0.0.642 (released 2026-12-04)
+
+v0.0.642 requires v0.0.641: the primary and every node start v0.0.641
+before they start this release.
 
 ### What changed
 
