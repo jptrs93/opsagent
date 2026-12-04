@@ -4,7 +4,10 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-## Next release (not released)
+## v0.0.643 (released 2026-12-04)
+
+v0.0.643 does not hold the removal of what Litestream left. A cluster that
+ran Litestream starts v0.0.642 first (see its entry).
 
 ### What changed
 
