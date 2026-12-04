@@ -3,8 +3,7 @@
 -- duplicate column, no such column, no such table). Comments must not contain
 -- semicolons — statements are split on them.
 --
--- History note: every migration up to and including v0.0.638 was removed on
--- 2026-12-02. v0.0.638 is a required release: a node starts it once before
--- it starts a later one. The format of this database did not change between
--- v0.0.616 and v0.0.638, so sq.Open cannot tell which of them a node last
--- ran, and refuses only a database from before v0.0.616.
+-- History note: every migration up to and including v0.0.641 was removed,
+-- with the conversions to formats 3 and 4. v0.0.641 is a required release:
+-- sq.Open refuses a database below format 4 and names v0.0.641 as the
+-- release to start first.

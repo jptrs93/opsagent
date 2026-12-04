@@ -356,9 +356,8 @@ func (q *Queries) reduceDelete(ctx context.Context, md *apigen.WriteMetadata, t 
 // replayBlock folds one stored block into the tables: the events of the
 // core stream, then the events of the reported stream, each closed as the
 // writer closed it. Within a block the streams have no order between them,
-// and core reads nothing of reported. With restate, the version of each
-// write to the reported stream is counted again and written to the log.
-func (q *Queries) replayBlock(ctx context.Context, b *storedBlock, restate bool) error {
+// and core reads nothing of reported.
+func (q *Queries) replayBlock(ctx context.Context, b *storedBlock) error {
 	fold := reduction{q: q}
 	for _, s := range Streams {
 		for _, e := range b.events[s] {
@@ -367,17 +366,8 @@ func (q *Queries) replayBlock(ctx context.Context, b *storedBlock, restate bool)
 				if err != nil {
 					return fmt.Errorf("block %d: %w", b.seq, err)
 				}
-				stated := m.Header.Version
-				if restate && s == StreamReported {
-					m.Header.Version = 0
-				}
 				if _, err := fold.reduce(ctx, e, &m); err != nil {
 					return err
-				}
-				if m.Header.Version != stated {
-					if err := q.exec(ctx, `UPDATE `+s.mutations()+` SET version = ? WHERE write_seq = ? AND idx = ?`, m.Header.Version, e.writeSeq, i); err != nil {
-						return err
-					}
 				}
 			}
 			if err := fold.close(ctx); err != nil {
@@ -390,9 +380,7 @@ func (q *Queries) replayBlock(ctx context.Context, b *storedBlock, restate bool)
 
 // RebuildFromLog empties every table the reducer owns and replays the write
 // log into them. The caller runs it inside a transaction.
-func (q *Queries) RebuildFromLog(ctx context.Context) error { return q.rebuildFromLog(ctx, false) }
-
-func (q *Queries) rebuildFromLog(ctx context.Context, restate bool) error {
+func (q *Queries) RebuildFromLog(ctx context.Context) error {
 	for _, table := range materialisedTables {
 		if _, err := q.db.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 			return err
@@ -417,7 +405,7 @@ func (q *Queries) rebuildFromLog(ctx context.Context, restate bool) error {
 			return err
 		}
 		for _, b := range blocks {
-			if err := q.replayBlock(ctx, b, restate); err != nil {
+			if err := q.replayBlock(ctx, b); err != nil {
 				return err
 			}
 		}

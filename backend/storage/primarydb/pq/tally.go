@@ -139,6 +139,11 @@ func (q *Queries) addPruned(ctx context.Context, t apigen.CoreEntityType, entiti
 ON CONFLICT (entity_type) DO UPDATE SET entities = entities + excluded.entities, versions = versions + excluded.versions`, int64(t), entities, versions)
 }
 
+var statusParents = map[apigen.CoreEntityType]apigen.CoreEntityType{
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS: apigen.CoreEntityType_CORE_ENTITY_INSTANCE,
+	apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:     apigen.CoreEntityType_CORE_ENTITY_NODE,
+}
+
 // versionTables is the table that holds the versions of an entity type whose
 // delete prunes them, with the column that names the entity.
 var versionTables = map[apigen.CoreEntityType][2]string{

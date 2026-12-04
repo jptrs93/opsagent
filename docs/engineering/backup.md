@@ -162,6 +162,25 @@ The restore replays every block, so its time grows with the log. The
 replacement primary continues the same directory of the bucket from the
 block after the last one it restored.
 
+## What Litestream left
+
+Up to v0.0.640 Litestream copied `primary.db` to the bucket. v0.0.641
+removed it and deleted nothing. The release after v0.0.641 removes what it
+left, once, and the release after that one does not hold the code
+(`backup/litestream_cleanup.go` and two statements of
+`pq/sql/migrations.sql`).
+
+| What | Where | When it is removed |
+|---|---|---|
+| The tables `_litestream_seq` and `_litestream_lock` | `primary.db` | At each open (`DROP TABLE IF EXISTS`) |
+| The directory `.primary.db-litestream` and the file `primary.db.litestream-lock` | The data directory | At each start of the primary, with the backup on or off |
+| The files `<backup path>/<four hex digits>/<16 hex digits>-<16 hex digits>.ltx` | The bucket | After an upload, once the directory of the run's format holds the whole local log. The backup must be enabled |
+
+- A file of the bucket is deleted by its name. Any other object of such a
+  directory, and any other directory, is left.
+- A bucket that held the Litestream copy alone is restored with v0.0.640.
+  Once the files are deleted, the blocks are the one backup.
+
 ## Tests
 
 | Test | What it covers |
@@ -169,5 +188,6 @@ block after the last one it restored.
 | `lib/blockfile` | A record reads back as written. A file that is cut or changed is refused |
 | `pq/blockfile_test.go` | A database made from files (one per block, one file, files that overlap) holds the rows of the log and of every entity table the writes made. A gap and a changed block are refused |
 | `backup/replicator_test.go` | Upload, the cut at the target size, compaction, a gap, a bucket past the log, the formats, start and stop, with a source and a bucket in memory |
+| `backup/litestream_cleanup_test.go` | The files of Litestream are deleted after the log is in the bucket, and no other object is. The state beside the database is removed |
 | `backup/restore_test.go` | The log a replicator uploaded from a database makes a database with the same blocks. A bucket of another format and a bucket with a gap are refused |
 | The VM harness | The Backup settings against MinIO, and with `OPD_BACKUP_RESTORE=true` a restore onto a replacement primary |

@@ -6,42 +6,14 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
-
-// format4SQL is the dump of a database v0.0.638 wrote: the scenario of that
-// release's rebuild test, then a second node with a deployment, an instance
-// and two reports of a crash, a write to both streams in one sequence, a
-// user's write, an agent's clone of a plain value with the delete of its
-// source, and a space. After it come four events on the sessions that this
-// format does not carry: a root session, a link, the redemption of the link
-// with the session it opened, and the revocation of the root session. The
-// settings hold the hash of a master password. The dump holds 103 write
-// events, sequences 0 to 102, and 109 mutations. The converted log holds a
-// block for each event that keeps a mutation, and the mutations that are
-// carried.
-//
-//go:embed testdata/format4.sql
-var format4SQL string
-
-const (
-	fixtureBlocks     = 100
-	fixtureMutations  = 105
-	fixtureSpaceBlock = 99
-)
-
-func format4ForTest(t *testing.T) string {
-	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	execForTest(t, dbPath, format4SQL)
-	return dbPath
-}
 
 func execForTest(t *testing.T, dbPath string, statements ...string) {
 	t.Helper()
@@ -113,7 +85,11 @@ func storedFormatForTest(t *testing.T, dbPath string) int64 {
 	t.Helper()
 	db := sqlitedb.MustOpen(dbPath)
 	defer db.Close()
-	return storedDataModelFormat(db)
+	var version int64
+	if err := db.QueryRow(`SELECT version FROM format_version WHERE id = 1`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	return version
 }
 
 func openPanicForTest(dbPath string) (message string) {
@@ -228,4 +204,34 @@ func openForTest(dbPath string) *Queries {
 		CreateCluster(dbPath, PrimaryNode{Name: "primary", Identifier: "primary", Underlay: netip.MustParseAddr("192.0.2.1")})
 	}
 	return Open(dbPath)
+}
+
+// stateForTest writes, after seedBlocksForTest, a deployment whose first
+// version and first instance leave the view state, a deployment that is
+// deleted with its instance, a report on an instance that is not in the
+// tables, which gives it no status, and the statuses of a node.
+func stateForTest(t *testing.T, q *Queries) {
+	t.Helper()
+	seedBlocksForTest(t, q)
+	user, primary, worker := apigen.UserAuthor(7).InUserSession(3), apigen.NodeAuthor(1), apigen.NodeAuthor(9)
+	final, serving := apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
+	instance := func(id, deployment uint64, version uint32, state apigen.InstanceTarget) *apigen.Instance {
+		return &apigen.Instance{ID: id, Deployment: apigen.DeploymentRef{DeploymentID: deployment, Version: version}, NodeID: 9, State: state}
+	}
+	status := func(id uint64, at int64, restarts uint32) *apigen.InstanceStatus {
+		return &apigen.InstanceStatus{InstanceID: id, UpdatedAt: apigen.Some(time.UnixMilli(at)), Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING, NumberOfRestarts: restarts})}
+	}
+	nodeStatus := func(at int64, connected bool) *apigen.NodeStatus {
+		return &apigen.NodeStatus{NodeID: 9, UpdatedAt: apigen.Some(time.UnixMilli(at)), IsConnected: connected}
+	}
+	writeBlockForTest(t, q, by(primary, 6500, NodeMutation(Create, nodeForTest(9, "worker"))), by(worker, 6501, NodeStatusMutation(1, nodeStatus(1_800_000_000_000, true))))
+	writeBlockForTest(t, q, by(user, 7000, DeploymentMutation(Update, deploymentForTest(42, "renamed"))))
+	writeBlockForTest(t, q, by(primary, 7100, InstanceMutation(Update, instance(5, 42, 1, final)), InstanceMutation(Create, instance(6, 42, 2, serving))))
+	writeBlockForTest(t, q, by(worker, 7200, InstanceStatusMutation(1, status(6, 1_800_000_000_500, 0))))
+	writeBlockForTest(t, q, by(worker, 7300, InstanceStatusMutation(2, status(6, 1_800_000_000_900, 1)), NodeStatusMutation(2, nodeStatus(1_800_000_000_900, false))))
+	writeBlockForTest(t, q, by(worker, 7400, InstanceStatusMutation(1, status(8, 1_800_000_000_950, 0))))
+	writeBlockForTest(t, q, by(user, 8000, DeploymentMutation(Create, deploymentForTest(43, "gone"))), by(primary, 8000, InstanceMutation(Create, instance(7, 43, 1, serving))))
+	writeBlockForTest(t, q, by(worker, 8100, InstanceStatusMutation(1, status(7, 1_800_000_001_000, 0))))
+	writeBlockForTest(t, q, by(user, 8200, DeleteMutation(deploymentType, 43)))
+	writeBlockForTest(t, q, by(primary, 8300, InstanceMutation(Update, instance(7, 43, 1, final))))
 }

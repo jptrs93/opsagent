@@ -305,8 +305,8 @@ of each level are the enums of `api-contract/model/state_trees.proto`.
   it counts. The table `pruned_counts` holds it for each entity type: the
   entities, and the versions of them. The reducer adds to it in the
   transaction that removes the rows (`countDelete` and `pruneUnheld` in
-  `pq`), and `RebuildFromLog` empties it and builds it again, so the
-  conversion of a database of an earlier format fills it from the log.
+  `pq`), and `RebuildFromLog` empties it and builds it again, so a
+  restore fills it from the log, as the conversion of v0.0.641 did.
   `state.Trees` reads the table at a start and after a block that pruned.
 - `state.Trees` holds the counts in memory (`state/tree_counts.go`). A
   start counts from the tables: `pq.DeploymentTallies` counts what each
@@ -567,9 +567,9 @@ create. The rule is the same for every entity of both streams
 - A mutation whose header states version 0 is counted: 1 when the entity has
   no row, and the version of its row plus 1 otherwise. A write operation
   states 0 for every entity but a status (`pq.Mutation.Version`).
-- A mutation whose header states a version keeps it. The conversion of
-  history states the versions the old log held
-  ([Format version](#format-version)).
+- A mutation whose header states a version keeps it. A converted log
+  states the versions the old log held
+  ([A log that a conversion wrote](#a-log-that-a-conversion-wrote)).
 - The write of a status states its version
   (`pq.InstanceStatusMutation(version, st)`,
   `pq.NodeStatusMutation(version, st)`). The first status of an instance or
@@ -980,10 +980,9 @@ header of the events the author writes. There is no author that stands for
   the identifier: the installation or the restore is incomplete. Each
   caller reads the file first (`primarybootstrap.MachineID`): the server,
   `opendeploy primary new-root-key`, the installer and its restore.
-- A data directory that v0.0.640 or an earlier release installed has no
-  `machine.id`. `primarybootstrap.MachineID` in this release writes it once,
-  from the node that has the primary role. A cluster has one primary. The
-  release after this one does not write it.
+- A data directory without `machine.id` does not start. v0.0.641 wrote the
+  file once for a cluster that an earlier release installed, from the node
+  that has the primary role. A cluster has one primary.
 - Each start of the server reports the node as a worker's report does
   (`nodes.ReportNode` in `run.go`): the underlay address and the WireGuard
   public key, authored by the node. No start creates the node.
@@ -1237,8 +1236,6 @@ This holds for a read outside a block as well as for a write inside one.
 - A violated SQL constraint is such an error, so it stops the process.
 - An error that an operation reports is therefore a rejection or a missing
   row.
-- The conversion at `pq.Open` runs before the handler is set and panics on
-  an error.
 
 #### The scheduler in a block
 
@@ -1373,9 +1370,10 @@ no status for a leaf with nothing observed.
 A status belongs to its instance. A report for an instance that is not in
 the tables at the close of its event is not state and leaves no row
 (`reduction.close`), and a delete of an instance removes its statuses. An
-operation checks that the instance exists before it writes a report, and a
-conversion removes from the log of an earlier format each report that gave
-its parent no status ([Format version](#format-version)). So no log of this
+operation checks that the instance exists before it writes a report, and
+v0.0.641 removed from the log of an earlier format each report that gave
+its parent no status
+([A log that a conversion wrote](#a-log-that-a-conversion-wrote)). So no log of this
 format holds a write of a status that is in no history table. The reported
 tree holds a status only for an instance the core tree holds.
 
@@ -1493,7 +1491,8 @@ there is no compaction.
   held the place of a signature in each mutation
   (`mutation = H(H(header), H(body), H(signature))`,
   `event = H(header, the hash of each mutation)`), and the conversion to
-  format 6 writes every seal again ([Format version](#format-version)).
+  format 6 in v0.0.641 wrote every seal again
+  ([Format version](#format-version)).
 - **What the log does not hold**: a state root, a signature and a protocol
   version. Nothing outside the database holds a hash yet, so a later
   conversion can compute the hashes again.
@@ -1518,14 +1517,14 @@ The readers:
 | `pq.StreamBlocks(stream, afterWriteSeq, limit)` | One stream alone: for each block that writes it, its events and the head of the stream after the block. It reads the event tables of no other stream. A block is returned whole, so the last one may hold events past the limit |
 | `pq.LastSeal()` and `pq.LastBlockSeq()` | The number and the seal of the last block. A log with no block is at 0 with the empty seal |
 | `pq.LatestMutation(type, id)` | The newest logged mutation of one entity, through the `(entity_type, entity_id, write_seq)` index of its stream |
-| `pq.VerifyLog()` | Every block against its seal: the blocks and the events of each stream numbered with no gap, and each hash chained from the first block. Nothing calls it at start. The format conversions and the tests call it |
+| `pq.VerifyLog()` | Every block against its seal: the blocks and the events of each stream numbered with no gap, and each hash chained from the first block. Nothing calls it at start. The tests call it |
 
 The entity tables hold the state trees: a row for every entity that is not
 pruned ([State trees](#state-trees)). They are a function of the log, and a
 replay of the blocks builds them again. Production code reads the log
-tables in three places: a replay (`RebuildFromLog`), a conversion of the
-storage format with its `VerifyLog`, and the read of the last block and its
-seal at start (`LastSeal`, `LastBlockSeq`). `pq.Blocks`, `pq.StreamBlocks`
+tables in three places: a replay (`RebuildFromLog`), the backup
+(`WriteBlocks`, [backup.md](backup.md)), and the read of the last block and
+its seal at start (`LastSeal`, `LastBlockSeq`). `pq.Blocks`, `pq.StreamBlocks`
 and `pq.LatestMutation` have no other caller but the tests. No write path
 and no read endpoint reads the log tables: what a rule or a page needs of
 the past is state, in a table.
@@ -1601,8 +1600,8 @@ outside the database.
 The `entity_ids` counters are maintained by the reducer too, and they are
 state: a rule that asks whether a cluster ever held an entity of a type
 reads the counter (`PeekEntityID`). The log is
-never updated, deleted from, or compacted, with one exception: a conversion
-of the storage format writes it again at an upgrade (see
+never updated, deleted from, or compacted. The conversions of the storage
+format up to v0.0.641 wrote it again at an upgrade (see
 [Format version](#format-version)). Payloads evolve under one rule: a
 `CoreEntity` field is never renumbered or retyped, a removed field reserves
 its tag, and an added field takes its default from the reducer when an older
@@ -1836,70 +1835,30 @@ releases before v0.0.616 left beside the file can be deleted.
 
 The storage format is recorded in the `format_version` table (one row,
 id 1; `pq.DataModelFormatVersion` is 6). `pq.Open` checks it before
-applying the schema (`pq/format_version.go`).
+applying the schema (`pq/format_version.go`). No open converts a database.
 
 | What the database holds | What the open does |
 |---|---|
 | No tables | The open panics: the installer creates the database of a cluster (`pq.CreateCluster`, which applies the schema files, stamps 6 and writes the genesis block) |
-| Tables and no row, or a row below 4 | The open panics and names v0.0.638 as the release to start first |
-| A row of 4 | It is converted to 6 in the same open, in one step |
-| A row of 5 | It is converted to 6 in the same open |
+| Tables and no row, or a row below 6 | The open panics and names v0.0.641 as the release to start first |
+| A row of 6 | It is opened |
 | A row above 6 | It was written by a newer release. The open panics and says so |
 
-v0.0.641 is a required release: every cluster starts it once before it
-starts a later one. It writes format 6, `machine.id` and the worker
-database format 4. The release after it removes the code for a database or
-a node that never started it: the conversions from formats 4 and 5, the
-one write of `machine.id`, and what a worker does for a status that has no
-version.
-
-v0.0.638 is a required release: every cluster starts it once before it
-starts a later one. It writes format 4. The code for a database that never
-started v0.0.638 was removed on 2026-12-02. What was removed, and what a
-node that skipped v0.0.638 would meet, is in
-[Required release v0.0.638](#required-release-v00638). A database from
-before v0.0.616 starts v0.0.614, v0.0.615 and v0.0.616 in turn before
-v0.0.638, whose own open names v0.0.616 and v0.0.615.
-
-Format 5 is what v0.0.639 and v0.0.640 write. Format 6 has the blocks of
-format 5 under another hash rule and other entity tables, so a conversion
-to it writes no block and writes the seal of each. A database that an
-unreleased build stamped 5 or 6 is not supported.
-
-The readers of the format 4 tables (`write_events`, `write_event_mutations`
-with the sequence in `global_seq`, and the entity tables with a column for
-each fact of a write) are inside the conversion and nowhere else.
+v0.0.641 and v0.0.638 are required releases: every cluster starts each
+once, in order, before it starts a later release. v0.0.641 converts a
+database of format 4 or 5 to format 6 and a worker database to format 4,
+and it writes `machine.id`. The code for a database or a node that never
+started a required release is removed in the release after it
+([Required release v0.0.641](#required-release-v00641),
+[Required release v0.0.638](#required-release-v00638)). A database from
+before v0.0.616 starts v0.0.614, v0.0.615, v0.0.616, v0.0.638 and v0.0.641
+in turn.
 
 The secondary keeps its own version, 4, under the `local_kv` key
-`format_version` (`sq/format_version.go`). It refuses a missing value, a
-value below 2 and a value above 4. Format 2 is what v0.0.616 to v0.0.638
-wrote, so a worker's open cannot tell whether the node started v0.0.638.
-The open converts a format 2 database to 3 (`sq/convert_format3.go`), and
-then to 4:
-
-- In one transaction it rewrites each cached assignment of
-  `local_scheduled_instance_cache`, so that its deployment record carries
-  a `WriteMetadata` in place of the former meta of field 2
-  (`apigen.DeploymentRecord.AdoptFormerMeta`), and sets the key to 3.
-- The record keeps the version, the delete mark, the creation time and the
-  time of the write. The block of the write is left 0: the former meta
-  states a sequence of the log as it was before it was written as blocks.
-- The stored projection tree is left as it is. A node reads its network and
-  its ACME attempts from it, which hold no record, and the first snapshot
-  of a session replaces it.
-
-The open converts a format 3 database to 4 (`sq/convert_format4.go`):
-
-- Format 3 keyed `scheduled_instance_status` by instance and `updated_at`,
-  and a status had no number. Format 4 keys it by instance and `version`.
-- In one transaction the table is created again, the last status of each
-  instance is copied as version 0, a status with no number, every older row
-  is dropped, and the key is set to 4.
-- At its first snapshot the node gives that status the version after the
-  one the primary holds and reports it
-  ([Status reports](#status-reports)). So each instance gains one version
-  at the upgrade, with the content of the status before it.
-- A status the node had not sent before the upgrade is not sent.
+`format_version` (`sq/format_version.go`). Its open refuses a missing
+value and a value below 4, naming v0.0.641, and a value above 4. Format 4
+keys `scheduled_instance_status` by instance and `version`
+([Status reports](#status-reports)).
 
 The cluster protocol is 20 (`apigen.ClusterProtocolVersion`): a node
 reports its statuses as batches of versions, and a snapshot states the
@@ -1908,29 +1867,14 @@ a node sent one `InstanceStatus` in `status_write` (field 1 of
 `MsgToPrimary`, now reserved) and the primary ordered the reports by
 `updated_at` (see [Cluster transport](#cluster-transport-mtls-listener)).
 
-Formats 3 and 4 were written by conversions that shipped in v0.0.636 to
-v0.0.638. Format 3 made a grant an entity that selects its users and
-removed the global rule (entity type 14 and entity ref target 11 are
-retired). Format 4 gave a deployment, a secret, a plain value and an asset
-one space in every logged payload, removed the space of an instance
-(`Instance.space_id`, field 5) and removed the spec version columns. The `<db>.pre-format-3` and `<db>.pre-format-4` copies those conversions
-left beside the file can be deleted.
+What each format brought:
 
-Format 5 does these things:
-
-- It writes the log as blocks, with a table of events for each stream (see
-  [The write log](#the-write-log)).
-- It gives every entity row the metadata of its write as one `metadata`
-  column, in place of a column for each fact
-  ([Write metadata](#write-metadata)).
-- It states the author of every write as a kind, an id and a session.
-- It makes the delete of a deployment its next version.
-- It limits the entity position of a rule to deployments.
-- It gives the status row of an instance the reason of a crash.
-- It gives a user a status, removes the kinds of a user session, and
-  removes the master password ([auth.md](auth.md)). There are two new
-  entity types with tables of their own, the user invite (28) and the user
-  recovery (29), which no converted log holds.
+| Format | Written by | What it brought |
+|---|---|---|
+| 3 | v0.0.636 to v0.0.638, by conversion | A grant is an entity that selects its users, and the global rule is gone (entity type 14 and entity ref target 11 are retired) |
+| 4 | v0.0.636 to v0.0.638 | A deployment, a secret, a plain value and an asset have one space in every logged payload. The space of an instance (`Instance.space_id`, field 5) and the spec version columns are gone |
+| 5 | v0.0.639, v0.0.640 | The log as blocks, with a table of events for each stream ([The write log](#the-write-log)). The metadata of a write as one `metadata` column of every entity row ([Write metadata](#write-metadata)). The author of every write as a kind, an id and a session. The delete of a deployment as its next version. The entity position of a rule limited to deployments. The reason of a crash in the status row of an instance. A status on a user, no kinds of a user session and no master password ([auth.md](auth.md)), with the user invite (28) and the user recovery (29) as new entity types |
+| 6 | v0.0.641 | See below |
 
 Format 6 does these things:
 
@@ -1944,138 +1888,99 @@ Format 6 does these things:
   (`scheduled_instance_status_history`, `node_status_history`).
 - It holds a status as a version. The write of a status states its version,
   the first one as a create, and the version is the number of its row in the
-  history table. The version of a chunk record is counted. Format 5 stated
-  version 0 in every write to the reported stream, wrote every status as an
-  update, and logged reports that gave their parent no status.
+  history table. The version of a chunk record is counted.
 - It holds the time of a node's newest enrolment request on the node
   (`last_enrollment_requested_at`).
 - It holds the operation group of a write in the header of its event (the
   column `operation_group` of both events tables), and it holds the place
   of a signature in each event and not in each mutation
   ([The write log](#the-write-log)).
+- It holds what a delete pruned as counts (`pruned_counts`,
+  [State trees](#state-trees)).
 
-The conversion from format 5 is `pq/convert_format6.go`. It writes no block
-and no event, and it changes no mutation of the core stream. It restates the
-reported stream (`pq/restate_reported.go`) and writes the seal of every
-block again.
+The files `<db>.pre-format-3` to `<db>.pre-format-6`, which the
+conversions of earlier releases left beside the database, can be deleted.
 
-| Step | What the conversion does |
-|---|---|
-| Copy | It copies the database to `<db>.pre-format-6` with `VACUUM INTO`, through a `.partial` file renamed into place |
-| Move the tables aside | Every later step runs in one transaction. The conversion copies the id counters to `format5_entity_ids`, drops the indexes of each entity table, renames the table to `format5_<name>`, and creates the tables of format 6 from the schema files |
-| Check the seals | `logFormat6` adds the column `operation_group` to both events tables, with 0 on every event. It reads the whole log against its seals under the hash rule of format 5, before any mutation is changed |
-| Remove the reports that gave no status | `dropUnheldStatuses` follows the log in order, the core events of a block before its reported events. It deletes each write of a status whose instance or node is not in the log at that point, and each write of a status with an older `updated_at` than the status before it: the two cases in which the fold of format 5 wrote no row. The mutations left in an event are numbered again from 0. The event keeps its number and its block, and may be left with no mutation. The first status left for an instance or a node is stated as a create |
-| Replay and state the versions | `rebuildFromLog` builds every entity table from the blocks. The reducer counts the version of each write to the reported stream, and the conversion writes it into the stored header of the mutation |
-| Seal again | `sealLog` writes the hash of each stream of each block under the rule of format 6, from the events and the headers the log now holds |
-| Check the tables | The deployments of the `format5_` table are first encoded by this release (`encodeKeptDeployments`): the release removed `AssetEnv.key`, a decoded value keeps the bytes of a field it does not know and writes them after the fields it knows, and so the table built from the log holds another order of bytes than the one the earlier release wrote. The metadata of each kept row of a status or of a chunk record is given the version of the row built from the log (`versionKeptReported`): format 5 counted none. The view state of each table built from the log is compared with the `format5_` table it replaced. The rows are equal on every column the old table holds, in both directions. The id counters are compared with the ones the conversion found, but for those of the two status types, which format 6 does not count |
-| Drop | The `format5_` tables are dropped |
-| Mark | The row is set to 6 and the transaction commits |
+#### A log that a conversion wrote
 
-- A failure rolls the transaction back and the open panics with
-  `conversion from format 5: the database is left at format 5, with a copy
-  at <db>.pre-format-6`, followed by the cause.
-- A request for enrolment that ended before the conversion is not held on
-  its node afterwards: the old payloads do not state it apart from the
-  request that is open.
-- A status that an early conversion placed in the log before the create of
-  its instance, and a report with an older clock than the status before it,
-  are removed from the log and are in no table. The endpoints that read
-  history from the log in format 5 returned them. The copy of a cluster's
-  database taken on 2026-12-02 held 346 such reports among 5,331. All 346
-  came before the create of their instance, and one event was left with no
-  mutation.
-- A log read (`storedEvents`) returns an event that holds no mutation, and
-  the hash of an event takes any number of mutations. Only a converted log
-  holds such an event.
-- A database that an unreleased build wrote at format 6 before a status was
-  a version is not converted, and this build does not read it. No release
-  wrote one.
-- On that copy (7,753 blocks) the conversion took about one second. The
-  tables hold 2,091 versions where format 5 kept 21, 1,369 instances where
-  it kept 19, 4,985 statuses of instances and 446 of nodes. The content of
-  the file grew from 4.8 MB to 7.7 MB, measured on a `VACUUM INTO` copy of
-  each. The file itself stayed at 8.9 MB: the conversion runs no `VACUUM`,
-  and it wrote into the free pages the conversion to format 5 had left.
+The conversions are gone, and the log of a cluster that ran them keeps what
+they wrote. v0.0.639 to v0.0.641 converted the log of format 4 to blocks,
+and v0.0.641 restated the reported stream and sealed every block again.
 
-The conversion from format 4 is one step, `pq/convert_format5.go`, and it
-ends at format 6: it writes the log of format 5 and builds the tables of
-format 6 from it. It keeps the body of
-every logged mutation byte for byte, with these exceptions
-(`carryFormat4`):
+- **Block numbers.** Block n is the n-th write event of the old log that
+  held a mutation. It is not the sequence number the write had in v0.0.638.
+- **What was left out.** A write to a user session that was a link or a
+  root session is not in the log, and an event whose every mutation was
+  left out became no block. A user is logged with the status `ACTIVE` and
+  without the time of its activation, a user session without the fields of
+  a link, and the settings without the hash of the master password. Every
+  other body is the bytes the old log held.
+- **Authors.** The old log held one signed integer for each write event,
+  and the author of an old write is derived from it:
 
-| Old mutation | What the new log holds |
-|---|---|
-| A write to a user session that is a link or a root session | Nothing. The mutation is left out, and an event whose every mutation is left out becomes no block |
-| A write to a user | The user with the status `ACTIVE`, without the time of its activation |
-| A write to any other user session | The session without the fields of a link (`kind`, `redeemed_at`, `opened_by`, `issued_by`) |
-| A write to the settings | The settings without the hash of the master password |
+  | Old actor | Author |
+  |---|---|
+  | A user id | That user, with no session |
+  | The negative of a user id, an agent of that user | That user in an agent session with id 0. The old log did not record the session |
+  | 0, on an instance status | The node of the instance, or the primary's node when the log had not created the instance yet |
+  | 0, on a chunk record | The node of the chunk, or the primary's node when neither the payload nor a row named it |
+  | 0, on every other mutation, a node status included | The primary's node. It is node 0 for a write made before the row of the primary's node existed, the genesis among them |
 
-A user of format 4 who never signed in is active after the conversion like
-every other. A cluster is assumed to hold no such user when it is upgraded.
+  A write made with the master password is authored by the primary's node:
+  the old log did not tell the two apart.
+- **Status reports.** A status that an early conversion placed in the log
+  before the create of its instance, and a report with an older clock than
+  the status before it, were removed from the log by v0.0.641 and are in no
+  table. One cluster lost 346 such reports of 5,331. The versions of the
+  reported stream were counted by that conversion and written into the
+  headers.
+- **An event with no mutation.** A log read (`storedEvents`) returns an
+  event that holds no mutation, and the hash of an event takes any number
+  of mutations. Only a converted log holds such an event.
+- **Old headers and payloads.** The header of an event written before
+  operation groups states group 0, which is not encoded. A stored
+  deployment spec may hold the bytes of `AssetEnv.key`, a field that is
+  gone: a decoded value keeps the bytes of a field it does not know. An old
+  system config payload lacks the settings later releases added, and its
+  readers fill the defaults (`FillClusterSettingDefaults`). A rule logged
+  with a removed target of `AuthzEntityRefTarget` decodes with no target.
+- **Enrolment requests.** A request for enrolment that ended before the
+  conversion to format 6 is not held on its node: the old payloads do not
+  state it apart from the request that is open.
 
-| Step | What the conversion does |
-|---|---|
-| Refuse | It reads every grant and every grant template. A rule that names a single entity that is not a deployment stops the open: the message names up to 10 grants and templates by id and name, and asks the operator to start the previous release, remove the entity from each rule and upgrade again. Nothing is written and no copy is made |
-| Copy | It copies the database to `<db>.pre-format-5` with `VACUUM INTO`, through a `.partial` file renamed into place |
-| Move the tables aside | Every later step runs in one transaction. The conversion drops the indexes of each entity table, renames the table to `format4_<name>`, and creates the tables of format 6 from the schema files |
-| Write the blocks | It reads the old log in order of sequence and writes it through the block writer and the reducer, which build the entity tables as they go. Each old write event that holds a mutation becomes one block, and the blocks are numbered from 1 with no gap. A write event with no mutation becomes no block. In a block the mutations of the core stream are written and then those of the reported stream, each in the order the event had them. An event opens where the derived author changes. A create row with a source becomes a clone. A version an old row states is stated in the header, and the reducer counts every other. The body is the stored payload. `time` and `author_time` are the time of the old event |
-| Check the count | The count of mutations written and the count left out add up to the count of the old log |
-| Check the log | Block n holds the mutations of the n-th old event that has one: each stream in the order the event had them, with the type, the id, the kind, the source, the stated version and the body it had, at the event's time and under an author the event's actor gives |
-| Restate the reported stream | `restateReported`, the three steps of the conversion from format 5: the reports that gave no status are removed, the tables are built again from the log with the version of each write to the reported stream written into its header, and every block is sealed again. `VerifyLog` then reads the whole log against its seals |
-| Check the tables | The deployments of the `format4_` table are first encoded by this release, as in the conversion from format 5. Each table built from the new log is compared with the `format4_` table it replaced. Format 4 pruned what format 5 pruned, so the comparison takes the view state of the new table. The rows are equal on every column both hold, in both directions. Of the old user sessions the rows that are neither a link nor a root session are compared, and the settings are compared without the hash of the master password. The metadata of each row states the block made from the old `seq`, the old `event_time`, an author the old `author` gives and the old `created_time`. Two things the old tables did not hold are left out of the comparison: the version that deletes a deployment, and the reason of a crash |
-| Drop | The `format4_` tables are dropped, and with them `write_event_mutations`, `write_events` and `global_seq` |
-| Mark | The row is set to 6 and the transaction commits |
+#### Required release v0.0.641
 
-The author of an old write is derived (`historyAuthors`). The old log holds
-one signed integer for each write event, the actor.
+Stated by the user on 2026-12-04: every cluster passes through v0.0.641, so
+the code for a database or a node of an earlier release is removed in the
+release after it. The table lists what was removed and what stands in its
+place.
 
-| Old actor | Author |
-|---|---|
-| A user id | That user, with no session |
-| The negative of a user id, an agent of that user | That user in an agent session with id 0. The old log did not record the session |
-| 0, on an instance status | The node of the instance, from the rebuilt `scheduled_instances` row, or the primary's node when the log has not created the instance yet |
-| 0, on a chunk record | The node of the chunk: from the payload, or from the row for a delete, or the primary's node when neither exists |
-| 0, on every other mutation, a node status included | The primary's node. It is node 0 for a write made before the row of the primary's node exists |
+| Removed | Why v0.0.641 covers it | A database or node that skipped v0.0.641 |
+|---|---|---|
+| The conversions from formats 4 and 5 (`pq/convert_format5.go`, `pq/convert_format6.go`, `pq/restate_reported.go`), with the readers of the format 4 tables, the hash rule of format 5, the replay that counts the versions of the reported stream, and the fixture `pq/testdata/format4.sql` | v0.0.641 writes format 6 | The primary's open panics and names v0.0.641 |
+| The one write of a missing `machine.id` (`primarybootstrap.MachineID`) | v0.0.641 writes the file at its first start, from the node that has the primary role | The primary does not start: `reading machine.id` fails with no such file |
+| The worker's conversions to formats 3 and 4 (`sq/convert_format3.go`, `sq/convert_format4.go`) | v0.0.641 writes the worker format 4 | The node's open panics and names v0.0.641 |
+| The number given to a status that has none (version 0, the last status of an instance as format 3 held it) when the primary holds no status of the instance | A node on v0.0.641 numbers the last status of each assigned instance at its first session | See below |
 
-- The old log does not tell a write made with the master password from a
-  write of the primary. Such a write in history is authored by the
-  primary's node.
-- A block number is not the sequence number the write had in v0.0.638: block
-  n is the n-th old write event that held a mutation. A node takes a whole
-  snapshot when its session opens, and a browser opens its stream with a
-  snapshot, so both read block numbers after the upgrade.
-- A removed target of `AuthzEntityRefTarget` decodes with no target, because
-  its field is no longer part of the message. That is how the refusal
-  recognises one. The access service refuses a write of a reference with no
-  target.
-- A failure rolls the transaction back and the open panics with
-  `conversion from format 4: the database is left at format 4, with a copy
-  at <db>.pre-format-5`, followed by the cause. A refusal comes before the
-  copy, and its message, like that of a copy that failed, is `conversion
-  from format 4: the database is left at format 4`, followed by the cause.
-- The conversion runs no `VACUUM` at its end. The pages of the dropped
-  tables stay in the file as free pages.
-- The deleting version comes from the reducer: a delete is counted as the
-  next version, and the row of that version has an empty document and
-  `deleted = 1`.
-- The format 4 status row held every field of `RunnerStatus` but
-  `crash_reason`. The state trees read a status from its row, so the row
-  holds the reason, and the reducer writes it from the logged report.
-  `TestAStatusReadsBackFromItsRowAsItWasReported` states every field of
-  both statuses and fails for a field a row does not return.
-- The conversion tests run on the fixture `pq/testdata/format4.sql`, the
-  dump of a database written by the code of v0.0.638 (103 write events,
-  sequences 0 to 102, 109 mutations):
-  `TestFormat5ConversionWritesTheLogAsBlocks`,
-  `TestFormat5ConversionNumbersTheBlocksWithNoGap`,
-  `TestFormat5ConversionRefusesARuleThatNamesARemovedTarget` and
-  `TestFormat5ConversionLeavesTheDatabaseWhenATableDiffers`. The tests of
-  the conversion from format 5
-  (`TestFormat6ConversionBuildsTheTablesAgainFromTheLog`,
-  `TestFormat6ConversionLeavesTheDatabaseWhenATableDiffers`) make their
-  fixture from a database of this format: they remove the rows format 5
-  pruned, the marks, the history tables and the enrolment column, and set
-  the row to 5.
+A worker that started v0.0.641 and held no session with the primary before
+it started a later release keeps a row of version 0 for each instance. An
+instance with a status on the primary is numbered as for a node that is
+behind ([Status reports](#status-reports)). The row of an instance with no
+status on the primary is not sent, and the next status of the instance is
+version 1. A row of version 0 also stays for each instance that was no
+longer assigned at the upgrade. Nothing sends it.
+
+Not removed, because v0.0.641 does not end what the code is for:
+
+- Everything [Required release v0.0.638](#required-release-v00638) lists as
+  not removed, but the conversion from format 4.
+- What a converted log holds
+  ([A log that a conversion wrote](#a-log-that-a-conversion-wrote)).
+- A node whose last status is numbered below the version the primary
+  holds: a replaced database, an eviction and a restore make one.
+
+Added in the release after v0.0.641 and removed in the one after that: the
+removal of what Litestream left ([backup.md](backup.md#what-litestream-left)).
 
 #### Required release v0.0.638
 
@@ -2099,7 +2004,8 @@ finds a stored tree. Nothing reads the row.
 Not removed, because v0.0.638 does not end what the code is for:
 
 - The conversion from format 4, with the readers of the format 4 tables
-  inside it.
+  inside it. It went with v0.0.641
+  ([Required release v0.0.641](#required-release-v00641)).
 - The version an old log row states, which the conversion keeps in the
   header of the mutation, and the defaults filled into an old system config
   payload: the payloads are in the log for good.
@@ -2553,7 +2459,7 @@ later frame.
 |---|---|
 | A version above the one the primary holds | It sends every status above the primary's version |
 | The version the primary holds | Nothing |
-| A version below the one the primary holds, or a status with no number | It gives its last status the version after the primary's (`Service.AdoptStatusVersion`) and sends it |
+| A version below the one the primary holds | It gives its last status the version after the primary's (`Service.AdoptStatusVersion`) and sends it |
 | No status | It counts on from the primary's version: its first status takes the version after it |
 
 - The statuses a snapshot leaves to send are one batch, for all instances.

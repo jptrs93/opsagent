@@ -68,20 +68,43 @@ func TestTheReducerKeepsAStatedVersionAndCountsAnUnstatedOne(t *testing.T) {
 func TestOpenRefusesADatabaseWithoutTheDataModelFormat(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	execForTest(t, dbPath, `CREATE TABLE write_event_mutations (seq INTEGER PRIMARY KEY)`)
-	if message := openPanicForTest(dbPath); !strings.Contains(message, "v0.0.638") {
+	if message := openPanicForTest(dbPath); !strings.Contains(message, "v0.0.641") {
 		t.Fatalf("the open of a database without a format_version row: %q", message)
 	}
 }
 
 func TestOpenRefusesADatabaseThatDidNotStartTheRequiredRelease(t *testing.T) {
-	dbPath := format4ForTest(t)
-	execForTest(t, dbPath, `UPDATE format_version SET version = 3`)
-	before := dumpTablesForTest(t, dbPath, []string{"write_events", "write_event_mutations", "global_seq", "format_version"})
-	if message := openPanicForTest(dbPath); !strings.Contains(message, "v0.0.638") {
-		t.Fatalf("the open of a database at format 3: %q", message)
+	dbPath := filepath.Join(t.TempDir(), "primary.db")
+	q := openForTest(dbPath)
+	stateForTest(t, q)
+	if err := q.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if differ := differingTablesForTest(before, dumpTablesForTest(t, dbPath, []string{"write_events", "write_event_mutations", "global_seq", "format_version"})); len(differ) != 0 {
+	execForTest(t, dbPath, `UPDATE format_version SET version = 5`)
+	tables := append([]string{"format_version"}, logTablesForTest...)
+	before := dumpTablesForTest(t, dbPath, tables)
+	if message := openPanicForTest(dbPath); !strings.Contains(message, "v0.0.641") {
+		t.Fatalf("the open of a database at format 5: %q", message)
+	}
+	if differ := differingTablesForTest(before, dumpTablesForTest(t, dbPath, tables)); len(differ) != 0 {
 		t.Fatalf("the refused open changed %v", differ)
+	}
+}
+
+func TestOpenDropsTheTablesLitestreamLeft(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "primary.db")
+	openForTest(dbPath).Close()
+	execForTest(t, dbPath,
+		`CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)`,
+		`CREATE TABLE _litestream_lock (id INTEGER)`,
+		`INSERT INTO _litestream_seq (id, seq) VALUES (1, 13542)`)
+	Open(dbPath).Close()
+	Open(dbPath).Close()
+	db := sqlitedb.MustOpen(dbPath)
+	defer db.Close()
+	var left int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '\_litestream\_%' ESCAPE '\'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d tables of Litestream are left, %v", left, err)
 	}
 }
 

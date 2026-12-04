@@ -7,7 +7,6 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
-	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
 
 type senderFixture struct {
@@ -159,30 +158,5 @@ func TestStatusSenderAdoptsTheVersionOfThePrimaryWhenItIsBehind(t *testing.T) {
 	defer reopened.Close()
 	if got := reopened.StatusesAbove(41, 30); len(got) != 2 || got[0].Version != 31 || got[1].Version != 32 {
 		t.Fatalf("after a restart the node holds %+v above version 30, want versions 31 and 32", got)
-	}
-}
-
-// The last status a release before format 4 wrote has no number. The node
-// reports it as the version after the one the primary holds, which is
-// version 1 when the primary holds none.
-func TestStatusSenderNumbersAStatusThatHasNoNumber(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "secondary.db")
-	state.Open(dbPath).Close()
-	db := sqlitedb.MustOpen(dbPath)
-	if _, err := db.Exec(`INSERT INTO scheduled_instance_status (scheduled_instance_id, version, updated_at, runner_status, runner_num_restarts) VALUES (41, 0, 500, 2, 6), (42, 0, 600, 2, 8)`); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	f := newSenderFixture(t, dbPath)
-	f.assign(41, 42)
-	sender := newStatusSender(f.out, f.store)
-	sender.snapshot([]apigen.NodeInstance{held(41, 12), held(42, 0)})
-	if got, want := f.sent(), [][][3]uint64{{{41, 13, 6}, {42, 1, 8}}}; !equalBatches(got, want) {
-		t.Fatalf("a node with statuses that have no number sent %v, want %v", got, want)
-	}
-	f.report(41, 7)
-	sender.changed([]uint64{41})
-	if got, want := f.sent(), [][][3]uint64{{{41, 14, 7}}}; !equalBatches(got, want) {
-		t.Fatalf("the status after it was sent as %v, want %v", got, want)
 	}
 }

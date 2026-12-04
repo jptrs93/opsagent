@@ -255,7 +255,7 @@ func (q *Queries) AppendBlocks(ctx context.Context, r io.Reader) error {
 				e.blockSeq, e.writeSeq = b.seq, head.WriteSeq
 			}
 			if len(events) > 0 {
-				head.Hash = streamHash(head.Hash, s, b.seq, events, eventHash)
+				head.Hash = streamHash(head.Hash, s, b.seq, events)
 			}
 			if sealed := headOf(&b.seal, s); sealed.WriteSeq != head.WriteSeq || !bytes.Equal(sealed.Hash, head.Hash) {
 				return fmt.Errorf("block %d: the seal of %s is event %d with hash %x, and its events give event %d with hash %x", b.seq, s, sealed.WriteSeq, sealed.Hash, head.WriteSeq, head.Hash)

@@ -6,7 +6,7 @@ Planning note from 2026-12-03. The target it stated was built the same day and i
 
 Stated by the user:
 
-- **`machine.id` is written once for an existing cluster.** The release that brings the change writes the file at its first start, from the node that has the primary role. The release after it does not. A node installed from that release on always has the file.
+- **`machine.id` is written once for an existing cluster.** The release that brings the change writes the file at its first start, from the node that has the primary role. The release after it does not. A node installed from that release on always has the file. v0.0.641 made the write, and the release after it reads the file and does not start without it.
 - **Every cluster has one primary.** No check is made for a database with more than one node of the primary role. A later phase of work on the control stream and epochs addresses it.
 - **The default space domain policy is in the genesis.** The step that created it at a start when it was missing is removed.
 
@@ -18,7 +18,6 @@ Agreed in the note:
 
 ## Not built
 
-- **The removal of the one-time write.** `primarybootstrap.MachineID` writes a missing `machine.id` in the release that follows v0.0.640. The release after it reads the file and fails when it is missing. `pq.PrimaryNodeIdentifier` then has one caller, the restore.
 - **The built-ins a start still writes.** `nodeaccesspolicies.EnsureBuiltins` and `authz.Open` bring the built-in node access policies, grant templates and grants to the definition of the release at each start, and create one that is missing. `deployments.EnsureSystem` and `EnsureNetproxy` create the system deployment and the netproxy deployment of a node when one is missing. The genesis holds the built-in node access policies, so the create branch of `EnsureBuiltins` runs for no cluster. Whether these writes become part of the genesis and of a migration for each release is not decided.
 - **The genesis of an existing cluster** stays authored by node 0. History is not rewritten.
 

@@ -35,9 +35,8 @@ type Service struct {
 
 // statusCount is where the statuses of an instance stand. The next status
 // the node writes takes the version after version. With stored, version is
-// that of the last status row, and 0 is a row with no number. Without it
-// the node holds no status of the instance, and version is the one the
-// primary stated it holds.
+// that of the last status row. Without it the node holds no status of the
+// instance, and version is the one the primary stated it holds.
 type statusCount struct {
 	version uint32
 	stored  bool
@@ -195,10 +194,10 @@ func (s *Service) finalizeLocked(state *apigen.InstanceState) {
 }
 
 // AdoptStatusVersion takes the version the primary holds of the statuses of
-// an instance. When the last status here has no number, or a number below
-// the primary's, it becomes the version after the primary's: the node lost
-// the count, and reports the status it has as the next one. A node with no
-// status of the instance counts on from the primary's version.
+// an instance. When the last status here has a number below the primary's,
+// it becomes the version after the primary's: the node lost the count, and
+// reports the status it has as the next one. A node with no status of the
+// instance counts on from the primary's version.
 func (s *Service) AdoptStatusVersion(instanceID uint64, held uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -207,7 +206,7 @@ func (s *Service) AdoptStatusVersion(instanceID uint64, held uint32) {
 		s.statuses[instanceID] = statusCount{version: held}
 		return
 	}
-	if count.version != 0 && count.version >= held {
+	if count.version >= held {
 		return
 	}
 	if err := s.q.RenumberInstanceStatus(context.Background(), sq.RenumberInstanceStatusParams{

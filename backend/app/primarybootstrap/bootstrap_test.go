@@ -44,7 +44,7 @@ func TestInitializeCreatesCompletePrimaryState(t *testing.T) {
 		t.Fatalf("machine.key mode = %o, want 600", got)
 	}
 
-	machineID, err := readMachineID(dir)
+	machineID, err := MachineID(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,32 +98,28 @@ func TestInitializeRejectsExistingDatabase(t *testing.T) {
 	}
 }
 
-// A cluster that v0.0.640 or an earlier release installed has no machine.id.
-// The first read writes it from the node that has the primary role.
-func TestMachineIDIsWrittenOnceForAClusterInstalledBeforeIt(t *testing.T) {
+// A primary reads which node it is from machine.id, and a data directory
+// without the file does not start.
+func TestMachineIDIsReadFromTheFileTheInstallWrote(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := (Service{DataDir: dir}).Initialize(context.Background(), Options{Initial: systemconfig.DefaultInitial()}); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	installed, err := readMachineID(dir)
-	if err != nil {
-		t.Fatal(err)
+	installed, err := MachineID(dir)
+	if err != nil || installed == "" {
+		t.Fatalf("MachineID = %q, %v", installed, err)
 	}
 	if info, err := os.Stat(filepath.Join(dir, machineIDFile)); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("machine.id: %v, %v, want mode 600", info, err)
 	}
+	if err := (Service{DataDir: dir}).Validate(context.Background()); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
 	if err := os.Remove(filepath.Join(dir, machineIDFile)); err != nil {
 		t.Fatal(err)
 	}
-	got, err := MachineID(dir)
-	if err != nil || got != installed {
-		t.Fatalf("MachineID with no file = %q, %v, want %q", got, err, installed)
-	}
-	if written, err := readMachineID(dir); err != nil || written != installed {
-		t.Fatalf("machine.id after the read = %q, %v, want %q", written, err, installed)
-	}
-	if err := (Service{DataDir: dir}).Validate(context.Background()); err != nil {
-		t.Fatalf("Validate: %v", err)
+	if got, err := MachineID(dir); err == nil {
+		t.Fatalf("MachineID with no file = %q, want an error", got)
 	}
 }
 

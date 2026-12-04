@@ -29,7 +29,7 @@ The `User` payload is `{id, name?, authentication, email?, password_hash?, statu
 
 | Status | Meaning | How a user enters it | How it leaves |
 |---|---|---|---|
-| `ACTIVE` | The user acts under its grants. | An approval; a create or a recovery by the root key; the conversion from format 4, which makes every existing user active. | A redeemed recovery. |
+| `ACTIVE` | The user acts under its grants. | An approval; a create or a recovery by the root key; the conversion from format 4 in the releases up to v0.0.641, which made every existing user active. | A redeemed recovery. |
 | `UNAPPROVED_LOCKED` | The user followed an invite and no cluster admin has approved it. | `POST /v1/auth/invite/accept`. | An approval, or a rejection, which deletes the user. |
 | `RECOVERING_LOCKED` | A recovery set the credentials of the user and no cluster admin has approved it. | `POST /v1/auth/recovery/redeem`. | An approval. |
 
@@ -93,7 +93,7 @@ Sessions:
 - **User session**: `u_` token, 2-day expiry, held by a user. Opened by password login, passkey login, an accepted invite, a redeemed recovery, and the two root key requests. Each session is one row of the `user_sessions` table (`id`, `session_id`, `user_id`, `created_at`, `expires_at`, `token_hash`, `revoked_at`, `requesting_address`, `user_agent`, and the `metadata` of its last write, a `WriteMetadata`), materialised from the write log; the owner reads them on the state stream and revokes them under `/v1/user-sessions/`. Nothing is written per request: a create at login and one update at revocation. A session has no kind: what its user may reach follows from the status of the user, read on each request.
 - **Agent session**: `a_` token, 6-hour expiry. Issued under `/v1/agent-sessions/` for command-line, script, and agent use.
 
-There is no session without a user and no session that is a link. The conversion from format 4 leaves the root and link sessions of earlier releases out of the log ([api.md](api.md)).
+There is no session without a user and no session that is a link. The conversion from format 4, which the releases up to v0.0.641 ran, left the root and link sessions of earlier releases out of the log ([api.md](api.md#a-log-that-a-conversion-wrote)).
 
 The token is a first-party credential presented only to the primary that issued it, so it follows the pattern of opaque server-side sessions rather than signed assertions. Signed tokens earn their place when the verifier is not the issuer, which is the identity-provider hand-off; here the passkey ceremony is that hand-off, and the session that follows it is ours.
 
@@ -278,5 +278,5 @@ Deliberately unenforced: `PostV1ReposValidate` (a stateless validation helper to
 - A secret, a plain value or an asset that needs other readers belongs in another space.
 - A user allowed one deployment of a space it does not otherwise see receives that deployment and the space leaf. It reads the ids of the secrets, plain values and assets the deployment names, and not their names.
 - A deployment create or update that adds a reference to a secret, a plain value or an asset requires `view` on that kind in the space of the value. A reference the saved spec already holds stays. The check is `requireViewOfAddedRefs` in `webuihandler/deployments.go`.
-- A reference with no target is refused on write (`authz` validation). A rule logged by an earlier release with a removed target decodes with no target, and the conversion from format 4 refuses a database that holds one in a grant or a template ([api.md](api.md#format-version)).
+- A reference with no target is refused on write (`authz` validation). A rule logged by an earlier release with a removed target decodes with no target, and the conversion from format 4, which the releases up to v0.0.641 ran, refused a database that held one in a grant or a template ([api.md](api.md#a-log-that-a-conversion-wrote)).
 - Grant templates, grants and node access policies share the `access` kind and have ids of their own. With no target for them, a rule can no longer name grant 5 and match template 5 with it.

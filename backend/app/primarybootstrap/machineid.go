@@ -2,7 +2,6 @@ package primarybootstrap
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,23 +13,9 @@ import (
 const machineIDFile = "machine.id"
 
 // MachineID is the identifier of the node of this machine, read from
-// machine.id in the data directory.
-//
-// A data directory that v0.0.640 or an earlier release installed has no such
-// file. This release writes it once, from the node that has the primary
-// role, and the release after it does not.
+// machine.id in the data directory. The installer writes the file, and a
+// restore writes it from the database it restored.
 func MachineID(dataDir string) (string, error) {
-	id, err := readMachineID(dataDir)
-	if errors.Is(err, os.ErrNotExist) {
-		if err := AdoptPrimaryNode(dataDir); err != nil {
-			return "", err
-		}
-		return readMachineID(dataDir)
-	}
-	return id, err
-}
-
-func readMachineID(dataDir string) (string, error) {
 	raw, err := os.ReadFile(filepath.Join(dataDir, machineIDFile))
 	if err != nil {
 		return "", fmt.Errorf("reading %s: %w", machineIDFile, err)

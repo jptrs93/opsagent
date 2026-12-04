@@ -4,6 +4,45 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## Next release (not released)
+
+### What changed
+
+- **The conversions of v0.0.641 are removed.** This release converts no
+  database. A primary or a node that did not start v0.0.641 does not start
+  on it.
+- **What Litestream left is removed.** The primary drops the tables
+  `_litestream_seq` and `_litestream_lock` from its database and removes
+  `.primary.db-litestream` and `primary.db.litestream-lock` from the data
+  directory. With Backup enabled it deletes the files Litestream wrote to
+  the bucket, `<backup path>/<four hex digits>/*.ltx`, once the blocks in
+  `format6/` hold the whole write log. After that a restore is possible
+  from the blocks alone, with v0.0.641 or later.
+
+### Before upgrading
+
+- The primary and every node must be on v0.0.641. A primary whose database
+  is below format 6 stops at start and names v0.0.641, and so does a node
+  whose database is below format 4. A primary without `machine.id` in its
+  data directory stops with `reading machine.id`.
+- With Backup enabled, check that the Replication tab reads in sync on
+  v0.0.641. This release deletes the Litestream copy of the database from
+  the bucket.
+
+### Rollout
+
+- Secondaries first, primary last, as for every release. Nothing is
+  converted and the cluster protocol is unchanged.
+
+### After upgrading
+
+- With Backup enabled, the primary logs `backup deleted <n> files of
+  Litestream` after its first upload.
+- The primary logs `removed <path>, which Litestream left` for the
+  directory and the lock file.
+- `primary.db.pre-format-3` to `primary.db.pre-format-6` in the data
+  directory are no longer of use and can be deleted.
+
 ## v0.0.641 (released 2026-12-04)
 
 v0.0.641 is a required release. Every cluster starts it once, on the

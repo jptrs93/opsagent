@@ -141,12 +141,6 @@ func (q *Queries) OnStorageFailure(fn func(context.Context, error)) {
 func Open(dbPath string) *Queries {
 	db := sqlitedb.MustOpenWriter(dbPath)
 	requireDataModelFormat(db)
-	switch storedDataModelFormat(db) {
-	case convertedFromFormat:
-		convertFromFormat4(context.Background(), db, dbPath)
-	case 5:
-		convertFromFormat5(context.Background(), db, dbPath)
-	}
 	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema*.sql")
 	sqlitedb.ApplyMigrations(db, migrations)
 	markFormatVersion(db)

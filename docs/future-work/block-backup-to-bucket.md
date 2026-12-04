@@ -35,7 +35,8 @@ Chosen by the assistant was chosen while building and is not confirmed.
 | A restore reads the directory of the storage format of its release alone | Chosen by the assistant |
 | The shape of `BackupStatus`: `last_sync_at` as the last upload that left the bucket whole, `db_size_bytes` as the file with its write-ahead log | Chosen by the assistant |
 | The dashboard draws a backup as healthy while the last sync is not older than 30 seconds | Chosen by the assistant |
-| The Litestream restore is not kept, and the `_litestream_*` tables of an existing database are left in place | Chosen by the assistant |
+| The Litestream restore is not kept | Chosen by the assistant |
+| The release after v0.0.641 removes what Litestream left: its tables, its state beside the database and its files in the bucket | Stated by the user on 2026-12-04. That the files of the bucket are deleted once the blocks hold the whole log, and by name, was chosen by the assistant |
 
 ## Not built
 
@@ -61,7 +62,3 @@ Chosen by the assistant was chosen while building and is not confirmed.
   restore. The VM harness restores a cluster with assets in the bucket and
   does not assert it.
 - The time of a full replay on a cluster of today.
-- Whether a start should drop the `_litestream_*` tables of a database
-  that Litestream replicated.
-- The Litestream objects of a bucket stay until an operator deletes them.
-  A restore from them needs v0.0.640.

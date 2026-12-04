@@ -61,6 +61,7 @@ func StartReplication(ctx context.Context, r Replication) <-chan struct{} {
 	go func() {
 		defer close(done)
 		defer sub.Unsubscribe()
+		removeLitestreamState(ctx, r.DBPath)
 		stop := func() {
 			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 			defer cancel()

@@ -8,18 +8,7 @@ import (
 
 const DataModelFormatVersion = 6
 
-const convertedFromFormat = 4
-
-const formatRefusal = "this database was last started by a release before v0.0.638: start it on v0.0.638 once before upgrading"
-
-func storedDataModelFormat(db *sql.DB) int64 {
-	var version int64
-	err := db.QueryRow(`SELECT version FROM format_version WHERE id = 1`).Scan(&version)
-	if err != nil {
-		return 0
-	}
-	return version
-}
+const formatRefusal = "this database was last started by a release before v0.0.641: start it on v0.0.641 once before upgrading"
 
 const emptyRefusal = "this database is empty: the installer creates the database of a cluster"
 
@@ -48,7 +37,7 @@ func requireDataModelFormat(db *sql.DB) {
 		panic(formatRefusal)
 	case err != nil:
 		panic(fmt.Errorf("format check: %w", err))
-	case version < convertedFromFormat:
+	case version < DataModelFormatVersion:
 		panic(formatRefusal)
 	case version > DataModelFormatVersion:
 		panic(fmt.Sprintf("this database was written by a newer release (format %d, this binary reads %d)", version, DataModelFormatVersion))

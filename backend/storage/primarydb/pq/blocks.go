@@ -143,34 +143,13 @@ func eventHash(e *storedEvent) Hash {
 	return Hash(h.Sum(nil))
 }
 
-// eventHashFormat5 is the hash of an event in a log of format 5, where each
-// mutation held the place of a signature:
-//
-//	mutation hash  H(H(header), H(body), H(signature))
-//	event hash     H(header, the hash of each mutation)
-func eventHashFormat5(e *storedEvent) Hash {
-	h := sha256.New()
-	h.Write(e.header.Encode())
-	signature := sha256.Sum256(nil)
-	for i := range e.mutations {
-		m := &e.mutations[i]
-		header, body := sha256.Sum256(m.header.Encode()), sha256.Sum256(m.payload)
-		mh := sha256.New()
-		mh.Write(header[:])
-		mh.Write(body[:])
-		mh.Write(signature[:])
-		h.Write(mh.Sum(nil))
-	}
-	return Hash(h.Sum(nil))
-}
-
-func streamHash(before []byte, s Stream, blockSeq int64, events []*storedEvent, hashOf func(*storedEvent) Hash) []byte {
+func streamHash(before []byte, s Stream, blockSeq int64, events []*storedEvent) []byte {
 	h := sha256.New()
 	h.Write(before)
 	h.Write([]byte{byte(s)})
 	h.Write(binary.BigEndian.AppendUint64(nil, uint64(blockSeq)))
 	for _, e := range events {
-		hash := hashOf(e)
+		hash := eventHash(e)
 		h.Write(hash[:])
 	}
 	return h.Sum(nil)
@@ -362,7 +341,7 @@ func (w *BlockWriter) Seal(ctx context.Context) (*apigen.Block, error) {
 	for _, s := range Streams {
 		if events := w.stored[s]; len(events) > 0 {
 			head := headOf(&w.block.Seal, s)
-			head.Hash = streamHash(head.Hash, s, w.block.BlockSeq, events, eventHash)
+			head.Hash = streamHash(head.Hash, s, w.block.BlockSeq, events)
 		}
 	}
 	seal := &w.block.Seal
@@ -590,10 +569,8 @@ const logPageBlocks = 2_000
 // VerifyLog reads every block against its seal: the numbers of the blocks
 // and of the events of each stream have no gap, and the hash of each stream
 // is the one the log gives.
-func (q *Queries) VerifyLog(ctx context.Context) error { return q.verifyLog(ctx, eventHash) }
-
-func (q *Queries) verifyLog(ctx context.Context, hashOf func(*storedEvent) Hash) error {
-	return q.walkLog(ctx, hashOf, func(b *storedBlock, s Stream, head *apigen.StreamHead) error {
+func (q *Queries) VerifyLog(ctx context.Context) error {
+	return q.walkLog(ctx, func(b *storedBlock, s Stream, head *apigen.StreamHead) error {
 		sealed := headOf(&b.seal, s)
 		if sealed.WriteSeq != head.WriteSeq || !bytes.Equal(sealed.Hash, head.Hash) {
 			return fmt.Errorf("block %d: the seal of %s is event %d with hash %x, and the log gives event %d with hash %x", b.seq, s, sealed.WriteSeq, sealed.Hash, head.WriteSeq, head.Hash)
@@ -603,9 +580,9 @@ func (q *Queries) verifyLog(ctx context.Context, hashOf func(*storedEvent) Hash)
 }
 
 // walkLog reads every block in order and gives each stream of each block to
-// visit, with the head of the stream after the block as hashOf makes it. It
+// visit, with the head of the stream after the block as the log gives it. It
 // refuses a gap in the numbers of the blocks or of the events of a stream.
-func (q *Queries) walkLog(ctx context.Context, hashOf func(*storedEvent) Hash, visit func(b *storedBlock, s Stream, head *apigen.StreamHead) error) error {
+func (q *Queries) walkLog(ctx context.Context, visit func(b *storedBlock, s Stream, head *apigen.StreamHead) error) error {
 	last, _, err := q.LastSeal(ctx)
 	if err != nil {
 		return err
@@ -635,7 +612,7 @@ func (q *Queries) walkLog(ctx context.Context, hashOf func(*storedEvent) Hash, v
 					head.WriteSeq = e.writeSeq
 				}
 				if len(events) > 0 {
-					head.Hash = streamHash(head.Hash, s, b.seq, events, hashOf)
+					head.Hash = streamHash(head.Hash, s, b.seq, events)
 				}
 				if err := visit(b, s, head); err != nil {
 					return err
