@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -112,10 +113,6 @@ func TestAssetsAreVersionedAndImmutable(t *testing.T) {
 	if joined, ok := GetAssetValueJoined(store.Queries(), v2.Ref); !ok || storedContent(t, joined) != "events {}\nhttp {}\n" {
 		t.Fatalf("latest content ok=%v", ok)
 	}
-	ref, ok := GetAssetVersionRef(store.Queries(), v2.Ref)
-	if !ok || ref.Key != "nginx.conf" || ref.Ref != (apigen.ValueRef{ID: a1.AssetID, Version: 2}) || ref.SpaceID != nodes.DefaultSpaceID {
-		t.Fatalf("version ref by pair = %+v ok=%v", ref, ok)
-	}
 	if joined, ok := GetAssetValueJoined(store.Queries(), v1.Ref); !ok || joined.Version.ValueVersion != 1 || storedContent(t, joined) != "events {}\n" {
 		t.Fatalf("old value by pair = %+v ok=%v", joined, ok)
 	}
@@ -175,16 +172,16 @@ func TestAssetVersionsShareContentBySha(t *testing.T) {
 
 func TestAssetVersionRequiresStoredContent(t *testing.T) {
 	store := openTestStore(t)
-	if _, err := CreateAssetWithVersion(store, "app.yaml", nodes.DefaultSpaceID, 0, store.Self(), contentSha([]byte("missing")), "no-such-key", 7); !errors.Is(err, ErrAssetContentMissing) {
-		t.Fatalf("create without content err = %v, want ErrAssetContentMissing", err)
+	if _, err := CreateAssetWithVersion(store, "app.yaml", nodes.DefaultSpaceID, 0, store.Self(), contentSha([]byte("missing")), "no-such-key", 7); !errors.Is(err, laws.ErrAssetContentMissing) {
+		t.Fatalf("create without content err = %v, want laws.ErrAssetContentMissing", err)
 	}
 	a := setAssetByKey(store, "app.yaml", []byte("x"))
-	if _, err := AppendAssetVersion(store, a.AssetID, store.Self(), contentSha([]byte("missing")), "no-such-key", 7); !errors.Is(err, ErrAssetContentMissing) {
-		t.Fatalf("append without content err = %v, want ErrAssetContentMissing", err)
+	if _, err := AppendAssetVersion(store, a.AssetID, store.Self(), contentSha([]byte("missing")), "no-such-key", 7); !errors.Is(err, laws.ErrAssetContentMissing) {
+		t.Fatalf("append without content err = %v, want laws.ErrAssetContentMissing", err)
 	}
 	_, key := mustPutAssetContent(store, []byte("x"))
-	if _, err := AppendAssetVersion(store, a.AssetID, store.Self(), contentSha([]byte("other")), key, 5); !errors.Is(err, ErrAssetContentMissing) {
-		t.Fatalf("append with a key holding different content err = %v, want ErrAssetContentMissing", err)
+	if _, err := AppendAssetVersion(store, a.AssetID, store.Self(), contentSha([]byte("other")), key, 5); !errors.Is(err, laws.ErrAssetContentMissing) {
+		t.Fatalf("append with a key holding different content err = %v, want laws.ErrAssetContentMissing", err)
 	}
 }
 
@@ -194,16 +191,16 @@ func TestCreateAssetRejectsDuplicateAndInvalidKeys(t *testing.T) {
 	if _, err := CreateAssetWithVersion(store, "app.yaml", nodes.DefaultSpaceID, 0, store.Self(), sha, storageKey, 1); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := CreateAssetWithVersion(store, "app.yaml", nodes.DefaultSpaceID, 0, store.Self(), sha, storageKey, 1); !errors.Is(err, ErrAssetAlreadyExists) {
-		t.Fatalf("duplicate create error = %v, want %v", err, ErrAssetAlreadyExists)
+	if _, err := CreateAssetWithVersion(store, "app.yaml", nodes.DefaultSpaceID, 0, store.Self(), sha, storageKey, 1); !errors.Is(err, laws.ErrAssetAlreadyExists) {
+		t.Fatalf("duplicate create error = %v, want %v", err, laws.ErrAssetAlreadyExists)
 	}
 	// Same key in another space is a different file system.
 	if _, err := CreateAssetWithVersion(store, "app.yaml", 2, 0, store.Self(), sha, storageKey, 1); err != nil {
 		t.Fatalf("create in second space: %v", err)
 	}
 	for _, key := range []string{"", ".", "..", "a/b", "a\\b", "a\x00b"} {
-		if _, err := CreateAssetWithVersion(store, key, nodes.DefaultSpaceID, 0, store.Self(), sha, storageKey, 1); !errors.Is(err, ErrAssetKeyInvalid) {
-			t.Fatalf("key %q error = %v, want %v", key, err, ErrAssetKeyInvalid)
+		if _, err := CreateAssetWithVersion(store, key, nodes.DefaultSpaceID, 0, store.Self(), sha, storageKey, 1); !errors.Is(err, laws.ErrAssetKeyInvalid) {
+			t.Fatalf("key %q error = %v, want %v", key, err, laws.ErrAssetKeyInvalid)
 		}
 	}
 }

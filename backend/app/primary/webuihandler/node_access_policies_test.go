@@ -9,12 +9,13 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodeaccesspolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
-func newNodeAccessHandler(t *testing.T) (*Handler, *apigen.Space, *nodes.Node) {
+func newNodeAccessHandler(t *testing.T) (*Handler, *apigen.Space, *state.Node) {
 	t.Helper()
 	h, staging := newEnforcementTestHandler(t)
 	return h, staging, ensureTestNode(h.Store, "primary", "primary")
@@ -155,17 +156,17 @@ func TestBuiltinNodeAccessPoliciesKeepTheirDefinition(t *testing.T) {
 	system := builtinNodeAccessPolicy(t, h, apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_SYSTEM)
 	everything := builtinNodeAccessPolicy(t, h, apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_DEFAULT)
 
-	if err := setNodeAccessPolicyDisabled(h, system, true); !errors.Is(err, nodeaccesspolicies.AlwaysEnabledErr) {
+	if err := setNodeAccessPolicyDisabled(h, system, true); !errors.Is(err, laws.NodeAccessPolicyAlwaysEnabledErr) {
 		t.Fatalf("disabling the system policy: %v, want AlwaysEnabledErr", err)
 	}
 	for _, p := range []*apigen.NodeAccessPolicy{system, everything} {
-		if err := deleteEntity(h, admin, nodeAccessPolicyEntity, p.ID); !errors.Is(err, nodeaccesspolicies.BuiltinErr) {
+		if err := deleteEntity(h, admin, nodeAccessPolicyEntity, p.ID); !errors.Is(err, laws.NodeAccessPolicyBuiltinErr) {
 			t.Fatalf("deleting %q: %v, want BuiltinErr", p.Name, err)
 		}
-		if _, err := updateEntity(h, admin, &apigen.NodeAccessPolicy{ID: p.ID, Name: "mine", Builtin: p.Builtin, Nodes: p.Nodes, Rule: p.Rule}); !errors.Is(err, nodeaccesspolicies.BuiltinErr) {
+		if _, err := updateEntity(h, admin, &apigen.NodeAccessPolicy{ID: p.ID, Name: "mine", Builtin: p.Builtin, Nodes: p.Nodes, Rule: p.Rule}); !errors.Is(err, laws.NodeAccessPolicyBuiltinErr) {
 			t.Fatalf("renaming %q: %v, want BuiltinErr", p.Name, err)
 		}
-		if _, err := updateEntity(h, admin, &apigen.NodeAccessPolicy{ID: p.ID, Name: p.Name, Builtin: p.Builtin, Nodes: p.Nodes, Rule: nodeAccessRule(false, exactSpaces(staging.ID))}); !errors.Is(err, nodeaccesspolicies.BuiltinErr) {
+		if _, err := updateEntity(h, admin, &apigen.NodeAccessPolicy{ID: p.ID, Name: p.Name, Builtin: p.Builtin, Nodes: p.Nodes, Rule: nodeAccessRule(false, exactSpaces(staging.ID))}); !errors.Is(err, laws.NodeAccessPolicyBuiltinErr) {
 			t.Fatalf("rewriting %q: %v, want BuiltinErr", p.Name, err)
 		}
 	}
@@ -191,7 +192,7 @@ func TestDeploymentCannotBePlacedOnANodeDeniedItsSpace(t *testing.T) {
 	}
 	createNodeAccessPolicy(t, h, "global only", exactNodes(node.ID), nodeAccessRule(true, allSpacesBut(nodes.DefaultSpaceID, staging.ID)))
 
-	later, err := seedSpace(h.Store, "later", h.Store.Self())
+	later, err := seedSpace(h.Store, "later")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +248,7 @@ func TestNodeAccessPolicyWriteRefusedWhileItStrandsADeployment(t *testing.T) {
 	}
 	stranded := func(err error) {
 		t.Helper()
-		if !errors.Is(err, nodeaccesspolicies.PlacementsInUseErr) {
+		if !errors.Is(err, laws.NodeAccessPolicyPlacementsInUseErr) {
 			t.Fatalf("err = %v, want PlacementsInUseErr", err)
 		}
 		if msg := displayOf(err); !strings.Contains(msg, `"web"`) || !strings.Contains(msg, `"staging"`) || !strings.Contains(msg, `"primary"`) {
@@ -281,22 +282,22 @@ func TestNodeAccessPolicyWriteValidation(t *testing.T) {
 		_, err := createEntity(h, admin, &apigen.NodeAccessPolicy{Name: name, Nodes: nodes, Rule: rule})
 		return err
 	}
-	if err := create("", allNodes(), nodeAccessRule(true, exactSpaces(staging.ID))); !errors.Is(err, nodeaccesspolicies.InvalidErr) {
+	if err := create("", allNodes(), nodeAccessRule(true, exactSpaces(staging.ID))); !errors.Is(err, laws.NodeAccessPolicyInvalidErr) {
 		t.Fatalf("no name: %v, want InvalidErr", err)
 	}
-	if err := create("p", apigen.NodeSelector{}, nodeAccessRule(true, exactSpaces(staging.ID))); !errors.Is(err, nodeaccesspolicies.InvalidErr) {
+	if err := create("p", apigen.NodeSelector{}, nodeAccessRule(true, exactSpaces(staging.ID))); !errors.Is(err, laws.NodeAccessPolicyInvalidErr) {
 		t.Fatalf("no nodes: %v, want InvalidErr", err)
 	}
-	if err := create("p", allNodes(), nodeAccessRule(true, exactSpaces(999))); !errors.Is(err, nodeaccesspolicies.SpaceNotFoundErr) {
+	if err := create("p", allNodes(), nodeAccessRule(true, exactSpaces(999))); !errors.Is(err, laws.NodeAccessPolicySpaceNotFoundErr) {
 		t.Fatalf("unknown space: %v, want SpaceNotFoundErr", err)
 	}
-	if err := create("p", exactNodes(999), nodeAccessRule(true, exactSpaces(staging.ID))); !errors.Is(err, nodeaccesspolicies.NodeNotFoundErr) {
+	if err := create("p", exactNodes(999), nodeAccessRule(true, exactSpaces(staging.ID))); !errors.Is(err, laws.NodeAccessPolicyNodeNotFoundErr) {
 		t.Fatalf("unknown node: %v, want NodeNotFoundErr", err)
 	}
-	if err := create(nodeaccess.DefaultName, allNodes(), nodeAccessRule(true, exactSpaces(staging.ID))); !errors.Is(err, nodeaccesspolicies.DuplicateNameErr) {
+	if err := create(nodeaccess.DefaultName, allNodes(), nodeAccessRule(true, exactSpaces(staging.ID))); !errors.Is(err, laws.NodeAccessPolicyDuplicateNameErr) {
 		t.Fatalf("a builtin's name: %v, want DuplicateNameErr", err)
 	}
-	if err := create("p", exactNodes(node.ID, node.ID), nodeAccessRule(true, exactSpaces(staging.ID))); !errors.Is(err, nodeaccesspolicies.InvalidErr) {
+	if err := create("p", exactNodes(node.ID, node.ID), nodeAccessRule(true, exactSpaces(staging.ID))); !errors.Is(err, laws.NodeAccessPolicyInvalidErr) {
 		t.Fatalf("a node listed twice: %v, want InvalidErr", err)
 	}
 	created := createNodeAccessPolicy(t, h, "p", exactNodes(node.ID), nodeAccessRule(true, exactSpaces(staging.ID)))
@@ -309,7 +310,7 @@ func TestNodeAccessPolicyWriteValidation(t *testing.T) {
 	if err := deleteEntity(h, admin, nodeAccessPolicyEntity, created.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if err := deleteEntity(h, admin, nodeAccessPolicyEntity, created.ID); !errors.Is(err, nodeaccesspolicies.NotFoundErr) {
+	if err := deleteEntity(h, admin, nodeAccessPolicyEntity, created.ID); !errors.Is(err, laws.NodeAccessPolicyNotFoundErr) {
 		t.Fatalf("second delete: %v, want NotFoundErr", err)
 	}
 }
@@ -322,10 +323,10 @@ func TestNodeAccessPoliciesNeedTheAccessPermission(t *testing.T) {
 	if _, err := createEntity(h, spaceop, &apigen.NodeAccessPolicy{Name: "p", Nodes: exactNodes(node.ID), Rule: nodeAccessRule(true, exactSpaces(staging.ID))}); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("create without access: %v, want AccessDeniedErr", err)
 	}
-	if _, err := updateEntity(h, spaceop, &apigen.NodeAccessPolicy{ID: everything.ID, Name: everything.Name, Disabled: true, Builtin: everything.Builtin, Nodes: everything.Nodes, Rule: everything.Rule}); !errors.Is(err, nodeaccesspolicies.NotFoundErr) {
+	if _, err := updateEntity(h, spaceop, &apigen.NodeAccessPolicy{ID: everything.ID, Name: everything.Name, Disabled: true, Builtin: everything.Builtin, Nodes: everything.Nodes, Rule: everything.Rule}); !errors.Is(err, laws.NodeAccessPolicyNotFoundErr) {
 		t.Fatalf("update without access: %v, want NotFoundErr", err)
 	}
-	if err := deleteEntity(h, spaceop, nodeAccessPolicyEntity, everything.ID); !errors.Is(err, nodeaccesspolicies.NotFoundErr) {
+	if err := deleteEntity(h, spaceop, nodeAccessPolicyEntity, everything.ID); !errors.Is(err, laws.NodeAccessPolicyNotFoundErr) {
 		t.Fatalf("delete without access: %v, want NotFoundErr", err)
 	}
 	if got := visibleOpening(t, h, spaceop)[apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY]; len(got) != 0 {
@@ -420,7 +421,7 @@ func TestStreamResendsNodeAccessWhenAPolicyChangesIt(t *testing.T) {
 		t.Fatalf("the list beside the node = %+v, want the new node listed", next.NodeAccess)
 	}
 
-	scratch, err := seedSpace(h.Store, "scratch", h.Store.Self())
+	scratch, err := seedSpace(h.Store, "scratch")
 	if err != nil {
 		t.Fatal(err)
 	}

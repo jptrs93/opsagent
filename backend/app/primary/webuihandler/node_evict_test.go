@@ -13,7 +13,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
-func acceptSecondaryNode(t *testing.T, store *state.Engine, identifier string) *nodes.Node {
+func acceptSecondaryNode(t *testing.T, store *state.Engine, identifier string) *state.Node {
 	t.Helper()
 	req, version, err := nodes.UpsertEnrollmentRequest(store, "127.0.0.1", "v0.0.1", apigen.NodeReported{Identifier: identifier, UnderlayAddress: mustAddr("10.0.0.2"), WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="})
 	if err != nil {

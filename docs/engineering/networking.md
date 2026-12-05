@@ -397,7 +397,7 @@ access on the destination's space (destination consent); naming a cross-space
 source requires view access on that space; rules whose source and destination
 resolve to the same space are rejected as redundant with the same-space
 default. The action enum defines `ALLOW` only, and a write with any other
-action is rejected (`networkpolicies.ValidateShape`). A deny action is not
+action is rejected (`netpolicy.ValidateShape`). A deny action is not
 implemented. Adding one is acceptable; what it means for a node that verifies
 its inputs is recorded in
 [the trust note](../future-work/user-signed-mutations-and-two-key-secrets.md#deny-rules-and-omission).

@@ -8,9 +8,7 @@ import (
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 const plainValueType = apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE
@@ -69,39 +67,4 @@ func ResolvePlainValues(q *pq.Queries, refs []apigen.ValueRef) (map[apigen.Value
 		out[ref] = version.Value
 	}
 	return out, nil
-}
-
-func currentPlainValue(ctx context.Context, q *pq.Queries, plainValueID uint64) (pq.PlainValueVersionJoined, error) {
-	c, err := q.GetPlainValueRowByID(ctx, plainValueID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return pq.PlainValueVersionJoined{}, ErrNotFound
-	}
-	if err != nil {
-		return pq.PlainValueVersionJoined{}, err
-	}
-	v, err := q.GetPlainValueVersion(ctx, apigen.ValueRef{ID: c.ID, Version: c.ValueVersion})
-	if err != nil {
-		return pq.PlainValueVersionJoined{}, err
-	}
-	return pq.PlainValueVersionJoined{PlainValue: c, Version: v}, nil
-}
-
-func MovePlainValue(store *state.Engine, move ValueMove, directoryID uint64) (*MovePlan, error) {
-	move.Type = PlainValueReference
-	move.DestSpace = nodes.NormalizedUserSpaceID(move.DestSpace)
-	return MoveValue(store, move, func(ctx context.Context, q *pq.Queries) (*ValueSource, error) {
-		cur, err := currentPlainValue(ctx, q, move.SourceID)
-		if err != nil {
-			return nil, err
-		}
-		refusals, err := DestinationRefusals(ctx, q, move.DestSpace, directoryID, cur.PlainValue.Key)
-		if err != nil {
-			return nil, err
-		}
-		return &ValueSource{SpaceID: cur.PlainValue.SpaceID, Version: cur.Version.ValueVersion, Key: cur.PlainValue.Key, Refusals: refusals, Clone: func(cloneID uint64) (pq.Mutation, error) {
-			clone := pq.PlainValueEntity(cur.PlainValue, cur.Version)
-			clone.Fs.DirectoryID, clone.SpaceID = DirectoryRef(directoryID), move.DestSpace
-			return pq.PlainValueMutation(pq.Create, cloneID, clone), nil
-		}}, nil
-	})
 }

@@ -7,9 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 )
 
 func TestConcurrentCreatesRejectDuplicateIdentity(t *testing.T) {
@@ -35,7 +34,7 @@ func TestConcurrentCreatesRejectDuplicateIdentity(t *testing.T) {
 		switch {
 		case err == nil:
 			created++
-		case errors.Is(err, deployments.DuplicateErr):
+		case errors.Is(err, deployrules.DuplicateErr):
 		default:
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -84,11 +83,11 @@ func TestConcurrentCreatesRejectDuplicateIngressClaim(t *testing.T) {
 
 func TestSecretMoveRacingDeploymentCreateKeepsLocality(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}

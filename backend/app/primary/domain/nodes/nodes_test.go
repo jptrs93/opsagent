@@ -10,7 +10,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func testNode(store *state.Engine, identifier string) *Node {
+func testNode(store *state.Engine, identifier string) *state.Node {
 	return ensureNode(store, identifier, identifier, testUnderlay, "")
 }
 

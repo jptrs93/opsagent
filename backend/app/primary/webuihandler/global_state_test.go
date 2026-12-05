@@ -30,11 +30,11 @@ func newGlobalStateTestHandler(t *testing.T) *Handler {
 
 func TestPostV1GlobalEventsReturnsEachSection(t *testing.T) {
 	h := newGlobalStateTestHandler(t)
-	space, err := seedSpace(h.Store, "prod", h.Store.Self())
+	space, err := seedSpace(h.Store, "prod")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	if _, err := seedPlainValue(h.Store, "log_level", space.ID, 0, h.Store.Self(), "debug"); err != nil {
+	if _, err := seedPlainValue(h.Store, "log_level", space.ID, 0, "debug"); err != nil {
 		t.Fatalf("CreatePlainValueWithVersion: %v", err)
 	}
 	cfg := createTestDeployment(h.Store, "node-a", space.ID, "api", ptr(remoteDeploymentSpec("nginx", hostNetworking())))
@@ -110,7 +110,7 @@ func TestPostV1GlobalEventsHoldsTheVersionsOfADeletedDeployment(t *testing.T) {
 
 func TestGlobalStateRoutesSpeakJSON(t *testing.T) {
 	h := newGlobalStateTestHandler(t)
-	if _, err := seedSpace(h.Store, "prod", h.Store.Self()); err != nil {
+	if _, err := seedSpace(h.Store, "prod"); err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
 	cfg := createTestDeployment(h.Store, "node-a", 0, "api", ptr(remoteDeploymentSpec("nginx", hostNetworking())))

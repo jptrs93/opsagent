@@ -24,7 +24,8 @@ The target changed on 2026-12-04. The phase of 2026-12-03 aimed at one general w
 | The stored bytes of a mutation are the bytes the author sent | [Stored bytes as signed bytes](#stored-bytes-as-signed-bytes) | Not taken. The user holds the position of a canonical signature input encoding |
 | A write has no state between its mutations. Rules of one entity are checked for each mutation, and laws are checked on the end state | [Validation](#validation) | Agreed. Built |
 | Validation is before any touch, against the current state and a delta that is local to the write. A law is checked for the keys the write made dirty | [Validation](#validation) | Agreed. Proposed by the user. Built |
-| Three phases of validation: the payload alone, the entity with its version before, the laws inside the lock | [Validation](#validation) | Stated by the user. Built |
+| Three phases of validation: the payload alone, the entity with its version before, the laws inside the lock | [Validation](#validation) | Stated by the user. Built. Since 2026-12-05 the second phase runs inside the lock too, which the assistant chose |
+| The rules are split in two: entity-local validation, and the laws that cross entities with the access policy. The engine owns the second. The caller of the engine does admission | [The engine holds the pathways](#the-engine-holds-the-pathways) | Stated by the user on 2026-12-05. Built on 2026-12-05, with the choices of that section not confirmed |
 | The engine owns every cache and index a check reads | [Indexes](#indexes) | Agreed. Built for the laws of the write, with the walks and caches the section lists left |
 | The server changes no field inside the signed input. A body that is not in normal form is refused | [Normal form](#normal-form) | Decided by the user. Built |
 | The client puts a deployment spec in normal form, and the server checks that it is | [Normal form](#normal-form) | Decided by the user on 2026-12-04. Built |
@@ -106,10 +107,10 @@ Chosen by the assistant on 2026-12-04, within the phase the user approved, and n
 | Choice | What was built |
 |---|---|
 | The ids | 1 entity writes, 2 deployment move, 3 plain value move, 4 asset move. The user approved one group for each moved type |
-| Where the write dispatches | In the handler of `/v1/write`. Nothing runs before the dispatch, and no validation is shared between the pathways |
+| Where the write dispatches | In the handler of `/v1/write` until 2026-12-05, and in the body of `Engine.Submit` since ([The engine holds the pathways](#the-engine-holds-the-pathways)). No validation is shared between the pathways |
 | Where the log holds the group | The header of the event, which is under the stream hash |
 | A write that states no group | Its event holds 0: a write of an endpoint that is not the write, a write the primary authors (the scheduler, the genesis), and every event written before groups |
-| How a move group checks its mutations | The pathway runs the move function, which derives the mutations of the move, and requires the stated mutations to equal them. The rules and the permissions of a move are the ones the move endpoints had |
+| How a move group checks its mutations | The pathway runs the move function, which derives the mutations of the move, and requires the stated mutations to equal them. The rules and the permissions of a move are the ones the move endpoints had. Since 2026-12-05 the permissions are checked inside the operation |
 | The receipt of a move | Every entity the move touched. The move endpoints answered with the clone alone |
 | The concurrency check of a move | The version each mutation states. The move endpoints took `expected_block_seq` for the source and for each referrer |
 | A move of a plain value or an asset inside its space | An update through the group of entity writes |
@@ -131,6 +132,54 @@ Raised by the assistant on 2026-12-04. None is answered.
 - The holders of state outside the engine are told after a block: the secret manager, the settings service. This follows the entity type and not the group, and is not part of the concept.
 - Whether the validation that is common to every group moves ahead of the dispatch. The move groups run none of the phases of the group of entity writes.
 - A move group derives its mutations and compares. The author states every mutation, and the primary still computes each of them. A pathway that checks the stated mutations against the rules of a move, with no derivation, is the alternative.
+
+## The engine holds the pathways
+
+Stated by the user on 2026-12-05, and built that day. [The engine and a write](../engineering/api.md#the-engine-and-a-write) and [The one write](../engineering/api.md#the-one-write) state what is built.
+
+What the user stated:
+
+- The domain entities are defined in `apigen`.
+- The constraints are split in two. The first part is the validation that is local to one entity instance, possibly split again into what needs the request alone and what needs the entity before the write. The second part is the laws that cross entity instances or types, with the access policy.
+- `state` owns the second part. Some of the first could live in `apigen`.
+- The caller of the engine, a handler or a service, validates admission. The access policy is inside the engine.
+- The engine is aware of the domain. It holds the trees, and will hold more indexes.
+- The one way in is `Submit`. There is no `Write` beside it for now.
+- The dispatch on the operation group can be a switch in the body of `Submit` for now.
+- A refusal is a type of the engine's own, `OperationError`, which can separate validation errors, access errors and IO errors. A list of errors is a fine start.
+- A receipt that is already resolved is fine for an operation refused before it is queued.
+- A `Reaction`, a hook that runs in the engine after an operation, was left open: "no harm starting with it", and it could be dropped later.
+
+Chosen by the assistant while building, and not confirmed:
+
+| Choice | What was built |
+|---|---|
+| Where the entity-local rules live | `lib/laws/local.go` (`Shape`, `Change`), and not `apigen`. `apigen` is generated code and its hand-written extensions, and the rules call `lib/authz`, `lib/deployrules` and `lib/netpolicy`, which import `apigen` |
+| What runs before the queue | The shape alone. Every rule that reads the state runs in the operation: the entity before the write, the version, the permissions. The phase that read the entity before the lock, and the second read of the versions it needed, are gone |
+| Who holds which permission | A user holds what its grants give, and less in an agent session. The node of the primary holds every permission. Every other author is refused: another node, the root key, an invite, a recovery |
+| What the engine does not check of an author | That the user is active, and that the session is live. The route policy decides both before the handler builds the author |
+| The connection of a node | The delete of a deployment asks whether its node is connected. The engine reads the last status of the node in the reported stream. The handler handed it the answer before. A rule of the core stream therefore reads the reported stream |
+| The listeners the platform reserves | Derived in the engine from the settings entity of the state the write would leave. The settings service handed them in before. A state with no settings entity reserves none |
+| The normal form of a deployment | A rule across entities, in the engine: it reads the asset of each asset mount |
+| Admission | Two checks: the repository of a Nix source and the content of a certificate secret (`deployments.Admission`), and the preparation of a settings write. The handler makes the first only for a mutation the caller holds the permission for, because admission now runs before the engine checks permissions |
+| `Reaction` | Not built. The handler does what follows a write, after `Wait` |
+| The kinds of a refusal | Invalid, denied and stale, derived from the error of the refusal. No IO kind: a storage error stops the process |
+| The moves | The three move groups run in `Submit`, with the permissions, the refusal for a setting that names the value, and the validation of the referrers inside the operation. The guard of the handler against a write between its permission check and the move is gone, and so is `expected_block_seq` in a stated move |
+| The move of a secret | Stays a write operation of the queue, because the secret manager seals the clone. It runs the code of the pathway |
+| The preview of a move | A read under the read lock of the engine. The preview of a secret is still a queued operation that writes nothing |
+| The wait of the handler | With a context that is not the request's, so what follows the write always runs |
+| The other writers | Every writer that is not `POST /v1/write` still hands the engine a function (`QueueOperation`, `state.Write`) |
+| The access service | `domain/authz` became `domain/grants`, the service a handler asks. The rule functions moved to `lib/authz` |
+
+What still feels awkward, raised by the assistant:
+
+- The engine has two ways in, and the second holds its rules outside the engine. The user's statement names `Submit` as the one way in.
+- Admission runs before the permissions are checked, so the handler asks the access service first, for the deployments alone. The engine then checks again.
+- `lib/laws` holds three things: the indexes, the refusals, and the entity-local rules. The rules switch on the type of the entity and call three other rule packages. The errors a refusal maps to are spread over those packages and `state`.
+- A refusal of the engine is a Go error that a handler maps to a wire error by comparing sentinels. Some rule packages return wire errors (`apigen.ApiErr`) directly.
+- The node of the primary holds every permission as an author. A handler of a test with no access service writes as that node.
+- Two caches hold the rules of the grants: the engine's and the access service's.
+- The asset operation lock and the secret manager's cache are outside the engine, and the handler brackets the write with them.
 
 ## The write
 
@@ -299,7 +348,8 @@ Checks that still walk the cluster:
 Caches that are not the engine's:
 
 - The secret manager holds the versions of each secret in a cache of its own. A write deletes a secret outside its lock, and the cache is told after the write (`Manager.Forget`).
-- The settings service holds the settings and reads them again after a write (`Service.Reload`). The listeners a deployment may not claim are read from it, so they are the settings before the write.
+- The settings service holds the settings and reads them again after a write (`Service.Reload`). Since 2026-12-05 the listeners a deployment may not claim are derived from the settings entity of the state the write would leave, and not read from the service.
+- The access service of the handlers (`grants.Service`) holds the rules of the grants as of the last write. The engine holds the same rules for the operations of `Submit`, built from the same trees. The two are separate caches of one input.
 
 ### Normal form
 
@@ -322,7 +372,7 @@ Decided by the user on 2026-12-03: the server changes no field that is inside th
 
 Decided by the user on 2026-12-04: the rewrites happen in the client, and the server checks that they were applied. The server computes no normal form for a caller. Built: the browser computes the normal form of a deployment (`frontend/src/lib/deploymentNormal.js`), the write refuses a deployment that differs from it with `deployment_not_normal`, and [The one write](../engineering/api.md#entity-writes) lists the rules. The list is longer than the six rewrites this note held: the names of env vars, the paths of every kind of mount, the hostname and the listen addresses of an ingress route, the flake of a Nix build and the readiness signal are rewritten as well.
 
-- The primary computes the normal form to compare with (`Service.Normal`). It reads the asset of each asset mount to do so.
+- The primary computes the normal form to compare with (`state.NormalDeployment`). It reads the asset of each asset mount to do so.
 - The rules exist twice, in Go and in the browser. A rule that changes in one place alone refuses the writes of the page.
 
 ### Explicit defaults
@@ -354,7 +404,7 @@ Left out of the two phases:
 
 | What | Why |
 |---|---|
-| The move of a secret as a group | The value is sealed again under the id of the clone. `/v1/secrets/move` remains, and `/v1/moves/preview` remains as a read |
+| The move of a secret as a group | The value is sealed again under the id of the clone. `/v1/secrets/move` remains as a write operation of the queue that runs the code of the value move pathway, and `/v1/moves/preview` remains as a read |
 | Placeholder ids in the group of entity writes | A plain value that a write creates has no id before phase 3, so a deployment of the same write cannot pin it. The move groups resolve the one placeholder of their clone |
 | A patch as the payload of a mutation | Deferred by the user on 2026-12-04 ([No partial writes](#no-partial-writes)) |
 | Secret create, set, generate and rename, the session and link revokes, the account rename, the approval and rejection of a user | They wait for [Entities with hidden parts](#entities-with-hidden-parts) |
@@ -365,7 +415,7 @@ Found while building, and open:
 
 - A write that leaves a valid state can pass through states that are not: two directories that exchange keys. SQLite checks a unique constraint at each statement, and a storage error stops the process. The tables of the vault and asset namespaces no longer state that a key is unique among its siblings. The law is the one check. A database that reached format 6 before this change keeps the constraints. Format 6 is not released.
 - The preparation of a settings write runs before the write and has effects: it can create the local web certificate, and it binds listeners. It checks the permission of the caller first, which the write checks again.
-- A write that changes the settings and a deployment together is judged by the rule of the settings, which reads the deployments of the write. The rule of the deployment reads the listeners of the settings before the write.
+- A write that changes the settings and a deployment together is judged by the rule of the settings, which reads the deployments of the write. Until 2026-12-05 the rule of the deployment read the listeners of the settings before the write. It now reads the settings the write would leave.
 - A stored deployment that an earlier release wrote holds `AssetEnv.key` as bytes of a field this release does not know. The primary keeps them and writes them after the fields it knows. The two conversions of the storage format compared the bytes of each deployment with the bytes the earlier release wrote, and refused the database of a cluster with an asset environment variable. They now encode the kept deployments with this release first (`encodeKeptDeployments`). Found on the copies of a v0.0.640 database: 2 of 19 deployments held the field.
 - Such a deployment differs from the one the browser sends back, which has no such bytes. Its first write is therefore not taken as a change of the workload version alone, and its spec is validated whole. The write leaves the deployment without the bytes.
 - The browser checks a stale form itself: a page that read an entity at a block refuses to write over a later block of it, as `expected_block_seq` did. The version of the mutation is the version the tree holds, so the server's check alone would accept an edit made on an older reading of the entity.
@@ -484,7 +534,7 @@ Proofs, authors other than the session's user, and secrets returned once. About 
 
 - The form of a placeholder in the request. The form that is built is the assistant's choice.
 - The split of `User` and `Secret`: the entity names, and where the value version of a secret lives.
-- The shape of a refusal: one list of refusals for each mutation, as a move returns today.
+- The shape of a refusal: one list of refusals for each mutation, as a move returns today. Since 2026-12-05 every operation is refused with a list (`OperationError.Refusals`), and the group of entity writes stops at the first.
 - Whether the move preview stays an endpoint, or becomes a dry run of the generic write.
 - The [open points of the groups](#open-points-of-the-groups) and of the [explicit defaults](#explicit-defaults).
 

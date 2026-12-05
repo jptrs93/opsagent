@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/lib/laws"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts"
@@ -159,7 +161,7 @@ func AcceptEnrollmentRequest(store *state.Engine, author apigen.Author, id uint6
 			return err
 		}
 		if taken > 0 {
-			return ErrDuplicateNodeName
+			return laws.ErrDuplicateNodeName
 		}
 		row, _ = appendNodeVersion(current, func(spec *nodeEventSpec) {
 			spec.Name = nodeName

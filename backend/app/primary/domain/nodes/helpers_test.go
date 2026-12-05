@@ -9,7 +9,7 @@ import (
 
 // ensureNode is the node with the identifier, as statetest.EnsureNode leaves
 // it.
-func ensureNode(store *state.Engine, name, identifier string, underlay netip.Addr, wgPublicKey string) *Node {
+func ensureNode(store *state.Engine, name, identifier string, underlay netip.Addr, wgPublicKey string) *state.Node {
 	id := statetest.EnsureNode(store, name, identifier, underlay, wgPublicKey)
 	for _, node := range ListNodes(store.Queries()) {
 		if node.ID == id {

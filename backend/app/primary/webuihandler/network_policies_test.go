@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/networkpolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/lib/netpolicy"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
@@ -38,26 +38,26 @@ func TestNetworkPolicyCreateValidation(t *testing.T) {
 		Action:      apigen.NetworkPolicyAction_NETWORK_POLICY_ACTION_UNSPECIFIED,
 		Source:      spacePeer(staging.ID),
 		Destination: spacePeer(nodes.DefaultSpaceID),
-	}); !errors.Is(err, networkpolicies.InvalidErr) {
-		t.Fatalf("unspecified action create error = %v, want networkpolicies.InvalidErr", err)
+	}); !errors.Is(err, netpolicy.InvalidErr) {
+		t.Fatalf("unspecified action create error = %v, want netpolicy.InvalidErr", err)
 	}
 
-	if _, err := h.networkPoliciesCreate(admin, allowPolicy(spacePeer(nodes.DefaultSpaceID), spacePeer(nodes.DefaultSpaceID))); !errors.Is(err, networkpolicies.RedundantErr) {
-		t.Fatalf("same-space create error = %v, want networkpolicies.RedundantErr", err)
+	if _, err := h.networkPoliciesCreate(admin, allowPolicy(spacePeer(nodes.DefaultSpaceID), spacePeer(nodes.DefaultSpaceID))); !errors.Is(err, netpolicy.RedundantErr) {
+		t.Fatalf("same-space create error = %v, want netpolicy.RedundantErr", err)
 	}
 
-	if _, err := h.networkPoliciesCreate(admin, allowPolicy(spacePeer(999), spacePeer(nodes.DefaultSpaceID))); !errors.Is(err, networkpolicies.PeerNotFoundErr) {
-		t.Fatalf("missing space create error = %v, want networkpolicies.PeerNotFoundErr", err)
+	if _, err := h.networkPoliciesCreate(admin, allowPolicy(spacePeer(999), spacePeer(nodes.DefaultSpaceID))); !errors.Is(err, netpolicy.PeerNotFoundErr) {
+		t.Fatalf("missing space create error = %v, want netpolicy.PeerNotFoundErr", err)
 	}
 
-	if _, err := h.networkPoliciesCreate(admin, allowPolicy(deploymentPeer(42), spacePeer(nodes.DefaultSpaceID))); !errors.Is(err, networkpolicies.PeerNotFoundErr) {
-		t.Fatalf("missing deployment create error = %v, want networkpolicies.PeerNotFoundErr", err)
+	if _, err := h.networkPoliciesCreate(admin, allowPolicy(deploymentPeer(42), spacePeer(nodes.DefaultSpaceID))); !errors.Is(err, netpolicy.PeerNotFoundErr) {
+		t.Fatalf("missing deployment create error = %v, want netpolicy.PeerNotFoundErr", err)
 	}
 
 	bad := allowPolicy(spacePeer(staging.ID), spacePeer(nodes.DefaultSpaceID))
 	bad.Ports = []apigen.NetPortMatch{tcpPort(700000)}
-	if _, err := h.networkPoliciesCreate(admin, bad); !errors.Is(err, networkpolicies.InvalidErr) {
-		t.Fatalf("bad port create error = %v, want networkpolicies.InvalidErr", err)
+	if _, err := h.networkPoliciesCreate(admin, bad); !errors.Is(err, netpolicy.InvalidErr) {
+		t.Fatalf("bad port create error = %v, want netpolicy.InvalidErr", err)
 	}
 
 	created, err := h.networkPoliciesCreate(admin, allowPolicy(spacePeer(staging.ID), spacePeer(nodes.DefaultSpaceID)))
@@ -74,11 +74,11 @@ func TestNetworkPolicyDestinationConsentAuthz(t *testing.T) {
 	spaceAdmin := enforceCtx(2, false)
 	viewer := enforceCtx(3, false)
 
-	if _, err := h.networkPoliciesCreate(spaceAdmin, allowPolicy(spacePeer(staging.ID), spacePeer(nodes.DefaultSpaceID))); !errors.Is(err, networkpolicies.PeerNotFoundErr) {
-		t.Fatalf("space admin naming invisible source error = %v, want networkpolicies.PeerNotFoundErr", err)
+	if _, err := h.networkPoliciesCreate(spaceAdmin, allowPolicy(spacePeer(staging.ID), spacePeer(nodes.DefaultSpaceID))); !errors.Is(err, netpolicy.PeerNotFoundErr) {
+		t.Fatalf("space admin naming invisible source error = %v, want netpolicy.PeerNotFoundErr", err)
 	}
-	if _, err := h.networkPoliciesCreate(spaceAdmin, allowPolicy(spacePeer(nodes.DefaultSpaceID), spacePeer(staging.ID))); !errors.Is(err, networkpolicies.PeerNotFoundErr) {
-		t.Fatalf("space admin writing to invisible destination error = %v, want networkpolicies.PeerNotFoundErr", err)
+	if _, err := h.networkPoliciesCreate(spaceAdmin, allowPolicy(spacePeer(nodes.DefaultSpaceID), spacePeer(staging.ID))); !errors.Is(err, netpolicy.PeerNotFoundErr) {
+		t.Fatalf("space admin writing to invisible destination error = %v, want netpolicy.PeerNotFoundErr", err)
 	}
 	if _, err := h.networkPoliciesCreate(viewer, allowPolicy(spacePeer(staging.ID), spacePeer(nodes.DefaultSpaceID))); err == nil {
 		t.Fatal("viewer created a policy without update access on the destination space")
@@ -132,8 +132,8 @@ func TestNetworkPolicyUpdateVersionConflict(t *testing.T) {
 	if _, err := updateEntityAt(h, admin, read+1, update); !errors.Is(err, WriteVersionConflictErr) {
 		t.Fatalf("stale update error = %v, want WriteVersionConflictErr", err)
 	}
-	if _, err := updateEntity(h, admin, &apigen.NetworkPolicy{ID: 99, Action: update.Action, Source: update.Source, Destination: update.Destination}); !errors.Is(err, networkpolicies.NotFoundErr) {
-		t.Fatalf("missing update error = %v, want networkpolicies.NotFoundErr", err)
+	if _, err := updateEntity(h, admin, &apigen.NetworkPolicy{ID: 99, Action: update.Action, Source: update.Source, Destination: update.Destination}); !errors.Is(err, netpolicy.NotFoundErr) {
+		t.Fatalf("missing update error = %v, want netpolicy.NotFoundErr", err)
 	}
 }
 
@@ -151,7 +151,7 @@ func TestNetworkPolicyDeploymentPeerResolution(t *testing.T) {
 		t.Fatalf("created destination = %+v", created.Value.Destination)
 	}
 
-	if _, err := h.networkPoliciesCreate(admin, allowPolicy(deploymentPeer(cfg.Deployment.ID), spacePeer(staging.ID))); !errors.Is(err, networkpolicies.RedundantErr) {
-		t.Fatalf("deployment-to-own-space create error = %v, want networkpolicies.RedundantErr", err)
+	if _, err := h.networkPoliciesCreate(admin, allowPolicy(deploymentPeer(cfg.Deployment.ID), spacePeer(staging.ID))); !errors.Is(err, netpolicy.RedundantErr) {
+		t.Fatalf("deployment-to-own-space create error = %v, want netpolicy.RedundantErr", err)
 	}
 }

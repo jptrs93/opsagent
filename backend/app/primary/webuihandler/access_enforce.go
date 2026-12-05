@@ -6,7 +6,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 )
 
 var AccessDeniedErr = apigen.NewApiErr("Access denied", "access_denied", http.StatusForbidden)

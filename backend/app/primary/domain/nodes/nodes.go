@@ -24,23 +24,7 @@ const (
 	NodeRoleSecondary = apigen.NodeRole_NODE_ROLE_SECONDARY
 )
 
-var ErrDuplicateNodeName = errors.New("node name already exists")
 var ErrUnderlayAddressRequired = errors.New("underlay address is required")
-
-type Node struct {
-	Meta                  apigen.WriteMetadata
-	EnrollmentRequestedAt int64
-	ID                    uint64
-	Name                  string
-	Identifier            string
-	Status                apigen.NodeLifecycleStatus
-	Roles                 []apigen.NodeRole
-	UnderlayAddress       apigen.IpAddress
-	WGPublicKey           string
-	CreatedAt             time.Time
-	EnrolledAt            time.Time
-	HostAddresses         []apigen.IpAddress
-}
 
 func isMemberStatus(status apigen.NodeLifecycleStatus) bool {
 	for _, s := range pq.MemberNodeStatuses {
@@ -135,7 +119,7 @@ func appendNodeVersion(current pq.CurrentNode, mutate func(*nodeEventSpec)) (pq.
 	e.Value.Reported = apigen.NodeReported{Identifier: current.Event.Value.Reported.Identifier, UnderlayAddress: apigen.AddrOf(spec.UnderlayAddress), WgPublicKey: spec.WGPublicKey, HostAddresses: parseAddressList(spec.HostAddressesJSON)}
 	return next, true
 }
-func mustAppendNodeVersion(store *state.Engine, author apigen.Author, id uint64, what string, mutate func(*nodeEventSpec)) *Node {
+func mustAppendNodeVersion(store *state.Engine, author apigen.Author, id uint64, what string, mutate func(*nodeEventSpec)) *state.Node {
 	ctx := context.Background()
 	var row pq.CurrentNode
 	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
@@ -154,13 +138,13 @@ func mustAppendNodeVersion(store *state.Engine, author apigen.Author, id uint64,
 	if err != nil {
 		panic(fmt.Sprintf("%s: %v", what, err))
 	}
-	return nodeRowToNode(row)
+	return state.NodeOf(row)
 }
 
 // ReportNode records what the node says about itself, as a write of the
 // node. A report without a valid underlay address keeps the stored one: the
 // row cannot carry none.
-func ReportNode(store *state.Engine, identifier string, reported apigen.NodeReported) *Node {
+func ReportNode(store *state.Engine, identifier string, reported apigen.NodeReported) *state.Node {
 	if reported.Identifier != "" && reported.Identifier != identifier {
 		panic("node report identifier mismatch")
 	}
@@ -203,11 +187,11 @@ func NormalizeNodeUnderlay(q *pq.Queries, identifier, raw string) (apigen.IpAddr
 	return apigen.AddrOf(addr), nil
 }
 
-func ListNodes(q *pq.Queries) []*Node {
+func ListNodes(q *pq.Queries) []*state.Node {
 	rows := erru.Must(q.ListNodeRows(context.Background(), pq.MemberNodeStatuses))
-	out := make([]*Node, 0, len(rows))
+	out := make([]*state.Node, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, nodeRowToNode(row))
+		out = append(out, state.NodeOf(row))
 	}
 	return out
 }
@@ -302,17 +286,6 @@ func UpdateNodeObservedMeta(store *state.Engine, identifier, remoteAddress, open
 	}
 }
 
-func nodeRowToNode(r pq.CurrentNode) *Node {
-	e := r.Event
-	return &Node{
-		Meta:                  e.Meta,
-		EnrollmentRequestedAt: maybeToMillis(e.Value.EnrollmentRequestedAt), ID: e.NodeID, Name: e.Value.Operator.Name, Identifier: e.Value.Reported.Identifier,
-		Status: e.Value.Status, Roles: e.Value.Operator.Roles, UnderlayAddress: e.Value.Reported.UnderlayAddress, WGPublicKey: e.Value.Reported.WgPublicKey,
-		CreatedAt: time.UnixMilli(e.Meta.CreatedTime), EnrolledAt: e.Value.Operator.EnrolledTime.Value,
-		HostAddresses: e.Value.Reported.HostAddresses,
-	}
-}
-
 func nodeRolesJSON(roles []apigen.NodeRole) string {
 	b := erru.Must(json.Marshal(roles))
 	return string(b)
@@ -327,10 +300,6 @@ func nodeAddressesJSON(addresses []apigen.IpAddress) string {
 	}
 	b := erru.Must(json.Marshal(out))
 	return string(b)
-}
-
-func (node *Node) Reported() apigen.NodeReported {
-	return apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: node.UnderlayAddress, WgPublicKey: node.WGPublicKey, HostAddresses: node.HostAddresses}
 }
 
 func enrollmentRequestFromRow(r pq.CurrentNode) *apigen.EnrollmentRequestStatus {

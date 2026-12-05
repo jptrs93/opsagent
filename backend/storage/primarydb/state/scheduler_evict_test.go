@@ -11,6 +11,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -26,7 +27,7 @@ func TestSchedulerNeverPlacesOnEvictedNode(t *testing.T) {
 	if _, err := nodes.AcceptEnrollmentRequest(store, store.Self(), req.ID, "secondary", req.RequestingMachineID, version); err != nil {
 		t.Fatal(err)
 	}
-	var node *nodes.Node
+	var node *state.Node
 	for _, member := range nodes.ListNodes(store.Queries()) {
 		if member.Identifier == "secondary-id" {
 			node = member

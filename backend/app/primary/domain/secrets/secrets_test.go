@@ -10,6 +10,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/lib/machinekey"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -190,7 +191,7 @@ func TestInternalSecretsLiveInSpaceZeroUnderTheirPrefix(t *testing.T) {
 		t.Fatalf("internal secret authored by %+v, want the primary", by)
 	}
 	ref := apigen.ValueRef{ID: records[0].SecretID, Version: 1}
-	if m, ok := mgr.MetaByRef(ref); !ok || !IsInternal(m.SpaceID, m.Key) {
+	if m, ok := mgr.MetaByRef(ref); !ok || !laws.SecretIsInternal(m.SpaceID, m.Key) {
 		t.Fatalf("MetaByRef = %+v, %v; want the internal secret, which each path then refuses by its name", m, ok)
 	}
 	got, err := mgr.RevealInternal("internal.cluster.ca.key")
@@ -207,18 +208,18 @@ func TestInternalSecretsLiveInSpaceZeroUnderTheirPrefix(t *testing.T) {
 		t.Fatalf("second SetInternal did not append a version: %+v", records)
 	}
 
-	if _, err := mgr.CreateInSystemSpace("internal.mine", []byte("user"), apigen.UserAuthor(1)); err != ErrReservedName {
-		t.Fatalf("CreateInSystemSpace of a name under the internal prefix err = %v; want ErrReservedName", err)
+	if _, err := mgr.CreateInSystemSpace("internal.mine", []byte("user"), apigen.UserAuthor(1)); err != laws.ErrSecretReservedName {
+		t.Fatalf("CreateInSystemSpace of a name under the internal prefix err = %v; want laws.ErrSecretReservedName", err)
 	}
 	admin, err := mgr.CreateInSystemSpace("bucket.key", []byte("k"), apigen.UserAuthor(1))
-	if err != nil || admin.SpaceID != 0 || IsInternal(admin.SpaceID, admin.Key) {
+	if err != nil || admin.SpaceID != 0 || laws.SecretIsInternal(admin.SpaceID, admin.Key) {
 		t.Fatalf("CreateInSystemSpace = %+v, %v; want an admin's secret in space 0", admin, err)
 	}
 	if got, err := mgr.RevealByRef(admin.Ref()); err != nil || string(got) != "k" {
 		t.Fatalf("RevealByRef of an admin's space 0 secret = %q, %v", got, err)
 	}
-	if err := mgr.Rename(admin.SecretID, "internal.bucket.key", apigen.UserAuthor(1)); err != ErrReservedName {
-		t.Fatalf("renaming an admin's secret into the internal prefix err = %v; want ErrReservedName", err)
+	if err := mgr.Rename(admin.SecretID, "internal.bucket.key", apigen.UserAuthor(1)); err != laws.ErrSecretReservedName {
+		t.Fatalf("renaming an admin's secret into the internal prefix err = %v; want laws.ErrSecretReservedName", err)
 	}
 	if err := mgr.Rename(admin.SecretID, "bucket.key.2", apigen.UserAuthor(1)); err != nil {
 		t.Fatalf("renaming an admin's secret: %v", err)

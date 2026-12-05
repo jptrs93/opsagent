@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -34,17 +36,17 @@ func mapSecretErr(err error) error {
 	switch {
 	case errors.Is(err, secrets.ErrLocked):
 		return SecretsLockedErr
-	case errors.Is(err, secrets.ErrReservedName):
+	case errors.Is(err, laws.ErrSecretReservedName):
 		return SecretReservedNameErr
-	case errors.Is(err, secrets.ErrNotFound), errors.Is(err, values.ErrNotFound):
+	case errors.Is(err, laws.ErrSecretNotFound), errors.Is(err, laws.ErrValueNotFound):
 		return SecretNotFoundErr
-	case errors.Is(err, values.ErrAlreadyExists):
+	case errors.Is(err, laws.ErrValueAlreadyExists):
 		return SecretAlreadyExistsErr
-	case errors.Is(err, values.ErrNameInvalid):
+	case errors.Is(err, laws.ErrValueNameInvalid):
 		return SecretNameInvalidErr
-	case errors.Is(err, values.ErrDirectoryNotFound):
+	case errors.Is(err, laws.ErrVaultDirectoryNotFound):
 		return VaultDirectoryNotFoundErr
-	case errors.Is(err, values.ErrSpaceMoveUnsupported):
+	case errors.Is(err, laws.ErrValueSpaceMoveUnsupported):
 		return ValueSpaceMoveUnsupportedErr
 	}
 	return err
@@ -210,12 +212,12 @@ func (h *Handler) PostV1SecretsMove(ctx apigen.Context, req *apigen.SecretMoveRe
 	if req.SecretID == 0 {
 		return nil, SecretIDRequiredErr
 	}
-	s, err := h.secretMoveSubject(ctx, req.SecretID, req.SpaceID.Value)
-	if err != nil {
-		return nil, err
+	sec, ok := secrets.Get(h.Store.Queries(), req.SecretID)
+	if !ok || !h.canAccess(ctx, vView, eSecret, sec.SpaceID(), sec.SecretID) {
+		return nil, SecretNotFoundErr
 	}
-	if req.SpaceID.Present && s.destSpace != s.spaceID {
-		return h.moveValue(ctx, s, values.DirectoryID(req.VaultDirectoryID), req.ReferencingDeployments)
+	if dest := nodes.NormalizedUserSpaceID(req.SpaceID.Value); req.SpaceID.Present && dest != sec.SpaceID() {
+		return h.moveSecret(ctx, req.SecretID, dest, values.DirectoryID(req.VaultDirectoryID), req.ReferencingDeployments)
 	}
 	if _, err := h.userSecret(ctx, vUpdate, req.SecretID); err != nil {
 		return nil, err
@@ -258,7 +260,7 @@ func (h *Handler) userSecret(ctx apigen.Context, verb apigen.AuthzVerb, secretID
 	if err := h.requireEntityAccess(ctx, verb, eSecret, sec.SpaceID(), sec.SecretID, SecretNotFoundErr); err != nil {
 		return nil, err
 	}
-	if verb != vView && secrets.IsInternal(sec.SpaceID(), sec.Value.Fs.Key) {
+	if verb != vView && laws.SecretIsInternal(sec.SpaceID(), sec.Value.Fs.Key) {
 		return nil, SecretReservedNameErr
 	}
 	return sec, nil

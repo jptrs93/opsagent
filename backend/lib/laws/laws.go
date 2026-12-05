@@ -228,3 +228,7 @@ func Entries(t apigen.CoreEntityType, e *apigen.CoreEntity) []Key {
 	}
 	return out
 }
+
+// DefaultSpaceID is the space every cluster has from its genesis. A value of
+// it is readable from every space.
+const DefaultSpaceID uint64 = 1

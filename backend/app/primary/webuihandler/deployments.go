@@ -15,7 +15,7 @@ import (
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/write"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -29,23 +29,9 @@ var InvalidRequestBodyErr = apigen.NewApiErr("Invalid request body", "invalid_re
 var MissingKeyErr = apigen.NewApiErr("Missing deployment identifier", "missing_key", http.StatusBadRequest)
 var NoPrepareOutputErr = apigen.NewApiErr("No prepare output found", "prepare_output_not_found", http.StatusNotFound)
 
-func (h *Handler) deploymentService() *deployments.Service {
-	s := &deployments.Service{Store: h.Store, Secrets: h.Secrets, GitVersions: h.GitVersions, Reservations: h.platformReservations, PrimaryNodeID: h.NodeID}
-	if h.Cluster != nil {
-		s.Cluster = h.Cluster
-	}
-	return s
-}
-
 const githubReleaseVersionsDisplayErr = "Releases could not be loaded from GitHub. Please try again."
 
 const deploymentEntity = apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT
-
-// Host access is derived from the spec, and is additional to ordinary
-// deployment permissions. Managed volumes and assets do not use raw host paths.
-func (h *Handler) requireDeploymentHostAccess(ctx apigen.Context, saved, proposed *apigen.DeploymentSpec, spaceID, deploymentID uint64) error {
-	return mapDenied(write.HostAccess(callerAccess{h, ctx}, saved, proposed, spaceID, deploymentID))
-}
 
 func (h *Handler) PostV1DeploymentsRecentlyDeleted(ctx apigen.Context, req *apigen.RecentlyDeletedDeploymentsRequest) (*apigen.RecentlyDeletedDeployments, error) {
 	const (
@@ -80,9 +66,9 @@ func (h *Handler) PostV1DeploymentsVersions(ctx apigen.Context, req *apigen.Depl
 
 	cfg := h.readableDeployment(req.DeploymentID)
 	if cfg == nil || cfg.Deployment.Spec.IsZero() {
-		return nil, deployments.NotFoundErr
+		return nil, deployrules.NotFoundErr
 	}
-	if err := h.requireEntityAccess(ctx, vView, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
+	if err := h.requireEntityAccess(ctx, vView, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployrules.NotFoundErr); err != nil {
 		return nil, err
 	}
 	if internaldeploy.IsInternalConfig(cfg) {
@@ -128,7 +114,7 @@ func (h *Handler) PostV1DeploymentsVersions(ctx apigen.Context, req *apigen.Depl
 			Source:       apigen.DeploymentVersionsSourceOneof{ContainerImage: &apigen.DeploymentContainerImageVersions{Tags: derefVersions(tags)}},
 		}, nil
 	default:
-		return nil, deployments.NotFoundErr
+		return nil, deployrules.NotFoundErr
 	}
 }
 
@@ -160,18 +146,18 @@ func (h *Handler) logQueryTargetNode(ctx apigen.Context, deploymentID, targetNod
 		}
 		self := h.systemDeploymentForNode(targetNodeID)
 		if self == nil {
-			return 0, deployments.NotFoundErr
+			return 0, deployrules.NotFoundErr
 		}
-		if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, self.Deployment.SpaceID, self.Deployment.ID, deployments.NotFoundErr); err != nil {
+		if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, self.Deployment.SpaceID, self.Deployment.ID, deployrules.NotFoundErr); err != nil {
 			return 0, err
 		}
 		return targetNodeID, nil
 	}
 	cfg := h.readableDeployment(deploymentID)
 	if cfg == nil {
-		return 0, deployments.NotFoundErr
+		return 0, deployrules.NotFoundErr
 	}
-	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
+	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployrules.NotFoundErr); err != nil {
 		return 0, err
 	}
 	if cfg.Deleted {
@@ -219,10 +205,10 @@ func (h *Handler) PostV1DeploymentsPrepareOutput(ctx apigen.Context, req *apigen
 
 		cfg := h.findConfigByID(req.DeploymentID)
 		if cfg == nil {
-			yield(nil, deployments.NotFoundErr)
+			yield(nil, deployrules.NotFoundErr)
 			return
 		}
-		if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
+		if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployrules.NotFoundErr); err != nil {
 			yield(nil, err)
 			return
 		}

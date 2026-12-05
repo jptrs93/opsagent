@@ -17,6 +17,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -300,10 +301,10 @@ func TestManagerDeletesTheAttemptsAndTheCertificateOfAnUnclaimedHostname(t *test
 func TestANodeIsGivenTheCertificateOfAHostnameItPublishes(t *testing.T) {
 	m := newManagerFixture(t, "a", "b", "c")
 	m.publish("web", "app.example.test", http01, "b")
-	if err := m.secrets.SetInternal(secrets.InternalPrefix+"cluster.ca.key", []byte("ca-key")); err != nil {
+	if err := m.secrets.SetInternal(laws.InternalSecretPrefix+"cluster.ca.key", []byte("ca-key")); err != nil {
 		t.Fatal(err)
 	}
-	ca, ok := secrets.IDByNameInSpace(m.store.Queries(), 0, secrets.InternalPrefix+"cluster.ca.key")
+	ca, ok := secrets.IDByNameInSpace(m.store.Queries(), 0, laws.InternalSecretPrefix+"cluster.ca.key")
 	if !ok {
 		t.Fatal("internal secret missing")
 	}

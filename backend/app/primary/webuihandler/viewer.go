@@ -4,8 +4,8 @@ import (
 	"slices"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/viewscope"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )

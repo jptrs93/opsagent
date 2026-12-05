@@ -30,7 +30,7 @@ type testCluster struct {
 	t      *testing.T
 	store  *state.Engine
 	prefix network.Prefix
-	nodes  []*nodes.Node
+	nodes  []*state.Node
 }
 
 func newTestCluster(t *testing.T, dbPath string) *testCluster {
@@ -49,12 +49,12 @@ func newTestCluster(t *testing.T, dbPath string) *testCluster {
 	return c
 }
 
-func (c *testCluster) addPrimaryNode(name, identifier, underlay, wgKey string, hostAddresses ...string) *nodes.Node {
+func (c *testCluster) addPrimaryNode(name, identifier, underlay, wgKey string, hostAddresses ...string) *state.Node {
 	node := nodestest.EnsureNode(c.store, name, identifier, netip.MustParseAddr(underlay), wgKey)
 	return c.report(node, underlay, wgKey, hostAddresses...)
 }
 
-func (c *testCluster) report(node *nodes.Node, underlay, wgKey string, hostAddresses ...string) *nodes.Node {
+func (c *testCluster) report(node *state.Node, underlay, wgKey string, hostAddresses ...string) *state.Node {
 	addresses := make([]apigen.IpAddress, 0, len(hostAddresses))
 	for _, a := range hostAddresses {
 		addresses = append(addresses, mustAddr(a))
@@ -62,7 +62,7 @@ func (c *testCluster) report(node *nodes.Node, underlay, wgKey string, hostAddre
 	return nodes.ReportNode(c.store, node.Identifier, apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: mustAddr(underlay), WgPublicKey: wgKey, HostAddresses: addresses})
 }
 
-func (c *testCluster) enroll(name, identifier, underlay, wgKey string) *nodes.Node {
+func (c *testCluster) enroll(name, identifier, underlay, wgKey string) *state.Node {
 	c.t.Helper()
 	request, expected, err := nodes.UpsertEnrollmentRequest(c.store, "192.0.2.99", "test", apigen.NodeReported{Identifier: identifier, UnderlayAddress: mustAddr(underlay), WgPublicKey: wgKey, HostAddresses: []apigen.IpAddress{mustAddr(underlay)}})
 	if err != nil {
@@ -488,7 +488,7 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 	var policies []uint64
 	ctx := apigen.Context{}
 	spaces := []uint64{nodes.DefaultSpaceID, 2, 3}
-	pickNode := func() *nodes.Node { return c.nodes[rng.Intn(len(c.nodes))] }
+	pickNode := func() *state.Node { return c.nodes[rng.Intn(len(c.nodes))] }
 	step := 0
 	run := func(what string, op func()) {
 		step++

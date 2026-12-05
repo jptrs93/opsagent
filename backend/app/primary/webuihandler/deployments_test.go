@@ -13,7 +13,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/clusterhandler"
@@ -405,13 +405,13 @@ func TestDeploymentAddressEnvRefsValidateAndBlockTargetChanges(t *testing.T) {
 		t.Fatalf("cross-node address ref = %+v", got)
 	}
 
-	nextSpace, err := seedSpace(store, "other", store.Self())
+	nextSpace, err := seedSpace(store, "other")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
 	refusals := moveRefusals(t, h, apigen.Context{}, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, target.Deployment.ID, nextSpace.ID)
-	if got := refusals[values.MoveReferencesOutsideSpaceErr.InternalErr]; len(got) == 0 {
-		t.Fatalf("refusals = %v, want %s naming the deployments that hold the address", refusals, values.MoveReferencesOutsideSpaceErr.InternalErr)
+	if got := refusals[state.MoveReferencesOutsideSpaceErr.InternalErr]; len(got) == 0 {
+		t.Fatalf("refusals = %v, want %s naming the deployments that hold the address", refusals, state.MoveReferencesOutsideSpaceErr.InternalErr)
 	}
 
 	_, err = h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
@@ -581,13 +581,13 @@ func TestDeploymentIdentityIsScopedByNodeID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create first deployment: %v", err)
 	}
-	if _, err := create(nodeA.ID, 1); !errors.Is(err, deployments.DuplicateErr) {
-		t.Fatalf("same-node duplicate err = %v, want %v", err, deployments.DuplicateErr)
+	if _, err := create(nodeA.ID, 1); !errors.Is(err, deployrules.DuplicateErr) {
+		t.Fatalf("same-node duplicate err = %v, want %v", err, deployrules.DuplicateErr)
 	}
 	if _, err := create(nodeB.ID, 1); err != nil {
 		t.Fatalf("same identity on another node: %v", err)
 	}
-	extraSpace, err := seedSpace(store, "other", store.Self())
+	extraSpace, err := seedSpace(store, "other")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -596,8 +596,8 @@ func TestDeploymentIdentityIsScopedByNodeID(t *testing.T) {
 		t.Fatalf("create deployment in another space: %v", err)
 	}
 	refusals := moveRefusals(t, h, apigen.Context{}, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, otherSpace.Deployment.ID, 1)
-	if _, refused := refusals[deployments.DuplicateErr.InternalErr]; !refused {
-		t.Fatalf("refusals = %v, want %s", refusals, deployments.DuplicateErr.InternalErr)
+	if _, refused := refusals[deployrules.DuplicateErr.InternalErr]; !refused {
+		t.Fatalf("refusals = %v, want %s", refusals, deployrules.DuplicateErr.InternalErr)
 	}
 }
 
@@ -687,7 +687,7 @@ func TestDeploymentDeleteRefusedWhileVolumeIsMounted(t *testing.T) {
 
 	err := deleteEntity(h, apigen.Context{}, deploymentEntity, source.Deployment.ID)
 	var apiErr apigen.ApiErr
-	if !errors.Is(err, deployments.ReferenceInUseErr) || !errors.As(err, &apiErr) || !strings.Contains(apiErr.DisplayErr, "Deployment volume still in use") {
+	if !errors.Is(err, deployrules.ReferenceInUseErr) || !errors.As(err, &apiErr) || !strings.Contains(apiErr.DisplayErr, "Deployment volume still in use") {
 		t.Fatalf("err = %v (%+v), want the mounted volume to refuse the delete", err, apiErr)
 	}
 

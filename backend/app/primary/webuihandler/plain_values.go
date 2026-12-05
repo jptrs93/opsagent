@@ -4,9 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 )
 
 var PlainValueIDRequiredErr = apigen.NewApiErr("Plain value id is required", "plain_value_id_required", http.StatusBadRequest)
@@ -16,15 +15,15 @@ var PlainValueNotFoundErr = apigen.NewApiErr("Plain value not found", "plain_val
 
 func mapPlainValueStoreErr(err error) error {
 	switch {
-	case errors.Is(err, values.ErrNotFound):
+	case errors.Is(err, laws.ErrValueNotFound):
 		return PlainValueNotFoundErr
-	case errors.Is(err, values.ErrAlreadyExists):
+	case errors.Is(err, laws.ErrValueAlreadyExists):
 		return PlainValueAlreadyExistsErr
-	case errors.Is(err, values.ErrNameInvalid):
+	case errors.Is(err, laws.ErrValueNameInvalid):
 		return PlainValueNameInvalidErr
-	case errors.Is(err, values.ErrDirectoryNotFound):
+	case errors.Is(err, laws.ErrVaultDirectoryNotFound):
 		return VaultDirectoryNotFoundErr
-	case errors.Is(err, values.ErrSpaceMoveUnsupported):
+	case errors.Is(err, laws.ErrValueSpaceMoveUnsupported):
 		return ValueSpaceMoveUnsupportedErr
 	}
 	return err

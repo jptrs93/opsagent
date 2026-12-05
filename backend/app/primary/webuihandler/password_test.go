@@ -6,7 +6,7 @@ import (
 
 	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -17,9 +17,9 @@ const testUserPassword = "correct horse battery"
 // setupAuth wires authz and gives the test user a password.
 func setupAuth(t *testing.T, h *Handler, user *apigen.User) {
 	t.Helper()
-	authzService, err := authz.Open(h.Store)
+	authzService, err := grants.Open(h.Store)
 	if err != nil {
-		t.Fatalf("authz.Open: %v", err)
+		t.Fatalf("grants.Open: %v", err)
 	}
 	h.Authz = authzService
 	if user != nil {

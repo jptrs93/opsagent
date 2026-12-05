@@ -7,10 +7,10 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 // statedCase is a write of a move that the primary refuses: change is made
@@ -43,23 +43,23 @@ func versionMoved(by int) func(m *apigen.Mutation) {
 // the type of the entity it moves.
 func malformedMoves() []statedCase {
 	return []statedCase{
-		{"the clone alone", func(ms []apigen.Mutation) []apigen.Mutation { return ms[:1] }, MoveMalformedErr},
-		{"no clone", without(0), MoveMalformedErr},
-		{"no delete", func(ms []apigen.Mutation) []apigen.Mutation { return ms[:len(ms)-1] }, MoveMalformedErr},
+		{"the clone alone", func(ms []apigen.Mutation) []apigen.Mutation { return ms[:1] }, state.MoveMalformedErr},
+		{"no clone", without(0), state.MoveMalformedErr},
+		{"no delete", func(ms []apigen.Mutation) []apigen.Mutation { return ms[:len(ms)-1] }, state.MoveMalformedErr},
 		{"the delete before a referrer", func(ms []apigen.Mutation) []apigen.Mutation {
 			last := len(ms) - 1
 			ms[1], ms[last] = ms[last], ms[1]
 			return ms
-		}, MoveMalformedErr},
-		{"a create in place of the clone", at(0, func(m *apigen.Mutation) { m.Header.Kind = pq.Create }), MoveMalformedErr},
-		{"a clone that states an id", at(0, func(m *apigen.Mutation) { m.Header.EntityID = 999 }), MoveMalformedErr},
-		{"a clone that states no source", at(0, func(m *apigen.Mutation) { m.Header.SourceID = 0 }), MoveMalformedErr},
-		{"a clone with no body", at(0, func(m *apigen.Mutation) { m.Body.Payload = apigen.Maybe[apigen.CoreEntity]{} }), MoveMalformedErr},
-		{"a delete of another entity", at(-1, func(m *apigen.Mutation) { m.Header.EntityID++ }), MoveMalformedErr},
-		{"a create among the referrers", at(1, func(m *apigen.Mutation) { m.Header.Kind = pq.Create }), MoveMalformedErr},
+		}, state.MoveMalformedErr},
+		{"a create in place of the clone", at(0, func(m *apigen.Mutation) { m.Header.Kind = pq.Create }), state.MoveMalformedErr},
+		{"a clone that states an id", at(0, func(m *apigen.Mutation) { m.Header.EntityID = 999 }), state.MoveMalformedErr},
+		{"a clone that states no source", at(0, func(m *apigen.Mutation) { m.Header.SourceID = 0 }), state.MoveMalformedErr},
+		{"a clone with no body", at(0, func(m *apigen.Mutation) { m.Body.Payload = apigen.Maybe[apigen.CoreEntity]{} }), state.MoveMalformedErr},
+		{"a delete of another entity", at(-1, func(m *apigen.Mutation) { m.Header.EntityID++ }), state.MoveMalformedErr},
+		{"a create among the referrers", at(1, func(m *apigen.Mutation) { m.Header.Kind = pq.Create }), state.MoveMalformedErr},
 		{"a referrer that is a space", at(1, func(m *apigen.Mutation) {
 			*m = writeMutationOf(pq.Update, spaceEntity, nodes.DefaultSpaceID, 2, apigen.CoreEntityValueOneof{Space: &apigen.Space{ID: nodes.DefaultSpaceID, Name: "renamed"}})
-		}), MoveMalformedErr},
+		}), state.MoveMalformedErr},
 	}
 }
 
@@ -155,31 +155,31 @@ func TestAStatedDeploymentMoveIsTheMoveThePrimaryDerives(t *testing.T) {
 
 	cases := append(malformedMoves(),
 		statedCase{"a referring deployment left out", without(1), ReferencingDeploymentsChangedErr},
-		statedCase{"a referring policy left out", without(2), deployments.ReferencingPoliciesChangedErr},
-		statedCase{"a clone with another name", at(0, func(m *apigen.Mutation) { deployment(m).Name = "renamed" }), values.MoveMutationsDifferErr},
-		statedCase{"a clone on a volume of its own", at(0, func(m *apigen.Mutation) { deployment(m).VolumeID = apigen.Maybe[uint64]{} }), values.MoveMutationsDifferErr},
+		statedCase{"a referring policy left out", without(2), deployrules.ReferencingPoliciesChangedErr},
+		statedCase{"a clone with another name", at(0, func(m *apigen.Mutation) { deployment(m).Name = "renamed" }), state.MoveMutationsDifferErr},
+		statedCase{"a clone on a volume of its own", at(0, func(m *apigen.Mutation) { deployment(m).VolumeID = apigen.Maybe[uint64]{} }), state.MoveMutationsDifferErr},
 		statedCase{"a clone with another image", at(0, func(m *apigen.Mutation) {
 			deployment(m).Spec.Container().Source.Value.RemoteImage.Image = "other"
-		}), values.MoveMutationsDifferErr},
+		}), state.MoveMutationsDifferErr},
 		statedCase{"a referrer that still names the source", at(1, func(m *apigen.Mutation) {
 			deployment(m).Spec.Container().Runtime.EnvVars["DB_ADDR"] = addressEnv(source.Deployment.ID, team.ID)
-		}), values.MoveMutationsDifferErr},
+		}), state.MoveMutationsDifferErr},
 		statedCase{"a referrer with a change of its own", at(1, func(m *apigen.Mutation) {
 			deployment(m).Spec.Container().Runtime.EnvVars["EXTRA"] = addressEnv(apigen.PlaceholderID(0), global)
-		}), values.MoveMutationsDifferErr},
+		}), state.MoveMutationsDifferErr},
 		statedCase{"a referrer that names the clone in the space of the source", at(1, func(m *apigen.Mutation) {
 			deployment(m).Spec.Container().Runtime.EnvVars["DB_ADDR"] = addressEnv(apigen.PlaceholderID(0), team.ID)
-		}), values.MoveMutationsDifferErr},
+		}), state.MoveMutationsDifferErr},
 		statedCase{"a policy that still names the source", at(2, func(m *apigen.Mutation) {
 			m.Entity().Value.NetworkPolicy.Destination = deploymentPeer(source.Deployment.ID)
-		}), values.MoveMutationsDifferErr},
+		}), state.MoveMutationsDifferErr},
 		statedCase{"a policy with a change of its own", at(2, func(m *apigen.Mutation) {
 			m.Entity().Value.NetworkPolicy.Source = spacePeer(team.ID)
-		}), values.MoveMutationsDifferErr},
+		}), state.MoveMutationsDifferErr},
 		statedCase{"a delete with a body", func(ms []apigen.Mutation) []apigen.Mutation {
 			ms[3].Body.Payload = ms[0].Body.Payload
 			return ms
-		}, values.MoveMutationsDifferErr},
+		}, state.MoveMutationsDifferErr},
 		statedCase{"a clone at version 2", at(0, versionMoved(1)), WriteVersionConflictErr},
 		statedCase{"a referring deployment at the version it is at", at(1, versionMoved(-1)), WriteVersionConflictErr},
 		statedCase{"a referring deployment two versions on", at(1, versionMoved(1)), WriteVersionConflictErr},
@@ -193,8 +193,8 @@ func TestAStatedDeploymentMoveIsTheMoveThePrimaryDerives(t *testing.T) {
 	}
 	if _, err := h.PostV1Write(ctx, &apigen.WriteRequest{OperationGroupID: deploymentMoves, Mutations: h.plainValueMoveMutations(&plainValueMoveRequest{
 		PlainValueID: plain.PlainValueID, SpaceID: optID(global),
-	})}); !errors.Is(err, MoveMalformedErr) {
-		t.Fatalf("the move of a plain value in the group of deployment moves: err = %v, want %v", err, MoveMalformedErr)
+	})}); !errors.Is(err, state.MoveMalformedErr) {
+		t.Fatalf("the move of a plain value in the group of deployment moves: err = %v, want %v", err, state.MoveMalformedErr)
 	}
 
 	frame := assertStatedMove(t, h, ctx, deploymentMoves, whole, cases,
@@ -246,7 +246,7 @@ func TestAStatedValueMoveIsTheMoveThePrimaryDerives(t *testing.T) {
 		{"a delete with a body", func(ms []apigen.Mutation) []apigen.Mutation {
 			ms[2].Body.Payload = ms[0].Body.Payload
 			return ms
-		}, values.MoveMutationsDifferErr},
+		}, state.MoveMutationsDifferErr},
 	}
 
 	plainMove := func() []apigen.Mutation {
@@ -258,18 +258,18 @@ func TestAStatedValueMoveIsTheMoveThePrimaryDerives(t *testing.T) {
 	if ms := plainMove(); len(ms) != 3 || ms[1].EntityID() != web.Deployment.ID {
 		t.Fatalf("the stated move = %+v, want the clone, the referrer and the delete", ms)
 	}
-	if _, err := h.PostV1Write(ctx, &apigen.WriteRequest{OperationGroupID: assetMoves, Mutations: plainMove()}); !errors.Is(err, MoveMalformedErr) {
-		t.Fatalf("the move of a plain value in the group of asset moves: err = %v, want %v", err, MoveMalformedErr)
+	if _, err := h.PostV1Write(ctx, &apigen.WriteRequest{OperationGroupID: assetMoves, Mutations: plainMove()}); !errors.Is(err, state.MoveMalformedErr) {
+		t.Fatalf("the move of a plain value in the group of asset moves: err = %v, want %v", err, state.MoveMalformedErr)
 	}
 	level := func(m *apigen.Mutation) *apigen.PlainValueRef {
 		return &runtime(m).EnvVars["LEVEL"].Value.PlainValue.PlainValue
 	}
 	frame := assertStatedMove(t, h, ctx, plainValueMoves, plainMove, slices.Concat(malformedMoves(), versions, []statedCase{
-		{"a clone with another key", at(0, func(m *apigen.Mutation) { m.Entity().Value.PlainValue.Fs.Key = "renamed" }), values.MoveMutationsDifferErr},
-		{"a clone with another value", at(0, func(m *apigen.Mutation) { m.Entity().Value.PlainValue.Value = "debug" }), values.MoveMutationsDifferErr},
-		{"a referrer that still pins the source", at(1, func(m *apigen.Mutation) { level(m).PlainValueID = plain.PlainValueID }), values.MoveMutationsDifferErr},
-		{"a referrer that pins another version of the clone", at(1, func(m *apigen.Mutation) { level(m).Version = 7 }), values.MoveMutationsDifferErr},
-		{"a referrer with a change of its own", at(1, func(m *apigen.Mutation) { runtime(m).User = "1000" }), values.MoveMutationsDifferErr},
+		{"a clone with another key", at(0, func(m *apigen.Mutation) { m.Entity().Value.PlainValue.Fs.Key = "renamed" }), state.MoveMutationsDifferErr},
+		{"a clone with another value", at(0, func(m *apigen.Mutation) { m.Entity().Value.PlainValue.Value = "debug" }), state.MoveMutationsDifferErr},
+		{"a referrer that still pins the source", at(1, func(m *apigen.Mutation) { level(m).PlainValueID = plain.PlainValueID }), state.MoveMutationsDifferErr},
+		{"a referrer that pins another version of the clone", at(1, func(m *apigen.Mutation) { level(m).Version = 7 }), state.MoveMutationsDifferErr},
+		{"a referrer with a change of its own", at(1, func(m *apigen.Mutation) { runtime(m).User = "1000" }), state.MoveMutationsDifferErr},
 	}), entityRef(deploymentType, web.Deployment.ID))
 	movedPlain := configOf(frame)
 	if movedPlain.SpaceID() != global || idOf(movedPlain.Value.Fs.DirectoryID) != shelf.ID || movedPlain.Value.Value != "info" {
@@ -285,15 +285,15 @@ func TestAStatedValueMoveIsTheMoveThePrimaryDerives(t *testing.T) {
 			ReferencingDeployments: previewOf(t, h, ctx, assetType, asset.AssetID, global).ReferencingDeployments,
 		})
 	}
-	if _, err := h.PostV1Write(ctx, &apigen.WriteRequest{OperationGroupID: plainValueMoves, Mutations: assetMove()}); !errors.Is(err, MoveMalformedErr) {
-		t.Fatalf("the move of an asset in the group of plain value moves: err = %v, want %v", err, MoveMalformedErr)
+	if _, err := h.PostV1Write(ctx, &apigen.WriteRequest{OperationGroupID: plainValueMoves, Mutations: assetMove()}); !errors.Is(err, state.MoveMalformedErr) {
+		t.Fatalf("the move of an asset in the group of plain value moves: err = %v, want %v", err, state.MoveMalformedErr)
 	}
 	mount := func(m *apigen.Mutation) *apigen.AssetRef { return &runtime(m).AssetMounts[0].Asset }
 	frame = assertStatedMove(t, h, ctx, assetMoves, assetMove, slices.Concat(malformedMoves(), versions, []statedCase{
-		{"a clone with another key", at(0, func(m *apigen.Mutation) { m.Entity().Value.Asset.Fs.Key = "renamed" }), values.MoveMutationsDifferErr},
-		{"a clone that names other content", at(0, func(m *apigen.Mutation) { m.Entity().Value.Asset.StorageKey += "x" }), values.MoveMutationsDifferErr},
-		{"a clone of another size", at(0, func(m *apigen.Mutation) { m.Entity().Value.Asset.SizeBytes++ }), values.MoveMutationsDifferErr},
-		{"a referrer that still mounts the source", at(1, func(m *apigen.Mutation) { mount(m).AssetID = asset.AssetID }), values.MoveMutationsDifferErr},
+		{"a clone with another key", at(0, func(m *apigen.Mutation) { m.Entity().Value.Asset.Fs.Key = "renamed" }), state.MoveMutationsDifferErr},
+		{"a clone that names other content", at(0, func(m *apigen.Mutation) { m.Entity().Value.Asset.StorageKey += "x" }), state.MoveMutationsDifferErr},
+		{"a clone of another size", at(0, func(m *apigen.Mutation) { m.Entity().Value.Asset.SizeBytes++ }), state.MoveMutationsDifferErr},
+		{"a referrer that still mounts the source", at(1, func(m *apigen.Mutation) { mount(m).AssetID = asset.AssetID }), state.MoveMutationsDifferErr},
 	}), entityRef(deploymentType, web.Deployment.ID))
 	movedAsset := assetOf(frame)
 	if movedAsset.SpaceID() != global || movedAsset.Value.StorageKey != asset.Value.StorageKey {

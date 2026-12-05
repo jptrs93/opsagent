@@ -11,7 +11,7 @@ import (
 	"github.com/jptrs93/goutil/erru"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -355,13 +355,13 @@ func TestADeploymentWriteStatesTheNormalForm(t *testing.T) {
 	before := lastBlockSeq(t, h)
 
 	create := &apigen.Deployment{SpaceID: 1, Name: "api", Scheduling: cfg.Deployment.Scheduling, Spec: unclean}
-	if _, err := writeEntity(h, ctx, pq.Create, deploymentEntity, 0, apigen.CoreEntityValueOneof{Deployment: create}); !errors.Is(err, deployments.NotNormalErr) {
-		t.Fatalf("a create whose spec is not in normal form: err = %v, want %v", err, deployments.NotNormalErr)
+	if _, err := writeEntity(h, ctx, pq.Create, deploymentEntity, 0, apigen.CoreEntityValueOneof{Deployment: create}); !errors.Is(err, deployrules.NotNormalErr) {
+		t.Fatalf("a create whose spec is not in normal form: err = %v, want %v", err, deployrules.NotNormalErr)
 	}
 	update := copyDeployment(&cfg.Deployment)
 	update.Spec = unclean
-	if _, err := writeEntity(h, ctx, pq.Update, deploymentEntity, update.ID, apigen.CoreEntityValueOneof{Deployment: update}); !errors.Is(err, deployments.NotNormalErr) {
-		t.Fatalf("a spec update that is not in normal form: err = %v, want %v", err, deployments.NotNormalErr)
+	if _, err := writeEntity(h, ctx, pq.Update, deploymentEntity, update.ID, apigen.CoreEntityValueOneof{Deployment: update}); !errors.Is(err, deployrules.NotNormalErr) {
+		t.Fatalf("a spec update that is not in normal form: err = %v, want %v", err, deployrules.NotNormalErr)
 	}
 	if after := lastBlockSeq(t, h); after != before {
 		t.Fatalf("refused writes wrote: block %d, was %d", after, before)

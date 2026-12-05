@@ -22,6 +22,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/enrollment"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/lib/wgkey"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/util/certu"
@@ -225,7 +226,7 @@ func (h *Handler) PostV1NodesEnrollmentsAccept(ctx apigen.Context, req *apigen.E
 		return nil, err
 	}
 	caCert, secondaryCert, err := pki.SignSecondaryCertificateRequest(h.secrets, sess.csrPEM, sess.requestingMachineID)
-	if errors.Is(err, secrets.ErrLocked) || errors.Is(err, secrets.ErrNotFound) {
+	if errors.Is(err, secrets.ErrLocked) || errors.Is(err, laws.ErrSecretNotFound) {
 		return nil, EnrollmentSigningNotConfiguredErr
 	}
 	if err != nil {
@@ -235,7 +236,7 @@ func (h *Handler) PostV1NodesEnrollmentsAccept(ctx apigen.Context, req *apigen.E
 	if errors.Is(err, nodes.ErrEnrollmentRequestChanged) {
 		return nil, EnrollmentNotConnectedErr
 	}
-	if errors.Is(err, nodes.ErrDuplicateNodeName) {
+	if errors.Is(err, laws.ErrDuplicateNodeName) {
 		return nil, EnrollmentDuplicateNodeNameErr
 	}
 	if err != nil {

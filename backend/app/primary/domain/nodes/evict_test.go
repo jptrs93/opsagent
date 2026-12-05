@@ -10,12 +10,13 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func acceptSecondary(t *testing.T, store *state.Engine, identifier string) *Node {
+func acceptSecondary(t *testing.T, store *state.Engine, identifier string) *state.Node {
 	t.Helper()
 	req, version := mustUpsertEnrollmentRequest(t, store, "127.0.0.1", "v0.0.1", apigen.NodeReported{Identifier: identifier, UnderlayAddress: mustAddr("10.0.0.2"), WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="})
 	if _, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), req.ID, identifier, identifier, version); err != nil {
@@ -30,13 +31,13 @@ func acceptSecondary(t *testing.T, store *state.Engine, identifier string) *Node
 	return nil
 }
 
-func nodeRow(t *testing.T, store *state.Engine, identifier string) *Node {
+func nodeRow(t *testing.T, store *state.Engine, identifier string) *state.Node {
 	t.Helper()
 	row, err := store.Queries().GetNodeRowByIdentifier(context.Background(), identifier)
 	if err != nil {
 		t.Fatalf("GetNodeRowByIdentifier(%q): %v", identifier, err)
 	}
-	return nodeRowToNode(row)
+	return state.NodeOf(row)
 }
 
 func TestEvictNodeRefusesPinnedDeploymentsWithoutForce(t *testing.T) {
@@ -127,8 +128,8 @@ func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing
 			t.Fatal("evicted node still listed as a member")
 		}
 	}
-	if _, err := EvictNode(ctx, store, node.Identifier, event.Meta.BlockSeq(), true); !errors.Is(err, ErrNodeNotMember) {
-		t.Fatalf("second eviction: got %v, want ErrNodeNotMember", err)
+	if _, err := EvictNode(ctx, store, node.Identifier, event.Meta.BlockSeq(), true); !errors.Is(err, laws.ErrNodeNotMember) {
+		t.Fatalf("second eviction: got %v, want laws.ErrNodeNotMember", err)
 	}
 }
 
@@ -138,8 +139,8 @@ func TestEvictNodeRefusesPrimaryAndStaleSeq(t *testing.T) {
 	primary := ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
 	ctx := apigen.Context{Ctx: context.Background()}
-	if _, err := EvictNode(ctx, store, primary.Identifier, primary.Meta.BlockSeq(), true); !errors.Is(err, ErrNodeIsPrimary) {
-		t.Fatalf("evict primary: got %v, want ErrNodeIsPrimary", err)
+	if _, err := EvictNode(ctx, store, primary.Identifier, primary.Meta.BlockSeq(), true); !errors.Is(err, laws.ErrNodeIsPrimary) {
+		t.Fatalf("evict primary: got %v, want laws.ErrNodeIsPrimary", err)
 	}
 	if _, err := EvictNode(ctx, store, node.Identifier, node.Meta.BlockSeq()-1, true); !errors.Is(err, ErrNodeVersionChanged) {
 		t.Fatalf("stale block: got %v, want ErrNodeVersionChanged", err)

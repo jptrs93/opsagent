@@ -9,20 +9,14 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/ptru"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-)
-
-var (
-	ErrDirectoryNotFound    = errors.New("asset directory not found")
-	ErrDirectoryNotEmpty    = errors.New("asset directory is not empty")
-	ErrDirectoryCycle       = errors.New("asset directory cannot be moved inside itself")
-	ErrSpaceMoveUnsupported = errors.New("moving between spaces is not supported")
 )
 
 func getAssetDirectory(ctx context.Context, q *pq.Queries, id uint64) (apigen.AssetDirectory, error) {
 	d, err := q.GetAssetDirectoryByID(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return apigen.AssetDirectory{}, ErrDirectoryNotFound
+		return apigen.AssetDirectory{}, laws.ErrAssetDirectoryNotFound
 	}
 	return d, err
 }
@@ -39,7 +33,7 @@ func resolveAssetDirectory(ctx context.Context, q *pq.Queries, spaceID, director
 		return 0, err
 	}
 	if d.SpaceID != spaceID {
-		return 0, ErrDirectoryNotFound
+		return 0, laws.ErrAssetDirectoryNotFound
 	}
 	return dirID, nil
 }

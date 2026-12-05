@@ -19,8 +19,8 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/backup"
 	"github.com/jptrs93/opsagent/backend/app/primary/clusterhandler"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/chunks"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nixstores"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodeaccesspolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
@@ -56,7 +56,7 @@ type Handler struct {
 	Queries               *pq.Queries
 	Store                 *state.Engine
 	treeRules             treeRules
-	Authz                 *authz.Service
+	Authz                 *grants.Service
 	Assets                *assets.Store
 	SystemConfig          *systemconfig.Service
 	Config                func() *apigen.ClusterSettings
@@ -170,7 +170,7 @@ func (h *Handler) GetV1Healthz(ctx apigen.Context, request *http.Request, writer
 
 // New constructs the Web UI handler without starting application services.
 func New(staticFS fs.FS, nodeID uint64, deps Dependencies) (*Handler, error) {
-	authzService, err := authz.Open(deps.Store)
+	authzService, err := grants.Open(deps.Store)
 	if err != nil {
 		return nil, err
 	}

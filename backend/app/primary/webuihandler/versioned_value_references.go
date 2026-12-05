@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 var InvalidReferencingDeploymentsErr = apigen.NewApiErr(
@@ -41,9 +41,9 @@ func requestedDeploymentVersions(update bool, refs []apigen.DeploymentExpectedBl
 
 func versionedValueSetError(err error) error {
 	switch {
-	case errors.Is(err, values.ErrInvalidReferencingDeployments):
+	case errors.Is(err, state.ErrInvalidReferencingDeployments):
 		return InvalidReferencingDeploymentsErr
-	case errors.Is(err, values.ErrReferencingDeploymentsChanged):
+	case errors.Is(err, state.ErrReferencingDeploymentsChanged):
 		return ReferencingDeploymentsChangedErr
 	default:
 		return err

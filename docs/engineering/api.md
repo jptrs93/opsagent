@@ -688,11 +688,15 @@ mutations a write may hold, and the one pathway that runs such a write.
 - A write states its group in `operation_group_id` (`OperationGroup`). The
   field is required. A write that states 0 or a number the primary does not
   take is refused (`400 write_group_unknown`).
-- `Handler.PostV1Write` dispatches on the group. Nothing runs before the
-  dispatch.
+- `Engine.Submit` dispatches on the group, with a switch in its body
+  ([Submit](#submit)). A pathway is a method of the engine.
 - A pathway checks that the mutations are a combination its group allows,
-  and checks what its mutations can break. Two pathways need not check the
-  same things.
+  checks the permissions of the author, and checks what its mutations can
+  break. Two pathways need not check the same things.
+- `Handler.PostV1Write` dispatches on the group too, for what a group needs
+  beside the state: the admission of a write of entities
+  ([Admission](#admission)), and the asset operation lock around a move of
+  an asset (`assets.Store.Exclusive`).
 - The event of a write holds the group in its header
   (`EventHeader.operation_group_id`, the column `operation_group` of the
   events tables), so the group is inside the stream hash
@@ -703,10 +707,10 @@ mutations a write may hold, and the one pathway that runs such a write.
 
 | Group | Number | The mutations it allows | Pathway |
 |---|---|---|---|
-| Entity writes | 1 | One or more mutations. Each is a create, an update or a delete of a type and kind of the table below, and each names another entity | `write.Writer.Run` (`app/primary/domain/write`) |
-| Deployment move | 2 | A clone of a `Deployment`, then an update of each deployment and each network policy that names the source, then the delete of the source | `Handler.writeDeploymentMove`, `deployments.Service.Move` |
-| Plain value move | 3 | A clone of a `PlainValue`, then an update of each deployment that pins the source, then the delete of the source | `Handler.writeValueMove`, `values.MoveValue` |
-| Asset move | 4 | A clone of an `Asset`, then an update of each deployment that pins or mounts the source, then the delete of the source | `Handler.writeValueMove`, `values.MoveValue` |
+| Entity writes | 1 | One or more mutations. Each is a create, an update or a delete of a type and kind of the table below, and each names another entity | `Engine.entityWrites` (`state/write_entities.go`) |
+| Deployment move | 2 | A clone of a `Deployment`, then an update of each deployment and each network policy that names the source, then the delete of the source | `Engine.deploymentMove` (`state/move_deployment.go`) |
+| Plain value move | 3 | A clone of a `PlainValue`, then an update of each deployment that pins the source, then the delete of the source | `Engine.valueMove` (`state/move_value.go`) |
+| Asset move | 4 | A clone of an `Asset`, then an update of each deployment that pins or mounts the source, then the delete of the source | `Engine.valueMove` |
 
 The three move groups are in [Space moves](#space-moves). The rest of this
 section is the group of entity writes.
@@ -748,19 +752,35 @@ The rules of a mutation:
   every field of a node but its name and its draining give
   `400 write_fixed_field`. The space of an entity and the `builtin` of a
   policy give the refusal of their type.
-- A refusal names the mutation by its position (`write.Refusal`).
+- A refusal names the mutation by its position (`state.Refusal`).
 
 The write runs in three phases:
 
-| Phase | Reads | Where |
-|---|---|---|
-| 1, `shape` | The request alone: the header, the kind, and the entity-local validation of each body (`Type.Shape`) | Before the lock |
-| 2, `before` | The entity before each mutation: the version, the fixed fields and the rules of the change (`Type.Change`), the permissions (`Type.Authorize`) | Before the lock |
-| 3 | The state the write would leave: the versions again, the ids of the creates, the laws for the keys the write made dirty, the rules of a type that read other entities (`Type.Context`) | Inside `state.Write` |
+| Phase | Reads | Rules | Where |
+|---|---|---|---|
+| 1, `shape` | The request alone | The header and the kind, then the rules of each body that read the entity alone (`laws.Shape`), then the generated validation of the body | In `Submit`, on the goroutine of the caller |
+| 2, `before` | The entity before each mutation | The permissions of the author (`Type.Authorize`), the version, the rules of the change (`laws.Change`), and the normal form of a body that names another entity (`Type.Normal`) | On the engine's goroutine |
+| 3, `check` | The state the write would leave | The ids of the creates, the rules of a type that read other entities (`Type.Context`), the laws for the keys the write made dirty | On the engine's goroutine |
 
-An entity type is a `write.Type`: the kinds it takes and those four
-functions. The rules of a type run ahead of the generated validation of
-the body, so a refusal is the one the type states.
+Phases 2 and 3 run in one operation of the engine, so no other write falls
+between them and no version is read twice.
+
+The rules are in two places, by what they read:
+
+| Rules | Read | Package |
+|---|---|---|
+| Entity-local | The entity a mutation states (`laws.Shape`), and the entity before it (`laws.Change`). Both switch on the type of the entity and call the rule functions of `lib/authz`, `lib/deployrules`, `lib/netpolicy` and `lib/laws` itself | `lib/laws/local.go` |
+| Across entities | Other entities, the laws of the state and the permissions of the author | `storage/primarydb/state` |
+
+`apigen` holds the entities and the generated validation of their fields,
+and no rule beside it. What the pathway holds for an entity type beside
+the entity-local rules is a `state.Type`: the kinds it takes, how to read
+it, and `Authorize`, `Normal` and `Context`. The rules of a type run ahead
+of the generated validation of the body, so a refusal is the one the type
+states.
+
+The permissions of a write are read from its author, inside the engine
+([Submit](#submit)).
 
 The laws are checked against indexes the engine holds beside the state
 trees (`lib/laws`, `state.Trees.Laws`):
@@ -791,13 +811,22 @@ trees (`lib/laws`, `state.Trees.Laws`):
 
 What a type adds:
 
-- A deployment has one function for each phase in
-  `domain/deployments/rules.go`: `CheckShape`, `CheckChange`,
-  `Service.Normal` and `Service.VerifySource`, `Service.CheckAmong` and
-  `Service.CheckDelete`. The write checks the permissions a spec needs
-  beside the ones of a deployment: host mounts, the host network and
-  privileged ports (`write.HostAccess`), and view on each value the write
-  adds a reference to (`write.ViewOfAddedRefs`).
+- A deployment has one function for each phase: `deployrules.CheckShape`
+  and `deployrules.CheckChange` (`lib/deployrules`), and in
+  `state/deployment_rules.go` `NormalDeployment`, `CheckDeploymentAmong`
+  and `CheckDeploymentDelete`. The write checks the permissions a spec
+  needs beside the ones of a deployment: host mounts, the host network and
+  privileged ports (`state.HostAccess`), and view on each value the write
+  adds a reference to (`state.ViewOfAddedRefs`).
+- The rules of a deployment read three things from the state that a caller
+  handed them before. The listeners the cluster settings reserve on the
+  node of the primary are derived from the settings entity
+  (`View.reservations`), and a state with no settings entity reserves none.
+  The existence of a secret, a plain value or an asset version is read
+  from the tables. A delete asks whether the node of the deployment is
+  connected, and reads the last status of the node in the reported stream
+  (`nodeConnected`). The node of the primary is the engine's own
+  (`Engine.Self()`).
 - A deployment whose spec differs from the one before it in its workload
   version alone is taken as it is, so a certificate that expired since does
   not refuse a stop.
@@ -810,32 +839,51 @@ What a type adds:
 - A plain value that a write creates has no id before phase 3, so a
   deployment of the same write cannot pin it.
 - A grant and a grant template are checked by the rule functions of
-  `authz` over the grants the engine holds with the write laid over them
-  (`authz.Held`).
+  `lib/authz` over the grants the engine holds with the write laid over
+  them (`authz.Held`, `View.held`).
 - The cluster settings are stated whole, with every setting.
-  `systemconfig.Validate` holds their rules. The installer writes the
+  `clustersettings.Validate` (`lib/clustersettings`) holds their rules. The installer writes the
   default of every setting (`systemconfig.DefaultSettings`). Four settings
   that a release after the install added may be absent in stored settings,
   and absent is their default (`apigen.FillClusterSettingDefaults`):
   `auth.password_login_enabled`, `auth.require_passkey`, `archive.enabled`
   and `archive.s3_path`. A write states them with the rest, so no setting
   is absent after the next write. A setting that holds a secret is optional.
-  Three things a settings write needs are outside the state,
-  and the handler does them before the write
-  (`Handler.prepareSettingsWrite`): it holds the asset operation lock,
-  checks that the web TLS certificate parses, and binds the listeners the
-  settings name. A refused write gives the listeners back. After the write
-  the settings service reads the settings again (`Service.Reload`).
-- After a write the handler drops what the secret manager holds of a
-  deleted secret (`Manager.Forget`).
+
+###### Admission
+
+A check that reads beside the state is admission. It reaches a network, a
+key or a lock that the engine does not hold, so the caller of `Submit`
+makes it before it submits, and the engine does not repeat it.
+`Handler.runWrite` is the caller of a write of entities:
+
+| Admission | For | Reads |
+|---|---|---|
+| `deployments.Admission.Check` (`Handler.admitDeployments`) | A create or an update of a deployment | The repository of a Nix source, for a running deployment that the write starts or whose build the write changes (`GitVersions`); the content of each secret an ingress route names as its certificate, unless the spec differs from the one before it in its workload version alone (the secret manager) |
+| `Handler.prepareSettingsWrite` | An update of the cluster settings | The asset operation lock, which it holds until the write ends; the rules on the change that the asset store and the storage of both settings state (`systemconfig.Service.CheckSettingsChange`); a web TLS certificate that parses; the listeners the settings name, which it binds |
+
+- Admission runs before the engine checks the permissions of the write.
+  `admitDeployments` therefore checks a deployment only when the caller
+  holds `create` or `update` on it (`Handler.canAccess`), so a caller with
+  no permission makes the primary reach no repository and open no secret.
+  The engine refuses that mutation.
+- A refused write gives the listeners back.
+- After the write the handler does what follows it beside the state: the
+  settings service reads the settings again (`Service.Reload`), and the
+  secret manager drops what it holds of a deleted secret
+  (`Manager.Forget`). The handler waits for the write with a context that
+  is not the request's (`Handler.submit`), so a request that ends early
+  does not skip them.
+- Nothing depends on admission for the consistency of the state. A
+  repository or a certificate can change between the check and the write.
 
 The receipt holds the leaves of every entity the write touched, within the
 scope of the caller (`Handler.writtenAll`). A deleted entity has no leaf in
 it. The frame of the block on the stream states the removal.
 
 A deployment is created and updated through the write, as every other
-type is. The caller states the spec in normal form, and `Service.Normal`
-computes the form to compare with:
+type is. The caller states the spec in normal form, and
+`state.NormalDeployment` computes the form to compare with:
 
 | Field of a spec | Normal form |
 |---|---|
@@ -857,9 +905,95 @@ recoveries do not go through the write.
 #### The engine and a write
 
 `state.Engine` (`storage/primarydb/state`) holds the tables, the node
-projection tree, the state trees and the scheduler. Every primary writer,
-authored or observed, hands it a write operation and names the author of the
-write:
+projection tree, the state trees and the scheduler. It has two ways in:
+
+| Way in | The caller hands | The rules of the write are in |
+|---|---|---|
+| `Submit` | An `Operation`: an author, an operation group and mutations of whole entities | The engine: the pathway of the group |
+| `QueueOperation`, `state.Write` | A `WriteOperation`: a function that validates and writes | The function, which a domain package holds |
+
+`Submit` is the way in of [the one write](#the-one-write). Every other
+writer, authored or observed, uses the second: the secret writes, the
+uploads, the sessions, users, invites and recoveries, the reports of a
+node, the scheduler and the built-ins of a start.
+
+##### Submit
+
+```go
+type Operation struct {
+    Author    apigen.Author
+    Group     apigen.OperationGroup
+    Mutations []apigen.Mutation
+}
+
+type Receipt struct {
+    BlockSeq int64
+    Time     time.Time
+    Applied  []apigen.Applied
+}
+
+func (e *Engine) Submit(ctx context.Context, op Operation) *Pending
+func (p *Pending) Wait(ctx context.Context) (*Receipt, error)
+```
+
+- **The dispatch.** `Submit` switches on `op.Group` in its body and takes
+  the pathway of the group. A group it does not take is refused
+  (`ErrGroupUnknown`).
+- **Before the queue.** A pathway first checks what the mutations alone
+  decide, on the goroutine of the caller. An operation refused there is
+  returned as a `Pending` that is already resolved, and the engine's
+  goroutine never sees it.
+- **In the queue.** The rest of the pathway is one operation of the queue
+  below. It sets the group of the event (`b.Group`), validates, and applies
+  with `b.Apply`.
+- **The answer.** `Wait` returns once the block that holds the operation is
+  on disk and published. The `Receipt` holds the number of that block, the
+  time of the operation and each mutation as the log holds it
+  (`apigen.Applied`): the id a create was given, the version, the metadata.
+  A pathway that derives mutations states them in the order it applied
+  them.
+- **A refusal** is an `*OperationError`. It holds every reason the pathway
+  found before it stopped (`Refusals []Refusal`), and `Error()` is the
+  first. A `Refusal` is the error, the position and the type of the
+  mutation it is stated against, and the entities it names beside it.
+  `Refusal.Kind()` is why it was made: `KindDenied` for a permission
+  (`ErrDenied`), `KindStale` for a version (`ErrVersion`), `KindInvalid`
+  for a rule or a law. `Unwrap` gives the error of each refusal, so
+  `errors.Is` finds a sentinel. An operation that is refused has touched
+  nothing.
+- **No failure of the store** is a kind of refusal. A storage error stops
+  the process.
+- **The context** of `Submit` withdraws an operation the engine has not
+  taken yet. The context of `Wait` ends the wait and not the operation.
+- **The permissions** of an operation are read from its author, in the
+  operation, from the state before it (`Engine.accessOf`):
+
+  | Author | Holds |
+  |---|---|
+  | A user | What its grants give. The engine keeps the rules of the grants and templates of the trees, and builds them again when a write changes one (`Trees.AccessGen`). A user in an agent session holds what a grant gives a delegate. Space 0 keeps its own rule (`authz.SystemSpaceAllows`) |
+  | The node of the primary (`Engine.Self()`) | Every permission |
+  | Another node, the root key, an invite, a recovery | None: the operation is refused (`ErrAuthor`, which is `ErrDenied`) |
+
+  The engine does not check that the user is active or that the session of
+  the author is live. The route policy of the request decides both before
+  the handler builds the author (`apigen.Context.Author()`). A delegated
+  request always states an agent session.
+- **A node is visible** to an author by a grant, or because the node may
+  run a space the author sees. The engine derives the second from the node
+  access policies and the spaces in the tables (`userAccess.NodeVisible`).
+- **No reaction.** An operation has no hook the caller registers to run in
+  the engine after it. What follows a write beside the state is done by the
+  caller, after `Wait` ([Admission](#admission)).
+
+`grants.Service` (`app/primary/domain/grants`) answers the same questions
+for a read and for a route: it holds the rules as of the last write, and
+its answers and the engine's come from the same rule functions
+(`lib/authz`) over the same grants.
+
+##### The queue
+
+Every other primary writer hands the engine a write operation and names the
+author of the write:
 
 ```go
 type WriteOperation func(q *pq.Queries, b *Block)
@@ -898,9 +1032,8 @@ func Write(e *Engine, author apigen.Author, op func(q *pq.Queries, b *Block) err
   waits. An operation uses the context it captured for its reads and for its
   log lines.
 - **A check before the queue.** A caller that wants an advisory check before
-  it queues makes it itself on `Engine.Queries()` (the create and the update
-  of a deployment do, for the network I/O of a nix source). Nothing depends
-  on it for correctness.
+  it queues makes it itself on `Engine.Queries()`. Nothing depends on it for
+  correctness.
 - **A panic in an operation** is a bug. It is not recovered, and since the
   operation runs on the engine's goroutine it stops the process.
 
@@ -2228,7 +2361,7 @@ is, and the move is refused as a whole when one part is refused.
   of the old deployment and the volume to the pair of the clone and the same
   volume in one frame. A second move copies the same `volume_id`.
 - `update_referencing_deployments` of a value set is unchanged: it rolls env
-  var pins alone. One rewriter serves both (`values/references.go`), and the
+  var pins alone. One rewriter serves both (`state/references.go`), and the
   move asks it for every reference kind.
 
 #### Requests
@@ -2249,14 +2382,17 @@ exactly the mutations the move makes:
   rewritten deployment names `{deployment_id: placeholder, space_id: the
   destination}`, a cross-deployment mount and a network policy peer name the
   placeholder, and a pin of a value names `{placeholder, version 1}`.
-- The pathway reads the shape (`readMove`, `400 move_malformed`), checks
-  the permissions, and runs the move function, which derives its own
-  mutations. `values.Stated.Check` then requires the stated mutations to
+- The pathway is in the engine (`Engine.deploymentMove`,
+  `Engine.valueMove`). It reads the shape in `Submit` (`readMove`,
+  `400 move_malformed`). In its operation it derives the mutations of the
+  move, checks the permissions of the author, and checks the laws a move
+  can break. `state.Stated.Check` then requires the stated mutations to
   equal the derived ones, with the placeholder resolved to the id of the
   clone: the same entities, kinds and source, each version the one after
   the current, and each body equal byte for byte
-  (`400 move_mutations_differ`, `409 version_conflict`). The laws a move can
-  break are the ones the move function checks.
+  (`400 move_mutations_differ`, `409 version_conflict`).
+- The move of an asset runs inside the asset operation lock, which the
+  handler holds around `Submit` (`assets.Store.Exclusive`).
 - A stored deployment can hold the bytes of the removed `AssetEnv.key`. The
   move drops them from the clone and from each rewritten referrer
   (`Deployment.DropRemovedFields`), so a body a client states can equal it.
@@ -2270,6 +2406,11 @@ exactly the mutations the move makes:
   inside the operation and refuses the move when the list differs or when a
   referrer has a write newer than the block listed. An `expected_block_seq`
   of 0 skips the comparison for that item and not the membership check.
+- The move of a secret is not an operation of `Submit`: the clone is sealed
+  again by the secret manager, which holds the keys. It is a write
+  operation of the queue (`Engine.MoveValue`, called by `secrets.Manager`)
+  that runs the same code as the pathway of a value move
+  (`Engine.moveValue`), with the same permission checks in the operation.
 - A move of a plain value or an asset to another directory of its own space
   is an update through the group of entity writes.
 - A directory keeps refusing a move to another space
@@ -2294,10 +2435,9 @@ alone.
 | Host permissions | A deployment: the host permissions its spec needs, in the destination space and with no deployment id, as a create asks for them (`403 move_host_access_denied`, the message names the permission). A grant scoped to the old deployment id does not reach the clone |
 | `update` | Each rewritten deployment, with the host permissions of its saved spec, and each rewritten network policy as a policy update checks it, read with the moved peer in the destination space (`403 move_referrer_update_denied`, naming each referrer the caller may not update) |
 
-The permissions are checked before the operation is queued, because the
-access state has its own lock. The operation then refuses a referrer that
-has a write newer than the one the check read, so no content is rewritten
-that was not authorised.
+The permissions are checked in the operation, from the author and the
+state the move reads (`moveAccessRefusals`). No write falls between the
+check and the move.
 
 #### Refusals
 
@@ -2333,9 +2473,12 @@ the preview answers it as an error too.
 #### Preview
 
 `POST /v1/moves/preview` takes `MovePreviewRequest{entity_type, entity_id,
-space_id, directory_id}` and answers what the move would do now. It runs the
-move as an operation that stops before its first apply, so its referrers and
-refusals are the ones the move derives. It writes nothing and takes no id
+space_id, directory_id}` and answers what the move would do now. The preview
+of a deployment, a plain value or an asset is a read (`Engine.PreviewMove`):
+it runs the code of the move under the read lock of the engine, up to the
+point where the move would apply. The preview of a secret is a write
+operation that stops before its first apply. The referrers and refusals of
+both are the ones the move derives. A preview writes nothing and takes no id
 and no block number. `entity_type` is `CORE_ENTITY_DEPLOYMENT`,
 `CORE_ENTITY_SECRET`, `CORE_ENTITY_PLAIN_VALUE` or `CORE_ENTITY_ASSET`
 (`400 move_preview_type_invalid` otherwise). `directory_id` is the destination
@@ -2558,7 +2701,7 @@ Version 20 replaced `MsgToPrimary.status_write` (field 1, reserved) with
 
 ## Adding new endpoints
 
-A write of an entity is not a new endpoint. It is a kind of an entity type of [the one write](#the-one-write): a `write.Type` in `app/primary/domain/write`, with the entries of the entity in `lib/laws` when a law reads them. An endpoint is added for a read, for a protocol, and for a write the one write does not take.
+A write of an entity is not a new endpoint. It is a kind of an entity type of [the one write](#the-one-write): a `state.Type` in `storage/primarydb/state` and its entity-local rules in `lib/laws/local.go`, with the entries of the entity in `lib/laws` when a law reads them. An endpoint is added for a read, for a protocol, and for a write the one write does not take.
 
 1. Add the RPC to the `api-contract/*_service.proto` file for the listener it belongs on. Request/response message types go in the entity's `api-contract/model_<entity>_operations.proto`; if the endpoint returns a clean data model shape directly, define it in `api-contract/model/<entity>.proto` instead.
 2. Run `bash api-contract/proto_generate.sh`.

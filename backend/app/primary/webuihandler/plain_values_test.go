@@ -5,10 +5,10 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 func TestAWriteSetsAPlainValueAndRepinsItsDeployments(t *testing.T) {
@@ -36,7 +36,7 @@ func TestAWriteSetsAPlainValueAndRepinsItsDeployments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !values.RepinEnv(&repinned.Spec, values.PlainValueReference, id, created.ValueVersion+1) {
+	if !state.RepinEnv(&repinned.Spec, state.PlainValueReference, id, created.ValueVersion+1) {
 		t.Fatal("the deployment does not reference the plain value")
 	}
 	before, _ := h.Queries.LastBlockSeq(ctx)
@@ -53,7 +53,7 @@ func TestAWriteSetsAPlainValueAndRepinsItsDeployments(t *testing.T) {
 		t.Fatalf("after the set: value version %d, pin %d, want 2 and 2", existing.ValueVersion, pinned())
 	}
 
-	if err := deleteEntity(h, ctx, plainValueEntity, id); !errors.Is(err, deployments.ReferenceInUseErr) {
+	if err := deleteEntity(h, ctx, plainValueEntity, id); !errors.Is(err, deployrules.ReferenceInUseErr) {
 		t.Fatalf("delete of a pinned plain value = %v, want it refused as in use", err)
 	}
 	if err := deleteEntity(h, ctx, deploymentEntity, dep.Deployment.ID); err != nil {

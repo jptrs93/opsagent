@@ -19,13 +19,14 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 const (
-	certSecretPrefix = secrets.InternalPrefix + "acme.cert."
+	certSecretPrefix = laws.InternalSecretPrefix + "acme.cert."
 	idleInterval     = 12 * time.Hour
 	lockedInterval   = time.Minute
 )

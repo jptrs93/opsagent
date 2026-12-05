@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"net/http"
 	"slices"
 	"sync"
@@ -37,20 +37,20 @@ func (h *Handler) PostV1MetricsQuery(ctx apigen.Context, req *apigen.MetricsQuer
 		return nil, MissingKeyErr
 	}
 	if req.Run < 0 || req.StepMs < 0 {
-		return nil, deployments.InvalidConfigErrf("scope values must not be negative")
+		return nil, deployrules.InvalidConfigErrf("scope values must not be negative")
 	}
 	cfg := h.readableDeployment(req.DeploymentID)
 	if cfg == nil {
-		return nil, deployments.NotFoundErr
+		return nil, deployrules.NotFoundErr
 	}
-	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
+	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployrules.NotFoundErr); err != nil {
 		return nil, err
 	}
 	if _, _, err := metricstore.ResolveRange(req.TimeStart, req.TimeEnd, time.Now()); err != nil {
-		return nil, deployments.InvalidConfigErrf("%s", err.Error())
+		return nil, deployrules.InvalidConfigErrf("%s", err.Error())
 	}
 	if _, err := metricstore.RequestFields(req.Fields); err != nil {
-		return nil, deployments.InvalidConfigErrf("%s", err.Error())
+		return nil, deployrules.InvalidConfigErrf("%s", err.Error())
 	}
 	if req.StepMs < metricstore.MinStep.Milliseconds() {
 		from, to, _ := metricstore.ResolveRange(req.TimeStart, req.TimeEnd, time.Now())
@@ -210,17 +210,17 @@ func (h *Handler) PostV1MetricsNodesQuery(ctx apigen.Context, req *apigen.NodeMe
 		return nil, MissingNodeIDErr
 	}
 	if req.StepMs < 0 {
-		return nil, deployments.InvalidConfigErrf("step_ms must not be negative")
+		return nil, deployrules.InvalidConfigErrf("step_ms must not be negative")
 	}
 	if !h.memberNodeExists(req.NodeID) || !h.nodeVisible(ctx, req.NodeID) {
 		return nil, NodeNotFoundErr
 	}
 	from, to, err := metricstore.ResolveRange(req.TimeStart, req.TimeEnd, time.Now())
 	if err != nil {
-		return nil, deployments.InvalidConfigErrf("%s", err.Error())
+		return nil, deployrules.InvalidConfigErrf("%s", err.Error())
 	}
 	if _, err := metricstore.NodeRequestFields(req.Fields); err != nil {
-		return nil, deployments.InvalidConfigErrf("%s", err.Error())
+		return nil, deployrules.InvalidConfigErrf("%s", err.Error())
 	}
 	if req.StepMs < metricstore.MinStep.Milliseconds() {
 		req.StepMs = metricstore.ChooseStep(from, to, metricstore.DefaultMaxPoints).Milliseconds()

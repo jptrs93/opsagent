@@ -12,6 +12,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
+	"github.com/jptrs93/opsagent/backend/lib/clustersettings"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -21,7 +22,7 @@ import (
 // does, and has the service read them again.
 func writeSettings(s *Service, settings apigen.ClusterSettings) error {
 	cfg := s.Snapshot()
-	cfg.Settings = NormalizeSettings(settings)
+	cfg.Settings = clustersettings.NormalizeSettings(settings)
 	if _, err := AppendRevision(s.Storage, s.Storage.Self(), cfg.Encode(), nil); err != nil {
 		return err
 	}

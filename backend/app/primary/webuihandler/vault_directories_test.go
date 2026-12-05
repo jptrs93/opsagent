@@ -6,9 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -283,15 +284,15 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 		{secretType, certSecret.SecretID, []uint64{web.Deployment.ID, edge.Deployment.ID}},
 	} {
 		preview := previewOf(t, h, ctx, c.typ, c.id, other.ID)
-		refusedWith(t, preview, values.MoveReferencesOutsideSpaceErr, c.referrers...)
+		refusedWith(t, preview, state.MoveReferencesOutsideSpaceErr, c.referrers...)
 		var err error
 		if c.typ == secretType {
 			_, err = h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: c.id, SpaceID: optID(other.ID), ReferencingDeployments: preview.ReferencingDeployments})
 		} else {
 			_, err = h.plainValuesMove(ctx, &plainValueMoveRequest{PlainValueID: c.id, SpaceID: optID(other.ID), ReferencingDeployments: preview.ReferencingDeployments})
 		}
-		if !errors.Is(err, values.MoveReferencesOutsideSpaceErr) || !strings.Contains(displayOf(err), `"web"`) {
-			t.Fatalf("%v %d: move err = %v (%q), want %v naming the deployment", c.typ, c.id, err, displayOf(err), values.MoveReferencesOutsideSpaceErr)
+		if !errors.Is(err, state.MoveReferencesOutsideSpaceErr) || !strings.Contains(displayOf(err), `"web"`) {
+			t.Fatalf("%v %d: move err = %v (%q), want %v naming the deployment", c.typ, c.id, err, displayOf(err), state.MoveReferencesOutsideSpaceErr)
 		}
 	}
 	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: optID(1)}); !errors.Is(err, ReferencingDeploymentsChangedErr) {
@@ -301,8 +302,8 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 		t.Fatalf("refused moves wrote: block %d, was %d", after, before)
 	}
 	// A pinned value blocks deletion, and the refusal names the deployment.
-	if err := deleteEntity(h, ctx, secretEntity, certSecret.SecretID); !errors.Is(err, deployments.ReferenceInUseErr) {
-		t.Fatalf("cert-referenced secret delete err = %v, want deployments.ReferenceInUseErr", err)
+	if err := deleteEntity(h, ctx, secretEntity, certSecret.SecretID); !errors.Is(err, deployrules.ReferenceInUseErr) {
+		t.Fatalf("cert-referenced secret delete err = %v, want deployrules.ReferenceInUseErr", err)
 	}
 
 	// Into the global space every referrer can follow.
@@ -347,10 +348,10 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 		t.Fatalf("PostV1SecretsSet: %v", err)
 	}
 	preview = previewOf(t, h, ctx, secretType, secret.SecretID, 1)
-	refusedWith(t, preview, values.MovePinsOldVersionErr, web.Deployment.ID)
+	refusedWith(t, preview, state.MovePinsOldVersionErr, web.Deployment.ID)
 	before = lastBlockSeq(t, h)
-	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, values.MovePinsOldVersionErr) {
-		t.Fatalf("move with a pin on an old version: err = %v, want %v", err, values.MovePinsOldVersionErr)
+	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, state.MovePinsOldVersionErr) {
+		t.Fatalf("move with a pin on an old version: err = %v, want %v", err, state.MovePinsOldVersionErr)
 	}
 	// The key is taken in the destination directory.
 	if _, err := h.secretsCreate(ctx, &apigen.SecretCreateRequest{Key: "cert", Value: []byte("x"), SpaceID: team.ID}); err != nil {
@@ -379,10 +380,10 @@ func TestCrossSpaceValueMoveRewritesPinsOrIsRefused(t *testing.T) {
 		t.Fatalf("UpdateSettingsInternal: %v", err)
 	}
 	before = lastBlockSeq(t, h)
-	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: pinned.SecretID, SpaceID: optID(team.ID)}); !errors.Is(err, MoveReferencedBySettingsErr) || !strings.Contains(displayOf(err), "GitHub token") {
-		t.Fatalf("settings-referenced secret move err = %v (%q), want %v naming the setting", err, displayOf(err), MoveReferencedBySettingsErr)
+	if _, err := h.secretsMove(ctx, &apigen.SecretMoveRequest{SecretID: pinned.SecretID, SpaceID: optID(team.ID)}); !errors.Is(err, state.MoveReferencedBySettingsErr) || !strings.Contains(displayOf(err), "GitHub token") {
+		t.Fatalf("settings-referenced secret move err = %v (%q), want %v naming the setting", err, displayOf(err), state.MoveReferencedBySettingsErr)
 	}
-	refusedWith(t, previewOf(t, h, ctx, secretType, pinned.SecretID, team.ID), MoveReferencedBySettingsErr)
+	refusedWith(t, previewOf(t, h, ctx, secretType, pinned.SecretID, team.ID), state.MoveReferencedBySettingsErr)
 	if after := lastBlockSeq(t, h); after != before {
 		t.Fatalf("refused moves wrote: block %d, was %d", after, before)
 	}

@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -52,15 +52,15 @@ func crossMountSpec(image string, sourceDeploymentID uint64) apigen.DeploymentSp
 
 func TestDeploymentRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	globalConfig, err := seedPlainValue(h.Store, "global-endpoint", nodes.DefaultSpaceID, 0, h.Store.Self(), "https://global")
+	globalConfig, err := seedPlainValue(h.Store, "global-endpoint", nodes.DefaultSpaceID, 0, "https://global")
 	if err != nil {
 		t.Fatalf("creating global config: %v", err)
 	}
-	prodConfig, err := seedPlainValue(h.Store, "prod-endpoint", prod.ID, 0, h.Store.Self(), "https://prod")
+	prodConfig, err := seedPlainValue(h.Store, "prod-endpoint", prod.ID, 0, "https://prod")
 	if err != nil {
 		t.Fatalf("creating prod config: %v", err)
 	}
@@ -79,14 +79,14 @@ func TestDeploymentRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	if _, err := create("global-ref", prod.ID, statetest.ValueVersions(h.Store, globalConfig)[0].Ref); err != nil {
 		t.Fatalf("global config ref rejected: %v", err)
 	}
-	if _, err := create("global-deploy", nodes.DefaultSpaceID, statetest.ValueVersions(h.Store, prodConfig)[0].Ref); !isRefOutsideSpaceErr(err, deployments.PlainValueRefOutsideSpaceErr) {
-		t.Fatalf("global deployment with prod config err = %v, want %v", err, deployments.PlainValueRefOutsideSpaceErr)
+	if _, err := create("global-deploy", nodes.DefaultSpaceID, statetest.ValueVersions(h.Store, prodConfig)[0].Ref); !isRefOutsideSpaceErr(err, deployrules.PlainValueRefOutsideSpaceErr) {
+		t.Fatalf("global deployment with prod config err = %v, want %v", err, deployrules.PlainValueRefOutsideSpaceErr)
 	}
 }
 
 func TestDeploymentAssetRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -114,18 +114,18 @@ func TestDeploymentAssetRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	if _, err := create("global-ref", prod.ID, assetEventRef(globalAsset)); err != nil {
 		t.Fatalf("global asset ref rejected: %v", err)
 	}
-	if _, err := create("global-deploy", nodes.DefaultSpaceID, assetEventRef(prodAsset)); !isRefOutsideSpaceErr(err, deployments.AssetRefOutsideSpaceErr) {
-		t.Fatalf("global deployment with prod asset err = %v, want %v", err, deployments.AssetRefOutsideSpaceErr)
+	if _, err := create("global-deploy", nodes.DefaultSpaceID, assetEventRef(prodAsset)); !isRefOutsideSpaceErr(err, deployrules.AssetRefOutsideSpaceErr) {
+		t.Fatalf("global deployment with prod asset err = %v, want %v", err, deployrules.AssetRefOutsideSpaceErr)
 	}
 }
 
 func TestDeploymentAddressRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -155,18 +155,18 @@ func TestDeploymentAddressRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 
 func TestDeploymentCrossMountSourcesScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
 	globalSpec := remoteDeploymentSpec("db", hostNetworking())
-	globalSource := createTestDeployment(h.Store, "primary", nodes.DefaultSpaceID, "global-db", &globalSpec)
+	globalSource := createTestDeployment(h.Store, "worker", nodes.DefaultSpaceID, "global-db", &globalSpec)
 	prodSpec := remoteDeploymentSpec("db", hostNetworking())
-	prodSource := createTestDeployment(h.Store, "primary", prod.ID, "prod-db", &prodSpec)
+	prodSource := createTestDeployment(h.Store, "worker", prod.ID, "prod-db", &prodSpec)
 
 	create := func(name string, spaceID, sourceID uint64) (*apigen.DeploymentRecord, error) {
 		return h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
@@ -189,15 +189,15 @@ func TestDeploymentCrossMountSourcesScopedToOwnOrGlobalSpace(t *testing.T) {
 
 func TestDeploymentSpaceMoveRevalidatesRefLocality(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	prodConfig, err := seedPlainValue(h.Store, "prod-endpoint", prod.ID, 0, h.Store.Self(), "https://prod")
+	prodConfig, err := seedPlainValue(h.Store, "prod-endpoint", prod.ID, 0, "https://prod")
 	if err != nil {
 		t.Fatalf("creating prod config: %v", err)
 	}
@@ -211,8 +211,8 @@ func TestDeploymentSpaceMoveRevalidatesRefLocality(t *testing.T) {
 	}
 	if _, err := h.deploymentsMove(apigen.Context{}, &deploymentMoveRequest{
 		DeploymentID: referrer.Deployment.ID, Version: referrer.Version() + 1, SpaceID: staging.ID,
-	}); !isRefOutsideSpaceErr(err, deployments.PlainValueRefOutsideSpaceErr) {
-		t.Fatalf("move with prod config ref err = %v, want %v", err, deployments.PlainValueRefOutsideSpaceErr)
+	}); !isRefOutsideSpaceErr(err, deployrules.PlainValueRefOutsideSpaceErr) {
+		t.Fatalf("move with prod config ref err = %v, want %v", err, deployrules.PlainValueRefOutsideSpaceErr)
 	}
 
 	sourceSpec := remoteDeploymentSpec("db", hostNetworking())
@@ -225,8 +225,8 @@ func TestDeploymentSpaceMoveRevalidatesRefLocality(t *testing.T) {
 	}
 	if _, err := h.deploymentsMove(apigen.Context{}, &deploymentMoveRequest{
 		DeploymentID: source.Deployment.ID, Version: source.Version() + 1, SpaceID: staging.ID, ReferencingDeployments: mounters,
-	}); !errors.Is(err, values.MoveReferencesOutsideSpaceErr) {
-		t.Fatalf("mounted source move to staging err = %v, want %v", err, values.MoveReferencesOutsideSpaceErr)
+	}); !errors.Is(err, state.MoveReferencesOutsideSpaceErr) {
+		t.Fatalf("mounted source move to staging err = %v, want %v", err, state.MoveReferencesOutsideSpaceErr)
 	}
 	moved, err := h.deploymentsMove(apigen.Context{}, &deploymentMoveRequest{
 		DeploymentID: source.Deployment.ID, Version: source.Version() + 1, SpaceID: nodes.DefaultSpaceID, ReferencingDeployments: mounters,

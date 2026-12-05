@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/ainit"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -265,10 +265,10 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 
 	before := lastBlockSeq(t, h)
 	preview := previewOf(t, h, ctx, assetType, asset.AssetID, other.ID)
-	refusedWith(t, preview, values.MoveReferencesOutsideSpaceErr, web.Deployment.ID, old.Deployment.ID)
-	refusedWith(t, preview, values.MovePinsOldVersionErr, old.Deployment.ID)
-	if _, err := h.assetsMove(ctx, &assetMoveRequest{AssetID: asset.AssetID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, values.MovePinsOldVersionErr) {
-		t.Fatalf("move with a mount of an old version: err = %v, want %v", err, values.MovePinsOldVersionErr)
+	refusedWith(t, preview, state.MoveReferencesOutsideSpaceErr, web.Deployment.ID, old.Deployment.ID)
+	refusedWith(t, preview, state.MovePinsOldVersionErr, old.Deployment.ID)
+	if _, err := h.assetsMove(ctx, &assetMoveRequest{AssetID: asset.AssetID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, state.MovePinsOldVersionErr) {
+		t.Fatalf("move with a mount of an old version: err = %v, want %v", err, state.MovePinsOldVersionErr)
 	}
 	if after := lastBlockSeq(t, h); after != before {
 		t.Fatalf("refused moves wrote: block %d, was %d", after, before)
@@ -322,8 +322,8 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 	}
 
 	// A mounted asset cannot be deleted.
-	if err := deleteEntity(h, ctx, assetEntity, moved.AssetID); !errors.Is(err, deployments.ReferenceInUseErr) {
-		t.Fatalf("mounted asset delete err = %v, want deployments.ReferenceInUseErr", err)
+	if err := deleteEntity(h, ctx, assetEntity, moved.AssetID); !errors.Is(err, deployrules.ReferenceInUseErr) {
+		t.Fatalf("mounted asset delete err = %v, want deployrules.ReferenceInUseErr", err)
 	}
 
 	if _, err := h.assetDirectoriesWrite(ctx, pq.Update, &apigen.AssetDirectory{

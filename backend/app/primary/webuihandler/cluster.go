@@ -9,6 +9,8 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
@@ -24,7 +26,7 @@ var NodeIsPrimaryErr = apigen.NewApiErr("The primary node cannot be drained or e
 var NodeVersionChangedErr = apigen.NewApiErr("The node changed while you were looking at it; reload and try again", "node_version_changed", http.StatusConflict)
 var InvalidNodeRequestErr = apigen.NewApiErr("Node identifier is required", "invalid_node_request", http.StatusBadRequest)
 
-func (h *Handler) visibleMemberNode(ctx apigen.Context, identifier string) (*nodes.Node, error) {
+func (h *Handler) visibleMemberNode(ctx apigen.Context, identifier string) (*state.Node, error) {
 	identifier = strings.TrimSpace(identifier)
 	if identifier == "" {
 		return nil, InvalidNodeRequestErr
@@ -42,9 +44,9 @@ func mapNodeLifecycleErr(err error) error {
 		return nil
 	case errors.Is(err, sql.ErrNoRows):
 		return NodeNotFoundErr
-	case errors.Is(err, nodes.ErrNodeNotMember):
+	case errors.Is(err, laws.ErrNodeNotMember):
 		return NodeNotMemberErr
-	case errors.Is(err, nodes.ErrNodeIsPrimary):
+	case errors.Is(err, laws.ErrNodeIsPrimary):
 		return NodeIsPrimaryErr
 	case errors.Is(err, nodes.ErrNodeVersionChanged):
 		return NodeVersionChangedErr
@@ -124,7 +126,7 @@ func (h *Handler) PostV1NodesExposure(ctx apigen.Context, req *apigen.NodeExposu
 	return out, nil
 }
 
-func (h *Handler) nodeByIdentifier(identifier string) *nodes.Node {
+func (h *Handler) nodeByIdentifier(identifier string) *state.Node {
 	for _, node := range nodes.ListNodes(h.Store.Queries()) {
 		if node != nil && node.Identifier == identifier {
 			return node

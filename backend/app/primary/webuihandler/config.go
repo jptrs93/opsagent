@@ -5,23 +5,26 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
+	"github.com/jptrs93/opsagent/backend/lib/clustersettings"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
 
 const systemConfigEntity = apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG
 
 // prepareSettingsWrite is what a write of the cluster settings needs before
-// the write and beside the state: the asset operation lock, a web TLS
-// certificate that parses, and the listeners the settings name, bound. It
-// does nothing for a write that names no settings. release gives back the
-// listeners of a write that was refused. done ends the preparation of every
-// write.
+// the write and beside the state: the asset operation lock, the rules on
+// the change that the asset store and the storage of both settings state, a
+// web TLS certificate that parses, and the listeners the settings name,
+// bound. It does nothing for a write that names no settings. release gives
+// back the listeners of a write that was refused. done ends the preparation
+// of every write.
 func (h *Handler) prepareSettingsWrite(ctx apigen.Context, mutations []apigen.Mutation) (release, done func(), err error) {
 	nothing := func() {}
 	var settings *apigen.ClusterSettings
@@ -37,10 +40,17 @@ func (h *Handler) prepareSettingsWrite(ctx apigen.Context, mutations []apigen.Mu
 		return nil, nil, err
 	}
 	unlock := h.SystemConfig.LockAssetOperations()
-	_, resolved, err := systemconfig.Validate(settings, h.plainValueResolver(ctx, mutations))
+	_, resolved, err := clustersettings.Validate(settings, h.plainValueResolver(ctx, mutations))
 	if err != nil {
 		unlock()
-		return nil, nil, systemconfig.InvalidErr(err)
+		return nil, nil, clustersettings.InvalidErr(err)
+	}
+	if err := h.SystemConfig.CheckSettingsChange(h.SystemConfig.Snapshot().Settings, *settings); err != nil {
+		unlock()
+		if errors.Is(err, assets.ErrAssetS3ConfigChangeRequiresLocal) {
+			return nil, nil, clustersettings.InvalidErr(errors.New("Disable Backup and wait for large assets to migrate locally before changing the large asset S3 configuration"))
+		}
+		return nil, nil, mapSecretErr(err)
 	}
 	resolved.HttpsWeb.TlsCertPem = settings.HttpsWeb.TlsCertPem
 	if err := h.validateWebTLSCert(resolved); err != nil {
@@ -48,15 +58,15 @@ func (h *Handler) prepareSettingsWrite(ctx apigen.Context, mutations []apigen.Mu
 		if errors.Is(err, secrets.ErrLocked) {
 			return nil, nil, SecretsLockedErr
 		}
-		if errors.Is(err, secrets.ErrNotFound) {
+		if errors.Is(err, laws.ErrSecretNotFound) {
 			return nil, nil, SecretNotFoundErr
 		}
-		return nil, nil, systemconfig.InvalidErr(err)
+		return nil, nil, clustersettings.InvalidErr(err)
 	}
 	prepared, err := h.WebUI.Prepare(resolved)
 	if err != nil {
 		unlock()
-		return nil, nil, systemconfig.InvalidErr(err)
+		return nil, nil, clustersettings.InvalidErr(err)
 	}
 	return prepared.Release, unlock, nil
 }

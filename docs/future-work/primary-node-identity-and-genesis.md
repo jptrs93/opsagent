@@ -18,7 +18,7 @@ Agreed in the note:
 
 ## Not built
 
-- **The built-ins a start still writes.** `nodeaccesspolicies.EnsureBuiltins` and `authz.Open` bring the built-in node access policies, grant templates and grants to the definition of the release at each start, and create one that is missing. `deployments.EnsureSystem` and `EnsureNetproxy` create the system deployment and the netproxy deployment of a node when one is missing. The genesis holds the built-in node access policies, so the create branch of `EnsureBuiltins` runs for no cluster. Whether these writes become part of the genesis and of a migration for each release is not decided.
+- **The built-ins a start still writes.** `nodeaccesspolicies.EnsureBuiltins` and `grants.Open` bring the built-in node access policies, grant templates and grants to the definition of the release at each start, and create one that is missing. `deployments.EnsureSystem` and `EnsureNetproxy` create the system deployment and the netproxy deployment of a node when one is missing. The genesis holds the built-in node access policies, so the create branch of `EnsureBuiltins` runs for no cluster. Whether these writes become part of the genesis and of a migration for each release is not decided.
 - **The genesis of an existing cluster** stays authored by node 0. History is not rewritten.
 
 ## Relation to the control stream

@@ -19,7 +19,7 @@ func TestADeploymentWriteNeedsViewOfAReferenceItAdds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := seedPlainValue(h.Store, "level", nodes.DefaultSpaceID, 0, apigen.UserAuthor(1), "debug")
+	plain, err := seedPlainValue(h.Store, "level", nodes.DefaultSpaceID, 0, "debug")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestADeploymentWriteNeedsViewOfAReferenceItAdds(t *testing.T) {
 		Spaces:      exactSpaces(nodes.DefaultSpaceID),
 		EntityTypes: exactEntityTypes(ePlainValue),
 		EntityRefs:  allEntityRefs(),
-	})), h.Store.Self()); err != nil {
+	}))); err != nil {
 		t.Fatal(err)
 	}
 	if err := update(withEnv(map[string]apigen.EnvVar{"LEVEL": plainValueEnv(plainRef)})); err != nil {

@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodeaccesspolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
@@ -122,13 +122,13 @@ func TestAWriteIsJudgedByTheStateItLeaves(t *testing.T) {
 		}})
 	}
 
-	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{remove}}); !errors.Is(err, nodeaccesspolicies.PlacementsInUseErr) {
+	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{remove}}); !errors.Is(err, laws.NodeAccessPolicyPlacementsInUseErr) {
 		t.Fatalf("the delete alone: %v, want PlacementsInUseErr", err)
 	}
-	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{replacement(staging.ID)}}); !errors.Is(err, nodeaccesspolicies.DuplicateNameErr) {
+	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{replacement(staging.ID)}}); !errors.Is(err, laws.NodeAccessPolicyDuplicateNameErr) {
 		t.Fatalf("the create alone: %v, want DuplicateNameErr", err)
 	}
-	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{remove, replacement(nodes.DefaultSpaceID)}}); !errors.Is(err, nodeaccesspolicies.PlacementsInUseErr) {
+	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{remove, replacement(nodes.DefaultSpaceID)}}); !errors.Is(err, laws.NodeAccessPolicyPlacementsInUseErr) {
 		t.Fatalf("a replacement that names another space: %v, want PlacementsInUseErr", err)
 	}
 	for _, ms := range [][]apigen.Mutation{{replacement(staging.ID), remove}} {
@@ -177,7 +177,7 @@ func TestAWriteOfGrantsReadsTheGrantsTheEngineHolds(t *testing.T) {
 			held = g
 		}
 	}
-	version := h.writer().Version(grantEntity, held.ID)
+	version := seedVersion(h.Store, grantEntity, held.ID)
 	remove := grant(pq.Delete, held.ID, version, nil)
 	if err := write(remove); !errors.Is(err, AccessLastAdminErr) {
 		t.Fatalf("the delete of the grant of the one admin: %v, want AccessLastAdminErr", err)

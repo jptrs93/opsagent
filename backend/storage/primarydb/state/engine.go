@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
@@ -50,6 +51,15 @@ type Engine struct {
 	// operations that wrote.
 	cutAfter int
 
+	// types and laws are the rules of the group of entity writes, and
+	// rules is the access rules of the grants at one Trees.AccessGen. The
+	// engine's goroutine reads and edits rules.
+	types       map[apigen.CoreEntityType]*Type
+	laws        []Law
+	compareLaws func(dirty, all error)
+	rules       *authz.Rules
+	rulesGen    uint64
+
 	ops       chan queued
 	closeOnce sync.Once
 	exited    chan struct{}
@@ -61,6 +71,7 @@ func Open(dbPath, machineID string) *Engine {
 	s := &Engine{
 		q: pq.Open(dbPath), fold: projection.NewFold(), trees: newTrees(),
 		now: time.Now, ops: make(chan queued), exited: make(chan struct{}),
+		types: types(), laws: stateLaws(),
 	}
 	s.q.OnStorageFailure(s.fatal)
 	ctx := context.Background()

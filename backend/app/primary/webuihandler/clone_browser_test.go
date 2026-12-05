@@ -82,7 +82,7 @@ func TestABrowserReceivesACloneAsANewObjectWithoutItsSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plainValue, err := seedPlainValue(h.Store, "level", staging.ID, 0, apigen.UserAuthor(1), "one")
+	plainValue, err := seedPlainValue(h.Store, "level", staging.ID, 0, "one")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -143,7 +144,7 @@ func (c current) entity() apigen.Secret { return pq.SecretEntity(c.Secret, c.Ver
 func currentSecret(ctx context.Context, q *pq.Queries, secretID uint64) (current, error) {
 	s, err := q.GetSecretRowByID(ctx, secretID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return current{}, values.ErrNotFound
+		return current{}, laws.ErrValueNotFound
 	}
 	if err != nil {
 		return current{}, err
@@ -161,8 +162,8 @@ func sealedEntity(s apigen.Secret, sealed SealedValue) apigen.Secret {
 }
 
 func CreateWithVersion(store *state.Engine, name string, spaceID, directoryID uint64, author apigen.Author, seal SealFunc) (Record, error) {
-	if !values.ValidName(name) {
-		return Record{}, values.ErrNameInvalid
+	if !laws.ValidValueName(name) {
+		return Record{}, laws.ErrValueNameInvalid
 	}
 	ctx := context.Background()
 	var record Record
@@ -174,7 +175,7 @@ func CreateWithVersion(store *state.Engine, name string, spaceID, directoryID ui
 		if taken, err := values.NameTaken(ctx, q, spaceID, dirID, name, 0, 0); err != nil {
 			return err
 		} else if taken {
-			return values.ErrAlreadyExists
+			return laws.ErrValueAlreadyExists
 		}
 		id, err := q.PeekEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SECRET)
 		if err != nil {
@@ -217,7 +218,7 @@ func appendVersionWithDeploymentUpdates(store *state.Engine, secretID uint64, au
 		}
 		return next, []pq.Mutation{pq.SecretMutation(pq.Update, cur.Secret.ID, entity)}, nil
 	}
-	updatedDeployments, md, err := values.SetVersionedValueWithDeploymentUpdates(store, values.SecretReference, secretID, updateDeployments, expected, author, insert, nil)
+	updatedDeployments, md, err := state.SetVersionedValueWithDeploymentUpdates(store, state.SecretReference, secretID, updateDeployments, expected, author, insert, nil)
 	if err != nil {
 		return Record{}, nil, err
 	}
@@ -238,8 +239,8 @@ type InternalWrite struct {
 }
 
 func setInternal(store *state.Engine, name string, seal SealFunc, w InternalWrite) (Record, error) {
-	if !values.ValidName(name) {
-		return Record{}, values.ErrNameInvalid
+	if !laws.ValidValueName(name) {
+		return Record{}, laws.ErrValueNameInvalid
 	}
 	ctx := context.Background()
 	var record Record
@@ -312,8 +313,8 @@ func deleteInternal(store *state.Engine, name string, w InternalWrite) (uint64, 
 // renameSecret renames a secret. It refuses a new name that is reserved in
 // the secret's space.
 func renameSecret(store *state.Engine, author apigen.Author, secretID uint64, newName string) error {
-	if !values.ValidName(newName) {
-		return values.ErrNameInvalid
+	if !laws.ValidValueName(newName) {
+		return laws.ErrValueNameInvalid
 	}
 	ctx := context.Background()
 	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
@@ -324,13 +325,13 @@ func renameSecret(store *state.Engine, author apigen.Author, secretID uint64, ne
 		if cur.Secret.Key == newName {
 			return nil
 		}
-		if IsInternal(cur.Secret.SpaceID, newName) {
-			return ErrReservedName
+		if laws.SecretIsInternal(cur.Secret.SpaceID, newName) {
+			return laws.ErrSecretReservedName
 		}
 		if taken, err := values.NameTaken(ctx, q, cur.Secret.SpaceID, cur.Secret.DirectoryID, newName, apigen.CoreEntityType_CORE_ENTITY_SECRET, cur.Secret.ID); err != nil {
 			return err
 		} else if taken {
-			return values.ErrAlreadyExists
+			return laws.ErrValueAlreadyExists
 		}
 		entity := cur.entity()
 		entity.Fs.Key = newName
@@ -355,13 +356,13 @@ func MoveDirectory(store *state.Engine, author apigen.Author, secretID, newDirec
 				return err
 			}
 			if dir.SpaceID != cur.Secret.SpaceID {
-				return values.ErrSpaceMoveUnsupported
+				return laws.ErrValueSpaceMoveUnsupported
 			}
 		}
 		if taken, err := values.NameTaken(ctx, q, cur.Secret.SpaceID, newDirectoryID, cur.Secret.Key, apigen.CoreEntityType_CORE_ENTITY_SECRET, cur.Secret.ID); err != nil {
 			return err
 		} else if taken {
-			return values.ErrAlreadyExists
+			return laws.ErrValueAlreadyExists
 		}
 		entity := cur.entity()
 		entity.Fs.DirectoryID = values.DirectoryRef(newDirectoryID)
@@ -370,21 +371,21 @@ func MoveDirectory(store *state.Engine, author apigen.Author, secretID, newDirec
 	})
 }
 
-func moveSecret(store *state.Engine, move values.ValueMove, directoryID uint64, unlocked bool, reseal func(cur current, cloneID uint64) (SealedValue, error), committed *Record) (*values.MovePlan, error) {
-	move.Type = values.SecretReference
-	return values.MoveValue(store, move, func(ctx context.Context, q *pq.Queries) (*values.ValueSource, error) {
+func moveSecret(store *state.Engine, move state.ValueMove, directoryID uint64, unlocked bool, reseal func(cur current, cloneID uint64) (SealedValue, error), committed *Record) (*state.MovePlan, error) {
+	move.Type = state.SecretReference
+	return store.MoveValue(move, func(ctx context.Context, q *pq.Queries) (*state.ValueSource, error) {
 		cur, err := currentSecret(ctx, q, move.SourceID)
 		if err != nil {
 			return nil, err
 		}
-		src := &values.ValueSource{SpaceID: cur.Secret.SpaceID, Version: cur.Version.ValueVersion, Key: cur.Secret.Key}
+		src := &state.ValueSource{SpaceID: cur.Secret.SpaceID, Version: cur.Version.ValueVersion, Key: cur.Secret.Key}
 		if cur.Secret.SpaceID == systemSpaceID {
-			src.Refusals = append(src.Refusals, values.Refusal{Err: values.ErrSpaceMoveUnsupported})
+			src.Refusals = append(src.Refusals, state.Refusal{Err: laws.ErrValueSpaceMoveUnsupported})
 		}
 		if !unlocked {
-			src.Refusals = append(src.Refusals, values.Refusal{Err: ErrLocked})
+			src.Refusals = append(src.Refusals, state.Refusal{Err: ErrLocked})
 		}
-		refusals, err := values.DestinationRefusals(ctx, q, move.DestSpace, directoryID, cur.Secret.Key)
+		refusals, err := state.DestinationRefusals(ctx, q, move.DestSpace, directoryID, cur.Secret.Key)
 		if err != nil {
 			return nil, err
 		}

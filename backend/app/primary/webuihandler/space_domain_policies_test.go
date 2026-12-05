@@ -8,17 +8,21 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/spacedomainpolicies"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/lib/domainpolicy"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func newDomainPolicyHandler(t *testing.T) (*Handler, *apigen.Space, *nodes.Node) {
+func newDomainPolicyHandler(t *testing.T) (*Handler, *apigen.Space, *state.Node) {
 	t.Helper()
 	h, staging := newEnforcementTestHandler(t)
-	node := ensureTestNode(h.Store, "primary", "primary")
+	// The Web UI of the primary holds port 443 of its node, so the
+	// deployments that publish hostnames run on a worker.
+	node := ensureTestNode(h.Store, "worker", "worker")
 	return h, staging, node
 }
 
@@ -124,7 +128,7 @@ func TestDomainPolicyDenyRefusesTheSave(t *testing.T) {
 
 	for _, hostname := range []string{"example.com", "api.example.com", "a.b.example.com"} {
 		_, err := h.deploymentsCreate(admin, publishRequest(nodes.DefaultSpaceID, node.ID, "squat", hostname))
-		if !errors.Is(err, deployments.IngressDomainNotAllowedErr) {
+		if !errors.Is(err, deployrules.IngressDomainNotAllowedErr) {
 			t.Fatalf("global space publishing %s: err = %v, want IngressDomainNotAllowedErr", hostname, err)
 		}
 		if msg := displayOf(err); !strings.Contains(msg, `"staging-names"`) || !strings.Contains(msg, hostname) {
@@ -146,7 +150,7 @@ func TestNoAllowRefusesIngressButNotHostNetworking(t *testing.T) {
 		t.Fatalf("disabling the default with nothing published: %v", err)
 	}
 	_, err := h.deploymentsCreate(admin, publishRequest(nodes.DefaultSpaceID, node.ID, "web", "web.example.com"))
-	if !errors.Is(err, deployments.IngressDomainNotAllowedErr) || !strings.Contains(displayOf(err), "no domain policy allows it") {
+	if !errors.Is(err, deployrules.IngressDomainNotAllowedErr) || !strings.Contains(displayOf(err), "no domain policy allows it") {
 		t.Fatalf("publishing with no enabled allow: err = %v (%q)", err, displayOf(err))
 	}
 	if _, err := h.deploymentsCreate(admin, &deploymentCreateRequest{
@@ -166,7 +170,7 @@ func TestDomainPolicyWritesKeepStoredRoutesAllowed(t *testing.T) {
 	def := defaultDomainPolicy(t, h)
 	stranding := func(what string, err error) {
 		t.Helper()
-		if !errors.Is(err, spacedomainpolicies.RoutesInUseErr) {
+		if !errors.Is(err, laws.SpaceDomainPolicyRoutesInUseErr) {
 			t.Fatalf("%s: err = %v, want RoutesInUseErr", what, err)
 		}
 		if msg := displayOf(err); !strings.Contains(msg, "db.example.com") || !strings.Contains(msg, `"db"`) || !strings.Contains(msg, `"global"`) {
@@ -190,7 +194,7 @@ func TestDomainPolicyWritesKeepStoredRoutesAllowed(t *testing.T) {
 	if err := setDomainPolicyDisabled(h, def, true); err != nil {
 		t.Fatalf("disabling the default once another allow covers the route: %v", err)
 	}
-	if _, err := h.deploymentsCreate(admin, publishRequest(nodes.DefaultSpaceID, node.ID, "other", "other.example.com")); !errors.Is(err, deployments.IngressDomainNotAllowedErr) {
+	if _, err := h.deploymentsCreate(admin, publishRequest(nodes.DefaultSpaceID, node.ID, "other", "other.example.com")); !errors.Is(err, deployrules.IngressDomainNotAllowedErr) {
 		t.Fatalf("a name outside the remaining allow: err = %v, want IngressDomainNotAllowedErr", err)
 	}
 }
@@ -208,7 +212,7 @@ func TestDomainPolicyWriteReadsTheVersionAnInstanceStillRuns(t *testing.T) {
 
 	lock := &apigen.SpaceDomainPolicy{Name: "lock", Rule: domainRule(true, allSpacesBut(staging.ID), exactDomains("db.example.com"))}
 	_, err = createEntity(h, admin, lock)
-	if !errors.Is(err, spacedomainpolicies.RoutesInUseErr) {
+	if !errors.Is(err, laws.SpaceDomainPolicyRoutesInUseErr) {
 		t.Fatalf("a deny over a hostname an instance still serves: err = %v, want RoutesInUseErr", err)
 	}
 	if msg := displayOf(err); !strings.Contains(msg, "db.example.com") || !strings.Contains(msg, fmt.Sprintf("version %d", record.Version())) {
@@ -230,8 +234,8 @@ func TestSpaceMoveChecksTheDestinationSpace(t *testing.T) {
 	}
 	createDomainPolicy(t, h, "global-only", domainRule(true, allSpacesBut(nodes.DefaultSpaceID), exactDomains("db.example.com")))
 	refusals := moveRefusals(t, h, admin, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID, staging.ID)
-	if _, refused := refusals[deployments.IngressDomainNotAllowedErr.InternalErr]; !refused {
-		t.Fatalf("moving a published hostname into a denied space: refusals = %v, want %s", refusals, deployments.IngressDomainNotAllowedErr.InternalErr)
+	if _, refused := refusals[deployrules.IngressDomainNotAllowedErr.InternalErr]; !refused {
+		t.Fatalf("moving a published hostname into a denied space: refusals = %v, want %s", refusals, deployrules.IngressDomainNotAllowedErr.InternalErr)
 	}
 }
 
@@ -242,30 +246,30 @@ func TestDomainPolicyValidation(t *testing.T) {
 		_, err := createEntity(h, admin, &apigen.SpaceDomainPolicy{Name: name, Rule: rule})
 		return err
 	}
-	if err := create("", domainRule(false, allSpacesBut(), allDomains())); !errors.Is(err, spacedomainpolicies.InvalidErr) {
+	if err := create("", domainRule(false, allSpacesBut(), allDomains())); !errors.Is(err, laws.SpaceDomainPolicyInvalidErr) {
 		t.Fatalf("empty name: err = %v, want InvalidErr", err)
 	}
-	if err := create("bad", domainRule(false, allSpacesBut(), exactDomains("not a host"))); !errors.Is(err, spacedomainpolicies.InvalidErr) {
+	if err := create("bad", domainRule(false, allSpacesBut(), exactDomains("not a host"))); !errors.Is(err, laws.SpaceDomainPolicyInvalidErr) {
 		t.Fatalf("bad hostname: err = %v, want InvalidErr", err)
 	}
-	if err := create("bad", apigen.SpaceDomainRule{Selector: apigen.SpaceDomainSelector{Spaces: allSpacesBut(), Domains: allDomains()}}); !errors.Is(err, spacedomainpolicies.InvalidErr) {
+	if err := create("bad", apigen.SpaceDomainRule{Selector: apigen.SpaceDomainSelector{Spaces: allSpacesBut(), Domains: allDomains()}}); !errors.Is(err, laws.SpaceDomainPolicyInvalidErr) {
 		t.Fatalf("no effect: err = %v, want InvalidErr", err)
 	}
-	if err := create("ghost", domainRule(false, exactSpaces(999), allDomains())); !errors.Is(err, spacedomainpolicies.SpaceNotFoundErr) {
+	if err := create("ghost", domainRule(false, exactSpaces(999), allDomains())); !errors.Is(err, laws.SpaceDomainPolicySpaceNotFoundErr) {
 		t.Fatalf("unknown space: err = %v, want SpaceNotFoundErr", err)
 	}
-	if err := create(domainpolicy.DefaultName, domainRule(false, allSpacesBut(), allDomains())); !errors.Is(err, spacedomainpolicies.DuplicateNameErr) {
+	if err := create(domainpolicy.DefaultName, domainRule(false, allSpacesBut(), allDomains())); !errors.Is(err, laws.SpaceDomainPolicyDuplicateNameErr) {
 		t.Fatalf("duplicate name: err = %v, want DuplicateNameErr", err)
 	}
 
 	normal := domainRule(false, exactSpaces(nodes.DefaultSpaceID, staging.ID), exactDomains("a.example.com", "b.example.com"))
-	if err := create(" team ", normal); !errors.Is(err, spacedomainpolicies.InvalidErr) {
+	if err := create(" team ", normal); !errors.Is(err, laws.SpaceDomainPolicyInvalidErr) {
 		t.Fatalf("a name with surrounding space: err = %v, want InvalidErr", err)
 	}
-	if err := create("team", domainRule(false, exactSpaces(staging.ID, nodes.DefaultSpaceID, staging.ID), normal.Selector.Domains)); !errors.Is(err, spacedomainpolicies.InvalidErr) {
+	if err := create("team", domainRule(false, exactSpaces(staging.ID, nodes.DefaultSpaceID, staging.ID), normal.Selector.Domains)); !errors.Is(err, laws.SpaceDomainPolicyInvalidErr) {
 		t.Fatalf("spaces that are not sorted without duplicates: err = %v, want InvalidErr", err)
 	}
-	if err := create("team", domainRule(false, normal.Selector.Spaces, exactDomains("B.Example.com.", "a.example.com", "b.example.com"))); !errors.Is(err, spacedomainpolicies.InvalidErr) {
+	if err := create("team", domainRule(false, normal.Selector.Spaces, exactDomains("B.Example.com.", "a.example.com", "b.example.com"))); !errors.Is(err, laws.SpaceDomainPolicyInvalidErr) {
 		t.Fatalf("domains that are not canonical names: err = %v, want InvalidErr", err)
 	}
 	created := createDomainPolicy(t, h, "team", normal)
@@ -295,10 +299,10 @@ func TestDomainPolicyAccess(t *testing.T) {
 		if _, err := createEntity(h, ctx, &apigen.SpaceDomainPolicy{Name: "mine", Rule: rule}); !errors.Is(err, AccessDeniedErr) {
 			t.Fatalf("%s create: err = %v, want AccessDeniedErr", name, err)
 		}
-		if _, err := updateEntity(h, ctx, &apigen.SpaceDomainPolicy{ID: def.ID, Name: def.Name, Disabled: true, Rule: def.Rule}); !errors.Is(err, spacedomainpolicies.NotFoundErr) {
+		if _, err := updateEntity(h, ctx, &apigen.SpaceDomainPolicy{ID: def.ID, Name: def.Name, Disabled: true, Rule: def.Rule}); !errors.Is(err, laws.SpaceDomainPolicyNotFoundErr) {
 			t.Fatalf("%s update: err = %v, want NotFoundErr", name, err)
 		}
-		if err := deleteEntity(h, ctx, spaceDomainPolicyEntity, def.ID); !errors.Is(err, spacedomainpolicies.NotFoundErr) {
+		if err := deleteEntity(h, ctx, spaceDomainPolicyEntity, def.ID); !errors.Is(err, laws.SpaceDomainPolicyNotFoundErr) {
 			t.Fatalf("%s delete: err = %v, want NotFoundErr", name, err)
 		}
 		if seen := visibleOpening(t, h, ctx)[apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY]; len(seen) != 0 {
@@ -308,7 +312,7 @@ func TestDomainPolicyAccess(t *testing.T) {
 	if seen := visibleOpening(t, h, admin)[apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY]; len(seen) != 1 {
 		t.Fatalf("the cluster admin sees %d domain policies, want 1", len(seen))
 	}
-	if err := deleteEntity(h, admin, spaceDomainPolicyEntity, 999); !errors.Is(err, spacedomainpolicies.NotFoundErr) {
+	if err := deleteEntity(h, admin, spaceDomainPolicyEntity, 999); !errors.Is(err, laws.SpaceDomainPolicyNotFoundErr) {
 		t.Fatalf("deleting an unknown policy: err = %v, want NotFoundErr", err)
 	}
 }

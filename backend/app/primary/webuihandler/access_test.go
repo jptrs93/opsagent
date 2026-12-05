@@ -8,8 +8,9 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
@@ -18,14 +19,14 @@ func newAccessTestHandler(t *testing.T) (*Handler, apigen.Context) {
 	t.Helper()
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { store.Close() })
-	authzService, err := authz.Open(store)
+	authzService, err := grants.Open(store)
 	if err != nil {
-		t.Fatalf("authz.Open: %v", err)
+		t.Fatalf("grants.Open: %v", err)
 	}
 	for id, name := range map[uint64]string{1: "operator", 3: "three", 7: "seven", 8: "eight"} {
 		statetest.WriteUser(store, &apigen.User{ID: id, Name: apigen.Some(name)})
 	}
-	if _, err := seedGrant(store, clusterAdminGrant(1), store.Self()); err != nil {
+	if _, err := seedGrant(store, clusterAdminGrant(1)); err != nil {
 		t.Fatalf("seed admin grant: %v", err)
 	}
 	h := &Handler{Store: store, Queries: store.Queries(), Authz: authzService}
@@ -157,7 +158,7 @@ func TestAccessGrantCRUD(t *testing.T) {
 
 	directSel := anySelector()
 	directSel.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW)
-	three, err := seedSpace(h.Store, "three", h.Store.Self())
+	three, err := seedSpace(h.Store, "three")
 	if err != nil {
 		t.Fatal(err)
 	}

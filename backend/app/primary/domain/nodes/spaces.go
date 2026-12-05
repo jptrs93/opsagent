@@ -12,10 +12,11 @@ import (
 	"github.com/jptrs93/goutil/ptru"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
-const DefaultSpaceID uint64 = 1
+const DefaultSpaceID = laws.DefaultSpaceID
 
 func NormalizedUserSpaceID(spaceID uint64) uint64 {
 	if spaceID == 0 {

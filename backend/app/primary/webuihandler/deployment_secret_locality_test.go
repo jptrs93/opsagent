@@ -5,10 +5,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -19,13 +19,15 @@ import (
 
 func isSecretRefOutsideSpaceErr(err error) bool {
 	var apiErr apigen.ApiErr
-	return errors.As(err, &apiErr) && apiErr.InternalErr == deployments.SecretRefOutsideSpaceErr.InternalErr
+	return errors.As(err, &apiErr) && apiErr.InternalErr == deployrules.SecretRefOutsideSpaceErr.InternalErr
 }
 
-func newSecretLocalityHandler(t *testing.T) (*Handler, *nodes.Node) {
+func newSecretLocalityHandler(t *testing.T) (*Handler, *state.Node) {
 	t.Helper()
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
-	node := ensureTestNode(store, "primary", "primary")
+	// The Web UI of the primary holds port 443 of its node, so the
+	// deployments that publish hostnames run on a worker.
+	node := ensureTestNode(store, "worker", "worker")
 	secretsManager, err := secrets.Initialize(t.TempDir(), store)
 	if err != nil {
 		t.Fatalf("secrets.Initialize: %v", err)
@@ -47,11 +49,11 @@ func secretEnvSpec(image string, ref apigen.ValueRef) apigen.DeploymentSpec {
 
 func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -79,10 +81,10 @@ func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 		t.Fatalf("global secret ref rejected: %v", err)
 	}
 	if _, err := create("global-deploy", nodes.DefaultSpaceID, prodSecret.Ref()); !isSecretRefOutsideSpaceErr(err) {
-		t.Fatalf("global deployment with prod secret err = %v, want %v", err, deployments.SecretRefOutsideSpaceErr)
+		t.Fatalf("global deployment with prod secret err = %v, want %v", err, deployrules.SecretRefOutsideSpaceErr)
 	}
 	if _, err := create("staging-deploy", staging.ID, prodSecret.Ref()); !isSecretRefOutsideSpaceErr(err) {
-		t.Fatalf("staging deployment with prod secret err = %v, want %v", err, deployments.SecretRefOutsideSpaceErr)
+		t.Fatalf("staging deployment with prod secret err = %v, want %v", err, deployrules.SecretRefOutsideSpaceErr)
 	}
 
 	clean, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
@@ -98,7 +100,7 @@ func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 		Version:      clean.Version() + 1,
 		Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: secretEnvSpec("nginx", prodSecret.Ref())}},
 	}); !isSecretRefOutsideSpaceErr(err) {
-		t.Fatalf("update adding prod secret err = %v, want %v", err, deployments.SecretRefOutsideSpaceErr)
+		t.Fatalf("update adding prod secret err = %v, want %v", err, deployrules.SecretRefOutsideSpaceErr)
 	}
 	if _, err := h.deploymentsUpdate(apigen.Context{}, &deploymentUpdateRequest{
 		DeploymentID: clean.Deployment.ID,
@@ -111,7 +113,7 @@ func TestDeploymentSecretRefsScopedToOwnOrGlobalSpace(t *testing.T) {
 
 func TestIngressCertSecretRefScopedToSpace(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -143,7 +145,7 @@ func TestIngressCertSecretRefScopedToSpace(t *testing.T) {
 		Scheduling: apigen.DedicatedScheduling(false, node.ID),
 		Spec:       httpsSpec(),
 	}); !isSecretRefOutsideSpaceErr(err) {
-		t.Fatalf("global deployment with prod cert secret err = %v, want %v", err, deployments.SecretRefOutsideSpaceErr)
+		t.Fatalf("global deployment with prod cert secret err = %v, want %v", err, deployrules.SecretRefOutsideSpaceErr)
 	}
 	if _, err := h.deploymentsCreate(apigen.Context{}, &deploymentCreateRequest{
 		SpaceID: prod.ID, Name: "web-prod",
@@ -156,11 +158,11 @@ func TestIngressCertSecretRefScopedToSpace(t *testing.T) {
 
 func TestSecretMoveToGlobalAllowedWithOutsideRefs(t *testing.T) {
 	h, node := newSecretLocalityHandler(t)
-	prod, err := seedSpace(h.Store, "prod", h.Store.Self())
+	prod, err := seedSpace(h.Store, "prod")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	staging, err := seedSpace(h.Store, "staging", h.Store.Self())
+	staging, err := seedSpace(h.Store, "staging")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -186,8 +188,8 @@ func TestSecretMoveToGlobalAllowedWithOutsideRefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("move to global with outside refs: %v", err)
 	}
-	if _, err := move(global.SecretID, staging.ID); !errors.Is(err, values.MoveReferencesOutsideSpaceErr) {
-		t.Fatalf("move out of global to staging err = %v, want %v", err, values.MoveReferencesOutsideSpaceErr)
+	if _, err := move(global.SecretID, staging.ID); !errors.Is(err, state.MoveReferencesOutsideSpaceErr) {
+		t.Fatalf("move out of global to staging err = %v, want %v", err, state.MoveReferencesOutsideSpaceErr)
 	}
 	if _, err := move(global.SecretID, prod.ID); err != nil {
 		t.Fatalf("move back to the referencing space: %v", err)
@@ -211,7 +213,7 @@ func TestNoDeploymentBindsASpaceZeroSecret(t *testing.T) {
 			Spec:       secretEnvSpec("nginx", ref),
 		})
 		if !isSecretRefOutsideSpaceErr(err) {
-			t.Fatalf("a deployment that binds the %s secret of space 0: err = %v, want %v", name, err, deployments.SecretRefOutsideSpaceErr)
+			t.Fatalf("a deployment that binds the %s secret of space 0: err = %v, want %v", name, err, deployrules.SecretRefOutsideSpaceErr)
 		}
 	}
 }

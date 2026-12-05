@@ -4,11 +4,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/jptrs93/opsagent/backend/lib/clustersettings"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/pubsubu"
@@ -121,13 +124,8 @@ func DefaultSettings(initial Initial) *apigen.ClusterSettings {
 	}
 }
 
-func NormalizeSettings(settings apigen.ClusterSettings) apigen.ClusterSettings {
-	apigen.FillClusterSettingDefaults(&settings)
-	return settings
-}
-
 func normalizeConfig(cfg apigen.SystemConfig) apigen.SystemConfig {
-	cfg.Settings = NormalizeSettings(cfg.Settings)
+	cfg.Settings = clustersettings.NormalizeSettings(cfg.Settings)
 	return cfg
 }
 
@@ -292,7 +290,7 @@ func (s *Service) UpdateSettingsInternal(settings apigen.ClusterSettings) error 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.Snapshot()
-	cfg.Settings = NormalizeSettings(settings)
+	cfg.Settings = clustersettings.NormalizeSettings(settings)
 	return s.saveAndNotifyLocked(cfg, s.Storage.Self())
 }
 

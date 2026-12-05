@@ -15,6 +15,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 )
 
 var (
@@ -47,22 +48,22 @@ func mapAssetStoreErr(err error) error {
 	if errors.Is(err, assets.ErrLargeAssetS3Config) {
 		return apigen.NewApiErr(err.Error(), "large_asset_s3_config_required", http.StatusBadRequest)
 	}
-	if errors.Is(err, assets.ErrAssetNotFound) {
+	if errors.Is(err, laws.ErrAssetNotFound) {
 		return AssetNotFoundErr
 	}
-	if errors.Is(err, assets.ErrAssetAlreadyExists) {
+	if errors.Is(err, laws.ErrAssetAlreadyExists) {
 		return AssetAlreadyExistsErr
 	}
-	if errors.Is(err, assets.ErrAssetContentMissing) {
+	if errors.Is(err, laws.ErrAssetContentMissing) {
 		return AssetContentMissingErr
 	}
-	if errors.Is(err, assets.ErrAssetKeyInvalid) {
+	if errors.Is(err, laws.ErrAssetKeyInvalid) {
 		return AssetKeyInvalidErr
 	}
-	if errors.Is(err, assets.ErrDirectoryNotFound) {
+	if errors.Is(err, laws.ErrAssetDirectoryNotFound) {
 		return AssetDirectoryNotFoundErr
 	}
-	if errors.Is(err, assets.ErrSpaceMoveUnsupported) {
+	if errors.Is(err, laws.ErrAssetSpaceMoveUnsupported) {
 		return AssetSpaceMoveUnsupportedErr
 	}
 	return err
@@ -145,7 +146,7 @@ func (h *Handler) uploadAsset(ctx apigen.Context, request *http.Request) (*pq.As
 	if key == "" {
 		return nil, AssetKeyRequiredErr
 	}
-	if !assets.ValidAssetKey(key) {
+	if !laws.ValidAssetKey(key) {
 		return nil, AssetKeyInvalidErr
 	}
 	var spaceID uint64

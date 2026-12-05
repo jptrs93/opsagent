@@ -48,3 +48,5 @@ func (s *Engine) BootTime() time.Time {
 	defer s.Mu.Unlock()
 	return s.scheduler.bootTime
 }
+
+var ValidateVolumeHolder = validateVolumeHolder

@@ -6,12 +6,20 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
 )
 
 func TestWriteEndpointsReturnTheWrittenEntityUnderItsBlock(t *testing.T) {
 	h, user := newAuthTestHandler(t)
+	var err error
+	if h.Authz, err = grants.Open(h.Store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seedGrant(h.Store, clusterAdminGrant(user.ID)); err != nil {
+		t.Fatal(err)
+	}
 	ctx := apigen.Context{Ctx: context.Background(), User: user}
 	created, err := createEntity(h, ctx, &apigen.PlainValue{Fs: apigen.PlainValueFs{Key: "app.conf"}, SpaceID: nodes.DefaultSpaceID, Value: "one"})
 	if err != nil {

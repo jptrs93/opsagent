@@ -13,12 +13,11 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts"
 	"github.com/jptrs93/opsagent/backend/lib/engine/imageref"
 	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
-var ErrNodeNotMember = errors.New("node is not a cluster member")
-var ErrNodeIsPrimary = errors.New("the primary node cannot be drained or evicted")
 var ErrNodeVersionChanged = errors.New("node changed since it was last read")
 var ErrEnrollmentIdentifierEvicted = errors.New("identifier was evicted from the cluster")
 
@@ -39,12 +38,6 @@ func IsEvictedIdentifier(q *pq.Queries, identifier string) bool {
 	return err == nil
 }
 
-// IsMember reports whether the node is a member of the cluster.
-func IsMember(node *apigen.Node) bool { return isMemberStatus(node.Status) }
-
-// IsPrimary reports whether the node is the primary.
-func IsPrimary(node *apigen.Node) bool { return slices.Contains(node.Operator.Roles, NodeRolePrimary) }
-
 func isPrimaryRow(row pq.CurrentNode) bool {
 	return slices.Contains(row.Event.Value.Operator.Roles, NodeRolePrimary)
 }
@@ -59,10 +52,10 @@ func EvictNode(ctx apigen.Context, store *state.Engine, identifier string, expec
 			return err
 		}
 		if !isMemberStatus(current.Event.Value.Status) {
-			return ErrNodeNotMember
+			return laws.ErrNodeNotMember
 		}
 		if isPrimaryRow(current) {
-			return ErrNodeIsPrimary
+			return laws.ErrNodeIsPrimary
 		}
 		if expectedBlockSeq != 0 && current.Event.Meta.BlockSeq() > expectedBlockSeq {
 			return ErrNodeVersionChanged

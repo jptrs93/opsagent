@@ -9,11 +9,10 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/networkpolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
+	"github.com/jptrs93/opsagent/backend/lib/netpolicy"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -29,7 +28,7 @@ const (
 
 func mustSpace(t *testing.T, h *Handler, name string) *apigen.Space {
 	t.Helper()
-	space, err := seedSpace(h.Store, name, h.Store.Self())
+	space, err := seedSpace(h.Store, name)
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -207,8 +206,8 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 			t.Fatalf("%s: err = %v, want %v", name, err, ReferencingDeploymentsChangedErr)
 		}
 	}
-	if _, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: source.Deployment.ID, SpaceID: global, ReferencingDeployments: wantDeployments}); !errors.Is(err, deployments.ReferencingPoliciesChangedErr) {
-		t.Fatalf("no policy list: err = %v, want %v", err, deployments.ReferencingPoliciesChangedErr)
+	if _, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: source.Deployment.ID, SpaceID: global, ReferencingDeployments: wantDeployments}); !errors.Is(err, deployrules.ReferencingPoliciesChangedErr) {
+		t.Fatalf("no policy list: err = %v, want %v", err, deployrules.ReferencingPoliciesChangedErr)
 	}
 	if after := lastBlockSeq(t, h); after != before {
 		t.Fatalf("a refused move wrote: block %d, was %d", after, before)
@@ -263,8 +262,8 @@ func TestDeploymentMoveIsACloneTheRewritesAndTheDeleteInOneCommit(t *testing.T) 
 	}
 
 	second := previewOf(t, h, ctx, deploymentType, clone, other.ID)
-	refusedWith(t, second, values.MoveReferencesOutsideSpaceErr, client.Deployment.ID, mounter.Deployment.ID)
-	refusedWith(t, second, networkpolicies.RedundantErr, policy.NetworkPolicyID)
+	refusedWith(t, second, state.MoveReferencesOutsideSpaceErr, client.Deployment.ID, mounter.Deployment.ID)
+	refusedWith(t, second, netpolicy.RedundantErr, policy.NetworkPolicyID)
 }
 
 func TestASecondMoveKeepsTheFirstHoldersVolume(t *testing.T) {
@@ -314,24 +313,24 @@ func TestDeploymentMoveRefusals(t *testing.T) {
 		space uint64
 		want  apigen.ApiErr
 	}{
-		{"a running deployment", running.Deployment.ID, team.ID, deployments.MoveNotStoppedErr},
-		{"a stopped deployment with a live instance", placed.Deployment.ID, team.ID, deployments.MoveNotStoppedErr},
-		{"a name taken in the destination", stopped.Deployment.ID, team.ID, deployments.DuplicateErr},
-		{"the space it is in", stopped.Deployment.ID, nodes.DefaultSpaceID, values.MoveSameSpaceErr},
-		{"the system space", stopped.Deployment.ID, 0, deployments.MoveSystemSpaceErr},
-		{"a space that does not exist", stopped.Deployment.ID, 999, values.MoveSpaceNotFoundErr},
-		{"out of the system space", system.Deployment.ID, team.ID, deployments.MoveSystemDeploymentErr},
+		{"a running deployment", running.Deployment.ID, team.ID, deployrules.MoveNotStoppedErr},
+		{"a stopped deployment with a live instance", placed.Deployment.ID, team.ID, deployrules.MoveNotStoppedErr},
+		{"a name taken in the destination", stopped.Deployment.ID, team.ID, deployrules.DuplicateErr},
+		{"the space it is in", stopped.Deployment.ID, nodes.DefaultSpaceID, state.MoveSameSpaceErr},
+		{"the system space", stopped.Deployment.ID, 0, deployrules.MoveSystemSpaceErr},
+		{"a space that does not exist", stopped.Deployment.ID, 999, state.MoveSpaceNotFoundErr},
+		{"out of the system space", system.Deployment.ID, team.ID, deployrules.MoveSystemDeploymentErr},
 	} {
 		if _, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: c.id, SpaceID: c.space}); !errors.Is(err, c.want) {
 			t.Fatalf("%s: move err = %v, want %v", c.name, err, c.want)
 		}
 		refusedWith(t, previewOf(t, h, ctx, deploymentType, c.id, c.space), c.want)
 	}
-	if _, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: 999, SpaceID: team.ID}); !errors.Is(err, deployments.NotFoundErr) {
-		t.Fatalf("an unknown deployment: err = %v, want %v", err, deployments.NotFoundErr)
+	if _, err := h.deploymentsMove(ctx, &deploymentMoveRequest{DeploymentID: 999, SpaceID: team.ID}); !errors.Is(err, deployrules.NotFoundErr) {
+		t.Fatalf("an unknown deployment: err = %v, want %v", err, deployrules.NotFoundErr)
 	}
-	if _, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: deploymentType, EntityID: 999, SpaceID: team.ID}); !errors.Is(err, deployments.NotFoundErr) {
-		t.Fatalf("a preview of an unknown deployment: err = %v, want %v", err, deployments.NotFoundErr)
+	if _, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: deploymentType, EntityID: 999, SpaceID: team.ID}); !errors.Is(err, deployrules.NotFoundErr) {
+		t.Fatalf("a preview of an unknown deployment: err = %v, want %v", err, deployrules.NotFoundErr)
 	}
 	if _, err := h.PostV1MovesPreview(ctx, &apigen.MovePreviewRequest{EntityType: policyType, EntityID: 1, SpaceID: team.ID}); !errors.Is(err, MovePreviewTypeErr) {
 		t.Fatalf("a preview of a network policy: err = %v, want %v", err, MovePreviewTypeErr)
@@ -398,34 +397,34 @@ func TestMovePermissions(t *testing.T) {
 		if _, err := seedGrant(h.Store, ruleGrant(2, &apigen.AuthzRule{
 			Effect:   allowEffect(false),
 			Selector: apigen.AuthzSelector{Permissions: exactVerbs(verbs...), Spaces: exactSpaces(spaceID), EntityTypes: exactEntityTypes(kind), EntityRefs: allEntityRefs()},
-		}), h.Store.Self()); err != nil {
+		})); err != nil {
 			t.Fatalf("grant: %v", err)
 		}
 	}
 	// spaceop administers the global space. In staging it may see the secret
 	// and update it, which the old move asked for and the new one does not.
 	grant(eSecret, staging.ID, vView, vUpdate)
-	if err := move(spaceop); !errors.Is(err, MoveDeleteDeniedErr) {
-		t.Fatalf("update without delete on the secret: err = %v, want %v", err, MoveDeleteDeniedErr)
+	if err := move(spaceop); !errors.Is(err, state.MoveDeleteDeniedErr) {
+		t.Fatalf("update without delete on the secret: err = %v, want %v", err, state.MoveDeleteDeniedErr)
 	}
 	preview := previewOf(t, h, spaceop, secretType, secret.SecretID, global)
-	refusedWith(t, preview, MoveDeleteDeniedErr)
-	refusedWith(t, preview, MoveReferrerUpdateDeniedErr, referrer.Deployment.ID)
+	refusedWith(t, preview, state.MoveDeleteDeniedErr)
+	refusedWith(t, preview, state.MoveReferrerUpdateDeniedErr, referrer.Deployment.ID)
 	if !sameSeqs(preview.ReferencingDeployments, list) {
 		t.Fatalf("preview referrers = %+v, want %+v", preview.ReferencingDeployments, list)
 	}
 
 	grant(eSecret, staging.ID, vDelete)
-	if err := move(spaceop); !errors.Is(err, MoveReferrerUpdateDeniedErr) || !strings.Contains(displayOf(err), `"web"`) {
-		t.Fatalf("no update on the referrer: err = %v (%q), want %v naming the deployment", err, displayOf(err), MoveReferrerUpdateDeniedErr)
+	if err := move(spaceop); !errors.Is(err, state.MoveReferrerUpdateDeniedErr) || !strings.Contains(displayOf(err), `"web"`) {
+		t.Fatalf("no update on the referrer: err = %v (%q), want %v naming the deployment", err, displayOf(err), state.MoveReferrerUpdateDeniedErr)
 	}
 	grant(eDeployment, staging.ID, vView)
-	if err := move(spaceop); !errors.Is(err, MoveReferrerUpdateDeniedErr) {
-		t.Fatalf("view without update on the referrer: err = %v, want %v", err, MoveReferrerUpdateDeniedErr)
+	if err := move(spaceop); !errors.Is(err, state.MoveReferrerUpdateDeniedErr) {
+		t.Fatalf("view without update on the referrer: err = %v, want %v", err, state.MoveReferrerUpdateDeniedErr)
 	}
 
-	if err := moveTo(spaceop, third.ID); !errors.Is(err, MoveCreateDeniedErr) {
-		t.Fatalf("no create in the destination: err = %v, want %v", err, MoveCreateDeniedErr)
+	if err := moveTo(spaceop, third.ID); !errors.Is(err, state.MoveCreateDeniedErr) {
+		t.Fatalf("no create in the destination: err = %v, want %v", err, state.MoveCreateDeniedErr)
 	}
 
 	grant(eDeployment, staging.ID, vUpdate)
@@ -460,7 +459,7 @@ func TestMovePreviewListsTheGrantsThatNameTheObject(t *testing.T) {
 			Selector: apigen.AuthzSelector{
 				Permissions: exactVerbs(vView), Spaces: exactSpaces(nodes.DefaultSpaceID), EntityTypes: exactEntityTypes(eDeployment), EntityRefs: exactRefs(deploymentRef(deploymentID)),
 			},
-		}), h.Store.Self())
+		}))
 		if err != nil {
 			t.Fatalf("grant: %v", err)
 		}

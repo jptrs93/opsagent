@@ -21,7 +21,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
@@ -296,15 +295,15 @@ func (s *Store) OpenAsset(ctx context.Context, ref apigen.ValueRef) (sizeBytes i
 	return 0, nil, fmt.Errorf("asset %s content is unavailable", ref)
 }
 
-// MoveAsset moves an asset to directoryID (0 = the root) of another space.
-// The clone names the storage key of the source's current version and no
-// content is copied. The asset operation lock is held across the commit, so
-// the sweep of unreferenced content sees the state before the move or after
-// it, and a row names the key in both.
-func (s *Store) MoveAsset(move values.ValueMove, directoryID uint64) (*values.MovePlan, error) {
+// Exclusive runs fn with the asset operation lock held. The move of an asset
+// to another space runs in it: the clone names the storage key of the
+// source's current version and no content is copied, so the sweep of
+// unreferenced content sees the state before the move or after it, and a
+// row names the key in both.
+func (s *Store) Exclusive(fn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return moveAsset(s.DB, move, directoryID)
+	fn()
 }
 
 func (s *Store) openS3Asset(ctx context.Context, storeID string) (io.ReadCloser, error) {

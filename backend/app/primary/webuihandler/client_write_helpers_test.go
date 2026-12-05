@@ -1,13 +1,16 @@
 package webuihandler
 
 import (
+	"context"
+
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/networkpolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
+	"github.com/jptrs93/opsagent/backend/lib/netpolicy"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 const (
@@ -91,7 +94,7 @@ func copyDeployment(d *apigen.Deployment) *apigen.Deployment {
 // normalDeployment is the deployment in normal form, as a client states it.
 // A deployment the rules refuse is returned as it is, so the write refuses it.
 func (h *Handler) normalDeployment(existing *apigen.DeploymentRecord, d *apigen.Deployment) *apigen.Deployment {
-	if normal, err := h.deploymentService().Normal(existing, d, nil); err == nil {
+	if normal, err := state.NormalDeployment(h.Store.Queries(), existing, d, nil); err == nil {
 		return normal
 	}
 	return d
@@ -104,11 +107,11 @@ func deploymentWith(existing *apigen.DeploymentRecord, change deploymentUpdateOn
 	switch {
 	case change.VersionOnly != nil:
 		if err := updated.SetWorkloadState(change.VersionOnly.TargetVersion, true); err != nil {
-			return nil, deployments.InvalidConfigErrf("spec: %v", err)
+			return nil, deployrules.InvalidConfigErrf("spec: %v", err)
 		}
 	case change.RunningOnly != nil:
 		if err := updated.SetWorkloadState(updated.WorkloadVersion(), change.RunningOnly.DesiredRunning); err != nil {
-			return nil, deployments.InvalidConfigErrf("spec: %v", err)
+			return nil, deployrules.InvalidConfigErrf("spec: %v", err)
 		}
 	case change.Spec != nil:
 		updated.Deployment.Spec = change.Spec.Spec
@@ -184,11 +187,11 @@ func cloneMutationOf(typ apigen.CoreEntityType, source uint64, v apigen.CoreEnti
 
 // referrerUpdate is the update a move states for a deployment that
 // references its source: every reference to the source names to.
-func (h *Handler) referrerUpdate(id uint64, t values.ReferenceType, source uint64, to values.ReferenceTarget) apigen.Mutation {
+func (h *Handler) referrerUpdate(id uint64, t state.ReferenceType, source uint64, to state.ReferenceTarget) apigen.Mutation {
 	d := &apigen.Deployment{ID: id}
 	if existing := h.readableDeployment(id); existing != nil {
 		d = copyDeployment(&existing.Deployment)
-		values.RewriteReferences(&d.Spec, t, source, to)
+		state.RewriteReferences(&d.Spec, t, source, to)
 	}
 	return nextMutation(h, pq.Update, deploymentEntity, id, apigen.CoreEntityValueOneof{Deployment: d})
 }
@@ -206,19 +209,19 @@ func (h *Handler) deploymentMoveMutations(req *deploymentMoveRequest) []apigen.M
 	}
 	ms := []apigen.Mutation{cloneMutationOf(deploymentEntity, req.DeploymentID, apigen.CoreEntityValueOneof{Deployment: clone})}
 	for _, item := range req.ReferencingDeployments {
-		ms = append(ms, h.referrerUpdate(item.DeploymentID, values.DeploymentReference, req.DeploymentID, values.ReferenceTarget{ID: placeholder, SpaceID: req.SpaceID}))
+		ms = append(ms, h.referrerUpdate(item.DeploymentID, state.DeploymentReference, req.DeploymentID, state.ReferenceTarget{ID: placeholder, SpaceID: req.SpaceID}))
 	}
 	for _, item := range req.ReferencingNetworkPolicies {
 		next := apigen.NetworkPolicy{}
-		if existing := networkpolicies.ByID(h.Queries, item.NetworkPolicyID); existing != nil {
-			next = networkpolicies.RewriteDeployment(existing.Value, req.DeploymentID, placeholder)
+		if existing, err := h.Queries.GetNetworkPolicy(context.Background(), item.NetworkPolicyID); err == nil {
+			next = netpolicy.RewriteDeployment(existing.Value, req.DeploymentID, placeholder)
 		}
 		next.ID = item.NetworkPolicyID
 		ms = append(ms, nextMutation(h, pq.Update, networkPolicyEntity, item.NetworkPolicyID, apigen.CoreEntityValueOneof{NetworkPolicy: &next}))
 	}
 	version := req.Version
 	if version == 0 {
-		version = h.writer().Version(deploymentEntity, req.DeploymentID)
+		version = seedVersion(h.Store, deploymentEntity, req.DeploymentID)
 	}
 	return append(ms, writeMutationOf(pq.Delete, deploymentEntity, req.DeploymentID, version, apigen.CoreEntityValueOneof{}))
 }
@@ -254,10 +257,10 @@ func (h *Handler) deploymentsMove(ctx apigen.Context, req *deploymentMoveRequest
 // valueMoveMutations is the move of a plain value or an asset as a client
 // states it: clone, the update of each listed referrer with the clone named
 // by its placeholder at version 1, and the delete of the source.
-func (h *Handler) valueMoveMutations(typ apigen.CoreEntityType, t values.ReferenceType, source uint64, clone apigen.CoreEntityValueOneof, referrers []apigen.DeploymentExpectedBlockSeq) []apigen.Mutation {
+func (h *Handler) valueMoveMutations(typ apigen.CoreEntityType, t state.ReferenceType, source uint64, clone apigen.CoreEntityValueOneof, referrers []apigen.DeploymentExpectedBlockSeq) []apigen.Mutation {
 	ms := []apigen.Mutation{cloneMutationOf(typ, source, clone)}
 	for _, item := range referrers {
-		ms = append(ms, h.referrerUpdate(item.DeploymentID, t, source, values.ReferenceTarget{ID: apigen.PlaceholderID(0), Version: 1}))
+		ms = append(ms, h.referrerUpdate(item.DeploymentID, t, source, state.ReferenceTarget{ID: apigen.PlaceholderID(0), Version: 1}))
 	}
 	return append(ms, nextMutation(h, pq.Delete, typ, source, apigen.CoreEntityValueOneof{}))
 }
@@ -291,7 +294,7 @@ func heldAsset(h *Handler, id uint64) (apigen.Asset, bool) {
 func (h *Handler) plainValueMoveMutations(req *plainValueMoveRequest) []apigen.Mutation {
 	clone, _ := heldPlainValue(h, req.PlainValueID)
 	clone.ID, clone.SpaceID, clone.Fs.DirectoryID = 0, nodes.NormalizedUserSpaceID(req.SpaceID.Value), values.DirectoryRef(values.DirectoryID(req.VaultDirectoryID))
-	return h.valueMoveMutations(plainValueEntity, values.PlainValueReference, req.PlainValueID, apigen.CoreEntityValueOneof{PlainValue: &clone}, req.ReferencingDeployments)
+	return h.valueMoveMutations(plainValueEntity, state.PlainValueReference, req.PlainValueID, apigen.CoreEntityValueOneof{PlainValue: &clone}, req.ReferencingDeployments)
 }
 
 // plainValuesMove moves a plain value: within its space by an update of its
@@ -318,7 +321,7 @@ func (h *Handler) plainValuesMove(ctx apigen.Context, req *plainValueMoveRequest
 func (h *Handler) assetMoveMutations(req *assetMoveRequest) []apigen.Mutation {
 	clone, _ := heldAsset(h, req.AssetID)
 	clone.ID, clone.SpaceID, clone.Fs.DirectoryID = 0, nodes.NormalizedUserSpaceID(req.SpaceID.Value), values.DirectoryRef(values.DirectoryID(req.AssetDirectoryID))
-	return h.valueMoveMutations(assetEntity, values.AssetReference, req.AssetID, apigen.CoreEntityValueOneof{Asset: &clone}, req.ReferencingDeployments)
+	return h.valueMoveMutations(assetEntity, state.AssetReference, req.AssetID, apigen.CoreEntityValueOneof{Asset: &clone}, req.ReferencingDeployments)
 }
 
 // assetsMove moves an asset: within its space by an update of its directory,

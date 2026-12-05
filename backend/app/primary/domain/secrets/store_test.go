@@ -14,7 +14,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -89,7 +88,7 @@ func TestInsertSecretAtomicallyUpdatesAllHistoricalReferences(t *testing.T) {
 	}
 
 	_, _, err = appendVersionWithDeploymentUpdates(store, first.SecretID, store.Self(), testSealFunc(4), true, expectedSeqs(latestDeploymentEvent(t, store, firstDeployment.Deployment.ID)), nil)
-	if !errors.Is(err, values.ErrReferencingDeploymentsChanged) {
+	if !errors.Is(err, state.ErrReferencingDeploymentsChanged) {
 		t.Fatalf("incomplete update error = %v, want ErrReferencingDeploymentsChanged", err)
 	}
 	if rows := ListVersionRecords(store.Queries()); len(rows) != 3 {
@@ -163,7 +162,7 @@ func TestRotationChecksExpectedSeqsBeforeSealingAndPreservesRenames(t *testing.T
 	seqBefore := erru.Must(store.Queries().LastBlockSeq(ctx))
 	before := statetest.Snapshot(t, store.Queries())
 	_, _, err = appendVersionWithDeploymentUpdates(store, secret.SecretID, apigen.UserAuthor(1), seal, true, expected, nil)
-	if !errors.Is(err, values.ErrReferencingDeploymentsChanged) || sealed {
+	if !errors.Is(err, state.ErrReferencingDeploymentsChanged) || sealed {
 		t.Fatalf("stale rotation: err=%v, sealed=%v", err, sealed)
 	}
 	if erru.Must(store.Queries().LastBlockSeq(ctx)) != seqBefore || !reflect.DeepEqual(before, statetest.Snapshot(t, store.Queries())) || len(ListVersionRecords(store.Queries())) != 1 {

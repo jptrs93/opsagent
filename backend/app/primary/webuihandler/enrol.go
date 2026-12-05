@@ -11,9 +11,10 @@ import (
 
 	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
@@ -169,7 +170,7 @@ func (h *Handler) PostV1RootAdminsCreate(ctx apigen.Context, req *apigen.RootAdm
 		return nil, err
 	}
 	user.Status = apigen.UserStatus_USER_STATUS_ACTIVE
-	_, err = h.Authz.CreateGrantsWithin([]apigen.AuthzGrantSource{clusterAdminTemplate}, func(build authz.GrantMutations) error {
+	_, err = h.Authz.CreateGrantsWithin([]apigen.AuthzGrantSource{clusterAdminTemplate}, func(build grants.GrantMutations) error {
 		_, err := users.Create(h.Store, user, apigen.RootKeyAuthor(), build)
 		return err
 	})
@@ -391,7 +392,7 @@ func (h *Handler) PostV1UsersApprove(ctx apigen.Context, req *apigen.UserApprove
 		return nil, RecoveryGrantsErr
 	}
 	var userM pq.Mutation
-	_, err = h.Authz.CreateGrantsWithin(req.Grants, func(build authz.GrantMutations) error {
+	_, err = h.Authz.CreateGrantsWithin(req.Grants, func(build grants.GrantMutations) error {
 		var err error
 		userM, err = users.Approve(h.Store, ctx.Author(), req.UserID, build)
 		return err

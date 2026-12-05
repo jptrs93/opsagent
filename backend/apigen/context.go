@@ -30,17 +30,18 @@ func (c Context) Locked() bool {
 
 // Author is who a write of this request is stated by: the user in the
 // session of the token, and the root key for a request that carries no
-// session, which is the only way a request with no user writes.
+// session, which is the only way a request with no user writes. The engine
+// reads the permissions of a write from its author, so a delegated request
+// always states an agent session.
 func (c Context) Author() Author {
 	if c.User == nil {
 		return RootKeyAuthor()
 	}
 	author := UserAuthor(c.User.ID)
 	switch {
-	case c.SessionEntityID == 0:
 	case c.Delegated:
 		author = author.InAgentSession(c.SessionEntityID)
-	default:
+	case c.SessionEntityID != 0:
 		author = author.InUserSession(c.SessionEntityID)
 	}
 	return author

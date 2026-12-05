@@ -13,9 +13,9 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/backup"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -124,7 +124,7 @@ func TestTheStreamSendsTheFrameOfACommit(t *testing.T) {
 	if opening.BlockSeq != lastBlockSeq(t, h) {
 		t.Fatalf("the snapshot is at block %d and the store at %d", opening.BlockSeq, lastBlockSeq(t, h))
 	}
-	created, err := seedPlainValue(h.Store, "marker", 1, 0, apigen.UserAuthor(1), "ready")
+	created, err := seedPlainValue(h.Store, "marker", 1, 0, "ready")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestSessionUpdatesReachOnlyTheirOwner(t *testing.T) {
 // commit, with no snapshot, and sends nothing to a user it does not select.
 func TestAGrantChangesTheScopeOfTheUserItSelectsAndNoOther(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	hidden, err := seedPlainValue(h.Store, "staging-only", staging.ID, 0, apigen.UserAuthor(1), "value")
+	hidden, err := seedPlainValue(h.Store, "staging-only", staging.ID, 0, "value")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestAGrantChangesTheScopeOfTheUserItSelectsAndNoOther(t *testing.T) {
 	if a.holds(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, hidden.PlainValueID) || a.holds(apigen.CoreEntityType_CORE_ENTITY_SPACE, staging.ID) {
 		t.Fatal("user 2 holds the staging space before the grant")
 	}
-	grant, err := seedGrant(h.Store, clusterAdminGrant(2), h.Store.Self())
+	grant, err := seedGrant(h.Store, clusterAdminGrant(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestAGrantChangesTheScopeOfTheUserItSelectsAndNoOther(t *testing.T) {
 	if msgs := b.drain(); len(msgs) != 0 {
 		t.Fatalf("a grant for user 2 reached user 3: %s", frameText(msgs...))
 	}
-	if err := seedGrantDelete(h.Store, grant.ID, h.Store.Self()); err != nil {
+	if err := seedGrantDelete(h.Store, grant.ID); err != nil {
 		t.Fatal(err)
 	}
 	msgs = a.drain()
@@ -329,7 +329,7 @@ func TestAStateSubscriberThatOverflowsIsClosed(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	f := followUser(t, h, 1)
 	for i := 0; i <= state.SubscriberBuffer; i++ {
-		if _, err := seedPlainValue(h.Store, fmt.Sprintf("v%d", i), 1, 0, apigen.UserAuthor(1), "x"); err != nil {
+		if _, err := seedPlainValue(h.Store, fmt.Sprintf("v%d", i), 1, 0, "x"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -345,13 +345,13 @@ func TestAStateSubscriberThatOverflowsIsClosed(t *testing.T) {
 func TestACommitOutsideTheScopeSendsNothing(t *testing.T) {
 	h, hidden := newEnforcementTestHandler(t)
 	f := followUser(t, h, 3)
-	if _, err := seedPlainValue(h.Store, "hidden", hidden.ID, 0, apigen.UserAuthor(1), "private"); err != nil {
+	if _, err := seedPlainValue(h.Store, "hidden", hidden.ID, 0, "private"); err != nil {
 		t.Fatal(err)
 	}
 	if msgs := f.drain(); len(msgs) != 0 {
 		t.Fatalf("a commit in a space the viewer does not take was sent: %+v", msgs)
 	}
-	visible, err := seedPlainValue(h.Store, "visible", 1, 0, apigen.UserAuthor(1), "public")
+	visible, err := seedPlainValue(h.Store, "visible", 1, 0, "public")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,11 +390,11 @@ func TestANetworkPolicyLeavesAndEntersAScopeWithItsPeers(t *testing.T) {
 
 func TestAGrantDeleteIsARemovalForWhoHeldIt(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	hidden, err := seedPlainValue(h.Store, "staging-only", staging.ID, 0, apigen.UserAuthor(1), "value")
+	hidden, err := seedPlainValue(h.Store, "staging-only", staging.ID, 0, "value")
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := seedGrant(h.Store, clusterAdminGrant(2), h.Store.Self())
+	grant, err := seedGrant(h.Store, clusterAdminGrant(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestAGrantDeleteIsARemovalForWhoHeldIt(t *testing.T) {
 		t.Fatal("grant did not reveal the staging config")
 	}
 	admin, affected, other := followUser(t, h, 1), followUser(t, h, 2), followUser(t, h, 3)
-	if err := seedGrantDelete(h.Store, grant.ID, h.Store.Self()); err != nil {
+	if err := seedGrantDelete(h.Store, grant.ID); err != nil {
 		t.Fatal(err)
 	}
 	kind := apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT
@@ -488,25 +488,25 @@ func TestGrantSelectorDecidesWhoHoldsTheGrant(t *testing.T) {
 		}
 	}
 
-	grant, err := seedGrant(h.Store, &apigen.AuthzGrant{Name: apigen.Some("staging_view"), Users: authz.AllUsersExcluding(1, 3), Grant: ruleSource(allowRule(sel))}, apigen.UserAuthor(1))
+	grant, err := seedGrant(h.Store, &apigen.AuthzGrant{Name: apigen.Some("staging_view"), Users: authz.AllUsersExcluding(1, 3), Grant: ruleSource(allowRule(sel))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	check("create", grant.ID, false, true, false)
 
 	grant.Users = authz.AllUsersExcluding(1)
-	if _, err := seedGrantUpdate(h.Store, grant.ID, grant, apigen.UserAuthor(1)); err != nil {
+	if _, err := seedGrantUpdate(h.Store, grant.ID, grant); err != nil {
 		t.Fatal(err)
 	}
 	check("widen", grant.ID, false, true, true)
 
 	grant.Users = authz.ExactUsers(2)
-	if _, err := seedGrantUpdate(h.Store, grant.ID, grant, apigen.UserAuthor(1)); err != nil {
+	if _, err := seedGrantUpdate(h.Store, grant.ID, grant); err != nil {
 		t.Fatal(err)
 	}
 	check("narrow", grant.ID, false, true, false)
 
-	if err := seedGrantDelete(h.Store, grant.ID, apigen.UserAuthor(1)); err != nil {
+	if err := seedGrantDelete(h.Store, grant.ID); err != nil {
 		t.Fatal(err)
 	}
 	check("delete", grant.ID, true, false, false)
@@ -530,7 +530,7 @@ func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
 	}
 	hidden := func() {
 		t.Helper()
-		if _, err := seedPlainValue(h.Store, fmt.Sprint("staging-only-", lastBlockSeq(t, h)), staging.ID, 0, apigen.UserAuthor(1), "value"); err != nil {
+		if _, err := seedPlainValue(h.Store, fmt.Sprint("staging-only-", lastBlockSeq(t, h)), staging.ID, 0, "value"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -574,7 +574,7 @@ func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
 	if msgs := other.drain(); len(msgs) != 0 {
 		t.Fatalf("a user was sent a block that changes nothing it holds: %s", frameText(msgs...))
 	}
-	grant, err := seedGrant(h.Store, clusterAdminGrant(2), h.Store.Self())
+	grant, err := seedGrant(h.Store, clusterAdminGrant(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -587,7 +587,7 @@ func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
 	everyBlock(other, "the user made a cluster admin")
 	other.assertCurrent("as a cluster admin")
 	admin.drain()
-	if err := seedGrantDelete(h.Store, grant.ID, h.Store.Self()); err != nil {
+	if err := seedGrantDelete(h.Store, grant.ID); err != nil {
 		t.Fatal(err)
 	}
 	other.drain()

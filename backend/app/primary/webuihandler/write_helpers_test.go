@@ -23,11 +23,13 @@ func writeEntityAt(h *Handler, ctx apigen.Context, kind apigen.MutationKind, typ
 	return h.PostV1Write(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{writeMutationOf(kind, typ, id, version, v)}})
 }
 
+const networkPolicyEntity = apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY
+
 // nextMutation is a mutation that states the version after the one the entity is at.
 func nextMutation(h *Handler, kind apigen.MutationKind, typ apigen.CoreEntityType, id uint64, v apigen.CoreEntityValueOneof) apigen.Mutation {
 	version := uint32(1)
 	if kind != pq.Create {
-		version = h.writer().Version(typ, id)
+		version = seedVersion(h.Store, typ, id)
 	}
 	return writeMutationOf(kind, typ, id, version, v)
 }

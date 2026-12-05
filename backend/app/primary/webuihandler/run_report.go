@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"net/http"
 	"strconv"
 	"strings"
@@ -32,7 +32,7 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 		current = *history[len(history)-1]
 	}
 
-	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
+	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployrules.NotFoundErr); err != nil {
 		return nil, err
 	}
 
@@ -140,14 +140,14 @@ func (h *Handler) PostV1DeploymentsRunReport(ctx apigen.Context, req *apigen.Dep
 func (h *Handler) runReportInstance(ctx apigen.Context, instanceID uint64) (apigen.Instance, *apigen.DeploymentRecord, error) {
 	event, err := h.Queries.GetInstance(ctx, instanceID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return apigen.Instance{}, nil, deployments.NotFoundErr
+		return apigen.Instance{}, nil, deployrules.NotFoundErr
 	}
 	if err != nil {
 		return apigen.Instance{}, nil, err
 	}
 	cfg := h.readableDeployment(event.Value.Deployment.DeploymentID)
 	if cfg == nil {
-		return apigen.Instance{}, nil, deployments.NotFoundErr
+		return apigen.Instance{}, nil, deployrules.NotFoundErr
 	}
 	return event.Value, cfg, nil
 }

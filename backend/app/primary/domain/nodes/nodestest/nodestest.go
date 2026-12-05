@@ -12,7 +12,7 @@ import (
 // EnsureNode returns the node with the identifier, as statetest.EnsureNode
 // leaves it. The identifier of the node of the primary is
 // pqtest.PrimaryIdentifier.
-func EnsureNode(s *state.Engine, name, identifier string, underlay netip.Addr, wgPublicKey string) *nodes.Node {
+func EnsureNode(s *state.Engine, name, identifier string, underlay netip.Addr, wgPublicKey string) *state.Node {
 	id := statetest.EnsureNode(s, name, identifier, underlay, wgPublicKey)
 	for _, node := range nodes.ListNodes(s.Queries()) {
 		if node.ID == id {

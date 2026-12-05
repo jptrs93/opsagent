@@ -47,7 +47,7 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/lib/machinekey"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -84,25 +84,9 @@ var ErrNoRootKey = errors.New("no root key configured")
 
 var ErrInvalidRootKey = errors.New("invalid root key")
 
-var ErrNotFound = errors.New("secret not found")
-
-// ErrReservedName is returned when a user-facing API names an internal
-// secret of space 0.
-var ErrReservedName = errors.New("secret name is reserved for internal use")
-
 // ErrNotNodeDependent is returned when a node asks for a secret that is not
 // a dependent of its projection.
 var ErrNotNodeDependent = errors.New("secret is not a dependent of the node's projection")
-
-// InternalPrefix is reserved in space 0 for the secrets the primary writes.
-const InternalPrefix = "internal."
-
-// IsInternal reports whether a secret is one of the primary's own: a secret
-// of space 0 whose name is under the reserved prefix. No user writes or
-// reveals one. Every other secret of space 0 is a cluster admin's.
-func IsInternal(spaceID uint64, name string) bool {
-	return spaceID == systemSpaceID && strings.HasPrefix(name, InternalPrefix)
-}
 
 // Keyslot is a wrapped copy of the SMK as persisted in secret_keyslots. ID is
 // the keyslot entity id, 0 before the slot is first written.
@@ -238,7 +222,7 @@ func (m *Manager) openRecordLocked(rec Record) ([]byte, error) {
 }
 
 // RevealByRef returns the decrypted value of a single secret value on
-// explicit request. ErrLocked when the store is locked, ErrNotFound when no
+// explicit request. ErrLocked when the store is locked, laws.ErrSecretNotFound when no
 // such value exists. The space of the secret plays no part: the caller's
 // path has decided that the reference may be read.
 func (m *Manager) RevealByRef(ref apigen.ValueRef) ([]byte, error) {
@@ -249,7 +233,7 @@ func (m *Manager) RevealByRef(ref apigen.ValueRef) ([]byte, error) {
 	}
 	rec, ok := m.cache[ref]
 	if !ok {
-		return nil, ErrNotFound
+		return nil, laws.ErrSecretNotFound
 	}
 	pt, err := m.openRecordLocked(rec)
 	if err != nil {
@@ -275,7 +259,7 @@ func (m *Manager) resolveMany(refs []apigen.ValueRef) (map[apigen.ValueRef]strin
 		}
 		rec, ok := m.cache[ref]
 		if !ok {
-			return nil, fmt.Errorf("%w: %s", ErrNotFound, ref)
+			return nil, fmt.Errorf("%w: %s", laws.ErrSecretNotFound, ref)
 		}
 		pt, err := m.openRecordLocked(rec)
 		if err != nil {
@@ -338,8 +322,8 @@ func (m *Manager) CreateInSystemSpace(name string, value []byte, author apigen.A
 	if name == "" {
 		return Meta{}, errors.New("secret name is required")
 	}
-	if IsInternal(systemSpaceID, name) {
-		return Meta{}, ErrReservedName
+	if laws.SecretIsInternal(systemSpaceID, name) {
+		return Meta{}, laws.ErrSecretReservedName
 	}
 	return m.createInSpace(name, value, author, systemSpaceID, 0)
 }
@@ -374,7 +358,7 @@ func (m *Manager) SetByName(name string, value []byte, author apigen.Author) (Me
 // rolls the caller-asserted deployment references to the new row atomically.
 func (m *Manager) SetWithDeploymentUpdates(secretID uint64, value []byte, author apigen.Author, updateDeployments bool, deployments []apigen.DeploymentExpectedBlockSeq, onCommit func(Meta)) (Meta, error) {
 	if secretID == 0 {
-		return Meta{}, ErrNotFound
+		return Meta{}, laws.ErrSecretNotFound
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -417,8 +401,8 @@ func (m *Manager) SetInternal(name string, value []byte) error {
 // commit.
 func (m *Manager) SetInternalWith(name string, value []byte, w InternalWrite) (Meta, error) {
 	name = strings.TrimSpace(name)
-	if !strings.HasPrefix(name, InternalPrefix) {
-		return Meta{}, fmt.Errorf("internal secret name %q is not under %s", name, InternalPrefix)
+	if !strings.HasPrefix(name, laws.InternalSecretPrefix) {
+		return Meta{}, fmt.Errorf("internal secret name %q is not under %s", name, laws.InternalSecretPrefix)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -478,7 +462,7 @@ func (m *Manager) Rename(secretID uint64, newName string, author apigen.Author) 
 // Move moves a secret to directoryID (0 = the root) of another space. The
 // AAD binds the secret id, so the clone is sealed again under its new id and
 // a locked store refuses the move.
-func (m *Manager) Move(move values.ValueMove, directoryID uint64) (*values.MovePlan, error) {
+func (m *Manager) Move(move state.ValueMove, directoryID uint64) (*state.MovePlan, error) {
 	if move.DestSpace == 0 {
 		move.DestSpace = defaultUserSpaceID
 	}
@@ -517,7 +501,7 @@ func (m *Manager) RevealInternal(name string) ([]byte, error) {
 	}
 	rec, ok := m.latestRecordByNameLocked(systemSpaceID, name)
 	if !ok {
-		return nil, ErrNotFound
+		return nil, laws.ErrSecretNotFound
 	}
 	pt, err := m.openRecordLocked(rec)
 	if err != nil {
