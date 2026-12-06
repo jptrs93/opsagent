@@ -223,6 +223,49 @@ The framing the user stated for these:
 - Which structures exist is decided by the read queries and the law checks together, so one structure can serve both. An index of which entities refer to a secret is an example.
 - All of it is an internal concern of the engine and its storage. The engine may also keep structures in memory alone, and build them from the materialised state at a start.
 
+### Later statements of 2026-12-06
+
+Stated by the user in the same discussion:
+
+- An update that changes nothing is a rule of its group, and not a class of error.
+- What an `AccessRejection` carries is left to the assistant for now. The engine's error holds the detail, and what is stripped before the error is sent is a separate concern.
+- A rule of the code that the data model states no law for is added to the data model as a prose law.
+- The tags of the data model may be changed to match the proto, if the difference is numbering alone.
+- The generated validation of the mux is to go. The value laws are written by hand and called explicitly.
+- The HTTP status is to be 200 or an IO error. The errors of the API are in its own protocol, and HTTP is the request and reply mechanism alone.
+- The eventual goal is to generate the code from the model files of `../e2edesign` and skip the proto. Until then, hand-written `_ext.go` files in `apigen` hold what the proto does not generate.
+
+Proposed by the assistant on 2026-12-06 and not confirmed, beyond the two points the first two lines settle:
+
+```text
+type OperationError {
+    rejection@1: Malformed@1 | GroupRejection@2 | AccessRejection@3 | Stale@4 | LawViolations@5
+}
+```
+
+| Class | Means | Order |
+|---|---|---|
+| `Malformed` | The request is not an operation: it does not decode, an entity is named twice, the group is unknown | 1, before the queue |
+| `GroupRejection` | It is not an operation its group allows: a type or kind the group does not take, an update that changes nothing, a precondition of the operation. A rule has a number its group defines | 2 for a rule that reads the request alone, 6 for one that reads the state |
+| `LawViolations` | A law, as `../e2edesign` defines the error: a list of violations for each mutation, and a truncated flag | 3 for the value laws, before the queue. 7 for the instance laws, then the entity and global laws |
+| `AccessRejection` | The author does not hold a permission, or an entity involved does not exist. It replaces a denied refusal and every not-found refusal, and covers a reference the write adds | 4, the first check in the operation |
+| `Stale` | An entity is not at the version before the one stated | 5 |
+
+An error is one class: the first in the order that has anything.
+
+What the survey of 2026-12-06 found, by a comparison of every record of the `core` and `reported` modules with the proto messages:
+
+| Compared | Result |
+|---|---|
+| Field names and tags of 132 records | 130 agree. `RunnerStatus.crash_reason` (number 9) is in the proto alone. `ChunkLocation.archive` is a union in the model and a oneof in the proto, with the same number |
+| Alternative tags of 26 union fields | All agree with the field numbers of the proto message that holds the alternatives |
+| Optional lists | 14 fields are `?[]T` in the model and a list message in the proto (`AuthzVerbList`, `SpaceIdList` and the like), so a proto path has one step more |
+| Enums | 20 of 24 have a 0 in the proto that the model does not have |
+| Annotations | The proto files of the model hold 161 validation annotations (`buf.validate`) |
+| Rules in the code | More than the 95 sentinels: the deployment rules state about 115 messages under a few codes, and the access rules 46 |
+
+So no tag of the data model needs a new number.
+
 ### How the built code stands
 
 | Point | Built |
