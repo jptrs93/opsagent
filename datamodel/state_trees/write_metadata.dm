@@ -29,7 +29,7 @@ type WriteMetadata {
         session@6: ?(core.UserSession.id@1 | core.AgentSession.id@2)
         // Counts the writes of the entity. Version 1 is the create. A write
         // of version n is accepted only when the current version is n - 1.
-        version@2: u32 [min = 1]
+        version@2: core.PositiveU32
         // the author's clock at the write; acceptance.time minus this is the
         // lag of the write
         time@3: i64

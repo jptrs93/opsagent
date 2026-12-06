@@ -11,10 +11,10 @@ import "reported"
 // The first message of a write connection. The node reports its statuses
 // above each version. A new leader states what it holds, so a node sends
 // again what a lost tail took.
-type WriteStreamOpening mat {
+type WriteStreamOpening@M {
     // the version of the latest status the primary holds for each instance
     // of the node that has one
-    status_watermarks@1: []type StatusWatermark {
+    status_watermarks@1: []type StatusWatermark@C4 {
         reserve @2
         instance_id@1: core.Instance.id
         version@3: u32
@@ -35,9 +35,9 @@ type WriteStreamOpening mat {
 //   the oldest of an instance and numbers the rest again.
 // - The built contract carries the watermarks in the snapshot of the
 //   projection, and neither side implements the limit.
-type StatusBatch mat {
+type StatusBatch@M {
     statuses@1: []type StatusVersion {
-        version@1: u32 [min = 1]
+        version@1: core.PositiveU32
         status@2: reported.InstanceStatus
     }
 }

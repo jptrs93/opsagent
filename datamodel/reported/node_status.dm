@@ -1,6 +1,6 @@
 import "core"
 
-type NodeStatus@17 root {
+type NodeStatus@R17 {
     node_id@1: core.Node.id [key]
     // The time the status was observed. It orders nothing: a status is a
     // version of the statuses of its node, and the write states it.

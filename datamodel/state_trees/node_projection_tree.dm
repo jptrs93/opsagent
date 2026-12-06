@@ -29,16 +29,16 @@ import "core"
 type PeerNode {
     underlay_address@1: ?(core.IPv4Address@1 | core.IPv6Address@2)
     wg_public_key@2: string
-    wg_listen_port@3: u32 [max = 65535, min = 1]
+    wg_listen_port@3: core.Port
 }
 
-type Peer {
+type Peer@C6 {
     node_id@1: core.Node.id
     peer_node@2: PeerNode
 }
 
 type Rule {
-    source@1: type RulePeer {
+    source@1: type RulePeer@C7 {
         space_id@1: core.Space.id
         deployment_id@2: ?core.Deployment.id
     }
@@ -46,18 +46,18 @@ type Rule {
     ports@3: []core.NetworkPolicy.NetPortMatch
 }
 
-type NodeProjectionTree mat {
+type NodeProjectionTree@M {
     cluster@2: leaf type Cluster {
         ula_prefix@1: [6]u8
     }
-    node_exclusive@3: []type NodeExclusive {
+    node_exclusive@3: []type NodeExclusive@C8 {
         node_id@1: leaf core.Node.id
-        assigned@4: []leaf type Assignment {
+        assigned@4: []leaf type Assignment@C9 {
             instance_id@1: core.Instance.id
             instance@2: core.Instance
             config@3: core.Deployment
         }
-        live@5: leaf []type LiveDeployment {
+        live@5: leaf []type LiveDeployment@C10 {
             deployment_id@1: core.Deployment.id
             volume_id@2: u64
         }
@@ -67,53 +67,53 @@ type NodeProjectionTree mat {
             peer_node@1: PeerNode
             ingress_publish@2: []type IngressPublish {
                 address@1: ?(core.IPv4Address@1 | core.IPv6Address@2)
-                port@2: u32 [max = 65535, min = 1]
+                port@2: core.Port
             }
         }
     }
     peers@4: type Peers {
-        by_space@4: []type SpacePeers {
+        by_space@4: []type SpacePeers@C11 {
             space_id@1: leaf core.Space.id
             nodes@2: []leaf Peer
         }
         // the hosts and the publishers of a deployment whose ingress another node publishes
-        by_ingress@5: []type IngressPeers {
+        by_ingress@5: []type IngressPeers@C12 {
             deployment_id@1: leaf core.Deployment.id
             nodes@2: []leaf Peer
         }
     }
-    routes@5: []type SpaceRoutes {
+    routes@5: []type SpaceRoutes@C13 {
         space_id@1: leaf core.Space.id
-        deployments@2: []type DeploymentRoutes {
+        deployments@2: []type DeploymentRoutes@C14 {
             deployment_id@1: leaf core.Deployment.id
-            placements@4: []leaf type Placement {
+            placements@4: []leaf type Placement@C15 {
                 instance_id@1: core.Instance.id
                 hosting_node_id@2: core.Node.id
                 ordinal@3: u32
             }
             serving@5: []type ServingOrdinal {
                 ordinal@1: leaf u32
-                nodes@2: []leaf type ServingNode {
+                nodes@2: []leaf type ServingNode@C16 {
                     node_id@1: core.Node.id
                 }
             }
         }
     }
-    dns@6: []type SpaceDns {
+    dns@6: []type SpaceDns@C17 {
         space_id@1: leaf core.Space.id
-        services@2: []leaf type DnsService {
+        services@2: []leaf type DnsService@C18 {
             deployment_id@1: core.Deployment.id
             name@2: string
             ordinals@3: []u32
         }
     }
     rules@7: type Rules {
-        by_source@1: []type SpaceRules {
+        by_source@1: []type SpaceRules@C19 {
             space_id@1: leaf core.Space.id
             targets@2: []type TargetRules {
                 // 0 = the whole space
                 deployment_id@1: leaf u64
-                rules@2: []leaf type PolicyRule {
+                rules@2: []leaf type PolicyRule@C20 {
                     policy_id@1: core.NetworkPolicy.id
                     rule@2: Rule
                 }

@@ -18,12 +18,20 @@ import "block_log_proposed"
 //   the state root of that head.
 // - The control entries that name the leader reach the holder apart from
 //   these frames.
-type CoreStreamFrame mat {
-    block_seq@1: u64 [min = 1]
+type CoreStreamFrame@M1 {
+    block_seq@1: u64
     epoch@2: u64
     events@3: ?block_log_proposed.StreamBlock
     core_head@4: block_log_proposed.StreamHead
     reported_head_hash@5: [32]u8
     reserve @6
-    signature@7: bytes [min_length = 1]
+    signature@7: bytes
+    laws value {
+        block_seq_positive@1 {
+            assert block_seq >= 1
+        }
+        signature_not_empty@2 {
+            assert signature.len() >= 1
+        }
+    }
 }

@@ -49,21 +49,21 @@ type NodeStatusCounts {
     pruned@3: u64
 }
 
-type ReportedStateTree mat {
+type ReportedStateTree@M {
     reserve @6
-    spaces@1: []type ReportedSpace {
+    spaces@1: []type ReportedSpace@C21 {
         space_id@1: leaf core.Space.id
-        deployments@2: []type ReportedDeployment {
+        deployments@2: []type ReportedDeployment@C22 {
             reserve @3
             deployment_id@1: leaf core.Deployment.id
-            instance_statuses@2: []type InstanceStatuses {
+            instance_statuses@2: []type InstanceStatuses@C23 {
                 reserve @2
                 instance_id@1: leaf core.Instance.id
                 versions@3: []leaf reported.InstanceStatus
             }
         }
     }
-    node_statuses@2: []type NodeStatuses {
+    node_statuses@2: []type NodeStatuses@C24 {
         reserve @2
         node_id@1: leaf core.Node.id
         versions@3: []leaf reported.NodeStatus

@@ -35,7 +35,7 @@ import "state_trees"
 //   part of the viewer, or one or more sidecars, or it is a heartbeat.
 // - A sidecar is a value that is no part of a state tree. It is sent whole,
 //   replaces the one the viewer held, and has no block of its own.
-type ViewerMessage mat {
+type ViewerMessage@M {
     reserve @1, @2, @3
     // nothing but block_seq changed
     heartbeat@4: bool
@@ -81,7 +81,7 @@ type ViewerMessage mat {
     // a message for each deployment whose ingress the primary cannot serve
     // as stated, within the deployments the viewer takes
     ingress_diagnostics@6: ?type IngressDiagnosticList {
-        items@1: []type IngressDiagnostic {
+        items@1: []type IngressDiagnostic@C1 {
             deployment_id@1: core.Deployment.id
             message@2: string
         }
@@ -96,7 +96,7 @@ type ViewerMessage mat {
     // derived for the viewer from the node access policies: the spaces each
     // node the viewer takes may run, within the spaces the viewer takes
     node_access@9: ?type NodeAccessList {
-        items@1: []type NodeAccess {
+        items@1: []type NodeAccess@C2 {
             node_id@1: core.Node.id
             run_deployment_spaces@2: []core.Space.id
         }
@@ -117,7 +117,7 @@ type ViewerMessage mat {
 //   removal for each path the viewer no longer takes, and the leaves under
 //   each path it gained. The whole part is not sent again.
 // - No change of one tree depends on a change of the other.
-type BlockFrame mat {
+type BlockFrame@M {
     block_seq@1: i64
     // the leader's clock at the block: the time of its last event, epoch ms
     time@2: i64
@@ -150,7 +150,7 @@ type ReportedFrame {
 }
 
 // One change to a tree: the leaf now at a path, or the removal of a path.
-type StateChange {
+type StateChange@C3 {
     reserve @1
     // The tag of each field and the id of each element on the way from the
     // top type of the tree to the leaf. The element of a list of versions
@@ -162,8 +162,8 @@ type StateChange {
     // the leaf at the path, absent in a removal. A JSON response carries
     // entity_type, entity_id and version beside it
     leaf@4: ?StateLeaf
-    laws {
-        a_change_sets_or_removes {
+    laws value {
+        a_change_sets_or_removes@1 {
             forbid removed && leaf is present
             forbid !removed && leaf is absent
         }

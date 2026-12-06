@@ -1,7 +1,7 @@
 // Each module is an independent log with its own namespace.
-module block_log_proposed
-module core
-module materialised_node_local
-module reported
-module state_trees
-module wire
+module block_log_proposed@1
+module core@2
+module materialised_node_local@3
+module reported@4
+module state_trees@5
+module wire@6

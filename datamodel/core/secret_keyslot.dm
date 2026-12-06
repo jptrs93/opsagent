@@ -1,15 +1,15 @@
-type SecretKeyslot@21 root {
+type SecretKeyslot@R21 {
     id@1: u64 [key]
-    smk_version@2: u32 [min = 1]
-    wrapped_smk@3: bytes [min_length = 1]
-    nonce@4: bytes [min_length = 1]
-    wrapping@5: type MachineKey@1 {
+    smk_version@2: PositiveU32
+    wrapped_smk@3: NonEmptyBytes
+    nonce@4: NonEmptyBytes
+    wrapping@5: type MachineKey@C30 {
         node_id@1: Node.id
-    } | type RecoveryCode@2 {
-        kdf_salt@1: bytes [min_length = 1]
-    }
-    laws {
-        recovery_slot_kept on delete {
+    }@1 | type RecoveryCode {
+        kdf_salt@1: NonEmptyBytes
+    }@2
+    laws instance {
+        recovery_slot_kept@1 on delete {
             forbid before.wrapping is RecoveryCode
         }
     }

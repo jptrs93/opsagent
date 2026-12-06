@@ -13,29 +13,34 @@
 //   derives, and the create of a user is signed with that key.
 // - The fields are choices made while building and are not confirmed.
 
-type UserInvite@28 root {
+type UserInvite@R28 {
     id@1: u64 [key]
     label@2: string
-    token_hash@3: ?bytes [min_length = 1, mutable = false]
+    token_hash@3: ?NonEmptyBytes
     // absent: no limit
-    max_uses@4: ?u32 [min = 1, mutable = false]
+    max_uses@4: ?PositiveU32
     // the users created with the invite
     uses@5: u32
-    expires_at@6: i64 [mutable = false]
+    expires_at@6: i64
     revoked_at@7: ?i64
     grants@8: [](AuthzRule@1 | AuthzGrant.AuthzTemplateGrant@2)
-    laws {
-        uses_within_limit {
+    laws value {
+        uses_within_limit@1 {
             assert max_uses is absent || uses <= max_uses ?? 0
         }
-        uses_only_grow on update {
+    }
+    laws instance {
+        uses_only_grow@2 on update {
             assert before.uses <= after.uses
         }
-        revoked_once on update {
+        revoked_once@3 on update {
             assert before.revoked_at is absent || before.revoked_at == after.revoked_at
         }
-        never_deleted on delete {
+        never_deleted@4 on delete {
             forbid true
+        }
+        fixed_after_creation@5 on update {
+            immutable (token_hash, max_uses, expires_at)
         }
     }
 }

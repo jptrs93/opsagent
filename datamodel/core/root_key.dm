@@ -30,21 +30,26 @@
 // - Which stream holds a root key. A worker checks a control entry against
 //   it.
 
-type RootKey root {
+type RootKey@R {
     id@1: u64 [key]
-    created_time@2: i64 [mutable = false]
-    signing_public_key@3: bytes [min_length = 1, mutable = false]
-    wrap_public_key@4: bytes [min_length = 1, mutable = false]
+    created_time@2: i64
+    signing_public_key@3: NonEmptyBytes
+    wrap_public_key@4: NonEmptyBytes
     revoked_time@5: ?i64
-    laws {
-        revoked_once on update {
+    laws instance {
+        revoked_once@1 on update {
             assert before.revoked_time is absent || before.revoked_time == after.revoked_time
         }
-        one_stays_unrevoked [scan = true] {
-            assert revoked_time is absent || (any k in RootKey where k.id != id : k.revoked_time is absent)
-        }
-        never_deleted on delete {
+        never_deleted@2 on delete {
             forbid true
+        }
+        fixed_after_creation@3 on update {
+            immutable (created_time, signing_public_key, wrap_public_key)
+        }
+    }
+    laws entity {
+        one_stays_unrevoked@4 [scan = true] {
+            assert revoked_time is absent || (any k in RootKey where k.id != id : k.revoked_time is absent)
         }
     }
 }

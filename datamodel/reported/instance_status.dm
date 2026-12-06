@@ -1,6 +1,6 @@
 import "core"
 
-type InstanceStatus@16 root {
+type InstanceStatus@R16 {
     instance_id@1: core.Instance.id [key]
     // The time the node observed the status. It orders nothing: a status is
     // a version of the statuses of its instance, and the write states it.
@@ -21,7 +21,7 @@ type InstanceStatus@16 root {
         }
     }
     runner@4: ?type RunnerStatus {
-        running_pid@2: ?u32 [min = 1]
+        running_pid@2: ?core.PositiveU32
         running_artifact@3: string
         status@4: enum RunningStatus {
             NoDeployment@1

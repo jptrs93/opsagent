@@ -96,9 +96,9 @@ enum AuthorKind {
     UserRecovery@5
 }
 
-type StreamBlock {
-    events@1: []type WriteEvent {
-        header@1: type EventHeader {
+type StreamBlock@C1 {
+    events@1: []type WriteEvent@C2 {
+        header@1: type EventHeader@C3 {
             // the leader's clock
             time@1: i64
             author_kind@2: AuthorKind
@@ -109,14 +109,14 @@ type StreamBlock {
             author_time@6: i64
             // the operation group of the write. 0 where the write states none
             operation_group_id@7: u32
-            laws {
-                session_of_a_user {
+            laws value {
+                session_of_a_user@1 {
                     forbid author_kind != User && session is present
                 }
             }
         }
-        mutations@2: []type Mutation {
-            header@1: type MutationHeader {
+        mutations@2: []type Mutation@C4 {
+            header@1: type MutationHeader@C5 {
                 // the tag of a root type of the core module
                 entity_type@1: u32
                 kind@2: enum MutationKind {
@@ -131,8 +131,8 @@ type StreamBlock {
                 // Required in both streams.
                 version@4: u32
                 source_id@5: u64
-                laws {
-                    fields_of_a_kind {
+                laws value {
+                    fields_of_a_kind@1 {
                         forbid kind != Clone && source_id != 0
                         forbid kind == Clone && source_id == 0
                     }
@@ -144,17 +144,27 @@ type StreamBlock {
             }
             reserve @3
             reserve @4
-            laws {
-                payload_of_a_change {
+            laws value {
+                payload_of_a_change@1 {
                     forbid header.kind == Delete && body.payload is present
                     forbid header.kind != Delete && body.payload is absent
                 }
             }
-        } [min_items = 1]
+        }
         reserve @3
         // the author's, over the event. Absent until writes are signed
-        signature@4: ?bytes [min_length = 1]
-    } [min_items = 1]
+        signature@4: ?core.NonEmptyBytes
+        laws value {
+            mutations_not_empty@1 {
+                assert mutations.len() >= 1
+            }
+        }
+    }
+    laws value {
+        events_not_empty@1 {
+            assert events.len() >= 1
+        }
+    }
 }
 
 // Where one stream is after a block.
@@ -164,8 +174,8 @@ type StreamHead {
     state_root@3: [32]u8
 }
 
-type Block root {
-    block_seq@1: u64 [min = 1]
+type Block@R1 {
+    block_seq@1: core.PositiveU64 [key]
     epoch@2: u64
     core@3: ?StreamBlock
     reported@4: ?StreamBlock
@@ -174,10 +184,10 @@ type Block root {
         core@1: StreamHead
         reported@2: StreamHead
         reserve @3
-        signature@4: bytes [min_length = 1]
+        signature@4: core.NonEmptyBytes
     }
-    laws {
-        writes_a_stream {
+    laws value {
+        writes_a_stream@1 {
             assert core is present || reported is present
         }
     }

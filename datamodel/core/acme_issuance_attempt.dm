@@ -89,14 +89,14 @@
 //   attempt and retry_after would move there. It would also be the place for
 //   the spaces of a hostname and for a key of its own.
 
-type AcmeIssuanceAttempt@27 root {
+type AcmeIssuanceAttempt@R27 {
     id@1: u64 [key]
-    hostname@2: string [max_length = 253, min_length = 1, mutable = false]
-    attempt@3: u32 [min = 1, mutable = false]
-    method@4: Deployment.DeploymentSpec.NetworkingConfig.Ingress.HttpsConfig.AcmeCertSource.AcmeChallenge [mutable = false]
-    initiator@5: Node.id [mutable = false]
-    answering_nodes@6: []Node.id [min_items = 1, mutable = false]
-    state@7: enum AcmeIssuanceState {
+    hostname@2: Hostname
+    attempt@3: PositiveU32
+    method@4: Deployment.DeploymentSpec.NetworkingConfig.Ingress.HttpsConfig.AcmeCertSource.AcmeChallenge
+    initiator@5: Node.id
+    answering_nodes@6: []Node.id
+    state@7: enum AcmeIssuanceState@E1 {
         Requested@1
         ChallengePosted@2
         ChallengeReady@3
@@ -110,8 +110,8 @@ type AcmeIssuanceAttempt@27 root {
         }
     }
     challenge@8: ?type AcmeChallengeAnswer {
-        token@1: string [min_length = 1]
-        key_authorization@2: string [min_length = 1]
+        token@1: NonEmptyString
+        key_authorization@2: NonEmptyString
     }
     certificate@9: ?type AcmeIssuedCertificate {
         secret@1: SecretRef
@@ -122,27 +122,37 @@ type AcmeIssuanceAttempt@27 root {
         reason@1: string
         retry_after@2: i64
     }
-    ready_reports@11: []type AcmeChallengeReadyReport {
+    ready_reports@11: []type AcmeChallengeReadyReport@C1 {
         node@1: Node.id
         time@2: i64
     }
-    laws {
-        one_open_attempt where state in [Requested, ChallengePosted, ChallengeReady] {
-            unique (hostname)
-        }
-        initiator_answers {
+    laws value {
+        initiator_answers@1 {
             assert answering_nodes.contains(initiator)
         }
-        challenge_when_posted {
+        challenge_when_posted@2 {
             assert state not in [ChallengePosted, ChallengeReady] || challenge is present
         }
-        certificate_when_issued {
+        certificate_when_issued@3 {
             assert state != Issued || certificate is present
             forbid state != Issued && certificate is present
         }
-        failure_when_failed {
+        failure_when_failed@4 {
             assert state != Failed || failure is present
             forbid state != Failed && failure is present
+        }
+        answering_nodes_not_empty@5 {
+            assert answering_nodes.len() >= 1
+        }
+    }
+    laws instance {
+        fixed_after_creation@6 on update {
+            immutable (hostname, attempt, method, initiator, answering_nodes)
+        }
+    }
+    laws entity {
+        one_open_attempt@7 where state in [Requested, ChallengePosted, ChallengeReady] {
+            unique (hostname)
         }
     }
 }

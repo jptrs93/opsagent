@@ -1,8 +1,8 @@
-type Space@8 root {
-    id@1: u64 [key, max = 65535]
-    name@2: string [min_length = 1]
-    laws {
-        space_name {
+type Space@R8 {
+    id@1: SpaceNumber [key]
+    name@2: NonEmptyString
+    laws entity {
+        space_name@1 {
             unique (name)
         }
     }

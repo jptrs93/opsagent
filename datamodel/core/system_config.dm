@@ -1,6 +1,6 @@
-type SystemConfig@15 root {
+type SystemConfig@R15 {
     reserve @3
-    id@1: u8 [key, max = 1, min = 1]
+    id@1: SingletonId [key]
     settings@2: type ClusterSettings {
         http_web@1: type HttpWebSettings {
             enabled@1: BoolSetting
@@ -49,13 +49,18 @@ type SystemConfig@15 root {
             s3_path@2: StringSetting
         }
     }
-    network_ula_prefix@4: [6]u8 [mutable = false]
-    laws {
-        locally_assigned_ula {
+    network_ula_prefix@4: [6]u8
+    laws value {
+        locally_assigned_ula@1 {
             assert network_ula_prefix[0] == 253
         }
-        never_deleted on delete {
+    }
+    laws instance {
+        never_deleted@2 on delete {
             forbid true
+        }
+        fixed_after_creation@3 on update {
+            immutable (network_ula_prefix)
         }
     }
 }

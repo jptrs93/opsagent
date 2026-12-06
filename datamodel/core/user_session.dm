@@ -19,25 +19,30 @@
 // gone with the master password. What a session may reach follows from the
 // status of its user.
 
-type UserSession@19 root {
+type UserSession@R19 {
     reserve @4, @10, @11, @12
     id@1: u64 [key]
-    session_id@2: string [min_length = 1, mutable = false]
-    user_id@3: User.id [mutable = false]
-    expires_at@5: i64 [mutable = false]
+    session_id@2: NonEmptyString
+    user_id@3: User.id
+    expires_at@5: i64
     revoked_at@6: ?i64
-    requesting_address@7: string [mutable = false]
-    user_agent@8: string [mutable = false]
-    token_hash@9: ?bytes [min_length = 1, mutable = false]
-    laws {
-        user_session_id {
-            unique (session_id)
-        }
-        revoked_once on update {
+    requesting_address@7: string
+    user_agent@8: string
+    token_hash@9: ?NonEmptyBytes
+    laws instance {
+        revoked_once@1 on update {
             assert before.revoked_at is absent || before.revoked_at == after.revoked_at
         }
-        never_deleted on delete {
+        never_deleted@2 on delete {
             forbid true
+        }
+        fixed_after_creation@3 on update {
+            immutable (session_id, user_id, expires_at, requesting_address, user_agent, token_hash)
+        }
+    }
+    laws entity {
+        user_session_id@4 {
+            unique (session_id)
         }
     }
 }

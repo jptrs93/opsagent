@@ -268,7 +268,7 @@ type UserSessionWrapper {
     session@2: core.UserSession
 }
 
-type CoreStateTree mat {
+type CoreStateTree@M {
     cluster@1: type Cluster {
         system_config@1: leaf SystemConfigWrapper
         nodes@2: []leaf NodeWrapper
@@ -291,7 +291,7 @@ type CoreStateTree mat {
     spaces@2: []type SpaceState {
         space@1: leaf SpaceWrapper
         // An element stays when its deployment is deleted.
-        deployments@2: []type DeploymentState {
+        deployments@2: []type DeploymentState@C1 {
             id@1: leaf core.Deployment.id
             reserve @2
             // every version, with the version that deleted the deployment
@@ -301,23 +301,23 @@ type CoreStateTree mat {
             instances@4: []leaf InstanceWrapper
             reserve @5
         }
-        secrets@3: []type SecretState {
+        secrets@3: []type SecretState@C2 {
             id@1: leaf core.Secret.id
             versions@2: []leaf SecretWrapper
         }
-        plain_values@4: []type PlainValueState {
+        plain_values@4: []type PlainValueState@C3 {
             id@1: leaf core.PlainValue.id
             versions@2: []leaf PlainValueWrapper
         }
         vault_directories@5: []leaf VaultDirectoryWrapper
-        assets@6: []type AssetState {
+        assets@6: []type AssetState@C4 {
             id@1: leaf core.Asset.id
             versions@2: []leaf AssetWrapper
         }
         asset_directories@7: []leaf AssetDirectoryWrapper
     }
     users@3: []leaf UserWrapper
-    sessions@4: []type UserSessions {
+    sessions@4: []type UserSessions@C5 {
         user_id@1: leaf core.User.id
         agent_sessions@2: []leaf AgentSessionWrapper
         user_sessions@3: []leaf UserSessionWrapper

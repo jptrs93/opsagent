@@ -1,4 +1,4 @@
-type Node@3 root {
+type Node@R3 {
     id@1: u64 [key]
     status@2: enum NodeLifecycleStatus {
         reserve @0
