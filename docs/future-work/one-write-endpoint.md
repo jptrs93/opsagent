@@ -204,6 +204,8 @@ The split of 2026-12-05 maps to the levels:
 ### The end state the user stated
 
 - **The violation.** The typed definition of a law violation of `../e2edesign` is adopted, and tweaks are allowed: a law by its numbers (module, level, kind and number of the owner, tag of the law), and paths into the written value as steps of field tags, list indexes, map keys and alternative tags. A final error is these numbers and paths. A text for a reader is not needed now, and can be a package of its own later.
+- **The classes of an error.** The error of an operation is one of a few higher classes, and the law violations are under one of them. The write errors of `../e2edesign` can be extended for the others. Stated later on 2026-12-06.
+- **`AccessRejection`** is one general class: the author does not hold a permission, or an entity the operation involves does not exist. The error does not say which. Stated later on 2026-12-06.
 - **`apigen`** holds the entity types and probably the violation types. The value laws are standalone functions or methods of each entity, and each gives a list of violations. Every write request can run them before it calls the engine. `apigen` also holds the definitions, constants and sentinels of every law tag.
 - **The engine** is responsible for the instance, entity and global laws.
 - **An operation group** has rules of its own on what is valid for the operation. It rejects a combination of writes that is not valid in it. This is perhaps an error category of its own.
