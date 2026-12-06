@@ -25,7 +25,10 @@ The target changed on 2026-12-04. The phase of 2026-12-03 aimed at one general w
 | A write has no state between its mutations. Rules of one entity are checked for each mutation, and laws are checked on the end state | [Validation](#validation) | Agreed. Built |
 | Validation is before any touch, against the current state and a delta that is local to the write. A law is checked for the keys the write made dirty | [Validation](#validation) | Agreed. Proposed by the user. Built |
 | Three phases of validation: the payload alone, the entity with its version before, the laws inside the lock | [Validation](#validation) | Stated by the user. Built. Since 2026-12-05 the second phase runs inside the lock too, which the assistant chose |
-| The rules are split in two: entity-local validation, and the laws that cross entities with the access policy. The engine owns the second. The caller of the engine does admission | [The engine holds the pathways](#the-engine-holds-the-pathways) | Stated by the user on 2026-12-05. Built on 2026-12-05, with the choices of that section not confirmed |
+| The rules are split in two: entity-local validation, and the laws that cross entities with the access policy. The engine owns the second. The caller of the engine does admission | [The engine holds the pathways](#the-engine-holds-the-pathways) | Stated by the user on 2026-12-05. Built on 2026-12-05, with the choices of that section not confirmed. Since 2026-12-06 the split is stated as the four levels |
+| A law has one of four levels, by what it reads: value, instance, entity, global. The definition is the one of `../e2edesign` | [Laws by level](#laws-by-level) | Stated by the user on 2026-12-06. The data model states its laws by level, and the docs name the built checks by level. The code is as it was |
+| A refusal names the law by its numbers and the paths into the written value. The value laws and the identities of every law are in `apigen`. The engine holds the instance, entity and global laws. A group has rules of its own. The engine answers access for a read | [Laws by level](#laws-by-level) | Stated by the user on 2026-12-06 as the end state wanted. Not built |
+| The data model is the specification, and the engine holds a materialised state that must be able to produce the state tree at a recent block | [Laws by level](#laws-by-level) | Stated by the user on 2026-12-06 |
 | The engine owns every cache and index a check reads | [Indexes](#indexes) | Agreed. Built for the laws of the write, with the walks and caches the section lists left |
 | The server changes no field inside the signed input. A body that is not in normal form is refused | [Normal form](#normal-form) | Decided by the user. Built |
 | The client puts a deployment spec in normal form, and the server checks that it is | [Normal form](#normal-form) | Decided by the user on 2026-12-04. Built |
@@ -91,7 +94,7 @@ The concept does not fix how a group states what it allows. The forms the user g
 - Each group checks, inside its pathway, that the write is a combination it allows. Groups need not check it the same way.
 - Each implementation validates what it needs. The groups do not share one list of checks.
 - A law is a statement of what is always true of the data. A group that allows only mutations that can affect one law checks that law alone.
-- Validation that is common to every group may run before the dispatch, or each pathway may call it first. The first two phases of [Validation](#validation), which are entity-local, are the candidate. Either form is an implementation detail.
+- Validation that is common to every group may run before the dispatch, or each pathway may call it first. The first two phases of [Validation](#validation), which check the value and instance laws, are the candidate. Either form is an implementation detail.
 
 ### What it gives
 
@@ -154,13 +157,13 @@ Chosen by the assistant while building, and not confirmed:
 
 | Choice | What was built |
 |---|---|
-| Where the entity-local rules live | `lib/laws/local.go` (`Shape`, `Change`), and not `apigen`. `apigen` is generated code and its hand-written extensions, and the rules call `lib/authz`, `lib/deployrules` and `lib/netpolicy`, which import `apigen` |
+| Where the value and instance laws live | `lib/laws/local.go` (`Shape`, `Change`), and not `apigen`. `apigen` is generated code and its hand-written extensions, and the rules call `lib/authz`, `lib/deployrules` and `lib/netpolicy`, which import `apigen` |
 | What runs before the queue | The shape alone. Every rule that reads the state runs in the operation: the entity before the write, the version, the permissions. The phase that read the entity before the lock, and the second read of the versions it needed, are gone |
 | Who holds which permission | A user holds what its grants give, and less in an agent session. The node of the primary holds every permission. Every other author is refused: another node, the root key, an invite, a recovery |
 | What the engine does not check of an author | That the user is active, and that the session is live. The route policy decides both before the handler builds the author |
 | The connection of a node | The delete of a deployment asks whether its node is connected. The engine reads the last status of the node in the reported stream. The handler handed it the answer before. A rule of the core stream therefore reads the reported stream |
 | The listeners the platform reserves | Derived in the engine from the settings entity of the state the write would leave. The settings service handed them in before. A state with no settings entity reserves none |
-| The normal form of a deployment | A rule across entities, in the engine: it reads the asset of each asset mount |
+| The normal form of a deployment | A rule of the global level, in the engine: it reads the asset of each asset mount |
 | Admission | Two checks: the repository of a Nix source and the content of a certificate secret (`deployments.Admission`), and the preparation of a settings write. The handler makes the first only for a mutation the caller holds the permission for, because admission now runs before the engine checks permissions |
 | `Reaction` | Not built. The handler does what follows a write, after `Wait` |
 | The kinds of a refusal | Invalid, denied and stale, derived from the error of the refusal. No IO kind: a storage error stops the process |
@@ -175,11 +178,78 @@ What still feels awkward, raised by the assistant:
 
 - The engine has two ways in, and the second holds its rules outside the engine. The user's statement names `Submit` as the one way in.
 - Admission runs before the permissions are checked, so the handler asks the access service first, for the deployments alone. The engine then checks again.
-- `lib/laws` holds three things: the indexes, the refusals, and the entity-local rules. The rules switch on the type of the entity and call three other rule packages. The errors a refusal maps to are spread over those packages and `state`.
+- `lib/laws` holds three things: the indexes, the refusals, and the value and instance laws. The rules switch on the type of the entity and call three other rule packages. The errors a refusal maps to are spread over those packages and `state`.
 - A refusal of the engine is a Go error that a handler maps to a wire error by comparing sentinels. Some rule packages return wire errors (`apigen.ApiErr`) directly.
 - The node of the primary holds every permission as an author. A handler of a test with no access service writes as that node.
 - Two caches hold the rules of the grants: the engine's and the access service's.
 - The asset operation lock and the secret manager's cache are outside the engine, and the handler brackets the write with them.
+
+## Laws by level
+
+Stated by the user on 2026-12-06. The levels are adopted, and [Laws](../engineering/api.md#laws) defines them as this project uses them. The rest of this section is the end state the user wants, which is not built, with how the built code stands against it and the points the assistant raised.
+
+### The levels
+
+The definition is the one of `../e2edesign` (`docs/laws.md` there), and `datamodel/` states its laws by it since 2026-12-06: every law has a level, a tag and an identity, the bounds of a field are scalars or value laws, and a field that is fixed is part of an instance law.
+
+The split of 2026-12-05 maps to the levels:
+
+| 2026-12-05 | Level |
+|---|---|
+| Validation that is local to one entity instance and needs the request alone | `value` |
+| Validation that is local to one entity instance and needs the entity before the write | `instance` |
+| Laws that cross entity instances | `entity` |
+| Laws that cross entity types, with the access policy | `global` |
+
+### The end state the user stated
+
+- **The violation.** The typed definition of a law violation of `../e2edesign` is adopted, and tweaks are allowed: a law by its numbers (module, level, kind and number of the owner, tag of the law), and paths into the written value as steps of field tags, list indexes, map keys and alternative tags. A final error is these numbers and paths. A text for a reader is not needed now, and can be a package of its own later.
+- **`apigen`** holds the entity types and probably the violation types. The value laws are standalone functions or methods of each entity, and each gives a list of violations. Every write request can run them before it calls the engine. `apigen` also holds the definitions, constants and sentinels of every law tag.
+- **The engine** is responsible for the instance, entity and global laws.
+- **An operation group** has rules of its own on what is valid for the operation. It rejects a combination of writes that is not valid in it. This is perhaps an error category of its own.
+- **Access for a read.** The interface of the engine should expose a method that checks access for a read or a reveal.
+- **`lib/laws`** is fine as helper code alone. The instance of an index lives in the engine, is owned by it, and is built again at a start. The user slightly favours specialised structures over one general index, and leaves the design to the assistant.
+
+The framing the user stated for these:
+
+- The data model is the specification of the state, of its laws and of how it may be mutated. Later it also defines the operation groups, and possibly more, such as read queries.
+- The engine accepts write operations. It evaluates whether one is valid, and which laws it violates when it is not.
+- In the purest model the mutation function of each operation group is specialist code, written for what that operation may do. It builds a staged delta and checks whether a law is violated, in the naive case by a replay of every block. A read query could be answered by a replay too.
+- The materialised state is an optimisation of that. It is equal to the state trees in concept, and a snapshot of it at block N is enough for a primary to resume and replay from N alone.
+- What the materialised state is in storage can be more, and separate: the tree as structure and metadata, the value data held apart in a form that serves lookups, further indexes, and some denormalised data.
+- **The minimum materialised state** is the tree snapshot at a recent block N: the structure, the metadata and all the value data under it. The storage must be able to produce it. Every further structure must be derivable from it.
+- Which structures exist is decided by the read queries and the law checks together, so one structure can serve both. An index of which entities refer to a secret is an example.
+- All of it is an internal concern of the engine and its storage. The engine may also keep structures in memory alone, and build them from the materialised state at a start.
+
+### How the built code stands
+
+| Point | Built |
+|---|---|
+| The owner of the index | The engine. `state.Trees.Laws` is built with the trees at an open and folded from each applied mutation |
+| The shape of the index | One map of keys to holders for every kind (`laws.Index`), with two keys that have no holder and mark a law that walks the state |
+| The value laws | `laws.Shape` in `lib/laws`, and the generated `Validate` of `apigen` (443 functions, from the annotations of the proto files). `Submit` runs both on the goroutine of the caller |
+| The instance laws | `laws.Change` in `lib/laws`, called by the engine |
+| A refusal | A Go error. `lib/*` and `state` declare 95 sentinels, and a handler maps each to a wire error. Three kinds: invalid, denied, stale |
+| The rules of a group | A type or kind the group does not take, and a stated move that differs from the derived one, are refused as invalid. No kind of its own |
+| Access for a read | Outside the engine: `grants.Service` and `viewscope`, with a cache of the rules beside the engine's |
+| Who checks laws | The pathways of `Submit`. Every other writer hands the engine a function and holds its rules outside it |
+| The minimum materialised state | The entity tables of the SQLite file, written in one transaction with the block. `asset_store` is outside the log and outside this state |
+
+### Points raised by the assistant
+
+Not decided.
+
+- **A refusal that is no law.** The definition of `../e2edesign` keeps a small set of write errors beside the violations. This write has more of them: a request that is malformed, a rule of the group, a version that is stale, an update that changes nothing, an entity that does not exist for the author. The error of an operation would hold both: the rejections with a kind, and the violations for each mutation.
+- **Access as laws.** The data model states no law for a permission, so a denied write has no identity to name. Candidates: prose laws of the global level, one for the write of each root and one for each further permission of a deployment spec, with the path to the part that needs it; or a kind of rejection beside the violations.
+- **Which tags a path holds.** A path is field tags. The data model is the target design, and its shapes differ from the proto in places. A path needs one of the two to be the reference, or the two to agree for the entities a write takes.
+- **Every refusal needs a law.** The code has rules the data model states no law for, and the data model states laws the code does not check. A table of each sentinel against a law comes before any code, and adds prose laws where the language cannot state a rule.
+- **The constants are generated.** The generated identifier types of `../e2edesign` are not implemented. A root with no number (`RootKey`) stops a generator.
+- **Two sources of value laws.** The generated `Validate` and the hand-written value laws are of the same level. A bound of a scalar would be stated in both.
+- **Who runs the value laws.** The generated mux can run them after it decodes a request, so no handler forgets and the engine checks no value law.
+- **The entities a move names.** A refusal of a move lists the entities that block it. The definition says an error names no stored instance. The list fits a rejection of the group, and not a violation.
+- **Preconditions.** Some checks of the engine are not laws of the state: the delete of a deployment that needs its node connected reads the reported stream. As a rule of the group it is a precondition of the operation, which is what `require` is in `../e2edesign`.
+- **The order.** The permissions are checked before the instance laws, so a denied write reveals nothing. The definition checks value and instance laws first. An error that stops early is marked truncated.
+- **The other writers.** The engine is responsible for the laws of a write only when the write runs a pathway. About 55 writers do not.
 
 ## The write
 
@@ -323,7 +393,7 @@ The built chain took the form of 2026-12-03 on 2026-12-04, in the phase the user
 
 Agreed on 2026-12-03, after the user challenged the generic write: a fixed operation knows what to check, a generic write lets a caller try combinations that no operation offers, and the target is a cluster of 100,000 nodes with one primary that serves the writes.
 
-The agreed form is built: a write has no state between its mutations, validity is entity-local validation and laws on the end state, the three phases the user stated, the delta that is local to a write, and laws checked for the keys the write made dirty. See [The one write](../engineering/api.md#the-one-write).
+The agreed form is built: a write has no state between its mutations, validity is the value and instance laws of each mutation and the entity and global laws on the end state, the three phases the user stated, the delta that is local to a write, and laws checked for the keys the write made dirty. See [The one write](../engineering/api.md#the-one-write).
 
 The conditions under which every combination of mutations is covered. They are proposed here and not confirmed as rules:
 
@@ -357,7 +427,7 @@ Decided by the user on 2026-12-03: the server changes no field that is inside th
 
 | Case | On 2026-12-03 | Rule |
 |---|---|---|
-| Names with surrounding space, mount paths that are not clean, policy lists that are not sorted and unique | The server rewrites | Refused by entity-local validation. The refusal names the field |
+| Names with surrounding space, mount paths that are not clean, policy lists that are not sorted and unique | The server rewrites | Refused by a rule of the value level. The refusal names the field |
 | A default | The server writes the default into the stored settings | The client states it ([Explicit defaults](#explicit-defaults)). The rule of 2026-12-03, an absent field meaning the default, is replaced |
 | The key of an asset in an `AssetEnv` | Copied from the asset at the write. Read by the deployment form alone | The field goes. The browser reads the key of the asset |
 | The version of a stopped deployment whose source changed | The server clears it | The client clears it. Refused otherwise |

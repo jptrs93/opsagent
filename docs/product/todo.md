@@ -3,7 +3,7 @@
 ## Backlog
 
 - Consider splitting Git discovery and exact source validation into dedicated API contracts; the current implementation keeps the existing flag-based endpoint for compatibility.
-- Validate entities on the write path, and enforce the `laws` of `datamodel/*.dm` as generated checks. Requests are validated today (`req.Validate()` in the generated mux) and some domain validators exist; entities are not checked when written.
+- Enforce the laws of `datamodel/*.dm` as checks that name the law a write breaks. The one write checks rules that are written by hand, at the four levels of a law ([api.md](../engineering/api.md#laws)); the code does not read the data model, and a refusal names no law. The end state wanted is in [one-write-endpoint.md](../future-work/one-write-endpoint.md#laws-by-level).
 - Show the log space used on each node and in total, including the WAL and unsealed files. Compression (zstd parquet), 30-day retention and the bucket archive exist; the Replication tab shows only the bytes of sealed files for each node.
 - Assets have no option to re-pin the deployments that use them when a new version is written, as secrets and plain values have (`update_referencing_deployments`).
 - Spaces: list which deployments a space contains. The Spaces page shows counts of deployments, secrets, values and assets only.

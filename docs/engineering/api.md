@@ -680,6 +680,74 @@ operation group and mutations. A mutation is a header `{entity_type, kind,
 entity_id, version}` and a body whose payload is the entity whole, as the
 write leaves it (`CoreEntity`). There is no partial write.
 
+##### Laws
+
+A law is a rule that every valid state, or every valid change of state,
+satisfies. The data model (`datamodel/`) states the laws of the entities,
+in the language of `../e2edesign`, whose `docs/laws.md` defines them. This
+project uses the four levels of that definition since 2026-12-06. The level
+of a law says what the law reads, and so what must be at hand to check it:
+
+| Level | The law reads | It can be checked with | Examples |
+|---|---|---|---|
+| `value` | The value it is declared on, and nothing else | The request alone, before any state is read | A port between 1 and 65535, a name that is not empty, port forwarding in virtual mode alone |
+| `instance` | One entity, before and after the write | The stored entity and the written one | A field that is fixed after the create, a built-in that is not deleted, a counter that only grows |
+| `entity` | Other entities of the same type | The entities of that type, or an index of them | A name that is unique, a directory whose parent is in its space |
+| `global` | Entities of another type | The state across types | A reference to an entity that exists, a placement on a member node, the access policy |
+
+- **The order.** Each level reads what the level before it reads, and
+  something more. A law is at the lowest level that covers what it reads.
+  The tool infers the level from the reads and refuses a law that is
+  declared at another level.
+- **What a level tells a caller.** A value or an instance violation means
+  the request is wrong, and the same request fails again. An entity or a
+  global violation means the request conflicts with the state.
+- **The identity** of a law is
+  `<module>.<level>.<Owner>@<owner tag>.<law tag>`, as in
+  `core.value.Port@S1.1` and `core.entity.Space@R8.1`. The owner is what
+  declares the law, and its tag is a letter for its kind and a number: `R`
+  a root (an entity type; the number is its `CoreEntityType`), `C` a child
+  type, `S` a scalar, `E` an enum, `G` a law group, `M` a materialised
+  type. The numbers are the identity and the names are labels.
+  `datamodel/model.root` numbers the modules, and `core` is 2.
+- **A scalar** names a primitive with the value laws of every use of it
+  (`datamodel/core/scalars.dm`: `Port`, `PositiveU32`, `PositiveU64`,
+  `SpaceNumber`, `SingletonId`, `Name`, `FileName`, `Hostname`,
+  `NonEmptyString`, `NonEmptyBytes`).
+- **Built-in laws** are not written. A key is unique
+  (`entity.<Root>.key`) and never changes (`instance.<Root>.key`), a
+  reference names an entity that exists (`global.<Owner>.<field>.exists`,
+  or `entity.` when a root refers to itself), and an enum with a
+  `transitions` block moves along its edges alone.
+- **The permissions of an author** are of the global level: they read the
+  grants. The data model states no law for them.
+- `e2e laws datamodel` lists every law with its identity. The `core`
+  module states 143 laws (66 value, 40 instance, 24 entity, 13 global), and
+  its keys, references and transitions imply 90 more. `RootKey` has no root
+  number, since it is not built as an entity.
+
+The code does not read the data model. Each rule is written by hand, and
+the levels are checked in these places:
+
+| Level | Checked | By |
+|---|---|---|
+| `value` | In `Submit`, on the goroutine of the caller, before the queue | `laws.Shape` (`lib/laws/local.go`) and the generated `Validate` of the body |
+| `instance` | In the operation of the engine | `laws.Change` |
+| `entity`, `global` | In the operation of the engine | `Type.Authorize`, `Type.Normal` and `Type.Context` of a `state.Type`, and the laws of `state/write_laws.go` over the law indexes |
+
+What is not built:
+
+- A refusal is a Go error that a handler maps to a wire error
+  ([Submit](#submit)). It does not carry the identity of a law or a path
+  into the value.
+- The code and the data model do not state the same laws. The code holds
+  rules the data model states no law for: the normal form of a body, the
+  last cluster admin, the published hostnames, the permissions. The data
+  model is the target design, and it states laws for entities the one
+  write does not take.
+- Only the pathways of `Submit` check laws. Every other writer holds its
+  rules in its own operation ([The queue](#the-queue)).
+
 ##### Operation groups
 
 An operation group is two things: a definition of the combinations of
@@ -758,32 +826,38 @@ The write runs in three phases:
 
 | Phase | Reads | Rules | Where |
 |---|---|---|---|
-| 1, `shape` | The request alone | The header and the kind, then the rules of each body that read the entity alone (`laws.Shape`), then the generated validation of the body | In `Submit`, on the goroutine of the caller |
-| 2, `before` | The entity before each mutation | The permissions of the author (`Type.Authorize`), the version, the rules of the change (`laws.Change`), and the normal form of a body that names another entity (`Type.Normal`) | On the engine's goroutine |
-| 3, `check` | The state the write would leave | The ids of the creates, the rules of a type that read other entities (`Type.Context`), the laws for the keys the write made dirty | On the engine's goroutine |
+| 1, `shape` | The request alone | The header and the kind, then the value laws of each body (`laws.Shape`), then the generated validation of the body | In `Submit`, on the goroutine of the caller |
+| 2, `before` | The entity before each mutation | The permissions of the author (`Type.Authorize`), the version, the instance laws (`laws.Change`), and the normal form of a body that names another entity (`Type.Normal`) | On the engine's goroutine |
+| 3, `check` | The state the write would leave | The ids of the creates, then the entity and global laws: the rules of a type that read other entities (`Type.Context`), and the laws for the keys the write made dirty | On the engine's goroutine |
 
 Phases 2 and 3 run in one operation of the engine, so no other write falls
-between them and no version is read twice.
+between them and no version is read twice. The permissions are of the
+global level and are checked first in the operation, so a write of an
+author who does not hold them is refused for that and for nothing that
+reads more of the state.
 
-The rules are in two places, by what they read:
+The rules are in two places, by their [level](#laws):
 
-| Rules | Read | Package |
+| Level | Rules | Package |
 |---|---|---|
-| Entity-local | The entity a mutation states (`laws.Shape`), and the entity before it (`laws.Change`). Both switch on the type of the entity and call the rule functions of `lib/authz`, `lib/deployrules`, `lib/netpolicy` and `lib/laws` itself | `lib/laws/local.go` |
-| Across entities | Other entities, the laws of the state and the permissions of the author | `storage/primarydb/state` |
+| `value`, `instance` | The entity a mutation states (`laws.Shape`), and the entity before it (`laws.Change`). Both switch on the type of the entity and call the rule functions of `lib/authz`, `lib/deployrules`, `lib/netpolicy` and `lib/laws` itself | `lib/laws/local.go` |
+| `entity`, `global` | Other entities, the laws over the indexes and the permissions of the author | `storage/primarydb/state` |
 
 `apigen` holds the entities and the generated validation of their fields,
-and no rule beside it. What the pathway holds for an entity type beside
-the entity-local rules is a `state.Type`: the kinds it takes, how to read
-it, and `Authorize`, `Normal` and `Context`. The rules of a type run ahead
+which is of the value level, and no rule beside it. What the pathway holds
+for an entity type beside its value and instance laws is a `state.Type`:
+the kinds it takes, how to read it, and `Authorize`, `Normal` and
+`Context`. The rules of a type run ahead
 of the generated validation of the body, so a refusal is the one the type
 states.
 
 The permissions of a write are read from its author, inside the engine
 ([Submit](#submit)).
 
-The laws are checked against indexes the engine holds beside the state
-trees (`lib/laws`, `state.Trees.Laws`):
+The entity and global laws that have an index are checked against indexes
+the engine holds beside the state trees (`lib/laws`, `state.Trees.Laws`).
+The engine owns the index: it builds it from the tables at an open and
+folds it from each applied mutation.
 
 - `laws.Entries` gives the entries an entity contributes, as keys
   (`laws.Key`): a name, a vault key, an asset key, the identity, the volume
@@ -2701,7 +2775,7 @@ Version 20 replaced `MsgToPrimary.status_write` (field 1, reserved) with
 
 ## Adding new endpoints
 
-A write of an entity is not a new endpoint. It is a kind of an entity type of [the one write](#the-one-write): a `state.Type` in `storage/primarydb/state` and its entity-local rules in `lib/laws/local.go`, with the entries of the entity in `lib/laws` when a law reads them. An endpoint is added for a read, for a protocol, and for a write the one write does not take.
+A write of an entity is not a new endpoint. It is a kind of an entity type of [the one write](#the-one-write): a `state.Type` in `storage/primarydb/state` and its value and instance laws in `lib/laws/local.go`, with the entries of the entity in `lib/laws` when a law reads them. An endpoint is added for a read, for a protocol, and for a write the one write does not take.
 
 1. Add the RPC to the `api-contract/*_service.proto` file for the listener it belongs on. Request/response message types go in the entity's `api-contract/model_<entity>_operations.proto`; if the endpoint returns a clean data model shape directly, define it in `api-contract/model/<entity>.proto` instead.
 2. Run `bash api-contract/proto_generate.sh`.
