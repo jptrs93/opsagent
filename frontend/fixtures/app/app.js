@@ -27,6 +27,7 @@ const defaults = {
     opendeploySecretsExplorerView: JSON.stringify({expanded: ["space:1", "space:2", "space:3", "space:4", "dir:1", "dir:2", "dir:3", "dir:5", "dir:7", "dir:8"]}),
     opendeployAssetsExplorerView: JSON.stringify({expanded: ["space:1", "space:2", "space:3", "space:4", "dir:1", "dir:3", "dir:4", "dir:5"]}),
 };
+defaults.opsagent_agent_link_tokens = JSON.stringify({1: {1: "ai_1.Zm9yLXRoZS1maXh0dXJlLW9ubHktbm90LWEtcmVhbC10b2tlbg"}});
 for (const [key, value] of Object.entries(defaults)) {
     try { if (localStorage.getItem(key) == null) localStorage.setItem(key, value); } catch {}
 }

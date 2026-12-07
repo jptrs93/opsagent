@@ -1,8 +1,55 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    agentLinkEntity, agentLinkInstructionsUrl, agentLinkName, agentLinkRequest, agentLinkSecret, agentLinkStatus, agentLinkToken, agentLinkUses, sessionLinkName,
+    AGENT_LINK_TOKENS_KEY, DEFAULT_AGENT_LINK_DAYS, DEFAULT_AGENT_LINK_REQUESTS, agentLinkEntity, agentLinkInstructionsUrl, agentLinkName, agentLinkPrompt,
+    agentLinkRequest, agentLinkSecret, agentLinkStatus, agentLinkToken, agentLinkUses, heldAgentLinkTokens, keepAgentLinkToken, pruneAgentLinkTokens,
+    sessionLinkName,
 } from './agentLinks.js';
+
+const memoryStorage = (initial = {}) => {
+    const data = new Map(Object.entries(initial));
+    return {getItem: (key) => data.has(key) ? data.get(key) : null, setItem: (key, value) => { data.set(key, String(value)); }, data};
+};
+
+test('a new link expires in 90 days and takes 1000 requests unless the form says otherwise', () => {
+    assert.equal(DEFAULT_AGENT_LINK_DAYS, 90);
+    assert.equal(DEFAULT_AGENT_LINK_REQUESTS, 1000);
+    assert.deepEqual(agentLinkRequest({label: '', maxUses: String(DEFAULT_AGENT_LINK_REQUESTS), days: String(DEFAULT_AGENT_LINK_DAYS)}),
+        {label: '', maxUses: 1000, expiresInDays: 90});
+});
+
+test('the prompt for an agent holds the link and says what to do with it', () => {
+    const url = agentLinkInstructionsUrl('https://deploy.example.com', 'ai_3.abc');
+    const prompt = agentLinkPrompt(url);
+    assert.ok(prompt.includes(url));
+    assert.match(prompt, /approval code/);
+    assert.ok(!prompt.includes('\n'));
+});
+
+test('a browser keeps the tokens of the links it made, for each user, until a link is closed', () => {
+    const now = Date.UTC(2026, 11, 7, 12, 0, 0);
+    const at = (hours) => new Date(now + hours * 3600e3);
+    const storage = memoryStorage();
+    assert.deepEqual(heldAgentLinkTokens(storage, 1), {});
+    keepAgentLinkToken(storage, 1, 4, 'ai_4.a');
+    keepAgentLinkToken(storage, 1, 5, 'ai_5.b');
+    keepAgentLinkToken(storage, 1, 6, 'ai_6.c');
+    keepAgentLinkToken(storage, 2, 7, 'ai_7.d');
+    assert.deepEqual(heldAgentLinkTokens(storage, 1), {4: 'ai_4.a', 5: 'ai_5.b', 6: 'ai_6.c'});
+    assert.deepEqual(heldAgentLinkTokens(storage, '2'), {7: 'ai_7.d'});
+
+    assert.deepEqual(pruneAgentLinkTokens(storage, 1, [], now), {4: 'ai_4.a', 5: 'ai_5.b', 6: 'ai_6.c'}, 'an empty list drops nothing');
+    const links = [{id: 4, uses: 0, expiresAt: at(24)}, {id: 5, uses: 0, expiresAt: at(24), revokedAt: at(-1)}, {id: 6, uses: 0, expiresAt: at(-1)}];
+    assert.deepEqual(pruneAgentLinkTokens(storage, 1, links, now), {4: 'ai_4.a'});
+    assert.deepEqual(heldAgentLinkTokens(storage, 1), {4: 'ai_4.a'});
+    assert.deepEqual(heldAgentLinkTokens(storage, 2), {7: 'ai_7.d'});
+    assert.deepEqual(pruneAgentLinkTokens(storage, 1, [{id: 4, uses: 1, maxUses: 1, expiresAt: at(24)}], now), {});
+    assert.deepEqual(JSON.parse(storage.data.get(AGENT_LINK_TOKENS_KEY)), {2: {7: 'ai_7.d'}});
+
+    assert.deepEqual(heldAgentLinkTokens(memoryStorage({[AGENT_LINK_TOKENS_KEY]: 'not json'}), 1), {});
+    assert.deepEqual(heldAgentLinkTokens(undefined, 1), {});
+    keepAgentLinkToken(undefined, 1, 4, 'ai_4.a');
+});
 
 test('the line for an agent is the instructions URL with the token of the link', () => {
     assert.equal(agentLinkInstructionsUrl('https://deploy.example.com', 'ai_3.abc'), 'https://deploy.example.com/v1/agent-sessions/instructions?invite=ai_3.abc');

@@ -58,7 +58,7 @@ export const frame = ({title, testid, onClose}, ...body) => div(
             }, closeIcon({class: "h-4 w-4"}))),
         div({class: "app-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4"}, div({class: "flex flex-col gap-4"}, ...body))));
 
-export const copyButton = (value, testid = "user-link-copy") => {
+export const copyButton = (value, testid = "user-link-copy", label = "Copy") => {
     const copied = van.state(false);
     return button({
         type: "button",
@@ -69,7 +69,7 @@ export const copyButton = (value, testid = "user-link-copy") => {
             copied.val = true;
             setTimeout(() => { copied.val = false; }, 1500);
         },
-    }, () => copied.val ? checkIcon({class: "h-3 w-3 text-green-400"}) : copyIcon({class: "h-3 w-3"}), () => copied.val ? "Copied" : "Copy");
+    }, () => copied.val ? checkIcon({class: "h-3 w-3 text-green-400"}) : copyIcon({class: "h-3 w-3"}), () => copied.val ? "Copied" : label);
 };
 
 const linkPanel = ({kind, created, text, onClose}) => {

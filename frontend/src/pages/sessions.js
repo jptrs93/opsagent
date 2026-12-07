@@ -6,7 +6,9 @@ import {agentSessionInvitesS, agentSessionsS, userSessionsS} from "../state/depl
 import {clearLoginState, loginS} from "../state/login.js";
 import {plusIcon} from "../lib/icons.js";
 import {formatHistoryTime} from "../lib/date.js";
-import {agentLinkName, agentLinkStatus, agentLinkUses, sessionLinkName} from "../lib/agentLinks.js";
+import {
+    agentLinkInstructionsUrl, agentLinkName, agentLinkPrompt, agentLinkStatus, agentLinkUses, pruneAgentLinkTokens, sessionLinkName,
+} from "../lib/agentLinks.js";
 import {
     orderSessions,
     sessionExpiresAt,
@@ -16,7 +18,7 @@ import {
 } from "../lib/agentSessions.js";
 import {userSessionLive, userSessionStatus, summarizeUserAgent} from "../lib/userSessions.js";
 import {tabButton, tabStrip} from "../components/tabs.js";
-import {agentLinkOverlay} from "../components/agentLinkOverlay.js";
+import {agentLinkOverlay, browserStorage} from "../components/agentLinkOverlay.js";
 import {confirmOverlay} from "../components/nodeInviteOverlay.js";
 
 const {button, div, p, span, table, tbody, td, th, thead, tr} = van.tags;
@@ -50,6 +52,30 @@ const rowAction = ({label, name = label, title = name, tone, disabled, onclick})
     "aria-label": name,
     onclick,
 }, label);
+
+// A row action that copies a text and says so for a moment.
+const copyAction = ({label, name, text, testid}) => {
+    const copied = van.state(false);
+    return button({
+        type: "button",
+        class: "access-action access-action-quiet",
+        title: name,
+        "aria-label": name,
+        "data-testid": testid,
+        onclick: async () => {
+            try { await navigator.clipboard.writeText(text); } catch {}
+            copied.val = true;
+            setTimeout(() => { copied.val = false; }, 1500);
+        },
+    }, () => copied.val ? "Copied" : label);
+};
+
+const sectionHead = (title, text, extra = "", ...actions) => div(
+    {class: `flex flex-none items-start justify-between gap-3 p-2 slate:px-3 slate:py-3 graphite:px-3 graphite:py-2.5 ${extra}`},
+    div({class: "flex min-w-0 flex-col gap-0.5"},
+        span({class: "text-xs font-semibold text-gray-200"}, title),
+        p({class: "text-xs text-gray-400"}, text)),
+    ...actions);
 
 const errorLine = (error, testId) => () => error.val
     ? p({class: "px-2 pt-1.5 text-xs text-red-400 slate:px-3 graphite:px-3", "data-testid": testId}, error.val)
@@ -115,13 +141,17 @@ function agentSessionsTab() {
         );
     };
 
+    // The tokens this browser holds are read again once it has made a link.
+    const made = van.state(0);
+    const userId = () => loginS.val?.userId || 0;
     const openLink = () => {
-        overlay.val = agentLinkOverlay({userId: loginS.val?.userId || 0, onClose: closeOverlay});
+        overlay.val = agentLinkOverlay({userId: userId(), onClose: closeOverlay, onCreated: () => { made.val++; }});
     };
 
-    const linkRow = (link) => {
+    const linkRow = (link, token) => {
         const status = agentLinkStatus(link);
         const name = agentLinkName(link);
+        const url = token && status.open ? agentLinkInstructionsUrl(window.location.origin, token) : "";
         const revoke = () => {
             overlay.val = confirmOverlay({
                 title: `Revoke the agent link ${name}`,
@@ -140,7 +170,19 @@ function agentSessionsTab() {
             tdCell("whitespace-nowrap text-gray-400 tabular-nums", formatHistoryTime(link.expiresAt)),
             statusCell(status, span({"data-testid": `agent-link-status-${link.id}`}, status.label)),
             tdCell("w-px",
-                div({class: "flex items-center justify-end"},
+                div({class: "flex items-center justify-end gap-1.5"},
+                    url ? copyAction({
+                        label: "Copy prompt",
+                        name: `Copy the agent link ${name} with a prompt for the agent`,
+                        text: agentLinkPrompt(url),
+                        testid: `agent-link-copy-prompt-${link.id}`,
+                    }) : "",
+                    url ? copyAction({
+                        label: "Copy link",
+                        name: `Copy the agent link ${name}`,
+                        text: url,
+                        testid: `agent-link-copy-url-${link.id}`,
+                    }) : "",
                     link.revokedAt ? "" : rowAction({
                         label: "Revoke",
                         name: `Revoke the agent link ${name}`,
@@ -152,28 +194,28 @@ function agentSessionsTab() {
 
     return div(
         {class: "flex flex-1 min-h-0 flex-col"},
-        div(
-            {class: "flex flex-none items-start justify-between gap-3 p-2 slate:px-3 slate:py-3 graphite:px-3 graphite:py-2.5"},
-            div({class: "flex min-w-0 flex-col gap-0.5"},
-                span({class: "text-xs font-semibold text-gray-200"}, "Agent links"),
-                p({class: "text-xs text-gray-400"},
-                    "An agent given a link can ask for a session. Each request appears below and waits for your approval.")),
+        sectionHead("Agent links",
+            "An agent given a link can ask for a session. A link can be copied again in the browser that made it.", "",
             button({
                 type: "button", "data-testid": "agent-link-open",
                 class: "access-toolbar-button access-toolbar-primary flex-none",
                 onclick: openLink,
-            }, plusIcon({class: "w-3.5 h-3.5"}), "New agent link"),
-        ),
+            }, plusIcon({class: "w-3.5 h-3.5"}), "New agent link")),
         () => {
+            made.val;
             const links = agentSessionInvitesS.val;
+            const tokens = pruneAgentLinkTokens(browserStorage(), userId(), links);
             return div(
                 {class: "app-scroll max-h-44 flex-none overflow-y-auto", "data-testid": "agent-link-list"},
                 denseTable(
                     [thCell("Link"), thCell("Created"), thCell("Requests"), thCell("Expires"), thCell("Status"), thCell("", "w-px")],
-                    links.length ? links.map(linkRow) : [emptyRow(6, "No agent links yet")],
+                    links.length ? links.map((link) => linkRow(link, tokens[Number(link.id)])) : [emptyRow(6, "No agent links yet")],
                 ),
             );
         },
+        sectionHead("Sessions",
+            "Each request an agent makes waits here for your approval. Approve it when its code is the one the agent shows.",
+            "mt-5 border-t border-gray-800"),
         errorLine(error, "agent-session-error"),
         () => {
             const ordered = orderSessions(agentSessionsS.val);

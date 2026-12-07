@@ -4,6 +4,19 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## Next release (not released)
+
+### What changed
+
+- **An agent link can be copied again.** The browser that made an agent
+  link keeps its token, and the row of the link on Sessions has *Copy
+  prompt*, which copies the link inside a sentence for the agent, and
+  *Copy link*. The primary still holds the hash of the token alone, so
+  another browser cannot show the link, and neither can this one for a
+  link made before the upgrade. A new link expires in 90 days and takes
+  1,000 requests unless the form says otherwise; it was 7 days and no
+  limit. The sessions table has a heading of its own under the links.
+
 ## v0.0.644 (released 2026-12-07)
 
 ### What changed

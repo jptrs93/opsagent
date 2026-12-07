@@ -6,35 +6,46 @@ import {AGENT_SESSION_INVITE} from "../state/tree.js";
 import {create, created as createdId, write} from "../state/write.js";
 import {sha256Of} from "../lib/sha256.js";
 import {
-    DEFAULT_AGENT_LINK_DAYS, MAX_AGENT_LINK_DAYS, agentLinkEntity, agentLinkInstructionsUrl, agentLinkRequest, agentLinkSecret, agentLinkToken,
+    DEFAULT_AGENT_LINK_DAYS, DEFAULT_AGENT_LINK_REQUESTS, MAX_AGENT_LINK_DAYS, agentLinkEntity, agentLinkInstructionsUrl, agentLinkPrompt, agentLinkRequest,
+    agentLinkSecret, agentLinkToken, keepAgentLinkToken,
 } from "../lib/agentLinks.js";
 import {formatDate} from "../lib/date.js";
 import {actionButton, actionRow, copyButton, field, frame, notice, numberField, quietButton, runner, section} from "./userLinks.js";
 
 const {code, div, input, p, span} = van.tags;
 
+export const browserStorage = () => {
+    try {
+        return globalThis.localStorage;
+    } catch {
+        return undefined;
+    }
+};
+
 const createdPanel = ({created, onClose}) => {
     const url = agentLinkInstructionsUrl(window.location.origin, created.token);
     return div({class: "flex flex-col gap-4"},
-        notice("ok", "An agent given this line can ask for a session. Each request still waits on this page until you approve it."),
+        notice("ok", "An agent given this link can ask for a session. Each request still waits on this page until you approve it."),
         div({class: "flex flex-col gap-1.5"},
             div({class: "flex items-center justify-between gap-2"},
                 span({class: "auth-label"}, "Give this to an agent"),
-                copyButton(url, "agent-link-url-copy")),
+                div({class: "flex items-center gap-1.5"},
+                    copyButton(agentLinkPrompt(url), "agent-link-prompt-copy", "Copy prompt"),
+                    copyButton(url, "agent-link-url-copy", "Copy link"))),
             code({class: "block select-all whitespace-pre-wrap break-all rounded bg-code p-3 text-xs text-gray-200", "data-testid": "agent-link-url"}, url),
             p({class: "text-[11px] text-gray-500"},
-                `It can be followed until ${formatDate(created.expiresAt)}, or until it is revoked. It is shown here once, so copy it now and keep it private.`)),
+                `It can be followed until ${formatDate(created.expiresAt)}, or until it is revoked. Keep it private. This browser keeps the link, so it can be copied again from the list of links here. No other browser can show it.`)),
         actionRow(actionButton("Done", onClose, {primary: true, testid: "agent-link-done"})));
 };
 
 // An agent link is a link of the user who is signed in. An agent that holds
 // it may ask for a session of that user, and each request waits for an
 // approval.
-export function agentLinkOverlay({userId, onClose}) {
+export function agentLinkOverlay({userId, onClose, onCreated = () => {}}) {
     const error = van.state("");
     const created = van.state(null);
     const label = van.state("");
-    const maxUses = van.state("");
+    const maxUses = van.state(String(DEFAULT_AGENT_LINK_REQUESTS));
     const days = van.state(String(DEFAULT_AGENT_LINK_DAYS));
     const run = runner(error);
 
@@ -46,7 +57,11 @@ export function agentLinkOverlay({userId, onClose}) {
         const hash = await sha256Of(new TextEncoder().encode(secret));
         const link = agentLinkEntity(request, userId, hash);
         const receipt = await write(create(AGENT_SESSION_INVITE, link));
-        created.val = {token: agentLinkToken(createdId(receipt, AGENT_SESSION_INVITE), secret), expiresAt: link.expiresAt};
+        const id = createdId(receipt, AGENT_SESSION_INVITE);
+        const token = agentLinkToken(id, secret);
+        keepAgentLinkToken(browserStorage(), userId, id, token);
+        onCreated();
+        created.val = {token, expiresAt: link.expiresAt};
     });
 
     const formPanel = div({class: "flex flex-col gap-5"},

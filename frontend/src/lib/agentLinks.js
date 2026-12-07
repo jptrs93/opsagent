@@ -3,9 +3,11 @@
 // they can be unit tested outside a browser.
 
 export {nodeInviteSecret as agentLinkSecret} from "./nodeInvites.js";
+import {inviteStatus} from "./userLinks.js";
 export {inviteStatus as agentLinkStatus, inviteUses as agentLinkUses} from "./userLinks.js";
 
-export const DEFAULT_AGENT_LINK_DAYS = 7;
+export const DEFAULT_AGENT_LINK_DAYS = 90;
+export const DEFAULT_AGENT_LINK_REQUESTS = 1000;
 export const MAX_AGENT_LINK_DAYS = 365;
 
 const INSTRUCTIONS_PATH = "/v1/agent-sessions/instructions";
@@ -20,6 +22,59 @@ export const agentLinkToken = (id, secret) => `${AGENT_LINK_TOKEN_KIND}${Number(
 // carries the token of the link.
 export const agentLinkInstructionsUrl = (origin, token) =>
     `${String(origin || "").replace(/\/+$/, "")}${INSTRUCTIONS_PATH}?invite=${encodeURIComponent(token)}`;
+
+// What a user pastes to an agent with the link: the URL and what to do with
+// it.
+export const agentLinkPrompt = (url) =>
+    `Read the OpenDeploy API instructions at ${url} and follow them to request a session. Show me the approval code and wait for me to approve it. Keep the link and the token of the session private.`;
+
+// The tokens of the links a browser made, which it keeps so that a link can
+// be copied again: {user id: {link id: token}} under one key of its storage.
+// The primary holds the hash of a token alone, so another browser cannot
+// show the link.
+export const AGENT_LINK_TOKENS_KEY = "opsagent_agent_link_tokens";
+
+const readTokens = (storage) => {
+    try {
+        const all = JSON.parse(storage?.getItem(AGENT_LINK_TOKENS_KEY) || "{}");
+        return all && typeof all === "object" && !Array.isArray(all) ? all : {};
+    } catch {
+        return {};
+    }
+};
+
+const writeTokens = (storage, all) => {
+    try { storage?.setItem(AGENT_LINK_TOKENS_KEY, JSON.stringify(all)); } catch {}
+};
+
+// The tokens the storage holds for the links of a user, by link id.
+export const heldAgentLinkTokens = (storage, userId) => {
+    const held = readTokens(storage)[Number(userId)];
+    return held && typeof held === "object" ? held : {};
+};
+
+export function keepAgentLinkToken(storage, userId, linkId, token) {
+    const all = readTokens(storage);
+    all[Number(userId)] = {...heldAgentLinkTokens(storage, userId), [Number(linkId)]: token};
+    writeTokens(storage, all);
+}
+
+// Drops the tokens of the links of a user that can no longer be followed:
+// the ones the list holds as revoked, expired or used up. A token whose
+// link the list does not hold stays, since the list is empty until the
+// state has loaded. It returns the tokens left.
+export function pruneAgentLinkTokens(storage, userId, links, now = Date.now()) {
+    const held = heldAgentLinkTokens(storage, userId);
+    const closed = new Set((links || []).filter((link) => !inviteStatus(link, now).open).map((link) => String(Number(link.id))));
+    const left = Object.fromEntries(Object.entries(held).filter(([id]) => !closed.has(id)));
+    if (Object.keys(left).length !== Object.keys(held).length) {
+        const all = readTokens(storage);
+        if (Object.keys(left).length) all[Number(userId)] = left;
+        else delete all[Number(userId)];
+        writeTokens(storage, all);
+    }
+    return left;
+}
 
 // The agent session invite a create states, from what the form gave, the
 // user it is for and the hash of the secret of its token.
