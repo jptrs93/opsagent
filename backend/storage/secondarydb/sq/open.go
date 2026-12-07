@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"fmt"
 
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
@@ -16,13 +17,24 @@ var migrations string
 
 // Open opens (creating if needed) the secondary-local database and returns the
 // query layer bound to it. All SQL — generated and hand-written — lives on
-// *Queries.
+// *Queries. The schema and the format are written in one transaction: a
+// process that stops inside its first open must leave a database with no
+// table, which the next open takes, and not tables with no format, which it
+// refuses.
 func Open(dbPath string) *Queries {
 	db := sqlitedb.MustOpen(dbPath)
 	requireDataModelFormat(db)
-	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema.sql")
+	tx, err := db.Begin()
+	if err != nil {
+		panic(fmt.Errorf("applying the schema: %w", err))
+	}
+	defer tx.Rollback()
+	sqlitedb.ApplySchema(tx, schemaFiles, "sql/schema.sql")
+	markFormatVersion(tx)
+	if err := tx.Commit(); err != nil {
+		panic(fmt.Errorf("applying the schema: %w", err))
+	}
 	sqlitedb.ApplyMigrations(db, migrations)
-	markFormatVersion(db)
 	return New(db)
 }
 

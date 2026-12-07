@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+
+	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
 
 const DataModelFormatVersion = 5
@@ -49,7 +51,7 @@ func requireDataModelFormat(db *sql.DB) {
 	}
 }
 
-func markFormatVersion(db *sql.DB) {
+func markFormatVersion(db sqlitedb.Execer) {
 	if _, err := db.Exec(`INSERT OR IGNORE INTO local_kv (key, value) VALUES (?, ?)`, formatVersionKey, []byte(strconv.Itoa(DataModelFormatVersion))); err != nil {
 		panic(fmt.Errorf("format version: %w", err))
 	}
