@@ -23,11 +23,12 @@ import {allowedSpaceNames, runsEverySpace} from "../lib/nodeSpaces.js";
 import {dataDiskUsage, extraDiskUsages, latestByNode, usageTone} from "../lib/nodeMetrics.js";
 import {formatValue} from "../components/lineChart.js";
 import {nodeAccessPoliciesPage} from "./nodeAccessPolicies.js";
-import {dialAddress, NODE_ENROLLMENT_REQUESTED} from "../lib/nodeInvites.js";
+import {dialAddress, NODE_ENROLLMENT_REQUESTED, nodeInviteLink, nodeInviteToken, secondaryInstallCommand} from "../lib/nodeInvites.js";
+import {copyIconButton} from "../components/userLinks.js";
 import {inviteStatus, inviteUses} from "../lib/userLinks.js";
 import {absoluteTime, asDate, formatDate, formatDateTime, relativeTime} from "../lib/date.js";
 import {authorDisplayName} from "../lib/users.js";
-import {checkIcon, closeIcon, copyIcon, plusIcon, searchIcon, trashIcon} from "../lib/icons.js";
+import {checkIcon, closeIcon, copyIcon, linkIcon, plusIcon, searchIcon, trashIcon} from "../lib/icons.js";
 
 const MEMBER_NORMAL = 4, MEMBER_DRAINING = 6, MEMBER_EVICTED = 8;
 
@@ -653,9 +654,33 @@ export function clusterPage() {
 
     const madeBy = (author) => authorDisplayName(author) || "—";
 
+    // The link of a node invite carries the fingerprint of the cluster CA,
+    // which is read once, when the list first holds an invite to copy. A
+    // viewer who may not create a node is not given it and copies no link.
+    const clusterCa = van.state("");
+    let clusterCaAsked = false;
+    const askClusterCa = () => {
+        if (clusterCaAsked) return;
+        clusterCaAsked = true;
+        capi.getV1NodeInvitesClusterCa().then(({fingerprint}) => { clusterCa.val = fingerprint; }).catch(() => {});
+    };
+    const inviteLink = (invite) => nodeInviteLink(window.location.origin, nodeInviteToken(invite), clusterCa.val);
+
+    const inviteCopies = (invite, name) => {
+        if (!clusterCa.val) return "";
+        const link = inviteLink(invite);
+        const command = secondaryInstallCommand({clusterAddr: clusterDialAddress(), link, version: primaryAgentVersion()});
+        return [
+            command ? copyIconButton({text: command, title: `Copy the install command of the node invite ${name}`, testid: `node-invite-copy-command-${invite.id}`}) : "",
+            copyIconButton({text: link, title: `Copy the link of the node invite ${name}`, testid: `node-invite-copy-link-${invite.id}`, icon: linkIcon}),
+        ];
+    };
+
     const inviteRow = (invite) => {
         const status = inviteStatus(invite);
         const name = inviteName(invite);
+        const copies = status.open && nodeInviteToken(invite);
+        if (copies) askClusterCa();
         const revoke = () => {
             overlay.val = confirmOverlay({
                 title: `Revoke the node invite ${name}`,
@@ -675,12 +700,14 @@ export function clusterPage() {
             td({class: "truncate py-1.5 pr-3 text-gray-400"}, formatDate(invite.expiresAt, "never")),
             td({class: "truncate py-1.5 pr-3"}, span({class: `text-xs ${status.tone}`, "data-testid": `node-invite-status-${invite.id}`}, status.label)),
             td({class: "py-1 pr-3 text-right"},
-                status.open ? button({
-                    type: "button", title: `Revoke the node invite ${name}`, "aria-label": `Revoke the node invite ${name}`,
-                    class: "inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-gray-500 hover:text-red-400",
-                    "data-testid": `node-invite-revoke-${invite.id}`,
-                    onclick: revoke,
-                }, trashIcon({class: "h-3.5 w-3.5"})) : ""),
+                status.open ? div({class: "inline-flex items-center justify-end gap-0.5"},
+                    copies ? () => span({class: "inline-flex items-center gap-0.5"}, inviteCopies(invite, name)) : "",
+                    button({
+                        type: "button", title: `Revoke the node invite ${name}`, "aria-label": `Revoke the node invite ${name}`,
+                        class: "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-gray-500 hover:text-red-400",
+                        "data-testid": `node-invite-revoke-${invite.id}`,
+                        onclick: revoke,
+                    }, trashIcon({class: "h-3.5 w-3.5"}))) : ""),
         );
     };
 
@@ -688,7 +715,7 @@ export function clusterPage() {
         const invites = nodeInvitesS.val;
         if (!invites.length) return emptyLine("No node invites. A node invite is a link that a machine follows to ask to join.");
         return table({class: "w-full table-fixed text-[13px]"},
-            colgroup(col({style: "width:28%"}), col({style: "width:16%"}), col({style: "width:14%"}), col({style: "width:13%"}), col({style: "width:13%"}), col({style: "width:10%"}), col({style: "width:6%"})),
+            colgroup(col({style: "width:24%"}), col({style: "width:16%"}), col({style: "width:14%"}), col({style: "width:13%"}), col({style: "width:13%"}), col({style: "width:9%"}), col({style: "width:11%"})),
             headerRow(["Label", "pl-3"], ["Created by"], ["Nodes requested"], ["Created"], ["Expires"], ["Status"], [""]),
             tbody(...invites.map(inviteRow)));
     };
@@ -696,7 +723,7 @@ export function clusterPage() {
     const invitesBlock = () => div({class: "flex flex-col"},
         div({class: "flex items-start justify-between gap-3 px-3 pt-2 pb-1"},
             p({class: "text-xs text-gray-500"},
-                "One link serves many machines. Create an invite, run its install command on each machine, and accept each request above. Revoke the invite when the machines are added, or when the link may have leaked."),
+                "One link serves many machines. Create an invite, run its install command on each machine, and accept each request above. The command and the link of an open invite are copied from its row. Revoke the invite when the link may have leaked."),
             button({
                 type: "button", "data-testid": "node-invite-open",
                 class: "toolbar-button flex-none border-brand/60 bg-brand/15 text-blue-100 hover:bg-brand/30 inline-flex items-center gap-1",

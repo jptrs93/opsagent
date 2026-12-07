@@ -2,7 +2,6 @@ package state_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"testing"
 	"time"
@@ -77,8 +76,8 @@ func TestAgentSessionRequestCreatesAPendingSessionAndCountsTheInvite(t *testing.
 	if a := row.Meta.Authorship; a.Version != 1 || a.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_AGENT_SESSION_INVITE || a.Author != invite {
 		t.Fatalf("the session is authored by %v %d at version %d, want the invite %d at version 1", a.AuthorKind, a.Author, a.Version, invite)
 	}
-	if got := agentInviteOf(t, store, invite); got.Uses != 1 || !got.TokenHash.Present {
-		t.Fatalf("the invite = %+v, want one request counted and its token hash kept", got)
+	if got := agentInviteOf(t, store, invite); got.Uses != 1 || got.LinkKey == "" {
+		t.Fatalf("the invite = %+v, want one request counted and its key kept", got)
 	}
 
 	blocks, err := store.Queries().Blocks(context.Background(), receipt.BlockSeq-1, receipt.BlockSeq)
@@ -296,9 +295,11 @@ func TestASecondRequestIsRefusedWhileOneWaitsAndAnExpiredOneIsRejectedInTheBlock
 }
 
 func agentInviteCreate(invite apigen.AgentSessionInvite) apigen.Mutation {
-	if !invite.TokenHash.Present {
-		sum := sha256.Sum256([]byte("a secret"))
-		invite.TokenHash = apigen.Some(sum[:])
+	if invite.LinkKey == "" {
+		invite.LinkKey = statetest.LinkKey(1)
+	}
+	if !invite.MaxUses.Present {
+		invite.MaxUses = apigen.Some(uint32(10))
 	}
 	if invite.ExpiresAt.IsZero() {
 		invite.ExpiresAt = time.Now().Add(time.Hour).Truncate(time.Second)
@@ -329,7 +330,9 @@ func TestAUserCreatesAnAgentSessionInviteForItselfAlone(t *testing.T) {
 	}
 
 	for name, invite := range map[string]apigen.AgentSessionInvite{
-		"a short hash":         {UserID: 1, TokenHash: apigen.Some([]byte{1, 2, 3})},
+		"a short key":          {UserID: 1, LinkKey: "short"},
+		"a key with a dot":     {UserID: 1, LinkKey: "a.key.of.the.length.of.a.key.and.with.dots"},
+		"a limit above 1000":   {UserID: 1, MaxUses: apigen.Some(uint32(1001))},
 		"a use":                {UserID: 1, Uses: 1},
 		"a revocation":         {UserID: 1, RevokedAt: wholeSecond()},
 		"a label with a space": {UserID: 1, Label: " laptop"},
@@ -341,6 +344,16 @@ func TestAUserCreatesAnAgentSessionInviteForItselfAlone(t *testing.T) {
 	late := time.Now().Add(state.AgentSessionInviteMaxTTL + time.Hour).Truncate(time.Second)
 	if _, err := create(alice, apigen.AgentSessionInvite{UserID: 1, ExpiresAt: late}); !errors.Is(err, laws.ErrAgentSessionInviteForm) {
 		t.Fatalf("an expiry beyond the longest an invite stays open: %v, want ErrAgentSessionInviteForm", err)
+	}
+	noLimit := agentInviteCreate(apigen.AgentSessionInvite{UserID: 1})
+	noLimit.Entity().Value.AgentSessionInvite.MaxUses = apigen.Maybe[uint32]{}
+	if _, err := statetest.WriteEntities(store, alice, noLimit); !errors.Is(err, laws.ErrAgentSessionInviteForm) {
+		t.Fatalf("an invite that states no limit: %v, want ErrAgentSessionInviteForm", err)
+	}
+	noKey := agentInviteCreate(apigen.AgentSessionInvite{UserID: 1})
+	noKey.Entity().Value.AgentSessionInvite.LinkKey = ""
+	if _, err := statetest.WriteEntities(store, alice, noKey); !errors.Is(err, laws.ErrAgentSessionInviteForm) {
+		t.Fatalf("an invite that states no key: %v, want ErrAgentSessionInviteForm", err)
 	}
 	noExpiry := agentInviteCreate(apigen.AgentSessionInvite{UserID: 1})
 	noExpiry.Entity().Value.AgentSessionInvite.ExpiresAt = time.Time{}
@@ -358,7 +371,7 @@ func TestAUserCreatesAnAgentSessionInviteForItselfAlone(t *testing.T) {
 	}
 	id := receipt.Applied[0].Mutation.EntityID()
 	got := agentInviteOf(t, store, id)
-	if got.UserID != 1 || got.Label != "laptop" || got.MaxUses.Value != 3 || got.Uses != 0 || len(got.TokenHash.Value) != sha256.Size {
+	if got.UserID != 1 || got.Label != "laptop" || got.MaxUses.Value != 3 || got.Uses != 0 || got.LinkKey != statetest.LinkKey(1) {
 		t.Fatalf("the invite = %+v", got)
 	}
 	if _, err := statetest.RequestAgentSession(store, id, 1, "pickup-1"); err != nil {
@@ -367,14 +380,14 @@ func TestAUserCreatesAnAgentSessionInviteForItselfAlone(t *testing.T) {
 	statetest.AssertRebuildReproducesSnapshot(t, store.Queries())
 }
 
-func TestAUserRevokesItsOwnAgentSessionInviteAndTheHashIsKept(t *testing.T) {
+func TestAUserRevokesItsOwnAgentSessionInviteAndTheKeyIsKept(t *testing.T) {
 	store := agentRequestStore(t)
 	receipt, err := statetest.WriteEntities(store, apigen.UserAuthor(1), agentInviteCreate(apigen.AgentSessionInvite{UserID: 1}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := receipt.Applied[0].Mutation.EntityID()
-	hash := agentInviteOf(t, store, id).TokenHash.Value
+	key := agentInviteOf(t, store, id).LinkKey
 	alice := apigen.UserAuthor(1)
 	revoke := func(v *apigen.CoreEntityValueOneof) { v.AgentSessionInvite.RevokedAt = wholeSecond() }
 
@@ -395,25 +408,20 @@ func TestAUserRevokesItsOwnAgentSessionInviteAndTheHashIsKept(t *testing.T) {
 			v.AgentSessionInvite.ExpiresAt = v.AgentSessionInvite.ExpiresAt.Add(time.Hour)
 		},
 		"another limit": func(v *apigen.CoreEntityValueOneof) { revoke(v); v.AgentSessionInvite.MaxUses = apigen.Some(uint32(9)) },
+		"another key":   func(v *apigen.CoreEntityValueOneof) { revoke(v); v.AgentSessionInvite.LinkKey = statetest.LinkKey(2) },
+		"no key":        func(v *apigen.CoreEntityValueOneof) { revoke(v); v.AgentSessionInvite.LinkKey = "" },
 		"no revocation": func(v *apigen.CoreEntityValueOneof) { v.AgentSessionInvite.Label = "renamed" },
 	} {
 		if err := viewedBy(store, alice, agentInviteT, id, change); !errors.Is(err, state.ErrViewedUpdateChangesMore) {
 			t.Fatalf("a revoke that states %s: %v, want ErrViewedUpdateChangesMore", name, err)
 		}
 	}
-	stated := statetest.ViewedUpdate(store, agentInviteT, id, revoke)
-	stated.Entity().Value.AgentSessionInvite.TokenHash = apigen.Some(hash)
-	ctx := context.Background()
-	if _, err := store.Submit(ctx, state.Operation{Author: alice, Group: apigen.OperationGroup_OPERATION_GROUP_VIEWED_UPDATES, Mutations: []apigen.Mutation{stated}}).Wait(ctx); !errors.Is(err, state.ErrViewedUpdatesShape) {
-		t.Fatalf("a revoke that states the hash of the token: %v, want ErrViewedUpdatesShape", err)
-	}
-
 	if err := viewedBy(store, alice, agentInviteT, id, revoke); err != nil {
 		t.Fatalf("a user revokes its agent session invite: %v", err)
 	}
 	got := agentInviteOf(t, store, id)
-	if !got.RevokedAt.Present || string(got.TokenHash.Value) != string(hash) {
-		t.Fatalf("the revoked invite = %+v, want it revoked with the hash of its token", got)
+	if !got.RevokedAt.Present || got.LinkKey != key {
+		t.Fatalf("the revoked invite = %+v, want it revoked with its key", got)
 	}
 	again := func(v *apigen.CoreEntityValueOneof) {
 		v.AgentSessionInvite.RevokedAt = apigen.Some(time.Now().Add(time.Minute).Truncate(time.Second))

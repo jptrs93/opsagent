@@ -22,14 +22,14 @@ import {grantSubject} from "../lib/authzExplain.js";
 import {grantOverlay, grantTemplateOverlay} from "../components/accessEditors.js";
 import {accountPanel} from "../components/accountPanel.js";
 import {serviceAccountsPage} from "./serviceAccounts.js";
-import {approveOverlay, inviteOverlay, linkChoiceOverlay, recoveryOverlay} from "../components/userLinks.js";
-import {inviteStatus, inviteUses, recoveryStatus, userLocked, userRecovering, userUnapproved} from "../lib/userLinks.js";
+import {approveOverlay, copyIconButton, inviteOverlay, linkChoiceOverlay, recoveryOverlay} from "../components/userLinks.js";
+import {inviteStatus, inviteUses, linkUrl, recoveryStatus, recoveryToken, userInviteToken, userLocked, userRecovering, userUnapproved} from "../lib/userLinks.js";
 import {formatDate} from "../lib/date.js";
 import {authorDisplayName} from "../lib/users.js";
 import {ruleDisplay} from "../components/ruleDisplay.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {closeExplainer, explainable, explainerWidth, mountExplainerLayer, renderExplainer} from "../components/ruleExplainer.js";
-import {closeIcon, editIcon, infoIcon, lifeBuoyIcon, lockIcon, plusIcon, searchIcon, trashIcon} from "../lib/icons.js";
+import {closeIcon, editIcon, infoIcon, lifeBuoyIcon, linkIcon, lockIcon, plusIcon, searchIcon, trashIcon} from "../lib/icons.js";
 
 const {div, p, span, input, button, table, thead, tbody, tr, th, td, colgroup, col, h2} = van.tags;
 
@@ -399,6 +399,13 @@ export function usersPage({account, isAdmin = () => false} = {}) {
 
     const sectionHead = (text) => div({class: "px-3 pt-3 pb-1 text-xs font-semibold text-gray-300"}, text);
 
+    // An open link is copied from the state, which holds the key of its
+    // link. A link of an earlier release holds none.
+    const copyLink = (kind, token, what, testid) => token
+        ? copyIconButton({text: linkUrl(kind, token, window.location.origin), title: `Copy ${what}`, testid, icon: linkIcon})
+        : "";
+    const linkActions = (...actions) => div({class: "inline-flex items-center justify-end gap-0.5"}, ...actions);
+
     const inviteRow = (invite) => {
         const status = inviteStatus(invite);
         const name = invite.label || `invite ${invite.id}`;
@@ -410,7 +417,9 @@ export function usersPage({account, isAdmin = () => false} = {}) {
             td({class: "text-gray-400 whitespace-nowrap"}, formatDate(invite.expiresAt, "—")),
             td({class: "whitespace-nowrap"}, statusBadge(status, `invite-status-${invite.id}`)),
             td({class: "pl-2 text-right whitespace-nowrap w-px classic:pr-0"},
-                status.open ? revokeLink(`the invite ${name}`, () => revokeLinkWrite(USER_INVITE, invite.id), `invite-revoke-${invite.id}`) : ""),
+                status.open ? linkActions(
+                    copyLink("invite", userInviteToken(invite), `the link of the invite ${name}`, `invite-copy-${invite.id}`),
+                    revokeLink(`the invite ${name}`, () => revokeLinkWrite(USER_INVITE, invite.id), `invite-revoke-${invite.id}`)) : ""),
         );
     };
 
@@ -425,7 +434,9 @@ export function usersPage({account, isAdmin = () => false} = {}) {
             td({class: "text-gray-400 whitespace-nowrap"}, formatDate(recovery.expiresAt, "—")),
             td({class: "whitespace-nowrap"}, statusBadge(status, `recovery-status-${recovery.id}`)),
             td({class: "pl-2 text-right whitespace-nowrap w-px classic:pr-0"},
-                status.open ? revokeLink(`the recovery link of ${who}`, () => revokeLinkWrite(USER_RECOVERY, recovery.id), `recovery-revoke-${recovery.id}`) : ""),
+                status.open ? linkActions(
+                    copyLink("recovery", recoveryToken(recovery), `the recovery link of ${who}`, `recovery-copy-${recovery.id}`),
+                    revokeLink(`the recovery link of ${who}`, () => revokeLinkWrite(USER_RECOVERY, recovery.id), `recovery-revoke-${recovery.id}`)) : ""),
         );
     };
 

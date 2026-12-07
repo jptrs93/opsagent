@@ -18,6 +18,7 @@ export const AGENT_VERSION = "v0.0.621";
 export const RUNTIME_VERSIONS = "containerd 2.0.4, runc 1.2.6";
 
 const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
+const FIXTURE_LINK_KEY = "Zm9yLXRoZS1maXh0dXJlLW9ubHktbm90LWEtcmVhbC1rZXk";
 const GIB = 1024 ** 3;
 
 export const SPACE = {system: 0, global: 1, prod: 2, staging: 3, dev: 4};
@@ -159,12 +160,12 @@ export function buildDataset(now = Date.now()) {
     }
     // sam followed a recovery link and nina an invite; both wait for approval.
     put(T.USER, 7, {id: 7, name: "nina", status: 2, invite: 1}, {author: 0, at: ago(3 * HOUR)});
-    put(T.USER_INVITE, 1, {id: 1, label: "platform team", maxUses: 5, uses: 1, expiresAt: new Date(now + 5 * DAY),
+    put(T.USER_INVITE, 1, {id: 1, label: "platform team", maxUses: 5, uses: 1, linkKey: FIXTURE_LINK_KEY, expiresAt: new Date(now + 5 * DAY),
         grants: [templateGrantSource(4, [])]},
     {author: SIGNED_IN_USER, at: ago(2 * DAY)});
     put(T.USER_INVITE, 2, {id: 2, label: "contractors", uses: 3, expiresAt: new Date(ago(10 * DAY)), grants: []}, {author: SIGNED_IN_USER, at: ago(40 * DAY)});
     put(T.USER_RECOVERY, 1, {id: 1, userId: 6, expiresAt: new Date(now + 6 * DAY), redeemedAt: new Date(ago(5 * HOUR))}, {author: SIGNED_IN_USER, at: ago(DAY)});
-    put(T.USER_RECOVERY, 2, {id: 2, userId: 3, expiresAt: new Date(now + 7 * DAY - HOUR)}, {author: SIGNED_IN_USER, at: ago(HOUR)});
+    put(T.USER_RECOVERY, 2, {id: 2, userId: 3, linkKey: FIXTURE_LINK_KEY, expiresAt: new Date(now + 7 * DAY - HOUR)}, {author: SIGNED_IN_USER, at: ago(HOUR)});
     for (const t of access.templates) put(T.AUTHZ_GRANT_TEMPLATE, t.id, {id: t.id, name: t.name, builtin: t.builtin, spec: t.spec}, {author: t.author.user, at: t.createdAt});
     for (const g of access.grants) {
         put(T.AUTHZ_GRANT, g.id, {id: g.id, name: g.name, disabled: g.disabled, builtin: g.builtin, users: g.users, grant: g.grant}, {author: g.author.user, at: g.createdAt});
@@ -240,7 +241,7 @@ export function buildDataset(now = Date.now()) {
         reported: {identifier: "f5b1d9e3-2c7a-4b8f-a6e0-4d9c3b7f1a00", underlayAddress: v6("fd7a:115c:a1e0::6"), wgPublicKey: WG_KEYS[5], hostAddresses: [v4(10, 0, 0, 17)],
             software: {agent: {version: AGENT_VERSION}}},
     }, {author: 0, at: ago(6 * MIN)});
-    put(T.NODE_INVITE, 1, {id: 1, label: "rack 4", maxUses: 6, uses: 3}, {author: SIGNED_IN_USER, at: ago(3 * DAY)});
+    put(T.NODE_INVITE, 1, {id: 1, label: "rack 4", maxUses: 6, uses: 3, linkKey: FIXTURE_LINK_KEY}, {author: SIGNED_IN_USER, at: ago(3 * DAY)});
     put(T.NODE_INVITE, 2, {id: 2, label: "first rollout", uses: 4, revokedAt: new Date(ago(60 * DAY))}, {author: SIGNED_IN_USER, at: ago(90 * DAY)});
     put(T.NODE_STATUS, NODE.pending, {
         nodeId: NODE.pending, updatedAt: new Date(ago(5e3)), isConnected: false,
@@ -498,8 +499,8 @@ export function buildDataset(now = Date.now()) {
 
     // The agent links of the signed-in user: one open, one used up, one
     // revoked and one expired.
-    const agentLink = (id, label, extra, daysAgo) => put(T.AGENT_SESSION_INVITE, id, {id, label, uses: 0, userId: SIGNED_IN_USER, ...extra}, {author: SIGNED_IN_USER, at: ago(daysAgo * DAY)});
-    agentLink(1, "laptop", {uses: 2, expiresAt: new Date(now + 6 * DAY)}, 1);
+    const agentLink = (id, label, extra, daysAgo) => put(T.AGENT_SESSION_INVITE, id, {id, label, uses: 0, userId: SIGNED_IN_USER, linkKey: FIXTURE_LINK_KEY, ...extra}, {author: SIGNED_IN_USER, at: ago(daysAgo * DAY)});
+    agentLink(1, "laptop", {maxUses: 1000, uses: 2, expiresAt: new Date(now + 6 * DAY)}, 1);
     agentLink(2, "ci runner", {maxUses: 1, uses: 1, expiresAt: new Date(now + 4 * DAY)}, 3);
     agentLink(3, "", {uses: 1, expiresAt: new Date(now + DAY), revokedAt: new Date(ago(5 * DAY))}, 6);
     agentLink(4, "old workstation", {maxUses: 5, uses: 0, expiresAt: new Date(ago(2 * DAY))}, 9);

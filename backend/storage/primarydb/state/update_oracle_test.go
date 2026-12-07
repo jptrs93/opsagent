@@ -1117,7 +1117,7 @@ func writeAgentInvitesForTest(t *testing.T, s *Engine, userID uint64) {
 		return func(q *pq.Queries, b *Block) {
 			*id = erru.Must(q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE))
 			b.Apply(ctx, pq.AgentSessionInviteMutation(pq.Create, *id, apigen.AgentSessionInvite{
-				Label: "laptop", UserID: userID, TokenHash: apigen.Some([]byte{byte(*id)}), MaxUses: apigen.Some(uint32(3)), ExpiresAt: time.Unix(1_900_000_000, 0),
+				Label: "laptop", UserID: userID, LinkKey: "the key of an invite", MaxUses: apigen.Some(uint32(3)), ExpiresAt: time.Unix(1_900_000_000, 0),
 			}))
 		}
 	}

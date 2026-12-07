@@ -35,6 +35,9 @@ func Software() apigen.NodeSoftware {
 	return apigen.NodeSoftware{Agent: release, Net: release}
 }
 
+// LinkKey is the key a helper gives the invite of an id that states none.
+func LinkKey(id uint64) string { return fmt.Sprintf("the-key-of-the-test-invite-%020d", id) }
+
 // NodeInvite writes a node invite as the primary and returns its id.
 func NodeInvite(s *state.Engine, invite apigen.NodeInvite) uint64 {
 	ctx := context.Background()
@@ -44,9 +47,8 @@ func NodeInvite(s *state.Engine, invite apigen.NodeInvite) uint64 {
 		if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE); err != nil {
 			return err
 		}
-		if !invite.TokenHash.Present {
-			sum := sha256.Sum256(fmt.Appendf(nil, "node invite %d", id))
-			invite.TokenHash = apigen.Some(sum[:])
+		if invite.LinkKey == "" {
+			invite.LinkKey = LinkKey(id)
 		}
 		b.Apply(ctx, pq.NodeInviteMutation(pq.Create, id, invite))
 		return nil

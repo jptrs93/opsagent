@@ -114,14 +114,17 @@ func TestANodeInviteIsCreatedThroughTheWriteWithTheHashOfATokenItsAuthorMade(t *
 		_, err := h.postWrite(enforceCtx(1, false), &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{m}})
 		return err
 	}
-	hash := apigen.Some(hashToken("a secret"))
+	key, limit := testLinkKey(), apigen.Some(uint32(3))
 	for name, invite := range map[string]apigen.NodeInvite{
-		"no hash of a token":   {},
-		"a hash of no token":   {TokenHash: apigen.Some([]byte("short"))},
-		"a limit of no node":   {TokenHash: hash, MaxUses: apigen.Some(uint32(0))},
-		"a use":                {TokenHash: hash, Uses: 1},
-		"a revocation":         {TokenHash: hash, RevokedAt: revokedNow()},
-		"space around a label": {TokenHash: hash, Label: " rack 4"},
+		"no key":               {MaxUses: limit},
+		"a short key":          {LinkKey: "short", MaxUses: limit},
+		"a key with a dot":     {LinkKey: key + ".more", MaxUses: limit},
+		"no limit":             {LinkKey: key},
+		"a limit of no node":   {LinkKey: key, MaxUses: apigen.Some(uint32(0))},
+		"a limit above 1000":   {LinkKey: key, MaxUses: apigen.Some(uint32(1001))},
+		"a use":                {LinkKey: key, MaxUses: limit, Uses: 1},
+		"a revocation":         {LinkKey: key, MaxUses: limit, RevokedAt: revokedNow()},
+		"space around a label": {LinkKey: key, MaxUses: limit, Label: " rack 4"},
 	} {
 		if err := create(invite); !errors.Is(err, laws.ErrNodeInviteForm) {
 			t.Fatalf("%s: %v, want ErrNodeInviteForm", name, err)
@@ -154,24 +157,24 @@ func TestANodeInviteIsCreatedThroughTheWriteWithTheHashOfATokenItsAuthorMade(t *
 		t.Fatal(err)
 	}
 	_, secret, _ := strings.Cut(created.Token, ".")
-	if got := row.Invite; got.Label != "rack 4" || got.MaxUses.Value != 3 || got.Uses != 0 || got.RevokedAt.Present || !got.ExpiresAt.Value.Equal(expiry) || string(got.TokenHash.Value) != string(hashToken(secret)) {
+	if got := row.Invite; got.Label != "rack 4" || got.MaxUses.Value != 3 || got.Uses != 0 || got.RevokedAt.Present || !got.ExpiresAt.Value.Equal(expiry) || got.LinkKey != secret {
 		t.Fatalf("stored invite = %+v", got)
 	}
 	if a := row.Meta.Authorship; a.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_USER || a.Author != 1 {
 		t.Fatalf("the invite is authored by %v %d, want the user 1", a.AuthorKind, a.Author)
 	}
 
-	unlimited := createNodeInvite(t, h, apigen.NodeInvite{})
-	if unlimited.ID == created.ID || unlimited.Token == created.Token {
-		t.Fatalf("a second invite = %+v", unlimited)
+	second := createNodeInvite(t, h, apigen.NodeInvite{})
+	if second.ID == created.ID || second.Token == created.Token {
+		t.Fatalf("a second invite = %+v", second)
 	}
 	wrong := newEnrolMachine(t, "192.0.2.9")
-	if _, err := h.PostV1NodesEnrollmentsRequest(machineCtx(), wrong.request(fmt.Sprintf("%s%d.%s", nodeInviteTokenKind, unlimited.ID, secret), unlimited.ID)); !errors.Is(err, NodeInviteInvalidErr) {
-		t.Fatalf("a request with the secret of another invite: %v, want NodeInviteInvalidErr", err)
+	if _, err := h.PostV1NodesEnrollmentsRequest(machineCtx(), wrong.request(fmt.Sprintf("%s%d.%s", nodeInviteTokenKind, second.ID, secret), second.ID)); !errors.Is(err, NodeInviteInvalidErr) {
+		t.Fatalf("a request with the key of another invite: %v, want NodeInviteInvalidErr", err)
 	}
 }
 
-func TestANodeInviteIsSentWithoutItsTokenHashToAViewerOfNodes(t *testing.T) {
+func TestANodeInviteIsSentWithItsKeyToAViewerOfNodes(t *testing.T) {
 	h := newEnrolTestHandler(t)
 	created := createNodeInvite(t, h, apigen.NodeInvite{Label: "rack 4"})
 	seen := visibleOpening(t, h, enforceCtx(1, false))[apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE]
@@ -179,8 +182,8 @@ func TestANodeInviteIsSentWithoutItsTokenHashToAViewerOfNodes(t *testing.T) {
 	if invite == nil || invite.Value.NodeInvite.Label != "rack 4" {
 		t.Fatalf("a cluster admin sees the node invites %+v, want the invite %d", seen, created.ID)
 	}
-	if invite.Value.NodeInvite.TokenHash.Present {
-		t.Fatal("a viewer was sent the hash of the token of a node invite")
+	if got := fmt.Sprintf("%s%d.%s", nodeInviteTokenKind, created.ID, invite.Value.NodeInvite.LinkKey); got != created.Token {
+		t.Fatalf("a viewer of nodes forms the token %q from the invite it was sent, want %q", got, created.Token)
 	}
 	for _, userID := range []uint64{2, 3} {
 		if seen := visibleOpening(t, h, enforceCtx(userID, false))[apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE]; len(seen) != 0 {

@@ -81,22 +81,10 @@ func expectedBrowserEntity(e *apigen.CoreEntity) *apigen.CoreEntity {
 	if e.Value.UserSession != nil {
 		e.Value.UserSession.TokenHash = apigen.Maybe[[]byte]{}
 	}
-	if e.Value.UserInvite != nil {
-		e.Value.UserInvite.TokenHash = apigen.Maybe[[]byte]{}
-	}
-	if e.Value.UserRecovery != nil {
-		e.Value.UserRecovery.TokenHash = apigen.Maybe[[]byte]{}
-	}
-	if e.Value.NodeInvite != nil {
-		e.Value.NodeInvite.TokenHash = apigen.Maybe[[]byte]{}
-	}
-	if e.Value.AgentSessionInvite != nil {
-		e.Value.AgentSessionInvite.TokenHash = apigen.Maybe[[]byte]{}
-	}
 	return e
 }
 
-var sensitiveEntityFields = map[string]bool{"Secret": true, "User": true, "AgentSession": true, "UserSession": true, "UserInvite": true, "UserRecovery": true, "NodeInvite": true, "AgentSessionInvite": true}
+var sensitiveEntityFields = map[string]bool{"Secret": true, "User": true, "AgentSession": true, "UserSession": true}
 
 // A viewer receives every entity as the tree holds it but for the fields
 // named here. The check runs over every kind of entity, so a new one is

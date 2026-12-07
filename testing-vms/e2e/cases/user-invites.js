@@ -1,5 +1,5 @@
 import {expect, test} from '@playwright/test';
-import {signInWithPassword, skipPasskeyOffer} from '../helpers/ui.js';
+import {copiedText, signInWithPassword, skipPasskeyOffer} from '../helpers/ui.js';
 
 const LONG_UI_TIMEOUT = 15_000;
 const INVITEE = 'E2E Invitee';
@@ -39,7 +39,8 @@ async function openInvites(page) {
   await expect(page.getByTestId('invites-tab-panel')).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
 
-// readLink takes the link a dialog shows once and closes the dialog.
+// readLink takes the link the dialog that made it shows and closes the
+// dialog.
 async function readLink(overlay, segment) {
   const link = overlay.getByTestId('user-link');
   await expect(link).toBeVisible({timeout: LONG_UI_TIMEOUT});
@@ -50,7 +51,7 @@ async function readLink(overlay, segment) {
   return url;
 }
 
-// The token in a link is <kind>_<entity id>.<secret>; the Invites tab keys
+// The token in a link is <kind>_<entity id>.<link key>; the Invites tab keys
 // its rows by that id.
 function linkEntityId(url, segment) {
   const token = decodeURIComponent(url.split(`/${segment}/`)[1] || '');
@@ -120,7 +121,7 @@ export const userInviteCases = [
   {
     id: 'invite-created',
     title: 'create an invite for one user',
-    description: 'The admin creates an invite from the Users page that may make one user and takes its link, shown once; the Invites tab lists the invite as open with no users made.',
+    description: 'The admin creates an invite from the Users page that may make one user and takes its link; the Invites tab lists the invite as open with no users made and copies the same link again.',
     requires: ['password-login'],
     async run(ctx) {
       ctx.inviteLink = await createInvite(ctx.page, {maxUses: 1});
@@ -130,6 +131,7 @@ export const userInviteCases = [
       await expect(row).toContainText(INVITE_LABEL);
       await expect(ctx.page.getByTestId(`invite-status-${id}`)).toHaveText('Open');
       await expect(ctx.page.getByTestId(`invite-uses-${id}`)).toHaveText('0 of 1');
+      expect(await copiedText(ctx.page, ctx.page.getByTestId(`invite-copy-${id}`)), 'the row of the invite copies its link again').toBe(ctx.inviteLink);
     },
   },
   {
@@ -202,11 +204,13 @@ export const userInviteCases = [
       const row = ctx.page.getByTestId(`recovery-row-${id}`);
       await expect(row).toContainText(INVITEE);
       await expect(ctx.page.getByTestId(`recovery-status-${id}`)).toHaveText('Unused');
+      expect(await copiedText(ctx.page, ctx.page.getByTestId(`recovery-copy-${id}`)), 'the row of the recovery link copies it again').toBe(url);
       await ctx.page.getByTestId(`recovery-revoke-${id}`).click();
       const confirm = confirmDialog(ctx.page, 'Revoke the recovery link');
       await expect(confirm).toBeVisible();
       await confirm.getByRole('button', {name: 'Revoke', exact: true}).click();
       await expect(ctx.page.getByTestId(`recovery-status-${id}`)).toHaveText('Revoked', {timeout: LONG_UI_TIMEOUT});
+      await expect(ctx.page.getByTestId(`recovery-copy-${id}`)).toHaveCount(0);
       await expectLinkRefused(ctx, url);
       await openUsers(ctx.page);
       await expect(userRow(ctx.page, INVITEE).getByText('recovering', {exact: true})).toHaveCount(0);

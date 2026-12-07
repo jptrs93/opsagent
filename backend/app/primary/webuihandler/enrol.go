@@ -15,6 +15,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/lib/authz"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 )
 
 // Enrolment and recovery. An invite is a link that many may follow: each
@@ -38,7 +39,7 @@ var (
 	PasswordRequiredErr  = apigen.NewApiErr("Password is required", "password_required", http.StatusBadRequest)
 	AdminOnlyErr         = apigen.NewApiErr("Only a cluster admin can do this", "admin_only", http.StatusForbidden)
 	InviteExpiryErr      = apigen.NewApiErr("An invite lasts between 1 and 365 days", "invite_expiry_invalid", http.StatusBadRequest)
-	InviteMaxUsesErr     = apigen.NewApiErr("An invite that is limited allows at least one user", "invite_max_uses_invalid", http.StatusBadRequest)
+	InviteMaxUsesErr     = apigen.NewApiErr("An invite allows between 1 and 1000 users", "invite_max_uses_invalid", http.StatusBadRequest)
 	UserUnapprovedErr    = apigen.NewApiErr("User was never approved, so it has nothing to recover", "user_unapproved", http.StatusConflict)
 	UserNotInvitedErr    = apigen.NewApiErr("Only a user who followed an invite and was not approved can be rejected", "user_not_invited", http.StatusConflict)
 	UserHoldsGrantsErr   = apigen.NewApiErr("A grant names this user; remove it from the grant first", "user_holds_grants", http.StatusConflict)
@@ -113,26 +114,32 @@ func newUser(name string) (*apigen.User, error) {
 	return &apigen.User{Name: apigen.Some(name), Authentication: apigen.UserAuthentication{WebAuthnID: webAuthNID}}, nil
 }
 
-// linkToken mints the token of an invite or a recovery once the write knows
-// the id of its entity. token holds it after the write.
-func linkToken(kind string, token *string) (func(id uint64) []byte, error) {
-	secret, err := authu.GenerateRandomToken(32)
+// newLinkKey makes the key of an invite or a recovery, which its entity
+// holds in the clear.
+func newLinkKey() (string, error) {
+	key, err := authu.GenerateRandomToken(32)
 	if err != nil {
-		return nil, fmt.Errorf("generating link token: %w", err)
+		return "", fmt.Errorf("generating link key: %w", err)
 	}
-	return func(id uint64) []byte {
-		*token = kind + strconv.FormatUint(id, 10) + "." + secret
-		return hashToken(*token)
-	}, nil
+	return key, nil
 }
 
-func splitLinkToken(token, kind string) (uint64, bool) {
+// linkToken is the token of a link: its kind, the id of its entity, a dot
+// and its key.
+func linkToken(kind string, id uint64, key string) string {
+	return kind + strconv.FormatUint(id, 10) + "." + key
+}
+
+// splitLinkToken is the id and the key a token of the kind states. The key
+// is never empty.
+func splitLinkToken(token, kind string) (id uint64, key string, ok bool) {
 	got, idText, ok := splitToken(token)
 	if !ok || got != kind {
-		return 0, false
+		return 0, "", false
 	}
 	id, err := strconv.ParseUint(idText, 10, 64)
-	return id, err == nil
+	_, key, _ = strings.Cut(token, ".")
+	return id, key, err == nil
 }
 
 // PostV1RootAdminsList is the cluster admins, for the holder of the root key
@@ -213,8 +220,8 @@ func (h *Handler) PostV1RootAdminsRecover(ctx apigen.Context, req *apigen.RootAd
 func (h *Handler) PostV1AuthLinkInfo(ctx apigen.Context, req *apigen.LinkInfoRequest) (*apigen.LinkInfo, error) {
 	token := strings.TrimSpace(req.Token)
 	now := time.Now()
-	if id, ok := splitLinkToken(token, inviteTokenKind); ok {
-		open, err := users.InviteOpen(h.Store.Queries(), id, hashToken(token), now)
+	if id, key, ok := splitLinkToken(token, inviteTokenKind); ok {
+		open, err := users.InviteOpen(h.Store.Queries(), id, key, now)
 		if err != nil {
 			return nil, err
 		}
@@ -223,8 +230,8 @@ func (h *Handler) PostV1AuthLinkInfo(ctx apigen.Context, req *apigen.LinkInfoReq
 		}
 		return &apigen.LinkInfo{}, nil
 	}
-	if id, ok := splitLinkToken(token, recoveryTokenKind); ok {
-		user, err := users.RecoveryUser(h.Store.Queries(), id, hashToken(token), now)
+	if id, key, ok := splitLinkToken(token, recoveryTokenKind); ok {
+		user, err := users.RecoveryUser(h.Store.Queries(), id, key, now)
 		if errors.Is(err, users.ErrLinkInvalid) {
 			return nil, LinkInvalidErr
 		}
@@ -240,7 +247,7 @@ func (h *Handler) PostV1AuthLinkInfo(ctx apigen.Context, req *apigen.LinkInfoReq
 // and opens its session.
 func (h *Handler) PostV1AuthInviteAccept(ctx apigen.Context, req *apigen.InviteAcceptRequest) (*apigen.LoginResponse, error) {
 	token := strings.TrimSpace(req.Token)
-	inviteID, ok := splitLinkToken(token, inviteTokenKind)
+	inviteID, key, ok := splitLinkToken(token, inviteTokenKind)
 	if !ok {
 		return nil, LinkInvalidErr
 	}
@@ -251,7 +258,7 @@ func (h *Handler) PostV1AuthInviteAccept(ctx apigen.Context, req *apigen.InviteA
 	if user.PasswordHash, err = h.newPasswordHash(req.Password); err != nil {
 		return nil, err
 	}
-	err = users.AcceptInvite(h.Store, inviteID, hashToken(token), user)
+	err = users.AcceptInvite(h.Store, inviteID, key, user)
 	switch {
 	case errors.Is(err, users.ErrLinkInvalid):
 		slog.InfoContext(ctx, "invite refused", "invite", inviteID)
@@ -269,7 +276,7 @@ func (h *Handler) PostV1AuthInviteAccept(ctx apigen.Context, req *apigen.InviteA
 // names, locks it, and opens its session.
 func (h *Handler) PostV1AuthRecoveryRedeem(ctx apigen.Context, req *apigen.RecoveryRedeemRequest) (*apigen.LoginResponse, error) {
 	token := strings.TrimSpace(req.Token)
-	recoveryID, ok := splitLinkToken(token, recoveryTokenKind)
+	recoveryID, key, ok := splitLinkToken(token, recoveryTokenKind)
 	if !ok {
 		return nil, LinkInvalidErr
 	}
@@ -277,7 +284,7 @@ func (h *Handler) PostV1AuthRecoveryRedeem(ctx apigen.Context, req *apigen.Recov
 	if err != nil {
 		return nil, err
 	}
-	user, err := users.RedeemRecovery(h.Store, recoveryID, hashToken(token), hash)
+	user, err := users.RedeemRecovery(h.Store, recoveryID, key, hash)
 	if errors.Is(err, users.ErrLinkInvalid) {
 		slog.InfoContext(ctx, "recovery refused", "recovery", recoveryID)
 		return nil, LinkInvalidErr
@@ -300,38 +307,36 @@ func (h *Handler) PostV1UserInvitesCreate(ctx apigen.Context, req *apigen.UserIn
 	if days < 1 || days > maxInviteDays {
 		return nil, InviteExpiryErr
 	}
-	if req.MaxUses.Present && req.MaxUses.Value == 0 {
+	if req.MaxUses < 1 || req.MaxUses > laws.MaxLinkUses {
 		return nil, InviteMaxUsesErr
 	}
 	if err := h.Authz.ValidateGrantSources(req.Grants); err != nil {
 		return nil, mapAuthzErr(err)
 	}
-	invite := apigen.UserInvite{Label: strings.TrimSpace(req.Label), MaxUses: req.MaxUses, Grants: req.Grants,
-		ExpiresAt: time.Now().Add(time.Duration(days) * 24 * time.Hour)}
-	var token string
-	hashOf, err := linkToken(inviteTokenKind, &token)
+	key, err := newLinkKey()
 	if err != nil {
 		return nil, err
 	}
-	id, err := users.CreateInvite(h.Store, ctx.Author(), invite, hashOf)
+	invite := apigen.UserInvite{Label: strings.TrimSpace(req.Label), MaxUses: apigen.Some(req.MaxUses), Grants: req.Grants,
+		ExpiresAt: time.Now().Add(time.Duration(days) * 24 * time.Hour), LinkKey: key}
+	id, err := users.CreateInvite(h.Store, ctx.Author(), invite)
 	if err != nil {
 		return nil, fmt.Errorf("storing invite: %w", err)
 	}
 	slog.InfoContext(ctx, "created user invite", "invite", id)
-	return &apigen.UserLinkCreated{Token: token, ID: id, ExpiresAt: invite.ExpiresAt}, nil
+	return &apigen.UserLinkCreated{Token: linkToken(inviteTokenKind, id, key), ID: id, ExpiresAt: invite.ExpiresAt}, nil
 }
 
 func (h *Handler) PostV1UserRecoveriesCreate(ctx apigen.Context, req *apigen.UserRecoveryCreateRequest) (*apigen.UserLinkCreated, error) {
 	if err := h.requireAdmin(ctx); err != nil {
 		return nil, err
 	}
-	recovery := apigen.UserRecovery{UserID: req.UserID, ExpiresAt: time.Now().Add(recoveryTTL)}
-	var token string
-	hashOf, err := linkToken(recoveryTokenKind, &token)
+	key, err := newLinkKey()
 	if err != nil {
 		return nil, err
 	}
-	id, err := users.CreateRecovery(h.Store, ctx.Author(), recovery, hashOf)
+	recovery := apigen.UserRecovery{UserID: req.UserID, ExpiresAt: time.Now().Add(recoveryTTL), LinkKey: key}
+	id, err := users.CreateRecovery(h.Store, ctx.Author(), recovery)
 	switch {
 	case errors.Is(err, users.ErrNotFound):
 		return nil, UserNotFoundErr
@@ -341,5 +346,5 @@ func (h *Handler) PostV1UserRecoveriesCreate(ctx apigen.Context, req *apigen.Use
 		return nil, fmt.Errorf("storing recovery: %w", err)
 	}
 	slog.InfoContext(ctx, "created user recovery", "recovery", id, "target", req.UserID)
-	return &apigen.UserLinkCreated{Token: token, ID: id, ExpiresAt: recovery.ExpiresAt}, nil
+	return &apigen.UserLinkCreated{Token: linkToken(recoveryTokenKind, id, key), ID: id, ExpiresAt: recovery.ExpiresAt}, nil
 }

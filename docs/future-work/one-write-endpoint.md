@@ -871,7 +871,7 @@ Chosen by the assistant while building, and not confirmed:
 | Choice | What was built |
 |---|---|
 | The numbers | Entity type 36, author kind 8, operation group 18 with rules 180 to 183, rule 12 for the form of a create, `AgentSession.invite` |
-| The token | `ai_<id>.<secret>`, with the SHA-256 of the secret in the invite. Never accepted as a bearer |
+| The token | `ai_<id>.<secret>`, with the SHA-256 of the secret in the invite. Never accepted as a bearer. Since later that day the invite holds the key itself ([The key of a link in the clear](#the-key-of-a-link-in-the-clear)) |
 | The page an agent is given | `/v1/agent-sessions/instructions?invite=<token>`. The token is in the query of the URL |
 | The errors | 401 `agent_session_invite_invalid` for a token that names no invite, 410 `agent_session_invite_closed` for a link that is revoked, expired or used up, 409 `agent_session_request_pending` as before |
 | An expired request | Nothing writes its expiry. Stated by the user on 2026-12-07: the time that has passed is enough, and no code or mutation is spent on closing it. Its status stays as written, rule 183 does not count it, a poll answers `REJECTED` for it and the page shows it as expired. The assistant had first built a rejection by the primary as a reaction, and the handler closed it in a write of its own before that. The same was applied by the assistant to an approval that is not collected in 15 minutes. The law of one pending request left the data model, since it reads the time: it is rule 183 |
@@ -882,7 +882,7 @@ Chosen by the assistant while building, and not confirmed:
 | A recovered user | Its open links are revoked in the write that replaces its credentials, for a recovery link and for the root key. Raised by the assistant as what a review would find, and agreed by the user on 2026-12-07 |
 | A revoked link | Makes no further request. The sessions made through it stay |
 | The instance laws of a link | Stated in the data model. Kept by rule 131, which holds an update of a link to its revoke, as for a node invite |
-| The defaults of the dialog | An expiry of 7 days, 1 to 365, and no limit of uses |
+| The defaults of the dialog | An expiry of 7 days, 1 to 365, and no limit of uses. Later that day 90 days and 1,000 requests, with a limit required |
 | The longest a link stays open | 366 days from the time of the block that creates it, as part of rule 12 (`state.AgentSessionInviteMaxTTL`): the 365 days of the dialog and a day for the clock of the browser. Agreed by the user on 2026-12-07 as a cap on the server. The rule and the extra day are the assistant's: a value law cannot hold it, since it reads the time of the block. A node invite and a user invite have no such cap |
 
 Open points:
@@ -1003,6 +1003,46 @@ Open:
   can sign in.** An approved user who lost its credentials counts. The root
   key is what recovers such a cluster. Accepted by the user.
 - **A prune rule for rejected users**, on the user's word for later.
+
+### The key of a link in the clear
+
+Stated by the user on 2026-12-07 and built that day
+([auth.md](../engineering/auth.md#link-keys)). It replaces what the
+sections above say of the hash of a token: an invite and a recovery hold
+no field that a viewer does not receive.
+
+| What the user stated | |
+|---|---|
+| A link holds a simple key in plain text, and the primary returns it | The field that held the hash is given over to the key. An existing link stops working and is revoked in a migration |
+| The same for every invite link | The user invite, the recovery, the node invite and the agent session invite |
+| Security is not the concern | The event log is not public: it is held by the primary. A link is made to be shared. The admins decide when to rotate a link and how strict to be |
+| A limit of 1,000 is forced | Stated of the agent links on 2026-12-07, before the request to build |
+| An existing link can be copied in every place that lists invites | Sessions, Users › Invites, Nodes › Enrollments |
+
+| Chosen by the assistant while building, not confirmed | |
+|---|---|
+| The field | A new string field `link_key` in each entity, with field 3 (`token_hash`) reserved. The user said to re-purpose the hash field. A new field keeps an old payload of the log readable as a link with no key, where bytes of a hash read as a key would be a key nobody holds |
+| The recovery link | It holds its key in the clear as the invites do. The assistant had proposed to leave it hashed, and the user asked for one approach for all links |
+| The limit | Every invite states 1 to 1,000 uses at its create, the user invite and the node invite as well as the agent link, and each form starts at 1,000. An invite with no limit can no longer be made |
+| The key | 32 to 128 characters of the URL-safe base64 alphabet, as a rule of the form of a new invite (rules 9 and 12). The browser and the primary make 32 random bytes |
+| Who makes the key | Unchanged: the browser for a node invite and an agent session invite, in the create it states, and the primary for a user invite and a recovery, whose creates are requests of their own |
+| The revoke | Stays a write of the group of viewed updates, which holds it to the one change. The four links hold no hidden field any more, so the name of the group fits them less |
+| The migration | `users.RevokeLinksWithoutKey`: at each start, one queued write of the primary's node that revokes every link with no key that is not revoked. A redeemed recovery is left. No format step, since no table changes its form |
+| Who is sent a key | Whoever was sent the link before: a cluster admin (user invites, recoveries), a viewer with `node:view` (node invites), a user and its agent sessions (agent session invites). No scope changed |
+| The copy of a node invite | The row reads the fingerprint of the cluster CA once (`node:create`). A viewer with `node:view` alone is sent the key and has no copy button |
+| The token kept in `localStorage` | Removed. It was built the same day, before the key was in the state |
+
+Open points:
+
+- **A viewer with `node:view` and no `node:create` reads the key of a node
+  invite** from the stream and can make a machine ask to join. The request
+  still waits for an accept. A scope that sends node invites to
+  `node:create` alone would close it.
+- **An agent session reads the agent links of its user**, since it takes
+  the branch of sessions of its user. It can ask for further sessions,
+  each of which the user must approve.
+- **The step that revokes the old links** stays in the code until a release
+  that requires this one.
 
 ### Points raised by the assistant
 
@@ -1254,7 +1294,11 @@ The writers this covers, as the assistant counted them in the code on
 That is 4, 3 and 2 writers. A third writer of the last kind,
 `secrets.promoteFormerRootKey`, moved the root key of a cluster of an
 earlier release into a `RootKey` at the first open of v0.0.644, and went
-with the release after it. The three writers of the built-ins at a start
+with the release after it. `users.RevokeLinksWithoutKey` is a writer of
+the same kind since 2026-12-07: it revokes the links of a release up to
+v0.0.644 at a start
+([The key of a link in the clear](#the-key-of-a-link-in-the-clear)), and
+goes with a release that requires the one that holds it. The three writers of the built-ins at a start
 (`grants.upsertBuiltinGrantTemplate`, `grants.ensureBuiltinGrants` and
 `nodeaccesspolicies.EnsureBuiltins`) were removed on 2026-12-07, on the
 user's word: the genesis holds the built-ins, and a later change of a

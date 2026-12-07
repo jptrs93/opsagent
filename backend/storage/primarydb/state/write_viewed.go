@@ -349,7 +349,8 @@ func carryHidden(_ *View, changes []*Change) error {
 
 // viewedUpdates is the pathway of the operation group of viewed updates:
 // updates of entities whose type has fields that no viewer receives, each
-// stated without them. An author never holds those fields, so the pathway
+// stated without them, and the revoke of an invite or a recovery, which
+// holds no such field. An author never holds those fields, so the pathway
 // gives each stated entity the ones the state holds. Each update is the one
 // change its type takes, and a user changes its own name alone. Everything
 // else is the pathway of entity writes.

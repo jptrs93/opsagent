@@ -2,7 +2,6 @@ package statetest
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"time"
 
@@ -21,9 +20,8 @@ func AgentSessionInvite(s *state.Engine, invite apigen.AgentSessionInvite) uint6
 		if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE); err != nil {
 			return err
 		}
-		if !invite.TokenHash.Present {
-			sum := sha256.Sum256(fmt.Appendf(nil, "agent session invite %d", id))
-			invite.TokenHash = apigen.Some(sum[:])
+		if invite.LinkKey == "" {
+			invite.LinkKey = LinkKey(id)
 		}
 		if invite.ExpiresAt.IsZero() {
 			invite.ExpiresAt = b.Now().Add(time.Hour).Truncate(time.Second)

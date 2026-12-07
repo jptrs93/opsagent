@@ -5,10 +5,10 @@ import van from "vanjs-core";
 import {capi} from "../capi/index.js";
 import {NODE_INVITE} from "../state/tree.js";
 import {create, created as createdId, held, write} from "../state/write.js";
-import {sha256Of} from "../lib/sha256.js";
 import {
-    MAX_NODE_INVITE_DAYS, nodeInviteEntity, nodeInviteLink, nodeInviteRequest, nodeInviteSecret, nodeInviteToken, secondaryInstallCommand,
+    MAX_NODE_INVITE_DAYS, nodeInviteEntity, nodeInviteLink, nodeInviteRequest, nodeInviteToken, secondaryInstallCommand,
 } from "../lib/nodeInvites.js";
+import {DEFAULT_LINK_USES, MAX_LINK_USES, newLinkKey} from "../lib/userLinks.js";
 import {formatDate} from "../lib/date.js";
 import {actionButton, actionRow, copyButton, field, frame, notice, numberField, quietButton, runner, section} from "./userLinks.js";
 
@@ -30,7 +30,7 @@ const createdPanel = ({created, clusterAddr, version, onClose}) => {
         command
             ? copyBlock("Install command", command, "node-invite-command", "Run it on each machine to add. The same command serves every machine of this invite.")
             : notice("error", "The install command needs the cluster listen address and the version of the primary, which this page does not hold yet. The link below is what the installer takes as --invite."),
-        copyBlock("Link", link, "node-invite-link", `${until} It is shown here once, so copy it now and keep it private.`),
+        copyBlock("Link", link, "node-invite-link", `${until} The command and the link can be copied again from the list of node invites.`),
         actionRow(actionButton("Done", onClose, {primary: true, testid: "node-invite-done"})));
 };
 
@@ -40,22 +40,21 @@ export function nodeInviteOverlay({clusterAddr, version, onClose}) {
     const error = van.state("");
     const created = van.state(null);
     const label = van.state("");
-    const maxUses = van.state("");
+    const maxUses = van.state(String(DEFAULT_LINK_USES));
     const days = van.state("");
     const run = runner(error);
 
-    // The browser makes the secret of the token and states its hash. The
-    // primary gives the invite its id, and never receives the secret.
+    // The browser makes the key of the link and states it. The primary
+    // gives the invite its id.
     const createInvite = () => run(async () => {
         const request = nodeInviteRequest({label: label.val, maxUses: maxUses.val, days: days.val});
-        const secret = nodeInviteSecret();
-        const hash = await sha256Of(new TextEncoder().encode(secret));
+        const invite = nodeInviteEntity(request, newLinkKey());
         const [{fingerprint}, receipt] = await Promise.all([
             capi.getV1NodeInvitesClusterCa(),
-            write(create(NODE_INVITE, nodeInviteEntity(request, hash))),
+            write(create(NODE_INVITE, invite)),
         ]);
         const id = createdId(receipt, NODE_INVITE);
-        created.val = {token: nodeInviteToken(id, secret), clusterCaFingerprint: fingerprint, expiresAt: held(NODE_INVITE, id)?.entity?.expiresAt};
+        created.val = {token: nodeInviteToken({...invite, id}), clusterCaFingerprint: fingerprint, expiresAt: held(NODE_INVITE, id)?.entity?.expiresAt};
     });
 
     const formPanel = div({class: "flex flex-col gap-5"},
@@ -64,8 +63,8 @@ export function nodeInviteOverlay({clusterAddr, version, onClose}) {
                 field("Label", "A note for the invites list, such as which machines the link is for.",
                     input({class: "text-input text-sm", type: "text", placeholder: "e.g. rack 4", autocomplete: "off", "data-testid": "node-invite-label-input",
                         value: label, oninput: (e) => { label.val = e.target.value; }})),
-                field("Nodes", "How many machines may request enrolment with the link. A rejected request stays counted. Empty for no limit.",
-                    numberField(maxUses, {placeholder: "no limit", "data-testid": "node-invite-max-uses-input"})),
+                field("Nodes", `How many machines may request enrolment with the link, up to ${MAX_LINK_USES}. A rejected request stays counted.`,
+                    numberField(maxUses, {max: MAX_LINK_USES, "data-testid": "node-invite-max-uses-input"})),
                 field("Expires in", `Days, up to ${MAX_NODE_INVITE_DAYS}. Empty for a link that lasts until it is revoked.`,
                     numberField(days, {max: MAX_NODE_INVITE_DAYS, placeholder: "never", "data-testid": "node-invite-days-input"})))),
         actionRow(

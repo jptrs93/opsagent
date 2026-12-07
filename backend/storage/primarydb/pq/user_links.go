@@ -105,9 +105,6 @@ func (q *Queries) reduceUserInvite(ctx context.Context, md *apigen.WriteMetadata
 	if invite == nil {
 		return fmt.Errorf("payload has no invite")
 	}
-	if !invite.TokenHash.Present {
-		return fmt.Errorf("payload has no token hash")
-	}
 	value := *invite
 	value.ID = id
 	return q.exec(ctx, `INSERT INTO user_invites (id, data_blob, metadata) VALUES (?, ?, ?)
@@ -123,9 +120,6 @@ func (q *Queries) deleteUserInviteRow(ctx context.Context, id uint64) error {
 func (q *Queries) reduceUserRecovery(ctx context.Context, md *apigen.WriteMetadata, id uint64, recovery *apigen.UserRecovery) error {
 	if recovery == nil {
 		return fmt.Errorf("payload has no recovery")
-	}
-	if !recovery.TokenHash.Present {
-		return fmt.Errorf("payload has no token hash")
 	}
 	value := *recovery
 	value.ID = id

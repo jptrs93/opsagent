@@ -320,20 +320,27 @@ func (h *Handler) usersReject(ctx apigen.Context, userID uint64) (*apigen.BlockF
 }
 
 // nodeInviteCreated is a node invite as the browser that created it holds
-// it: the id the write gave it and the token the browser made.
+// it: the id the write gave it and the token of its key.
 type nodeInviteCreated struct {
 	ID    uint64
 	Token string
 }
 
-var nodeInviteSecrets atomic.Uint64
+var testLinkKeys atomic.Uint64
 
-// postNodeInvite creates a node invite as a browser does: it makes the
-// secret of the token, states its hash, and forms the token with the id of
-// the receipt.
+func testLinkKey() string {
+	return fmt.Sprintf("the-key-of-a-test-invite-%020d", testLinkKeys.Add(1))
+}
+
+// postNodeInvite creates a node invite as a browser does: it makes the key
+// of the link, states it, and forms the token with the id of the receipt.
+// An invite that states no limit allows 10 nodes.
 func (h *Handler) postNodeInvite(ctx apigen.Context, invite apigen.NodeInvite) (*nodeInviteCreated, error) {
-	secret := fmt.Sprintf("secret-%d", nodeInviteSecrets.Add(1))
-	invite.TokenHash = apigen.Some(hashToken(secret))
+	secret := testLinkKey()
+	invite.LinkKey = secret
+	if !invite.MaxUses.Present {
+		invite.MaxUses = apigen.Some(uint32(10))
+	}
 	m := apigen.CreateMutationOf(nodeInviteEntityT, 0, apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{NodeInvite: &invite}})
 	m.Header.Version = 1
 	frame, err := h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{m}})
@@ -345,18 +352,22 @@ func (h *Handler) postNodeInvite(ctx apigen.Context, invite apigen.NodeInvite) (
 }
 
 // agentInviteCreated is an agent session invite as the browser that created
-// it holds it: the id the write gave it and the token the browser made.
+// it holds it: the id the write gave it and the token of its key.
 type agentInviteCreated struct {
 	ID    uint64
 	Token string
 }
 
 // postAgentInvite creates an agent session invite as a browser does: it
-// makes the secret of the token, states its hash, and forms the token with
-// the id of the receipt. An invite that states no expiry expires in an hour.
+// makes the key of the link, states it, and forms the token with the id of
+// the receipt. An invite that states no expiry expires in an hour, and one
+// that states no limit allows 10 requests.
 func (h *Handler) postAgentInvite(ctx apigen.Context, invite apigen.AgentSessionInvite) (*agentInviteCreated, error) {
-	secret := fmt.Sprintf("secret-%d", nodeInviteSecrets.Add(1))
-	invite.TokenHash = apigen.Some(hashToken(secret))
+	secret := testLinkKey()
+	invite.LinkKey = secret
+	if !invite.MaxUses.Present {
+		invite.MaxUses = apigen.Some(uint32(10))
+	}
 	if invite.ExpiresAt.IsZero() {
 		invite.ExpiresAt = time.Now().Add(time.Hour).Truncate(time.Second)
 	}

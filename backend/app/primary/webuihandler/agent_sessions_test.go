@@ -270,19 +270,19 @@ func TestAnAgentSessionInviteBelongsToItsUser(t *testing.T) {
 	}
 	row, err := h.Store.Queries().GetAgentSessionInvite(context.Background(), created.ID)
 	_, secret, _ := strings.Cut(created.Token, ".")
-	if err != nil || string(row.Invite.TokenHash.Value) != string(hashToken(secret)) {
-		t.Fatalf("invite = %+v, %v, want the hash of the secret its author made", row.Invite, err)
+	if err != nil || row.Invite.LinkKey != secret {
+		t.Fatalf("invite = %+v, %v, want the key its author made", row.Invite, err)
 	}
 
 	seen := visibleOpening(t, h, owner)[agentInviteEntityT][created.ID]
 	if seen == nil || seen.Value.AgentSessionInvite.Label != "laptop" {
 		t.Fatalf("the user sees %+v, want its invite %d", seen, created.ID)
 	}
-	if seen.Value.AgentSessionInvite.TokenHash.Present {
-		t.Fatal("a viewer was sent the hash of the token of an agent session invite")
+	if seen.Value.AgentSessionInvite.LinkKey != secret {
+		t.Fatalf("the user was sent its invite with the key %q, want the key of its link", seen.Value.AgentSessionInvite.LinkKey)
 	}
-	if seen := visibleOpening(t, h, agent)[agentInviteEntityT][created.ID]; seen == nil || seen.Value.AgentSessionInvite.TokenHash.Present {
-		t.Fatalf("an agent session of the user sees %+v, want the invite without its hash", seen)
+	if seen := visibleOpening(t, h, agent)[agentInviteEntityT][created.ID]; seen == nil || seen.Value.AgentSessionInvite.LinkKey != secret {
+		t.Fatalf("an agent session of the user sees %+v, want the invite with its key", seen)
 	}
 	for name, ctx := range map[string]apigen.Context{"a cluster admin": admin, "another user": viewer} {
 		if seen := visibleOpening(t, h, ctx)[agentInviteEntityT]; len(seen) != 0 {
@@ -299,12 +299,12 @@ func TestAnAgentSessionInviteBelongsToItsUser(t *testing.T) {
 	if err != nil || frame == nil {
 		t.Fatalf("the revoke of an agent session invite = %+v, %v", frame, err)
 	}
-	if got := writtenEntity(frame, agentInviteEntityT).entity.Value.AgentSessionInvite; !got.RevokedAt.Present || got.TokenHash.Present {
-		t.Fatalf("the receipt of the revoke = %+v, want it revoked and without its hash", got)
+	if got := writtenEntity(frame, agentInviteEntityT).entity.Value.AgentSessionInvite; !got.RevokedAt.Present || got.LinkKey != secret {
+		t.Fatalf("the receipt of the revoke = %+v, want it revoked with its key", got)
 	}
 	row, err = h.Store.Queries().GetAgentSessionInvite(context.Background(), created.ID)
-	if err != nil || !row.Invite.RevokedAt.Present || string(row.Invite.TokenHash.Value) != string(hashToken(secret)) {
-		t.Fatalf("revoked invite = %+v, %v, want it revoked with the hash of its token", row.Invite, err)
+	if err != nil || !row.Invite.RevokedAt.Present || row.Invite.LinkKey != secret {
+		t.Fatalf("revoked invite = %+v, %v, want it revoked with its key", row.Invite, err)
 	}
 }
 

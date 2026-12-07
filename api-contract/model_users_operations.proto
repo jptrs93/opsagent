@@ -12,13 +12,14 @@ option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 // of a user of the invite is offered.
 message UserInviteCreateRequest {
   string label = 1;
-  optional uint32 max_uses = 2 [(buf.validate.field).uint32.gte = 1];
+  uint32 max_uses = 2 [(buf.validate.field).uint32 = {gte: 1, lte: 1000}];
   optional uint32 expires_in_days = 3 [(buf.validate.field).uint32 = {gte: 1, lte: 365}]; // absent = 7
   repeated AuthzGrantSource grants = 4;
 }
 
-// UserLinkCreated is the only delivery of the token of an invite or of a
-// recovery.
+// UserLinkCreated is the token of the invite or the recovery a create made.
+// The entity holds its link key too, so a cluster admin reads the link
+// again from the state.
 message UserLinkCreated {
   string token = 1;
   uint64 id = 2 [(cp.js_type) = "number"];

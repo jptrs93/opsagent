@@ -54,9 +54,6 @@ func (q *Queries) reduceNodeInvite(ctx context.Context, md *apigen.WriteMetadata
 	if invite == nil {
 		return fmt.Errorf("payload has no invite")
 	}
-	if !invite.TokenHash.Present {
-		return fmt.Errorf("payload has no token hash")
-	}
 	value := *invite
 	value.ID = id
 	return q.exec(ctx, `INSERT INTO node_invites (id, data_blob, metadata) VALUES (?, ?, ?)

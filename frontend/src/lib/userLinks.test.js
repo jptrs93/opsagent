@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {daysLeft, inviteStatus, inviteUses, linkUrl, recoveryStatus, userLocked, userRecovering, userRejected, userUnapproved} from "./userLinks.js";
+import {
+    daysLeft, inviteStatus, inviteUses, linkToken, linkUrl, linkUses, recoveryStatus, recoveryToken, userInviteToken, userLocked, userRecovering, userRejected, userUnapproved,
+} from "./userLinks.js";
 
 const now = Date.parse("2026-12-03T12:00:00Z");
 const at = (iso) => new Date(iso);
@@ -38,4 +40,18 @@ test("a link states its page and its days", () => {
     assert.equal(linkUrl("recovery", "r_4.abc", "https://od.example"), "https://od.example/recover/r_4.abc");
     assert.equal(daysLeft(at("2026-12-10T12:00:00Z"), now), 7);
     assert.equal(daysLeft(at("2026-12-03T13:00:00Z"), now), 1);
+});
+
+test("the token of a link is read from the entity that holds its key", () => {
+    assert.equal(userInviteToken({id: 3, linkKey: "abc"}), "i_3.abc");
+    assert.equal(recoveryToken({id: 4, linkKey: "abc"}), "r_4.abc");
+    assert.equal(linkToken("n_", {id: 5, linkKey: "abc"}), "n_5.abc");
+    assert.equal(linkUrl("invite", userInviteToken({id: 3, linkKey: "abc"}), "https://od.example"), "https://od.example/invite/i_3.abc");
+    for (const keyless of [{id: 3}, {id: 3, linkKey: ""}, undefined]) assert.equal(userInviteToken(keyless), "");
+});
+
+test("an invite states a limit of 1 to 1000", () => {
+    assert.equal(linkUses(" 1000 ", "users"), 1000);
+    assert.equal(linkUses(1, "users"), 1);
+    for (const value of ["", "0", "1001", "1.5", "many", undefined]) assert.throws(() => linkUses(value, "users"), /number of users is a whole number from 1 to 1000/);
 });

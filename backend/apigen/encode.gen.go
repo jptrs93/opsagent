@@ -14966,12 +14966,12 @@ func mergeUser(b []byte, m *User) (*User, error) {
 func (m UserInvite) IsZero() bool {
 	return m.ID == 0 &&
 		m.Label == "" &&
-		m.TokenHash.IsZero() &&
 		m.MaxUses.IsZero() &&
 		m.Uses == 0 &&
 		m.ExpiresAt.IsZero() &&
 		m.RevokedAt.IsZero() &&
 		len(m.Grants) == 0 &&
+		m.LinkKey == "" &&
 		len(m.unknownFields) == 0
 }
 
@@ -14996,15 +14996,6 @@ func (m *UserInvite) encodeUnchecked() []byte {
 	b = AppendUint64Field(b, m.ID, 1)
 	b = AppendStringField(b, m.Label, 2)
 	{
-		if m.TokenHash.Present {
-			v := m.TokenHash.Value
-			value := &v
-			if value != nil {
-				b = AppendBytesElem(b, *value, 3)
-			}
-		}
-	}
-	{
 		if m.MaxUses.Present {
 			v := m.MaxUses.Value
 			value := &v
@@ -15026,6 +15017,7 @@ func (m *UserInvite) encodeUnchecked() []byte {
 		b = AppendTag(b, 8, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
 	}
+	b = AppendStringField(b, m.LinkKey, 9)
 	return append(b, m.unknownFields...)
 }
 
@@ -15054,16 +15046,6 @@ func mergeUserInvite(b []byte, m *UserInvite) (*UserInvite, error) {
 			b, m.ID, err = ConsumeVarUint64(b, typ)
 		case 2:
 			b, m.Label, err = ConsumeString(b, typ)
-		case 3:
-			var value *[]byte
-			if m.TokenHash.Present {
-				v := m.TokenHash.Value
-				value = &v
-			}
-			b, value, err = ConsumeBytesOpt(b, typ)
-			if err == nil {
-				m.TokenHash = Maybe[[]byte]{Value: *value, Present: true}
-			}
 		case 4:
 			var value *uint32
 			if m.MaxUses.Present {
@@ -15097,6 +15079,8 @@ func mergeUserInvite(b []byte, m *UserInvite) (*UserInvite, error) {
 					m.Grants = append(m.Grants, *item)
 				}
 			}
+		case 9:
+			b, m.LinkKey, err = ConsumeString(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -15113,10 +15097,10 @@ func mergeUserInvite(b []byte, m *UserInvite) (*UserInvite, error) {
 func (m UserRecovery) IsZero() bool {
 	return m.ID == 0 &&
 		m.UserID == 0 &&
-		m.TokenHash.IsZero() &&
 		m.ExpiresAt.IsZero() &&
 		m.RevokedAt.IsZero() &&
 		m.RedeemedAt.IsZero() &&
+		m.LinkKey == "" &&
 		len(m.unknownFields) == 0
 }
 
@@ -15140,15 +15124,6 @@ func (m *UserRecovery) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.ID, 1)
 	b = AppendUint64Field(b, m.UserID, 2)
-	{
-		if m.TokenHash.Present {
-			v := m.TokenHash.Value
-			value := &v
-			if value != nil {
-				b = AppendBytesElem(b, *value, 3)
-			}
-		}
-	}
 	b = AppendInt64FromTime(b, m.ExpiresAt, 4)
 	{
 		if m.RevokedAt.Present {
@@ -15168,6 +15143,7 @@ func (m *UserRecovery) encodeUnchecked() []byte {
 			}
 		}
 	}
+	b = AppendStringField(b, m.LinkKey, 7)
 	return append(b, m.unknownFields...)
 }
 
@@ -15195,16 +15171,6 @@ func mergeUserRecovery(b []byte, m *UserRecovery) (*UserRecovery, error) {
 			b, m.ID, err = ConsumeVarUint64(b, typ)
 		case 2:
 			b, m.UserID, err = ConsumeVarUint64(b, typ)
-		case 3:
-			var value *[]byte
-			if m.TokenHash.Present {
-				v := m.TokenHash.Value
-				value = &v
-			}
-			b, value, err = ConsumeBytesOpt(b, typ)
-			if err == nil {
-				m.TokenHash = Maybe[[]byte]{Value: *value, Present: true}
-			}
 		case 4:
 			b, m.ExpiresAt, err = ConsumeTimeFromInt64(b, typ)
 		case 5:
@@ -15227,6 +15193,8 @@ func mergeUserRecovery(b []byte, m *UserRecovery) (*UserRecovery, error) {
 			if err == nil {
 				m.RedeemedAt = Maybe[time.Time]{Value: *value, Present: true}
 			}
+		case 7:
+			b, m.LinkKey, err = ConsumeString(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -16918,12 +16886,12 @@ func mergeAgentSession(b []byte, m *AgentSession) (*AgentSession, error) {
 func (m AgentSessionInvite) IsZero() bool {
 	return m.ID == 0 &&
 		m.Label == "" &&
-		m.TokenHash.IsZero() &&
 		m.MaxUses.IsZero() &&
 		m.Uses == 0 &&
 		m.ExpiresAt.IsZero() &&
 		m.RevokedAt.IsZero() &&
 		m.UserID == 0 &&
+		m.LinkKey == "" &&
 		len(m.unknownFields) == 0
 }
 
@@ -16948,15 +16916,6 @@ func (m *AgentSessionInvite) encodeUnchecked() []byte {
 	b = AppendUint64Field(b, m.ID, 1)
 	b = AppendStringField(b, m.Label, 2)
 	{
-		if m.TokenHash.Present {
-			v := m.TokenHash.Value
-			value := &v
-			if value != nil {
-				b = AppendBytesElem(b, *value, 3)
-			}
-		}
-	}
-	{
 		if m.MaxUses.Present {
 			v := m.MaxUses.Value
 			value := &v
@@ -16975,6 +16934,7 @@ func (m *AgentSessionInvite) encodeUnchecked() []byte {
 		}
 	}
 	b = AppendUint64Field(b, m.UserID, 8)
+	b = AppendStringField(b, m.LinkKey, 9)
 	return append(b, m.unknownFields...)
 }
 
@@ -17002,16 +16962,6 @@ func mergeAgentSessionInvite(b []byte, m *AgentSessionInvite) (*AgentSessionInvi
 			b, m.ID, err = ConsumeVarUint64(b, typ)
 		case 2:
 			b, m.Label, err = ConsumeString(b, typ)
-		case 3:
-			var value *[]byte
-			if m.TokenHash.Present {
-				v := m.TokenHash.Value
-				value = &v
-			}
-			b, value, err = ConsumeBytesOpt(b, typ)
-			if err == nil {
-				m.TokenHash = Maybe[[]byte]{Value: *value, Present: true}
-			}
 		case 4:
 			var value *uint32
 			if m.MaxUses.Present {
@@ -17038,6 +16988,8 @@ func mergeAgentSessionInvite(b []byte, m *AgentSessionInvite) (*AgentSessionInvi
 			}
 		case 8:
 			b, m.UserID, err = ConsumeVarUint64(b, typ)
+		case 9:
+			b, m.LinkKey, err = ConsumeString(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -21142,13 +21094,7 @@ func (m *UserInviteCreateRequest) EncodeChecked() ([]byte, error) {
 func (m *UserInviteCreateRequest) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendStringField(b, m.Label, 1)
-	{
-		if m.MaxUses.Present {
-			v := m.MaxUses.Value
-			value := &v
-			b = AppendUint32FieldOpt(b, value, 2)
-		}
-	}
+	b = AppendUint32Field(b, m.MaxUses, 2)
 	{
 		if m.ExpiresInDays.Present {
 			v := m.ExpiresInDays.Value
@@ -21189,15 +21135,7 @@ func mergeUserInviteCreateRequest(b []byte, m *UserInviteCreateRequest) (*UserIn
 		case 1:
 			b, m.Label, err = ConsumeString(b, typ)
 		case 2:
-			var value *uint32
-			if m.MaxUses.Present {
-				v := m.MaxUses.Value
-				value = &v
-			}
-			b, value, err = ConsumeVarUint32Opt(b, typ)
-			if err == nil {
-				m.MaxUses = Maybe[uint32]{Value: *value, Present: true}
-			}
+			b, m.MaxUses, err = ConsumeVarUint32(b, typ)
 		case 3:
 			var value *uint32
 			if m.ExpiresInDays.Present {
@@ -21773,11 +21711,11 @@ func mergeRunningRelease(b []byte, m *RunningRelease) (*RunningRelease, error) {
 func (m NodeInvite) IsZero() bool {
 	return m.ID == 0 &&
 		m.Label == "" &&
-		m.TokenHash.IsZero() &&
 		m.MaxUses.IsZero() &&
 		m.Uses == 0 &&
 		m.ExpiresAt.IsZero() &&
 		m.RevokedAt.IsZero() &&
+		m.LinkKey == "" &&
 		len(m.unknownFields) == 0
 }
 
@@ -21801,15 +21739,6 @@ func (m *NodeInvite) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.ID, 1)
 	b = AppendStringField(b, m.Label, 2)
-	{
-		if m.TokenHash.Present {
-			v := m.TokenHash.Value
-			value := &v
-			if value != nil {
-				b = AppendBytesElem(b, *value, 3)
-			}
-		}
-	}
 	{
 		if m.MaxUses.Present {
 			v := m.MaxUses.Value
@@ -21836,6 +21765,7 @@ func (m *NodeInvite) encodeUnchecked() []byte {
 			}
 		}
 	}
+	b = AppendStringField(b, m.LinkKey, 8)
 	return append(b, m.unknownFields...)
 }
 
@@ -21863,16 +21793,6 @@ func mergeNodeInvite(b []byte, m *NodeInvite) (*NodeInvite, error) {
 			b, m.ID, err = ConsumeVarUint64(b, typ)
 		case 2:
 			b, m.Label, err = ConsumeString(b, typ)
-		case 3:
-			var value *[]byte
-			if m.TokenHash.Present {
-				v := m.TokenHash.Value
-				value = &v
-			}
-			b, value, err = ConsumeBytesOpt(b, typ)
-			if err == nil {
-				m.TokenHash = Maybe[[]byte]{Value: *value, Present: true}
-			}
 		case 4:
 			var value *uint32
 			if m.MaxUses.Present {
@@ -21905,6 +21825,8 @@ func mergeNodeInvite(b []byte, m *NodeInvite) (*NodeInvite, error) {
 			if err == nil {
 				m.RevokedAt = Maybe[time.Time]{Value: *value, Present: true}
 			}
+		case 8:
+			b, m.LinkKey, err = ConsumeString(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {

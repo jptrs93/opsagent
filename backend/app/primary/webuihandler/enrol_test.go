@@ -65,6 +65,9 @@ func nextBlock(t *testing.T, sub <-chan *apigen.Block) ([]apigen.CoreEntityType,
 
 func (h *Handler) mustInvite(t *testing.T, admin apigen.Context, req apigen.UserInviteCreateRequest) *apigen.UserLinkCreated {
 	t.Helper()
+	if req.MaxUses == 0 {
+		req.MaxUses = 10
+	}
 	created, err := h.PostV1UserInvitesCreate(admin, &req)
 	if err != nil {
 		t.Fatalf("PostV1UserInvitesCreate: %v", err)
@@ -228,7 +231,7 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 	if _, err := h.PostV1UserInvitesCreate(plain, &apigen.UserInviteCreateRequest{}); !errors.Is(err, AdminOnlyErr) {
 		t.Fatalf("a user who is no admin creates an invite: %v", err)
 	}
-	invite := h.mustInvite(t, admin, apigen.UserInviteCreateRequest{Label: " new hires ", MaxUses: apigen.Some[uint32](1), Grants: []apigen.AuthzGrantSource{adminGrantSource()}})
+	invite := h.mustInvite(t, admin, apigen.UserInviteCreateRequest{Label: " new hires ", MaxUses: 1, Grants: []apigen.AuthzGrantSource{adminGrantSource()}})
 	if until := time.Until(invite.ExpiresAt); until > 7*24*time.Hour || until < 7*24*time.Hour-time.Minute {
 		t.Fatalf("expiry in %v, want about 7 days", until)
 	}
@@ -284,10 +287,10 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 		t.Fatalf("link info of a used invite err = %v", err)
 	}
 
-	// Admins see the invite, with no token hash, and the locked user. The
-	// others see neither.
+	// Admins see the invite, with the key of its link, and the locked user.
+	// The others see neither.
 	invites := visibleOpening(t, h, admin)[apigen.CoreEntityType_CORE_ENTITY_USER_INVITE]
-	if held := invites[invite.ID]; held == nil || held.Value.UserInvite.TokenHash.Present || held.Value.UserInvite.Uses != 1 || held.Value.UserInvite.Label != "new hires" || len(held.Value.UserInvite.Grants) != 1 {
+	if held := invites[invite.ID]; held == nil || linkToken(inviteTokenKind, invite.ID, held.Value.UserInvite.LinkKey) != invite.Token || held.Value.UserInvite.Uses != 1 || held.Value.UserInvite.Label != "new hires" || len(held.Value.UserInvite.Grants) != 1 {
 		t.Fatalf("the admin holds invite %+v", held)
 	}
 	if heldUsers(t, h, admin)[res.UserID] == nil {
@@ -362,15 +365,17 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 
 func TestInviteRefusals(t *testing.T) {
 	h, _, admin, plain := newEnrolHandler(t)
-	for _, bad := range []apigen.UserInviteCreateRequest{{ExpiresInDays: apigen.Some[uint32](0)}, {ExpiresInDays: apigen.Some[uint32](366)}} {
+	for _, bad := range []apigen.UserInviteCreateRequest{{MaxUses: 1, ExpiresInDays: apigen.Some[uint32](0)}, {MaxUses: 1, ExpiresInDays: apigen.Some[uint32](366)}} {
 		if _, err := h.PostV1UserInvitesCreate(admin, &bad); !errors.Is(err, InviteExpiryErr) {
 			t.Fatalf("invite lasting %d days err = %v", bad.ExpiresInDays.Value, err)
 		}
 	}
-	if _, err := h.PostV1UserInvitesCreate(admin, &apigen.UserInviteCreateRequest{MaxUses: apigen.Some[uint32](0)}); !errors.Is(err, InviteMaxUsesErr) {
-		t.Fatalf("invite for no user err = %v", err)
+	for _, uses := range []uint32{0, 1001} {
+		if _, err := h.PostV1UserInvitesCreate(admin, &apigen.UserInviteCreateRequest{MaxUses: uses}); !errors.Is(err, InviteMaxUsesErr) {
+			t.Fatalf("invite for %d users err = %v", uses, err)
+		}
 	}
-	if _, err := h.PostV1UserInvitesCreate(admin, &apigen.UserInviteCreateRequest{Grants: []apigen.AuthzGrantSource{templateSource(999)}}); err == nil {
+	if _, err := h.PostV1UserInvitesCreate(admin, &apigen.UserInviteCreateRequest{MaxUses: 1, Grants: []apigen.AuthzGrantSource{templateSource(999)}}); err == nil {
 		t.Fatal("an invite offering a grant of an unknown role was created")
 	}
 
@@ -402,23 +407,27 @@ func TestInviteRefusals(t *testing.T) {
 			t.Fatalf("link info of token %q err = %v", token, err)
 		}
 	}
-	// An invite with no limit makes many users.
+	// An invite makes users up to its limit.
 	for _, name := range []string{"erin", "frank"} {
 		if err := accept(open.Token, name, apigen.Some(testUserPassword)); err != nil {
 			t.Fatalf("accept as %s: %v", name, err)
 		}
 	}
 
-	var expiredToken string
-	hashOf, err := linkToken(inviteTokenKind, &expiredToken)
+	expiredKey := testLinkKey()
+	expired, err := users.CreateInvite(h.Store, admin.Author(), apigen.UserInvite{ExpiresAt: time.Now().Add(-time.Minute), LinkKey: expiredKey})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := users.CreateInvite(h.Store, admin.Author(), apigen.UserInvite{ExpiresAt: time.Now().Add(-time.Minute)}, hashOf); err != nil {
+	if err := accept(linkToken(inviteTokenKind, expired, expiredKey), "gina", apigen.Some(testUserPassword)); !errors.Is(err, LinkInvalidErr) {
+		t.Fatalf("expired invite err = %v", err)
+	}
+	keyless, err := users.CreateInvite(h.Store, admin.Author(), apigen.UserInvite{ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := accept(expiredToken, "gina", apigen.Some(testUserPassword)); !errors.Is(err, LinkInvalidErr) {
-		t.Fatalf("expired invite err = %v", err)
+	if err := accept(linkToken(inviteTokenKind, keyless, "x"), "gina", apigen.Some(testUserPassword)); !errors.Is(err, LinkInvalidErr) {
+		t.Fatalf("an invite that holds no key err = %v", err)
 	}
 
 	if _, err := h.userInvitesRevoke(plain, open.ID); !errors.Is(err, state.ErrLinkNotFound) {
@@ -432,10 +441,10 @@ func TestInviteRefusals(t *testing.T) {
 		t.Fatalf("revoking an unknown invite err = %v", err)
 	}
 	stated := statetest.ViewedUpdate(h.Store, userInviteEntityT, open.ID, func(v *apigen.CoreEntityValueOneof) {
-		v.UserInvite.RevokedAt, v.UserInvite.TokenHash = revokedNow(), apigen.Some(hashToken("another token"))
+		v.UserInvite.RevokedAt, v.UserInvite.LinkKey = revokedNow(), testLinkKey()
 	})
-	if _, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: viewedUpdates, Mutations: []apigen.Mutation{stated}}); !errors.Is(err, state.ErrViewedUpdatesShape) {
-		t.Fatalf("a revoke that states the hash of a token: %v, want ErrViewedUpdatesShape", err)
+	if _, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: viewedUpdates, Mutations: []apigen.Mutation{stated}}); !errors.Is(err, state.ErrViewedUpdateChangesMore) {
+		t.Fatalf("a revoke that states another key: %v, want ErrViewedUpdateChangesMore", err)
 	}
 	receipt, err := h.userInvitesRevoke(admin, open.ID)
 	if err != nil {
@@ -594,7 +603,7 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	if info, err := h.PostV1AuthLinkInfo(bg(), &apigen.LinkInfoRequest{Token: recovery.Token}); err != nil || info.UserName.Value != "plain" {
 		t.Fatalf("link info = %+v, %v; want the name of the user", info, err)
 	}
-	if held := visibleOpening(t, h, admin)[apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY][recovery.ID]; held == nil || held.Value.UserRecovery.TokenHash.Present || held.Value.UserRecovery.UserID != 2 {
+	if held := visibleOpening(t, h, admin)[apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY][recovery.ID]; held == nil || linkToken(recoveryTokenKind, recovery.ID, held.Value.UserRecovery.LinkKey) != recovery.Token || held.Value.UserRecovery.UserID != 2 {
 		t.Fatalf("the admin holds recovery %+v", held)
 	}
 	if got := visibleOpening(t, h, plain)[apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY]; len(got) != 0 {

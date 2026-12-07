@@ -2,6 +2,8 @@
 // them. Kept free of van and capi imports so they can be unit tested outside
 // a browser.
 
+import {linkToken, linkUses} from "./userLinks.js";
+
 export const NODE_ENROLLMENT_REQUESTED = 1;
 
 export const MAX_NODE_INVITE_DAYS = 365;
@@ -36,40 +38,23 @@ export function secondaryInstallCommand({clusterAddr, link, version}) {
    --version "${version}"`;
 }
 
-const NODE_INVITE_TOKEN_KIND = "n_";
+// The token of a node invite, from the invite as the state holds it.
+export const nodeInviteToken = (invite) => linkToken("n_", invite);
 
-// The secret of the token of a node invite, which the browser that creates
-// the invite makes: 32 random bytes in the URL-safe base64 alphabet.
-export function nodeInviteSecret() {
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-
-// The token of a node invite: its id and its secret. The invite holds the
-// SHA-256 of the secret, and the primary never receives the secret from the
-// browser.
-export const nodeInviteToken = (id, secret) => `${NODE_INVITE_TOKEN_KIND}${Number(id)}.${secret}`;
-
-// The node invite a create states, from what the form gave and the hash of
-// the secret of its token.
-export function nodeInviteEntity({label, maxUses, expiresInDays}, tokenHash, now = Date.now()) {
+// The node invite a create states, from what the form gave and the key of
+// its link.
+export function nodeInviteEntity({label, maxUses, expiresInDays}, linkKey, now = Date.now()) {
     return {
-        id: 0, label, tokenHash, maxUses, uses: 0,
+        id: 0, label, linkKey, maxUses, uses: 0,
         expiresAt: expiresInDays ? new Date(Math.floor(now / 1000) * 1000 + expiresInDays * 86400000) : undefined,
         revokedAt: undefined,
     };
 }
 
-// What the create form states. An empty limit or expiry is none. It throws
-// the sentence the form shows.
+// What the create form states: an invite always has a limit, and an empty
+// expiry is none. It throws the sentence the form shows.
 export function nodeInviteRequest({label, maxUses, days}) {
-    const request = {label: (label || "").trim()};
-    const limit = String(maxUses ?? "").trim();
-    if (limit) {
-        const n = Number(limit);
-        if (!(Number.isInteger(n) && n >= 1)) throw new Error("The number of nodes is a whole number of 1 or more, or empty for no limit.");
-        request.maxUses = n;
-    }
+    const request = {label: (label || "").trim(), maxUses: linkUses(maxUses, "nodes")};
     const expiry = String(days ?? "").trim();
     if (expiry) {
         const n = Number(expiry);

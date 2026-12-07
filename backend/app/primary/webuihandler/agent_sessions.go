@@ -105,13 +105,13 @@ func (h *Handler) PostV1AgentSessionsCreate(ctx apigen.Context) (*apigen.AgentSe
 }
 
 // agentSessionInviteOf is the invite whose token this is. The token is
-// ai_<id>.<secret>, and the invite holds the SHA-256 of the secret, which
-// the user who made the invite stated. Whether the invite still makes a
-// request is a rule of the write, which the engine checks.
+// ai_<id>.<key>, and the invite holds the key, which the user who made the
+// invite stated. An invite of a release up to v0.0.644 holds no key and has
+// no token. Whether the invite still makes a request is a rule of the
+// write, which the engine checks.
 func (h *Handler) agentSessionInviteOf(ctx apigen.Context, token string) (*apigen.AgentSessionInvite, error) {
-	id, ok := splitLinkToken(token, agentInviteTokenKind)
-	_, secret, _ := strings.Cut(token, ".")
-	if !ok || secret == "" {
+	id, key, ok := splitLinkToken(token, agentInviteTokenKind)
+	if !ok {
 		return nil, AgentSessionInviteInvalidErr
 	}
 	row, err := h.Store.Queries().GetAgentSessionInvite(ctx, id)
@@ -121,7 +121,7 @@ func (h *Handler) agentSessionInviteOf(ctx apigen.Context, token string) (*apige
 	if err != nil {
 		return nil, err
 	}
-	if subtle.ConstantTimeCompare(row.Invite.TokenHash.Value, hashToken(secret)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(row.Invite.LinkKey), []byte(key)) != 1 {
 		return nil, AgentSessionInviteInvalidErr
 	}
 	return &row.Invite, nil

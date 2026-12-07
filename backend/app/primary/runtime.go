@@ -3,6 +3,7 @@ package primary
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/chunks"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/app/primary/webui"
 	"github.com/jptrs93/opsagent/backend/app/primary/webuihandler"
 	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
@@ -150,6 +152,9 @@ func (r *runtime) start(ctx context.Context, nodeID uint64) {
 		if status := erru.Must(r.store.Queries().LatestNodeObservedStatus(ctx, node.ID)); status.IsConnected {
 			nodes.Disconnected(r.store, node.ID)
 		}
+	}
+	if revoked := erru.Must(users.RevokeLinksWithoutKey(r.store)); revoked > 0 {
+		slog.InfoContext(ctx, fmt.Sprintf("revoked %d links of a release up to v0.0.644, which hold no key", revoked))
 	}
 	if err := instances.ScheduleAll(ctx, r.store); err != nil {
 		panic(fmt.Sprintf("schedule every deployment at start: %v", err))

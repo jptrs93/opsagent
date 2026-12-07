@@ -7,7 +7,7 @@ import {clearLoginState, loginS} from "../state/login.js";
 import {plusIcon} from "../lib/icons.js";
 import {formatHistoryTime} from "../lib/date.js";
 import {
-    agentLinkInstructionsUrl, agentLinkName, agentLinkPrompt, agentLinkStatus, agentLinkUses, pruneAgentLinkTokens, sessionLinkName,
+    agentLinkInstructionsUrl, agentLinkName, agentLinkPrompt, agentLinkStatus, agentLinkToken, agentLinkUses, sessionLinkName,
 } from "../lib/agentLinks.js";
 import {
     orderSessions,
@@ -18,7 +18,7 @@ import {
 } from "../lib/agentSessions.js";
 import {userSessionLive, userSessionStatus, summarizeUserAgent} from "../lib/userSessions.js";
 import {tabButton, tabStrip} from "../components/tabs.js";
-import {agentLinkOverlay, browserStorage} from "../components/agentLinkOverlay.js";
+import {agentLinkOverlay} from "../components/agentLinkOverlay.js";
 import {confirmOverlay} from "../components/nodeInviteOverlay.js";
 
 const {button, div, p, span, table, tbody, td, th, thead, tr} = van.tags;
@@ -141,16 +141,15 @@ function agentSessionsTab() {
         );
     };
 
-    // The tokens this browser holds are read again once it has made a link.
-    const made = van.state(0);
-    const userId = () => loginS.val?.userId || 0;
     const openLink = () => {
-        overlay.val = agentLinkOverlay({userId: userId(), onClose: closeOverlay, onCreated: () => { made.val++; }});
+        overlay.val = agentLinkOverlay({userId: loginS.val?.userId || 0, onClose: closeOverlay});
     };
 
-    const linkRow = (link, token) => {
+    // A link is copied from the state: it holds the key of its link.
+    const linkRow = (link) => {
         const status = agentLinkStatus(link);
         const name = agentLinkName(link);
+        const token = agentLinkToken(link);
         const url = token && status.open ? agentLinkInstructionsUrl(window.location.origin, token) : "";
         const revoke = () => {
             overlay.val = confirmOverlay({
@@ -202,14 +201,12 @@ function agentSessionsTab() {
                 onclick: openLink,
             }, plusIcon({class: "w-3.5 h-3.5"}), "New agent link")),
         () => {
-            made.val;
             const links = agentSessionInvitesS.val;
-            const tokens = pruneAgentLinkTokens(browserStorage(), userId(), links);
             return div(
                 {class: "app-scroll max-h-44 flex-none overflow-y-auto", "data-testid": "agent-link-list"},
                 denseTable(
                     [thCell("Link"), thCell("Created"), thCell("Requests"), thCell("Expires"), thCell("Status"), thCell("", "w-px")],
-                    links.length ? links.map((link) => linkRow(link, tokens[Number(link.id)])) : [emptyRow(6, "No agent links yet")],
+                    links.length ? links.map(linkRow) : [emptyRow(6, "No agent links yet")],
                 ),
             );
         },

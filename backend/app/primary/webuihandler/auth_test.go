@@ -205,15 +205,12 @@ func TestAgentSessionsCreateRouteRejectsALockedUser(t *testing.T) {
 	// The token of an invite is never a bearer, whichever route it is
 	// presented to.
 	t.Run("invite token is rejected", func(t *testing.T) {
-		var token string
-		hashOf, err := linkToken(inviteTokenKind, &token)
+		key := testLinkKey()
+		id, err := users.CreateInvite(h.Store, apigen.UserAuthor(user.ID), apigen.UserInvite{ExpiresAt: time.Now().Add(time.Hour), LinkKey: key})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := users.CreateInvite(h.Store, apigen.UserAuthor(user.ID), apigen.UserInvite{ExpiresAt: time.Now().Add(time.Hour)}, hashOf); err != nil {
-			t.Fatal(err)
-		}
-		if w := call("Bearer " + token); w.Code != http.StatusUnauthorized {
+		if w := call("Bearer " + linkToken(inviteTokenKind, id, key)); w.Code != http.StatusUnauthorized {
 			t.Fatalf("status = %d, want 401 (body %s)", w.Code, w.Body.String())
 		}
 	})

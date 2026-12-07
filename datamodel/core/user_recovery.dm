@@ -5,18 +5,23 @@
 // See docs/engineering/auth.md.
 //
 // - A recovery is created by a cluster admin, as an ordinary write.
-// - With keys, token_hash becomes the public key the secret in the link
-//   derives, and the redemption carries the new key of the user.
+// - link_key is the key of the link, in the clear. The token of the link
+//   is the kind, the id, a dot and the key, so whoever is sent the entity
+//   reads the link again. Stated by the user on 2026-12-07: a link is made
+//   to be shared, the log is held by the primary alone, and whoever made a
+//   link revokes it when they want another. Field 3 held the SHA-256 of the
+//   secret of the token up to v0.0.644. An entity of such a release holds
+//   no key, cannot be followed, and was revoked by v0.0.645.
 // - The fields are choices made while building and are not confirmed.
 
 type UserRecovery@R29 {
     id@1: u64 [key]
     user_id@2: User.id
-    token_hash@3: ?NonEmptyBytes
     expires_at@4: i64
     revoked_at@5: ?i64
     // one use
     redeemed_at@6: ?i64
+    link_key@7: string
     laws instance {
         revoked_once@1 on update {
             assert before.revoked_at is absent || before.revoked_at == after.revoked_at
@@ -28,7 +33,7 @@ type UserRecovery@R29 {
             forbid true
         }
         fixed_after_creation@4 on update {
-            immutable (user_id, token_hash, expires_at)
+            immutable (user_id, link_key, expires_at)
         }
     }
 }

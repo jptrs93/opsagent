@@ -4,23 +4,15 @@
 import van from "vanjs-core";
 import {AGENT_SESSION_INVITE} from "../state/tree.js";
 import {create, created as createdId, write} from "../state/write.js";
-import {sha256Of} from "../lib/sha256.js";
 import {
     DEFAULT_AGENT_LINK_DAYS, DEFAULT_AGENT_LINK_REQUESTS, MAX_AGENT_LINK_DAYS, agentLinkEntity, agentLinkInstructionsUrl, agentLinkPrompt, agentLinkRequest,
-    agentLinkSecret, agentLinkToken, keepAgentLinkToken,
+    agentLinkToken,
 } from "../lib/agentLinks.js";
+import {MAX_LINK_USES, newLinkKey} from "../lib/userLinks.js";
 import {formatDate} from "../lib/date.js";
 import {actionButton, actionRow, copyButton, field, frame, notice, numberField, quietButton, runner, section} from "./userLinks.js";
 
 const {code, div, input, p, span} = van.tags;
-
-export const browserStorage = () => {
-    try {
-        return globalThis.localStorage;
-    } catch {
-        return undefined;
-    }
-};
 
 const createdPanel = ({created, onClose}) => {
     const url = agentLinkInstructionsUrl(window.location.origin, created.token);
@@ -34,14 +26,14 @@ const createdPanel = ({created, onClose}) => {
                     copyButton(url, "agent-link-url-copy", "Copy link"))),
             code({class: "block select-all whitespace-pre-wrap break-all rounded bg-code p-3 text-xs text-gray-200", "data-testid": "agent-link-url"}, url),
             p({class: "text-[11px] text-gray-500"},
-                `It can be followed until ${formatDate(created.expiresAt)}, or until it is revoked. Keep it private. This browser keeps the link, so it can be copied again from the list of links here. No other browser can show it.`)),
+                `It can be followed until ${formatDate(created.expiresAt)}, or until it is revoked. It can be copied again from the list of links on this page.`)),
         actionRow(actionButton("Done", onClose, {primary: true, testid: "agent-link-done"})));
 };
 
 // An agent link is a link of the user who is signed in. An agent that holds
 // it may ask for a session of that user, and each request waits for an
 // approval.
-export function agentLinkOverlay({userId, onClose, onCreated = () => {}}) {
+export function agentLinkOverlay({userId, onClose}) {
     const error = van.state("");
     const created = van.state(null);
     const label = van.state("");
@@ -49,19 +41,13 @@ export function agentLinkOverlay({userId, onClose, onCreated = () => {}}) {
     const days = van.state(String(DEFAULT_AGENT_LINK_DAYS));
     const run = runner(error);
 
-    // The browser makes the secret of the token and states its hash. The
-    // primary gives the link its id, and never receives the secret.
+    // The browser makes the key of the link and states it. The primary
+    // gives the link its id.
     const createLink = () => run(async () => {
         const request = agentLinkRequest({label: label.val, maxUses: maxUses.val, days: days.val});
-        const secret = agentLinkSecret();
-        const hash = await sha256Of(new TextEncoder().encode(secret));
-        const link = agentLinkEntity(request, userId, hash);
+        const link = agentLinkEntity(request, userId, newLinkKey());
         const receipt = await write(create(AGENT_SESSION_INVITE, link));
-        const id = createdId(receipt, AGENT_SESSION_INVITE);
-        const token = agentLinkToken(id, secret);
-        keepAgentLinkToken(browserStorage(), userId, id, token);
-        onCreated();
-        created.val = {token, expiresAt: link.expiresAt};
+        created.val = {token: agentLinkToken({...link, id: createdId(receipt, AGENT_SESSION_INVITE)}), expiresAt: link.expiresAt};
     });
 
     const formPanel = div({class: "flex flex-col gap-5"},
@@ -72,8 +58,8 @@ export function agentLinkOverlay({userId, onClose, onCreated = () => {}}) {
                         value: label, oninput: (e) => { label.val = e.target.value; }})),
                 field("Expires in", `Days, up to ${MAX_AGENT_LINK_DAYS}.`,
                     numberField(days, {max: MAX_AGENT_LINK_DAYS, "data-testid": "agent-link-days-input"})),
-                field("Requests", "How many sessions may be requested with the link. A rejected request stays counted. Empty for no limit.",
-                    numberField(maxUses, {placeholder: "no limit", "data-testid": "agent-link-max-uses-input"})))),
+                field("Requests", `How many sessions may be requested with the link, up to ${MAX_LINK_USES}. A rejected request stays counted.`,
+                    numberField(maxUses, {max: MAX_LINK_USES, "data-testid": "agent-link-max-uses-input"})))),
         actionRow(
             quietButton("Cancel", onClose, "agent-link-cancel"),
             actionButton("Create agent link", createLink, {primary: true, testid: "agent-link-create"})));

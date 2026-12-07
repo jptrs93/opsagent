@@ -79,10 +79,10 @@ var (
 	ErrUserNameTaken     = errors.New("username already in use")
 	// ErrNodeInviteForm refuses the create of a node invite that is not in
 	// the form of a new invite.
-	ErrNodeInviteForm = errors.New("the node invite is not a new invite with the hash of its token")
+	ErrNodeInviteForm = errors.New("the node invite is not a new invite with a key and a limit of 1 to 1000 uses")
 	// ErrAgentSessionInviteForm refuses the create of an agent session
 	// invite that is not in the form of a new invite.
-	ErrAgentSessionInviteForm = errors.New("the agent session invite is not a new invite with the hash of its token and an expiry within a year")
+	ErrAgentSessionInviteForm = errors.New("the agent session invite is not a new invite with a key, a limit of 1 to 1000 uses and an expiry within a year")
 	ErrNodeNotMember          = errors.New("node is not a cluster member")
 	ErrNodeIsPrimary          = errors.New("the primary node cannot be drained or evicted")
 	// ErrNodeEnrolledTime refuses an accept that states no time of the

@@ -2,7 +2,6 @@ package laws
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
 	"strings"
 
@@ -30,6 +29,30 @@ var (
 )
 
 func trimmed(s string) bool { return s == strings.TrimSpace(s) }
+
+// MaxLinkUses is the most uses a new invite allows.
+const MaxLinkUses = 1000
+
+// LinkKeyForm reports whether the key of a new link is 32 to 128 characters
+// of the URL-safe base64 alphabet. The token of the link is the kind, the
+// id of the entity, a dot and the key.
+func LinkKeyForm(key string) bool {
+	if len(key) < 32 || len(key) > 128 {
+		return false
+	}
+	for _, c := range key {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// LinkUsesForm reports whether a new invite states a limit of 1 to
+// MaxLinkUses uses.
+func LinkUsesForm(max apigen.Maybe[uint32]) bool {
+	return max.Present && max.Value >= 1 && max.Value <= MaxLinkUses
+}
 
 // Shape is the rules of an entity that read its body alone.
 func Shape(e *apigen.CoreEntity) error {
@@ -139,12 +162,13 @@ func Change(before, after *apigen.CoreEntity) error {
 			return apigen.Breaks(apigen.LawSystemConfigFixedAfterCreation, ErrFixed, apigen.At{}.F(4))
 		}
 	case v.NodeInvite != nil:
-		if n := v.NodeInvite; create && (len(n.TokenHash.Value) != sha256.Size || n.Uses != 0 || n.RevokedAt.Present ||
-			n.MaxUses.Present && n.MaxUses.Value == 0 || !trimmed(n.Label)) {
+		if n := v.NodeInvite; create && (!LinkKeyForm(n.LinkKey) || n.Uses != 0 || n.RevokedAt.Present ||
+			!LinkUsesForm(n.MaxUses) || !trimmed(n.Label)) {
 			return apigen.AgainstGroup(apigen.GroupRule_GROUP_RULE_NODE_INVITE_FORM, ErrNodeInviteForm)
 		}
 	case v.AgentSessionInvite != nil:
-		if i := v.AgentSessionInvite; create && (len(i.TokenHash.Value) != sha256.Size || i.Uses != 0 || i.RevokedAt.Present || !trimmed(i.Label)) {
+		if i := v.AgentSessionInvite; create && (!LinkKeyForm(i.LinkKey) || i.Uses != 0 || i.RevokedAt.Present ||
+			!LinkUsesForm(i.MaxUses) || !trimmed(i.Label)) {
 			return apigen.AgainstGroup(apigen.GroupRule_GROUP_RULE_AGENT_SESSION_INVITE_FORM, ErrAgentSessionInviteForm)
 		}
 	case v.Node != nil:

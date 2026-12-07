@@ -22,9 +22,9 @@ var (
 	ErrUnapproved  = errors.New("user was never approved")
 )
 
-// CreateInvite writes a new invite and returns its id. token gives the
-// hash of the token for the id the invite takes.
-func CreateInvite(store *state.Engine, author apigen.Author, invite apigen.UserInvite, token func(id uint64) []byte) (uint64, error) {
+// CreateInvite writes a new invite, which states its link key, and returns
+// its id.
+func CreateInvite(store *state.Engine, author apigen.Author, invite apigen.UserInvite) (uint64, error) {
 	ctx := context.Background()
 	var id uint64
 	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
@@ -32,22 +32,28 @@ func CreateInvite(store *state.Engine, author apigen.Author, invite apigen.UserI
 		if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER_INVITE); err != nil {
 			return err
 		}
-		invite.TokenHash = apigen.Some(token(id))
 		b.Apply(ctx, pq.UserInviteMutation(pq.Create, id, invite))
 		return nil
 	})
 	return id, err
 }
 
-func inviteOpen(invite *apigen.UserInvite, tokenHash []byte, now time.Time) bool {
-	return !invite.RevokedAt.Present && now.Before(invite.ExpiresAt) &&
-		(!invite.MaxUses.Present || invite.Uses < invite.MaxUses.Value) &&
-		subtle.ConstantTimeCompare(invite.TokenHash.Value, tokenHash) == 1
+// keyOf reports whether key, which a token states and is never empty, is
+// the key of a link. A link of a release up to v0.0.644 holds no key, and
+// no token states its key.
+func keyOf(linkKey, key string) bool {
+	return subtle.ConstantTimeCompare([]byte(linkKey), []byte(key)) == 1
 }
 
-// InviteOpen reports whether the token is that of an invite that can still
+func inviteOpen(invite *apigen.UserInvite, key string, now time.Time) bool {
+	return !invite.RevokedAt.Present && now.Before(invite.ExpiresAt) &&
+		(!invite.MaxUses.Present || invite.Uses < invite.MaxUses.Value) &&
+		keyOf(invite.LinkKey, key)
+}
+
+// InviteOpen reports whether the key is that of an invite that can still
 // make a user.
-func InviteOpen(q *pq.Queries, id uint64, tokenHash []byte, now time.Time) (bool, error) {
+func InviteOpen(q *pq.Queries, id uint64, key string, now time.Time) (bool, error) {
 	row, err := q.GetUserInvite(context.Background(), id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -55,12 +61,12 @@ func InviteOpen(q *pq.Queries, id uint64, tokenHash []byte, now time.Time) (bool
 	if err != nil {
 		return false, err
 	}
-	return inviteOpen(&row.Invite, tokenHash, now), nil
+	return inviteOpen(&row.Invite, key, now), nil
 }
 
 // AcceptInvite creates the user that follows an invite, locked until it is
 // approved, and counts the use, as a write of the invite.
-func AcceptInvite(store *state.Engine, inviteID uint64, tokenHash []byte, user *apigen.User) error {
+func AcceptInvite(store *state.Engine, inviteID uint64, key string, user *apigen.User) error {
 	ctx := context.Background()
 	return state.Write(store, apigen.UserInviteAuthor(inviteID), func(q *pq.Queries, b *state.Block) error {
 		row, err := q.GetUserInvite(ctx, inviteID)
@@ -70,7 +76,7 @@ func AcceptInvite(store *state.Engine, inviteID uint64, tokenHash []byte, user *
 		if err != nil {
 			return err
 		}
-		if !inviteOpen(&row.Invite, tokenHash, b.Now()) {
+		if !inviteOpen(&row.Invite, key, b.Now()) {
 			return ErrLinkInvalid
 		}
 		taken, err := nameTaken(ctx, q, user.Name.Value, 0)
@@ -93,9 +99,10 @@ func AcceptInvite(store *state.Engine, inviteID uint64, tokenHash []byte, user *
 	})
 }
 
-// CreateRecovery writes a recovery for a user and returns its id. A user
-// who followed an invite and is not approved has nothing to recover.
-func CreateRecovery(store *state.Engine, author apigen.Author, recovery apigen.UserRecovery, token func(id uint64) []byte) (uint64, error) {
+// CreateRecovery writes a recovery for a user, which states its link key,
+// and returns its id. A user who followed an invite and is not approved has
+// nothing to recover.
+func CreateRecovery(store *state.Engine, author apigen.Author, recovery apigen.UserRecovery) (uint64, error) {
 	ctx := context.Background()
 	var id uint64
 	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
@@ -109,20 +116,19 @@ func CreateRecovery(store *state.Engine, author apigen.Author, recovery apigen.U
 		if id, err = q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY); err != nil {
 			return err
 		}
-		recovery.TokenHash = apigen.Some(token(id))
 		b.Apply(ctx, pq.UserRecoveryMutation(pq.Create, id, recovery))
 		return nil
 	})
 	return id, err
 }
 
-func recoveryOpen(recovery *apigen.UserRecovery, tokenHash []byte, now time.Time) bool {
+func recoveryOpen(recovery *apigen.UserRecovery, key string, now time.Time) bool {
 	return !recovery.RevokedAt.Present && !recovery.RedeemedAt.Present && now.Before(recovery.ExpiresAt) &&
-		subtle.ConstantTimeCompare(recovery.TokenHash.Value, tokenHash) == 1
+		keyOf(recovery.LinkKey, key)
 }
 
 // RecoveryUser is the user an open recovery names, or ErrLinkInvalid.
-func RecoveryUser(q *pq.Queries, id uint64, tokenHash []byte, now time.Time) (*apigen.User, error) {
+func RecoveryUser(q *pq.Queries, id uint64, key string, now time.Time) (*apigen.User, error) {
 	row, err := q.GetUserRecovery(context.Background(), id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrLinkInvalid
@@ -130,7 +136,7 @@ func RecoveryUser(q *pq.Queries, id uint64, tokenHash []byte, now time.Time) (*a
 	if err != nil {
 		return nil, err
 	}
-	if !recoveryOpen(&row.Recovery, tokenHash, now) {
+	if !recoveryOpen(&row.Recovery, key, now) {
 		return nil, ErrLinkInvalid
 	}
 	user, err := ByID(q, row.Recovery.UserID)
@@ -169,7 +175,7 @@ func replaceCredentials(ctx context.Context, q *pq.Queries, user *apigen.User, p
 // RedeemRecovery sets the new credentials of the user a recovery names, as a
 // write of the recovery: every credential and session the user held is
 // dropped, and the user is locked until it is approved. It returns the user.
-func RedeemRecovery(store *state.Engine, recoveryID uint64, tokenHash []byte, passwordHash apigen.Maybe[string]) (*apigen.User, error) {
+func RedeemRecovery(store *state.Engine, recoveryID uint64, key string, passwordHash apigen.Maybe[string]) (*apigen.User, error) {
 	ctx := context.Background()
 	var user *apigen.User
 	err := state.Write(store, apigen.UserRecoveryAuthor(recoveryID), func(q *pq.Queries, b *state.Block) error {
@@ -180,7 +186,7 @@ func RedeemRecovery(store *state.Engine, recoveryID uint64, tokenHash []byte, pa
 		if err != nil {
 			return err
 		}
-		if !recoveryOpen(&row.Recovery, tokenHash, b.Now()) {
+		if !recoveryOpen(&row.Recovery, key, b.Now()) {
 			return ErrLinkInvalid
 		}
 		user, err = q.GetFullUser(ctx, row.Recovery.UserID)
@@ -219,4 +225,62 @@ func RecoverWithRootKey(store *state.Engine, userID uint64, passwordHash apigen.
 		return nil
 	})
 	return user, err
+}
+
+// RevokeLinksWithoutKey revokes every invite and recovery that holds no
+// link key and is not revoked, as one write of the primary, and returns how
+// many it revoked. A link of a release up to v0.0.644 holds the hash of its
+// token and no key, so it can no longer be followed. A recovery that was
+// redeemed is closed and is left as it is.
+func RevokeLinksWithoutKey(store *state.Engine) (int, error) {
+	ctx := context.Background()
+	var ms []pq.Mutation
+	err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
+		now := apigen.Some(b.Now())
+		userInvites, err := q.ListUserInvites(ctx)
+		if err != nil {
+			return err
+		}
+		for _, row := range userInvites {
+			if i := row.Invite; i.LinkKey == "" && !i.RevokedAt.Present {
+				i.RevokedAt = now
+				ms = append(ms, pq.UserInviteMutation(pq.Update, i.ID, i))
+			}
+		}
+		recoveries, err := q.ListUserRecoveries(ctx)
+		if err != nil {
+			return err
+		}
+		for _, row := range recoveries {
+			if r := row.Recovery; r.LinkKey == "" && !r.RevokedAt.Present && !r.RedeemedAt.Present {
+				r.RevokedAt = now
+				ms = append(ms, pq.UserRecoveryMutation(pq.Update, r.ID, r))
+			}
+		}
+		nodeInvites, err := q.ListNodeInvites(ctx)
+		if err != nil {
+			return err
+		}
+		for _, row := range nodeInvites {
+			if i := row.Invite; i.LinkKey == "" && !i.RevokedAt.Present {
+				i.RevokedAt = now
+				ms = append(ms, pq.NodeInviteMutation(pq.Update, i.ID, i))
+			}
+		}
+		agentInvites, err := q.ListAgentSessionInvites(ctx)
+		if err != nil {
+			return err
+		}
+		for _, row := range agentInvites {
+			if i := row.Invite; i.LinkKey == "" && !i.RevokedAt.Present {
+				i.RevokedAt = now
+				ms = append(ms, pq.AgentSessionInviteMutation(pq.Update, i.ID, i))
+			}
+		}
+		if len(ms) > 0 {
+			b.Apply(ctx, ms...)
+		}
+		return nil
+	})
+	return len(ms), err
 }

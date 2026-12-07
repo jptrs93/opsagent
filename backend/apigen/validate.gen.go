@@ -4667,19 +4667,6 @@ func (m *UserInvite) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	{
-		v, present := m.TokenHash.Value, m.TokenHash.Present
-		var value *[]byte
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if len((*value)) < 1 {
-				return newValidationError([]string{"token_hash"}, "must be at least 1 byte")
-			}
-		}
-		_ = value
-	}
-	{
 		v, present := m.MaxUses.Value, m.MaxUses.Present
 		var value *uint32
 		if present {
@@ -4719,19 +4706,6 @@ func (m *UserRecovery) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
-	{
-		v, present := m.TokenHash.Value, m.TokenHash.Present
-		var value *[]byte
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if len((*value)) < 1 {
-				return newValidationError([]string{"token_hash"}, "must be at least 1 byte")
-			}
-		}
-		_ = value
-	}
 	{
 		v, present := m.RevokedAt.Value, m.RevokedAt.Present
 		var value *time.Time
@@ -5254,19 +5228,6 @@ func (m *AgentSessionInvite) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
-	{
-		v, present := m.TokenHash.Value, m.TokenHash.Present
-		var value *[]byte
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if len((*value)) < 1 {
-				return newValidationError([]string{"token_hash"}, "must be at least 1 byte")
-			}
-		}
-		_ = value
-	}
 	{
 		v, present := m.MaxUses.Value, m.MaxUses.Present
 		var value *uint32
@@ -6577,18 +6538,11 @@ func (m *UserInviteCreateRequest) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
-	{
-		v, present := m.MaxUses.Value, m.MaxUses.Present
-		var value *uint32
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if !((*value) >= 1) {
-				return newValidationError([]string{"max_uses"}, "must be at least 1")
-			}
-		}
-		_ = value
+	if !(m.MaxUses >= 1) {
+		return newValidationError([]string{"max_uses"}, "must be at least 1")
+	}
+	if !(m.MaxUses <= 1000) {
+		return newValidationError([]string{"max_uses"}, "must be at most 1000")
 	}
 	{
 		v, present := m.ExpiresInDays.Value, m.ExpiresInDays.Present
@@ -6798,19 +6752,6 @@ func (m *NodeInvite) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
-	{
-		v, present := m.TokenHash.Value, m.TokenHash.Present
-		var value *[]byte
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if len((*value)) < 1 {
-				return newValidationError([]string{"token_hash"}, "must be at least 1 byte")
-			}
-		}
-		_ = value
-	}
 	{
 		v, present := m.MaxUses.Value, m.MaxUses.Present
 		var value *uint32

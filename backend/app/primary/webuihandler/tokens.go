@@ -13,7 +13,8 @@ import (
 // the id is the indexed lookup, and only sha256(token) is stored, so the row
 // binds to exactly one token and a copy of the database holds no credential.
 // The token of an invite or of a recovery has the same shape, with the id of
-// its entity, and is never accepted as a bearer: its own endpoints take it.
+// its entity and the key its entity holds in the clear, and is never
+// accepted as a bearer: its own endpoints take it.
 const (
 	userTokenKind  = "u_"
 	agentTokenKind = "a_"

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
@@ -67,13 +66,13 @@ func (h *Handler) GetV1NodeInvitesClusterCa(ctx apigen.Context) (*apigen.Cluster
 }
 
 // nodeInviteOf is the id of the invite whose token this is. The token is
-// n_<id>.<secret>, and the invite holds the SHA-256 of the secret, which the
-// author of the invite made and stated. Whether the invite still makes a
-// node is a rule of the write, which the engine checks.
+// n_<id>.<key>, and the invite holds the key, which the author of the
+// invite made and stated. An invite of a release up to v0.0.644 holds no
+// key and has no token. Whether the invite still makes a node is a rule of
+// the write, which the engine checks.
 func (h *Handler) nodeInviteOf(ctx apigen.Context, token string) (uint64, error) {
-	id, ok := splitLinkToken(token, nodeInviteTokenKind)
-	_, secret, _ := strings.Cut(token, ".")
-	if !ok || secret == "" {
+	id, key, ok := splitLinkToken(token, nodeInviteTokenKind)
+	if !ok {
 		return 0, NodeInviteInvalidErr
 	}
 	row, err := h.Store.Queries().GetNodeInvite(ctx, id)
@@ -83,7 +82,7 @@ func (h *Handler) nodeInviteOf(ctx apigen.Context, token string) (uint64, error)
 	if err != nil {
 		return 0, err
 	}
-	if subtle.ConstantTimeCompare(row.Invite.TokenHash.Value, hashToken(secret)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(row.Invite.LinkKey), []byte(key)) != 1 {
 		return 0, NodeInviteInvalidErr
 	}
 	return id, nil

@@ -4,7 +4,7 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-## Next release (not released)
+## v0.0.645 (released 2026-12-07)
 
 This release requires v0.0.644: the primary and every node start v0.0.644,
 and every node holds a session with the primary on v0.0.644, before any of
@@ -26,14 +26,30 @@ them starts this release.
   node of a primary made by `install primary --restore-blocks` holds no
   status, and numbers its statuses on from the versions the log holds, as
   a worker with a replaced database does.
-- **An agent link can be copied again.** The browser that made an agent
-  link keeps its token, and the row of the link on Sessions has *Copy
-  prompt*, which copies the link inside a sentence for the agent, and
-  *Copy link*. The primary still holds the hash of the token alone, so
-  another browser cannot show the link, and neither can this one for a
-  link made before the upgrade. A new link expires in 90 days and takes
-  1,000 requests unless the form says otherwise; it was 7 days and no
-  limit. The sessions table has a heading of its own under the links.
+- **Every link holds its key in the clear and can be copied again.** A
+  user invite, a recovery link, a node invite and an agent link each hold
+  the key of their link as a plain field (`link_key`), where they held the
+  SHA-256 of a secret. Whoever is sent a link reads it again from the page
+  that lists it: *Copy prompt* and *Copy link* in the row of an agent link
+  on Sessions, a copy button in the row of an invite and of a recovery
+  link on Users › Invites, and buttons for the install command and the
+  link in the row of a node invite on Nodes › Enrollments. The database,
+  the write log and its backup now hold every open link. What a link gives
+  is unchanged: each use still waits for an approval
+  ([auth.md](docs/engineering/auth.md#link-keys), AP-4).
+- **Every link made before this release is revoked.** At its first start
+  the primary revokes each invite and each recovery that holds no key and
+  is not revoked, in one block it authors. Such a link could not be
+  followed any more, since a hash is not a key. The users, nodes and
+  sessions the links made are not changed. Make the links again after the
+  upgrade.
+- **An invite always states a limit.** A user invite, a node invite and an
+  agent link each allow 1 to 1,000 uses, and each form starts at 1,000. An
+  invite with no limit can no longer be made. A new agent link expires in
+  90 days unless the form says otherwise; it was 7 days. The sessions
+  table has a heading of its own under the links.
+- **`POST /v1/user-invites/create` requires `max_uses`**, from 1 to 1,000.
+  It was optional.
 
 ### Before upgrading
 
@@ -47,6 +63,10 @@ them starts this release.
   earlier release`, or the node ran no such container. This release leaves
   a running container it does not know, and the proxy of the node cannot
   take its ports while the old one holds them.
+- A machine that waits to be installed with a node invite, a person who
+  was sent an invite or a recovery link, and an agent that holds an agent
+  link all need a new link after the upgrade. A machine that already asked
+  to join and waits under Pending requests is not affected.
 - The files `primary.db.pre-format-3` to `primary.db.pre-format-7` beside
   the database are copies no release reads. Delete them once the cluster
   is known to be good.
@@ -56,6 +76,9 @@ them starts this release.
 - Workers first, the primary last. Nothing is converted and the cluster
   protocol is unchanged, so the agents are upgraded from Nodes › *Upgrade
   software*.
+- The log of the primary holds `revoked <n> links of a release up to
+  v0.0.644, which hold no key` once, at its first start, when the cluster
+  held such a link.
 
 ## v0.0.644 (released 2026-12-07)
 

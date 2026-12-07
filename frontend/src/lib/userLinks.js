@@ -32,6 +32,32 @@ export function recoveryStatus(recovery, now = Date.now()) {
     return {label: "Unused", open: true, tone: "text-amber-300"};
 }
 
+// Every invite states how many times it may be followed, up to this many.
+export const MAX_LINK_USES = 1000;
+export const DEFAULT_LINK_USES = 1000;
+
+// The limit a create form states. It throws the sentence the form shows.
+export function linkUses(value, what) {
+    const n = Number(String(value ?? "").trim() || NaN);
+    if (!(Number.isInteger(n) && n >= 1 && n <= MAX_LINK_USES)) throw new Error(`The number of ${what} is a whole number from 1 to ${MAX_LINK_USES}.`);
+    return n;
+}
+
+// The key of a new link, which the browser that creates the link makes: 32
+// random bytes in the URL-safe base64 alphabet. The entity holds it in the
+// clear, so whoever is sent the entity reads the link again.
+export function newLinkKey() {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+// The token of a link: its kind, the id of its entity, a dot and its key.
+// It is empty for an entity that holds no key, which a release up to
+// v0.0.644 made and which can no longer be followed.
+export const linkToken = (kind, entity) => entity?.linkKey ? `${kind}${Number(entity.id)}.${entity.linkKey}` : "";
+export const userInviteToken = (invite) => linkToken("i_", invite);
+export const recoveryToken = (recovery) => linkToken("r_", recovery);
+
 export const linkUrl = (kind, token, origin) => `${origin}/${kind === "recovery" ? "recover" : "invite"}/${token}`;
 
 export const daysLeft = (expiresAt, now = Date.now()) => Math.max(1, Math.round((new Date(expiresAt).getTime() - now) / 864e5));

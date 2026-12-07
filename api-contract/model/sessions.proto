@@ -34,12 +34,16 @@ message AgentSession {
 message AgentSessionInvite {
   uint64 id = 1 [(cp.js_type) = "number"];
   string label = 2;
-  optional bytes token_hash = 3 [(buf.validate.field).bytes.min_len = 1]; // replica class only, never sent to a browser
-  optional uint32 max_uses = 4 [(buf.validate.field).uint32.gte = 1];     // absent: no limit
+  // 3 was the SHA-256 of the secret of the token, up to v0.0.644. An invite
+  // that holds no link_key cannot be followed.
+  reserved 3;
+  reserved "token_hash";
+  optional uint32 max_uses = 4 [(buf.validate.field).uint32.gte = 1]; // a create states 1 to 1000
   uint32 uses = 5; // the requests made with the invite, whatever became of them
   int64 expires_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
   optional int64 revoked_at = 7 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
   uint64 user_id = 8 [(cp.js_type) = "number"]; // the user whose sessions the invite is for
+  string link_key = 9; // the key of the link, in the clear: the token is ai_<id>.<link_key>
 }
 
 // AgentToken is the minted bearer token: the hash is replica class only and

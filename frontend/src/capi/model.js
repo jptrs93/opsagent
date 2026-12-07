@@ -1131,21 +1131,21 @@
  * @typedef {Object} UserInvite
  * @property {number} id
  * @property {string} label
- * @property {Uint8Array} tokenHash
  * @property {number} maxUses
  * @property {number} uses
  * @property {Date} expiresAt
  * @property {Date} revokedAt
  * @property {AuthzGrantSource[]} grants
+ * @property {string} linkKey
  */
 /**
  * @typedef {Object} UserRecovery
  * @property {number} id
  * @property {number} userId
- * @property {Uint8Array} tokenHash
  * @property {Date} expiresAt
  * @property {Date} revokedAt
  * @property {Date} redeemedAt
+ * @property {string} linkKey
  */
 /**
  * @typedef {Object} UserAuthentication
@@ -1281,12 +1281,12 @@
  * @typedef {Object} AgentSessionInvite
  * @property {number} id
  * @property {string} label
- * @property {Uint8Array} tokenHash
  * @property {number} maxUses
  * @property {number} uses
  * @property {Date} expiresAt
  * @property {Date} revokedAt
  * @property {number} userId
+ * @property {string} linkKey
  */
 /**
  * @typedef {Object} AgentToken
@@ -1602,11 +1602,11 @@
  * @typedef {Object} NodeInvite
  * @property {number} id
  * @property {string} label
- * @property {Uint8Array} tokenHash
  * @property {number} maxUses
  * @property {number} uses
  * @property {Date} expiresAt
  * @property {Date} revokedAt
+ * @property {string} linkKey
  */
 /**
  * @typedef {Object} NodeOperator
@@ -15455,9 +15455,6 @@ export function writeUserInvite(message, writer) {
     if (message.label !== undefined && message.label !== null && message.label !== "") {
         writer.uint32(tag(2, WIRE.LDELIM)).string(message.label);
     }
-    if (message.tokenHash !== undefined && message.tokenHash !== null) {
-        writer.uint32(tag(3, WIRE.LDELIM)).bytes(message.tokenHash);
-    }
     if (message.maxUses !== undefined && message.maxUses !== null) {
         writer.uint32(tag(4, WIRE.VARINT)).uint32(message.maxUses);
     }
@@ -15476,6 +15473,9 @@ export function writeUserInvite(message, writer) {
             writeAuthzGrantSource(item, writer);
             writer.ldelim();
         }
+    }
+    if (message.linkKey !== undefined && message.linkKey !== null && message.linkKey !== "") {
+        writer.uint32(tag(9, WIRE.LDELIM)).string(message.linkKey);
     }
 }
 
@@ -15498,7 +15498,7 @@ export function encodeUserInvite(message) {
  */
 function decodeUserInviteMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {id: 0, label: "", tokenHash: undefined, maxUses: undefined, uses: 0, expiresAt: new Date(0), revokedAt: undefined, grants: [] };
+    const message = {id: 0, label: "", maxUses: undefined, uses: 0, expiresAt: new Date(0), revokedAt: undefined, grants: [], linkKey: "" };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -15508,10 +15508,6 @@ function decodeUserInviteMessage(reader, length) {
             }
             case 2: {
                 message.label = reader.string();
-                break;
-            }
-            case 3: {
-                message.tokenHash = reader.bytes();
                 break;
             }
             case 4: {
@@ -15532,6 +15528,10 @@ function decodeUserInviteMessage(reader, length) {
             }
             case 8: {
                 message.grants.push(decodeAuthzGrantSourceMessage(reader, reader.uint32()));
+                break;
+            }
+            case 9: {
+                message.linkKey = reader.string();
                 break;
             }
             default:
@@ -15564,9 +15564,6 @@ export function writeUserRecovery(message, writer) {
     if (message.userId !== undefined && message.userId !== null && message.userId !== 0) {
         writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.userId));
     }
-    if (message.tokenHash !== undefined && message.tokenHash !== null) {
-        writer.uint32(tag(3, WIRE.LDELIM)).bytes(message.tokenHash);
-    }
     if (message.expiresAt instanceof Date && message.expiresAt.getTime() !== 0) {
         writer.uint32(tag(4, WIRE.VARINT)).int64(Math.trunc(message.expiresAt.getTime()));
     }
@@ -15575,6 +15572,9 @@ export function writeUserRecovery(message, writer) {
     }
     if (message.redeemedAt !== undefined && message.redeemedAt !== null) {
         writer.uint32(tag(6, WIRE.VARINT)).int64(Math.trunc(message.redeemedAt.getTime()));
+    }
+    if (message.linkKey !== undefined && message.linkKey !== null && message.linkKey !== "") {
+        writer.uint32(tag(7, WIRE.LDELIM)).string(message.linkKey);
     }
 }
 
@@ -15597,7 +15597,7 @@ export function encodeUserRecovery(message) {
  */
 function decodeUserRecoveryMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {id: 0, userId: 0, tokenHash: undefined, expiresAt: new Date(0), revokedAt: undefined, redeemedAt: undefined };
+    const message = {id: 0, userId: 0, expiresAt: new Date(0), revokedAt: undefined, redeemedAt: undefined, linkKey: "" };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -15607,10 +15607,6 @@ function decodeUserRecoveryMessage(reader, length) {
             }
             case 2: {
                 message.userId = readInt64(reader, "uint64");
-                break;
-            }
-            case 3: {
-                message.tokenHash = reader.bytes();
                 break;
             }
             case 4: {
@@ -15623,6 +15619,10 @@ function decodeUserRecoveryMessage(reader, length) {
             }
             case 6: {
                 message.redeemedAt = new Date(readInt64(reader, "int64"));
+                break;
+            }
+            case 7: {
+                message.linkKey = reader.string();
                 break;
             }
             default:
@@ -17195,9 +17195,6 @@ export function writeAgentSessionInvite(message, writer) {
     if (message.label !== undefined && message.label !== null && message.label !== "") {
         writer.uint32(tag(2, WIRE.LDELIM)).string(message.label);
     }
-    if (message.tokenHash !== undefined && message.tokenHash !== null) {
-        writer.uint32(tag(3, WIRE.LDELIM)).bytes(message.tokenHash);
-    }
     if (message.maxUses !== undefined && message.maxUses !== null) {
         writer.uint32(tag(4, WIRE.VARINT)).uint32(message.maxUses);
     }
@@ -17212,6 +17209,9 @@ export function writeAgentSessionInvite(message, writer) {
     }
     if (message.userId !== undefined && message.userId !== null && message.userId !== 0) {
         writer.uint32(tag(8, WIRE.VARINT)).uint64(Math.trunc(message.userId));
+    }
+    if (message.linkKey !== undefined && message.linkKey !== null && message.linkKey !== "") {
+        writer.uint32(tag(9, WIRE.LDELIM)).string(message.linkKey);
     }
 }
 
@@ -17234,7 +17234,7 @@ export function encodeAgentSessionInvite(message) {
  */
 function decodeAgentSessionInviteMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {id: 0, label: "", tokenHash: undefined, maxUses: undefined, uses: 0, expiresAt: new Date(0), revokedAt: undefined, userId: 0 };
+    const message = {id: 0, label: "", maxUses: undefined, uses: 0, expiresAt: new Date(0), revokedAt: undefined, userId: 0, linkKey: "" };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -17244,10 +17244,6 @@ function decodeAgentSessionInviteMessage(reader, length) {
             }
             case 2: {
                 message.label = reader.string();
-                break;
-            }
-            case 3: {
-                message.tokenHash = reader.bytes();
                 break;
             }
             case 4: {
@@ -17268,6 +17264,10 @@ function decodeAgentSessionInviteMessage(reader, length) {
             }
             case 8: {
                 message.userId = readInt64(reader, "uint64");
+                break;
+            }
+            case 9: {
+                message.linkKey = reader.string();
                 break;
             }
             default:
@@ -20481,7 +20481,7 @@ export function writeUserInviteCreateRequest(message, writer) {
     if (message.label !== undefined && message.label !== null && message.label !== "") {
         writer.uint32(tag(1, WIRE.LDELIM)).string(message.label);
     }
-    if (message.maxUses !== undefined && message.maxUses !== null) {
+    if (message.maxUses !== undefined && message.maxUses !== null && message.maxUses !== 0) {
         writer.uint32(tag(2, WIRE.VARINT)).uint32(message.maxUses);
     }
     if (message.expiresInDays !== undefined && message.expiresInDays !== null) {
@@ -20515,7 +20515,7 @@ export function encodeUserInviteCreateRequest(message) {
  */
 function decodeUserInviteCreateRequestMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {label: "", maxUses: undefined, expiresInDays: undefined, grants: [] };
+    const message = {label: "", maxUses: 0, expiresInDays: undefined, grants: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -20988,9 +20988,6 @@ export function writeNodeInvite(message, writer) {
     if (message.label !== undefined && message.label !== null && message.label !== "") {
         writer.uint32(tag(2, WIRE.LDELIM)).string(message.label);
     }
-    if (message.tokenHash !== undefined && message.tokenHash !== null) {
-        writer.uint32(tag(3, WIRE.LDELIM)).bytes(message.tokenHash);
-    }
     if (message.maxUses !== undefined && message.maxUses !== null) {
         writer.uint32(tag(4, WIRE.VARINT)).uint32(message.maxUses);
     }
@@ -21002,6 +20999,9 @@ export function writeNodeInvite(message, writer) {
     }
     if (message.revokedAt !== undefined && message.revokedAt !== null) {
         writer.uint32(tag(7, WIRE.VARINT)).int64(Math.trunc(message.revokedAt.getTime()));
+    }
+    if (message.linkKey !== undefined && message.linkKey !== null && message.linkKey !== "") {
+        writer.uint32(tag(8, WIRE.LDELIM)).string(message.linkKey);
     }
 }
 
@@ -21024,7 +21024,7 @@ export function encodeNodeInvite(message) {
  */
 function decodeNodeInviteMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {id: 0, label: "", tokenHash: undefined, maxUses: undefined, uses: 0, expiresAt: undefined, revokedAt: undefined };
+    const message = {id: 0, label: "", maxUses: undefined, uses: 0, expiresAt: undefined, revokedAt: undefined, linkKey: "" };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -21034,10 +21034,6 @@ function decodeNodeInviteMessage(reader, length) {
             }
             case 2: {
                 message.label = reader.string();
-                break;
-            }
-            case 3: {
-                message.tokenHash = reader.bytes();
                 break;
             }
             case 4: {
@@ -21054,6 +21050,10 @@ function decodeNodeInviteMessage(reader, length) {
             }
             case 7: {
                 message.revokedAt = new Date(readInt64(reader, "int64"));
+                break;
+            }
+            case 8: {
+                message.linkKey = reader.string();
                 break;
             }
             default:

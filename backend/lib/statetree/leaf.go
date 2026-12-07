@@ -117,7 +117,7 @@ func LeafOf(e *apigen.EntityRow) (apigen.StateLeafValueOneof, bool) {
 func Encode(v apigen.StateLeafValueOneof) []byte { return encode(v) }
 
 // Public clears what no viewer receives: sealed secret bytes, credentials
-// and token hashes. It returns v changed in place.
+// and the token hashes of sessions. It returns v changed in place.
 func Public(v *apigen.StateLeafValueOneof) bool {
 	var e apigen.CoreEntity
 	switch {
@@ -129,27 +129,15 @@ func Public(v *apigen.StateLeafValueOneof) bool {
 		e.Value.AgentSession = &v.AgentSession.Session
 	case v.UserSession != nil:
 		e.Value.UserSession = &v.UserSession.Session
-	case v.UserInvite != nil:
-		e.Value.UserInvite = &v.UserInvite.Invite
-	case v.UserRecovery != nil:
-		e.Value.UserRecovery = &v.UserRecovery.Recovery
-	case v.NodeInvite != nil:
-		e.Value.NodeInvite = &v.NodeInvite.Invite
-	case v.AgentSessionInvite != nil:
-		e.Value.AgentSessionInvite = &v.AgentSessionInvite.Invite
 	}
 	return e.ClearHidden()
 }
 
 const (
-	armSecret             = 15
-	armUser               = 20
-	armAgentSession       = 21
-	armUserSession        = 22
-	armUserInvite         = 31
-	armUserRecovery       = 32
-	armNodeInvite         = 42
-	armAgentSessionInvite = 47
+	armSecret       = 15
+	armUser         = 20
+	armAgentSession = 21
+	armUserSession  = 22
 )
 
 // Arm is the field number of the kind a leaf states.
@@ -171,7 +159,7 @@ func Arm(leaf []byte) uint64 {
 // clear is returned as it is.
 func PublicLeaf(leaf []byte) []byte {
 	switch Arm(leaf) {
-	case armSecret, armUser, armAgentSession, armUserSession, armUserInvite, armUserRecovery, armNodeInvite, armAgentSessionInvite:
+	case armSecret, armUser, armAgentSession, armUserSession:
 	default:
 		return leaf
 	}

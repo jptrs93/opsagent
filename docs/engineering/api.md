@@ -437,10 +437,10 @@ elements of a list checks the same rule as the path of the list.
   reads their ids in the deployment and not their names.
 - A leaf is cleared of what no viewer receives before it is sent
   (`statetree.Public`): `Secret.sealed`, `User.authentication`,
-  `User.password_hash`, `AgentSession.token.hash`, `UserSession.token_hash`,
-  `UserInvite.token_hash`, `UserRecovery.token_hash`,
-  `NodeInvite.token_hash` and `AgentSessionInvite.token_hash`. A cleared field has
-  no descriptor: no request returns it.
+  `User.password_hash`, `AgentSession.token.hash` and
+  `UserSession.token_hash`. A cleared field has no descriptor: no request
+  returns it. An invite and a recovery are sent whole, with the key of
+  their link ([auth.md](auth.md#link-keys)).
 - A block that writes a grant, a grant template, a space, a node, a node
   access policy, a network policy, a deployment or a user can change
   a scope (`viewscope.MayRescope`). For such a block each connection
@@ -1258,12 +1258,14 @@ Two entities carry this:
 
 | Entity | Type | Tree path | What it holds |
 |---|---|---|---|
-| `AgentSessionInvite` | 36 | `sessions / <user> / agent_session_invites / <id>` (`[4, user, 4, id]`) | `label`, `user_id`, `token_hash` (the SHA-256 of the secret of its token, which no viewer receives), `max_uses` (optional), `uses`, `expires_at` and `revoked_at` |
+| `AgentSessionInvite` | 36 | `sessions / <user> / agent_session_invites / <id>` (`[4, user, 4, id]`) | `label`, `user_id`, `link_key` (the key of its link, in the clear: the token is `ai_<id>.<link_key>`), `max_uses` (1 to 1000 at the create), `uses`, `expires_at` and `revoked_at` |
 | `AgentSession` | 18 | `sessions / <user> / agent_sessions / <id>` | Since the invite, `invite` (field 9, optional): the id of the invite its request followed. A session a user created directly states none |
 
 - An `AgentSessionInvite` is created by a write of the group of entity
-  writes, in the form of a new invite (rule 12, which also holds its
-  expiry to 366 days after the time of the block,
+  writes, in the form of a new invite (rule 12: a `link_key` of 32 to 128
+  characters of the URL-safe base64 alphabet, a `max_uses` of 1 to 1000, no
+  use, no revocation, a label with no space around it, and an expiry at
+  most 366 days after the time of the block,
   `state.AgentSessionInviteMaxTTL`), and revoked by a write of the group of
   viewed updates. A recovery of its user revokes it when it is open, in the
   write that replaces the credentials (`users.replaceCredentials`). Its author is the user it names, outside an
@@ -1274,7 +1276,7 @@ Two entities carry this:
   is at least 1 when stated, and `uses` is within `max_uses`
   (`uses_within_limit`). `user_id` is a reference to a user
   (`CoreEntity.References`). Its instance laws in the data model are that
-  `user_id`, `token_hash`, `max_uses` and `expires_at` are fixed, that
+  `user_id`, `link_key`, `max_uses` and `expires_at` are fixed, that
   `uses` only grows and that `revoked_at` is set once. The one update a
   user states is the revoke, which rule 131 holds to that change.
 - The table `agent_session_invites` holds one row for each invite, with the
@@ -1686,19 +1688,22 @@ write deletes an internal secret.
 
 ###### Entities stated as a viewer holds them
 
-Seven entity types hold fields that no viewer receives (`apigen/hidden_ext.go`,
+Four entity types hold fields that no viewer receives (`apigen/hidden_ext.go`,
 which `statetree.Public` and the writes both read):
 
 | Entity | Fields no viewer receives |
 |---|---|
 | `Secret` | `sealed` |
 | `User` | `authentication`, `password_hash` |
-| `UserInvite`, `UserRecovery`, `NodeInvite`, `UserSession`, `AgentSessionInvite` | `token_hash` |
+| `UserSession` | `token_hash` |
 | `AgentSession` | `token.hash` |
 
 An author never holds those fields, so it cannot state such an entity
-whole. The group of viewed updates takes an update of six of these types
-and of a user, each stated as the tree holds it with one change. The
+whole. The group of viewed updates takes an update of three of these types
+(a user, a user session, an agent session) and of the four links, each
+stated as the tree holds it with one change. A link holds no hidden field
+since its key is in the clear ([auth.md](auth.md#link-keys)). Its revoke
+stays a write of this group, which holds it to the one change. The
 pathway refuses an update that states a hidden field (rule 130), gives each
 stated entity the hidden fields the state holds
 (`CoreEntity.CarryHidden`, before any rule reads the entity), and then runs
@@ -3443,6 +3448,22 @@ block again.
   deployments in the archive bucket stay, with no chunk record that names
   them.
 
+#### The links of a release up to v0.0.644
+
+A user invite, a recovery, a node invite and an agent session invite of a
+release up to v0.0.644 hold the SHA-256 of the secret of their token as
+field 3 and no `link_key` ([auth.md](auth.md#link-keys)). The storage
+format is unchanged: the entity tables hold each link as its encoded
+message, and the reducer reads an old payload as a link with no key.
+
+- A link with no key matches no token, so it cannot be followed.
+- v0.0.645 revokes every such link that is not revoked,
+  and every such recovery that is neither revoked nor redeemed, at each
+  start of the primary (`users.RevokeLinksWithoutKey`, called from
+  `runtime.start`). It is one queued write of the primary's node. A start
+  that finds none writes no block.
+- The step can be removed once every cluster has started v0.0.645.
+
 #### Required release v0.0.644
 
 Stated by the user on 2026-12-07: every cluster passes through v0.0.644, so
@@ -3811,16 +3832,18 @@ listener over mTLS.
 
 ##### Node invites
 
-`NodeInvite` (entity type 30, `model/nodes.proto`): `label`, `token_hash`,
-`max_uses` (absent: no limit), `uses`, `expires_at` (absent: until it is
-revoked) and `revoked_at`.
+`NodeInvite` (entity type 30, `model/nodes.proto`): `label`, `link_key`,
+`max_uses`, `uses`, `expires_at` (absent: until it is revoked) and
+`revoked_at`.
 
 - A node invite is created by a write of the group of entity writes
-  (`node:create`), in the form of a new invite (rule 9). The author makes
-  the secret of the token and states its SHA-256 as `token_hash`. The
-  primary never receives the secret from the author, and the state holds
-  the hash alone. The browser makes 32 random bytes and writes them in
-  URL-safe base64 (`lib/nodeInvites.js`). It checks that an expiry is 1 to
+  (`node:create`), in the form of a new invite (rule 9: a `link_key` of 32
+  to 128 characters of the URL-safe base64 alphabet, a `max_uses` of 1 to
+  1000, no use, no revocation and a label with no space around it). The
+  author makes the key of the link and states it as `link_key`, which the
+  state holds in the clear ([auth.md](auth.md#link-keys)). The browser
+  makes 32 random bytes and writes them in URL-safe base64
+  (`lib/userLinks.js`, `newLinkKey`). It checks that an expiry is 1 to
   365 days from now. The primary does not.
 - A node invite is revoked by a write of the group of viewed updates
   (`node:create`), which sets `revoked_at`
@@ -3828,9 +3851,12 @@ revoked) and `revoked_at`.
   The nodes the invite made, and the requests that wait, are not changed.
 - `GET /v1/node-invites/cluster-ca` (`node:create`) answers with the
   fingerprint of the cluster CA, which the link holds.
-- A viewer with `node:view` is sent the invites, without `token_hash`.
+- A viewer with `node:view` is sent the invites whole, with `link_key`.
+  The Enrollments tab copies the install command and the link of an open
+  invite again from its row, for a viewer who may read the fingerprint of
+  the cluster CA (`node:create`).
 - **The link** is `<web origin>/node-invite/<token>?ca=sha256:<hex>`
-  (`lib/enrollment/link.go`). The token is `n_<invite id>.<secret>`, with
+  (`lib/enrollment/link.go`). The token is `n_<invite id>.<link key>`, with
   the id the write gave the invite. `ca` is
   the SHA-256 of the public key of the cluster CA. The origin is where the
   machine reaches the web listener, with `https` or `http`. The page that

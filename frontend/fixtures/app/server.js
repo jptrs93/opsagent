@@ -753,7 +753,8 @@ export function installServer(capi, {log = console} = {}) {
         token: `fixture-0-${userId}`, userId, name: store.get(T.USER, userId)?.name || "", expiry: new Date(Date.now() + 6 * DAY), sessionId,
         status: store.get(T.USER, userId)?.status || 1,
     });
-    const createdLink = (prefix, id, expiresAt) => rt("UserLinkCreated", {token: `${prefix}_${id}.${commitSha(`tok${prefix}${id}`).slice(0, 32)}`, id, expiresAt});
+    const linkKeyOf = (prefix, id) => commitSha(`tok${prefix}${id}`).slice(0, 32);
+    const createdLink = (prefix, id, expiresAt) => rt("UserLinkCreated", {token: `${prefix}_${id}.${linkKeyOf(prefix, id)}`, id, expiresAt});
 
     const deploymentOf = (id) => {
         const item = store.latest(T.DEPLOYMENT, Number(id));
@@ -1194,13 +1195,13 @@ export function installServer(capi, {log = console} = {}) {
         async postV1UserInvitesCreate({label, maxUses, expiresInDays, grants}) {
             const id = store.nextId(T.USER_INVITE);
             const expiresAt = new Date(Date.now() + (expiresInDays || 7) * DAY);
-            store.commit(SIGNED_IN_USER, [{op: "create", type: T.USER_INVITE, id, entity: {id, label, ...(maxUses ? {maxUses} : {}), uses: 0, expiresAt, grants: grants || []}}]);
+            store.commit(SIGNED_IN_USER, [{op: "create", type: T.USER_INVITE, id, entity: {id, label, maxUses, uses: 0, expiresAt, grants: grants || [], linkKey: linkKeyOf("i", id)}}]);
             return createdLink("i", id, expiresAt);
         },
         async postV1UserRecoveriesCreate({userId}) {
             const id = store.nextId(T.USER_RECOVERY);
             const expiresAt = new Date(Date.now() + 7 * DAY);
-            store.commit(SIGNED_IN_USER, [{op: "create", type: T.USER_RECOVERY, id, entity: {id, userId: Number(userId), expiresAt}}]);
+            store.commit(SIGNED_IN_USER, [{op: "create", type: T.USER_RECOVERY, id, entity: {id, userId: Number(userId), expiresAt, linkKey: linkKeyOf("r", id)}}]);
             return createdLink("r", id, expiresAt);
         },
 
@@ -1231,9 +1232,6 @@ export function installServer(capi, {log = console} = {}) {
                 refuseWrite(type, kind, id, entity);
                 const op = {op: kind === 1 ? "create" : "update", type, id, entity};
                 if (kind === 2 && VALUES.has(type)) op.valueChanged = type === T.PLAIN_VALUE && store.get(type, id)?.value !== entity.value;
-                // The store holds a node invite and an agent link without
-                // the hash of its token.
-                if (type === T.NODE_INVITE || type === T.AGENT_SESSION_INVITE) delete entity.tokenHash;
                 if (type === T.SECRET) {
                     // The store holds a secret without the value its write states.
                     if (entity.value?.length) {

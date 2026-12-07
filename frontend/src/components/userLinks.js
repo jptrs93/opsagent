@@ -4,15 +4,15 @@ import {approveUser} from "../state/write.js";
 import {spinnerButton} from "./spinnerbutton.js";
 import {grantEditor, menuBackdrop} from "./accessEditors.js";
 import {describeGrant} from "../lib/authz.js";
-import {daysLeft, linkUrl, userRecovering, userUnapproved} from "../lib/userLinks.js";
+import {DEFAULT_LINK_USES, MAX_LINK_USES, daysLeft, linkUrl, linkUses, userRecovering, userUnapproved} from "../lib/userLinks.js";
 import {checkIcon, closeIcon, copyIcon, lifeBuoyIcon, plusIcon} from "../lib/icons.js";
 
 const {button, div, h2, input, option, p, select, span} = van.tags;
 
 // The dialogs a cluster admin manages users with: the choice between an
 // invite and a recovery, an invite, the approval of a locked user, and a
-// recovery link. The token of an invite or of a
-// recovery is delivered once, by the dialog that made it.
+// recovery link. The dialog that made a link shows it, and the list of the
+// links copies it again.
 
 export const DEFAULT_INVITE_DAYS = 7;
 export const MAX_INVITE_DAYS = 365;
@@ -72,6 +72,28 @@ export const copyButton = (value, testid = "user-link-copy", label = "Copy") => 
     }, () => copied.val ? checkIcon({class: "h-3 w-3 text-green-400"}) : copyIcon({class: "h-3 w-3"}), () => copied.val ? "Copied" : label);
 };
 
+// An icon in a row of a list that copies a text and shows a tick for a
+// moment. text is the text, or a function that gives it or a promise of it.
+export const copyIconButton = ({text, title, testid, icon = copyIcon}) => {
+    const copied = van.state(false);
+    return button({
+        type: "button",
+        title,
+        "aria-label": title,
+        "data-testid": testid,
+        class: "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-gray-500 hover:bg-surface hover:text-gray-100 slate:hover:bg-white/[0.06] graphite:hover:bg-white/[0.06]",
+        onclick: async () => {
+            try {
+                await navigator.clipboard.writeText(typeof text === "function" ? await text() : text);
+            } catch {
+                return;
+            }
+            copied.val = true;
+            setTimeout(() => { copied.val = false; }, 1500);
+        },
+    }, () => copied.val ? checkIcon({class: "h-3.5 w-3.5 text-green-400"}) : icon({class: "h-3.5 w-3.5"}));
+};
+
 const linkPanel = ({kind, created, text, onClose}) => {
     const url = linkUrl(kind, created.token, window.location.origin);
     const days = daysLeft(created.expiresAt);
@@ -83,7 +105,7 @@ const linkPanel = ({kind, created, text, onClose}) => {
                 span({class: "min-w-0 flex-1 truncate font-mono text-xs text-gray-200", "data-testid": "user-link"}, url),
                 copyButton(url)),
             p({class: "text-[11px] text-gray-500"},
-                `Expires in ${days} day${days === 1 ? "" : "s"}. It is shown here once, so copy it now and share it privately.`)),
+                `Expires in ${days} day${days === 1 ? "" : "s"}. It can be copied again from the Invites tab.`)),
         actionRow(actionButton("Done", onClose, {primary: true, testid: "user-link-done"})));
 };
 
@@ -198,7 +220,7 @@ export function inviteOverlay({templates, spaces, spaceNames, onClose, onBack}) 
     const error = van.state("");
     const created = van.state(null);
     const label = van.state("");
-    const maxUses = van.state("");
+    const maxUses = van.state(String(DEFAULT_LINK_USES));
     const days = van.state(String(DEFAULT_INVITE_DAYS));
     const openMenu = van.state(null);
     const run = runner(error);
@@ -206,9 +228,8 @@ export function inviteOverlay({templates, spaces, spaceNames, onClose, onBack}) 
         empty: "None offered. The approver chooses what each user is given."});
 
     const create = () => run(async () => {
-        const uses = maxUses.val.trim() ? Number(maxUses.val) : undefined;
+        const uses = linkUses(maxUses.val, "users");
         const expiresInDays = Number(days.val);
-        if (uses !== undefined && !(Number.isInteger(uses) && uses >= 1)) throw new Error("The number of users is a whole number of 1 or more, or empty for no limit.");
         if (!(Number.isInteger(expiresInDays) && expiresInDays >= 1 && expiresInDays <= MAX_INVITE_DAYS)) throw new Error(`The link expires in 1 to ${MAX_INVITE_DAYS} days.`);
         created.val = await capi.postV1UserInvitesCreate({label: label.val.trim(), maxUses: uses, expiresInDays, grants: grants.sources()});
     });
@@ -219,8 +240,8 @@ export function inviteOverlay({templates, spaces, spaceNames, onClose, onBack}) 
                 field("Label", "A note for the invites list, such as who the link is for.",
                     input({class: "text-input text-sm", type: "text", placeholder: "e.g. platform team", autocomplete: "off", "data-testid": "invite-label-input",
                         value: label, oninput: (e) => { label.val = e.target.value; }})),
-                field("Users", "How many users the link may make. Empty for no limit.",
-                    numberField(maxUses, {placeholder: "no limit", "data-testid": "invite-max-uses-input"})),
+                field("Users", `How many users the link may make, up to ${MAX_LINK_USES}.`,
+                    numberField(maxUses, {max: MAX_LINK_USES, "data-testid": "invite-max-uses-input"})),
                 field("Expires in", `Days, up to ${MAX_INVITE_DAYS}.`,
                     numberField(days, {max: MAX_INVITE_DAYS, "data-testid": "invite-days-input"})))),
         section("Offered privileges", "what the approver is offered for a user of this invite", grants.node),

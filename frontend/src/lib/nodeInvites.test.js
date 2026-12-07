@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {dialAddress, nodeInviteEntity, nodeInviteLink, nodeInviteRequest, nodeInviteSecret, nodeInviteToken, secondaryInstallCommand} from './nodeInvites.js';
+import {dialAddress, nodeInviteEntity, nodeInviteLink, nodeInviteRequest, nodeInviteToken, secondaryInstallCommand} from './nodeInvites.js';
 
 const fingerprint = 'sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
 
@@ -32,24 +32,21 @@ test('the install command states the cluster address, the invite and the version
     }
 });
 
-test('the create form states a limit and an expiry only when they are filled', () => {
-    assert.deepEqual(nodeInviteRequest({label: '  rack 4 ', maxUses: '', days: ''}), {label: 'rack 4'});
+test('the create form always states a limit of 1 to 1000, and an expiry only when it is filled', () => {
+    assert.deepEqual(nodeInviteRequest({label: '  rack 4 ', maxUses: '1000', days: ''}), {label: 'rack 4', maxUses: 1000});
     assert.deepEqual(nodeInviteRequest({label: '', maxUses: ' 3 ', days: '30'}), {label: '', maxUses: 3, expiresInDays: 30});
-    assert.deepEqual(nodeInviteRequest({}), {label: ''});
-    for (const maxUses of ['0', '-1', '1.5', 'many']) assert.throws(() => nodeInviteRequest({maxUses}), /number of nodes/);
-    for (const days of ['0', '366', '2.5', 'soon']) assert.throws(() => nodeInviteRequest({days}), /expires in 1 to 365 days/);
+    for (const maxUses of ['', '0', '-1', '1.5', '1001', 'many', undefined]) assert.throws(() => nodeInviteRequest({maxUses}), /number of nodes is a whole number from 1 to 1000/);
+    for (const days of ['0', '366', '2.5', 'soon']) assert.throws(() => nodeInviteRequest({maxUses: '1', days}), /expires in 1 to 365 days/);
 });
 
-test('the browser makes the secret of a token and the invite states its hash', () => {
-    const secret = nodeInviteSecret();
-    assert.match(secret, /^[A-Za-z0-9_-]{43}$/);
-    assert.notEqual(secret, nodeInviteSecret());
-    assert.equal(nodeInviteToken(7, secret), `n_7.${secret}`);
-
-    const hash = new Uint8Array(32).fill(9);
+test('the invite states the key of its link, and the token is read from the invite', () => {
+    const key = 'k'.repeat(43);
     const at = Date.UTC(2026, 11, 6, 10, 0, 0, 250);
-    assert.deepEqual(nodeInviteEntity({label: 'rack 4', maxUses: 3, expiresInDays: 2}, hash, at),
-        {id: 0, label: 'rack 4', tokenHash: hash, maxUses: 3, uses: 0, expiresAt: new Date(Date.UTC(2026, 11, 8, 10, 0, 0)), revokedAt: undefined});
-    assert.deepEqual(nodeInviteEntity({label: ''}, hash, at),
-        {id: 0, label: '', tokenHash: hash, maxUses: undefined, uses: 0, expiresAt: undefined, revokedAt: undefined});
+    const invite = nodeInviteEntity({label: 'rack 4', maxUses: 3, expiresInDays: 2}, key, at);
+    assert.deepEqual(invite,
+        {id: 0, label: 'rack 4', linkKey: key, maxUses: 3, uses: 0, expiresAt: new Date(Date.UTC(2026, 11, 8, 10, 0, 0)), revokedAt: undefined});
+    assert.deepEqual(nodeInviteEntity({label: '', maxUses: 1}, key, at),
+        {id: 0, label: '', linkKey: key, maxUses: 1, uses: 0, expiresAt: undefined, revokedAt: undefined});
+    assert.equal(nodeInviteToken({...invite, id: 7}), `n_7.${key}`);
+    assert.equal(nodeInviteToken({id: 7}), '', 'an invite of an earlier release holds no key and has no token');
 });

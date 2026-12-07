@@ -2288,12 +2288,12 @@ type UserInvite struct {
 	unknownFields []byte
 	ID            uint64             `json:"id"`
 	Label         string             `json:"label,omitempty"`
-	TokenHash     Maybe[[]byte]      `json:"token_hash,omitzero"`
 	MaxUses       Maybe[uint32]      `json:"max_uses,omitzero"`
 	Uses          uint32             `json:"uses"`
 	ExpiresAt     time.Time          `json:"expires_at"`
 	RevokedAt     Maybe[time.Time]   `json:"revoked_at,omitzero"`
 	Grants        []AuthzGrantSource `json:"grants,omitempty"`
+	LinkKey       string             `json:"link_key,omitempty"`
 }
 
 // UserRecovery is a link the named user follows once to set new credentials.
@@ -2302,10 +2302,10 @@ type UserRecovery struct {
 	unknownFields []byte
 	ID            uint64           `json:"id"`
 	UserID        uint64           `json:"user_id"`
-	TokenHash     Maybe[[]byte]    `json:"token_hash,omitzero"`
 	ExpiresAt     time.Time        `json:"expires_at"`
 	RevokedAt     Maybe[time.Time] `json:"revoked_at,omitzero"`
 	RedeemedAt    Maybe[time.Time] `json:"redeemed_at,omitzero"`
+	LinkKey       string           `json:"link_key,omitempty"`
 }
 
 type UserAuthentication struct {
@@ -2491,12 +2491,12 @@ type AgentSessionInvite struct {
 	unknownFields []byte
 	ID            uint64           `json:"id"`
 	Label         string           `json:"label,omitempty"`
-	TokenHash     Maybe[[]byte]    `json:"token_hash,omitzero"`
 	MaxUses       Maybe[uint32]    `json:"max_uses,omitzero"`
 	Uses          uint32           `json:"uses"`
 	ExpiresAt     time.Time        `json:"expires_at"`
 	RevokedAt     Maybe[time.Time] `json:"revoked_at,omitzero"`
 	UserID        uint64           `json:"user_id"`
+	LinkKey       string           `json:"link_key,omitempty"`
 }
 
 // AgentToken is the minted bearer token: the hash is replica class only and
@@ -2803,13 +2803,14 @@ type AuthzGrant struct {
 type UserInviteCreateRequest struct {
 	unknownFields []byte
 	Label         string             `json:"label,omitempty"`
-	MaxUses       Maybe[uint32]      `json:"max_uses,omitzero"`
+	MaxUses       uint32             `json:"max_uses"`
 	ExpiresInDays Maybe[uint32]      `json:"expires_in_days,omitzero"`
 	Grants        []AuthzGrantSource `json:"grants,omitempty"`
 }
 
-// UserLinkCreated is the only delivery of the token of an invite or of a
-// recovery.
+// UserLinkCreated is the token of the invite or the recovery a create made.
+// The entity holds its link key too, so a cluster admin reads the link
+// again from the state.
 type UserLinkCreated struct {
 	unknownFields []byte
 	Token         string    `json:"token,omitempty"`
@@ -2873,11 +2874,11 @@ type NodeInvite struct {
 	unknownFields []byte
 	ID            uint64           `json:"id"`
 	Label         string           `json:"label,omitempty"`
-	TokenHash     Maybe[[]byte]    `json:"token_hash,omitzero"`
 	MaxUses       Maybe[uint32]    `json:"max_uses,omitzero"`
 	Uses          uint32           `json:"uses"`
 	ExpiresAt     Maybe[time.Time] `json:"expires_at,omitzero"`
 	RevokedAt     Maybe[time.Time] `json:"revoked_at,omitzero"`
+	LinkKey       string           `json:"link_key,omitempty"`
 }
 
 type NodeOperator struct {

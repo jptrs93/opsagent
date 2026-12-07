@@ -62,9 +62,6 @@ func (q *Queries) reduceAgentSessionInvite(ctx context.Context, md *apigen.Write
 	if invite == nil {
 		return fmt.Errorf("payload has no invite")
 	}
-	if !invite.TokenHash.Present {
-		return fmt.Errorf("payload has no token hash")
-	}
 	value := *invite
 	value.ID = id
 	return q.exec(ctx, `INSERT INTO agent_session_invites (id, user_id, data_blob, metadata) VALUES (?, ?, ?, ?)
