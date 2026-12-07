@@ -106,11 +106,11 @@ change. The primary reads `LastBlockSeq` under the write lock
   before it deletes.
 - **Other formats.** A directory of an older format is deleted once the
   directory of the run's format holds the whole local log. A directory of a
-  newer format is never deleted: a newer release wrote it. So the first
-  primary of format 7 deletes `format6/`, which holds the log with the
-  system deployments, once `format7/` holds the converted log. The copy the
-  conversion leaves beside the database (`<db>.pre-format-7`) is then the
-  only copy of the log before it ([Storage format 7](api.md#storage-format-7)).
+  newer format is never deleted: a newer release wrote it. So v0.0.644,
+  the first primary of format 7, deleted `format6/`, which held the log
+  with the system deployments, once `format7/` held the converted log. The
+  copy its conversion left beside the database (`<db>.pre-format-7`) is the
+  only copy of the log before it ([api.md](api.md#a-log-that-a-conversion-wrote)).
 - **Stop.** A stop uploads the blocks written since the last upload, for up
   to 20 seconds.
 

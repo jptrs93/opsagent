@@ -816,24 +816,3 @@ func (d *Deployment) DropRemovedFields() {
 		}
 	}
 }
-
-// DropRemovedFields drops the bytes a stored node holds of the fields that
-// releases up to v0.0.643 wrote: the times of a request for enrolment, and
-// whether the host addresses of the node were unknown.
-func (n *Node) DropRemovedFields() {
-	n.unknownFields = nil
-	n.Reported.unknownFields = nil
-}
-
-// DropRemovedFields drops the bytes a stored node status holds of the
-// version of the agent and of the runtime versions, which releases up to
-// v0.0.643 wrote.
-func (s *NodeObservedStatus) DropRemovedFields() {
-	s.unknownFields = nil
-}
-
-// DropRemovedFields drops the bytes stored settings hold of the address of
-// the enrolment listener, which releases up to v0.0.643 wrote.
-func (c *SystemConfig) DropRemovedFields() {
-	c.Settings.Cluster.unknownFields = nil
-}

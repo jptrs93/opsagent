@@ -103,9 +103,6 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 	// The node of the primary is the runtime of a worker. It reaches the
 	// cluster handler over a connection inside the process, and the handler
 	// knows it as it knows any node: by its session.
-	if err := primaryRuntime.seedLocalNode(nodeID); err != nil {
-		return fmt.Errorf("making the database of the primary's node: %w", err)
-	}
 	go secondary.RunLocal(ctx, secondary.Local{
 		Primary:         clusterserver.ServeLocal(ctx, clusterHandler, nodeIdentifier),
 		NodeIdentifier:  nodeIdentifier,

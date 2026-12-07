@@ -297,10 +297,6 @@ async function resetLogSearchFilters(page) {
   await setLogsQuery(page, '');
 }
 
-// nodeInvitesEnabled is false when the installed release enrols a worker over
-// the enrollment listener, which releases up to v0.0.643 did.
-export const nodeInvitesEnabled = () => process.env.OPD_NODE_INVITES !== 'false';
-
 async function openEnrollments(page) {
   await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
   await page.getByTestId('nodes-tab-enrollments').click();
@@ -365,9 +361,9 @@ export async function acceptWaitingWorker(page, {machineID, workerName, expectNo
   await expect(page.getByRole('heading', {name: 'Pending requests'})).toBeVisible();
 
   const requestRow = page.locator('tr').filter({hasText: machineID}).filter({hasText: 'Accept'});
-  // With node invites the request arrives once the orchestrator has set the
-  // link on the worker and restarted it.
-  await expect(requestRow).toBeVisible({timeout: nodeInvitesEnabled() ? WORKER_REQUEST_TIMEOUT : LONG_UI_TIMEOUT});
+  // The request arrives once the orchestrator has set the link on the
+  // worker and restarted it.
+  await expect(requestRow).toBeVisible({timeout: WORKER_REQUEST_TIMEOUT});
   await byTestId(requestRow, 'enrollment-node-name-input', requestRow.getByRole('textbox')).fill(workerName);
   await byTestId(requestRow, 'enrollment-accept-button', requestRow.getByRole('button', {name: 'Accept'})).click();
 

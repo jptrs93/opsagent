@@ -152,19 +152,3 @@ func (s *Service) SetNodeID(id uint64) {
 		panic(fmt.Sprintf("UpsertLocalKV %s: %v", storage.LocalKVNodeID, err))
 	}
 }
-
-// Seed makes the database of a node from the statuses a primary holds of
-// it: the latest status of each instance, at the version the primary holds.
-// The primary makes the database of its own node with it, once, when its
-// data directory holds none.
-func Seed(dbPath string, statuses []apigen.StatusVersion) {
-	s := Open(dbPath)
-	defer s.Close()
-	for i := range statuses {
-		params := instanceStatusProtoToInsertParams(&statuses[i].Status)
-		params.Version = int64(statuses[i].Version)
-		if err := s.q.InsertInstanceStatus(context.Background(), params); err != nil {
-			panic(fmt.Sprintf("InsertInstanceStatus: %v", err))
-		}
-	}
-}

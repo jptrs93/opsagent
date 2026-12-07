@@ -1440,11 +1440,6 @@ func (r *containerRunner) recoverContainerNet() error {
 		return err
 	}
 	r.setContainerNet(cn)
-	// The file is written in place, so the container, which binds it, reads
-	// the address of the proxy this release runs.
-	if _, err := r.writeResolvConf(r.currentRunNumber()); err != nil {
-		slog.WarnContext(r.ctx, "rewriting the resolv.conf of an adopted container failed", "err", err)
-	}
 	r.sweepDeploymentNets()
 	// Reclaiming the address is left to Serve: an adopted task only owns the
 	// instance address if its placement is the serving one.

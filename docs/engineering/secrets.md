@@ -421,8 +421,8 @@ A `RootKey` is the record of one root key:
   operation group. The laws of the entity are stated in
   `datamodel/core/root_key.dm`: a key is revoked once, it is never deleted,
   its wrap is fixed after creation, and one key stays unrevoked. The two
-  functions that write a `RootKey` (`replaceRootKeys`,
-  `promoteFormerRootKey`) keep them, and no check of the engine does.
+  function that writes a `RootKey` (`replaceRootKeys`) keeps them, and no
+  check of the engine does.
 - The associated data of a root key wrap is the byte string
   `opendeploy-keyslot:recovery` (`rootKeyAAD`). The name is historical and
   the bytes must not change: the wraps of clusters from before the entity
@@ -433,13 +433,13 @@ A `RootKey` is the record of one root key:
 A cluster from a release up to v0.0.643 held its root key as a keyslot: a
 `SecretKeyslot` whose `wrapping` is the alternative with field number 2,
 now named `former_root_key{kdf_salt}`. The write log of such a cluster
-still holds it, so the reducer and a replay still read it. When the secrets
-store is opened (`secrets.Open`, which the primary, the restore and
-`new-root-key` all call), `promoteFormerRootKey` moves it: one write of the
-primary's node creates a `RootKey` with the same wrap and deletes the
-keyslot, in one block. It needs no SMK and runs once. The key the operators
-hold keeps working. The new `RootKey` is authored by the primary's node, so
-the dashboard asks for a rotation again.
+still holds it, so the reducer and a replay still read it. v0.0.644 moved
+it when it opened the secrets store: one write of the primary's node
+created a `RootKey` with the same wrap and deleted the keyslot, in one
+block. The key the operators held kept working. That `RootKey` is authored
+by the primary's node, so the dashboard asks for a rotation until a user
+has rotated it. No later release holds the move
+([api.md](api.md#required-release-v00644)).
 
 Adding a keyslot or rotating the root key never re-encrypts the secrets
 themselves.

@@ -19,6 +19,12 @@ in
 sections below keep the design as it was written, with what each part
 built and where it differs.
 
+v0.0.644 is a required release (stated by the user on 2026-12-07). The
+release after it removed the conversion to storage format 7, the worker
+conversion to format 5, `seedLocalNode` and the sweep of the proxy
+container of an earlier release, which the sections below still describe
+([Required release v0.0.644](../engineering/api.md#required-release-v00644)).
+
 The statuses of a node were reworked after a review, the same day
 ([The statuses of a node](#the-statuses-of-a-node), built and not
 released). Where an earlier section names `reported.software`,

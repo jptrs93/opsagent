@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"embed"
 	"errors"
-	"fmt"
 	"sync/atomic"
 
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
@@ -138,16 +137,10 @@ func (q *Queries) OnStorageFailure(fn func(context.Context, error)) {
 
 func Open(dbPath string) *Queries {
 	db := sqlitedb.MustOpenWriter(dbPath)
-	if requireDataModelFormat(db) == format6 {
-		convertFromFormat6(context.Background(), db, dbPath)
-	}
+	requireDataModelFormat(db)
 	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema*.sql")
 	markFormatVersion(db)
-	q := &Queries{db: &conn{raw: db, root: db, failure: &failure{}}}
-	if err := q.measureLog(context.Background()); err != nil {
-		panic(fmt.Sprintf("measuring the write log: %v", err))
-	}
-	return q
+	return &Queries{db: &conn{raw: db, root: db, failure: &failure{}}}
 }
 
 func (q *Queries) sqlDB() *sql.DB {

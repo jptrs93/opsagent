@@ -392,35 +392,6 @@ func (q *Queries) LogBytes(ctx context.Context) (int64, error) {
 	return size, err
 }
 
-// measureLog writes the size of the log of a database that holds none: one
-// that a release up to v0.0.642 wrote last.
-func (q *Queries) measureLog(ctx context.Context) error {
-	return q.Tx(ctx, func(tx *Queries) error {
-		var held int
-		if err := tx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM log_size`).Scan(&held); err != nil || held > 0 {
-			return err
-		}
-		last, err := tx.LastBlockSeq(ctx)
-		if err != nil {
-			return err
-		}
-		var size int64
-		for after := int64(0); after < last; {
-			upTo := min(after+logPageBlocks, last)
-			blocks, err := tx.storedBlocks(ctx, after, upTo)
-			if err != nil {
-				return err
-			}
-			for _, b := range blocks {
-				size += blockBytes(b)
-			}
-			after = upTo
-		}
-		_, err = tx.db.ExecContext(ctx, `INSERT INTO log_size (id, bytes) VALUES (1, ?)`, size)
-		return err
-	})
-}
-
 func (q *Queries) insertEvent(ctx context.Context, s Stream, e *storedEvent) error {
 	sessionKind, sessionID := sessionColumns(e.header.Session)
 	_, err := q.db.ExecContext(ctx, `INSERT INTO `+s.events()+` (write_seq, block_seq, author_kind, author, session_kind, session_id, author_time, operation_group) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

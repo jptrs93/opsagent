@@ -14,10 +14,6 @@ import (
 // each with the version the state holds it at.
 const AcmeAttempts = 3
 
-// acmeAttemptsBare is the element that held the attempts with no version, in
-// a projection that a release up to v0.0.643 stored.
-const acmeAttemptsBare = 2
-
 // AcmeHostnameKey is the path element of a hostname: the first 8 bytes of
 // the SHA-256 of the name. Two hostnames may share a key, and with it a
 // group, so a reader selects an attempt by the hostname it states.
@@ -54,29 +50,15 @@ func (f *Fold) applyAttempt(a *apigen.Applied) {
 	f.putAttempt(&held)
 }
 
-// ReadAcme reads the ACME issuance attempts a tree holds, in order of id. An
-// attempt of a projection that a release up to v0.0.643 stored has no
-// version: a node serves from it and reports nothing on it.
+// ReadAcme reads the ACME issuance attempts a tree holds, in order of id.
 func ReadAcme(t *Tree) ([]apigen.NodeAcmeAttempt, error) {
 	var out []apigen.NodeAcmeAttempt
 	var failure error
 	t.Walk(Path{BranchAcme}, func(p Path, leaf []byte) {
-		if len(p) != 4 {
+		if len(p) != 4 || p[2] != AcmeAttempts {
 			return
 		}
-		var held *apigen.NodeAcmeAttempt
-		var err error
-		switch p[2] {
-		case AcmeAttempts:
-			held, err = apigen.DecodeNodeAcmeAttempt(leaf)
-		case acmeAttemptsBare:
-			var attempt *apigen.AcmeIssuanceAttempt
-			if attempt, err = apigen.DecodeAcmeIssuanceAttempt(leaf); err == nil {
-				held = &apigen.NodeAcmeAttempt{Attempt: *attempt}
-			}
-		default:
-			return
-		}
+		held, err := apigen.DecodeNodeAcmeAttempt(leaf)
 		if err != nil {
 			failure = fmt.Errorf("decoding acme attempt %v: %w", p, err)
 			return

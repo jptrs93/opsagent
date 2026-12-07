@@ -12,7 +12,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nixstores"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
-	"github.com/jptrs93/opsagent/backend/app/secondary/core"
 
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -31,7 +30,6 @@ import (
 	githubrepo "github.com/jptrs93/opsagent/backend/lib/repo/github"
 	"github.com/jptrs93/opsagent/backend/lib/repo/githubcredentials"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
-	workerstate "github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 )
 
 type runtime struct {
@@ -158,33 +156,4 @@ func (r *runtime) start(ctx context.Context, nodeID uint64) {
 	}
 	go instances.RunSweep(ctx, r.store)
 	go (&acmeissue.Manager{Store: r.store, Secrets: r.secrets}).Run(ctx)
-}
-
-// seedLocalNode makes the database of the primary's node when the data
-// directory holds none: the latest status of each instance the node runs,
-// as the version the primary holds. A primary of a release before its node
-// was a worker's ran the node from its own tables, and this is the one copy
-// out of them: the reconciler finds the containers as the statuses left
-// them.
-func (r *runtime) seedLocalNode(nodeID uint64) error {
-	dbPath := filepath.Join(ainit.StaticConfig.DataDir, core.DBName)
-	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-		return err
-	}
-	items := r.store.FetchScheduledSnapshot(func(state apigen.InstanceState) bool { return state.Instance.NodeID == nodeID })
-	var statuses []apigen.StatusVersion
-	for i := range items {
-		if !items[i].Status.Present {
-			continue
-		}
-		version, err := r.store.Queries().StatusVersion(context.Background(), apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, items[i].Instance.ID)
-		if err != nil {
-			return err
-		}
-		if version > 0 {
-			statuses = append(statuses, apigen.StatusVersion{Version: version, Status: items[i].Status.Value})
-		}
-	}
-	workerstate.Seed(dbPath, statuses)
-	return nil
 }

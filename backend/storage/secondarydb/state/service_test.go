@@ -80,34 +80,6 @@ func TestTheNodeIDIsStoredOnce(t *testing.T) {
 	}
 }
 
-// A primary makes the database of its own node from the statuses it holds
-// of the node. The node then holds the latest status of each instance as
-// the version the primary holds, and numbers its next status after it.
-func TestSeedGivesANodeTheStatusesThePrimaryHoldsOfIt(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "secondary.db")
-	running := apigen.InstanceStatus{InstanceID: 11, UpdatedAt: apigen.Some(time.UnixMilli(1_700_000_000_000)), Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING, NumberOfRestarts: 4})}
-	Seed(dbPath, []apigen.StatusVersion{{Version: 7, Status: running}})
-
-	store := Open(dbPath)
-	defer store.Close()
-	if latest, ok := store.LatestStatus(11); !ok || latest.Runner.Value.NumberOfRestarts != 4 {
-		t.Fatalf("the latest status of the instance = %+v, %v, want the seeded one", latest, ok)
-	}
-	if _, ok := store.LatestStatus(12); ok {
-		t.Fatal("the node holds a status of an instance that was not seeded")
-	}
-	if got := store.StatusesAbove(11, 6); len(got) != 1 || got[0].Version != 7 || got[0].Status.Runner.Value.NumberOfRestarts != 4 {
-		t.Fatalf("the statuses of the instance above version 6 = %+v, want its status as version 7", got)
-	}
-	store.AdoptStatusVersion(11, 7)
-	next := running
-	next.UpdatedAt = apigen.Some(time.UnixMilli(1_700_000_001_000))
-	store.WriteStatus(next)
-	if got := store.StatusesAbove(11, 7); len(got) != 1 || got[0].Version != 8 || got[0].Status.Runner.Value.NumberOfRestarts != 4 {
-		t.Fatalf("the next status of the instance = %+v, want version 8", got)
-	}
-}
-
 // A node that lost the count of the statuses of an instance reports its last
 // status as the version after the one the primary holds.
 func TestAdoptStatusVersionRenumbersAStatusBehindThePrimary(t *testing.T) {

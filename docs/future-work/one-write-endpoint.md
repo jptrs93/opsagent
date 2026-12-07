@@ -1250,9 +1250,11 @@ The writers this covers, as the assistant counted them in the code on
 | | `nodes.observe`, behind `nodes.Connected`, `nodes.Disconnected` and `nodes.Requested` | The `NodeObservedStatus` of a node: its session starts or ends, the primary starts, or the machine asks for enrolment |
 | The installer and the first open of a release | `systemconfig.AppendRevision`, behind `InitializeService` and `Service.UpdateSettingsInternal` | The first settings of a cluster, and the settings a restore states |
 | | `nodes.InvalidateNodeRuntimeState` | A restore: an empty status as the next version of each instance of the primary's node and of its connection, since the machine that reported them is gone |
-| | `secrets.promoteFormerRootKey` | The first open of this release: the root key of a cluster of an earlier release moved into a `RootKey`. A migration, to be removed in the release after |
 
-That is 4, 3 and 3 writers. The three writers of the built-ins at a start
+That is 4, 3 and 2 writers. A third writer of the last kind,
+`secrets.promoteFormerRootKey`, moved the root key of a cluster of an
+earlier release into a `RootKey` at the first open of v0.0.644, and went
+with the release after it. The three writers of the built-ins at a start
 (`grants.upsertBuiltinGrantTemplate`, `grants.ensureBuiltinGrants` and
 `nodeaccesspolicies.EnsureBuiltins`) were removed on 2026-12-07, on the
 user's word: the genesis holds the built-ins, and a later change of a

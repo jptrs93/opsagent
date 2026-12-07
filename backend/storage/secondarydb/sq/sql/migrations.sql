@@ -3,8 +3,7 @@
 -- duplicate column, no such column, no such table). Comments must not contain
 -- semicolons — statements are split on them.
 --
--- History note: every migration up to and including v0.0.641 was removed,
--- with the conversions to formats 3 and 4. v0.0.641 is a required release:
--- sq.Open refuses a database below format 4 and names v0.0.641 as the
--- release to start first. The conversion to format 5 is Go code in
--- format_version.go.
+-- History note: every migration up to and including v0.0.644 was removed,
+-- with the conversions to formats 3, 4 and 5. v0.0.644 is a required
+-- release: sq.Open refuses a database below format 5 and names v0.0.644 as
+-- the release to start first.

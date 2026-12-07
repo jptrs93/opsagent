@@ -123,10 +123,6 @@ func TestTheSizeOfTheLogIsTheBytesOfAFileOfEveryBlock(t *testing.T) {
 	if got := sizeOf(restored); got != want {
 		t.Fatalf("the log of a database made from files is %d bytes, want %d", got, want)
 	}
-	execForTest(t, dbPath, `DELETE FROM log_size`)
-	if got := sizeOf(dbPath); got != want {
-		t.Fatalf("a database that held no size was measured as %d bytes, want %d", got, want)
-	}
 }
 
 func TestBlockFilesWithAGapOrAChangedBlockAreRefused(t *testing.T) {

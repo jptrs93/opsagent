@@ -6,8 +6,26 @@ and what to expect during and after the rollout.
 
 ## Next release (not released)
 
+This release requires v0.0.644: the primary and every node start v0.0.644,
+and every node holds a session with the primary on v0.0.644, before any of
+them starts this release.
+
 ### What changed
 
+- **The conversions of v0.0.644 are removed.** This release converts no
+  database. A primary whose database is below format 7 stops at start and
+  names v0.0.644, and so does a node whose database is below format 5.
+  Gone with them are the other steps v0.0.644 made once for a cluster of
+  an earlier release: the root key moved from its keyslot into a
+  `RootKey`, the database of the primary's node made from the primary's
+  tables, the size of the log measured when the database held none, the
+  proxy container of an earlier release removed from a node, and the
+  `resolv.conf` of an adopted container written again
+  ([api.md](docs/engineering/api.md#required-release-v00644)).
+- **A restored primary starts its node with an empty database.** The
+  node of a primary made by `install primary --restore-blocks` holds no
+  status, and numbers its statuses on from the versions the log holds, as
+  a worker with a replaced database does.
 - **An agent link can be copied again.** The browser that made an agent
   link keeps its token, and the row of the link on Sessions has *Copy
   prompt*, which copies the link inside a sentence for the agent, and
@@ -17,7 +35,48 @@ and what to expect during and after the rollout.
   1,000 requests unless the form says otherwise; it was 7 days and no
   limit. The sessions table has a heading of its own under the links.
 
+### Before upgrading
+
+- The primary and every node must be on v0.0.644 and connected. On Nodes,
+  each member shows its agent at v0.0.644 and its proxy as running. A node
+  states that only after a session with the primary on v0.0.644, which is
+  when it removes the proxy container of the earlier release and adopts its
+  containers.
+- On each node, check that no proxy container of v0.0.643 is left: the log
+  of the agent of v0.0.644 holds `removed the proxy container <id> of an
+  earlier release`, or the node ran no such container. This release leaves
+  a running container it does not know, and the proxy of the node cannot
+  take its ports while the old one holds them.
+- The files `primary.db.pre-format-3` to `primary.db.pre-format-7` beside
+  the database are copies no release reads. Delete them once the cluster
+  is known to be good.
+
+### Rollout
+
+- Workers first, the primary last. Nothing is converted and the cluster
+  protocol is unchanged, so the agents are upgraded from Nodes › *Upgrade
+  software*.
+
 ## v0.0.644 (released 2026-12-07)
+
+v0.0.644 is a required release. Every cluster starts it once before it
+starts a later release: the release after it holds no conversion and none
+of the steps below that v0.0.644 makes once for a cluster of an earlier
+release. A cluster is done with v0.0.644 when all of these hold:
+
+- The primary has started on v0.0.644 and logged `database converted from
+  format 6 to format 7`. The same start moves the root key into a `RootKey`
+  and makes the database of the primary's node.
+- Every worker has started on v0.0.644, which converts its `secondary.db`.
+  A worker that was offline during the rollout starts v0.0.644 before a
+  later release: its database is refused otherwise.
+- Every node has held a session with the primary on v0.0.644. It then
+  removes the proxy container of the earlier release, logs `removed the
+  proxy container <id> of an earlier release`, runs its proxy as instance
+  1 and shows it as running on Nodes.
+
+v0.0.644 requires v0.0.641, and v0.0.642 for a cluster that ran Litestream
+(see the entries below).
 
 ### What changed
 

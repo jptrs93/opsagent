@@ -8,10 +8,7 @@ import (
 
 const DataModelFormatVersion = 7
 
-// format6 is the format of v0.0.641 to v0.0.643, which Open converts once.
-const format6 = 6
-
-const formatRefusal = "this database was last started by a release before v0.0.641: start it on v0.0.641 once before upgrading"
+const formatRefusal = "this database was last started by a release before v0.0.644: start it on v0.0.644 once before upgrading"
 
 const emptyRefusal = "this database is empty: the installer creates the database of a cluster"
 
@@ -23,9 +20,9 @@ func holdsTables(db *sql.DB) bool {
 	return tables != 0
 }
 
-// requireDataModelFormat returns the format of the database, which is this
-// format or format 6. It refuses any other.
-func requireDataModelFormat(db *sql.DB) int64 {
+// requireDataModelFormat refuses a database of any other format than this
+// one.
+func requireDataModelFormat(db *sql.DB) {
 	if !holdsTables(db) {
 		panic(emptyRefusal)
 	}
@@ -42,12 +39,11 @@ func requireDataModelFormat(db *sql.DB) int64 {
 		panic(formatRefusal)
 	case err != nil:
 		panic(fmt.Errorf("format check: %w", err))
-	case version < format6:
+	case version < DataModelFormatVersion:
 		panic(formatRefusal)
 	case version > DataModelFormatVersion:
 		panic(fmt.Sprintf("this database was written by a newer release (format %d, this binary reads %d)", version, DataModelFormatVersion))
 	}
-	return version
 }
 
 func markFormatVersion(db *sql.DB) {

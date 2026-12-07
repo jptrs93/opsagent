@@ -28,7 +28,6 @@ import {installVirtualAuthenticator} from '../helpers/webauthn.js';
 import {
   acceptWaitingWorker,
   createNodeInvite,
-  nodeInvitesEnabled,
   revokeNodeInvite,
   bootstrapFirstUser,
   configureLargeAssetStorage,
@@ -191,7 +190,6 @@ export const orderedCases = [
     description: 'Makes a node invite in the UI, checks its link and install command, and hands the link to the workers, which were installed with an invite the primary does not hold.',
     requires: ['passkey-login'],
     async run(ctx) {
-      if (!nodeInvitesEnabled()) return;
       await createNodeInvite(ctx.page, {label: NODE_INVITE_LABEL});
     },
   },
@@ -226,7 +224,6 @@ export const orderedCases = [
     description: 'Checks that the one invite counted both workers, and revokes it. The workers it made stay members.',
     requires: ['worker-2-enrolled'],
     async run(ctx) {
-      if (!nodeInvitesEnabled()) return;
       await revokeNodeInvite(ctx.page, {label: NODE_INVITE_LABEL, expectedUses: 2, members: ['worker-1', 'worker-2']});
     },
   },

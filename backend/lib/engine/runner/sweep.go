@@ -4,14 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path"
 	"strconv"
 	"strings"
 
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/lib/engine/ctrd"
-	"github.com/jptrs93/opsagent/backend/lib/network"
-	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 	"github.com/jptrs93/opsagent/backend/storage"
 )
 
@@ -22,10 +19,7 @@ import (
 // the key rather than the full family so a rollover's previous version,
 // which is live and owned by a known placement, is never touched. A foreign
 // container whose task is still running is reported and left alone; only
-// exited leftovers are deleted. The one exception is a running container of
-// the image of the proxy: the proxy of a release up to v0.0.643 ran as a
-// deployment of space 0, which no node holds since, and its container is
-// removed with its network, so the proxy of the node takes its ports.
+// exited leftovers are deleted.
 //
 // Call it once the node's placements are known and before the deployment
 // operator starts creating runners.
@@ -47,17 +41,6 @@ func SweepForeignContainers(ctx context.Context, store storage.OperatorStore) {
 		if !foreignContainer(c.ID, known) {
 			continue
 		}
-		if c.TaskRunning && oldProxy(c) {
-			if err := ctrd.Default.Remove(ctx, c.ID); err != nil {
-				slog.WarnContext(ctx, fmt.Sprintf("removing the proxy container %s of an earlier release failed", c.ID), "err", err)
-				continue
-			}
-			dep, _, _, _, _ := parseContainerID(c.ID)
-			network.Default.CleanupContainerNets(int32(dep), nil)
-			slog.InfoContext(ctx, fmt.Sprintf("removed the proxy container %s of an earlier release", c.ID))
-			removed++
-			continue
-		}
 		if c.TaskRunning {
 			slog.WarnContext(ctx, fmt.Sprintf("foreign container %s has a running task; left in place", c.ID))
 			running++
@@ -71,17 +54,6 @@ func SweepForeignContainers(ctx context.Context, store storage.OperatorStore) {
 		removed++
 	}
 	slog.InfoContext(ctx, fmt.Sprintf("foreign container sweep finished containers=%d known_placements=%d removed=%d running_foreign=%d", len(containers), len(known), removed, running))
-}
-
-// oldProxy reports whether a foreign container runs the image of the
-// proxy, which only the proxy of a release up to v0.0.643 did under a
-// container id of another placement than the proxy's.
-func oldProxy(c ctrd.ContainerState) bool {
-	if _, _, _, _, ok := parseContainerID(c.ID); !ok {
-		return false
-	}
-	name, _, _ := strings.Cut(c.Image, ":")
-	return path.Base(name) == nodesoftware.NetproxyImage
 }
 
 type placement struct {

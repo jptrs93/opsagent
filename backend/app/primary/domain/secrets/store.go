@@ -85,38 +85,6 @@ func replaceRootKeys(store *state.Engine, key apigen.RootKey, author apigen.Auth
 	})
 }
 
-func promoteFormerRootKey(store *state.Engine) error {
-	ctx := context.Background()
-	former := func(q *pq.Queries) []apigen.SecretKeyslot {
-		var out []apigen.SecretKeyslot
-		for _, k := range erru.Must(q.ListSecretKeyslots(ctx)) {
-			if k.Wrapping.Value.FormerRootKey != nil {
-				out = append(out, k)
-			}
-		}
-		return out
-	}
-	if len(former(store.Queries())) == 0 {
-		return nil
-	}
-	return state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
-		var ms []pq.Mutation
-		for _, k := range former(q) {
-			id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY)
-			if err != nil {
-				return err
-			}
-			ms = append(ms,
-				pq.RootKeyMutation(pq.Create, id, apigen.RootKey{SmkVersion: k.SmkVersion, WrappedSmk: k.WrappedSmk, Nonce: k.Nonce, KdfSalt: k.Wrapping.Value.FormerRootKey.KdfSalt}),
-				pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, k.ID))
-		}
-		if len(ms) != 0 {
-			b.Apply(ctx, ms...)
-		}
-		return nil
-	})
-}
-
 func recordOf(j pq.SecretVersionJoined) Record {
 	return Record{
 		SecretID: j.Secret.ID, Key: j.Secret.Key, Version: j.Version.ValueVersion, SpaceID: j.Secret.SpaceID,

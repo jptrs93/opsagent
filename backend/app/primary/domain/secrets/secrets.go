@@ -222,10 +222,6 @@ func Initialize(dataDir string, store *state.Engine) (*Manager, error) {
 // the store locked so it can be unlocked with the root key.
 func Open(dataDir string, store *state.Engine) (*Manager, error) {
 	m := newManager(dataDir, store)
-	if err := promoteFormerRootKey(store); err != nil {
-		return nil, fmt.Errorf("moving the root key into a RootKey: %w", err)
-	}
-
 	slots := listKeyslots(m.q)
 	if _, ok := findSlot(slots, m.nodeID); !ok {
 		if !initialized(m.q) {

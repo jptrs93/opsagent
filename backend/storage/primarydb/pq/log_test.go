@@ -69,7 +69,7 @@ func TestTheReducerKeepsAStatedVersionAndCountsAnUnstatedOne(t *testing.T) {
 func TestOpenRefusesADatabaseWithoutTheDataModelFormat(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	execForTest(t, dbPath, `CREATE TABLE write_event_mutations (seq INTEGER PRIMARY KEY)`)
-	if message := openPanicForTest(dbPath); !strings.Contains(message, "v0.0.641") {
+	if message := openPanicForTest(dbPath); !strings.Contains(message, "v0.0.644") {
 		t.Fatalf("the open of a database without a format_version row: %q", message)
 	}
 }
@@ -81,11 +81,11 @@ func TestOpenRefusesADatabaseThatDidNotStartTheRequiredRelease(t *testing.T) {
 	if err := q.Close(); err != nil {
 		t.Fatal(err)
 	}
-	execForTest(t, dbPath, `UPDATE format_version SET version = 5`)
+	execForTest(t, dbPath, `UPDATE format_version SET version = 6`)
 	tables := append([]string{"format_version"}, logTablesForTest...)
 	before := dumpTablesForTest(t, dbPath, tables)
-	if message := openPanicForTest(dbPath); !strings.Contains(message, "v0.0.641") {
-		t.Fatalf("the open of a database at format 5: %q", message)
+	if message := openPanicForTest(dbPath); !strings.Contains(message, "v0.0.644") {
+		t.Fatalf("the open of a database at format 6: %q", message)
 	}
 	if differ := differingTablesForTest(before, dumpTablesForTest(t, dbPath, tables)); len(differ) != 0 {
 		t.Fatalf("the refused open changed %v", differ)
