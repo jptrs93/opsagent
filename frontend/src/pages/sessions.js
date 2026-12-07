@@ -71,10 +71,10 @@ const copyAction = ({label, name, text, testid}) => {
 };
 
 const sectionHead = (title, text, extra = "", ...actions) => div(
-    {class: `flex flex-none items-start justify-between gap-3 p-2 slate:px-3 slate:py-3 graphite:px-3 graphite:py-2.5 ${extra}`},
-    div({class: "flex min-w-0 flex-col gap-0.5"},
+    {class: `flex flex-none items-start justify-between gap-3 px-2 pt-2 pb-4 slate:px-3 slate:pt-3 slate:pb-5 graphite:px-3 graphite:pt-2.5 graphite:pb-5 ${extra}`},
+    div({class: "flex min-w-0 max-w-3xl flex-col gap-1"},
         span({class: "text-xs font-semibold text-gray-200"}, title),
-        p({class: "text-xs text-gray-400"}, text)),
+        p({class: "text-xs leading-relaxed text-gray-400"}, text)),
     ...actions);
 
 const errorLine = (error, testId) => () => error.val
@@ -195,7 +195,7 @@ function agentSessionsTab() {
     return div(
         {class: "flex flex-1 min-h-0 flex-col"},
         sectionHead("Agent links",
-            "An agent given a link can ask for a session. A link can be copied again in the browser that made it.", "",
+            "Give a link to your agent and it can request a session to act on the cluster on your behalf. You can reuse the same link for many session requests. Only revoke it if you worry it has leaked. Every session must be approved by you after it is requested.", "",
             button({
                 type: "button", "data-testid": "agent-link-open",
                 class: "access-toolbar-button access-toolbar-primary flex-none",
@@ -214,7 +214,7 @@ function agentSessionsTab() {
             );
         },
         sectionHead("Sessions",
-            "Each request an agent makes waits here for your approval. Approve it when its code is the one the agent shows.",
+            "Each request waits here for your approval. Approve it when its code is the one your agent shows.",
             "mt-5 border-t border-gray-800"),
         errorLine(error, "agent-session-error"),
         () => {
