@@ -1028,16 +1028,12 @@ no field that a viewer does not receive.
 | Who makes the key | Unchanged: the browser for a node invite and an agent session invite, in the create it states, and the primary for a user invite and a recovery, whose creates are requests of their own |
 | The revoke | Stays a write of the group of viewed updates, which holds it to the one change. The four links hold no hidden field any more, so the name of the group fits them less |
 | The migration | `users.RevokeLinksWithoutKey`: at each start, one queued write of the primary's node that revokes every link with no key that is not revoked. A redeemed recovery is left. No format step, since no table changes its form |
-| Who is sent a key | Whoever was sent the link before: a cluster admin (user invites, recoveries), a viewer with `node:view` (node invites), a user and its agent sessions (agent session invites). No scope changed |
-| The copy of a node invite | The row reads the fingerprint of the cluster CA once (`node:create`). A viewer with `node:view` alone is sent the key and has no copy button |
+| Who is sent a key | Whoever was sent the link before: a cluster admin (user invites, recoveries), a user and its agent sessions (agent session invites). A node invite went to a viewer with `node:view` at first. The user agreed later that day that it needs `node:create` as well, which the assistant had raised as an open point, so a viewer with `node:view` alone is sent no node invite |
+| The copy of a node invite | The row reads the fingerprint of the cluster CA once (`node:create`) |
 | The token kept in `localStorage` | Removed. It was built the same day, before the key was in the state |
 
 Open points:
 
-- **A viewer with `node:view` and no `node:create` reads the key of a node
-  invite** from the stream and can make a machine ask to join. The request
-  still waits for an accept. A scope that sends node invites to
-  `node:create` alone would close it.
 - **An agent session reads the agent links of its user**, since it takes
   the branch of sessions of its user. It can ask for further sessions,
   each of which the user must approve.

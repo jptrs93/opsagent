@@ -36,7 +36,8 @@ func unchangedReply(seq uint64) *apigen.NodeWriteReply {
 
 func TestTheNodeStatesItsStatusAfterTheSnapshotOneWriteAtATime(t *testing.T) {
 	const nodeID uint64 = 4
-	tc := newTestCore(t, nodeID, filepath.Join(t.TempDir(), "secondary.db"))
+	dbPath := filepath.Join(t.TempDir(), "secondary.db")
+	tc := newTestCore(t, nodeID, dbPath)
 	sess := tc.newSession()
 	report := func(nodeVersion uint32, failures ...apigen.ReconcileFailure) {
 		tc.Report(apigen.ReconcilerStatus{Value: apigen.ReconcilerStatusValueOneof{NodeStatus: &apigen.NodeReportedStatus{NodeVersion: nodeVersion, Failures: failures}}})
@@ -82,19 +83,41 @@ func TestTheNodeStatesItsStatusAfterTheSnapshotOneWriteAtATime(t *testing.T) {
 		t.Fatalf("the status the primary holds was stated again: %+v", w)
 	}
 
+	same := tc.newSession()
+	same.node.snapshot(8)
+	if w := takeNodeStatus(t, same.out); w != nil {
+		t.Fatalf("a new session whose snapshot states the version the node stored stated the status again: %+v", w)
+	}
+	if err := tc.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tc = newTestCore(t, nodeID, dbPath)
+	report(5, apigen.ReconcileFailure{Part: apigen.ReconcilePart_RECONCILE_PART_PROXY, Reason: "the proxy crashed"})
+	restarted := tc.newSession()
+	restarted.node.snapshot(8)
+	if w := takeNodeStatus(t, restarted.out); w != nil {
+		t.Fatalf("a node that started again and reconciled to the status the primary holds stated it again: %+v", w)
+	}
+
 	again := tc.newSession()
-	again.node.snapshot(8)
+	again.node.snapshot(9)
 	held := takeNodeStatus(t, again.out)
-	if held == nil || held.Write.Mutations[0].Header.Version != 9 {
-		t.Fatalf("a new session states the status once at the version after the one its snapshot states: %+v", held)
+	if held == nil || held.Write.Mutations[0].Header.Version != 10 {
+		t.Fatalf("a session whose snapshot states another version than the node stored states the status once at the version after it: %+v", held)
 	}
 	if ours, err := again.node.answered(unchangedReply(held.Seq)); !ours || err != nil {
 		t.Fatalf("a status refused as unchanged: ours = %v, %v", ours, err)
 	}
+	learnt := tc.newSession()
+	learnt.node.snapshot(9)
+	if w := takeNodeStatus(t, learnt.out); w != nil {
+		t.Fatalf("the status the primary refused as unchanged was stated again in the next session: %+v", w)
+	}
+	again = learnt
 	report(6)
 	next := takeNodeStatus(t, again.out)
-	if next == nil || next.Write.Mutations[0].Header.Version != 9 {
-		t.Fatalf("the status after one the primary held = %+v, want version 9, as the refused write made none", next)
+	if next == nil || next.Write.Mutations[0].Header.Version != 10 {
+		t.Fatalf("the status after one the primary held = %+v, want version 10, as the refused write made none", next)
 	}
 	refused := &apigen.NodeWriteReply{Seq: next.Seq, Refused: apigen.Some(apigen.OperationError{Rejection: apigen.OperationRejection{Value: apigen.OperationRejectionValueOneof{Stale: &apigen.Stale{}}}})}
 	if ours, err := again.node.answered(refused); !ours || err == nil {

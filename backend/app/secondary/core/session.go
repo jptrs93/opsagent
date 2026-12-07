@@ -228,7 +228,7 @@ func (c *Core) currentNodeStatus() *apigen.NodeReportedStatus {
 func (c *Core) openSession(out *outbox) *session {
 	sess := &session{core: c, out: out, follower: projection.NewFollower(c.nodeID), reporter: &reporter{out: out, facts: c.currentFacts}, tracker: newLogStreamTracker()}
 	sess.statuses = newStatusSender(out, c.store)
-	sess.node = &nodeStatusSender{out: out, nodeID: c.nodeID, status: c.currentNodeStatus}
+	sess.node = &nodeStatusSender{out: out, nodeID: c.nodeID, status: c.currentNodeStatus, store: c.store}
 	return sess
 }
 

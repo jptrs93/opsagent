@@ -4,6 +4,30 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## Next release (not released)
+
+Nothing on disk changes its form and the cluster protocol is unchanged.
+
+### What changes
+
+- **A node invite is sent to a viewer who may make one.** A viewer needs
+  `node:view` and `node:create` to be sent the node invites, which hold
+  the keys of their links. A viewer with `node:view` alone still sees the
+  nodes and the requests that wait under Nodes › Enrollments, and the list
+  of node invites is empty for it.
+- **A node stores the status the primary holds of it.** A node states the
+  status of its reconciliation when it changed, and no longer once for
+  each session. The log of the primary no longer holds `refused a write of
+  1 mutations of group 16` for each worker after the primary starts. A
+  node writes the `local_kv` key `node_status_held` in `secondary.db`,
+  which an earlier release does not read.
+
+### Rollout
+
+- Workers first, the primary last, from Nodes › *Upgrade software*.
+- The first session of each node on this release states its status once,
+  which the primary may refuse as unchanged. Later sessions do not.
+
 ## v0.0.645 (released 2026-12-07)
 
 This release requires v0.0.644: the primary and every node start v0.0.644,

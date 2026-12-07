@@ -414,7 +414,7 @@ elements of a list checks the same rule as the path of the list.
 | `grants`, `node_access_policies` | `access:view`. Without it, the path of each grant that selects the viewer |
 | `users` | `user:view`. Without it, the viewer's own user. A viewer who is not a cluster admin does not take a locked user other than itself |
 | `user_invites`, `user_recoveries` | The viewer is a cluster admin |
-| `node_invites` | `node:view` |
+| `node_invites` | `node:view` and `node:create`, the permissions that revoke an invite. A node invite holds the key of its link, so a viewer who may not make an invite is not sent one |
 | `service_accounts / <id>` | `view` on that service account. An account holds it on itself ([auth.md](auth.md#service-accounts)). The list is taken whole by a viewer who may view every account |
 | `instance_sessions` | Never. The session of an instance holds the hash of a secret, and no viewer takes it |
 | `counts` of each tree | The viewer is a cluster admin. A count of every entity of a type says something about what another viewer may not see |
@@ -1444,11 +1444,23 @@ cluster session (`core.nodeStatusSender`):
 
 - A snapshot of the projection states the version of the latest status the
   primary holds of the node (`ProjectionFrame.node_status_version`, 0 for
-  none; `projection.Fold.NodeStatusVersion`). The node holds nothing of its
-  statuses on disk.
-- The node states its current status once after the snapshot, and again
-  whenever the reconciler reports another one, one write at a time, at the
-  version after the one the primary holds.
+  none; `projection.Fold.NodeStatusVersion`).
+- The node stores the status the primary holds, with its version, under
+  the `local_kv` key `node_status_held` (`state.Service.NodeStatusHeld`):
+  it writes the pair when the primary makes a write of the status, and
+  when the primary refuses one as the status it holds. It stores no
+  earlier status.
+- After a snapshot that states the stored version, the node knows the
+  status the primary holds, and states one only when its current status
+  is another. A primary that starts again, and a node that starts again
+  and reconciles to the same status, state nothing.
+- After a snapshot that states another version, or with nothing stored,
+  the node states its current status once. This is the case for a node
+  whose database is new, for a primary that was restored, and for the
+  first session of a node of a release up to v0.0.645, which stored
+  nothing.
+- The node states one write at a time, at the version after the one the
+  primary holds, and again whenever the reconciler reports another status.
 - The primary refuses a status that is the one it holds as `UNCHANGED`. The
   node takes that refusal as held. Any other refusal ends the session, and
   the snapshot of the next one states the version to follow.
@@ -3294,7 +3306,9 @@ The secondary keeps its own version, 5, under the `local_kv` key
 Format 4 keys `scheduled_instance_status` by instance and `version`
 ([Status reports](#status-reports)). Format 5 has no cache of instances
 (`local_scheduled_instance_cache`) and holds the id of the node under the
-`local_kv` key `node_id`. The instances a node runs are held in memory by its reconciler and come
+`local_kv` key `node_id`. A release after v0.0.645 adds the `local_kv` key
+`node_status_held` with no format step
+([The statuses of a node](#the-statuses-of-a-node)). The instances a node runs are held in memory by its reconciler and come
 from the first snapshot
 ([The node of the primary](#the-node-of-the-primary)).
 
@@ -3851,10 +3865,11 @@ listener over mTLS.
   The nodes the invite made, and the requests that wait, are not changed.
 - `GET /v1/node-invites/cluster-ca` (`node:create`) answers with the
   fingerprint of the cluster CA, which the link holds.
-- A viewer with `node:view` is sent the invites whole, with `link_key`.
-  The Enrollments tab copies the install command and the link of an open
-  invite again from its row, for a viewer who may read the fingerprint of
-  the cluster CA (`node:create`).
+- A viewer with `node:view` and `node:create` is sent the invites whole,
+  with `link_key`, and the Enrollments tab copies the install command and
+  the link of an open invite again from its row. A viewer with `node:view`
+  alone is sent no invite: it sees the requests that wait and the nodes,
+  and the tab lists no invite for it.
 - **The link** is `<web origin>/node-invite/<token>?ca=sha256:<hex>`
   (`lib/enrollment/link.go`). The token is `n_<invite id>.<link key>`, with
   the id the write gave the invite. `ca` is

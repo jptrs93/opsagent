@@ -10,4 +10,8 @@ const (
 	// LocalKVNodeID stores the id of the node, in decimal. The core of a
 	// worker stores it at enrolment.
 	LocalKVNodeID = "node_id"
+	// LocalKVNodeStatusHeld stores the status of the node the primary holds
+	// as the node last learnt it: the version in 4 bytes, big-endian, then
+	// the encoding of the status.
+	LocalKVNodeStatusHeld = "node_status_held"
 )

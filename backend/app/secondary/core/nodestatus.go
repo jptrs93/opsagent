@@ -9,17 +9,28 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
+// nodeStatusStore keeps the status of the node the primary holds, with its
+// version, across sessions and starts.
+type nodeStatusStore interface {
+	NodeStatusHeld() (version uint32, status []byte, ok bool)
+	SetNodeStatusHeld(version uint32, status []byte)
+}
+
 // nodeStatusSender states the status the reconciler reported of its
 // reconciliation over a session, as writes of the operation group of the
 // status of a node, one write at a time. held is the version the primary
 // holds, which the snapshot of the session states, and it moves with each
-// write the primary made. A session states the status once after its
-// snapshot, and again whenever the reconciler reports another. The primary
-// refuses the status it holds as unchanged, which the sender takes as held.
+// write the primary made. The node stores the status the primary holds with
+// its version, so a session whose snapshot states the stored version knows
+// that status and states one only when the reconciler reported another. A
+// session whose snapshot states another version states the status once: the
+// primary refuses the status it holds as unchanged, which the sender takes
+// as held.
 type nodeStatusSender struct {
 	out    *outbox
 	nodeID uint64
 	status func() *apigen.NodeReportedStatus
+	store  nodeStatusStore
 
 	mu     sync.Mutex
 	synced bool
@@ -31,12 +42,15 @@ type nodeStatusSender struct {
 	seq    uint64
 }
 
-// snapshot takes the version the primary holds from a snapshot and states
-// the status.
+// snapshot takes the version the primary holds from a snapshot, with the
+// status of that version when the node stored it, and states the status.
 func (s *nodeStatusSender) snapshot(version uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.held, s.synced = version, true
+	s.held, s.synced, s.known = version, true, nil
+	if stored, status, ok := s.store.NodeStatusHeld(); ok && stored == version {
+		s.known = status
+	}
 	s.state()
 }
 
@@ -90,6 +104,7 @@ func (s *nodeStatusSender) answered(reply *apigen.NodeWriteReply) (bool, error) 
 		s.held++
 	}
 	s.known = flight
+	s.store.SetNodeStatusHeld(s.held, flight)
 	s.state()
 	return true, nil
 }

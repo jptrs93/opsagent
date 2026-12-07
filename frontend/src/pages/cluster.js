@@ -656,7 +656,7 @@ export function clusterPage() {
 
     // The link of a node invite carries the fingerprint of the cluster CA,
     // which is read once, when the list first holds an invite to copy. A
-    // viewer who may not create a node is not given it and copies no link.
+    // viewer who may not create a node is sent no invite.
     const clusterCa = van.state("");
     let clusterCaAsked = false;
     const askClusterCa = () => {

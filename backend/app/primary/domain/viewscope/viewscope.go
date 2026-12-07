@@ -14,6 +14,7 @@ import (
 
 const (
 	view        = apigen.AuthzVerb_AUTHZ_VERB_VIEW
+	create      = apigen.AuthzVerb_AUTHZ_VERB_CREATE
 	kSecret     = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET
 	kPlainValue = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE
 	kAsset      = apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET
@@ -48,7 +49,11 @@ func (v Viewer) Admin() bool {
 }
 
 func (v Viewer) can(kind apigen.AuthzEntityKind, space uint64) bool {
-	req := authz.RequestedAccess{Verb: view, SpaceID: space, EntityType: kind, Delegated: v.Delegated}
+	return v.may(view, kind, space)
+}
+
+func (v Viewer) may(verb apigen.AuthzVerb, kind apigen.AuthzEntityKind, space uint64) bool {
+	req := authz.RequestedAccess{Verb: verb, SpaceID: space, EntityType: kind, Delegated: v.Delegated}
 	if !authz.SystemSpaceAllows(req) {
 		return false
 	}
@@ -249,7 +254,9 @@ func Compute(trees *state.Trees, v Viewer) *statetree.Scope {
 		s.Take(statetree.Nodes())
 		s.Take(statetree.NodeObservedStatuses())
 		s.Take(statetree.NodeReportedStatuses())
-		s.Take(statetree.NodeInvites())
+		if v.may(create, kNode, 0) {
+			s.Take(statetree.NodeInvites())
+		}
 	} else {
 		all, rules := entitySpaces(ix), policies(ix)
 		for id := range ix.Nodes {

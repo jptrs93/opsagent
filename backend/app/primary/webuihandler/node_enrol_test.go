@@ -174,7 +174,7 @@ func TestANodeInviteIsCreatedThroughTheWriteWithTheHashOfATokenItsAuthorMade(t *
 	}
 }
 
-func TestANodeInviteIsSentWithItsKeyToAViewerOfNodes(t *testing.T) {
+func TestANodeInviteIsSentWithItsKeyToAViewerWhoCreatesNodes(t *testing.T) {
 	h := newEnrolTestHandler(t)
 	created := createNodeInvite(t, h, apigen.NodeInvite{Label: "rack 4"})
 	seen := visibleOpening(t, h, enforceCtx(1, false))[apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE]
@@ -183,11 +183,28 @@ func TestANodeInviteIsSentWithItsKeyToAViewerOfNodes(t *testing.T) {
 		t.Fatalf("a cluster admin sees the node invites %+v, want the invite %d", seen, created.ID)
 	}
 	if got := fmt.Sprintf("%s%d.%s", nodeInviteTokenKind, created.ID, invite.Value.NodeInvite.LinkKey); got != created.Token {
-		t.Fatalf("a viewer of nodes forms the token %q from the invite it was sent, want %q", got, created.Token)
+		t.Fatalf("a viewer who creates nodes forms the token %q from the invite it was sent, want %q", got, created.Token)
+	}
+	ensureTestNode(h.Store, "primary", "primary")
+	statetest.WriteUser(h.Store, &apigen.User{ID: 4, Name: apigen.Some("nodeviewer")})
+	if _, err := seedGrant(h.Store, ruleGrant(4, allowRule(apigen.AuthzSelector{
+		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
+		Spaces:      exactSpaces(0),
+		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE),
+		EntityRefs:  allEntityRefs(),
+	}))); err != nil {
+		t.Fatal(err)
+	}
+	opening := visibleOpening(t, h, enforceCtx(4, false))
+	if len(opening[apigen.CoreEntityType_CORE_ENTITY_NODE]) == 0 {
+		t.Fatal("a user who views nodes sees no node")
+	}
+	if seen := opening[apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE]; len(seen) != 0 {
+		t.Fatalf("a user who views nodes and creates none sees the node invites %+v", seen)
 	}
 	for _, userID := range []uint64{2, 3} {
 		if seen := visibleOpening(t, h, enforceCtx(userID, false))[apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE]; len(seen) != 0 {
-			t.Fatalf("user %d, who creates no node, sees the node invites %+v", userID, seen)
+			t.Fatalf("user %d, who sees no node, sees the node invites %+v", userID, seen)
 		}
 	}
 }

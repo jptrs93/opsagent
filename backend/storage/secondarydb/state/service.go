@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strconv"
@@ -143,6 +144,33 @@ func (s *Service) NodeID() (id uint64, ok bool) {
 		panic(fmt.Sprintf("local_kv %s = %q: %v", storage.LocalKVNodeID, raw, err))
 	}
 	return id, true
+}
+
+// NodeStatusHeld is the status of the node the primary held when the node
+// last learnt of it, with its version. ok is false when none is stored.
+func (s *Service) NodeStatusHeld() (version uint32, status []byte, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, err := s.q.GetLocalKV(context.Background(), storage.LocalKVNodeStatusHeld)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil, false
+	}
+	if err != nil {
+		panic(fmt.Sprintf("GetLocalKV %s: %v", storage.LocalKVNodeStatusHeld, err))
+	}
+	if len(raw) < 4 {
+		panic(fmt.Sprintf("local_kv %s holds %d bytes", storage.LocalKVNodeStatusHeld, len(raw)))
+	}
+	return binary.BigEndian.Uint32(raw), raw[4:], true
+}
+
+func (s *Service) SetNodeStatusHeld(version uint32, status []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw := append(binary.BigEndian.AppendUint32(nil, version), status...)
+	if err := upsertLocalKV(context.Background(), s.q, storage.LocalKVNodeStatusHeld, raw); err != nil {
+		panic(fmt.Sprintf("UpsertLocalKV %s: %v", storage.LocalKVNodeStatusHeld, err))
+	}
 }
 
 func (s *Service) SetNodeID(id uint64) {
