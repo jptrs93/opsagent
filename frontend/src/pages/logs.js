@@ -436,6 +436,7 @@ export function logsPage(selectedDeploymentId) {
             void runSearch();
         },
         buttonClass: "logs-ctl logs-deployment",
+        width: 400,
         testid: "logs-deployment-select",
     });
 

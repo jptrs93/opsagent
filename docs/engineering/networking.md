@@ -409,7 +409,7 @@ action is rejected (`netpolicy.ValidateShape`). A deny action is not
 implemented. Adding one is acceptable; what it means for a node that verifies
 its inputs is recorded in
 [the trust note](../future-work/user-signed-mutations-and-two-key-secrets.md#deny-rules-and-omission).
-The FE presents policies globally on the Network tab of the Policies page (the edit surface, which
+The FE presents policies globally on the Network policies page (the edit surface, which
 also flags dangling rules referencing deleted entities) and as a derived
 read-only view on the deployment inspector.
 

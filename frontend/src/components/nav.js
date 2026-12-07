@@ -17,7 +17,7 @@ export const NAV_GROUPS = [
             {key: "secrets", label: "Vault"},
             {key: "assets", label: "Assets"},
             {key: "jobs", label: "Jobs", future: true},
-            {key: "policies", label: "Policies"},
+            {key: "policies", label: "Network policies"},
             {key: "charts", label: "Charts", future: true},
         ],
     },
@@ -48,8 +48,8 @@ export const NAV_GROUPS = [
         items: [
             {key: "spaces", label: "Spaces"},
             {key: "cluster", label: "Nodes"},
-            {key: "settings", label: "Settings"},
             {key: "state", label: "State", admin: true},
+            {key: "settings", label: "Settings"},
         ],
     },
 ];

@@ -1284,7 +1284,7 @@ export function assetsPage() {
             div({class: "flex items-center justify-end gap-2"},
                 actionButton("Cancel", () => { if (!dialogSaving.val) folderDialog.val = null; }),
                 spinnerButton("Create", createFolder,
-                    "text-xs px-3 py-1.5 rounded-md font-medium bg-brand text-white hover:bg-blue-600", "button",
+                    "text-xs px-3 py-1.5 rounded-md font-medium bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100", "button",
                     () => dialogSaving.val || !folderName.val.trim())));
     };
 
@@ -1409,7 +1409,7 @@ export function assetsPage() {
             () => !uploadedKey.val && !uploadSaving.val ? div({class: "flex items-center justify-end gap-2"},
                 actionButton("Cancel", closeUpload),
                 spinnerButton(uploadError.val ? "Retry upload" : "Upload", runUpload,
-                    "text-xs px-3 py-1.5 rounded-md font-medium bg-brand text-white hover:bg-blue-600", "button",
+                    "text-xs px-3 py-1.5 rounded-md font-medium bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100", "button",
                     () => uploadSaving.val || (target.mode === "new" && !uploadName.val.trim())),
             ) : "",
             () => uploadedKey.val && !uploadSaving.val ? div({class: "flex justify-end pt-1"},

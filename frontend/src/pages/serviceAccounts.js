@@ -40,7 +40,7 @@ export function serviceAccountsPage({onGrant}) {
         const deployments = deploymentsRunningAs(deploymentsS.val, account.id);
         const grants = grantsOfAccount(authzGrantsS.val, account.id).map((g) => g.name || `grant ${g.id}`);
         return div(
-            {class: "data-row grid grid-cols-[minmax(0,1.2fr)_minmax(0,1.4fr)_minmax(0,1.4fr)_auto] items-center gap-x-3 py-1.5 classic:border-gray-800 classic:last:border-0", "data-testid": `service-account-row-${account.name}`},
+            {class: "data-row grid grid-cols-[minmax(0,1.2fr)_minmax(0,1.4fr)_minmax(0,1.4fr)_auto] items-center gap-x-3 py-0.5 classic:border-gray-800 classic:last:border-0", "data-testid": `service-account-row-${account.name}`},
             span({class: "truncate text-gray-200", title: account.name}, account.name, span({class: "pl-2 text-xs text-gray-500"}, `id ${account.id}`)),
             span({class: "truncate text-gray-400", title: deployments.join(", "), "data-testid": `service-account-deployments-${account.name}`},
                 deployments.length ? deployments.join(", ") : "no deployments"),
@@ -49,17 +49,17 @@ export function serviceAccountsPage({onGrant}) {
             div({class: "flex items-center gap-1"},
                 button({
                     type: "button", "data-testid": `service-account-grant-${account.name}`,
-                    class: "inline-flex h-6 items-center justify-center rounded px-2 text-xs text-gray-400 hover:bg-surface-hover hover:text-gray-100 cursor-pointer",
+                    class: "inline-flex h-5 items-center justify-center rounded px-2 text-xs text-gray-400 hover:bg-surface-hover hover:text-gray-100 cursor-pointer",
                     onclick: () => onGrant(account),
                 }, "Grant"),
                 button({
                     type: "button", "data-testid": `service-account-edit-${account.name}`,
-                    class: "inline-flex h-6 items-center justify-center rounded px-2 text-xs text-gray-400 hover:bg-surface-hover hover:text-gray-100 cursor-pointer",
+                    class: "inline-flex h-5 items-center justify-center rounded px-2 text-xs text-gray-400 hover:bg-surface-hover hover:text-gray-100 cursor-pointer",
                     onclick: () => openEditor(account),
                 }, "Rename"),
                 button({
                     type: "button", "data-testid": `service-account-delete-${account.name}`, title: `Delete service account ${account.name}`, "aria-label": `Delete service account ${account.name}`,
-                    class: "inline-flex h-6 w-6 items-center justify-center rounded text-gray-400 hover:bg-surface-hover hover:text-red-400 cursor-pointer",
+                    class: "inline-flex h-5 w-5 items-center justify-center rounded text-gray-400 hover:bg-surface-hover hover:text-red-400 cursor-pointer",
                     onclick: () => { deleteError.val = null; deleteTarget.val = account; },
                 }, trashIcon())));
     };
@@ -121,7 +121,7 @@ export function serviceAccountsPage({onGrant}) {
                         span({class: "min-w-0 flex-1 break-words text-xs text-gray-500", "data-testid": "service-account-problem"}, () => name.val ? problem() : ""),
                         button({type: "button", class: "text-xs px-3 py-1 rounded-md font-medium bg-gray-700 text-gray-200 hover:bg-gray-600 cursor-pointer",
                             "data-testid": "service-account-cancel", onclick: close}, "Cancel"),
-                        withTestId(spinnerButton(account ? "Save" : "Create", save, "text-xs whitespace-nowrap bg-brand text-white hover:bg-blue-600", "button",
+                        withTestId(spinnerButton(account ? "Save" : "Create", save, "text-xs whitespace-nowrap bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100", "button",
                             () => saving.val || Boolean(problem()), {base: "rounded-md px-3 py-1 font-medium"}), "service-account-save")))));
     };
 

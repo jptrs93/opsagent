@@ -385,7 +385,7 @@ export async function acceptWaitingWorker(page, {machineID, workerName, expectNo
   await byTestId(requestRow, 'enrollment-accept-button', requestRow.getByRole('button', {name: 'Accept'})).click();
 
   await expect(requestRow).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  if (expectNoPending) await expect(page.getByText('No pending enrollment requests.')).toBeVisible({timeout: LONG_UI_TIMEOUT});
+  if (expectNoPending) await expect(page.getByText('No pending requests', {exact: true})).toBeVisible({timeout: LONG_UI_TIMEOUT});
   const workerRow = await clusterMachineRow(page, workerName);
   await expect(workerRow).toContainText('connected', {timeout: LONG_UI_TIMEOUT});
   // The accept states the release the worker runs as its proxy too; the
@@ -3096,22 +3096,29 @@ export async function spaceIdByName(page, name) {
   return Number((await row.getAttribute('data-testid')).replace('space-row-', ''));
 }
 
-// deploymentIdByName reads a deployment's id from the network policy form's
-// deployment picker, whose option values are deployment ids. The kernel checks
-// that run after the Playwright flow address workloads by id (netns
-// `opendeploy-<id>-v<version>`, veth `od<id>s<slot>`), and this is the only
-// place the UI exposes one.
+function networkPolicyDeploymentRow(form, side, name) {
+  return form.locator(`[data-testid^="network-policy-${side}-deployment-row-"]`)
+    .filter({has: form.page().getByText(name, {exact: true})});
+}
+
+// deploymentIdByName reads a deployment's id from the deployment picker of
+// the network policy dialog, whose rows carry the id of their deployment.
+// The kernel checks that run after the Playwright flow address workloads by
+// id (netns `opendeploy-<id>-v<version>`, veth `od<id>s<slot>`), and this is
+// the only place the UI exposes one.
 export async function deploymentIdByName(page, name) {
   await page.getByTestId('nav-policies').click();
-  await page.getByRole('button', {name: 'Add policy'}).click();
-  const form = page.getByTestId('network-policy-form');
+  await page.getByTestId('network-policy-add').click();
+  const form = page.getByTestId('network-policy-editor');
   await expect(form).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  await form.getByLabel('Source kind', {exact: true}).selectOption({label: 'deployment'});
-  const option = form.getByLabel('Source deployment', {exact: true}).locator('option')
-    .filter({hasText: new RegExp(`^${escapeRegExp(name)} \\(space \\d+\\)$`)});
-  await expect(option).toHaveCount(1, {timeout: LONG_UI_TIMEOUT});
-  const id = Number(await option.getAttribute('value'));
-  await form.getByRole('button', {name: 'Discard', exact: true}).click();
+  await form.getByTestId('network-policy-source-kind-deployment').click();
+  await form.getByTestId('network-policy-source-deployment').click();
+  await form.getByTestId('network-policy-source-deployment-search').fill(name);
+  const row = networkPolicyDeploymentRow(form, 'source', name);
+  await expect(row).toHaveCount(1, {timeout: LONG_UI_TIMEOUT});
+  const id = Number((await row.getAttribute('data-testid')).replace('network-policy-source-deployment-row-', ''));
+  await row.click();
+  await form.getByTestId('network-policy-cancel').click();
   await expect(form).toBeHidden({timeout: LONG_UI_TIMEOUT});
   return id;
 }
@@ -3139,12 +3146,31 @@ async function networkPolicyRowIds(page) {
   return ids;
 }
 
+// A space is named by its name and a deployment by its name, which the
+// picker must hold once.
+async function chooseNetworkPolicyPeer(form, side, kind, name) {
+  await form.getByTestId(`network-policy-${side}-kind-${kind}`).click();
+  if (kind === 'space') {
+    await form.locator(`[data-testid^="network-policy-${side}-space-"]`)
+      .filter({hasText: new RegExp(`^${escapeRegExp(name)}$`)}).click();
+    return;
+  }
+  await form.getByTestId(`network-policy-${side}-deployment`).click();
+  await form.getByTestId(`network-policy-${side}-deployment-search`).fill(name);
+  const row = networkPolicyDeploymentRow(form, side, name);
+  await expect(row).toHaveCount(1, {timeout: LONG_UI_TIMEOUT});
+  await row.click();
+}
+
 async function fillNetworkPolicyForm(form, {sourceKind, source, destinationKind, destination, ports}) {
-  await form.getByLabel('Source kind', {exact: true}).selectOption({label: sourceKind});
-  await form.getByLabel(`Source ${sourceKind}`, {exact: true}).selectOption({label: source});
-  await form.getByLabel('Destination kind', {exact: true}).selectOption({label: destinationKind});
-  await form.getByLabel(`Destination ${destinationKind}`, {exact: true}).selectOption({label: destination});
-  await form.getByLabel('Ports', {exact: true}).fill(ports || '');
+  await chooseNetworkPolicyPeer(form, 'source', sourceKind, source);
+  await chooseNetworkPolicyPeer(form, 'destination', destinationKind, destination);
+  if (!ports) {
+    await form.getByTestId('network-policy-ports-all').click();
+    return;
+  }
+  await form.getByTestId('network-policy-ports-some').click();
+  await form.getByTestId('network-policy-ports').fill(ports);
 }
 
 // createNetworkPolicy returns the new policy's id, identified by diffing the
@@ -3162,16 +3188,15 @@ export async function createNetworkPolicy(page, {
 } = {}) {
   await page.getByTestId('nav-policies').click();
   const before = await networkPolicyRowIds(page);
-  await page.getByRole('button', {name: 'Add policy'}).click();
-  const form = page.getByTestId('network-policy-form');
+  await page.getByTestId('network-policy-add').click();
+  const form = page.getByTestId('network-policy-editor');
   await expect(form).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await fillNetworkPolicyForm(form, {sourceKind, source, destinationKind, destination, ports});
-  await page.getByRole('button', {name: 'Create', exact: true}).click();
+  await form.getByTestId('network-policy-save').click();
 
   if (expectError) {
-    await expect(page.getByText(expectError)).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    await expect(form).toBeVisible();
-    await form.getByRole('button', {name: 'Discard', exact: true}).click();
+    await expect(form.getByTestId('network-policy-error')).toContainText(expectError, {timeout: LONG_UI_TIMEOUT});
+    await form.getByTestId('network-policy-cancel').click();
     await expect(form).toBeHidden({timeout: LONG_UI_TIMEOUT});
     expect(await networkPolicyRowIds(page), 'rejected policy must not be stored').toEqual(before);
     return null;
@@ -3198,14 +3223,14 @@ export async function updateNetworkPolicy(page, {
 } = {}) {
   await page.getByTestId('nav-policies').click();
   await page.getByLabel(`Edit policy ${id}`, {exact: true}).click();
-  const form = page.getByTestId('network-policy-form');
+  const form = page.getByTestId('network-policy-editor');
   await expect(form).toBeVisible({timeout: LONG_UI_TIMEOUT});
   await fillNetworkPolicyForm(form, {sourceKind, source, destinationKind, destination, ports});
-  await page.getByRole('button', {name: 'Save', exact: true}).click();
+  await form.getByTestId('network-policy-save').click();
 
   if (expectError) {
-    await expect(page.getByText(expectError)).toBeVisible({timeout: LONG_UI_TIMEOUT});
-    await form.getByRole('button', {name: 'Discard', exact: true}).click();
+    await expect(form.getByTestId('network-policy-error')).toContainText(expectError, {timeout: LONG_UI_TIMEOUT});
+    await form.getByTestId('network-policy-cancel').click();
     await expect(form).toBeHidden({timeout: LONG_UI_TIMEOUT});
     return;
   }
@@ -3217,7 +3242,7 @@ export async function updateNetworkPolicy(page, {
 export async function deleteNetworkPolicy(page, policyId) {
   await page.getByTestId('nav-policies').click();
   await page.getByLabel(`Delete policy ${policyId}`, {exact: true}).click();
-  await page.getByRole('button', {name: 'Confirm', exact: true}).click();
+  await page.getByTestId('network-policy-delete-confirm').click();
   await expect(page.getByTestId(`network-policy-row-${policyId}`)).toHaveCount(0, {timeout: LONG_UI_TIMEOUT});
 }
 

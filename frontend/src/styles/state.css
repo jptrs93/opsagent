@@ -163,20 +163,3 @@
     border-bottom-left-radius: 4px;
 }
 
-.st-check {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    cursor: pointer;
-    font-size: 12px;
-    color: var(--color-gray-200);
-}
-
-.st-check input {
-    accent-color: var(--color-brand);
-    cursor: pointer;
-}
-
-.st-check input:disabled {
-    cursor: default;
-}

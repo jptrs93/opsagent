@@ -13,7 +13,6 @@ import {inlineEditableInput} from "../components/inlineEditableInput.js";
 import {evictNodeOverlay, pinnedUserDeployments} from "../components/evictNodeOverlay.js";
 import {nodeSoftwareOverlay} from "../components/nodeSoftwareOverlay.js";
 import {confirmOverlay, nodeInviteOverlay} from "../components/nodeInviteOverlay.js";
-import {explorerBand} from "../components/sectionBand.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, nodeInvitesS, nodeProfilesS, systemConfigS, spacesS, plainValueRefsS} from "../state/deployments.js";
 import {profileState} from "../lib/nodeProfiles.js";
@@ -24,11 +23,11 @@ import {dataDiskUsage, extraDiskUsages, latestByNode, usageTone} from "../lib/no
 import {formatValue} from "../components/lineChart.js";
 import {nodeAccessPoliciesPage} from "./nodeAccessPolicies.js";
 import {dialAddress, NODE_ENROLLMENT_REQUESTED, nodeInviteLink, nodeInviteToken, secondaryInstallCommand} from "../lib/nodeInvites.js";
-import {copyIconButton} from "../components/userLinks.js";
+import {copyAction, denseTable, emptyRow, rowAction, rowActions, sectionButton, sectionHead, statusCell, tdCell, thCell} from "../components/accessTable.js";
 import {inviteStatus, inviteUses} from "../lib/userLinks.js";
-import {absoluteTime, asDate, formatDate, formatDateTime, relativeTime} from "../lib/date.js";
+import {absoluteTime, asDate, formatDateTime, formatHistoryTime, relativeTime} from "../lib/date.js";
 import {authorDisplayName} from "../lib/users.js";
-import {checkIcon, closeIcon, copyIcon, linkIcon, plusIcon, searchIcon, trashIcon} from "../lib/icons.js";
+import {checkIcon, closeIcon, copyIcon, plusIcon, searchIcon} from "../lib/icons.js";
 
 const MEMBER_NORMAL = 4, MEMBER_DRAINING = 6, MEMBER_EVICTED = 8;
 
@@ -112,7 +111,6 @@ export function clusterPage() {
     const selectedId = van.state(null);
     const inspectorWidth = van.state(340);
     const overlay = van.state(null);
-    const open = {pending: van.state(true), invites: van.state(true)};
 
     const nodeMetrics = van.state({status: "loading", byNode: new Map(), error: ""});
     let nodeMetricsAt = 0;
@@ -567,7 +565,6 @@ export function clusterPage() {
     const inviteOf = (id) => nodeInvitesS.val.find((invite) => Number(invite.id) === Number(id));
 
     const enrollmentNameDrafts = new Map();
-
     const enrollmentRow = (req) => {
         const nodeName = van.state(enrollmentNameDrafts.get(req.id) ?? `node-${req.id}`);
         const accepting = van.state(false);
@@ -601,49 +598,46 @@ export function clusterPage() {
         };
         const invite = inviteOf(req.invite);
         return tr(
-            {class: "data-row align-middle classic:border-gray-800/80 classic:last:border-0 classic:hover:bg-transparent", "data-testid": `enrollment-request-${req.id}`},
-            td({class: "truncate py-1.5 pl-3 pr-3"},
-                div({class: "flex min-w-0 items-center gap-2"},
-                    span({class: "flex-none text-gray-200"}, `#${req.id}`),
-                    span({class: "truncate font-mono text-gray-400", title: req.requestingMachineId}, req.requestingMachineId))),
-            td({class: "truncate py-1.5 pr-3 font-mono text-gray-300", title: [req.underlayAddress, ...req.hostAddresses].filter(Boolean).join(", ")},
-                req.requestingIpAddress || req.underlayAddress || "-"),
-            td({class: "truncate py-1.5 pr-3 font-mono text-gray-400"}, req.agentVersion || "-"),
-            td({class: "truncate py-1.5 pr-3 text-gray-400", "data-testid": `enrollment-invite-${req.id}`}, req.invite ? (invite ? inviteName(invite) : `invite ${req.invite}`) : "-"),
-            td({class: "truncate py-1.5 pr-3 text-gray-400 tabular-nums", title: absoluteTime(req.createdAt)}, relativeTime(req.createdAt)),
-            td({class: "py-1 pr-3"},
-                div({class: "flex items-center gap-2"},
+            {class: "access-tr access-tr-pending", "data-testid": `enrollment-request-${req.id}`},
+            tdCell("whitespace-nowrap",
+                span({class: "text-gray-300"}, `#${req.id}`),
+                span({class: "ml-2 inline-block max-w-[11rem] truncate align-bottom font-mono text-gray-500", title: req.requestingMachineId}, req.requestingMachineId)),
+            tdCell("whitespace-nowrap font-mono text-gray-500", span({title: [req.underlayAddress, ...req.hostAddresses].filter(Boolean).join(", ")},
+                req.requestingIpAddress || req.underlayAddress || "unknown")),
+            tdCell("whitespace-nowrap font-mono text-gray-400", req.agentVersion || span({class: "text-gray-600"}, "—")),
+            tdCell("whitespace-nowrap text-gray-400", span({"data-testid": `enrollment-invite-${req.id}`},
+                req.invite ? (invite ? inviteName(invite) : `invite ${req.invite}`) : "—")),
+            tdCell("whitespace-nowrap text-gray-400 tabular-nums", span({title: absoluteTime(req.createdAt)}, relativeTime(req.createdAt))),
+            tdCell("w-px",
+                rowActions(
+                    () => rowError.val ? span({class: "whitespace-nowrap text-[11px] text-red-400"}, rowError.val) : "",
+                    span({class: "whitespace-nowrap text-[11px] text-gray-500"}, "Accept as"),
                     input({
                         "data-testid": "enrollment-node-name-input",
-                        class: "text-input toolbar-input w-40 text-xs",
+                        class: "access-row-input w-36",
                         value: nodeName,
                         "aria-label": `Name for enrollment request ${req.id}`,
                         oninput: (e) => { nodeName.val = e.target.value; enrollmentNameDrafts.set(req.id, e.target.value); },
                         onkeydown: (e) => { if (e.key === "Enter") accept(); },
                     }),
-                    button({
-                        type: "button", "data-testid": "enrollment-accept-button",
-                        class: "toolbar-button border-brand/60 bg-brand/15 text-blue-100 hover:bg-brand/30",
+                    rowAction({
+                        label: () => accepting.val ? "Accepting..." : "Accept",
+                        name: `Accept request ${req.id}`,
+                        title: "Accept this request and make the machine a member under this name",
+                        tone: "access-action-primary",
                         disabled: () => accepting.val,
+                        testid: "enrollment-accept-button",
                         onclick: accept,
-                    }, () => accepting.val ? "Accepting..." : "Accept"),
-                    button({
-                        type: "button", "data-testid": "enrollment-reject-button",
-                        class: "cluster-btn hover:text-red-400",
+                    }),
+                    rowAction({
+                        label: "Reject",
+                        name: `Reject request ${req.id}`,
+                        tone: "access-action-danger",
                         disabled: () => accepting.val,
+                        testid: "enrollment-reject-button",
                         onclick: reject,
-                    }, "Reject"),
-                    () => rowError.val ? span({class: "text-xs text-red-400"}, rowError.val) : "")),
+                    }))),
         );
-    };
-
-    const pendingTable = () => {
-        const pending = pendingEnrollments();
-        if (!pending.length) return emptyLine("No pending enrollment requests.");
-        return table({class: "w-full table-fixed text-[13px]"},
-            colgroup(col({style: "width:24%"}), col({style: "width:12%"}), col({style: "width:9%"}), col({style: "width:12%"}), col({style: "width:9%"}), col({style: "width:34%"})),
-            headerRow(["Request", "pl-3"], ["Remote IP"], ["Version"], ["Invite"], ["Requested"], ["Accept as"]),
-            tbody(...pending.map(enrollmentRow)));
     };
 
     const clusterDialAddress = () => dialAddress(resolveStringSetting(systemConfigS.val?.settings?.cluster?.listen), window.location.hostname);
@@ -666,14 +660,15 @@ export function clusterPage() {
     };
     const inviteLink = (invite) => nodeInviteLink(window.location.origin, nodeInviteToken(invite), clusterCa.val);
 
+    // The copies of an open invite wait for the fingerprint of the cluster
+    // CA, which the link and the install command hold.
     const inviteCopies = (invite, name) => {
-        if (!clusterCa.val) return "";
+        if (!clusterCa.val) return span();
         const link = inviteLink(invite);
         const command = secondaryInstallCommand({clusterAddr: clusterDialAddress(), link, version: primaryAgentVersion()});
-        return [
-            command ? copyIconButton({text: command, title: `Copy the install command of the node invite ${name}`, testid: `node-invite-copy-command-${invite.id}`}) : "",
-            copyIconButton({text: link, title: `Copy the link of the node invite ${name}`, testid: `node-invite-copy-link-${invite.id}`, icon: linkIcon}),
-        ];
+        return span({class: "flex items-center gap-1.5"},
+            command ? copyAction({label: "Copy command", name: `Copy the install command of the node invite ${name}`, text: command, testid: `node-invite-copy-command-${invite.id}`}) : "",
+            copyAction({label: "Copy link", name: `Copy the link of the node invite ${name}`, text: link, testid: `node-invite-copy-link-${invite.id}`}));
     };
 
     const inviteRow = (invite) => {
@@ -692,57 +687,53 @@ export function clusterPage() {
             });
         };
         return tr(
-            {class: `data-row align-middle classic:border-gray-800/80 classic:last:border-0 classic:hover:bg-transparent ${status.open ? "" : "opacity-60"}`, "data-testid": `node-invite-row-${invite.id}`},
-            td({class: "truncate py-1.5 pl-3 pr-3"}, span({class: invite.label ? "text-gray-200" : "text-gray-500"}, name)),
-            td({class: "truncate py-1.5 pr-3 text-gray-400"}, madeBy(invite.author)),
-            td({class: "truncate py-1.5 pr-3 text-gray-400 tabular-nums", "data-testid": `node-invite-uses-${invite.id}`}, inviteUses(invite)),
-            td({class: "truncate py-1.5 pr-3 text-gray-400"}, formatDate(invite.createdAt, "—")),
-            td({class: "truncate py-1.5 pr-3 text-gray-400"}, formatDate(invite.expiresAt, "never")),
-            td({class: "truncate py-1.5 pr-3"}, span({class: `text-xs ${status.tone}`, "data-testid": `node-invite-status-${invite.id}`}, status.label)),
-            td({class: "py-1 pr-3 text-right"},
-                status.open ? div({class: "inline-flex items-center justify-end gap-0.5"},
-                    copies ? () => span({class: "inline-flex items-center gap-0.5"}, inviteCopies(invite, name)) : "",
-                    button({
-                        type: "button", title: `Revoke the node invite ${name}`, "aria-label": `Revoke the node invite ${name}`,
-                        class: "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-gray-500 hover:text-red-400",
-                        "data-testid": `node-invite-revoke-${invite.id}`,
+            {class: "access-tr", "data-testid": `node-invite-row-${invite.id}`},
+            tdCell(`whitespace-nowrap ${invite.label ? "text-gray-300" : "text-gray-500"}`, name),
+            tdCell("whitespace-nowrap text-gray-400", madeBy(invite.author)),
+            tdCell("whitespace-nowrap text-gray-400 tabular-nums", formatHistoryTime(invite.createdAt)),
+            tdCell("whitespace-nowrap text-gray-400 tabular-nums", span({"data-testid": `node-invite-uses-${invite.id}`}, inviteUses(invite))),
+            tdCell("whitespace-nowrap text-gray-400 tabular-nums", formatHistoryTime(invite.expiresAt) || "never"),
+            statusCell(status, span({"data-testid": `node-invite-status-${invite.id}`}, status.label)),
+            tdCell("w-px",
+                status.open ? rowActions(
+                    copies ? () => inviteCopies(invite, name) : "",
+                    rowAction({
+                        label: "Revoke",
+                        name: `Revoke the node invite ${name}`,
+                        tone: "access-action-danger",
+                        testid: `node-invite-revoke-${invite.id}`,
                         onclick: revoke,
-                    }, trashIcon({class: "h-3.5 w-3.5"}))) : ""),
+                    })) : ""),
         );
     };
-
-    const invitesTable = () => {
-        const invites = nodeInvitesS.val;
-        if (!invites.length) return emptyLine("No node invites. A node invite is a link that a machine follows to ask to join.");
-        return table({class: "w-full table-fixed text-[13px]"},
-            colgroup(col({style: "width:24%"}), col({style: "width:16%"}), col({style: "width:14%"}), col({style: "width:13%"}), col({style: "width:13%"}), col({style: "width:9%"}), col({style: "width:11%"})),
-            headerRow(["Label", "pl-3"], ["Created by"], ["Nodes requested"], ["Created"], ["Expires"], ["Status"], [""]),
-            tbody(...invites.map(inviteRow)));
-    };
-
-    const invitesBlock = () => div({class: "flex flex-col"},
-        div({class: "flex items-start justify-between gap-3 px-3 pt-2 pb-1"},
-            p({class: "text-xs text-gray-500"},
-                "One link serves many machines. Create an invite, run its install command on each machine, and accept each request above. The command and the link of an open invite are copied from its row. Revoke the invite when the link may have leaked."),
-            button({
-                type: "button", "data-testid": "node-invite-open",
-                class: "toolbar-button flex-none border-brand/60 bg-brand/15 text-blue-100 hover:bg-brand/30 inline-flex items-center gap-1",
-                onclick: openInvite,
-            }, plusIcon({class: "h-3 w-3"}), "New node invite")),
-        invitesTable);
 
     const accessPanel = nodeAccessPoliciesPage();
     const profilesPanel = nodeProfilesPage();
 
     const enrollmentsPanel = div(
         {class: "flex h-full min-h-0 flex-col", "data-testid": "enrollments-tab-panel"},
-        div({class: "app-scroll flex flex-1 min-h-0 flex-col overflow-y-auto"},
-            explorerBand(open.pending, "Pending requests", () => String(pendingEnrollments().length)),
-            () => open.pending.val ? div({class: "flex flex-col"},
-                p({class: "px-3 pt-2 pb-1 text-xs text-gray-500"}, "A machine that followed a node invite waits here. Accepting a request names the node and makes it a member, and the machine then fetches its cluster certificate."),
-                pendingTable) : "",
-            explorerBand(open.invites, "Node invites", () => String(nodeInvitesS.val.filter((invite) => inviteStatus(invite).open).length)),
-            () => open.invites.val ? invitesBlock() : ""),
+        sectionHead("Pending requests",
+            "A machine that followed a node invite waits here. Accepting a request names the node and makes it a member, and the machine then fetches its cluster certificate."),
+        () => {
+            const pending = pendingEnrollments();
+            return div(
+                {class: "app-scroll max-h-56 flex-none overflow-y-auto", "data-testid": "enrollment-request-list"},
+                denseTable(
+                    [thCell("Request"), thCell("IP address"), thCell("Version"), thCell("Invite"), thCell("Requested"), thCell("", "w-px")],
+                    pending.length ? pending.map(enrollmentRow) : [emptyRow(6, "No pending requests")]));
+        },
+        sectionHead("Node invites",
+            "Give the install command of an invite to each machine that is to join, and accept its request above. You can reuse the same invite for many machines. Only revoke it if you worry it has leaked.",
+            "mt-5 border-t border-gray-800",
+            sectionButton("New node invite", openInvite, "node-invite-open", plusIcon({class: "w-3.5 h-3.5"}))),
+        () => {
+            const invites = nodeInvitesS.val;
+            return div(
+                {class: "app-scroll flex-1 min-h-0 overflow-y-auto", "data-testid": "node-invite-list"},
+                denseTable(
+                    [thCell("Invite"), thCell("Created by"), thCell("Created"), thCell("Nodes requested"), thCell("Expires"), thCell("Status"), thCell("", "w-px")],
+                    invites.length ? invites.map(inviteRow) : [emptyRow(7, "No node invites yet")]));
+        },
     );
 
     // --- tab strip ------------------------------------------------------------

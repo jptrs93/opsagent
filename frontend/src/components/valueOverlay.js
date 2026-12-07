@@ -215,7 +215,7 @@ export function valueOverlay({name = "", type, value = "", version = 0, createdA
                             disabled: saveDisabled,
                             class: () => `rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${saveDisabled()
                                 ? "cursor-not-allowed bg-gray-700 text-gray-400 opacity-50"
-                                : "cursor-pointer bg-brand text-white hover:bg-blue-600"}`,
+                                : "cursor-pointer bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100"}`,
                             onclick: () => { void save(); },
                         }, () => saving.val ? "Saving..." : creating ? `Add ${kindLabel(type)}` : `Save version ${version + 1}`),
                     ),

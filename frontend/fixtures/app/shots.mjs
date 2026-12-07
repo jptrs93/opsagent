@@ -293,6 +293,7 @@ const SHOTS = {
         await p.waitForTimeout(300);
     }},
     "policies": {steps: async (p) => { await nav(p, "policies"); await p.getByTestId("network-policy-row-1").waitFor(); }},
+    "dialog-network-policy": {steps: async (p) => { await nav(p, "policies"); await p.getByTestId("network-policy-add").click(); await p.getByTestId("network-policy-editor").waitFor(); }},
     "cluster": {steps: async (p) => {
         await nav(p, "cluster");
         await p.locator("[data-testid^='machine-row-']").first().waitFor();
@@ -355,6 +356,7 @@ const SHOTS = {
         await p.getByTestId("node-invite-create").click();
         await p.getByTestId("node-invite-command").waitFor();
     }},
+    "state": {steps: async (p) => { await nav(p, "state"); await p.getByTestId("state-bars-chart").waitFor(); }},
     "state-replication": {steps: async (p) => { await nav(p, "state"); await tab(p, "state-tab-replication"); await p.getByTestId("backup-replication-status").waitFor(); }},
     "settings": {steps: async (p) => { await nav(p, "settings"); await p.getByTestId("settings-page").waitFor(); await p.locator("[data-testid^='setting-row-']").first().waitFor(); }},
     "shell-stream-card": {clip: (w, h) => ({x: 0, y: h - 300, width: 520, height: 300}), steps: async (p) => {

@@ -3,7 +3,7 @@ import {machinesS, spacesS} from "../state/deployments.js";
 import {singleSelect} from "./singleSelect.js";
 import {spaceTag} from "./spacesFilter.js";
 
-export function deploymentSelect({deployments, value, onChange, buttonClass, testid = "deployment-select"}) {
+export function deploymentSelect({deployments, value, onChange, buttonClass, width, testid = "deployment-select"}) {
     return singleSelect({
         items: () => deploymentChoices(deployments(), spacesS.val, machinesS.val).map((choice) => ({
             id: choice.id,
@@ -17,6 +17,7 @@ export function deploymentSelect({deployments, value, onChange, buttonClass, tes
         noun: ["deployment", "deployments"],
         ariaLabel: "Deployment",
         buttonClass,
+        width,
         testid,
     });
 }

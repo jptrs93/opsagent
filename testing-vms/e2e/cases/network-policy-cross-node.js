@@ -15,7 +15,7 @@ import {
   inboundAddressPattern,
   targets,
 } from '../helpers/netprobe.js';
-import {NETPOL_SPACE, SERVER, SERVER_PORT, serverDeploymentLabel} from './network-policy.js';
+import {NETPOL_SPACE, SERVER, SERVER_PORT} from './network-policy.js';
 
 // Cross-node coverage. Policy binds to delivery into a local attachment, so a
 // packet crossing a tunnel is evaluated once, on the destination node, after
@@ -94,7 +94,7 @@ export const networkPolicyCrossNodeCases = [
         sourceKind: 'space',
         source: 'global',
         destinationKind: 'deployment',
-        destination: serverDeploymentLabel(ctx),
+        destination: SERVER,
         ports: `tcp/${SERVER_PORT}`,
       });
       await expectProbeAllowed(ctx.page, {deployment: REMOTE, label: 'x8080'});

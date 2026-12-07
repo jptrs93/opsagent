@@ -72,28 +72,6 @@ export const copyButton = (value, testid = "user-link-copy", label = "Copy") => 
     }, () => copied.val ? checkIcon({class: "h-3 w-3 text-green-400"}) : copyIcon({class: "h-3 w-3"}), () => copied.val ? "Copied" : label);
 };
 
-// An icon in a row of a list that copies a text and shows a tick for a
-// moment. text is the text, or a function that gives it or a promise of it.
-export const copyIconButton = ({text, title, testid, icon = copyIcon}) => {
-    const copied = van.state(false);
-    return button({
-        type: "button",
-        title,
-        "aria-label": title,
-        "data-testid": testid,
-        class: "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-gray-500 hover:bg-surface hover:text-gray-100 slate:hover:bg-white/[0.06] graphite:hover:bg-white/[0.06]",
-        onclick: async () => {
-            try {
-                await navigator.clipboard.writeText(typeof text === "function" ? await text() : text);
-            } catch {
-                return;
-            }
-            copied.val = true;
-            setTimeout(() => { copied.val = false; }, 1500);
-        },
-    }, () => copied.val ? checkIcon({class: "h-3.5 w-3.5 text-green-400"}) : icon({class: "h-3.5 w-3.5"}));
-};
-
 const linkPanel = ({kind, created, text, onClose}) => {
     const url = linkUrl(kind, created.token, window.location.origin);
     const days = daysLeft(created.expiresAt);

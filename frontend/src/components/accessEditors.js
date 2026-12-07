@@ -303,7 +303,7 @@ const overlayActions = ({error, saveLabel, onSave, onClose, saving, disabled}) =
             onclick: () => { if (!saving.val) onClose(); },
         }, "Cancel"),
         spinnerButton(saveLabel, onSave,
-            "text-xs px-3 py-1 rounded-md font-medium bg-brand text-white hover:bg-blue-600",
+            "text-xs px-3 py-1 rounded-md font-medium bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100",
             "button", () => saving.val || (disabled ? disabled() : false)),
     ),
 ];

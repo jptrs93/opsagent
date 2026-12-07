@@ -235,7 +235,7 @@ function spacesTab() {
         }),
         div({class: "flex items-center gap-2"},
             spinnerButton("Save", createSpace,
-                "text-xs px-3 py-1 rounded-md font-medium bg-brand text-white hover:bg-blue-600 whitespace-nowrap",
+                "text-xs px-3 py-1 rounded-md font-medium bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100 whitespace-nowrap",
                 "button", () => creating.val || !newSpaceName.val.trim()),
             smallBtn("Discard", cancelCreate, "bg-gray-700 text-gray-200 hover:bg-gray-600 slate:bg-white/[0.06] slate:hover:bg-white/10 graphite:bg-transparent graphite:text-gray-300 graphite:ring-1 graphite:ring-inset graphite:ring-line graphite:hover:bg-white/[0.04]", () => creating.val),
         ),

@@ -146,7 +146,7 @@
         }
 
         .auth-wbtn-primary {
-            @apply bg-brand text-white hover:bg-blue-600;
+            @apply bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100;
         }
 
         .auth-wbtn {
@@ -282,7 +282,7 @@
         }
 
         .auth-btn {
-            @apply rounded-md bg-brand text-white hover:bg-blue-600;
+            @apply rounded-md bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100;
         }
 
         .auth-btn-secondary {
@@ -387,7 +387,7 @@
         }
 
         .auth-wbtn-primary {
-            @apply bg-brand text-white hover:bg-blue-600;
+            @apply bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100;
         }
 
         .auth-wbtn {
@@ -522,7 +522,7 @@
         }
 
         .auth-btn {
-            @apply rounded bg-brand text-white hover:bg-blue-500;
+            @apply rounded bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100;
         }
 
         .auth-btn-secondary {
@@ -635,7 +635,7 @@
         }
 
         .auth-wbtn-primary {
-            @apply bg-brand text-white hover:bg-blue-500;
+            @apply bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100;
         }
 
         .auth-wbtn {

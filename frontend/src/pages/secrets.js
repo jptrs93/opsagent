@@ -1396,7 +1396,7 @@ export function secretsPage() {
                 value: unlockCode,
                 oninput: (e) => { unlockCode.val = e.target.value; },
             }),
-            spinnerButton("Unlock", unlock, "text-xs px-3 py-1 rounded-md font-medium bg-brand text-white hover:bg-blue-600", "button",
+            spinnerButton("Unlock", unlock, "text-xs px-3 py-1 rounded-md font-medium bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100", "button",
                 () => !unlockCode.val.trim())),
     ) : "";
 
@@ -1435,7 +1435,7 @@ export function secretsPage() {
             div({class: "flex items-center justify-end gap-2"},
                 actionButton("Cancel", () => { if (!dialogSaving.val) folderDialog.val = null; }),
                 spinnerButton("Create", createFolder,
-                    "text-xs px-3 py-1.5 rounded-md font-medium bg-brand text-white hover:bg-blue-600", "button",
+                    "text-xs px-3 py-1.5 rounded-md font-medium bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100", "button",
                     () => dialogSaving.val || !folderName.val.trim())));
     };
 

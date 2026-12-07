@@ -68,8 +68,8 @@
     }
 
     .logs-run {
-        @apply inline-flex h-[30px] cursor-pointer items-center rounded-[0.3rem] border border-brand bg-brand px-3 text-xs
-        font-medium text-white transition-colors hover:bg-blue-600 disabled:cursor-default disabled:opacity-50;
+        @apply inline-flex h-[30px] cursor-pointer items-center rounded-[0.3rem] border border-transparent px-3 text-xs
+        transition-colors bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 enabled:hover:bg-brand/30 enabled:hover:text-gray-100 disabled:cursor-default disabled:opacity-50;
     }
 
     .logs-mini {

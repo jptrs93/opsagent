@@ -239,7 +239,7 @@ export function assetEditor({
                     class: () => `rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${saving.val
                         || binary.val || large.val || !key.val.trim() || (creating ? !content.val : !isDirty())
                         ? "cursor-not-allowed bg-gray-700 text-gray-400 opacity-50"
-                        : "cursor-pointer bg-brand text-white hover:bg-blue-600"}`,
+                        : "cursor-pointer bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100"}`,
                     onclick: () => { void save(); },
                 }, () => saving.val ? "Saving..." : creating
                     ? "Create asset"

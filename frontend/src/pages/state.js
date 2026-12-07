@@ -13,7 +13,7 @@ import {fmtSize} from "../lib/assetExplorer.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {replicationDot, replicationPanel} from "./replication.js";
 
-const {button, div, input, label, p, span} = van.tags;
+const {button, div, p, span} = van.tags;
 
 const NAME_W = 220;
 const PAIR_INDENT = 16;
@@ -33,13 +33,7 @@ const accentOf = (t) => ACCENTS[t.branch] || "#8791a1";
 const BREAKDOWN = "breakdown";
 const REPLICATION = "replication";
 
-// The tables of the core tree that Hide minor tables leaves out.
-const MINOR = new Set(["system_config", "nix_store_resets", "acme_issuance_attempts", "user_invites", "user_recoveries", "vault_directories", "asset_directories"]);
-
-const TREES = [
-    {id: "core", label: "Core", hint: "Every entity of the core stream, the sessions included"},
-    {id: "reported", label: "Reported", hint: "The statuses and the chunk records the nodes report"},
-];
+const TREES = ["core", "reported"];
 
 // What the bars count: every row, the rows that are not deleted, or the rows
 // that are reconciling.
@@ -60,9 +54,7 @@ const reconcilingOf = (t) => t.states.filter(isReconciling).reduce((sum, st) => 
 
 export function statePage({isAdmin = () => false, statsS}) {
     const scale = van.state("linear");
-    const shown = van.state(new Set(TREES.map((t) => t.id)));
     const scope = van.state("all");
-    const hideMinor = van.state(true);
     const activeTab = van.state(BREAKDOWN);
     const now = van.state(Date.now());
     const box = van.state({w: 900, h: 520});
@@ -78,8 +70,7 @@ export function statePage({isAdmin = () => false, statsS}) {
         return {data, changed};
     });
 
-    const tablesOf = (data, tree) => data.tables[tree];
-    const allTables = (data) => TREES.flatMap((t) => data.tables[t.id]);
+    const allTables = (data) => TREES.flatMap((tree) => data.tables[tree]);
     const sumRows = (tables) => tables.reduce((sum, t) => sum + t.entities, 0);
     const reconcilingIn = (tables) => tables.reduce((sum, t) => sum + reconcilingOf(t), 0);
 
@@ -122,23 +113,6 @@ export function statePage({isAdmin = () => false, statsS}) {
         type: "button", class: "st-seg-btn", "aria-pressed": () => String(state.val === value),
         onclick: () => { state.val = value; }, ...attrs,
     }, text);
-
-    // A checkbox for each tree. The last tree shown cannot be cleared, so the
-    // chart is never empty.
-    const rowsIn = (tree) => overview.val.data ? formatCompact(sumRows(tablesOf(overview.val.data, tree))) : "";
-    const treeBox = (t) => label({class: "st-check", title: t.hint, "data-testid": `state-trees-${t.id}`},
-        input({
-            type: "checkbox",
-            checked: () => shown.val.has(t.id),
-            disabled: () => shown.val.has(t.id) && shown.val.size === 1,
-            onchange: (e) => {
-                const next = new Set(shown.rawVal);
-                e.target.checked ? next.add(t.id) : next.delete(t.id);
-                shown.val = next;
-            },
-        }),
-        t.label,
-        span({class: "tab-count"}, () => rowsIn(t.id)));
 
     const scopeMenu = (() => {
         const menu = anchoredMenu({width: 300});
@@ -187,17 +161,12 @@ export function statePage({isAdmin = () => false, statsS}) {
     })();
 
     const toolbar = () => div({class: "page-toolbar cluster-toolbar gap-3 border-t border-gray-800 px-3 py-1.5 slate:border-line graphite:border-line"},
-        div({class: "flex items-center gap-4", role: "group", "aria-label": "Trees"}, ...TREES.map(treeBox)),
         div({class: "flex-1"}),
         div({class: "st-seg", role: "group", "aria-label": "Scale"},
             seg(scale, "linear", "Linear", {"data-testid": "state-scale-linear", title: "Bar length in proportion to the count"}),
             seg(scale, "log", "Log", {"data-testid": "state-scale-log", title: "Bar length by the order of magnitude, so the small tables show"})),
         span({class: "h-4 w-px bg-gray-700 slate:bg-line graphite:bg-line"}),
-        scopeMenu,
-        span({class: "h-4 w-px bg-gray-700 slate:bg-line graphite:bg-line"}),
-        label({class: "st-check", "data-testid": "state-hide-minor", title: `Leaves out the small bookkeeping tables of the core tree: ${[...MINOR].join(", ")}`},
-            input({type: "checkbox", checked: () => hideMinor.val, onchange: (e) => { hideMinor.val = e.target.checked; }}),
-            "Hide minor tables"));
+        scopeMenu);
 
     // --- bars ---------------------------------------------------------------------
 
@@ -256,39 +225,30 @@ export function statePage({isAdmin = () => false, statsS}) {
             .sort((a, b) => Math.max(...b.map((t) => t.entities)) - Math.max(...a.map((t) => t.entities)) || a[0].key.localeCompare(b[0].key));
     };
 
-    const section = (tree, everyTable, trackW) => {
+    const chart = () => {
+        const data = overview.val.data;
+        if (!data) return "";
+        const trackW = Math.max(260, box.val.w - NAME_W - 40);
         const sc = scope.val;
-        const allOfTree = hideMinor.val && tree.id === "core" ? everyTable.filter((t) => !MINOR.has(t.key)) : everyTable;
-        const minor = everyTable.length - allOfTree.length;
-        const reconciling = reconcilingIn(allOfTree);
-        const filtered = allOfTree.map((t) => scoped(sc, t));
+        const every = allTables(data);
+        const reconciling = reconcilingIn(every);
+        const filtered = every.map((t) => scoped(sc, t));
         const tables = sc === "reconciling" ? filtered.filter((t) => t.entities) : filtered;
         const hidden = filtered.length - tables.length;
         const total = sumRows(tables);
         const max = Math.max(1, ...tables.map((t) => t.entities));
-        return div({class: "flex flex-col", "data-testid": `state-bars-${tree.id}`},
+        return div({class: "flex flex-col py-3", "data-testid": "state-bars-chart"},
             div({class: "flex flex-wrap items-baseline gap-x-2 px-3 pb-1.5"},
-                span({class: "text-sm font-semibold text-gray-100"}, tree.label),
                 span({class: "font-mono text-xs text-gray-300"}, `${formatCount(total)} rows`),
                 span({class: "text-xs text-gray-500"},
                     sc === "reconciling"
-                        ? `${percent(reconciling, sumRows(allOfTree))} of ${formatCount(sumRows(allOfTree))} rows · ${hidden ? `${hidden} tables with nothing reconciling are left out` : "every table has rows reconciling"}`
-                        : `${formatCount(reconciling)} reconciling (${percent(reconciling, total)}) · ${tables.filter((t) => t.entities).length} of ${tables.length} tables hold rows · ${tree.hint.toLowerCase()}`),
-                minor ? span({class: "text-xs text-gray-500", "data-testid": `state-minor-hidden-${tree.id}`}, `· ${minor} minor tables hidden`) : ""),
+                        ? `${percent(reconciling, sumRows(every))} of ${formatCount(sumRows(every))} rows · ${hidden ? `${hidden} tables with nothing reconciling are left out` : "every table has rows reconciling"}`
+                        : `${formatCount(reconciling)} reconciling (${percent(reconciling, total)}) · ${tables.filter((t) => t.entities).length} of ${tables.length} tables hold rows`)),
             ...groupsOf(tables).map((group) => group.length === 1
                 ? barRow(group[0], {max, trackW})
                 : div({class: "st-pair", "data-testid": `state-pair-${group[0].key}`},
                     barRow(group[0], {max, trackW, pairPart: "entity"}),
                     barRow(group[1], {max, trackW, pairPart: "versions"}))));
-    };
-
-    const chart = () => {
-        const data = overview.val.data;
-        if (!data) return "";
-        const trees = TREES.filter((t) => shown.val.has(t.id));
-        const trackW = Math.max(260, box.val.w - NAME_W - 40);
-        return div({class: "flex flex-col gap-5 py-3", "data-testid": "state-bars-chart"},
-            ...trees.map((t) => section(t, tablesOf(data, t.id), trackW)));
     };
 
     // --- page -----------------------------------------------------------------------
@@ -310,7 +270,7 @@ export function statePage({isAdmin = () => false, statsS}) {
         div({class: "flex-1"}),
         span(() => scale.val === "log"
             ? "Log scale: the parts of a bar keep their shares of the row."
-            : "Bar length is the row count, against the largest table of the tree."));
+            : "Bar length is the row count, against the largest table."));
 
     const forbidden = van.derive(() => !isAdmin());
 

@@ -350,7 +350,6 @@ export function settingsPage() {
     const saving = van.state(false);
     const search = van.state("");
     const newRootKey = van.state("");
-    const restoreCommandOpen = van.state(false);
     const createSecretTarget = van.state(null);
     const editSecretTarget = van.state(null);
     const openingSecretKey = van.state("");
@@ -738,7 +737,7 @@ export function settingsPage() {
         const missing = !status.rootKeyConfigured;
         const due = missing || Boolean(status.rootKeyRotationDue);
         const rotate = spinnerButton(missing ? "Make a root key" : "Rotate root key", rotateRootKey,
-            due ? "border-brand bg-brand text-white hover:bg-blue-600" : rowButtonTone,
+            due ? "border-transparent bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100" : rowButtonTone,
             "button", undefined, {base: rowButtonBase});
         rotate.dataset.testid = "root-key-rotate";
         return div({class: "flex min-w-0 flex-wrap items-center gap-2"},
@@ -755,7 +754,6 @@ export function settingsPage() {
         codeBlock({
             title: "restore_primary.sh",
             value: recoveryInstallExample,
-            open: restoreCommandOpen,
             wrap: true,
             lineNumbers: false,
             testId: "restore-command",
@@ -819,7 +817,7 @@ export function settingsPage() {
             "Unsaved changes",
             span({class: "tabular-nums text-amber-200/70 graphite:text-[#d8b36a]/70"}, () => String(dirtyCount.val))),
         button({type: "button", class: "toolbar-button", disabled: () => saving.val, onclick: resetChanges}, "Reset"),
-        spinnerButton("Save changes", saveChanges, "border border-brand bg-brand text-white hover:bg-blue-600", "button",
+        spinnerButton("Save changes", saveChanges, "border border-transparent bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100", "button",
             () => saving.val, {base: "inline-flex h-[30px] items-center rounded-lg px-3 text-xs font-medium whitespace-nowrap"}));
 
     const toolbar = div(

@@ -31,7 +31,7 @@ import {
   streamTickCount,
 } from '../helpers/netprobe.js';
 import {ingressCertificateBundle, requestHTTPSIngress} from '../helpers/httpsClient.js';
-import {NETPOL_SPACE, PEER, PROBE, PROBE_B, SERVER, SERVER_PORT, serverDeploymentLabel} from './network-policy.js';
+import {NETPOL_SPACE, PEER, PROBE, PROBE_B, SERVER, SERVER_PORT} from './network-policy.js';
 import {REMOTE_PEER_HOST_PORT, REMOTE_PEER_NAME} from './network-policy-cross-node.js';
 
 // How the boundary interacts with the rest of the system: traffic that is not
@@ -90,7 +90,7 @@ export const networkPolicyInteractionCases = [
         sourceKind: 'space',
         source: 'global',
         destinationKind: 'deployment',
-        destination: serverDeploymentLabel(ctx),
+        destination: SERVER,
         ports: `tcp/${SERVER_PORT}`,
       });
       await expectProbeAllowed(ctx.page, {deployment: PROBE, label: 'p8080'});
@@ -132,9 +132,9 @@ export const networkPolicyInteractionCases = [
     async run(ctx) {
       const policyId = await createNetworkPolicy(ctx.page, {
         sourceKind: 'deployment',
-        source: `${PROBE_B} (space ${ctx.globalSpaceId})`,
+        source: PROBE_B,
         destinationKind: 'deployment',
-        destination: serverDeploymentLabel(ctx),
+        destination: SERVER,
         ports: `tcp/${SERVER_PORT}`,
       });
       await expectProbeAllowed(ctx.page, {deployment: PROBE_B, label: 'p8080'});
@@ -171,7 +171,7 @@ export const networkPolicyInteractionCases = [
         sourceKind: 'space',
         source: 'global',
         destinationKind: 'deployment',
-        destination: serverDeploymentLabel(ctx),
+        destination: SERVER,
         ports: `tcp/${SERVER_PORT}`,
       });
       await updateNixDockerDeployment(ctx.page, {

@@ -31,7 +31,7 @@ const hint = (...children) => p({class: "text-[11px] text-gray-500"}, ...childre
 const tag = (text, cls) => span({class: `shrink-0 rounded px-1.5 py-0.5 text-[10px] uppercase tracking-wide ${cls}`}, text);
 
 const buttonBase = "inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium";
-const primaryClass = "bg-brand text-white hover:bg-blue-600";
+const primaryClass = "bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100";
 const secondaryClass = "border border-gray-600 text-gray-200 hover:bg-surface-hover slate:border-transparent slate:bg-white/[0.06] slate:hover:bg-white/10";
 const actionButton = (text, onClick, {primary = false, disabledWhen, title, testid} = {}) => {
     const b = spinnerButton(text, onClick, primary ? primaryClass : secondaryClass, "button", disabledWhen, {base: buttonBase});

@@ -1,14 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+    draftFromPolicy,
+    draftPolicy,
+    draftProblems,
+    draftSentence,
     formatPorts,
     makePeer,
+    newPolicyDraft,
     parsePorts,
     peerRef,
     policiesForDeployment,
     resolvePolicyPeer,
     PEER_KIND_DEPLOYMENT,
     PEER_KIND_SPACE,
+    PORTS_ALL,
+    PORTS_SOME,
     PROTOCOL_TCP,
     PROTOCOL_UDP,
 } from "./networkPolicies.js";
@@ -73,4 +80,39 @@ test("policiesForDeployment classifies roles", () => {
         [2, "outbound"],
         [3, "inbound"],
     ]);
+});
+
+test("a new draft names no peer and allows every port", () => {
+    const draft = newPolicyDraft();
+    assert.deepEqual(draftProblems(draft), ["Choose a source.", "Choose a destination."]);
+    assert.equal(draftSentence(draft, spaces, deployments), "Allow … to reach … on every port");
+});
+
+test("a draft states the policy it reads as", () => {
+    const draft = {...newPolicyDraft(), sourceId: 1, destinationKind: PEER_KIND_DEPLOYMENT, destinationId: 7, portsMode: PORTS_SOME, portsText: "tcp/443, udp/1000-2000"};
+    assert.deepEqual(draftProblems(draft), []);
+    assert.equal(draftSentence(draft, spaces, deployments), "Allow every deployment of space global to reach deployment api on tcp/443, udp/1000-2000");
+    assert.deepEqual(draftPolicy(draft), {
+        action: 1,
+        source: spacePeer(1),
+        destination: deploymentPeer(7),
+        ports: [{protocol: PROTOCOL_TCP, range: {start: 443, end: 443}}, {protocol: PROTOCOL_UDP, range: {start: 1000, end: 2000}}],
+    });
+    assert.deepEqual(draftPolicy({...draft, portsMode: PORTS_ALL}).ports, []);
+});
+
+test("a draft with named ports needs one that parses", () => {
+    const draft = {...newPolicyDraft(), sourceId: 1, destinationId: 2, portsMode: PORTS_SOME};
+    assert.deepEqual(draftProblems(draft), ["Name a port, such as tcp/443."]);
+    assert.equal(draftProblems({...draft, portsText: "http"}).length, 1);
+    assert.equal(draftSentence({...draft, portsText: "http"}, spaces, deployments), "Allow every deployment of space global to reach every deployment of space staging on …");
+});
+
+test("the draft of a policy keeps its peers and ports", () => {
+    const policy = {source: spacePeer(2), destination: deploymentPeer(7), ports: [{protocol: PROTOCOL_TCP, range: {start: 80, end: 80}}]};
+    assert.deepEqual(draftFromPolicy(policy, spaces), {
+        sourceKind: PEER_KIND_SPACE, sourceId: 2, destinationKind: PEER_KIND_DEPLOYMENT, destinationId: 7, portsMode: PORTS_SOME, portsText: "tcp/80",
+    });
+    assert.equal(draftFromPolicy({source: spacePeer(9), destination: spacePeer(1), ports: []}, spaces).sourceId, null);
+    assert.equal(draftFromPolicy({source: spacePeer(9), destination: spacePeer(1), ports: []}, spaces).portsMode, PORTS_ALL);
 });

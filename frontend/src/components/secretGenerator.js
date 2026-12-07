@@ -114,7 +114,7 @@ export function secretGenerator({onGenerate, disabled = false, className = ""}) 
                 disabled,
                 class: () => `ml-auto h-8 rounded-md px-3 text-xs font-medium transition-colors ${isDisabled()
                     ? "cursor-not-allowed bg-gray-700 text-gray-400 opacity-50"
-                    : "cursor-pointer bg-brand text-white hover:bg-blue-600"}`,
+                    : "cursor-pointer bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100"}`,
                 onclick: generate,
             }, "Generate"),
         ),

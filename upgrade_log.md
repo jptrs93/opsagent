@@ -4,7 +4,7 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-## Next release (not released)
+## v0.0.646
 
 Nothing on disk changes its form and the cluster protocol is unchanged.
 
@@ -21,6 +21,19 @@ Nothing on disk changes its form and the cluster protocol is unchanged.
   1 mutations of group 16` for each worker after the primary starts. A
   node writes the `local_kv` key `node_status_held` in `secondary.db`,
   which an earlier release does not read.
+
+- **The web UI.** The Policies page is the Network policies page, with
+  no Secrets tab and no search, and a policy is added and edited in a
+  dialog. The Invites tab of Users & access and the Enrollments tab of
+  Nodes have the layout of the Agent sessions tab, with *Copy link*,
+  *Copy command* and *Revoke* as text in the row. The primary buttons are
+  tinted and no longer solid blue. The tables of users, grants, grant
+  templates and service accounts are denser. State is above Settings in
+  the sidebar, the State page draws one list of every entity table with
+  no split by stream and no hidden tables, the restore command on the
+  Settings page is always shown, the space filter of the Deployments page
+  does not list `_system`, and the deployment menu of the Logs page is
+  wider.
 
 ### Rollout
 

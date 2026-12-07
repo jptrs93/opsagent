@@ -173,8 +173,8 @@
         }
 
         .dep-btn { @apply bg-gray-700 text-gray-200 hover:bg-gray-600; }
-        .dep-btn-primary { @apply bg-brand text-white hover:bg-blue-600; }
-        .dep-btn-blue { @apply bg-blue-600 text-white hover:bg-blue-500; }
+        .dep-btn-primary,
+        .dep-btn-blue { @apply bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100; }
         .dep-btn-danger { @apply bg-red-600 text-white hover:bg-red-500; }
         .dep-btn-delete { @apply hover:bg-red-600 hover:text-white; }
 
@@ -234,7 +234,7 @@
         }
 
         .dep-page-toolbar .dep-add {
-            @apply bg-brand! font-medium text-white! hover:bg-blue-600!;
+            @apply bg-brand/15! text-gray-300! outline! outline-gray-600! -outline-offset-1! hover:bg-brand/30! hover:text-gray-100!;
         }
 
         .dep-name {
@@ -313,7 +313,7 @@
 
         .dep-btn { @apply bg-white/[0.06] text-gray-200 hover:bg-white/10; }
         .dep-btn-primary,
-        .dep-btn-blue { @apply bg-brand text-white hover:bg-blue-600; }
+        .dep-btn-blue { @apply bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100; }
         .dep-btn-danger { @apply bg-red-600 text-white hover:bg-red-500; }
         .dep-btn-delete { @apply hover:bg-red-600 hover:text-white; }
 
@@ -377,7 +377,7 @@
         }
 
         .dep-page-toolbar .dep-add {
-            @apply border-transparent! bg-brand! font-medium text-white! hover:bg-blue-600!;
+            @apply border-transparent! bg-brand/15! text-gray-300! outline! outline-gray-600! -outline-offset-1! hover:bg-brand/30! hover:text-gray-100!;
         }
 
         .dep-name {
@@ -444,7 +444,7 @@
 
         .dep-btn { @apply border border-gray-700 bg-transparent text-gray-300 hover:bg-white/[0.05] hover:text-gray-100; }
         .dep-btn-primary,
-        .dep-btn-blue { @apply border-transparent bg-brand text-white hover:bg-blue-600 hover:text-white; }
+        .dep-btn-blue { @apply border-transparent bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100; }
         .dep-btn-danger { @apply border-transparent bg-red-600 text-white hover:bg-red-500 hover:text-white; }
         .dep-btn-delete { @apply hover:border-red-600 hover:bg-red-600 hover:text-white; }
 

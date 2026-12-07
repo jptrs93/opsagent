@@ -16,6 +16,7 @@ export function singleSelect({
     ariaLabel,
     buttonClass = "select-menu-trigger",
     labelClass = "",
+    width = POPOVER_WIDTH,
     testid = "select",
 }) {
     const [singular, plural] = noun;
@@ -24,7 +25,7 @@ export function singleSelect({
     let searchEl = null;
 
     const menu = anchoredMenu({
-        width: POPOVER_WIDTH,
+        width,
         onOpen: () => setTimeout(() => {
             searchEl?.focus();
             popoverEl?.querySelector('[aria-checked="true"]')?.scrollIntoView({block: "nearest"});
@@ -100,7 +101,7 @@ export function singleSelect({
             {
                 class: "select-menu",
                 "data-testid": `${testid}-menu`,
-                style: menu.style(at),
+                style: `${menu.style(at)};width:${width}px`,
                 onkeydown: onPopoverKey,
             },
             div({class: "select-menu-search"}, searchIcon({class: "h-3.5 w-3.5 flex-none"}), searchEl),

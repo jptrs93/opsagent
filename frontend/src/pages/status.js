@@ -802,8 +802,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         return {message: '', rows};
     });
 
-    const orderedSpaces = () => [...(spacesS.val || [])]
-        .sort((a, b) => ((a.id === 0) - (b.id === 0)) || (a.id - b.id));
+    const orderedSpaces = () => (spacesS.val || []).filter((s) => Number(s.id) !== 0).sort((a, b) => a.id - b.id);
 
     const visibleSpaces = () => orderedSpaces().filter((s) => !hiddenSpaces.val.has(Number(s.id)));
 

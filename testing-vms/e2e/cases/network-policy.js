@@ -41,7 +41,6 @@ export const SERVER_PORT = 8080;
 const ALT_PORT = 8081;
 const UDP_PORT = 9000;
 
-export const serverDeploymentLabel = (ctx) => `${SERVER} (space ${ctx.netpolSpaceId})`;
 const serverUrl = (ctx, port, path = '/') => internalUrl({deployment: SERVER, spaceId: ctx.netpolSpaceId, port, path});
 
 export const networkPolicyCases = [
@@ -162,7 +161,7 @@ export const networkPolicyCases = [
         sourceKind: 'space',
         source: 'global',
         destinationKind: 'deployment',
-        destination: serverDeploymentLabel(ctx),
+        destination: SERVER,
         ports: `tcp/${SERVER_PORT}`,
       });
       await expectProbeAllowed(ctx.page, {deployment: PROBE, label: 'p8080'});
@@ -196,7 +195,7 @@ export const networkPolicyCases = [
         sourceKind: 'space',
         source: 'global',
         destinationKind: 'deployment',
-        destination: serverDeploymentLabel(ctx),
+        destination: SERVER,
         ports: `tcp/${SERVER_PORT}-${ALT_PORT}`,
       });
       await expectProbeAllowed(ctx.page, {deployment: PROBE, label: 'p8081'});
@@ -214,7 +213,7 @@ export const networkPolicyCases = [
         sourceKind: 'space',
         source: 'global',
         destinationKind: 'deployment',
-        destination: serverDeploymentLabel(ctx),
+        destination: SERVER,
         ports: `udp/${UDP_PORT}`,
       });
       await expectProbeAllowed(ctx.page, {deployment: PROBE, label: 'u9000'});
@@ -244,9 +243,9 @@ export const networkPolicyCases = [
       await updateNetworkPolicy(ctx.page, {
         id: ctx.netpolPolicyId,
         sourceKind: 'deployment',
-        source: `${PROBE} (space ${ctx.globalSpaceId})`,
+        source: PROBE,
         destinationKind: 'deployment',
-        destination: serverDeploymentLabel(ctx),
+        destination: SERVER,
         ports: `tcp/${SERVER_PORT}`,
       });
       await expectProbeAllowed(ctx.page, {deployment: PROBE, label: 'p8080'});
@@ -307,9 +306,9 @@ export const networkPolicyCases = [
       });
       const policyId = await createNetworkPolicy(ctx.page, {
         sourceKind: 'deployment',
-        source: `${GHOST} (space ${ctx.globalSpaceId})`,
+        source: GHOST,
         destinationKind: 'deployment',
-        destination: serverDeploymentLabel(ctx),
+        destination: SERVER,
         ports: `tcp/${SERVER_PORT}`,
       });
       // The inspector only offers Delete once the deployment is stopped.
@@ -330,7 +329,7 @@ export const networkPolicyCases = [
         sourceKind: 'space',
         source: NETPOL_SPACE,
         destinationKind: 'deployment',
-        destination: serverDeploymentLabel(ctx),
+        destination: SERVER,
         ports: `tcp/${SERVER_PORT}`,
         expectError: /NetworkPolicy\.peers_in_different_spaces/,
       });

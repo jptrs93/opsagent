@@ -12,7 +12,7 @@
     }
 
     .access-row > td {
-        @apply py-1.5 pr-3;
+        @apply py-0.5 pr-3;
     }
 
     .access-toolbar-button {
@@ -127,7 +127,12 @@
     }
 
     .access-action-primary {
-        @apply bg-brand text-white enabled:hover:bg-blue-600;
+        @apply bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 enabled:hover:bg-brand/30 enabled:hover:text-gray-100;
+    }
+
+    .access-row-input {
+        @apply h-[18px] min-w-0 rounded border border-gray-600 bg-transparent px-1.5 text-[11px] text-gray-100 outline-none
+        focus:border-brand;
     }
 
     .access-code-block {
@@ -264,6 +269,10 @@
             @apply h-[25px] border-b border-r border-b-gray-800/50 border-r-gray-800/30 px-2 py-0;
         }
 
+        .access-toolbar-primary {
+            @apply border-transparent bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100;
+        }
+
         .access-action-quiet,
         .access-action-danger {
             @apply border border-gray-600 text-gray-300 enabled:hover:bg-surface-hover enabled:hover:text-gray-100;
@@ -304,7 +313,7 @@
         }
 
         .access-toolbar-primary {
-            @apply bg-brand font-medium text-white hover:bg-blue-600;
+            @apply border-transparent bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100;
         }
 
         .access-head {
@@ -420,6 +429,10 @@
             @apply divide-y divide-line rounded-md border border-line;
         }
 
+        .access-row-input {
+            @apply border-white/10 bg-white/[0.04];
+        }
+
         .access-th {
             @apply h-7 bg-surface px-3 text-[11px] font-medium text-gray-500 shadow-[inset_0_-1px_0_var(--color-line)];
         }
@@ -465,7 +478,7 @@
         }
 
         .access-toolbar-primary {
-            @apply border-transparent bg-brand font-medium text-white hover:bg-blue-600 hover:text-white;
+            @apply border-transparent bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100;
         }
 
         .access-head > th {
@@ -484,10 +497,6 @@
 
         .access-row {
             @apply hover:bg-white/[0.04];
-        }
-
-        .access-row > td {
-            @apply py-1;
         }
 
         .access-hint {

@@ -63,6 +63,75 @@ export function parsePorts(text) {
     return {ports};
 }
 
+export const PORTS_ALL = "all";
+export const PORTS_SOME = "some";
+
+export function newPolicyDraft() {
+    return {
+        sourceKind: PEER_KIND_SPACE,
+        sourceId: null,
+        destinationKind: PEER_KIND_SPACE,
+        destinationId: null,
+        portsMode: PORTS_ALL,
+        portsText: "",
+    };
+}
+
+function draftPeer(peer, spaces) {
+    const {kind, id} = peerRef(peer);
+    if (kind === PEER_KIND_DEPLOYMENT) return {kind, id: id || null};
+    const live = (spaces || []).some((s) => s && !s.deleted && Number(s.id) === id);
+    return {kind: PEER_KIND_SPACE, id: kind === PEER_KIND_SPACE && live ? id : null};
+}
+
+export function draftFromPolicy(policy, spaces) {
+    const source = draftPeer(policy.source, spaces);
+    const destination = draftPeer(policy.destination, spaces);
+    const some = Boolean(policy.ports?.length);
+    return {
+        sourceKind: source.kind,
+        sourceId: source.id,
+        destinationKind: destination.kind,
+        destinationId: destination.id,
+        portsMode: some ? PORTS_SOME : PORTS_ALL,
+        portsText: some ? formatPorts(policy.ports) : "",
+    };
+}
+
+const draftPorts = (draft) => draft.portsMode === PORTS_SOME ? parsePorts(draft.portsText) : {ports: []};
+
+export function draftProblems(draft) {
+    const problems = [];
+    if (draft.sourceId === null) problems.push("Choose a source.");
+    if (draft.destinationId === null) problems.push("Choose a destination.");
+    const {ports, error} = draftPorts(draft);
+    if (error) problems.push(error);
+    else if (draft.portsMode === PORTS_SOME && !ports.length) problems.push("Name a port, such as tcp/443.");
+    return problems;
+}
+
+export function draftPolicy(draft) {
+    return {
+        action: POLICY_ACTION_ALLOW,
+        source: makePeer(draft.sourceKind, draft.sourceId),
+        destination: makePeer(draft.destinationKind, draft.destinationId),
+        ports: draftPorts(draft).ports || [],
+    };
+}
+
+function peerPhrase(kind, id, spaces, deployments) {
+    if (id === null) return "…";
+    const resolved = resolvePolicyPeer(makePeer(kind, id), spaces, deployments);
+    return Number(kind) === PEER_KIND_DEPLOYMENT ? `deployment ${resolved.label}` : `every deployment of ${resolved.label}`;
+}
+
+export function draftSentence(draft, spaces, deployments) {
+    const {ports, error} = draftPorts(draft);
+    const on = error || (draft.portsMode === PORTS_SOME && !ports.length) ? "…" : ports.length ? formatPorts(ports) : "every port";
+    return `Allow ${peerPhrase(draft.sourceKind, draft.sourceId, spaces, deployments)} to reach ` +
+        `${peerPhrase(draft.destinationKind, draft.destinationId, spaces, deployments)} on ${on}`;
+}
+
 export function policiesForDeployment(policies, deploymentId, spaceId) {
     const matches = [];
     for (const policy of policies || []) {

@@ -160,7 +160,7 @@ export function nodeProfilesPage() {
                         span({class: "min-w-0 flex-1 break-words text-xs text-gray-500", "data-testid": "node-profile-problem"}, () => draftProblems(draft())[0] || ""),
                         button({type: "button", class: "text-xs px-3 py-1 rounded-md font-medium bg-gray-700 text-gray-200 hover:bg-gray-600 cursor-pointer",
                             "data-testid": "node-profile-cancel", onclick: close}, "Cancel"),
-                        withTestId(spinnerButton(profile ? "Save" : "Create", save, "text-xs whitespace-nowrap bg-brand text-white hover:bg-blue-600", "button",
+                        withTestId(spinnerButton(profile ? "Save" : "Create", save, "text-xs whitespace-nowrap bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100", "button",
                             () => saving.val || draftProblems(draft()).length > 0, {base: "rounded-md px-3 py-1 font-medium"}), "node-profile-save")))));
     };
 

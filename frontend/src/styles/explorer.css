@@ -212,7 +212,7 @@
         .explorer-badge-group { @apply bg-slate-500/15 text-slate-300; }
 
         .explorer-btn { @apply bg-gray-700 text-gray-200 hover:bg-gray-600; }
-        .explorer-btn-primary { @apply bg-brand text-white hover:bg-blue-600; }
+        .explorer-btn-primary { @apply bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100; }
         .explorer-btn-delete { @apply hover:bg-red-600 hover:text-white; }
 
         .explorer-locked {
@@ -333,7 +333,7 @@
         .explorer-badge-group { @apply bg-white/[0.07] text-gray-300; }
 
         .explorer-btn { @apply bg-white/[0.06] text-gray-200 hover:bg-white/10; }
-        .explorer-btn-primary { @apply bg-brand text-white hover:bg-blue-600; }
+        .explorer-btn-primary { @apply bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100; }
         .explorer-btn-delete { @apply hover:bg-red-600 hover:text-white; }
 
         .explorer-locked {
@@ -475,7 +475,7 @@
         }
 
         .explorer-btn-primary {
-            @apply bg-brand text-white shadow-none hover:bg-blue-600 hover:text-white;
+            @apply shadow-none bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100;
         }
 
         .explorer-btn-delete {

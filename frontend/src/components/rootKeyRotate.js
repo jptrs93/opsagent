@@ -10,7 +10,7 @@ const overlayClass = "fixed inset-0 z-50 flex items-center justify-center bg-bla
 const dialogClass = "card w-full max-w-md flex flex-col gap-3 shadow-2xl border-amber-600";
 const smallButtonClass = "text-xs px-3 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap";
 const neutralButtonClass = `${smallButtonClass} bg-gray-700 text-gray-200 hover:bg-gray-600`;
-const primaryButtonClass = "bg-brand text-white hover:bg-blue-600";
+const primaryButtonClass = "bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100";
 
 // rootKeyDialog shows a root key that was just made, once. keyS holds it
 // until the operator says it is saved.

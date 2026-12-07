@@ -319,7 +319,7 @@ export function domainPoliciesPage() {
                         span({class: "min-w-0 flex-1 break-words text-xs text-gray-500", "data-testid": "domain-policy-problem"},
                             () => draftProblems(draft())[0] || ""),
                         smallBtn("Cancel", close, () => saving.val, "domain-policy-cancel"),
-                        actionButton(policy ? "Save" : "Create", save, "bg-brand text-white hover:bg-blue-600",
+                        actionButton(policy ? "Save" : "Create", save, "bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100",
                             () => saving.val || draftProblems(draft()).length > 0, "domain-policy-save")))),
         );
     };
