@@ -467,7 +467,15 @@ func oraclePublish(clusterMap *oracleMap, nodeID int32) ([]network.IngressPublis
 	return out, nil
 }
 
-func netOfMap(m *oracleMap, nodeID uint64) (*projection.Net, error) {
+// oracleNet is a network as the old pipeline read it from a network map.
+type oracleNet struct {
+	BlockSeq int64
+	Prefix   network.Prefix
+	Remote   network.Remote
+	Services []apigen.ProjectionDnsService
+}
+
+func netOfMap(m *oracleMap, nodeID uint64) (*oracleNet, error) {
 	normalized, prefix, err := oracleValidate(m, nodeID)
 	if err != nil {
 		return nil, err
@@ -488,7 +496,7 @@ func netOfMap(m *oracleMap, nodeID uint64) (*projection.Net, error) {
 		}
 		rules = append(rules, rule)
 	}
-	return &projection.Net{
+	return &oracleNet{
 		BlockSeq: m.NodeChangedSeq,
 		Prefix:   prefix,
 		Remote:   network.Remote{Topology: topology, Rules: rules, Publish: publish},
@@ -496,7 +504,7 @@ func netOfMap(m *oracleMap, nodeID uint64) (*projection.Net, error) {
 	}, nil
 }
 
-func comparableNet(n *projection.Net) string {
+func comparableNet(n *oracleNet) string {
 	topology := n.Remote.Topology
 	peers := slices.Clone(topology.Peers)
 	slices.SortFunc(peers, func(a, b network.Peer) int { return cmp.Compare(a.NodeID, b.NodeID) })
@@ -519,7 +527,15 @@ func comparableNet(n *projection.Net) string {
 }
 
 func netsAgree(tree *projection.Tree, scope []projection.Path, nodeID uint64, want *oracleMap) string {
-	got, gotErr := projection.ReadNet(tree, nodeID, scope, 0)
+	read, gotErr := projection.ReadNet(tree, nodeID, scope, 0)
+	var got *oracleNet
+	if gotErr == nil {
+		remote, err := network.RemoteOf(read, int32(nodeID))
+		if err != nil {
+			return fmt.Sprintf("the network ReadNet gives does not convert: %v", err)
+		}
+		got = &oracleNet{BlockSeq: read.BlockSeq, Prefix: remote.Topology.Prefix, Remote: remote, Services: read.Services}
+	}
 	old, oldErr := netOfMap(want, nodeID)
 	if (gotErr == nil) != (oldErr == nil) {
 		return fmt.Sprintf("ReadNet err=%v, the old pipeline err=%v", gotErr, oldErr)

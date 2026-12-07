@@ -118,8 +118,8 @@ derives the referencing deployments and network policies, the grants that name
 the object (with a count of hidden ones from `hiddenGrants` in `data.js`) and
 the refusals: a deployment that is not stopped, a node that may not run the
 destination space, a name that is taken, a referrer outside the destination, a
-referrer that pins an older version, a value a cluster setting names. The four
-move methods answer the first refusal as an error, and a `409` when the
+referrer that pins an older version, a value a cluster setting names. The write
+of a move group answers the first refusal as an error, and a `409` when the
 referrer lists of the request differ from the derived ones. Otherwise they
 create the clone under a new id that no object has had, rewrite the
 references, delete the old object (a deployment is added to the deleted list)

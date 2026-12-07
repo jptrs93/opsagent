@@ -108,7 +108,7 @@ func TestACloneAndTheDeleteOfItsSourceInOneCommit(t *testing.T) {
 	if block.Reported.Present || len(block.Core.Value.Events) != 1 || !reflect.DeepEqual(block.Core.Value.Events[0].Header.AuthorOf(), ctx.Author()) {
 		t.Fatalf("the clones and the deletes are not one event of the user: %+v", block.Block)
 	}
-	header, mutations := &block.Core.Value.Events[0].Header, block.Core.Value.Events[0].Mutations
+	mutations := block.Core.Value.Events[0].Mutations
 	if len(mutations) != 2*len(clones) || len(clones) != 4 {
 		t.Fatalf("the block published %d mutations for %d clones", len(mutations), len(clones))
 	}
@@ -121,7 +121,7 @@ func TestACloneAndTheDeleteOfItsSourceInOneCommit(t *testing.T) {
 			t.Fatalf("%v: published delete = %+v, want the delete of %d", c.typ, deleted, c.source)
 		}
 		md := block.rows[entityKey{c.typ, c.clone}]
-		if md.CreatedTime != header.Time || md.BlockSeq() != block.BlockSeq || md.Authorship.Version != 1 || cloned.Header.Version != 1 {
+		if md.CreatedTime != block.Time || md.BlockSeq() != block.BlockSeq || md.Authorship.Version != 1 || cloned.Header.Version != 1 {
 			t.Fatalf("%v: the clone does not start at version 1 under the block: %+v", c.typ, md)
 		}
 		latest := erru.Must(s.q.LatestMutation(ctx, c.typ, c.clone))

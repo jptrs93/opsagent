@@ -7,7 +7,6 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -83,7 +82,7 @@ func TestABrowserReceivesACloneAsANewObjectWithoutItsSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plainValue, err := values.CreatePlainValue(h.Store, "level", staging.ID, 0, apigen.UserAuthor(1), "one")
+	plainValue, err := seedPlainValue(h.Store, "level", staging.ID, 0, "one")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +123,7 @@ func TestABrowserReceivesACloneAsANewObjectWithoutItsSource(t *testing.T) {
 		for _, user := range []uint64{1, 2} {
 			for _, want := range []pq.Mutation{in.secret, in.plainValue} {
 				u := receipt(enforceCtx(user, false), want.Type, want.ID)
-				if u.BlockSeq != in.blockSeq || sentOf(u).Len() != 3 || !u.Core.Value.Changes[0].Removed {
+				if u.Block.BlockSeq != in.blockSeq || sentOf(u).Len() != 3 || !u.Core.Value.Changes[0].Removed {
 					t.Fatalf("%s for user %d = %+v", label, user, u)
 				}
 				assertCloneLeaves(t, label, u, want, in.blockSeq)

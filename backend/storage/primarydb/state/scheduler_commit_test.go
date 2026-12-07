@@ -12,7 +12,6 @@ import (
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -118,8 +117,8 @@ func TestAReportOfAHeldVersionIsSkippedAndCannotDriveScheduler(t *testing.T) {
 	defer unsub()
 	stale := current
 	stale.Runner.Value.Status = apigen.RunningStatus_RUNNING_STATUS_STOPPED
-	if err := instances.WriteReportedStatuses(store, node.ID, []apigen.StatusVersion{{Version: 1, Status: stale}}); err != nil {
-		t.Fatal(err)
+	if err := statetest.StateStatuses(store, node.ID, apigen.StatusVersion{Version: 1, Status: stale}); !errors.Is(err, state.ErrVersion) {
+		t.Fatalf("a status of a version the primary holds was answered with %v, want a stale refusal", err)
 	}
 	if !bytes.Equal(before, fingerprint(t, store)) {
 		t.Fatal("delayed STOPPED report changed the bootstrap or the last block")

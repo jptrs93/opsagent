@@ -3,8 +3,7 @@ package webuihandler
 import (
 	"context"
 	"errors"
-	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions"
+	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
@@ -12,24 +11,22 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions"
 
 	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/goutil/pubsubu"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/backup"
-	"github.com/jptrs93/opsagent/backend/app/primary/clusterhandler"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/chunks"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nixstores"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodeaccesspolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
-	"github.com/jptrs93/opsagent/backend/app/primary/enrollmenthandler"
 	"github.com/jptrs93/opsagent/backend/app/primary/webui"
 	"github.com/jptrs93/opsagent/backend/lib/engine/versionprovider"
-	"github.com/jptrs93/opsagent/backend/lib/log/logmanager"
-	"github.com/jptrs93/opsagent/backend/lib/metrics/metricstore"
 	"github.com/jptrs93/opsagent/backend/lib/repo/githubcredentials"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -56,7 +53,7 @@ type Handler struct {
 	Queries               *pq.Queries
 	Store                 *state.Engine
 	treeRules             treeRules
-	Authz                 *authz.Service
+	Authz                 *grants.Service
 	Assets                *assets.Store
 	SystemConfig          *systemconfig.Service
 	Config                func() *apigen.ClusterSettings
@@ -70,30 +67,27 @@ type Handler struct {
 	// decrypts referenced secret IDs into the shared RuntimeInputs cache.
 	Secrets *secrets.Manager
 
-	// NodeID identifies this node when deciding whether a log request is local
-	// or must be proxied to a remote secondary.
-	NodeID uint64
-
-	// Cluster is used to inspect secondary connections and proxy remote logs.
-	Cluster *clusterhandler.Handler
-
-	// LogManager serves log searches for deployments running on this node.
-	LogManager *logmanager.Manager
-
-	// Metrics serves container metrics for deployments running on this node.
-	Metrics *metricstore.Store
-
-	// NodeMetrics serves this node's own host and filesystem metrics.
-	NodeMetrics *metricstore.NodeStore
-
-	// Enrollment owns the enrollment stream and operator enrollment actions.
-	Enrollment *enrollmenthandler.Handler
+	// Cluster reaches the nodes over their sessions: the logs and the metrics
+	// of a node are read from the node, the node of the primary included.
+	Cluster NodeSessions
 
 	Chunks *chunks.Service
 
 	// IngressDiagnostics supplies the ingress evaluation warnings shown per
 	// deployment; nil when no publisher is wired (tests).
 	IngressDiagnostics IngressDiagnosticsSource
+}
+
+// NodeSessions is the sessions of the nodes as the handler asks them. An
+// error of a node that has no session is a *clusterhandler.NodeNotConnectedError.
+type NodeSessions interface {
+	ConnectedNodes() map[uint64]time.Time
+	RequestLogs(nodeID uint64, req *apigen.MsgToSecondary) (io.ReadCloser, error)
+	RequestLogQuery(ctx context.Context, nodeID uint64, req *apigen.LogQueryRequest) (*apigen.LogQueryResponse, error)
+	RequestMetricsQuery(ctx context.Context, nodeID uint64, req *apigen.MetricsQueryRequest) (*apigen.MetricsQueryResponse, error)
+	RequestMetricsLatest(ctx context.Context, nodeID uint64) (*apigen.MetricsLatestResponse, error)
+	RequestNodeMetricsQuery(ctx context.Context, nodeID uint64, req *apigen.NodeMetricsQueryRequest) (*apigen.NodeMetricsQueryResponse, error)
+	RequestNodeMetricsLatest(ctx context.Context, nodeID uint64) (*apigen.NodeMetricsLatestResponse, error)
 }
 
 func (h *Handler) agentSessions() *agentsessions.Service {
@@ -169,14 +163,8 @@ func (h *Handler) GetV1Healthz(ctx apigen.Context, request *http.Request, writer
 }
 
 // New constructs the Web UI handler without starting application services.
-func New(staticFS fs.FS, nodeID uint64, deps Dependencies) (*Handler, error) {
-	authzService, err := authz.Open(deps.Store)
-	if err != nil {
-		return nil, err
-	}
-	if err := nodeaccesspolicies.EnsureBuiltins(deps.Store); err != nil {
-		return nil, fmt.Errorf("ensuring the built-in node access policies: %w", err)
-	}
+func New(staticFS fs.FS, deps Dependencies) (*Handler, error) {
+	authzService := grants.Open(deps.Store)
 	h := &Handler{
 		BackupStatus:  deps.BackupStatus,
 		staticFS:      staticFS,
@@ -196,7 +184,6 @@ func New(staticFS fs.FS, nodeID uint64, deps Dependencies) (*Handler, error) {
 		GithubCredentials:     deps.GithubCredentials,
 		Secrets:               deps.Secrets,
 		NixStores:             deps.NixStores,
-		NodeID:                nodeID,
 	}
 	h.secretsUpdates.Notify(h.secretsStatus())
 	if err := h.initPasskeyService(); err != nil {

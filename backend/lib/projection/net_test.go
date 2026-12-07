@@ -59,7 +59,26 @@ func (f *netFixture) serve(space, deployment uint64, ordinal uint32, node uint64
 	f.tree.Put(Path{BranchRoutes, space, deployment, RouteServing, uint64(ordinal), node}, leaf.Encode())
 }
 
-func (f *netFixture) read() (*Net, error) { return ReadNet(f.tree, 1, f.scope, 7) }
+// netView is a network as the reconciler of node 1 programs it.
+type netView struct {
+	BlockSeq int64
+	Prefix   network.Prefix
+	Remote   network.Remote
+	Services []apigen.ProjectionDnsService
+}
+
+func viewOf(n *apigen.NodeNet, err error) (*netView, error) {
+	if err != nil {
+		return nil, err
+	}
+	remote, err := network.RemoteOf(n, 1)
+	if err != nil {
+		return nil, err
+	}
+	return &netView{BlockSeq: n.BlockSeq, Prefix: remote.Topology.Prefix, Remote: remote, Services: n.Services}, nil
+}
+
+func (f *netFixture) read() (*netView, error) { return viewOf(ReadNet(f.tree, 1, f.scope, 7)) }
 
 func mustPrefix(t *testing.T) func(netip.Prefix, error) netip.Prefix {
 	return func(p netip.Prefix, err error) netip.Prefix {
@@ -344,8 +363,8 @@ func TestFollowerNetReadsTheHeldTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	net, err = follower.Net()
-	if err != nil || !derived.NetChanged || net.BlockSeq != 6 || net.Remote.Topology.Peers[0].Endpoint != netip.MustParseAddr("192.0.2.9") {
-		t.Fatalf("after a peer change: changed=%v net=%+v err=%v", derived.NetChanged, net, err)
+	view, err := viewOf(follower.Net())
+	if err != nil || !derived.NetChanged || view.BlockSeq != 6 || view.Remote.Topology.Peers[0].Endpoint != netip.MustParseAddr("192.0.2.9") {
+		t.Fatalf("after a peer change: changed=%v net=%+v err=%v", derived.NetChanged, view, err)
 	}
 }

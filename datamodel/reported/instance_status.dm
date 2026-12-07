@@ -1,6 +1,6 @@
 import "core"
 
-type InstanceStatus@16 root {
+type InstanceStatus@R16 {
     instance_id@1: core.Instance.id [key]
     // The time the node observed the status. It orders nothing: a status is
     // a version of the statuses of its instance, and the write states it.
@@ -21,7 +21,7 @@ type InstanceStatus@16 root {
         }
     }
     runner@4: ?type RunnerStatus {
-        running_pid@2: ?u32 [min = 1]
+        running_pid@2: ?core.PositiveU32
         running_artifact@3: string
         status@4: enum RunningStatus {
             NoDeployment@1
@@ -34,5 +34,15 @@ type InstanceStatus@16 root {
         last_restart_at@6: ?i64
         network_diagnostics@7: []string
         exit_code@8: ?i32
+        // Set on a crashed status that the agent caused, by ending the
+        // container itself or by failing to start it. A container that
+        // exited on its own has none: exit_code says how it ended.
+        crash_reason@9: ?enum CrashReason {
+            NetworkRecoveryFailed@1
+            NetworkPublishFailed@2
+            ReadinessListenerFailed@3
+            ReadinessTimedOut@4
+            StartFailed@5
+        }
     }
 }

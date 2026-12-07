@@ -440,7 +440,12 @@ first start.
   proved against the projection root, so the choice depends only on whether a
   partial snapshot of the state is ever verified. Since 2026-12-02 a
   node's scoped view is not proved at all in the base case, and the same
-  condition decides.
+  condition decides. Since 2026-12-06 the choice is free of the state trees:
+  the scheme is over the entities that are not pruned and the state they do
+  not give, and it is chosen for the least work (see
+  [The state root](entity-state-trees.md#the-state-root)). A Merkle tree, if
+  chosen, is over the identities of the entities and not over the paths of a
+  state tree.
 - How does a node check the paths it is owed against the rules? It checks
   what it received against the scope leaf of its own branch (see
   [networking.md](../engineering/networking.md#runtime-wiring)).

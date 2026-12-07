@@ -141,9 +141,286 @@ const (
 	InstanceTarget_INSTANCE_TARGET_RUN_DRAINING InstanceTarget = 4
 )
 
+// NodeComponent is the software of a node whose log a query reads. A node
+// stores the log of its agent as deployment 0 and of its proxy as
+// deployment 1; the numbers stay inside its storage.
+type NodeComponent int32
+
+const (
+	NodeComponent_NODE_COMPONENT_UNSPECIFIED NodeComponent = 0
+	NodeComponent_NODE_COMPONENT_AGENT       NodeComponent = 1
+	NodeComponent_NODE_COMPONENT_NET         NodeComponent = 2
+)
+
+type CertificateCheckResult int32
+
+const (
+	CertificateCheckResult_CERTIFICATE_CHECK_RESULT_UNSPECIFIED CertificateCheckResult = 0
+	CertificateCheckResult_CERTIFICATE_CHECK_RESULT_OK          CertificateCheckResult = 1
+	// The value is not a PEM certificate followed or preceded by its key.
+	CertificateCheckResult_CERTIFICATE_CHECK_RESULT_NOT_A_CERTIFICATE_AND_KEY CertificateCheckResult = 2
+	CertificateCheckResult_CERTIFICATE_CHECK_RESULT_HOSTNAME_NOT_COVERED      CertificateCheckResult = 3
+	CertificateCheckResult_CERTIFICATE_CHECK_RESULT_EXPIRED                   CertificateCheckResult = 4
+)
+
+// LawLevel is what a law reads, which is part of its identity.
+type LawLevel int32
+
+const (
+	LawLevel_LAW_LEVEL_UNSPECIFIED LawLevel = 0
+	LawLevel_LAW_LEVEL_VALUE       LawLevel = 1
+	LawLevel_LAW_LEVEL_INSTANCE    LawLevel = 2
+	LawLevel_LAW_LEVEL_ENTITY      LawLevel = 3
+	LawLevel_LAW_LEVEL_GLOBAL      LawLevel = 4
+)
+
+// LawOwnerKind is the kind of what declares a law: the letter of its tag in
+// the data model.
+type LawOwnerKind int32
+
+const (
+	LawOwnerKind_LAW_OWNER_KIND_UNSPECIFIED LawOwnerKind = 0
+	LawOwnerKind_LAW_OWNER_KIND_ROOT        LawOwnerKind = 1
+	LawOwnerKind_LAW_OWNER_KIND_CHILD       LawOwnerKind = 2
+	LawOwnerKind_LAW_OWNER_KIND_MAT         LawOwnerKind = 3
+	LawOwnerKind_LAW_OWNER_KIND_SCALAR      LawOwnerKind = 4
+	LawOwnerKind_LAW_OWNER_KIND_ENUM        LawOwnerKind = 5
+	LawOwnerKind_LAW_OWNER_KIND_GROUP       LawOwnerKind = 6
+)
+
+// LawKind tells a written law from the laws a key, a reference and a
+// transitions block imply.
+type LawKind int32
+
+const (
+	LawKind_LAW_KIND_UNSPECIFIED LawKind = 0
+	LawKind_LAW_KIND_WRITTEN     LawKind = 1
+	LawKind_LAW_KIND_KEY         LawKind = 2
+	LawKind_LAW_KIND_EXISTS      LawKind = 3
+	LawKind_LAW_KIND_TRANSITIONS LawKind = 4
+)
+
+type PathStepKind int32
+
+const (
+	PathStepKind_PATH_STEP_KIND_UNSPECIFIED PathStepKind = 0
+	PathStepKind_PATH_STEP_KIND_FIELD       PathStepKind = 1
+	PathStepKind_PATH_STEP_KIND_INDEX       PathStepKind = 2
+	PathStepKind_PATH_STEP_KIND_MAP_KEY     PathStepKind = 3
+	PathStepKind_PATH_STEP_KIND_ALTERNATIVE PathStepKind = 4
+)
+
+type MalformedReason int32
+
+const (
+	MalformedReason_MALFORMED_REASON_UNSPECIFIED   MalformedReason = 0
+	MalformedReason_MALFORMED_REASON_GROUP_UNKNOWN MalformedReason = 1
+	MalformedReason_MALFORMED_REASON_NO_MUTATIONS  MalformedReason = 2
+	// A delete with a body, a create with an id or a version other than 1,
+	// any other kind with no id or no version.
+	MalformedReason_MALFORMED_REASON_HEADER MalformedReason = 3
+	// A body that does not decode, or is of another type or id than its
+	// header.
+	MalformedReason_MALFORMED_REASON_BODY         MalformedReason = 4
+	MalformedReason_MALFORMED_REASON_ENTITY_TWICE MalformedReason = 5
+	// A value that is not of its type: a union with no alternative, an enum
+	// value that is not a case.
+	MalformedReason_MALFORMED_REASON_VALUE_TYPE MalformedReason = 6
+)
+
+// GroupRule is a rule of an operation group: what the group allows beyond
+// the laws of the state. Rules 1 to 19 are of the group of entity writes,
+// rules from 20 are of the move groups, and each later group has a range of
+// its own.
+type GroupRule int32
+
+const (
+	GroupRule_GROUP_RULE_UNSPECIFIED GroupRule = 0
+	// The group takes the entity type and the kind of each mutation.
+	GroupRule_GROUP_RULE_NOT_WRITABLE GroupRule = 1
+	// A create states no built-in.
+	GroupRule_GROUP_RULE_BUILTIN_STATED GroupRule = 2
+	// A create of a deployment states no volume id.
+	GroupRule_GROUP_RULE_VOLUME_ID_STATED GroupRule = 3
+	// An update changes the entity.
+	GroupRule_GROUP_RULE_UNCHANGED GroupRule = 4
+	// The content store holds the content an asset names: a row of its
+	// storage key with its hash and its size.
+	GroupRule_GROUP_RULE_ASSET_CONTENT_NOT_STORED GroupRule = 5
+	// An update of a node changes its name, its status, its software and its
+	// profile alone, and an accept also the time the node was enrolled. The
+	// software and the profile change on a member that is not evicted, and in
+	// an accept.
+	GroupRule_GROUP_RULE_NODE_FIELDS_FIXED GroupRule = 6
+	// An update moves the status of a node from a member status to normal,
+	// draining or evicted, or answers a request for enrolment: an accept from
+	// requested to normal with the time of the enrolment, a reject from
+	// requested to cancelled. It moves the status of the primary's node not at
+	// all.
+	GroupRule_GROUP_RULE_NODE_STATUS_CHANGE GroupRule = 7
+	// A deployment is deleted once it is stopped, or while its node has no
+	// connection.
+	GroupRule_GROUP_RULE_DEPLOYMENT_NOT_STOPPED GroupRule = 8
+	// A create of a node invite states the hash of its token, 32 bytes, no
+	// use, no revocation, a limit of one node or more when it states one, and
+	// a label with no space around it.
+	GroupRule_GROUP_RULE_NODE_INVITE_FORM GroupRule = 9
+	// A node is evicted once no deployment is placed on it, in the state the
+	// write leaves. The rejection names those deployments.
+	GroupRule_GROUP_RULE_NODE_HAS_DEPLOYMENTS GroupRule = 10
+	// A member that is not evicted states its software, and a node that waits
+	// for an accept or was rejected states none. A write that states a release
+	// of another version than the node held, or where it held none, states its
+	// hash.
+	GroupRule_GROUP_RULE_NODE_SOFTWARE GroupRule = 11
+	// A create of an agent session invite states the hash of its token, 32
+	// bytes, no use, no revocation, a label with no space around it and an
+	// expiry at most 366 days after the time of the write.
+	GroupRule_GROUP_RULE_AGENT_SESSION_INVITE_FORM GroupRule = 12
+	// The mutations are a clone with a source, the updates of the referrers
+	// and the delete of the source.
+	GroupRule_GROUP_RULE_MOVE_SHAPE      GroupRule = 20
+	GroupRule_GROUP_RULE_MOVE_SAME_SPACE GroupRule = 21
+	// The referrers stated are the referrers the state holds.
+	GroupRule_GROUP_RULE_MOVE_REFERRERS_DIFFER GroupRule = 22
+	// The mutations stated are the mutations the move derives.
+	GroupRule_GROUP_RULE_MOVE_MUTATIONS_DIFFER GroupRule = 23
+	GroupRule_GROUP_RULE_MOVE_TO_SYSTEM_SPACE  GroupRule = 24
+	GroupRule_GROUP_RULE_MOVE_NOT_STOPPED      GroupRule = 26
+	// Every deployment that pins the value pins its current version.
+	GroupRule_GROUP_RULE_MOVE_REFERRER_PINS_OLD_VERSION GroupRule = 27
+	// A value that a cluster setting names stays in the default space.
+	GroupRule_GROUP_RULE_MOVE_NAMED_BY_SETTINGS GroupRule = 28
+	// The store of this machine holds the content of the asset.
+	GroupRule_GROUP_RULE_MOVE_CONTENT_NOT_LOCAL GroupRule = 29
+	// A secret of space 0 stays in space 0.
+	GroupRule_GROUP_RULE_MOVE_SECRET_OF_SYSTEM_SPACE GroupRule = 30
+	// Rules from 42 are rules of a write of the cluster settings that read
+	// what is outside the state. The caller of the engine checks them before
+	// the write is queued.
+	// The large asset storage changes only while every large asset is local.
+	GroupRule_GROUP_RULE_SETTINGS_LARGE_ASSETS_NOT_LOCAL GroupRule = 42
+	// The secrets are unlocked for a write that reads one or seals one. It is
+	// a rule of every group that states the value of a secret, and of the
+	// move of a secret, which seals its value again.
+	GroupRule_GROUP_RULE_SECRETS_LOCKED GroupRule = 43
+	// The certificate of the web listener parses.
+	GroupRule_GROUP_RULE_SETTINGS_WEB_CERTIFICATE GroupRule = 44
+	// The listeners the settings name can be bound.
+	GroupRule_GROUP_RULE_SETTINGS_LISTENERS GroupRule = 45
+	// The versions a write states of the status of one instance are each the
+	// one after the version before it in the write.
+	GroupRule_GROUP_RULE_STATUS_VERSIONS_NOT_IN_ORDER GroupRule = 60
+	// The write is one update of an ACME issuance attempt to the state
+	// failed.
+	GroupRule_GROUP_RULE_ACME_FAILURE_SHAPE GroupRule = 70
+	// The update changes the state and the failure of the attempt alone.
+	GroupRule_GROUP_RULE_ACME_FAILURE_CHANGES_MORE GroupRule = 71
+	// The write is one update of an ACME issuance attempt.
+	GroupRule_GROUP_RULE_ACME_REPORT_SHAPE GroupRule = 80
+	// The update is one report: the challenge of a requested attempt, the
+	// ready entry of the node on an attempt whose challenge is posted, or the
+	// failure of an open attempt. It changes nothing else.
+	GroupRule_GROUP_RULE_ACME_REPORT_CHANGES_MORE GroupRule = 81
+	// The retry time of a failure is not later than the deadline of the
+	// attempt and the delay of the number of the attempt.
+	GroupRule_GROUP_RULE_ACME_REPORT_RETRY_TOO_LATE GroupRule = 82
+	// The write is two mutations: a create or an update of a secret that
+	// states its value, and an update of an ACME issuance attempt to the state
+	// issued.
+	GroupRule_GROUP_RULE_ACME_CERTIFICATE_SHAPE GroupRule = 90
+	// The secret is the internal secret of the hostname of the attempt, the
+	// update of the attempt changes its state and its certificate alone, and
+	// the certificate names the version of the secret that the write makes.
+	GroupRule_GROUP_RULE_ACME_CERTIFICATE_CHANGES_MORE GroupRule = 91
+	// The value of the secret is a certificate chain for the hostname of the
+	// attempt with the key of its leaf, and the attempt states the validity of
+	// that leaf.
+	GroupRule_GROUP_RULE_ACME_CERTIFICATE_INVALID GroupRule = 92
+	// The write is one create of a node.
+	GroupRule_GROUP_RULE_NODE_ENROLLMENT_SHAPE GroupRule = 100
+	// The node is stated as a request states it: the status enrolment
+	// requested, its identifier as its name, the role secondary alone, no
+	// enrolled time, the invite that authors the write, an underlay address,
+	// a WireGuard public key in its canonical form, its host addresses in
+	// order with none stated twice, its architecture, its capacity and the
+	// software it runs, no software wanted and no profile.
+	GroupRule_GROUP_RULE_NODE_ENROLLMENT_FORM GroupRule = 101
+	// The invite is not revoked, has not expired and has a use left.
+	GroupRule_GROUP_RULE_NODE_ENROLLMENT_INVITE_CLOSED GroupRule = 102
+	// The underlay address is of the address family of the cluster.
+	GroupRule_GROUP_RULE_NODE_ENROLLMENT_UNDERLAY_FAMILY GroupRule = 103
+	// The write is a create or an update of one secret that states a value
+	// and no sealed value, and then updates of deployments alone. A create is
+	// followed by none.
+	GroupRule_GROUP_RULE_SECRET_VALUE_SHAPE GroupRule = 110
+	// Every mutation of the write is an update of a secret that states no
+	// value and no sealed value.
+	GroupRule_GROUP_RULE_SECRET_PLACEMENT_SHAPE GroupRule = 120
+	// Every mutation of the write is an update of a user, a user invite, a
+	// user recovery, a node invite, an agent session invite, a user session or
+	// an agent session that states no field which no viewer receives.
+	GroupRule_GROUP_RULE_VIEWED_UPDATES_SHAPE GroupRule = 130
+	// The update is the one change its type takes and changes nothing else:
+	// the name of a user; the revocation of an invite, of a recovery that is
+	// not redeemed, or of a user session, none of them revoked before; an
+	// agent session from pending to approved with its approval time, from
+	// pending to rejected, or from approved to revoked.
+	GroupRule_GROUP_RULE_VIEWED_UPDATE_CHANGES_MORE GroupRule = 131
+	// The name of a user is stated, with no space around it. A time that a
+	// session states is in whole seconds.
+	GroupRule_GROUP_RULE_VIEWED_UPDATE_FORM GroupRule = 132
+	// An agent session is approved within ten minutes of its request.
+	GroupRule_GROUP_RULE_AGENT_SESSION_REQUEST_EXPIRED GroupRule = 133
+	// The write is the update of one user that states no field which no
+	// viewer receives, and then creates of grants alone.
+	GroupRule_GROUP_RULE_USER_APPROVAL_SHAPE GroupRule = 140
+	// The update makes a locked user active, or a user who was not approved
+	// rejected, and changes nothing else. Each grant selects that user
+	// alone, by exact_users. A user in recovery and a rejected user are
+	// given no grant.
+	GroupRule_GROUP_RULE_USER_APPROVAL_CHANGES_MORE GroupRule = 141
+	// The write is one update of a node.
+	GroupRule_GROUP_RULE_NODE_REPORT_SHAPE GroupRule = 150
+	// The update changes the underlay address, the WireGuard public key, the
+	// host addresses, the architecture, the capacity and the release of the
+	// agent of the node, and nothing else.
+	GroupRule_GROUP_RULE_NODE_REPORT_CHANGES_MORE GroupRule = 151
+	// The node states an underlay address that is not an IPv4 address mapped
+	// into IPv6, a WireGuard public key in its canonical form, its host
+	// addresses in order with none stated twice, its architecture, its
+	// capacity and the release of its agent.
+	GroupRule_GROUP_RULE_NODE_REPORT_FORM GroupRule = 152
+	// The underlay address is of the address family of the other members.
+	GroupRule_GROUP_RULE_NODE_REPORT_UNDERLAY_FAMILY GroupRule = 153
+	// The write is one create or one update of the reported status of a node.
+	GroupRule_GROUP_RULE_NODE_STATUS_SHAPE GroupRule = 160
+	// The status lists its failures in ascending order of part with no part
+	// twice, and the missing accounts of its profile in ascending order with
+	// none twice.
+	GroupRule_GROUP_RULE_NODE_STATUS_FORM GroupRule = 161
+	// The write is one create of an instance session.
+	GroupRule_GROUP_RULE_INSTANCE_SESSION_SHAPE GroupRule = 170
+	// The session states the node of its author, and the service account that
+	// the version of the deployment its instance runs names.
+	GroupRule_GROUP_RULE_INSTANCE_SESSION_ACCOUNT GroupRule = 171
+	// The write is one create of an agent session.
+	GroupRule_GROUP_RULE_AGENT_SESSION_REQUEST_SHAPE GroupRule = 180
+	// The session is stated as a request states it: the status pending, a
+	// session id, an approval code, no approval time and no token, the invite
+	// that authors the write, and the user of that invite.
+	GroupRule_GROUP_RULE_AGENT_SESSION_REQUEST_FORM GroupRule = 181
+	// The invite is not revoked, has not expired and has a use left.
+	GroupRule_GROUP_RULE_AGENT_SESSION_REQUEST_INVITE_CLOSED GroupRule = 182
+	// The user has no other request that waits for an approval. A request
+	// older than ten minutes has expired and does not count.
+	GroupRule_GROUP_RULE_AGENT_SESSION_REQUEST_PENDING GroupRule = 183
+)
+
 // UserStatus says whether an admin has approved the credentials a user
 // holds. A locked user signs in, reads and writes its own account, and
-// nothing else: its grants do not apply.
+// nothing else: its grants do not apply. A rejected user does not sign in,
+// its sessions are of no use, and its name is free for another user.
 type UserStatus int32
 
 const (
@@ -151,6 +428,7 @@ const (
 	UserStatus_USER_STATUS_ACTIVE            UserStatus = 1
 	UserStatus_USER_STATUS_UNAPPROVED_LOCKED UserStatus = 2
 	UserStatus_USER_STATUS_RECOVERING_LOCKED UserStatus = 3
+	UserStatus_USER_STATUS_REJECTED          UserStatus = 4
 )
 
 type AgentSessionStatus int32
@@ -176,22 +454,24 @@ const (
 	AuthzVerb_AUTHZ_VERB_USE_HOST_MOUNTS      AuthzVerb = 7
 	AuthzVerb_AUTHZ_VERB_USE_HOST_NETWORK     AuthzVerb = 8
 	AuthzVerb_AUTHZ_VERB_USE_PRIVILEGED_PORTS AuthzVerb = 9
+	AuthzVerb_AUTHZ_VERB_RUN_AS               AuthzVerb = 10
 )
 
 type AuthzEntityKind int32
 
 const (
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_UNSPECIFIED   AuthzEntityKind = 0
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE         AuthzEntityKind = 1
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT    AuthzEntityKind = 2
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET        AuthzEntityKind = 3
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE   AuthzEntityKind = 4
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET         AuthzEntityKind = 5
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE          AuthzEntityKind = 6
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER       AuthzEntityKind = 7
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_USER          AuthzEntityKind = 8
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS        AuthzEntityKind = 9
-	AuthzEntityKind_AUTHZ_ENTITY_KIND_DOMAIN_POLICY AuthzEntityKind = 10
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_UNSPECIFIED     AuthzEntityKind = 0
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_SPACE           AuthzEntityKind = 1
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT      AuthzEntityKind = 2
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_SECRET          AuthzEntityKind = 3
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE     AuthzEntityKind = 4
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_ASSET           AuthzEntityKind = 5
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE            AuthzEntityKind = 6
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_CLUSTER         AuthzEntityKind = 7
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_USER            AuthzEntityKind = 8
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_ACCESS          AuthzEntityKind = 9
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_DOMAIN_POLICY   AuthzEntityKind = 10
+	AuthzEntityKind_AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT AuthzEntityKind = 11
 )
 
 type AuthzArgumentKind int32
@@ -214,15 +494,17 @@ const (
 type NodeLifecycleStatus int32
 
 const (
-	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_UNSPECIFIED                NodeLifecycleStatus = 0
-	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED       NodeLifecycleStatus = 1
-	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_CANCELLED       NodeLifecycleStatus = 2
-	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUEST_EXPIRED NodeLifecycleStatus = 3
-	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL              NodeLifecycleStatus = 4
-	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_UNHEALTHY           NodeLifecycleStatus = 5
-	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_DRAINING            NodeLifecycleStatus = 6
-	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_MISSING             NodeLifecycleStatus = 7
-	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED             NodeLifecycleStatus = 8
+	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_UNSPECIFIED NodeLifecycleStatus = 0
+	// The node asked for enrolment and no user has answered.
+	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED NodeLifecycleStatus = 1
+	// A user rejected the request. The identifier of the node is refused for
+	// good.
+	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_CANCELLED NodeLifecycleStatus = 2
+	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL        NodeLifecycleStatus = 4
+	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_UNHEALTHY     NodeLifecycleStatus = 5
+	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_DRAINING      NodeLifecycleStatus = 6
+	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_MISSING       NodeLifecycleStatus = 7
+	NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED       NodeLifecycleStatus = 8
 )
 
 type NodeRole int32
@@ -230,6 +512,30 @@ type NodeRole int32
 const (
 	NodeRole_NODE_ROLE_PRIMARY   NodeRole = 0
 	NodeRole_NODE_ROLE_SECONDARY NodeRole = 1
+)
+
+type CpuArchitecture int32
+
+const (
+	CpuArchitecture_CPU_ARCHITECTURE_UNSPECIFIED CpuArchitecture = 0
+	CpuArchitecture_CPU_ARCHITECTURE_AMD64       CpuArchitecture = 1
+	CpuArchitecture_CPU_ARCHITECTURE_ARM64       CpuArchitecture = 2
+)
+
+type DeviceKind int32
+
+const (
+	DeviceKind_DEVICE_KIND_UNSPECIFIED DeviceKind = 0
+	DeviceKind_DEVICE_KIND_NVIDIA_GPU  DeviceKind = 1
+)
+
+type ReconcilePart int32
+
+const (
+	ReconcilePart_RECONCILE_PART_UNSPECIFIED ReconcilePart = 0
+	ReconcilePart_RECONCILE_PART_AGENT       ReconcilePart = 1
+	ReconcilePart_RECONCILE_PART_PROXY       ReconcilePart = 2
+	ReconcilePart_RECONCILE_PART_PROFILE_SSH ReconcilePart = 3
 )
 
 type ProjectionNodeKind int32
@@ -284,8 +590,20 @@ type NodeAccessBuiltin int32
 
 const (
 	NodeAccessBuiltin_NODE_ACCESS_BUILTIN_NONE    NodeAccessBuiltin = 0
-	NodeAccessBuiltin_NODE_ACCESS_BUILTIN_SYSTEM  NodeAccessBuiltin = 1
 	NodeAccessBuiltin_NODE_ACCESS_BUILTIN_DEFAULT NodeAccessBuiltin = 2
+)
+
+// SshKeysMode is how the keys of a profile stand beside the keys an account
+// holds in its own ~/.ssh/authorized_keys.
+type SshKeysMode int32
+
+const (
+	SshKeysMode_SSH_KEYS_MODE_UNSPECIFIED SshKeysMode = 0
+	// The keys of the profile are accepted beside the account's own keys.
+	SshKeysMode_SSH_KEYS_MODE_ADDED SshKeysMode = 1
+	// The keys of the profile are the only keys sshd accepts, and an account
+	// the profile does not list accepts none.
+	SshKeysMode_SSH_KEYS_MODE_EXACT SshKeysMode = 2
 )
 
 type AcmeIssuanceState int32
@@ -299,18 +617,39 @@ const (
 	AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED           AcmeIssuanceState = 5
 )
 
+type NodeEnrollmentState int32
+
+const (
+	NodeEnrollmentState_NODE_ENROLLMENT_STATE_UNSPECIFIED NodeEnrollmentState = 0
+	// No node has the identifier of the key.
+	NodeEnrollmentState_NODE_ENROLLMENT_STATE_UNKNOWN NodeEnrollmentState = 1
+	// The node waits for a user to answer its request.
+	NodeEnrollmentState_NODE_ENROLLMENT_STATE_PENDING NodeEnrollmentState = 2
+	// A user rejected the request, or the node was evicted. The identifier is
+	// refused for good.
+	NodeEnrollmentState_NODE_ENROLLMENT_STATE_REJECTED NodeEnrollmentState = 3
+	// The node is a member. The reply holds its certificate.
+	NodeEnrollmentState_NODE_ENROLLMENT_STATE_ACCEPTED NodeEnrollmentState = 4
+)
+
 // AuthorKind is who can author a write. A node covers the primary. An invite
 // authors the create of the user that follows it, and a recovery the write
-// that sets the new credentials of its user.
+// that sets the new credentials of its user. A node invite authors the
+// create of the node whose request for enrolment follows it. An agent
+// session invite authors the create of the agent session an agent requests
+// with it.
 type AuthorKind int32
 
 const (
-	AuthorKind_AUTHOR_KIND_UNSPECIFIED   AuthorKind = 0
-	AuthorKind_AUTHOR_KIND_USER          AuthorKind = 1
-	AuthorKind_AUTHOR_KIND_NODE          AuthorKind = 2
-	AuthorKind_AUTHOR_KIND_ROOT_KEY      AuthorKind = 3
-	AuthorKind_AUTHOR_KIND_USER_INVITE   AuthorKind = 4
-	AuthorKind_AUTHOR_KIND_USER_RECOVERY AuthorKind = 5
+	AuthorKind_AUTHOR_KIND_UNSPECIFIED          AuthorKind = 0
+	AuthorKind_AUTHOR_KIND_USER                 AuthorKind = 1
+	AuthorKind_AUTHOR_KIND_NODE                 AuthorKind = 2
+	AuthorKind_AUTHOR_KIND_ROOT_KEY             AuthorKind = 3
+	AuthorKind_AUTHOR_KIND_USER_INVITE          AuthorKind = 4
+	AuthorKind_AUTHOR_KIND_USER_RECOVERY        AuthorKind = 5
+	AuthorKind_AUTHOR_KIND_NODE_INVITE          AuthorKind = 6
+	AuthorKind_AUTHOR_KIND_SERVICE_ACCOUNT      AuthorKind = 7
+	AuthorKind_AUTHOR_KIND_AGENT_SESSION_INVITE AuthorKind = 8
 )
 
 // OperationGroup names the pathway of a write. A group is a definition of
@@ -335,6 +674,69 @@ const (
 	OperationGroup_OPERATION_GROUP_PLAIN_VALUE_MOVE OperationGroup = 3
 	// The move of an asset to another space, as the move of a plain value.
 	OperationGroup_OPERATION_GROUP_ASSET_MOVE OperationGroup = 4
+	// The statuses a node states of instances it runs: any number of versions
+	// of the status of any number of instances, those of one instance in order
+	// of version.
+	OperationGroup_OPERATION_GROUP_INSTANCE_STATUSES OperationGroup = 5
+	// The failure of an ACME issuance attempt on the primary's decision: one
+	// update of the attempt that closes it as failed.
+	OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_FAILURE OperationGroup = 6
+	// A report a node states of an ACME issuance attempt that names it: one
+	// update of the attempt that posts its challenge, adds the ready entry of
+	// the node, or closes it as failed.
+	OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_REPORT OperationGroup = 7
+	// The certificate the initiator of an ACME issuance attempt obtained: the
+	// internal secret of the hostname, created or given another value, and an
+	// update of the attempt that closes it as issued with that certificate.
+	OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_CERTIFICATE OperationGroup = 8
+	// The request of a machine for enrolment, which a node invite authors:
+	// one create of a node in the status enrolment requested. The primary
+	// counts the node against the invite in its own event of the same block.
+	OperationGroup_OPERATION_GROUP_NODE_ENROLLMENT_REQUEST OperationGroup = 9
+	// A secret with a value its author states: one create or one update of a
+	// secret that states its value, which the primary seals, and any updates
+	// of deployments made with it, which can pin the value version the write
+	// makes.
+	OperationGroup_OPERATION_GROUP_SECRET_VALUE OperationGroup = 10
+	// The place of secrets: updates of secrets that state no value. Each
+	// changes the key or the directory of its secret, and the secret keeps
+	// the value it has.
+	OperationGroup_OPERATION_GROUP_SECRET_PLACEMENT OperationGroup = 11
+	// The move of a secret to another space: the clone of the secret, which
+	// states no value and no sealed value, the update of each deployment that
+	// names the secret, and the delete of the secret. The primary seals the
+	// value again for the clone.
+	OperationGroup_OPERATION_GROUP_SECRET_MOVE OperationGroup = 12
+	// Updates of entities stated as a viewer holds them: without the fields
+	// that no viewer receives, which the primary carries from the entity it
+	// holds. It takes the update of a user, a user invite, a user recovery, a
+	// node invite, an agent session invite, a user session and an agent
+	// session, and each changes what its type lets its author change.
+	OperationGroup_OPERATION_GROUP_VIEWED_UPDATES OperationGroup = 13
+	// The approval or the rejection of a user. An approval is the update of
+	// one locked user, stated as a viewer holds it, that makes the user
+	// active, and the creates of the grants given with the approval, each of
+	// which selects that user alone. A rejection is the update of one user
+	// who followed an invite and was not approved, to the rejected status,
+	// and nothing else.
+	OperationGroup_OPERATION_GROUP_USER_APPROVAL OperationGroup = 14
+	// The report of a node: one update of the node of its author that states
+	// what the node reads of itself, its underlay address, its WireGuard
+	// public key, its host addresses, its architecture, its capacity and the
+	// release of its agent, and changes nothing else.
+	OperationGroup_OPERATION_GROUP_NODE_REPORT OperationGroup = 15
+	// The status a node states of its reconciliation: one create or one
+	// update of the reported status of the node of its author.
+	OperationGroup_OPERATION_GROUP_NODE_STATUS OperationGroup = 16
+	// The session of an instance that runs as a service account: one create
+	// of an instance session, which the node of the instance states.
+	OperationGroup_OPERATION_GROUP_INSTANCE_SESSION OperationGroup = 17
+	// The request of an agent for a session of a user, which an agent session
+	// invite of that user authors: one create of an agent session in the
+	// status pending. The primary counts the request against the invite, and
+	// rejects the requests of the user that have expired, in its own event of
+	// the same block.
+	OperationGroup_OPERATION_GROUP_AGENT_SESSION_REQUEST OperationGroup = 18
 )
 
 type MutationKind int32
@@ -367,7 +769,7 @@ const (
 	// 14 was the global rule, converted to a grant by the format 3 open.
 	CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG            CoreEntityType = 15
 	CoreEntityType_CORE_ENTITY_INSTANCE_STATUS          CoreEntityType = 16
-	CoreEntityType_CORE_ENTITY_NODE_STATUS              CoreEntityType = 17
+	CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS     CoreEntityType = 17
 	CoreEntityType_CORE_ENTITY_AGENT_SESSION            CoreEntityType = 18
 	CoreEntityType_CORE_ENTITY_USER_SESSION             CoreEntityType = 19
 	CoreEntityType_CORE_ENTITY_NIX_STORE_RESET          CoreEntityType = 20
@@ -380,6 +782,13 @@ const (
 	CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT    CoreEntityType = 27
 	CoreEntityType_CORE_ENTITY_USER_INVITE              CoreEntityType = 28
 	CoreEntityType_CORE_ENTITY_USER_RECOVERY            CoreEntityType = 29
+	CoreEntityType_CORE_ENTITY_NODE_INVITE              CoreEntityType = 30
+	CoreEntityType_CORE_ENTITY_NODE_PROFILE             CoreEntityType = 31
+	CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS     CoreEntityType = 32
+	CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT          CoreEntityType = 33
+	CoreEntityType_CORE_ENTITY_INSTANCE_SESSION         CoreEntityType = 34
+	CoreEntityType_CORE_ENTITY_ROOT_KEY                 CoreEntityType = 35
+	CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE     CoreEntityType = 36
 )
 
 // The state trees of the primary: one for each stream. A leaf of the core
@@ -426,10 +835,17 @@ const (
 	CoreClusterTag_CORE_CLUSTER_TAG_GRANTS                CoreClusterTag = 7
 	CoreClusterTag_CORE_CLUSTER_TAG_NIX_STORE_RESETS      CoreClusterTag = 8
 	CoreClusterTag_CORE_CLUSTER_TAG_KEYSLOTS              CoreClusterTag = 9
-	// 10 is root_keys in the data model, which is not built.
-	CoreClusterTag_CORE_CLUSTER_TAG_ACME            CoreClusterTag = 11
-	CoreClusterTag_CORE_CLUSTER_TAG_USER_INVITES    CoreClusterTag = 12
-	CoreClusterTag_CORE_CLUSTER_TAG_USER_RECOVERIES CoreClusterTag = 13
+	// No viewer takes them.
+	CoreClusterTag_CORE_CLUSTER_TAG_ROOT_KEYS        CoreClusterTag = 10
+	CoreClusterTag_CORE_CLUSTER_TAG_ACME             CoreClusterTag = 11
+	CoreClusterTag_CORE_CLUSTER_TAG_USER_INVITES     CoreClusterTag = 12
+	CoreClusterTag_CORE_CLUSTER_TAG_USER_RECOVERIES  CoreClusterTag = 13
+	CoreClusterTag_CORE_CLUSTER_TAG_NODE_INVITES     CoreClusterTag = 14
+	CoreClusterTag_CORE_CLUSTER_TAG_NODE_PROFILES    CoreClusterTag = 15
+	CoreClusterTag_CORE_CLUSTER_TAG_SERVICE_ACCOUNTS CoreClusterTag = 16
+	// The sessions the instances hold of the service accounts. No viewer
+	// takes them.
+	CoreClusterTag_CORE_CLUSTER_TAG_INSTANCE_SESSIONS CoreClusterTag = 17
 )
 
 type CoreSpaceTag int32
@@ -480,12 +896,13 @@ type ReportedTreeTag int32
 const (
 	ReportedTreeTag_REPORTED_TREE_TAG_UNSPECIFIED               ReportedTreeTag = 0
 	ReportedTreeTag_REPORTED_TREE_TAG_SPACES                    ReportedTreeTag = 1
-	ReportedTreeTag_REPORTED_TREE_TAG_NODE_STATUSES             ReportedTreeTag = 2
+	ReportedTreeTag_REPORTED_TREE_TAG_NODE_OBSERVED_STATUSES    ReportedTreeTag = 2
 	ReportedTreeTag_REPORTED_TREE_TAG_LOG_CHUNKS                ReportedTreeTag = 3
 	ReportedTreeTag_REPORTED_TREE_TAG_DEPLOYMENT_METRICS_CHUNKS ReportedTreeTag = 4
 	ReportedTreeTag_REPORTED_TREE_TAG_NODE_METRICS_CHUNKS       ReportedTreeTag = 5
 	// The count of each entity type of the reported stream, keyed by the type.
-	ReportedTreeTag_REPORTED_TREE_TAG_COUNTS ReportedTreeTag = 7
+	ReportedTreeTag_REPORTED_TREE_TAG_COUNTS                 ReportedTreeTag = 7
+	ReportedTreeTag_REPORTED_TREE_TAG_NODE_REPORTED_STATUSES ReportedTreeTag = 8
 )
 
 type ReportedSpaceTag int32
@@ -526,6 +943,8 @@ const (
 	CoreSessionsTag_CORE_SESSIONS_TAG_USER_ID        CoreSessionsTag = 1
 	CoreSessionsTag_CORE_SESSIONS_TAG_AGENT_SESSIONS CoreSessionsTag = 2
 	CoreSessionsTag_CORE_SESSIONS_TAG_USER_SESSIONS  CoreSessionsTag = 3
+	// The links an agent follows to request a session of the user.
+	CoreSessionsTag_CORE_SESSIONS_TAG_AGENT_SESSION_INVITES CoreSessionsTag = 4
 )
 
 type AccessPolicyType int32
@@ -609,6 +1028,9 @@ type DeploymentSpec struct {
 	unknownFields []byte
 	Workload      Workload         `json:"workload"`
 	Networking    NetworkingConfig `json:"networking"`
+	// The service account the workload acts on the cluster as. Absent: the
+	// workload is given no session.
+	ServiceAccount Maybe[uint64] `json:"service_account,omitzero"`
 }
 
 type Workload struct {
@@ -982,11 +1404,6 @@ type DeploymentNixImageBuildVersions struct {
 	Commits        []Version `json:"commits,omitempty"`
 }
 
-type DeploymentGithubReleaseVersions struct {
-	unknownFields []byte
-	Releases      []Version `json:"releases,omitempty"`
-}
-
 type DeploymentContainerImageVersions struct {
 	unknownFields []byte
 	Tags          []Version `json:"tags,omitempty"`
@@ -1154,10 +1571,12 @@ type LogFilter struct {
 // logs page needs (per-level histogram over the full range, total match
 // count, per-field sampled value stats) in a single round trip. No
 // pagination.
+// LogQueryRequest names a deployment, or a node and one of its components.
 type LogQueryRequest struct {
 	unknownFields     []byte
 	DeploymentID      uint64           `json:"deployment_id"`
 	TargetNodeID      uint64           `json:"target_node_id"`
+	NodeComponent     NodeComponent    `json:"node_component"`
 	DeploymentVersion uint32           `json:"deployment_version"`
 	TimeStart         Maybe[time.Time] `json:"time_start,omitzero"`
 	TimeEnd           Maybe[time.Time] `json:"time_end,omitzero"`
@@ -1378,6 +1797,7 @@ type MetricsQueryRequest struct {
 	StepMs            int64            `json:"step_ms"`
 	Fields            []string         `json:"fields,omitempty"`
 	RequestID         string           `json:"request_id,omitempty"`
+	NodeComponent     NodeComponent    `json:"node_component"`
 }
 
 type MetricsSeries struct {
@@ -1493,6 +1913,11 @@ type Secret struct {
 	Fs            SecretFs            `json:"fs"`
 	SpaceID       uint64              `json:"space_id"`
 	Sealed        Maybe[SealedSecret] `json:"sealed,omitzero"`
+	// value is the value a write states. The primary seals it into sealed
+	// before the write is logged, so no stored secret holds it. A write of
+	// the group of secret values states it, and so does a write of the
+	// certificate of an ACME attempt.
+	Value []byte `json:"value"`
 }
 
 type SecretFs struct {
@@ -1528,27 +1953,20 @@ type MachineKey struct {
 	NodeID        uint64 `json:"node_id"`
 }
 
-type RecoveryCode struct {
+type FormerRootKey struct {
 	unknownFields []byte
 	KdfSalt       []byte `json:"kdf_salt"`
 }
 
-type SecretCreateRequest struct {
-	unknownFields    []byte
-	Key              string        `json:"key,omitempty"`
-	Value            []byte        `json:"value"`
-	SpaceID          uint64        `json:"space_id"`
-	VaultDirectoryID Maybe[uint64] `json:"vault_directory_id,omitzero"`
-	SystemSpace      bool          `json:"system_space"`
-}
-
-// SecretSetRequest appends the next version of an existing secret.
-type SecretSetRequest struct {
-	unknownFields                []byte
-	SecretID                     uint64                       `json:"secret_id"`
-	Value                        []byte                       `json:"value"`
-	UpdateReferencingDeployments bool                         `json:"update_referencing_deployments"`
-	ReferencingDeployments       []DeploymentExpectedBlockSeq `json:"referencing_deployments,omitempty"`
+// Replica only: no viewer receives a root key.
+type RootKey struct {
+	unknownFields []byte
+	ID            uint64           `json:"id"`
+	SmkVersion    uint32           `json:"smk_version"`
+	WrappedSmk    []byte           `json:"wrapped_smk"`
+	Nonce         []byte           `json:"nonce"`
+	KdfSalt       []byte           `json:"kdf_salt"`
+	RevokedAt     Maybe[time.Time] `json:"revoked_at,omitzero"`
 }
 
 // SecretPasswordSpec asks for a random character string. Symbols default to
@@ -1570,25 +1988,6 @@ type SecretGenerateRequest struct {
 	Spec             SecretGenerateRequestSpecOneof `json:"spec"`
 }
 
-type SecretRenameRequest struct {
-	unknownFields []byte
-	SecretID      uint64 `json:"secret_id"`
-	NewKey        string `json:"new_key,omitempty"`
-}
-
-// SecretMoveRequest moves a secret to another directory of its space. With a
-// space_id other than the current space it moves it to that space: a clone
-// under a new id, a rewrite of every pin and a delete of the old object, in
-// one commit. referencing_deployments is read for a move to another space
-// alone and names every deployment whose pins the move rewrites.
-type SecretMoveRequest struct {
-	unknownFields          []byte
-	SecretID               uint64                       `json:"secret_id"`
-	VaultDirectoryID       Maybe[uint64]                `json:"vault_directory_id,omitzero"`
-	SpaceID                Maybe[uint64]                `json:"space_id,omitzero"`
-	ReferencingDeployments []DeploymentExpectedBlockSeq `json:"referencing_deployments,omitempty"`
-}
-
 type SecretRevealRequest struct {
 	unknownFields []byte
 	SecretID      uint64 `json:"secret_id"`
@@ -1598,6 +1997,24 @@ type SecretRevealRequest struct {
 type SecretRevealResponse struct {
 	unknownFields []byte
 	Value         []byte `json:"value"`
+}
+
+// SecretCertificateCheckRequest asks whether a version of a secret holds a
+// certificate that an ingress route of hostname can serve. The caller holds
+// reveal on the secret.
+type SecretCertificateCheckRequest struct {
+	unknownFields []byte
+	SecretID      uint64 `json:"secret_id"`
+	Version       uint32 `json:"version"`
+	Hostname      string `json:"hostname,omitempty"`
+}
+
+// SecretCertificateCheck is the answer of a certificate check. not_after is
+// the end of the validity of the certificate, when the value holds one.
+type SecretCertificateCheck struct {
+	unknownFields []byte
+	Result        CertificateCheckResult `json:"result"`
+	NotAfter      Maybe[time.Time]       `json:"not_after,omitzero"`
 }
 
 type SecretsStatusResponse struct {
@@ -1664,6 +2081,16 @@ type AssetDirectory struct {
 	ParentID      Maybe[uint64] `json:"parent_id,omitzero"`
 }
 
+// StoredAssetContent is the answer of a content upload: what the content
+// store holds of the bytes. An asset names all three. The uploader compares
+// the hash and the size with its own before it writes the asset.
+type StoredAssetContent struct {
+	unknownFields []byte
+	StorageKey    string `json:"storage_key,omitempty"`
+	Sha256        []byte `json:"sha256"`
+	SizeBytes     uint64 `json:"size_bytes"`
+}
+
 type SpaceList struct {
 	unknownFields []byte
 	Items         []Space `json:"items,omitempty"`
@@ -1722,6 +2149,126 @@ type WriteRequest struct {
 	unknownFields    []byte
 	Mutations        []Mutation     `json:"mutations,omitempty"`
 	OperationGroupID OperationGroup `json:"operation_group_id"`
+}
+
+// WriteReply is the answer of the one write: the receipt of a write that was
+// made, or why it was refused. Both are an answer of the protocol, with the
+// status 200. Another status says the request did not reach the write, or
+// that the primary failed.
+type WriteReply struct {
+	unknownFields []byte
+	Result        WriteReplyResultOneof `json:"result"`
+}
+
+// LawIdentity is the identity of a law of the data model, as numbers:
+// <module>.<level>.<Owner>@<owner tag>.<law tag>. n is the tag of a written
+// law, the tag of the field for an exists law, and 0 for a key or a
+// transitions law.
+type LawIdentity struct {
+	unknownFields []byte
+	Module        uint32       `json:"module"`
+	Level         LawLevel     `json:"level"`
+	Owner         LawOwnerKind `json:"owner"`
+	OwnerN        uint32       `json:"owner_n"`
+	Kind          LawKind      `json:"kind"`
+	N             uint32       `json:"n"`
+}
+
+type PathStep struct {
+	unknownFields []byte
+	Kind          PathStepKind `json:"kind"`
+	N             uint64       `json:"n"`
+	Key           []byte       `json:"key"`
+}
+
+// Path is where a value sits in the entity of a mutation, as the data model
+// states the entity. It names nothing in stored state.
+type Path struct {
+	unknownFields []byte
+	Steps         []PathStep `json:"steps,omitempty"`
+}
+
+// Violation is a law that a write breaks, with the paths to the values that
+// break it. A law that failed because of a mutation it does not bind has no
+// path.
+type Violation struct {
+	unknownFields []byte
+	Law           LawIdentity `json:"law"`
+	Paths         []Path      `json:"paths,omitempty"`
+}
+
+type MutationViolations struct {
+	unknownFields []byte
+	Violations    []Violation `json:"violations,omitempty"`
+}
+
+// OperationError is why a write was refused. It is of one class: the first
+// of the order below that has anything.
+type OperationError struct {
+	unknownFields []byte
+	Rejection     OperationRejection `json:"rejection"`
+}
+
+type OperationRejection struct {
+	unknownFields []byte
+	Value         OperationRejectionValueOneof `json:"value"`
+}
+
+// MutationPaths names a mutation of the write by its position, and paths
+// into its entity.
+type MutationPaths struct {
+	unknownFields []byte
+	Mutation      uint32 `json:"mutation"`
+	Paths         []Path `json:"paths,omitempty"`
+}
+
+// Malformed: the request is not an operation.
+type Malformed struct {
+	unknownFields []byte
+	Reason        MalformedReason `json:"reason"`
+	At            []MutationPaths `json:"at,omitempty"`
+}
+
+// GroupRejection: the write is not an operation its group allows. entities
+// is the stored entities that stand in the way, which no other class names.
+type GroupRejection struct {
+	unknownFields []byte
+	Group         OperationGroup `json:"group"`
+	Rule          GroupRule      `json:"rule"`
+	Mutations     []uint32       `json:"mutations,omitempty"`
+	Entities      []EntityRef    `json:"entities,omitempty"`
+}
+
+// AccessRejection: the author does not hold a permission, or an entity that
+// the write names or adds a reference to does not exist. It does not say
+// which of the two.
+type AccessRejection struct {
+	unknownFields []byte
+	Items         []AccessRejectionItem `json:"items,omitempty"`
+}
+
+type AccessRejectionItem struct {
+	unknownFields []byte
+	Mutation      uint32          `json:"mutation"`
+	Paths         []Path          `json:"paths,omitempty"`
+	Verb          AuthzVerb       `json:"verb"`
+	Kind          AuthzEntityKind `json:"kind"`
+}
+
+// Stale: an entity is not at the version before the one stated.
+type Stale struct {
+	unknownFields []byte
+	Mutations     []uint32 `json:"mutations,omitempty"`
+}
+
+// LawViolations: the laws the write breaks, a list for each mutation in the
+// order of the write. truncated says the check stopped before every law
+// was checked: the entity and global laws are checked only when no value
+// and no instance law is broken.
+type LawViolations struct {
+	unknownFields []byte
+	Mutations     []MutationViolations `json:"mutations,omitempty"`
+	Truncated     bool                 `json:"truncated"`
 }
 
 type User struct {
@@ -1934,6 +2481,22 @@ type AgentSession struct {
 	RequestingAddress string             `json:"requesting_address,omitempty"`
 	ApprovalCode      Maybe[string]      `json:"approval_code,omitzero"`
 	Token             Maybe[AgentToken]  `json:"token,omitzero"`
+	Invite            Maybe[uint64]      `json:"invite,omitzero"`
+}
+
+// AgentSessionInvite is a link of a user that an agent which holds it
+// follows to request an agent session of that user. Each request waits for
+// the user to approve it. An invite gives no session.
+type AgentSessionInvite struct {
+	unknownFields []byte
+	ID            uint64           `json:"id"`
+	Label         string           `json:"label,omitempty"`
+	TokenHash     Maybe[[]byte]    `json:"token_hash,omitzero"`
+	MaxUses       Maybe[uint32]    `json:"max_uses,omitzero"`
+	Uses          uint32           `json:"uses"`
+	ExpiresAt     time.Time        `json:"expires_at"`
+	RevokedAt     Maybe[time.Time] `json:"revoked_at,omitzero"`
+	UserID        uint64           `json:"user_id"`
 }
 
 // AgentToken is the minted bearer token: the hash is replica class only and
@@ -1975,11 +2538,12 @@ type UserSessionRevokeRequest struct {
 	SessionID     string `json:"session_id,omitempty"`
 }
 
-// AgentSessionRequestStartRequest is an agent's unauthenticated opening call:
-// user_id says only whose approval queue the request lands in.
+// AgentSessionRequestStartRequest is an agent's opening call. It carries the
+// token of an agent session invite and no session: the invite says whose
+// approval queue the request lands in.
 type AgentSessionRequestStartRequest struct {
 	unknownFields []byte
-	UserID        uint64 `json:"user_id"`
+	Invite        string `json:"invite,omitempty"`
 }
 
 type AgentSessionRequest struct {
@@ -2004,13 +2568,8 @@ type AgentSessionPickup struct {
 	ExpiresAt     Maybe[time.Time]   `json:"expires_at,omitzero"`
 }
 
-type AgentSessionApproveRequest struct {
-	unknownFields []byte
-	SessionID     string `json:"session_id,omitempty"`
-}
-
-// AuthzEntityRef names one deployment. A rule names single deployments and
-// no other entity.
+// AuthzEntityRef names one deployment or one service account. A rule names
+// single entities of those two kinds and of no other.
 type AuthzEntityRef struct {
 	unknownFields []byte
 	Target        AuthzEntityRefTarget `json:"target"`
@@ -2205,13 +2764,21 @@ type AuthzGrantSource struct {
 	Value         AuthzGrantSourceValueOneof `json:"value"`
 }
 
-// AuthzUserSelector names the users a grant applies to, in the form of the
-// other selectors: exact_users lists them, all_users_excluding is every user
-// but the listed ones, and an empty list there is every user.
+// AuthzUserSelector names who a grant applies to. Exactly one of the three
+// is set. exact_users lists users, all_users_excluding is every user but the
+// listed ones, and an empty list there is every user.
+// exact_service_accounts lists service accounts: all_users_excluding never
+// selects one.
 type AuthzUserSelector struct {
-	unknownFields     []byte
-	ExactUsers        Maybe[UserIdList] `json:"exact_users,omitzero"`
-	AllUsersExcluding Maybe[UserIdList] `json:"all_users_excluding,omitzero"`
+	unknownFields        []byte
+	ExactUsers           Maybe[UserIdList]           `json:"exact_users,omitzero"`
+	AllUsersExcluding    Maybe[UserIdList]           `json:"all_users_excluding,omitzero"`
+	ExactServiceAccounts Maybe[ServiceAccountIdList] `json:"exact_service_accounts,omitzero"`
+}
+
+type ServiceAccountIdList struct {
+	unknownFields []byte
+	Values        []uint64 `json:"values,omitempty"`
 }
 
 type UserIdList struct {
@@ -2250,48 +2817,67 @@ type UserLinkCreated struct {
 	ExpiresAt     time.Time `json:"expires_at"`
 }
 
-type UserInviteRevokeRequest struct {
-	unknownFields []byte
-	InviteID      uint64 `json:"invite_id"`
-}
-
 // UserRecoveryCreateRequest makes a recovery link for one user.
 type UserRecoveryCreateRequest struct {
 	unknownFields []byte
 	UserID        uint64 `json:"user_id"`
 }
 
-type UserRecoveryRevokeRequest struct {
-	unknownFields []byte
-	RecoveryID    uint64 `json:"recovery_id"`
-}
-
-// UserApproveRequest makes a locked user active. grants is given to a user
-// who followed an invite, in the same write, and is empty for a user in
-// recovery, whose grants stayed.
-type UserApproveRequest struct {
-	unknownFields []byte
-	UserID        uint64             `json:"user_id"`
-	Grants        []AuthzGrantSource `json:"grants,omitempty"`
-}
-
-// UserRejectRequest deletes a user who followed an invite and was not
-// approved.
-type UserRejectRequest struct {
-	unknownFields []byte
-	UserID        uint64 `json:"user_id"`
-}
-
+// A node is created by its request for enrolment, which an invite authors,
+// and is a member once a user accepts the request.
 type Node struct {
-	unknownFields         []byte
-	ID                    uint64              `json:"id"`
-	Status                NodeLifecycleStatus `json:"status"`
-	EnrollmentRequestedAt Maybe[time.Time]    `json:"enrollment_requested_at,omitzero"`
-	Operator              NodeOperator        `json:"operator"`
-	Reported              NodeReported        `json:"reported"`
-	// The time of the node's newest enrolment request, kept once the request
-	// ends. A new request takes a time above it.
-	LastEnrollmentRequestedAt Maybe[time.Time] `json:"last_enrollment_requested_at,omitzero"`
+	unknownFields []byte
+	ID            uint64              `json:"id"`
+	Status        NodeLifecycleStatus `json:"status"`
+	Operator      NodeOperator        `json:"operator"`
+	Reported      NodeReported        `json:"reported"`
+	// The invite whose link the request of the node followed. Absent on the
+	// node of the primary and on a node of a release before invites.
+	Invite Maybe[uint64] `json:"invite,omitzero"`
+	// The software a user wants the node to run. A member states it, and a
+	// node that waits for an accept states none.
+	Software Maybe[NodeSoftware] `json:"software,omitzero"`
+	// The profile whose configuration the node applies to its machine. Absent:
+	// the node configures nothing of its machine beyond itself.
+	Profile Maybe[uint64] `json:"profile,omitzero"`
+}
+
+// NodeSoftware is the release of each component a node runs. A write that
+// changes a version states its hash; a hash is absent only on a node that
+// storage format 7 wrote.
+type NodeSoftware struct {
+	unknownFields []byte
+	Agent         SoftwareRelease `json:"agent"`
+	Net           SoftwareRelease `json:"net"`
+}
+
+type SoftwareRelease struct {
+	unknownFields []byte
+	Version       string `json:"version,omitempty"`
+	// The SHA-256 of the release binary of the architecture of the node.
+	Sha256 Maybe[[]byte] `json:"sha256,omitzero"`
+}
+
+// RunningRelease is the release of the agent a node runs, as the node
+// states it.
+type RunningRelease struct {
+	unknownFields []byte
+	Version       string `json:"version,omitempty"`
+	Sha256        []byte `json:"sha256"`
+}
+
+// NodeInvite is a link that a machine which holds it follows to request
+// enrolment. Each request creates a node that waits for a user to accept
+// it. An invite gives no membership.
+type NodeInvite struct {
+	unknownFields []byte
+	ID            uint64           `json:"id"`
+	Label         string           `json:"label,omitempty"`
+	TokenHash     Maybe[[]byte]    `json:"token_hash,omitzero"`
+	MaxUses       Maybe[uint32]    `json:"max_uses,omitzero"`
+	Uses          uint32           `json:"uses"`
+	ExpiresAt     Maybe[time.Time] `json:"expires_at,omitzero"`
+	RevokedAt     Maybe[time.Time] `json:"revoked_at,omitzero"`
 }
 
 type NodeOperator struct {
@@ -2302,47 +2888,82 @@ type NodeOperator struct {
 }
 
 type NodeReported struct {
-	unknownFields        []byte
-	Identifier           string      `json:"identifier,omitempty"`
-	UnderlayAddress      IpAddress   `json:"underlay_address"`
-	WgPublicKey          string      `json:"wg_public_key,omitempty"`
-	HostAddresses        []IpAddress `json:"host_addresses,omitempty"`
-	HostAddressesUnknown bool        `json:"host_addresses_unknown"`
+	unknownFields   []byte
+	Identifier      string      `json:"identifier,omitempty"`
+	UnderlayAddress IpAddress   `json:"underlay_address"`
+	WgPublicKey     string      `json:"wg_public_key,omitempty"`
+	HostAddresses   []IpAddress `json:"host_addresses,omitempty"`
+	// The architecture and the capacity are stated by every request for
+	// enrolment and every report. They are absent on a node of a release up
+	// to v0.0.643 until its first report.
+	Architecture Maybe[CpuArchitecture] `json:"architecture,omitzero"`
+	Capacity     Maybe[NodeCapacity]    `json:"capacity,omitzero"`
+	// The release of the agent the node runs. Stated by every request for
+	// enrolment and by every report.
+	Agent Maybe[RunningRelease] `json:"agent,omitzero"`
 }
 
-type NodeStatus struct {
-	unknownFields     []byte
-	NodeID            uint64           `json:"node_id"`
-	UpdatedAt         Maybe[time.Time] `json:"updated_at,omitzero"`
-	IsConnected       bool             `json:"is_connected"`
-	LastConnectedAt   Maybe[time.Time] `json:"last_connected_at,omitzero"`
-	RemoteAddress     string           `json:"remote_address,omitempty"`
-	OpendeployVersion string           `json:"opendeploy_version,omitempty"`
-	RuntimeVersions   string           `json:"runtime_versions,omitempty"`
+// NodeCapacity is what a machine has, as the node reads it.
+type NodeCapacity struct {
+	unknownFields []byte
+	CpuCount      uint32       `json:"cpu_count"`
+	MemoryBytes   uint64       `json:"memory_bytes"`
+	DiskBytes     uint64       `json:"disk_bytes"`
+	Devices       []NodeDevice `json:"devices,omitempty"`
 }
 
-type EnrollmentRequestStatus struct {
-	unknownFields       []byte
-	ID                  uint64              `json:"id"`
-	CreatedAt           time.Time           `json:"created_at"`
-	RequestingIpAddress string              `json:"requesting_ip_address,omitempty"`
-	RequestingMachineID string              `json:"requesting_machine_id,omitempty"`
-	OpendeployVersion   string              `json:"opendeploy_version,omitempty"`
-	UnderlayAddress     string              `json:"underlay_address,omitempty"`
-	Status              NodeLifecycleStatus `json:"status"`
-	IsConnected         bool                `json:"is_connected"`
+type NodeDevice struct {
+	unknownFields []byte
+	Kind          DeviceKind    `json:"kind"`
+	ID            string        `json:"id,omitempty"`
+	Model         string        `json:"model,omitempty"`
+	MemoryBytes   Maybe[uint64] `json:"memory_bytes,omitzero"`
 }
 
-type NodeEnrollmentInfo struct {
-	unknownFields           []byte
-	EnrollmentTlsSpkiSha256 string `json:"enrollment_tls_spki_sha256,omitempty"`
+// NodeObservedStatus is what the primary observes of a node: whether the
+// node holds a session, since when, and the address it connects from. The
+// primary writes it.
+type NodeObservedStatus struct {
+	unknownFields   []byte
+	NodeID          uint64           `json:"node_id"`
+	UpdatedAt       Maybe[time.Time] `json:"updated_at,omitzero"`
+	IsConnected     bool             `json:"is_connected"`
+	LastConnectedAt Maybe[time.Time] `json:"last_connected_at,omitzero"`
+	RemoteAddress   string           `json:"remote_address,omitempty"`
 }
 
-type NodeEvictRequest struct {
-	unknownFields    []byte
-	Identifier       string `json:"identifier,omitempty"`
-	Force            bool   `json:"force"`
-	ExpectedBlockSeq int64  `json:"expected_block_seq"`
+// NodeReportedStatus is what a node states of its reconciliation. The node
+// writes it once every part has an outcome, applied or failed, and writes
+// none while a part is in progress.
+type NodeReportedStatus struct {
+	unknownFields []byte
+	NodeID        uint64 `json:"node_id"`
+	// The version of its Node the node finished reconciling.
+	NodeVersion uint32 `json:"node_version"`
+	// The profile the node applied to its machine. Absent while it applies
+	// none.
+	Profile Maybe[AppliedProfile] `json:"profile,omitzero"`
+	// The parts that failed at those versions, in ascending order of part.
+	Failures []ReconcileFailure `json:"failures,omitempty"`
+	// The proxy of the node. Absent on a node that is to run none.
+	Proxy Maybe[ProxyStatus] `json:"proxy,omitzero"`
+	// The versions of containerd and runc the node holds.
+	RuntimeVersions string `json:"runtime_versions,omitempty"`
+}
+
+type ReconcileFailure struct {
+	unknownFields []byte
+	Part          ReconcilePart `json:"part"`
+	Reason        string        `json:"reason,omitempty"`
+}
+
+// ProxyStatus is the proxy of a node as the node runs it: the release of
+// its instance, and the status of that instance.
+type ProxyStatus struct {
+	unknownFields []byte
+	Version       string                `json:"version,omitempty"`
+	Preparer      Maybe[PreparerStatus] `json:"preparer,omitzero"`
+	Runner        Maybe[RunnerStatus]   `json:"runner,omitzero"`
 }
 
 type NodeExposureRequest struct {
@@ -2372,6 +2993,36 @@ type NodeExposure struct {
 type NixStoreResetRequest struct {
 	unknownFields []byte
 	Repo          string `json:"repo,omitempty"`
+}
+
+// ReleasesRequest lists the releases of OpenDeploy a node may run.
+type ReleasesRequest struct {
+	unknownFields []byte
+	Version       string `json:"version,omitempty"`
+}
+
+// Releases are the releases of OpenDeploy, newest first, each with the hash
+// of its binary for each architecture, read from its sha256sums.txt. A write
+// that changes the software of a node states the hash of the architecture
+// of the node.
+type Releases struct {
+	unknownFields []byte
+	Releases      []SoftwareReleaseInfo `json:"releases,omitempty"`
+}
+
+type SoftwareReleaseInfo struct {
+	unknownFields []byte
+	Version       string          `json:"version,omitempty"`
+	Label         string          `json:"label,omitempty"`
+	Author        string          `json:"author,omitempty"`
+	Time          time.Time       `json:"time"`
+	Binaries      []ReleaseBinary `json:"binaries,omitempty"`
+}
+
+type ReleaseBinary struct {
+	unknownFields []byte
+	Architecture  CpuArchitecture `json:"architecture"`
+	Sha256        []byte          `json:"sha256"`
 }
 
 // ProjectionDnsService is a dns leaf of the projection tree: one service a
@@ -2511,6 +3162,9 @@ type ProjectionFrame struct {
 	Tree             Maybe[ProjectionNode] `json:"tree,omitzero"`
 	Changes          []ProjectionChange    `json:"changes,omitempty"`
 	StatusWatermarks []ProjectionWatermark `json:"status_watermarks,omitempty"`
+	// In a snapshot: the version of the latest reported status the primary
+	// holds of the node, 0 when it holds none.
+	NodeStatusVersion uint32 `json:"node_status_version"`
 }
 
 // NetMapStatus reports durable acceptance separately from kernel application.
@@ -2779,6 +3433,143 @@ type NodeAccessList struct {
 	Items         []NodeAccess `json:"items,omitempty"`
 }
 
+// NodeProfile is the configuration of the machine that a node applies when
+// the node references the profile. A profile is in no space, and a cluster
+// admin writes it. A section that is absent is not managed: the node leaves
+// that part of the machine as it is. A section that is present is owned
+// whole by the node.
+type NodeProfile struct {
+	unknownFields []byte
+	ID            uint64           `json:"id"`
+	Name          string           `json:"name,omitempty"`
+	Ssh           Maybe[SshServer] `json:"ssh,omitzero"`
+}
+
+// SshServer is the OpenSSH server of the machine: whether it accepts
+// passwords, and the keys each account accepts. The profile creates no
+// account.
+type SshServer struct {
+	unknownFields          []byte
+	PasswordAuthentication bool         `json:"password_authentication"`
+	Mode                   SshKeysMode  `json:"mode"`
+	Accounts               []SshAccount `json:"accounts,omitempty"`
+}
+
+// SshAccount is the keys one account of the machine accepts.
+type SshAccount struct {
+	unknownFields  []byte
+	User           string          `json:"user,omitempty"`
+	AuthorizedKeys []AuthorizedKey `json:"authorized_keys,omitempty"`
+}
+
+type AuthorizedKey struct {
+	unknownFields []byte
+	// An OpenSSH public key line: the type and the key.
+	Key     string `json:"key,omitempty"`
+	Comment string `json:"comment,omitempty"`
+}
+
+// AppliedProfile is the profile a node applied to its machine, or failed to
+// apply a section of: the profile and the version of it. The profile may be
+// deleted since, so the id is no reference.
+type AppliedProfile struct {
+	unknownFields []byte
+	ProfileID     uint64 `json:"profile_id"`
+	Version       uint64 `json:"version"`
+	// The accounts the SSH section lists that the machine does not have, in
+	// ascending order. Their keys are written and sign in to nothing.
+	SshMissingAccounts []string `json:"ssh_missing_accounts,omitempty"`
+}
+
+// ServiceAccount is a principal that is no person: a workload acts on the
+// cluster as it. It is in no space, and it holds what the grants that select
+// it give. A deployment names the account it runs as, and the node that runs
+// an instance of the deployment vouches for it: the account holds no
+// credential.
+type ServiceAccount struct {
+	unknownFields []byte
+	ID            uint64 `json:"id"`
+	Name          string `json:"name,omitempty"`
+}
+
+// InstanceSession is a session of a service account that an instance holds.
+// The node of the instance creates it, on the request of the container, with
+// the SHA-256 of a secret the container made. The bearer token is
+// "s_<id>.<secret>". The session is valid for 12 hours from its creation,
+// while the instance is on its node and is not final, and while the version
+// of the deployment the instance runs names the account.
+type InstanceSession struct {
+	unknownFields    []byte
+	ID               uint64 `json:"id"`
+	ServiceAccountID uint64 `json:"service_account_id"`
+	InstanceID       uint64 `json:"instance_id"`
+	NodeID           uint64 `json:"node_id"`
+	// The SHA-256 of the secret of the token. Never sent to a browser.
+	SecretHash []byte `json:"secret_hash"`
+}
+
+// InstanceSessionRequest is what a container sends the core of its node, as
+// the body of an HTTP POST over the socket of its instance, to be given a
+// session of the service account its deployment runs as. The listener names
+// the instance and the state names the account.
+type InstanceSessionRequest struct {
+	unknownFields []byte
+	// The SHA-256 of a secret the container made, which the core never holds.
+	SecretSha256 []byte `json:"secret_sha256"`
+}
+
+// InstanceSessionReply answers an InstanceSessionRequest.
+type InstanceSessionReply struct {
+	unknownFields []byte
+	Result        InstanceSessionReplyResultOneof `json:"result"`
+}
+
+// InstanceSessionGranted is the session a container was given. Its bearer
+// token is "s_<session_id>.<secret>", with the secret whose hash the request
+// stated.
+type InstanceSessionGranted struct {
+	unknownFields []byte
+	SessionID     uint64 `json:"session_id"`
+	// How long the container waits before it asks for the next session.
+	RenewAfterSeconds uint32 `json:"renew_after_seconds"`
+	// The origin of the API of the primary, as "https://host:port". Empty
+	// when the node does not know it.
+	ApiOrigin string `json:"api_origin,omitempty"`
+	// The CA of the certificate of that origin, as PEM, when the primary
+	// signs it with a CA of its own. Empty for a certificate a public CA or
+	// the operator issued.
+	ApiCaPem string `json:"api_ca_pem,omitempty"`
+}
+
+type InstanceSessionError struct {
+	unknownFields []byte
+	// For a log.
+	Message string                        `json:"message,omitempty"`
+	Kind    InstanceSessionErrorKindOneof `json:"kind"`
+}
+
+type InstanceSessionTemporary struct {
+	unknownFields     []byte
+	RetryAfterSeconds uint32 `json:"retry_after_seconds"`
+}
+
+type InstanceSessionRefused struct {
+	unknownFields []byte
+}
+
+// ApiEndpoint is where a workload reaches the API of the primary, as the
+// primary states it to a node at the head of a session.
+type ApiEndpoint struct {
+	unknownFields []byte
+	// "https" or "http".
+	Scheme string `json:"scheme,omitempty"`
+	// The first hostname of the Web UI listener, and the underlay address of
+	// the primary when the settings state none.
+	Host  string `json:"host,omitempty"`
+	Port  uint32 `json:"port"`
+	CaPem string `json:"ca_pem,omitempty"`
+}
+
 // ChunkLocation says where the bytes of a chunk are. A chunk that is neither
 // local nor archived has no record.
 type ChunkLocation struct {
@@ -3027,6 +3818,10 @@ type MsgToSecondary struct {
 	NodeUpdate               Maybe[NodeProjection]           `json:"node_update,omitzero"`
 	NodeMetricsQueryRequest  Maybe[NodeMetricsQueryRequest]  `json:"node_metrics_query_request,omitzero"`
 	NodeMetricsLatestRequest Maybe[NodeMetricsLatestRequest] `json:"node_metrics_latest_request,omitzero"`
+	WriteReply               Maybe[NodeWriteReply]           `json:"write_reply,omitzero"`
+	// Where a workload of the node reaches the API of the primary, at the
+	// session head.
+	Api Maybe[ApiEndpoint] `json:"api,omitzero"`
 }
 
 type NixStoreResetItem struct {
@@ -3044,10 +3839,8 @@ type NixStoreResets struct {
 // cluster session. cluster_protocol_version keeps tag 2.
 type ClusterHello struct {
 	unknownFields          []byte
-	OpendeployVersion      string       `json:"opendeploy_version,omitempty"`
-	ClusterProtocolVersion uint32       `json:"cluster_protocol_version"`
-	RuntimeVersions        string       `json:"runtime_versions,omitempty"`
-	Reported               NodeReported `json:"reported"`
+	OpendeployVersion      string `json:"opendeploy_version,omitempty"`
+	ClusterProtocolVersion uint32 `json:"cluster_protocol_version"`
 }
 
 // StatusVersion is a status of an instance as the version the node states
@@ -3058,15 +3851,25 @@ type StatusVersion struct {
 	Status        InstanceStatus `json:"status"`
 }
 
-// StatusBatch is the statuses a node reports in one write, of any number of
-// instances, those of one instance in order of version. The primary takes a
-// batch whole as one write, or refuses it whole. It skips a version it
-// holds, and the version after the one it holds must come next. A batch
-// holds at most 1000 statuses: a node with more to report drops the oldest
-// of an instance and numbers the rest again.
-type StatusBatch struct {
+// NodeWrite is a write a node states: an operation group and the mutations
+// of whole entities, as the one write of the public API takes them. The
+// author is the node of the session. A node waits for the reply of a write
+// before it states the next, and seq names the write in its reply.
+type NodeWrite struct {
 	unknownFields []byte
-	Statuses      []StatusVersion `json:"statuses,omitempty"`
+	Seq           uint64       `json:"seq"`
+	Write         WriteRequest `json:"write"`
+}
+
+// NodeWriteReply answers a NodeWrite. refused is absent for a write that
+// was made.
+type NodeWriteReply struct {
+	unknownFields []byte
+	Seq           uint64                `json:"seq"`
+	Refused       Maybe[OperationError] `json:"refused,omitzero"`
+	// For a write that was made: the id of the entity of each mutation, in
+	// the order the write was applied. A create is given its id here.
+	EntityIds []uint64 `json:"entity_ids,omitempty"`
 }
 
 // MsgToPrimary frames carry one field each. cluster_hello keeps tag 6.
@@ -3083,16 +3886,7 @@ type MsgToPrimary struct {
 	MetricsLatestResponse     Maybe[MetricsLatestResponse]     `json:"metrics_latest_response,omitzero"`
 	NodeMetricsQueryResponse  Maybe[NodeMetricsQueryResponse]  `json:"node_metrics_query_response,omitzero"`
 	NodeMetricsLatestResponse Maybe[NodeMetricsLatestResponse] `json:"node_metrics_latest_response,omitzero"`
-	StatusBatch               Maybe[StatusBatch]               `json:"status_batch,omitzero"`
-}
-
-// InstanceState is the authoritative runtime assignment view: the
-// schedule row, the deployment version it pins, and the latest observed status.
-type InstanceState struct {
-	unknownFields []byte
-	Instance      Instance              `json:"instance"`
-	Config        DeploymentRecord      `json:"config"`
-	Status        Maybe[InstanceStatus] `json:"status,omitzero"`
+	Write                     Maybe[NodeWrite]                 `json:"write,omitzero"`
 }
 
 type NodeInstance struct {
@@ -3130,29 +3924,22 @@ type NodeProjection struct {
 // The four reports of a node on an ACME issuance attempt. The first, the
 // third and the fourth come from the initiator of the attempt, the second
 // from an answering node.
-type ClusterAcmeChallengeRequest struct {
-	unknownFields    []byte
-	AttemptID        uint64 `json:"attempt_id"`
-	Token            string `json:"token,omitempty"`
-	KeyAuthorization string `json:"key_authorization,omitempty"`
+// NodeAcmeAttempt is the leaf of an ACME issuance attempt in the projection
+// of a node: the attempt and the version the state holds it at, which a
+// report of the node states the next of.
+type NodeAcmeAttempt struct {
+	unknownFields []byte
+	Attempt       AcmeIssuanceAttempt `json:"attempt"`
+	Version       uint32              `json:"version"`
 }
 
-type ClusterAcmeReadyRequest struct {
+// NodeEntityLeaf is the leaf of a node's own entity in its projection: the
+// node and the version the state holds it at, which a report of the node
+// states the next of.
+type NodeEntityLeaf struct {
 	unknownFields []byte
-	AttemptID     uint64 `json:"attempt_id"`
-}
-
-type ClusterAcmeCertificateRequest struct {
-	unknownFields []byte
-	AttemptID     uint64 `json:"attempt_id"`
-	ChainPem      []byte `json:"chain_pem"`
-	KeyPem        []byte `json:"key_pem"`
-}
-
-type ClusterAcmeFailureRequest struct {
-	unknownFields []byte
-	AttemptID     uint64 `json:"attempt_id"`
-	Reason        string `json:"reason,omitempty"`
+	Node          Node   `json:"node"`
+	Version       uint32 `json:"version"`
 }
 
 type ClusterSecretsRequest struct {
@@ -3209,45 +3996,195 @@ type ClusterRenewCertificateResponse struct {
 	NotAfter      int64  `json:"not_after"`
 }
 
-type EnrollmentSecondaryMsg struct {
+// DesiredState is what the core wants the machine to run. The reconciler
+// does nothing on the machine before its first snapshot.
+type DesiredState struct {
 	unknownFields []byte
-	Hello         Maybe[EnrollmentHello] `json:"hello,omitzero"`
+	// The block of the projection the state was read from.
+	BlockSeq int64 `json:"block_seq"`
+	// A snapshot carries every instance of the node. Otherwise instances holds
+	// the instances that changed, with an instance the node no longer runs as
+	// FINALIZED.
+	Snapshot bool `json:"snapshot"`
+	// A snapshot the core read from the tree it stored, because the boot
+	// timeout passed with no snapshot from the primary. It gives no live
+	// deployments, and its ACME attempts run no order.
+	Stored bool `json:"stored"`
+	// Set on a snapshot.
+	NodeID uint64 `json:"node_id"`
+	Prefix []byte `json:"prefix"`
+	// Each with the latest status the core holds of it. The reconciler takes
+	// that status for an instance it holds none of.
+	Instances []InstanceState `json:"instances,omitempty"`
+	// Every deployment of the node with its volume, when the frame changed it.
+	Live Maybe[NodeDeployments] `json:"live,omitzero"`
+	// The network of the node, when the frame changed it.
+	Net Maybe[NodeNet] `json:"net,omitzero"`
+	// Every ACME attempt the node holds, when the frame changed one.
+	Acme Maybe[DesiredAcme] `json:"acme,omitzero"`
+	// The session that delivered the attempts ended.
+	SessionEnded bool `json:"session_ended"`
+	// The resets of Nix stores the primary requested.
+	NixStoreResets []NixStoreResetItem `json:"nix_store_resets,omitempty"`
+	// The cluster evicted the node. The reconciler stops every workload,
+	// removes the containers and wipes the state it holds on the machine.
+	Evicted bool `json:"evicted"`
+	// The software the node wants: on a snapshot when the state holds it, and
+	// otherwise when the frame changed it. A snapshot without it leaves what
+	// runs.
+	Software Maybe[NodeSoftware] `json:"software,omitzero"`
+	// The profile the node applies to its machine, with its version. Every
+	// desired state carries it, and it is absent when the node references
+	// none.
+	Profile Maybe[DesiredProfile] `json:"profile,omitzero"`
+	// The version of the node's own entity, which states the software and
+	// references the profile. Every desired state carries it, and it is 0
+	// while the state holds no entity of the node.
+	NodeVersion uint32 `json:"node_version"`
 }
 
-type EnrollmentHello struct {
-	unknownFields               []byte
-	Reported                    NodeReported `json:"reported"`
-	SecondaryCertificateRequest []byte       `json:"secondary_certificate_request"`
-	OpendeployVersion           string       `json:"opendeploy_version,omitempty"`
-	ClusterProtocolVersion      uint32       `json:"cluster_protocol_version"`
-}
-
-type EnrollmentPrimaryMsg struct {
+// DesiredProfile is the profile of the node as the desired state carries
+// it. With no profile the node manages nothing of its machine.
+type DesiredProfile struct {
 	unknownFields []byte
-	RequestStatus Maybe[EnrollmentRequestStatus] `json:"request_status,omitzero"`
-	Accepted      Maybe[EnrollmentAccepted]      `json:"accepted,omitzero"`
+	Profile       NodeProfile `json:"profile"`
+	Version       uint64      `json:"version"`
 }
 
-type EnrollmentRequestList struct {
+// InstanceState is an instance of the desired state: the instance, the
+// deployment version it pins, and the latest status the core holds of it.
+type InstanceState struct {
 	unknownFields []byte
-	Items         []EnrollmentRequestStatus `json:"items,omitempty"`
+	Instance      Instance              `json:"instance"`
+	Config        DeploymentRecord      `json:"config"`
+	Status        Maybe[InstanceStatus] `json:"status,omitzero"`
 }
 
-type EnrollmentAcceptRequest struct {
-	unknownFields    []byte
-	ID               uint64 `json:"id"`
-	NodeName         string `json:"node_name,omitempty"`
-	ExpectedBlockSeq int64  `json:"expected_block_seq"`
+type DesiredAcme struct {
+	unknownFields []byte
+	Attempts      []NodeAcmeAttempt `json:"attempts,omitempty"`
+	// The attempts came over an open session. The node runs their orders and
+	// reports on them.
+	Live bool `json:"live"`
 }
 
-type EnrollmentAccepted struct {
-	unknownFields        []byte
-	ID                   uint64         `json:"id"`
-	NodeName             string         `json:"node_name,omitempty"`
-	CaCertificate        []byte         `json:"ca_certificate"`
-	SecondaryCertificate []byte         `json:"secondary_certificate"`
-	NodeSnapshot         NodeProjection `json:"node_snapshot"`
-	NodeID               uint64         `json:"node_id"`
+// NodeNet is the network of a node as its core derives it from the
+// projection: the peers it routes to, the routes, the policy rules, the
+// addresses it publishes ingress on and the DNS services. Each list is in a
+// fixed order, so two networks that are the same are equal.
+type NodeNet struct {
+	unknownFields []byte
+	BlockSeq      int64                  `json:"block_seq"`
+	Prefix        []byte                 `json:"prefix"`
+	LocalWgPort   uint32                 `json:"local_wg_port"`
+	Peers         []NodeNetPeer          `json:"peers,omitempty"`
+	Routes        []NodeNetRoute         `json:"routes,omitempty"`
+	Rules         []NetPolicyRule        `json:"rules,omitempty"`
+	Publish       []NodeNetPublish       `json:"publish,omitempty"`
+	Services      []ProjectionDnsService `json:"services,omitempty"`
+}
+
+type NodeNetPeer struct {
+	unknownFields   []byte
+	NodeID          uint64    `json:"node_id"`
+	UnderlayAddress IpAddress `json:"underlay_address"`
+	WgPublicKey     string    `json:"wg_public_key,omitempty"`
+	WgListenPort    uint32    `json:"wg_listen_port"`
+}
+
+// NodeNetRoute sends a logical prefix, a whole instance or a whole
+// placement, to the node that hosts it.
+type NodeNetRoute struct {
+	unknownFields []byte
+	Prefix        IpPrefix `json:"prefix"`
+	NodeID        uint64   `json:"node_id"`
+}
+
+// NodeNetPublish is one host address and TCP port the node forwards to its
+// ingress. An absent address is every address of the host.
+type NodeNetPublish struct {
+	unknownFields []byte
+	Address       Maybe[IpAddress] `json:"address,omitzero"`
+	Port          uint32           `json:"port"`
+}
+
+// ReconcilerStatus is what the reconciler reports to the core.
+type ReconcilerStatus struct {
+	unknownFields []byte
+	Value         ReconcilerStatusValueOneof `json:"value"`
+}
+
+type NetApplied struct {
+	unknownFields []byte
+	BlockSeq      int64  `json:"block_seq"`
+	Err           string `json:"err,omitempty"`
+}
+
+// NodeFacts is what the node reads of itself. A fact the reconciler fails to
+// read keeps the value it last read, and is absent until it has read one.
+type NodeFacts struct {
+	unknownFields []byte
+	// The address peers reach the node on. Absent while the route to the
+	// primary has never resolved.
+	UnderlayAddress      Maybe[IpAddress]       `json:"underlay_address,omitzero"`
+	WgPublicKey          string                 `json:"wg_public_key,omitempty"`
+	HostAddresses        []IpAddress            `json:"host_addresses,omitempty"`
+	HostAddressesUnknown bool                   `json:"host_addresses_unknown"`
+	Architecture         Maybe[CpuArchitecture] `json:"architecture,omitzero"`
+	Capacity             Maybe[NodeCapacity]    `json:"capacity,omitzero"`
+	// The release of the agent the node runs.
+	Agent Maybe[RunningRelease] `json:"agent,omitzero"`
+}
+
+// ClusterCaFingerprint is the SHA-256 of the public key of the cluster CA,
+// as sha256:<hex>. The link of a node invite carries it, and a machine that
+// follows the link takes no certificate of another CA.
+type ClusterCaFingerprint struct {
+	unknownFields []byte
+	Fingerprint   string `json:"fingerprint,omitempty"`
+}
+
+// NodeEnrollmentRequest is the request of a machine for enrolment. write is
+// a write of the operation group of enrolment requests: one create of the
+// node, stated whole by the machine. token is the token of the invite, which
+// authors the write. certificate_request proves that the machine holds the
+// key its identifier is the hash of. It is not part of the write and is not
+// stored.
+type NodeEnrollmentRequest struct {
+	unknownFields          []byte
+	Token                  string       `json:"token,omitempty"`
+	Write                  WriteRequest `json:"write"`
+	CertificateRequest     []byte       `json:"certificate_request"`
+	ClusterProtocolVersion uint32       `json:"cluster_protocol_version"`
+}
+
+// NodeCertificateRequest asks for the state of the node whose identifier is
+// the hash of the key of the certificate request. It carries no credential:
+// a certificate is of use to the holder of its key alone.
+type NodeCertificateRequest struct {
+	unknownFields          []byte
+	CertificateRequest     []byte `json:"certificate_request"`
+	ClusterProtocolVersion uint32 `json:"cluster_protocol_version"`
+	OpendeployVersion      string `json:"opendeploy_version,omitempty"`
+}
+
+type NodeCertificateReply struct {
+	unknownFields []byte
+	State         NodeEnrollmentState `json:"state"`
+	Enrolled      Maybe[NodeEnrolled] `json:"enrolled,omitzero"`
+}
+
+// NodeEnrolled is what an accepted node reaches the cluster listener with:
+// the certificate of the cluster CA, whose key the node checks against the
+// fingerprint of its invite link, and its own certificate. The reply holds
+// nothing else, because the node does not authenticate the listener that
+// answers it. The node takes its first projection from its first session.
+type NodeEnrolled struct {
+	unknownFields   []byte
+	NodeID          uint64 `json:"node_id"`
+	NodeName        string `json:"node_name,omitempty"`
+	CaCertificate   []byte `json:"ca_certificate"`
+	NodeCertificate []byte `json:"node_certificate"`
 }
 
 type StringSetting struct {
@@ -3307,9 +4244,8 @@ type HttpsWebSettings struct {
 }
 
 type ClusterListenSettings struct {
-	unknownFields    []byte
-	Listen           StringSetting `json:"listen"`
-	EnrollmentListen StringSetting `json:"enrollment_listen"`
+	unknownFields []byte
+	Listen        StringSetting `json:"listen"`
 }
 
 type RepoSettings struct {
@@ -3402,7 +4338,8 @@ type BackupStatus struct {
 	LastCompactionAt Maybe[time.Time] `json:"last_compaction_at,omitzero"`
 }
 
-// EventSession names the session an event of a user was made in.
+// EventSession names the session an event of a user or of a service account
+// was made in. A service account writes in the session of an instance.
 type EventSession struct {
 	unknownFields []byte
 	Value         EventSessionValueOneof `json:"value"`
@@ -3410,10 +4347,9 @@ type EventSession struct {
 
 // EventHeader is what one author states about the mutations it wrote to one
 // stream in one block. Its encoding is the bytes the hash of the event is
-// over.
+// over. It states no time of the leader: the block does.
 type EventHeader struct {
 	unknownFields    []byte
-	Time             int64               `json:"time"`
 	AuthorKind       AuthorKind          `json:"author_kind"`
 	Author           uint64              `json:"author"`
 	Session          Maybe[EventSession] `json:"session,omitzero"`
@@ -3463,6 +4399,20 @@ type Block struct {
 	Core          Maybe[StreamBlock] `json:"core,omitzero"`
 	Reported      Maybe[StreamBlock] `json:"reported,omitzero"`
 	Seal          BlockSeal          `json:"seal"`
+	// The leader's clock at the block, epoch ms: one reading, which is the
+	// time of every write of the block. It is an input of the hash of each
+	// stream the block writes.
+	Time int64 `json:"time"`
+}
+
+// BlockMeta is a block without its events: its number, its epoch, its time
+// and its seal. It is the block that a state is at.
+type BlockMeta struct {
+	unknownFields []byte
+	BlockSeq      int64     `json:"block_seq"`
+	Epoch         uint64    `json:"epoch"`
+	Time          int64     `json:"time"`
+	Seal          BlockSeal `json:"seal"`
 }
 
 // Mutation is one write to one entity: a header that names the entity and
@@ -3582,6 +4532,24 @@ type NodeAccessPolicyWrapper struct {
 	NodeAccessPolicy NodeAccessPolicy `json:"node_access_policy"`
 }
 
+type NodeProfileWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	NodeProfile   NodeProfile   `json:"node_profile"`
+}
+
+type ServiceAccountWrapper struct {
+	unknownFields  []byte
+	Metadata       WriteMetadata  `json:"metadata"`
+	ServiceAccount ServiceAccount `json:"service_account"`
+}
+
+type InstanceSessionWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata   `json:"metadata"`
+	Session       InstanceSession `json:"session"`
+}
+
 type AuthzGrantTemplateWrapper struct {
 	unknownFields []byte
 	Metadata      WriteMetadata      `json:"metadata"`
@@ -3604,6 +4572,12 @@ type SecretKeyslotWrapper struct {
 	unknownFields []byte
 	Metadata      WriteMetadata `json:"metadata"`
 	Keyslot       SecretKeyslot `json:"keyslot"`
+}
+
+type RootKeyWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	RootKey       RootKey       `json:"root_key"`
 }
 
 type SpaceWrapper struct {
@@ -3669,6 +4643,12 @@ type UserRecoveryWrapper struct {
 	Recovery      UserRecovery  `json:"recovery"`
 }
 
+type NodeInviteWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata `json:"metadata"`
+	Invite        NodeInvite    `json:"invite"`
+}
+
 type UserWrapper struct {
 	unknownFields []byte
 	Metadata      WriteMetadata `json:"metadata"`
@@ -3691,6 +4671,12 @@ type UserSessionWrapper struct {
 	unknownFields []byte
 	Metadata      WriteMetadata `json:"metadata"`
 	Session       UserSession   `json:"session"`
+}
+
+type AgentSessionInviteWrapper struct {
+	unknownFields []byte
+	Metadata      WriteMetadata      `json:"metadata"`
+	Invite        AgentSessionInvite `json:"invite"`
 }
 
 // An entity nothing is reconciled against, held until its delete prunes it.
@@ -3836,9 +4822,9 @@ type StateChange struct {
 // block they were read at.
 type BlockFrame struct {
 	unknownFields []byte
-	BlockSeq      int64 `json:"block_seq"`
-	// The primary's clock at the block: the time of its last event, epoch ms.
-	Time     int64                `json:"time"`
+	// The block the frame is at: its number, its epoch, its time and its seal,
+	// which states the number of the last event of each stream.
+	Block    BlockMeta            `json:"block"`
 	Core     Maybe[CoreFrame]     `json:"core,omitzero"`
 	Reported Maybe[ReportedFrame] `json:"reported,omitzero"`
 	// The size of the write log at the block: the bytes of every block up to
@@ -3848,21 +4834,17 @@ type BlockFrame struct {
 }
 
 // CoreFrame is the changes to the core tree of a viewer, in the order they
-// apply, at an event of the core stream.
+// apply.
 type CoreFrame struct {
 	unknownFields []byte
-	// The number of the last event of the core stream the frame holds.
-	WriteSeq uint64        `json:"write_seq"`
-	Changes  []StateChange `json:"changes,omitempty"`
+	Changes       []StateChange `json:"changes,omitempty"`
 }
 
 // ReportedFrame is the changes to the reported tree of a viewer, in the
-// order they apply, at an event of the reported stream.
+// order they apply.
 type ReportedFrame struct {
 	unknownFields []byte
-	// The number of the last event of the reported stream the frame holds.
-	WriteSeq uint64        `json:"write_seq"`
-	Changes  []StateChange `json:"changes,omitempty"`
+	Changes       []StateChange `json:"changes,omitempty"`
 }
 
 type AccessPolicy struct {
@@ -4251,7 +5233,6 @@ func (v DeploymentHistoryEntryValueOneof) Validate() error {
 
 type DeploymentVersionsSourceOneof struct {
 	NixImageBuild  *DeploymentNixImageBuildVersions  `json:"nix_image_build,omitempty"`
-	GithubRelease  *DeploymentGithubReleaseVersions  `json:"github_release,omitempty"`
 	ContainerImage *DeploymentContainerImageVersions `json:"container_image,omitempty"`
 }
 
@@ -4261,11 +5242,6 @@ func (v DeploymentVersionsSourceOneof) MarshalJSON() ([]byte, error) {
 	}
 	if v.NixImageBuild != nil {
 		if err := v.NixImageBuild.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	if v.GithubRelease != nil {
-		if err := v.GithubRelease.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -4280,9 +5256,6 @@ func (v DeploymentVersionsSourceOneof) MarshalJSON() ([]byte, error) {
 func (v DeploymentVersionsSourceOneof) Validate() error {
 	selected := 0
 	if v.NixImageBuild != nil {
-		selected++
-	}
-	if v.GithubRelease != nil {
 		selected++
 	}
 	if v.ContainerImage != nil {
@@ -4367,8 +5340,9 @@ func (v RepoValidateResponseSourceOneof) Validate() error {
 }
 
 type KeyslotWrappingValueOneof struct {
-	MachineKey   *MachineKey   `json:"machine_key,omitempty"`
-	RecoveryCode *RecoveryCode `json:"recovery_code,omitempty"`
+	MachineKey *MachineKey `json:"machine_key,omitempty"`
+	// The root key of a cluster from before the RootKey entity, which an open moves into a RootKey.
+	FormerRootKey *FormerRootKey `json:"former_root_key,omitempty"`
 }
 
 func (v KeyslotWrappingValueOneof) MarshalJSON() ([]byte, error) {
@@ -4380,8 +5354,8 @@ func (v KeyslotWrappingValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if v.RecoveryCode != nil {
-		if err := v.RecoveryCode.Validate(); err != nil {
+	if v.FormerRootKey != nil {
+		if err := v.FormerRootKey.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -4393,7 +5367,7 @@ func (v KeyslotWrappingValueOneof) Validate() error {
 	if v.MachineKey != nil {
 		selected++
 	}
-	if v.RecoveryCode != nil {
+	if v.FormerRootKey != nil {
 		selected++
 	}
 	if selected != 1 {
@@ -4429,13 +5403,115 @@ func (v SecretGenerateRequestSpecOneof) Validate() error {
 	return nil
 }
 
+type WriteReplyResultOneof struct {
+	// The frame holds every entity the write touched, within what the
+	// caller takes.
+	Receipt *BlockFrame     `json:"receipt,omitempty"`
+	Refused *OperationError `json:"refused,omitempty"`
+}
+
+func (v WriteReplyResultOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Receipt != nil {
+		if err := v.Receipt.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Refused != nil {
+		if err := v.Refused.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue WriteReplyResultOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v WriteReplyResultOneof) Validate() error {
+	selected := 0
+	if v.Receipt != nil {
+		selected++
+	}
+	if v.Refused != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
+type OperationRejectionValueOneof struct {
+	Malformed *Malformed       `json:"malformed,omitempty"`
+	Group     *GroupRejection  `json:"group,omitempty"`
+	Access    *AccessRejection `json:"access,omitempty"`
+	Stale     *Stale           `json:"stale,omitempty"`
+	Laws      *LawViolations   `json:"laws,omitempty"`
+}
+
+func (v OperationRejectionValueOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Malformed != nil {
+		if err := v.Malformed.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Group != nil {
+		if err := v.Group.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Access != nil {
+		if err := v.Access.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Stale != nil {
+		if err := v.Stale.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Laws != nil {
+		if err := v.Laws.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue OperationRejectionValueOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v OperationRejectionValueOneof) Validate() error {
+	selected := 0
+	if v.Malformed != nil {
+		selected++
+	}
+	if v.Group != nil {
+		selected++
+	}
+	if v.Access != nil {
+		selected++
+	}
+	if v.Stale != nil {
+		selected++
+	}
+	if v.Laws != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
 // The oneof is not required: a rule logged by an earlier release may name
 // one of the removed targets. It decodes with no target and is written
 // back as it was read. The access service refuses a write of a ref with no
 // target, and the format 5 open refuses a database with a live rule that
 // holds one.
 type AuthzEntityRefTargetValueOneof struct {
-	Deployment *uint64 `json:"deployment,omitempty"`
+	Deployment     *uint64 `json:"deployment,omitempty"`
+	ServiceAccount *uint64 `json:"service_account,omitempty"`
 }
 
 func (v AuthzEntityRefTargetValueOneof) MarshalJSON() ([]byte, error) {
@@ -4448,6 +5524,9 @@ func (v AuthzEntityRefTargetValueOneof) MarshalJSON() ([]byte, error) {
 func (v AuthzEntityRefTargetValueOneof) Validate() error {
 	selected := 0
 	if v.Deployment != nil {
+		selected++
+	}
+	if v.ServiceAccount != nil {
 		selected++
 	}
 	if selected != 1 {
@@ -4834,6 +5913,81 @@ func (v NodeAccessEffectValueOneof) Validate() error {
 	return nil
 }
 
+type InstanceSessionReplyResultOneof struct {
+	Session *InstanceSessionGranted `json:"session,omitempty"`
+	Error   *InstanceSessionError   `json:"error,omitempty"`
+}
+
+func (v InstanceSessionReplyResultOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Session != nil {
+		if err := v.Session.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Error != nil {
+		if err := v.Error.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue InstanceSessionReplyResultOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v InstanceSessionReplyResultOneof) Validate() error {
+	selected := 0
+	if v.Session != nil {
+		selected++
+	}
+	if v.Error != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
+type InstanceSessionErrorKindOneof struct {
+	// Ask again after the wait: the node has no session with the primary,
+	// or the instance asks too often.
+	Temporary *InstanceSessionTemporary `json:"temporary,omitempty"`
+	// No request succeeds until the state of the cluster changes.
+	Refused *InstanceSessionRefused `json:"refused,omitempty"`
+}
+
+func (v InstanceSessionErrorKindOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Temporary != nil {
+		if err := v.Temporary.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Refused != nil {
+		if err := v.Refused.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue InstanceSessionErrorKindOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v InstanceSessionErrorKindOneof) Validate() error {
+	selected := 0
+	if v.Temporary != nil {
+		selected++
+	}
+	if v.Refused != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
 type ChunkLocationArchiveOneof struct {
 	S3 *S3Archive `json:"s3,omitempty"`
 }
@@ -4906,6 +6060,66 @@ func (v ChunkUploadChunkOneof) Validate() error {
 	return nil
 }
 
+type ReconcilerStatusValueOneof struct {
+	// The latest status of an instance. The core numbers it, stores it and
+	// states it.
+	Instance *InstanceStatus `json:"instance,omitempty"`
+	// The outcome of programming the network of a desired state.
+	Net *NetApplied `json:"net,omitempty"`
+	// What the node reads of itself.
+	Node *NodeFacts `json:"node,omitempty"`
+	// The outcome of reconciling the node at a version, once every part has
+	// one. node_id is not set.
+	NodeStatus *NodeReportedStatus `json:"node_status,omitempty"`
+}
+
+func (v ReconcilerStatusValueOneof) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if v.Instance != nil {
+		if err := v.Instance.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Net != nil {
+		if err := v.Net.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.Node != nil {
+		if err := v.Node.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeStatus != nil {
+		if err := v.NodeStatus.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	type jsonValue ReconcilerStatusValueOneof
+	return json.Marshal(jsonValue(v))
+}
+func (v ReconcilerStatusValueOneof) Validate() error {
+	selected := 0
+	if v.Instance != nil {
+		selected++
+	}
+	if v.Net != nil {
+		selected++
+	}
+	if v.Node != nil {
+		selected++
+	}
+	if v.NodeStatus != nil {
+		selected++
+	}
+	if selected != 1 {
+		return newValidationError(nil, "exactly one alternative must be selected")
+	}
+	return nil
+}
+
 type StringSettingValueValueOneof struct {
 	Literal       *string        `json:"literal,omitempty"`
 	PlainValueRef *PlainValueRef `json:"plain_value_ref,omitempty"`
@@ -4969,8 +6183,9 @@ func (v BoolSettingValueValueOneof) Validate() error {
 }
 
 type EventSessionValueOneof struct {
-	UserSession  *uint64 `json:"user_session,omitempty"`
-	AgentSession *uint64 `json:"agent_session,omitempty"`
+	UserSession     *uint64 `json:"user_session,omitempty"`
+	AgentSession    *uint64 `json:"agent_session,omitempty"`
+	InstanceSession *uint64 `json:"instance_session,omitempty"`
 }
 
 func (v EventSessionValueOneof) MarshalJSON() ([]byte, error) {
@@ -4986,6 +6201,9 @@ func (v EventSessionValueOneof) Validate() error {
 		selected++
 	}
 	if v.AgentSession != nil {
+		selected++
+	}
+	if v.InstanceSession != nil {
 		selected++
 	}
 	if selected != 1 {
@@ -5010,7 +6228,7 @@ type CoreEntityValueOneof struct {
 	AuthzGrant             *AuthzGrant             `json:"authz_grant,omitempty"`
 	SystemConfig           *SystemConfig           `json:"system_config,omitempty"`
 	InstanceStatus         *InstanceStatus         `json:"instance_status,omitempty"`
-	NodeStatus             *NodeStatus             `json:"node_status,omitempty"`
+	NodeObservedStatus     *NodeObservedStatus     `json:"node_observed_status,omitempty"`
 	AgentSession           *AgentSession           `json:"agent_session,omitempty"`
 	UserSession            *UserSession            `json:"user_session,omitempty"`
 	NixStoreReset          *NixStoreReset          `json:"nix_store_reset,omitempty"`
@@ -5023,6 +6241,13 @@ type CoreEntityValueOneof struct {
 	AcmeIssuanceAttempt    *AcmeIssuanceAttempt    `json:"acme_issuance_attempt,omitempty"`
 	UserInvite             *UserInvite             `json:"user_invite,omitempty"`
 	UserRecovery           *UserRecovery           `json:"user_recovery,omitempty"`
+	NodeInvite             *NodeInvite             `json:"node_invite,omitempty"`
+	NodeProfile            *NodeProfile            `json:"node_profile,omitempty"`
+	NodeReportedStatus     *NodeReportedStatus     `json:"node_reported_status,omitempty"`
+	ServiceAccount         *ServiceAccount         `json:"service_account,omitempty"`
+	InstanceSession        *InstanceSession        `json:"instance_session,omitempty"`
+	RootKey                *RootKey                `json:"root_key,omitempty"`
+	AgentSessionInvite     *AgentSessionInvite     `json:"agent_session_invite,omitempty"`
 }
 
 func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
@@ -5104,8 +6329,8 @@ func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if v.NodeStatus != nil {
-		if err := v.NodeStatus.Validate(); err != nil {
+	if v.NodeObservedStatus != nil {
+		if err := v.NodeObservedStatus.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -5169,6 +6394,41 @@ func (v CoreEntityValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+	if v.NodeInvite != nil {
+		if err := v.NodeInvite.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeProfile != nil {
+		if err := v.NodeProfile.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeReportedStatus != nil {
+		if err := v.NodeReportedStatus.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.ServiceAccount != nil {
+		if err := v.ServiceAccount.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.InstanceSession != nil {
+		if err := v.InstanceSession.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.RootKey != nil {
+		if err := v.RootKey.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.AgentSessionInvite != nil {
+		if err := v.AgentSessionInvite.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	type jsonValue CoreEntityValueOneof
 	return json.Marshal(jsonValue(v))
 }
@@ -5219,7 +6479,7 @@ func (v CoreEntityValueOneof) Validate() error {
 	if v.InstanceStatus != nil {
 		selected++
 	}
-	if v.NodeStatus != nil {
+	if v.NodeObservedStatus != nil {
 		selected++
 	}
 	if v.AgentSession != nil {
@@ -5258,6 +6518,27 @@ func (v CoreEntityValueOneof) Validate() error {
 	if v.UserRecovery != nil {
 		selected++
 	}
+	if v.NodeInvite != nil {
+		selected++
+	}
+	if v.NodeProfile != nil {
+		selected++
+	}
+	if v.NodeReportedStatus != nil {
+		selected++
+	}
+	if v.ServiceAccount != nil {
+		selected++
+	}
+	if v.InstanceSession != nil {
+		selected++
+	}
+	if v.RootKey != nil {
+		selected++
+	}
+	if v.AgentSessionInvite != nil {
+		selected++
+	}
 	if selected != 1 {
 		return newValidationError(nil, "exactly one alternative must be selected")
 	}
@@ -5274,6 +6555,7 @@ type StateLeafValueOneof struct {
 	Grant                  *AuthzGrantWrapper          `json:"grant,omitempty"`
 	NixStoreReset          *NixStoreResetWrapper       `json:"nix_store_reset,omitempty"`
 	Keyslot                *SecretKeyslotWrapper       `json:"keyslot,omitempty"`
+	RootKey                *RootKeyWrapper             `json:"root_key,omitempty"`
 	AcmeAttempt            *AcmeIssuanceAttemptWrapper `json:"acme_attempt,omitempty"`
 	Space                  *SpaceWrapper               `json:"space,omitempty"`
 	Deployment             *DeploymentWrapper          `json:"deployment,omitempty"`
@@ -5287,12 +6569,18 @@ type StateLeafValueOneof struct {
 	AgentSession           *AgentSessionWrapper        `json:"agent_session,omitempty"`
 	UserSession            *UserSessionWrapper         `json:"user_session,omitempty"`
 	InstanceStatus         *InstanceStatus             `json:"instance_status,omitempty"`
-	NodeStatus             *NodeStatus                 `json:"node_status,omitempty"`
+	NodeObservedStatus     *NodeObservedStatus         `json:"node_observed_status,omitempty"`
 	LogChunk               *LogChunk                   `json:"log_chunk,omitempty"`
 	DeploymentMetricsChunk *DeploymentMetricsChunk     `json:"deployment_metrics_chunk,omitempty"`
 	NodeMetricsChunk       *NodeMetricsChunk           `json:"node_metrics_chunk,omitempty"`
 	UserInvite             *UserInviteWrapper          `json:"user_invite,omitempty"`
 	UserRecovery           *UserRecoveryWrapper        `json:"user_recovery,omitempty"`
+	NodeInvite             *NodeInviteWrapper          `json:"node_invite,omitempty"`
+	NodeProfile            *NodeProfileWrapper         `json:"node_profile,omitempty"`
+	NodeReportedStatus     *NodeReportedStatus         `json:"node_reported_status,omitempty"`
+	ServiceAccount         *ServiceAccountWrapper      `json:"service_account,omitempty"`
+	InstanceSession        *InstanceSessionWrapper     `json:"instance_session,omitempty"`
+	AgentSessionInvite     *AgentSessionInviteWrapper  `json:"agent_session_invite,omitempty"`
 	// The id leaf of an element: a deployment, a secret, a plain value, an
 	// asset, the user of a group of sessions, and in the reported tree a
 	// space, a deployment, and the instance or the node of a list of
@@ -5361,6 +6649,11 @@ func (v StateLeafValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+	if v.RootKey != nil {
+		if err := v.RootKey.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	if v.AcmeAttempt != nil {
 		if err := v.AcmeAttempt.Validate(); err != nil {
 			return nil, err
@@ -5426,8 +6719,8 @@ func (v StateLeafValueOneof) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if v.NodeStatus != nil {
-		if err := v.NodeStatus.Validate(); err != nil {
+	if v.NodeObservedStatus != nil {
+		if err := v.NodeObservedStatus.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -5453,6 +6746,36 @@ func (v StateLeafValueOneof) MarshalJSON() ([]byte, error) {
 	}
 	if v.UserRecovery != nil {
 		if err := v.UserRecovery.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeInvite != nil {
+		if err := v.NodeInvite.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeProfile != nil {
+		if err := v.NodeProfile.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.NodeReportedStatus != nil {
+		if err := v.NodeReportedStatus.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.ServiceAccount != nil {
+		if err := v.ServiceAccount.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.InstanceSession != nil {
+		if err := v.InstanceSession.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if v.AgentSessionInvite != nil {
+		if err := v.AgentSessionInvite.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -5533,6 +6856,9 @@ func (v StateLeafValueOneof) Validate() error {
 	if v.Keyslot != nil {
 		selected++
 	}
+	if v.RootKey != nil {
+		selected++
+	}
 	if v.AcmeAttempt != nil {
 		selected++
 	}
@@ -5572,7 +6898,7 @@ func (v StateLeafValueOneof) Validate() error {
 	if v.InstanceStatus != nil {
 		selected++
 	}
-	if v.NodeStatus != nil {
+	if v.NodeObservedStatus != nil {
 		selected++
 	}
 	if v.LogChunk != nil {
@@ -5588,6 +6914,24 @@ func (v StateLeafValueOneof) Validate() error {
 		selected++
 	}
 	if v.UserRecovery != nil {
+		selected++
+	}
+	if v.NodeInvite != nil {
+		selected++
+	}
+	if v.NodeProfile != nil {
+		selected++
+	}
+	if v.NodeReportedStatus != nil {
+		selected++
+	}
+	if v.ServiceAccount != nil {
+		selected++
+	}
+	if v.InstanceSession != nil {
+		selected++
+	}
+	if v.AgentSessionInvite != nil {
 		selected++
 	}
 	if v.ID != nil {

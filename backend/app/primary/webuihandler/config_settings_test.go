@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primary/webui"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 func TestAWriteOfTheSettingsWritesThemAndTheServiceReadsThem(t *testing.T) {
@@ -64,17 +65,39 @@ func TestAWriteOfTheSettingsWritesThemAndTheServiceReadsThem(t *testing.T) {
 	if _, err := h.clusterSettingsUpdate(ctx, &settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := deleteEntity(h, ctx, plainValueEntity, id); !errors.Is(err, deployments.ReferenceInUseErr) {
+	if err := deleteEntity(h, ctx, plainValueEntity, id); !errors.Is(err, deployrules.ReferenceInUseErr) {
 		t.Fatalf("delete of a plain value the settings name = %v, want it refused as in use", err)
 	}
 
 	team := mustSpace(t, h, "team")
 	before := lastBlockSeq(t, h)
-	if _, err := h.plainValuesMove(ctx, &plainValueMoveRequest{PlainValueID: id, SpaceID: optID(team.ID)}); !errors.Is(err, MoveReferencedBySettingsErr) || !strings.Contains(displayOf(err), "backup S3 bucket") {
-		t.Fatalf("move of a plain value the settings name = %v (%q), want %v naming the setting", err, displayOf(err), MoveReferencedBySettingsErr)
+	if _, err := h.plainValuesMove(ctx, &plainValueMoveRequest{PlainValueID: id, SpaceID: optID(team.ID)}); !errors.Is(err, state.MoveReferencedBySettingsErr) || !strings.Contains(displayOf(err), "backup S3 bucket") {
+		t.Fatalf("move of a plain value the settings name = %v (%q), want %v naming the setting", err, displayOf(err), state.MoveReferencedBySettingsErr)
 	}
-	refusedWith(t, previewOf(t, h, ctx, plainValueType, id, team.ID), MoveReferencedBySettingsErr)
+	refusedWith(t, previewOf(t, h, ctx, plainValueType, id, team.ID), state.MoveReferencedBySettingsErr)
 	if after := lastBlockSeq(t, h); after != before {
 		t.Fatalf("a refused move wrote: block %d, was %d", after, before)
+	}
+}
+
+func TestAWriteOfTheSettingsIsCheckedBesideTheStateBeforeItIsSubmitted(t *testing.T) {
+	h, _ := newSecretLocalityHandler(t)
+	h.WebUI = webui.NewManager(h.SystemConfig, h.Secrets)
+	ctx := apigen.Context{}
+	h.SystemConfig.ValidateSettingsUpdate = func(_, _ apigen.ClusterSettings) error {
+		return errors.New("the change is refused beside the state")
+	}
+	settings := h.SystemConfig.Snapshot().Settings
+	settings.HttpsWeb.AcmeEmail = systemconfig.StringLiteral("ops@example.com")
+	seq, _ := h.Queries.LastBlockSeq(ctx)
+	if _, err := h.clusterSettingsUpdate(ctx, &settings); err == nil || !strings.Contains(err.Error(), "the change is refused beside the state") {
+		t.Fatalf("a change the asset store refuses: %v, want its refusal", err)
+	}
+	if after, _ := h.Queries.LastBlockSeq(ctx); after != seq {
+		t.Fatalf("a refused change wrote a block: %d -> %d", seq, after)
+	}
+	h.SystemConfig.ValidateSettingsUpdate = nil
+	if _, err := h.clusterSettingsUpdate(ctx, &settings); err != nil {
+		t.Fatal(err)
 	}
 }

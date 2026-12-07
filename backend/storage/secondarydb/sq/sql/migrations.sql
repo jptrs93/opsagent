@@ -6,4 +6,5 @@
 -- History note: every migration up to and including v0.0.641 was removed,
 -- with the conversions to formats 3 and 4. v0.0.641 is a required release:
 -- sq.Open refuses a database below format 4 and names v0.0.641 as the
--- release to start first.
+-- release to start first. The conversion to format 5 is Go code in
+-- format_version.go.

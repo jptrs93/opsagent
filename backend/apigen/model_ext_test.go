@@ -104,7 +104,7 @@ func TestACloneMutationIsACreateWithASource(t *testing.T) {
 }
 
 func TestABlockYieldsCoreThenReportedMutations(t *testing.T) {
-	status := CoreEntity{Value: CoreEntityValueOneof{NodeStatus: &NodeStatus{NodeID: 3}}}
+	status := CoreEntity{Value: CoreEntityValueOneof{NodeObservedStatus: &NodeObservedStatus{NodeID: 3}}}
 	node := CoreEntity{Value: CoreEntityValueOneof{Node: &Node{ID: 3}}}
 	b := &Block{
 		BlockSeq: 5,
@@ -113,18 +113,18 @@ func TestABlockYieldsCoreThenReportedMutations(t *testing.T) {
 			{Header: NodeAuthor(1).Header(10), Mutations: []Mutation{DeleteMutationOf(CoreEntityType_CORE_ENTITY_INSTANCE, 8)}},
 		}}),
 		Reported: Some(StreamBlock{Events: []WriteEvent{
-			{Header: NodeAuthor(3).Header(10), Mutations: []Mutation{UpdateMutationOf(CoreEntityType_CORE_ENTITY_NODE_STATUS, 3, status)}},
+			{Header: NodeAuthor(3).Header(10), Mutations: []Mutation{UpdateMutationOf(CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, 3, status)}},
 		}}),
 	}
 	var types []CoreEntityType
 	for m := range b.Mutations() {
 		types = append(types, m.Type())
 	}
-	want := []CoreEntityType{CoreEntityType_CORE_ENTITY_NODE, CoreEntityType_CORE_ENTITY_INSTANCE, CoreEntityType_CORE_ENTITY_NODE_STATUS}
+	want := []CoreEntityType{CoreEntityType_CORE_ENTITY_NODE, CoreEntityType_CORE_ENTITY_INSTANCE, CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS}
 	if !slices.Equal(types, want) {
 		t.Fatalf("mutations of the block = %v, want %v", types, want)
 	}
-	if !b.Has(CoreEntityType_CORE_ENTITY_NODE_STATUS) || b.Has(CoreEntityType_CORE_ENTITY_DEPLOYMENT) {
+	if !b.Has(CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS) || b.Has(CoreEntityType_CORE_ENTITY_DEPLOYMENT) {
 		t.Fatal("Has does not report the types the block carries")
 	}
 	events := 0

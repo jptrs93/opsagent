@@ -11,6 +11,7 @@ import (
 // currently running.
 type ContainerState struct {
 	ID          string
+	Image       string
 	TaskRunning bool
 }
 
@@ -30,6 +31,9 @@ func (c *Client) ListContainerStates(ctx context.Context) ([]ContainerState, err
 	out := make([]ContainerState, 0, len(containers))
 	for _, container := range containers {
 		st := ContainerState{ID: container.ID()}
+		if info, err := container.Info(ctx, containerd.WithoutRefreshedMetadata); err == nil {
+			st.Image = info.Image
+		}
 		if task, err := container.Task(ctx, nil); err == nil {
 			if status, err := task.Status(ctx); err == nil && status.Status == containerd.Running {
 				st.TaskRunning = true

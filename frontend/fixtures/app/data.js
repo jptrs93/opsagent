@@ -1,6 +1,6 @@
 import {DATASETS as ACCESS} from "/fixtures/users-redesign/mock.js";
 import {allDomainsExcluding, allowEffect, denyEffect, exactDomains} from "/src/lib/domainPolicies.js";
-import {allowEffect as allowRule, entityRef, exactSelector, exactUsersSelector, ruleGrantSource, templateGrantSource} from "/src/lib/authz.js";
+import {allExcludingSelector, allowEffect as allowRule, entityRef, exactSelector, exactServiceAccountsSelector, exactUsersSelector, ruleGrantSource, templateGrantSource} from "/src/lib/authz.js";
 import {exactNodes, runPermission} from "/src/lib/nodeAccessPolicies.js";
 import {builtinPolicies, runSpaces} from "/fixtures/nodeAccess.js";
 
@@ -8,7 +8,8 @@ export const T = {
     DEPLOYMENT: 1, INSTANCE: 2, NODE: 3, SECRET: 4, PLAIN_VALUE: 5, ASSET: 6, NETWORK_POLICY: 7, SPACE: 8, USER: 9,
     VAULT_DIRECTORY: 10, ASSET_DIRECTORY: 11, AUTHZ_GRANT_TEMPLATE: 12, AUTHZ_GRANT: 13, SYSTEM_CONFIG: 15,
     INSTANCE_STATUS: 16, NODE_STATUS: 17, AGENT_SESSION: 18, USER_SESSION: 19, SPACE_DOMAIN_POLICY: 22,
-    NODE_ACCESS_POLICY: 23, USER_INVITE: 28, USER_RECOVERY: 29,
+    NODE_ACCESS_POLICY: 23, USER_INVITE: 28, USER_RECOVERY: 29, NODE_INVITE: 30, NODE_PROFILE: 31,
+    SERVICE_ACCOUNT: 33, AGENT_SESSION_INVITE: 36,
 };
 
 export const SIGNED_IN_USER = 1;
@@ -17,6 +18,7 @@ export const AGENT_VERSION = "v0.0.621";
 export const RUNTIME_VERSIONS = "containerd 2.0.4, runc 1.2.6";
 
 const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
+const GIB = 1024 ** 3;
 
 export const SPACE = {system: 0, global: 1, prod: 2, staging: 3, dev: 4};
 export const NODE = {primary: 1, a: 2, b: 3, c: 4, edge: 5, pending: 6, evicted: 7};
@@ -176,27 +178,55 @@ export function buildDataset(now = Date.now()) {
             entityTypes: exactSelector("entityTypes", [2]), entityRefs: exactSelector("entityRefs", [entityRef("deployment", 17)]),
         }}),
     }, {author: 1, at: ago(12 * DAY)});
+    // The service accounts: billing-cron runs as "billing", which may view
+    // and update the deployments of prod, and "ci" has no grant yet.
+    put(T.SERVICE_ACCOUNT, 1, {id: 1, name: "billing"}, {author: 1, at: ago(9 * DAY)});
+    put(T.SERVICE_ACCOUNT, 2, {id: 2, name: "ci"}, {author: 1, at: ago(2 * DAY)});
+    put(T.AUTHZ_GRANT, 14, {
+        id: 14, name: "billing_rollouts", disabled: false, builtin: 0, users: exactServiceAccountsSelector([1]),
+        grant: ruleGrantSource({effect: allowRule(false), selector: {
+            permissions: exactSelector("permissions", [2, 4]), spaces: exactSelector("spaces", [SPACE.prod]),
+            entityTypes: exactSelector("entityTypes", [2]), entityRefs: allExcludingSelector("entityRefs"),
+        }}),
+    }, {author: 1, at: ago(9 * DAY)});
     const hiddenGrants = [{type: T.DEPLOYMENT, id: 17, count: 2}];
 
     // --- nodes ----------------------------------------------------------------
     const nodes = [
         {id: NODE.primary, name: "primary", identifier: "7c1f0a6e-3b2d-4e8f-9a01-5d6c7b8e9f10", roles: [0], ula: "fd7a:115c:a1e0::1", host: [v4(10, 0, 0, 11), v4(203, 0, 113, 4), v6("2001:db8::11")], remote: "10.0.0.11", connectedAgo: 18 * DAY, enrolled: 120 * DAY},
         {id: NODE.a, name: "worker-a", identifier: "a19b4f02-5ca3-4ad2-9b61-ee0d1c2a3b44", roles: [1], ula: "fd7a:115c:a1e0::2", host: [v4(10, 0, 0, 12)], remote: "10.0.0.12", connectedAgo: 12 * DAY, enrolled: 110 * DAY},
-        {id: NODE.b, name: "worker-b", identifier: "b7e2c813-1d4f-4a8e-a0c2-9f3b7d1e5c66", roles: [1], ula: "fd7a:115c:a1e0::3", host: [v4(10, 0, 0, 13), v4(203, 0, 113, 6)], remote: "10.0.0.13", connectedAgo: 2 * HOUR, enrolled: 95 * DAY},
+        {id: NODE.b, name: "worker-b", identifier: "b7e2c813-1d4f-4a8e-a0c2-9f3b7d1e5c66", roles: [1], ula: "fd7a:115c:a1e0::3", host: [v4(10, 0, 0, 13), v4(203, 0, 113, 6)], remote: "10.0.0.13", connectedAgo: 2 * HOUR, enrolled: 95 * DAY,
+            cpus: 32, memGiB: 256, diskGiB: 492, gpus: [
+                {kind: 1, id: "GPU-3f1c9a52-7d0e-4b2a-9c61-0e8d4f2a7b13", model: "NVIDIA L40S", memoryBytes: 48 * GIB},
+                {kind: 1, id: "GPU-8a4e2d71-1b6f-4c3e-a5d9-7f2c0b9e4a26", model: "NVIDIA L40S", memoryBytes: 48 * GIB}]},
+        {id: NODE.edge, name: "edge-1", identifier: "d8f3a7b2-6e1c-4f9a-8d2b-3c7e1f5a9b88", roles: [1], ula: "fd7a:115c:a1e0::5", host: [v4(198, 51, 100, 20)], remote: "198.51.100.20", connectedAgo: 9 * DAY, enrolled: 40 * DAY, connected: false, arch: 2, cpus: 4, memGiB: 8, diskGiB: 120},
         {id: NODE.c, name: "worker-c", identifier: "c4d9e1f0-8b2a-4c6d-b3e7-1a5f9c8d2e77", roles: [1], ula: "fd7a:115c:a1e0::4", host: [v4(10, 0, 0, 14)], remote: "10.0.0.14", connectedAgo: 5 * DAY, enrolled: 60 * DAY, status: 6, version: "v0.0.620", runtime: "containerd 2.0.3, runc 1.2.5"},
-        {id: NODE.edge, name: "edge-1", identifier: "d8f3a7b2-6e1c-4f9a-8d2b-3c7e1f5a9b88", roles: [1], ula: "fd7a:115c:a1e0::5", host: [v4(198, 51, 100, 20)], remote: "198.51.100.20", connectedAgo: 9 * DAY, enrolled: 40 * DAY, connected: false},
     ];
+    const OPS_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3m9yQe2Vb7Lr0hQf8sXc1nTzP4wJgA6dUo5RkiE2Ht";
+    const CI_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF0aT7cWq3nLm8XyB2vR6eJd9Kp1sHu4GzQo5iNw3Cfb";
+    put(T.NODE_PROFILE, 1, {id: 1, name: "keys-only", ssh: {passwordAuthentication: false, mode: 2, accounts: [
+        {user: "ubuntu", authorizedKeys: [{key: OPS_KEY, comment: "ops@laptop"}]},
+        {user: "deploy", authorizedKeys: [{key: CI_KEY, comment: "ci-deploy"}]},
+    ]}},
+        {author: 1, at: ago(20 * DAY), meta: {written: 2}});
+    put(T.NODE_PROFILE, 2, {id: 2, name: "break-glass", ssh: {passwordAuthentication: true, mode: 1, accounts: [{user: "ubuntu", authorizedKeys: [{key: OPS_KEY, comment: "ops@laptop"}]}]}},
+        {author: 1, at: ago(6 * DAY), meta: {written: 1}});
+    const profileOf = {[NODE.a]: {profile: 1, applied: {profileId: 1, version: 2, sshMissingAccounts: ["deploy"]}}, [NODE.b]: {profile: 2, applied: {profileId: 2, version: 1, sshFailure: "/etc/ssh/sshd_config has no Include of /etc/ssh/sshd_config.d/*.conf"}}};
     nodes.forEach((n, i) => {
         put(T.NODE, n.id, {
+            profile: profileOf[n.id]?.profile,
             id: n.id, status: n.status || 4,
             operator: {name: n.name, roles: n.roles, enrolledTime: new Date(ago(n.enrolled))},
-            reported: {identifier: n.identifier, underlayAddress: v6(n.ula), wgPublicKey: WG_KEYS[i], hostAddresses: n.host},
+            software: {agent: {version: n.version || AGENT_VERSION}, net: {version: n.version || AGENT_VERSION}},
+            reported: {identifier: n.identifier, underlayAddress: v6(n.ula), wgPublicKey: WG_KEYS[i], hostAddresses: n.host,
+                architecture: n.arch || 1, capacity: {cpuCount: n.cpus || 8, memoryBytes: (n.memGiB || 32) * GIB, diskBytes: (n.diskGiB || 500) * GIB, devices: n.gpus || []},
+                software: {agent: {version: n.version || AGENT_VERSION}, net: {version: n.version || AGENT_VERSION}}, profile: profileOf[n.id]?.applied},
         }, {author: 1, at: ago(n.enrolled)});
         const connected = n.connected !== false;
         put(T.NODE_STATUS, n.id, {
             nodeId: n.id, updatedAt: new Date(ago(connected ? 4e3 : n.connectedAgo - HOUR)), isConnected: connected,
             lastConnectedAt: new Date(ago(n.connectedAgo)), remoteAddress: `${n.remote}:${41000 + i * 17}`,
-            opendeployVersion: n.version || AGENT_VERSION, runtimeVersions: n.runtime || RUNTIME_VERSIONS,
+            runtimeVersions: n.runtime || RUNTIME_VERSIONS,
         }, {author: 0, at: ago(connected ? 4e3 : n.connectedAgo)});
     });
     put(T.NODE, NODE.evicted, {
@@ -205,13 +235,16 @@ export function buildDataset(now = Date.now()) {
         reported: {identifier: "e2a6c4d8-0f3b-4e7a-9c1d-5b8f2a6e4c99", underlayAddress: v6("fd7a:115c:a1e0::7"), wgPublicKey: WG_KEYS[6], hostAddresses: [v4(10, 0, 0, 9)]},
     }, {author: 1, at: ago(20 * DAY)});
     put(T.NODE, NODE.pending, {
-        id: NODE.pending, status: 1, enrollmentRequestedAt: new Date(ago(6 * MIN)),
+        id: NODE.pending, status: 1, invite: 1,
         operator: {name: "", roles: [1]},
-        reported: {identifier: "f5b1d9e3-2c7a-4b8f-a6e0-4d9c3b7f1a00", underlayAddress: v6("fd7a:115c:a1e0::6"), wgPublicKey: WG_KEYS[5], hostAddresses: [v4(10, 0, 0, 17)]},
+        reported: {identifier: "f5b1d9e3-2c7a-4b8f-a6e0-4d9c3b7f1a00", underlayAddress: v6("fd7a:115c:a1e0::6"), wgPublicKey: WG_KEYS[5], hostAddresses: [v4(10, 0, 0, 17)],
+            software: {agent: {version: AGENT_VERSION}}},
     }, {author: 0, at: ago(6 * MIN)});
+    put(T.NODE_INVITE, 1, {id: 1, label: "rack 4", maxUses: 6, uses: 3}, {author: SIGNED_IN_USER, at: ago(3 * DAY)});
+    put(T.NODE_INVITE, 2, {id: 2, label: "first rollout", uses: 4, revokedAt: new Date(ago(60 * DAY))}, {author: SIGNED_IN_USER, at: ago(90 * DAY)});
     put(T.NODE_STATUS, NODE.pending, {
-        nodeId: NODE.pending, updatedAt: new Date(ago(5e3)), isConnected: true, lastConnectedAt: new Date(ago(6 * MIN)),
-        remoteAddress: "10.0.0.17:52114", opendeployVersion: AGENT_VERSION, runtimeVersions: RUNTIME_VERSIONS,
+        nodeId: NODE.pending, updatedAt: new Date(ago(5e3)), isConnected: false,
+        remoteAddress: "10.0.0.17:52114", runtimeVersions: RUNTIME_VERSIONS,
     }, {author: 0, at: ago(5e3)});
 
     // --- vault directories, secrets, plain values -----------------------------------
@@ -282,9 +315,10 @@ export function buildDataset(now = Date.now()) {
     const nixSource = (target, repo = "github.com/acme/platform") => ({value: {nixImageBuild: {repo, flake: "flake.nix", target}}});
     const imageSource = (image) => ({value: {remoteImage: {image}}});
     const https = (hostname, containerPort, extra = {}) => ({hostname, config: {value: {https: {containerPort, backendProtocol: 2, certSource: {value: {acme: {challenge: 1}}}, ...extra}}}});
-    const deployment = ({id, name, spaceId, node, source, version, env = {}, running = true, ingress, ports, rollover = false, volume = "/data", mounts}) => ({
+    const deployment = ({id, name, spaceId, node, source, version, env = {}, running = true, ingress, ports, rollover = false, volume = "/data", mounts, serviceAccount}) => ({
         id, name, spaceId,
         spec: {
+            ...(serviceAccount ? {serviceAccount} : {}),
             workload: {value: {container: {
                 source, version,
                 runtime: {envVars: env, defaultVolume: volume ? {containerPath: volume} : {disabled: true}, ...(mounts ? {assetMounts: mounts} : {})},
@@ -356,7 +390,7 @@ export function buildDataset(now = Date.now()) {
     [{ago: 90 * DAY, version: "16.3"}, {ago: 9 * DAY, version: "16.4", author: 4}],
     [{status: 2}]);
 
-    addDeployment({id: 5, name: "billing-cron", spaceId: SPACE.prod, node: NODE.a, source: nixSource(".#billing-image"),
+    addDeployment({id: 5, name: "billing-cron", spaceId: SPACE.prod, node: NODE.a, source: nixSource(".#billing-image"), serviceAccount: 1,
         env: {STRIPE_API_KEY: secretEnv(3, 1), STRIPE_WEBHOOK_SECRET: secretEnv(4, 1), DATABASE_PASSWORD: secretEnv(2, 1)}},
     [{ago: 33 * DAY, version: C("billing-1")}, {ago: 26 * HOUR, version: C("billing-2"), author: 2}],
     [{status: 5, restarts: 14, lastRestart: 2 * MIN, exitCode: 1, updated: 90e3}]);
@@ -418,17 +452,6 @@ export function buildDataset(now = Date.now()) {
     [{ago: 26 * DAY, version: "2.3.0", running: true, author: 3}, {ago: 2 * DAY, version: "2.3.0", running: false, author: 3}],
     [{status: 3, state: 2, updated: 2 * DAY}]);
 
-    const systemNodes = [NODE.a, NODE.b, NODE.c, NODE.edge, NODE.primary];
-    const systemVersion = (node) => node === NODE.c ? "v0.0.620" : AGENT_VERSION;
-    systemNodes.forEach((node, i) => {
-        for (const [offset, name, image] of [[100, "opendeploy", "github.com/jptrs93/opsagent"], [110, "opendeploy-net", "github.com/jptrs93/opsagent"]]) {
-            const v = systemVersion(node);
-            addDeployment({id: offset + i + 1, name, spaceId: SPACE.system, node, source: imageSource(image), volume: null},
-                [{ago: 30 * DAY, version: "v0.0.618", author: 0}, {ago: 2 * DAY + i * HOUR, version: v, author: 1}],
-                [node === NODE.edge ? {status: 2, updated: 9 * DAY} : {status: 2}]);
-        }
-    });
-
     // --- policies -------------------------------------------------------------
     const space = (spaceId) => ({target: {value: {space: {spaceId}}}});
     const dep = (deploymentId) => ({target: {value: {deployment: {deploymentId}}}});
@@ -467,11 +490,19 @@ export function buildDataset(now = Date.now()) {
     userSession(4, "us_5a7e3d9b0c1f4a88", {expiresAt: new Date(now + 2 * DAY), revokedAt: new Date(ago(2 * DAY)), requestingAddress: "192.0.2.14", userAgent: chromeMac}, 5);
 
     const agentSession = (id, sessionId, extra, minutesAgo) => put(T.AGENT_SESSION, id, {id, sessionId, userId: SIGNED_IN_USER, ...extra}, {author: SIGNED_IN_USER, at: ago(minutesAgo * MIN)});
-    agentSession(1, "as_4c1d9e7f20b3", {status: 1, requestingAddress: "10.0.0.31", approvalCode: "K7QZ-4PXM"}, 2);
-    agentSession(2, "as_b81f02a6c94e", {status: 2, approvedAt: new Date(ago(3 * HOUR)), requestingAddress: "10.0.0.31", token: {prefix: "oda_3f9c", expiresAt: new Date(now + 21 * HOUR)}}, 190);
-    agentSession(3, "as_77a0e3d51f28", {status: 2, approvedAt: new Date(ago(3 * DAY)), requestingAddress: "203.0.113.50", token: {prefix: "oda_91e2", expiresAt: new Date(ago(2 * DAY))}}, 3 * 1440);
-    agentSession(4, "as_0e5c6b9a8d17", {status: 4, approvedAt: new Date(ago(6 * DAY)), requestingAddress: "198.51.100.88", token: {prefix: "oda_6d04", expiresAt: new Date(now + DAY)}}, 6 * 1440);
+    agentSession(1, "as_4c1d9e7f20b3", {status: 1, requestingAddress: "10.0.0.31", approvalCode: "K7QZ-4PXM", invite: 1}, 2);
+    agentSession(2, "as_b81f02a6c94e", {status: 2, approvedAt: new Date(ago(3 * HOUR)), requestingAddress: "10.0.0.31", token: {prefix: "oda_3f9c", expiresAt: new Date(now + 21 * HOUR)}, invite: 1}, 190);
+    agentSession(3, "as_77a0e3d51f28", {status: 2, approvedAt: new Date(ago(3 * DAY)), requestingAddress: "203.0.113.50", token: {prefix: "oda_91e2", expiresAt: new Date(ago(2 * DAY))}, invite: 2}, 3 * 1440);
+    agentSession(4, "as_0e5c6b9a8d17", {status: 4, approvedAt: new Date(ago(6 * DAY)), requestingAddress: "198.51.100.88", token: {prefix: "oda_6d04", expiresAt: new Date(now + DAY)}, invite: 3}, 6 * 1440);
     agentSession(5, "as_2f9d4e1c7b60", {status: 3, requestingAddress: "192.0.2.77"}, 8 * 1440);
+
+    // The agent links of the signed-in user: one open, one used up, one
+    // revoked and one expired.
+    const agentLink = (id, label, extra, daysAgo) => put(T.AGENT_SESSION_INVITE, id, {id, label, uses: 0, userId: SIGNED_IN_USER, ...extra}, {author: SIGNED_IN_USER, at: ago(daysAgo * DAY)});
+    agentLink(1, "laptop", {uses: 2, expiresAt: new Date(now + 6 * DAY)}, 1);
+    agentLink(2, "ci runner", {maxUses: 1, uses: 1, expiresAt: new Date(now + 4 * DAY)}, 3);
+    agentLink(3, "", {uses: 1, expiresAt: new Date(now + DAY), revokedAt: new Date(ago(5 * DAY))}, 6);
+    agentLink(4, "old workstation", {maxUses: 5, uses: 0, expiresAt: new Date(ago(2 * DAY))}, 9);
 
     // --- system config ----------------------------------------------------------
     put(T.SYSTEM_CONFIG, 1, {
@@ -480,7 +511,7 @@ export function buildDataset(now = Date.now()) {
         settings: {
             httpWeb: {enabled: literal(false), listen: literal(":80")},
             httpsWeb: {enabled: literal(true), listen: literal(":443"), tlsSelfManaged: literal(false), acmeHosts: literal("opendeploy.example.net"), acmeEmail: literal("ops@example.net")},
-            cluster: {listen: literal("10.0.0.11:9443"), enrollmentListen: literal("10.0.0.11:9444")},
+            cluster: {listen: literal("10.0.0.11:9443")},
             repo: {githubToken: {secretId: 8, version: 2}},
             backup: {
                 enabled: literal(true), s3AccessKeyId: literal("AKIA4EXAMPLE7Q2DPRIM"), s3SecretAccessKey: {secretId: 9, version: 1},

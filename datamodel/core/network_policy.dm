@@ -1,14 +1,14 @@
-type NetworkPolicy@7 root {
+type NetworkPolicy@R7 {
     id@1: u64 [key]
     action@2: enum NetworkPolicyAction {
         Allow@1
     }
     source@3: type NetworkPolicyPeer {
-        target@1: type SpacePeer@1 {
+        target@1: type SpacePeer@C23 {
             space_id@1: Space.id
-        } | type DeploymentPeer@2 {
+        }@1 | type DeploymentPeer@C24 {
             deployment_id@1: Deployment.id
-        }
+        }@2
     }
     destination@4: NetworkPolicy.NetworkPolicyPeer
     ports@5: []type NetPortMatch {
@@ -16,14 +16,19 @@ type NetworkPolicy@7 root {
             Tcp@1
             Udp@2
         }
-        range@2: type PortRange {
-            start@1: u32 [max = 65535, min = 1]
-            end@2: u32 [max = 65535, min = 1]
-            laws {
-                ordered {
+        range@2: type PortRange@C25 {
+            start@1: Port
+            end@2: Port
+            laws value {
+                ordered@1 {
                     assert start <= end
                 }
             }
+        }
+    }
+    laws global {
+        peers_in_different_spaces@1 {
+            prose "the space of the source is not the space of the destination, where the space of a deployment peer is the space of its deployment"
         }
     }
 }

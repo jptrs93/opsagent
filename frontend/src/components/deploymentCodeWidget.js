@@ -36,7 +36,7 @@ const {button, div, span} = van.tags;
 const GLOBAL_SPACE_ID = 1;
 
 const schemaProperties = [
-    "name", "space", "node", "image", "repo", "flake", "target", "user", "command",
+    "name", "space", "service_account", "node", "image", "repo", "flake", "target", "user", "command",
     "working_dir", "mounts", "dev_shm_size_kb", "file_descriptor_limit", "strategy",
     "readiness_timeout_seconds", "version", "mode", "scheduling", "desired_running",
     "read_only", "executable", "hostname", "container_port", "host_port", "protocol", "allow", "deny",
@@ -100,6 +100,7 @@ function catalogArrays(catalogs) {
         deployments: list("deployments"),
         vaultDirectories: list("vaultDirectories"),
         assetDirectories: list("assetDirectories"),
+        serviceAccounts: list("serviceAccounts"),
     };
 }
 
@@ -154,6 +155,7 @@ function catalogCompletionOptions(namespace, catalogs, text, insideQuotes, selec
     const type = namespace === "address" ? "deployment" : namespace;
     const collection = type === "space" ? refs.spaces
         : type === "node" ? refs.nodes
+            : type === "service_account" ? refs.serviceAccounts
             : type === "asset" ? refs.assets
                 : type === "secret" ? refs.secretRefs
                     : type === "plainValue" ? refs.plainValueRefs
@@ -376,7 +378,7 @@ function schemaCompletion(catalogs, versionCompletions) {
             };
         }
 
-        const reference = /(address|deployment|space|node)\(\s*(?:"([^"\n]*)|([A-Za-z0-9_.-]*))$/.exec(prefix);
+        const reference = /(address|deployment|space|node|service_account)\(\s*(?:"([^"\n]*)|([A-Za-z0-9_.-]*))$/.exec(prefix);
         if (reference) {
             const partial = reference[2] ?? reference[3] ?? "";
             const insideQuotes = reference[2] !== undefined;

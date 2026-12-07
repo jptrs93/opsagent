@@ -1,0 +1,15 @@
+# RR-23 checks against f404d9ef (PASS = closed, or what remains is as stated)
+=== RUN   TestRecheckEnrollmentWithoutANodeInviteCreatesNoNode
+    security_recheck_20261206_rr23_test.go:48: CLOSED: five requests with no token or with a token no invite holds are refused as node_invite_invalid, and write no block and no node (RR-23)
+--- PASS: TestRecheckEnrollmentWithoutANodeInviteCreatesNoNode (0.02s)
+=== RUN   TestRecheckANodeInviteBoundsTheNodesItsHolderCreates
+    security_recheck_20261206_rr23_test.go:78: CLOSED: an invite with a limit of two creates two nodes; a third key is refused by the rule of a closed invite and 20 repeats of one key are refused, and neither writes a block (RR-23)
+--- PASS: TestRecheckANodeInviteBoundsTheNodesItsHolderCreates (0.02s)
+=== RUN   TestRecheckARevokedNodeInviteCreatesNoNode
+    security_recheck_20261206_rr23_test.go:95: CLOSED: a request with the token of a revoked invite is refused and writes no block and no node (RR-23)
+--- PASS: TestRecheckARevokedNodeInviteCreatesNoNode (0.02s)
+=== RUN   TestRecheckWhatANodeInviteLeavesOfRR23
+    security_recheck_20261206_rr23_test.go:120: REMAINS: a rejected node keeps its row for good and stays counted against its invite, and an invite with no limit created a node for each of 25 keys. The holder of a link is bounded by the limit a user gave the invite, by the limiter of the route and by a revoke (RR-23)
+--- PASS: TestRecheckWhatANodeInviteLeavesOfRR23 (0.03s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/app/primary/webuihandler	0.517s

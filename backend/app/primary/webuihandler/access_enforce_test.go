@@ -9,14 +9,14 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
@@ -37,28 +37,25 @@ func newEnforcementTestHandler(t *testing.T) (*Handler, *apigen.Space) {
 	if err != nil {
 		t.Fatalf("systemconfig.InitializeService: %v", err)
 	}
-	authzService, err := authz.Open(store)
-	if err != nil {
-		t.Fatalf("authz.Open: %v", err)
-	}
+	authzService := grants.Open(store)
 	for id, name := range map[uint64]string{1: "admin", 2: "spaceop", 3: "viewer"} {
-		users.Write(store, &apigen.User{ID: id, Name: apigen.Some(name)})
+		statetest.WriteUser(store, &apigen.User{ID: id, Name: apigen.Some(name)})
 	}
-	if _, err := authzService.CreateGrant(clusterAdminGrant(1), store.Self()); err != nil {
+	if _, err := seedGrant(store, clusterAdminGrant(1)); err != nil {
 		t.Fatalf("seed admin grant: %v", err)
 	}
-	if _, err := authzService.CreateGrant(templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, nodes.DefaultSpaceID)), store.Self()); err != nil {
+	if _, err := seedGrant(store, templateGrant(2, authz.SpaceAdminTemplateID, spaceBinding(1, nodes.DefaultSpaceID))); err != nil {
 		t.Fatalf("seed space_admin grant: %v", err)
 	}
-	if _, err := authzService.CreateGrant(ruleGrant(3, allowRule(apigen.AuthzSelector{
+	if _, err := seedGrant(store, ruleGrant(3, allowRule(apigen.AuthzSelector{
 		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
 		Spaces:      exactSpaces(nodes.DefaultSpaceID),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_PLAIN_VALUE),
 		EntityRefs:  allEntityRefs(),
-	})), store.Self()); err != nil {
+	}))); err != nil {
 		t.Fatalf("seed viewer grant: %v", err)
 	}
-	staging, err := nodes.CreateSpace(store, "staging", store.Self())
+	staging, err := seedSpace(store, "staging")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -137,7 +134,9 @@ func TestEnforcementDelegated(t *testing.T) {
 
 	// cluster_admin's delegable rule excludes space 0 entirely, so cluster-level
 	// operations are human-only even for a fully privileged agent.
-	if _, err := h.clusterSettingsUpdate(agent, &apigen.ClusterSettings{}); !errors.Is(err, AccessDeniedErr) {
+	settings := h.SystemConfig.Snapshot().Settings
+	settings.HttpsWeb.AcmeEmail = systemconfig.StringLiteral("ops@example.com")
+	if _, err := h.clusterSettingsUpdate(agent, &settings); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("delegated cluster settings update: got %v, want AccessDeniedErr", err)
 	}
 	if _, err := h.plainValuesCreate(agent, nodes.DefaultSpaceID, 0, "agent.conf", "x"); err != nil {
@@ -163,7 +162,15 @@ func TestEnforcementDelegated(t *testing.T) {
 	if _, err := h.PostV1SecretsReveal(agent, &apigen.SecretRevealRequest{SecretID: first.ID, Version: first.Version}); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("delegated reveal: got %v, want AccessDeniedErr", err)
 	}
-	if _, err := h.secretsSet(agent, &apigen.SecretSetRequest{SecretID: meta.SecretID, Value: []byte("x")}); !errors.Is(err, AccessDeniedErr) {
+	// The certificate check answers what the value holds, so it needs reveal.
+	checkCert := &apigen.SecretCertificateCheckRequest{SecretID: first.ID, Version: first.Version, Hostname: "app.example.com"}
+	if _, err := h.PostV1SecretsCheckCertificate(agent, checkCert); !errors.Is(err, AccessDeniedErr) {
+		t.Fatalf("delegated certificate check: got %v, want AccessDeniedErr", err)
+	}
+	if check, err := h.PostV1SecretsCheckCertificate(admin, checkCert); err != nil || check.Result != apigen.CertificateCheckResult_CERTIFICATE_CHECK_RESULT_NOT_A_CERTIFICATE_AND_KEY || check.NotAfter.Present {
+		t.Fatalf("certificate check of a password: %+v, %v, want not a certificate and key", check, err)
+	}
+	if _, err := h.secretsSet(agent, &secretSetRequest{SecretID: meta.SecretID, Value: []byte("x")}); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("delegated set: got %v, want AccessDeniedErr", err)
 	}
 	if err := deleteEntity(h, agent, secretEntity, meta.SecretID); !errors.Is(err, AccessDeniedErr) {
@@ -171,10 +178,10 @@ func TestEnforcementDelegated(t *testing.T) {
 	}
 	// Supplying the value on create is a read in disguise — it needs reveal on
 	// top of create, which the delegable rule withholds.
-	if _, err := h.secretsCreate(agent, &apigen.SecretCreateRequest{Key: "agent_supplied", SpaceID: nodes.DefaultSpaceID, Value: []byte("known")}); !errors.Is(err, AccessDeniedErr) {
+	if _, err := h.secretsCreate(agent, &secretCreateRequest{Key: "agent_supplied", SpaceID: nodes.DefaultSpaceID, Value: []byte("known")}); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("delegated value-supplied create: got %v, want AccessDeniedErr", err)
 	}
-	if _, err := h.secretsCreate(admin, &apigen.SecretCreateRequest{Key: "admin_supplied", SpaceID: nodes.DefaultSpaceID, Value: []byte("known")}); err != nil {
+	if _, err := h.secretsCreate(admin, &secretCreateRequest{Key: "admin_supplied", SpaceID: nodes.DefaultSpaceID, Value: []byte("known")}); err != nil {
 		t.Fatalf("admin value-supplied create: %v", err)
 	}
 	revealed, err := h.PostV1SecretsReveal(admin, &apigen.SecretRevealRequest{SecretID: first.ID, Version: first.Version})
@@ -202,51 +209,75 @@ func TestEnforcementDelegated(t *testing.T) {
 	}
 }
 
-// The node's system log (deployment_id = 0) is the opendeploy system
-// deployment's log, gated on view_logs for that deployment in the system
-// space; a permission on the node entity does not open it.
-func TestEnforcementSystemLogIsTheSystemDeploymentsLog(t *testing.T) {
+// The logs of the agent and of the proxy of a node are read by the node and
+// its component, and need view_logs on the node; a permission on the
+// deployments of space 0 does not open them.
+func TestEnforcementTheLogsOfANodeNeedViewLogsOnTheNode(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
-	deployments.EnsureSystem(h.Store, node.ID, "v1.2.3")
-	self := findSystemDeployment(t, h.Store, node.ID)
-	if self.Deployment.SpaceID != 0 {
-		t.Fatalf("system deployment lives in space %d, want 0", self.Deployment.SpaceID)
-	}
 	grantRule := func(userID uint64, entity apigen.AuthzEntityKind) {
 		t.Helper()
-		if _, err := h.Authz.CreateGrant(ruleGrant(userID, allowRule(apigen.AuthzSelector{
+		if _, err := seedGrant(h.Store, ruleGrant(userID, allowRule(apigen.AuthzSelector{
 			Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW, apigen.AuthzVerb_AUTHZ_VERB_VIEW_LOGS),
 			Spaces:      exactSpaces(0),
 			EntityTypes: exactEntityTypes(entity),
 			EntityRefs:  allEntityRefs(),
-		})), h.Store.Self()); err != nil {
+		}))); err != nil {
 			t.Fatalf("grant %v to user %d: %v", entity, userID, err)
 		}
 	}
-	users.Write(h.Store, &apigen.User{ID: 4, Name: apigen.Some("deploylogs")})
-	users.Write(h.Store, &apigen.User{ID: 5, Name: apigen.Some("nodelogs")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 4, Name: apigen.Some("deploylogs")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 5, Name: apigen.Some("nodelogs")})
 	grantRule(4, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT)
 	grantRule(5, apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_NODE)
 
-	if got, err := h.logQueryTargetNode(enforceCtx(1, false), 0, node.ID); err != nil || got != node.ID {
-		t.Fatalf("admin system log: got node %d, %v", got, err)
+	query := func(user uint64, component apigen.NodeComponent, nodeID uint64) (*apigen.LogQueryRequest, uint64, error) {
+		req := &apigen.LogQueryRequest{NodeComponent: component, TargetNodeID: nodeID}
+		got, err := h.logQueryTargetNode(enforceCtx(user, false), req)
+		return req, got, err
 	}
-	if got, err := h.logQueryTargetNode(enforceCtx(4, false), 0, node.ID); err != nil || got != node.ID {
-		t.Fatalf("view_logs on system-space deployments: got node %d, %v; want allowed", got, err)
+	for _, c := range []struct {
+		component  apigen.NodeComponent
+		deployment uint64
+	}{{apigen.NodeComponent_NODE_COMPONENT_AGENT, 0}, {apigen.NodeComponent_NODE_COMPONENT_NET, 1}} {
+		if req, got, err := query(1, c.component, node.ID); err != nil || got != node.ID || req.DeploymentID != c.deployment {
+			t.Fatalf("admin, %v: node %d, deployment %d, %v", c.component, got, req.DeploymentID, err)
+		}
+		if req, got, err := query(5, c.component, node.ID); err != nil || got != node.ID || req.DeploymentID != c.deployment {
+			t.Fatalf("view_logs on nodes, %v: node %d, deployment %d, %v", c.component, got, req.DeploymentID, err)
+		}
+		if _, _, err := query(4, c.component, node.ID); !errors.Is(err, deployrules.NotFoundErr) {
+			t.Fatalf("view_logs on the deployments of space 0, %v: got %v, want NotFoundErr", c.component, err)
+		}
+		if _, _, err := query(2, c.component, node.ID); !errors.Is(err, deployrules.NotFoundErr) {
+			t.Fatalf("space_admin of the default space, %v: got %v, want NotFoundErr", c.component, err)
+		}
 	}
-	if _, err := h.logQueryTargetNode(enforceCtx(5, false), 0, node.ID); !errors.Is(err, deployments.NotFoundErr) {
-		t.Fatalf("view_logs on nodes only: got %v, want NotFoundErr", err)
+	if _, _, err := query(1, apigen.NodeComponent_NODE_COMPONENT_AGENT, 0); !errors.Is(err, MissingKeyErr) {
+		t.Fatalf("a component with no node: got %v, want MissingKeyErr", err)
 	}
-	if _, err := h.logQueryTargetNode(enforceCtx(2, false), 0, node.ID); !errors.Is(err, deployments.NotFoundErr) {
-		t.Fatalf("space_admin of the default space: got %v, want NotFoundErr", err)
+	req := &apigen.LogQueryRequest{NodeComponent: apigen.NodeComponent_NODE_COMPONENT_NET, TargetNodeID: node.ID, DeploymentID: 7}
+	if _, err := h.logQueryTargetNode(enforceCtx(1, false), req); !errors.Is(err, MissingKeyErr) {
+		t.Fatalf("a component with a deployment: got %v, want MissingKeyErr", err)
 	}
-	if _, err := h.logQueryTargetNode(enforceCtx(1, false), 0, node.ID+1); !errors.Is(err, deployments.NotFoundErr) {
-		t.Fatalf("node without a system deployment: got %v, want NotFoundErr", err)
+
+	metrics := func(user uint64, component apigen.NodeComponent) (*apigen.MetricsQueryRequest, []uint64, error) {
+		req := &apigen.MetricsQueryRequest{NodeComponent: component, TargetNodeID: node.ID}
+		got, err := h.metricsQueryNodes(enforceCtx(user, false), req)
+		return req, got, err
 	}
-	// The deployment's own id resolves to the same node under the same check.
-	if got, err := h.logQueryTargetNode(enforceCtx(4, false), self.Deployment.ID, 0); err != nil || got != node.ID {
-		t.Fatalf("system deployment by id: got node %d, %v", got, err)
+	for _, user := range []uint64{1, 5} {
+		if req, got, err := metrics(user, apigen.NodeComponent_NODE_COMPONENT_NET); err != nil || len(got) != 1 || got[0] != node.ID || req.DeploymentID != 1 {
+			t.Fatalf("the metrics of the proxy for user %d: nodes %v, deployment %d, %v", user, got, req.DeploymentID, err)
+		}
+	}
+	for _, user := range []uint64{2, 4} {
+		if _, _, err := metrics(user, apigen.NodeComponent_NODE_COMPONENT_NET); !errors.Is(err, deployrules.NotFoundErr) {
+			t.Fatalf("the metrics of the proxy for user %d: got %v, want NotFoundErr", user, err)
+		}
+	}
+	if _, _, err := metrics(1, apigen.NodeComponent_NODE_COMPONENT_AGENT); !errors.Is(err, MissingKeyErr) {
+		t.Fatalf("the metrics of the agent: got %v, want MissingKeyErr, as the node metrics hold them", err)
 	}
 }
 
@@ -275,7 +306,7 @@ func TestEnforcementStreamFiltering(t *testing.T) {
 		t.Fatalf("user 2 holds its own grant and the builtin grant, got %+v", grants)
 	}
 	for _, g := range fold[apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT] {
-		if !authz.GrantSelects(g.Value.AuthzGrant, 2) {
+		if !authz.GrantSelects(g.Value.AuthzGrant, authz.User(2)) {
 			t.Fatalf("a grant that does not select user 2 leaked to it: %+v", g.Value.AuthzGrant)
 		}
 	}
@@ -301,7 +332,7 @@ func TestEnforcementStreamFiltering(t *testing.T) {
 	}
 
 	// A grant change arrives as one frame with what the grant reveals.
-	if _, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self()); err != nil {
+	if _, err := seedGrant(h.Store, clusterAdminGrant(2)); err != nil {
 		t.Fatalf("CreateGrant: %v", err)
 	}
 	gained := recvMsg(t, states)
@@ -349,7 +380,7 @@ func TestEnforcementDerivedNodeVisibility(t *testing.T) {
 	if nodes := narrowed[apigen.CoreEntityType_CORE_ENTITY_NODE]; nodes[node.ID] != nil {
 		t.Fatalf("node narrowed to staging should be hidden, got %+v", nodes)
 	}
-	if statuses := narrowed[apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS]; statuses[node.ID] != nil {
+	if statuses := narrowed[apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS]; statuses[node.ID] != nil {
 		t.Fatalf("node statuses should filter with the node, got %+v", statuses)
 	}
 	if _, err := h.nodesRename(spaceop, node.ID, "sneaky"); !errors.Is(err, NodeNotFoundErr) {
@@ -363,12 +394,25 @@ func TestEnforcementDerivedNodeVisibility(t *testing.T) {
 func TestEnforcementUserRoster(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 
-	// The seeded default_user_visibility rule shows the roster to everyone,
-	// including agents and users with no grants at all.
+	// The seeded default_user_visibility rule shows the roster to every
+	// approved user, including agents and users with no grant of their own.
+	statetest.WriteUser(h.Store, &apigen.User{ID: 9, Name: apigen.Some("ungranted")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 10, Name: apigen.Some("waiting"), Status: apigen.UserStatus_USER_STATUS_UNAPPROVED_LOCKED, Invite: apigen.Some(uint64(1))})
 	for _, ctx := range []apigen.Context{enforceCtx(3, false), enforceCtx(3, true), enforceCtx(9, false)} {
-		if got := visibleOpening(t, h, ctx)[apigen.CoreEntityType_CORE_ENTITY_USER]; len(got) != 3 {
-			t.Fatalf("expected the full 3-user roster, got %+v", got)
+		if got := visibleOpening(t, h, ctx)[apigen.CoreEntityType_CORE_ENTITY_USER]; len(got) != 4 {
+			t.Fatalf("expected the roster of the 4 active users, got %+v", got)
 		}
+	}
+	// A user who was not approved holds no grant, the one of every user
+	// included.
+	if got := visibleOpening(t, h, enforceCtx(10, false))[apigen.CoreEntityType_CORE_ENTITY_USER]; len(got) != 1 || got[10] == nil {
+		t.Fatalf("a user who was not approved sees more than itself: %+v", got)
+	}
+	if got := visibleOpening(t, h, enforceCtx(10, false))[apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT]; len(got) != 0 {
+		t.Fatalf("a user who was not approved is sent a grant of every user: %+v", got)
+	}
+	if got := visibleOpening(t, h, enforceCtx(9, false))[apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT]; len(got) != 1 {
+		t.Fatalf("a user with no grant of its own is sent the grant of every user alone: %+v", got)
 	}
 
 	// The builtin grant cannot be disabled. A deny grant closes the roster
@@ -381,19 +425,19 @@ func TestEnforcementUserRoster(t *testing.T) {
 			Effect:   apigen.AuthzEffect{Value: apigen.AuthzEffectValueOneof{Deny: &apigen.AuthzDeny{}}},
 			Selector: g.Grant.Value.Rule.Selector,
 		}
-		if _, err := h.Authz.CreateGrant(&apigen.AuthzGrant{
+		if _, err := seedGrant(h.Store, &apigen.AuthzGrant{
 			Name:  apigen.Some("closed_roster"),
 			Users: authz.AllUsersExcluding(1),
 			Grant: apigen.AuthzGrantSource{Value: apigen.AuthzGrantSourceValueOneof{Rule: deny}},
-		}, h.Store.Self()); err != nil {
+		}); err != nil {
 			t.Fatalf("CreateGrant: %v", err)
 		}
 	}
 	if got := visibleOpening(t, h, enforceCtx(3, false))[apigen.CoreEntityType_CORE_ENTITY_USER]; len(got) != 1 || got[3] == nil {
 		t.Fatalf("under the deny a viewer should see only themself, got %+v", got)
 	}
-	if got := visibleOpening(t, h, enforceCtx(1, false))[apigen.CoreEntityType_CORE_ENTITY_USER]; len(got) != 3 {
-		t.Fatalf("cluster_admin should keep the roster, got %+v", got)
+	if got := visibleOpening(t, h, enforceCtx(1, false))[apigen.CoreEntityType_CORE_ENTITY_USER]; len(got) != 5 {
+		t.Fatalf("cluster_admin should keep the roster, with the user who waits for an approval, got %+v", got)
 	}
 }
 
@@ -419,13 +463,13 @@ func TestSpaceZeroSecretsOnTheUserPaths(t *testing.T) {
 	}
 	internal := spaceZeroSecret(t, h, "internal.cluster.ca.key")
 
-	if _, err := h.PostV1SecretsCreate(spaceAdmin, &apigen.SecretCreateRequest{Key: "bucket.key", Value: []byte("k"), SystemSpace: true}); !errors.Is(err, AccessDeniedErr) {
+	if _, err := h.postSecretsCreate(spaceAdmin, &secretCreateRequest{Key: "bucket.key", Value: []byte("k"), SystemSpace: true}); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("a space admin created a space 0 secret: err = %v, want %v", err, AccessDeniedErr)
 	}
-	if _, err := h.PostV1SecretsCreate(admin, &apigen.SecretCreateRequest{Key: "internal.mine", Value: []byte("k"), SystemSpace: true}); !errors.Is(err, SecretReservedNameErr) {
+	if _, err := h.postSecretsCreate(admin, &secretCreateRequest{Key: "internal.mine", Value: []byte("k"), SystemSpace: true}); !errors.Is(err, SecretReservedNameErr) {
 		t.Fatalf("a cluster admin created an internal name: err = %v, want %v", err, SecretReservedNameErr)
 	}
-	if _, err := h.PostV1SecretsCreate(admin, &apigen.SecretCreateRequest{Key: "bucket.key", Value: []byte("k"), SystemSpace: true}); err != nil {
+	if _, err := h.postSecretsCreate(admin, &secretCreateRequest{Key: "bucket.key", Value: []byte("k"), SystemSpace: true}); err != nil {
 		t.Fatalf("a cluster admin creating a space 0 secret: %v", err)
 	}
 	own := spaceZeroSecret(t, h, "bucket.key")
@@ -449,11 +493,11 @@ func TestSpaceZeroSecretsOnTheUserPaths(t *testing.T) {
 			return err
 		}},
 		{"set", func(ctx apigen.Context, id uint64, _ uint32) error {
-			_, err := h.PostV1SecretsSet(ctx, &apigen.SecretSetRequest{SecretID: id, Value: []byte("next")})
+			_, err := h.postSecretsSet(ctx, &secretSetRequest{SecretID: id, Value: []byte("next")})
 			return err
 		}},
 		{"rename", func(ctx apigen.Context, id uint64, _ uint32) error {
-			_, err := h.PostV1SecretsRename(ctx, &apigen.SecretRenameRequest{SecretID: id, NewKey: "renamed.key"})
+			_, err := h.postSecretsRename(ctx, &secretRenameRequest{SecretID: id, NewKey: "renamed.key"})
 			return err
 		}},
 		{"delete", func(ctx apigen.Context, id uint64, _ uint32) error {
@@ -475,7 +519,7 @@ func TestSpaceZeroSecretsOnTheUserPaths(t *testing.T) {
 		t.Fatalf("RevealInternal = %q, %v", got, err)
 	}
 
-	if _, err := h.PostV1SecretsRename(admin, &apigen.SecretRenameRequest{SecretID: own.SecretID, NewKey: "internal.bucket.key"}); !errors.Is(err, SecretReservedNameErr) {
+	if _, err := h.postSecretsRename(admin, &secretRenameRequest{SecretID: own.SecretID, NewKey: "internal.bucket.key"}); !errors.Is(err, SecretReservedNameErr) {
 		t.Fatalf("renaming a secret into the internal prefix: err = %v, want %v", err, SecretReservedNameErr)
 	}
 	for _, r := range refusals {
@@ -485,8 +529,8 @@ func TestSpaceZeroSecretsOnTheUserPaths(t *testing.T) {
 		}
 	}
 
-	if _, err := h.deploymentsCreate(admin, &deploymentCreateRequest{SpaceID: 0, Name: "rogue", Scheduling: apigen.DedicatedScheduling(false, 1)}); err == nil || !strings.Contains(err.Error(), "spaceId must be between 1") {
-		t.Fatalf("deployment create in space 0 err = %v, want space 0 rejection", err)
+	if _, err := h.deploymentsCreate(admin, &deploymentCreateRequest{SpaceID: 0, Name: "rogue", Scheduling: apigen.DedicatedScheduling(false, 1), Spec: remoteDeploymentSpec("nginx", hostNetworking())}); err == nil || !strings.Contains(err.Error(), apigen.LawDeploymentNotInSpaceZero.String()) {
+		t.Fatalf("deployment create in space 0 err = %v, want the law that no deployment is in space 0", err)
 	}
 }
 
@@ -496,12 +540,12 @@ func TestNoSpaceZeroSecretMovesToAnotherSpace(t *testing.T) {
 	if err := h.Secrets.SetInternal("internal.cluster.ca.key", []byte("ca-key")); err != nil {
 		t.Fatalf("SetInternal: %v", err)
 	}
-	if _, err := h.PostV1SecretsCreate(admin, &apigen.SecretCreateRequest{Key: "bucket.key", Value: []byte("k"), SystemSpace: true}); err != nil {
+	if _, err := h.postSecretsCreate(admin, &secretCreateRequest{Key: "bucket.key", Value: []byte("k"), SystemSpace: true}); err != nil {
 		t.Fatalf("a cluster admin creating a space 0 secret: %v", err)
 	}
 	for _, name := range []string{"internal.cluster.ca.key", "bucket.key"} {
 		secret := spaceZeroSecret(t, h, name)
-		_, err := h.PostV1SecretsMove(admin, &apigen.SecretMoveRequest{SecretID: secret.SecretID, SpaceID: apigen.Some(uint64(nodes.DefaultSpaceID))})
+		_, err := h.secretsMove(admin, &secretMoveRequest{SecretID: secret.SecretID, SpaceID: apigen.Some(uint64(nodes.DefaultSpaceID))})
 		if err == nil {
 			t.Fatalf("%s moved out of space 0", name)
 		}

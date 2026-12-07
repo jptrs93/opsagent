@@ -32,8 +32,9 @@ are passed as typed values rather than process environment variables.
 sudo opendeploy install primary                 # this executable
 sudo opendeploy install primary --version v0.1.0
 sudo opendeploy install primary --version latest # latest release
-sudo opendeploy install primary --web-listen '[2001:db8::12]:443' --cluster-listen '[2001:db8::12]:9443' --enrollment-listen '[2001:db8::12]:9444'
-sudo opendeploy install secondary --cluster-addr primary.example.com:9443 --enrollment-addr primary.example.com:9444 --enrollment-fingerprint sha256:<hex>
+sudo opendeploy install primary --web-listen '[2001:db8::12]:443' --cluster-listen '[2001:db8::12]:9443'
+# --invite is the link of a node invite, made under Nodes › Enrollments in the Web UI.
+sudo opendeploy install secondary --cluster-addr primary.example.com:9443 --invite 'https://primary.example.com/node-invite/n_<id>.<secret>?ca=sha256:<hex>'
 
 # In-place upgrade of an installed node (needs root).
 sudo opendeploy upgrade --version v0.1.0

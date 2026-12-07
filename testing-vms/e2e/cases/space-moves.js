@@ -1,5 +1,6 @@
 import {expect, test} from '@playwright/test';
 import {
+  REFUSED_BY_A_LAW,
   clearExplorerSearch,
   closeExplorerInspector,
   createAsset,
@@ -49,10 +50,6 @@ const VALUES_SEARCH = 'Search secrets / plain values';
 const ASSETS_SEARCH = 'Search assets';
 const REFERENCED_OUTSIDE = 'move_references_outside_space';
 const NOT_STOPPED = 'deployment_move_not_stopped';
-// Asset-specific: reference-in-use errors name their referrers, so the bare
-// "Referenced value is still in use" sentinel is only surfaced when there are
-// no details to show (see webuihandler/ref_usage.go).
-const DELETE_BLOCKED_MESSAGE = 'Asset still in use: referenced by';
 
 // The crasher keeps its crash count in a file on its default volume and stays
 // alive once the file says 3, so its first line after a start says whether the
@@ -283,7 +280,7 @@ export const spaceMoveCases = [
         await searchExplorerAndSelect(admin, ASSETS_SEARCH, 'e2e-workload-asset.txt');
         await expectExplorerPath(admin, 'global/e2e-workload-asset.txt');
         await expectMoveToSpaceBlocked(admin, {space: RESTRICTED_SPACE, code: REFERENCED_OUTSIDE});
-        await expectDeleteSelectionBlocked(admin, {message: DELETE_BLOCKED_MESSAGE});
+        await expectDeleteSelectionBlocked(admin, {message: REFUSED_BY_A_LAW});
         await expect(rowNamed(admin, 'e2e-workload-asset.txt').first()).toBeVisible();
         await clearExplorerSearch(admin, ASSETS_SEARCH);
       });

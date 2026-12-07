@@ -109,7 +109,7 @@ func (m *Manager) SetupContainerNet(spec ContainerNetSpec) (*ContainerNet, error
 	if !ok {
 		return nil, fmt.Errorf("cluster prefix is not known")
 	}
-	if err := validateContainerAddressIdentity(prefix, spec.DeploymentID, spec.InboundAddr, spec.OutboundAddr); err != nil {
+	if err := validateContainerAddressIdentity(prefix, m.addressDeployment(spec.DeploymentID), spec.InboundAddr, spec.OutboundAddr); err != nil {
 		return nil, err
 	}
 	m.containerMu.Lock()
@@ -219,7 +219,7 @@ func (m *Manager) RecoverContainerNet(containerID string, deploymentID int32, in
 	if !ok {
 		return nil, fmt.Errorf("cluster prefix is not known")
 	}
-	if err := validateContainerAddressIdentity(prefix, deploymentID, inboundAddr, outboundAddr); err != nil {
+	if err := validateContainerAddressIdentity(prefix, m.addressDeployment(deploymentID), inboundAddr, outboundAddr); err != nil {
 		return nil, err
 	}
 	m.containerMu.Lock()

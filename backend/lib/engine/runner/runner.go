@@ -12,10 +12,8 @@ import (
 
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
 	"github.com/jptrs93/opsagent/backend/storage"
-	"github.com/jptrs93/opsagent/backend/util/version"
 )
 
 // Runner drives a deployment artifact's process lifecycle. Runners own their
@@ -58,11 +56,8 @@ func Create(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, in
 	if status != nil {
 		preparer = status.Preparer.Value
 	}
-	slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf("runner.Create artifact=%q version=%d opendeploy=%v",
-		preparer.Artifact, dep.Version(), isOpendeploy(dep)))
-	if isOpendeploy(dep) {
-		return newOpendeployRunnerWithRestart(store, instanceID, dep, preparer)
-	}
+	slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf("runner.Create artifact=%q version=%d",
+		preparer.Artifact, dep.Version()))
 	return newContainerRunner(store, inputs, instanceID, nodeID, dep, preparer)
 }
 
@@ -84,16 +79,6 @@ func CreateRolloverCandidate(store storage.OperatorStore, inputs *runtimeinputs.
 // the desired build; otherwise Stopped is returned so the operator waits for
 // prepare and then Create (install+restart).
 func ReAttachRunning(store storage.OperatorStore, inputs *runtimeinputs.RuntimeInputs, instanceID, nodeID uint64, dep *apigen.DeploymentRecord, prev apigen.Maybe[apigen.RunnerStatus]) Runner {
-	if isOpendeploy(dep) {
-		if dep.WorkloadVersion() != version.Version {
-			slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf(
-				"runner.ReAttachRunning: desired opendeploy build %s differs from current process %s", dep.WorkloadVersion(), version.Version))
-			return Stopped()
-		}
-		slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf(
-			"runner.ReAttachRunning: attaching current opendeploy build prev=[%s]", fmtRunnerStatus(prev)))
-		return attachOpendeployRunner(store, instanceID, dep, prev)
-	}
 	if !prev.Present {
 		slog.InfoContext(deploymentLogContext(instanceID, dep), "runner.ReAttachRunning: no previous runner, returning stopped")
 		return Stopped()
@@ -123,9 +108,6 @@ func ReAttachStopped(store storage.OperatorStore, inputs *runtimeinputs.RuntimeI
 	}
 	slog.InfoContext(deploymentLogContext(instanceID, dep), fmt.Sprintf(
 		"runner.ReAttachStopped: reconciling stopped deployment prev=[%s]", fmtRunnerStatus(prev)))
-	if isOpendeploy(dep) {
-		return Stopped()
-	}
 	return reAttachContainerRunner(store, inputs, instanceID, nodeID, dep, prev.Value, containerStartupReattachStopped)
 }
 
@@ -144,10 +126,6 @@ type stoppedRunner struct{}
 func (stoppedRunner) Stop()                            {}
 func (stoppedRunner) ArtifactMissing() <-chan struct{} { return nil }
 func (stoppedRunner) Serve() error                     { return nil }
-
-func isOpendeploy(dep *apigen.DeploymentRecord) bool {
-	return internaldeploy.IsSelfConfig(dep)
-}
 
 func fmtRunnerStatus(r apigen.Maybe[apigen.RunnerStatus]) string {
 	if !r.Present {

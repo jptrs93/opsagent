@@ -84,23 +84,25 @@ One tag per component boundary; PascalCase. Current tags:
 | `Certs` | `app/netproxy/certs.go` (`certStore.Run`) |
 | `NetstateWatch` | `app/netproxy/netstatewatch/watcher.go` |
 | `NetStateWriter` | `app/netproxy/netstate.go` (`NetStateWriter.Run`, both roles) |
-| `Secondary` | `app/secondary/startup.go` (`Run`, worker agent root) |
-| `ClusterSession` | `app/secondary/cluster_session.go` (worker→primary session) |
-| `Retention` | `app/secondary/retention.go` |
-| `Eviction` | `app/secondary/eviction.go` (`handleEviction`) |
+| `Secondary` | `app/secondary/secondary.go` (`Run`, worker agent root) |
+| `Node` | `app/secondary/secondary.go` (`RunLocal`, root of the primary's node) |
+| `Core` | `app/secondary/core/core.go` (`Open`, the core of a node) |
+| `Reconciler` | `app/secondary/reconciler/reconciler.go` (`Start`, the reconciler of a node) |
+| `Instances` | `app/secondary/reconciler/instances.go` (the reconciler's instances and their statuses) |
+| `ClusterSession` | `app/secondary/core/session.go` (worker→primary session) |
+| `Retention` | `app/secondary/reconciler/retention.go` |
+| `Eviction` | `app/secondary/core/eviction.go` and `app/secondary/reconciler/eviction.go` (`evict`) |
 | `VolumeSweep` | `lib/engine/runner/volume_sweep.go` (`VolumeSweeper.Run`, both roles) |
 | `ContainerSweep` | `lib/engine/runner/sweep.go` (`SweepForeignContainers`, both roles) |
 | `NixStore` | `lib/engine/prepare/nixstore` (`New`) |
 | `ChunkArchive` | `lib/chunkarchive/archiver.go` (`Archiver.Run`, both roles) |
-| `LogShipper` | `app/secondary/logs.go` |
-| `Enrollment` | `app/secondary/enrollment.go`, `app/primary/enrollmenthandler` |
-| `CertRenewal` | `app/secondary/certrenewal.go` |
+| `LogShipper` | `app/secondary/core/logs.go` |
+| `Enrollment` | `app/secondary/core/enrollment.go` |
+| `CertRenewal` | `app/secondary/core/certrenewal.go` |
 | `Primary` | `app/primary` (primary process root) |
-| `HostAddresses` | `app/primary/runtime.go` (`runHostAddressInventory`, the primary's own node) |
 | `Backup` | `app/primary/backup` |
-| `ClusterServer` | `app/primary/clusterserver` (`RunPrimary`, `RunEnrollment`; the requests that `clusterhandler` and `enrollmenthandler` serve inherit it) |
+| `ClusterServer` | `app/primary/clusterserver` (`RunPrimary`; the requests that `clusterhandler` serves inherit it) |
 | `NodePublisher` | `app/primary/nodepublisher` |
-| `NetmapApplier` | `app/primary/netmapapply.go` (primary's in-process map applier) |
 | `WebUI` | `app/primary/webui` |
 | `Secrets` | `app/primary/domain/secrets` |
 | `Values` | `app/primary/domain/values` (`RenamePlainValue`) |
@@ -109,12 +111,12 @@ One tag per component boundary; PascalCase. Current tags:
 | `NetAudit` | `lib/netaudit` |
 | `AcmeIssue` | `app/primary/domain/acmeissue` |
 | `AcmeNode` | `lib/acmenode` |
-| `CertFetch` | `app/secondary` (certificate secret fetch) |
+| `CertFetch` | `app/secondary/reconciler/certfetch.go` (certificate secret fetch) |
 | `LogCollector` | `lib/log/logmanager` (`NewLogStreamCollector`) |
 | `LogManager` | `lib/log/logmanager` (`newManager`) |
-| `Metrics` | `lib/metrics` (`Sampler.Run`, `Sampler.RunVolumes`, `RunNode`), `lib/metrics/metricstore` (`Start`, `StartNode`), `app/secondary/metrics.go` (metrics queries) |
-| `LocalInputs` | `app/secondary/localinputs` (`Open`, tags the worker run ctx) |
-| `Store` | storage layer fallbacks where no caller ctx exists, `app/primary/domain/deployments` (`EnsureSystem`, `EnsureNetproxy`) |
+| `Metrics` | `lib/metrics` (`Sampler.Run`, `Sampler.RunVolumes`, `RunNode`), `lib/metrics/metricstore` (`Start`, `StartNode`), `app/secondary/core/metrics.go` (metrics queries) |
+| `LocalInputs` | `app/secondary/core/localinputs` (`Open`, tags the core's ctx) |
+| `Store` | storage layer fallbacks where no caller ctx exists |
 
 When adding a component, pick a new tag, create the root context in one place,
 and add a row here.

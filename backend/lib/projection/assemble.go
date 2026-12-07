@@ -37,18 +37,58 @@ func Live(t *Tree, nodeID uint64) (apigen.NodeDeployments, error) {
 	return *live, nil
 }
 
+// ProfileOf reads the profile the node references with its version, and nil
+// when the tree holds none.
+func ProfileOf(t *Tree, nodeID uint64) (*apigen.DesiredProfile, error) {
+	leaf, ok := t.Leaf(Path{BranchNodeExclusive, nodeID, NodeProfile})
+	if !ok {
+		return nil, nil
+	}
+	held, err := apigen.DecodeDesiredProfile(leaf)
+	if err != nil {
+		return nil, fmt.Errorf("decoding the profile of node %d: %w", nodeID, err)
+	}
+	return held, nil
+}
+
+// NodeOf reads the node's own entity and the version the state holds it at,
+// and nil when the tree holds none.
+func NodeOf(t *Tree, nodeID uint64) (*apigen.NodeEntityLeaf, error) {
+	leaf, ok := t.Leaf(Path{BranchNodeExclusive, nodeID, NodeEntity})
+	if !ok {
+		return nil, nil
+	}
+	held, err := apigen.DecodeNodeEntityLeaf(leaf)
+	if err != nil {
+		return nil, fmt.Errorf("decoding the entity of node %d: %w", nodeID, err)
+	}
+	held.Node.ID = nodeID
+	return held, nil
+}
+
 type Derived struct {
-	BlockSeq  int64
-	Snapshot  bool
-	Instances []apigen.NodeInstance
-	Live      *apigen.NodeDeployments
+	BlockSeq int64
+	Snapshot bool
+	// NodeStatusVersion is, on a snapshot, the version of the latest status
+	// the primary holds of the reconciliation of the node, 0 for none.
+	NodeStatusVersion uint32
+	Instances         []apigen.NodeInstance
+	Live              *apigen.NodeDeployments
 	// NetChanged reports that the frame changed a path the node's network
 	// reads. Follower.Net reads it.
 	NetChanged bool
 	// AcmeChanged reports that the frame changed an attempt the node holds.
 	// Acme is then every attempt the node holds, in order of id.
 	AcmeChanged bool
-	Acme        []apigen.AcmeIssuanceAttempt
+	Acme        []apigen.NodeAcmeAttempt
+	// NodeChanged reports that the frame changed the node's own entity.
+	// Node is then that entity, nil when the tree holds none.
+	NodeChanged bool
+	Node        *apigen.NodeEntityLeaf
+	// ProfileChanged reports that the frame changed the profile the node
+	// references. Profile is then that profile, nil when it references none.
+	ProfileChanged bool
+	Profile        *apigen.DesiredProfile
 }
 
 type Follower struct {
@@ -88,10 +128,13 @@ func (f *Follower) Apply(in *apigen.ProjectionFrame) (*Derived, error) {
 }
 
 func (f *Follower) apply(in *apigen.ProjectionFrame) (*Derived, error) {
-	out := &Derived{BlockSeq: in.BlockSeq, Snapshot: in.Snapshot, Instances: []apigen.NodeInstance{}}
+	out := &Derived{BlockSeq: in.BlockSeq, Snapshot: in.Snapshot, NodeStatusVersion: in.NodeStatusVersion, Instances: []apigen.NodeInstance{}}
 	assigned := Path{BranchNodeExclusive, f.nodeID, NodeAssigned}
 	live := Path{BranchNodeExclusive, f.nodeID, NodeLive}
-	liveChanged, netChanged, acmeChanged := in.Snapshot, in.Snapshot, in.Snapshot
+	entity := Path{BranchNodeExclusive, f.nodeID, NodeEntity}
+	profile := Path{BranchNodeExclusive, f.nodeID, NodeProfile}
+	liveChanged, netChanged, acmeChanged, nodeChanged := in.Snapshot, in.Snapshot, in.Snapshot, in.Snapshot
+	profileChanged := in.Snapshot
 	var regions []Path
 	before := make(map[uint64]apigen.NodeInstance)
 	if !in.Snapshot && f.held != nil {
@@ -102,9 +145,13 @@ func (f *Follower) apply(in *apigen.ProjectionFrame) (*Derived, error) {
 				regions = append(regions, at)
 			case assigned.HasPrefix(at):
 				regions = append(regions, assigned)
-				liveChanged, netChanged = true, true
+				liveChanged, netChanged, nodeChanged, profileChanged = true, true, true, true
 			case ComparePaths(at, live) == 0:
 				liveChanged = true
+			case ComparePaths(at, entity) == 0:
+				nodeChanged = true
+			case ComparePaths(at, profile) == 0:
+				profileChanged = true
 			case at[0] == BranchAcme:
 				acmeChanged = true
 			default:
@@ -167,6 +214,20 @@ func (f *Follower) apply(in *apigen.ProjectionFrame) (*Derived, error) {
 			return nil, err
 		}
 		out.AcmeChanged, out.Acme = true, attempts
+	}
+	if nodeChanged {
+		node, err := NodeOf(held.Tree, f.nodeID)
+		if err != nil {
+			return nil, err
+		}
+		out.NodeChanged, out.Node = true, node
+	}
+	if profileChanged {
+		desired, err := ProfileOf(held.Tree, f.nodeID)
+		if err != nil {
+			return nil, err
+		}
+		out.ProfileChanged, out.Profile = true, desired
 	}
 	return out, nil
 }

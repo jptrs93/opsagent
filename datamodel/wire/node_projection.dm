@@ -14,7 +14,7 @@
 //   are in node_write_stream.dm here.
 
 // One node's part of the projection tree at a block.
-type ProjectionFrame mat {
+type ProjectionFrame@M {
     reserve @2
     reserve @4
     reserve @6

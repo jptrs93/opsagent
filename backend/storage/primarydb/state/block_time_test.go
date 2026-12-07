@@ -2,23 +2,22 @@ package state
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
+
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
-// The time of the last block and the head of each stream are the same after
-// a restart, where they are read from the log.
-func TestLastBlockTimeAndHeadsSurviveRestart(t *testing.T) {
+// The head of the log is the same after a restart, where it is read from the
+// last block on disk.
+func TestTheHeadOfTheLogSurvivesARestart(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
 	store := openForTest(dbPath)
 	seedDeployment(t, store, "app")
-	var seq, at int64
-	var core, reported uint64
-	store.View(func() {
-		seq, at = store.LastBlockSeq(), store.LastBlockTime()
-		core, reported = store.Heads()
-	})
-	if seq == 0 || at == 0 || core == 0 {
-		t.Fatalf("after a write the engine is at block %d, time %d and event %d of core", seq, at, core)
+	var before Head
+	store.View(func() { before = store.Head() })
+	if b := before.Block; b.BlockSeq == 0 || b.Time == 0 || b.Epoch != pq.Epoch || b.Seal.Core.WriteSeq == 0 || before.LogBytes == 0 {
+		t.Fatalf("after a write the head of the log is %+v", before)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatalf("close: %v", err)
@@ -27,10 +26,8 @@ func TestLastBlockTimeAndHeadsSurviveRestart(t *testing.T) {
 	store = openForTest(dbPath)
 	t.Cleanup(func() { _ = store.Close() })
 	store.View(func() {
-		gotCore, gotReported := store.Heads()
-		if store.LastBlockSeq() != seq || store.LastBlockTime() != at || gotCore != core || gotReported != reported {
-			t.Fatalf("after a restart the engine is at block %d, time %d and events %d and %d, want %d, %d, %d and %d",
-				store.LastBlockSeq(), store.LastBlockTime(), gotCore, gotReported, seq, at, core, reported)
+		if after := store.Head(); !reflect.DeepEqual(after, before) {
+			t.Fatalf("after a restart the head of the log is %+v, want %+v", after, before)
 		}
 	})
 }

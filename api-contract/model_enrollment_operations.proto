@@ -8,38 +8,63 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-message EnrollmentSecondaryMsg {
-  EnrollmentHello hello = 1;
+// ClusterCaFingerprint is the SHA-256 of the public key of the cluster CA,
+// as sha256:<hex>. The link of a node invite carries it, and a machine that
+// follows the link takes no certificate of another CA.
+message ClusterCaFingerprint {
+  string fingerprint = 1;
 }
 
-message EnrollmentHello {
-  NodeReported reported = 1 [(cp.go_value) = true];  // reported.identifier is the stable machine id
-  bytes secondary_certificate_request = 2;          // PEM CSR; the private key stays on the node
-  string opendeploy_version = 3;
+// NodeEnrollmentRequest is the request of a machine for enrolment. write is
+// a write of the operation group of enrolment requests: one create of the
+// node, stated whole by the machine. token is the token of the invite, which
+// authors the write. certificate_request proves that the machine holds the
+// key its identifier is the hash of. It is not part of the write and is not
+// stored.
+message NodeEnrollmentRequest {
+  string token = 1;
+  WriteRequest write = 2 [(cp.go_value) = true];
+  bytes certificate_request = 3; // PEM CSR whose CN is the identifier; the private key stays on the machine
   uint32 cluster_protocol_version = 4;
+  reserved 5; // the release of the agent, which the node states as reported.software
+  reserved "opendeploy_version";
 }
 
-message EnrollmentPrimaryMsg {
-  EnrollmentRequestStatus request_status = 1;
-  EnrollmentAccepted accepted = 2;
+enum NodeEnrollmentState {
+  NODE_ENROLLMENT_STATE_UNSPECIFIED = 0;
+  // No node has the identifier of the key.
+  NODE_ENROLLMENT_STATE_UNKNOWN = 1;
+  // The node waits for a user to answer its request.
+  NODE_ENROLLMENT_STATE_PENDING = 2;
+  // A user rejected the request, or the node was evicted. The identifier is
+  // refused for good.
+  NODE_ENROLLMENT_STATE_REJECTED = 3;
+  // The node is a member. The reply holds its certificate.
+  NODE_ENROLLMENT_STATE_ACCEPTED = 4;
 }
 
-message EnrollmentRequestList {
-  repeated EnrollmentRequestStatus items = 1;
+// NodeCertificateRequest asks for the state of the node whose identifier is
+// the hash of the key of the certificate request. It carries no credential:
+// a certificate is of use to the holder of its key alone.
+message NodeCertificateRequest {
+  bytes certificate_request = 1;
+  uint32 cluster_protocol_version = 2;
+  string opendeploy_version = 3;
 }
 
-message EnrollmentAcceptRequest {
-  uint64 id = 1 [(cp.js_type) = "number"];
-  string node_name = 2;
-  int64 expected_block_seq = 3 [(cp.js_type) = "number"]; // 0 = no check
+message NodeCertificateReply {
+  NodeEnrollmentState state = 1;
+  NodeEnrolled enrolled = 2; // present when the state is accepted
 }
 
-message EnrollmentAccepted {
-  uint64 id = 1 [(cp.js_type) = "number"];
+// NodeEnrolled is what an accepted node reaches the cluster listener with:
+// the certificate of the cluster CA, whose key the node checks against the
+// fingerprint of its invite link, and its own certificate. The reply holds
+// nothing else, because the node does not authenticate the listener that
+// answers it. The node takes its first projection from its first session.
+message NodeEnrolled {
+  uint64 node_id = 1 [(cp.js_type) = "number"];
   string node_name = 2;
   bytes ca_certificate = 3;
-  bytes secondary_certificate = 4;
-  reserved 5, 6, 7, 8;
-  NodeProjection node_snapshot = 9 [(cp.go_value) = true]; // the node's complete projection, applied before the first cluster session
-  uint64 node_id = 10 [(cp.js_type) = "number"];           // the id of the enrolled node
+  bytes node_certificate = 4;
 }

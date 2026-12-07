@@ -19,9 +19,12 @@ var migrations string
 // *Queries.
 func Open(dbPath string) *Queries {
 	db := sqlitedb.MustOpen(dbPath)
-	requireDataModelFormat(db)
+	format := requireDataModelFormat(db)
 	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema.sql")
 	sqlitedb.ApplyMigrations(db, migrations)
+	if format == 4 {
+		convertFormat4(db)
+	}
 	markFormatVersion(db)
 	return New(db)
 }

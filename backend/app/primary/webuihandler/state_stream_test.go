@@ -13,10 +13,9 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/backup"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -125,7 +124,7 @@ func TestTheStreamSendsTheFrameOfACommit(t *testing.T) {
 	if opening.BlockSeq != lastBlockSeq(t, h) {
 		t.Fatalf("the snapshot is at block %d and the store at %d", opening.BlockSeq, lastBlockSeq(t, h))
 	}
-	created, err := values.CreatePlainValue(h.Store, "marker", 1, 0, apigen.UserAuthor(1), "ready")
+	created, err := seedPlainValue(h.Store, "marker", 1, 0, "ready")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,15 +139,15 @@ func TestObservedStatusIsOneSequencedFrame(t *testing.T) {
 	node := ensureTestNode(h.Store, "primary", "primary")
 	f := followUser(t, h, 1)
 	before := lastBlockSeq(t, h)
-	nodes.SetNodeStatusByIdentifier(h.Store, node.Identifier, true, time.Now())
+	nodes.Connected(h.Store, node.ID, "", time.Now())
 	msgs := f.drain()
-	element := statetree.NodeStatus(node.ID)
-	counted := statetree.Counts(statetree.Reported, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS)
+	element := statetree.NodeObservedStatus(node.ID)
+	counted := statetree.Counts(statetree.Reported, apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS)
 	if len(msgs) != 1 || sentOf(frameOf(msgs[0])).Len() != 4 || !frameOf(msgs[0]).Core.Present {
 		t.Fatalf("observation was lost or mixed with other leaves: %+v", msgs)
 	}
-	status := foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS)[node.ID]
-	if status == nil || !status.Value.NodeStatus.IsConnected {
+	status := foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS)[node.ID]
+	if status == nil || !status.Value.NodeObservedStatus.IsConnected {
 		t.Fatalf("the frame does not hold the status: %+v", msgs[0])
 	}
 	changes := frameOf(msgs[0]).Reported.Value.Changes
@@ -162,7 +161,7 @@ func TestObservedStatusIsOneSequencedFrame(t *testing.T) {
 	if msgs[0].BlockSeq != before+1 || lastBlockSeq(t, h) != before+1 {
 		t.Fatal("observation did not write exactly one block")
 	}
-	nodes.SetNodeStatusByIdentifier(h.Store, node.Identifier, false, time.Now())
+	nodes.Disconnected(h.Store, node.ID)
 	changes = frameOf(f.drain()[0]).Reported.Value.Changes
 	if len(changes) != 4 || !slices.Equal(changes[0].Path, statetree.StatusVersionsDescriptor(element).Path) ||
 		!changes[1].Removed || !slices.Equal(changes[1].Path, statetree.StatusVersion(element, 1).Path) ||
@@ -178,17 +177,31 @@ func TestObservedStatusIsOneSequencedFrame(t *testing.T) {
 func TestCreatingCoreArrivesWithItsObservation(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	f := followUser(t, h, 1)
-	if _, _, err := nodes.UpsertEnrollmentRequest(h.Store, "192.0.2.2", "v1", apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2")}); err != nil {
+	ctx := context.Background()
+	if err := state.Write(h.Store, h.Store.Self(), func(q *pq.Queries, b *state.Block) error {
+		row, err := q.NewNode(ctx, apigen.Node{
+			Status:   apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED,
+			Operator: apigen.NodeOperator{Name: "worker", Roles: []apigen.NodeRole{apigen.NodeRole_NODE_ROLE_SECONDARY}},
+			Reported: apigen.NodeReported{Identifier: "worker", UnderlayAddress: mustAddr("192.0.2.2"), HostAddresses: []apigen.IpAddress{}},
+		})
+		if err != nil {
+			return err
+		}
+		status := &apigen.NodeObservedStatus{NodeID: row.Event.NodeID, RemoteAddress: "192.0.2.2"}
+		status.BumpUpdatedAt()
+		b.Apply(ctx, pq.NodeMutation(pq.Create, &row.Event.Value), pq.NodeObservedStatusMutation(1, status))
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	msgs := f.drain()
-	if len(msgs) != 1 || len(foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE)) != 1 || len(foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS)) != 1 {
+	if len(msgs) != 1 || len(foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE)) != 1 || len(foldMsg(msgs[0], apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS)) != 1 {
 		t.Fatalf("creating core and observation were not one frame: %+v", msgs)
 	}
 	if !msgs[0].NodeAccess.Present || len(msgs[0].NodeAccess.Value.Items) != 2 {
 		t.Fatalf("a new node did not arrive with the node access list: %+v", msgs[0].NodeAccess)
 	}
-	f.assertCurrent("after the enrolment request")
+	f.assertCurrent("after the create of a node with its status")
 }
 
 func TestSessionUpdatesReachOnlyTheirOwner(t *testing.T) {
@@ -258,7 +271,7 @@ func TestSessionUpdatesReachOnlyTheirOwner(t *testing.T) {
 // commit, with no snapshot, and sends nothing to a user it does not select.
 func TestAGrantChangesTheScopeOfTheUserItSelectsAndNoOther(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	hidden, err := values.CreatePlainValue(h.Store, "staging-only", staging.ID, 0, apigen.UserAuthor(1), "value")
+	hidden, err := seedPlainValue(h.Store, "staging-only", staging.ID, 0, "value")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +279,7 @@ func TestAGrantChangesTheScopeOfTheUserItSelectsAndNoOther(t *testing.T) {
 	if a.holds(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, hidden.PlainValueID) || a.holds(apigen.CoreEntityType_CORE_ENTITY_SPACE, staging.ID) {
 		t.Fatal("user 2 holds the staging space before the grant")
 	}
-	grant, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self())
+	grant, err := seedGrant(h.Store, clusterAdminGrant(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +292,7 @@ func TestAGrantChangesTheScopeOfTheUserItSelectsAndNoOther(t *testing.T) {
 	if msgs := b.drain(); len(msgs) != 0 {
 		t.Fatalf("a grant for user 2 reached user 3: %s", frameText(msgs...))
 	}
-	if err := h.Authz.DeleteGrant(grant.ID, h.Store.Self()); err != nil {
+	if err := seedGrantDelete(h.Store, grant.ID); err != nil {
 		t.Fatal(err)
 	}
 	msgs = a.drain()
@@ -330,7 +343,7 @@ func TestAStateSubscriberThatOverflowsIsClosed(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	f := followUser(t, h, 1)
 	for i := 0; i <= state.SubscriberBuffer; i++ {
-		if _, err := values.CreatePlainValue(h.Store, fmt.Sprintf("v%d", i), 1, 0, apigen.UserAuthor(1), "x"); err != nil {
+		if _, err := seedPlainValue(h.Store, fmt.Sprintf("v%d", i), 1, 0, "x"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -346,13 +359,13 @@ func TestAStateSubscriberThatOverflowsIsClosed(t *testing.T) {
 func TestACommitOutsideTheScopeSendsNothing(t *testing.T) {
 	h, hidden := newEnforcementTestHandler(t)
 	f := followUser(t, h, 3)
-	if _, err := values.CreatePlainValue(h.Store, "hidden", hidden.ID, 0, apigen.UserAuthor(1), "private"); err != nil {
+	if _, err := seedPlainValue(h.Store, "hidden", hidden.ID, 0, "private"); err != nil {
 		t.Fatal(err)
 	}
 	if msgs := f.drain(); len(msgs) != 0 {
 		t.Fatalf("a commit in a space the viewer does not take was sent: %+v", msgs)
 	}
-	visible, err := values.CreatePlainValue(h.Store, "visible", 1, 0, apigen.UserAuthor(1), "public")
+	visible, err := seedPlainValue(h.Store, "visible", 1, 0, "public")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,11 +404,11 @@ func TestANetworkPolicyLeavesAndEntersAScopeWithItsPeers(t *testing.T) {
 
 func TestAGrantDeleteIsARemovalForWhoHeldIt(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
-	hidden, err := values.CreatePlainValue(h.Store, "staging-only", staging.ID, 0, apigen.UserAuthor(1), "value")
+	hidden, err := seedPlainValue(h.Store, "staging-only", staging.ID, 0, "value")
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self())
+	grant, err := seedGrant(h.Store, clusterAdminGrant(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +416,7 @@ func TestAGrantDeleteIsARemovalForWhoHeldIt(t *testing.T) {
 		t.Fatal("grant did not reveal the staging config")
 	}
 	admin, affected, other := followUser(t, h, 1), followUser(t, h, 2), followUser(t, h, 3)
-	if err := h.Authz.DeleteGrant(grant.ID, h.Store.Self()); err != nil {
+	if err := seedGrantDelete(h.Store, grant.ID); err != nil {
 		t.Fatal(err)
 	}
 	kind := apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT
@@ -416,7 +429,7 @@ func TestAGrantDeleteIsARemovalForWhoHeldIt(t *testing.T) {
 		t.Fatal("revocation did not remove the grant and the formerly visible config")
 	}
 	for id, e := range affected.fold()[kind] {
-		if id == grant.ID || !authz.GrantSelects(e.Value.AuthzGrant, 2) {
+		if id == grant.ID || !authz.GrantSelects(e.Value.AuthzGrant, authz.User(2)) {
 			t.Fatal("the user holds the revoked grant or another user's grant")
 		}
 	}
@@ -489,25 +502,25 @@ func TestGrantSelectorDecidesWhoHoldsTheGrant(t *testing.T) {
 		}
 	}
 
-	grant, err := h.Authz.CreateGrant(&apigen.AuthzGrant{Name: apigen.Some("staging_view"), Users: authz.AllUsersExcluding(1, 3), Grant: ruleSource(allowRule(sel))}, apigen.UserAuthor(1))
+	grant, err := seedGrant(h.Store, &apigen.AuthzGrant{Name: apigen.Some("staging_view"), Users: authz.AllUsersExcluding(1, 3), Grant: ruleSource(allowRule(sel))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	check("create", grant.ID, false, true, false)
 
 	grant.Users = authz.AllUsersExcluding(1)
-	if _, err := h.Authz.UpdateGrant(grant.ID, 0, grant, apigen.UserAuthor(1)); err != nil {
+	if _, err := seedGrantUpdate(h.Store, grant.ID, grant); err != nil {
 		t.Fatal(err)
 	}
 	check("widen", grant.ID, false, true, true)
 
 	grant.Users = authz.ExactUsers(2)
-	if _, err := h.Authz.UpdateGrant(grant.ID, 0, grant, apigen.UserAuthor(1)); err != nil {
+	if _, err := seedGrantUpdate(h.Store, grant.ID, grant); err != nil {
 		t.Fatal(err)
 	}
 	check("narrow", grant.ID, false, true, false)
 
-	if err := h.Authz.DeleteGrant(grant.ID, apigen.UserAuthor(1)); err != nil {
+	if err := seedGrantDelete(h.Store, grant.ID); err != nil {
 		t.Fatal(err)
 	}
 	check("delete", grant.ID, true, false, false)
@@ -531,7 +544,7 @@ func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
 	}
 	hidden := func() {
 		t.Helper()
-		if _, err := values.CreatePlainValue(h.Store, fmt.Sprint("staging-only-", lastBlockSeq(t, h)), staging.ID, 0, apigen.UserAuthor(1), "value"); err != nil {
+		if _, err := seedPlainValue(h.Store, fmt.Sprint("staging-only-", lastBlockSeq(t, h)), staging.ID, 0, "value"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -541,19 +554,15 @@ func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
 		if len(msgs) != 1 {
 			t.Fatalf("%s received %d messages for one block", who, len(msgs))
 		}
-		var core, reported uint64
-		var logBytes int64
-		h.Store.View(func() {
-			core, reported = h.Store.Heads()
-			logBytes = h.Store.LogBytes()
-		})
+		var head state.Head
+		h.Store.View(func() { head = h.Store.Head() })
 		frame := frameOf(msgs[0])
-		if frame.BlockSeq != lastBlockSeq(t, h) || frame.Time == 0 || !frame.Core.Present || frame.Core.Value.WriteSeq != core ||
-			!frame.Reported.Present || frame.Reported.Value.WriteSeq != reported || len(frame.Reported.Value.Changes) != 0 {
-			t.Fatalf("%s did not receive the block with both frames at the head of each stream, the reported one with no change: %s", who, frameText(msgs...))
+		if !reflect.DeepEqual(frame.Block, head.Block) || head.Block.Time == 0 || !frame.Core.Present ||
+			!frame.Reported.Present || len(frame.Reported.Value.Changes) != 0 {
+			t.Fatalf("%s did not receive the block with both frames at the last block, the reported one with no change: %s", who, frameText(msgs...))
 		}
-		if logBytes == 0 || frame.LogSizeBytes != uint64(logBytes) {
-			t.Fatalf("%s was sent a log of %d bytes at a block where it is %d", who, frame.LogSizeBytes, logBytes)
+		if head.LogBytes == 0 || frame.LogSizeBytes != uint64(head.LogBytes) {
+			t.Fatalf("%s was sent a log of %d bytes at a block where it is %d", who, frame.LogSizeBytes, head.LogBytes)
 		}
 	}
 	opensWith := func(userID uint64) uint64 {
@@ -564,8 +573,8 @@ func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
 		}
 		return msg.Block.Value.LogSizeBytes
 	}
-	if size := opensWith(1); size == 0 || size != uint64(h.Store.LogBytes()) {
-		t.Fatalf("the cluster admin opens with a log of %d bytes, and it is %d", size, h.Store.LogBytes())
+	if size := opensWith(1); size == 0 || size != uint64(h.Store.Head().LogBytes) {
+		t.Fatalf("the cluster admin opens with a log of %d bytes, and it is %d", size, h.Store.Head().LogBytes)
 	}
 	if size := opensWith(2); size != 0 {
 		t.Fatalf("a user who is no cluster admin opens with the size of the log, %d bytes", size)
@@ -575,7 +584,7 @@ func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
 	if msgs := other.drain(); len(msgs) != 0 {
 		t.Fatalf("a user was sent a block that changes nothing it holds: %s", frameText(msgs...))
 	}
-	grant, err := h.Authz.CreateGrant(clusterAdminGrant(2), h.Store.Self())
+	grant, err := seedGrant(h.Store, clusterAdminGrant(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,7 +597,7 @@ func TestTheCountsAndEveryBlockFrameGoToAClusterAdminAlone(t *testing.T) {
 	everyBlock(other, "the user made a cluster admin")
 	other.assertCurrent("as a cluster admin")
 	admin.drain()
-	if err := h.Authz.DeleteGrant(grant.ID, h.Store.Self()); err != nil {
+	if err := seedGrantDelete(h.Store, grant.ID); err != nil {
 		t.Fatal(err)
 	}
 	other.drain()

@@ -35,10 +35,12 @@ own independent per-space file system.
 
 A `VaultDirectory` is written through the one write (`POST /v1/write`,
 [api.md](api.md#the-one-write): create, move, rename, delete — delete only
-when empty, contents are never cascaded). A secret relocates with
-`PostV1SecretsMove`, and a plain value with an update through the one write
-(a write of the plain value move group for another space,
-[api.md](api.md#space-moves)). A move
+when empty, contents are never cascaded). A plain value relocates with an
+update through the one write, and a secret with a write of the group of
+secret placement, which states the secret with no value
+([api.md](api.md#the-value-and-the-place-of-a-secret)). A move to another
+space is a write of the move group of the plain value or of the secret
+([api.md](api.md#space-moves)). A move
 between directories of one space and a rename touch only the identity row, so
 the id and every pinned reference survive unchanged.
 
@@ -61,8 +63,7 @@ describes it, in one block:
   validated as an update. The request lists the referencing deployments with
   the block of the last write of each as the caller saw it
   (`expected_block_seq`).
-- The old object is deleted. The Manager drops its cached records and caches
-  the clone.
+- The old object is deleted.
 
 The move is refused with `move_pins_old_version` while a deployment pins a
 version that is not the current one, with `move_references_outside_space`
@@ -75,8 +76,7 @@ referrer checks and the write run inside one write operation, so no pin can
 appear in between.
 
 Deletion removes the identity row, its version rows, and its key; the
-write log keeps the history. The Manager drops the secret's cached records,
-and the key is immediately reusable.
+write log keeps the history. The key is immediately reusable.
 A directory still refuses a move to another space with
 `value_space_move_unsupported` (`values.MoveDirectorySpace`): a
 subtree move needs a move of each item. The gates run before any
@@ -151,8 +151,8 @@ own rate limit in `run.go`, because a retry loop here writes rows nothing ever
 collects and produces no visible error.
 
 The **store** is primary-only: `secrets`, `secret_versions`, the write log
-they are built from, and the wrapped SMK copies in `secret_keyslots`
-live in `primary.db`, and the cluster feed never
+they are built from, and the wrapped SMK copies in `secret_keyslots` and
+`root_keys` live in `primary.db`, and the cluster feed never
 ships them to a worker. A secondary receives only the plaintext values its own
 deployments reference, and keeps them under a machine key of its own — see
 "Local runtime input persistence" below.
@@ -161,12 +161,14 @@ Key files:
 - `backend/app/primary/domain/secrets/secrets.go` — `Manager`, the key hierarchy, AEAD,
   and the machine-key boundary.
 - `backend/app/primary/domain/secrets/store.go` — the primary's secret
-  writes (keyslot rows, and secret mutations the reducer materialises)
-  through `state.Write`. Sealing happens through a `secrets.SealFunc`
+  writes (keyslot rows, root key rows, and secret mutations the reducer
+  materialises) through `state.Write`. Sealing happens through a `secrets.SealFunc`
   callback inside the write transaction, because the AAD needs the identity
-  id before the ciphertext can exist. The Manager's cache is keyed by the
+  id before the ciphertext can exist. The Manager holds no copy of the
+  sealed values: every read is a read of the tables, by the
   backend-internal `apigen.ValueRef` (secret id, value version), the
-  kind-free form of `SecretRef`.
+  kind-free form of `SecretRef`, or by name. A secret that the engine wrote
+  is so read like one the Manager wrote.
 - `backend/app/primary/domain/secrets/generate.go` — the server-side value generators
   used by `PostV1SecretsGenerate`.
 - `backend/app/primary/domain/values/` — the shared secrets/plain values namespace law:
@@ -174,18 +176,19 @@ Key files:
 - `backend/lib/machinekey/machinekey.go` — the shared `Provider` boundary (KEK
   supply + AEAD helpers) used by both the primary's store and a secondary's
   local cache.
-- `backend/app/secondary/localinputs/localinputs.go` — a secondary's encrypted
+- `backend/app/secondary/core/localinputs/localinputs.go` — a secondary's encrypted
   at-rest copy of the runtime inputs it needs.
 - `backend/lib/engine/prepare/runtimeinputs/secrets.go` — finds the
   `SecretRef` and `PlainValueRef` pins (as `apigen.ValueRef` pairs), fetches each
   needed batch, validates it, and owns the prepared in-memory caches.
-- `backend/app/primary/domain/secrets/node_access.go` — `secrets.NodeProvider`,
-  the secret provider of the primary's own node, which fetches through the
-  same check as every node (`ResolveForNode`).
-- `backend/app/secondary/secrets.go` — secondary-side mTLS batch fetcher.
+- `backend/app/primary/domain/secrets/node_access.go` — `ResolveForNode`, the
+  check every fetch of a node passes. The node of the primary fetches as a
+  worker does, over the cluster call, and stores what it fetched in its own
+  database under the machine key.
+- `backend/app/secondary/core/secrets.go` — secondary-side mTLS batch fetcher.
 - `backend/lib/engine/runner/secrets.go` — typed secret/plain value env ref expansion
   through the injected runtime-input service at spawn time.
-- `backend/app/primary/webuihandler/secrets.go` — the CRUD / status / recovery endpoints.
+- `backend/app/primary/webuihandler/secrets.go` — the CRUD, status, root key rotation and unlock endpoints.
 - `frontend/src/pages/secrets.js` — the Vault page.
 
 The secret create and value editors share a browser-side generator for random
@@ -205,26 +208,31 @@ settings draft by its returned immutable ID. Revealed secret plaintext is scoped
 to the open editor or copy operation rather than cached in the Vault page rows.
 When an edited value is referenced by deployments, the editor can update those
 deployment environment references to the newly created immutable ID as part of
-the save flow. The set request includes the caller-observed deployment IDs and
-the block of the last write of each (`expected_block_seq`). The backend
-validates the complete reference set and writes the new value version and
-every deployment version in one block, rejecting stale or incomplete requests
-without partial writes.
+the save flow. The page states the value and each of those deployments, with
+its pin on the value version the write makes, in one write
+(`state/write.js`: `setSecret` for a secret, a write of the group of secret
+values). The write is refused whole when a deployment changed since the
+page read it.
 
 ## Space 0
 
 Space 0 is the cluster admin's space. It holds two kinds of secret, told apart
 by name.
 
-- **An internal secret** has a name under the prefix `internal.`. The primary
-  writes it and no user does: the primary cluster CA and server mTLS material
-  generated by the installer before the first service start, the workload CA,
-  the web UI local CA and its issued bundle, and the certificate of each ACME
-  hostname (`internal.acme.cert.<hostname>`). `Manager.SetInternal` appends a
-  version and `Manager.RevealInternal` opens the newest one.
-  `Manager.SetInternalWith` and `DeleteInternalWith` take a check and a step
-  that run in the same write operation, which is how a certificate and its
-  attempt are written in one block.
+- **An internal secret** has a name under the prefix `internal.`. No user
+  writes it. The primary writes the primary cluster CA and server mTLS
+  material generated by the installer before the first service start, the
+  workload CA, and the web UI local CA and its issued bundle.
+  `Manager.SetInternal` states the value of an internal secret as the node
+  of the primary, a write of the group of secret values that creates the
+  secret or gives it its next value, and `Manager.RevealInternal` opens the
+  newest one. The certificate of an ACME hostname
+  (`internal.acme.cert.<hostname>`) is the one internal secret a node
+  writes: the initiator of an attempt states it with the attempt
+  (see [A value a write states](#a-value-a-write-states)).
+  No write deletes an internal secret: the certificate of a hostname stays
+  when no route claims the hostname
+  ([networking.md](networking.md#acme-certificates)).
 - **Any other secret of space 0** is the cluster admin's. A cluster setting
   that needs a credential can name it.
 
@@ -232,20 +240,23 @@ The rules, each checked in one place:
 
 | Path | Rule | Where |
 |---|---|---|
-| A user creates a secret in space 0 | Needs `secret:create` at the cluster level. The request sets `system_space`. A name under `internal.` is refused with `secret_reserved_name` | `webuihandler.createSecret`, `Manager.CreateInSystemSpace` |
+| A user creates a secret in space 0 | Needs `secret:create` at the cluster level, and `secret:reveal` when the write states the value. A name under `internal.` is refused | The secret type of the engine (`state.secretType`) for a write that states the value. `webuihandler.createSecret` and `Manager.CreateInSystemSpace` for a generated one, whose request sets `system_space` |
 | A user lists secrets | A secret of space 0 is sent to a user with `secret:view` at the cluster level, internal ones included, with no value | `viewscope.Compute` |
-| A user reveals, sets, renames, moves or deletes a secret | The access check in the secret's space, then a refusal of an internal secret with `secret_reserved_name` | `webuihandler.userSecret` |
-| A user renames a secret into `internal.` in space 0 | Refused | `secrets.renameSecret` |
+| A user reveals a secret | The access check in the secret's space, then a refusal of an internal secret with `secret_reserved_name` | `webuihandler.userSecret` |
+| A user moves a secret to another space | No secret of space 0 moves out of it (rule 30 of the move), and none moves into it | `Engine.secretSource` (`state/move_value.go`) |
+| A user sets, renames, moves inside its space or deletes a secret | The access check in the secret's space, then a refusal of a secret of an internal name, before or after the write. The node of the primary alone writes one | `state.secretType` |
+| A user asks whether a secret holds the certificate of a hostname (`POST /v1/secrets/check-certificate`) | Needs `reveal`, as a reveal does: the answer tells what the value holds | `webuihandler.userSecret` |
 | A deployment binds a secret | A secret of another space is refused, so no deployment binds a secret of space 0 | `deployments.validateRefSpaces` |
 | A cluster setting names a secret | Any space. An internal secret is refused | `webuihandler.validateSecretRef` |
 | A node fetches a secret | The reference is a dependent of the node's projection | `secrets.NodeRefs` |
+| A node writes the certificate of an ACME hostname | The node is the initiator of an open attempt of the hostname, and the secret is the internal secret of that hostname | `Engine.acmeAttemptCertificate` |
 
 `secrets.NodeRefs` is the one check of the path by which a secret reaches a
 node. The dependents of a node are the secrets of the deployments assigned to
 it, and the certificate of the last issued attempt of each hostname it
-publishes. The space of a secret plays no part. A worker's fetch
-(`GetV1ClusterSecrets`) and the primary's own node (`secrets.NodeProvider`)
-both go through `Manager.ResolveForNode`.
+publishes. The space of a secret plays no part. The fetch of a node
+(`GetV1ClusterSecrets`), the node of the primary included, goes through
+`Manager.ResolveForNode`.
 
 The secrets manager holds no refusal of space 0 beside these checks.
 `authz.SystemSpaceAllows` still refuses every plain value and asset request in
@@ -272,10 +283,49 @@ rename and the reservation of the old names in space 0 were removed on
   may be refused by the certificate check before the space check, with a
   different message.
 
+### A value a write states
+
+A write through `Engine.Submit` cannot state a sealed value: the SMK seals
+it, and the primary alone holds the SMK. Such a write states the plain
+value in `Secret.value` (field 5) with no `sealed`, and the engine seals it
+inside the operation, once the id of the secret is known, and writes the
+secret with `sealed` and no `value`. The seal is `Manager.sealStated`,
+which the Manager registers at `Open` (`Engine.SetSecretSealer`). It takes
+no lock of the Manager, because a method of the Manager holds that lock
+while its own write waits for the engine. A locked store seals nothing, and
+the write is refused with rule 43.
+
+Two operation groups take a stated value:
+
+- The group of secret values
+  ([api.md](api.md#the-value-and-the-place-of-a-secret)): a user creates a
+  secret and gives one its next value through it, from the Vault page and
+  the Settings page, and the primary writes its internal secrets
+  (`Manager.SetInternal`) and the secrets an install or a restore provisions
+  (`Manager.SetByName`) through it as its own node.
+- The certificate of an ACME attempt
+  ([api.md](api.md#the-certificate-of-an-acme-attempt)).
+
+A rename and a move inside a space are writes of the group of secret
+placement. They state no value, and the engine gives the stated secret the
+sealed value the state holds, so no value is sealed again and a locked store
+does not refuse them.
+
+The move of a secret to another space is a write of its move group
+([api.md](api.md#space-moves)). The clone states no value. The sealed value
+of a secret is bound to the id of its secret, so the engine asks the
+Manager to seal the value again for the id of the clone
+(`Engine.SetSecretResealer`, `Manager.resealStated`), and a locked store
+refuses the move.
+
+Two writes of a secret are not writes of a group and seal in the Manager: a
+generated secret (`POST /v1/secrets/generate`) and the keyslots. The root
+keys are written the same way. No write deletes an internal secret.
+
 ## Key hierarchy (envelope encryption)
 
 ```
-root key ──────Argon2id(salt)──► recovery KEK ─┐
+root key ──────Argon2id(salt)──► root key KEK ─┐
                                                  ├─ wrap ─► SMK ──AEAD(AAD=class+name)──► secret values
 machine KEK (provider-supplied) ────────────────┘
 ```
@@ -304,57 +354,110 @@ machine KEK (provider-supplied) ────────────────
   v0.0.614 requires stepping through v0.0.614 with the store unlocked, and
   one from before 2026-08 through a release that carried the name-bound
   sweep as well.
-- The SMK is never stored in the clear. It is stored wrapped, once per
-  **keyslot**, in the `secret_keyslots` table materialised from the write
-  log, one row per keyslot entity with its own `id` from `entity_ids` and
-  `(kind, node_id)` unique. On the wire a `SecretKeyslot` is `{id,
-  smk_version, wrapped_smk, nonce, wrapping}` with `wrapping` a union of
-  `machine_key{node_id}` and `recovery_code{kdf_salt}`; it is replica class
-  only and never reaches a browser. The conversion from v0.0.615 renumbered
-  the old `node_id * 256 + kind` entity ids to fresh ids 1..n:
-  - **machine slot** (`machine_key`, one per node) — `AEAD(SMK, machineKEK)` under
-    that node's machine key, for unattended boot. Today only the primary has
-    one; a replica that can take over will need its own row, which is why
-    the slot is a per-node fact in the replicated log rather than a
-    node-local file. Node eviction writes a delete for the evicted node's
-    slot in the same block.
-  - **recovery slot** (`recovery_code`, one) — `AEAD(SMK, Argon2id(rootKey,
-    salt))`, the break-glass path. Its code is the **root key** of the
-    cluster: the same key creates or recovers a cluster admin when nobody
-    can sign in ([auth.md](auth.md#root-key)). The root key is shown once
-    and never stored. The installer writes this slot with the database. A
-    cluster can be without it: the primary then logs a warning at start, an
-    unlock or a root key request is refused (`ErrNoRootKey`), and the
-    dashboard asks a cluster admin to make one
-    ([auth.md](auth.md#root-key)).
+- The SMK is never stored in the clear. It is stored wrapped in two kinds of
+  entity of the core stream, both replica class only, so neither reaches a
+  browser:
+  - **keyslot** (`SecretKeyslot`, entity type 21, one per node) —
+    `AEAD(SMK, machineKEK)` under that node's machine key, for unattended
+    boot. The `secret_keyslots` table holds one row per keyslot with its own
+    `id` from `entity_ids` and `(kind, node_id)` unique. On the wire a
+    `SecretKeyslot` is `{id, smk_version, wrapped_smk, nonce, wrapping}` with
+    `wrapping` a union whose built alternative is `machine_key{node_id}`.
+    Today only the primary has a keyslot; a replica that can take over will
+    need its own row, which is why the slot is a per-node fact in the
+    replicated log rather than a node-local file. The primary deletes the
+    slot of an evicted node in the block of the eviction
+    (`Engine.nodeEvicted`). The conversion from v0.0.615 renumbered the old
+    `node_id * 256 + kind` entity ids to fresh ids 1..n.
+  - **root key** (`RootKey`, entity type 35) — `AEAD(SMK, Argon2id(rootKey,
+    kdf_salt))`: see [The root key](#the-root-key).
 
   Every keyslot write is a write operation with an author: the first run
   creates the primary's machine slot as the primary's node (`initFirstRun`),
-  `RotateRootKey` creates or replaces the recovery slot as its caller (the
-  primary's node for the installer and for `opendeploy primary
-  new-root-key`, the calling user for `POST /v1/root-key/rotate`), and
-  `Unlock` rewrites the machine slot as its caller, which is the
-  user of the request or, in the installer's restore, the root key. The associated data is
-  the kind name, `opendeploy-keyslot:machine` or `opendeploy-keyslot:recovery`,
-  unchanged since before the table was logged, so the wrapped bytes
-  survive every upgrade untouched. It is deliberately not bound to the node:
-  every slot is wrapped under a different KEK, so no slot opens under
-  another's key whatever the associated data says, and a per-node binding
-  would only have added a rewrite that the recovery slot could never be
-  guaranteed to receive.
+  and `Unlock` rewrites it as the user of the request, or as the root key
+  that opened the store in the installer's restore (`UnlockAsRootKey`). The
+  associated data of a keyslot is `opendeploy-keyslot:machine`. It is
+  deliberately not bound to the node: every wrap is under a different KEK,
+  so none opens under another's key whatever the associated data says.
 
-Adding or rotating a keyslot never re-encrypts the secrets themselves.
+### The root key
+
+The **root key** of a cluster is a key the primary generates, shows once and
+never stores. It opens the SMK without the machine key, and the same key
+creates or recovers a cluster admin when nobody can sign in
+([auth.md](auth.md#root-key)).
+
+A `RootKey` is the record of one root key:
+
+| Field | Meaning |
+|---|---|
+| `id` | The id of the entity |
+| `smk_version`, `wrapped_smk`, `nonce` | The SMK sealed under the Argon2id key derived from the root key |
+| `kdf_salt` | The salt of that derivation |
+| `revoked_at` | Absent while the key is valid. Set by the rotation that replaced it |
+
+- The primary is trusted to check a key. A key is the root key when it opens
+  the wrap of a `RootKey` that is not revoked (`openRootKey`). The entity
+  holds no signature and no public key.
+- A cluster normally holds one `RootKey` that is not revoked. It can hold
+  none: the primary then logs a warning at start, an unlock or a root key
+  request is refused (`ErrNoRootKey`), and the dashboard asks a cluster admin
+  to make one.
+- A **rotation** (`RotateRootKey`) is one write that creates a `RootKey` and
+  sets `revoked_at` on every other one that is not revoked. Its author is
+  its caller: the calling user for `POST /v1/root-key/rotate`, and the
+  primary's node for the installer and for `opendeploy primary
+  new-root-key`. It needs an unlocked store.
+- A **revoked** `RootKey` stays as a record and keeps its wrap. Clearing the
+  wrap would hide nothing, since the write log holds it. The primary refuses
+  a revoked key everywhere it takes one: the `/v1/root/admins/*` requests,
+  the unlock, and the restore. A key that opens only a revoked `RootKey` is
+  answered like a wrong key (`ErrInvalidRootKey`).
+- A write made with a root key is authored by that `RootKey`
+  (`apigen.RootKeyAuthor(id)`): the create and the recovery of a cluster
+  admin, and the machine keyslot of a restore. The genesis block is authored
+  by the root key kind with id 0, since it precedes the first `RootKey`.
+- The root key writes are queue writers (`state.Write`) and not writes of an
+  operation group. The laws of the entity are stated in
+  `datamodel/core/root_key.dm`: a key is revoked once, it is never deleted,
+  its wrap is fixed after creation, and one key stays unrevoked. The two
+  functions that write a `RootKey` (`replaceRootKeys`,
+  `promoteFormerRootKey`) keep them, and no check of the engine does.
+- The associated data of a root key wrap is the byte string
+  `opendeploy-keyslot:recovery` (`rootKeyAAD`). The name is historical and
+  the bytes must not change: the wraps of clusters from before the entity
+  were sealed with them.
+- The `root_keys` table holds one row per `RootKey` with the entity as
+  `data_blob`. An open creates it, with no storage format step.
+
+A cluster from a release up to v0.0.643 held its root key as a keyslot: a
+`SecretKeyslot` whose `wrapping` is the alternative with field number 2,
+now named `former_root_key{kdf_salt}`. The write log of such a cluster
+still holds it, so the reducer and a replay still read it. When the secrets
+store is opened (`secrets.Open`, which the primary, the restore and
+`new-root-key` all call), `promoteFormerRootKey` moves it: one write of the
+primary's node creates a `RootKey` with the same wrap and deletes the
+keyslot, in one block. It needs no SMK and runs once. The key the operators
+hold keeps working. The new `RootKey` is authored by the primary's node, so
+the dashboard asks for a rotation again.
+
+Adding a keyslot or rotating the root key never re-encrypts the secrets
+themselves.
 
 ### Why the machine key sits outside the DB
 
 The machine KEK is *not* in the database and *not* in backups (the backup
 holds the blocks of the write log alone; see [backup.md](backup.md)). So a leaked
-DB or backup holds only `AEAD(SMK, KEK)` and `AEAD(SMK, recoveryKEK)` — useless
-without either the on-box machine KEK or the root key.
+DB or backup holds only `AEAD(SMK, KEK)` and `AEAD(SMK, rootKeyKEK)` — useless
+without either the on-box machine KEK or a root key. A backup holds the wrap
+of every root key the cluster ever had, the revoked ones included, so the
+SMK of a leaked backup opens with a revoked root key too. Revocation is
+enforced by the primary and not by the cryptography.
 
 | Attacker has… | Outcome |
 |---|---|
-| DB backup / replicated copy | Safe — no keyslot is decryptable |
+| DB backup / replicated copy | Safe — no keyslot and no root key wrap is decryptable |
+| DB backup and a root key, revoked or not | Exposes every secret of the backup: the wrap of a revoked root key is still in the log |
 | A secondary node's `secondary.db` alone | Safe — rows are sealed under that node's machine key, which is not in the DB, and decrypt on no other machine. Only the values that node's own deployments reference are ever present |
 | A secondary node's disk (DB **and** machine key) | Exposes the values that node's deployments reference — the same values already readable from its running containers' environments. The primary's SMK and every unreferenced secret stay out of reach |
 | UI stream / logs | Safe — only names, metadata, and numeric refs appear; plaintext is returned only by an explicit, authenticated `Reveal` request |
@@ -363,16 +466,18 @@ without either the on-box machine KEK or the root key.
 
 ## Lifecycle
 
-- **Installation** — the primary bootstrap service generates the SMK,
-  establishes a machine KEK, and writes the machine slot and the recovery slot
-  before systemd starts (`primarybootstrap`). The installer prints the root
-  key once. `RootKeyRotationDue` is true while the last write of the recovery
-  slot was not authored by a user, and the dashboard asks a cluster admin to
-  rotate the key until it is false, since whoever read the installer's output
-  holds the printed key.
-- **Verification** — `VerifyRootKey` derives the recovery KEK from a supplied
-  key and tries the recovery slot. It needs neither the machine key nor an
-  unlocked store, so the root key works on a locked primary.
+- **Installation** — the primary bootstrap service writes the genesis
+  block, generates the SMK, establishes a machine KEK and writes the machine
+  slot, and then creates the first `RootKey` as the primary's node, before
+  systemd starts (`primarybootstrap`). The installer prints the root key
+  once. `RootKeyRotationDue` is true while the `RootKey` that is not revoked
+  was not created by a user, and the dashboard asks a cluster admin to
+  rotate the key until it is false, since whoever read the installer's
+  output holds the printed key.
+- **Verification** — `VerifyRootKey` derives the KEK from a supplied key and
+  tries each `RootKey` that is not revoked. It returns the id of the one the
+  key opens. It needs neither the machine key nor an unlocked store, so the
+  root key works on a locked primary.
 - **Normal restart** — load the machine KEK via the provider, unwrap the SMK.
   Unattended.
 - **Locked** — if the machine KEK cannot be recovered on this node (e.g. a
@@ -383,9 +488,9 @@ without either the on-box machine KEK or the root key.
   `RevealByRef` and `ResolveForNode` return `ErrLocked` (deployments
   referencing secrets **fail closed** at preparation) and writes are rejected
   until an unlock.
-- **Recovery** — `Unlock(code)` derives the recovery KEK, unwraps the SMK, then
-  re-establishes a fresh machine slot via the provider so subsequent boots are
-  unattended again.
+- **Unlock** — `Unlock(rootKey)` opens the SMK through a `RootKey` that is
+  not revoked, then re-establishes a fresh machine slot via the provider so
+  subsequent boots are unattended again.
 
 ## Prepare-time distribution and spawn-time expansion
 
@@ -481,9 +586,9 @@ than a migration of every row on every worker.
 
 **Retention.** Persisting values is only acceptable if a node also stops holding
 what it no longer needs, so a periodic sweep
-(`backend/app/secondary/retention.go`) drops every stored value and cached asset
+(`backend/app/secondary/reconciler/retention.go`) drops every stored value and cached asset
 file that no instance assigned to the node still references. The reference set is
-the union over the durable assignment cache, which is already the authoritative
+the union over the instances the reconciler holds, which is the authoritative
 answer to "what does this node run", and the certificate secrets of the ACME
 attempts in the node's projection. While the node lacks one of those
 certificate secrets, the sweep drops no secret or plain value.
@@ -519,7 +624,7 @@ available**, so a stolen disk (or an offline DB+keyfile copy) cannot decrypt the
 SMK on a primary, or the locally stored runtime inputs on a secondary. It must be
 **opt-in via config** and **fall back transparently** to the file provider on
 nodes without a usable TPM. The keyslot format, the secondary's row format, the
-recovery slot, and all higher layers are unchanged — only a new
+root keys, and all higher layers are unchanged — only a new
 `machinekey.Provider` implementation is added.
 
 ### Mechanism
@@ -607,8 +712,8 @@ service user typically needs membership of the `tss` group.
   re-encrypted.
 - **Disabling / TPM lost (e.g. firmware reset, hardware change)** — on a primary
   the machine slot can no longer be unsealed → the store is locked →
-  `Unlock(code)` with the root key re-establishes a machine slot under the
-  currently-selected provider. The recovery slot is provider-independent and
+  `Unlock(rootKey)` with the root key re-establishes a machine slot under the
+  currently-selected provider. A root key is provider-independent and
   always works, which is exactly why it is the durable root of recoverability.
   On a secondary there is nothing to recover: the unreadable rows are dropped, a
   fresh key is established under the currently-selected provider, and the values

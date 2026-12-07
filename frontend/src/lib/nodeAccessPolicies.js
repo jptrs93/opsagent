@@ -4,7 +4,6 @@ const SYSTEM_SPACE_ID = 0;
 
 export const RUN_DEPLOYMENTS = 1;
 
-export const BUILTIN_SYSTEM = 1;
 export const BUILTIN_DEFAULT = 2;
 
 export const allowEffect = () => ({value: {allow: {}}});
@@ -28,7 +27,6 @@ export const readSpaces = (sel) => readSelector(sel, "spaces");
 export const userSpaces = (spaces) => (spaces || []).filter((s) => Number(s.id) !== SYSTEM_SPACE_ID);
 
 export const isBuiltin = (policy) => Number(policy?.builtin || 0) !== 0;
-export const alwaysEnabled = (policy) => Number(policy?.builtin || 0) === BUILTIN_SYSTEM;
 
 const describe = (view, noun, name) => {
     const names = view.values.map(name).join(", ");
@@ -55,7 +53,6 @@ export const policyCovers = (policy, nodeId, spaceId) =>
     && selectsID(readSpaces(policy?.rule?.selector?.spaces), spaceId);
 
 export function decide(policies, nodeId, spaceId) {
-    if (Number(spaceId) === SYSTEM_SPACE_ID) return {allowed: true, policy: ""};
     let allowed = false;
     for (const policy of policies || []) {
         if (policy.disabled || !policyCovers(policy, nodeId, spaceId)) continue;

@@ -31,9 +31,14 @@ const (
 	clusterGrants              = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_GRANTS)
 	clusterNixStoreResets      = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_NIX_STORE_RESETS)
 	clusterKeyslots            = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_KEYSLOTS)
+	clusterRootKeys            = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_ROOT_KEYS)
 	clusterAcme                = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_ACME)
 	clusterUserInvites         = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_USER_INVITES)
 	clusterUserRecoveries      = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_USER_RECOVERIES)
+	clusterNodeInvites         = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_NODE_INVITES)
+	clusterNodeProfiles        = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_NODE_PROFILES)
+	clusterServiceAccounts     = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_SERVICE_ACCOUNTS)
+	clusterInstanceSessions    = uint64(apigen.CoreClusterTag_CORE_CLUSTER_TAG_INSTANCE_SESSIONS)
 
 	spaceSpace            = uint64(apigen.CoreSpaceTag_CORE_SPACE_TAG_SPACE)
 	spaceDeployments      = uint64(apigen.CoreSpaceTag_CORE_SPACE_TAG_DEPLOYMENTS)
@@ -56,7 +61,8 @@ const (
 	acmeAttempts = uint64(apigen.CoreAcmeTag_CORE_ACME_TAG_ATTEMPTS)
 
 	reportedSpaces                 = uint64(apigen.ReportedTreeTag_REPORTED_TREE_TAG_SPACES)
-	reportedNodeStatuses           = uint64(apigen.ReportedTreeTag_REPORTED_TREE_TAG_NODE_STATUSES)
+	reportedNodeObservedStatuses   = uint64(apigen.ReportedTreeTag_REPORTED_TREE_TAG_NODE_OBSERVED_STATUSES)
+	reportedNodeReportedStatuses   = uint64(apigen.ReportedTreeTag_REPORTED_TREE_TAG_NODE_REPORTED_STATUSES)
 	reportedLogChunks              = uint64(apigen.ReportedTreeTag_REPORTED_TREE_TAG_LOG_CHUNKS)
 	reportedDeploymentMetricsChunk = uint64(apigen.ReportedTreeTag_REPORTED_TREE_TAG_DEPLOYMENT_METRICS_CHUNKS)
 	reportedNodeMetricsChunks      = uint64(apigen.ReportedTreeTag_REPORTED_TREE_TAG_NODE_METRICS_CHUNKS)
@@ -79,6 +85,7 @@ const (
 	sessionUserID        = uint64(apigen.CoreSessionsTag_CORE_SESSIONS_TAG_USER_ID)
 	sessionAgentSessions = uint64(apigen.CoreSessionsTag_CORE_SESSIONS_TAG_AGENT_SESSIONS)
 	sessionUserSessions  = uint64(apigen.CoreSessionsTag_CORE_SESSIONS_TAG_USER_SESSIONS)
+	sessionAgentInvites  = uint64(apigen.CoreSessionsTag_CORE_SESSIONS_TAG_AGENT_SESSION_INVITES)
 )
 
 // Ref is a path of one tree: a leaf, an element or a list.
@@ -124,10 +131,20 @@ func NixStoreResets() Ref             { return at(Core, coreCluster, clusterNixS
 func NixStoreReset(id uint64) Ref     { return NixStoreResets().Then(id) }
 func Keyslots() Ref                   { return at(Core, coreCluster, clusterKeyslots) }
 func Keyslot(id uint64) Ref           { return Keyslots().Then(id) }
+func RootKeys() Ref                   { return at(Core, coreCluster, clusterRootKeys) }
+func RootKey(id uint64) Ref           { return RootKeys().Then(id) }
 func UserInvites() Ref                { return at(Core, coreCluster, clusterUserInvites) }
 func UserInvite(id uint64) Ref        { return UserInvites().Then(id) }
 func UserRecoveries() Ref             { return at(Core, coreCluster, clusterUserRecoveries) }
 func UserRecovery(id uint64) Ref      { return UserRecoveries().Then(id) }
+func NodeInvites() Ref                { return at(Core, coreCluster, clusterNodeInvites) }
+func NodeInvite(id uint64) Ref        { return NodeInvites().Then(id) }
+func NodeProfiles() Ref               { return at(Core, coreCluster, clusterNodeProfiles) }
+func NodeProfile(id uint64) Ref       { return NodeProfiles().Then(id) }
+func ServiceAccounts() Ref            { return at(Core, coreCluster, clusterServiceAccounts) }
+func ServiceAccount(id uint64) Ref    { return ServiceAccounts().Then(id) }
+func InstanceSessions() Ref           { return at(Core, coreCluster, clusterInstanceSessions) }
+func InstanceSession(id uint64) Ref   { return InstanceSessions().Then(id) }
 
 // AcmeGroupKey is the path element of a hostname: the first 53 bits of the
 // SHA-256 of the name. A browser reads a path element as a number, and its
@@ -257,10 +274,18 @@ func StatusVersion(element Ref, version uint32) Ref {
 	return element.Then(statusVersions, uint64(version))
 }
 
-func NodeStatuses() Ref { return at(Reported, reportedNodeStatuses) }
+func NodeObservedStatuses() Ref { return at(Reported, reportedNodeObservedStatuses) }
 
-// NodeStatus is the element of the statuses of a node.
-func NodeStatus(id uint64) Ref             { return NodeStatuses().Then(id) }
+// NodeObservedStatus is the element of the statuses the primary observed of
+// a node.
+func NodeObservedStatus(id uint64) Ref { return NodeObservedStatuses().Then(id) }
+
+func NodeReportedStatuses() Ref { return at(Reported, reportedNodeReportedStatuses) }
+
+// NodeReportedStatus is the element of the statuses a node stated of its
+// reconciliation.
+func NodeReportedStatus(id uint64) Ref { return NodeReportedStatuses().Then(id) }
+
 func LogChunk(id uint64) Ref               { return at(Reported, reportedLogChunks, id) }
 func DeploymentMetricsChunk(id uint64) Ref { return at(Reported, reportedDeploymentMetricsChunk, id) }
 func NodeMetricsChunk(id uint64) Ref       { return at(Reported, reportedNodeMetricsChunks, id) }
@@ -288,4 +313,8 @@ func AgentSession(user, id uint64) Ref {
 func UserSessions(user uint64) Ref { return SessionUser(user).Then(sessionUserSessions) }
 func UserSession(user, id uint64) Ref {
 	return UserSessions(user).Then(id)
+}
+func AgentSessionInvites(user uint64) Ref { return SessionUser(user).Then(sessionAgentInvites) }
+func AgentSessionInvite(user, id uint64) Ref {
+	return AgentSessionInvites(user).Then(id)
 }

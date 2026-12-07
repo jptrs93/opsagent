@@ -28,32 +28,6 @@ func userMutation(ctx context.Context, q *pq.Queries, user *apigen.User) (pq.Mut
 	return pq.UserMutation(kind, *user), nil
 }
 
-// Write stores the account, allocating its id when it has none, as a write
-// of the primary. An account that states no status is active.
-func Write(store *state.Engine, user *apigen.User) {
-	ctx := context.Background()
-	if user.Status == apigen.UserStatus_USER_STATUS_UNSPECIFIED {
-		user.Status = apigen.UserStatus_USER_STATUS_ACTIVE
-	}
-	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
-		if user.ID == 0 {
-			id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER)
-			if err != nil {
-				return err
-			}
-			user.ID = id
-		}
-		m, err := userMutation(ctx, q, user)
-		if err != nil {
-			return err
-		}
-		b.Apply(ctx, m)
-		return nil
-	}); err != nil {
-		panic(err)
-	}
-}
-
 // Create writes a new account and whatever extra mutations the caller
 // builds for its id (its grants) in one write, as the given author. The
 // name, when set, must be free. It returns the user mutation for the
@@ -118,36 +92,6 @@ func Update(store *state.Engine, id uint64, author apigen.Author, f func(*apigen
 	return m, err
 }
 
-// Rename sets the account's name, refusing one another account holds.
-func Rename(store *state.Engine, id uint64, author apigen.Author, name string) (pq.Mutation, error) {
-	ctx := context.Background()
-	var m pq.Mutation
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		taken, err := nameTaken(ctx, q, name, id)
-		if err != nil {
-			return err
-		}
-		if taken {
-			return ErrNameTaken
-		}
-		user, err := q.GetFullUser(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		user.Name = apigen.Some(name)
-		m, err = userMutation(ctx, q, user)
-		if err != nil {
-			return err
-		}
-		b.Apply(ctx, m)
-		return nil
-	})
-	return m, err
-}
-
 func nameTaken(ctx context.Context, q *pq.Queries, name string, exceptID uint64) (bool, error) {
 	rows, err := q.ListUserRows(ctx)
 	if err != nil {
@@ -155,7 +99,7 @@ func nameTaken(ctx context.Context, q *pq.Queries, name string, exceptID uint64)
 	}
 	want := strings.TrimSpace(name)
 	for _, r := range rows {
-		if r.ID != exceptID && strings.TrimSpace(r.Name) == want {
+		if r.ID != exceptID && r.Status != rejected && strings.TrimSpace(r.Name) == want {
 			return true, nil
 		}
 	}
@@ -163,7 +107,7 @@ func nameTaken(ctx context.Context, q *pq.Queries, name string, exceptID uint64)
 }
 
 // NameTaken reports whether an account other than exceptID holds the name,
-// compared trimmed on both sides.
+// compared trimmed on both sides. A rejected user holds no name.
 func NameTaken(q *pq.Queries, name string, exceptID uint64) (bool, error) {
 	return nameTaken(context.Background(), q, name, exceptID)
 }
@@ -231,15 +175,20 @@ func HasWayIn(u *apigen.User) bool {
 	return u.PasswordHash.Present || len(u.Authentication.Credentials) > 0
 }
 
-func ByID(q *pq.Queries, id uint64) (*apigen.User, error) {
-	row, err := q.GetFullUser(context.Background(), id)
-	if errors.Is(err, sql.ErrNoRows) {
+const rejected = apigen.UserStatus_USER_STATUS_REJECTED
+
+// found is the user with this id. A rejected user is not found: no token
+// resolves to it, no credential signs it in and no recovery names it.
+func found(ctx context.Context, q *pq.Queries, id uint64) (*apigen.User, error) {
+	user, err := q.GetFullUser(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && user.Status == rejected {
 		return nil, ErrNotFound
 	}
-	if err != nil {
-		return nil, err
-	}
-	return row, nil
+	return user, err
+}
+
+func ByID(q *pq.Queries, id uint64) (*apigen.User, error) {
+	return found(context.Background(), q, id)
 }
 
 func matching(ctx context.Context, q *pq.Queries, predicate func(*apigen.User) bool) (*apigen.User, error) {
@@ -248,7 +197,7 @@ func matching(ctx context.Context, q *pq.Queries, predicate func(*apigen.User) b
 		return nil, err
 	}
 	for _, u := range rows {
-		if predicate(u) {
+		if u.Status != rejected && predicate(u) {
 			return u, nil
 		}
 	}

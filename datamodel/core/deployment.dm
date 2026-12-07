@@ -1,57 +1,106 @@
-type Deployment@1 root {
+type Deployment@R1 {
     id@1: u64 [key]
-    name@2: string [min_length = 1]
-    space_id@3: Space.id [mutable = false]
-    spec@4: type DeploymentSpec {
-        workload@1: type ContainerSpec@1 {
-            source@1: type NixImageBuild@1 {
+    name@2: NonEmptyString
+    space_id@3: Space.id
+    spec@4: type DeploymentSpec@C59 {
+        workload@1: type ContainerSpec@C16 {
+            source@1: type NixImageBuild@C39 {
                 repo@1: string
                 flake@2: string
                 target@3: string
-            } | type RemoteImage@2 {
+                laws value {
+                    repo_not_empty@1 {
+                        assert repo.len() >= 1
+                    }
+                    flake_path@2 {
+                        prose "flake is a clean path relative to the repository, with no NUL and no line break, whose last component is flake.nix"
+                    }
+                    target_is_local_selector@3 {
+                        prose "target is empty, or starts with .# and has no surrounding white space"
+                    }
+                }
+            }@1 | type RemoteImage@C40 {
                 image@1: string
-            }
-            runtime@2: type ContainerRuntime {
+                laws value {
+                    image_not_empty@1 {
+                        assert image.len() >= 1
+                    }
+                }
+            }@2
+            runtime@2: type ContainerRuntime@C41 {
                 user@1: string
-                env_vars@2: map<string, type LiteralEnv@1 {
+                env_vars@2: map<EnvKey, type LiteralEnv {
                     value@1: string
-                } | type SecretEnv@2 {
+                }@1 | type SecretEnv {
                     secret@1: SecretRef
-                } | type PlainValueEnv@3 {
+                }@2 | type PlainValueEnv {
                     plain_value@1: PlainValueRef
-                } | type AssetEnv@4 {
+                }@3 | type AssetEnv {
                     asset@2: AssetRef
-                } | type AddressEnv@5 {
+                }@4 | type AddressEnv@C17 {
                     deployment_id@1: Deployment.id
                     space_id@2: Space.id
-                }>
+                }@5>
                 override_command@3: []string
                 override_working_dir@4: string
-                default_volume@5: type DefaultVolumeMount {
+                default_volume@5: type DefaultVolumeMount@C42 {
                     container_path@1: string
                     disabled@2: bool
+                    laws value {
+                        container_path_clean@1 {
+                            prose "container_path is empty, which is the default path, or a path as ContainerPath states it"
+                        }
+                    }
                 }
-                cross_deployment_mounts@6: []type CrossDeploymentMount {
+                cross_deployment_mounts@6: []type CrossDeploymentMount@C18 {
                     deployment_id@1: Deployment.id
-                    container_path@2: string
+                    container_path@2: ContainerPath
                     permission@3: FilePermission
+                    laws value {
+                        permission_read_write_or_read_only@1 {
+                            assert permission in [ReadWrite, ReadOnly]
+                        }
+                    }
                 }
-                mounts@7: []type HostMount {
-                    host_path@1: string
-                    container_path@2: string
+                mounts@7: []type HostMount@C43 {
+                    host_path@1: HostPath
+                    container_path@2: ContainerPath
                     permission@3: FilePermission
+                    laws value {
+                        permission_read_write_or_read_only@1 {
+                            assert permission in [ReadWrite, ReadOnly]
+                        }
+                    }
                 }
-                asset_mounts@8: []type AssetMount {
+                asset_mounts@8: []type AssetMount@C44 {
                     asset@1: AssetRef
-                    container_path@2: string
+                    container_path@2: ContainerPath
                     permission@3: FilePermission
+                    laws value {
+                        permission_read_only_or_execute@1 {
+                            assert permission in [ReadOnly, ReadExecute]
+                        }
+                    }
                 }
-                dev_shm_size_kb@9: ?u32 [min = 1]
-                file_descriptor_limit@10: ?u32 [min = 1]
-                issued_tls_mount@11: ?type IssuedTLSMount {
-                    container_path@1: string
-                    extra_names@2: []string
+                dev_shm_size_kb@9: ?PositiveU32
+                file_descriptor_limit@10: ?PositiveU32
+                issued_tls_mount@11: ?type IssuedTLSMount@C45 {
+                    container_path@1: ContainerPath
+                    extra_names@2: []IssuedName
                     ca_only@3: bool
+                    laws value {
+                        no_extra_names_with_ca_only@1 {
+                            forbid ca_only && !extra_names.is_empty()
+                        }
+                        extra_names_max@2 {
+                            assert extra_names.len() <= 16
+                        }
+                    }
+                }
+                laws value {
+                    command_args_normal@1 {
+                        prose "no element of override_command is empty or has surrounding white space"
+                    }
                 }
             }
             version@3: string
@@ -60,100 +109,242 @@ type Deployment@1 root {
                 Rollover@2
             }
             readiness_signal@5: ?type ContainerReadinessSignal {
-                timeout_seconds@1: ?u32 [min = 1]
+                timeout_seconds@1: ?PositiveU32
             }
-            laws {
-                rollover_needs_readiness {
-                    assert upgrade_strategy != Rollover || readiness_signal is present
+            laws value {
+                nix_version_is_commit@2 {
+                    assert !(source is NixImageBuild) || version == "" || version.matches("^[0-9a-fA-F]{40}$")
+                }
+                readiness_env_key_reserved@3 {
+                    forbid upgrade_strategy == Rollover && runtime.env_vars.contains_key("OPENDEPLOY_READINESS_SOCK_PATH")
+                }
+                readiness_only_with_rollover@4 {
+                    forbid upgrade_strategy != Rollover && readiness_signal is present
                 }
             }
-        }
-        networking@2: type NetworkingConfig {
+        }@1
+        networking@2: type NetworkingConfig@C19 {
             mode@1: enum NetworkingMode {
                 Virtual@1
                 Host@2
             }
-            port_forwarding@2: []type PortForward {
+            port_forwarding@2: []type PortForward@C46 {
                 protocol@1: enum PortForwardProtocol {
                     Tcp@1
                     Udp@2
                 }
-                host_port@2: u32 [max = 65535, min = 1]
-                container_port@3: u32 [max = 65535, min = 1]
-                ip_filter@4: []type IpFilter {
+                host_port@2: Port
+                container_port@3: Port
+                ip_filter@4: []type IpFilter@C47 {
                     mode@1: enum IpFilterMode {
                         Allow@1
                         Deny@2
                     }
                     prefix@2: IPv4Prefix@1 | IPv6Prefix@2
+                    laws value {
+                        deny_not_supported@1 {
+                            forbid mode == Deny
+                        }
+                    }
+                }
+                laws value {
+                    ip_filter_distinct@1 {
+                        prose "no entry of ip_filter is there twice"
+                    }
                 }
             }
             ingress@3: []type Ingress {
-                hostname@1: string
-                listen@2: []type IngressListen {
-                    node@1: ?(type AnyNode@1 {
-                    } | type SpecificNode@2 {
+                hostname@1: Hostname
+                listen@2: []type IngressListen@C48 {
+                    node@1: ?(type AnyNode {
+                    }@1 | type SpecificNode@C20 {
                         node_id@1: Node.id
-                    })
+                    }@2)
                     addresses@2: [](IPv4Prefix@1 | IPv6Prefix@2)
+                    laws value {
+                        addresses_distinct@1 {
+                            prose "no entry of addresses is there twice"
+                        }
+                    }
                 }
-                config@3: type TlsPassthroughConfig@1 {
-                    host_port@1: ?u32 [max = 65535, min = 1]
-                    container_port@2: u32 [max = 65535, min = 1]
-                } | type HttpsConfig@2 {
-                    container_port@1: u32 [max = 65535, min = 1]
+                config@3: type TlsPassthroughConfig@C49 {
+                    host_port@1: ?Port
+                    container_port@2: Port
+                    laws value {
+                        host_port_not_reserved@1 {
+                            forbid host_port == 53 || host_port == 80
+                        }
+                    }
+                }@1 | type HttpsConfig@C50 {
+                    container_port@1: Port
                     path_prefix@2: string
                     strip_prefix@3: bool
                     backend_protocol@4: enum HttpBackendProtocol {
                         H2c@1
                         Http1@2
                     }
-                    max_request_body_bytes@5: ?u64 [min = 1]
-                    flush_interval_ms@6: ?u32 [min = 1]
-                    cert_source@7: ?(type AcmeCertSource@1 {
+                    max_request_body_bytes@5: ?PositiveU64
+                    flush_interval_ms@6: ?PositiveU32
+                    cert_source@7: ?(type AcmeCertSource {
                         challenge@1: enum AcmeChallenge {
                             Http01@1
                             TlsAlpn01@2
                         }
-                    } | type SecretCertSource@2 {
+                    }@1 | type SecretCertSource {
                         secret@1: SecretRef
-                    })
-                }
+                    }@2)
+                    laws value {
+                        path_prefix_normal@1 {
+                            prose "path_prefix is /, or a clean absolute path with no trailing slash, query, fragment, backslash, white space or control character"
+                        }
+                    }
+                }@2
             }
-            laws {
-                port_forwarding_needs_virtual {
+            laws value {
+                port_forwarding_needs_virtual@1 {
                     forbid mode == Host && !port_forwarding.is_empty()
                 }
-                ingress_needs_virtual {
+                ingress_needs_virtual@2 {
                     forbid mode == Host && !ingress.is_empty()
+                }
+                port_forwards_distinct@3 {
+                    prose "no two entries of port_forwarding have the same protocol and host_port"
+                }
+                passthrough_routes_distinct@4 {
+                    prose "no two passthrough routes have the same hostname and host port"
+                }
+                https_routes_distinct@5 {
+                    prose "no two HTTPS routes have the same hostname and path prefix"
+                }
+                one_kind_per_hostname@6 {
+                    prose "a hostname is not an HTTPS route and a passthrough route on port 443"
+                }
+                acme_method_per_hostname@7 {
+                    prose "the HTTPS routes of a hostname that obtain a certificate by ACME state the same challenge"
                 }
             }
         }
+        // The service account the workload acts on the cluster as. With
+        // none, the workload is given no session. A write of a deployment
+        // whose saved or stated spec names an account needs run_as on it.
+        service_account@3: ?ServiceAccount.id
     }
-    scheduling@5: type Scheduling {
+    scheduling@5: type Scheduling@C51 {
         running@1: bool
-        placement@2: type DedicatedNodesScheduling@1 {
-            nodes@1: []Node.id [max_items = 1, min_items = 1, mutable = false]
-        }
+        placement@2: type DedicatedNodesScheduling@C21 {
+            nodes@1: []Node.id
+            laws value {
+                exactly_one_node@1 {
+                    assert nodes.len() == 1
+                }
+            }
+            laws instance {
+                fixed_after_creation@2 on update {
+                    immutable (nodes)
+                }
+            }
+        }@1
         restart_generation@3: u32
+        laws instance {
+            restart_moves_by_one@1 on update {
+                assert after.restart_generation == before.restart_generation || after.restart_generation == before.restart_generation + 1
+            }
+            restart_needs_running@2 on update {
+                forbid after.restart_generation != before.restart_generation && !before.running
+            }
+        }
     }
     // absent: the volume is named by this deployment's id
-    volume_id@6: ?u64 [mutable = false]
-    laws {
-        placement_nodes_are_members where scheduling.placement is DedicatedNodesScheduling p {
-            assert all n in p.nodes : n->status in [MemberNormal, MemberUnhealthy, MemberDraining, MemberMissing]
+    volume_id@6: ?u64
+    laws value {
+        running_needs_version@5 {
+            forbid scheduling.running && spec.workload is ContainerSpec c && c.version == ""
         }
-        address_refs_resolve where spec.workload is ContainerSpec c {
+        issued_names_in_own_zone@6 {
+            prose "an extra name of the issued TLS mount that is internal or ends in .internal ends in .space-<space_id>.internal"
+        }
+        listen_node_is_own_node@7 {
+            prose "an ingress listen selector that names a node names the node of the placement"
+        }
+        protected_host_paths_reserved@24 {
+            prose "no host mount is of a protected path of a node, of a path under one or of a parent of one"
+        }
+        // Space 0 is the space of the cluster admin, which holds the internal
+        // secrets. The software of a node is no deployment.
+        not_in_space_zero@25 {
+            prose "space_id is not 0"
+        }
+    }
+    laws instance {
+        fixed_after_creation@1 on update {
+            immutable (name, space_id, volume_id)
+        }
+        version_cleared_on_source_change@10 on update {
+            prose "an update that leaves the deployment stopped and changes the repository and flake of a Nix source, or the repository of an image, leaves the version empty"
+        }
+    }
+    laws entity {
+        address_refs_resolve@2 where spec.workload is ContainerSpec c {
             assert none e in c.runtime.env_vars : e is AddressEnv a && (a.deployment_id == id || a.deployment_id->spec.networking.mode != Virtual || a.space_id != a.deployment_id->space_id)
         }
-        cross_deployment_mounts_resolve where spec.workload is ContainerSpec c && scheduling.placement is DedicatedNodesScheduling p {
+        cross_deployment_mounts_resolve@3 where spec.workload is ContainerSpec c && scheduling.placement is DedicatedNodesScheduling p {
             assert all m in c.runtime.cross_deployment_mounts : m.deployment_id != id && m.deployment_id->scheduling.placement is DedicatedNodesScheduling q && q.nodes.first() == p.nodes.first() && m.deployment_id->spec.workload is ContainerSpec s && !s.runtime.default_volume.disabled
+        }
+        address_refs_in_reach@11 {
+            prose "an address reference names a deployment in the space of this deployment or in the default space"
+        }
+        mount_sources_in_reach@12 {
+            prose "a cross-deployment mount names a deployment in the space of this deployment or in the default space"
+        }
+        volume_held_once@13 {
+            prose "no two deployments have the same volume: volume_id when it is present, the id otherwise"
+        }
+        host_port_forwarded_once@14 {
+            prose "no two deployments on a node forward the same host port of a protocol"
+        }
+        forward_and_ingress_ports_disjoint@15 {
+            prose "a TCP port forward and an ingress route do not claim the same port on a node"
+        }
+        route_claimed_once@16 {
+            prose "no two deployments on a node state an HTTPS route with the same hostname and path prefix, or a passthrough route with the same hostname and host port"
+        }
+        one_kind_per_hostname_on_node@17 {
+            prose "a hostname is not an HTTPS route of one deployment and a passthrough route of another on the same port of a node"
+        }
+        cert_source_per_hostname@18 {
+            prose "the HTTPS routes of a hostname on a node state the same certificate source"
+        }
+        acme_method_per_hostname_in_cluster@19 {
+            prose "every route of a hostname that obtains a certificate by ACME states the same challenge, in every deployment"
+        }
+    }
+    laws global {
+        placement_nodes_are_members@4 where scheduling.placement is DedicatedNodesScheduling p {
+            assert all n in p.nodes : n->status in [MemberNormal, MemberUnhealthy, MemberDraining, MemberMissing]
+        }
+        issued_addresses_are_own@20 {
+            prose "an extra name of the issued TLS mount that is an address inside the network prefix of the cluster is an address of this deployment"
+        }
+        stopped_after_write_on_draining_node@21 on change {
+            prose "a create or an update of a deployment whose node is draining leaves the deployment stopped"
+        }
+        pinned_values_in_reach@22 {
+            prose "every secret, plain value and asset the spec pins is in the space of this deployment or in the default space"
         }
     }
 }
 
-laws deployment_and_scheduling {
-    deployment_identity (a: Deployment, b: Deployment, space: Space) where a.space_id == space.id && b.space_id == space.id && a.id != b.id && a.name == b.name {
+laws global deployment_and_scheduling@G2 {
+    deployment_identity@1 (a: Deployment, b: Deployment, space: Space) where a.space_id == space.id && b.space_id == space.id && a.id != b.id && a.name == b.name {
         forbid a.scheduling.placement is DedicatedNodesScheduling pa && b.scheduling.placement is DedicatedNodesScheduling pb && pa.nodes.first() == pb.nodes.first()
+    }
+    placements_allowed@2 {
+        prose "the node access policies allow the node of each deployment to run the space of the deployment"
+    }
+    published_hostnames_allowed@3 {
+        prose "the space domain policies allow the space of each deployment every hostname its ingress states, in its current version and in each version an instance that is not final runs"
+    }
+    listeners_not_reserved@4 {
+        prose "no port forward and no ingress route of a deployment claims a listener that the cluster settings hold on its node"
     }
 }

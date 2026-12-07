@@ -19,6 +19,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/jptrs93/opsagent/backend/lib/enrollment"
 )
 
 // IsSubcommand reports whether argv selects an installer subcommand. main()
@@ -100,7 +102,6 @@ func parseInstallPrimary(args []string) (string, installOptions, error) {
 	webTLSCertPEMFileRaw := fs.String("web-tls-cert-pem-file", "", "read initial HTTPS certificate/key PEM bundle from a file")
 	passkeyExtraOriginsRaw := fs.String("passkey-extra-origins", "", "set OPENDEPLOY_PASSKEY_EXTRA_ORIGINS (comma-separated WebAuthn origins)")
 	clusterListenRaw := fs.String("cluster-listen", "", "set the initial cluster listen address (for example :9443)")
-	enrollmentListenRaw := fs.String("enrollment-listen", "", "set the initial enrollment listen address (for example :9444)")
 	webHostsRaw := fs.String("web-hosts", "", "hostnames the web UI is reached by; they name the certificate and the passkey origin (comma-separated)")
 	underlayAddressRaw := fs.String("underlay-address", "", "set the node address used for cross-node tunnels")
 	restoreBlocksRaw := fs.String("restore-blocks", "", "restore the primary from a local copy of its backup path: the directory that holds format<N>/ with the block files")
@@ -182,13 +183,6 @@ func parseInstallPrimary(args []string) (string, installOptions, error) {
 				return
 			}
 			opts.clusterListen = &v
-		case "enrollment-listen":
-			v := strings.TrimSpace(*enrollmentListenRaw)
-			if err := validateInstallStringFlag("--enrollment-listen", v); err != nil && parseErr == nil {
-				parseErr = err
-				return
-			}
-			opts.enrollmentListen = &v
 		case "web-hosts":
 			v := strings.TrimSpace(*webHostsRaw)
 			if err := validateEnvValue("--web-hosts", v); err != nil && parseErr == nil {
@@ -225,8 +219,7 @@ func parseInstallSecondary(args []string) (string, installOptions, error) {
 	fs := flag.NewFlagSet("install secondary", flag.ExitOnError)
 	version := fs.String("version", "", "release tag to install (omit to install this executable)")
 	clusterAddrRaw := fs.String("cluster-addr", "", "set OPENDEPLOY_PRIMARY_CLUSTER_ADDR for the primary mTLS cluster address")
-	enrollmentAddrRaw := fs.String("enrollment-addr", "", "set OPENDEPLOY_PRIMARY_ENROLLMENT_ADDR for the primary enrollment address")
-	enrollmentFingerprintRaw := fs.String("enrollment-fingerprint", "", "set OPENDEPLOY_PRIMARY_ENROLLMENT_FINGERPRINT for enrollment TLS pinning")
+	inviteRaw := fs.String("invite", "", "set OPENDEPLOY_NODE_INVITE: the link of a node invite, made on the Nodes page of the web UI")
 	underlayAddressRaw := fs.String("underlay-address", "", "set the node address used for cross-node tunnels")
 	fs.BoolVar(&dryRun, "dry-run", false, "print the actions that would be taken without performing them")
 	_ = fs.Parse(args)
@@ -242,20 +235,17 @@ func parseInstallSecondary(args []string) (string, installOptions, error) {
 				return
 			}
 			opts.clusterAddr = &v
-		case "enrollment-addr":
-			v := strings.TrimSpace(*enrollmentAddrRaw)
-			if err := validateInstallStringFlag("--enrollment-addr", v); err != nil && parseErr == nil {
+		case "invite":
+			v := strings.TrimSpace(*inviteRaw)
+			if err := validateInstallStringFlag("--invite", v); err != nil && parseErr == nil {
 				parseErr = err
 				return
 			}
-			opts.enrollmentAddr = &v
-		case "enrollment-fingerprint":
-			v := strings.TrimSpace(*enrollmentFingerprintRaw)
-			if err := validateInstallStringFlag("--enrollment-fingerprint", v); err != nil && parseErr == nil {
-				parseErr = err
+			if _, err := enrollment.ParseInviteLink(v); err != nil && parseErr == nil {
+				parseErr = fmt.Errorf("--invite: %w", err)
 				return
 			}
-			opts.enrollmentFingerprint = &v
+			opts.nodeInvite = &v
 		case "underlay-address":
 			v := strings.TrimSpace(*underlayAddressRaw)
 			if err := validateInstallStringFlag("--underlay-address", v); err != nil && parseErr == nil {
@@ -271,11 +261,8 @@ func parseInstallSecondary(args []string) (string, installOptions, error) {
 	if opts.clusterAddr == nil {
 		return "", installOptions{}, fmt.Errorf("install secondary requires --cluster-addr")
 	}
-	if opts.enrollmentAddr == nil {
-		return "", installOptions{}, fmt.Errorf("install secondary requires --enrollment-addr")
-	}
-	if opts.enrollmentFingerprint == nil {
-		return "", installOptions{}, fmt.Errorf("install secondary requires --enrollment-fingerprint")
+	if opts.nodeInvite == nil {
+		return "", installOptions{}, fmt.Errorf("install secondary requires --invite")
 	}
 	return *version, opts, nil
 }
@@ -302,8 +289,8 @@ func usage(prog string) {
 	fmt.Fprintf(os.Stderr, `%[1]s install / upgrade / uninstall — provision, upgrade, and remove opendeploy
 
 Usage:
-  %[1]s install primary [--version vX.Y.Z|latest] [--http-only true] [--require-passkey true] [--web-listen :8080] [--web-tls-self-signed true] [--web-tls-cert-pem-file cert.pem] [--passkey-extra-origins https://host:8443] [--cluster-listen :9443] [--enrollment-listen :9444] [--underlay-address 10.0.0.1] [--web-hosts host1,host2] [--restore-blocks dir [--root-key-file file]] [--dry-run]
-  %[1]s install secondary --cluster-addr host:9443 --enrollment-addr host:9444 --enrollment-fingerprint sha256:<hex> [--underlay-address 10.0.0.2] [--version vX.Y.Z|latest] [--dry-run]
+  %[1]s install primary [--version vX.Y.Z|latest] [--http-only true] [--require-passkey true] [--web-listen :8080] [--web-tls-self-signed true] [--web-tls-cert-pem-file cert.pem] [--passkey-extra-origins https://host:8443] [--cluster-listen :9443] [--underlay-address 10.0.0.1] [--web-hosts host1,host2] [--restore-blocks dir [--root-key-file file]] [--dry-run]
+  %[1]s install secondary --cluster-addr host:9443 --invite 'https://host/node-invite/<token>?ca=sha256:<hex>' [--underlay-address 10.0.0.2] [--version vX.Y.Z|latest] [--dry-run]
   %[1]s upgrade [--version vX.Y.Z|latest] [--dry-run]
   %[1]s uninstall [--purge] [--yes] [--dry-run]
 

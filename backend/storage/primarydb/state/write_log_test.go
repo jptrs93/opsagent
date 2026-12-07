@@ -22,8 +22,8 @@ var materialisedTablesForTest = []string{
 	"entity_ids", "pruned_counts", "value_keys", "secrets", "secret_versions", "configs", "config_versions", "value_directories",
 	"asset_keys", "assets", "asset_versions", "asset_directories",
 	"spaces", "users", "network_policies", "authz_grant_templates", "authz_grants",
-	"agent_sessions", "user_sessions", "nix_store_resets", "secret_keyslots", "system_config",
-	"deployments", "deployment_versions", "scheduled_instances", "scheduled_instance_status", "nodes", "node_status",
+	"agent_sessions", "agent_session_invites", "user_sessions", "nix_store_resets", "secret_keyslots", "root_keys", "system_config",
+	"deployments", "deployment_versions", "scheduled_instances", "scheduled_instance_status", "nodes", "node_observed_status", "node_reported_status",
 }
 
 // dumpTables reads every row of the given tables through a second
@@ -98,7 +98,15 @@ func seedValueHistory(t *testing.T, s *Engine) {
 	setInstanceState(s, retired.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	updateDeploymentSpec(s, ctx, kept.Deployment.ID, testSpecWithVersion("v2"))
 	createInstanceForTest(s, kept.Deployment.ID, kept.Version()+1, node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	setNodeStatusForTest(s, "node-a", true, time.Now())
+	setNodeObservedStatusForTest(s, "node-a", true, time.Now())
+	for version, failures := range [][]apigen.ReconcileFailure{nil, {{Part: apigen.ReconcilePart_RECONCILE_PART_PROXY, Reason: "the proxy crashed"}}} {
+		status := apigen.NodeReportedStatus{NodeID: node.ID, NodeVersion: 1, Failures: failures}
+		op := Operation{Author: apigen.NodeAuthor(node.ID), Group: apigen.OperationGroup_OPERATION_GROUP_NODE_STATUS,
+			Mutations: []apigen.Mutation{apigen.NodeReportedStatusMutationOf(uint32(version+1), status)}}
+		if _, err := s.Submit(context.Background(), op).Wait(context.Background()); err != nil {
+			t.Fatalf("the status of the node at version %d: %v", version+1, err)
+		}
+	}
 	asset := setAssetByKeyForTest(s, "bundle", []byte("x"))
 	setAssetByKeyForTest(s, "bundle", []byte("xy"))
 	deleteAssetForTest(s, setAssetByKeyForTest(s, "gone", []byte("z")).AssetID)

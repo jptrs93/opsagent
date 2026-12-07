@@ -66,14 +66,24 @@ func GetAssetStoreRowBySha(q *pq.Queries, sha256 string) (pq.AssetStore, bool) {
 	}
 	return row, true
 }
-func CompleteAssetStoreRow(q *pq.Queries, id, sha256 string, localStatus, remoteStatus int64) {
+
+func CompleteAssetStoreRow(q *pq.Queries, id, sha256 string, sizeBytes, localStatus, remoteStatus int64) {
 	if err := q.CompleteAssetStoreRow(context.Background(), pq.CompleteAssetStoreRowParams{
 		Sha256:       sha256,
+		SizeBytes:    sizeBytes,
 		LocalStatus:  localStatus,
 		RemoteStatus: remoteStatus,
 		ID:           id,
 	}); err != nil {
 		panic(fmt.Sprintf("CompleteAssetStoreRow: %v", err))
+	}
+}
+
+// TouchAssetStoreRow starts the grace of the sweep again for a row that an
+// upload was answered with.
+func TouchAssetStoreRow(q *pq.Queries, id string) {
+	if err := q.TouchAssetStoreRow(context.Background(), id, time.Now().UnixMilli()); err != nil {
+		panic(fmt.Sprintf("TouchAssetStoreRow: %v", err))
 	}
 }
 

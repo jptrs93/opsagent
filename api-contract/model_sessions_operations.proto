@@ -23,10 +23,13 @@ message UserSessionRevokeRequest {
   string session_id = 1;
 }
 
-// AgentSessionRequestStartRequest is an agent's unauthenticated opening call:
-// user_id says only whose approval queue the request lands in.
+// AgentSessionRequestStartRequest is an agent's opening call. It carries the
+// token of an agent session invite and no session: the invite says whose
+// approval queue the request lands in.
 message AgentSessionRequestStartRequest {
-  uint64 user_id = 1 [(cp.js_type) = "number"];
+  string invite = 2;
+  reserved 1;
+  reserved "user_id";
 }
 
 message AgentSessionRequest {
@@ -48,6 +51,3 @@ message AgentSessionPickup {
   optional int64 expires_at = 3 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
 }
 
-message AgentSessionApproveRequest {
-  string session_id = 1;
-}

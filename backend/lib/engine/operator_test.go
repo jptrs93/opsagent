@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -14,12 +12,9 @@ import (
 	"github.com/jptrs93/goutil/timeu"
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
-	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/opendeployrelease"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
-	githubrepo "github.com/jptrs93/opsagent/backend/lib/repo/github"
 	"github.com/jptrs93/opsagent/backend/storage"
-	"github.com/jptrs93/opsagent/backend/util/version"
+	"github.com/jptrs93/opsagent/backend/util/certu"
 )
 
 const testInstanceID uint64 = 42
@@ -258,29 +253,6 @@ func TestReAttachPreparerLifecycle(t *testing.T) {
 			t.Fatal("a ready artifact was prepared again on reattach")
 		}
 	})
-
-	t.Run("empty opendeploy status starts prepare", func(t *testing.T) {
-		oldOutputDir := ainit.StaticConfig.PrepareOutputDir
-		ainit.StaticConfig.PrepareOutputDir = t.TempDir()
-		defer func() { ainit.StaticConfig.PrepareOutputDir = oldOutputDir }()
-
-		store := &recordingOperatorStore{}
-		op := DeploymentOperator{
-			Store:             store,
-			RuntimeInputs:     runtimeinputs.New(nil, nil, nil),
-			OpendeployRelease: opendeployrelease.New(t.TempDir(), githubrepo.NewClient(githubrepo.WithAPIBaseURL("http://127.0.0.1:1"))),
-		}
-		dep := &apigen.DeploymentRecord{
-			Deployment: apigen.Deployment{ID: 1, SpaceID: internaldeploy.SpaceID, Name: internaldeploy.SelfName, Spec: selfSpecAt("v1"), Scheduling: apigen.DedicatedScheduling(true, 1)},
-			Metadata:   apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 4}},
-		}
-		handle := op.reAttachPreparer(testInstanceID, dep, apigen.Maybe[apigen.PreparerStatus]{})
-		handle.Cancel()
-		// Empty status must not be treated as already-installed; prepare should run.
-		if !store.scheduledStatus().Preparer.Present {
-			t.Fatal("expected preparer status write from startPreparer, got empty (opendeploy empty-status shortcut still active?)")
-		}
-	})
 }
 
 func TestStartPreparerStopsBeforeArtifactWhenRuntimeInputsFail(t *testing.T) {
@@ -305,6 +277,61 @@ func TestStartPreparerStopsBeforeArtifactWhenRuntimeInputsFail(t *testing.T) {
 	}
 	if got := store.preparerStatus().Rollup(); got != apigen.PreparationStatus_PREPARATION_STATUS_FAILED {
 		t.Fatalf("preparer status = %v, want FAILED", got)
+	}
+}
+
+// No write reads the secret an ingress route names as its certificate, so
+// the preparation of an instance is where a value that no route can serve
+// is found. An expired certificate is served as it is.
+func TestStartPreparerFailsOnASecretNoRouteCanServe(t *testing.T) {
+	oldOutputDir := ainit.StaticConfig.PrepareOutputDir
+	ainit.StaticConfig.PrepareOutputDir = t.TempDir()
+	defer func() { ainit.StaticConfig.PrepareOutputDir = oldOutputDir }()
+
+	ref := apigen.ValueRef{ID: 7, Version: 1}
+	dep := remoteImageDeployment(11, 3, apigen.ContainerRuntime{})
+	dep.Deployment.Spec.Networking.Ingress = []apigen.Ingress{{
+		Hostname: "app.example.com",
+		Config: apigen.IngressConfig{Value: apigen.IngressConfigValueOneof{Https: &apigen.HttpsConfig{
+			ContainerPort: 8080,
+			CertSource:    apigen.Some(apigen.CertSource{Value: apigen.CertSourceValueOneof{Secret: &apigen.SecretCertSource{Secret: apigen.SecretRef{SecretID: ref.ID, Version: ref.Version}}}}),
+		}}},
+	}}
+	inputsHolding := func(value string) *runtimeinputs.RuntimeInputs {
+		inputs := runtimeinputs.New(nil, &unavailableThenReadySecretProvider{value: value}, nil)
+		if err := inputs.EnsureReady(context.Background(), dep); err != nil {
+			t.Fatal(err)
+		}
+		return inputs
+	}
+	pem := func(hostname string) string {
+		certPEM, keyPEM, err := certu.GenerateSelfSignedServerCertificate([]string{hostname})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(certPEM) + string(keyPEM)
+	}
+	covering := pem("app.example.com")
+
+	if err := checkCertificates(inputsHolding("not a certificate"), dep, time.Now()); err == nil {
+		t.Fatal("a value that is no certificate and key passed")
+	}
+	if err := checkCertificates(inputsHolding(pem("other.example.com")), dep, time.Now()); err == nil {
+		t.Fatal("a certificate of another hostname passed")
+	}
+	if err := checkCertificates(inputsHolding(covering), dep, time.Now()); err != nil {
+		t.Fatalf("a certificate that covers the hostname: %v", err)
+	}
+	if err := checkCertificates(inputsHolding(covering), dep, time.Now().AddDate(50, 0, 0)); err != nil {
+		t.Fatalf("an expired certificate: %v, want it served as it is", err)
+	}
+
+	store := &recordingOperatorStore{}
+	op := DeploymentOperator{Store: store, RuntimeInputs: inputsHolding("not a certificate")}
+	handle := op.startPreparer(testInstanceID, dep)
+	handle.Cancel()
+	if got := store.preparerStatus(); got.Rollup() != apigen.PreparationStatus_PREPARATION_STATUS_FAILED || got.Inputs != apigen.InputsStatus_INPUTS_STATUS_FAILED {
+		t.Fatalf("preparer status = %+v, want the inputs failed", got)
 	}
 }
 
@@ -380,14 +407,6 @@ func TestReAttachPreparerRepreparesUnavailableImage(t *testing.T) {
 	}
 }
 
-func selfSpecAt(version string) apigen.DeploymentSpec {
-	spec := internaldeploy.SelfSpec()
-	if err := spec.SetWorkloadVersion(version); err != nil {
-		panic(err)
-	}
-	return *spec
-}
-
 // TestAwaitingReadiness pins which reattached placements are still rollover
 // candidates. Reattached as an ordinary runner, a warming candidate published
 // RUNNING at once and was promoted over the placement that was serving.
@@ -407,9 +426,6 @@ func TestAwaitingReadiness(t *testing.T) {
 	}
 	rollover := apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_ROLLOVER
 	recreate := apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE
-	self := config(rollover)
-	self.Deployment.SpaceID = internaldeploy.SpaceID
-	self.Deployment.Name = internaldeploy.SelfName
 
 	tests := []struct {
 		name   string
@@ -426,7 +442,6 @@ func TestAwaitingReadiness(t *testing.T) {
 		{"serving and running", config(rollover), serving, runner(apigen.RunningStatus_RUNNING_STATUS_RUNNING), false},
 		{"recreate strategy", config(recreate), standby, runner(apigen.RunningStatus_RUNNING_STATUS_STARTING), false},
 		{"no runner status", config(rollover), standby, apigen.Maybe[apigen.RunnerStatus]{}, false},
-		{"opendeploy itself", self, serving, runner(apigen.RunningStatus_RUNNING_STATUS_STARTING), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -434,77 +449,6 @@ func TestAwaitingReadiness(t *testing.T) {
 				t.Fatalf("awaitingReadiness() = %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-// An agent restart finds the instance prepared and running. The operator
-// reattaches to what is there: it neither prepares nor starts a second run,
-// however many times the unchanged state is delivered again.
-func TestRunReattachesAPreparedRunningInstanceAfterAgentRestart(t *testing.T) {
-	prev := apigen.InstanceStatus{
-		InstanceID: testInstanceID,
-		Preparer: apigen.Some(apigen.PreparerStatus{
-			Artifact: "/var/lib/opendeploy/releases/current/opendeploy",
-			Inputs:   apigen.InputsStatus_INPUTS_STATUS_READY,
-			Image:    apigen.Some(apigen.ImageStatus_IMAGE_STATUS_READY),
-		}),
-		Runner: apigen.Some(apigen.RunnerStatus{
-			Status:           apigen.RunningStatus_RUNNING_STATUS_RUNNING,
-			NumberOfRestarts: 2,
-			RunningPid:       apigen.Some[uint32](1),
-		}),
-	}
-	prev.BumpUpdatedAt()
-	store := &recordingOperatorStore{status: prev}
-	subs := &pubsubu.PubSub[[]apigen.InstanceState]{}
-	sub := subs.Subscribe(func(_, batch []apigen.InstanceState) bool { return true })
-	initial := apigen.InstanceState{
-		Instance: apigen.Instance{
-			ID:         testInstanceID,
-			NodeID:     1,
-			State:      apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING,
-			Deployment: apigen.DeploymentRef{DeploymentID: 1, Version: 6},
-		},
-		Config: apigen.DeploymentRecord{
-			Deployment: apigen.Deployment{ID: 1, SpaceID: internaldeploy.SpaceID, Name: internaldeploy.SelfName, Spec: selfSpecAt(version.Version), Scheduling: apigen.DedicatedScheduling(true, 1)},
-			Metadata:   apigen.WriteMetadata{Authorship: apigen.WriteAuthorship{Version: 6}},
-		},
-		Status: apigen.Some(prev),
-	}
-	done := make(chan struct{})
-	go func() {
-		DeploymentOperator{Store: store, RuntimeInputs: runtimeinputs.New(nil, nil, nil)}.Run(sub, &initial)
-		close(done)
-	}()
-
-	deadline := time.Now().Add(time.Second)
-	for store.scheduledStatus().Runner.Value.RunningPid.Value != uint32(os.Getpid()) && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	current := initial
-	for range 3 {
-		current.Status = apigen.Some(store.scheduledStatus())
-		sub.Ch <- []apigen.InstanceState{current}
-	}
-	current.Instance.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
-	sub.Ch <- []apigen.InstanceState{current}
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("operator did not exit after FINALIZED")
-	}
-
-	got := store.scheduledStatus()
-	if got.Runner.Value.RunningPid.Value != uint32(os.Getpid()) || got.Runner.Value.NumberOfRestarts != 2 {
-		t.Fatalf("runner after reattach = %+v, want this process on the run it was on", got.Runner.Value)
-	}
-	if !reflect.DeepEqual(got.Preparer.Value, prev.Preparer.Value) {
-		t.Fatalf("preparer after reattach = %+v, want it untouched", got.Preparer.Value)
-	}
-	for _, status := range store.runnerStatuses() {
-		if status != apigen.RunningStatus_RUNNING_STATUS_RUNNING {
-			t.Fatalf("runner statuses after reattach = %v, want no second start", store.runnerStatuses())
-		}
 	}
 }
 

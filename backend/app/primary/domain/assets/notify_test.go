@@ -1,7 +1,6 @@
 package assets
 
 import (
-	"context"
 	"slices"
 	"testing"
 	"time"
@@ -19,7 +18,7 @@ func TestCreateAssetNotifiesSubscribers(t *testing.T) {
 	sub, unsub := state.SubscribeBlocks(store)
 	defer unsub()
 
-	if _, err := s.CreateAsset(context.Background(), "notify-check.txt", 1, 0, apigen.UserAuthor(1), []byte("hello")); err != nil {
+	if _, err := createAsset(s, "notify-check.txt", 1, 0, []byte("hello")); err != nil {
 		t.Fatalf("CreateAsset: %v", err)
 	}
 

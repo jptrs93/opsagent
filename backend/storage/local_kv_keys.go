@@ -7,4 +7,7 @@ const (
 	// LocalKVProjectionTreeSpine stores the levels above the scope of the
 	// secondary's pruned projection tree. The rest is the projection_tree table.
 	LocalKVProjectionTreeSpine = "projection_tree_spine"
+	// LocalKVNodeID stores the id of the node, in decimal. The core of a
+	// worker stores it at enrolment.
+	LocalKVNodeID = "node_id"
 )

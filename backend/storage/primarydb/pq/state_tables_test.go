@@ -92,14 +92,14 @@ func TestEveryStatusIsKept(t *testing.T) {
 		t.Fatalf("the statuses of the deployment = %d, %v, want those of both instances", len(all), err)
 	}
 
-	nodes, err := q.ListNodeStatusHistorySince(ctx, 9, time.Time{})
+	nodes, err := q.ListNodeObservedStatusHistorySince(ctx, 9, time.Time{})
 	if err != nil || len(nodes) != 2 || !nodes[0].IsConnected || nodes[1].IsConnected {
 		t.Fatalf("the statuses the node had = %+v, %v", nodes, err)
 	}
-	if n, err := q.CountNodeStatusHistory(ctx, 9); err != nil || n != 2 {
+	if n, err := q.CountNodeObservedStatusHistory(ctx, 9); err != nil || n != 2 {
 		t.Fatalf("the node had %d statuses, %v", n, err)
 	}
-	if latest, err := q.GetLatestNodeStatus(ctx, 9); err != nil || !reflect.DeepEqual(latest, nodes[1]) {
+	if latest, err := q.LatestNodeObservedStatus(ctx, 9); err != nil || !reflect.DeepEqual(latest, nodes[1]) {
 		t.Fatalf("the latest status of the node = %+v, %v", latest, err)
 	}
 }

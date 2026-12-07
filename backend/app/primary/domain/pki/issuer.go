@@ -1,7 +1,6 @@
 package pki
 
 import (
-	"context"
 	"fmt"
 	"time"
 
@@ -64,16 +63,4 @@ func (i *Issuer) Issue(cfg *apigen.DeploymentRecord) (*apigen.ClusterIssuedTLSRe
 		IssuedAt:  now.UnixMilli(),
 		NotAfter:  now.Add(issuedtls.Validity).UnixMilli(),
 	}, nil
-}
-
-type IssuedTLSProvider struct {
-	Issuer *Issuer
-}
-
-func (p *IssuedTLSProvider) FetchIssuedTLS(_ context.Context, cfg *apigen.DeploymentRecord) (*runtimeinputs.IssuedTLSValue, error) {
-	res, err := p.Issuer.Issue(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return issuedtls.ValueFromResponse(res), nil
 }

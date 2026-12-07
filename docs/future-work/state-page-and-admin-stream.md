@@ -32,7 +32,8 @@ row marked Chosen by the assistant was built without a confirmation.
 | Bars split by what is reconciling, under the name reconciling | Stated by the user |
 | A checkbox for each tree, the scale, and the menu All state, All non deleted, Reconciling only | Stated by the user |
 | The page reads the state stream. No poll, no Follow, no Refresh | Stated by the user |
-| A cluster admin receives the block frame of every block, with both frames and their `write_seq`. No admin object on the message | Agreed |
+| A cluster admin receives the block frame of every block, with both frames. No admin object on the message | Agreed |
+| The `write_seq` of each stream is read from the seal of the block of a frame (`BlockFrame.block`, a `BlockMeta`), and a frame states none | Chosen by the assistant on 2026-12-07 with the time of a block ([event-log-storage.md](event-log-storage.md#the-time-of-a-block)). Until then each frame stated its `write_seq`, as agreed |
 | A count for each entity type at the root of each tree, by class, in place of descriptors on branches | Agreed |
 | The counts are part of the type of a tree, and the classes and the prune rules are part of the protocol | Agreed |
 | A scope rule gives the counts to a cluster admin alone | Agreed |

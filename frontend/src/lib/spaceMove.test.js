@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {
     deploymentLabel, entityLabel, grantLabel, hiddenGrantsLine, moveBlocked, moveGroup, moveMutations, movePreviewRequest,
-    movedId, movedSelectionKey, networkPolicyLabel, referrersChangedError, referrersDiffer, refusalView, secretMoveRequest,
+    movedId, movedSelectionKey, networkPolicyLabel, referrersChangedError, referrersDiffer, refusalView,
 } from "./spaceMove.js";
 import {goneElement, idLeaf, put, receipt} from "../state/frames.js";
 
@@ -110,17 +110,30 @@ test("a value move states the clone in its folder and pins version 1 of it in th
     const runtime = assetRef.entity.spec.workload.value.container.runtime;
     assert.deepEqual(runtime.envVars.CA.value.asset.asset, {assetId: PLACEHOLDER, version: 1});
     assert.deepEqual(runtime.assetMounts.map((mount) => mount.asset), [{assetId: PLACEHOLDER, version: 1}, {assetId: 7, version: 1}]);
-    assert.deepEqual([moveGroup("plainValue"), moveGroup("asset"), moveGroup("secret")], [3, 4, undefined]);
+    assert.deepEqual([moveGroup("plainValue"), moveGroup("asset"), moveGroup("secret")], [3, 4, 12]);
 });
 
 test("a move of an entity the page does not hold is not sent", () => {
     assert.throws(() => moveMutations({kind: "asset", id: 2}, {spaceId: 1}, {}, writesOver({})), /not loaded/);
 });
 
-test("a secret move sends the list of the preview with its blocks and its folder", () => {
-    const lists = {referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 41}, {deploymentId: 11, expectedBlockSeq: 57}]};
-    assert.deepEqual(secretMoveRequest({kind: "secret", id: 2}, {spaceId: 1, directoryId: 7}, preview), {secretId: 2, spaceId: 1, vaultDirectoryId: 7, ...lists});
-    assert.deepEqual(secretMoveRequest({kind: "secret", id: 2}, {spaceId: 1}, {}), {secretId: 2, spaceId: 1, referencingDeployments: []});
+test("a secret move states a clone with no value and pins version 1 of it in the env vars and the routes", () => {
+    const refs = {referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 41}]};
+    const cert = (secretId, version) => ({config: {value: {https: {certSource: {value: {secret: {secret: {secretId, version}}}}}}}});
+    const w = writesOver({
+        [`${SECRET}/2`]: {entity: {id: 2, fs: {key: "token", directoryId: 4}, spaceId: 2}},
+        [`${DEPLOYMENT}/10`]: {entity: {id: 10, spaceId: 2, spec: {
+            ...runtimeOf({envVars: {TOKEN: {value: {secret: {secret: {secretId: 2, version: 5}}}}, OTHER: {value: {secret: {secret: {secretId: 3, version: 1}}}}}}),
+            networking: {ingress: [cert(2, 5), cert(3, 1), {config: {value: {http: {}}}}]},
+        }}},
+    });
+    const [clone, referrer, remove] = moveMutations({kind: "secret", id: 2, expectedBlockSeq: 9}, {spaceId: 1, directoryId: 7}, refs, w);
+    assert.deepEqual(clone, {kind: "clone", type: SECRET, sourceId: 2, entity: {id: 0, fs: {key: "token", directoryId: 7}, spaceId: 1}});
+    const env = referrer.entity.spec.workload.value.container.runtime.envVars;
+    assert.deepEqual(env.TOKEN.value.secret.secret, {secretId: PLACEHOLDER, version: 1});
+    assert.deepEqual(env.OTHER.value.secret.secret, {secretId: 3, version: 1});
+    assert.deepEqual(referrer.entity.spec.networking.ingress, [cert(PLACEHOLDER, 1), cert(3, 1), {config: {value: {http: {}}}}]);
+    assert.deepEqual(remove, {kind: "delete", type: SECRET, id: 2, blockSeq: 9});
 });
 
 test("the clone is found by the create in the receipt", () => {
@@ -137,12 +150,12 @@ test("the clone is found by the create in the receipt", () => {
 });
 
 test("referrer changes are recognised from the answer and from a second preview", () => {
-    assert.equal(referrersChangedError({status: 409, message: "Referencing deployments changed; refresh and try again"}), true);
-    assert.equal(referrersChangedError({status: 409, message: "Referencing network policies changed; refresh and try again: network policy 4"}), true);
     assert.equal(referrersChangedError({status: 409, message: "A deployment must be stopped before it is moved"}), false);
-    assert.equal(referrersChangedError({status: 400, message: "Referencing deployments changed; refresh and try again"}), false);
     assert.equal(referrersChangedError({status: 409, apiErr: {internalErr: "version_conflict"}}), true);
-    assert.equal(referrersChangedError({status: 400, apiErr: {internalErr: "move_mutations_differ"}}), true);
+    assert.equal(referrersChangedError({refusal: {class: "group", rule: 23}}), true);
+    assert.equal(referrersChangedError({refusal: {class: "group", rule: 22}}), true);
+    assert.equal(referrersChangedError({refusal: {class: "stale"}}), true);
+    assert.equal(referrersChangedError({refusal: {class: "group", rule: 26}}), false);
     assert.equal(referrersDiffer(preview, structuredClone(preview)), false);
     assert.equal(referrersDiffer(preview, {...preview, referencingDeployments: [...preview.referencingDeployments].reverse()}), false);
     assert.equal(referrersDiffer(preview, {...preview, referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 42}, {deploymentId: 11, expectedBlockSeq: 57}]}), true);

@@ -11,10 +11,8 @@ import (
 	"github.com/jptrs93/goutil/erru"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/lib/metrics/metricstore"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
@@ -34,21 +32,21 @@ type deletedFixture struct {
 func newDeletedFixture(t *testing.T) *deletedFixture {
 	t.Helper()
 	h, staging := newEnforcementTestHandler(t)
-	users.Write(h.Store, &apigen.User{ID: deploymentViewerID, Name: apigen.Some("depviewer")})
-	if _, err := h.Authz.CreateGrant(ruleGrant(deploymentViewerID, allowRule(apigen.AuthzSelector{
+	statetest.WriteUser(h.Store, &apigen.User{ID: deploymentViewerID, Name: apigen.Some("depviewer")})
+	if _, err := seedGrant(h.Store, ruleGrant(deploymentViewerID, allowRule(apigen.AuthzSelector{
 		Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW),
 		Spaces:      exactSpaces(nodes.DefaultSpaceID),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_DEPLOYMENT),
 		EntityRefs:  allEntityRefs(),
-	})), h.Store.Self()); err != nil {
+	}))); err != nil {
 		t.Fatalf("seed deployment viewer grant: %v", err)
 	}
 	node := ensureTestNode(h.Store, "primary", "primary")
-	h.NodeID = node.ID
+	sessionOf(h, node.ID)
 	h.GitVersions = &fakeGitSourceProvider{}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	h.Metrics = metricstore.Start(ctx, t.TempDir(), 99)
+	h.Cluster.(*oneNode).metrics = metricstore.Start(ctx, t.TempDir(), 99)
 
 	f := &deletedFixture{h: h, nodeID: node.ID, staging: staging}
 	f.web, f.webInst = runAndDelete(t, h, nodes.DefaultSpaceID, "web", node.ID)
@@ -79,7 +77,7 @@ func runStoppedInstance(t *testing.T, h *Handler, cfg *apigen.DeploymentRecord, 
 		{apigen.RunningStatus_RUNNING_STATUS_RUNNING, apigen.Maybe[int32]{}},
 		{apigen.RunningStatus_RUNNING_STATUS_STOPPED, apigen.Some(int32(0))},
 	} {
-		instances.WriteStatus(h.Store, inst.ID, func(s *apigen.InstanceStatus) bool {
+		statetest.WriteStatus(h.Store, inst.ID, func(s *apigen.InstanceStatus) bool {
 			s.BumpUpdatedAt()
 			s.Runner = apigen.Some(apigen.RunnerStatus{
 				Status:        step.status,
@@ -140,14 +138,14 @@ func TestDeletedDeploymentHistory(t *testing.T) {
 		t.Fatalf("cluster admin reads the deleted deployment of staging: %v", err)
 	}
 	for _, user := range []uint64{2, 3, deploymentViewerID} {
-		if _, err := history(enforceCtx(user, false), f.db.Deployment.ID); !errors.Is(err, deployments.NotFoundErr) {
+		if _, err := history(enforceCtx(user, false), f.db.Deployment.ID); !errors.Is(err, deployrules.NotFoundErr) {
 			t.Fatalf("user %d on the deleted deployment of staging: err = %v, want NotFoundErr", user, err)
 		}
 	}
-	if _, err := history(enforceCtx(3, false), f.web.Deployment.ID); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := history(enforceCtx(3, false), f.web.Deployment.ID); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("a user with no deployment access: err = %v, want NotFoundErr", err)
 	}
-	if _, err := history(enforceCtx(1, false), 4040); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := history(enforceCtx(1, false), 4040); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("an unknown deployment: err = %v, want NotFoundErr", err)
 	}
 }
@@ -166,10 +164,10 @@ func TestDeletedDeploymentVersions(t *testing.T) {
 			t.Fatalf("versions = %+v, want the nix source of deployment %d", got, f.web.Deployment.ID)
 		}
 	}
-	if _, err := versions(enforceCtx(2, false), f.db.Deployment.ID); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := versions(enforceCtx(2, false), f.db.Deployment.ID); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("space admin of another space: err = %v, want NotFoundErr", err)
 	}
-	if _, err := versions(enforceCtx(3, false), f.web.Deployment.ID); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := versions(enforceCtx(3, false), f.web.Deployment.ID); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("a user with no deployment access: err = %v, want NotFoundErr", err)
 	}
 }
@@ -180,24 +178,24 @@ func TestDeletedDeploymentLogQuery(t *testing.T) {
 		_, err := f.h.PostV1DeploymentsLogQuery(ctx, &apigen.LogQueryRequest{DeploymentID: id})
 		return err
 	}
-	// The fixture runs no log manager: an authorised query of a deployment
-	// that resolved reaches the local store and answers that it is not running.
+	// The node of the fixture answers no log query: an authorised query of a
+	// deployment that resolved reaches the session of its node.
 	for _, user := range []uint64{1, 2} {
-		if err := query(enforceCtx(user, false), f.web.Deployment.ID); apiErrCode(err) != "log_manager_unavailable" {
-			t.Fatalf("user %d queries the logs of the deleted deployment: err = %v, want the query to reach the log store", user, err)
+		if err := query(enforceCtx(user, false), f.web.Deployment.ID); apiErrCode(err) != "secondary_not_connected" {
+			t.Fatalf("user %d queries the logs of the deleted deployment: err = %v, want the query to reach the node", user, err)
 		}
 	}
-	node, err := f.h.logQueryTargetNode(enforceCtx(1, false), f.db.Deployment.ID, 0)
+	node, err := f.h.logQueryTargetNode(enforceCtx(1, false), &apigen.LogQueryRequest{DeploymentID: f.db.Deployment.ID})
 	if err != nil || node != f.nodeID {
 		t.Fatalf("log node of the deleted deployment = %d, %v, want %d", node, err, f.nodeID)
 	}
 	if err := query(enforceCtx(deploymentViewerID, false), f.web.Deployment.ID); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("a viewer without view_logs: err = %v, want AccessDeniedErr", err)
 	}
-	if err := query(enforceCtx(2, false), f.db.Deployment.ID); !errors.Is(err, deployments.NotFoundErr) {
+	if err := query(enforceCtx(2, false), f.db.Deployment.ID); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("space admin of another space: err = %v, want NotFoundErr", err)
 	}
-	if err := query(enforceCtx(3, false), f.web.Deployment.ID); !errors.Is(err, deployments.NotFoundErr) {
+	if err := query(enforceCtx(3, false), f.web.Deployment.ID); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("a user with no deployment access: err = %v, want NotFoundErr", err)
 	}
 }
@@ -254,10 +252,10 @@ func TestDeletedDeploymentMetricsQuery(t *testing.T) {
 	if _, err := query(enforceCtx(deploymentViewerID, false), f.web.Deployment.ID); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("a viewer without view_logs: err = %v, want AccessDeniedErr", err)
 	}
-	if _, err := query(enforceCtx(2, false), f.db.Deployment.ID); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := query(enforceCtx(2, false), f.db.Deployment.ID); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("space admin of another space: err = %v, want NotFoundErr", err)
 	}
-	if _, err := query(enforceCtx(3, false), f.web.Deployment.ID); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := query(enforceCtx(3, false), f.web.Deployment.ID); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("a user with no deployment access: err = %v, want NotFoundErr", err)
 	}
 }
@@ -281,13 +279,13 @@ func TestDeletedDeploymentRunReport(t *testing.T) {
 	if _, err := report(enforceCtx(deploymentViewerID, false), f.webInst.ID); !errors.Is(err, AccessDeniedErr) {
 		t.Fatalf("a viewer without view_logs: err = %v, want AccessDeniedErr", err)
 	}
-	if _, err := report(enforceCtx(2, false), f.dbInst.ID); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := report(enforceCtx(2, false), f.dbInst.ID); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("space admin of another space: err = %v, want NotFoundErr", err)
 	}
-	if _, err := report(enforceCtx(3, false), f.webInst.ID); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := report(enforceCtx(3, false), f.webInst.ID); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("a user with no deployment access: err = %v, want NotFoundErr", err)
 	}
-	if _, err := report(enforceCtx(1, false), 4040); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := report(enforceCtx(1, false), 4040); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("an unknown instance: err = %v, want NotFoundErr", err)
 	}
 }
@@ -295,7 +293,7 @@ func TestDeletedDeploymentRunReport(t *testing.T) {
 func TestRunReportOfAnInstanceOutsideTheViewState(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
-	h.NodeID = node.ID
+	sessionOf(h, node.ID)
 	spec := nixDeploymentSpec("github.com/acme/app", "flake.nix")
 	live := statetest.MustCreateStoppedDeploymentForNode(h.Store, apigen.Context{}, nodes.DefaultSpaceID, "live", node.ID, &spec)
 	older := runStoppedInstance(t, h, live, node.ID)
@@ -317,10 +315,10 @@ func TestDeletedDeploymentStaysClosedToWritesAndLiveViews(t *testing.T) {
 	if _, err := f.h.deploymentsUpdate(admin, &deploymentUpdateRequest{
 		DeploymentID: id,
 		Update:       deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: true}},
-	}); !errors.Is(err, deployments.NotFoundErr) {
+	}); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("update of a deleted deployment: err = %v, want NotFoundErr", err)
 	}
-	if err := deleteEntity(f.h, admin, deploymentEntity, id); !errors.Is(err, deployments.NotFoundErr) {
+	if err := deleteEntity(f.h, admin, deploymentEntity, id); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("second delete: err = %v, want NotFoundErr", err)
 	}
 }

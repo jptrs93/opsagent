@@ -143,7 +143,7 @@ func TestBlockFilesWithAGapOrAChangedBlockAreRefused(t *testing.T) {
 	changed := false
 	for _, events := range b.events {
 		for _, e := range events {
-			e.header.Time++
+			e.header.AuthorTime++
 			changed = true
 		}
 	}

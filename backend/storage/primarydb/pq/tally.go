@@ -140,18 +140,20 @@ ON CONFLICT (entity_type) DO UPDATE SET entities = entities + excluded.entities,
 }
 
 var statusParents = map[apigen.CoreEntityType]apigen.CoreEntityType{
-	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS: apigen.CoreEntityType_CORE_ENTITY_INSTANCE,
-	apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:     apigen.CoreEntityType_CORE_ENTITY_NODE,
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:      apigen.CoreEntityType_CORE_ENTITY_INSTANCE,
+	apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS: apigen.CoreEntityType_CORE_ENTITY_NODE,
+	apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS: apigen.CoreEntityType_CORE_ENTITY_NODE,
 }
 
 // versionTables is the table that holds the versions of an entity type whose
 // delete prunes them, with the column that names the entity.
 var versionTables = map[apigen.CoreEntityType][2]string{
-	apigen.CoreEntityType_CORE_ENTITY_SECRET:          {"secret_versions", "secret_id"},
-	apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:     {"config_versions", "config_id"},
-	apigen.CoreEntityType_CORE_ENTITY_ASSET:           {"asset_versions", "asset_id"},
-	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS: {"scheduled_instance_status_history", "scheduled_instance_id"},
-	apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:     {"node_status_history", "node_id"},
+	apigen.CoreEntityType_CORE_ENTITY_SECRET:               {"secret_versions", "secret_id"},
+	apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:          {"config_versions", "config_id"},
+	apigen.CoreEntityType_CORE_ENTITY_ASSET:                {"asset_versions", "asset_id"},
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:      {"scheduled_instance_status_history", "scheduled_instance_id"},
+	apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS: {"node_observed_status_history", "node_id"},
+	apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS: {"node_reported_status_history", "node_id"},
 }
 
 // countDelete counts what the delete of an entity prunes, before its rows

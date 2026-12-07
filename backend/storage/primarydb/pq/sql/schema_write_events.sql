@@ -1,5 +1,6 @@
 -- The write log, as blocks. A block is what one cut wrote: the events of each
--- stream it writes, and the head of every stream after it. The first block
+-- stream it writes, the time of those writes, and the head of every stream
+-- after it. The first block
 -- is 1 and the numbers have no gap. The entity tables are materialised views
 -- of this log; asset_store (node-local placement, reconciled from disk and
 -- S3) is not. Rows are never updated or deleted and there is no compaction.
@@ -11,6 +12,7 @@
 CREATE TABLE IF NOT EXISTS blocks (
     block_seq          INTEGER PRIMARY KEY,
     epoch              INTEGER NOT NULL,
+    time               INTEGER NOT NULL,  -- the leader's clock at the block, epoch ms: the time of every write of it
     core_write_seq     INTEGER NOT NULL,  -- the seal: the head of each stream after the block
     core_hash          BLOB    NOT NULL,
     reported_write_seq INTEGER NOT NULL,
@@ -20,7 +22,6 @@ CREATE TABLE IF NOT EXISTS blocks (
 CREATE TABLE IF NOT EXISTS core_write_events (
     write_seq    INTEGER PRIMARY KEY,  -- the number of the event in its stream
     block_seq    INTEGER NOT NULL,
-    time         INTEGER NOT NULL,     -- the leader's clock, epoch ms
     author_kind  INTEGER NOT NULL,     -- AuthorKind value
     author       INTEGER NOT NULL,     -- the id of the user or the node. 0 for the root key
     session_kind INTEGER NOT NULL,     -- 0 for a write made in no session / 1 user session / 2 agent session
@@ -48,7 +49,6 @@ CREATE INDEX IF NOT EXISTS idx_core_write_event_mutations_entity ON core_write_e
 CREATE TABLE IF NOT EXISTS reported_write_events (
     write_seq    INTEGER PRIMARY KEY,
     block_seq    INTEGER NOT NULL,
-    time         INTEGER NOT NULL,
     author_kind  INTEGER NOT NULL,
     author       INTEGER NOT NULL,
     session_kind INTEGER NOT NULL,

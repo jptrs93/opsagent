@@ -38,302 +38,188 @@ import "core"
 //   (CoreCounts below, ReportedCounts in reported_state_tree.dm). The
 //   counts are at the root so that an entity keeps its count when it leaves
 //   a branch. A scope gives them to a cluster admin alone.
-// - Not settled: how the path of a write is resolved, what is hashed, and
-//   what is sent when a leaf changes.
+// - The structure of a tree is not hashed. The state root of a stream is
+//   computed over its entities and is independent of the paths here
+//   (block_log_proposed/block.dm).
+// - Not settled: how the path of a write is resolved, and what is sent when
+//   a leaf changes.
 
-// The counts of an entity type (docs/engineering/api.md, State trees).
-//
-// - total is how many were ever written: those the tree holds and those
-//   that were pruned. It never falls, and it is computed from the two.
-// - Each other field is one class and counts what is in it. An entity, or a
-//   version of one, is in at most one class. Where two apply, deleted is
-//   the one: a final instance of a deleted deployment is deleted.
-// - reconciling is what the cluster is reconciled against: what the node
-//   projections are derived from. A type that nothing is reconciled against
-//   has no such field.
-// - deleted is held by the tree and deleted. pruned is gone from the tree
-//   by a prune rule. A reader that draws the counts adds the two: both are
-//   deleted for it.
-// - pruned is state of its own, since the tree does not hold what it
-//   counts: a table that the transaction of a prune adds to, and that a
-//   replay of the log builds again.
-// - What the fields leave of the total is not stated. It is one more class,
-//   named with each type below, and a reader computes it:
-//   total - every other field.
-// - The classes and the prune rules are part of the protocol. Each type has
-//   the classes its rules need, so two types need not have the same fields.
-// - A type whose entities have versions the tree holds counts the versions
-//   beside the entities, in the fields named versions_.
-// - A type with one version in the tree counts its entities alone. A write
-//   that replaces the entity is not counted as a pruned version.
-// - The counts of a type are one leaf. A write that changes the counts of
-//   one type sends that leaf.
-
-// An entity nothing is reconciled against, held until its delete prunes
-// it. What is left of the total is held.
-type EntityCounts {
-    total@1: u64
-    pruned@2: u64
-}
-
-// An entity that is reconciled against. The system config, a policy, a
-// space and a store reset are reconciling whole while they are held, and
-// nothing is left of their total. What is left of the grants is disabled:
-// a grant that is switched off. What is left of the grant templates is
-// unused: a template that no grant in force applies.
-type ReconcilingEntityCounts {
-    total@1: u64
-    reconciling@2: u64
-    pruned@3: u64
-}
-
-// Nothing is left of the total of the deployments. What is left of the
-// total of the versions is history: a version of a deployment that is not
-// deleted, which is not its current version and which no instance that is
-// not final runs.
-type DeploymentCounts {
-    total@1: u64
-    // not deleted
-    reconciling@2: u64
-    deleted@3: u64
-    pruned@4: u64
-    versions_total@5: u64
-    // the current version of a deployment that is not deleted, and each
-    // version an instance that is not final runs
-    versions_reconciling@6: u64
-    // any other version of a deleted deployment, the version that deleted
-    // it included
-    versions_deleted@7: u64
-    versions_pruned@8: u64
-}
-
-// Nothing is left of the total.
-type InstanceCounts {
-    total@1: u64
-    // not final. An instance of a deleted deployment that is not final is
-    // reconciling: a node still runs it.
-    reconciling@2: u64
-    // final, of a deployment that is not deleted
-    finalised@3: u64
-    // final, of a deleted deployment
-    deleted@4: u64
-    pruned@5: u64
-}
-
-// Nothing is left of the total.
-type NodeCounts {
-    total@1: u64
-    // not evicted
-    reconciling@2: u64
-    evicted@3: u64
-    pruned@4: u64
-}
-
-// A secret, a plain value or an asset. Its delete prunes it with its
-// versions, so it has no field deleted. What is left of each total is
-// unreferenced: a value no version of which is pinned, and a version that
-// is not pinned, the latest included.
-type ValueCounts {
-    total@1: u64
-    // a version of it is pinned
-    reconciling@2: u64
-    pruned@3: u64
-    versions_total@4: u64
-    // pinned: a deployment version counted in
-    // DeploymentCounts.versions_reconciling names it, or the cluster
-    // settings do
-    versions_reconciling@5: u64
-    versions_pruned@6: u64
-}
-
-type SystemConfigWrapper {
+// An entity with the write that produced it. `Wrapper<core.Node>` stands
+// for the type NodeWrapper, and `Wrapper<?core.Deployment>` for the type
+// OptionalDeploymentWrapper.
+decorator Wrapper<T> {
     metadata@1: WriteMetadata
-    system_config@2: core.SystemConfig
+    value@2: T
 }
 
-type NodeWrapper {
-    metadata@1: WriteMetadata
-    node@2: core.Node
-}
-
-type NetworkPolicyWrapper {
-    metadata@1: WriteMetadata
-    network_policy@2: core.NetworkPolicy
-}
-
-type SpaceDomainPolicyWrapper {
-    metadata@1: WriteMetadata
-    space_domain_policy@2: core.SpaceDomainPolicy
-}
-
-type NodeAccessPolicyWrapper {
-    metadata@1: WriteMetadata
-    node_access_policy@2: core.NodeAccessPolicy
-}
-
-type AuthzGrantTemplateWrapper {
-    metadata@1: WriteMetadata
-    grant_template@2: core.AuthzGrantTemplate
-}
-
-type NixStoreResetWrapper {
-    metadata@1: WriteMetadata
-    nix_store_reset@2: core.NixStoreReset
-}
-
-type SecretKeyslotWrapper {
-    metadata@1: WriteMetadata
-    keyslot@2: core.SecretKeyslot
-}
-
-type SpaceWrapper {
-    metadata@1: WriteMetadata
-    space@2: core.Space
-}
-
-// A delete is the next version of a deployment: its metadata, and no
-// deployment.
-type DeploymentWrapper {
-    metadata@1: WriteMetadata
-    deployment@2: ?core.Deployment
-}
-
-type InstanceWrapper {
-    metadata@1: WriteMetadata
-    instance@2: core.Instance
-}
-
-type SecretWrapper {
-    metadata@1: WriteMetadata
-    secret@2: core.Secret
-}
-
-type PlainValueWrapper {
-    metadata@1: WriteMetadata
-    plain_value@2: core.PlainValue
-}
-
-type VaultDirectoryWrapper {
-    metadata@1: WriteMetadata
-    vault_directory@2: core.VaultDirectory
-}
-
-type AssetWrapper {
-    metadata@1: WriteMetadata
-    asset@2: core.Asset
-}
-
-type AssetDirectoryWrapper {
-    metadata@1: WriteMetadata
-    asset_directory@2: core.AssetDirectory
-}
-
-type UserWrapper {
-    metadata@1: WriteMetadata
-    user@2: core.User
-}
-
-type AuthzGrantWrapper {
-    metadata@1: WriteMetadata
-    grant@2: core.AuthzGrant
-}
-
-type RootKeyWrapper {
-    metadata@1: WriteMetadata
-    root_key@2: core.RootKey
-}
-
-type AcmeIssuanceAttemptWrapper {
-    metadata@1: WriteMetadata
-    attempt@2: core.AcmeIssuanceAttempt
-}
-
-type UserInviteWrapper {
-    metadata@1: WriteMetadata
-    invite@2: core.UserInvite
-}
-
-type UserRecoveryWrapper {
-    metadata@1: WriteMetadata
-    recovery@2: core.UserRecovery
-}
-
-type AgentSessionWrapper {
-    metadata@1: WriteMetadata
-    session@2: core.AgentSession
-}
-
-type UserSessionWrapper {
-    metadata@1: WriteMetadata
-    session@2: core.UserSession
-}
-
-type CoreStateTree mat {
+type CoreStateTree@M {
     cluster@1: type Cluster {
-        system_config@1: leaf SystemConfigWrapper
-        nodes@2: []leaf NodeWrapper
-        network_policies@3: []leaf NetworkPolicyWrapper
-        space_domain_policies@4: []leaf SpaceDomainPolicyWrapper
-        node_access_policies@5: []leaf NodeAccessPolicyWrapper
-        grant_templates@6: []leaf AuthzGrantTemplateWrapper
-        grants@7: []leaf AuthzGrantWrapper
-        nix_store_resets@8: []leaf NixStoreResetWrapper
-        keyslots@9: []leaf SecretKeyslotWrapper
-        root_keys@10: []leaf RootKeyWrapper
+        system_config@1: leaf Wrapper<core.SystemConfig>
+        nodes@2: []leaf Wrapper<core.Node>
+        network_policies@3: []leaf Wrapper<core.NetworkPolicy>
+        space_domain_policies@4: []leaf Wrapper<core.SpaceDomainPolicy>
+        node_access_policies@5: []leaf Wrapper<core.NodeAccessPolicy>
+        grant_templates@6: []leaf Wrapper<core.AuthzGrantTemplate>
+        grants@7: []leaf Wrapper<core.AuthzGrant>
+        nix_store_resets@8: []leaf Wrapper<core.NixStoreReset>
+        keyslots@9: []leaf Wrapper<core.SecretKeyslot>
+        // every root key, the revoked ones included, which no viewer takes
+        root_keys@10: []leaf Wrapper<core.RootKey>
         // grouped by hostname, as in the node projection tree
         acme@11: []type AcmeHostnameState {
             hostname@1: leaf string
-            attempts@2: []leaf AcmeIssuanceAttemptWrapper
+            attempts@2: []leaf Wrapper<core.AcmeIssuanceAttempt>
         }
-        user_invites@12: []leaf UserInviteWrapper
-        user_recoveries@13: []leaf UserRecoveryWrapper
+        user_invites@12: []leaf Wrapper<core.UserInvite>
+        user_recoveries@13: []leaf Wrapper<core.UserRecovery>
+        node_invites@14: []leaf Wrapper<core.NodeInvite>
+        node_profiles@15: []leaf Wrapper<core.NodeProfile>
+        service_accounts@16: []leaf Wrapper<core.ServiceAccount>
+        // the sessions the instances hold of the service accounts, which
+        // no viewer takes
+        instance_sessions@17: []leaf Wrapper<core.InstanceSession>
     }
     spaces@2: []type SpaceState {
-        space@1: leaf SpaceWrapper
+        space@1: leaf Wrapper<core.Space>
         // An element stays when its deployment is deleted.
-        deployments@2: []type DeploymentState {
+        deployments@2: []type DeploymentState@C1 {
             id@1: leaf core.Deployment.id
             reserve @2
             // every version, with the version that deleted the deployment
-            // as the last one
-            versions@3: []leaf DeploymentWrapper
+            // as the last one. A delete is the next version of a
+            // deployment: its metadata, and no deployment.
+            versions@3: []leaf Wrapper<?core.Deployment>
             // every instance the deployment had
-            instances@4: []leaf InstanceWrapper
+            instances@4: []leaf Wrapper<core.Instance>
             reserve @5
         }
-        secrets@3: []type SecretState {
+        secrets@3: []type SecretState@C2 {
             id@1: leaf core.Secret.id
-            versions@2: []leaf SecretWrapper
+            versions@2: []leaf Wrapper<core.Secret>
         }
-        plain_values@4: []type PlainValueState {
+        plain_values@4: []type PlainValueState@C3 {
             id@1: leaf core.PlainValue.id
-            versions@2: []leaf PlainValueWrapper
+            versions@2: []leaf Wrapper<core.PlainValue>
         }
-        vault_directories@5: []leaf VaultDirectoryWrapper
-        assets@6: []type AssetState {
+        vault_directories@5: []leaf Wrapper<core.VaultDirectory>
+        assets@6: []type AssetState@C4 {
             id@1: leaf core.Asset.id
-            versions@2: []leaf AssetWrapper
+            versions@2: []leaf Wrapper<core.Asset>
         }
-        asset_directories@7: []leaf AssetDirectoryWrapper
+        asset_directories@7: []leaf Wrapper<core.AssetDirectory>
     }
-    users@3: []leaf UserWrapper
-    sessions@4: []type UserSessions {
+    users@3: []leaf Wrapper<core.User>
+    sessions@4: []type UserSessions@C5 {
         user_id@1: leaf core.User.id
-        agent_sessions@2: []leaf AgentSessionWrapper
-        user_sessions@3: []leaf UserSessionWrapper
+        agent_sessions@2: []leaf Wrapper<core.AgentSession>
+        user_sessions@3: []leaf Wrapper<core.UserSession>
+        agent_session_invites@4: []leaf Wrapper<core.AgentSessionInvite>
     }
     reserve @5
+    // The counts of an entity type (docs/engineering/api.md, State trees).
+    //
+    // - total is how many were ever written: those the tree holds and those
+    //   that were pruned. It never falls, and it is computed from the two.
+    // - Each other field is one class and counts what is in it. An entity, or a
+    //   version of one, is in at most one class. Where two apply, deleted is
+    //   the one: a final instance of a deleted deployment is deleted.
+    // - reconciling is what the cluster is reconciled against: what the node
+    //   projections are derived from. A type that nothing is reconciled against
+    //   has no such field.
+    // - deleted is held by the tree and deleted. pruned is gone from the tree
+    //   by a prune rule. A reader that draws the counts adds the two: both are
+    //   deleted for it.
+    // - pruned is state of its own, since the tree does not hold what it
+    //   counts: a table that the transaction of a prune adds to, and that a
+    //   replay of the log builds again.
+    // - What the fields leave of the total is not stated. It is one more class,
+    //   named with each type below, and a reader computes it:
+    //   total - every other field.
+    // - The classes and the prune rules are part of the protocol. Each type has
+    //   the classes its rules need, so two types need not have the same fields.
+    // - A type whose entities have versions the tree holds counts the versions
+    //   beside the entities, in the fields named versions_.
+    // - A type with one version in the tree counts its entities alone. A write
+    //   that replaces the entity is not counted as a pruned version.
+    // - The counts of a type are one leaf. A write that changes the counts of
+    //   one type sends that leaf.
+    //
     // The tag of a field is the number of its entity type on the wire.
     counts@6: type CoreCounts {
-        deployments@1: leaf DeploymentCounts
-        instances@2: leaf InstanceCounts
-        nodes@3: leaf NodeCounts
-        secrets@4: leaf ValueCounts
+        // Nothing is left of the total of the deployments. What is left of the
+        // total of the versions is history: a version of a deployment that is not
+        // deleted, which is not its current version and which no instance that is
+        // not final runs.
+        deployments@1: leaf type DeploymentCounts {
+            total@1: u64
+            // not deleted
+            reconciling@2: u64
+            deleted@3: u64
+            pruned@4: u64
+            versions_total@5: u64
+            // the current version of a deployment that is not deleted, and each
+            // version an instance that is not final runs
+            versions_reconciling@6: u64
+            // any other version of a deleted deployment, the version that deleted
+            // it included
+            versions_deleted@7: u64
+            versions_pruned@8: u64
+        }
+        // Nothing is left of the total.
+        instances@2: leaf type InstanceCounts {
+            total@1: u64
+            // not final. An instance of a deleted deployment that is not final is
+            // reconciling: a node still runs it.
+            reconciling@2: u64
+            // final, of a deployment that is not deleted
+            finalised@3: u64
+            // final, of a deleted deployment
+            deleted@4: u64
+            pruned@5: u64
+        }
+        // Nothing is left of the total.
+        nodes@3: leaf type NodeCounts {
+            total@1: u64
+            // not evicted
+            reconciling@2: u64
+            evicted@3: u64
+            pruned@4: u64
+        }
+        // A secret, a plain value or an asset. Its delete prunes it with its
+        // versions, so it has no field deleted. What is left of each total is
+        // unreferenced: a value no version of which is pinned, and a version that
+        // is not pinned, the latest included.
+        secrets@4: leaf type ValueCounts {
+            total@1: u64
+            // a version of it is pinned
+            reconciling@2: u64
+            pruned@3: u64
+            versions_total@4: u64
+            // pinned: a deployment version counted in
+            // DeploymentCounts.versions_reconciling names it, or the cluster
+            // settings do
+            versions_reconciling@5: u64
+            versions_pruned@6: u64
+        }
         plain_values@5: leaf ValueCounts
         assets@6: leaf ValueCounts
-        network_policies@7: leaf ReconcilingEntityCounts
+        // An entity that is reconciled against. The system config, a policy, a
+        // space and a store reset are reconciling whole while they are held, and
+        // nothing is left of their total. What is left of the grants is disabled:
+        // a grant that is switched off. What is left of the grant templates is
+        // unused: a template that no grant in force applies.
+        network_policies@7: leaf type ReconcilingEntityCounts {
+            total@1: u64
+            reconciling@2: u64
+            pruned@3: u64
+        }
         spaces@8: leaf ReconcilingEntityCounts
-        users@9: leaf EntityCounts
+        // An entity nothing is reconciled against, held until its delete prunes
+        // it. What is left of the total is held.
+        users@9: leaf type EntityCounts {
+            total@1: u64
+            pruned@2: u64
+        }
         vault_directories@10: leaf EntityCounts
         asset_directories@11: leaf EntityCounts
         grant_templates@12: leaf ReconcilingEntityCounts
@@ -348,7 +234,11 @@ type CoreStateTree mat {
         acme_attempts@27: leaf EntityCounts
         user_invites@28: leaf EntityCounts
         user_recoveries@29: leaf EntityCounts
-        // The root key has no number on the wire yet.
-        root_keys@30: leaf EntityCounts
+        node_invites@30: leaf EntityCounts
+        node_profiles@31: leaf EntityCounts
+        service_accounts@33: leaf EntityCounts
+        instance_sessions@34: leaf EntityCounts
+        root_keys@35: leaf EntityCounts
+        agent_session_invites@36: leaf EntityCounts
     }
 }

@@ -11,7 +11,6 @@ import {
     deploymentSpecsEqual,
     describeDeploymentChange,
     historyRecords,
-    isSelfDeployment,
     placementNodeId,
     statusWithRunningVersion,
 } from "./deployment.js";
@@ -95,8 +94,6 @@ test("record readers follow the DeploymentRecord shape", () => {
     assert.equal(containerWorkload(item), null);
     item.deployment.spec = {workload: {value: {container: {version: "1"}}}};
     assert.deepEqual(containerWorkload(item), {version: "1"});
-    assert.equal(isSelfDeployment(record({spaceId: 0, name: 'opendeploy'})), true);
-    assert.equal(isSelfDeployment(record({spaceId: 1, name: 'opendeploy'})), false);
     assert.deepEqual(dedicatedScheduling(true, 4), {running: true, placement: {value: {dedicatedNodes: {nodes: [4]}}}});
     assert.deepEqual(dedicatedScheduling(false, 0), {running: false, placement: {value: {dedicatedNodes: {nodes: []}}}});
 });

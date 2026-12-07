@@ -6,8 +6,7 @@ import (
 	"slices"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
@@ -29,7 +28,9 @@ const (
 // everything a user may be allowed: the primary runs with no access service
 // in tests.
 type Viewer struct {
-	UserID    uint64
+	// Who is the user or the service account of the request. Its id is 0
+	// for a request of neither.
+	Who       authz.Principal
 	Delegated bool
 	Checked   bool
 	Rules     *authz.Rules
@@ -37,12 +38,13 @@ type Viewer struct {
 
 // Admin reports whether the viewer is a cluster admin: the users who
 // approve a locked user, see the invites and the recoveries, and take the
-// counts of the trees and the frame of every block.
+// counts of the trees and the frame of every block. A service account is
+// none, whatever its grants.
 func (v Viewer) Admin() bool {
 	if !v.Checked {
 		return true
 	}
-	return v.UserID != 0 && v.Rules.IsAdmin(v.UserID, v.Delegated)
+	return v.user() != 0 && v.Rules.IsAdmin(v.Who, v.Delegated)
 }
 
 func (v Viewer) can(kind apigen.AuthzEntityKind, space uint64) bool {
@@ -53,28 +55,47 @@ func (v Viewer) can(kind apigen.AuthzEntityKind, space uint64) bool {
 	if !v.Checked {
 		return true
 	}
-	return v.UserID != 0 && v.Rules.HasAccess(v.UserID, req)
+	return v.Who.ID != 0 && v.Rules.HasAccess(v.Who, req)
 }
 
 func (v Viewer) spaceVisible(space uint64) bool {
 	if !v.Checked {
 		return true
 	}
-	return v.UserID != 0 && v.Rules.SpaceVisible(v.UserID, space, v.Delegated)
+	return v.Who.ID != 0 && v.Rules.SpaceVisible(v.Who, space, v.Delegated)
 }
 
 func (v Viewer) deployments(space uint64) authz.IDSet {
 	if !v.Checked {
 		return authz.IDSet{AllBut: true}
 	}
-	if v.UserID == 0 {
+	if v.Who.ID == 0 {
 		return authz.IDSet{}
 	}
-	return v.Rules.Deployments(v.UserID, view, space, v.Delegated)
+	return v.Rules.Deployments(v.Who, view, space, v.Delegated)
+}
+
+func (v Viewer) serviceAccounts() authz.IDSet {
+	if !v.Checked {
+		return authz.IDSet{AllBut: true}
+	}
+	if v.Who.ID == 0 {
+		return authz.IDSet{}
+	}
+	return v.Rules.ServiceAccounts(v.Who, view, v.Delegated)
+}
+
+// user is the id of the user of the viewer, and 0 for a viewer that is not
+// one.
+func (v Viewer) user() uint64 {
+	if v.Who.Account {
+		return 0
+	}
+	return v.Who.ID
 }
 
 func (v Viewer) selects(g *apigen.AuthzGrant) bool {
-	return !v.Checked || authz.GrantSelects(g, v.UserID)
+	return !v.Checked || v.Rules.Selects(g, v.Who)
 }
 
 // spaces lists the spaces a scope states paths for: every space, the system
@@ -104,7 +125,7 @@ func policies(ix *state.Index) []apigen.NodeAccessPolicy {
 func (v Viewer) runSpaces(policies []apigen.NodeAccessPolicy, node uint64, all []uint64) []uint64 {
 	out := []uint64{}
 	for _, space := range nodeaccess.RunSpaces(policies, node, all) {
-		if space != internaldeploy.SpaceID && v.spaceVisible(space) {
+		if v.spaceVisible(space) {
 			out = append(out, space)
 		}
 	}
@@ -185,6 +206,7 @@ func Compute(trees *state.Trees, v Viewer) *statetree.Scope {
 	if v.can(kCluster, 0) {
 		s.Take(statetree.SystemConfig())
 		s.Take(statetree.NixStoreResets())
+		s.Take(statetree.NodeProfiles())
 	}
 	if v.can(kDomain, 0) {
 		s.Take(statetree.SpaceDomainPolicies())
@@ -204,23 +226,37 @@ func Compute(trees *state.Trees, v Viewer) *statetree.Scope {
 		s.Take(statetree.Users())
 		if !admin {
 			for id := range ix.LockedUsers {
-				if id != v.UserID {
+				if id != v.user() {
 					s.Except(statetree.User(id))
 				}
 			}
 		}
-	} else if v.UserID != 0 {
-		s.Take(statetree.User(v.UserID))
+	} else if v.user() != 0 {
+		s.Take(statetree.User(v.user()))
+	}
+	accounts := v.serviceAccounts()
+	if accounts.AllBut {
+		s.Take(statetree.ServiceAccounts())
+	}
+	for _, id := range accounts.IDs {
+		if accounts.AllBut {
+			s.Except(statetree.ServiceAccount(id))
+		} else {
+			s.Take(statetree.ServiceAccount(id))
+		}
 	}
 	if v.can(kNode, 0) {
 		s.Take(statetree.Nodes())
-		s.Take(statetree.NodeStatuses())
+		s.Take(statetree.NodeObservedStatuses())
+		s.Take(statetree.NodeReportedStatuses())
+		s.Take(statetree.NodeInvites())
 	} else {
 		all, rules := entitySpaces(ix), policies(ix)
 		for id := range ix.Nodes {
 			if len(v.runSpaces(rules, id, all)) > 0 {
 				s.Take(statetree.Node(id))
-				s.Take(statetree.NodeStatus(id))
+				s.Take(statetree.NodeObservedStatus(id))
+				s.Take(statetree.NodeReportedStatus(id))
 			}
 		}
 	}
@@ -275,8 +311,8 @@ func Compute(trees *state.Trees, v Viewer) *statetree.Scope {
 			s.Take(statetree.NetworkPolicy(id))
 		}
 	}
-	if v.UserID != 0 {
-		s.Take(statetree.SessionUser(v.UserID))
+	if v.user() != 0 {
+		s.Take(statetree.SessionUser(v.user()))
 	}
 	return s
 }

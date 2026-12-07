@@ -81,8 +81,21 @@ clients; regenerate its `helpers/protostreamgen` models with
 large frames, ping/pong, close-code propagation in both directions, and
 abrupt-disconnect propagation via its `/state` endpoint
 (`helpers/wsClient.js` implements the client side, including masking). All
-three route groups are re-verified after the agent and opendeploy-net
-upgrade rollouts.
+three route groups are re-verified after the upgrade rollouts of the
+agents and of the proxies.
+
+The upgrade cases use the Nodes page (`upgradeNodeSoftware` and
+`expectNodeSoftware` in `helpers/ui.js`). The agent and the proxy of a node
+are its software and no deployment: a rollout writes `Node.software` for
+one node at a time from the upgrade overlay, workers first and the primary
+last, and a node is done when its inspector shows the release in
+`reported.software`. The agent rollout leaves every proxy on the install
+version, the proxies are then upgraded in one rollout over every node, and
+a later case moves the proxy of worker-1 alone to `v1.0.1`. The logs case
+reads `opendeploy-agent` and `opendeploy-proxy` of the primary from the Logs
+page, as components of the node. Accepting a worker
+(`acceptWaitingWorker`) waits until its inspector shows its proxy at the
+install version.
 
 `cases/ingress-listen.js` covers ingress `listen` selectors on worker-1, the
 one node whose 443 publish set the cases own outright (on worker-2 every other
@@ -165,7 +178,7 @@ files. It does this in two places:
 
 - Before the flows, for the primary's node metrics. `archive-enabled` turns
   the archive on under Settings with its own bucket path, after the backup
-  bucket is configured and before the agent upgrade. The upgrade restarts the
+  bucket is configured and before the agent upgrade. The upgrade of its agent restarts the
   primary, which seals the copied day and sends the file two minutes after it
   starts. `archive-status-verified`, the last case, waits for the Replication
   tab to count that file as held in the bucket.
@@ -198,6 +211,92 @@ runs as root on the nodes and writes its output to
   host user with uid 1000 cannot reach the directory by path, and the same
   uid can create a file in it through an open handle, which is how a
   container reaches a mount.
+
+`node-profile-applied` (`cases/bootstrap-enroll-nixdocker.js`) creates the
+node profile `e2e-ssh` on the Profiles tab of the Nodes page, in the mode
+*Only these keys* (`EXACT`) and with no password. It lists two accounts. The
+first is the account Lima signs in to worker-1 as (`OPD_NODE_PROFILE_USER`),
+with two keys, both given by the orchestrator: the key Lima signs in to
+every VM with (`~/.lima/_config/user.pub`), which an `EXACT` profile on a VM
+must keep or the orchestrator loses the machine, and a key made for the
+run, `.tmp/node-profile-key`. The second is `e2e-nobody`, an account the
+machine does not have, with the test key. The case sets the profile on
+worker-1 from the inspector, waits until the node states it applied version
+1 and that the machine has no account `e2e-nobody`, checks that a delete of
+the profile is refused while worker-1 references it, and writes
+`test-results/node-profile.env`.
+
+After the volume owner checks, the `node profile checks` step
+(`nodeprofilecheck.go`) checks worker-1:
+
+- `sshd -T` shows `passwordauthentication no`,
+  `authorizedkeysfile /etc/ssh/opendeploy_authorized_keys/%u` and
+  `authorizedkeyscommand none`.
+- `/etc/ssh/opendeploy_authorized_keys/` holds a file of two keys for the
+  Lima account and of one key for `e2e-nobody`, and no other.
+- An SSH connection of its own, with the test key alone, signs in.
+- A key added to the `~/.ssh/authorized_keys` of the Lima user, and not in
+  the profile, is refused. The step removes that key again.
+
+The `ADDED` mode is covered by the unit tests of the reconciler
+(`app/secondary/reconciler/profile_test.go`) and not on a VM.
+
+The `service-account-*` cases (`cases/service-accounts.js`) run after the
+node profile case. They use the workload `testexamples/sessionclient`, which
+asks the session socket of its instance for a session and then tries, every
+3 seconds, to create a space through `POST /v1/write`. It logs one line for
+each change of its result.
+
+- `service-account-created` creates the account `e2e-runner` on Users &
+  access › Service accounts, renames it to `e2e-session-runner`, and checks
+  that the dialog refuses a second account of that name.
+- `service-account-session-refused-without-grant` creates the deployment
+  `sessionclient` on worker-1 with *Runs as* set to the account. It waits
+  for `session result=granted origin=https://` and for `write result=refused
+  class=access` in the output of the deployment: the node made the session,
+  and the account holds no grant. It checks that the row of the account
+  lists the deployment and that a delete of the account is refused.
+- `service-account-writes-with-grant` grants the account the template
+  `cluster_admin` from its row, checks that the Grants tab names the service
+  account, waits for `write result=made`, and finds the space
+  `e2e-made-by-account` on the Spaces page.
+- `service-account-session-on-primary-node` creates a second deployment,
+  `sessionclient-primary`, on the node of the primary. The core of that
+  node runs in the process of the primary and serves the session socket of
+  the instance, and the container creates the space `e2e-made-on-primary`.
+- `service-account-session-renewed` waits for the second session of the
+  container on worker-1, which the workload asks for every 75 seconds, and
+  for a write that states it. The space exists by then, so the write is
+  refused by the law of the name of a space.
+- `service-account-run-as-required` runs among the access cases, while the
+  session of the restricted user is open. The cluster admin creates a
+  deployment that runs as the account in the space that user administers.
+  The user sees no service account and is refused a stop of the deployment.
+  Once it is granted `run_as` and `view` on the one account it sees the
+  account, and stops and deletes the deployment.
+- `service-account-session-after-agent-upgrade` runs after the upgrade of
+  the agents. The containers on worker-1 and on the node of the primary
+  were not restarted, and each obtains another session over the socket the
+  upgraded core made again.
+- `service-account-session-ends-with-its-instance` reads the token of the
+  last session of the container on worker-1 from its output. From outside
+  the container the token reads the state of the cluster and is refused a
+  route that takes no session of an instance. Once the deployment is
+  stopped the same token is no session.
+
+No space of the suite has `node` in its name: the helper that fills the
+create dialog finds the Node select by a label that holds the text Node,
+and the label of the Space select holds the name of every space.
+
+A container of the harness does not resolve `primary.opendeploy.test`,
+which the VMs hold in `/etc/hosts`, and the certificate of the Web UI is a
+bundle the harness supplies, so a session states no CA. The workload is
+given the address to dial (`SESSION_API_ADDR`, from `OPD_PRIMARY_ADDRESS`)
+and the CA (`SESSION_API_CA_B64`) in its environment. It still sends its
+requests to the origin the session states and checks the certificate for
+that hostname. Not covered on a VM: the end of a session by its age, 12
+hours after it was made
+([service-accounts.md](../../docs/future-work/service-accounts.md)).
 
 Log chunks are not covered here: a log file is sealed 30 minutes after its
 day ends and its day is a catalog column, so a copied file does not age it.

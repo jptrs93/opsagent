@@ -9,37 +9,28 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func acceptSecondary(t *testing.T, store *state.Engine, identifier string) *Node {
+func acceptSecondary(t *testing.T, store *state.Engine, identifier string) *state.Node {
 	t.Helper()
-	req, version := mustUpsertEnrollmentRequest(t, store, "127.0.0.1", "v0.0.1", apigen.NodeReported{Identifier: identifier, UnderlayAddress: mustAddr("10.0.0.2"), WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="})
-	if _, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), req.ID, identifier, identifier, version); err != nil {
-		t.Fatalf("AcceptEnrollmentRequest: %v", err)
-	}
-	for _, node := range ListNodes(store.Queries()) {
-		if node.Identifier == identifier {
-			return node
-		}
-	}
-	t.Fatalf("accepted node %q not listed", identifier)
-	return nil
+	id, _ := requestEnrollment(t, store, workerReported(identifier, "10.0.0.2"))
+	return accept(t, store, id, identifier)
 }
 
-func nodeRow(t *testing.T, store *state.Engine, identifier string) *Node {
+func nodeRow(t *testing.T, store *state.Engine, identifier string) *state.Node {
 	t.Helper()
 	row, err := store.Queries().GetNodeRowByIdentifier(context.Background(), identifier)
 	if err != nil {
 		t.Fatalf("GetNodeRowByIdentifier(%q): %v", identifier, err)
 	}
-	return nodeRowToNode(row)
+	return state.NodeOf(row)
 }
 
-func TestEvictNodeRefusesPinnedDeploymentsWithoutForce(t *testing.T) {
+func TestAnEvictionIsRefusedWhileADeploymentOfAUserIsPlacedOnTheNode(t *testing.T) {
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	store.HoldScheduler(true)
 	defer store.Close()
@@ -48,10 +39,13 @@ func TestEvictNodeRefusesPinnedDeploymentsWithoutForce(t *testing.T) {
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, DefaultSpaceID, "web", node.ID, statetest.SpecWithVersion("v1"))
 	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
-	_, err := EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Meta.BlockSeq(), false)
-	var hasDeployments *ErrNodeHasDeployments
-	if !errors.As(err, &hasDeployments) || hasDeployments.Count != 1 {
-		t.Fatalf("evict with pinned deployment: got %v, want ErrNodeHasDeployments{1}", err)
+	_, err := statetest.EvictNode(store, store.Self(), node.ID)
+	var refused *state.OperationError
+	if groupRule(err) != apigen.GroupRule_GROUP_RULE_NODE_HAS_DEPLOYMENTS || !errors.As(err, &refused) {
+		t.Fatalf("evict with a deployment placed on the node: got %v, want rule 10", err)
+	}
+	if got := refused.Refusals[0].Entities; len(got) != 1 || got[0].EntityID != cfg.Deployment.ID {
+		t.Fatalf("the refusal names %v, want the deployment %d", got, cfg.Deployment.ID)
 	}
 	if got := nodeRow(t, store, node.Identifier).Status; got != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL {
 		t.Fatalf("refused eviction changed status to %v", got)
@@ -61,59 +55,33 @@ func TestEvictNodeRefusesPinnedDeploymentsWithoutForce(t *testing.T) {
 	}
 }
 
-func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing.T) {
+func TestAnEvictionTakesAwayWhatTheNodeHeld(t *testing.T) {
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
-	ctx := apigen.Context{Ctx: context.Background()}
-	web := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "web", node.ID, statetest.SpecWithVersion("v1"))
-	webInst := statetest.CreateInstance(store, web.Deployment.ID, web.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	netproxy := statetest.MustCreateDeploymentForNode(store, ctx, internaldeploy.SpaceID, internaldeploy.NetproxyName, node.ID, internaldeploy.NetproxySpec())
-	statetest.CreateInstance(store, netproxy.Deployment.ID, netproxy.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	if err := state.Write(store, apigen.NodeAuthor(node.ID), func(q *pq.Queries, b *state.Block) error {
-		st := &apigen.InstanceStatus{InstanceID: webInst.ID, Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})}
-		st.BumpUpdatedAt()
-		write, err := q.NextInstanceStatus(ctx, st)
-		if err != nil {
-			return err
-		}
-		b.Apply(ctx, write)
-		return nil
-	}); err != nil {
-		t.Fatalf("seed instance status: %v", err)
-	}
-	SetNodeStatusByIdentifier(store, node.Identifier, true, time.Now())
-	if status, err := store.Queries().GetLatestNodeStatus(context.Background(), node.ID); err != nil || !status.IsConnected {
+	Connected(store, node.ID, "", time.Now())
+	if status, err := store.Queries().LatestNodeObservedStatus(context.Background(), node.ID); err != nil || !status.IsConnected {
 		t.Fatalf("node status before eviction = %+v (%v), want connected", status, err)
 	}
 
-	event, err := EvictNode(ctx, store, node.Identifier, node.Meta.BlockSeq(), true)
+	receipt, err := statetest.EvictNode(store, store.Self(), node.ID)
 	if err != nil {
-		t.Fatalf("EvictNode: %v", err)
+		t.Fatalf("the eviction: %v", err)
 	}
-	if event.Value.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED || event.NodeID != node.ID {
-		t.Fatalf("evict event = %+v, want evicted node %d", event, node.ID)
-	}
-	if len(statetest.NonFinalInstances(store, web.Deployment.ID)) != 0 || len(statetest.NonFinalInstances(store, netproxy.Deployment.ID)) != 0 {
-		t.Fatal("eviction left live placements on the node")
+	if got := nodeRow(t, store, node.Identifier).Status; got != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED {
+		t.Fatalf("the node is %v after the eviction, want evicted", got)
 	}
 	active, err := store.Queries().ListActiveDeployments(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var webActive, netproxyActive bool
 	for _, cfg := range active {
-		webActive = webActive || cfg.Deployment.ID == web.Deployment.ID
-		netproxyActive = netproxyActive || cfg.Deployment.ID == netproxy.Deployment.ID
+		if cfg.Deployment.PlacementNodeID() == node.ID {
+			t.Fatalf("the deployment %s is still placed on the evicted node", cfg.Deployment.Name)
+		}
 	}
-	if !webActive || netproxyActive {
-		t.Fatalf("active after eviction: web=%v netproxy=%v, want web kept and netproxy deleted", webActive, netproxyActive)
-	}
-	if status, err := store.Queries().GetLatestInstanceStatus(context.Background(), webInst.ID); err != nil || status.Runner.Present {
-		t.Fatalf("instance status after eviction = %+v (%v), want tombstone", status, err)
-	}
-	if status, err := store.Queries().GetLatestNodeStatus(context.Background(), node.ID); err != nil || status.IsConnected {
+	if status, err := store.Queries().LatestNodeObservedStatus(context.Background(), node.ID); err != nil || status.IsConnected {
 		t.Fatalf("node status after eviction = %+v (%v), want disconnected tombstone", status, err)
 	}
 	if _, err := MemberNodeIDByIdentifier(store.Queries(), node.Identifier); err == nil {
@@ -127,22 +95,41 @@ func TestEvictNodeForceFinalizesPlacementsAndDeletesSystemDeployments(t *testing
 			t.Fatal("evicted node still listed as a member")
 		}
 	}
-	if _, err := EvictNode(ctx, store, node.Identifier, event.Meta.BlockSeq(), true); !errors.Is(err, ErrNodeNotMember) {
-		t.Fatalf("second eviction: got %v, want ErrNodeNotMember", err)
+	blocks, err := store.Queries().Blocks(context.Background(), receipt.BlockSeq-1, receipt.BlockSeq)
+	if err != nil || len(blocks) != 1 {
+		t.Fatalf("reading the block of the eviction: %v", err)
 	}
+	events := blocks[0].Core.Value.Events
+	if len(events) != 1 || len(events[0].Mutations) != 1 {
+		t.Fatalf("the block of the eviction holds %d core events, want the eviction alone", len(events))
+	}
+	if _, err := statetest.EvictNode(store, store.Self(), node.ID); !errors.Is(err, state.ErrUnchanged) {
+		t.Fatalf("second eviction: got %v, want the refusal of an update that changes nothing", err)
+	}
+	back := statetest.NodeUpdate(store, node.ID, func(n *apigen.Node) { n.Status = apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL })
+	if _, err := statetest.WriteEntities(store, store.Self(), back); !errors.Is(err, laws.ErrNodeNotMember) {
+		t.Fatalf("a write that brings an evicted node back: got %v, want laws.ErrNodeNotMember", err)
+	}
+	if err := store.CheckProjection(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	statetest.AssertRebuildReproducesSnapshot(t, store.Queries())
 }
 
-func TestEvictNodeRefusesPrimaryAndStaleSeq(t *testing.T) {
+func TestAnEvictionRefusesThePrimaryAndAStaleVersion(t *testing.T) {
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	primary := ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
-	ctx := apigen.Context{Ctx: context.Background()}
-	if _, err := EvictNode(ctx, store, primary.Identifier, primary.Meta.BlockSeq(), true); !errors.Is(err, ErrNodeIsPrimary) {
-		t.Fatalf("evict primary: got %v, want ErrNodeIsPrimary", err)
+	if _, err := statetest.EvictNode(store, store.Self(), primary.ID); brokenLaw(err) != apigen.LawNodePrimaryNotDrained {
+		t.Fatalf("evict primary: got %v, want the law that keeps the primary a member", err)
 	}
-	if _, err := EvictNode(ctx, store, node.Identifier, node.Meta.BlockSeq()-1, true); !errors.Is(err, ErrNodeVersionChanged) {
-		t.Fatalf("stale block: got %v, want ErrNodeVersionChanged", err)
+	stale := statetest.Evicted(store, node.ID)
+	if _, err := statetest.WriteEntities(store, store.Self(), statetest.NodeUpdate(store, node.ID, func(n *apigen.Node) { n.Operator.Name = "renamed" })); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := statetest.WriteEntities(store, store.Self(), stale); !errors.Is(err, state.ErrVersion) {
+		t.Fatalf("stale version: got %v, want a stale refusal", err)
 	}
 }
 
@@ -151,17 +138,17 @@ func TestEvictedIdentifierCanNeverReenroll(t *testing.T) {
 	defer store.Close()
 	ensureNode(store, "primary", "primary", testUnderlay, "")
 	node := acceptSecondary(t, store, "secondary-id")
-	if _, err := EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Meta.BlockSeq(), false); err != nil {
-		t.Fatalf("EvictNode: %v", err)
+	if _, err := statetest.EvictNode(store, store.Self(), node.ID); err != nil {
+		t.Fatalf("the eviction: %v", err)
 	}
-	_, _, err := UpsertEnrollmentRequest(store, "127.0.0.1", "v0.0.2", apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: mustAddr("10.0.0.2")})
-	if !errors.Is(err, ErrEnrollmentIdentifierEvicted) {
-		t.Fatalf("re-enrollment of evicted identifier: got %v, want ErrEnrollmentIdentifierEvicted", err)
+	_, _, err := statetest.RequestEnrollment(store, workerReported(node.Identifier, "10.0.0.2"))
+	if brokenLaw(err) != apigen.LawNodeNodeIdentifier {
+		t.Fatalf("re-enrollment of evicted identifier: got %v, want the law of the node identifier", err)
 	}
 	if got := nodeRow(t, store, node.Identifier).Status; got != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED {
 		t.Fatalf("status after refused re-enrollment = %v, want evicted", got)
 	}
-	if _, _, err := UpsertEnrollmentRequest(store, "127.0.0.1", "v0.0.2", apigen.NodeReported{Identifier: "fresh-id", UnderlayAddress: mustAddr("10.0.0.3")}); err != nil {
+	if _, _, err := statetest.RequestEnrollment(store, workerReported("fresh-id", "10.0.0.3")); err != nil {
 		t.Fatalf("fresh identifier enrollment: %v", err)
 	}
 }
@@ -176,9 +163,6 @@ func TestNodeExposureListsDeliveredData(t *testing.T) {
 	statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	other := statetest.MustCreateDeploymentForNode(store, ctx, DefaultSpaceID, "elsewhere", node.ID+1, statetest.EnvRefSpec(map[string]apigen.ValueRef{"CONF": {ID: 10, Version: 1}}, nil))
 	statetest.CreateInstance(store, other.Deployment.ID, other.Version(), node.ID+1, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	if _, err := EvictNode(ctx, store, node.Identifier, node.Meta.BlockSeq(), true); err != nil {
-		t.Fatalf("EvictNode: %v", err)
-	}
 	exposure, err := NodeExposure(context.Background(), store.Queries(), node.ID)
 	if err != nil {
 		t.Fatalf("NodeExposure: %v", err)
@@ -218,8 +202,8 @@ func TestEvictNodeReleasesItsChunkRecords(t *testing.T) {
 		t.Fatalf("seed chunk records: %v", err)
 	}
 
-	if _, err := EvictNode(ctx, store, node.Identifier, node.Meta.BlockSeq(), true); err != nil {
-		t.Fatalf("EvictNode: %v", err)
+	if _, err := statetest.EvictNode(store, store.Self(), node.ID); err != nil {
+		t.Fatalf("the eviction: %v", err)
 	}
 	q := store.Queries()
 	kept, err := q.GetChunk(ctx, kind, archived.ID)

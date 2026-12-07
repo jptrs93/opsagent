@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -15,11 +16,14 @@ func TestNodeNameUniquenessEnforcedInGo(t *testing.T) {
 	ensureNode(store, "primary", "primary", testUnderlay, "")
 	ensureNode(store, "worker", "worker-id", testUnderlay, "")
 
-	req, expectedVersion := mustUpsertEnrollmentRequest(t, store, "127.0.0.1", "v1", apigen.NodeReported{Identifier: "new-id", UnderlayAddress: mustAddr("10.0.0.9"), WgPublicKey: ""})
-	if _, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), req.ID, "primary", req.RequestingMachineID, expectedVersion); !errors.Is(err, ErrDuplicateNodeName) {
-		t.Fatalf("accept collision error = %v, want ErrDuplicateNodeName", err)
+	if _, _, err := statetest.RequestEnrollment(store, workerReported("worker", "10.0.0.8")); brokenLaw(err) != apigen.LawNodeNodeName {
+		t.Fatalf("a request whose identifier is the name of a node = %v, want the law of the node name", err)
 	}
-	if _, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), req.ID, "fresh-name", req.RequestingMachineID, expectedVersion); err != nil {
-		t.Fatalf("accept after collision: %v", err)
+	id, _ := requestEnrollment(t, store, workerReported("new-id", "10.0.0.9"))
+	if _, err := statetest.AcceptEnrollment(store, store.Self(), id, "primary"); !errors.Is(err, laws.ErrDuplicateNodeName) || brokenLaw(err) != apigen.LawNodeNodeName {
+		t.Fatalf("accept collision error = %v, want the law of the node name", err)
 	}
+	accept(t, store, id, "new-id")
+	other, _ := requestEnrollment(t, store, workerReported("other-id", "10.0.0.10"))
+	accept(t, store, other, "fresh-name")
 }

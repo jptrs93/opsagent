@@ -10,6 +10,12 @@ Stated by the user:
 - **Every cluster has one primary.** No check is made for a database with more than one node of the primary role. A later phase of work on the control stream and epochs addresses it.
 - **The default space domain policy is in the genesis.** The step that created it at a start when it was missing is removed.
 
+Stated by the user on 2026-12-07:
+
+- **The built-ins are written with the cluster, by the installer, and not at a start.** The genesis holds the built-in node access policy, the built-in grant templates and the built-in grant. The writes a start made (`grants.Open` with `upsertBuiltinGrantTemplate` and `ensureBuiltinGrants`, and `nodeaccesspolicies.EnsureBuiltins`) are removed, and the package `nodeaccesspolicies` with them.
+- **A later change of the definition of a built-in is a migration** of the release that changes it. No release since v0.0.641 changed a grant built-in, and the conversion to storage format 7 removed the node access built-in `system_everywhere`, so a cluster that ran v0.0.641 holds every built-in as this release defines it and the removal needs no migration.
+- **The installer's other writes stay separate blocks after the genesis**, as agreed below.
+
 Agreed in the note:
 
 - **The genesis holds the node, and the installer's other writes follow through the engine.** Writing the keyslots, the PKI secrets and the settings into block 1 would need a second form of each of those writes, one that returns mutations.
@@ -18,7 +24,6 @@ Agreed in the note:
 
 ## Not built
 
-- **The built-ins a start still writes.** `nodeaccesspolicies.EnsureBuiltins` and `authz.Open` bring the built-in node access policies, grant templates and grants to the definition of the release at each start, and create one that is missing. `deployments.EnsureSystem` and `EnsureNetproxy` create the system deployment and the netproxy deployment of a node when one is missing. The genesis holds the built-in node access policies, so the create branch of `EnsureBuiltins` runs for no cluster. Whether these writes become part of the genesis and of a migration for each release is not decided.
 - **The genesis of an existing cluster** stays authored by node 0. History is not rewritten.
 
 ## Relation to the control stream

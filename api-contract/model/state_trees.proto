@@ -49,10 +49,17 @@ enum CoreClusterTag {
   CORE_CLUSTER_TAG_GRANTS = 7;
   CORE_CLUSTER_TAG_NIX_STORE_RESETS = 8;
   CORE_CLUSTER_TAG_KEYSLOTS = 9;
-  // 10 is root_keys in the data model, which is not built.
+  // No viewer takes them.
+  CORE_CLUSTER_TAG_ROOT_KEYS = 10;
   CORE_CLUSTER_TAG_ACME = 11;
   CORE_CLUSTER_TAG_USER_INVITES = 12;
   CORE_CLUSTER_TAG_USER_RECOVERIES = 13;
+  CORE_CLUSTER_TAG_NODE_INVITES = 14;
+  CORE_CLUSTER_TAG_NODE_PROFILES = 15;
+  CORE_CLUSTER_TAG_SERVICE_ACCOUNTS = 16;
+  // The sessions the instances hold of the service accounts. No viewer
+  // takes them.
+  CORE_CLUSTER_TAG_INSTANCE_SESSIONS = 17;
 }
 
 enum CoreSpaceTag {
@@ -93,7 +100,7 @@ enum CoreAcmeTag {
 enum ReportedTreeTag {
   REPORTED_TREE_TAG_UNSPECIFIED = 0;
   REPORTED_TREE_TAG_SPACES = 1;
-  REPORTED_TREE_TAG_NODE_STATUSES = 2;
+  REPORTED_TREE_TAG_NODE_OBSERVED_STATUSES = 2;
   REPORTED_TREE_TAG_LOG_CHUNKS = 3;
   REPORTED_TREE_TAG_DEPLOYMENT_METRICS_CHUNKS = 4;
   REPORTED_TREE_TAG_NODE_METRICS_CHUNKS = 5;
@@ -101,6 +108,7 @@ enum ReportedTreeTag {
   reserved "REPORTED_TREE_TAG_NODE_STATUS_HISTORY";
   // The count of each entity type of the reported stream, keyed by the type.
   REPORTED_TREE_TAG_COUNTS = 7;
+  REPORTED_TREE_TAG_NODE_REPORTED_STATUSES = 8;
 }
 
 enum ReportedSpaceTag {
@@ -135,6 +143,8 @@ enum CoreSessionsTag {
   CORE_SESSIONS_TAG_USER_ID = 1;
   CORE_SESSIONS_TAG_AGENT_SESSIONS = 2;
   CORE_SESSIONS_TAG_USER_SESSIONS = 3;
+  // The links an agent follows to request a session of the user.
+  CORE_SESSIONS_TAG_AGENT_SESSION_INVITES = 4;
 }
 
 // WriteMetadata is what is stated about the write that produced an entity.
@@ -159,7 +169,7 @@ message WriteAcceptance {
 
 // WriteAuthorship is stated by the author.
 message WriteAuthorship {
-  uint64 author = 1 [(cp.js_type) = "number"]; // the id of the user, the node, the invite or the recovery; 0 for the root key
+  uint64 author = 1 [(cp.js_type) = "number"]; // the id of the user, the node, the invite, the recovery or the root key; 0 for the root key of the genesis block
   // Counts the writes of the entity. Version 1 is the create.
   uint32 version = 2;
   int64 time = 3 [(cp.js_type) = "number"]; // epoch ms, the author's clock at the write
@@ -196,6 +206,21 @@ message NodeAccessPolicyWrapper {
   NodeAccessPolicy node_access_policy = 2 [(cp.go_value) = true];
 }
 
+message NodeProfileWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  NodeProfile node_profile = 2 [(cp.go_value) = true];
+}
+
+message ServiceAccountWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  ServiceAccount service_account = 2 [(cp.go_value) = true];
+}
+
+message InstanceSessionWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  InstanceSession session = 2 [(cp.go_value) = true];
+}
+
 message AuthzGrantTemplateWrapper {
   WriteMetadata metadata = 1 [(cp.go_value) = true];
   AuthzGrantTemplate grant_template = 2 [(cp.go_value) = true];
@@ -214,6 +239,11 @@ message NixStoreResetWrapper {
 message SecretKeyslotWrapper {
   WriteMetadata metadata = 1 [(cp.go_value) = true];
   SecretKeyslot keyslot = 2 [(cp.go_value) = true];
+}
+
+message RootKeyWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  RootKey root_key = 2 [(cp.go_value) = true];
 }
 
 message SpaceWrapper {
@@ -269,6 +299,11 @@ message UserRecoveryWrapper {
   UserRecovery recovery = 2 [(cp.go_value) = true];
 }
 
+message NodeInviteWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  NodeInvite invite = 2 [(cp.go_value) = true];
+}
+
 message UserWrapper {
   WriteMetadata metadata = 1 [(cp.go_value) = true];
   User user = 2 [(cp.go_value) = true];
@@ -287,6 +322,11 @@ message AgentSessionWrapper {
 message UserSessionWrapper {
   WriteMetadata metadata = 1 [(cp.go_value) = true];
   UserSession session = 2 [(cp.go_value) = true];
+}
+
+message AgentSessionInviteWrapper {
+  WriteMetadata metadata = 1 [(cp.go_value) = true];
+  AgentSessionInvite invite = 2 [(cp.go_value) = true];
 }
 
 // The counts of an entity type, as the count leaf of the type states them.
@@ -423,6 +463,7 @@ message StateLeaf {
     AuthzGrantWrapper grant = 7;
     NixStoreResetWrapper nix_store_reset = 8;
     SecretKeyslotWrapper keyslot = 9;
+    RootKeyWrapper root_key = 10;
     AcmeIssuanceAttemptWrapper acme_attempt = 11;
     SpaceWrapper space = 12;
     DeploymentWrapper deployment = 13;
@@ -436,12 +477,18 @@ message StateLeaf {
     AgentSessionWrapper agent_session = 21;
     UserSessionWrapper user_session = 22;
     InstanceStatus instance_status = 23;
-    NodeStatus node_status = 24;
+    NodeObservedStatus node_observed_status = 24;
     LogChunk log_chunk = 25;
     DeploymentMetricsChunk deployment_metrics_chunk = 26;
     NodeMetricsChunk node_metrics_chunk = 27;
     UserInviteWrapper user_invite = 31;
     UserRecoveryWrapper user_recovery = 32;
+    NodeInviteWrapper node_invite = 42;
+    NodeProfileWrapper node_profile = 43;
+    NodeReportedStatus node_reported_status = 44;
+    ServiceAccountWrapper service_account = 45;
+    InstanceSessionWrapper instance_session = 46;
+    AgentSessionInviteWrapper agent_session_invite = 47;
     // The id leaf of an element: a deployment, a secret, a plain value, an
     // asset, the user of a group of sessions, and in the reported tree a
     // space, a deployment, and the instance or the node of a list of
@@ -487,29 +534,31 @@ message StateChange {
 // holds for what the write touched, within what the writer takes, at the
 // block they were read at.
 message BlockFrame {
-  int64 block_seq = 1 [(cp.js_type) = "number"];
-  // The primary's clock at the block: the time of its last event, epoch ms.
-  int64 time = 2 [(cp.js_type) = "number"];
+  // The block the frame is at: its number, its epoch, its time and its seal,
+  // which states the number of the last event of each stream.
+  BlockMeta block = 6 [(cp.go_value) = true];
   CoreFrame core = 3;
   ReportedFrame reported = 4;
   // The size of the write log at the block: the bytes of every block up to
   // it, each as a record of a file of blocks, uncompressed. Sent to a
   // cluster admin and 0 for any other viewer and in a receipt.
   uint64 log_size_bytes = 5 [(cp.js_type) = "number"];
+  reserved 1, 2;
+  reserved "block_seq", "time";
 }
 
 // CoreFrame is the changes to the core tree of a viewer, in the order they
-// apply, at an event of the core stream.
+// apply.
 message CoreFrame {
-  // The number of the last event of the core stream the frame holds.
-  uint64 write_seq = 1 [(cp.js_type) = "number"];
   repeated StateChange changes = 2;
+  reserved 1;
+  reserved "write_seq";
 }
 
 // ReportedFrame is the changes to the reported tree of a viewer, in the
-// order they apply, at an event of the reported stream.
+// order they apply.
 message ReportedFrame {
-  // The number of the last event of the reported stream the frame holds.
-  uint64 write_seq = 1 [(cp.js_type) = "number"];
   repeated StateChange changes = 2;
+  reserved 1;
+  reserved "write_seq";
 }

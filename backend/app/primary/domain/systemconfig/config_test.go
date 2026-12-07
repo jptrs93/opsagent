@@ -1,6 +1,7 @@
 package systemconfig
 
 import (
+	"context"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,8 +12,9 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/clustersettings"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -20,7 +22,7 @@ import (
 // does, and has the service read them again.
 func writeSettings(s *Service, settings apigen.ClusterSettings) error {
 	cfg := s.Snapshot()
-	cfg.Settings = NormalizeSettings(settings)
+	cfg.Settings = clustersettings.NormalizeSettings(settings)
 	if _, err := AppendRevision(s.Storage, s.Storage.Self(), cfg.Encode(), nil); err != nil {
 		return err
 	}
@@ -156,9 +158,17 @@ func TestStoredSettingsPreservePlainValueRefWithoutResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	userCfgMeta, err := values.CreatePlainValue(store, "shared.cluster.listen", nodes.DefaultSpaceID, 0, store.Self(), ":9555")
-	if err != nil {
-		t.Fatalf("CreatePlainValueWithVersion: %v", err)
+	userCfgMeta := &pq.PlainValueEvent{ValueVersion: 1, Value: apigen.PlainValue{Fs: apigen.PlainValueFs{Key: "shared.cluster.listen"}, SpaceID: nodes.DefaultSpaceID, Value: ":9555"}}
+	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
+		id, err := q.NextEntityID(context.Background(), apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)
+		if err != nil {
+			return err
+		}
+		userCfgMeta.PlainValueID, userCfgMeta.Value.ID = id, id
+		userCfgMeta.Meta = b.Apply(context.Background(), pq.PlainValueMutation(pq.Create, id, userCfgMeta.Value))[0].Metadata
+		return nil
+	}); err != nil {
+		t.Fatalf("create the plain value: %v", err)
 	}
 	userCfg := statetest.ValueVersions(store, userCfgMeta)[0]
 

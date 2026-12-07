@@ -18,31 +18,24 @@ import (
 const maxRepoLength = 512
 
 type Service struct {
-	store      *state.Engine
-	applyLocal func(repo string, requestedAt time.Time)
+	store *state.Engine
 
 	mu          sync.Mutex
 	resets      *apigen.NixStoreResets
 	subscribers map[chan *apigen.NixStoreResets]struct{}
 }
 
-// New loads the persisted requests and replays them into the primary's own
-// store manager through applyLocal.
-func New(store *state.Engine, applyLocal func(repo string, requestedAt time.Time)) (*Service, error) {
+// New loads the persisted requests. A node hears of them over its session,
+// the node of the primary included.
+func New(store *state.Engine) (*Service, error) {
 	items, err := listItems(context.Background(), store.Queries())
 	if err != nil {
 		return nil, err
 	}
 	s := &Service{
 		store:       store,
-		applyLocal:  applyLocal,
 		resets:      &apigen.NixStoreResets{Items: items},
 		subscribers: make(map[chan *apigen.NixStoreResets]struct{}),
-	}
-	if applyLocal != nil {
-		for _, item := range items {
-			applyLocal(item.Repo, item.RequestedAt)
-		}
 	}
 	return s, nil
 }
@@ -57,7 +50,6 @@ func (s *Service) RequestReset(ctx context.Context, repo string, author apigen.A
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var requested time.Time
 	err := state.Write(s.store, author, func(q *pq.Queries, b *state.Block) error {
 		kind := pq.Update
 		var id uint64
@@ -72,8 +64,7 @@ func (s *Service) RequestReset(ctx context.Context, repo string, author apigen.A
 		default:
 			id = previous.ID
 		}
-		applied := b.Apply(ctx, pq.NixStoreResetMutation(kind, id, &apigen.NixStoreReset{Repo: repo}))
-		requested = time.UnixMilli(applied[0].Metadata.Acceptance.Time)
+		b.Apply(ctx, pq.NixStoreResetMutation(kind, id, &apigen.NixStoreReset{Repo: repo}))
 		return nil
 	})
 	if err != nil {
@@ -84,9 +75,6 @@ func (s *Service) RequestReset(ctx context.Context, repo string, author apigen.A
 		return err
 	}
 	s.resets = &apigen.NixStoreResets{Items: items}
-	if s.applyLocal != nil {
-		s.applyLocal(repo, requested)
-	}
 	for updates := range s.subscribers {
 		select {
 		case updates <- s.resets:

@@ -10,12 +10,14 @@ option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
 // UserStatus says whether an admin has approved the credentials a user
 // holds. A locked user signs in, reads and writes its own account, and
-// nothing else: its grants do not apply.
+// nothing else: its grants do not apply. A rejected user does not sign in,
+// its sessions are of no use, and its name is free for another user.
 enum UserStatus {
   USER_STATUS_UNSPECIFIED = 0;
   USER_STATUS_ACTIVE = 1;
   USER_STATUS_UNAPPROVED_LOCKED = 2; // followed an invite and awaits approval
   USER_STATUS_RECOVERING_LOCKED = 3; // followed a recovery and awaits approval
+  USER_STATUS_REJECTED = 4; // followed an invite and was rejected; final
 }
 
 message User {

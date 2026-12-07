@@ -51,7 +51,7 @@ func (m *Manager) ClearHostPorts(deploymentID int32, containerID string) error {
 		return nil
 	}
 	delete(m.hostPorts, deploymentID)
-	if deploymentID == m.netproxyDeploymentID {
+	if deploymentID == NetproxyDeploymentID {
 		delete(m.current, deploymentID)
 	}
 	// The removal is authoritative — the container is going away regardless —
@@ -138,20 +138,20 @@ func (m *Manager) PublishNetproxy(cn *ContainerNet) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	previousCurrent, hadCurrent := m.current[m.netproxyDeploymentID]
-	previousPorts, hadPorts := m.hostPorts[m.netproxyDeploymentID]
-	m.current[m.netproxyDeploymentID] = cn
+	previousCurrent, hadCurrent := m.current[NetproxyDeploymentID]
+	previousPorts, hadPorts := m.hostPorts[NetproxyDeploymentID]
+	m.current[NetproxyDeploymentID] = cn
 	m.reconcileNetproxyHostPortsLocked()
 	if err := m.reconcileNft(); err != nil {
 		if hadCurrent {
-			m.current[m.netproxyDeploymentID] = previousCurrent
+			m.current[NetproxyDeploymentID] = previousCurrent
 		} else {
-			delete(m.current, m.netproxyDeploymentID)
+			delete(m.current, NetproxyDeploymentID)
 		}
 		if hadPorts {
-			m.hostPorts[m.netproxyDeploymentID] = previousPorts
+			m.hostPorts[NetproxyDeploymentID] = previousPorts
 		} else {
-			delete(m.hostPorts, m.netproxyDeploymentID)
+			delete(m.hostPorts, NetproxyDeploymentID)
 		}
 		m.scheduleReconcileRetryLocked()
 		return err
@@ -160,20 +160,17 @@ func (m *Manager) PublishNetproxy(cn *ContainerNet) error {
 }
 
 func (m *Manager) reconcileNetproxyHostPortsLocked() {
-	if m.netproxyDeploymentID == 0 {
-		return
-	}
-	cn := m.current[m.netproxyDeploymentID]
+	cn := m.current[NetproxyDeploymentID]
 	if cn == nil {
-		delete(m.hostPorts, m.netproxyDeploymentID)
+		delete(m.hostPorts, NetproxyDeploymentID)
 		return
 	}
 	rules := netproxyHostPortRules(cn, m.netproxyPublish)
 	if len(rules) == 0 {
-		delete(m.hostPorts, m.netproxyDeploymentID)
+		delete(m.hostPorts, NetproxyDeploymentID)
 		return
 	}
-	m.hostPorts[m.netproxyDeploymentID] = hostPortsEntry{owner: cn.ContainerID, rules: rules}
+	m.hostPorts[NetproxyDeploymentID] = hostPortsEntry{owner: cn.ContainerID, rules: rules}
 }
 
 // SetCurrentNet records the container currently receiving a deployment's stable

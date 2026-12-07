@@ -20,6 +20,9 @@ message Deployment {
 message DeploymentSpec {
   Workload workload = 1 [(cp.go_value) = true];
   NetworkingConfig networking = 2 [(cp.go_value) = true];
+  // The service account the workload acts on the cluster as. Absent: the
+  // workload is given no session.
+  optional uint64 service_account = 3 [(cp.js_type) = "number", (buf.validate.field).uint64.gte = 1];
 }
 
 message Workload {

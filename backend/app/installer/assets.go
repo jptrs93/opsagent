@@ -73,16 +73,13 @@ func applyEnvOverrides(content []byte, opts installOptions) []byte {
 	if opts.clusterAddr != nil {
 		values["OPENDEPLOY_PRIMARY_CLUSTER_ADDR"] = *opts.clusterAddr
 	}
-	if opts.enrollmentAddr != nil {
-		values["OPENDEPLOY_PRIMARY_ENROLLMENT_ADDR"] = *opts.enrollmentAddr
-	}
-	if opts.enrollmentFingerprint != nil {
-		values["OPENDEPLOY_PRIMARY_ENROLLMENT_FINGERPRINT"] = *opts.enrollmentFingerprint
+	if opts.nodeInvite != nil {
+		values["OPENDEPLOY_NODE_INVITE"] = *opts.nodeInvite
 	}
 	if opts.underlayAddress != nil {
 		values["OPENDEPLOY_UNDERLAY_ADDRESS"] = *opts.underlayAddress
 	}
-	return applyEnvValues(content, values, []string{"OPENDEPLOY_PASSKEY_EXTRA_ORIGINS", "OPENDEPLOY_PRIMARY_CLUSTER_ADDR", "OPENDEPLOY_PRIMARY_ENROLLMENT_ADDR", "OPENDEPLOY_PRIMARY_ENROLLMENT_FINGERPRINT", "OPENDEPLOY_UNDERLAY_ADDRESS"})
+	return applyEnvValues(content, values, []string{"OPENDEPLOY_PASSKEY_EXTRA_ORIGINS", "OPENDEPLOY_PRIMARY_CLUSTER_ADDR", "OPENDEPLOY_NODE_INVITE", "OPENDEPLOY_UNDERLAY_ADDRESS"})
 }
 
 func stripInitialEnvValues(content []byte) []byte {

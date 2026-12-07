@@ -174,6 +174,7 @@ This deletes the primary/two-secondary VM harness instances and cluster state. R
 
 ## Notes
 
-- The E2E flow accepts both secondary enrollments as UI machines `worker-1` and `worker-2` by their stable enrollment identities.
+- The workers are installed before a user exists, so the orchestrator installs each with a node invite the primary does not hold, and the worker waits. The E2E flow makes a node invite in the UI and writes its link to `test-results/node-invite.env`. The orchestrator sets that link as `OPENDEPLOY_NODE_INVITE` in `/etc/opendeploy/env` of both workers, with the VM name of the primary as the host, and restarts them. An installer of a release up to v0.0.643 is given the enrollment listener flags instead, and the flow then makes no invite (`OPD_NODE_INVITES=false`).
+- The E2E flow accepts both secondary enrollments as UI machines `worker-1` and `worker-2` by their stable enrollment identities, checks that the invite counted both, and revokes it.
 - Workloads still use OpenDeploy's bundled containerd inside the worker VM, so this avoids Docker-in-Docker and privileged systemd containers while preserving real Linux host semantics.
 - Docker Playwright does not need to be on the Lima VM network, but it does need a Docker-reachable URL for the primary Web UI.

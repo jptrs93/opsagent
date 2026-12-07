@@ -49,7 +49,7 @@ func TestSnapshotEqualsReplayThroughCreateUpdateDeleteAndFinalization(t *testing
 	}
 	testNode(s, "another")
 	check("new node")
-	setNodeStatusForTest(s, node.Identifier, true, time.Now())
+	setNodeObservedStatusForTest(s, node.Identifier, true, time.Now())
 	check("node observed state")
 	cfg := mustCreateDeploymentForNodeRunning(s, apigen.Context{}, 1, "api", node.ID, false, testSpecWithVersion("v1"))
 	check("create deployment")

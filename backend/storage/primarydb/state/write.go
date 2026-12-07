@@ -75,8 +75,7 @@ func (s *Engine) run() {
 			}
 			s.fatal(ctx, ioErr)
 		} else if sealed != nil {
-			s.last, s.seal, s.lastTime = sealed.BlockSeq, sealed.Seal, BlockTime(sealed)
-			s.logBytes += b.w.Bytes()
+			s.head = Head{Block: sealed.Meta(), LogBytes: s.head.LogBytes + b.w.Bytes()}
 			s.publishLocked(ctx, sealed)
 		}
 		s.Mu.Unlock()
@@ -88,9 +87,9 @@ func (s *Engine) run() {
 }
 
 // processWriteOperation runs one operation in the block: it opens the
-// block's transaction if this is its first operation, runs the operation as
-// the events of its author, and then the scheduler's rules as the events of
-// the primary. An operation that wrote nothing is answered here; any other
+// block's transaction and reads the clock if this is its first operation,
+// runs the operation as the events of its author, and then the scheduler's
+// rules as the events of the primary. An operation that wrote nothing is answered here; any other
 // is left on the block to be answered at the cut. The error is a failure of
 // the store.
 func (s *Engine) processWriteOperation(ctx context.Context, b *Block, next queued) error {
@@ -101,14 +100,19 @@ func (s *Engine) processWriteOperation(ctx context.Context, b *Block, next queue
 			b.results = append(b.results, next.result)
 			return err
 		}
-		b.w = b.q.OpenBlock(s.last, s.seal)
+		b.now = s.now()
+		b.w = b.q.OpenBlock(s.head.Block, b.now.UnixMilli())
 	}
-	b.now, b.schedule = s.now(), nil
+	b.schedule, b.changes = nil, nil
 	at := b.now.UnixMilli()
 	b.w.Begin(next.author.Header(at))
 	next.op(b.q, b)
 	written := b.endEvents(ctx)
 	b.w.Begin(s.Self().Header(at))
+	s.challengesReady(ctx, b.q, b, written)
+	s.invitesUsed(ctx, b.q, b, written)
+	s.attemptsSuperseded(ctx, b.q, b, written)
+	s.nodeEvicted(ctx, b.q, b)
 	s.reconcile(ctx, b.q, b, written)
 	scheduled := b.endEvents(ctx)
 	if len(written)+len(scheduled) == 0 {
@@ -125,7 +129,7 @@ func (s *Engine) publishLocked(ctx context.Context, sealed *apigen.Block) {
 	changes := s.trees.Forest.Take()
 	projected := s.fold.Take()
 	s.scheduler.routesChanged(s.fold, projected, sealed.BlockSeq)
-	commit := &Commit{Block: sealed, LogBytes: s.logBytes, Changes: changes, Projection: projected}
+	commit := &Commit{Block: sealed, LogBytes: s.head.LogBytes, Changes: changes, Projection: projected}
 	for _, sub := range slices.Clone(s.subscribers) {
 		sub.notify(ctx, commit)
 	}

@@ -64,23 +64,6 @@ type StatusUpdate struct {
 	Image apigen.ImageStatus
 }
 
-// InProgress reports whether preparation is still running for this status, and
-// is what holds a prepare-log stream open.
-//
-// It reads the rollup rather than the two stages on purpose: an input retry on
-// an already-prepared instance leaves Inputs resolving while writing nothing to
-// the prepare log, and the rollup gets that case right.
-func InProgress(p apigen.PreparerStatus) bool {
-	switch p.Rollup() {
-	case apigen.PreparationStatus_PREPARATION_STATUS_PREPARING,
-		apigen.PreparationStatus_PREPARATION_STATUS_DOWNLOADING,
-		apigen.PreparationStatus_PREPARATION_STATUS_PULLING:
-		return true
-	default:
-		return false
-	}
-}
-
 // WriteStatus is the single entry point for preparer status writes.
 // It bumps UpdatedAt.
 //

@@ -2,7 +2,7 @@ import "core"
 
 // The file the node writes for its netproxy. The format outlives an agent
 // upgrade, so every tag is kept.
-type NetState mat {
+type NetState@M {
     seq@1: i64
     ula_prefix@2: [6]u8
     node_identifier@3: string
@@ -30,15 +30,15 @@ type NetState mat {
         }
         hostname@2: string
         tls_passthrough@3: ?type TlsPassthroughNetIngress {
-            host_port@1: u32 [max = 65535, min = 1]
+            host_port@1: core.Port
             backends@2: []IngressBackend
         }
         https@4: ?type HttpsNetIngress {
             path_prefix@1: string
             strip_prefix@2: bool
             backend_protocol@3: core.Deployment.DeploymentSpec.NetworkingConfig.Ingress.HttpsConfig.HttpBackendProtocol
-            max_request_body_bytes@4: ?u64 [min = 1]
-            flush_interval_ms@5: ?u32 [min = 1]
+            max_request_body_bytes@4: ?core.PositiveU64
+            flush_interval_ms@5: ?core.PositiveU32
             cert_id@6: string
             backends@7: []IngressBackend
         }
@@ -52,7 +52,7 @@ type NetState mat {
 
 type IngressBackend {
     address@1: core.IPv6Address
-    port@2: u32 [max = 65535, min = 1]
+    port@2: core.Port
 }
 
 // The certificate file beside NetState.

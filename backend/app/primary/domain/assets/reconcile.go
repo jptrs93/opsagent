@@ -20,10 +20,10 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
-// storeRowSweepGrace is how long an unreferenced content-store row survives
-// before the sweep reclaims it. It bounds how long an interrupted upload's
-// staging row and file linger, and leaves room for future flows that upload
-// content before creating the referencing asset.
+// storeRowSweepGrace is how long a content-store row that no asset names
+// survives before the sweep reclaims it. An upload stores content before a
+// write of an asset names it, so the grace is the time a client has between
+// the two.
 const storeRowSweepGrace = 24 * time.Hour
 
 const reconcileInterval = time.Hour
@@ -48,7 +48,7 @@ func (s *Store) StartReconciler(ctx context.Context) <-chan struct{} {
 		for {
 			var err error
 			if !startupSweepDone {
-				err = s.SweepUnreferencedStoreRows(startupCutoff)
+				err = s.SweepInterruptedUploads(startupCutoff)
 				startupSweepDone = err == nil
 			}
 			if err == nil {
@@ -93,6 +93,25 @@ func (s *Store) StartReconciler(ctx context.Context) <-chan struct{} {
 		}
 	}()
 	return done
+}
+
+// SweepInterruptedUploads deletes the staging rows made before cutoff, with
+// their files. A staging row from before the start of the process is an
+// upload the process did not finish. Content that an upload finished and no
+// asset names yet is left to its grace.
+func (s *Store) SweepInterruptedUploads(cutoff time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, row := range ListUnreferencedAssetStoreRows(s.DB.Queries(), cutoff) {
+		if !row.Staging() {
+			continue
+		}
+		if err := os.Remove(localPath(row.ID)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove interrupted asset upload %s: %w", row.ID, err)
+		}
+		DeleteAssetStoreRow(s.DB.Queries(), row.ID)
+	}
+	return nil
 }
 
 // SweepUnreferencedStoreRows deletes content-store rows no version links to

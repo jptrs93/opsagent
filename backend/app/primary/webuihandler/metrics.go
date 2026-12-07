@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"net/http"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
+	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/clusterhandler"
@@ -32,29 +34,30 @@ func (h *Handler) metricsNodes(ctx context.Context, cfg *apigen.DeploymentRecord
 	return nodes, nil
 }
 
-func (h *Handler) PostV1MetricsQuery(ctx apigen.Context, req *apigen.MetricsQueryRequest) (*apigen.MetricsQueryResponse, error) {
+// metricsQueryNodes authorizes a metrics query and resolves the nodes that
+// hold its samples: the nodes of the deployment, or target_node_id for the
+// proxy of a node, which view_logs on the node allows and which the node
+// samples as deployment 1.
+func (h *Handler) metricsQueryNodes(ctx apigen.Context, req *apigen.MetricsQueryRequest) ([]uint64, error) {
+	if req.NodeComponent != apigen.NodeComponent_NODE_COMPONENT_UNSPECIFIED {
+		if req.NodeComponent != apigen.NodeComponent_NODE_COMPONENT_NET || req.TargetNodeID == 0 || req.DeploymentID != 0 {
+			return nil, MissingKeyErr
+		}
+		if err := h.requireEntityAccess(ctx, vViewLogs, eNode, 0, req.TargetNodeID, deployrules.NotFoundErr); err != nil {
+			return nil, err
+		}
+		req.DeploymentID = nodesoftware.NetproxyDeploymentID
+		return []uint64{req.TargetNodeID}, nil
+	}
 	if req.DeploymentID == 0 {
 		return nil, MissingKeyErr
 	}
-	if req.Run < 0 || req.StepMs < 0 {
-		return nil, deployments.InvalidConfigErrf("scope values must not be negative")
-	}
 	cfg := h.readableDeployment(req.DeploymentID)
 	if cfg == nil {
-		return nil, deployments.NotFoundErr
+		return nil, deployrules.NotFoundErr
 	}
-	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
+	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployrules.NotFoundErr); err != nil {
 		return nil, err
-	}
-	if _, _, err := metricstore.ResolveRange(req.TimeStart, req.TimeEnd, time.Now()); err != nil {
-		return nil, deployments.InvalidConfigErrf("%s", err.Error())
-	}
-	if _, err := metricstore.RequestFields(req.Fields); err != nil {
-		return nil, deployments.InvalidConfigErrf("%s", err.Error())
-	}
-	if req.StepMs < metricstore.MinStep.Milliseconds() {
-		from, to, _ := metricstore.ResolveRange(req.TimeStart, req.TimeEnd, time.Now())
-		req.StepMs = metricstore.ChooseStep(from, to, metricstore.DefaultMaxPoints).Milliseconds()
 	}
 	nodes, err := h.metricsNodes(ctx, cfg)
 	if err != nil {
@@ -62,6 +65,27 @@ func (h *Handler) PostV1MetricsQuery(ctx apigen.Context, req *apigen.MetricsQuer
 	}
 	if req.TargetNodeID > 0 {
 		nodes = []uint64{req.TargetNodeID}
+	}
+	return nodes, nil
+}
+
+func (h *Handler) PostV1MetricsQuery(ctx apigen.Context, req *apigen.MetricsQueryRequest) (*apigen.MetricsQueryResponse, error) {
+	if req.Run < 0 || req.StepMs < 0 {
+		return nil, deployrules.InvalidConfigErrf("scope values must not be negative")
+	}
+	nodes, err := h.metricsQueryNodes(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := metricstore.ResolveRange(req.TimeStart, req.TimeEnd, time.Now()); err != nil {
+		return nil, deployrules.InvalidConfigErrf("%s", err.Error())
+	}
+	if _, err := metricstore.RequestFields(req.Fields); err != nil {
+		return nil, deployrules.InvalidConfigErrf("%s", err.Error())
+	}
+	if req.StepMs < metricstore.MinStep.Milliseconds() {
+		from, to, _ := metricstore.ResolveRange(req.TimeStart, req.TimeEnd, time.Now())
+		req.StepMs = metricstore.ChooseStep(from, to, metricstore.DefaultMaxPoints).Milliseconds()
 	}
 	type reply struct {
 		node uint64
@@ -107,28 +131,17 @@ func (h *Handler) PostV1MetricsQuery(ctx apigen.Context, req *apigen.MetricsQuer
 }
 
 func (h *Handler) metricsQueryOnNode(ctx context.Context, nodeID uint64, req *apigen.MetricsQueryRequest) (*apigen.MetricsQueryResponse, error) {
-	if nodeID > 0 && nodeID != h.NodeID && h.Cluster != nil {
-		r := *req
-		resp, err := h.Cluster.RequestMetricsQuery(ctx, nodeID, &r)
-		if err != nil {
-			return nil, secondaryMetricsErr(nodeID, err)
-		}
-		return resp, nil
+	r := *req
+	resp, err := h.Cluster.RequestMetricsQuery(ctx, nodeID, &r)
+	if err != nil {
+		return nil, secondaryMetricsErr(nodeID, err)
 	}
-	if h.Metrics == nil {
-		return nil, apigen.NewApiErr("Metrics store is not running", "metrics_unavailable", http.StatusInternalServerError)
-	}
-	return h.Metrics.QueryResponse(ctx, req)
+	return resp, nil
 }
 
 func (h *Handler) PostV1MetricsLatest(ctx apigen.Context, _ *apigen.MetricsLatestRequest) (*apigen.MetricsLatestResponse, error) {
 	out := &apigen.MetricsLatestResponse{}
-	if h.Metrics != nil {
-		local := h.Metrics.LatestResponse()
-		out.Entries = local.Entries
-		out.Volumes = stampVolumes(local.Volumes, h.NodeID)
-	}
-	if h.Cluster != nil {
+	{
 		type reply struct {
 			node uint64
 			resp *apigen.MetricsLatestResponse
@@ -139,9 +152,6 @@ func (h *Handler) PostV1MetricsLatest(ctx apigen.Context, _ *apigen.MetricsLates
 		replies := make(chan reply)
 		pending := 0
 		for node := range h.Cluster.ConnectedNodes() {
-			if node == h.NodeID {
-				continue
-			}
 			pending++
 			go func() {
 				resp, err := h.Cluster.RequestMetricsLatest(fanCtx, node)
@@ -168,7 +178,19 @@ func (h *Handler) PostV1MetricsLatest(ctx apigen.Context, _ *apigen.MetricsLates
 		}
 		return ok
 	}
+	visibleNodes := make(map[uint64]bool)
+	canSeeProxy := func(nodeID uint64) bool {
+		ok, seen := visibleNodes[nodeID]
+		if !seen {
+			ok = h.canAccess(ctx, vViewLogs, eNode, 0, nodeID)
+			visibleNodes[nodeID] = ok
+		}
+		return ok
+	}
 	out.Entries = slices.DeleteFunc(out.Entries, func(e apigen.MetricsLatestEntry) bool {
+		if e.Sample.DeploymentID == int32(nodesoftware.NetproxyDeploymentID) {
+			return e.Sample.NodeID <= 0 || !canSeeProxy(uint64(e.Sample.NodeID))
+		}
 		return e.Sample.DeploymentID <= 0 || !canSee(uint64(e.Sample.DeploymentID))
 	})
 	out.Volumes = slices.DeleteFunc(out.Volumes, func(v apigen.MetricsVolumeUsage) bool {
@@ -210,17 +232,17 @@ func (h *Handler) PostV1MetricsNodesQuery(ctx apigen.Context, req *apigen.NodeMe
 		return nil, MissingNodeIDErr
 	}
 	if req.StepMs < 0 {
-		return nil, deployments.InvalidConfigErrf("step_ms must not be negative")
+		return nil, deployrules.InvalidConfigErrf("step_ms must not be negative")
 	}
 	if !h.memberNodeExists(req.NodeID) || !h.nodeVisible(ctx, req.NodeID) {
 		return nil, NodeNotFoundErr
 	}
 	from, to, err := metricstore.ResolveRange(req.TimeStart, req.TimeEnd, time.Now())
 	if err != nil {
-		return nil, deployments.InvalidConfigErrf("%s", err.Error())
+		return nil, deployrules.InvalidConfigErrf("%s", err.Error())
 	}
 	if _, err := metricstore.NodeRequestFields(req.Fields); err != nil {
-		return nil, deployments.InvalidConfigErrf("%s", err.Error())
+		return nil, deployrules.InvalidConfigErrf("%s", err.Error())
 	}
 	if req.StepMs < metricstore.MinStep.Milliseconds() {
 		req.StepMs = metricstore.ChooseStep(from, to, metricstore.DefaultMaxPoints).Milliseconds()
@@ -245,32 +267,20 @@ func (h *Handler) memberNodeExists(nodeID uint64) bool {
 }
 
 func (h *Handler) nodeMetricsQueryOnNode(ctx context.Context, req *apigen.NodeMetricsQueryRequest) (*apigen.NodeMetricsQueryResponse, error) {
-	if req.NodeID != h.NodeID {
-		if h.Cluster == nil {
-			return nil, secondaryMetricsErr(req.NodeID, &clusterhandler.NodeNotConnectedError{NodeID: req.NodeID})
-		}
-		queryCtx, cancel := context.WithTimeout(ctx, nodeMetricsQueryTimeout)
-		defer cancel()
-		r := *req
-		resp, err := h.Cluster.RequestNodeMetricsQuery(queryCtx, req.NodeID, &r)
-		if err != nil {
-			return nil, secondaryMetricsErr(req.NodeID, err)
-		}
-		return resp, nil
+	queryCtx, cancel := context.WithTimeout(ctx, nodeMetricsQueryTimeout)
+	defer cancel()
+	r := *req
+	resp, err := h.Cluster.RequestNodeMetricsQuery(queryCtx, req.NodeID, &r)
+	if err != nil {
+		return nil, secondaryMetricsErr(req.NodeID, err)
 	}
-	if h.NodeMetrics == nil {
-		return nil, apigen.NewApiErr("Node metrics store is not running", "metrics_unavailable", http.StatusInternalServerError)
-	}
-	return h.NodeMetrics.QueryResponse(ctx, req)
+	return resp, nil
 }
 
 func (h *Handler) PostV1MetricsNodesLatest(ctx apigen.Context, _ *apigen.NodeMetricsLatestRequest) (*apigen.NodeMetricsLatestResponse, error) {
 	out := &apigen.NodeMetricsLatestResponse{}
 	access := h.readNodeAccess()
-	if h.NodeMetrics != nil && h.nodeVisibleIn(ctx, access, h.NodeID) {
-		out.Entries = stampNodeMetrics(h.NodeMetrics.LatestResponse().Entries, h.NodeID)
-	}
-	if h.Cluster != nil {
+	{
 		type reply struct {
 			node uint64
 			resp *apigen.NodeMetricsLatestResponse
@@ -281,7 +291,7 @@ func (h *Handler) PostV1MetricsNodesLatest(ctx apigen.Context, _ *apigen.NodeMet
 		replies := make(chan reply)
 		pending := 0
 		for node := range h.Cluster.ConnectedNodes() {
-			if node == h.NodeID || !h.nodeVisibleIn(ctx, access, node) {
+			if !h.nodeVisibleIn(ctx, access, node) {
 				continue
 			}
 			pending++

@@ -10,8 +10,8 @@ import (
 	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 )
 
 // Password login checks the user's own Argon2id hash. It is the default way
@@ -105,7 +105,7 @@ func (h *Handler) GetV1TlsCaCert(ctx apigen.Context, request *http.Request, writ
 	}
 	caCertPEM, err := pki.LoadWebUILocalCA(h.Secrets)
 	if err != nil {
-		if errors.Is(err, secrets.ErrNotFound) {
+		if errors.Is(err, laws.ErrSecretNotFound) {
 			return apigen.NewApiErr("No local CA is in use", "local_ca_unavailable", http.StatusNotFound)
 		}
 		return err

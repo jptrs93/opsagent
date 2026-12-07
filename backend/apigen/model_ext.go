@@ -3,7 +3,10 @@ package apigen
 import (
 	"fmt"
 	"iter"
+	"net/netip"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/ainit"
@@ -18,7 +21,7 @@ import (
 // and removes every volume. Bumped to 19 when a deployment record came to
 // carry the metadata of its write in place of the former meta: a node on 18
 // reads every assignment as version 0.
-const ClusterProtocolVersion uint32 = 20
+const ClusterProtocolVersion uint32 = 21
 
 // WantsRunning reports whether a node should be running this placement. The
 // three RUN_* states are deliberately indistinguishable here: they differ only
@@ -47,12 +50,12 @@ func (s *InstanceStatus) BumpUpdatedAt() {
 	s.UpdatedAt = Maybe[time.Time]{Value: nextObservationTime(s.UpdatedAt.Value), Present: true}
 }
 
-func (s *NodeStatus) BumpUpdatedAt() {
+func (s *NodeObservedStatus) BumpUpdatedAt() {
 	s.UpdatedAt = Maybe[time.Time]{Value: nextObservationTime(s.UpdatedAt.Value), Present: true}
 }
 
-func (s *InstanceStatus) UpdatedAtTime() time.Time { return s.UpdatedAt.Value }
-func (s *NodeStatus) UpdatedAtTime() time.Time     { return s.UpdatedAt.Value }
+func (s *InstanceStatus) UpdatedAtTime() time.Time     { return s.UpdatedAt.Value }
+func (s *NodeObservedStatus) UpdatedAtTime() time.Time { return s.UpdatedAt.Value }
 
 func nextObservationTime(previous time.Time) time.Time {
 	now := time.Now().Round(0)
@@ -234,6 +237,22 @@ func (p PreparerStatus) Rollup() PreparationStatus {
 	return PreparationStatus_PREPARATION_STATUS_UNSPECIFIED
 }
 
+// InProgress reports whether preparation is still running for this status, and
+// is what holds a prepare-log stream open.
+//
+// It reads the rollup rather than the two stages on purpose: an input retry on
+// an already-prepared instance leaves Inputs resolving while writing nothing to
+// the prepare log, and the rollup gets that case right.
+func (p PreparerStatus) InProgress() bool {
+	switch p.Rollup() {
+	case PreparationStatus_PREPARATION_STATUS_PREPARING,
+		PreparationStatus_PREPARATION_STATUS_DOWNLOADING,
+		PreparationStatus_PREPARATION_STATUS_PULLING:
+		return true
+	}
+	return false
+}
+
 // ImageStage is the image stage with absence read as unspecified.
 func (p PreparerStatus) ImageStage() ImageStatus {
 	if !p.Image.Present {
@@ -366,12 +385,73 @@ func UpdateMutationOf(t CoreEntityType, id uint64, entity CoreEntity) Mutation {
 	return mutationOf(MutationKind_MUTATION_KIND_UPDATE, t, id, 0, entity)
 }
 
+// InstanceStatusMutationOf is the mutation that states a version of the
+// status of an instance: a create for the first version and an update for a
+// later one, of the entity the instance names.
+func InstanceStatusMutationOf(version uint32, st InstanceStatus) Mutation {
+	kind := MutationKind_MUTATION_KIND_UPDATE
+	if version == 1 {
+		kind = MutationKind_MUTATION_KIND_CREATE
+	}
+	m := mutationOf(kind, CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, st.InstanceID, 0, CoreEntity{Value: CoreEntityValueOneof{InstanceStatus: &st}})
+	m.Header.Version = version
+	return m
+}
+
+// AcmeIssuanceAttemptUpdateOf is the mutation that states an ACME issuance
+// attempt at a version: an update of the attempt as a whole.
+func AcmeIssuanceAttemptUpdateOf(version uint32, attempt AcmeIssuanceAttempt) Mutation {
+	m := mutationOf(MutationKind_MUTATION_KIND_UPDATE, CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, attempt.ID, 0, CoreEntity{Value: CoreEntityValueOneof{AcmeIssuanceAttempt: &attempt}})
+	m.Header.Version = version
+	return m
+}
+
+// SecretValueMutationOf is the mutation that states a secret at a version:
+// a create for a secret the write makes, which states no id, and an update
+// otherwise.
+func SecretValueMutationOf(kind MutationKind, version uint32, secret Secret) Mutation {
+	m := mutationOf(kind, CoreEntityType_CORE_ENTITY_SECRET, secret.ID, 0, CoreEntity{Value: CoreEntityValueOneof{Secret: &secret}})
+	m.Header.Version = version
+	return m
+}
+
+// NodeEnrollmentMutationOf is the mutation that states the request of a
+// machine for enrolment: the create of its node, which states no id.
+func NodeEnrollmentMutationOf(node Node) Mutation {
+	node.ID = 0
+	m := mutationOf(MutationKind_MUTATION_KIND_CREATE, CoreEntityType_CORE_ENTITY_NODE, 0, 0, CoreEntity{Value: CoreEntityValueOneof{Node: &node}})
+	m.Header.Version = 1
+	return m
+}
+
+// NodeReportMutationOf is the mutation that states the report of a node at a
+// version: an update of the node as a whole.
+func NodeReportMutationOf(version uint32, node Node) Mutation {
+	m := mutationOf(MutationKind_MUTATION_KIND_UPDATE, CoreEntityType_CORE_ENTITY_NODE, node.ID, 0, CoreEntity{Value: CoreEntityValueOneof{Node: &node}})
+	m.Header.Version = version
+	return m
+}
+
+// NodeReportedStatusMutationOf is the mutation that states a version of the
+// status a node states of its reconciliation: a create for the first version
+// and an update for a later one.
+func NodeReportedStatusMutationOf(version uint32, st NodeReportedStatus) Mutation {
+	kind := MutationKind_MUTATION_KIND_UPDATE
+	if version == 1 {
+		kind = MutationKind_MUTATION_KIND_CREATE
+	}
+	m := mutationOf(kind, CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS, st.NodeID, 0, CoreEntity{Value: CoreEntityValueOneof{NodeReportedStatus: &st}})
+	m.Header.Version = version
+	return m
+}
+
 func DeleteMutationOf(t CoreEntityType, id uint64) Mutation {
 	return Mutation{Header: MutationHeader{EntityType: t, Kind: MutationKind_MUTATION_KIND_DELETE, EntityID: id}}
 }
 
-// Author is who states a write: a user, a node or the root key, and for a
-// user the session the write was made in. A node covers the primary.
+// Author is who states a write: a user, a node, a service account or the
+// root key, and for a user and a service account the session the write was
+// made in. A node covers the primary.
 type Author struct {
 	Kind    AuthorKind
 	ID      uint64
@@ -386,9 +466,10 @@ func NodeAuthor(id uint64) Author {
 	return Author{Kind: AuthorKind_AUTHOR_KIND_NODE, ID: id}
 }
 
-// RootKeyAuthor is the author of a write a request made with the root key.
-func RootKeyAuthor() Author {
-	return Author{Kind: AuthorKind_AUTHOR_KIND_ROOT_KEY}
+// RootKeyAuthor is the author of a write a request made with the root key
+// of that id. The genesis block states id 0: it precedes the first root key.
+func RootKeyAuthor(id uint64) Author {
+	return Author{Kind: AuthorKind_AUTHOR_KIND_ROOT_KEY, ID: id}
 }
 
 // UserInviteAuthor is the author of the create of a user that follows the
@@ -401,6 +482,62 @@ func UserInviteAuthor(id uint64) Author {
 // credentials of the user the recovery names.
 func UserRecoveryAuthor(id uint64) Author {
 	return Author{Kind: AuthorKind_AUTHOR_KIND_USER_RECOVERY, ID: id}
+}
+
+// CanonicalAddresses is the addresses in the one form a node states its host
+// addresses in: each valid, without a zone and unmapped, none twice, in the
+// order of their text.
+func CanonicalAddresses(addresses []IpAddress) []IpAddress {
+	addrs := make([]netip.Addr, 0, len(addresses))
+	seen := make(map[netip.Addr]struct{}, len(addresses))
+	for _, raw := range addresses {
+		addr := raw.Addr()
+		if !addr.IsValid() || addr.Zone() != "" {
+			continue
+		}
+		addr = addr.Unmap()
+		if _, dup := seen[addr]; dup {
+			continue
+		}
+		seen[addr] = struct{}{}
+		addrs = append(addrs, addr)
+	}
+	slices.SortFunc(addrs, func(a, b netip.Addr) int { return strings.Compare(a.String(), b.String()) })
+	out := make([]IpAddress, 0, len(addrs))
+	for _, addr := range addrs {
+		out = append(out, AddrOf(addr))
+	}
+	return out
+}
+
+// NodeInviteAuthor is the author of the create of a node whose request for
+// enrolment follows the invite.
+func NodeInviteAuthor(id uint64) Author {
+	return Author{Kind: AuthorKind_AUTHOR_KIND_NODE_INVITE, ID: id}
+}
+
+// AgentSessionInviteAuthor is the author of the create of an agent session
+// that an agent requests with the invite.
+func AgentSessionInviteAuthor(id uint64) Author {
+	return Author{Kind: AuthorKind_AUTHOR_KIND_AGENT_SESSION_INVITE, ID: id}
+}
+
+// Open reports whether an agent requests another session with the invite
+// at at: it is not revoked, at is before its expiry and it has made fewer
+// requests than it may make.
+func (i *AgentSessionInvite) Open(at time.Time) bool {
+	return !i.RevokedAt.Present && at.Before(i.ExpiresAt) && (!i.MaxUses.Present || i.Uses < i.MaxUses.Value)
+}
+
+// ServiceAccountAuthor is the author of a write a workload makes as the
+// service account its deployment runs as.
+func ServiceAccountAuthor(id uint64) Author {
+	return Author{Kind: AuthorKind_AUTHOR_KIND_SERVICE_ACCOUNT, ID: id}
+}
+
+func (a Author) InInstanceSession(id uint64) Author {
+	a.Session = Some(EventSession{Value: EventSessionValueOneof{InstanceSession: &id}})
+	return a
 }
 
 func (a Author) InUserSession(id uint64) Author {
@@ -421,10 +558,15 @@ func (a Author) User() uint64 {
 	return a.ID
 }
 
-// Header is the header of an event the author writes at time, on the
-// leader's clock. No author states a time of its own yet.
+// Header is the header of an event the author writes in a block of that
+// time. No author states a time of its own yet: it is the time of the block.
 func (a Author) Header(time int64) EventHeader {
-	return EventHeader{Time: time, AuthorKind: a.Kind, Author: a.ID, Session: a.Session, AuthorTime: time}
+	return EventHeader{AuthorKind: a.Kind, Author: a.ID, Session: a.Session, AuthorTime: time}
+}
+
+// Meta is the block without its events.
+func (b *Block) Meta() BlockMeta {
+	return BlockMeta{BlockSeq: b.BlockSeq, Epoch: b.Epoch, Time: b.Time, Seal: b.Seal}
 }
 
 func (h *EventHeader) AuthorOf() Author {
@@ -484,6 +626,14 @@ func (b *Block) Has(t CoreEntityType) bool {
 
 func Some[T any](v T) Maybe[T] { return Maybe[T]{Value: v, Present: true} }
 
+// FromPtr is the value v points to, and absent for nil.
+func FromPtr[T any](v *T) Maybe[T] {
+	if v == nil {
+		return Maybe[T]{}
+	}
+	return Some(*v)
+}
+
 func TimeOf(t time.Time) Maybe[time.Time] {
 	if t.IsZero() {
 		return Maybe[time.Time]{}
@@ -520,6 +670,38 @@ func (s AcmeIssuanceState) Open() bool {
 	switch s {
 	case AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED, AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_POSTED, AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_READY:
 		return true
+	}
+	return false
+}
+
+// AcmeAttemptDeadline is how long an open ACME issuance attempt may go
+// without a write before the primary fails it.
+const AcmeAttemptDeadline = 5 * time.Minute
+
+var acmeRetryDelays = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour, 24 * time.Hour}
+
+// AcmeRetryDelay is the wait after the failure of the attempt numbered
+// attempt.
+func AcmeRetryDelay(attempt uint32) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	if int(attempt) > len(acmeRetryDelays) {
+		return acmeRetryDelays[len(acmeRetryDelays)-1]
+	}
+	return acmeRetryDelays[attempt-1]
+}
+
+// Follows reports whether the transitions of the state let an attempt in
+// the state s go to next.
+func (s AcmeIssuanceState) Follows(next AcmeIssuanceState) bool {
+	switch s {
+	case AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED:
+		return next == AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_POSTED || next == AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED || next == AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED
+	case AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_POSTED:
+		return next == AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_READY || next == AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED
+	case AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_READY:
+		return next == AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED || next == AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED
 	}
 	return false
 }
@@ -561,7 +743,6 @@ func (s *ClusterSettings) PlainValueRefs() []SettingPlainValueRef {
 		{"password login enabled", s.Auth.PasswordLoginEnabled.Value.Value.PlainValueRef},
 		{"require passkey sign-in", s.Auth.RequirePasskey.Value.Value.PlainValueRef},
 		{"cluster listen", s.Cluster.Listen.Value.Value.PlainValueRef},
-		{"cluster enrollment listen", s.Cluster.EnrollmentListen.Value.Value.PlainValueRef},
 		{"backup enabled", s.Backup.Enabled.Value.Value.PlainValueRef},
 		{"backup S3 access key id", s.Backup.S3AccessKeyID.Value.Value.PlainValueRef},
 		{"backup S3 bucket", s.Backup.S3Bucket.Value.Value.PlainValueRef},
@@ -634,4 +815,25 @@ func (d *Deployment) DropRemovedFields() {
 			v.Value.Asset.unknownFields = nil
 		}
 	}
+}
+
+// DropRemovedFields drops the bytes a stored node holds of the fields that
+// releases up to v0.0.643 wrote: the times of a request for enrolment, and
+// whether the host addresses of the node were unknown.
+func (n *Node) DropRemovedFields() {
+	n.unknownFields = nil
+	n.Reported.unknownFields = nil
+}
+
+// DropRemovedFields drops the bytes a stored node status holds of the
+// version of the agent and of the runtime versions, which releases up to
+// v0.0.643 wrote.
+func (s *NodeObservedStatus) DropRemovedFields() {
+	s.unknownFields = nil
+}
+
+// DropRemovedFields drops the bytes stored settings hold of the address of
+// the enrolment listener, which releases up to v0.0.643 wrote.
+func (c *SystemConfig) DropRemovedFields() {
+	c.Settings.Cluster.unknownFields = nil
 }

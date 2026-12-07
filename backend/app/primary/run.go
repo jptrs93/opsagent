@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
+	"github.com/jptrs93/opsagent/backend/app/secondary"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 
@@ -21,19 +21,12 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/backup"
 	"github.com/jptrs93/opsagent/backend/app/primary/clusterhandler"
 	"github.com/jptrs93/opsagent/backend/app/primary/clusterserver"
-	"github.com/jptrs93/opsagent/backend/app/primary/enrollmenthandler"
 	"github.com/jptrs93/opsagent/backend/app/primary/nodepublisher"
 	"github.com/jptrs93/opsagent/backend/app/primary/webuihandler"
 	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
-	"github.com/jptrs93/opsagent/backend/lib/chunkarchive"
-	"github.com/jptrs93/opsagent/backend/lib/log/logmanager"
-	"github.com/jptrs93/opsagent/backend/lib/metrics/metricstore"
 	"github.com/jptrs93/opsagent/backend/lib/middleware/clientaddr"
 	"github.com/jptrs93/opsagent/backend/lib/middleware/ratelimit"
-	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/lib/runtimebin"
-	"github.com/jptrs93/opsagent/backend/lib/wgkey"
-	"github.com/jptrs93/opsagent/backend/util/certu"
 	"github.com/jptrs93/opsagent/backend/util/version"
 	"github.com/klauspost/compress/gzhttp"
 	"golang.org/x/sync/errgroup"
@@ -70,22 +63,9 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 		return err
 	}
 	nodeIdentifier := primaryRuntime.machineID
-	if _, err := nodes.NormalizeNodeUnderlay(primaryRuntime.store.Queries(), nodeIdentifier, underlayAddress.String()); err != nil {
-		return fmt.Errorf("primary underlay address %s: %w", underlayAddress, err)
-	}
-	// The primary's WireGuard key follows the same custody rule as secondaries:
-	// generated locally, private key only ever in the data directory, public
-	// key registered on the node row. It is loaded before the row is written
-	// so no render ever sees a keyless member; WireGuard is the only cross-node
-	// transport, so a key failure blocks boot.
-	nodeKey, err := wgkey.LoadOrGenerate(ainit.StaticConfig.DataDir)
-	if err != nil {
-		return fmt.Errorf("loading WireGuard node key: %w", err)
-	}
-	network.Default.SetWGPrivateKey(nodeKey.Private)
-	primaryNode := nodes.ReportNode(primaryRuntime.store, nodeIdentifier, apigen.NodeReported{Identifier: nodeIdentifier, UnderlayAddress: apigen.AddrOf(underlayAddress), WgPublicKey: nodeKey.PublicBase64(), HostAddressesUnknown: true})
+	nodeID := primaryRuntime.store.Self().ID
 	slog.InfoContext(ctx, fmt.Sprintf("opendeploy starting primary version=%v nodeIdentifier=%v", version.Version, nodeIdentifier))
-	webUIHandler, err := webuihandler.New(staticFS, primaryNode.ID, primaryRuntime.webUIHandlerDependencies())
+	webUIHandler, err := webuihandler.New(staticFS, primaryRuntime.webUIHandlerDependencies())
 	if err != nil {
 		return fmt.Errorf("creating web UI handler: %w", err)
 	}
@@ -94,10 +74,7 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 		return fmt.Errorf("creating node publisher: %w", err)
 	}
 	go projection.Run(ctx)
-	if network.TopologySupported {
-		go newNetApplier(primaryNode.ID, projection, primaryRuntime.store).run(ctx)
-	}
-	primaryRuntime.start(ctx, primaryNode.ID, nodeIdentifier, projection)
+	primaryRuntime.start(ctx, nodeID)
 	assetReconcileDone := primaryRuntime.assets.StartReconciler(ctx)
 	backupDone := backup.StartReplication(ctx, backup.Replication{
 		Source:  blockSource{primaryRuntime.store},
@@ -114,37 +91,29 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 		<-backupDone
 		<-assetReconcileDone
 	}()
-	enrollmentFingerprint, err := certu.CertificatePEMSPKISHA256(clusterMaterial.PrimaryCert)
-	if err != nil {
-		return fmt.Errorf("computing enrollment TLS fingerprint: %w", err)
-	}
 	clusterHandler := clusterhandler.New(primaryRuntime.store, primaryRuntime.assets, primaryRuntime.github, primaryRuntime.secrets, primaryRuntime.configService.NetworkPrefix(), projection, primaryRuntime.nixStores, primaryRuntime.issuedTLS)
-	enrollmentHandler := enrollmenthandler.New(primaryRuntime.store, primaryRuntime.secrets, primaryRuntime.configService, enrollmentFingerprint, projection)
 	go clusterHandler.RunEvictionWatch(ctx)
 	clusterHandler.Chunks = primaryRuntime.chunks
+	clusterHandler.API = func() apigen.ApiEndpoint {
+		return apiEndpoint(primaryRuntime.configService, primaryRuntime.secrets, underlayAddress.String())
+	}
 	webUIHandler.Chunks = primaryRuntime.chunks
 	webUIHandler.Cluster = clusterHandler
 	webUIHandler.IngressDiagnostics = projection
-	webUIHandler.LogManager = logmanager.StartManager(ctx, primaryRuntime.store, func(state apigen.InstanceState) bool {
-		return state.Instance.NodeID == primaryNode.ID
-	})
-	go (&chunkarchive.Archiver{
-		NodeID:     int32(primaryNode.ID),
-		MetricsDir: ainit.StaticConfig.MetricsDir,
-		Logs:       webUIHandler.LogManager,
-		Registry:   localChunkRegistry{chunks: primaryRuntime.chunks, nodeID: primaryNode.ID},
-	}).Run(ctx)
-	webUIHandler.Metrics = metricstore.Default
-	webUIHandler.NodeMetrics = metricstore.DefaultNode
-	webUIHandler.Enrollment = enrollmentHandler
-	enrollmentMiddlewares := []apigen.MiddlewareFunc{
-		ratelimit.PerIP(rate.Limit(0.2), 5, time.Minute),
+	// The node of the primary is the runtime of a worker. It reaches the
+	// cluster handler over a connection inside the process, and the handler
+	// knows it as it knows any node: by its session.
+	if err := primaryRuntime.seedLocalNode(nodeID); err != nil {
+		return fmt.Errorf("making the database of the primary's node: %w", err)
 	}
+	go secondary.RunLocal(ctx, secondary.Local{
+		Primary:         clusterserver.ServeLocal(ctx, clusterHandler, nodeIdentifier),
+		NodeIdentifier:  nodeIdentifier,
+		NodeID:          nodeID,
+		UnderlayAddress: underlayAddress.String(),
+	})
 	g.Go(func() error {
 		return clusterserver.RunPrimary(ctx, clusterHandler, primaryRuntime.configService, clusterMaterial, initialConfig.Settings.Cluster.Listen)
-	})
-	g.Go(func() error {
-		return clusterserver.RunEnrollment(ctx, enrollmentHandler, enrollmentHandler.VerifyEnrollmentRequest, primaryRuntime.configService, clusterMaterial, initialConfig.Settings.Cluster.EnrollmentListen, enrollmentMiddlewares...)
 	})
 	middlewares := []apigen.MiddlewareFunc{
 		clientaddr.Middleware(),
@@ -163,6 +132,10 @@ func Run(parentCtx context.Context, embeddedFS fs.FS) error {
 		ratelimit.PerIPAndPrefix("/v1/agent-sessions/instructions", rate.Limit(0.2), 5, time.Minute),
 		ratelimit.PerIPAndPrefix("/v1/agent-sessions/request-start", rate.Limit(0.05), 3, 10*time.Minute),
 		ratelimit.PerIPAndPrefix("/v1/secrets/generate", rate.Limit(0.1), 10, time.Minute),
+		// A request for enrolment is a write that carries no session. A
+		// machine makes one, and then asks for its certificate at intervals.
+		ratelimit.PerIPAndPrefix("/v1/nodes/enrollments/request", rate.Limit(0.2), 5, time.Minute),
+		ratelimit.PerIPAndPrefix("/v1/nodes/enrollments/certificate", rate.Limit(10), 40, time.Minute),
 	}
 	m := apigen.CreateApiServerMux(webUIHandler, &apigen.MuxConfig{
 		VerifyAuth:         webUIHandler.VerifyAuth,
@@ -186,6 +159,6 @@ type blockSource struct {
 
 func (s blockSource) LastBlockSeq() int64 {
 	var last int64
-	s.View(func() { last = s.Engine.LastBlockSeq() })
+	s.View(func() { last = s.Engine.Head().Block.BlockSeq })
 	return last
 }

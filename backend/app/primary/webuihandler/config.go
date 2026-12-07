@@ -5,60 +5,73 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
+	"github.com/jptrs93/opsagent/backend/lib/clustersettings"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
 
 const systemConfigEntity = apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG
 
 // prepareSettingsWrite is what a write of the cluster settings needs before
-// the write and beside the state: the asset operation lock, a web TLS
-// certificate that parses, and the listeners the settings name, bound. It
-// does nothing for a write that names no settings. release gives back the
-// listeners of a write that was refused. done ends the preparation of every
-// write.
-func (h *Handler) prepareSettingsWrite(ctx apigen.Context, mutations []apigen.Mutation) (release, done func(), err error) {
+// the write and beside the state: the rules on the change that the asset
+// store and the storage of both settings state, a
+// web TLS certificate that parses, and the listeners the settings name,
+// bound. Each is a rule of the group that the caller of the engine checks.
+// It does nothing for a write that names no settings, and nothing for
+// settings the engine refuses: an author with no permission on the cluster,
+// and settings that break their laws. release gives back the listeners of a
+// write that was refused. The caller holds the asset operation lock.
+func (h *Handler) prepareSettingsWrite(ctx apigen.Context, op state.Operation) (release func(), err error) {
 	nothing := func() {}
 	var settings *apigen.ClusterSettings
-	for i := range mutations {
-		if e := mutations[i].Entity(); mutations[i].Type() == systemConfigEntity && e != nil && e.Value.SystemConfig != nil {
-			settings = &e.Value.SystemConfig.Settings
+	at := 0
+	for i := range op.Mutations {
+		m := &op.Mutations[i]
+		if e := m.Entity(); m.Type() == systemConfigEntity && e != nil && e.Value.SystemConfig != nil {
+			settings, at = &e.Value.SystemConfig.Settings, i
 		}
 	}
-	if settings == nil {
-		return nothing, nothing, nil
+	if settings == nil || !h.canAccess(ctx, vUpdate, eCluster, 0, 0) {
+		return nothing, nil
 	}
-	if err := h.requireAccess(ctx, vUpdate, eCluster, 0, 0); err != nil {
-		return nil, nil, err
-	}
-	unlock := h.SystemConfig.LockAssetOperations()
-	_, resolved, err := systemconfig.Validate(settings, h.plainValueResolver(ctx, mutations))
+	_, resolved, err := clustersettings.Validate(settings, h.plainValueResolver(ctx, op.Mutations))
 	if err != nil {
-		unlock()
-		return nil, nil, systemconfig.InvalidErr(err)
+		return nothing, nil
+	}
+	refuse := func(rule apigen.GroupRule, cause error) (func(), error) {
+		return nil, admissionRefusal(op, at, rule, cause)
+	}
+	if err := h.SystemConfig.CheckSettingsChange(h.SystemConfig.Snapshot().Settings, *settings); err != nil {
+		switch {
+		case errors.Is(err, assets.ErrAssetS3ConfigChangeRequiresLocal):
+			return refuse(apigen.GroupRule_GROUP_RULE_SETTINGS_LARGE_ASSETS_NOT_LOCAL, clustersettings.InvalidErr(errors.New("Disable Backup and wait for large assets to migrate locally before changing the large asset S3 configuration")))
+		case errors.Is(err, secrets.ErrLocked):
+			return refuse(apigen.GroupRule_GROUP_RULE_SECRETS_LOCKED, mapSecretErr(err))
+		}
+		return nil, mapSecretErr(err)
 	}
 	resolved.HttpsWeb.TlsCertPem = settings.HttpsWeb.TlsCertPem
 	if err := h.validateWebTLSCert(resolved); err != nil {
-		unlock()
-		if errors.Is(err, secrets.ErrLocked) {
-			return nil, nil, SecretsLockedErr
+		switch {
+		case errors.Is(err, secrets.ErrLocked):
+			return refuse(apigen.GroupRule_GROUP_RULE_SECRETS_LOCKED, SecretsLockedErr)
+		case errors.Is(err, laws.ErrSecretNotFound):
+			return nothing, nil
 		}
-		if errors.Is(err, secrets.ErrNotFound) {
-			return nil, nil, SecretNotFoundErr
-		}
-		return nil, nil, systemconfig.InvalidErr(err)
+		return refuse(apigen.GroupRule_GROUP_RULE_SETTINGS_WEB_CERTIFICATE, clustersettings.InvalidErr(err))
 	}
 	prepared, err := h.WebUI.Prepare(resolved)
 	if err != nil {
-		unlock()
-		return nil, nil, systemconfig.InvalidErr(err)
+		return refuse(apigen.GroupRule_GROUP_RULE_SETTINGS_LISTENERS, clustersettings.InvalidErr(err))
 	}
-	return prepared.Release, unlock, nil
+	return prepared.Release, nil
 }
 
 // plainValueResolver gives the value of a plain value version a setting

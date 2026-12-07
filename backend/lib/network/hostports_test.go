@@ -17,11 +17,11 @@ func TestReconcileNetproxyHostPortsGroupsPublishSetByPort(t *testing.T) {
 		{Address: netip.MustParseAddr("203.0.113.11"), Port: 8443},
 	}
 	m.reconcileNetproxyHostPortsLocked()
-	if _, ok := m.hostPorts[42]; ok {
+	if _, ok := m.hostPorts[NetproxyDeploymentID]; ok {
 		t.Fatal("netproxy host ports were recorded before its network was recovered")
 	}
 
-	m.current[42] = &ContainerNet{
+	m.current[NetproxyDeploymentID] = &ContainerNet{
 		ContainerID:  "netproxy-run",
 		InboundAddr:  netip.MustParseAddr("fd00::42"),
 		OutboundAddr: netip.MustParseAddr("fd00::99"),
@@ -29,7 +29,7 @@ func TestReconcileNetproxyHostPortsGroupsPublishSetByPort(t *testing.T) {
 	}
 	m.reconcileNetproxyHostPortsLocked()
 
-	entry, ok := m.hostPorts[42]
+	entry, ok := m.hostPorts[NetproxyDeploymentID]
 	if !ok {
 		t.Fatal("netproxy host ports were not recorded")
 	}
@@ -38,7 +38,7 @@ func TestReconcileNetproxyHostPortsGroupsPublishSetByPort(t *testing.T) {
 	}
 	for i, port := range []uint16{80, 443, 8443} {
 		rule := entry.rules[i]
-		if rule.Protocol != unix.IPPROTO_TCP || rule.HostPort != port || rule.TargetPort != port || rule.TargetV6 != m.current[42].InboundAddr || rule.TargetV4 != m.current[42].V4 {
+		if rule.Protocol != unix.IPPROTO_TCP || rule.HostPort != port || rule.TargetPort != port || rule.TargetV6 != m.current[NetproxyDeploymentID].InboundAddr || rule.TargetV4 != m.current[NetproxyDeploymentID].V4 {
 			t.Fatalf("rule[%d] = %+v, want TCP forwarding for %d", i, rule, port)
 		}
 	}
@@ -60,17 +60,17 @@ func TestReconcileNetproxyHostPortsGroupsPublishSetByPort(t *testing.T) {
 
 func TestSetNetproxyPublishClearsRulesWhenEmpty(t *testing.T) {
 	m := New(GeneratePrefix(), 42)
-	m.current[42] = &ContainerNet{ContainerID: "netproxy-run", InboundAddr: netip.MustParseAddr("fd00::42"), V4: netip.MustParseAddr("100.64.0.2")}
+	m.current[NetproxyDeploymentID] = &ContainerNet{ContainerID: "netproxy-run", InboundAddr: netip.MustParseAddr("fd00::42"), V4: netip.MustParseAddr("100.64.0.2")}
 	if err := m.SetNetproxyPublish([]IngressPublish{{Port: 443}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.hostPorts[42]; !ok {
+	if _, ok := m.hostPorts[NetproxyDeploymentID]; !ok {
 		t.Fatal("publish set was not applied")
 	}
 	if err := m.SetNetproxyPublish(nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.hostPorts[42]; ok {
+	if _, ok := m.hostPorts[NetproxyDeploymentID]; ok {
 		t.Fatal("an empty publish set must remove the netproxy rules")
 	}
 }

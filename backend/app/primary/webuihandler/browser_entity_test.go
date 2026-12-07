@@ -87,10 +87,16 @@ func expectedBrowserEntity(e *apigen.CoreEntity) *apigen.CoreEntity {
 	if e.Value.UserRecovery != nil {
 		e.Value.UserRecovery.TokenHash = apigen.Maybe[[]byte]{}
 	}
+	if e.Value.NodeInvite != nil {
+		e.Value.NodeInvite.TokenHash = apigen.Maybe[[]byte]{}
+	}
+	if e.Value.AgentSessionInvite != nil {
+		e.Value.AgentSessionInvite.TokenHash = apigen.Maybe[[]byte]{}
+	}
 	return e
 }
 
-var sensitiveEntityFields = map[string]bool{"Secret": true, "User": true, "AgentSession": true, "UserSession": true, "UserInvite": true, "UserRecovery": true}
+var sensitiveEntityFields = map[string]bool{"Secret": true, "User": true, "AgentSession": true, "UserSession": true, "UserInvite": true, "UserRecovery": true, "NodeInvite": true, "AgentSessionInvite": true}
 
 // A viewer receives every entity as the tree holds it but for the fields
 // named here. The check runs over every kind of entity, so a new one is
@@ -156,5 +162,30 @@ func TestKeyslotsNeverReachTheBrowser(t *testing.T) {
 	unchecked := newGlobalStateTestHandler(t)
 	if got := visibleOpening(t, unchecked, apigen.Context{Ctx: context.Background()})[apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT]; len(got) != 0 {
 		t.Fatal("a keyslot is in the snapshot of a viewer that is not checked")
+	}
+}
+
+func TestRootKeysNeverReachTheBrowser(t *testing.T) {
+	h, _ := newEnforcementTestHandler(t)
+	if _, err := h.Secrets.RotateRootKey(h.Store.Self()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Secrets.RotateRootKey(h.Store.Self()); err != nil {
+		t.Fatal(err)
+	}
+	var held int
+	h.Store.View(func() { held = len(h.Store.Trees().Forest.Children(statetree.RootKeys())) })
+	if held != 2 {
+		t.Fatalf("the core tree holds %d root keys, want the revoked one and the one that replaced it", held)
+	}
+	if got := visibleOpening(t, h, enforceCtx(1, false))[apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY]; len(got) != 0 {
+		t.Fatal("a root key is in the snapshot of an admin")
+	}
+	unchecked := newGlobalStateTestHandler(t)
+	if _, err := unchecked.Secrets.RotateRootKey(unchecked.Store.Self()); err != nil {
+		t.Fatal(err)
+	}
+	if got := visibleOpening(t, unchecked, apigen.Context{Ctx: context.Background()})[apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY]; len(got) != 0 {
+		t.Fatal("a root key is in the snapshot of a viewer that is not checked")
 	}
 }

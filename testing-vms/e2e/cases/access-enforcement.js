@@ -1,7 +1,9 @@
 import {expect, test} from '@playwright/test';
 import {installVirtualAuthenticator} from '../helpers/webauthn.js';
+import {serviceAccountAccessCases} from './service-accounts.js';
 import {spaceMoveCases} from './space-moves.js';
 import {
+  ACCESS_DENIED,
   bootstrapFirstUser,
   createAsset,
   createExplorerFolder,
@@ -367,7 +369,7 @@ export const accessEnforcementCases = [
         name: RESTRICTED_DEPLOYMENT,
         machine: 'worker-1',
         networkingMode: NETWORKING_HOST,
-        expectError: 'requires use_host_network permission',
+        expectError: ACCESS_DENIED,
       });
 
       await updateNixDockerDeployment(page, {
@@ -505,11 +507,12 @@ export const accessEnforcementCases = [
       await test.step('the admin session sees the deletion', () => expectNetworkPolicyCount(ctx.page, 0));
     },
   },
+  ...serviceAccountAccessCases,
   {
     id: 'access-restricted-session-closed',
     title: 'close the restricted session and verify the admin view',
     description: 'Closes the restricted browser context and confirms the admin session still sees the full global-space state.',
-    requires: ['access-restricted-denied-actions', 'access-restricted-values-managed'],
+    requires: ['access-restricted-denied-actions', 'access-restricted-values-managed', 'service-account-run-as-required'],
     async run(ctx) {
       await ctx.restricted.context.close();
       ctx.restricted = null;

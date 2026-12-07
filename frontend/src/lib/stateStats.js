@@ -3,9 +3,9 @@
 // and a row for each entity table from the count leaf of its type. No van,
 // no DOM, so `node` can run it.
 import {
-    ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT,
-    DEPLOYMENT_METRICS_CHUNK, INSTANCE, INSTANCE_STATUS, LOG_CHUNK, NETWORK_POLICY, NIX_STORE_RESET, NODE, NODE_ACCESS_POLICY,
-    NODE_METRICS_CHUNK, NODE_STATUS, PLAIN_VALUE, SECRET, SECRET_KEYSLOT, SPACE, SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER,
+    ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT,
+    DEPLOYMENT_METRICS_CHUNK, INSTANCE, INSTANCE_SESSION, INSTANCE_STATUS, LOG_CHUNK, NETWORK_POLICY, NIX_STORE_RESET, NODE, NODE_ACCESS_POLICY, NODE_INVITE, NODE_PROFILE,
+    NODE_METRICS_CHUNK, NODE_OBSERVED_STATUS, NODE_REPORTED_STATUS, PLAIN_VALUE, ROOT_KEY, SECRET, SECRET_KEYSLOT, SERVICE_ACCOUNT, SPACE, SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER,
     USER_INVITE, USER_RECOVERY, USER_SESSION, VAULT_DIRECTORY,
 } from "../state/tree.js";
 
@@ -45,9 +45,14 @@ const TABLES = {
         ["grants", AUTHZ_GRANT, "Grant", "cluster", "disabled", "Reconciling: in force. Disabled: switched off, and it gives nothing."],
         ["nix_store_resets", NIX_STORE_RESET, "NixStoreReset", "cluster", "held", "Reconciling whole: a node acts on a reset."],
         ["keyslots", SECRET_KEYSLOT, "Keyslot", "cluster", "held", OUTSIDE],
+        ["root_keys", ROOT_KEY, "RootKey", "cluster", "held", `A root key is never deleted: a rotation revokes the one before it, and a revoked root key is refused. ${OUTSIDE}`],
         ["acme_issuance_attempts", ACME_ISSUANCE_ATTEMPT, "AcmeIssuanceAttempt", "cluster", "held", OUTSIDE],
         ["user_invites", USER_INVITE, "UserInvite", "cluster", "held", OUTSIDE],
         ["user_recoveries", USER_RECOVERY, "UserRecovery", "cluster", "held", OUTSIDE],
+        ["node_invites", NODE_INVITE, "NodeInvite", "cluster", "held", OUTSIDE],
+        ["node_profiles", NODE_PROFILE, "NodeProfile", "cluster", "held", "The configuration of the machines of the nodes that reference a profile."],
+        ["service_accounts", SERVICE_ACCOUNT, "ServiceAccount", "cluster", "held", "An identity a deployment runs as. Not reconciling: a node reads the account of an instance from the version of its deployment."],
+        ["instance_sessions", INSTANCE_SESSION, "InstanceSession", "cluster", "held", `A session a node stated for an instance that runs as a service account. Sessions are never deleted, and one is valid for 12 hours while its instance runs. ${OUTSIDE}`],
         ["spaces", SPACE, "Space", "spaces", "held", "Reconciling whole: a space is part of the address of its deployments."],
         ["deployments", DEPLOYMENT, "Deployment", "spaces", "held", "Reconciling: a deployment that is not deleted. No deployment is pruned."],
         ["deployment_versions", DEPLOYMENT, "DeploymentWrapper", "spaces", "history",
@@ -65,9 +70,11 @@ const TABLES = {
         ["users", USER, "User", "users", "held", OUTSIDE],
         ["user_sessions", USER_SESSION, "UserSession", "sessions", "held", `Sessions are never deleted. ${OUTSIDE}`],
         ["agent_sessions", AGENT_SESSION, "AgentSession", "sessions", "held", `Sessions are never deleted. ${OUTSIDE}`],
+        ["agent_session_invites", AGENT_SESSION_INVITE, "AgentSessionInvite", "sessions", "held", `A link an agent follows to request a session of its user. It is deleted only with its user. ${OUTSIDE}`],
     ],
     reported: [
-        ["node_status", NODE_STATUS, "NodeStatus", "node_statuses", "history", "Latest: the last status of each node, which the scheduler reads. History: what is left, every status before it."],
+        ["node_observed_status", NODE_OBSERVED_STATUS, "NodeObservedStatus", "node_observed_statuses", "history", "Latest: the last status the primary observed of each node, which the scheduler reads. History: what is left, every status before it."],
+        ["node_reported_status", NODE_REPORTED_STATUS, "NodeReportedStatus", "node_reported_statuses", "history", "Latest: the last status each node stated of its reconciliation. History: what is left, every status before it."],
         ["instance_status", INSTANCE_STATUS, "InstanceStatus", "spaces", "history",
             "Latest: the last status of each instance that is not final, which the scheduler reads. History: what is left, every status before it. Finalised: the statuses of a final instance. Deleted: those of a final instance of a deleted deployment."],
         ["log_chunks", LOG_CHUNK, "LogChunk", "log_chunks", "held", CHUNK_NOTE],

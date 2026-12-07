@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/write"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 const (
@@ -37,7 +37,7 @@ func grantDeploymentAccess(t *testing.T, h *Handler, userID, spaceID, deployment
 	if deploymentID != 0 {
 		refs = exactRefs(deploymentRef(deploymentID))
 	}
-	_, err := h.Authz.CreateGrant(ruleGrant(userID, &apigen.AuthzRule{
+	_, err := seedGrant(h.Store, ruleGrant(userID, &apigen.AuthzRule{
 		Effect: allowEffect(delegated),
 		Selector: apigen.AuthzSelector{
 			Permissions: exactVerbs(verbs...),
@@ -45,7 +45,7 @@ func grantDeploymentAccess(t *testing.T, h *Handler, userID, spaceID, deployment
 			EntityTypes: exactEntityTypes(eDeployment),
 			EntityRefs:  refs,
 		},
-	}), h.Store.Self())
+	}))
 	if err != nil {
 		t.Fatalf("grant deployment access: %v", err)
 	}
@@ -239,14 +239,14 @@ func TestDeploymentHostAccessRequiredInDestinationSpace(t *testing.T) {
 		t.Helper()
 		_, err := h.deploymentsMove(enforceCtx(2, false), req)
 		var apiErr apigen.ApiErr
-		if !errors.Is(err, MoveHostAccessDeniedErr) || !errors.As(err, &apiErr) || !strings.Contains(apiErr.DisplayErr, permission) {
-			t.Fatalf("move err = %v, want %v naming %s", err, MoveHostAccessDeniedErr, permission)
+		if !errors.Is(err, state.MoveHostAccessDeniedErr) || !errors.As(err, &apiErr) || !strings.Contains(apiErr.DisplayErr, permission) {
+			t.Fatalf("move err = %v, want %v naming %s", err, state.MoveHostAccessDeniedErr, permission)
 		}
 		preview, err := h.PostV1MovesPreview(enforceCtx(2, false), &apigen.MovePreviewRequest{
 			EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, EntityID: created.Deployment.ID, SpaceID: staging.ID,
 		})
-		if err != nil || len(preview.Refusals) != 1 || preview.Refusals[0].Code != MoveHostAccessDeniedErr.InternalErr || !strings.Contains(preview.Refusals[0].Message, permission) {
-			t.Fatalf("preview = %+v, %v, want one %s refusal naming %s", preview, err, MoveHostAccessDeniedErr.InternalErr, permission)
+		if err != nil || len(preview.Refusals) != 1 || preview.Refusals[0].Code != state.MoveHostAccessDeniedErr.InternalErr || !strings.Contains(preview.Refusals[0].Message, permission) {
+			t.Fatalf("preview = %+v, %v, want one %s refusal naming %s", preview, err, state.MoveHostAccessDeniedErr.InternalErr, permission)
 		}
 	}
 	denied("use_host_mounts")
@@ -276,10 +276,10 @@ func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 	}
 	req := &deploymentUpdateRequest{DeploymentID: created.Deployment.ID, Version: created.Version() + 1,
 		Update: deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: "1.30"}}}
-	if _, err := h.deploymentsUpdate(enforceCtx(2, false), req); !errors.Is(err, deployments.NotFoundErr) {
+	if _, err := h.deploymentsUpdate(enforceCtx(2, false), req); !errors.Is(err, deployrules.NotFoundErr) {
 		t.Fatalf("hidden deployment: %v", err)
 	}
-	_, err = h.Authz.CreateGrant(grantForAll("deny_host_mounts", &apigen.AuthzRule{
+	_, err = seedGrant(h.Store, grantForAll("deny_host_mounts", &apigen.AuthzRule{
 		Effect: denyEffect(false),
 		Selector: apigen.AuthzSelector{
 			Permissions: exactVerbs(hostMountPermission),
@@ -287,7 +287,7 @@ func TestDeploymentHostAccessGlobalDenyAndVisibility(t *testing.T) {
 			EntityTypes: exactEntityTypes(eDeployment),
 			EntityRefs:  allEntityRefs(),
 		},
-	}), apigen.UserAuthor(1))
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestDeploymentHostAccessDefaultsAndManagedVolumes(t *testing.T) {
 	spec.Networking = apigen.NetworkingConfig{}
 	if _, err := h.deploymentsCreate(enforceCtx(2, false), &deploymentCreateRequest{
 		Name: "source", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, node.ID), Spec: spec,
-	}); err == nil || !strings.Contains(err.Error(), "networking.mode") {
+	}); !valueRefused(err) {
 		t.Fatalf("create with unspecified networking mode: err = %v, want a mode rejection", err)
 	}
 	spec.Networking = virtualNetworking()
@@ -365,7 +365,7 @@ func TestPrivilegedPortClaims(t *testing.T) {
 		{"passthrough on 8443", passthroughHostPortSpec(apigen.Some(uint32(8443))), false},
 		{"host mode", hostAccessSpec(false, true), false},
 	} {
-		if got := write.ClaimsPrivilegedPort(&tc.spec); got != tc.want {
+		if got := state.ClaimsPrivilegedPort(&tc.spec); got != tc.want {
 			t.Errorf("%s: claimsPrivilegedPort = %v, want %v", tc.name, got, tc.want)
 		}
 	}

@@ -61,37 +61,7 @@ func TestSubscriberOverflowClosesOnlyTheSlowSubscriber(t *testing.T) {
 	})
 }
 
-func TestScheduledSubscriberDeliversCommittedStates(t *testing.T) {
-	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
-	s.HoldScheduler(true)
-	defer s.Close()
-	node := testNode(s, "primary")
-	dep := mustCreateDeploymentForNode(s, apigen.Context{}, defaultSpaceID, "instances", node.ID, envRefSpec(nil, nil))
-	inst := createInstanceForTest(s, dep.Deployment.ID, dep.Version(), node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	initial, updates, unsubscribe := s.MustFetchScheduledSnapshotAndSubscribe(nil)
-	defer unsubscribe()
-	if len(initial) != 1 || initial[0].Instance.ID != inst.ID {
-		t.Fatalf("initial snapshot = %+v", initial)
-	}
-	setInstanceState(s, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
-	select {
-	case got, ok := <-updates:
-		if !ok || len(got) != 1 || got[0].Instance.ID != inst.ID || got[0].Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
-			t.Fatalf("post-commit update = %+v (open=%v)", got, ok)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("subscriber did not receive the committed state")
-	}
-	unsubscribe()
-	if _, ok := <-updates; ok {
-		t.Fatal("unsubscribe did not close the channel")
-	}
-	if after := s.FetchScheduledSnapshot(nil); len(after) != 0 {
-		t.Fatalf("snapshot still lists the finalized instance: %+v", after)
-	}
-}
-
-func TestScheduledSubscriberDeliversAnInstanceThatLeftTheViewStateInItsFinalizingCommit(t *testing.T) {
+func TestAFinalizingCommitKeepsTheInstanceAndTheVersionThatLeftTheViewState(t *testing.T) {
 	s := openForTest(filepath.Join(t.TempDir(), "primary.db"))
 	s.HoldScheduler(true)
 	defer s.Close()
@@ -104,8 +74,6 @@ func TestScheduledSubscriberDeliversAnInstanceThatLeftTheViewStateInItsFinalizin
 	if next.Version() == dep.Version() {
 		t.Fatal("spec update did not produce a new version")
 	}
-	_, updates, unsubscribe := s.MustFetchScheduledSnapshotAndSubscribe(nil)
-	defer unsubscribe()
 	var created uint64
 	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 		current, err := q.GetInstance(ctx, old.ID)
@@ -137,31 +105,5 @@ func TestScheduledSubscriberDeliversAnInstanceThatLeftTheViewStateInItsFinalizin
 	}
 	if view := erru.Must(s.q.ListViewVersionsOf(ctx, dep.Deployment.ID)); len(view) != 1 || view[0].Version() != next.Version() {
 		t.Fatalf("the view state holds the versions %+v, want the current one alone", view)
-	}
-	select {
-	case got, ok := <-updates:
-		if !ok || len(got) != 2 {
-			t.Fatalf("post-commit update = %+v (open=%v), want the finalized and the new instance", got, ok)
-		}
-		byID := map[uint64]apigen.InstanceState{}
-		for _, st := range got {
-			byID[st.Instance.ID] = st
-		}
-		gone, ok := byID[old.ID]
-		if !ok || gone.Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
-			t.Fatalf("instance %d, which left the view state, not delivered as finalized: %+v", old.ID, got)
-		}
-		if gone.Config.Deployment.ID != dep.Deployment.ID || gone.Config.Version() != dep.Version() || gone.Config.Deployment.Name != "rollover" {
-			t.Fatalf("config of the instance that left the view state = %+v, want version %d of deployment %d", gone.Config, dep.Version(), dep.Deployment.ID)
-		}
-		if !gone.Status.Present || gone.Status.Value.Runner.Value.Status != apigen.RunningStatus_RUNNING_STATUS_STOPPED {
-			t.Fatalf("status of the instance that left the view state = %+v, want the STOPPED it ended on", gone.Status)
-		}
-		fresh, ok := byID[created]
-		if !ok || fresh.Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING || fresh.Config.Version() != next.Version() {
-			t.Fatalf("new instance %d = %+v", created, fresh)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("subscriber did not receive the finalizing commit")
 	}
 }

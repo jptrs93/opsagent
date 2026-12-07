@@ -246,6 +246,19 @@ const SHOTS = {
     }},
     "users": {steps: async (p) => { await nav(p, "users"); await p.getByTestId("user-row-1").waitFor(); }},
     "users-grants": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-grants"); await p.locator('[data-testid^="grant-row-"]').first().waitFor(); }},
+    "users-accounts": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-accounts"); await p.getByTestId("service-account-row-billing").waitFor(); }},
+    "users-account-grant": {steps: async (p) => {
+        await nav(p, "users"); await tab(p, "users-tab-accounts");
+        await p.getByTestId("service-account-grant-ci").click();
+        await p.getByTestId("grant-account-2").waitFor();
+    }},
+    "deployment-runs-as": {steps: async (p) => {
+        await statusRow(p, "billing-cron").hover();
+        await statusRow(p, "billing-cron").getByRole("button", {name: "Update"}).click();
+        await p.getByTestId("deployment-editor-mode-ui").click();
+        await p.getByTestId("deployment-service-account-select").waitFor();
+        await p.waitForTimeout(1200);
+    }},
     "users-templates": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-templates"); await p.getByTestId("template-row-1").waitFor(); }},
     "users-invites": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-invites"); await p.getByTestId("invite-row-1").waitFor(); }},
     "users-invite-dialog": {steps: async (p) => { await nav(p, "users"); await p.getByTestId("invite-users-button").click(); await p.getByTestId("link-choice-invite").click(); await p.getByTestId("invite-overlay").waitFor(); }},
@@ -254,7 +267,19 @@ const SHOTS = {
     "users-recover-link": {steps: async (p) => { await nav(p, "users"); await p.getByTestId("invite-users-button").click(); await p.getByTestId("link-choice-recover").click(); await p.getByTestId("recovery-user-select").selectOption({label: "alice"}); await p.getByTestId("recovery-create").click(); await p.getByTestId("user-link").waitFor(); }},
     "users-approve-dialog": {steps: async (p) => { await nav(p, "users"); await p.getByTestId("user-approve-7").click(); await p.getByTestId("approve-overlay").waitFor(); }},
     "users-you": {steps: async (p) => { await nav(p, "users"); await tab(p, "users-tab-you"); await p.getByText("YubiKey 5C").first().waitFor(); }},
-    "sessions": {steps: async (p) => { await nav(p, "sessions"); await p.getByTestId("agent-session-list").waitFor(); }},
+    "sessions": {steps: async (p) => { await nav(p, "sessions"); await p.getByTestId("agent-session-list").waitFor(); await p.locator("[data-testid^='agent-link-row-']").first().waitFor(); }},
+    "dialog-agent-link": {steps: async (p) => {
+        await nav(p, "sessions");
+        await p.getByTestId("agent-link-open").click();
+        await p.getByTestId("agent-link-overlay").waitFor();
+    }},
+    "dialog-agent-link-created": {steps: async (p) => {
+        await nav(p, "sessions");
+        await p.getByTestId("agent-link-open").click();
+        await p.getByTestId("agent-link-label-input").fill("build agent");
+        await p.getByTestId("agent-link-create").click();
+        await p.getByTestId("agent-link-url").waitFor();
+    }},
     "sessions-user": {steps: async (p) => {
         await nav(p, "sessions");
         await p.getByTestId("sessions-tab-user").or(p.getByRole("tab", {name: /User sessions/})).first().click();
@@ -283,6 +308,31 @@ const SHOTS = {
         await p.getByTestId("node-inspector").waitFor();
         await p.getByTestId("node-inspector-disk-data").waitFor();
     }},
+    "cluster-inspector-gpus": {steps: async (p) => {
+        await nav(p, "cluster");
+        await p.locator("[data-testid^='machine-row-']", {hasText: "worker-b"}).first().click();
+        await p.getByTestId("node-inspector").waitFor();
+        await p.getByTestId("node-inspector-gpus").waitFor();
+    }},
+    "cluster-profiles": {steps: async (p) => { await nav(p, "cluster"); await tab(p, "nodes-tab-profiles"); await p.getByTestId("node-profile-row-keys-only").waitFor(); }},
+    "dialog-node-profile": {steps: async (p) => {
+        await nav(p, "cluster");
+        await tab(p, "nodes-tab-profiles");
+        await p.getByTestId("node-profile-edit-keys-only").click();
+        await p.getByTestId("node-profile-editor").waitFor();
+    }},
+    "cluster-inspector-profile-failed": {steps: async (p) => {
+        await nav(p, "cluster");
+        await p.locator("[data-testid^='machine-row-']", {hasText: "worker-b"}).first().click();
+        await p.getByTestId("node-inspector-profile-state").waitFor();
+        await p.getByTestId("node-inspector-profile-state").scrollIntoViewIfNeeded();
+    }},
+    "cluster-inspector-profile-missing": {steps: async (p) => {
+        await nav(p, "cluster");
+        await p.locator("[data-testid^='machine-row-']", {hasText: "worker-a"}).first().click();
+        await p.getByTestId("node-inspector-profile-state").waitFor();
+        await p.getByTestId("node-inspector-profile-state").scrollIntoViewIfNeeded();
+    }},
     "cluster-access": {steps: async (p) => { await nav(p, "cluster"); await tab(p, "nodes-tab-access"); await p.getByTestId("node-access-policy-row-1").waitFor(); }},
     "dialog-node-access-policy": {steps: async (p) => {
         await nav(p, "cluster");
@@ -290,7 +340,21 @@ const SHOTS = {
         await p.getByTestId("node-access-policy-edit-4").click();
         await p.getByTestId("node-access-policy-editor").waitFor();
     }},
-    "cluster-enrollments": {steps: async (p) => { await nav(p, "cluster"); await tab(p, "nodes-tab-enrollments"); await p.locator("[data-testid^='enrollment-request-']").first().waitFor(); await noLoading(p); }},
+    "cluster-enrollments": {steps: async (p) => { await nav(p, "cluster"); await tab(p, "nodes-tab-enrollments"); await p.locator("[data-testid^='enrollment-request-']").first().waitFor(); await p.locator("[data-testid^='node-invite-row-']").first().waitFor(); await noLoading(p); }},
+    "dialog-node-invite": {steps: async (p) => {
+        await nav(p, "cluster");
+        await tab(p, "nodes-tab-enrollments");
+        await p.getByTestId("node-invite-open").click();
+        await p.getByTestId("node-invite-overlay").waitFor();
+    }},
+    "dialog-node-invite-created": {steps: async (p) => {
+        await nav(p, "cluster");
+        await tab(p, "nodes-tab-enrollments");
+        await p.getByTestId("node-invite-open").click();
+        await p.getByTestId("node-invite-label-input").fill("rack 5");
+        await p.getByTestId("node-invite-create").click();
+        await p.getByTestId("node-invite-command").waitFor();
+    }},
     "state-replication": {steps: async (p) => { await nav(p, "state"); await tab(p, "state-tab-replication"); await p.getByTestId("backup-replication-status").waitFor(); }},
     "settings": {steps: async (p) => { await nav(p, "settings"); await p.getByTestId("settings-page").waitFor(); await p.locator("[data-testid^='setting-row-']").first().waitFor(); }},
     "shell-stream-card": {clip: (w, h) => ({x: 0, y: h - 300, width: 520, height: 300}), steps: async (p) => {

@@ -2,9 +2,8 @@ package clusterhandler
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"io"
 	"iter"
 	"log/slog"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/network"
-	"github.com/jptrs93/opsagent/backend/lib/wgkey"
 	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -47,6 +45,7 @@ type Session struct {
 	projection    nodeProjectionProvider
 	barrier       routeBarrier
 	nixStores     nixStoreResetProvider
+	api           func() apigen.ApiEndpoint
 
 	// outbox carries frames destined for the secondary. It is never closed;
 	// senders fall through on sessCtx.Done so they never block past teardown.
@@ -154,6 +153,11 @@ func (s *Session) run(reqs iter.Seq2[*apigen.MsgToPrimary, error], yield func(*a
 	if !yield(&apigen.MsgToSecondary{ClusterProtocolVersion: apigen.ClusterProtocolVersion}, nil) {
 		return
 	}
+	if s.api != nil {
+		if !yield(&apigen.MsgToSecondary{Api: apigen.Some(s.api())}, nil) {
+			return
+		}
+	}
 	if nixResets != nil && len(nixResets.Items) > 0 {
 		if !yield(&apigen.MsgToSecondary{NixStoreResets: apigen.Some(*nixResets)}, nil) {
 			return
@@ -196,8 +200,8 @@ func (s *Session) handleIncoming(msg *apigen.MsgToPrimary) {
 	switch {
 	case msg.ClusterHello.Present:
 		s.handleClusterHello(&msg.ClusterHello.Value)
-	case msg.StatusBatch.Present:
-		s.handleStatusBatch(&msg.StatusBatch.Value)
+	case msg.Write.Present:
+		s.handleWrite(&msg.Write.Value)
 	case msg.NetMapStatus.Present:
 		status := msg.NetMapStatus.Value
 		slog.InfoContext(s.sessCtx, fmt.Sprintf("secondary network map status persistedBlockSeq=%d appliedBlockSeq=%d error=%q",
@@ -231,34 +235,7 @@ func (s *Session) handleClusterHello(hello *apigen.ClusterHello) {
 	if hello.ClusterProtocolVersion != apigen.ClusterProtocolVersion {
 		slog.WarnContext(s.sessCtx, fmt.Sprintf("secondary cluster protocol mismatch got=%v want=%v", hello.ClusterProtocolVersion, apigen.ClusterProtocolVersion))
 		s.cancel()
-		return
 	}
-	reported := hello.Reported
-	if reported.Identifier == "" {
-		reported.Identifier = s.identifier
-	}
-	if reported.Identifier != s.identifier {
-		s.cancel()
-		return
-	}
-	rawUnderlay := ""
-	if addr := reported.UnderlayAddress.Addr(); addr.IsValid() {
-		rawUnderlay = addr.String()
-	}
-	underlay, err := nodes.NormalizeNodeUnderlay(s.store.Queries(), s.identifier, rawUnderlay)
-	if err != nil {
-		slog.WarnContext(s.sessCtx, "secondary sent invalid underlay address", "err", err)
-		return
-	}
-	key, err := wgkey.ValidatePublic(reported.WgPublicKey)
-	if err != nil {
-		slog.WarnContext(s.sessCtx, "secondary sent invalid WireGuard public key", "err", err)
-		return
-	}
-	reported.UnderlayAddress, reported.WgPublicKey = underlay, key
-	nodes.ReportNode(s.store, s.identifier, reported)
-	remoteAddress, _ := s.sessCtx.Value(remoteAddressCtxKey{}).(string)
-	nodes.UpdateNodeObservedMeta(s.store, s.identifier, remoteAddress, hello.OpendeployVersion, hello.RuntimeVersions)
 }
 
 func (s *Session) routeLogChunk(requestID string, chunk logChunk) {
@@ -284,24 +261,26 @@ func (s *Session) closeAllLogStreams() {
 	}
 }
 
-// handleStatusBatch writes the statuses a node reported as one write. A
-// status of an instance that is not a live instance of the node is left out.
-// Nothing is sent back: a node learns the version the primary holds from its
-// next snapshot.
-func (s *Session) handleStatusBatch(batch *apigen.StatusBatch) {
-	allowed := buildAllowedRefs(s.store.FetchScheduledSnapshot(s.predicate))
-	reports := make([]apigen.StatusVersion, 0, len(batch.Statuses))
-	for i := range batch.Statuses {
-		id := batch.Statuses[i].Status.InstanceID
-		if !allowed.instanceAllowed(id) {
-			slog.WarnContext(s.sessCtx, "leaving out a status of an instance that is not a live instance of the node", "instance_id", id)
-			continue
+// handleWrite submits a write the node states, with the node as its author,
+// and answers it. The engine decides what a node writes.
+func (s *Session) handleWrite(w *apigen.NodeWrite) {
+	op := state.Operation{Author: apigen.NodeAuthor(s.NodeID), Group: w.Write.OperationGroupID, Mutations: w.Write.Mutations}
+	reply := apigen.NodeWriteReply{Seq: w.Seq}
+	receipt, err := s.store.Submit(context.Background(), op).Wait(context.Background())
+	if err != nil {
+		var refused *state.OperationError
+		if !errors.As(err, &refused) {
+			panic(fmt.Sprintf("write of node %d: %v", s.NodeID, err))
 		}
-		reports = append(reports, batch.Statuses[i])
+		slog.WarnContext(s.sessCtx, fmt.Sprintf("refused a write of %d mutations of group %v", len(op.Mutations), op.Group), "err", err)
+		rejection, _ := refused.Rejection()
+		reply.Refused = apigen.Some(rejection)
+	} else {
+		for i := range receipt.Applied {
+			reply.EntityIds = append(reply.EntityIds, receipt.Applied[i].Mutation.EntityID())
+		}
 	}
-	if err := instances.WriteReportedStatuses(s.store, s.NodeID, reports); err != nil {
-		slog.WarnContext(s.sessCtx, fmt.Sprintf("refused a batch of %d statuses", len(reports)), "err", err)
-	}
+	s.send(&apigen.MsgToSecondary{WriteReply: apigen.Some(reply)})
 }
 
 // requestLogs sends a log request to the secondary and returns a reader that yields

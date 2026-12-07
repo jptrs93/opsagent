@@ -59,5 +59,6 @@ export default class OpenDeployReporter {
     const start = this.tests.get(test.id) || Date.now();
     const status = result.status === 'passed' ? 'finished' : 'failed';
     line(1, `step=flows.test ${status} - took: ${duration(Date.now() - start)}`);
+    if (result.status !== 'passed' && result.error) line(2, `error=${result.error.message || result.error}`);
   }
 }

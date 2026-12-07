@@ -28,6 +28,16 @@ const (
 	NftChainBuildEgress = "build_egress"
 )
 
+// NetproxyDeploymentID is the deployment the proxy of every node attaches
+// as. Its addresses are those of deployment <node id> in the system space,
+// which holds no deployment (NetproxyAddr).
+const NetproxyDeploymentID int32 = 1
+
+// NetproxyAddr is the address of the proxy of a node, and its DNS address.
+func NetproxyAddr(prefix Prefix, nodeID int32) (netip.Addr, error) {
+	return prefix.InboundAddr(SystemSpaceID, nodeID, 0)
+}
+
 // BuildDeploymentID is the reserved system-space identity under which Nix
 // build containers attach to the virtual network. It never belongs to a real
 // deployment, so its attachments get the egress-only build policy instead of
@@ -159,17 +169,15 @@ func StaticInputRules4() []FilterRule {
 // then the cluster prefix, link-local and loopback ranges, and every peer
 // node's underlay address are dropped. Anything else falls through to the
 // forward chain's accept policy.
-func buildEgressRules(prefix Prefix, hasPrefix bool, netproxyDeploymentID int32, peerUnderlays []netip.Addr, is6 bool) []FilterRule {
+func buildEgressRules(prefix Prefix, hasPrefix bool, dns netip.Addr, peerUnderlays []netip.Addr, is6 bool) []FilterRule {
 	var rules []FilterRule
 	if is6 {
-		if hasPrefix && netproxyDeploymentID != 0 {
-			if dns, err := prefix.InboundAddr(SystemSpaceID, netproxyDeploymentID, 0); err == nil {
-				dnsPrefix := netip.PrefixFrom(dns, 128)
-				rules = append(rules,
-					FilterRule{Daddr: dnsPrefix, Protocol: unix.IPPROTO_UDP, Port: DNSPort, Verdict: FilterVerdictAccept},
-					FilterRule{Daddr: dnsPrefix, Protocol: unix.IPPROTO_TCP, Port: DNSPort, Verdict: FilterVerdictAccept},
-				)
-			}
+		if hasPrefix && dns.IsValid() {
+			dnsPrefix := netip.PrefixFrom(dns, 128)
+			rules = append(rules,
+				FilterRule{Daddr: dnsPrefix, Protocol: unix.IPPROTO_UDP, Port: DNSPort, Verdict: FilterVerdictAccept},
+				FilterRule{Daddr: dnsPrefix, Protocol: unix.IPPROTO_TCP, Port: DNSPort, Verdict: FilterVerdictAccept},
+			)
 		}
 		if hasPrefix {
 			rules = append(rules, FilterRule{Daddr: prefix.CIDR(), Counter: true, Verdict: FilterVerdictDrop})
@@ -198,7 +206,9 @@ func isBuildAttachment(cn *ContainerNet) bool {
 	return cn.DeploymentID == BuildDeploymentID
 }
 
-func RenderFilterState(prefix Prefix, hasPrefix bool, netproxyDeploymentID int32, nets []*ContainerNet, rules []PolicyRule, peerUnderlays []netip.Addr) FilterState {
+// RenderFilterState renders the filter of the node. dns is the address of
+// the proxy of the node, invalid while it is not known.
+func RenderFilterState(prefix Prefix, hasPrefix bool, dns netip.Addr, nets []*ContainerNet, rules []PolicyRule, peerUnderlays []netip.Addr) FilterState {
 	attachments := make([]*ContainerNet, 0, len(nets))
 	for _, cn := range nets {
 		if cn != nil && cn.HostVeth != "" {
@@ -208,8 +218,8 @@ func RenderFilterState(prefix Prefix, hasPrefix bool, netproxyDeploymentID int32
 	slices.SortFunc(attachments, func(a, b *ContainerNet) int { return strings.Compare(a.HostVeth, b.HostVeth) })
 
 	state := FilterState{
-		BuildEgress6: FilterChain{Name: NftChainBuildEgress, Rules: buildEgressRules(prefix, hasPrefix, netproxyDeploymentID, peerUnderlays, true)},
-		BuildEgress4: FilterChain{Name: NftChainBuildEgress, Rules: buildEgressRules(prefix, hasPrefix, netproxyDeploymentID, peerUnderlays, false)},
+		BuildEgress6: FilterChain{Name: NftChainBuildEgress, Rules: buildEgressRules(prefix, hasPrefix, dns, peerUnderlays, true)},
+		BuildEgress4: FilterChain{Name: NftChainBuildEgress, Rules: buildEgressRules(prefix, hasPrefix, dns, peerUnderlays, false)},
 	}
 	for _, cn := range attachments {
 		state.Managed4 = append(state.Managed4, cn.HostVeth)
@@ -266,7 +276,7 @@ func RenderFilterState(prefix Prefix, hasPrefix bool, netproxyDeploymentID int32
 	for _, deploymentID := range deployments {
 		spaceID := spaceByDeployment[deploymentID]
 		chain := FilterChain{Name: dstChainName(deploymentID)}
-		if deploymentID == netproxyDeploymentID {
+		if deploymentID == NetproxyDeploymentID {
 			chain.Rules = append(chain.Rules,
 				FilterRule{Protocol: unix.IPPROTO_UDP, Port: DNSPort, Verdict: FilterVerdictAccept},
 				FilterRule{Protocol: unix.IPPROTO_TCP, Port: DNSPort, Verdict: FilterVerdictAccept},

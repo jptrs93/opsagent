@@ -165,7 +165,7 @@ func TestBuildContainerRunnerUsesResourceOverrides(t *testing.T) {
 	defer cancel()
 	dep := containerDeployment(7, 3, apigen.ContainerRuntime{DefaultVolume: apigen.DefaultVolumeMount{Disabled: true}, DevShmSizeKb: apigen.Some[uint32](65536), FileDescriptorLimit: apigen.Some[uint32](4096)})
 	dep.Deployment.SpaceID = 5
-	r := buildContainerRunner(ctx, cancel, &fakeOperatorStore{}, nil, opendeployTestInstanceID, 1, dep)
+	r := buildContainerRunner(ctx, cancel, &fakeOperatorStore{}, nil, testInstanceID, 1, dep)
 	if r.devShmSizeKB != 65536 {
 		t.Fatalf("devShmSizeKB = %d, want 65536", r.devShmSizeKB)
 	}
@@ -331,7 +331,7 @@ func newTestCandidate(t *testing.T, store storage.OperatorStore) *containerRunne
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	dep := rolloverTestDeployment()
-	r := buildContainerRunner(ctx, cancel, store, nil, opendeployTestInstanceID, 1, dep)
+	r := buildContainerRunner(ctx, cancel, store, nil, testInstanceID, 1, dep)
 	r.initFreshRun(dep, apigen.PreparerStatus{Artifact: "example/app:v3"}, true)
 	return r
 }
@@ -446,7 +446,7 @@ func TestReattachedCandidateStaysGatedUntilSignalled(t *testing.T) {
 	t.Cleanup(cancel)
 	dep := rolloverTestDeployment()
 	prev := apigen.RunnerStatus{RunningArtifact: "example/app:v3", Status: apigen.RunningStatus_RUNNING_STATUS_STARTING}
-	r := buildContainerRunner(ctx, cancel, store, nil, opendeployTestInstanceID, 1, dep)
+	r := buildContainerRunner(ctx, cancel, store, nil, testInstanceID, 1, dep)
 	r.status = prev
 	r.gateOnReadiness(dep)
 
@@ -500,7 +500,7 @@ func TestReadinessCrashReason(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	dep := rolloverTestDeployment()
-	r := buildContainerRunner(ctx, cancel, &fakeOperatorStore{}, nil, opendeployTestInstanceID, 1, dep)
+	r := buildContainerRunner(ctx, cancel, &fakeOperatorStore{}, nil, testInstanceID, 1, dep)
 
 	for _, tc := range []struct {
 		name       string

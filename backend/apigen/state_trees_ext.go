@@ -14,6 +14,10 @@ func (m *CoreEntity) EncodeUnchecked() []byte { return m.encodeUnchecked() }
 // EncodeUnchecked encodes the settings of history without validating them.
 func (m *SystemConfig) EncodeUnchecked() []byte { return m.encodeUnchecked() }
 
+// EncodeUnchecked encodes the leaf of a node's own entity in its projection
+// without validating the node, as a leaf of a state tree.
+func (m *NodeEntityLeaf) EncodeUnchecked() []byte { return m.encodeUnchecked() }
+
 type stateChangeJSON struct {
 	Path       []uint64             `json:"path"`
 	EntityType CoreEntityType       `json:"entity_type,omitempty"`
@@ -26,7 +30,7 @@ type stateChangeJSON struct {
 // stateFrameJSON states each change of a frame as the entity it names and
 // the entity its leaf holds, where the binary form carries a path and an
 // encoded leaf.
-func stateFrameJSON(tree StateTree, writeSeq uint64, changes []StateChange) ([]byte, error) {
+func stateFrameJSON(tree StateTree, changes []StateChange) ([]byte, error) {
 	out := make([]stateChangeJSON, len(changes))
 	for i := range changes {
 		c := &changes[i]
@@ -41,17 +45,16 @@ func stateFrameJSON(tree StateTree, writeSeq uint64, changes []StateChange) ([]b
 		}
 	}
 	return json.Marshal(struct {
-		WriteSeq uint64            `json:"write_seq"`
-		Changes  []stateChangeJSON `json:"changes"`
-	}{writeSeq, out})
+		Changes []stateChangeJSON `json:"changes"`
+	}{out})
 }
 
 func (f CoreFrame) MarshalJSON() ([]byte, error) {
-	return stateFrameJSON(StateTree_STATE_TREE_CORE, f.WriteSeq, f.Changes)
+	return stateFrameJSON(StateTree_STATE_TREE_CORE, f.Changes)
 }
 
 func (f ReportedFrame) MarshalJSON() ([]byte, error) {
-	return stateFrameJSON(StateTree_STATE_TREE_REPORTED, f.WriteSeq, f.Changes)
+	return stateFrameJSON(StateTree_STATE_TREE_REPORTED, f.Changes)
 }
 
 // StatePlaceKind is what a path of a state tree is.
@@ -89,8 +92,13 @@ var statePlaceCluster = map[uint64]CoreEntityType{
 	uint64(CoreClusterTag_CORE_CLUSTER_TAG_GRANTS):                CoreEntityType_CORE_ENTITY_AUTHZ_GRANT,
 	uint64(CoreClusterTag_CORE_CLUSTER_TAG_NIX_STORE_RESETS):      CoreEntityType_CORE_ENTITY_NIX_STORE_RESET,
 	uint64(CoreClusterTag_CORE_CLUSTER_TAG_KEYSLOTS):              CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT,
+	uint64(CoreClusterTag_CORE_CLUSTER_TAG_ROOT_KEYS):             CoreEntityType_CORE_ENTITY_ROOT_KEY,
 	uint64(CoreClusterTag_CORE_CLUSTER_TAG_USER_INVITES):          CoreEntityType_CORE_ENTITY_USER_INVITE,
 	uint64(CoreClusterTag_CORE_CLUSTER_TAG_USER_RECOVERIES):       CoreEntityType_CORE_ENTITY_USER_RECOVERY,
+	uint64(CoreClusterTag_CORE_CLUSTER_TAG_NODE_INVITES):          CoreEntityType_CORE_ENTITY_NODE_INVITE,
+	uint64(CoreClusterTag_CORE_CLUSTER_TAG_NODE_PROFILES):         CoreEntityType_CORE_ENTITY_NODE_PROFILE,
+	uint64(CoreClusterTag_CORE_CLUSTER_TAG_SERVICE_ACCOUNTS):      CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT,
+	uint64(CoreClusterTag_CORE_CLUSTER_TAG_INSTANCE_SESSIONS):     CoreEntityType_CORE_ENTITY_INSTANCE_SESSION,
 }
 
 var statePlaceValues = map[uint64]CoreEntityType{
@@ -145,6 +153,8 @@ func statePlaceCore(p []uint64) StatePlace {
 			return statePlaceEntity(CoreEntityType_CORE_ENTITY_AGENT_SESSION, p[3])
 		case len(p) == 4 && p[2] == uint64(CoreSessionsTag_CORE_SESSIONS_TAG_USER_SESSIONS):
 			return statePlaceEntity(CoreEntityType_CORE_ENTITY_USER_SESSION, p[3])
+		case len(p) == 4 && p[2] == uint64(CoreSessionsTag_CORE_SESSIONS_TAG_AGENT_SESSION_INVITES):
+			return statePlaceEntity(CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE, p[3])
 		}
 	case uint64(CoreTreeTag_CORE_TREE_TAG_SPACES):
 		if len(p) < 3 {
@@ -201,8 +211,11 @@ func statePlaceReportedTree(p []uint64) StatePlace {
 	if p[0] == uint64(ReportedTreeTag_REPORTED_TREE_TAG_COUNTS) && len(p) == 2 {
 		return StatePlace{Kind: StatePlaceKey, EntityType: CoreEntityType(p[1])}
 	}
-	if p[0] == uint64(ReportedTreeTag_REPORTED_TREE_TAG_NODE_STATUSES) && len(p) >= 2 {
-		return statePlaceStatuses(CoreEntityType_CORE_ENTITY_NODE_STATUS, p[1:])
+	if p[0] == uint64(ReportedTreeTag_REPORTED_TREE_TAG_NODE_OBSERVED_STATUSES) && len(p) >= 2 {
+		return statePlaceStatuses(CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, p[1:])
+	}
+	if p[0] == uint64(ReportedTreeTag_REPORTED_TREE_TAG_NODE_REPORTED_STATUSES) && len(p) >= 2 {
+		return statePlaceStatuses(CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS, p[1:])
 	}
 	if t, ok := statePlaceReported[p[0]]; ok {
 		if len(p) == 2 {

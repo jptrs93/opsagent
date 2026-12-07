@@ -9,6 +9,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 )
 
 const (
@@ -16,8 +17,19 @@ const (
 	testWGKeyB = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
 )
 
+// renderNI renders the map of the instances. Its routes are those of the
+// deployments: the route of the proxy of each node is left out.
 func renderNI(prefix network.Prefix, nodeList []*apigen.Node, instances []apigen.InstanceState) *oracleMap {
 	got, _ := render(prefix, renderInputs{nodes: nodeList, instances: instances})
+	proxies := map[string]bool{}
+	for _, node := range nodeList {
+		proxy, err := prefix.PlacementCIDR(int32(systemSpaceID), int32(node.ID), 0, int32(nodesoftware.NetproxyInstanceID))
+		if err != nil {
+			panic(err)
+		}
+		proxies[proxy.String()] = true
+	}
+	got.Routes = slices.DeleteFunc(got.Routes, func(r oracleRoute) bool { return proxies[r.LogicalPrefix] })
 	return got
 }
 

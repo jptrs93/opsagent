@@ -6,7 +6,6 @@ import {
   deleteNetworkPolicy,
   deploymentIdByName,
   expectDeploymentNetworkPolicies,
-  expectNetworkPolicyDangling,
   spaceIdByName,
   stopDeployment,
   updateNetworkPolicy,
@@ -293,9 +292,9 @@ export const networkPolicyCases = [
     },
   },
   {
-    id: 'network-policy-dangling-fails-closed',
-    title: 'verify a rule anchored to a deleted deployment opens nothing',
-    description: 'Deleting a rule\'s source deployment leaves the rule unresolvable: the FE flags it as dangling and the boundary stays closed, because ids are never recycled.',
+    id: 'network-policy-named-deployment-kept',
+    title: 'verify a deployment that a rule names is not deleted',
+    description: 'A rule refers to the deployment it names, so the delete of that deployment is refused for the law that the reference exists, and no rule is left anchored to nothing. Once the rule is deleted the deployment is deleted.',
     requires: ['network-policy-revoked'],
     async run(ctx) {
       await createNixDockerDeployment(ctx.page, {
@@ -315,10 +314,10 @@ export const networkPolicyCases = [
       });
       // The inspector only offers Delete once the deployment is stopped.
       await stopDeployment(ctx.page, {name: GHOST, machine: WORKER});
-      await deleteDeployment(ctx.page, {name: GHOST, machine: WORKER});
-      await expectNetworkPolicyDangling(ctx.page, policyId);
-      await expectProbeDenied(ctx.page, {deployment: PROBE, label: 'p8080'});
+      await deleteDeployment(ctx.page, {name: GHOST, machine: WORKER, expectError: /DeploymentPeer@C24\.deployment_id@1\.exists/});
       await deleteNetworkPolicy(ctx.page, policyId);
+      await deleteDeployment(ctx.page, {name: GHOST, machine: WORKER});
+      await expectProbeDenied(ctx.page, {deployment: PROBE, label: 'p8080'});
     },
   },
   {
@@ -333,7 +332,7 @@ export const networkPolicyCases = [
         destinationKind: 'deployment',
         destination: serverDeploymentLabel(ctx),
         ports: `tcp/${SERVER_PORT}`,
-        expectError: /Same-space traffic is always allowed/,
+        expectError: /NetworkPolicy\.peers_in_different_spaces/,
       });
     },
   },

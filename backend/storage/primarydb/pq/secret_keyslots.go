@@ -9,8 +9,8 @@ import (
 
 // Keyslot kinds as the secret_keyslots.kind column stores them.
 const (
-	keyslotKindMachine  = 1
-	keyslotKindRecovery = 2
+	keyslotKindMachine       = 1
+	keyslotKindFormerRootKey = 2
 )
 
 const secretKeyslotColumns = `id, kind, node_id, smk_version, wrapped_smk, nonce, kdf_salt`
@@ -19,8 +19,8 @@ func keyslotColumns(k *apigen.SecretKeyslot) (kind int64, nodeID uint64, kdfSalt
 	switch w := k.Wrapping.Value; {
 	case w.MachineKey != nil:
 		return keyslotKindMachine, w.MachineKey.NodeID, nil, nil
-	case w.RecoveryCode != nil:
-		return keyslotKindRecovery, 0, w.RecoveryCode.KdfSalt, nil
+	case w.FormerRootKey != nil:
+		return keyslotKindFormerRootKey, 0, w.FormerRootKey.KdfSalt, nil
 	}
 	return 0, 0, nil, fmt.Errorf("keyslot %d has no wrapping", k.ID)
 }
@@ -36,8 +36,8 @@ func scanSecretKeyslotInto(k *apigen.SecretKeyslot, extra []any, row scanner) er
 	switch kind {
 	case keyslotKindMachine:
 		k.Wrapping = apigen.KeyslotWrapping{Value: apigen.KeyslotWrappingValueOneof{MachineKey: &apigen.MachineKey{NodeID: nodeID}}}
-	case keyslotKindRecovery:
-		k.Wrapping = apigen.KeyslotWrapping{Value: apigen.KeyslotWrappingValueOneof{RecoveryCode: &apigen.RecoveryCode{KdfSalt: kdfSalt}}}
+	case keyslotKindFormerRootKey:
+		k.Wrapping = apigen.KeyslotWrapping{Value: apigen.KeyslotWrappingValueOneof{FormerRootKey: &apigen.FormerRootKey{KdfSalt: kdfSalt}}}
 	default:
 		return fmt.Errorf("keyslot %d has unknown kind %d", k.ID, kind)
 	}

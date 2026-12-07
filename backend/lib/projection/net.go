@@ -14,16 +14,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/wgkey"
 )
 
-// Net is what a node's network reads from the projection it holds: the kernel
-// intent and the DNS catalogue. BlockSeq is the block of the frame it was read
-// at.
-type Net struct {
-	BlockSeq int64
-	Prefix   network.Prefix
-	Remote   network.Remote
-	Services []apigen.ProjectionDnsService
-}
-
 func ClusterPrefix(t *Tree) (network.Prefix, error) {
 	leaf, ok := t.Leaf(Path{BranchCluster})
 	if !ok {
@@ -120,7 +110,7 @@ func addrText(a netip.Addr) string {
 // node hosts itself are left out: the container lifecycle installs those. An
 // error means the tree states something the node cannot program, and nothing
 // is returned.
-func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*Net, error) {
+func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*apigen.NodeNet, error) {
 	local, err := nodeIDFromWire(nodeID)
 	if err != nil {
 		return nil, err
@@ -251,13 +241,10 @@ func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*Net, error)
 		wireRules = append(wireRules, ruleByPolicy[id])
 	}
 	slices.SortStableFunc(wireRules, compareRules)
-	rules := make([]network.PolicyRule, 0, len(wireRules))
 	for i := range wireRules {
-		rule, err := network.PolicyRuleFromWire(&wireRules[i])
-		if err != nil {
+		if _, err := network.PolicyRuleFromWire(&wireRules[i]); err != nil {
 			return nil, fmt.Errorf("policy rule: %w", err)
 		}
-		rules = append(rules, rule)
 	}
 	slices.SortFunc(services, func(a, b apigen.ProjectionDnsService) int {
 		if c := cmp.Compare(a.SpaceID, b.SpaceID); c != 0 {
@@ -268,12 +255,30 @@ func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*Net, error)
 		}
 		return cmp.Compare(a.DeploymentID, b.DeploymentID)
 	})
-	return &Net{
-		BlockSeq: blockSeq,
-		Prefix:   prefix,
-		Remote:   network.Remote{Topology: topology, Rules: rules, Publish: publish},
-		Services: services,
-	}, nil
+	net := &apigen.NodeNet{
+		BlockSeq:    blockSeq,
+		Prefix:      prefix.Bytes(),
+		LocalWgPort: uint32(topology.LocalWGPort),
+		Peers:       make([]apigen.NodeNetPeer, 0, len(topology.Peers)),
+		Routes:      make([]apigen.NodeNetRoute, 0, len(topology.Routes)),
+		Rules:       wireRules,
+		Publish:     make([]apigen.NodeNetPublish, 0, len(publish)),
+		Services:    services,
+	}
+	for _, p := range topology.Peers {
+		net.Peers = append(net.Peers, apigen.NodeNetPeer{NodeID: uint64(p.NodeID), UnderlayAddress: apigen.AddrOf(p.Endpoint), WgPublicKey: p.WGKey, WgListenPort: uint32(p.WGPort)})
+	}
+	for _, r := range topology.Routes {
+		net.Routes = append(net.Routes, apigen.NodeNetRoute{Prefix: apigen.PrefixOf(r.Prefix), NodeID: uint64(r.NodeID)})
+	}
+	for _, p := range publish {
+		entry := apigen.NodeNetPublish{Port: uint32(p.Port)}
+		if p.Address.IsValid() {
+			entry.Address = apigen.Some(apigen.AddrOf(p.Address))
+		}
+		net.Publish = append(net.Publish, entry)
+	}
+	return net, nil
 }
 
 func compareRules(a, b apigen.NetPolicyRule) int {
@@ -308,7 +313,7 @@ func comparePeers(a, b apigen.NetPolicyPeer) int {
 }
 
 // Net reads the network of the tree the follower holds.
-func (f *Follower) Net() (*Net, error) {
+func (f *Follower) Net() (*apigen.NodeNet, error) {
 	if f.held == nil {
 		return nil, fmt.Errorf("the follower holds no tree")
 	}

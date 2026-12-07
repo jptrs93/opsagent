@@ -4,9 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
-
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 )
 
 var AssetDirectoryNotFoundErr = apigen.NewApiErr("Folder not found", "asset_directory_not_found", http.StatusNotFound)
@@ -17,17 +16,17 @@ var AssetSpaceMoveUnsupportedErr = apigen.NewApiErr("Moving between spaces is no
 
 func mapAssetDirectoryErr(err error) error {
 	switch {
-	case errors.Is(err, assets.ErrDirectoryNotFound):
+	case errors.Is(err, laws.ErrAssetDirectoryNotFound):
 		return AssetDirectoryNotFoundErr
-	case errors.Is(err, assets.ErrDirectoryNotEmpty):
+	case errors.Is(err, laws.ErrAssetDirectoryNotEmpty):
 		return AssetDirectoryNotEmptyErr
-	case errors.Is(err, assets.ErrDirectoryCycle):
+	case errors.Is(err, laws.ErrAssetDirectoryCycle):
 		return AssetDirectoryCycleErr
-	case errors.Is(err, assets.ErrSpaceMoveUnsupported):
+	case errors.Is(err, laws.ErrAssetSpaceMoveUnsupported):
 		return AssetSpaceMoveUnsupportedErr
-	case errors.Is(err, assets.ErrAssetAlreadyExists):
+	case errors.Is(err, laws.ErrAssetAlreadyExists):
 		return AssetDirectoryKeyTakenErr
-	case errors.Is(err, assets.ErrAssetKeyInvalid):
+	case errors.Is(err, laws.ErrAssetKeyInvalid):
 		return AssetKeyInvalidErr
 	}
 	return err

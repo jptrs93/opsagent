@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {daysLeft, inviteStatus, inviteUses, linkUrl, recoveryStatus, userLocked, userRecovering, userUnapproved} from "./userLinks.js";
+import {daysLeft, inviteStatus, inviteUses, linkUrl, recoveryStatus, userLocked, userRecovering, userRejected, userUnapproved} from "./userLinks.js";
 
 const now = Date.parse("2026-12-03T12:00:00Z");
 const at = (iso) => new Date(iso);
 const none = new Date(0);
 
 test("a user is locked until approved, after an invite or a recovery", () => {
-    assert.deepEqual([1, 2, 3].map((status) => userLocked({status})), [false, true, true]);
+    assert.deepEqual([1, 2, 3, 4].map((status) => userLocked({status})), [false, true, true, false]);
+    assert.deepEqual([1, 2, 3, 4].map((status) => userRejected({status})), [false, false, false, true]);
     assert.equal(userUnapproved({status: 2}), true);
     assert.equal(userRecovering({status: 3}), true);
     assert.equal(userLocked(undefined), false);

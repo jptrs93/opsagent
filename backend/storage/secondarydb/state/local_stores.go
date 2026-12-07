@@ -30,22 +30,6 @@ func upsertLocalKV(ctx context.Context, q *sq.Queries, key string, value []byte)
 	return q.UpsertLocalKV(ctx, sq.UpsertLocalKVParams{Key: key, Value: value})
 }
 
-// MustSetLocalKVs atomically updates related machine-local state.
-func (s *Service) MustSetLocalKVs(values map[string][]byte) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.q.Tx(context.Background(), func(q *sq.Queries) error {
-		for key, value := range values {
-			if err := upsertLocalKV(context.Background(), q, key, value); err != nil {
-				return fmt.Errorf("key %s: %w", key, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		panic(fmt.Sprintf("local KV transaction: %v", err))
-	}
-}
-
 // The local_runtime_inputs methods are a DB passthrough: the ciphertext arrives
 // already sealed. Encryption lives in lib/localinputs, which owns the machine
 // key, so the storage layer never sees a plaintext runtime input.

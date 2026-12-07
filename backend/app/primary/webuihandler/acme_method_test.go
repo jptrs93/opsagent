@@ -4,11 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeissue"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func acmeCertSource(method apigen.AcmeChallenge) apigen.Maybe[apigen.CertSource] {
@@ -45,7 +45,9 @@ func TestEveryRouteOfAHostnameStatesOneAcmeMethod(t *testing.T) {
 
 	_, err := h.deploymentsCreate(admin, acmeRequest(nodes.DefaultSpaceID, node.ID, "both",
 		httpsPath("one.example.com", "/a", acmeCertSource(http01)), httpsPath("one.example.com", "/b", acmeCertSource(tlsAlpn01))))
-	refused(err, "one.example.com")
+	if !brokenLaw(err, apigen.LawNetworkingConfigAcmeMethodPerHostname) {
+		t.Fatalf("two methods for one hostname in one deployment: err = %v, want %v", err, apigen.LawNetworkingConfigAcmeMethodPerHostname)
+	}
 
 	web, err := h.deploymentsCreate(admin, acmeRequest(nodes.DefaultSpaceID, node.ID, "web", httpsPath("app.example.com", "/", acmeCertSource(tlsAlpn01))))
 	if err != nil {
@@ -120,13 +122,13 @@ func TestAUserSeesTheAttemptsOfHostnamesItsDeploymentsRoute(t *testing.T) {
 
 	stream := followAs(t, h, spaceAdmin)
 	const kind = apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT
-	if err := acmeissue.ReportFailure(context.Background(), h.Store, time.Now(), node.ID, app, "dns"); err != nil {
+	if err := statetest.FailAcmeAttempt(h.Store, app, "dns"); err != nil {
 		t.Fatal(err)
 	}
 	if msgs := stream.drain(); len(msgs) != 1 || len(foldMsg(msgs[0], kind)) != 1 || foldMsg(msgs[0], kind)[app] == nil {
 		t.Fatalf("the write of an attempt the user sees was sent as %+v", msgs)
 	}
-	if err := acmeissue.ReportFailure(context.Background(), h.Store, time.Now(), node.ID, stagingAttempt, "dns"); err != nil {
+	if err := statetest.FailAcmeAttempt(h.Store, stagingAttempt, "dns"); err != nil {
 		t.Fatal(err)
 	}
 	if msgs := stream.drain(); len(msgs) != 0 {

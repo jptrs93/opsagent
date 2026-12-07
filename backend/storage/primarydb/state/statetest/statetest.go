@@ -3,17 +3,26 @@ package statetest
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jptrs93/goutil/erru"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq/pqtest"
@@ -383,7 +392,8 @@ func Open(dbPath string) *state.Engine {
 
 // EnsureNode returns the id of the node with the identifier. A node that
 // exists is given the name, the underlay address and the WireGuard key, and
-// one that does not is created as a member with no role.
+// one that does not is created as a member with no role, with the
+// architecture and the capacity of a machine of a test.
 func EnsureNode(s *state.Engine, name, identifier string, underlay netip.Addr, wgPublicKey string) uint64 {
 	ctx := context.Background()
 	var id uint64
@@ -395,7 +405,10 @@ func EnsureNode(s *state.Engine, name, identifier string, underlay netip.Addr, w
 			row, err = q.NewNode(ctx, apigen.Node{
 				Status:   apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL,
 				Operator: apigen.NodeOperator{EnrolledTime: apigen.TimeOf(time.UnixMilli(b.Now().UnixMilli()))},
-				Reported: apigen.NodeReported{Identifier: identifier, HostAddresses: []apigen.IpAddress{}},
+				Reported: apigen.NodeReported{Identifier: identifier, HostAddresses: []apigen.IpAddress{},
+					Architecture: apigen.Some(pqtest.Architecture), Capacity: apigen.Some(pqtest.Capacity()),
+					Agent: apigen.Some(pqtest.Release())},
+				Software: apigen.Some(Software()),
 			})
 		}
 		if err != nil {
@@ -413,4 +426,309 @@ func EnsureNode(s *state.Engine, name, identifier string, underlay netip.Addr, w
 		panic(fmt.Sprintf("ensure node %q: %v", identifier, err))
 	}
 	return id
+}
+
+// WriteUser stores the account, allocating its id when it has none, as a
+// write of the primary. An account that states no status is active.
+func WriteUser(s *state.Engine, user *apigen.User) {
+	ctx := context.Background()
+	if user.Status == apigen.UserStatus_USER_STATUS_UNSPECIFIED {
+		user.Status = apigen.UserStatus_USER_STATUS_ACTIVE
+	}
+	erru.Must(0, state.Write(s, s.Self(), func(q *pq.Queries, b *state.Block) error {
+		if user.ID == 0 {
+			id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_USER)
+			if err != nil {
+				return err
+			}
+			user.ID = id
+		}
+		kind := pq.Update
+		_, err := q.GetUserRow(ctx, user.ID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			kind = pq.Create
+		case err != nil:
+			return err
+		}
+		b.Apply(ctx, pq.UserMutation(kind, *user))
+		return nil
+	}))
+}
+
+// WriteAsset writes the asset through a write of entities, as the node of
+// the primary: a create for an asset with no id, and an update of the asset
+// otherwise. The content store holds the content the asset names. It
+// returns the id of the asset.
+func WriteAsset(s *state.Engine, a apigen.Asset) (uint64, error) {
+	ctx := context.Background()
+	const assetType = apigen.CoreEntityType_CORE_ENTITY_ASSET
+	header := apigen.MutationHeader{EntityType: assetType, Kind: pq.Create, EntityID: a.ID, Version: 1}
+	if a.ID != 0 {
+		md, err := s.Queries().MetadataOf(ctx, assetType, a.ID)
+		if err != nil {
+			return 0, err
+		}
+		header.Kind = pq.Update
+		if md != nil {
+			header.Version = md.Authorship.Version + 1
+		}
+	}
+	m := apigen.Mutation{Header: header}
+	m.Body.Payload = apigen.Some(apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{Asset: &a}})
+	receipt, err := s.Submit(ctx, state.Operation{
+		Author: s.Self(), Group: apigen.OperationGroup_OPERATION_GROUP_ENTITY_WRITES, Mutations: []apigen.Mutation{m},
+	}).Wait(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return receipt.Applied[0].Mutation.EntityID(), nil
+}
+
+// StateStatuses states statuses of instances as a node does: one write of
+// the operation group of instance statuses, authored by the node.
+func StateStatuses(s *state.Engine, nodeID uint64, statuses ...apigen.StatusVersion) error {
+	ms := make([]apigen.Mutation, len(statuses))
+	for i := range statuses {
+		ms[i] = apigen.InstanceStatusMutationOf(statuses[i].Version, statuses[i].Status)
+	}
+	_, err := s.Submit(context.Background(), state.Operation{
+		Author: apigen.NodeAuthor(nodeID), Group: apigen.OperationGroup_OPERATION_GROUP_INSTANCE_STATUSES, Mutations: ms,
+	}).Wait(context.Background())
+	return err
+}
+
+// AcmeReport states a report of a node on an ACME issuance attempt: the
+// attempt as the state holds it with what change makes of it, as the
+// version after the one the state holds.
+func AcmeReport(s *state.Engine, nodeID, attemptID uint64, change func(*apigen.AcmeIssuanceAttempt)) error {
+	ctx := context.Background()
+	row, err := s.Queries().GetAcmeIssuanceAttempt(ctx, attemptID)
+	if err != nil {
+		panic(err)
+	}
+	attempt := row.Value
+	change(&attempt)
+	_, err = s.Submit(ctx, state.Operation{
+		Author: apigen.NodeAuthor(nodeID), Group: apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_REPORT,
+		Mutations: []apigen.Mutation{apigen.AcmeIssuanceAttemptUpdateOf(row.Meta.Authorship.Version+1, attempt)},
+	}).Wait(ctx)
+	return err
+}
+
+// FailAcmeAttempt states the failure of an ACME issuance attempt as its
+// initiator, with the retry time the delay of its number gives.
+func FailAcmeAttempt(s *state.Engine, attemptID uint64, reason string) error {
+	row, err := s.Queries().GetAcmeIssuanceAttempt(context.Background(), attemptID)
+	if err != nil {
+		panic(err)
+	}
+	return AcmeReport(s, row.Value.Initiator, attemptID, func(a *apigen.AcmeIssuanceAttempt) {
+		a.State = apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED
+		a.Failure = apigen.Some(apigen.AcmeIssuanceFailure{Reason: reason, RetryAfter: time.UnixMilli(row.Meta.Acceptance.Time).Add(apigen.AcmeRetryDelay(a.Attempt))})
+	})
+}
+
+// Certificate makes a self-signed certificate of a hostname and the key of
+// it, each as PEM.
+func Certificate(hostname string, notBefore, notAfter time.Time) (chainPEM, keyPEM []byte) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: hostname}, DNSNames: []string{hostname}, NotBefore: notBefore, NotAfter: notAfter}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		panic(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		panic(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+}
+
+// SealInTheClear gives the engine a seal that keeps the value a write
+// states as it is, for a test with no secrets store.
+func SealInTheClear(s *state.Engine) {
+	s.SetSecretSealer(func(_ uint64, value []byte) (apigen.SealedSecret, bool) {
+		return apigen.SealedSecret{SmkVersion: 1, Ciphertext: slices.Clone(value), Nonce: []byte{1}}, true
+	})
+	s.SetSecretResealer(func(sealed apigen.SealedSecret, _, _ uint64) (apigen.SealedSecret, error) {
+		return sealed, nil
+	})
+}
+
+// AcmeCertificateWrite is the write a node states of the certificate of an
+// ACME issuance attempt: the internal secret of the hostname with the chain
+// and the key as its value, created when no attempt of the hostname is
+// issued and given its next value version otherwise, and the attempt as
+// issued at the version after the one the state holds.
+func AcmeCertificateWrite(s *state.Engine, attemptID uint64, chainPEM, keyPEM []byte) []apigen.Mutation {
+	ctx := context.Background()
+	row, err := s.Queries().GetAcmeIssuanceAttempt(ctx, attemptID)
+	if err != nil {
+		panic(err)
+	}
+	attempt := row.Value
+	block, _ := pem.Decode(chainPEM)
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		panic(err)
+	}
+	secret := apigen.Secret{Fs: apigen.SecretFs{Key: laws.AcmeCertificateSecretName(attempt.Hostname)}, Value: slices.Concat(chainPEM, []byte("\n"), keyPEM)}
+	kind, ref := apigen.MutationKind_MUTATION_KIND_CREATE, apigen.SecretRef{SecretID: apigen.PlaceholderID(0), Version: 1}
+	existing, err := s.Queries().AcmeIssuanceAttemptsOfHostname(ctx, attempt.Hostname)
+	if err != nil {
+		panic(err)
+	}
+	var last uint64
+	for _, other := range existing {
+		if other.Value.State == apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED && other.AttemptID > last {
+			last = other.AttemptID
+			held := other.Value.Certificate.Value.Secret
+			secret.ID = held.SecretID
+			kind, ref = apigen.MutationKind_MUTATION_KIND_UPDATE, apigen.SecretRef{SecretID: held.SecretID, Version: held.Version + 1}
+		}
+	}
+	attempt.State = apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED
+	attempt.Certificate = apigen.Some(apigen.AcmeIssuedCertificate{Secret: ref, NotAfter: leaf.NotAfter, NotBefore: leaf.NotBefore})
+	return []apigen.Mutation{
+		apigen.SecretValueMutationOf(kind, ref.Version, secret),
+		apigen.AcmeIssuanceAttemptUpdateOf(row.Meta.Authorship.Version+1, attempt),
+	}
+}
+
+// AcmeCertificate states the certificate of an ACME issuance attempt as a
+// node.
+func AcmeCertificate(s *state.Engine, nodeID, attemptID uint64, chainPEM, keyPEM []byte) error {
+	ctx := context.Background()
+	_, err := s.Submit(ctx, state.Operation{
+		Author: apigen.NodeAuthor(nodeID), Group: apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_CERTIFICATE,
+		Mutations: AcmeCertificateWrite(s, attemptID, chainPEM, keyPEM),
+	}).Wait(ctx)
+	return err
+}
+
+// SecretValueWrite is the mutation that states the value of a secret, as
+// its author builds it from the state: the create of a secret that states no
+// id, and otherwise an update of the secret at the version after the one it
+// is at, with the key and the directory it holds.
+func SecretValueWrite(s *state.Engine, secret apigen.Secret, value []byte) apigen.Mutation {
+	secret.Value, secret.Sealed = value, apigen.Maybe[apigen.SealedSecret]{}
+	if secret.ID == 0 {
+		return apigen.SecretValueMutationOf(apigen.MutationKind_MUTATION_KIND_CREATE, 1, secret)
+	}
+	row, err := s.Queries().GetSecretRowByID(context.Background(), secret.ID)
+	if err != nil {
+		panic(err)
+	}
+	held := pq.SecretEntity(row, pq.SecretVersionRow{})
+	secret.Fs, secret.SpaceID = held.Fs, held.SpaceID
+	return apigen.SecretValueMutationOf(apigen.MutationKind_MUTATION_KIND_UPDATE, row.Meta.Authorship.Version+1, secret)
+}
+
+// SecretPlacementWrite is the mutation that states the place of a secret:
+// the secret as the state holds it with what change makes of its key and its
+// directory, and with no value.
+func SecretPlacementWrite(s *state.Engine, id uint64, change func(*apigen.SecretFs)) apigen.Mutation {
+	row, err := s.Queries().GetSecretRowByID(context.Background(), id)
+	if err != nil {
+		panic(err)
+	}
+	secret := pq.SecretEntity(row, pq.SecretVersionRow{})
+	secret.ID, secret.Sealed = id, apigen.Maybe[apigen.SealedSecret]{}
+	change(&secret.Fs)
+	return apigen.SecretValueMutationOf(apigen.MutationKind_MUTATION_KIND_UPDATE, row.Meta.Authorship.Version+1, secret)
+}
+
+// StateSecretValue states the value of a secret as author, with the updates
+// of deployments made in the same write.
+func StateSecretValue(s *state.Engine, author apigen.Author, secret apigen.Secret, value []byte, deployments ...apigen.Mutation) (*state.Receipt, error) {
+	ctx := context.Background()
+	return s.Submit(ctx, state.Operation{
+		Author: author, Group: apigen.OperationGroup_OPERATION_GROUP_SECRET_VALUE,
+		Mutations: append([]apigen.Mutation{SecretValueWrite(s, secret, value)}, deployments...),
+	}).Wait(ctx)
+}
+
+// PlaceSecret states the place of a secret as author.
+func PlaceSecret(s *state.Engine, author apigen.Author, id uint64, change func(*apigen.SecretFs)) error {
+	ctx := context.Background()
+	_, err := s.Submit(ctx, state.Operation{
+		Author: author, Group: apigen.OperationGroup_OPERATION_GROUP_SECRET_PLACEMENT,
+		Mutations: []apigen.Mutation{SecretPlacementWrite(s, id, change)},
+	}).Wait(ctx)
+	return err
+}
+
+// WriteStatus states the next status of an instance as the node that runs
+// it: f changes the latest status and reports whether it is written. An
+// instance that is finalised or does not exist is left alone.
+func WriteStatus(s *state.Engine, instanceID uint64, f func(*apigen.InstanceStatus) bool) {
+	ctx := context.Background()
+	inst, err := s.Queries().GetInstance(ctx, instanceID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && inst.Value.State == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
+		return
+	}
+	if err != nil {
+		panic(err)
+	}
+	current, err := s.Queries().GetLatestInstanceStatus(ctx, instanceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		current = &apigen.InstanceStatus{}
+	} else if err != nil {
+		panic(err)
+	}
+	current.InstanceID = instanceID
+	if !f(current) {
+		return
+	}
+	current.InstanceID = instanceID
+	held, err := s.Queries().StatusVersion(ctx, apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, instanceID)
+	if err != nil {
+		panic(err)
+	}
+	if err := StateStatuses(s, inst.Value.NodeID, apigen.StatusVersion{Version: held + 1, Status: *current}); err != nil {
+		panic(fmt.Sprintf("write instance status: %v", err))
+	}
+}
+
+// ViewedUpdate is the update of an entity as a viewer states it: the entity
+// as the state holds it, without the fields no viewer receives, with what
+// change makes of it, at the next version. An id the state does not hold is
+// stated with another entity of the type.
+func ViewedUpdate(s *state.Engine, t apigen.CoreEntityType, id uint64, change func(*apigen.CoreEntityValueOneof)) apigen.Mutation {
+	rows, err := s.Queries().SnapshotOf(context.Background(), t)
+	if err != nil {
+		panic(err)
+	}
+	var held *apigen.EntityRow
+	for _, row := range rows {
+		if !row.Deleted && (held == nil || row.ID == id) {
+			held = row
+		}
+	}
+	if held == nil {
+		panic(fmt.Sprintf("the state holds no entity of the type %v", t))
+	}
+	e, err := apigen.DecodeCoreEntity(held.Entity.EncodeUnchecked())
+	if err != nil {
+		panic(err)
+	}
+	e.ClearHidden()
+	pq.StampEntityID(e, id)
+	change(&e.Value)
+	m := apigen.UpdateMutationOf(t, id, *e)
+	m.Header.Version = held.Metadata.Authorship.Version + 1
+	return m
+}
+
+// ViewedUpdateBy submits one viewed update as author.
+func ViewedUpdateBy(s *state.Engine, author apigen.Author, t apigen.CoreEntityType, id uint64, change func(*apigen.CoreEntityValueOneof)) (*state.Receipt, error) {
+	ctx := context.Background()
+	return s.Submit(ctx, state.Operation{
+		Author: author, Group: apigen.OperationGroup_OPERATION_GROUP_VIEWED_UPDATES,
+		Mutations: []apigen.Mutation{ViewedUpdate(s, t, id, change)},
+	}).Wait(ctx)
 }

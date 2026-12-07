@@ -172,7 +172,8 @@ func (m *Manager) reconcileNft() error {
 		}
 	}
 
-	state := RenderFilterState(m.prefix, m.hasPrefix, m.netproxyDeploymentID, m.filterNetList(), m.policyRules, m.peerUnderlays)
+	dns, _ := m.dnsAddrLocked()
+	state := RenderFilterState(m.prefix, m.hasPrefix, dns, m.filterNetList(), m.policyRules, m.peerUnderlays)
 
 	desiredChains := make(map[string]uint64, len(state.DstChains))
 	for _, chain := range state.DstChains {

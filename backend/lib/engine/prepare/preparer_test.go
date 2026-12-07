@@ -101,7 +101,7 @@ func TestInProgress(t *testing.T) {
 		if u.Image != apigen.ImageStatus_IMAGE_STATUS_UNSPECIFIED {
 			p.SetImage(u.Image)
 		}
-		if !InProgress(p) {
+		if !p.InProgress() {
 			t.Errorf("InProgress(inputs=%v image=%v) = false, want true", u.Inputs, u.Image)
 		}
 	}
@@ -119,7 +119,7 @@ func TestInProgress(t *testing.T) {
 		if u.Image != apigen.ImageStatus_IMAGE_STATUS_UNSPECIFIED {
 			p.SetImage(u.Image)
 		}
-		if InProgress(p) {
+		if p.InProgress() {
 			t.Errorf("InProgress(inputs=%v image=%v) = true, want false", u.Inputs, u.Image)
 		}
 	}

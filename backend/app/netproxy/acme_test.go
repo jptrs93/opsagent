@@ -287,7 +287,7 @@ func TestNetStateWriterLeavesTheBundleUntilTheCertificateIsHeld(t *testing.T) {
 	issued := apigen.AcmeIssuanceAttempt{ID: 1, Hostname: "app.test", State: apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED, Certificate: apigen.Some(apigen.AcmeIssuedCertificate{Secret: ref})}
 	posted := apigen.AcmeIssuanceAttempt{ID: 2, Hostname: "app.test", State: apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_POSTED, AnsweringNodes: []uint64{1},
 		Challenge: apigen.Some(apigen.AcmeChallengeAnswer{Token: "token", KeyAuthorization: "token.k"})}
-	holder.Set([]apigen.AcmeIssuanceAttempt{issued}, false)
+	holder.Set(held(issued), false)
 	var holdsSecret atomic.Bool
 	certsHeld := make(chan struct{}, 1)
 	served := make(chan []uint64, 16)
@@ -328,7 +328,7 @@ func TestNetStateWriterLeavesTheBundleUntilTheCertificateIsHeld(t *testing.T) {
 		t.Fatal("the writer rewrote the bundle at start though the node holds no certificate secret")
 	}
 
-	holder.Set([]apigen.AcmeIssuanceAttempt{issued, posted}, true)
+	holder.Set(held(issued, posted), true)
 	wantServed(2)
 	waitForNetState(t, path, func(state *apigen.NetState) bool {
 		return len(state.AcmeChallenges) == 1 && state.AcmeChallenges[0].Token == "token"
@@ -360,4 +360,13 @@ func TestNetStateWriterLeavesTheBundleUntilTheCertificateIsHeld(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// held is attempts as a projection holds them, each at version 1.
+func held(attempts ...apigen.AcmeIssuanceAttempt) []apigen.NodeAcmeAttempt {
+	out := make([]apigen.NodeAcmeAttempt, len(attempts))
+	for i := range attempts {
+		out[i] = apigen.NodeAcmeAttempt{Attempt: attempts[i], Version: 1}
+	}
+	return out
 }

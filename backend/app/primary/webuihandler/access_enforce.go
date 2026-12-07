@@ -6,7 +6,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 )
 
 var AccessDeniedErr = apigen.NewApiErr("Access denied", "access_denied", http.StatusForbidden)
@@ -16,6 +16,18 @@ var DelegationNotPermittedErr = apigen.NewApiErr(
 	"delegation_not_permitted",
 	http.StatusForbidden,
 )
+
+// principalOf is who a request is made as: its user or its service account.
+// A request of neither has none.
+func principalOf(ctx apigen.Context) (authz.Principal, bool) {
+	switch {
+	case ctx.Account != nil:
+		return authz.ServiceAccount(ctx.Account.ID), true
+	case ctx.User != nil:
+		return authz.User(ctx.User.ID), true
+	}
+	return authz.Principal{}, false
+}
 
 func requireHuman(ctx apigen.Context) error {
 	if ctx.User == nil {
@@ -57,11 +69,12 @@ func (h *Handler) canAccess(ctx apigen.Context, verb apigen.AuthzVerb, entity ap
 	if h.Authz == nil {
 		return true
 	}
-	if ctx.User == nil {
+	who, ok := principalOf(ctx)
+	if !ok {
 		return false
 	}
 	req.Delegated = ctx.Delegated
-	return h.Authz.HasAccess(ctx.User.ID, req)
+	return h.Authz.HasAccess(who, req)
 }
 
 func (h *Handler) requireAccess(ctx apigen.Context, verb apigen.AuthzVerb, entity apigen.AuthzEntityKind, spaceID, entityID uint64) error {
@@ -89,9 +102,6 @@ func (h *Handler) canCreateDeploymentSomewhere(ctx apigen.Context) bool {
 	if h.Authz == nil {
 		return true
 	}
-	if ctx.User == nil {
-		return false
-	}
 	for _, space := range nodes.ListSpaces(h.Store.Queries()) {
 		if space == nil {
 			continue
@@ -107,8 +117,6 @@ func (h *Handler) spaceVisible(ctx apigen.Context, spaceID uint64) bool {
 	if h.Authz == nil {
 		return true
 	}
-	if ctx.User == nil {
-		return false
-	}
-	return h.Authz.SpaceVisible(ctx.User.ID, spaceID, ctx.Delegated)
+	who, ok := principalOf(ctx)
+	return ok && h.Authz.SpaceVisible(who, spaceID, ctx.Delegated)
 }

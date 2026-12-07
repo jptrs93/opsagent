@@ -2,12 +2,13 @@ import {ASSET, DEPLOYMENT, NETWORK_POLICY, PLAIN_VALUE, SECRET, written} from ".
 import {describeGrantUsers} from "./authz.js";
 import {deploymentDeleted} from "./deployment.js";
 import {resolvePolicyPeer} from "./networkPolicies.js";
+import {RULE_MOVE_MUTATIONS_DIFFER, RULE_MOVE_REFERRERS_DIFFER, STALE, refusedBy} from "./writeRefusal.js";
 
 // group is the operation group of the write that moves an entity of the
-// kind. A secret has none: its move keeps a request of its own.
+// kind.
 export const MOVE_KINDS = {
     deployment: {entityType: DEPLOYMENT, noun: "deployment", plural: "deployments", group: 2},
-    secret: {entityType: SECRET, noun: "secret", plural: "secrets"},
+    secret: {entityType: SECRET, noun: "secret", plural: "secrets", group: 12},
     plainValue: {entityType: PLAIN_VALUE, noun: "plain value", plural: "plain values", group: 3},
     asset: {entityType: ASSET, noun: "asset", plural: "assets", group: 4},
 };
@@ -29,20 +30,12 @@ const deploymentSeqs = (preview) => (preview?.referencingDeployments || [])
 const policySeqs = (preview) => (preview?.referencingNetworkPolicies || [])
     .map((item) => ({networkPolicyId: Number(item.networkPolicyId), expectedBlockSeq: Number(item.expectedBlockSeq || 0)}));
 
-// secretMoveRequest is the request of the move of a secret. The referrer
-// list is the preview's, unchanged: the server refuses a move whose list
-// differs from the referrers it derives.
-export function secretMoveRequest({id}, {spaceId, directoryId} = {}, preview = null) {
-    const request = {secretId: Number(id), spaceId: Number(spaceId), referencingDeployments: deploymentSeqs(preview)};
-    if (Number(directoryId || 0)) request.vaultDirectoryId = Number(directoryId);
-    return request;
-}
-
 export const moveGroup = (kind) => kindOf(kind).group;
 
 // movedClone is the entity a move creates: the entity as it is, with no id
 // and in its destination. The clone of a deployment keeps the volume of the
-// deployment it is made from.
+// deployment it is made from. The clone of a secret states no value: the
+// primary seals the value of the secret again for the clone.
 export function movedClone(kind, entity, {spaceId, directoryId} = {}) {
     const out = {...entity, id: 0, spaceId: Number(spaceId)};
     if (kind === "deployment") out.volumeId = entity.volumeId ?? Number(entity.id);
@@ -55,13 +48,17 @@ export function movedClone(kind, entity, {spaceId, directoryId} = {}) {
 // 1 of the clone, and an address names the destination space beside it.
 export function rewriteReferrer(kind, deployment, id, clone, spaceId) {
     const from = Number(id);
-    const runtime = deployment.spec?.workload?.value?.container?.runtime;
-    if (!runtime) return;
     const repin = (ref, field) => {
         if (ref && Number(ref[field]) === from) Object.assign(ref, {[field]: clone, version: 1});
     };
+    if (kind === "secret") {
+        for (const route of deployment.spec?.networking?.ingress || []) repin(route?.config?.value?.https?.certSource?.value?.secret?.secret, "secretId");
+    }
+    const runtime = deployment.spec?.workload?.value?.container?.runtime;
+    if (!runtime) return;
     for (const env of Object.values(runtime.envVars || {})) {
         const value = env?.value || {};
+        if (kind === "secret") repin(value.secret?.secret, "secretId");
         if (kind === "plainValue") repin(value.plainValue?.plainValue, "plainValueId");
         if (kind === "asset") repin(value.asset?.asset, "assetId");
         if (kind === "deployment" && Number(value.address?.deploymentId) === from) Object.assign(value.address, {deploymentId: clone, spaceId: Number(spaceId)});
@@ -123,10 +120,10 @@ export const referrersDiffer = (before, after) =>
 
 // referrersChangedError recognises the answer of a move whose mutations no
 // longer match what the primary derives: an entity of the move changed, or
-// the referrers did. The refusal of a referrer list carries no code, so the
-// status and the two fixed messages are what there is to read.
-export const referrersChangedError = (error) => ["version_conflict", "move_mutations_differ"].includes(error?.apiErr?.internalErr)
-    || (Number(error?.status || 0) === 409 && /^Referencing (deployments|network policies) changed/.test(String(error?.message || "")));
+// the referrers did. The write of a move answers with a refusal of a class.
+export const referrersChangedError = (error) => error?.refusal?.class === STALE
+    || refusedBy(error, RULE_MOVE_REFERRERS_DIFFER) || refusedBy(error, RULE_MOVE_MUTATIONS_DIFFER)
+    || error?.apiErr?.internalErr === "version_conflict";
 
 const deploymentRow = (deployments, id) => (deployments || []).find((row) => {
     const record = row?.config || row;
@@ -177,7 +174,6 @@ const REFUSAL_TEXT = {
     move_pins_old_version: ({noun}) =>
         `Deployments pin a version of this ${noun} that is not the current one. The new ${noun} holds only the current version. Roll these deployments to the current version first:`,
     deployment_move_not_stopped: () => "The deployment is not stopped. Stop it and wait until every instance has stopped.",
-    deployment_move_system: () => "A system deployment cannot be moved.",
     deployment_move_system_space: () => "A deployment cannot be moved into the _system space.",
     secret_reserved_name: () => "This secret has a reserved name and cannot be moved.",
     secrets_locked: () => "The secrets store is locked. Unlock it with the root key first: the new secret has to be sealed again.",

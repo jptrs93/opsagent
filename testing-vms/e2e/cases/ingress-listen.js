@@ -143,7 +143,7 @@ export const ingressListenCases = [
         name: 'nixdockerbuild-virtual',
         machine: WORKER,
         routes: [route([{address: JSON.stringify(worker1Address())}])],
-        expectError: /already claimed by another deployment/,
+        expectError: /Deployment\.route_claimed_once/,
       });
     },
   },
@@ -157,13 +157,13 @@ export const ingressListenCases = [
         name: PRIMARY_LOADGEN,
         machine: 'primary',
         routes: [route([{address: JSON.stringify(primaryAddress())}])],
-        expectError: /reserved by the primary Web UI/,
+        expectError: /deployment_and_scheduling\.listeners_not_reserved/,
       });
       await setDeploymentHttpsRoutes(ctx.page, {
         name: PRIMARY_LOADGEN,
         machine: 'primary',
         routes: [route()],
-        expectError: /reserved by the primary Web UI/,
+        expectError: /deployment_and_scheduling\.listeners_not_reserved/,
       });
       await expectDeploymentIngressWarnings(ctx.page, {name: PRIMARY_LOADGEN, machine: 'primary', patterns: []});
     },

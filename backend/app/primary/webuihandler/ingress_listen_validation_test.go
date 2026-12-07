@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -46,46 +46,46 @@ func TestIngressListenOnPrimaryAgainstWebUIReservation(t *testing.T) {
 	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	defer store.Close()
 	primary := ensureTestNode(store, "primary", "primary")
-	nodes.ReportNode(store, "primary", apigen.NodeReported{Identifier: "primary", HostAddresses: hostAddresses("203.0.113.10", "2001:db8::10")})
+	reportHosts(store, primary, hostAddresses("203.0.113.10", "2001:db8::10")...)
 	echo := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "echo", primary.ID, httpsSpec("web.example.test"))
 
 	wildcardWebUI := ingressplan.WebUIReservations(primary.ID, true, ":443", false, "")
 	// Default listen: every address intersects the wildcard reservation, so
 	// the save is rejected naming the Web UI.
-	err := deployments.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), wildcardWebUI, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test"))
+	err := state.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), wildcardWebUI, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test"))
 	if err == nil || !strings.Contains(err.Error(), "reserved by the primary Web UI") {
 		t.Fatalf("default listen on a wildcard-reserved port must be rejected, got %v", err)
 	}
 	// Literal address on the reserved port: rejected the same way.
 	literal := listenAddresses("203.0.113.10")
-	err = deployments.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), wildcardWebUI, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", literal))
+	err = state.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), wildcardWebUI, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", literal))
 	if err == nil || !strings.Contains(err.Error(), "reserved by the primary Web UI") {
 		t.Fatalf("literal listen on a wildcard-reserved port must be rejected, got %v", err)
 	}
 	// Web UI bound to the IPv6 address: the IPv4 literal is fine, the IPv6
 	// literal is not.
 	v6WebUI := ingressplan.WebUIReservations(primary.ID, true, "[2001:db8::10]:443", false, "")
-	if err := deployments.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), v6WebUI, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", literal)); err != nil {
+	if err := state.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), v6WebUI, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", literal)); err != nil {
 		t.Fatalf("IPv4 literal beside an IPv6 Web UI listen rejected: %v", err)
 	}
 	v6Literal := listenAddresses("2001:db8::10")
-	if err := deployments.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), v6WebUI, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", v6Literal)); err == nil {
+	if err := state.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), v6WebUI, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", v6Literal)); err == nil {
 		t.Fatal("the literal equal to the Web UI address must be rejected")
 	}
 	// Node selectors must name a registered node, and only the hosting node
 	// until cross-node backend dialling exists.
 	unknown := listenNode(99)
-	if err := deployments.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", unknown)); err == nil || !strings.Contains(err.Error(), "unknown node id 99") {
+	if err := state.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", unknown)); err == nil || !strings.Contains(err.Error(), "unknown node id 99") {
 		t.Fatalf("unknown node selector must be rejected, got %v", err)
 	}
 	other := ensureTestNode(store, "worker-2", "worker-2-id")
 	crossNode := listenNode(other.ID)
-	err = deployments.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", crossNode))
+	err = state.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", crossNode))
 	if err == nil || !strings.Contains(err.Error(), `node "worker-2" cannot publish a route for a deployment on another node`) {
 		t.Fatalf("cross-node listen selector must be rejected, got %v", err)
 	}
 	ownNode := listenNode(primary.ID)
-	if err := deployments.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", ownNode)); err != nil {
+	if err := state.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, primary.ID, echo.Deployment.ID, httpsSpec("web.example.test", ownNode)); err != nil {
 		t.Fatalf("own-node listen selector rejected: %v", err)
 	}
 }
@@ -95,20 +95,20 @@ func TestIngressListenCollisionBetweenDeployments(t *testing.T) {
 	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	defer store.Close()
 	worker := ensureTestNode(store, "worker-2", "worker-2-id")
-	nodes.ReportNode(store, "worker-2-id", apigen.NodeReported{Identifier: "worker-2-id", HostAddresses: hostAddresses("203.0.113.20", "203.0.113.21")})
+	reportHosts(store, worker, hostAddresses("203.0.113.20", "203.0.113.21")...)
 	root := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "root", worker.ID, httpsSpec("web.example.test"))
 	api := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "api", worker.ID, &remoteVirtualSpec)
 	_ = root
 	overlap := listenAddresses("203.0.113.20")
-	err := deployments.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, worker.ID, api.Deployment.ID, httpsSpec("web.example.test", overlap))
+	err := state.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, worker.ID, api.Deployment.ID, httpsSpec("web.example.test", overlap))
 	if err == nil || !strings.Contains(err.Error(), "already claimed by another deployment") {
 		t.Fatalf("overlapping selector must be rejected, got %v", err)
 	}
 	// A create (id 0) is evaluated as the newcomer too.
-	if err := deployments.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, worker.ID, 0, httpsSpec("web.example.test")); err == nil {
+	if err := state.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, worker.ID, 0, httpsSpec("web.example.test")); err == nil {
 		t.Fatal("a new deployment claiming an owned hostname must be rejected")
 	}
-	if err := deployments.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, worker.ID, 0, httpsSpec("other.example.test")); err != nil {
+	if err := state.ValidateNodeNetworkingClaims(liveNodes(store.Queries()), nil, worker.ID, 0, httpsSpec("other.example.test")); err != nil {
 		t.Fatalf("a distinct hostname is accepted: %v", err)
 	}
 }
@@ -130,7 +130,7 @@ func TestValidateIngressListenShape(t *testing.T) {
 	}
 	for _, tc := range cases {
 		entries := []apigen.IngressListen{tc.entry}
-		err := deployments.ValidateIngressListen(entries)
+		err := deployrules.ValidateIngressListen(entries)
 		if tc.wantErr != "" {
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("%s: got %v, want %q", tc.name, err, tc.wantErr)
@@ -159,7 +159,7 @@ func TestSettingsChangeRejectedWhenLiteralClaimBecomesReserved(t *testing.T) {
 	store := statetest.Open(filepath.Join(dir, "primary.db"))
 	defer store.Close()
 	primary := ensureTestNode(store, "primary", "primary")
-	nodes.ReportNode(store, "primary", apigen.NodeReported{Identifier: "primary", HostAddresses: hostAddresses("203.0.113.10", "2001:db8::10")})
+	reportHosts(store, primary, hostAddresses("203.0.113.10", "2001:db8::10")...)
 	literal := listenAddresses("203.0.113.10")
 	statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "echo", primary.ID, httpsSpec("web.example.test", literal))
 

@@ -1,11 +1,6 @@
 // Pure helpers for the agent sessions list. Kept free of van and capi imports
 // so they can be unit tested outside a browser.
 
-export const INSTRUCTIONS_PATH = "/v1/agent-sessions/instructions";
-
-export const agentPrompt = (origin, userId) =>
-    `Fetch instructions for using our deployment orchestration platform, opendeploy from ${origin}${INSTRUCTIONS_PATH}?user_id=${userId}. Then request a new session if you don't have an existing valid token.`;
-
 // Mirrors the AgentSessionStatus enum in api-contract/model/sessions.proto. Duplicated
 // rather than imported because the generated capi module reaches for `window`.
 export const STATUS = {
@@ -16,8 +11,21 @@ export const STATUS = {
     REVOKED: 4,
 };
 
-export function sessionPending(session) {
-    return session?.status === STATUS.PENDING;
+// A request can be approved for REQUEST_TTL_MS and an approved session can
+// be collected for PICKUP_TTL_MS (state.AgentSessionPendingTTL and
+// agentSessionPickupTTL of the backend). Nothing writes an expiry: the time of
+// the create or of the approval says that the session is closed.
+export const REQUEST_TTL_MS = 10 * 60 * 1000;
+export const PICKUP_TTL_MS = 15 * 60 * 1000;
+
+const since = (date, now) => date instanceof Date && date.getTime() > 0 ? now - date.getTime() : 0;
+
+export function requestExpired(session, now = Date.now()) {
+    return session?.status === STATUS.PENDING && since(session.createdAt, now) >= REQUEST_TTL_MS;
+}
+
+export function sessionPending(session, now = Date.now()) {
+    return session?.status === STATUS.PENDING && !requestExpired(session, now);
 }
 
 // The token is minted when the agent collects an approved session, so a
@@ -34,8 +42,12 @@ export function sessionExpired(session, now = Date.now()) {
     return expiresAt !== null && expiresAt.getTime() <= now;
 }
 
+export function pickupExpired(session, now = Date.now()) {
+    return session?.status === STATUS.APPROVED && sessionExpiresAt(session) === null && since(session.approvedAt, now) >= PICKUP_TTL_MS;
+}
+
 export function sessionLive(session, now = Date.now()) {
-    return session?.status === STATUS.APPROVED && !sessionExpired(session, now);
+    return session?.status === STATUS.APPROVED && !sessionExpired(session, now) && !pickupExpired(session, now);
 }
 
 // Pending requests first because they are the only rows that need an action,
@@ -46,7 +58,7 @@ export function orderSessions(sessions, now = Date.now()) {
     const live = [];
     const dead = [];
     for (const session of sessions || []) {
-        if (sessionPending(session)) pending.push(session);
+        if (sessionPending(session, now)) pending.push(session);
         else if (sessionLive(session, now)) live.push(session);
         else dead.push(session);
     }
@@ -56,6 +68,7 @@ export function orderSessions(sessions, now = Date.now()) {
 export function sessionStatus(session, now = Date.now()) {
     switch (session?.status) {
         case STATUS.PENDING:
+            if (requestExpired(session, now)) return {label: "Expired", tone: "text-gray-500"};
             return {label: "Awaiting approval", tone: "text-amber-400"};
         case STATUS.REJECTED:
             return {label: "Rejected", tone: "text-gray-500"};
@@ -66,6 +79,7 @@ export function sessionStatus(session, now = Date.now()) {
             // Approved but never picked up. The distinction matters: the
             // operator did their part and the agent never came back.
             if (sessionExpiresAt(session) === null) {
+                if (pickupExpired(session, now)) return {label: "Expired, not collected", tone: "text-gray-500"};
                 return {label: "Approved, not collected", tone: "text-amber-400"};
             }
             return {label: "Active", tone: "text-green-400"};
@@ -78,5 +92,5 @@ export function sessionStatus(session, now = Date.now()) {
 // cannot. The label differs because rejecting a request the operator never made
 // is a different act from cutting off a session they approved.
 export function sessionStoppable(session, now = Date.now()) {
-    return sessionPending(session) || sessionLive(session, now);
+    return sessionPending(session, now) || sessionLive(session, now);
 }

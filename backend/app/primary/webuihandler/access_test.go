@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
@@ -19,14 +19,11 @@ func newAccessTestHandler(t *testing.T) (*Handler, apigen.Context) {
 	t.Helper()
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { store.Close() })
-	authzService, err := authz.Open(store)
-	if err != nil {
-		t.Fatalf("authz.Open: %v", err)
-	}
+	authzService := grants.Open(store)
 	for id, name := range map[uint64]string{1: "operator", 3: "three", 7: "seven", 8: "eight"} {
-		users.Write(store, &apigen.User{ID: id, Name: apigen.Some(name)})
+		statetest.WriteUser(store, &apigen.User{ID: id, Name: apigen.Some(name)})
 	}
-	if _, err := authzService.CreateGrant(clusterAdminGrant(1), store.Self()); err != nil {
+	if _, err := seedGrant(store, clusterAdminGrant(1)); err != nil {
 		t.Fatalf("seed admin grant: %v", err)
 	}
 	h := &Handler{Store: store, Queries: store.Queries(), Authz: authzService}
@@ -87,8 +84,8 @@ func TestAccessGrantTemplateCRUD(t *testing.T) {
 		Spec: apigen.AuthzGrantTemplateSpec{},
 	}); err == nil {
 		t.Fatal("template without rules should be rejected")
-	} else if apiErr, ok := err.(apigen.ApiErr); !ok || apiErr.Code != 400 {
-		t.Fatalf("validation failure should map to a 400 ApiErr, got %v", err)
+	} else if !valueRefused(err) {
+		t.Fatalf("the write should be refused for its value, got %v", err)
 	}
 
 	viewerPlus := anySelector()
@@ -135,7 +132,7 @@ func TestAccessGrantCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create template grant: %v", err)
 	}
-	if grant.ID == 0 || !authz.GrantSelects(grant, 7) || grant.Name.Present {
+	if grant.ID == 0 || !authz.GrantSelects(grant, authz.User(7)) || grant.Name.Present {
 		t.Fatalf("grant = %+v", grant)
 	}
 
@@ -144,21 +141,21 @@ func TestAccessGrantCRUD(t *testing.T) {
 		Grant: templateSource(authz.SpaceAdminTemplateID),
 	}); err == nil {
 		t.Fatal("missing bindings should be rejected")
-	} else if apiErr, ok := err.(apigen.ApiErr); !ok || apiErr.Code != 400 {
-		t.Fatalf("missing bindings should map to a 400 ApiErr, got %v", err)
+	} else if !brokenLaw(err, apigen.LawAuthzTemplateGrantEveryArgumentBoundOnce) {
+		t.Fatalf("missing bindings should break the law of the bindings, got %v", err)
 	}
 	if _, err := h.accessGrantsCreate(ctx, &apigen.AuthzGrant{
 		Users: authz.ExactUsers(70),
 		Grant: templateSource(authz.SpaceAdminTemplateID, spaceBinding(1, nodes.DefaultSpaceID)),
 	}); err == nil {
 		t.Fatal("a grant for a user that does not exist should be rejected")
-	} else if apiErr, ok := err.(apigen.ApiErr); !ok || apiErr.Code != 400 {
-		t.Fatalf("an unknown user should map to a 400 ApiErr, got %v", err)
+	} else if !accessRefused(err) {
+		t.Fatalf("an unknown user should be refused as an entity the author cannot see, got %v", err)
 	}
 
 	directSel := anySelector()
 	directSel.Permissions = exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW)
-	three, err := nodes.CreateSpace(h.Store, "three", h.Store.Self())
+	three, err := seedSpace(h.Store, "three")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,11 +195,11 @@ func TestAccessGrantCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if got := grantOf(written); got == nil || !got.Disabled || !authz.GrantSelects(got, 8) || got.ID != direct.ID {
+	if got := grantOf(written); got == nil || !got.Disabled || !authz.GrantSelects(got, authz.User(8)) || got.ID != direct.ID {
 		t.Fatalf("updated grant = %+v", got)
 	}
-	if m := writtenEntity(written, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT); m.meta.BlockSeq() != written.BlockSeq || m.meta.BlockSeq() <= row.Meta.BlockSeq() {
-		t.Fatalf("update receipt carries the grant as written at block %d, after %d in a frame at %d", m.meta.BlockSeq(), row.Meta.BlockSeq(), written.BlockSeq)
+	if m := writtenEntity(written, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT); m.meta.BlockSeq() != written.Block.BlockSeq || m.meta.BlockSeq() <= row.Meta.BlockSeq() {
+		t.Fatalf("update receipt carries the grant as written at block %d, after %d in a frame at %d", m.meta.BlockSeq(), row.Meta.BlockSeq(), written.Block.BlockSeq)
 	}
 
 	if err := deleteEntity(h, ctx, grantEntity, direct.ID); err != nil {
@@ -227,7 +224,7 @@ func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if !authz.GrantSelects(rule, 7) || authz.GrantSelects(rule, 8) {
+	if !authz.GrantSelects(rule, authz.User(7)) || authz.GrantSelects(rule, authz.User(8)) {
 		t.Fatalf("grant for all users but 8 = %+v", rule)
 	}
 
@@ -239,8 +236,8 @@ func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 		Grant: ruleSource(denyRule(targetsAccess)),
 	}); err == nil {
 		t.Fatal("a deny rule on the access entity should be rejected")
-	} else if apiErr, ok := err.(apigen.ApiErr); !ok || apiErr.Code != 400 {
-		t.Fatalf("validation failure should map to a 400 ApiErr, got %v", err)
+	} else if !valueRefused(err) {
+		t.Fatalf("the write should be refused for its value, got %v", err)
 	}
 
 	listed := heldGrants(t, h, ctx)
@@ -273,7 +270,7 @@ func TestAccessGrantForAllUsersAndBuiltin(t *testing.T) {
 		t.Fatalf("editing the builtin grant: got %v, want AccessBuiltinGrantErr", err)
 	}
 	edit.Users, edit.Disabled = builtin.Users, true
-	if _, err := updateEntity(h, ctx, &edit); !errors.Is(err, AccessBuiltinGrantErr) {
+	if _, err := updateEntity(h, ctx, &edit); !valueRefused(err) {
 		t.Fatalf("disabling the builtin grant: got %v, want AccessBuiltinGrantErr", err)
 	}
 
@@ -296,7 +293,7 @@ func TestAccessChangeSubscription(t *testing.T) {
 	}
 	select {
 	case block := <-sub:
-		if ms := slices.Collect(block.Mutations()); len(ms) != 1 || ms[0].Type() != apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT || !authz.GrantSelects(ms[0].Entity().Value.AuthzGrant, 3) {
+		if ms := slices.Collect(block.Mutations()); len(ms) != 1 || ms[0].Type() != apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT || !authz.GrantSelects(ms[0].Entity().Value.AuthzGrant, authz.User(3)) {
 			t.Fatalf("expected grant transaction, got %+v", block)
 		}
 	default:

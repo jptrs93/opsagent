@@ -1,7 +1,6 @@
 package webuihandler
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -9,43 +8,26 @@ import (
 	"io"
 	"iter"
 	"net/http"
-	"os"
 	"slices"
-	"time"
+	"strings"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/write"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/clusterhandler"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
-	"github.com/jptrs93/opsagent/backend/lib/engine/prepare"
 	"github.com/jptrs93/opsagent/backend/lib/engine/versionprovider"
+	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 )
 
 var InvalidRequestBodyErr = apigen.NewApiErr("Invalid request body", "invalid_request_body", http.StatusBadRequest)
 var MissingKeyErr = apigen.NewApiErr("Missing deployment identifier", "missing_key", http.StatusBadRequest)
-var NoPrepareOutputErr = apigen.NewApiErr("No prepare output found", "prepare_output_not_found", http.StatusNotFound)
-
-func (h *Handler) deploymentService() *deployments.Service {
-	s := &deployments.Service{Store: h.Store, Secrets: h.Secrets, GitVersions: h.GitVersions, Reservations: h.platformReservations, PrimaryNodeID: h.NodeID}
-	if h.Cluster != nil {
-		s.Cluster = h.Cluster
-	}
-	return s
-}
 
 const githubReleaseVersionsDisplayErr = "Releases could not be loaded from GitHub. Please try again."
 
 const deploymentEntity = apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT
-
-// Host access is derived from the spec, and is additional to ordinary
-// deployment permissions. Managed volumes and assets do not use raw host paths.
-func (h *Handler) requireDeploymentHostAccess(ctx apigen.Context, saved, proposed *apigen.DeploymentSpec, spaceID, deploymentID uint64) error {
-	return mapDenied(write.HostAccess(callerAccess{h, ctx}, saved, proposed, spaceID, deploymentID))
-}
 
 func (h *Handler) PostV1DeploymentsRecentlyDeleted(ctx apigen.Context, req *apigen.RecentlyDeletedDeploymentsRequest) (*apigen.RecentlyDeletedDeployments, error) {
 	const (
@@ -60,8 +42,7 @@ func (h *Handler) PostV1DeploymentsRecentlyDeleted(ctx apigen.Context, req *apig
 		if req.SpaceID.Present && cfg.Deployment.SpaceID != req.SpaceID.Value {
 			return false
 		}
-		return !internaldeploy.IsInternalConfig(&cfg) &&
-			h.canAccess(ctx, vView, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID)
+		return h.canAccess(ctx, vView, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID)
 	}, 0)
 	total := len(configs)
 	from := min(max(int(req.Offset), 0), total)
@@ -80,25 +61,11 @@ func (h *Handler) PostV1DeploymentsVersions(ctx apigen.Context, req *apigen.Depl
 
 	cfg := h.readableDeployment(req.DeploymentID)
 	if cfg == nil || cfg.Deployment.Spec.IsZero() {
-		return nil, deployments.NotFoundErr
+		return nil, deployrules.NotFoundErr
 	}
-	if err := h.requireEntityAccess(ctx, vView, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
+	if err := h.requireEntityAccess(ctx, vView, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployrules.NotFoundErr); err != nil {
 		return nil, err
 	}
-	if internaldeploy.IsInternalConfig(cfg) {
-		if h.GithubReleaseVersions == nil {
-			return nil, githubReleaseVersionsErr(fmt.Errorf("github release version loading is not configured"))
-		}
-		releases, err := h.GithubReleaseVersions.ListReleases(ctx, internaldeploy.Repo)
-		if err != nil {
-			return nil, githubReleaseVersionsErr(fmt.Errorf("listing releases: %w", err))
-		}
-		return &apigen.DeploymentVersions{
-			DeploymentID: req.DeploymentID,
-			Source:       apigen.DeploymentVersionsSourceOneof{GithubRelease: &apigen.DeploymentGithubReleaseVersions{Releases: derefVersions(releases)}},
-		}, nil
-	}
-
 	container := cfg.Deployment.Spec.Container()
 	switch {
 	case container != nil && container.Source.Value.NixImageBuild != nil:
@@ -128,7 +95,7 @@ func (h *Handler) PostV1DeploymentsVersions(ctx apigen.Context, req *apigen.Depl
 			Source:       apigen.DeploymentVersionsSourceOneof{ContainerImage: &apigen.DeploymentContainerImageVersions{Tags: derefVersions(tags)}},
 		}, nil
 	default:
-		return nil, deployments.NotFoundErr
+		return nil, deployrules.NotFoundErr
 	}
 }
 
@@ -146,32 +113,52 @@ func githubReleaseVersionsErr(err error) apigen.ApiErr {
 	return apigen.NewApiErr(githubReleaseVersionsDisplayErr, err.Error(), http.StatusBadGateway)
 }
 
+// PostV1Releases lists the releases of OpenDeploy a node may run, each with
+// the hash of its binary for each architecture.
+func (h *Handler) PostV1Releases(ctx apigen.Context, req *apigen.ReleasesRequest) (*apigen.Releases, error) {
+	if h.GithubReleaseVersions == nil {
+		return nil, githubReleaseVersionsErr(fmt.Errorf("github release version loading is not configured"))
+	}
+	releases, err := h.GithubReleaseVersions.Releases(ctx, nodesoftware.Repo, strings.TrimSpace(req.Version))
+	if err != nil {
+		return nil, githubReleaseVersionsErr(fmt.Errorf("listing releases: %w", err))
+	}
+	return &apigen.Releases{Releases: releases}, nil
+}
+
 // logQueryTargetNode authorizes a log query and resolves the node hosting the
 // requested logs: the deployment's node, the node of the newest instance of a
-// deleted deployment, or target_node_id for the node's system log
-// (deployment_id = 0). That log belongs to the opendeploy system
-// deployment on the node, so it is gated on view_logs for that deployment in
-// the system space, the same permission that reads any other deployment's
-// logs; nodes themselves carry no log permission.
-func (h *Handler) logQueryTargetNode(ctx apigen.Context, deploymentID, targetNodeID uint64) (uint64, error) {
-	if deploymentID == 0 {
-		if targetNodeID == 0 {
+// deleted deployment, or target_node_id for the log of a component of the
+// node, which view_logs on the node allows. The node stores the log of its
+// agent as deployment 0 and of its proxy as deployment 1, so the query it is
+// sent states that number.
+func (h *Handler) logQueryTargetNode(ctx apigen.Context, req *apigen.LogQueryRequest) (uint64, error) {
+	if req.NodeComponent != apigen.NodeComponent_NODE_COMPONENT_UNSPECIFIED {
+		if req.TargetNodeID == 0 || req.DeploymentID != 0 {
 			return 0, MissingKeyErr
 		}
-		self := h.systemDeploymentForNode(targetNodeID)
-		if self == nil {
-			return 0, deployments.NotFoundErr
-		}
-		if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, self.Deployment.SpaceID, self.Deployment.ID, deployments.NotFoundErr); err != nil {
+		if err := h.requireEntityAccess(ctx, vViewLogs, eNode, 0, req.TargetNodeID, deployrules.NotFoundErr); err != nil {
 			return 0, err
 		}
-		return targetNodeID, nil
+		switch req.NodeComponent {
+		case apigen.NodeComponent_NODE_COMPONENT_AGENT:
+			req.DeploymentID = nodesoftware.AgentLogDeploymentID
+		case apigen.NodeComponent_NODE_COMPONENT_NET:
+			req.DeploymentID = nodesoftware.NetproxyDeploymentID
+		default:
+			return 0, MissingKeyErr
+		}
+		return req.TargetNodeID, nil
+	}
+	deploymentID := req.DeploymentID
+	if deploymentID == 0 {
+		return 0, MissingKeyErr
 	}
 	cfg := h.readableDeployment(deploymentID)
 	if cfg == nil {
-		return 0, deployments.NotFoundErr
+		return 0, deployrules.NotFoundErr
 	}
-	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
+	if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployrules.NotFoundErr); err != nil {
 		return 0, err
 	}
 	if cfg.Deleted {
@@ -185,21 +172,15 @@ func (h *Handler) logQueryTargetNode(ctx apigen.Context, deploymentID, targetNod
 }
 
 func (h *Handler) PostV1DeploymentsLogQuery(ctx apigen.Context, req *apigen.LogQueryRequest) (*apigen.LogQueryResponse, error) {
-	nodeID, err := h.logQueryTargetNode(ctx, req.DeploymentID, req.TargetNodeID)
+	nodeID, err := h.logQueryTargetNode(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	if nodeID > 0 && nodeID != h.NodeID && h.Cluster != nil {
-		resp, err := h.Cluster.RequestLogQuery(ctx, nodeID, req)
-		if err != nil {
-			return nil, secondaryLogQueryErr(nodeID, err)
-		}
-		return resp, nil
+	resp, err := h.Cluster.RequestLogQuery(ctx, nodeID, req)
+	if err != nil {
+		return nil, secondaryLogQueryErr(nodeID, err)
 	}
-	if h.LogManager == nil {
-		return nil, apigen.NewApiErr("Log manager is not running", "log_manager_unavailable", http.StatusInternalServerError)
-	}
-	return h.LogManager.Query(ctx, req)
+	return resp, nil
 }
 
 func secondaryLogQueryErr(nodeID uint64, err error) error {
@@ -219,42 +200,27 @@ func (h *Handler) PostV1DeploymentsPrepareOutput(ctx apigen.Context, req *apigen
 
 		cfg := h.findConfigByID(req.DeploymentID)
 		if cfg == nil {
-			yield(nil, deployments.NotFoundErr)
+			yield(nil, deployrules.NotFoundErr)
 			return
 		}
-		if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployments.NotFoundErr); err != nil {
+		if err := h.requireEntityAccess(ctx, vViewLogs, eDeployment, cfg.Deployment.SpaceID, cfg.Deployment.ID, deployrules.NotFoundErr); err != nil {
 			yield(nil, err)
 			return
 		}
-		if nodeID := cfg.Deployment.PlacementNodeID(); nodeID > 0 && nodeID != h.NodeID && h.Cluster != nil {
-			reader, err := h.Cluster.RequestLogs(nodeID, &apigen.MsgToSecondary{
-				DeploymentLogRequest: apigen.Some(apigen.DeploymentLogRequest{PreparerOutput: apigen.Some(*req)}),
-			})
-			if err != nil {
-				yield(nil, apigen.NewApiErr(fmt.Sprintf("Secondary node %d is not connected", nodeID), "secondary_not_connected", 502))
-				return
-			}
-			defer reader.Close()
-			go func() {
-				<-ctx.Done()
-				reader.Close()
-			}()
-			streamPrepareOutputReader(reader, yield)
+		nodeID := cfg.Deployment.PlacementNodeID()
+		reader, err := h.Cluster.RequestLogs(nodeID, &apigen.MsgToSecondary{
+			DeploymentLogRequest: apigen.Some(apigen.DeploymentLogRequest{PreparerOutput: apigen.Some(*req)}),
+		})
+		if err != nil {
+			yield(nil, apigen.NewApiErr(fmt.Sprintf("Node %d is not connected", nodeID), "secondary_not_connected", 502))
 			return
 		}
-
-		localReq := *req
-		if localReq.Version == 0 {
-			localReq.Version = preparerOutputVersion(h.deploymentInstances(localReq.DeploymentID))
-			if localReq.Version == 0 {
-				localReq.Version = cfg.Version()
-			}
-		}
-		if localReq.Version == 0 {
-			yield(nil, NoPrepareOutputErr)
-			return
-		}
-		streamLocalPrepareOutput(ctx, h, &localReq, yield)
+		defer reader.Close()
+		go func() {
+			<-ctx.Done()
+			reader.Close()
+		}()
+		streamPrepareOutputReader(reader, yield)
 	}
 }
 
@@ -277,100 +243,6 @@ func streamPrepareOutputReader(r io.Reader, yield func(*apigen.PrepareOutputChun
 			return
 		}
 	}
-}
-
-func streamLocalPrepareOutput(ctx apigen.Context, h *Handler, req *apigen.PrepareOutputRequest, yield func(*apigen.PrepareOutputChunk, error) bool) {
-	f, err := waitForPrepareOutputFile(ctx, req.OutputPath())
-	if err != nil {
-		yield(nil, NoPrepareOutputErr)
-		return
-	}
-	defer f.Close()
-
-	buf := make([]byte, 32*1024)
-	drain := func() bool {
-		for {
-			n, readErr := f.Read(buf)
-			if n > 0 {
-				data := make([]byte, n)
-				copy(data, buf[:n])
-				if !yield(&apigen.PrepareOutputChunk{Data: data}, nil) {
-					return false
-				}
-			}
-			if readErr == io.EOF {
-				return true
-			}
-			if readErr != nil {
-				yield(nil, readErr)
-				return false
-			}
-		}
-	}
-
-	if !drain() {
-		return
-	}
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if !drain() {
-				return
-			}
-			if !preparingVersion(h.deploymentInstances(req.DeploymentID), req.Version) {
-				_ = drain()
-				return
-			}
-		}
-	}
-}
-
-func waitForPrepareOutputFile(ctx context.Context, path string) (*os.File, error) {
-	f, err := os.Open(path)
-	if err == nil {
-		return f, nil
-	}
-	if !os.IsNotExist(err) {
-		return nil, err
-	}
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-deadline:
-			return nil, os.ErrNotExist
-		case <-ticker.C:
-			f, err = os.Open(path)
-			if err == nil {
-				return f, nil
-			}
-			if !os.IsNotExist(err) {
-				return nil, err
-			}
-		}
-	}
-}
-
-// systemDeploymentForNode finds the live opendeploy system deployment of a
-// node, or nil when the node has none yet.
-func (h *Handler) systemDeploymentForNode(nodeID uint64) *apigen.DeploymentRecord {
-	events, err := h.Queries.ListActiveDeployments(context.Background())
-	if err != nil {
-		return nil
-	}
-	for _, cfg := range events {
-		if internaldeploy.IsSelfConfig(cfg) && cfg.Deployment.PlacementNodeID() == nodeID {
-			return cfg
-		}
-	}
-	return nil
 }
 
 // findConfigByID resolves a live deployment and answers nil for a deleted one.
@@ -423,57 +295,4 @@ func (h *Handler) deploymentByID(deploymentID uint64) *apigen.DeploymentRecord {
 		return nil
 	}
 	return erru.Must(event, err)
-}
-
-// deploymentInstances returns every live scheduled instance of a deployment
-// that has reported a status, newest instance first, falling back to the last
-// instance an ordinal ran once it has none. A deployment mid-rollover has more
-// than one, so callers must not treat the newest as speaking for all of them: it
-// can be STOPPED or STARTING while an older instance still serves. The final
-// instances of the view state are what keep prepare output and logs reachable
-// after a stop.
-func (h *Handler) deploymentInstances(deploymentID uint64) []apigen.InstanceState {
-	states := make([]apigen.InstanceState, 0, 2)
-	for _, state := range h.Store.FetchScheduledSnapshot(nil) {
-		if state.Instance.Deployment.DeploymentID != deploymentID {
-			continue
-		}
-		states = append(states, state)
-	}
-	slices.SortFunc(states, func(a, b apigen.InstanceState) int {
-		return cmp.Compare(b.Instance.ID, a.Instance.ID)
-	})
-	return slices.DeleteFunc(states, func(s apigen.InstanceState) bool { return !s.Status.Present })
-}
-
-// preparerOutputVersion picks the deployment version a caller asking for the
-// "latest" prepare output wants: the version of an instance with an in-flight
-// prepare if there is one, else of the newest instance that has prepared
-// anything. Returns 0 when none has.
-func preparerOutputVersion(instances []apigen.InstanceState) uint32 {
-	for i := range instances {
-		if p := instances[i].Status.Value.Preparer; p.Present && prepare.InProgress(p.Value) {
-			return instances[i].Instance.Deployment.Version
-		}
-	}
-	for i := range instances {
-		if instances[i].Status.Value.Preparer.Present {
-			return instances[i].Instance.Deployment.Version
-		}
-	}
-	return 0
-}
-
-// preparingVersion reports whether any live instance is still preparing the
-// given deployment version. An output stream follows one version, so a
-// rollover starting or finishing the prepare of another version's instance
-// must not terminate it.
-func preparingVersion(instances []apigen.InstanceState, version uint32) bool {
-	for i := range instances {
-		p := instances[i].Status.Value.Preparer
-		if instances[i].Instance.Deployment.Version == version && p.Present && prepare.InProgress(p.Value) {
-			return true
-		}
-	}
-	return false
 }

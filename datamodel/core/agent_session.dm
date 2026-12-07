@@ -3,12 +3,23 @@
 // Agreed on 2026-12-03 as the final form, and not written in the type below:
 // an agent session exists to write, so it is a write session of core from
 // its start, opened by the write that approves it. See user_session.dm.
+//
+// - An agent requests a session with an agent session invite of the user:
+//   the request is the create of a session in the status pending, authored
+//   by the invite, and invite names it. A session a user creates for itself
+//   is approved from its start and names no invite.
+// - A request can be approved for ten minutes, and an approved session can
+//   be collected for fifteen. No write closes one that has expired: the
+//   time of its write says so, and its status stays as it was written.
+// - The create of a request is taken while every other pending request of
+//   its user has expired. This is a rule of the operation group, since it
+//   reads the time of the block.
 
-type AgentSession@18 root {
+type AgentSession@R18 {
     id@1: u64 [key]
-    session_id@2: string [min_length = 1, mutable = false]
-    user_id@3: User.id [mutable = false]
-    status@4: enum AgentSessionStatus {
+    session_id@2: NonEmptyString
+    user_id@3: User.id
+    status@4: enum AgentSessionStatus@E2 {
         Pending@1
         Approved@2
         Rejected@3
@@ -20,32 +31,39 @@ type AgentSession@18 root {
         }
     }
     approved_at@5: ?i64
-    requesting_address@6: string [mutable = false]
-    approval_code@7: ?string [min_length = 1, mutable = false]
+    requesting_address@6: string
+    approval_code@7: ?NonEmptyString
     token@8: ?type AgentToken {
-        hash@1: ?bytes [min_length = 1]
-        prefix@2: string [min_length = 1]
+        hash@1: ?NonEmptyBytes
+        prefix@2: NonEmptyString
         expires_at@3: i64
     }
-    laws {
-        agent_session_id {
-            unique (session_id)
-        }
-        token_follows_approval {
+    // the invite the request followed
+    invite@9: ?AgentSessionInvite.id
+    laws value {
+        token_follows_approval@1 {
             assert token is absent || status == Approved || status == Revoked
         }
-        approved_at_follows_status {
+        approved_at_follows_status@2 {
             assert approved_at is absent || status != Pending
             assert approved_at is present || status == Pending || status == Rejected
         }
-        one_pending_request where status == Pending {
-            unique (user_id)
-        }
-        token_minted_once on update {
+    }
+    laws instance {
+        token_minted_once@3 on update {
             assert before.token is absent || before.token == after.token
         }
-        never_deleted on delete {
+        never_deleted@4 on delete {
             forbid true
         }
+        fixed_after_creation@5 on update {
+            immutable (session_id, user_id, requesting_address, approval_code, invite)
+        }
+    }
+    laws entity {
+        agent_session_id@6 {
+            unique (session_id)
+        }
+        reserve @7
     }
 }

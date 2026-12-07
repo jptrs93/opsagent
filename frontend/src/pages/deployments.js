@@ -8,13 +8,14 @@ import {statusPage} from "./status.js";
 import {deploymentEditorWidget} from "../components/deploymentEditorWidget.js";
 import {capi} from "../capi/index.js";
 import {createDeployment, updateDeployment} from "../state/deploymentWrites.js";
-import {loadAssetPreview, uploadAsset} from "../lib/assetContent.js";
+import {createAsset, loadAssetPreview, saveAssetVersion} from "../lib/assetContent.js";
 import {
     assetDirectoriesS,
     assetMetasS,
     deploymentsS,
     nodesS,
     secretRefsS,
+    serviceAccountsS,
     spacesS,
     plainValueRefsS,
     vaultDirectoriesS,
@@ -29,10 +30,11 @@ const OVERVIEW = "overview";
 
 const defaultEditorActions = () => ({
     validateSource: request => capi.postV1ReposValidate(request),
+    checkCertificate: request => capi.postV1SecretsCheckCertificate(request),
     loadDeploymentVersions: request => capi.postV1DeploymentsVersions(request),
     loadAsset: loadAssetPreview,
-    createAsset: request => uploadAsset({key: request.key, space_id: Number(request.spaceId || 0)}, request.blob),
-    saveVersion: request => uploadAsset({asset_id: Number(request.assetId)}, request.blob),
+    createAsset: request => createAsset({key: request.key, spaceId: request.spaceId}, request.blob),
+    saveVersion: request => saveAssetVersion(request.assetId, request.blob),
     createDeployment,
     updateDeployment,
 });
@@ -53,6 +55,7 @@ export function deploymentsPage(onOpenLogs = () => {}, options = {}) {
         plainValueRefs: plainValueRefsS,
         vaultDirectories: vaultDirectoriesS,
         assetDirectories: assetDirectoriesS,
+        serviceAccounts: serviceAccountsS,
     });
 
     const tabs = van.state([]);

@@ -14,8 +14,8 @@ import "state_trees"
 //
 // - The part is cut by the scope of the viewer: the paths its grants and
 //   the node access policies let it take. The primary computes the scope
-//   and sends nothing outside it. No viewer takes a keyslot or a chunk
-//   record.
+//   and sends nothing outside it. No viewer takes a keyslot, a root key or
+//   a chunk record.
 // - The part holds the view state of a list and not the list. Where a tree
 //   holds more of a list than its view state, a descriptor states how many
 //   elements the list holds.
@@ -35,7 +35,7 @@ import "state_trees"
 //   part of the viewer, or one or more sidecars, or it is a heartbeat.
 // - A sidecar is a value that is no part of a state tree. It is sent whole,
 //   replaces the one the viewer held, and has no block of its own.
-type ViewerMessage mat {
+type ViewerMessage@M {
     reserve @1, @2, @3
     // nothing but block_seq changed
     heartbeat@4: bool
@@ -81,7 +81,7 @@ type ViewerMessage mat {
     // a message for each deployment whose ingress the primary cannot serve
     // as stated, within the deployments the viewer takes
     ingress_diagnostics@6: ?type IngressDiagnosticList {
-        items@1: []type IngressDiagnostic {
+        items@1: []type IngressDiagnostic@C1 {
             deployment_id@1: core.Deployment.id
             message@2: string
         }
@@ -89,14 +89,15 @@ type ViewerMessage mat {
     secrets_status@7: ?type SecretsStatus {
         // the master key is loaded
         unlocked@1: bool
+        // a root key that is not revoked exists
         root_key_configured@2: bool
-        // no user has rotated the root key the installer printed
+        // no user authored the root key that is not revoked
         root_key_rotation_due@3: bool
     }
     // derived for the viewer from the node access policies: the spaces each
     // node the viewer takes may run, within the spaces the viewer takes
     node_access@9: ?type NodeAccessList {
-        items@1: []type NodeAccess {
+        items@1: []type NodeAccess@C2 {
             node_id@1: core.Node.id
             run_deployment_spaces@2: []core.Space.id
         }
@@ -117,10 +118,11 @@ type ViewerMessage mat {
 //   removal for each path the viewer no longer takes, and the leaves under
 //   each path it gained. The whole part is not sent again.
 // - No change of one tree depends on a change of the other.
-type BlockFrame mat {
-    block_seq@1: i64
-    // the leader's clock at the block: the time of its last event, epoch ms
-    time@2: i64
+type BlockFrame@M {
+    reserve @1, @2
+    // the block the frame is at: its number, its epoch, its time and its
+    // seal, which states the number of the last event of each stream
+    block@6: state_trees.State.BlockMeta
     core@3: ?CoreFrame
     reported@4: ?ReportedFrame
     // The size of the write log at the block: the bytes of every block up
@@ -132,25 +134,22 @@ type BlockFrame mat {
 
 // The changes to CoreStateTree, applied in order.
 //
-// CoreFrame and ReportedFrame hold the same fields today. They are types of
-// their own, and one may come to hold what the other does not.
+// CoreFrame and ReportedFrame hold the same fields, and each carries the
+// changes of its own tree: a change of one cannot hold a leaf of the other.
 type CoreFrame {
-    // The number of the last event of the core stream at the block. A
-    // frame is cut by the scope of the viewer, so the events a viewer is
-    // sent changes of need not be consecutive.
-    write_seq@1: u64
-    changes@2: []StateChange
+    reserve @1
+    changes@2: []CoreStateChange
 }
 
 // The changes to ReportedStateTree, applied in order.
 type ReportedFrame {
-    // the number of the last event of the reported stream at the block
-    write_seq@1: u64
-    changes@2: []StateChange
+    reserve @1
+    changes@2: []ReportedStateChange
 }
 
-// One change to a tree: the leaf now at a path, or the removal of a path.
-type StateChange {
+// One change to the core tree: the leaf now at a path, or the removal of a
+// path. ReportedStateChange is the same for the reported tree.
+type CoreStateChange@C3 {
     reserve @1
     // The tag of each field and the id of each element on the way from the
     // top type of the tree to the leaf. The element of a list of versions
@@ -161,75 +160,119 @@ type StateChange {
     removed@3: bool
     // the leaf at the path, absent in a removal. A JSON response carries
     // entity_type, entity_id and version beside it
-    leaf@4: ?StateLeaf
-    laws {
-        a_change_sets_or_removes {
+    leaf@4: ?CoreStateLeaf
+    laws value {
+        a_change_sets_or_removes@1 {
             forbid removed && leaf is present
             forbid !removed && leaf is absent
         }
     }
 }
 
-// One leaf as a frame carries it. In a tree the kind of a leaf is a
-// function of its path, and a frame states the kind as well.
+// One change to the reported tree: the leaf now at a path, or the removal
+// of a path.
+type ReportedStateChange@C5 {
+    reserve @1
+    // The tag of each field and the id of each element on the way from the
+    // top type of the tree to the leaf. The element of a list of versions
+    // is the version. Every element is below 2^53.
+    path@2: []u64
+    // the path is gone, with everything under it
+    removed@3: bool
+    // the leaf at the path, absent in a removal. A JSON response carries
+    // entity_type, entity_id and version beside it
+    leaf@4: ?ReportedStateLeaf
+    laws value {
+        a_change_sets_or_removes@1 {
+            forbid removed && leaf is present
+            forbid !removed && leaf is absent
+        }
+    }
+}
+
+// One leaf of the core tree as a frame carries it. In a tree the kind of a
+// leaf is a function of its path, and a frame states the kind as well.
 //
-// - An entity of core is in its wrapper, with the metadata of its last
-//   write. An entity of reported is the leaf itself.
-// - A DeploymentWrapper is one version of a deployment, and a
+// - The numbers are one numbering with ReportedStateLeaf: a number is one
+//   kind of leaf, whichever tree it is in. Numbers 23 to 27, 39 and 40 are
+//   leaves of the reported tree alone and are not used here.
+// - An entity is in its wrapper, with the metadata of its last write.
+// - An OptionalDeploymentWrapper is one version of a deployment, and a
 //   SecretWrapper, a PlainValueWrapper or an AssetWrapper one version of a
 //   value.
-// - An InstanceStatus or a NodeStatus is one version of the statuses of its
-//   instance or its node. A frame carries the latest.
 // - Number 28 is the id leaf of an element: a deployment, a secret, a plain
-//   value, an asset, the user of a group of sessions, and in the reported
-//   tree a space, a deployment, and the instance or the node of a list of
-//   statuses. Number 30 is the hostname leaf of an
-//   ACME hostname group.
-// - A keyslot (9) and a chunk record (25 to 27) are in no scope.
-// - Numbers 34 to 41 are the counts of an entity type, one leaf for each
-//   type (state_trees/core_state_tree.dm).
-// - Number 10 is kept for the root key, which the built trees do not hold.
-type StateLeaf {
-    value@1: reserve @10, @29
-        | state_trees.SystemConfigWrapper@1
-        | state_trees.NodeWrapper@2
-        | state_trees.NetworkPolicyWrapper@3
-        | state_trees.SpaceDomainPolicyWrapper@4
-        | state_trees.NodeAccessPolicyWrapper@5
-        | state_trees.AuthzGrantTemplateWrapper@6
-        | state_trees.AuthzGrantWrapper@7
-        | state_trees.NixStoreResetWrapper@8
-        | state_trees.SecretKeyslotWrapper@9
-        | state_trees.AcmeIssuanceAttemptWrapper@11
-        | state_trees.SpaceWrapper@12
-        | state_trees.DeploymentWrapper@13
-        | state_trees.InstanceWrapper@14
-        | state_trees.SecretWrapper@15
-        | state_trees.PlainValueWrapper@16
-        | state_trees.VaultDirectoryWrapper@17
-        | state_trees.AssetWrapper@18
-        | state_trees.AssetDirectoryWrapper@19
-        | state_trees.UserWrapper@20
-        | state_trees.AgentSessionWrapper@21
-        | state_trees.UserSessionWrapper@22
-        | reported.InstanceStatus@23
-        | reported.NodeStatus@24
+//   value, an asset, and the user of a group of sessions. Number 30 is the
+//   hostname leaf of an ACME hostname group.
+// - A keyslot (9) and a root key (10) are in no scope.
+// - Numbers 34 to 38 and 41 are the counts of an entity type, one leaf for
+//   each type (state_trees/core_state_tree.dm).
+type CoreStateLeaf {
+    value@1: reserve @29
+        | state_trees.Wrapper<core.SystemConfig>@1
+        | state_trees.Wrapper<core.Node>@2
+        | state_trees.Wrapper<core.NetworkPolicy>@3
+        | state_trees.Wrapper<core.SpaceDomainPolicy>@4
+        | state_trees.Wrapper<core.NodeAccessPolicy>@5
+        | state_trees.Wrapper<core.AuthzGrantTemplate>@6
+        | state_trees.Wrapper<core.AuthzGrant>@7
+        | state_trees.Wrapper<core.NixStoreReset>@8
+        | state_trees.Wrapper<core.SecretKeyslot>@9
+        | state_trees.Wrapper<core.RootKey>@10
+        | state_trees.Wrapper<core.AcmeIssuanceAttempt>@11
+        | state_trees.Wrapper<core.Space>@12
+        | state_trees.Wrapper<?core.Deployment>@13
+        | state_trees.Wrapper<core.Instance>@14
+        | state_trees.Wrapper<core.Secret>@15
+        | state_trees.Wrapper<core.PlainValue>@16
+        | state_trees.Wrapper<core.VaultDirectory>@17
+        | state_trees.Wrapper<core.Asset>@18
+        | state_trees.Wrapper<core.AssetDirectory>@19
+        | state_trees.Wrapper<core.User>@20
+        | state_trees.Wrapper<core.AgentSession>@21
+        | state_trees.Wrapper<core.UserSession>@22
+        | u64@28
+        | string@30
+        | state_trees.Wrapper<core.UserInvite>@31
+        | state_trees.Wrapper<core.UserRecovery>@32
+        | ListDescriptor@33
+        | state_trees.CoreStateTree.CoreCounts.EntityCounts@34
+        | state_trees.CoreStateTree.CoreCounts.DeploymentCounts@35
+        | state_trees.CoreStateTree.CoreCounts.InstanceCounts@36
+        | state_trees.CoreStateTree.CoreCounts.NodeCounts@37
+        | state_trees.CoreStateTree.CoreCounts.ValueCounts@38
+        | state_trees.CoreStateTree.CoreCounts.ReconcilingEntityCounts@41
+        | state_trees.Wrapper<core.NodeInvite>@42
+        | state_trees.Wrapper<core.NodeProfile>@43
+        | state_trees.Wrapper<core.ServiceAccount>@45
+        | state_trees.Wrapper<core.InstanceSession>@46
+        | state_trees.Wrapper<core.AgentSessionInvite>@47
+}
+
+// One leaf of the reported tree as a frame carries it. The numbers are
+// those of CoreStateLeaf, and numbers this type does not list are leaves of
+// the core tree alone.
+//
+// - An entity is the leaf itself, with no wrapper.
+// - An InstanceStatus, a NodeObservedStatus or a NodeReportedStatus is one
+//   version of the statuses of its instance or its node. A frame carries
+//   the latest.
+// - Number 28 is the id leaf of an element: a space, a deployment, and the
+//   instance or the node of a list of statuses.
+// - A chunk record (25 to 27) is in no scope.
+// - Numbers 34, 39 and 40 are the counts of an entity type, one leaf for
+//   each type (state_trees/reported_state_tree.dm).
+type ReportedStateLeaf {
+    value@1: reported.InstanceStatus@23
+        | reported.NodeObservedStatus@24
         | reported.LogChunk@25
         | reported.DeploymentMetricsChunk@26
         | reported.NodeMetricsChunk@27
         | u64@28
-        | string@30
-        | state_trees.UserInviteWrapper@31
-        | state_trees.UserRecoveryWrapper@32
         | ListDescriptor@33
-        | state_trees.EntityCounts@34
-        | state_trees.DeploymentCounts@35
-        | state_trees.InstanceCounts@36
-        | state_trees.NodeCounts@37
-        | state_trees.ValueCounts@38
-        | state_trees.InstanceStatusCounts@39
-        | state_trees.NodeStatusCounts@40
-        | state_trees.ReconcilingEntityCounts@41
+        | state_trees.ReportedStateTree.ReportedCounts.EntityCounts@34
+        | state_trees.ReportedStateTree.ReportedCounts.InstanceStatusCounts@39
+        | state_trees.ReportedStateTree.ReportedCounts.NodeStatusCounts@40
+        | reported.NodeReportedStatus@44
 }
 
 // Stands in a frame for a list of a state tree that the frame does not
@@ -237,8 +280,9 @@ type StateLeaf {
 //
 // - It has a tag of its own in the element, beside the list: numbers 2 and
 //   5 of DeploymentState, for the versions and the instances of a
-//   deployment, and number 2 of InstanceStatuses and of NodeStatuses, for
-//   the versions of the statuses of an instance and of a node.
+//   deployment, and number 2 of InstanceStatuses, of NodeObservedStatuses
+//   and of NodeReportedStatuses, for the versions of the statuses of an
+//   instance and of a node.
 // - The list of the deployments of a space has none.
 type ListDescriptor {
     count@1: u64

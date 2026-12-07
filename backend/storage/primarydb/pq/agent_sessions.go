@@ -24,7 +24,9 @@ type AgentSession struct {
 	RequestingAddress string
 	ApprovalCode      string
 	ApprovedAt        int64
-	Meta              apigen.WriteMetadata
+	// Invite is the agent session invite the request followed, or 0.
+	Invite uint64
+	Meta   apigen.WriteMetadata
 }
 
 // Collected reports whether the session's token was minted.
@@ -44,7 +46,7 @@ func (r AgentSession) Proto() *apigen.AgentSession {
 func (r AgentSession) Entity() *apigen.AgentSession {
 	s := &apigen.AgentSession{
 		ID: r.ID, SessionID: r.SessionID, UserID: r.UserID, Status: apigen.AgentSessionStatus(r.Status),
-		RequestingAddress: r.RequestingAddress, ApprovedAt: unixTime(r.ApprovedAt),
+		RequestingAddress: r.RequestingAddress, ApprovedAt: unixTime(r.ApprovedAt), Invite: maybeID(r.Invite),
 	}
 	if r.ApprovalCode != "" {
 		s.ApprovalCode = apigen.Some(r.ApprovalCode)
@@ -55,11 +57,11 @@ func (r AgentSession) Entity() *apigen.AgentSession {
 	return s
 }
 
-const agentSessionColumns = `id, session_id, user_id, created_at, expires_at, token_hash, token_prefix, status, requesting_address, approval_code, approved_at, metadata`
+const agentSessionColumns = `id, session_id, user_id, created_at, expires_at, token_hash, token_prefix, status, requesting_address, approval_code, approved_at, invite, metadata`
 
 func scanAgentSession(row scanner) (AgentSession, error) {
 	var i AgentSession
-	err := row.Scan(&i.ID, &i.SessionID, &i.UserID, &i.CreatedAt, &i.ExpiresAt, &i.TokenHash, &i.TokenPrefix, &i.Status, &i.RequestingAddress, &i.ApprovalCode, &i.ApprovedAt, metadataInto(&i.Meta))
+	err := row.Scan(&i.ID, &i.SessionID, &i.UserID, &i.CreatedAt, &i.ExpiresAt, &i.TokenHash, &i.TokenPrefix, &i.Status, &i.RequestingAddress, &i.ApprovalCode, &i.ApprovedAt, &i.Invite, metadataInto(&i.Meta))
 	return i, err
 }
 
@@ -84,6 +86,10 @@ func (q *Queries) GetAgentSession(ctx context.Context, sessionID string) (AgentS
 	return scanAgentSession(q.db.QueryRowContext(ctx, `SELECT `+agentSessionColumns+` FROM agent_sessions WHERE session_id = ?`, sessionID))
 }
 
+func (q *Queries) GetAgentSessionByID(ctx context.Context, id uint64) (AgentSession, error) {
+	return scanAgentSession(q.db.QueryRowContext(ctx, `SELECT `+agentSessionColumns+` FROM agent_sessions WHERE id = ?`, id))
+}
+
 func (q *Queries) ListAgentSessionsForUser(ctx context.Context, userID uint64) ([]AgentSession, error) {
 	return q.listAgentSessions(ctx, `WHERE user_id = ? ORDER BY created_at DESC, id DESC`, userID)
 }
@@ -106,13 +112,13 @@ func (q *Queries) reduceAgentSession(ctx context.Context, md *apigen.WriteMetada
 	if s.Token.Present {
 		tokenHash, tokenPrefix, expiresAt = s.Token.Value.Hash.Value, s.Token.Value.Prefix, s.Token.Value.ExpiresAt.Unix()
 	}
-	return q.exec(ctx, `INSERT INTO agent_sessions (id, session_id, user_id, created_at, expires_at, token_hash, token_prefix, status, requesting_address, approval_code, approved_at, metadata)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.exec(ctx, `INSERT INTO agent_sessions (id, session_id, user_id, created_at, expires_at, token_hash, token_prefix, status, requesting_address, approval_code, approved_at, invite, metadata)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET session_id = excluded.session_id, user_id = excluded.user_id, expires_at = excluded.expires_at,
   token_hash = excluded.token_hash, token_prefix = excluded.token_prefix, status = excluded.status, requesting_address = excluded.requesting_address,
-  approval_code = excluded.approval_code, approved_at = excluded.approved_at, metadata = excluded.metadata`,
+  approval_code = excluded.approval_code, approved_at = excluded.approved_at, invite = excluded.invite, metadata = excluded.metadata`,
 		id, s.SessionID, s.UserID, md.CreatedTime, expiresAt, notNullBlob(tokenHash), tokenPrefix, int64(s.Status), s.RequestingAddress, s.ApprovalCode.Value, unixOrZero(s.ApprovedAt),
-		metadataBlob(md))
+		s.Invite.Value, metadataBlob(md))
 }
 
 func (q *Queries) deleteAgentSessionRow(ctx context.Context, id uint64) error {

@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package opsagent.v1;
+
+import "api-contract/options.proto";
+import "buf/validate/validate.proto";
+
+option go_package = "github.com/jptrs93/opsagent/backend/apigen";
+
+// NodeProfile is the configuration of the machine that a node applies when
+// the node references the profile. A profile is in no space, and a cluster
+// admin writes it. A section that is absent is not managed: the node leaves
+// that part of the machine as it is. A section that is present is owned
+// whole by the node.
+message NodeProfile {
+  uint64 id = 1 [(cp.js_type) = "number"];
+  string name = 2 [(buf.validate.field).string = {min_len: 1, max_len: 64}];
+  SshServer ssh = 3;
+}
+
+// SshServer is the OpenSSH server of the machine: whether it accepts
+// passwords, and the keys each account accepts. The profile creates no
+// account.
+message SshServer {
+  bool password_authentication = 1;
+  SshKeysMode mode = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  repeated SshAccount accounts = 3;
+}
+
+// SshKeysMode is how the keys of a profile stand beside the keys an account
+// holds in its own ~/.ssh/authorized_keys.
+enum SshKeysMode {
+  SSH_KEYS_MODE_UNSPECIFIED = 0;
+  // The keys of the profile are accepted beside the account's own keys.
+  SSH_KEYS_MODE_ADDED = 1;
+  // The keys of the profile are the only keys sshd accepts, and an account
+  // the profile does not list accepts none.
+  SSH_KEYS_MODE_EXACT = 2;
+}
+
+// SshAccount is the keys one account of the machine accepts.
+message SshAccount {
+  string user = 1 [(buf.validate.field).string.min_len = 1];
+  repeated AuthorizedKey authorized_keys = 2;
+}
+
+message AuthorizedKey {
+  // An OpenSSH public key line: the type and the key.
+  string key = 1 [(buf.validate.field).string.min_len = 1];
+  string comment = 2;
+}
+
+// AppliedProfile is the profile a node applied to its machine, or failed to
+// apply a section of: the profile and the version of it. The profile may be
+// deleted since, so the id is no reference.
+message AppliedProfile {
+  uint64 profile_id = 1 [(cp.js_type) = "number"];
+  uint64 version = 2 [(cp.js_type) = "number"];
+  // The accounts the SSH section lists that the machine does not have, in
+  // ascending order. Their keys are written and sign in to nothing.
+  repeated string ssh_missing_accounts = 3;
+}

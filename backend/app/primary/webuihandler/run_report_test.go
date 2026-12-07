@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -20,7 +19,7 @@ func TestRunReportCarriesTheCrashReasonOfARunTheAgentEnded(t *testing.T) {
 	inst := statetest.CreateInstance(store, created.Deployment.ID, created.Version(), created.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	started := time.Now().Add(-time.Minute)
 	write := func(restarts uint32, status apigen.RunningStatus, exitCode apigen.Maybe[int32], reason apigen.CrashReason) {
-		instances.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
+		statetest.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
 			s.BumpUpdatedAt()
 			runner := apigen.RunnerStatus{
 				Status:           status,
@@ -45,7 +44,8 @@ func TestRunReportCarriesTheCrashReasonOfARunTheAgentEnded(t *testing.T) {
 	write(2, apigen.RunningStatus_RUNNING_STATUS_RUNNING, apigen.Maybe[int32]{}, none)
 	write(2, apigen.RunningStatus_RUNNING_STATUS_CRASHED, apigen.Some(int32(2)), none)
 
-	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: created.Deployment.PlacementNodeID()}
+	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries()}
+	sessionOf(h, created.Deployment.PlacementNodeID())
 	for _, tc := range []struct {
 		run      int32
 		exitCode int32
@@ -78,10 +78,11 @@ func TestAViewerReceivesTheCrashReasonWithTheReport(t *testing.T) {
 	spec.Workload.Value.Container.Version = "1.25"
 	created := createTestDeployment(store, "primary", 1, "web", &spec)
 	inst := statetest.CreateInstance(store, created.Deployment.ID, created.Version(), created.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries(), NodeID: created.Deployment.PlacementNodeID()}
+	h := &Handler{SystemConfig: testConfigService(t, store), Store: store, Queries: store.Queries()}
+	sessionOf(h, created.Deployment.PlacementNodeID())
 	stream := followAs(t, h, apigen.Context{Ctx: context.Background()})
 	const reason = apigen.CrashReason_CRASH_REASON_START_FAILED
-	instances.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
+	statetest.WriteStatus(store, inst.ID, func(s *apigen.InstanceStatus) bool {
 		s.BumpUpdatedAt()
 		s.Runner = apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_CRASHED, NumberOfRestarts: 1, CrashReason: reason})
 		return true

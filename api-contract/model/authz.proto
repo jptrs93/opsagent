@@ -19,6 +19,7 @@ enum AuthzVerb {
   AUTHZ_VERB_USE_HOST_MOUNTS = 7;   // required when a deployment spec uses host mounts
   AUTHZ_VERB_USE_HOST_NETWORK = 8;  // required when a deployment spec uses host networking
   AUTHZ_VERB_USE_PRIVILEGED_PORTS = 9;  // required when a deployment spec claims a host port below 1024
+  AUTHZ_VERB_RUN_AS = 10;  // on a service account: required to write a deployment whose spec names the account
 }
 
 enum AuthzEntityKind {
@@ -33,6 +34,7 @@ enum AuthzEntityKind {
   AUTHZ_ENTITY_KIND_USER = 8;
   AUTHZ_ENTITY_KIND_ACCESS = 9;
   AUTHZ_ENTITY_KIND_DOMAIN_POLICY = 10;
+  AUTHZ_ENTITY_KIND_SERVICE_ACCOUNT = 11;  // cluster-level: a request on it states space 0
 }
 
 enum AuthzArgumentKind {
@@ -43,8 +45,8 @@ enum AuthzArgumentKind {
   AUTHZ_ARGUMENT_KIND_ENTITY_REF = 4;
 }
 
-// AuthzEntityRef names one deployment. A rule names single deployments and
-// no other entity.
+// AuthzEntityRef names one deployment or one service account. A rule names
+// single entities of those two kinds and of no other.
 message AuthzEntityRef {
   AuthzEntityRefTarget target = 1 [(cp.go_value) = true];
 }
@@ -57,6 +59,7 @@ message AuthzEntityRefTarget {
   // holds one.
   oneof value {
     uint64 deployment = 2 [(cp.js_type) = "number"];
+    uint64 service_account = 14 [(cp.js_type) = "number"];
   }
   // 1 and 3 to 13 named a space, a secret, a plain value, an asset, a node,
   // the system config, a user, a grant template, a grant, a global rule, a
@@ -247,12 +250,19 @@ enum AuthzGrantBuiltin {
   AUTHZ_GRANT_BUILTIN_USER_VISIBILITY = 1;  // every user may view every user; always enabled
 }
 
-// AuthzUserSelector names the users a grant applies to, in the form of the
-// other selectors: exact_users lists them, all_users_excluding is every user
-// but the listed ones, and an empty list there is every user.
+// AuthzUserSelector names who a grant applies to. Exactly one of the three
+// is set. exact_users lists users, all_users_excluding is every user but the
+// listed ones, and an empty list there is every user.
+// exact_service_accounts lists service accounts: all_users_excluding never
+// selects one.
 message AuthzUserSelector {
   UserIdList exact_users = 1;
   UserIdList all_users_excluding = 2;
+  ServiceAccountIdList exact_service_accounts = 3;
+}
+
+message ServiceAccountIdList {
+  repeated uint64 values = 1 [(cp.js_type) = "number"];
 }
 
 message UserIdList {

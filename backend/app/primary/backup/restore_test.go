@@ -11,6 +11,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq/pqtest"
 )
 
 type logSource struct{ q *pq.Queries }
@@ -31,13 +32,14 @@ func writeSpacesForTest(t *testing.T, q *pq.Queries, from, n uint64) {
 	t.Helper()
 	ctx := context.Background()
 	for id := from; id < from+n; id++ {
-		last, seal, err := q.LastSeal(ctx)
+		last, err := q.LastBlock(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		at := int64(1_800_000_000_000 + id)
 		if err := q.Tx(ctx, func(tx *pq.Queries) error {
-			w := tx.OpenBlock(last, seal)
-			w.Begin(apigen.UserAuthor(1).Header(int64(1_800_000_000_000 + id)))
+			w := tx.OpenBlock(last, at)
+			w.Begin(apigen.UserAuthor(1).Header(at))
 			w.Apply(ctx, pq.SpaceMutation(pq.Create, apigen.Space{ID: id, Name: strings.Repeat("s", 40) + string(rune('a'+id%26))}))
 			w.End(ctx)
 			_, err := w.Seal(ctx)
@@ -53,7 +55,7 @@ func writeSpacesForTest(t *testing.T, q *pq.Queries, from, n uint64) {
 func TestTheLogRestoredFromTheBucketIsTheLogThePrimaryWrote(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	pq.CreateCluster(dbPath, pq.PrimaryNode{Name: "primary", Identifier: "primary", Underlay: netip.MustParseAddr("192.0.2.1")})
+	pq.CreateCluster(dbPath, pq.PrimaryNode{Name: "primary", Identifier: "primary", Underlay: netip.MustParseAddr("192.0.2.1"), Release: pqtest.Release()})
 	q := pq.Open(dbPath)
 	defer q.Close()
 	writeSpacesForTest(t, q, 10, 30)

@@ -1,5 +1,6 @@
 import van from "vanjs-core";
 import {capi} from "../capi/index.js";
+import {approveUser} from "../state/write.js";
 import {spinnerButton} from "./spinnerbutton.js";
 import {grantEditor, menuBackdrop} from "./accessEditors.js";
 import {describeGrant} from "../lib/authz.js";
@@ -18,32 +19,32 @@ export const MAX_INVITE_DAYS = 365;
 
 const buttonBase = "inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium";
 
-const actionButton = (text, onClick, {primary = false, disabledWhen, testid} = {}) => {
+export const actionButton = (text, onClick, {primary = false, disabledWhen, testid} = {}) => {
     const b = spinnerButton(text, onClick, primary ? "auth-wbtn-primary" : "auth-wbtn", "button", disabledWhen, {base: buttonBase});
     if (testid) b.dataset.testid = testid;
     return b;
 };
 
-const quietButton = (text, onclick, testid) => button({
+export const quietButton = (text, onclick, testid) => button({
     type: "button",
     class: "cursor-pointer text-xs text-gray-400 hover:text-gray-200",
     "data-testid": testid,
     onclick,
 }, text);
 
-const section = (title, hint, ...children) => div({class: "flex flex-col gap-2"},
+export const section = (title, hint, ...children) => div({class: "flex flex-col gap-2"},
     div({class: "flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-gray-800 pb-1"},
         span({class: "text-xs font-semibold text-gray-200"}, title),
         hint ? span({class: "text-[11px] text-gray-500"}, hint) : ""),
     ...children);
 
-const notice = (tone, ...children) => div(
+export const notice = (tone, ...children) => div(
     {class: `auth-notice ${tone === "ok" ? "auth-notice-success" : "auth-notice-error"} flex items-start gap-2 px-3 py-2.5 text-sm`},
     span({class: "min-w-0"}, ...children));
 
-const actionRow = (...buttons) => div({class: "flex flex-wrap items-center justify-end gap-2 border-t border-gray-800 pt-4"}, ...buttons);
+export const actionRow = (...buttons) => div({class: "flex flex-wrap items-center justify-end gap-2 border-t border-gray-800 pt-4"}, ...buttons);
 
-const frame = ({title, testid, onClose}, ...body) => div(
+export const frame = ({title, testid, onClose}, ...body) => div(
     {class: "fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"},
     div({class: "auth-overlay flex w-full max-w-2xl max-h-[88vh] flex-col overflow-hidden", "data-testid": testid},
         div({class: "auth-overlay-head flex flex-none items-center justify-between gap-3 px-4 py-3"},
@@ -57,12 +58,12 @@ const frame = ({title, testid, onClose}, ...body) => div(
             }, closeIcon({class: "h-4 w-4"}))),
         div({class: "app-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4"}, div({class: "flex flex-col gap-4"}, ...body))));
 
-const copyButton = (value) => {
+export const copyButton = (value, testid = "user-link-copy") => {
     const copied = van.state(false);
     return button({
         type: "button",
         class: "auth-wbtn inline-flex h-7 flex-none cursor-pointer items-center gap-1 rounded-md px-2 text-[11px]",
-        "data-testid": "user-link-copy",
+        "data-testid": testid,
         onclick: async () => {
             try { await navigator.clipboard.writeText(value); } catch {}
             copied.val = true;
@@ -139,7 +140,7 @@ const grantPicker = ({initial = [], templates, spaces, spaceNames, openMenu, emp
     return {node, sources: () => list.val.map((g) => g.source)};
 };
 
-const runner = (error) => async (work) => {
+export const runner = (error) => async (work) => {
     error.val = "";
     try {
         await work();
@@ -148,7 +149,7 @@ const runner = (error) => async (work) => {
     }
 };
 
-const numberField = (state, attrs) => input({
+export const numberField = (state, attrs) => input({
     class: "text-input w-24 text-sm",
     type: "number",
     min: 1,
@@ -157,7 +158,7 @@ const numberField = (state, attrs) => input({
     ...attrs,
 });
 
-const field = (label, hint, control) => div({class: "grid gap-2 px-3 py-2.5 sm:grid-cols-[7rem_1fr] sm:items-start"},
+export const field = (label, hint, control) => div({class: "grid gap-2 px-3 py-2.5 sm:grid-cols-[7rem_1fr] sm:items-start"},
     span({class: "auth-label pt-2"}, label),
     div({class: "flex min-w-0 flex-col gap-1.5"}, control, hint ? p({class: "text-[11px] text-gray-500"}, hint) : ""));
 
@@ -249,7 +250,7 @@ export function approveOverlay({user, invite, templates, spaces, spaceNames, onC
         empty: "None. The user will see only what the grants for all users allow."});
 
     const approve = () => run(async () => {
-        await capi.postV1UsersApprove({userId: user.id, grants: grants ? grants.sources() : []});
+        await approveUser(user.id, grants ? grants.sources() : []);
         onClose();
     });
 

@@ -11,6 +11,8 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -19,19 +21,7 @@ func TestSchedulerNeverPlacesOnEvictedNode(t *testing.T) {
 	store.HoldScheduler(true)
 	t.Cleanup(func() { _ = store.Close() })
 	nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
-	req, version, err := nodes.UpsertEnrollmentRequest(store, "127.0.0.1", "v0.0.1", apigen.NodeReported{Identifier: "secondary-id", UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("10.0.0.2")), WgPublicKey: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := nodes.AcceptEnrollmentRequest(store, store.Self(), req.ID, "secondary", req.RequestingMachineID, version); err != nil {
-		t.Fatal(err)
-	}
-	var node *nodes.Node
-	for _, member := range nodes.ListNodes(store.Queries()) {
-		if member.Identifier == "secondary-id" {
-			node = member
-		}
-	}
+	node := nodestest.Enroll(store, "secondary", apigen.NodeReported{Identifier: "secondary-id", UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("10.0.0.2"))})
 	cfg := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, nodes.DefaultSpaceID, "app", node.ID, testRunningSpec("v1"))
 	startScheduler(t, store)
 	sweep(t, store)
@@ -39,8 +29,26 @@ func TestSchedulerNeverPlacesOnEvictedNode(t *testing.T) {
 		t.Fatalf("placements before eviction = %v, want one", got)
 	}
 
-	if _, err := nodes.EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Meta.BlockSeq(), true); err != nil {
-		t.Fatalf("EvictNode: %v", err)
+	// A deployment of a user stays placed on an evicted node in a cluster
+	// that a release up to v0.0.643 evicted with force. The write leaves
+	// the node and its placement as that release did.
+	if err := state.Write(store, store.Self(), func(q *pq.Queries, b *state.Block) error {
+		row, err := q.GetNodeRowByID(context.Background(), node.ID)
+		if err != nil {
+			return err
+		}
+		evicted := row.Event.Value
+		evicted.Status = apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED
+		ms := []pq.Mutation{pq.NodeMutation(pq.Update, &evicted)}
+		for _, inst := range statetest.NonFinalInstances(store, cfg.Deployment.ID) {
+			finalised := *inst
+			finalised.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
+			ms = append(ms, pq.InstanceMutation(pq.Update, &finalised))
+		}
+		b.Apply(context.Background(), ms...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if got := statetest.NonFinalInstances(store, cfg.Deployment.ID); len(got) != 0 {
 		t.Fatalf("eviction commit left placements %v on the evicted node", got)

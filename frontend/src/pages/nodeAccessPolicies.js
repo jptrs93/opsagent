@@ -7,7 +7,6 @@ import {machinesS, nodeAccessPoliciesS, spacesS} from "../state/deployments.js";
 import {
     MODE_EXACT,
     MODE_EXCEPT,
-    alwaysEnabled,
     draftPolicy,
     describeNodes,
     describeSpaces,
@@ -102,17 +101,16 @@ export function nodeAccessPoliciesPage() {
 
     const enableSwitch = (policy) => {
         const on = !policy.disabled;
-        const locked = alwaysEnabled(policy);
         return button({
             type: "button",
             role: "switch",
             "aria-checked": String(on),
             "aria-label": `Policy ${policy.name} enabled`,
-            title: locked ? "Always enabled" : on ? "Enabled" : "Disabled",
+            title: on ? "Enabled" : "Disabled",
             "data-testid": `node-access-policy-toggle-${policy.id}`,
-            disabled: () => locked || Boolean(busyId.val),
+            disabled: () => Boolean(busyId.val),
             class: () => "inline-flex h-6 items-center rounded px-1 " +
-                (locked ? "cursor-not-allowed opacity-50" : busyId.val === policy.id ? "cursor-wait opacity-60" : busyId.val ? "cursor-not-allowed" : "cursor-pointer"),
+                (busyId.val === policy.id ? "cursor-wait opacity-60" : busyId.val ? "cursor-not-allowed" : "cursor-pointer"),
             onclick: () => toggle(policy),
         }, span(
             {class: `relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${on ? "bg-brand" : "bg-gray-600"}`},

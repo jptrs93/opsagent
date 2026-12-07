@@ -78,6 +78,8 @@ func LeafOf(e *apigen.EntityRow) (apigen.StateLeafValueOneof, bool) {
 		return apigen.StateLeafValueOneof{NixStoreReset: &apigen.NixStoreResetWrapper{Metadata: md, NixStoreReset: *v.NixStoreReset}}, true
 	case v.SecretKeyslot != nil:
 		return apigen.StateLeafValueOneof{Keyslot: &apigen.SecretKeyslotWrapper{Metadata: md, Keyslot: *v.SecretKeyslot}}, true
+	case v.RootKey != nil:
+		return apigen.StateLeafValueOneof{RootKey: &apigen.RootKeyWrapper{Metadata: md, RootKey: *v.RootKey}}, true
 	case v.AgentSession != nil:
 		return apigen.StateLeafValueOneof{AgentSession: &apigen.AgentSessionWrapper{Metadata: md, Session: *v.AgentSession}}, true
 	case v.UserSession != nil:
@@ -86,10 +88,22 @@ func LeafOf(e *apigen.EntityRow) (apigen.StateLeafValueOneof, bool) {
 		return apigen.StateLeafValueOneof{UserInvite: &apigen.UserInviteWrapper{Metadata: md, Invite: *v.UserInvite}}, true
 	case v.UserRecovery != nil:
 		return apigen.StateLeafValueOneof{UserRecovery: &apigen.UserRecoveryWrapper{Metadata: md, Recovery: *v.UserRecovery}}, true
+	case v.NodeInvite != nil:
+		return apigen.StateLeafValueOneof{NodeInvite: &apigen.NodeInviteWrapper{Metadata: md, Invite: *v.NodeInvite}}, true
+	case v.AgentSessionInvite != nil:
+		return apigen.StateLeafValueOneof{AgentSessionInvite: &apigen.AgentSessionInviteWrapper{Metadata: md, Invite: *v.AgentSessionInvite}}, true
+	case v.NodeProfile != nil:
+		return apigen.StateLeafValueOneof{NodeProfile: &apigen.NodeProfileWrapper{Metadata: md, NodeProfile: *v.NodeProfile}}, true
+	case v.ServiceAccount != nil:
+		return apigen.StateLeafValueOneof{ServiceAccount: &apigen.ServiceAccountWrapper{Metadata: md, ServiceAccount: *v.ServiceAccount}}, true
+	case v.InstanceSession != nil:
+		return apigen.StateLeafValueOneof{InstanceSession: &apigen.InstanceSessionWrapper{Metadata: md, Session: *v.InstanceSession}}, true
 	case v.InstanceStatus != nil:
 		return apigen.StateLeafValueOneof{InstanceStatus: v.InstanceStatus}, true
-	case v.NodeStatus != nil:
-		return apigen.StateLeafValueOneof{NodeStatus: v.NodeStatus}, true
+	case v.NodeObservedStatus != nil:
+		return apigen.StateLeafValueOneof{NodeObservedStatus: v.NodeObservedStatus}, true
+	case v.NodeReportedStatus != nil:
+		return apigen.StateLeafValueOneof{NodeReportedStatus: v.NodeReportedStatus}, true
 	case v.LogChunk != nil:
 		return apigen.StateLeafValueOneof{LogChunk: v.LogChunk}, true
 	case v.DeploymentMetricsChunk != nil:
@@ -105,35 +119,37 @@ func Encode(v apigen.StateLeafValueOneof) []byte { return encode(v) }
 // Public clears what no viewer receives: sealed secret bytes, credentials
 // and token hashes. It returns v changed in place.
 func Public(v *apigen.StateLeafValueOneof) bool {
+	var e apigen.CoreEntity
 	switch {
 	case v.Secret != nil:
-		v.Secret.Secret.Sealed = apigen.Maybe[apigen.SealedSecret]{}
+		e.Value.Secret = &v.Secret.Secret
 	case v.User != nil:
-		v.User.User.Authentication = apigen.UserAuthentication{}
-		v.User.User.PasswordHash = apigen.Maybe[string]{}
+		e.Value.User = &v.User.User
 	case v.AgentSession != nil:
-		if v.AgentSession.Session.Token.Present {
-			v.AgentSession.Session.Token.Value.Hash = apigen.Maybe[[]byte]{}
-		}
+		e.Value.AgentSession = &v.AgentSession.Session
 	case v.UserSession != nil:
-		v.UserSession.Session.TokenHash = apigen.Maybe[[]byte]{}
+		e.Value.UserSession = &v.UserSession.Session
 	case v.UserInvite != nil:
-		v.UserInvite.Invite.TokenHash = apigen.Maybe[[]byte]{}
+		e.Value.UserInvite = &v.UserInvite.Invite
 	case v.UserRecovery != nil:
-		v.UserRecovery.Recovery.TokenHash = apigen.Maybe[[]byte]{}
-	default:
-		return false
+		e.Value.UserRecovery = &v.UserRecovery.Recovery
+	case v.NodeInvite != nil:
+		e.Value.NodeInvite = &v.NodeInvite.Invite
+	case v.AgentSessionInvite != nil:
+		e.Value.AgentSessionInvite = &v.AgentSessionInvite.Invite
 	}
-	return true
+	return e.ClearHidden()
 }
 
 const (
-	armSecret       = 15
-	armUser         = 20
-	armAgentSession = 21
-	armUserSession  = 22
-	armUserInvite   = 31
-	armUserRecovery = 32
+	armSecret             = 15
+	armUser               = 20
+	armAgentSession       = 21
+	armUserSession        = 22
+	armUserInvite         = 31
+	armUserRecovery       = 32
+	armNodeInvite         = 42
+	armAgentSessionInvite = 47
 )
 
 // Arm is the field number of the kind a leaf states.
@@ -155,7 +171,7 @@ func Arm(leaf []byte) uint64 {
 // clear is returned as it is.
 func PublicLeaf(leaf []byte) []byte {
 	switch Arm(leaf) {
-	case armSecret, armUser, armAgentSession, armUserSession, armUserInvite, armUserRecovery:
+	case armSecret, armUser, armAgentSession, armUserSession, armUserInvite, armUserRecovery, armNodeInvite, armAgentSessionInvite:
 	default:
 		return leaf
 	}
@@ -216,6 +232,8 @@ func EntityOf(v *apigen.StateLeafValueOneof) (apigen.CoreEntity, apigen.WriteMet
 		return of(apigen.CoreEntityValueOneof{NixStoreReset: &v.NixStoreReset.NixStoreReset}, v.NixStoreReset.Metadata)
 	case v.Keyslot != nil:
 		return of(apigen.CoreEntityValueOneof{SecretKeyslot: &v.Keyslot.Keyslot}, v.Keyslot.Metadata)
+	case v.RootKey != nil:
+		return of(apigen.CoreEntityValueOneof{RootKey: &v.RootKey.RootKey}, v.RootKey.Metadata)
 	case v.AgentSession != nil:
 		return of(apigen.CoreEntityValueOneof{AgentSession: &v.AgentSession.Session}, v.AgentSession.Metadata)
 	case v.UserSession != nil:
@@ -224,10 +242,22 @@ func EntityOf(v *apigen.StateLeafValueOneof) (apigen.CoreEntity, apigen.WriteMet
 		return of(apigen.CoreEntityValueOneof{UserInvite: &v.UserInvite.Invite}, v.UserInvite.Metadata)
 	case v.UserRecovery != nil:
 		return of(apigen.CoreEntityValueOneof{UserRecovery: &v.UserRecovery.Recovery}, v.UserRecovery.Metadata)
+	case v.NodeInvite != nil:
+		return of(apigen.CoreEntityValueOneof{NodeInvite: &v.NodeInvite.Invite}, v.NodeInvite.Metadata)
+	case v.AgentSessionInvite != nil:
+		return of(apigen.CoreEntityValueOneof{AgentSessionInvite: &v.AgentSessionInvite.Invite}, v.AgentSessionInvite.Metadata)
+	case v.NodeProfile != nil:
+		return of(apigen.CoreEntityValueOneof{NodeProfile: &v.NodeProfile.NodeProfile}, v.NodeProfile.Metadata)
+	case v.ServiceAccount != nil:
+		return of(apigen.CoreEntityValueOneof{ServiceAccount: &v.ServiceAccount.ServiceAccount}, v.ServiceAccount.Metadata)
+	case v.InstanceSession != nil:
+		return of(apigen.CoreEntityValueOneof{InstanceSession: &v.InstanceSession.Session}, v.InstanceSession.Metadata)
 	case v.InstanceStatus != nil:
 		return of(apigen.CoreEntityValueOneof{InstanceStatus: v.InstanceStatus}, apigen.WriteMetadata{})
-	case v.NodeStatus != nil:
-		return of(apigen.CoreEntityValueOneof{NodeStatus: v.NodeStatus}, apigen.WriteMetadata{})
+	case v.NodeObservedStatus != nil:
+		return of(apigen.CoreEntityValueOneof{NodeObservedStatus: v.NodeObservedStatus}, apigen.WriteMetadata{})
+	case v.NodeReportedStatus != nil:
+		return of(apigen.CoreEntityValueOneof{NodeReportedStatus: v.NodeReportedStatus}, apigen.WriteMetadata{})
 	case v.LogChunk != nil:
 		return of(apigen.CoreEntityValueOneof{LogChunk: v.LogChunk}, apigen.WriteMetadata{})
 	case v.DeploymentMetricsChunk != nil:

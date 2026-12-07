@@ -84,19 +84,15 @@ message DeploymentVersions {
   oneof source {
     option (buf.validate.oneof).required = true;
     DeploymentNixImageBuildVersions nix_image_build = 2;
-    DeploymentGithubReleaseVersions github_release = 3;
     DeploymentContainerImageVersions container_image = 4;
   }
+  reserved 3; // the releases of a system deployment; see Releases
 }
 
 message DeploymentNixImageBuildVersions {
   repeated string branches = 1;
   string selected_branch = 2;
   repeated Version commits = 3;
-}
-
-message DeploymentGithubReleaseVersions {
-  repeated Version releases = 1;
 }
 
 message DeploymentContainerImageVersions {

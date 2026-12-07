@@ -10,8 +10,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -461,6 +463,9 @@ func (c *config) run() error {
 		return err
 	}
 	if err := c.volumeOwnerChecks(); err != nil {
+		return err
+	}
+	if err := c.nodeProfileChecks(); err != nil {
 		return err
 	}
 	if err := c.archiveChecks(); err != nil {
@@ -2133,6 +2138,85 @@ printf "sha256:%s\n" "$hex"
 
 func nameOr(v string) string { return v }
 
+// nodeInviteStateFile is where the flows leave the link of the node invite
+// they make in the UI, in the results directory both sides see.
+const nodeInviteStateFile = "node-invite.env"
+
+// unknownNodeInvite is a link of a node invite the primary does not hold. A
+// worker is installed with it, because the installer takes no worker without
+// an invite and no user exists yet who could make one. The worker asks, is
+// told the primary does not take the invite, and waits. The flows make an
+// invite once a cluster admin exists, and handNodeInviteToWorkers gives its
+// link to the workers.
+func (c *config) unknownNodeInvite() string {
+	return c.workerNodeInviteLink("n_4000000000.none", "sha256:"+strings.Repeat("0", 64))
+}
+
+// workerNodeInviteLink is the link of an invite as a worker VM reaches the
+// primary. The link the UI shows names the origin of the browser.
+func (c *config) workerNodeInviteLink(token, caFingerprint string) string {
+	return "https://" + c.PrimaryName + "/node-invite/" + token + "?ca=" + caFingerprint
+}
+
+// secondaryTakesInvite reports whether the installer in the VM enrols a
+// worker by a node invite. An installer of a release up to v0.0.643 dials
+// the enrollment listener.
+func (c *config) secondaryTakesInvite(name string) bool {
+	help, _ := c.vmCombinedOutput(name, "opendeploy", "install", "secondary", "-h")
+	return strings.Contains(help, "-invite")
+}
+
+// secondaryEnrollmentArgs is the flags of `install secondary` that say how
+// the worker enrols.
+func (c *config) secondaryEnrollmentArgs(name string) ([]string, error) {
+	args := []string{"--cluster-addr", c.PrimaryName + ":9443"}
+	if c.secondaryTakesInvite(name) {
+		return append(args, "--invite", c.unknownNodeInvite()), nil
+	}
+	fp, err := c.primaryEnrollmentFingerprint()
+	if err != nil {
+		return nil, err
+	}
+	return append(args, "--enrollment-addr", c.PrimaryName+":9444", "--enrollment-fingerprint", fp), nil
+}
+
+// handNodeInviteToWorkers waits for the link of the node invite the flows
+// make, and sets it on both workers the way an operator replaces the invite
+// of an installed worker: OPENDEPLOY_NODE_INVITE in the env file and a
+// restart. It ends when the workers hold the link or done closes.
+func (c *config) handNodeInviteToWorkers(done <-chan struct{}) {
+	statePath := filepath.Join(c.ResultsDir, nodeInviteStateFile)
+	for {
+		select {
+		case <-done:
+			return
+		case <-time.After(time.Second):
+		}
+		values, err := loadShellEnvFile(statePath)
+		if err != nil || values["OPD_NODE_INVITE_LINK"] == "" {
+			continue
+		}
+		link, err := url.Parse(values["OPD_NODE_INVITE_LINK"])
+		if err != nil {
+			logf("node invite link of the flows is not a URL: %v", err)
+			return
+		}
+		workerLink := c.workerNodeInviteLink(path.Base(link.Path), link.Query().Get("ca"))
+		script := `set -euo pipefail
+sed -i '/^OPENDEPLOY_NODE_INVITE=/d' /etc/opendeploy/env
+printf 'OPENDEPLOY_NODE_INVITE=%s\n' "$OPENDEPLOY_NODE_INVITE" >> /etc/opendeploy/env
+systemctl restart opendeploy.service
+`
+		for _, worker := range []string{c.SecondaryName, c.Secondary2Name} {
+			logf("Giving the node invite of the flows to %s", worker)
+			if err := c.vmEnvSudoScript(worker, map[string]string{"OPENDEPLOY_NODE_INVITE": workerLink}, script); err != nil {
+				logf("giving the node invite to %s failed: %v", worker, err)
+			}
+		}
+		return
+	}
+}
+
 func (c *config) installPrimary() error {
 	installVersion := c.InstallVersion
 	var err error
@@ -2197,22 +2281,16 @@ func (c *config) installWorker(name string) error {
 	if err != nil {
 		return err
 	}
-	fp, err := c.primaryEnrollmentFingerprint()
+	enrollmentArgs, err := c.secondaryEnrollmentArgs(name)
 	if err != nil {
 		return err
 	}
 	logf("Installing secondary in %s", name)
-	help, _ := c.vmCombinedOutput(name, "opendeploy", "install", "secondary", "-h")
 	args := []string{"sudo", "opendeploy", "install", "secondary"}
 	if !c.usesSelfBootstrap() {
 		args = append(args, "--version", c.InstallVersion)
 	}
-	args = append(args, "--cluster-addr", c.PrimaryName+":9443", "--enrollment-addr", c.PrimaryName+":9444")
-	if strings.Contains(help, "enrollment-fingerprint") {
-		args = append(args, "--enrollment-fingerprint", fp)
-	} else {
-		logf("%s installer does not support --enrollment-fingerprint; continuing without it", name)
-	}
+	args = append(args, enrollmentArgs...)
 	if err := c.vmRun(name, args...); err != nil {
 		return err
 	}
@@ -2253,12 +2331,12 @@ func (c *config) verifyUpgradeNoop() error {
 		logf("Skipping CLI upgrade checks: the installed release may predate opendeploy upgrade")
 		return nil
 	}
-	fp, err := c.primaryEnrollmentFingerprint()
+	enrollmentArgs, err := c.secondaryEnrollmentArgs(c.Secondary2Name)
 	if err != nil {
 		return err
 	}
 	if err := c.substep("reinstall refused", "install secondary on the installed "+c.Secondary2Name, func() error {
-		out, err := c.vmCombinedOutput(c.Secondary2Name, "sudo", "opendeploy", "install", "secondary", "--cluster-addr", c.PrimaryName+":9443", "--enrollment-addr", c.PrimaryName+":9444", "--enrollment-fingerprint", fp)
+		out, err := c.vmCombinedOutput(c.Secondary2Name, append([]string{"sudo", "opendeploy", "install", "secondary"}, enrollmentArgs...)...)
 		if err == nil {
 			return fmt.Errorf("install secondary succeeded on an installed node:\n%s", out)
 		}
@@ -2756,6 +2834,7 @@ func (c *config) runPlaywrightFlows() error {
 		return errors.New("no flows selected")
 	}
 	envFile, _ := loadShellEnvFile(c.E2EEnvFile)
+	nodeInvites := c.secondaryTakesInvite(c.SecondaryName)
 	worker1MachineID, err := c.workerEnrollmentMachineID(c.SecondaryName)
 	if err != nil {
 		return err
@@ -2777,6 +2856,10 @@ func (c *config) runPlaywrightFlows() error {
 		return err
 	}
 	tlsIngressEnv, err := c.tlsIngressPlaywrightEnv()
+	if err != nil {
+		return err
+	}
+	nodeProfileUser, nodeProfileLimaKey, nodeProfileTestKey, err := c.prepareNodeProfileKeys()
 	if err != nil {
 		return err
 	}
@@ -2814,10 +2897,13 @@ func (c *config) runPlaywrightFlows() error {
 		"OPD_WORKER_1_INGRESS_ADDRESS":    worker1IPv4,
 		"OPD_WORKER_2_INGRESS_ADDRESS":    worker2IPv4,
 		"OPD_WORKER_1_MACHINE_ID":         worker1MachineID,
+		"OPD_NODE_INVITES":                boolString(nodeInvites),
+		"OPD_NODE_INVITE_STATE":           "/work/test-results/" + nodeInviteStateFile,
 		"OPD_WORKER_2_MACHINE_ID":         worker2MachineID,
 		"OPD_IPV4_EGRESS_URL":             fmt.Sprintf("http://%s:%d/", worker2IPv4, ipv4EgressListenerPort),
 		"OPD_IPV4_EGRESS_EXPECTED_SOURCE": worker1IPv4,
 		"OPD_FILTERED_PORT_CLIENT_IP":     primaryIPv4,
+		"OPD_PRIMARY_ADDRESS":             primaryIPv4,
 		"OPD_ROOT_KEY":                    envFile["OPD_ROOT_KEY"],
 		"OPD_INSTALL_VERSION":             envFile["OPD_INSTALL_VERSION"],
 		"OPD_UPGRADE_VERSION":             upgradeVersion,
@@ -2826,6 +2912,10 @@ func (c *config) runPlaywrightFlows() error {
 		"OPD_NETPOLICY_STATE":             "/work/test-results/netpolicy.env",
 		"OPD_ARCHIVE_STATE":               "/work/test-results/archive.env",
 		"OPD_VOLUME_OWNER_STATE":          "/work/test-results/volume-owner.env",
+		"OPD_NODE_PROFILE_STATE":          "/work/test-results/node-profile.env",
+		"OPD_NODE_PROFILE_USER":           nodeProfileUser,
+		"OPD_NODE_PROFILE_LIMA_KEY":       nodeProfileLimaKey,
+		"OPD_NODE_PROFILE_TEST_KEY":       nodeProfileTestKey,
 		"OPD_POSTGRES_IMAGE":              c.PostgresImage,
 		"OPD_DECLARATIVE_POSTGRES_IMAGE":  c.DeclarativePostgresImage,
 		"OPD_MINIO_IMAGE":                 c.MinioImage,
@@ -2857,6 +2947,14 @@ func (c *config) runPlaywrightFlows() error {
 	testCmd := []string{"npx", "playwright", "test"}
 	for _, arg := range flowArgs {
 		testCmd = append(testCmd, shellQuote(arg))
+	}
+	if nodeInvites {
+		if err := os.Remove(filepath.Join(c.ResultsDir, nodeInviteStateFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		flowsDone := make(chan struct{})
+		defer close(flowsDone)
+		go c.handNodeInviteToWorkers(flowsDone)
 	}
 	logf("Running Playwright flows: %s", strings.Join(flowArgs, " "))
 	err = c.step("flows", strings.Join(flowArgs, " "), func() error {

@@ -7,11 +7,9 @@ package laws
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/domainpolicy"
-	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
-	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
 )
 
 // Kind names an index.
@@ -113,7 +111,10 @@ func TemplateSpaces(t *apigen.AuthzGrantTemplate) []uint64 {
 }
 
 // Entries is the entries the entity e of type t contributes. A nil entity,
-// and an entity of a type that contributes none, has no entries.
+// and an entity of a type that contributes none, has no entries. The
+// references of an entity are the ones its reference walk states
+// (CoreEntity.References), so the index and the place of a reference in a
+// refusal come from one walk.
 func Entries(t apigen.CoreEntityType, e *apigen.CoreEntity) []Key {
 	if e == nil {
 		return nil
@@ -126,11 +127,6 @@ func Entries(t apigen.CoreEntityType, e *apigen.CoreEntity) []Key {
 			}
 		}
 	}
-	spaces := func(ids []uint64) {
-		for _, id := range ids {
-			add(spaceRef(id))
-		}
-	}
 	switch v := &e.Value; t {
 	case apigen.CoreEntityType_CORE_ENTITY_SPACE:
 		add(Key{Kind: Name, Type: t, S: v.Space.Name})
@@ -141,90 +137,49 @@ func Entries(t apigen.CoreEntityType, e *apigen.CoreEntity) []Key {
 			Key{Kind: DeploymentIdentity, A: node, B: d.SpaceID, S: d.Name},
 			Key{Kind: Volume, A: d.ResolvedVolumeID()},
 			Key{Kind: Placement, A: node, B: d.SpaceID},
-			spaceRef(d.SpaceID),
-			RefTo(apigen.CoreEntityType_CORE_ENTITY_NODE, node),
 		)
-		record := &apigen.DeploymentRecord{Deployment: *d}
-		for _, ref := range runtimeinputs.SecretRefs(record) {
-			add(RefTo(apigen.CoreEntityType_CORE_ENTITY_SECRET, ref.ID))
-		}
-		for _, ref := range runtimeinputs.PlainValueRefs(record) {
-			add(RefTo(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, ref.ID))
-		}
-		for _, ref := range runtimeinputs.RequiredAssetRefs(record) {
-			add(RefTo(apigen.CoreEntityType_CORE_ENTITY_ASSET, ref.Ref.ID))
-		}
-	case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:
-		settings := &v.SystemConfig.Settings
-		for _, ref := range settings.SecretRefs() {
-			if ref.Ref.Present && ref.Ref.Value.Valid() {
-				add(RefTo(apigen.CoreEntityType_CORE_ENTITY_SECRET, ref.Ref.Value.SecretID))
-			}
-		}
-		for _, ref := range settings.PlainValueRefs() {
-			if ref.Ref != nil && ref.Ref.Valid() {
-				add(RefTo(apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, ref.Ref.PlainValueID))
-			}
-		}
 	case apigen.CoreEntityType_CORE_ENTITY_NODE:
 		add(Key{Kind: Name, Type: t, S: v.Node.Operator.Name})
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET:
 		s := v.Secret
-		add(Key{Kind: VaultKey, A: s.SpaceID, B: directory(s.Fs.DirectoryID), S: s.Fs.Key}, spaceRef(s.SpaceID))
-		if s.Fs.DirectoryID.Present {
-			add(RefTo(apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, s.Fs.DirectoryID.Value))
-		}
+		add(Key{Kind: VaultKey, A: s.SpaceID, B: directory(s.Fs.DirectoryID), S: s.Fs.Key})
 	case apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:
 		p := v.PlainValue
-		add(Key{Kind: VaultKey, A: p.SpaceID, B: directory(p.Fs.DirectoryID), S: p.Fs.Key}, spaceRef(p.SpaceID))
-		if p.Fs.DirectoryID.Present {
-			add(RefTo(apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, p.Fs.DirectoryID.Value))
-		}
+		add(Key{Kind: VaultKey, A: p.SpaceID, B: directory(p.Fs.DirectoryID), S: p.Fs.Key})
 	case apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY:
 		d := v.VaultDirectory
-		add(Key{Kind: VaultKey, A: d.SpaceID, B: directory(d.ParentID), S: d.Key}, spaceRef(d.SpaceID))
-		if d.ParentID.Present {
-			add(RefTo(apigen.CoreEntityType_CORE_ENTITY_VAULT_DIRECTORY, d.ParentID.Value))
-		}
+		add(Key{Kind: VaultKey, A: d.SpaceID, B: directory(d.ParentID), S: d.Key})
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET:
 		a := v.Asset
-		add(Key{Kind: AssetKey, A: a.SpaceID, B: directory(a.Fs.DirectoryID), S: a.Fs.Key}, spaceRef(a.SpaceID))
-		if a.Fs.DirectoryID.Present {
-			add(RefTo(apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY, a.Fs.DirectoryID.Value))
-		}
+		add(Key{Kind: AssetKey, A: a.SpaceID, B: directory(a.Fs.DirectoryID), S: a.Fs.Key})
 	case apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY:
 		d := v.AssetDirectory
-		add(Key{Kind: AssetKey, A: d.SpaceID, B: directory(d.ParentID), S: d.Key}, spaceRef(d.SpaceID))
-		if d.ParentID.Present {
-			add(RefTo(apigen.CoreEntityType_CORE_ENTITY_ASSET_DIRECTORY, d.ParentID.Value))
-		}
-	case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
-		for _, peer := range []apigen.NetworkPolicyPeer{v.NetworkPolicy.Source, v.NetworkPolicy.Destination} {
-			if s := peer.Target.Value.Space; s != nil {
-				add(spaceRef(s.SpaceID))
-			}
-		}
+		add(Key{Kind: AssetKey, A: d.SpaceID, B: directory(d.ParentID), S: d.Key})
 	case apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY:
 		add(Key{Kind: Name, Type: t, S: v.SpaceDomainPolicy.Name})
-		spaces(domainpolicy.NamedSpaces(&v.SpaceDomainPolicy.Rule))
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY:
 		add(Key{Kind: Name, Type: t, S: v.NodeAccessPolicy.Name})
-		spaces(nodeaccess.NamedSpaces(v.NodeAccessPolicy))
-		for _, id := range nodeaccess.NamedNodes(v.NodeAccessPolicy) {
-			add(RefTo(apigen.CoreEntityType_CORE_ENTITY_NODE, id))
-		}
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_PROFILE:
+		add(Key{Kind: Name, Type: t, S: v.NodeProfile.Name})
+	case apigen.CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT:
+		add(Key{Kind: Name, Type: t, S: v.ServiceAccount.Name})
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT:
-		g := v.AuthzGrant
-		if g.Name.Present {
+		if g := v.AuthzGrant; g.Name.Present {
 			add(Key{Kind: Name, Type: t, S: g.Name.Value})
 		}
-		if template := g.Grant.Value.Template; template != nil {
-			add(RefTo(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, template.TemplateID))
-		}
-		spaces(GrantSpaces(g))
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE:
 		add(Key{Kind: Name, Type: t, S: v.AuthzGrantTemplate.Name})
-		spaces(TemplateSpaces(v.AuthzGrantTemplate))
+	case apigen.CoreEntityType_CORE_ENTITY_USER:
+		if u := v.User; u.Name.Present && u.Status != apigen.UserStatus_USER_STATUS_REJECTED {
+			add(Key{Kind: Name, Type: t, S: strings.TrimSpace(u.Name.Value)})
+		}
+	}
+	for _, r := range e.References() {
+		add(RefTo(r.Type, r.ID))
 	}
 	return out
 }
+
+// DefaultSpaceID is the space every cluster has from its genesis. A value of
+// it is readable from every space.
+const DefaultSpaceID uint64 = 1

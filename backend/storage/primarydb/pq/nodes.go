@@ -19,16 +19,9 @@ var MemberNodeStatuses = []int64{
 	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_MISSING),
 }
 
-var EnrollmentNodeStatuses = []int64{
-	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED),
-	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_CANCELLED),
-	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUEST_EXPIRED),
-}
-
 var AllNodeStatuses = []int64{
 	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED),
 	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_CANCELLED),
-	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUEST_EXPIRED),
 	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL),
 	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_UNHEALTHY),
 	int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_DRAINING),
@@ -38,33 +31,62 @@ var AllNodeStatuses = []int64{
 
 type CurrentNode struct {
 	Event  NodeEvent
-	Status apigen.NodeStatus
+	Status apigen.NodeObservedStatus
 }
 
-const nodeCurrentColumns = `n.id, n.name, n.identifier, n.status, n.roles, n.enrolled_time, n.enrollment_requested_at, n.last_enrollment_requested_at,
-	n.underlay_address, n.wg_public_key, n.host_addresses, n.host_addresses_unknown, n.metadata,
-	COALESCE(ns.updated_at, 0), COALESCE(ns.is_connected, 0), COALESCE(ns.last_connected_at, 0), COALESCE(ns.opendeploy_version, ''), COALESCE(ns.remote_address, ''), COALESCE(ns.runtime_versions, '')`
+const nodeCurrentColumns = `n.id, n.name, n.identifier, n.status, n.roles, n.enrolled_time, n.invite,
+	n.underlay_address, n.wg_public_key, n.host_addresses, n.architecture, n.capacity, n.reported_agent, n.software, n.profile, n.metadata,
+	COALESCE(ns.updated_at, 0), COALESCE(ns.is_connected, 0), COALESCE(ns.last_connected_at, 0), COALESCE(ns.remote_address, '')`
 
-const nodeCurrentFrom = `FROM nodes n LEFT JOIN node_status ns ON ns.node_id = n.id`
+const nodeCurrentFrom = `FROM nodes n LEFT JOIN node_observed_status ns ON ns.node_id = n.id`
 
 func scanCurrentNode(row scanner) (CurrentNode, error) {
 	var r CurrentNode
 	e, st := &r.Event, &r.Status
 	var roles, hosts, underlay string
-	var status, enrolledTime, requestedAt, lastRequestedAt, hostsUnknown, updatedAt, connected, connectedAt int64
-	if err := row.Scan(&e.NodeID, &e.Value.Operator.Name, &e.Value.Reported.Identifier, &status, &roles, &enrolledTime, &requestedAt, &lastRequestedAt,
-		&underlay, &e.Value.Reported.WgPublicKey, &hosts, &hostsUnknown, metadataInto(&e.Meta),
-		&updatedAt, &connected, &connectedAt, &st.OpendeployVersion, &st.RemoteAddress, &st.RuntimeVersions); err != nil {
+	var status, enrolledTime, updatedAt, connected, connectedAt, architecture int64
+	var invite, profile uint64
+	var capacity, running, software []byte
+	if err := row.Scan(&e.NodeID, &e.Value.Operator.Name, &e.Value.Reported.Identifier, &status, &roles, &enrolledTime, &invite,
+		&underlay, &e.Value.Reported.WgPublicKey, &hosts, &architecture, &capacity, &running, &software, &profile, metadataInto(&e.Meta),
+		&updatedAt, &connected, &connectedAt, &st.RemoteAddress); err != nil {
 		return r, err
+	}
+	if profile != 0 {
+		e.Value.Profile = apigen.Some(profile)
 	}
 	e.Value.ID = e.NodeID
 	e.Value.Status = apigen.NodeLifecycleStatus(status)
 	e.Value.Operator.EnrolledTime = millisToTime(enrolledTime)
-	e.Value.EnrollmentRequestedAt = millisToTime(requestedAt)
-	e.Value.LastEnrollmentRequestedAt = millisToTime(lastRequestedAt)
+	if invite != 0 {
+		e.Value.Invite = apigen.Some(invite)
+	}
 	e.Value.Reported.UnderlayAddress = addressColumn(underlay)
 	decodeNodeLists(e, roles, hosts)
-	e.Value.Reported.HostAddressesUnknown = hostsUnknown != 0
+	if architecture != 0 {
+		e.Value.Reported.Architecture = apigen.Some(apigen.CpuArchitecture(architecture))
+	}
+	if capacity != nil {
+		decoded, err := apigen.DecodeNodeCapacity(capacity)
+		if err != nil {
+			return r, fmt.Errorf("decoding the capacity of node %d: %w", e.NodeID, err)
+		}
+		e.Value.Reported.Capacity = apigen.Some(*decoded)
+	}
+	if running != nil {
+		decoded, err := apigen.DecodeRunningRelease(running)
+		if err != nil {
+			return r, fmt.Errorf("decoding the running agent of node %d: %w", e.NodeID, err)
+		}
+		e.Value.Reported.Agent = apigen.Some(*decoded)
+	}
+	if software != nil {
+		decoded, err := apigen.DecodeNodeSoftware(software)
+		if err != nil {
+			return r, fmt.Errorf("decoding the software of node %d: %w", e.NodeID, err)
+		}
+		e.Value.Software = apigen.Some(*decoded)
+	}
 	st.NodeID = e.NodeID
 	st.IsConnected = connected != 0
 	st.UpdatedAt = nanosToClock(updatedAt)
@@ -145,7 +167,7 @@ func (q *Queries) NewNode(ctx context.Context, node apigen.Node) (CurrentNode, e
 	node.ID = id
 	return CurrentNode{
 		Event:  NodeEvent{NodeID: id, Value: node},
-		Status: apigen.NodeStatus{NodeID: id},
+		Status: apigen.NodeObservedStatus{NodeID: id},
 	}, nil
 }
 
@@ -175,11 +197,6 @@ func (q *Queries) queryNodeRows(ctx context.Context, where, order string, args .
 func (q *Queries) ListNodeRows(ctx context.Context, statuses []int64) ([]CurrentNode, error) {
 	marks, args := statusPlaceholders(statuses)
 	return q.queryNodeRows(ctx, `WHERE n.status IN (`+marks+`)`, `n.id`, args...)
-}
-
-func (q *Queries) ListEnrollmentNodeRows(ctx context.Context, enrollmentStatuses []int64) ([]CurrentNode, error) {
-	marks, args := statusPlaceholders(enrollmentStatuses)
-	return q.queryNodeRows(ctx, `WHERE n.status IN (`+marks+`) OR n.enrollment_requested_at != 0`, `n.id DESC`, args...)
 }
 
 func (q *Queries) GetNodeIDByIdentifier(ctx context.Context, identifier string) (uint64, error) {
@@ -222,17 +239,28 @@ func (q *Queries) reduceNode(ctx context.Context, md *apigen.WriteMetadata, id u
 	if n == nil {
 		return fmt.Errorf("payload has no node")
 	}
-	return q.exec(ctx, `INSERT INTO nodes (id, name, identifier, status, roles, enrolled_time, enrollment_requested_at, last_enrollment_requested_at,
-  underlay_address, wg_public_key, host_addresses, host_addresses_unknown, metadata)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	var capacity, running, software []byte
+	if n.Reported.Capacity.Present {
+		capacity = n.Reported.Capacity.Value.Encode()
+	}
+	if n.Reported.Agent.Present {
+		running = n.Reported.Agent.Value.Encode()
+	}
+	if n.Software.Present {
+		software = n.Software.Value.Encode()
+	}
+	return q.exec(ctx, `INSERT INTO nodes (id, name, identifier, status, roles, enrolled_time, invite,
+  underlay_address, wg_public_key, host_addresses, architecture, capacity, reported_agent, software, profile, metadata)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET name = excluded.name, identifier = excluded.identifier, status = excluded.status, roles = excluded.roles,
-  enrolled_time = excluded.enrolled_time, enrollment_requested_at = excluded.enrollment_requested_at,
-  last_enrollment_requested_at = excluded.last_enrollment_requested_at,
+  enrolled_time = excluded.enrolled_time, invite = excluded.invite,
   underlay_address = excluded.underlay_address, wg_public_key = excluded.wg_public_key, host_addresses = excluded.host_addresses,
-  host_addresses_unknown = excluded.host_addresses_unknown, metadata = excluded.metadata`,
+  architecture = excluded.architecture, capacity = excluded.capacity, reported_agent = excluded.reported_agent,
+  software = excluded.software, profile = excluded.profile, metadata = excluded.metadata`,
 		id, n.Operator.Name, n.Reported.Identifier, int64(n.Status), jsonList(n.Operator.Roles),
-		timeToMillis(n.Operator.EnrolledTime), timeToMillis(n.EnrollmentRequestedAt), timeToMillis(n.LastEnrollmentRequestedAt),
-		addressText(n.Reported.UnderlayAddress), n.Reported.WgPublicKey, hostAddressesJSON(n.Reported.HostAddresses), boolToInt(n.Reported.HostAddressesUnknown), metadataBlob(md))
+		timeToMillis(n.Operator.EnrolledTime), n.Invite.Value,
+		addressText(n.Reported.UnderlayAddress), n.Reported.WgPublicKey, hostAddressesJSON(n.Reported.HostAddresses),
+		int64(n.Reported.Architecture.Value), capacity, running, software, n.Profile.Value, metadataBlob(md))
 }
 
 func (q *Queries) deleteNodeRow(ctx context.Context, id uint64) error {

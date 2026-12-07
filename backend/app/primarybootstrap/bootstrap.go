@@ -30,10 +30,16 @@ type Options struct {
 	// UnderlayAddress is the node address used for cross-node tunnels; empty
 	// derives it from the cluster listen address or the host's interfaces.
 	UnderlayAddress string
+	// Architecture and Capacity are what the installer read of the machine.
+	// The node of the primary holds them from the genesis.
+	Architecture apigen.CpuArchitecture
+	Capacity     apigen.NodeCapacity
+	// Release is the release the installer installs: its version and the
+	// SHA-256 of its binary.
+	Release apigen.RunningRelease
 }
 
 type Result struct {
-	EnrollmentFingerprint string
 	// RootKey is the root key of the new cluster. It is held nowhere else.
 	RootKey string
 }
@@ -67,7 +73,8 @@ func (s Service) Initialize(_ context.Context, opts Options) (*Result, error) {
 	if err := writeMachineID(s.DataDir, primaryIdentifier); err != nil {
 		return nil, err
 	}
-	pq.CreateCluster(dbPath, pq.PrimaryNode{Name: "primary", Identifier: primaryIdentifier, Underlay: underlay, WGPublicKey: nodeKey.PublicBase64()})
+	pq.CreateCluster(dbPath, pq.PrimaryNode{Name: "primary", Identifier: primaryIdentifier, Underlay: underlay, WGPublicKey: nodeKey.PublicBase64(),
+		Architecture: opts.Architecture, Capacity: opts.Capacity, Release: opts.Release})
 	store := state.Open(dbPath, primaryIdentifier)
 	defer store.Close()
 	secretsMgr, err := secrets.Initialize(s.DataDir, store)
@@ -80,15 +87,14 @@ func (s Service) Initialize(_ context.Context, opts Options) (*Result, error) {
 	}
 	cfg := systemconfig.Default(opts.Initial)
 	if len(opts.WebTLSCertPEM) != 0 {
-		meta, err := secretsMgr.SetByName(secrets.TLSCertPEMSecretName, opts.WebTLSCertPEM, store.Self())
+		meta, err := secretsMgr.SetByName(secrets.TLSCertPEMSecretName, opts.WebTLSCertPEM)
 		if err != nil {
 			return nil, fmt.Errorf("storing initial Web TLS certificate: %w", err)
 		}
 		cfg.Settings.HttpsWeb.TlsSelfManaged = systemconfig.BoolLiteral(true)
 		cfg.Settings.HttpsWeb.TlsCertPem = apigen.Some(meta.Ref().Secret())
 	}
-	clusterMaterial, err := pki.BootstrapPrimary(secretsMgr, primaryIdentifier, certu.PrimaryServerName)
-	if err != nil {
+	if _, err := pki.BootstrapPrimary(secretsMgr, primaryIdentifier, certu.PrimaryServerName); err != nil {
 		return nil, fmt.Errorf("initializing cluster TLS material: %w", err)
 	}
 	if opts.Initial.WebHTTPSEnabled && opts.Initial.WebTLSSelfManaged && len(opts.WebTLSCertPEM) == 0 {
@@ -103,15 +109,11 @@ func (s Service) Initialize(_ context.Context, opts Options) (*Result, error) {
 	if _, err := systemconfig.InitializeService(store, *cfg); err != nil {
 		return nil, err
 	}
-	fingerprint, err := certu.CertificatePEMSPKISHA256(clusterMaterial.PrimaryCert)
-	if err != nil {
-		return nil, fmt.Errorf("computing enrollment TLS fingerprint: %w", err)
-	}
 	if err := store.Close(); err != nil {
 		return nil, fmt.Errorf("closing initialized primary database: %w", err)
 	}
 	complete = true
-	return &Result{EnrollmentFingerprint: fingerprint, RootKey: rootKey}, nil
+	return &Result{RootKey: rootKey}, nil
 }
 
 func (s Service) Validate(_ context.Context) error {
@@ -165,10 +167,9 @@ func validateOptions(opts Options) error {
 		return fmt.Errorf("at least one Web listener must be enabled")
 	}
 	for name, value := range map[string]string{
-		"HTTP Web":   enabledValue(opts.Initial.WebHTTPEnabled, opts.Initial.WebHTTPListen),
-		"HTTPS Web":  enabledValue(opts.Initial.WebHTTPSEnabled, opts.Initial.WebHTTPSListen),
-		"cluster":    opts.Initial.ClusterListen,
-		"enrollment": opts.Initial.EnrollmentListen,
+		"HTTP Web":  enabledValue(opts.Initial.WebHTTPEnabled, opts.Initial.WebHTTPListen),
+		"HTTPS Web": enabledValue(opts.Initial.WebHTTPSEnabled, opts.Initial.WebHTTPSListen),
+		"cluster":   opts.Initial.ClusterListen,
 	} {
 		if value == "" {
 			continue

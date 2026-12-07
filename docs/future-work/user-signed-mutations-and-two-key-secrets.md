@@ -36,7 +36,7 @@ A follow-up on 2026-12-01 added six topics.
 
 | Topic | Section | Standing |
 |---|---|---|
-| The master password and the recovery code become one key, the root key, held as an entity | [Root key](#root-key) | Proposed by the user. The form as an entity is preferred here and not chosen |
+| The master password and the code that opened a keyslot become one key, the root key, held as an entity | [Root key](#root-key) | Proposed by the user. Built on 2026-12-07 as a record of the core stream with no keys of its own |
 | No root session. Enrolment and recovery are writes signed by the root key | [Root key](#root-key) | Stated by the user |
 | A session key signs and does not read. A touch unlocks the user key for a short time | [User key](#user-key) | Proposed by the user |
 | The author of a write is a kind and an id, with the session that signed | [The author of a write](#the-author-of-a-write) | Proposed. The kind `RootKey` and one kind for a node and the primary are agreed |
@@ -262,21 +262,42 @@ code. Without it, the loss of every user key loses the secrets.
 
 ### Root key
 
-Proposed by the user on 2026-12-01. The key as an entity is not built. The
-entity is in `datamodel/core/root_key.dm`, and `SystemConfig` there no longer
-holds the hash of a master password. The `RecoveryCode` keyslot is still in
-the data model, because how a secret is sealed is not settled.
+Proposed by the user on 2026-12-01. Built since 2026-12-07 as a record with
+no keys of its own: the `RootKey` entity of the core stream
+([secrets.md](../engineering/secrets.md), [auth.md](../engineering/auth.md#root-key)).
+The public keys, the signatures and the wraps of the space keys below are
+not built.
 
-A first step without keys was built on 2026-12-03, agreed by the user that
-day: the recovery code is the root key, the master password and the root
-session are gone, the installer prints the root key, and the dashboard asks
-the first cluster admin to rotate it. The primary checks the key by opening
-the recovery keyslot. The root key is no entity, signs nothing, and there is
-one. See [auth.md](../engineering/auth.md#root-key).
+The steps so far:
+
+- **2026-12-03, agreed by the user.** The master password and the root
+  session are gone, the installer prints the root key, and the dashboard
+  asks the first cluster admin to rotate it. The root key was the code of a
+  keyslot on the SMK and no entity.
+- **2026-12-07, stated by the user.** The root key is an entity. The table
+  below holds what was stated.
+
+| Statement of 2026-12-07 | Standing |
+|---|---|
+| A root key is a record of the core stream | Stated by the user. Built |
+| A cluster admin replaces a root key that is lost, since no other identity holds a key of enough power | Stated by the user. Built: a cluster admin rotates the key, and so does the host command |
+| The recovery code is dropped as a concept. There is the root key alone, which creates the first cluster admin and recovers one. No name in the code, the contract, the data model or the docs keeps the term. The recovery of a user is another concept and keeps its names | Stated by the user. Built |
+| The key of an existing cluster is promoted to a `RootKey` record with no action of a user. The scheme of the wrap does not change | Stated by the user. Built as a write of the primary's node at an open |
+| `opendeploy primary new-root-key` stays while the primary is trusted. It goes when the double encryption and the signatures come | Stated by the user |
+| The primary is still fully trusted. The first version holds no public key and checks no signature | Stated by the user |
+| A rotation creates a record and revokes the one before. A revoked record keeps its wrap, which the write log holds in any case. A copy of the log and a revoked key still open the SMK. This is a deliberate gap, left to the work on encryption | Stated by the user |
+| The primary refuses a revoked key wherever it takes one: the three root admin requests, the unlock of the secrets, and a restore | Stated by the user. Built |
+| A write made with a root key names the record by its id | Proposed by the assistant, agreed. Built. The genesis block names no record, since it precedes the first |
+| The dashboard asks for a rotation again after the promotion, since the primary's node authored the record | Raised by the assistant, accepted by the user |
+| The writes of a root key stay operations of the queue | Raised by the assistant, accepted by the user |
+
+The record as built holds an id, the wrap of the SMK (its version, the
+wrapped bytes, the nonce and the salt of the key derivation) and the time it
+was revoked. The target record is below.
 
 Until 2026-12-03 an install printed one secret and an admin generated a
 second. The master password was checked by the primary against a hash and
-opened a root session. The recovery code opens a keyslot on the SMK. The
+opened a root session. A second code opened a keyslot on the SMK. The
 proposal replaces both with one key, the root key. The master password
 becomes that key, or a recovery phrase that unlocks it.
 
@@ -298,15 +319,15 @@ different kinds of key. Both are derived from the one phrase.
 |---|---|
 | The first root key is created in the genesis block of a cluster, with the first settings and spaces. The installer prints it | Proposed by the user |
 | A cluster may hold more than one root key | Proposed by the user |
-| A write that adds or revokes a root key is signed by a root key | Proposed by the user |
+| A write that adds or revokes a root key is signed by a root key | Proposed by the user on 2026-12-01. Changed on 2026-12-07: a cluster admin replaces a lost key |
 | The write that adds a root key carries a wrap of every space key to the new key. The caller makes the wraps before the write | Proposed by the user |
 | A cluster admin replaces the printed key at the first sign-in with one that was never printed | Proposed by the user |
-| A revoked root key stays in state, because older writes are checked against it | Proposed here |
-| One root key that is not revoked always remains | Proposed here |
+| A revoked root key stays in state, because older writes are checked against it | Proposed here. Built |
+| One root key that is not revoked always remains | Proposed here. Built as the rotation, which creates one in the write that revokes the other |
 | The root key is the genesis key of the [authority chain](#authority-chain), the [recovery key](#recovery-key), and the key that signs a [manual change](primary-replication-and-acceptance-rule.md#manual-change) of the leader | Proposed here. The notes name these as three keys |
 
 The user raised two forms: an entity, and a list under the cluster settings.
-An entity is preferred here, and the user has not chosen.
+The entity was chosen on 2026-12-07.
 
 - The author of a write refers to a root key by its id (see
   [The author of a write](#the-author-of-a-write)).
@@ -325,7 +346,7 @@ last are gone from the code since then, with no key in their place yet.
 | A root session: a `UserSession` of kind `Root` that names no user | No session. The page holds the key while it is open and signs each request with it, a read included |
 | A root session creates a user or a link | A write that creates a user or a link, signed by the root key |
 | `POST /v1/auth/open-session` | Probably not carried over. The root key would certify a session for a user whose own key did not. The operator issues a recovery link |
-| The `RecoveryCode` keyslot on the SMK | A wrap of each space key to the root key |
+| A keyslot on the SMK that a code opens (the wrap of a `RootKey` record since 2026-12-07) | A wrap of each space key to the root key |
 | A user with update on the cluster saves a new master password | Open. See below |
 
 Limits:
@@ -338,12 +359,16 @@ Limits:
   password accepts a supplied one today.
 - Revoking a root key does not protect what it could already open.
 
+Answered on 2026-12-07: a cluster admin replaces a root key that is lost,
+and a root key is in the core stream. The rule above that a root key alone
+adds or revokes one changes with it: a cluster admin does.
+
 Open:
 
-- Who replaces a root key that is lost. If a cluster admin can, the root key
-  is a peer of the admins. If a root key alone can, the loss is permanent.
-- Which stream holds a root key. A worker checks a control entry against it,
-  so a worker has to hold it.
+- How a worker that reads no core holds the root key it checks a control
+  entry against.
+- What a cluster admin signs a replacement with, and what stops a
+  compromised primary from stating one. Today the primary is trusted.
 
 ### Invites, recoveries and approvals with keys
 
@@ -357,18 +382,53 @@ its key later with no change of flow.
 | Following a link | The request presents the token. The user sets a password or a passkey | The create is signed by the link's key and carries the user's public key |
 | A locked user's own writes | Checked by the primary | Signed by a write session the user key certified |
 | Approval | Grants and the status | Also the wraps of the space keys, after the fingerprint of the user key is compared |
-| A root key action | The root key, checked by the primary by opening the recovery keyslot | A signature by the root key |
+| A root key action | The root key, checked by the primary by opening the wrap of its record | A signature by the root key |
 
-Agreed with the design: one author kind for each entity that signs a write,
-so a `NodeInvite` gets its own kind when node invites are built.
+Agreed with the design: one author kind for each entity that signs a write.
+`NodeInvite` got its own kind (6) when node invites were built on
+2026-12-06, without keys
+([api.md](../engineering/api.md#node-enrolment)).
+
+| Step of a node | Built, without keys | With keys |
+|---|---|---|
+| A node invite | Holds the hash of the token in the link | Holds the public key the link's secret derives |
+| The request for enrolment | A write of its own group, which the handler submits as the invite once it has checked the token. The certificate request is beside the write and proves the key of the machine | The write is signed by the link's key, and states the public key of the node |
+| Acceptance | A user makes the node a member. The primary signs a certificate for the key on each read by the machine | Also the wraps of the space keys for the node, after the approver compared the identifier |
+
+`AgentSessionInvite` got its own kind when it was built on 2026-12-07,
+without keys ([auth.md](../engineering/auth.md)). Stated by the user that
+day: a user makes a link before an agent may ask for a session of that
+user, the request is a write the link authors, and the user still approves
+each request. The primary builds the write in the handler from the token,
+so an agent signs nothing. A signature by the link's key is a later step
+that an agent then makes.
+
+Read by the assistant on 2026-12-07, against the code, for an invite or a
+recovery whose link holds a key:
+
+- **A holder states the create of the user alone.** The id comes from a
+  placeholder, and the count of uses is a reaction of the primary, as it is
+  for a node invite.
+- **A holder states its credential in a form it can make.** The primary
+  hashes a password today, and a browser cannot state that hash. The
+  credential becomes the public key of the user, or a passkey.
+- **The secret of a link reaches the primary.** A link is a path of the web
+  UI the primary serves, so the primary reads the secret and can sign as the
+  link. The approval, with the fingerprint a cluster admin compares, is the
+  gate. A secret in the fragment of the link, which no request carries,
+  holds only with a client the primary does not serve.
+- **A recovery is harder than an invite.** Its write is an update of a user
+  the holder cannot read, with the end of every session of that user. The
+  ends are a reaction of the primary, and the update needs a form the
+  holder can state without the entity.
 
 Not built:
 
-- `NodeInvite`. The user stated that node enrolment will require an invite.
-  Node enrolment is unchanged today.
+- A signature on the request for enrolment, and the wraps for a node at its
+  acceptance. The node invite itself is built.
 - The wraps of space keys at an approval, the fingerprint check, and the move
   of space keys to a new epoch when credentials were stolen.
-- More than one root key, and a root key as an entity.
+- More than one root key, and the keys of a root key. The record is built.
 - A rule that removes an unapproved user after a time. The user decided on
   2026-12-03 that an unapproved user stays until an admin rejects it.
 - A wider rule for who may approve or unlock a user: anyone whose permissions
@@ -425,7 +485,7 @@ Shamir's secret sharing is not used. It splits a secret among holders who
 combine shares to reconstruct it, and the party that combines them sees the
 secret. The access rule here is "the primary and any one member", which
 layering expresses directly. Shamir's scheme fits one optional use: splitting
-the recovery code among custodians.
+the root key among custodians.
 
 ### Read path
 
@@ -791,17 +851,45 @@ primary's key alone (see
 [networking.md](../engineering/networking.md#acme-certificates)). With
 two-key secrets the initiator would encrypt the certificate before it
 reaches the primary. Two candidates were discussed on 2026-11-30 for who can
-open it, and neither was chosen:
+open it:
 
 - A key for each hostname wrapped to the spaces the domain policies allow,
   with the wraps made when a policy changes.
 - A wrap to the spaces that publish the hostname.
 
-Two points were raised and not settled. The default policy allows every
-space every hostname, so access by policy gives every space every
-certificate. Whoever wraps a key for a space has to hold the key already, so
-a user of the new space cannot do it. A certificate would be a second class
-of space 0 secret beside those under the primary's key alone.
+Stated by the user on 2026-12-06, which takes the first:
+
+- The certificate is wrapped to every space that the domain policies allow
+  to publish the hostname, whether or not the space publishes it.
+- The restriction is the primary's. It does not open its side for a node
+  that publishes nothing of the hostname, as for other secrets.
+- A space gains a hostname when the space is created or when a domain policy
+  changes. Both are acts of a cluster admin, and the admin makes the wrap
+  for that space.
+
+A wrap by policy gives a space nothing the policy has not given: a space the
+policy allows can publish the hostname and receive the certificate. Under
+the default policy, which allows every space every hostname, the pair that
+opens a certificate is the primary and a member of any space.
+
+Raised by the assistant the same day and not answered:
+
+- The admin has to hold the key to wrap it. A cluster admin does not hold
+  every space key, so the initiator would also wrap each certificate to
+  space 0.
+- No user is present at issuance or at a renewal. The initiator takes the
+  allowed spaces and their public keys from the primary, and a node that is
+  not a verifier checks nothing, so a primary can add a recipient.
+- A primary can obtain a certificate of its own for a hostname the cluster
+  serves, until an answering node checks that the initiator signed the
+  challenge. This bounds what the encryption of a certificate gains against
+  the primary.
+- The create of a space becomes a key operation: under the default policy
+  the admin's client wraps every certificate of the cluster for the new
+  space. Whether the write carries the wraps and is refused without them is
+  open.
+- A space that a policy stops allowing keeps the wraps it has until the next
+  renewal, which makes a new key.
 
 ### Boundaries finer than a space
 
@@ -918,7 +1006,7 @@ independently of the proof.
   primary's key alone, because the primary needs them for unattended boot.
 - **The cluster CA stays with the primary.** A node certificate alone must
   never earn a key wrap.
-- **Total key loss.** If every user key and the recovery code are lost, nobody
+- **Total key loss.** If every user key and the root key are lost, nobody
   can sign a grant or a deployment. The secrets remain readable by eligible
   nodes, which hold the space keys, and the cluster keeps running without a way
   to change it. This is the cost of removing the primary as a trust root.
@@ -1613,6 +1701,43 @@ Four reservations were noted in the discussion.
   The earlier distributor held the union of the scopes of its workers.
 - Until a verifier exists the signature of an author is an audit feature. The
   formats built before then have to carry what a verifier needs.
+
+#### What a verifier checks of a write
+
+Stated by the user on 2026-12-07, in a discussion of the writes that do not
+run through `Engine.Submit`
+([Replay and verification](one-write-endpoint.md#replay-and-verification)
+holds how the built code stands against it). Nothing is built. The details
+are left to the work on the verifier.
+
+| Statement | Standing |
+|---|---|
+| Replay and verification is a mode and a pathway of its own, apart from live writing. The live engine refuses a write. A verifier expects every write to be valid, applies it, and then checks for a violation, which is a critical error it stops at | Stated by the user |
+| Which code the live path and a verifier share is an implementation detail. The best form for a replay need not be the best form for checking a write as it is made | Stated by the user |
+| A verifier works at the granularity of a write | Stated by the user, in place of a check at the end of each block, which the user stated earlier the same day. The reason is access: a write whose author gained the access in an earlier write of the same block, and a write that follows the removal of its author's access |
+| A verifier checks that the state a write leaves breaks no law of the state. It may mark what a write touched and check the laws for that alone | Stated by the user. The marking is an optimisation |
+| In the end state a verifier checks the state root of each block, which is the result of the hash scheme over the minimum materialised state. The root also covers the prune rules and the materialised data such as the counts | Stated by the user. No hash scheme is chosen ([entity-state-trees.md](entity-state-trees.md)) |
+| A verifier does not check that the logic of the scheduler was applied exactly. It checks that what was scheduled is a valid decision: the write is by an identity that may schedule, and the placement is valid by the scheduling section of the deployment and by the node access policies | Stated by the user as the base case |
+| A write the primary makes as a reaction to another write is a standard write, authored by the identity of the primary. It may be given an operation group of its own | Stated by the user |
+| A verifier leaves out the parts of the live path that complete a write: sealing a secret, the other changes the server makes to a stated write, and assigning ids. It need not stage a write | Stated by the user, as examples |
+
+Not decided. The user named each as later work:
+
+- **The permission to schedule.** The permission to create or update a
+  scheduled instance is to be stated as implicit rules.
+- **Which node is the primary** is to be part of the state.
+- **Node roles.** The scheduler would be a role. The node of the primary
+  holds it by default, and another node or a service account could be given
+  it. A role may be a template.
+- **The state that access is read from.** Access could be read from the
+  state of the block before, for every write of a block. A write that
+  follows the removal of its author's access in the same block would then be
+  accepted. The user does not rule this out. The assistant notes the other
+  side: a write whose author gained the access in the same block would be
+  refused.
+- **The form of a pathway.** A pathway as three steps (complete the stated
+  write, check it, apply it), so that a verifier could enter at the check,
+  was discussed and is not adopted.
 
 #### Open
 

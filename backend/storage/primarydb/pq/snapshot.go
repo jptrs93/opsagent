@@ -224,13 +224,21 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType, view 
 		for _, r := range rows {
 			out = append(out, entry(t, r.Status.InstanceID, entityOf(apigen.CoreEntityValueOneof{InstanceStatus: r.Status}), r.Meta))
 		}
-	case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
-		rows, err := q.listNodeStatusRows(ctx)
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS:
+		rows, err := q.listNodeObservedStatusRows(ctx)
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
-			out = append(out, entry(t, r.Status.NodeID, entityOf(apigen.CoreEntityValueOneof{NodeStatus: r.Status}), r.Meta))
+			out = append(out, entry(t, r.Status.NodeID, entityOf(apigen.CoreEntityValueOneof{NodeObservedStatus: r.Status}), r.Meta))
+		}
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS:
+		rows, err := q.listNodeReportedStatusRows(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out = append(out, entry(t, r.Status.NodeID, entityOf(apigen.CoreEntityValueOneof{NodeReportedStatus: r.Status}), r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET:
 		rows, err := q.ListSecretRows(ctx)
@@ -340,6 +348,30 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType, view 
 		for _, e := range rows {
 			out = append(out, entry(t, e.NodeAccessPolicyID, NodeAccessPolicyMutation(Create, e.NodeAccessPolicyID, e.Value).Entity, e.Meta))
 		}
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_PROFILE:
+		rows, err := q.ListNodeProfiles(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range rows {
+			out = append(out, entry(t, e.NodeProfileID, NodeProfileMutation(Create, e.NodeProfileID, e.Value).Entity, e.Meta))
+		}
+	case apigen.CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT:
+		rows, err := q.ListServiceAccounts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range rows {
+			out = append(out, entry(t, e.ServiceAccountID, ServiceAccountMutation(Create, e.ServiceAccountID, e.Value).Entity, e.Meta))
+		}
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_SESSION:
+		rows, err := q.ListInstanceSessions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range rows {
+			out = append(out, entry(t, e.SessionID, InstanceSessionMutation(Create, e.SessionID, e.Value).Entity, e.Meta))
+		}
 	case apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT:
 		rows, err := q.ListAcmeIssuanceAttempts(ctx)
 		if err != nil {
@@ -404,6 +436,22 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType, view 
 		for _, r := range rows {
 			out = append(out, entry(t, r.Recovery.ID, UserRecoveryMutation(Create, r.Recovery.ID, r.Recovery).Entity, r.Meta))
 		}
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE:
+		rows, err := q.ListNodeInvites(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out = append(out, entry(t, r.Invite.ID, NodeInviteMutation(Create, r.Invite.ID, r.Invite).Entity, r.Meta))
+		}
+	case apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE:
+		rows, err := q.ListAgentSessionInvites(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out = append(out, entry(t, r.Invite.ID, AgentSessionInviteMutation(Create, r.Invite.ID, r.Invite).Entity, r.Meta))
+		}
 	case apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET:
 		rows, err := q.ListNixStoreResetRows(ctx)
 		if err != nil {
@@ -420,6 +468,14 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType, view 
 		for _, r := range rows {
 			k := r.Keyslot
 			out = append(out, entry(t, k.ID, entityOf(apigen.CoreEntityValueOneof{SecretKeyslot: &k}), r.Meta))
+		}
+	case apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY:
+		rows, err := q.ListRootKeys(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out = append(out, entry(t, r.Key.ID, RootKeyMutation(Create, r.Key.ID, r.Key).Entity, r.Meta))
 		}
 	case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:
 		r, err := q.GetSystemConfig(ctx)

@@ -3,12 +3,12 @@ package webuihandler
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
@@ -21,60 +21,7 @@ const nodeEntity = apigen.CoreEntityType_CORE_ENTITY_NODE
 
 var NodeNotMemberErr = apigen.NewApiErr("Node is not a cluster member", "node_not_member", http.StatusConflict)
 var NodeIsPrimaryErr = apigen.NewApiErr("The primary node cannot be drained or evicted", "node_is_primary", http.StatusBadRequest)
-var NodeVersionChangedErr = apigen.NewApiErr("The node changed while you were looking at it; reload and try again", "node_version_changed", http.StatusConflict)
 var InvalidNodeRequestErr = apigen.NewApiErr("Node identifier is required", "invalid_node_request", http.StatusBadRequest)
-
-func (h *Handler) visibleMemberNode(ctx apigen.Context, identifier string) (*nodes.Node, error) {
-	identifier = strings.TrimSpace(identifier)
-	if identifier == "" {
-		return nil, InvalidNodeRequestErr
-	}
-	node := h.nodeByIdentifier(identifier)
-	if node == nil || !h.nodeVisible(ctx, node.ID) {
-		return nil, NodeNotFoundErr
-	}
-	return node, nil
-}
-
-func mapNodeLifecycleErr(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, sql.ErrNoRows):
-		return NodeNotFoundErr
-	case errors.Is(err, nodes.ErrNodeNotMember):
-		return NodeNotMemberErr
-	case errors.Is(err, nodes.ErrNodeIsPrimary):
-		return NodeIsPrimaryErr
-	case errors.Is(err, nodes.ErrNodeVersionChanged):
-		return NodeVersionChangedErr
-	}
-	var hasDeployments *nodes.ErrNodeHasDeployments
-	if errors.As(err, &hasDeployments) {
-		return apigen.NewApiErr(
-			fmt.Sprintf("%d deployments still target this node; move or stop them first, or evict anyway", hasDeployments.Count),
-			"node_has_deployments", http.StatusConflict)
-	}
-	return err
-}
-
-func (h *Handler) PostV1NodesEvict(ctx apigen.Context, req *apigen.NodeEvictRequest) (*apigen.BlockFrame, error) {
-	if req == nil {
-		return nil, InvalidNodeRequestErr
-	}
-	node, err := h.visibleMemberNode(ctx, req.Identifier)
-	if err != nil {
-		return nil, err
-	}
-	if err := h.requireAccess(ctx, vDelete, eNode, 0, node.ID); err != nil {
-		return nil, err
-	}
-	event, err := nodes.EvictNode(ctx, h.Store, node.Identifier, req.ExpectedBlockSeq, req.Force)
-	if err != nil {
-		return nil, mapNodeLifecycleErr(err)
-	}
-	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE, event.NodeID), nil
-}
 
 func (h *Handler) PostV1NodesExposure(ctx apigen.Context, req *apigen.NodeExposureRequest) (*apigen.NodeExposure, error) {
 	if req == nil || strings.TrimSpace(req.Identifier) == "" {
@@ -124,7 +71,7 @@ func (h *Handler) PostV1NodesExposure(ctx apigen.Context, req *apigen.NodeExposu
 	return out, nil
 }
 
-func (h *Handler) nodeByIdentifier(identifier string) *nodes.Node {
+func (h *Handler) nodeByIdentifier(identifier string) *state.Node {
 	for _, node := range nodes.ListNodes(h.Store.Queries()) {
 		if node != nil && node.Identifier == identifier {
 			return node

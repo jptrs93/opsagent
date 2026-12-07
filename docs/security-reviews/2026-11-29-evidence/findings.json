@@ -1,7 +1,7 @@
 {
   "commit": "5738fcdc7b3ef48274da8a76b3fd348343aafe83",
   "release": "v0.0.633",
-  "date": "2026-12-01",
+  "date": "2026-12-07",
   "previous_recheck_commit": "ef1f3508acdb7478f13fa695e7f02a3de8e4046f",
   "first_review_commit": "2ea3af1e8f141b0fff85012d1ed766af6c35b16f",
   "baseline": "8e28a9f1b79e850ea773811448089616cc48fb24",
@@ -11,6 +11,10 @@
   ],
   "fix_commit": "e9bc9afc58fb2970c0a20c020d9c267f91f3f8dd",
   "fix_release": "v0.0.635",
+  "closed_after": {
+    "RR-11": "dbb37411a1559f3211b501c5c5d01eeaf6a6ef97",
+    "RR-23": "f404d9ef45f6fdc98d1f7b65010c1f77447fbc9a"
+  },
   "findings": [
     {
       "id": "OD-02",
@@ -176,6 +180,10 @@
         [
           "29 November 2026",
           "Still open on all four listeners; the server literals have no diff. The toolchain advisories that made this more pressing on 22 November are fixed in the release (RR-28, closed)."
+        ],
+        [
+          "6 December 2026 (f404d9e)",
+          "The enrollment listener is removed in f404d9e, a local commit that is not released, so port 9444 is no longer open. Three listeners are left: the Web UI over HTTPS and over plain HTTP, and the cluster listener. Their server literals still set no ReadHeaderTimeout, ReadTimeout or WriteTimeout at that commit. The two enrolment routes of a machine are now on the Web UI listener."
         ]
       ],
       "sources": [
@@ -479,6 +487,10 @@
         [
           "29 November 2026",
           "Still open; the permission gate holds and the filter rules have no diff."
+        ],
+        [
+          "6 December 2026 (f404d9e)",
+          "The enrollment listener is removed in f404d9e, not released. The loopback listeners a host-mode container reaches on the primary are now the Web UI and the cluster listener. The enrolment routes are on the Web UI listener: the request needs the token of a node invite, and the certificate read answers a caller that holds the key of a member with a certificate for that key. The closure criterion reads as the Web UI and cluster listeners from that commit on."
         ]
       ],
       "sources": [
@@ -707,6 +719,10 @@
         [
           "29 November 2026",
           "Still open; nothing reissues the leaf. The date is one year after each cluster's bootstrap, and no live cluster's leaf was inspected."
+        ],
+        [
+          "6 December 2026 (f404d9e)",
+          "One part of the note of 22 November no longer holds from f404d9e, not released. A worker no longer pins the primary's leaf. The link of a node invite carries the SHA-256 of the public key of the cluster CA, and the worker takes no certificate of another CA. A fix can therefore give the primary's leaf a new key. Nothing reissues the leaf at that commit."
         ]
       ],
       "sources": [
@@ -1163,55 +1179,6 @@
           "backend/lib/network/filter.go",
           157,
           194
-        ]
-      ],
-      "refs": [],
-      "prior": ""
-    },
-    {
-      "id": "RR-23",
-      "origin": "new",
-      "severity": "Low",
-      "area": "Enrollment / availability",
-      "status": "Source verified",
-      "title": "Unauthenticated enrollment creates permanent node rows, throttled only per source address",
-      "cwe": "CWE-770",
-      "impact": "A first hello inserts a node row and ending the request only flips its status; nothing deletes it. The enrollment listener has no client authentication, no cap on pending requests and no global limit, so anyone reaching :9444 from many addresses can mint keys and grow the node table and the write log without bound. The CSR requirement adds one keygen per row.",
-      "trigger": "Network reachability of the enrollment port.",
-      "evidence": "UpsertEnrollmentRequest creates a node on first sight; EndEnrollmentRequest sets ENROLLMENT_CANCELLED or EXPIRED and keeps the row. The only limit is PerIP at 0.2 requests per second with a burst of 5, keyed on the exact source address.",
-      "validation": "Traced in source at v0.0.633.",
-      "fix": "Cap the number of pending enrollments, add a global hello budget, key the limiter on a /64 for IPv6, and garbage-collect cancelled and expired rows after a grace period.",
-      "close": "A hello flood must be throttled and must not leave permanent rows.",
-      "history": [
-        [
-          "22 November 2026",
-          "Still open, with a correction: the September text said there was no rate limit. A per-address limiter (one hello per five seconds, burst five) has been on the enrollment listener since July. Rows are still permanent, and each hello now also appends commits to a write log that is never compacted."
-        ],
-        [
-          "29 November 2026",
-          "Still open. One new cost: every node write makes each open browser stream rebuild its node access list over the node rows of every status and re-send it when it changed, so under the default policy the rows a hello flood leaves behind are carried to every viewer."
-        ]
-      ],
-      "sources": [
-        [
-          "backend/app/primary/domain/nodes/enrollment.go",
-          49,
-          63
-        ],
-        [
-          "backend/app/primary/domain/nodes/enrollment.go",
-          171,
-          193
-        ],
-        [
-          "backend/app/primary/run.go",
-          131,
-          133
-        ],
-        [
-          "backend/app/primary/webuihandler/node_access.go",
-          52,
-          66
         ]
       ],
       "refs": [],
@@ -1814,6 +1781,35 @@
     }
   ],
   "closed": [
+    {
+      "id": "RR-23",
+      "prior": "Low",
+      "title": "Unauthenticated enrollment creates permanent node rows, throttled only per source address",
+      "how": "Closed on 6 December. The fix is in f404d9e, a local commit of 7 December that is not released and that replaced 25ad872, the commit of 6 December on which the checks first ran. The enrollment listener and port 9444 are gone. A machine asks to join on the Web UI listener with the token of a node invite, which a user with node:create makes and can revoke. The handler checks the token before anything is written, so a caller with no token, or with a token no invite holds, is refused and creates no node and no block. The request is a write that the invite authors, and the engine refuses it when the invite is revoked, expired or at its limit. A machine has one request: the identifier of a node is the hash of its key, the request must carry a certificate request of that key, and a second request of an identifier is refused without a write, so repeating a request no longer appends to the log. A request waits for a user and no longer expires, so a waiting machine writes once. The route keeps the limiter of one request every five seconds for each source address after a burst of five. Three closure checks were run at 25ad872 and again at f404d9e on 7 December, and pass. What is left is no longer open to a party that only reaches a port, and is recorded as observations under the limits: an invite with no limit bounds its holder by the limiter and a revoke alone, a rejected node keeps its row for good, nothing collects such rows, and the limiter is keyed on the exact source address. A fourth check states these as they are at the commit. No run of the VM harness is recorded with this re-check.",
+      "commit": "f404d9ef45f6fdc98d1f7b65010c1f77447fbc9a",
+      "sources": [
+        [
+          "backend/app/primary/webuihandler/node_enrol.go",
+          112
+        ],
+        [
+          "backend/app/primary/webuihandler/node_enrol.go",
+          135
+        ],
+        [
+          "backend/storage/primarydb/state/write_enrollment.go",
+          83
+        ],
+        [
+          "backend/storage/primarydb/state/write_enrollment.go",
+          139
+        ],
+        [
+          "backend/app/primary/run.go",
+          140
+        ]
+      ]
+    },
     {
       "id": "RR-11",
       "prior": "High",

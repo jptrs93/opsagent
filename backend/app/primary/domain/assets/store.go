@@ -1,7 +1,6 @@
 package assets
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,7 +20,6 @@ import (
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
@@ -35,7 +33,12 @@ type Store struct {
 	Secrets    secretStore
 	TargetWake <-chan struct{}
 
+	// mu is the asset operation lock. A write that names content, a move of
+	// an asset, a write of the cluster settings and the sweep hold it.
 	mu sync.Mutex
+	// completeMu orders the uploads once their bytes are staged, so two
+	// uploads of the same content make one row.
+	completeMu sync.Mutex
 
 	wakeOnce sync.Once
 	wake     chan struct{}
@@ -118,150 +121,131 @@ func (s *Store) effectiveS3Identity(settings apigen.ClusterSettings) s3Identity 
 // notifyContentMoved publishes every asset whose versions link the sha, after
 // its content changed storage side or finished hashing.
 
-// CreateAsset creates a new asset in directoryID (0 = the space root) of
-// spaceID with its first version.
-func (s *Store) CreateAsset(ctx context.Context, key string, spaceID, directoryID uint64, author apigen.Author, blob []byte) (*pq.AssetEvent, error) {
-	return s.CreateAssetFromReader(ctx, key, spaceID, directoryID, author, int64(len(blob)), bytes.NewReader(blob))
+// MaxContentBytes is the largest content the store takes.
+const MaxContentBytes = math.MaxInt32
+
+var ErrContentTooLarge = fmt.Errorf("asset content is too large: the maximum is %d bytes", MaxContentBytes)
+
+// Content is what the store holds of an upload: the key that names the
+// bytes, their hash and their size. An asset names all three.
+type Content struct {
+	StorageKey string
+	Sha256     []byte
+	SizeBytes  int64
 }
 
-func (s *Store) CreateAssetFromReader(ctx context.Context, key string, spaceID, directoryID uint64, author apigen.Author, sizeBytes int64, r io.Reader) (*pq.AssetEvent, error) {
-	return s.writeVersion(ctx, sizeBytes, r,
-		func(sha, storageKey string) (*pq.AssetEvent, error) {
-			return CreateAssetWithVersion(s.DB, key, spaceID, directoryID, author, sha, storageKey, sizeBytes)
-		})
-}
-
-// AppendAssetVersion appends the next version of an existing asset. The asset
-// identity — key, space, directory — cannot change here.
-func (s *Store) AppendAssetVersion(ctx context.Context, assetID uint64, author apigen.Author, blob []byte) (*pq.AssetEvent, error) {
-	return s.AppendAssetVersionFromReader(ctx, assetID, author, int64(len(blob)), bytes.NewReader(blob))
-}
-
-func (s *Store) AppendAssetVersionFromReader(ctx context.Context, assetID uint64, author apigen.Author, sizeBytes int64, r io.Reader) (*pq.AssetEvent, error) {
-	return s.writeVersion(ctx, sizeBytes, r,
-		func(sha, storageKey string) (*pq.AssetEvent, error) {
-			return AppendAssetVersion(s.DB, assetID, author, sha, storageKey, sizeBytes)
-		})
-}
-
-// writeVersion stores the content first — deduplicated by sha256 against the
-// content store — and creates the identity rows only once the content is
-// durable, so an identity can never point at content that failed to land.
-func (s *Store) writeVersion(ctx context.Context, sizeBytes int64, r io.Reader, insert func(sha, storageKey string) (*pq.AssetEvent, error)) (*pq.AssetEvent, error) {
-	if sizeBytes < 0 {
-		return nil, fmt.Errorf("asset upload requires a content length")
-	}
-	if sizeBytes > math.MaxInt32 {
-		return nil, fmt.Errorf("asset upload is too large: maximum supported size is %d bytes", math.MaxInt32)
-	}
-	return s.writeContent(ctx, sizeBytes, r, insert)
-}
-
-func (s *Store) writeContent(ctx context.Context, sizeBytes int64, r io.Reader, insert func(sha, storageKey string) (*pq.AssetEvent, error)) (*pq.AssetEvent, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	cfg := s.Config()
+// Upload stores the bytes of r and returns the key that names them. No
+// asset names the content yet. A write of an asset names it after, and the
+// sweep removes content that no asset names once its grace has passed.
+//
+// The bytes are staged and hashed with no lock held, so an upload does not
+// hold up a read of an asset or another upload. Content the store already
+// holds is not stored twice: the upload is answered with the key of the
+// content that is there. The content is durable when Upload returns, on
+// the disk of the primary or in the bucket as the storage target says.
+func (s *Store) Upload(ctx context.Context, r io.Reader) (Content, error) {
+	q := s.DB.Queries()
+	storeID, cfg := s.stageUpload()
 	target := s.storageTarget(cfg)
-	storeID := newStoreID()
-	InsertAssetStoreRow(s.DB.Queries(), storeID, "", sizeBytes, 0, 0)
-	discardStaging := func() {
+	discard := func() {
 		if err := os.Remove(localPath(storeID)); err != nil && !os.IsNotExist(err) {
 			slog.WarnContext(ctx, fmt.Sprintf("removing staged asset %s failed", storeID), "err", err)
 		}
-		DeleteAssetStoreRow(s.DB.Queries(), storeID)
+		DeleteAssetStoreRow(q, storeID)
 	}
 	file, err := os.OpenFile(localPath(storeID), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		discardStaging()
-		return nil, fmt.Errorf("stage asset upload: %w", err)
+		discard()
+		return Content{}, fmt.Errorf("stage asset upload: %w", err)
 	}
 	defer file.Close()
 	hasher := sha256.New()
-	if written, err := io.Copy(io.MultiWriter(file, hasher), r); err != nil {
-		discardStaging()
-		return nil, fmt.Errorf("stage asset upload: %w", err)
-	} else if written != sizeBytes {
-		discardStaging()
-		return nil, fmt.Errorf("asset upload size changed while reading")
+	size, err := io.Copy(io.MultiWriter(file, hasher), io.LimitReader(r, MaxContentBytes+1))
+	if err != nil {
+		discard()
+		return Content{}, fmt.Errorf("stage asset upload: %w", err)
+	}
+	if size > MaxContentBytes {
+		discard()
+		return Content{}, ErrContentTooLarge
 	}
 	if err := file.Sync(); err != nil {
-		discardStaging()
-		return nil, fmt.Errorf("sync staged asset upload: %w", err)
+		discard()
+		return Content{}, fmt.Errorf("sync staged asset upload: %w", err)
 	}
-	sha := hex.EncodeToString(hasher.Sum(nil))
+	sum := hasher.Sum(nil)
+	sha := hex.EncodeToString(sum)
 
-	storageKey := storeID
-	if existing, ok := GetAssetStoreRowBySha(s.DB.Queries(), sha); ok {
-		discardStaging()
-		storageKey = existing.ID
-	} else if target.UsesS3() {
+	s.completeMu.Lock()
+	defer s.completeMu.Unlock()
+	if existing, ok := s.heldContent(sha); ok {
+		discard()
+		return Content{StorageKey: existing.ID, Sha256: sum, SizeBytes: existing.SizeBytes}, nil
+	}
+	local, remote := int64(1), int64(0)
+	if target.UsesS3() {
 		client, bucket, err := s.s3Client(cfg)
 		if err != nil {
-			discardStaging()
-			return nil, err
+			discard()
+			return Content{}, err
 		}
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			discardStaging()
-			return nil, fmt.Errorf("stage asset upload: %w", err)
+			discard()
+			return Content{}, fmt.Errorf("stage asset upload: %w", err)
 		}
 		key := objectKey(s.Loader.MustLoadStringSetting(cfg.LargeAssets.S3Path), storeID)
 		if _, err := client.PutObject(ctx, &s3.PutObjectInput{
 			Bucket:        aws.String(bucket),
 			Key:           aws.String(key),
 			Body:          file,
-			ContentLength: aws.Int64(sizeBytes),
+			ContentLength: aws.Int64(size),
 		}); err != nil {
-			discardStaging()
-			return nil, fmt.Errorf("write asset to s3: %w", err)
+			discard()
+			return Content{}, fmt.Errorf("write asset to s3: %w", err)
 		}
-		if target.UsesLocal() {
-			if err := syncDir(ainit.StaticConfig.LargeAssetsDir); err != nil {
-				discardStaging()
-				return nil, fmt.Errorf("sync large asset directory: %w", err)
-			}
-			CompleteAssetStoreRow(s.DB.Queries(), storeID, sha, 1, 1)
-		} else {
-			CompleteAssetStoreRow(s.DB.Queries(), storeID, sha, 0, 1)
-			if err := os.Remove(localPath(storeID)); err != nil && !os.IsNotExist(err) {
-				slog.WarnContext(ctx, fmt.Sprintf("removing staged asset %s failed", storeID), "err", err)
-			}
+		remote = 1
+		if !target.UsesLocal() {
+			local = 0
 		}
-	} else {
+	}
+	if local == 1 {
 		if err := syncDir(ainit.StaticConfig.LargeAssetsDir); err != nil {
-			discardStaging()
-			return nil, fmt.Errorf("sync large asset directory: %w", err)
+			discard()
+			return Content{}, fmt.Errorf("sync large asset directory: %w", err)
 		}
-		CompleteAssetStoreRow(s.DB.Queries(), storeID, sha, 1, 0)
 	}
-
-	version, err := insert(sha, storageKey)
-	if err != nil {
-		if reclaimErr := s.reclaimStoreContent(sha); reclaimErr != nil {
-			slog.WarnContext(ctx, fmt.Sprintf("reclaiming asset content sha256=%s after failed write failed", sha), "err", reclaimErr)
+	CompleteAssetStoreRow(q, storeID, sha, size, local, remote)
+	if local == 0 {
+		if err := os.Remove(localPath(storeID)); err != nil && !os.IsNotExist(err) {
+			slog.WarnContext(ctx, fmt.Sprintf("removing staged asset %s failed", storeID), "err", err)
 		}
-		return nil, err
 	}
-
-	return version, nil
+	return Content{StorageKey: storeID, Sha256: sum, SizeBytes: size}, nil
 }
 
-// reclaimStoreContent deletes the content-store row for sha, and its local
-// file, once no version links it. The S3 object, if any, is retained for
-// database restore points; the bucket lifecycle policy expires it.
-func (s *Store) reclaimStoreContent(sha string) error {
-	if sha == "" || CountAssetVersionsBySha(s.DB.Queries(), sha) > 0 {
-		return nil
+// stageUpload makes the staging row of an upload and reads the settings it
+// is stored under. Both are under the asset operation lock: a write of the
+// cluster settings holds it, and a staging row refuses a change of the
+// bucket, so the bucket does not change under an upload.
+func (s *Store) stageUpload() (storeID string, cfg *apigen.ClusterSettings) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	storeID = newStoreID()
+	InsertAssetStoreRow(s.DB.Queries(), storeID, "", 0, 0, 0)
+	return storeID, s.Config()
+}
+
+// heldContent is the row of content the store holds with the hash. It
+// starts the grace of the sweep again, under the lock the sweep holds, so
+// the key an upload is answered with names a row until a write can name it.
+func (s *Store) heldContent(sha string) (pq.AssetStore, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, ok := GetAssetStoreRowBySha(s.DB.Queries(), sha)
+	if ok {
+		TouchAssetStoreRow(s.DB.Queries(), existing.ID)
 	}
-	row, ok := GetAssetStoreRowBySha(s.DB.Queries(), sha)
-	if !ok {
-		return nil
-	}
-	if err := os.Remove(localPath(row.ID)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("delete local large asset: %w", err)
-	}
-	DeleteAssetStoreRow(s.DB.Queries(), row.ID)
-	return nil
+	return existing, ok
 }
 
 // OpenAsset resolves a pinned asset value to its byte stream. sizeBytes is
@@ -294,17 +278,6 @@ func (s *Store) OpenAsset(ctx context.Context, ref apigen.ValueRef) (sizeBytes i
 		return r.Version.SizeBytes, body, nil
 	}
 	return 0, nil, fmt.Errorf("asset %s content is unavailable", ref)
-}
-
-// MoveAsset moves an asset to directoryID (0 = the root) of another space.
-// The clone names the storage key of the source's current version and no
-// content is copied. The asset operation lock is held across the commit, so
-// the sweep of unreferenced content sees the state before the move or after
-// it, and a row names the key in both.
-func (s *Store) MoveAsset(move values.ValueMove, directoryID uint64) (*values.MovePlan, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return moveAsset(s.DB, move, directoryID)
 }
 
 func (s *Store) openS3Asset(ctx context.Context, storeID string) (io.ReadCloser, error) {

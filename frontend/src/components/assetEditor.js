@@ -1,5 +1,4 @@
 import van from "vanjs-core";
-import {written, ASSET} from "../state/tree.js";
 import {closeIcon} from "../lib/icons.js";
 
 const {button, div, h2, input, p, span, textarea} = van.tags;
@@ -63,8 +62,8 @@ export function assetEditor({
     locationNode = null,      // create mode: replaces location when the caller
                               // wants the destination to be editable
     loadAsset,
-    createAsset,              // ({key, spaceId, blob}) => AssetVersion
-    saveVersion,              // ({assetId, blob}) => AssetVersion
+    createAsset,              // ({key, spaceId, blob}) => {id, key, version, sizeBytes, createdAt}
+    saveVersion,              // ({assetId, blob}) => the same, of the asset as the save left it
     onSaved,
     onClose,
     class: className = "card flex-1 min-w-0 min-h-0 self-stretch flex flex-col gap-4",
@@ -106,13 +105,12 @@ export function assetEditor({
     };
 
     const hydrateFromSaved = (saved, blob) => {
-        const asset = written(saved, ASSET);
         hydrate({
-            assetId: Number(asset?.id || 0),
-            key: asset?.entity?.fs?.key || "",
-            version: Number(asset?.meta?.valueVersion || 0),
-            createdAt: asset?.time ? new Date(asset.time) : null,
-            sizeBytes: Number(asset?.entity?.sizeBytes || 0),
+            assetId: Number(saved?.id || 0),
+            key: saved?.key || "",
+            version: Number(saved?.version || 0),
+            createdAt: saved?.createdAt || createdAt.val,
+            sizeBytes: Number(saved?.sizeBytes || 0),
             large: false,
             blob,
         });

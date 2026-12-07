@@ -37,17 +37,6 @@ ORDER BY version ASC;
 UPDATE scheduled_instance_status SET version = sqlc.arg(next)
 WHERE scheduled_instance_id = sqlc.arg(instance_id) AND version = sqlc.arg(version);
 
--- name: UpsertLocalInstanceCache :exec
-INSERT INTO local_scheduled_instance_cache (instance_id, blob)
-VALUES (?, ?)
-ON CONFLICT(instance_id) DO UPDATE SET blob = excluded.blob;
-
--- name: DeleteLocalInstanceCache :exec
-DELETE FROM local_scheduled_instance_cache WHERE instance_id = ?;
-
--- name: ListLocalInstanceCache :many
-SELECT instance_id, blob FROM local_scheduled_instance_cache;
-
 -- name: GetLocalKV :one
 SELECT value FROM local_kv WHERE key = ?;
 

@@ -537,7 +537,7 @@ func TestStoredPortForwardCollisionIsAWarningForTheLoser(t *testing.T) {
 }
 
 func TestPortForwardOnReservedPort(t *testing.T) {
-	reservations := append(WebUIReservations(1, true, "203.0.113.10:443", false, ""), ClusterReservations(1, ":9443", ":9444", 51833)...)
+	reservations := append(WebUIReservations(1, true, "203.0.113.10:443", false, ""), ClusterReservations(1, ":9443", 51833)...)
 	for _, tc := range []struct {
 		name string
 		dep  Deployment
@@ -545,12 +545,11 @@ func TestPortForwardOnReservedPort(t *testing.T) {
 	}{
 		{"web ui port, any address", Deployment{ID: 10, NodeID: 1, TCPPorts: []uint32{443}}, "TCP host port 443 on node 1 is reserved by the primary Web UI"},
 		{"cluster listener", Deployment{ID: 10, NodeID: 1, TCPPorts: []uint32{9443}}, "reserved by the cluster listener"},
-		{"enrollment listener", Deployment{ID: 10, NodeID: 1, TCPPorts: []uint32{9444}}, "reserved by the enrollment listener"},
 		{"wireguard on the primary", Deployment{ID: 10, NodeID: 1, UDPPorts: []uint32{51833}}, "UDP host port 51833 on node 1 is reserved by the WireGuard cluster transport"},
 		{"wireguard on a worker", Deployment{ID: 10, NodeID: 2, UDPPorts: []uint32{51833}}, "UDP host port 51833 on node 2 is reserved by the WireGuard cluster transport"},
 		{"wireguard port over tcp", Deployment{ID: 10, NodeID: 2, TCPPorts: []uint32{51833}}, ""},
 		{"cluster port over udp", Deployment{ID: 10, NodeID: 1, UDPPorts: []uint32{9443}}, ""},
-		{"primary listeners on a worker", Deployment{ID: 10, NodeID: 2, TCPPorts: []uint32{443, 9443, 9444}}, ""},
+		{"primary listeners on a worker", Deployment{ID: 10, NodeID: 2, TCPPorts: []uint32{443, 9443}}, ""},
 		{"passthrough on the cluster port", Deployment{ID: 10, NodeID: 1, Routes: []Route{passthroughRoute("db.example", 9443)}}, "reserved by the cluster listener"},
 		{"passthrough ignores the udp reservation", Deployment{ID: 10, NodeID: 2, Routes: []Route{passthroughRoute("db.example", 51833)}}, ""},
 	} {
@@ -581,9 +580,12 @@ func TestDeploymentFromSpecCarriesBothForwardProtocols(t *testing.T) {
 }
 
 func TestClusterReservations(t *testing.T) {
-	got := ClusterReservations(7, "10.0.0.1:9443", "", 51833)
+	got := ClusterReservations(7, "10.0.0.1:9443", 51833)
 	if len(got) != 2 {
-		t.Fatalf("an empty listen reserves nothing: %+v", got)
+		t.Fatalf("reservations: %+v", got)
+	}
+	if empty := ClusterReservations(7, "", 51833); len(empty) != 1 {
+		t.Fatalf("an empty listen reserves nothing: %+v", empty)
 	}
 	if got[0].NodeID != 7 || got[0].Port != 9443 || got[0].UDP || got[0].Address != netip.MustParseAddr("10.0.0.1") {
 		t.Fatalf("cluster listener: %+v", got[0])

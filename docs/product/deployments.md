@@ -121,12 +121,11 @@ A node fetches a certificate for each deployment version it runs, so every
 version, a restart included, starts its container with a new certificate and
 key under the same CA.
 
-The `opendeploy` self-deployment in space 0 is a container spec in shape
-only: its source is the remote image name `opendeploy` and its version is
-the desired release. The identity (space 0, name `opendeploy`), not the
-spec, selects the release-binary preparer and the systemd runner, the same
-way `opendeploy-net` is recognised. Public create/update validation refuses
-the internal identities, and the self-deployment cannot be stopped.
+No deployment is in space 0. The agent and the proxy (`opendeploy-net`)
+that run on every node are not deployments: they are the software a node
+states, and a user upgrades them with a write of the node from the Nodes
+page ([api.md](../engineering/api.md#the-software-of-a-node),
+[engine.md](../engineering/engine.md#the-software-of-a-node)).
 
 ### Networking
 
@@ -135,9 +134,9 @@ the internal identities, and the self-deployment cannot be stopped.
 - An unspecified networking mode is rejected on create and update. The editor and the HCL form default to `VIRTUAL`.
 - `HOST` joins the host network namespace and requires `use_host_network` when creating or updating the deployment.
 - `VIRTUAL` creates a per-run network namespace with stable inbound IPv6 address `I`, run-scoped preferred outbound IPv6 address `O`, and a machine-local IPv4 egress address. Both IPv6 addresses are preassigned; `I` is non-preferred and routed only to the current run, while `O` remains preferred and routed for that run's full lifetime.
-- `portForwarding` publishes host-interface TCP or UDP ports to container ports through nftables DNAT and requires `VIRTUAL`, e.g. `{protocol: TCP, hostPort: 8443, containerPort: 443}`. A `hostPort` below 1024 requires `use_privileged_ports`. A save is refused when another deployment on the node already forwards the same protocol and port, or when the platform listens there (the Web UI, cluster and enrollment listeners on the primary, the WireGuard port on every node). Its `ipFilter` is a list of `{mode: ALLOW | DENY, prefix: IpPrefix}` entries; a bare address is a host prefix. The HCL form writes them as `allow = [...]` and `deny = [...]` lists, and the UI form edits the allow list and carries deny entries through unchanged. A `DENY` entry is rejected on write: deny filters are not implemented.
+- `portForwarding` publishes host-interface TCP or UDP ports to container ports through nftables DNAT and requires `VIRTUAL`, e.g. `{protocol: TCP, hostPort: 8443, containerPort: 443}`. A `hostPort` below 1024 requires `use_privileged_ports`. A save is refused when another deployment on the node already forwards the same protocol and port, or when the platform listens there (the Web UI and cluster listeners on the primary, the WireGuard port on every node). Its `ipFilter` is a list of `{mode: ALLOW | DENY, prefix: IpPrefix}` entries; a bare address is a host prefix. The HCL form writes them as `allow = [...]` and `deny = [...]` lists, and the UI form edits the allow list and carries deny entries through unchanged. A `DENY` entry is rejected on write: deny filters are not implemented.
 - `ingress` accepts passthrough and HTTPS routes in virtual mode; the route's `config` oneof is `tlsPassthrough {hostPort, containerPort}` (an absent `hostPort` means `443`) or `https {containerPort, pathPrefix, stripPrefix, backendProtocol, maxRequestBodyBytes, flushIntervalMs, certSource}`. Netproxy selects a passthrough route by TLS SNI and relays the original TCP stream to a READY backend without termination; an HTTPS route is terminated by netproxy and routed by hostname and path prefix, with `certSource` either `acme {challenge: HTTP_01 | TLS_ALPN_01}` or `secret {secret: SecretRef}`. An absent `certSource` is `acme` with HTTP-01. With `acme`, a node that publishes the hostname obtains the certificate from the ACME CA, and every route of a hostname states the same challenge method across the cluster. The deployment's networking pane shows, for each such hostname, the expiry of its certificate and what the last attempt is doing or why it failed ([ACME certificates](../engineering/networking.md#acme-certificates)). Every route carries `listen` entries `{node: any | specific {nodeId}, addresses: IpPrefix[]}` choosing which node addresses it is published on; no entries means every address of the node the deployment is scheduled on, an empty `addresses` list means every address of the selected node, and the whole-family prefixes `0.0.0.0/0` and `::/0` (HCL `ipv4()` and `ipv6()`) select one family. `any_node()` opts into every node that can reach the backend. The primary Web UI's listener is a reserved claim: routes that would land on it are excluded (wildcard selectors) or rejected (literal selectors).
-- Virtual-mode deployments are discoverable by `.internal` DNS names, which the per-machine netproxy deployment answers from endpoints derived from instance assignments.
+- Virtual-mode deployments are discoverable by `.internal` DNS names, which the proxy of each machine answers from endpoints derived from instance assignments.
 - An environment variable of type `Address` selects a virtual deployment in the deployment's own space or the global space and stores its deployment and space IDs. The consuming container receives that target's stable inbound IPv6 address `I` when it starts; run-scoped `O` is never exposed through Address refs. A target cannot be deleted or changed out of virtual networking while Address references remain (see Config versioning). A move of the target to another space rewrites the references to the clone (see [Space moves](#space-moves)).
 - Every node, the primary included, reconciles its WireGuard peers and remote workload routes from its projection and enforces the network policies (see [networking.md](../engineering/networking.md)).
 
@@ -180,6 +179,34 @@ through symlinks, bind-mount aliases, or other alternate filesystem paths.
 They must also control the code and configuration consumed by workloads with
 host access. A grant scoped to one space still conveys trust involving the
 underlying node; it does not confine host access to that space.
+
+### Running as a service account
+
+A deployment can run as a service account (`spec.service_account`). Its
+containers then act on the cluster with the grants of that account, through
+the API of the primary. A cluster admin makes the accounts and their grants
+on Users & access › Service accounts.
+
+- The editor has the field *Runs as* in its Runtime section. In code it is
+  `service_account = service_account("name")` in the `deployment` block.
+- Saving a deployment that runs as an account requires `run_as` on that
+  account, for every change of the deployment. This is additional to the
+  normal deployment permissions. A user who holds `update` on a deployment
+  and no `run_as` on its account cannot change it.
+- A container holds no key of the account. It finds a Unix socket at
+  `OPENDEPLOY_SESSION_SOCK_PATH`, sends the SHA-256 of a secret it made, and
+  receives a session id, the origin of the API and the CA to trust. Its
+  token is `s_<session id>.<secret>`, sent as a bearer token
+  ([engine.md](../engineering/engine.md#the-session-socket-of-an-instance)).
+- A session lasts 12 hours, and ends earlier when its instance stops being
+  an instance of a deployment version that names the account. The container
+  asks for another after 6 hours, and when the API answers 401.
+- The container must reach the Web UI listener of the primary by the
+  hostname the session states. Outbound connections of a container are open
+  by default. The hostname must resolve from the node.
+- What the account may do is its grants alone. The space of the deployment
+  does not bound it, so `run_as` on an account conveys the authority of
+  that account. A node that runs such a deployment can act as its account.
 
 ### Config versioning
 
@@ -240,7 +267,7 @@ image-cache hit and for a remote image is a fresh pull of the same reference.
 Nothing else marks the write: an update that moved the restart generation
 and nothing else is a restart by definition, and the history view labels it
 `restarted` on that basis. The request is rejected while the workload is
-stopped and for the opendeploy self-deployment. The Web UI exposes it as the
+stopped. The Web UI exposes it as the
 Restart action in a running deployment's inspector and as a Restart button in
 the update editor's footer, enabled only while the editor holds no changes:
 with edits pending, an update is the intended action and replaces the
@@ -330,8 +357,7 @@ Each deployment's runtime state is structured into sections owned by different c
 ### Workload desired state
 
 Set by user actions (deploy or stop). The `ContainerSpec` contains the
-target `version`; `scheduling.running` is the desired running state, and
-the opendeploy self-deployment is always running.
+target `version`; `scheduling.running` is the desired running state.
 The time and the author of a write and the version it made are in the
 `WriteMetadata` beside the document.
 
@@ -415,18 +441,17 @@ A deployment cannot be placed on a node that may not run its space. `validateNod
 
 A policy write cannot contradict what is placed. Creating, updating, enabling, disabling, or deleting a policy runs under the write lock and is refused with `409 node_access_policy_placements_in_use` when the resulting policies would leave a live deployment, stopped ones included, on a node that may no longer run it. The message lists the deployments. To take a space off a node, move or delete its deployments there first, then change the policy. A write is also refused when it names a space or a node that does not exist, or reuses a name. Deleting a space is refused while a policy names it.
 
-Every cluster holds two built-in policies. Neither can be edited or deleted.
+Every cluster holds one built-in policy. It cannot be edited or deleted.
 
 | Name | Says | Can be disabled |
 | --- | --- | --- |
-| `system_everywhere` | every node may run the `_system` space | no |
 | `all_spaces_everywhere` | every node may run every space | yes |
 
 `all_spaces_everywhere` keeps a cluster open by default: a new node runs every space, and a new space runs on every node. Narrow a node by adding a deny, for example "node `edge-1` may not run all spaces except `edge`", or disable the built-in and add the allows the cluster needs.
 
-The `_system` space is allowed before any policy is read. `Decide` returns allowed for `run_deployments` in space 0, so no deny and no disabled built-in can stop a node from running OpenDeploy's own deployments. `system_everywhere` states this rule where an operator can see it.
+The `_system` space holds no deployment, so no node runs it: the spaces a node runs leave it out (`nodeaccess.RunSpaces`). Up to v0.0.643 a second built-in, `system_everywhere` (`NODE_ACCESS_BUILTIN_SYSTEM`, 1), let every node run the system deployments. The conversion to storage format 7 removed it from the log, and the value 1 of `NodeAccessBuiltin` is reserved.
 
-A fresh database receives the built-ins in its first write. An existing database receives them at startup from `nodeaccesspolicies.EnsureBuiltins`, which also restores a built-in whose stored definition differs and keeps whether `all_spaces_everywhere` is enabled.
+The built-in is in the genesis block of a cluster, and no start writes it. Up to v0.0.643 every start of the primary restored it when its stored definition differed; a release that changes the definition now brings a migration.
 
 The policies are gated by the `access` entity kind in space 0. A user without `access:view` receives no policies, so the server derives what each viewer needs: the `node_access` sidecar of the event stream lists, for every node the viewer may see, the visible spaces the node may run. The Nodes page's Spaces column, the node inspector, and the deployment form's node list read it. See [api.md](../engineering/api.md).
 
@@ -500,20 +525,11 @@ meantime, create rejects it with the usual duplicate-identity error.
 
 ## Deployment status display
 
-The status page shows one table row per deployment, sorted with
-OPENDEPLOY last, then by space, name, node, and id. Deployments can also be
-grouped by space. The per-node internal `opendeploy` and `opendeploy-net`
-deployments are the exception: each is presented as a single merged row whose
-cells split vertically into one subline per node (secondaries first, primary
-last). Their Update action opens a group upgrade overlay listing every node
-with its current version and a target-release dropdown; an "Align versions"
-toggle (on by default) locks all dropdowns to the primary's selection. The
-browser then performs the rollout itself — one node at a time, waiting for
-each node to report the new version, primary last, stopping at the first
-failure. With the toggle off, only nodes whose dropdown was explicitly
-changed are upgraded; untouched nodes are skipped. The `opendeploy` and
-`opendeploy-net` groups are deliberately uncoupled: upgrading one group never
-touches the other. The toolbar above the table holds the deployment search box,
+The status page shows one table row per deployment, sorted by space, name,
+node, and id. Deployments can also be grouped by space. The agent and the
+proxy of each node are not deployments and have no row: the Nodes page shows
+the release each node runs and upgrades them
+([frontend.md](../engineering/frontend.md#nodes-pagesclusterjs)). The toolbar above the table holds the deployment search box,
 the space and state filters and "Deleted deployments" on the left, and
 "Export" and "Add deployment" on the right. Each row displays:
 

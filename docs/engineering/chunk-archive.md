@@ -62,7 +62,7 @@ Two kinds of file are never listed: the system log (deployment 0), and run metri
 
 ## Node archiver
 
-`lib/chunkarchive.Archiver` runs on every node, the primary included. A secondary reaches the primary's records over the cluster API. The primary's own node calls the same functions in process (`app/primary/chunkarchive.go`).
+`lib/chunkarchive.Archiver` runs on every node, the primary included. A node reaches the primary's records over the cluster API. The node of the primary does the same, over its connection inside the process.
 
 ### Pass
 
@@ -100,7 +100,7 @@ A presigned URL is a credential. The archiver never logs it: a transport error i
 
 ### Sync
 
-One write operation makes the node's records within the request's days match the listing. It is authored by the node.
+One write operation makes the node's records within the request's days match the listing. It is authored by the primary's node: the node states its files, and the primary derives the creates, the updates and the deletes from the records it holds.
 
 | Listed file | Record | Result |
 | --- | --- | --- |

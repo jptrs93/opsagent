@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
 	"log/slog"
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
+	"github.com/jptrs93/opsagent/backend/lib/inproc"
 
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -56,41 +58,22 @@ func RunPrimary(
 	})
 }
 
-func RunEnrollment(
-	ctx context.Context,
-	h apigen.EnrollmentV1Handler,
-	verifyAuth apigen.VerifyAuthFunc,
-	loader systemconfig.Loader,
-	material *pki.Material,
-	listenSetting apigen.StringSetting,
-	middlewares ...apigen.MiddlewareFunc,
-) error {
+// ServeLocal serves the cluster handler to the node of the primary, inside
+// the process, and returns the client that reaches it. The node speaks the
+// cluster protocol a worker speaks, over a connection that takes no socket.
+func ServeLocal(ctx context.Context, h apigen.OpsagentClusterV1Handler, identifier string) *http.Client {
 	ctx = logu.AddTag(ctx, "ClusterServer")
-	listen := loader.MustLoadStringSetting(listenSetting)
-	streamMiddlewares := []apigen.MiddlewareFunc{
-		func(next apigen.HandlerFunc) apigen.HandlerFunc {
-			return func(requestCtx context.Context, w http.ResponseWriter, r *http.Request) {
-				_ = http.NewResponseController(w).EnableFullDuplex()
-				next(requestCtx, w, r)
-			}
-		},
-	}
-	streamMiddlewares = append(streamMiddlewares, middlewares...)
-	mux := apigen.CreateEnrollmentV1Mux(h, &apigen.MuxConfig{
-		VerifyAuth:         verifyAuth,
-		MaxRequestBodySize: 1 * 1024 * 1024,
-		Middlewares:        streamMiddlewares,
+	clusterMux := apigen.CreateOpsagentClusterV1Mux(h, &apigen.MuxConfig{
+		VerifyAuth:         clusterhandler.VerifyLocalNode(identifier),
+		MaxRequestBodySize: 16 * 1024 * 1024,
 	})
-	srv := &http.Server{
-		Addr:        listen,
-		Handler:     mux,
-		TLSConfig:   certu.MustLoadServerTLSConfigFromPEM(material.PrimaryCert, material.PrimaryKey),
-		BaseContext: primaryServerBaseContext(ctx),
-	}
-	slog.InfoContext(ctx, fmt.Sprintf("starting primary enrollment addr=%v", listen))
-	return runManagedPrimaryServer(ctx, "enrollment", srv, func() error {
-		return srv.ListenAndServeTLS("", "")
-	})
+	l := inproc.Listen()
+	go func() {
+		if err := inproc.Serve(ctx, l, clusterMux); err != nil {
+			panic(fmt.Sprintf("serving the cluster handler inside the process: %v", err))
+		}
+	}()
+	return l.Client()
 }
 
 func runManagedPrimaryServer(ctx context.Context, name string, srv *http.Server, serve func() error) error {

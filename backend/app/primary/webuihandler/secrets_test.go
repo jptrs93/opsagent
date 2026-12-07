@@ -96,7 +96,7 @@ func TestGenerateSecretIsCreateOnly(t *testing.T) {
 	// The same secret set explicitly still rotates, so the guard is on this
 	// route and not on the store.
 	if _, err := h.secretsSet(apigen.Context{Ctx: context.Background(), User: user},
-		&apigen.SecretSetRequest{SecretID: generated.SecretID, Value: []byte("manual")}); err != nil {
+		&secretSetRequest{SecretID: generated.SecretID, Value: []byte("manual")}); err != nil {
 		t.Fatalf("PostV1SecretsSet over a generated secret: %v", err)
 	}
 }

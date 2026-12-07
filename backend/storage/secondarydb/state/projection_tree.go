@@ -11,6 +11,17 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/secondarydb/sq"
 )
 
+// WriteProjectionTree stores what a frame changed of the projection tree, in
+// one transaction.
+func (s *Service) WriteProjectionTree(tree *projection.Stored) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := context.Background()
+	if err := s.q.Tx(ctx, func(q *sq.Queries) error { return writeProjectionTree(ctx, q, tree) }); err != nil {
+		panic(fmt.Sprintf("writing the projection tree: %v", err))
+	}
+}
+
 func writeProjectionTree(ctx context.Context, q *sq.Queries, tree *projection.Stored) error {
 	if tree.Full {
 		if err := q.ClearProjectionTree(ctx); err != nil {

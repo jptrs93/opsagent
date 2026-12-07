@@ -31,14 +31,14 @@ type WGAuditState struct {
 // AuditState is a point-in-time snapshot of the kernel networking state the
 // manager believes it has installed, consumed by the netaudit package.
 type AuditState struct {
-	HostPortRules        []HostPortRule
-	WorkloadRoutes       []AuditRoute
-	Prefix               Prefix
-	HasPrefix            bool
-	NetproxyDeploymentID int32
-	FilterNets           []*ContainerNet
-	PolicyRules          []PolicyRule
-	PeerUnderlays        []netip.Addr
+	HostPortRules  []HostPortRule
+	WorkloadRoutes []AuditRoute
+	Prefix         Prefix
+	HasPrefix      bool
+	NetproxyAddr   netip.Addr
+	FilterNets     []*ContainerNet
+	PolicyRules    []PolicyRule
+	PeerUnderlays  []netip.Addr
 	// WG is nil until a topology with an active WireGuard device has been
 	// applied; a nil WG with a live device is itself a divergence the audit
 	// does not chase (the next reconcile owns it).
@@ -46,7 +46,7 @@ type AuditState struct {
 }
 
 func (s AuditState) FilterState() FilterState {
-	return RenderFilterState(s.Prefix, s.HasPrefix, s.NetproxyDeploymentID, s.FilterNets, s.PolicyRules, s.PeerUnderlays)
+	return RenderFilterState(s.Prefix, s.HasPrefix, s.NetproxyAddr, s.FilterNets, s.PolicyRules, s.PeerUnderlays)
 }
 
 // AuditSnapshot captures the manager's desired kernel state. The two mutexes
@@ -57,7 +57,7 @@ func (m *Manager) AuditSnapshot() AuditState {
 	var s AuditState
 	m.mu.Lock()
 	s.Prefix, s.HasPrefix = m.prefix, m.hasPrefix
-	s.NetproxyDeploymentID = m.netproxyDeploymentID
+	s.NetproxyAddr, _ = m.dnsAddrLocked()
 	s.FilterNets = m.filterNetList()
 	s.PolicyRules = slices.Clone(m.policyRules)
 	s.PeerUnderlays = slices.Clone(m.peerUnderlays)

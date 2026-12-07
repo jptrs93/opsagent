@@ -23,8 +23,10 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/engine/ctrd"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
+	"github.com/jptrs93/opsagent/backend/lib/instancesession"
 	"github.com/jptrs93/opsagent/backend/lib/metrics"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 	"github.com/jptrs93/opsagent/backend/storage"
 	"golang.org/x/sys/unix"
 )
@@ -53,9 +55,13 @@ type containerRunner struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	store          storage.OperatorStore
-	runtimeInputs  *runtimeinputs.RuntimeInputs
-	instanceID     uint64
+	store         storage.OperatorStore
+	runtimeInputs *runtimeinputs.RuntimeInputs
+	instanceID    uint64
+	// runsAsAccount is whether the deployment runs as a service account:
+	// its container then mounts the session directory of the instance,
+	// which the core of the node made.
+	runsAsAccount  bool
 	deploymentID   uint64
 	spaceID        uint64
 	deploymentName string
@@ -268,6 +274,7 @@ func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store 
 		networking:        dep.Deployment.Spec.Networking,
 	}
 	r.mounts, r.dataVolumeHost, r.crossMounts = containerMounts(dep)
+	r.runsAsAccount = dep.Deployment.Spec.ServiceAccount.Present
 	if cfg.IssuedTlsMount.Present {
 		mount := cfg.IssuedTlsMount.Value
 		r.issuedTLSMount = &mount
@@ -543,6 +550,10 @@ func (r *containerRunner) run() {
 		}
 
 		mounts := r.startMounts()
+		if r.runsAsAccount {
+			mounts = append(slices.Clone(mounts), ctrd.Mount{Source: instancesession.HostDir(ainit.StaticConfig.InstanceSessionsDir, r.instanceID), Dest: instancesession.ContainerDir, ReadOnly: true})
+			env = append(env, instancesession.SocketEnv+"="+instancesession.ContainerDir+"/"+instancesession.SocketName)
+		}
 		var cn *network.ContainerNet
 		var resolvConfPath string
 		readinessActive := r.readiness != nil && r.readinessPending.Load()
@@ -884,6 +895,18 @@ func (r *containerRunner) adoptTask() (*ctrd.Task, error) {
 	}
 	r.containerID = r.runContainerID(r.currentRunNumber())
 	return nil, ctrd.ErrNotFound
+}
+
+// PlacementVersion is the config version the newest container of a
+// placement was made under, as its id carries it, and whether the placement
+// has a container.
+func PlacementVersion(ctx context.Context, deploymentID, instanceID uint64) (uint32, bool) {
+	ids, err := ctrd.Default.ListContainerIDs(ctx, deploymentContainerPrefix(deploymentID))
+	if err != nil {
+		return 0, false
+	}
+	newest, version, _, _ := placementContainers(ids, deploymentID, instanceID)
+	return version, newest != ""
 }
 
 // removeStaleContainers deletes every container of this placement other than
@@ -1335,7 +1358,17 @@ func (r *containerRunner) inboundAddr() (netip.Addr, error) {
 	if !ok {
 		return netip.Addr{}, fmt.Errorf("virtual network prefix is not known")
 	}
-	return prefix.InboundAddr(int32(r.spaceID), int32(r.deploymentID), 0)
+	return prefix.InboundAddr(int32(r.spaceID), r.addressDeployment(), 0)
+}
+
+// addressDeployment is the deployment the addresses of the container derive
+// from: the deployment itself, and the node for the proxy, so the proxy of
+// each node has an address of its own that every node can derive.
+func (r *containerRunner) addressDeployment() int32 {
+	if r.isNetproxy() {
+		return int32(r.nodeID)
+	}
+	return int32(r.deploymentID)
 }
 
 func (r *containerRunner) setupContainerNet(runNumber uint32) (*network.ContainerNet, string, error) {
@@ -1346,7 +1379,7 @@ func (r *containerRunner) setupContainerNet(runNumber uint32) (*network.Containe
 	if !ok {
 		return nil, "", fmt.Errorf("virtual network prefix is not known")
 	}
-	inboundAddr, outboundAddr, err := containerNetAddresses(prefix, r.spaceID, r.deploymentID, r.instanceID, runNumber)
+	inboundAddr, outboundAddr, err := containerNetAddresses(prefix, r.spaceID, r.addressDeployment(), r.instanceID, runNumber)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1395,10 +1428,10 @@ func (r *containerRunner) recoverContainerNet() error {
 	if !identity.IsInbound() {
 		return fmt.Errorf("derived address %s is not an inbound address", inboundAddr)
 	}
-	if uint64(identity.DeploymentID) != r.deploymentID {
-		return fmt.Errorf("derived inbound address %s belongs to deployment %d, not %d", inboundAddr, identity.DeploymentID, r.deploymentID)
+	if identity.DeploymentID != r.addressDeployment() {
+		return fmt.Errorf("derived inbound address %s belongs to deployment %d, not %d", inboundAddr, identity.DeploymentID, r.addressDeployment())
 	}
-	outboundAddr, err := prefix.OutboundAddr(identity.SpaceID, int32(r.deploymentID), identity.Ordinal, int32(r.instanceID), int32(r.currentRunNumber()))
+	outboundAddr, err := prefix.OutboundAddr(identity.SpaceID, r.addressDeployment(), identity.Ordinal, int32(r.instanceID), int32(r.currentRunNumber()))
 	if err != nil {
 		return err
 	}
@@ -1407,6 +1440,11 @@ func (r *containerRunner) recoverContainerNet() error {
 		return err
 	}
 	r.setContainerNet(cn)
+	// The file is written in place, so the container, which binds it, reads
+	// the address of the proxy this release runs.
+	if _, err := r.writeResolvConf(r.currentRunNumber()); err != nil {
+		slog.WarnContext(r.ctx, "rewriting the resolv.conf of an adopted container failed", "err", err)
+	}
 	r.sweepDeploymentNets()
 	// Reclaiming the address is left to Serve: an adopted task only owns the
 	// instance address if its placement is the serving one.
@@ -1418,15 +1456,15 @@ func (r *containerRunner) recoverContainerNet() error {
 }
 
 func (r *containerRunner) isNetproxy() bool {
-	return network.Default.IsNetproxyDeployment(int32(r.deploymentID))
+	return r.spaceID == 0 && r.deploymentID == nodesoftware.NetproxyDeploymentID
 }
 
-func containerNetAddresses(prefix network.Prefix, spaceID, deploymentID, instanceID uint64, runNumber uint32) (netip.Addr, netip.Addr, error) {
-	inboundAddr, err := prefix.InboundAddr(int32(spaceID), int32(deploymentID), 0)
+func containerNetAddresses(prefix network.Prefix, spaceID uint64, addressDeployment int32, instanceID uint64, runNumber uint32) (netip.Addr, netip.Addr, error) {
+	inboundAddr, err := prefix.InboundAddr(int32(spaceID), addressDeployment, 0)
 	if err != nil {
 		return netip.Addr{}, netip.Addr{}, err
 	}
-	outboundAddr, err := prefix.OutboundAddr(int32(spaceID), int32(deploymentID), 0, int32(instanceID), int32(runNumber))
+	outboundAddr, err := prefix.OutboundAddr(int32(spaceID), addressDeployment, 0, int32(instanceID), int32(runNumber))
 	if err != nil {
 		return netip.Addr{}, netip.Addr{}, err
 	}

@@ -8,12 +8,6 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
-message NodeEvictRequest {
-  string identifier = 1;
-  bool force = 2;
-  int64 expected_block_seq = 3 [(cp.js_type) = "number"]; // 0 = no check
-}
-
 message NodeExposureRequest {
   string identifier = 1;
 }
@@ -37,4 +31,30 @@ message NodeExposure {
 
 message NixStoreResetRequest {
   string repo = 1;
+}
+
+// ReleasesRequest lists the releases of OpenDeploy a node may run.
+message ReleasesRequest {
+  string version = 1; // optional: this release alone
+}
+
+// Releases are the releases of OpenDeploy, newest first, each with the hash
+// of its binary for each architecture, read from its sha256sums.txt. A write
+// that changes the software of a node states the hash of the architecture
+// of the node.
+message Releases {
+  repeated SoftwareReleaseInfo releases = 1;
+}
+
+message SoftwareReleaseInfo {
+  string version = 1;
+  string label = 2;
+  string author = 3;
+  int64 time = 4 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  repeated ReleaseBinary binaries = 5; // empty when the release states no sha256sums.txt
+}
+
+message ReleaseBinary {
+  CpuArchitecture architecture = 1;
+  bytes sha256 = 2 [(buf.validate.field).bytes.len = 32];
 }

@@ -27,15 +27,6 @@ export function deploymentDeleted(record) {
 }
 
 export const SYSTEM_SPACE_ID = 0;
-export const SELF_DEPLOYMENT_NAME = 'opendeploy';
-
-export function isSelfIdentity(spaceId, name) {
-    return Number(spaceId ?? -1) === SYSTEM_SPACE_ID && name === SELF_DEPLOYMENT_NAME;
-}
-
-export function isSelfDeployment(record) {
-    return isSelfIdentity(record?.deployment?.spaceId, record?.deployment?.name);
-}
 
 export function containerWorkload(record) {
     return record?.deployment?.spec?.workload?.value?.container || null;

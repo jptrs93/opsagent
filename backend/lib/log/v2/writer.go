@@ -35,6 +35,11 @@ func NewAppender(deploymentDir string, meta RecordMeta) (*Appender, error) {
 	return a, nil
 }
 
+// SetNode states the node in the records appended after it.
+func (a *Appender) SetNode(node int32) {
+	a.meta.Node = node
+}
+
 func (a *Appender) Append(t time.Time, line []byte) {
 	if err := a.openBucket(logBucket(t)); err != nil {
 		a.noteDrop(t, err)

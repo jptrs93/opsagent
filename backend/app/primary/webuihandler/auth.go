@@ -13,6 +13,7 @@ import (
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/serviceaccounts"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 )
 
@@ -64,10 +65,29 @@ func (h *Handler) resolveAgentSession(sessionID, token string, now time.Time) (*
 	return user, rec, nil
 }
 
+// resolveInstanceSession turns an s_ token into its service account and the
+// id of the session of an instance it was made in (serviceaccounts.Session).
+func (h *Handler) resolveInstanceSession(sessionID, token string, now time.Time) (*apigen.ServiceAccount, uint64, time.Time, error) {
+	id, err := strconv.ParseUint(sessionID, 10, 64)
+	if err != nil || id == 0 {
+		return nil, 0, time.Time{}, InvalidAuthTokenErr
+	}
+	_, secret, _ := strings.Cut(token, ".")
+	account, expires, err := serviceaccounts.Session(context.Background(), h.Store.Queries(), id, secret, now)
+	if errors.Is(err, serviceaccounts.ErrInvalidSession) {
+		return nil, 0, time.Time{}, InvalidAuthTokenErr
+	}
+	if err != nil {
+		return nil, 0, time.Time{}, fmt.Errorf("reading the session of an instance: %w", err)
+	}
+	return account, id, expires, nil
+}
+
 // VerifyAuth is the package-level function expected by the generated mux. A
 // bearer token is looked up by its session id, checked against the stored
 // hash, and rejected if the session is revoked or expired; there is no
 // signature to verify and nothing to trust in the token itself. The token of
+// the session of an instance resolves to a service account and no user. The token of
 // an invite or a recovery is never a bearer and fails before any lookup. The
 // route policy then only asks whether a locked user may use the route; what
 // an active user may do is the authz layer's decision.
@@ -101,13 +121,23 @@ func (h *Handler) VerifyAuth(ctx context.Context, _ http.ResponseWriter, r *http
 		// Agent-session tokens act with delegated authority: authz rules without
 		// DelegationAllowed will not match them.
 		res.User, res.Delegated, res.SessionExpiresAt, res.SessionEntityID = user, true, rec.ExpiresAt, rec.EntityID
+	case instanceTokenKind:
+		account, session, expires, err := h.resolveInstanceSession(sessionID, tokenString, now)
+		if err != nil {
+			return res, err
+		}
+		res.Account, res.SessionExpiresAt, res.SessionEntityID = account, expires, session
 	default:
 		return res, InvalidAuthTokenErr
 	}
 	res.SessionID = sessionID
 	res.Token = tokenString
-	res.Ctx = logu.AddKV(res.Ctx, "user", strconv.FormatUint(res.User.ID, 10))
-	if err := policy.CanAccess(res.Locked()); err != nil {
+	if res.Account != nil {
+		res.Ctx = logu.AddKV(res.Ctx, "service_account", strconv.FormatUint(res.Account.ID, 10))
+	} else {
+		res.Ctx = logu.AddKV(res.Ctx, "user", strconv.FormatUint(res.User.ID, 10))
+	}
+	if err := policy.CanAccess(res.PolicyLabel()); err != nil {
 		return res, err
 	}
 	return res, nil

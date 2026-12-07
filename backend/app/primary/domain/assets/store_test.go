@@ -105,9 +105,9 @@ func TestLargeAssetStoredLocallyWhenBackupDisabled(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
+	asset, err := createAsset(store, "large.bin", 1, 0, blob)
 	if err != nil {
-		t.Fatalf("CreateAssetFromReader: %v", err)
+		t.Fatalf("createAsset: %v", err)
 	}
 	row := storeRowFor(t, store, blob)
 	if row.LocalStatus != 1 || row.RemoteStatus != 0 {
@@ -157,11 +157,11 @@ func TestDuplicateContentSharesOneStoreRow(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := []byte("shared config contents")
 
-	first, err := store.CreateAsset(context.Background(), "a.conf", 1, 0, store.DB.Self(), blob)
+	first, err := createAsset(store, "a.conf", 1, 0, blob)
 	if err != nil {
 		t.Fatalf("create first: %v", err)
 	}
-	second, err := store.CreateAsset(context.Background(), "b.conf", 1, 0, store.DB.Self(), blob)
+	second, err := createAsset(store, "b.conf", 1, 0, blob)
 	if err != nil {
 		t.Fatalf("create second: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestSweepReclaimsInterruptedStagedUpload(t *testing.T) {
 		t.Fatal("staging row inside the grace period was reclaimed")
 	}
 
-	if err := store.SweepUnreferencedStoreRows(time.Now().Add(time.Second)); err != nil {
+	if err := store.SweepInterruptedUploads(time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("startup sweep: %v", err)
 	}
 	if _, ok := GetAssetStoreRowByID(store.DB.Queries(), staged); ok {
@@ -212,6 +212,71 @@ func TestSweepReclaimsInterruptedStagedUpload(t *testing.T) {
 	}
 	if _, err := os.Stat(localPath(staged)); !os.IsNotExist(err) {
 		t.Fatalf("staged file survived the startup sweep: %v", err)
+	}
+}
+
+func TestUploadStoresContentThatNoAssetNamesYet(t *testing.T) {
+	settings := systemconfig.DefaultSettings(systemconfig.DefaultInitial())
+	store := newTestStore(t, &settings)
+	q := store.DB.Queries()
+	blob := []byte("streamed with no declared length")
+
+	reader, writer := io.Pipe()
+	go func() {
+		writer.Write(blob[:7])
+		writer.Write(blob[7:])
+		writer.Close()
+	}()
+	content, err := store.Upload(context.Background(), reader)
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	if hex.EncodeToString(content.Sha256) != hashBlob(blob) || content.SizeBytes != int64(len(blob)) {
+		t.Fatalf("content = %x of %d bytes, want the hash and the size of the bytes", content.Sha256, content.SizeBytes)
+	}
+	row, ok := GetAssetStoreRowByID(q, content.StorageKey)
+	if !ok || row.Sha256 != hashBlob(blob) || row.SizeBytes != int64(len(blob)) || row.LocalStatus != 1 {
+		t.Fatalf("store row = %+v ok=%v, want the completed row of the content", row, ok)
+	}
+	if got, err := os.ReadFile(localPath(content.StorageKey)); err != nil || !bytes.Equal(got, blob) {
+		t.Fatalf("stored bytes = %q, %v", got, err)
+	}
+	if assets := ListAssets(q); len(assets) != 0 {
+		t.Fatalf("an upload made %d assets, want none", len(assets))
+	}
+
+	old := time.Now().Add(-2 * storeRowSweepGrace)
+	if err := q.TouchAssetStoreRow(context.Background(), content.StorageKey, old.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	again, err := store.Upload(context.Background(), bytes.NewReader(blob))
+	if err != nil {
+		t.Fatalf("second Upload: %v", err)
+	}
+	if again.StorageKey != content.StorageKey || again.SizeBytes != content.SizeBytes {
+		t.Fatalf("second upload of the same bytes = %+v, want the key the store holds", again)
+	}
+	if rows := ListAssetStoreRowMetas(q); len(rows) != 1 {
+		t.Fatalf("store rows = %d, want 1", len(rows))
+	}
+
+	if err := store.SweepInterruptedUploads(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SweepUnreferencedStoreRows(time.Now().Add(-storeRowSweepGrace)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := GetAssetStoreRowByID(q, content.StorageKey); !ok {
+		t.Fatal("content an upload was answered with inside the grace was swept")
+	}
+	if err := store.SweepUnreferencedStoreRows(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := GetAssetStoreRowByID(q, content.StorageKey); ok {
+		t.Fatal("content that no asset names survived the sweep after its grace")
+	}
+	if _, err := os.Stat(localPath(content.StorageKey)); !os.IsNotExist(err) {
+		t.Fatalf("the file of swept content is still there: %v", err)
 	}
 }
 
@@ -256,7 +321,7 @@ func TestLargeAssetReconcilesBetweenLocalAndSharedS3(t *testing.T) {
 	settings.LargeAssets.S3Path = strSetting("asset-prefix")
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
+	asset, err := createAsset(store, "large.bin", 1, 0, blob)
 	if err != nil {
 		t.Fatalf("local upload: %v", err)
 	}
@@ -340,9 +405,9 @@ func TestLargeAssetSeparateS3OverridesSharedCredentials(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
+	asset, err := createAsset(store, "large.bin", 1, 0, blob)
 	if err != nil {
-		t.Fatalf("CreateAssetFromReader: %v", err)
+		t.Fatalf("createAsset: %v", err)
 	}
 	row := storeRowFor(t, store, blob)
 	if row.RemoteStatus != 1 || row.LocalStatus != 0 {
@@ -362,9 +427,9 @@ func TestLargeAssetUploadDoesNotFallBackWhenBackupS3IsInvalid(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	_, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
+	_, err := createAsset(store, "large.bin", 1, 0, blob)
 	if err == nil || !strings.Contains(err.Error(), ErrLargeAssetS3Config.Error()) {
-		t.Fatalf("CreateAssetFromReader error = %v, want S3 configuration error", err)
+		t.Fatalf("createAsset error = %v, want S3 configuration error", err)
 	}
 	if got := ListAssets(store.DB.Queries()); len(got) != 0 {
 		t.Fatalf("stored %d asset rows after failed S3 upload, want 0", len(got))
@@ -506,9 +571,9 @@ func TestLargeAssetStoredInBothWhenKeepLocalCopy(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
+	asset, err := createAsset(store, "large.bin", 1, 0, blob)
 	if err != nil {
-		t.Fatalf("CreateAssetFromReader: %v", err)
+		t.Fatalf("createAsset: %v", err)
 	}
 	row := expectStatuses(t, store, blob, 1, 1)
 	t.Cleanup(func() { _ = os.Remove(localPath(row.ID)) })
@@ -537,9 +602,9 @@ func TestOpenAssetFallsBackToS3WhenLocalCopyIsMissing(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
+	asset, err := createAsset(store, "large.bin", 1, 0, blob)
 	if err != nil {
-		t.Fatalf("CreateAssetFromReader: %v", err)
+		t.Fatalf("createAsset: %v", err)
 	}
 	row := expectStatuses(t, store, blob, 1, 1)
 	t.Cleanup(func() { _ = os.Remove(localPath(row.ID)) })
@@ -583,7 +648,7 @@ func TestReconcileConvergesAcrossStorageTargets(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := largeTestBlob()
 
-	asset, err := store.CreateAssetFromReader(context.Background(), "large.bin", 1, 0, store.DB.Self(), int64(len(blob)), bytes.NewReader(blob))
+	asset, err := createAsset(store, "large.bin", 1, 0, blob)
 	if err != nil {
 		t.Fatalf("local upload: %v", err)
 	}
@@ -725,7 +790,7 @@ func TestEveryVersionCarriesTheStorageKeyOfItsContent(t *testing.T) {
 	store := newTestStore(t, &settings)
 	blob := []byte("small content")
 
-	first, err := store.CreateAsset(context.Background(), "a.conf", 1, 0, store.DB.Self(), blob)
+	first, err := createAsset(store, "a.conf", 1, 0, blob)
 	if err != nil {
 		t.Fatalf("create first: %v", err)
 	}
@@ -736,7 +801,7 @@ func TestEveryVersionCarriesTheStorageKeyOfItsContent(t *testing.T) {
 	if got, err := os.ReadFile(localPath(row.ID)); err != nil || !bytes.Equal(got, blob) {
 		t.Fatalf("local file for small content = %q err=%v, want the upload", got, err)
 	}
-	second, err := store.CreateAsset(context.Background(), "b.conf", 1, 0, store.DB.Self(), blob)
+	second, err := createAsset(store, "b.conf", 1, 0, blob)
 	if err != nil {
 		t.Fatalf("create second: %v", err)
 	}

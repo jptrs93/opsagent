@@ -155,6 +155,31 @@ func (c *Client) newRequest(ctx context.Context, url, accept string) (*http.Requ
 	return req, nil
 }
 
+// FetchAsset reads a release asset of at most limit bytes.
+func (c *Client) FetchAsset(ctx context.Context, assetAPIURL string, limit int64) ([]byte, error) {
+	req, err := c.newRequest(ctx, assetAPIURL, "application/octet-stream")
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("asset download %d: %s", resp.StatusCode, string(body))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("asset larger than %d bytes", limit)
+	}
+	return data, nil
+}
+
 // DownloadAsset atomically replaces dstPath after a successful download.
 func (c *Client) DownloadAsset(ctx context.Context, assetAPIURL, dstPath string) error {
 	req, err := c.newRequest(ctx, assetAPIURL, "application/octet-stream")

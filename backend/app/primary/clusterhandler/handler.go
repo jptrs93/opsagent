@@ -11,9 +11,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"io"
 	"iter"
 	"log/slog"
@@ -22,6 +19,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/lib/engine/imageref"
@@ -61,6 +62,16 @@ func VerifyClusterPeer(ctx context.Context, _ http.ResponseWriter, r *http.Reque
 	ctx = context.WithValue(ctx, peerCertCtxKey{}, peerCert)
 	ctx = context.WithValue(ctx, remoteAddressCtxKey{}, r.RemoteAddr)
 	return apigen.Context{Ctx: ctx}, nil
+}
+
+// VerifyLocalNode is the MuxConfig.VerifyAuth hook of the cluster mux that
+// the node of the primary reaches inside the process. The connection is the
+// identity: every request on it is a request of that node. It carries no
+// certificate and no remote address.
+func VerifyLocalNode(identifier string) apigen.VerifyAuthFunc {
+	return func(ctx context.Context, _ http.ResponseWriter, _ *http.Request, _ apigen.AccessPolicy) (apigen.Context, error) {
+		return apigen.Context{Ctx: context.WithValue(ctx, machineCtxKey{}, identifier)}, nil
+	}
 }
 
 func peerCertFromContext(ctx context.Context) *x509.Certificate {
@@ -121,6 +132,9 @@ type Handler struct {
 	issuedTLS         *pki.Issuer
 
 	Chunks ChunkRegistry
+	// API is where a workload reaches the API of the primary, which a
+	// session states to its node at its head.
+	API func() apigen.ApiEndpoint
 
 	mu          sync.RWMutex
 	sessions    map[uint64]*Session  // node ID → session
@@ -454,6 +468,7 @@ func (p *Handler) PostV1ClusterConnect(authCtx apigen.Context, reqs iter.Seq2[*a
 
 		sess := newSession(sessCtx, cancel, nodeID, machine, predicate, p.store, p.projection)
 		sess.nixStores = p.nixStores
+		sess.api = p.API
 		sess.networkPrefix = p.networkPrefix
 		p.registerSession(nodeID, machine, sess)
 		defer p.unregisterSession(nodeID, machine, sess)
@@ -504,7 +519,8 @@ func (p *Handler) registerSession(nodeID uint64, identifier string, sess *Sessio
 	p.sessions[nodeID] = sess
 	connectedAt := time.Now()
 	p.connectedAt[nodeID] = connectedAt
-	nodes.SetNodeStatusByIdentifier(p.store, identifier, true, connectedAt)
+	remoteAddress, _ := sess.sessCtx.Value(remoteAddressCtxKey{}).(string)
+	nodes.Connected(p.store, nodeID, remoteAddress, connectedAt)
 }
 
 func (p *Handler) unregisterSession(nodeID uint64, identifier string, expected *Session) {
@@ -513,7 +529,7 @@ func (p *Handler) unregisterSession(nodeID uint64, identifier string, expected *
 	if current, ok := p.sessions[nodeID]; ok && current == expected {
 		delete(p.sessions, nodeID)
 		delete(p.connectedAt, nodeID)
-		nodes.SetNodeStatusByIdentifier(p.store, identifier, false, time.Time{})
+		nodes.Disconnected(p.store, nodeID)
 	}
 }
 

@@ -4,5 +4,6 @@
 // and publication, and delegates all SQL here; Tx runs a function against a
 // transaction-bound *Queries.
 //
-// sql/ holds the schema and migrations.
+// sql/ holds the schema. A table is created in its final form, and a change
+// of form is a conversion of the storage format.
 package pq

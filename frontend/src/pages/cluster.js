@@ -1,33 +1,42 @@
 // The Nodes page: a tab strip in the Users & access style with Nodes (a dense
 // table and a right-hand inspector for the selected node), Space policies
-// (which nodes may run which spaces) and Enrollments (pending requests and the
-// secondary install command). The fixture in fixtures/nodes-redesign mounts
-// this page over an in-memory node API.
+// (which nodes may run which spaces), Profiles (the configuration of the
+// machines of the nodes that reference one) and Enrollments (the requests of
+// machines that wait for an answer, and the node invites whose link a machine
+// follows to request). The fixture in fixtures/nodes-redesign mounts this page over an
+// in-memory node API.
 import van from "vanjs-core";
 import {capi} from "../capi/index.js";
-import {NODE} from "../state/tree.js";
-import {update, write} from "../state/write.js";
+import {NODE, NODE_INVITE} from "../state/tree.js";
+import {acceptEnrollment, rejectEnrollment, revokeLink, update, write} from "../state/write.js";
 import {inlineEditableInput} from "../components/inlineEditableInput.js";
 import {evictNodeOverlay, pinnedUserDeployments} from "../components/evictNodeOverlay.js";
+import {nodeSoftwareOverlay} from "../components/nodeSoftwareOverlay.js";
+import {confirmOverlay, nodeInviteOverlay} from "../components/nodeInviteOverlay.js";
 import {explorerBand} from "../components/sectionBand.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
-import {deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, systemConfigS, spacesS, plainValueRefsS} from "../state/deployments.js";
-import {deploymentWorkload, isSelfDeployment, placementNodeId} from "../lib/deployment.js";
+import {deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, nodeInvitesS, nodeProfilesS, systemConfigS, spacesS, plainValueRefsS} from "../state/deployments.js";
+import {profileState} from "../lib/nodeProfiles.js";
+import {nodeProfilesPage} from "./nodeProfiles.js";
+import {softwareLine} from "../lib/nodeSoftware.js";
 import {allowedSpaceNames, runsEverySpace} from "../lib/nodeSpaces.js";
 import {dataDiskUsage, extraDiskUsages, latestByNode, usageTone} from "../lib/nodeMetrics.js";
 import {formatValue} from "../components/lineChart.js";
 import {nodeAccessPoliciesPage} from "./nodeAccessPolicies.js";
-import {absoluteTime, asDate, formatDateTime, relativeTime} from "../lib/date.js";
-import {checkIcon, closeIcon, copyIcon, searchIcon} from "../lib/icons.js";
+import {dialAddress, NODE_ENROLLMENT_REQUESTED} from "../lib/nodeInvites.js";
+import {inviteStatus, inviteUses} from "../lib/userLinks.js";
+import {absoluteTime, asDate, formatDate, formatDateTime, relativeTime} from "../lib/date.js";
+import {authorDisplayName} from "../lib/users.js";
+import {checkIcon, closeIcon, copyIcon, plusIcon, searchIcon, trashIcon} from "../lib/icons.js";
 
-const MEMBER_NORMAL = 4, MEMBER_DRAINING = 6;
+const MEMBER_NORMAL = 4, MEMBER_DRAINING = 6, MEMBER_EVICTED = 8;
 
-const {button, code, col, colgroup, div, input, p, span, table, tbody, td, th, thead, tr} = van.tags;
+const {button, col, colgroup, div, input, option, p, select, span, table, tbody, td, th, thead, tr} = van.tags;
 
 const NODES = "nodes";
 const ACCESS = "access";
 const ENROLLMENTS = "enrollments";
-const NODE_ENROLLMENT_REQUESTED = 1;
+const PROFILES = "profiles";
 const INSPECTOR_MIN = 260;
 const INSPECTOR_MAX = 560;
 const NODE_METRICS_STALE_MS = 10_000;
@@ -53,12 +62,13 @@ const spacesSummary = (machine) => {
 };
 
 const runtimeSummary = (versions) => (versions || "").replace(", ", " · ") || "-";
+const softwareFailures = (machine) => [
+    machine.agentFailure != null ? `Failed to install ${machine.agentWanted}: ${machine.agentFailure}` : "",
+    machine.proxyFailure != null ? `Proxy: ${machine.proxyFailure}` : "",
+].filter(Boolean);
 
-const HOST_ADDRESSES_UNKNOWN = "The node could not enumerate its host addresses";
-
-const hostAddressesSummary = (machine) => machine.hostAddressesUnknown && !(machine.hostAddresses || []).length
-    ? span({class: "text-amber-300/80", title: HOST_ADDRESSES_UNKNOWN}, "unknown")
-    : span({title: (machine.hostAddresses || []).join("\n") || "No host addresses reported"}, listSummary(machine.hostAddresses, "addresses"));
+const hostAddressesSummary = (machine) =>
+    span({title: (machine.hostAddresses || []).join("\n") || "No host addresses reported"}, listSummary(machine.hostAddresses, "addresses"));
 
 const bytes = (v) => formatValue(v, "bytes");
 const pct = (v) => `${Math.round(v)}%`;
@@ -100,20 +110,8 @@ export function clusterPage() {
     const showEvicted = van.state(false);
     const selectedId = van.state(null);
     const inspectorWidth = van.state(340);
-    const enrollmentInfo = van.state(null);
-    const configError = van.state(null);
     const overlay = van.state(null);
-    const open = {pending: van.state(true), install: van.state(true)};
-
-    const loadEnrollmentInfo = async () => {
-        try {
-            configError.val = null;
-            enrollmentInfo.val = await capi.getV1NodesEnrollmentsInfo();
-        } catch (e) {
-            configError.val = e.message || "Failed to load cluster config";
-        }
-    };
-    loadEnrollmentInfo();
+    const open = {pending: van.state(true), invites: van.state(true)};
 
     const nodeMetrics = van.state({status: "loading", byNode: new Map(), error: ""});
     let nodeMetricsAt = 0;
@@ -133,7 +131,7 @@ export function clusterPage() {
 
     const liveNodes = () => machinesS.val.filter((m) => !m.evicted);
     const evictedNodes = () => machinesS.val.filter((m) => m.evicted);
-    const pendingEnrollments = () => enrollmentsS.val.filter((e) => e.status === NODE_ENROLLMENT_REQUESTED && e.isConnected);
+    const pendingEnrollments = () => enrollmentsS.val.filter((e) => e.status === NODE_ENROLLMENT_REQUESTED);
 
     const sortedNodes = () => {
         const q = search.val.trim().toLowerCase();
@@ -251,7 +249,11 @@ export function clusterPage() {
             cell("font-mono text-gray-300", span({title: (machine.addresses || []).join("\n")}, listSummary(machine.addresses, "addresses"))),
             cell("font-mono text-gray-300", div({"data-testid": "node-host-addresses"}, hostAddressesSummary(machine))),
             cell("text-gray-300", span({title: allowedSpaceNames(machine, spacesS.val).join(", ")}, machine.evicted ? "-" : spacesSummary(machine))),
-            cell(`font-mono text-gray-400 ${muted ? "" : "slate:text-[#5fcfc0] graphite:text-gray-300"}`, span({title: machine.opendeployVersion ? `Agent ${machine.opendeployVersion}` : "", "data-testid": "node-version"}, machine.opendeployVersion || "-")),
+            cell(`font-mono ${softwareFailures(machine).length ? "text-red-400" : `text-gray-400 ${muted ? "" : "slate:text-[#5fcfc0] graphite:text-gray-300"}`}`, span({
+                title: [`Agent ${softwareLine(machine.agentVersion, machine.agentWanted)}`, `Proxy ${softwareLine(machine.netVersion, machine.netWanted)}`,
+                    ...softwareFailures(machine)].join("\n"),
+                "data-testid": "node-version",
+            }, machine.evicted ? "-" : softwareLine(machine.agentVersion, machine.agentWanted))),
             cell("font-mono text-gray-400", span({title: machine.runtimeVersions || "", "data-testid": "node-runtime-versions"}, runtimeSummary(machine.runtimeVersions))),
             cell("text-gray-300", () => diskCell(machine)),
             cell("text-gray-400 tabular-nums", span({title: machine.evicted ? absoluteTime(machine.eventTime) : absoluteTime(machine.connectedAt)},
@@ -266,7 +268,7 @@ export function clusterPage() {
             colgroup(...NODE_COLUMN_WIDTHS.map((wide, i) => col({
                 style: () => `width:${selectedId.val === null ? wide : NODE_COLUMN_WIDTHS_BESIDE_INSPECTOR[i]}%`,
             }))),
-            headerRow(["Node", "pl-3"], ["Status"], ["Address"], ["Host addresses"], ["Spaces"], ["Version"], ["Runtime"], ["Disk"], ["Connected"]),
+            headerRow(["Node", "pl-3"], ["Status"], ["Address"], ["Host addresses"], ["Spaces"], ["Agent"], ["Runtime"], ["Disk"], ["Connected"]),
             tbody(...rows.map(nodeRow)));
     };
 
@@ -377,7 +379,7 @@ export function clusterPage() {
             overlay.val = evictNodeOverlay({
                 machine,
                 pinned: pinnedUserDeployments(deploymentsS.val, machine.id),
-                evict: (force) => capi.postV1NodesEvict({identifier: machine.identifier, expectedBlockSeq: Number(machine.blockSeq || 0), force}),
+                evict: () => write(update(NODE, machine.id, node => { node.status = MEMBER_EVICTED; })),
                 close: () => { overlay.val = null; },
             });
         };
@@ -399,6 +401,39 @@ export function clusterPage() {
                     onclick: openEvict,
                 }, "Evict")),
             () => error.val ? p({class: "text-xs text-red-400"}, error.val) : "");
+    };
+
+    const profileField = (machine) => {
+        const busy = van.state(false);
+        const error = van.state("");
+        const choose = async (value) => {
+            busy.val = true;
+            error.val = "";
+            try {
+                await write(update(NODE, machine.id, node => {
+                    if (value) node.profile = value;
+                    else delete node.profile;
+                }));
+            } catch (e) {
+                error.val = e?.message || "Updating node failed.";
+            } finally {
+                busy.val = false;
+            }
+        };
+        const current = profileState(machine, nodeProfilesS.val);
+        const tone = {applied: "ok", failed: "error", missing: "warn", applying: "warn", removing: "warn"}[current.state] || "off";
+        const profiles = nodeProfilesS.val || [];
+        return div({class: "flex flex-col gap-1"},
+            profiles.length ? select({
+                class: "dep-field h-7 rounded-sm border border-gray-700 px-1.5 text-xs text-gray-100",
+                "data-testid": "node-inspector-profile",
+                disabled: busy,
+                onchange: (e) => choose(Number(e.target.value)),
+            },
+                option({value: "0", selected: !machine.profileId}, "No profile"),
+                ...profiles.map((profile) => option({value: String(profile.id), selected: Number(profile.id) === Number(machine.profileId)}, profile.name))) : "",
+            span({class: "cluster-tone whitespace-normal break-words text-xs", "data-tone": tone, "data-testid": "node-inspector-profile-state"}, current.text),
+            () => error.val ? p({class: "text-[11px] text-red-400"}, error.val) : "");
     };
 
     const inspectorBody = (machine) => {
@@ -431,14 +466,26 @@ export function clusterPage() {
                 kvRow("Enrolled", span({title: absoluteTime(machine.enrolledAt)}, formatDateTime(asDate(machine.enrolledAt), "-"))),
                 kvRow("Cluster address", monoList(machine.addresses, "No underlay address reported")),
                 kvRow("Host addresses", div({"data-testid": "node-inspector-host-addresses"},
-                    machine.hostAddressesUnknown && !(machine.hostAddresses || []).length
-                        ? span({class: "text-amber-300/80"}, HOST_ADDRESSES_UNKNOWN)
-                        : monoList(machine.hostAddresses, "No host addresses reported")),
+                    monoList(machine.hostAddresses, "No host addresses reported")),
                     p({class: "pt-1 text-[11px] text-gray-500"}, "Addresses an ingress listen selector can publish on.")),
                 kvRow("Transport key", machine.wgPublicKey ? monoValue(machine.wgPublicKey) : span({class: "text-gray-500"}, "No WireGuard key registered")),
-                kvRow("Agent version", machine.opendeployVersion
-                    ? span({class: "font-mono"}, machine.opendeployVersion)
-                    : span({class: "text-gray-500"}, "Not reported")),
+                kvRow("Machine", machine.capacitySummary
+                    ? span({class: "tabular-nums", "data-testid": "node-inspector-machine"}, machine.capacitySummary)
+                    : span({class: "text-gray-500", "data-testid": "node-inspector-machine"}, "Not reported")),
+                kvRow("GPUs", (machine.gpus || []).length
+                    ? div({class: "flex flex-col gap-0.5", "data-testid": "node-inspector-gpus"},
+                        ...machine.gpus.map(gpu => span({title: gpu.id}, gpu.label)))
+                    : span({class: "text-gray-500", "data-testid": "node-inspector-gpus"}, machine.capacitySummary ? "None" : "Not reported")),
+                kvRow("Agent", span({class: "font-mono", "data-testid": "node-inspector-agent"}, softwareLine(machine.agentVersion, machine.agentWanted)),
+                    machine.agentFailure != null
+                        ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-agent-failure"},
+                            `Failed to install ${machine.agentWanted}: ${machine.agentFailure}`)
+                        : ""),
+                kvRow("Proxy", span({class: "font-mono", "data-testid": "node-inspector-proxy"}, softwareLine(machine.netVersion, machine.netWanted)),
+                    machine.proxyFailure != null
+                        ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-proxy-failure"}, machine.proxyFailure)
+                        : ""),
+                kvRow("Profile", profileField(machine)),
                 kvRow("Runtime", machine.runtimeVersions
                     ? span({class: "font-mono"}, machine.runtimeVersions)
                     : span({class: "text-gray-500"}, "Not reported")),
@@ -495,6 +542,12 @@ export function clusterPage() {
         toolbar(
             searchBox(search, "Search nodes"),
             div({class: "flex-1"}),
+            button({
+                type: "button", "data-testid": "node-software-open",
+                class: "toolbar-button",
+                title: "Move the agent and the proxy of the nodes to a release",
+                onclick: () => { overlay.val = nodeSoftwareOverlay(closeOverlay); },
+            }, "Upgrade software"),
             () => evictedNodes().length
                 ? toggleButton(`Evicted (${evictedNodes().length})`, showEvicted, {title: "Show nodes removed from the cluster"})
                 : ""),
@@ -508,7 +561,9 @@ export function clusterPage() {
 
     // --- enrollments tab ------------------------------------------------------
 
-    const installCommand = () => secondaryInstallCommand(systemConfigS.val?.settings, enrollmentInfo.val, primaryOpenDeployVersion());
+    const closeOverlay = () => { overlay.val = null; };
+    const inviteName = (invite) => invite?.label || `invite ${invite?.id}`;
+    const inviteOf = (id) => nodeInvitesS.val.find((invite) => Number(invite.id) === Number(id));
 
     const enrollmentNameDrafts = new Map();
 
@@ -522,7 +577,7 @@ export function clusterPage() {
             accepting.val = true;
             rowError.val = null;
             try {
-                await capi.postV1NodesEnrollmentsAccept({id: req.id, nodeName: name, expectedBlockSeq: Number(req.blockSeq || 0)});
+                await acceptEnrollment(req.id, name);
                 enrollmentNameDrafts.delete(req.id);
             } catch (e) {
                 rowError.val = e.message;
@@ -530,20 +585,36 @@ export function clusterPage() {
                 accepting.val = false;
             }
         };
+        const reject = () => {
+            overlay.val = confirmOverlay({
+                title: `Reject request #${req.id}`,
+                body: `Reject the request of the machine ${req.requestingMachineId}? The machine stops asking, and a later request with the same key is refused. The invite keeps the request counted.`,
+                confirmLabel: "Reject",
+                testid: "enrollment-reject-overlay",
+                onConfirm: async () => {
+                    await rejectEnrollment(req.id);
+                    enrollmentNameDrafts.delete(req.id);
+                },
+                onClose: closeOverlay,
+            });
+        };
+        const invite = inviteOf(req.invite);
         return tr(
             {class: "data-row align-middle classic:border-gray-800/80 classic:last:border-0 classic:hover:bg-transparent", "data-testid": `enrollment-request-${req.id}`},
             td({class: "truncate py-1.5 pl-3 pr-3"},
                 div({class: "flex min-w-0 items-center gap-2"},
                     span({class: "flex-none text-gray-200"}, `#${req.id}`),
                     span({class: "truncate font-mono text-gray-400", title: req.requestingMachineId}, req.requestingMachineId))),
-            td({class: "truncate py-1.5 pr-3 font-mono text-gray-300"}, req.requestingIpAddress || "-"),
-            td({class: "truncate py-1.5 pr-3 font-mono text-gray-400"}, req.opendeployVersion || "-"),
+            td({class: "truncate py-1.5 pr-3 font-mono text-gray-300", title: [req.underlayAddress, ...req.hostAddresses].filter(Boolean).join(", ")},
+                req.requestingIpAddress || req.underlayAddress || "-"),
+            td({class: "truncate py-1.5 pr-3 font-mono text-gray-400"}, req.agentVersion || "-"),
+            td({class: "truncate py-1.5 pr-3 text-gray-400", "data-testid": `enrollment-invite-${req.id}`}, req.invite ? (invite ? inviteName(invite) : `invite ${req.invite}`) : "-"),
             td({class: "truncate py-1.5 pr-3 text-gray-400 tabular-nums", title: absoluteTime(req.createdAt)}, relativeTime(req.createdAt)),
             td({class: "py-1 pr-3"},
                 div({class: "flex items-center gap-2"},
                     input({
                         "data-testid": "enrollment-node-name-input",
-                        class: "text-input toolbar-input w-44 text-xs",
+                        class: "text-input toolbar-input w-40 text-xs",
                         value: nodeName,
                         "aria-label": `Name for enrollment request ${req.id}`,
                         oninput: (e) => { nodeName.val = e.target.value; enrollmentNameDrafts.set(req.id, e.target.value); },
@@ -555,6 +626,12 @@ export function clusterPage() {
                         disabled: () => accepting.val,
                         onclick: accept,
                     }, () => accepting.val ? "Accepting..." : "Accept"),
+                    button({
+                        type: "button", "data-testid": "enrollment-reject-button",
+                        class: "cluster-btn hover:text-red-400",
+                        disabled: () => accepting.val,
+                        onclick: reject,
+                    }, "Reject"),
                     () => rowError.val ? span({class: "text-xs text-red-400"}, rowError.val) : "")),
         );
     };
@@ -563,35 +640,82 @@ export function clusterPage() {
         const pending = pendingEnrollments();
         if (!pending.length) return emptyLine("No pending enrollment requests.");
         return table({class: "w-full table-fixed text-[13px]"},
-            colgroup(col({style: "width:30%"}), col({style: "width:14%"}), col({style: "width:10%"}), col({style: "width:12%"}), col({style: "width:34%"})),
-            headerRow(["Request", "pl-3"], ["Remote IP"], ["Version"], ["Requested"], ["Accept as"]),
+            colgroup(col({style: "width:24%"}), col({style: "width:12%"}), col({style: "width:9%"}), col({style: "width:12%"}), col({style: "width:9%"}), col({style: "width:34%"})),
+            headerRow(["Request", "pl-3"], ["Remote IP"], ["Version"], ["Invite"], ["Requested"], ["Accept as"]),
             tbody(...pending.map(enrollmentRow)));
     };
 
-    const installBlock = () => {
-        const command = installCommand();
-        if (configError.val) return p({class: "px-3 py-2 text-xs text-red-400"}, configError.val);
-        return div({class: "flex flex-col gap-2 px-3 py-2.5"},
-            p({class: "text-xs text-gray-400"},
-                "Run this on the machine you want to add. It installs the agent, connects to the enrollment listener and waits here under Pending requests until it is accepted."),
-            div({class: "relative"},
-                command
-                    ? code({class: "app-scroll-x block overflow-x-auto whitespace-pre rounded bg-code p-3 pr-20 text-xs text-gray-200"}, command)
-                    : p({class: "rounded bg-code p-3 text-xs text-gray-500"}, "Loading primary version, cluster addresses, and enrollment fingerprint..."),
-                div({class: "absolute right-2 top-2"}, copyButton(installCommand, {label: "Copy"}))));
+    const clusterDialAddress = () => dialAddress(resolveStringSetting(systemConfigS.val?.settings?.cluster?.listen), window.location.hostname);
+
+    const openInvite = () => {
+        overlay.val = nodeInviteOverlay({clusterAddr: clusterDialAddress(), version: primaryAgentVersion(), onClose: closeOverlay});
     };
 
+    const madeBy = (author) => authorDisplayName(author) || "—";
+
+    const inviteRow = (invite) => {
+        const status = inviteStatus(invite);
+        const name = inviteName(invite);
+        const revoke = () => {
+            overlay.val = confirmOverlay({
+                title: `Revoke the node invite ${name}`,
+                body: `Revoke the node invite ${name}? The link stops working. The nodes it made, and the requests that wait, are not changed.`,
+                confirmLabel: "Revoke",
+                testid: "node-invite-revoke-overlay",
+                onConfirm: () => revokeLink(NODE_INVITE, invite.id),
+                onClose: closeOverlay,
+            });
+        };
+        return tr(
+            {class: `data-row align-middle classic:border-gray-800/80 classic:last:border-0 classic:hover:bg-transparent ${status.open ? "" : "opacity-60"}`, "data-testid": `node-invite-row-${invite.id}`},
+            td({class: "truncate py-1.5 pl-3 pr-3"}, span({class: invite.label ? "text-gray-200" : "text-gray-500"}, name)),
+            td({class: "truncate py-1.5 pr-3 text-gray-400"}, madeBy(invite.author)),
+            td({class: "truncate py-1.5 pr-3 text-gray-400 tabular-nums", "data-testid": `node-invite-uses-${invite.id}`}, inviteUses(invite)),
+            td({class: "truncate py-1.5 pr-3 text-gray-400"}, formatDate(invite.createdAt, "—")),
+            td({class: "truncate py-1.5 pr-3 text-gray-400"}, formatDate(invite.expiresAt, "never")),
+            td({class: "truncate py-1.5 pr-3"}, span({class: `text-xs ${status.tone}`, "data-testid": `node-invite-status-${invite.id}`}, status.label)),
+            td({class: "py-1 pr-3 text-right"},
+                status.open ? button({
+                    type: "button", title: `Revoke the node invite ${name}`, "aria-label": `Revoke the node invite ${name}`,
+                    class: "inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-gray-500 hover:text-red-400",
+                    "data-testid": `node-invite-revoke-${invite.id}`,
+                    onclick: revoke,
+                }, trashIcon({class: "h-3.5 w-3.5"})) : ""),
+        );
+    };
+
+    const invitesTable = () => {
+        const invites = nodeInvitesS.val;
+        if (!invites.length) return emptyLine("No node invites. A node invite is a link that a machine follows to ask to join.");
+        return table({class: "w-full table-fixed text-[13px]"},
+            colgroup(col({style: "width:28%"}), col({style: "width:16%"}), col({style: "width:14%"}), col({style: "width:13%"}), col({style: "width:13%"}), col({style: "width:10%"}), col({style: "width:6%"})),
+            headerRow(["Label", "pl-3"], ["Created by"], ["Nodes requested"], ["Created"], ["Expires"], ["Status"], [""]),
+            tbody(...invites.map(inviteRow)));
+    };
+
+    const invitesBlock = () => div({class: "flex flex-col"},
+        div({class: "flex items-start justify-between gap-3 px-3 pt-2 pb-1"},
+            p({class: "text-xs text-gray-500"},
+                "One link serves many machines. Create an invite, run its install command on each machine, and accept each request above. Revoke the invite when the machines are added, or when the link may have leaked."),
+            button({
+                type: "button", "data-testid": "node-invite-open",
+                class: "toolbar-button flex-none border-brand/60 bg-brand/15 text-blue-100 hover:bg-brand/30 inline-flex items-center gap-1",
+                onclick: openInvite,
+            }, plusIcon({class: "h-3 w-3"}), "New node invite")),
+        invitesTable);
+
     const accessPanel = nodeAccessPoliciesPage();
+    const profilesPanel = nodeProfilesPage();
 
     const enrollmentsPanel = div(
         {class: "flex h-full min-h-0 flex-col", "data-testid": "enrollments-tab-panel"},
         div({class: "app-scroll flex flex-1 min-h-0 flex-col overflow-y-auto"},
             explorerBand(open.pending, "Pending requests", () => String(pendingEnrollments().length)),
             () => open.pending.val ? div({class: "flex flex-col"},
-                p({class: "px-3 pt-2 pb-1 text-xs text-gray-500"}, "Accepting a request names the node and issues its cluster client certificate."),
+                p({class: "px-3 pt-2 pb-1 text-xs text-gray-500"}, "A machine that followed a node invite waits here. Accepting a request names the node and makes it a member, and the machine then fetches its cluster certificate."),
                 pendingTable) : "",
-            explorerBand(open.install, "Install a secondary", ""),
-            () => open.install.val ? installBlock() : ""),
+            explorerBand(open.invites, "Node invites", () => String(nodeInvitesS.val.filter((invite) => inviteStatus(invite).open).length)),
+            () => open.invites.val ? invitesBlock() : ""),
     );
 
     // --- tab strip ------------------------------------------------------------
@@ -599,6 +723,7 @@ export function clusterPage() {
     const strip = tabStrip({label: "Nodes"},
         tabButton({id: NODES, activeTab, title: "Nodes", testid: `nodes-tab-${NODES}`, count: () => String(liveNodes().length)}),
         tabButton({id: ACCESS, activeTab, title: "Space policies", testid: `nodes-tab-${ACCESS}`, count: () => String(nodeAccessPoliciesS.val.length)}),
+        tabButton({id: PROFILES, activeTab, title: "Profiles", testid: `nodes-tab-${PROFILES}`, count: () => String(nodeProfilesS.val.length)}),
         tabButton({id: ENROLLMENTS, activeTab, title: "Enrollments", testid: `nodes-tab-${ENROLLMENTS}`, count: () => String(pendingEnrollments().length)}),
     );
 
@@ -610,33 +735,17 @@ export function clusterPage() {
         div({class: "page-body"},
             panel(NODES, nodesPanel),
             panel(ACCESS, accessPanel),
+            panel(PROFILES, profilesPanel),
             panel(ENROLLMENTS, enrollmentsPanel)),
         () => overlay.val || "",
     );
 }
 
-// --- install command (as src/pages/cluster.js builds it) -------------------------
+// --- what the install command of a node invite is built from ----------------------
 
-function primaryOpenDeployVersion() {
-    const primaryID = Number(machinesS.val.find((machine) => machine.isPrimary)?.id || 0);
-    if (!primaryID) return "";
-    const deployment = deploymentsS.val.find((item) => placementNodeId(item.config) === primaryID && isSelfDeployment(item.config));
-    return (deployment?.status?.runner?.runningVersion || deploymentWorkload(deployment?.config)?.version || "").trim();
-}
-
-function secondaryInstallCommand(config, enrollmentInfo, version) {
-    const clusterListen = resolveStringSetting(config?.cluster?.listen);
-    const enrollmentListen = resolveStringSetting(config?.cluster?.enrollmentListen);
-    const enrollmentFingerprint = (enrollmentInfo?.enrollmentTlsSpkiSha256 || "").trim();
-    if (!clusterListen || !enrollmentListen || !enrollmentFingerprint || !version) return "";
-    const clusterAddr = dialAddress(clusterListen);
-    const enrollmentAddr = dialAddress(enrollmentListen);
-    if (!clusterAddr || !enrollmentAddr) return "";
-    return `curl -fsSL https://raw.githubusercontent.com/jptrs93/opsagent/main/scripts/install_secondary.sh | bash -s -- \\
-   --cluster-addr "${clusterAddr}" \\
-   --enrollment-addr "${enrollmentAddr}" \\
-   --enrollment-fingerprint "${enrollmentFingerprint}" \\
-   --version "${version}"`;
+function primaryAgentVersion() {
+    const primary = machinesS.val.find((machine) => machine.isPrimary);
+    return primary?.agentWanted || primary?.agentVersion || "";
 }
 
 function resolveStringSetting(setting) {
@@ -647,27 +756,4 @@ function resolveStringSetting(setting) {
     if (!refID || !refVersion) return (value.literal || "").trim();
     const item = (plainValueRefsS.val || []).find((ref) => Number(ref.stableId || 0) === refID && Number(ref.version || 0) === refVersion);
     return (item?.value || "").trim();
-}
-
-function dialAddress(listen) {
-    const value = (listen || "").trim();
-    if (!value) return "";
-    const port = listenPort(value);
-    if (value.startsWith(":") || value.startsWith("0.0.0.0:") || value.startsWith("[::]:")) {
-        return hostPort(window.location.hostname, port);
-    }
-    return value;
-}
-
-function listenPort(value) {
-    const bracketPort = value.match(/^\[[^\]]+\]:(\d+)$/);
-    if (bracketPort) return bracketPort[1];
-    const hostPortMatch = value.match(/:(\d+)$/);
-    return hostPortMatch ? hostPortMatch[1] : "";
-}
-
-function hostPort(host, port) {
-    if (!host || !port) return "";
-    const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-    return `${formattedHost}:${port}`;
 }

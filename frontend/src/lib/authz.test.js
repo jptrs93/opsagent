@@ -91,6 +91,9 @@ test("ruleEffect reads allow and deny", () => {
 
 test("entity refs format, parse, and resolve their target", () => {
     assert.equal(formatRef(entityRef("deployment", 12)), "deployment#12");
+    assert.equal(formatRef(entityRef("serviceAccount", 3)), "service_account#3");
+    assert.deepEqual(parseEntityRefs("service_account#3 deployment:7"), [entityRef("serviceAccount", 3), entityRef("deployment", 7)]);
+    assert.deepEqual(parseEntityRefs("4", refTargetForEntityType(11)), [entityRef("serviceAccount", 4)]);
     assert.equal(formatRef({target: {value: {}}}), "?");
     assert.equal(formatRef({target: {}}), "?", "a ref an earlier release wrote to another kind decodes with no target");
     assert.deepEqual(parseEntityRefs("deployment#4, deployment:7 node#x 9"), [entityRef("deployment", 4), entityRef("deployment", 7)]);

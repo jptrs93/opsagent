@@ -11,7 +11,6 @@ import (
 	"github.com/jptrs93/goutil/erru"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -57,7 +56,7 @@ func TestPostV2DeploymentsUpdateVersionOnly(t *testing.T) {
 		DeploymentID: cfg.Deployment.ID,
 		Version:      updated.Version() + 1,
 		Update:       deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{}},
-	}); err == nil || !strings.Contains(err.Error(), "no version to start") {
+	}); !brokenLaw(err, apigen.LawDeploymentRunningNeedsVersion) {
 		t.Fatalf("empty target version err = %v, want rejection", err)
 	}
 }
@@ -69,7 +68,7 @@ func TestPostV2DeploymentsUpdateRunningOnly(t *testing.T) {
 		DeploymentID: cfg.Deployment.ID,
 		Version:      cfg.Version() + 1,
 		Update:       deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: true}},
-	}); err == nil || !strings.Contains(err.Error(), "no version to start") {
+	}); !brokenLaw(err, apigen.LawDeploymentRunningNeedsVersion) {
 		t.Fatalf("start without version err = %v, want rejection", err)
 	}
 
@@ -200,44 +199,26 @@ func TestPostV2DeploymentsUpdateGuardCoversAllKinds(t *testing.T) {
 	}
 }
 
-func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
-	t.Run("starting stopped verifies and failure does not update", func(t *testing.T) {
+func TestPostV2DeploymentsUpdateOfANixSource(t *testing.T) {
+	t.Run("a start, a version and a source reach no repository", func(t *testing.T) {
 		h, cfg, provider := newNixDeploymentHandler(t, false)
 		provider.sourceErr = errors.New("remote unavailable")
-		req := &deploymentUpdateRequest{
-			DeploymentID: cfg.Deployment.ID,
-			Version:      cfg.Version() + 1,
-			Update:       deploymentUpdateOneof{RunningOnly: &runningOnlyUpdate{DesiredRunning: true}},
+		for _, update := range []deploymentUpdateOneof{
+			{RunningOnly: &runningOnlyUpdate{DesiredRunning: true}},
+			{VersionOnly: &versionOnlyUpdate{TargetVersion: testNixCommit2}},
+			{Spec: &specUpdate{Spec: nixDeploymentSpecWithVersion("github.com/acme/other", "nix/app/flake.nix", testNixCommit)}},
+		} {
+			current := h.findConfigByID(cfg.Deployment.ID)
+			if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &deploymentUpdateRequest{
+				DeploymentID: cfg.Deployment.ID,
+				Version:      current.Version() + 1,
+				Update:       update,
+			}); err != nil {
+				t.Fatalf("update %+v: %v", update, err)
+			}
 		}
-		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, req); err == nil {
-			t.Fatal("expected source verification failure")
-		}
-		unchanged := h.findConfigByID(cfg.Deployment.ID)
-		if unchanged.Version() != cfg.Version() || unchanged.WorkloadRunning() {
-			t.Fatalf("deployment changed after failed verification: %+v", unchanged)
-		}
-		provider.sourceErr = nil
-		provider.sourceCommitValid = true
-		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, req); err != nil {
-			t.Fatal(err)
-		}
-		if len(provider.validateCalls) != 2 {
-			t.Fatalf("source calls = %v", provider.validateCalls)
-		}
-	})
-
-	t.Run("target version change verifies", func(t *testing.T) {
-		h, cfg, provider := newNixDeploymentHandler(t, true)
-		provider.validateCalls = nil
-		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &deploymentUpdateRequest{
-			DeploymentID: cfg.Deployment.ID,
-			Version:      cfg.Version() + 1,
-			Update:       deploymentUpdateOneof{VersionOnly: &versionOnlyUpdate{TargetVersion: testNixCommit2}},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if len(provider.validateCalls) != 1 || provider.validateCalls[0].commit != testNixCommit2 {
-			t.Fatalf("source calls = %+v", provider.validateCalls)
+		if updated := h.findConfigByID(cfg.Deployment.ID); !updated.WorkloadRunning() || len(provider.validateCalls) != 0 {
+			t.Fatalf("running/provider calls = %v/%v, want a running deployment and no call", updated.WorkloadRunning(), provider.validateCalls)
 		}
 	})
 
@@ -257,22 +238,6 @@ func TestPostV2DeploymentsUpdateNixVerification(t *testing.T) {
 			t.Fatalf("stopped state = %q/%v, want preserved version", stopped.WorkloadVersion(), stopped.WorkloadRunning())
 		}
 		if len(provider.validateCalls) != 0 {
-			t.Fatalf("source calls = %+v", provider.validateCalls)
-		}
-	})
-
-	t.Run("spec change while running verifies", func(t *testing.T) {
-		h, cfg, provider := newNixDeploymentHandler(t, true)
-		provider.validateCalls = nil
-		spec := nixDeploymentSpec("github.com/acme/other", "nix/app/flake.nix")
-		if _, err := h.deploymentsUpdate(apigen.Context{Ctx: context.Background()}, &deploymentUpdateRequest{
-			DeploymentID: cfg.Deployment.ID,
-			Version:      cfg.Version() + 1,
-			Update:       deploymentUpdateOneof{Spec: &specUpdate{Spec: spec}},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if len(provider.validateCalls) != 1 || provider.validateCalls[0].repo != "github.com/acme/other" || provider.validateCalls[0].commit != testNixCommit {
 			t.Fatalf("source calls = %+v", provider.validateCalls)
 		}
 	})
@@ -355,13 +320,13 @@ func TestADeploymentWriteStatesTheNormalForm(t *testing.T) {
 	before := lastBlockSeq(t, h)
 
 	create := &apigen.Deployment{SpaceID: 1, Name: "api", Scheduling: cfg.Deployment.Scheduling, Spec: unclean}
-	if _, err := writeEntity(h, ctx, pq.Create, deploymentEntity, 0, apigen.CoreEntityValueOneof{Deployment: create}); !errors.Is(err, deployments.NotNormalErr) {
-		t.Fatalf("a create whose spec is not in normal form: err = %v, want %v", err, deployments.NotNormalErr)
+	if _, err := writeEntity(h, ctx, pq.Create, deploymentEntity, 0, apigen.CoreEntityValueOneof{Deployment: create}); !brokenLaw(err, apigen.LawContainerRuntimeCommandArgsNormal) {
+		t.Fatalf("a create whose spec is not in normal form: err = %v, want %v", err, apigen.LawContainerRuntimeCommandArgsNormal)
 	}
 	update := copyDeployment(&cfg.Deployment)
 	update.Spec = unclean
-	if _, err := writeEntity(h, ctx, pq.Update, deploymentEntity, update.ID, apigen.CoreEntityValueOneof{Deployment: update}); !errors.Is(err, deployments.NotNormalErr) {
-		t.Fatalf("a spec update that is not in normal form: err = %v, want %v", err, deployments.NotNormalErr)
+	if _, err := writeEntity(h, ctx, pq.Update, deploymentEntity, update.ID, apigen.CoreEntityValueOneof{Deployment: update}); !brokenLaw(err, apigen.LawContainerRuntimeCommandArgsNormal) {
+		t.Fatalf("a spec update that is not in normal form: err = %v, want %v", err, apigen.LawContainerRuntimeCommandArgsNormal)
 	}
 	if after := lastBlockSeq(t, h); after != before {
 		t.Fatalf("refused writes wrote: block %d, was %d", after, before)

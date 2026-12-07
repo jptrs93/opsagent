@@ -6,10 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -154,37 +151,5 @@ func TestRecentlyDeletedBoundsUnusableLimits(t *testing.T) {
 	// A limit inside the cap is honoured exactly.
 	if got := len(recentlyDeleted(t, h, int32(total))); got != total {
 		t.Fatalf("limit %d returned %d, want %d", total, got, total)
-	}
-}
-
-func TestRecentlyDeletedOmitsInternalDeployments(t *testing.T) {
-	h, nodeID := newRecentlyDeletedHandler(t)
-	regular := createStoppedDeployment(t, h, nodeID, "web")
-	deleteDeployment(t, h, regular)
-
-	// Internal opendeploy deployments are recreated by the primary, not through
-	// the create API, so a tombstone for one is not forkable. Delete it through
-	// the store directly: the handler refuses internal deletes outright.
-	deployments.EnsureSystem(h.Store, nodeID, "v1.0.0")
-	var internal *apigen.DeploymentRecord
-	for _, cfg := range deployments.Active(h.Store.Queries(), nil) {
-		if internaldeploy.IsInternalConfig(&cfg) {
-			internal = &cfg
-			break
-		}
-	}
-	if internal == nil {
-		t.Fatal("no internal deployment was created")
-	}
-	statetest.DeleteDeployment(h.Store, apigen.Context{Ctx: context.Background()}, internal.Deployment.ID)
-
-	items := recentlyDeleted(t, h, 0)
-	if len(items) != 1 || items[0].Deployment.Name != "web" {
-		t.Fatalf("deleted = %v, want [web]", deletedNames(items))
-	}
-	for _, item := range items {
-		if internaldeploy.IsInternalIdentity(item.Deployment.SpaceID, item.Deployment.Name) {
-			t.Fatalf("internal deployment %q listed", item.Deployment.Name)
-		}
 	}
 }

@@ -2,13 +2,13 @@
 
 import {
   decodeAccountView,
-  decodeAgentSession,
   decodeAgentSessionCreated,
   decodeAgentSessionPickup,
   decodeAgentSessionRequest,
   decodeArchiveStatusResponse,
   decodeAuthMethodsResponse,
   decodeBlockFrame,
+  decodeClusterCaFingerprint,
   decodeClusterChunksSyncResponse,
   decodeClusterChunksUploadWorkResponse,
   decodeClusterChunksUploadedResponse,
@@ -19,8 +19,6 @@ import {
   decodeDeploymentHistory,
   decodeDeploymentRunReport,
   decodeDeploymentVersions,
-  decodeEnrollmentPrimaryMsg,
-  decodeEnrollmentRequestStatus,
   decodeEventStreamMsg,
   decodeExportedConfigBlob,
   decodeGithubCredentials,
@@ -31,31 +29,30 @@ import {
   decodeMetricsQueryResponse,
   decodeMovePreview,
   decodeMsgToSecondary,
-  decodeNodeEnrollmentInfo,
+  decodeNodeCertificateReply,
   decodeNodeExposure,
   decodeNodeMetricsLatestResponse,
   decodeNodeMetricsQueryResponse,
   decodePrepareOutputChunk,
   decodeRecentlyDeletedDeployments,
+  decodeReleases,
   decodeRepoValidateResponse,
   decodeRootAdminList,
   decodeRootKeyResponse,
+  decodeSecretCertificateCheck,
   decodeSecretRevealResponse,
   decodeSecretsStatusResponse,
+  decodeStoredAssetContent,
   decodeUserLinkCreated,
   decodeWebAuthNOptionsResponse,
+  decodeWriteReply,
   encodeAccountPasskeyDeleteRequest,
   encodeAccountPasswordRequest,
   encodeAccountRenameRequest,
-  encodeAgentSessionApproveRequest,
   encodeAgentSessionGetRequest,
   encodeAgentSessionRequestStartRequest,
   encodeAgentSessionRevokeRequest,
   encodeArchiveStatusRequest,
-  encodeClusterAcmeCertificateRequest,
-  encodeClusterAcmeChallengeRequest,
-  encodeClusterAcmeFailureRequest,
-  encodeClusterAcmeReadyRequest,
   encodeClusterChunksSyncRequest,
   encodeClusterChunksUploadWorkRequest,
   encodeClusterChunksUploadedRequest,
@@ -65,8 +62,6 @@ import {
   encodeDeploymentHistoryRequest,
   encodeDeploymentRunReportRequest,
   encodeDeploymentVersionsRequest,
-  encodeEnrollmentAcceptRequest,
-  encodeEnrollmentSecondaryMsg,
   encodeEventStreamRequest,
   encodeInviteAcceptRequest,
   encodeLinkInfoRequest,
@@ -76,7 +71,8 @@ import {
   encodeMovePreviewRequest,
   encodeMsgToPrimary,
   encodeNixStoreResetRequest,
-  encodeNodeEvictRequest,
+  encodeNodeCertificateRequest,
+  encodeNodeEnrollmentRequest,
   encodeNodeExposureRequest,
   encodeNodeMetricsLatestRequest,
   encodeNodeMetricsQueryRequest,
@@ -84,23 +80,17 @@ import {
   encodePrepareOutputRequest,
   encodeRecentlyDeletedDeploymentsRequest,
   encodeRecoveryRedeemRequest,
+  encodeReleasesRequest,
   encodeRepoValidateRequest,
   encodeRootAdminCreateRequest,
   encodeRootAdminListRequest,
   encodeRootAdminRecoverRequest,
-  encodeSecretCreateRequest,
+  encodeSecretCertificateCheckRequest,
   encodeSecretGenerateRequest,
-  encodeSecretMoveRequest,
-  encodeSecretRenameRequest,
   encodeSecretRevealRequest,
-  encodeSecretSetRequest,
   encodeSecretUnlockRequest,
-  encodeUserApproveRequest,
   encodeUserInviteCreateRequest,
-  encodeUserInviteRevokeRequest,
   encodeUserRecoveryCreateRequest,
-  encodeUserRecoveryRevokeRequest,
-  encodeUserRejectRequest,
   encodeUserSessionRevokeRequest,
   encodeWebAuthNFinishRequest,
   encodeWriteRequest,
@@ -403,19 +393,6 @@ export class Capi {
   }
 
   /**
-   * @param {UserInviteRevokeRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<BlockFrame>}
-   */
-  async postV1UserInvitesRevoke(payload, options = {}) {
-    const response = await this.#request("/v1/user-invites/revoke", { method: 'POST', body: encodeUserInviteRevokeRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeBlockFrame(await response.arrayBuffer());
-  }
-
-  /**
    * @param {UserRecoveryCreateRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<UserLinkCreated>}
@@ -426,45 +403,6 @@ export class Capi {
       return this.errorHandler(response);
     }
     return decodeUserLinkCreated(await response.arrayBuffer());
-  }
-
-  /**
-   * @param {UserRecoveryRevokeRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<BlockFrame>}
-   */
-  async postV1UserRecoveriesRevoke(payload, options = {}) {
-    const response = await this.#request("/v1/user-recoveries/revoke", { method: 'POST', body: encodeUserRecoveryRevokeRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeBlockFrame(await response.arrayBuffer());
-  }
-
-  /**
-   * @param {UserApproveRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<BlockFrame>}
-   */
-  async postV1UsersApprove(payload, options = {}) {
-    const response = await this.#request("/v1/users/approve", { method: 'POST', body: encodeUserApproveRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeBlockFrame(await response.arrayBuffer());
-  }
-
-  /**
-   * @param {UserRejectRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<void>}
-   */
-  async postV1UsersReject(payload, options = {}) {
-    const response = await this.#request("/v1/users/reject", { method: 'POST', body: encodeUserRejectRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    await response.arrayBuffer();
   }
 
   /**
@@ -607,19 +545,6 @@ export class Capi {
   }
 
   /**
-   * @param {AgentSessionApproveRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<AgentSession>}
-   */
-  async postV1AgentSessionsApprove(payload, options = {}) {
-    const response = await this.#request("/v1/agent-sessions/approve", { method: 'POST', body: encodeAgentSessionApproveRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeAgentSession(await response.arrayBuffer());
-  }
-
-  /**
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<AgentSessionCreated>}
    */
@@ -753,6 +678,19 @@ export class Capi {
   }
 
   /**
+   * @param {ReleasesRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<Releases>}
+   */
+  async postV1Releases(payload, options = {}) {
+    const response = await this.#request("/v1/releases", { method: 'POST', body: encodeReleasesRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    return decodeReleases(await response.arrayBuffer());
+  }
+
+  /**
    * @param {LogQueryRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<LogQueryResponse>}
@@ -862,19 +800,6 @@ export class Capi {
   }
 
   /**
-   * @param {NodeEvictRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<BlockFrame>}
-   */
-  async postV1NodesEvict(payload, options = {}) {
-    const response = await this.#request("/v1/nodes/evict", { method: 'POST', body: encodeNodeEvictRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeBlockFrame(await response.arrayBuffer());
-  }
-
-  /**
    * @param {NodeExposureRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {Promise<NodeExposure>}
@@ -889,66 +814,53 @@ export class Capi {
 
   /**
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<NodeEnrollmentInfo>}
+   * @returns {Promise<ClusterCaFingerprint>}
    */
-  async getV1NodesEnrollmentsInfo(options = {}) {
-    const response = await this.#request("/v1/nodes/enrollments/info", { method: 'GET', signal: options.signal });
+  async getV1NodeInvitesClusterCa(options = {}) {
+    const response = await this.#request("/v1/node-invites/cluster-ca", { method: 'GET', signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeNodeEnrollmentInfo(await response.arrayBuffer());
+    return decodeClusterCaFingerprint(await response.arrayBuffer());
   }
 
   /**
-   * @param {EnrollmentAcceptRequest} payload
+   * @param {NodeEnrollmentRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<EnrollmentRequestStatus>}
+   * @returns {Promise<WriteReply>}
    */
-  async postV1NodesEnrollmentsAccept(payload, options = {}) {
-    const response = await this.#request("/v1/nodes/enrollments/accept", { method: 'POST', body: encodeEnrollmentAcceptRequest(payload), signal: options.signal });
+  async postV1NodesEnrollmentsRequest(payload, options = {}) {
+    const response = await this.#request("/v1/nodes/enrollments/request", { method: 'POST', body: encodeNodeEnrollmentRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeEnrollmentRequestStatus(await response.arrayBuffer());
+    return decodeWriteReply(await response.arrayBuffer());
+  }
+
+  /**
+   * @param {NodeCertificateRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<NodeCertificateReply>}
+   */
+  async postV1NodesEnrollmentsCertificate(payload, options = {}) {
+    const response = await this.#request("/v1/nodes/enrollments/certificate", { method: 'POST', body: encodeNodeCertificateRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    return decodeNodeCertificateReply(await response.arrayBuffer());
   }
 
   /**
    * @param {WriteRequest} payload
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<BlockFrame>}
+   * @returns {Promise<WriteReply>}
    */
   async postV1Write(payload, options = {}) {
     const response = await this.#request("/v1/write", { method: 'POST', body: encodeWriteRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeBlockFrame(await response.arrayBuffer());
-  }
-
-  /**
-   * @param {SecretCreateRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<BlockFrame>}
-   */
-  async postV1SecretsCreate(payload, options = {}) {
-    const response = await this.#request("/v1/secrets/create", { method: 'POST', body: encodeSecretCreateRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeBlockFrame(await response.arrayBuffer());
-  }
-
-  /**
-   * @param {SecretSetRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<BlockFrame>}
-   */
-  async postV1SecretsSet(payload, options = {}) {
-    const response = await this.#request("/v1/secrets/set", { method: 'POST', body: encodeSecretSetRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeBlockFrame(await response.arrayBuffer());
+    return decodeWriteReply(await response.arrayBuffer());
   }
 
   /**
@@ -958,32 +870,6 @@ export class Capi {
    */
   async postV1SecretsGenerate(payload, options = {}) {
     const response = await this.#request("/v1/secrets/generate", { method: 'POST', body: encodeSecretGenerateRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeBlockFrame(await response.arrayBuffer());
-  }
-
-  /**
-   * @param {SecretRenameRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<BlockFrame>}
-   */
-  async postV1SecretsRename(payload, options = {}) {
-    const response = await this.#request("/v1/secrets/rename", { method: 'POST', body: encodeSecretRenameRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    return decodeBlockFrame(await response.arrayBuffer());
-  }
-
-  /**
-   * @param {SecretMoveRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<BlockFrame>}
-   */
-  async postV1SecretsMove(payload, options = {}) {
-    const response = await this.#request("/v1/secrets/move", { method: 'POST', body: encodeSecretMoveRequest(payload), signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
@@ -1001,6 +887,19 @@ export class Capi {
       return this.errorHandler(response);
     }
     return decodeSecretRevealResponse(await response.arrayBuffer());
+  }
+
+  /**
+   * @param {SecretCertificateCheckRequest} payload
+   * @param {{ signal?: AbortSignal }} [options={}]
+   * @returns {Promise<SecretCertificateCheck>}
+   */
+  async postV1SecretsCheckCertificate(payload, options = {}) {
+    const response = await this.#request("/v1/secrets/check-certificate", { method: 'POST', body: encodeSecretCertificateCheckRequest(payload), signal: options.signal });
+    if (!response.ok) {
+      return this.errorHandler(response);
+    }
+    return decodeSecretCertificateCheck(await response.arrayBuffer());
   }
 
   /**
@@ -1030,14 +929,14 @@ export class Capi {
 
   /**
    * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<BlockFrame>}
+   * @returns {Promise<StoredAssetContent>}
    */
-  async postV1AssetsUpload(options = {}) {
-    const response = await this.#request("/v1/assets/upload", { method: 'POST', signal: options.signal });
+  async postV1AssetsContent(options = {}) {
+    const response = await this.#request("/v1/assets/content", { method: 'POST', signal: options.signal });
     if (!response.ok) {
       return this.errorHandler(response);
     }
-    return decodeBlockFrame(await response.arrayBuffer());
+    return decodeStoredAssetContent(await response.arrayBuffer());
   }
 
   /**
@@ -1155,58 +1054,6 @@ export class Capi {
   }
 
   /**
-   * @param {ClusterAcmeChallengeRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<void>}
-   */
-  async postV1ClusterAcmeChallenge(payload, options = {}) {
-    const response = await this.#request("/v1/cluster/acme/challenge", { method: 'POST', body: encodeClusterAcmeChallengeRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    await response.arrayBuffer();
-  }
-
-  /**
-   * @param {ClusterAcmeReadyRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<void>}
-   */
-  async postV1ClusterAcmeReady(payload, options = {}) {
-    const response = await this.#request("/v1/cluster/acme/ready", { method: 'POST', body: encodeClusterAcmeReadyRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    await response.arrayBuffer();
-  }
-
-  /**
-   * @param {ClusterAcmeCertificateRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<void>}
-   */
-  async postV1ClusterAcmeCertificate(payload, options = {}) {
-    const response = await this.#request("/v1/cluster/acme/certificate", { method: 'POST', body: encodeClusterAcmeCertificateRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    await response.arrayBuffer();
-  }
-
-  /**
-   * @param {ClusterAcmeFailureRequest} payload
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {Promise<void>}
-   */
-  async postV1ClusterAcmeFailure(payload, options = {}) {
-    const response = await this.#request("/v1/cluster/acme/failure", { method: 'POST', body: encodeClusterAcmeFailureRequest(payload), signal: options.signal });
-    if (!response.ok) {
-      return this.errorHandler(response);
-    }
-    await response.arrayBuffer();
-  }
-
-  /**
    * @param {AsyncIterable<MsgToPrimary>} stream
    * @param {{ signal?: AbortSignal }} [options={}]
    * @returns {AsyncIterable<MsgToSecondary>}
@@ -1220,24 +1067,6 @@ export class Capi {
           return self.errorHandler(response);
         }
         yield* readLengthPrefixedFrames(response.body, decodeMsgToSecondary);
-      },
-    };
-  }
-
-  /**
-   * @param {AsyncIterable<EnrollmentSecondaryMsg>} stream
-   * @param {{ signal?: AbortSignal }} [options={}]
-   * @returns {AsyncIterable<EnrollmentPrimaryMsg>}
-   */
-  postV1EnrollmentRequest(stream, options = {}) {
-    const self = this;
-    return {
-      [Symbol.asyncIterator]: async function* () {
-        const response = await self.#request('/v1/enrollment/request', { method: 'POST', body: writeLengthPrefixedFrames(stream, encodeEnrollmentSecondaryMsg), signal: options.signal, contentType: 'application/protobuf-stream', duplex: 'half' });
-        if (!response.ok) {
-          return self.errorHandler(response);
-        }
-        yield* readLengthPrefixedFrames(response.body, decodeEnrollmentPrimaryMsg);
       },
     };
   }

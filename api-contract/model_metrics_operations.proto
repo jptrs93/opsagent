@@ -9,8 +9,8 @@ import "google/protobuf/timestamp.proto";
 option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
 message MetricsQueryRequest {
-  uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  uint64 target_node_id = 2 [(cp.js_type) = "number"];         // Internal: set by the primary when fanning out to one node.
+  uint64 deployment_id = 1 [(cp.js_type) = "number"];          // 0 with node_component.
+  uint64 target_node_id = 2 [(cp.js_type) = "number"];         // The node of node_component; otherwise internal, set by the primary when fanning out to one node.
   uint64 instance_id = 3 [(cp.js_type) = "number"];  // 0 = all instances.
   uint32 deployment_version = 4;     // Deployment version; 0 = all versions.
   int32 run = 5;                    // 0 = all runs.
@@ -19,6 +19,7 @@ message MetricsQueryRequest {
   int64 step_ms = 8 [(cp.js_type) = "number"];                // Bucket width; 0 = server picks for ~300 points. Minimum 30000.
   repeated string fields = 9;       // Metric names to return; empty = all.
   string request_id = 10;           // Internal: correlates cluster round trips.
+  NodeComponent node_component = 11; // The proxy of target_node_id, which the node samples as deployment 1. The agent is sampled by the node metrics.
 }
 
 message MetricsSeries {

@@ -21,12 +21,11 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/network"
-	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage"
 )
 
 type instanceStore interface {
-	FetchScheduledSnapshot(predicate storage.InstancePredicate) []apigen.InstanceState
+	FetchScheduledSnapshot() []apigen.InstanceState
 	MustFetchScheduledSnapshotAndSubscribe(predicate storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func())
 }
 
@@ -39,12 +38,12 @@ type CertSecretResolverFunc func(ref apigen.ValueRef) (string, bool)
 func (f CertSecretResolverFunc) ResolveSecret(ref apigen.ValueRef) (string, bool) { return f(ref) }
 
 type NetSource interface {
-	SnapshotAndSubscribe() (*projection.Net, <-chan *projection.Net, func())
+	SnapshotAndSubscribe() (*apigen.NodeNet, <-chan *apigen.NodeNet, func())
 }
 
-type NetSourceFunc func() (*projection.Net, <-chan *projection.Net, func())
+type NetSourceFunc func() (*apigen.NodeNet, <-chan *apigen.NodeNet, func())
 
-func (f NetSourceFunc) SnapshotAndSubscribe() (*projection.Net, <-chan *projection.Net, func()) {
+func (f NetSourceFunc) SnapshotAndSubscribe() (*apigen.NodeNet, <-chan *apigen.NodeNet, func()) {
 	return f()
 }
 
@@ -56,7 +55,6 @@ func (f NetSourceFunc) SnapshotAndSubscribe() (*projection.Net, <-chan *projecti
 // set in the node's projection.
 type NetStateWriter struct {
 	Store          instanceStore
-	Predicate      storage.InstancePredicate
 	NodeIdentifier string
 	Path           string
 	Certs          CertSecretResolver
@@ -71,7 +69,7 @@ type NetStateWriter struct {
 
 func (w NetStateWriter) Run(ctx context.Context) {
 	ctx = logu.AddTag(ctx, "NetStateWriter")
-	store, predicate, path := w.Store, w.Predicate, w.Path
+	store, path := w.Store, w.Path
 	bundlePath := filepath.Join(filepath.Dir(path), CertBundleFileName)
 	netSeq := initialArtifactSequence(ctx, path, func(b []byte) (int64, error) {
 		state, err := apigen.DecodeNetState(b)
@@ -96,8 +94,8 @@ func (w NetStateWriter) Run(ctx context.Context) {
 		acmeUpdates, unsubAcme = w.Acme.Subscribe()
 		defer unsubAcme()
 	}
-	net := &projection.Net{}
-	var netUpdates <-chan *projection.Net
+	net := &apigen.NodeNet{}
+	var netUpdates <-chan *apigen.NodeNet
 	if w.Nets != nil {
 		var unsubNets func()
 		net, netUpdates, unsubNets = w.Nets.SnapshotAndSubscribe()
@@ -135,7 +133,7 @@ func (w NetStateWriter) Run(ctx context.Context) {
 			w.Served(acmenode.Answered(attempts))
 		}
 	}
-	snapshot, updates, unsub := store.MustFetchScheduledSnapshotAndSubscribe(predicate)
+	snapshot, updates, unsub := store.MustFetchScheduledSnapshotAndSubscribe(nil)
 	defer func() { unsub() }()
 	write(snapshot)
 	for {
@@ -146,22 +144,22 @@ func (w NetStateWriter) Run(ctx context.Context) {
 			if !ok {
 				unsub()
 				slog.WarnContext(ctx, "instance subscription closed; resubscribing")
-				snapshot, updates, unsub = store.MustFetchScheduledSnapshotAndSubscribe(predicate)
+				snapshot, updates, unsub = store.MustFetchScheduledSnapshotAndSubscribe(nil)
 				write(snapshot)
 				continue
 			}
-			write(store.FetchScheduledSnapshot(predicate))
+			write(store.FetchScheduledSnapshot())
 		case <-acmeUpdates:
-			write(store.FetchScheduledSnapshot(predicate))
+			write(store.FetchScheduledSnapshot())
 		case <-w.CertsHeld:
-			write(store.FetchScheduledSnapshot(predicate))
+			write(store.FetchScheduledSnapshot())
 		case next, ok := <-netUpdates:
 			if !ok {
 				netUpdates = nil
 				continue
 			}
 			net = next
-			write(store.FetchScheduledSnapshot(predicate))
+			write(store.FetchScheduledSnapshot())
 		}
 	}
 }

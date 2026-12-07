@@ -1,12 +1,9 @@
 package webuihandler
 
 import (
-	"errors"
-	"strings"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 )
@@ -22,8 +19,7 @@ func TestDeploymentCreateRejectsIssuedTLSNamesOutsideSpace(t *testing.T) {
 		return err
 	}
 	otherSpace := "api." + network.SpaceDNSName(int32(staging.ID)) + ".internal"
-	var apiErr apigen.ApiErr
-	if err := create("tls-other-space", otherSpace); !errors.As(err, &apiErr) || apiErr.Code != deployments.InvalidConfigErr.Code || !strings.Contains(err.Error(), "extraNames[0]") {
+	if err := create("tls-other-space", otherSpace); !brokenLaw(err, apigen.LawDeploymentIssuedNamesInOwnZone) {
 		t.Fatalf("create with %s: err = %v, want invalid config", otherSpace, err)
 	}
 	if err := create("tls-own-space", "issued-tls-extra.test", "api."+network.SpaceDNSName(int32(nodes.DefaultSpaceID))+".internal"); err != nil {

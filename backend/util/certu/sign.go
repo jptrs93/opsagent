@@ -398,21 +398,34 @@ func SecondaryIdentity(keyPEM []byte) (identifier string, csrPEM []byte, err err
 }
 
 func VerifySecondaryCertificateRequest(csrPEM []byte, identifier string) error {
-	csr, err := parseCertificateRequest(csrPEM)
+	got, err := SecondaryCertificateRequestIdentifier(csrPEM)
 	if err != nil {
 		return err
 	}
-	if err := csr.CheckSignature(); err != nil {
-		return fmt.Errorf("validating secondary CSR signature: %w", err)
-	}
-	if csr.Subject.CommonName != identifier {
-		return fmt.Errorf("secondary CSR common name does not match identifier")
-	}
-	sum := sha256.Sum256(csr.RawSubjectPublicKeyInfo)
-	if hex.EncodeToString(sum[:]) != identifier {
+	if got != identifier {
 		return fmt.Errorf("secondary identifier is not the SHA-256 of the CSR public key")
 	}
 	return nil
+}
+
+// SecondaryCertificateRequestIdentifier is the identifier of the node a
+// certificate request is for: the SHA-256 of its public key, which is also
+// its common name. The request is signed with the key, so its holder made
+// it.
+func SecondaryCertificateRequestIdentifier(csrPEM []byte) (string, error) {
+	csr, err := parseCertificateRequest(csrPEM)
+	if err != nil {
+		return "", err
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return "", fmt.Errorf("validating secondary CSR signature: %w", err)
+	}
+	sum := sha256.Sum256(csr.RawSubjectPublicKeyInfo)
+	identifier := hex.EncodeToString(sum[:])
+	if csr.Subject.CommonName != identifier {
+		return "", fmt.Errorf("secondary CSR common name is not the SHA-256 of its public key")
+	}
+	return identifier, nil
 }
 
 func publicKeySPKISHA256Hex(pub any) (string, error) {

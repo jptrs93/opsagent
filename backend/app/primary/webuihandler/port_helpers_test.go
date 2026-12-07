@@ -9,22 +9,27 @@ import (
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func ensureTestNode(store *state.Engine, name, identifier string) *nodes.Node {
+func ensureTestNode(store *state.Engine, name, identifier string) *state.Node {
 	h := fnv.New32a()
 	h.Write([]byte(identifier))
 	sum := h.Sum32()
 	addr := netip.AddrFrom4([4]byte{10, byte(sum >> 16), byte(sum >> 8), byte(sum)})
 	return nodestest.EnsureNode(store, name, identifier, addr, "")
+}
+
+// reportHosts states the report of the node with the host addresses.
+func reportHosts(store *state.Engine, node *state.Node, hosts ...apigen.IpAddress) *state.Node {
+	return nodestest.Report(store, node.ID, func(r *apigen.NodeReported) {
+		r.WgPublicKey, r.HostAddresses = statetest.WGKeyOf(node.Identifier), hosts
+	})
 }
 
 func allowEffect(delegationAllowed bool) apigen.AuthzEffect {
@@ -240,11 +245,11 @@ func testConfigService(t *testing.T, store *state.Engine) *systemconfig.Service 
 	return configService
 }
 
-func liveNodes(q *pq.Queries) nodes.LiveState {
-	return erru.Must(nodes.ReadLiveState(context.Background(), q))
+func liveNodes(q *pq.Queries) state.LiveState {
+	return erru.Must(state.ReadLiveState(context.Background(), q))
 }
 
-func newNodeSpacesHandler(t *testing.T) (*Handler, *nodes.Node) {
+func newNodeSpacesHandler(t *testing.T) (*Handler, *state.Node) {
 	t.Helper()
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	node := ensureTestNode(store, "primary", "primary")
@@ -253,9 +258,9 @@ func newNodeSpacesHandler(t *testing.T) (*Handler, *nodes.Node) {
 
 func ingressAgainstSettings(t *testing.T, q *pq.Queries, primaryNodeID uint64, settings *apigen.ClusterSettings) error {
 	t.Helper()
-	live, err := nodes.ReadLiveState(context.Background(), q)
+	live, err := state.ReadLiveState(context.Background(), q)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return deployments.ValidateIngressAgainstSettings(live, primaryNodeID, settings)
+	return state.ValidateIngressAgainstSettings(live, primaryNodeID, settings)
 }

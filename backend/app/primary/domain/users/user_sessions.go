@@ -79,30 +79,6 @@ func ListUserSessions(q *pq.Queries, userID uint64) ([]UserSession, error) {
 	return out, nil
 }
 
-// RevokeUserSession revokes the row when it belongs to the user. It reports
-// false when nothing changed.
-func RevokeUserSession(store *state.Engine, author apigen.Author, id string, userID uint64, at time.Time) (bool, error) {
-	ctx := context.Background()
-	var revoked bool
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		row, err := q.GetUserSession(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if row.UserID != userID || row.RevokedAt != 0 {
-			return nil
-		}
-		row.RevokedAt = at.Unix()
-		revoked = true
-		b.Apply(ctx, pq.UserSessionMutation(pq.Update, row.ID, row.Entity()))
-		return nil
-	})
-	return revoked, err
-}
-
 // endSessions is the mutations that end every session the user holds: a
 // live user session is revoked, an approved agent session is revoked, and a
 // pending request for one is rejected.

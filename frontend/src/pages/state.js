@@ -25,8 +25,8 @@ const ACCENTS = {
     spaces: "#2dd4bf",
     users: "#a78bfa",
     sessions: "#f0a43a",
-    node_statuses: "#60a5fa",
-    node_status_history: "#818cf8",
+    node_observed_statuses: "#60a5fa",
+    node_reported_statuses: "#818cf8",
 };
 const accentOf = (t) => ACCENTS[t.branch] || "#8791a1";
 

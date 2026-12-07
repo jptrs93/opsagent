@@ -5,40 +5,23 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
 
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 )
 
 var (
-	AssetIDRequiredErr     = apigen.NewApiErr("Asset id is required", "asset_id_required", http.StatusBadRequest)
-	AssetKeyRequiredErr    = apigen.NewApiErr("Asset key is required", "asset_key_required", http.StatusBadRequest)
 	AssetKeyInvalidErr     = apigen.NewApiErr("Asset key must be a valid file name", "asset_key_invalid", http.StatusBadRequest)
 	AssetNotFoundErr       = apigen.NewApiErr("Asset not found", "asset_not_found", http.StatusNotFound)
 	AssetAlreadyExistsErr  = apigen.NewApiErr("Asset key already exists", "asset_key_exists", http.StatusBadRequest)
 	AssetContentMissingErr = apigen.NewApiErr("The content of the asset's current version is not in the store", "asset_content_missing", http.StatusConflict)
 )
-
-// uniqueAssetName suffixes name until it is free among the assets of the
-// target directory (0 = spaceID's root).
-func (h *Handler) uniqueAssetName(name string, spaceID, directoryID uint64) string {
-	if _, ok := assets.GetAssetInDirectory(h.Store.Queries(), spaceID, directoryID, name); !ok {
-		return name
-	}
-	for suffix := 1; ; suffix++ {
-		candidate := name + strconv.Itoa(suffix)
-		if _, ok := assets.GetAssetInDirectory(h.Store.Queries(), spaceID, directoryID, candidate); !ok {
-			return candidate
-		}
-	}
-}
 
 func mapAssetStoreErr(err error) error {
 	if errors.Is(err, secrets.ErrLocked) {
@@ -47,22 +30,25 @@ func mapAssetStoreErr(err error) error {
 	if errors.Is(err, assets.ErrLargeAssetS3Config) {
 		return apigen.NewApiErr(err.Error(), "large_asset_s3_config_required", http.StatusBadRequest)
 	}
-	if errors.Is(err, assets.ErrAssetNotFound) {
+	if errors.Is(err, assets.ErrContentTooLarge) {
+		return apigen.NewApiErr(err.Error(), "asset_content_too_large", http.StatusRequestEntityTooLarge)
+	}
+	if errors.Is(err, laws.ErrAssetNotFound) {
 		return AssetNotFoundErr
 	}
-	if errors.Is(err, assets.ErrAssetAlreadyExists) {
+	if errors.Is(err, laws.ErrAssetAlreadyExists) {
 		return AssetAlreadyExistsErr
 	}
-	if errors.Is(err, assets.ErrAssetContentMissing) {
+	if errors.Is(err, laws.ErrAssetContentMissing) {
 		return AssetContentMissingErr
 	}
-	if errors.Is(err, assets.ErrAssetKeyInvalid) {
+	if errors.Is(err, laws.ErrAssetKeyInvalid) {
 		return AssetKeyInvalidErr
 	}
-	if errors.Is(err, assets.ErrDirectoryNotFound) {
+	if errors.Is(err, laws.ErrAssetDirectoryNotFound) {
 		return AssetDirectoryNotFoundErr
 	}
-	if errors.Is(err, assets.ErrSpaceMoveUnsupported) {
+	if errors.Is(err, laws.ErrAssetSpaceMoveUnsupported) {
 		return AssetSpaceMoveUnsupportedErr
 	}
 	return err
@@ -108,73 +94,41 @@ func (h *Handler) GetV1AssetsContent(ctx apigen.Context, request *http.Request, 
 	return nil
 }
 
-func (h *Handler) PostV1AssetsUpload(ctx apigen.Context, request *http.Request, writer http.ResponseWriter) error {
-	asset, err := h.uploadAsset(ctx, request)
-	if err != nil {
-		return err
+// PostV1AssetsContent stores the body of the request in the content store
+// and answers with the key that names it, its hash and its size. It writes
+// no asset. A write of an asset names the content after, and the key is
+// what lets the write name it: the store gives a key to a caller who sent
+// the bytes, and an asset shows its key to those who may read its content.
+// The body needs no declared length.
+func (h *Handler) PostV1AssetsContent(ctx apigen.Context, request *http.Request, writer http.ResponseWriter) error {
+	if !h.canWriteAssetSomewhere(ctx) {
+		return AccessDeniedErr
 	}
-	apigen.Respond(ctx, request, writer, h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_ASSET, asset.AssetID), nil)
+	content, err := h.Assets.Upload(ctx, request.Body)
+	if err != nil {
+		return mapAssetStoreErr(err)
+	}
+	apigen.Respond(ctx, request, writer, &apigen.StoredAssetContent{
+		StorageKey: content.StorageKey, Sha256: content.Sha256, SizeBytes: uint64(content.SizeBytes),
+	}, nil)
 	return nil
 }
 
-func (h *Handler) uploadAsset(ctx apigen.Context, request *http.Request) (*pq.AssetEvent, error) {
-	query := request.URL.Query()
-	if request.ContentLength < 0 {
-		return nil, apigen.NewApiErr("Asset upload requires a Content-Length header", "asset_upload_content_length_required", http.StatusBadRequest)
+// canWriteAssetSomewhere says whether the caller may create or update an
+// asset of some space, which is what an upload of content is for.
+func (h *Handler) canWriteAssetSomewhere(ctx apigen.Context) bool {
+	if h.Authz == nil {
+		return true
 	}
-	if request.ContentLength > math.MaxInt32 {
-		return nil, apigen.NewApiErr("Asset upload is too large", "asset_upload_too_large", http.StatusBadRequest)
-	}
-
-	if rawAssetID := strings.TrimSpace(query.Get("asset_id")); rawAssetID != "" {
-		parsed, parseErr := strconv.ParseUint(rawAssetID, 10, 64)
-		if parseErr != nil || parsed == 0 {
-			return nil, apigen.NewApiErr("Asset id is invalid", "asset_id_invalid", http.StatusBadRequest)
+	for _, space := range nodes.ListSpaces(h.Store.Queries()) {
+		if space == nil {
+			continue
 		}
-		if err := h.requireAssetAccess(ctx, vUpdate, parsed); err != nil {
-			return nil, err
+		if h.canAccess(ctx, vCreate, eAsset, space.ID, 0) || h.canAccess(ctx, vUpdate, eAsset, space.ID, 0) {
+			return true
 		}
-		asset, err := h.Assets.AppendAssetVersionFromReader(ctx, parsed, ctx.Author(), request.ContentLength, request.Body)
-		if err != nil {
-			return nil, mapAssetStoreErr(err)
-		}
-		return asset, nil
 	}
-
-	key := strings.TrimSpace(query.Get("key"))
-	if key == "" {
-		return nil, AssetKeyRequiredErr
-	}
-	if !assets.ValidAssetKey(key) {
-		return nil, AssetKeyInvalidErr
-	}
-	var spaceID uint64
-	if rawSpaceID := strings.TrimSpace(query.Get("space_id")); rawSpaceID != "" {
-		parsed, parseErr := strconv.ParseUint(rawSpaceID, 10, 64)
-		if parseErr != nil {
-			return nil, apigen.NewApiErr("Asset space ID is invalid", "asset_space_id_invalid", http.StatusBadRequest)
-		}
-		spaceID = parsed
-	}
-	var directoryID uint64
-	if rawDirectoryID := strings.TrimSpace(query.Get("directory_id")); rawDirectoryID != "" {
-		parsed, parseErr := strconv.ParseUint(rawDirectoryID, 10, 64)
-		if parseErr != nil {
-			return nil, apigen.NewApiErr("Asset directory ID is invalid", "asset_directory_id_invalid", http.StatusBadRequest)
-		}
-		directoryID = parsed
-	}
-	if err := h.requireAccess(ctx, vCreate, eAsset, valueSpace(spaceID), 0); err != nil {
-		return nil, err
-	}
-	if uniqueKey, _ := strconv.ParseBool(query.Get("unique_key")); uniqueKey {
-		key = h.uniqueAssetName(key, spaceID, directoryID)
-	}
-	asset, err := h.Assets.CreateAssetFromReader(ctx, key, spaceID, directoryID, ctx.Author(), request.ContentLength, request.Body)
-	if err != nil {
-		return nil, mapAssetStoreErr(err)
-	}
-	return asset, nil
+	return false
 }
 
 const assetEntity = apigen.CoreEntityType_CORE_ENTITY_ASSET

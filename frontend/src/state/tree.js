@@ -2,12 +2,12 @@ import {decodeStateLeaf} from '../capi/model.js';
 
 export const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7, SPACE = 8, USER = 9,
     VAULT_DIRECTORY = 10, ASSET_DIRECTORY = 11, AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 15,
-    INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19, SPACE_DOMAIN_POLICY = 22,
-    NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27, USER_INVITE = 28, USER_RECOVERY = 29,
-    NIX_STORE_RESET = 20, SECRET_KEYSLOT = 21, LOG_CHUNK = 24, DEPLOYMENT_METRICS_CHUNK = 25, NODE_METRICS_CHUNK = 26;
+    INSTANCE_STATUS = 16, NODE_OBSERVED_STATUS = 17, NODE_REPORTED_STATUS = 32, AGENT_SESSION = 18, USER_SESSION = 19, SPACE_DOMAIN_POLICY = 22,
+    NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27, USER_INVITE = 28, USER_RECOVERY = 29, NODE_INVITE = 30, NODE_PROFILE = 31, SERVICE_ACCOUNT = 33, INSTANCE_SESSION = 34, AGENT_SESSION_INVITE = 36,
+    NIX_STORE_RESET = 20, SECRET_KEYSLOT = 21, ROOT_KEY = 35, LOG_CHUNK = 24, DEPLOYMENT_METRICS_CHUNK = 25, NODE_METRICS_CHUNK = 26;
 
 // The kind a leaf states, as the entity type it holds and the field of the
-// entity beside its metadata. An observed status is the leaf itself. A leaf
+// entity beside its metadata. A status is the leaf itself. A leaf
 // of a kind that is not listed is not folded: the id of an element, a
 // hostname, a nix store reset. The descriptor of a list is kept as its
 // count, and the count leaf of an entity type as its counts.
@@ -19,21 +19,24 @@ const kinds = {
     instance: [INSTANCE, 'instance'], secret: [SECRET, 'secret'], plainValue: [PLAIN_VALUE, 'plainValue'],
     vaultDirectory: [VAULT_DIRECTORY, 'vaultDirectory'], asset: [ASSET, 'asset'], assetDirectory: [ASSET_DIRECTORY, 'assetDirectory'],
     user: [USER, 'user'], agentSession: [AGENT_SESSION, 'session'], userSession: [USER_SESSION, 'session'],
-    userInvite: [USER_INVITE, 'invite'], userRecovery: [USER_RECOVERY, 'recovery'],
-    instanceStatus: [INSTANCE_STATUS], nodeStatus: [NODE_STATUS],
+    userInvite: [USER_INVITE, 'invite'], userRecovery: [USER_RECOVERY, 'recovery'], nodeInvite: [NODE_INVITE, 'invite'],
+    nodeProfile: [NODE_PROFILE, 'nodeProfile'], serviceAccount: [SERVICE_ACCOUNT, 'serviceAccount'],
+    agentSessionInvite: [AGENT_SESSION_INVITE, 'invite'],
+    instanceStatus: [INSTANCE_STATUS], nodeObservedStatus: [NODE_OBSERVED_STATUS], nodeReportedStatus: [NODE_REPORTED_STATUS],
 };
 const versioned = new Set([DEPLOYMENT, SECRET, PLAIN_VALUE, ASSET]);
-const observed = new Set([INSTANCE_STATUS, NODE_STATUS]);
+const observed = new Set([INSTANCE_STATUS, NODE_OBSERVED_STATUS, NODE_REPORTED_STATUS]);
 
 const documents = {
     [SPACE]: 'spaces', [USER]: 'users', [VAULT_DIRECTORY]: 'vaultDirectories', [ASSET_DIRECTORY]: 'assetDirectories',
     [AUTHZ_GRANT_TEMPLATE]: 'authzGrantTemplates',
-    [AGENT_SESSION]: 'agentSessions', [USER_SESSION]: 'userSessions',
-    [USER_INVITE]: 'userInvites', [USER_RECOVERY]: 'userRecoveries',
+    [AGENT_SESSION]: 'agentSessions', [USER_SESSION]: 'userSessions', [AGENT_SESSION_INVITE]: 'agentSessionInvites',
+    [USER_INVITE]: 'userInvites', [USER_RECOVERY]: 'userRecoveries', [NODE_INVITE]: 'nodeInvites',
+    [NODE_PROFILE]: 'nodeProfiles', [SERVICE_ACCOUNT]: 'serviceAccounts',
 };
 const histories = {[SECRET]: ['secrets', 'secretId'], [PLAIN_VALUE]: ['plainValues', 'plainValueId'], [ASSET]: ['assets', 'assetId']};
 const sidecars = ['secretsStatus', 'backupStatus', 'ingressDiagnostics', 'nodeAccess'];
-const maps = ['deployments', 'instances', 'instanceStatuses', 'nodes', 'nodeStatuses', 'secrets', 'plainValues', 'assets',
+const maps = ['deployments', 'instances', 'instanceStatuses', 'nodes', 'nodeObservedStatuses', 'nodeReportedStatuses', 'secrets', 'plainValues', 'assets',
     'networkPolicies', 'spaceDomainPolicies', 'nodeAccessPolicies', 'authzGrants', 'acmeAttempts', 'descriptors', 'counts', ...Object.values(documents)];
 
 const newNode = () => ({children: new Map(), place: undefined, descriptor: undefined, counts: undefined});
@@ -67,15 +70,18 @@ export const createTree = () => ({
     ...Object.fromEntries(sidecars.map(name => [name, undefined])),
 });
 
-const AUTHOR_USER = 1;
+const AUTHOR_USER = 1, AUTHOR_SERVICE_ACCOUNT = 7;
 
 // authorOf is who made a write, as the pages read it: the user, and whether
-// the write came through an agent session of that user. A write of a node or
-// of the root key names no user.
-export const authorOf = (authorship) => ({
-    user: Number(authorship?.authorKind || 0) === AUTHOR_USER ? Number(authorship.author || 0) : 0,
-    agent: authorship?.session?.value?.agentSession != null,
-});
+// the write came through an agent session of that user. A write of a service
+// account names the account in place of a user, and a write of a node or of
+// the root key names neither.
+export const authorOf = (authorship) => {
+    const kind = Number(authorship?.authorKind || 0), id = Number(authorship?.author || 0);
+    const author = {user: kind === AUTHOR_USER ? id : 0, agent: authorship?.session?.value?.agentSession != null};
+    if (kind === AUTHOR_SERVICE_ACCOUNT) author.serviceAccount = id;
+    return author;
+};
 
 // metaOf is what the pages read about the last write of an entity: its block,
 // which the next write names as expectedBlockSeq, its time and its author,
@@ -142,7 +148,7 @@ const emptyPayload = value => {
     return !value;
 };
 const instanceCleared = status => emptyPayload(status.preparer) && emptyPayload(status.runner);
-const nodeCleared = status => !status.isConnected && emptyPayload(status.lastConnectedAt) && !status.remoteAddress && !status.opendeployVersion && !status.runtimeVersions;
+const nodeCleared = status => !status.isConnected && emptyPayload(status.lastConnectedAt) && !status.remoteAddress;
 
 const entries = (name, row) => ({
     put(tree, leaf) { tree[name].set(leaf.id, row(leaf)); return name; },
@@ -179,7 +185,7 @@ const reducers = {
         },
     },
     [INSTANCE]: entries('instances', leaf => ({instanceId: leaf.id, blockSeq: leaf.meta.blockSeq, value: leaf.entity})),
-    [NODE]: entries('nodes', leaf => ({nodeId: leaf.id, blockSeq: leaf.meta.blockSeq, eventTime: leaf.meta.updatedTime, createdTime: leaf.meta.createdTime, value: leaf.entity})),
+    [NODE]: entries('nodes', leaf => ({nodeId: leaf.id, blockSeq: leaf.meta.blockSeq, version: leaf.written, eventTime: leaf.meta.updatedTime, createdTime: leaf.meta.createdTime, value: leaf.entity})),
     [NETWORK_POLICY]: entries('networkPolicies', leaf => ({networkPolicyId: leaf.id, blockSeq: leaf.meta.blockSeq, eventTime: leaf.meta.updatedTime, author: leaf.meta.author, value: leaf.entity})),
     [SPACE_DOMAIN_POLICY]: entries('spaceDomainPolicies', leaf => ({spaceDomainPolicyId: leaf.id, blockSeq: leaf.meta.blockSeq, value: leaf.entity})),
     [NODE_ACCESS_POLICY]: entries('nodeAccessPolicies', leaf => ({nodeAccessPolicyId: leaf.id, blockSeq: leaf.meta.blockSeq, value: leaf.entity})),
@@ -190,7 +196,8 @@ const reducers = {
         remove(tree) { tree.systemConfig = undefined; return 'systemConfig'; },
     },
     [INSTANCE_STATUS]: statuses('instanceStatuses', instanceCleared),
-    [NODE_STATUS]: statuses('nodeStatuses', nodeCleared),
+    [NODE_OBSERVED_STATUS]: statuses('nodeObservedStatuses', nodeCleared),
+    [NODE_REPORTED_STATUS]: statuses('nodeReportedStatuses', () => false),
 };
 // A value is the list of its versions, oldest first. The newest one carries
 // the last write of the value, which a rename makes without a new version.
@@ -335,14 +342,14 @@ export function applyMessage(tree, message, opening = false) {
     if (block) {
         if (opening) for (const name of resetTree(tree)) changed.add(name);
         const deployments = new Set();
-        const at = opening ? 0 : Number(block.blockSeq || 0);
+        const meta = block.block || {};
+        const at = opening ? 0 : Number(meta.blockSeq || 0);
         for (const change of block.core?.changes || []) applyChange(tree, CORE, change, changed, deployments, at);
         for (const change of block.reported?.changes || []) applyChange(tree, REPORTED, change, changed, deployments, at);
         fillDeleted(tree, deployments);
         tree.head = {
-            blockSeq: Number(block.blockSeq || 0), time: Number(block.time || 0),
-            core: block.core ? Number(block.core.writeSeq || 0) : tree.head.core,
-            reported: block.reported ? Number(block.reported.writeSeq || 0) : tree.head.reported,
+            blockSeq: Number(meta.blockSeq || 0), time: Number(meta.time || 0),
+            core: Number(meta.seal?.core?.writeSeq || 0), reported: Number(meta.seal?.reported?.writeSeq || 0),
             logBytes: Number(block.logSizeBytes || 0),
         };
     }
@@ -368,5 +375,5 @@ export function written(frame, type) {
         if (!newest || leaf.version >= newest.version) newest = leaf;
     }
     if (!newest) return undefined;
-    return {id: newest.id, blockSeq: Number(frame.blockSeq || 0), time: newest.meta.updatedTime, author: newest.meta.author, entity: newest.entity, meta: newest.meta};
+    return {id: newest.id, blockSeq: Number(frame.block?.blockSeq || 0), time: newest.meta.updatedTime, author: newest.meta.author, entity: newest.entity, meta: newest.meta};
 }

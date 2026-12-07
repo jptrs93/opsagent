@@ -1,0 +1,156 @@
+syntax = "proto3";
+
+package opsagent.v1;
+
+import "api-contract/options.proto";
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/jptrs93/opsagent/backend/apigen";
+
+// The contract of a node: what its core and its reconciler exchange. The core
+// hands the reconciler a DesiredState, and the reconciler hands the core a
+// ReconcilerStatus. They run in one process and no message crosses a wire
+// yet; the encoding is the one a pipe between two processes carries. The data
+// model is datamodel/node_contract.
+
+// DesiredState is what the core wants the machine to run. The reconciler
+// does nothing on the machine before its first snapshot.
+message DesiredState {
+  // The block of the projection the state was read from.
+  int64 block_seq = 1;
+  // A snapshot carries every instance of the node. Otherwise instances holds
+  // the instances that changed, with an instance the node no longer runs as
+  // FINALIZED.
+  bool snapshot = 2;
+  // A snapshot the core read from the tree it stored, because the boot
+  // timeout passed with no snapshot from the primary. It gives no live
+  // deployments, and its ACME attempts run no order.
+  bool stored = 3;
+  // Set on a snapshot.
+  uint64 node_id = 4 [(cp.js_type) = "number"];
+  bytes prefix = 5; // the ULA /48 of the cluster, 6 bytes
+  // Each with the latest status the core holds of it. The reconciler takes
+  // that status for an instance it holds none of.
+  repeated InstanceState instances = 6;
+  // Every deployment of the node with its volume, when the frame changed it.
+  NodeDeployments live = 7;
+  // The network of the node, when the frame changed it.
+  NodeNet net = 8;
+  // Every ACME attempt the node holds, when the frame changed one.
+  DesiredAcme acme = 9;
+  // The session that delivered the attempts ended.
+  bool session_ended = 10;
+  // The resets of Nix stores the primary requested.
+  repeated NixStoreResetItem nix_store_resets = 11;
+  // The cluster evicted the node. The reconciler stops every workload,
+  // removes the containers and wipes the state it holds on the machine.
+  bool evicted = 12;
+  // The software the node wants: on a snapshot when the state holds it, and
+  // otherwise when the frame changed it. A snapshot without it leaves what
+  // runs.
+  NodeSoftware software = 13;
+  // The profile the node applies to its machine, with its version. Every
+  // desired state carries it, and it is absent when the node references
+  // none.
+  DesiredProfile profile = 14;
+  // The version of the node's own entity, which states the software and
+  // references the profile. Every desired state carries it, and it is 0
+  // while the state holds no entity of the node.
+  uint32 node_version = 15;
+}
+
+// DesiredProfile is the profile of the node as the desired state carries
+// it. With no profile the node manages nothing of its machine.
+message DesiredProfile {
+  NodeProfile profile = 1 [(cp.go_value) = true];
+  uint64 version = 2 [(cp.js_type) = "number"];
+}
+
+// InstanceState is an instance of the desired state: the instance, the
+// deployment version it pins, and the latest status the core holds of it.
+message InstanceState {
+  Instance instance = 1 [(cp.go_value) = true];
+  DeploymentRecord config = 2 [(cp.go_value) = true];
+  InstanceStatus status = 3;
+}
+
+message DesiredAcme {
+  repeated NodeAcmeAttempt attempts = 1;
+  // The attempts came over an open session. The node runs their orders and
+  // reports on them.
+  bool live = 2;
+}
+
+// NodeNet is the network of a node as its core derives it from the
+// projection: the peers it routes to, the routes, the policy rules, the
+// addresses it publishes ingress on and the DNS services. Each list is in a
+// fixed order, so two networks that are the same are equal.
+message NodeNet {
+  int64 block_seq = 1;
+  bytes prefix = 2; // the ULA /48 of the cluster, 6 bytes
+  uint32 local_wg_port = 3;
+  repeated NodeNetPeer peers = 4;       // in ascending order of node
+  repeated NodeNetRoute routes = 5;     // in ascending order of prefix and then node
+  repeated NetPolicyRule rules = 6;
+  repeated NodeNetPublish publish = 7;  // in ascending order of port and then address
+  repeated ProjectionDnsService services = 8;
+}
+
+message NodeNetPeer {
+  uint64 node_id = 1 [(cp.js_type) = "number"];
+  IpAddress underlay_address = 2 [(cp.go_value) = true];
+  string wg_public_key = 3;
+  uint32 wg_listen_port = 4;
+}
+
+// NodeNetRoute sends a logical prefix, a whole instance or a whole
+// placement, to the node that hosts it.
+message NodeNetRoute {
+  IpPrefix prefix = 1 [(cp.go_value) = true];
+  uint64 node_id = 2 [(cp.js_type) = "number"];
+}
+
+// NodeNetPublish is one host address and TCP port the node forwards to its
+// ingress. An absent address is every address of the host.
+message NodeNetPublish {
+  IpAddress address = 1;
+  uint32 port = 2;
+}
+
+// ReconcilerStatus is what the reconciler reports to the core.
+message ReconcilerStatus {
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    // The latest status of an instance. The core numbers it, stores it and
+    // states it.
+    InstanceStatus instance = 1;
+    // The outcome of programming the network of a desired state.
+    NetApplied net = 2;
+    // What the node reads of itself.
+    NodeFacts node = 3;
+    // The outcome of reconciling the node at a version, once every part has
+    // one. node_id is not set.
+    NodeReportedStatus node_status = 4;
+  }
+}
+
+message NetApplied {
+  int64 block_seq = 1;
+  string err = 2; // why the network of the block was not programmed; empty when it was
+}
+
+// NodeFacts is what the node reads of itself. A fact the reconciler fails to
+// read keeps the value it last read, and is absent until it has read one.
+message NodeFacts {
+  // The address peers reach the node on. Absent while the route to the
+  // primary has never resolved.
+  IpAddress underlay_address = 1;
+  string wg_public_key = 2;
+  repeated IpAddress host_addresses = 3;
+  bool host_addresses_unknown = 4;
+  optional CpuArchitecture architecture = 6;
+  NodeCapacity capacity = 7;
+  // The release of the agent the node runs.
+  RunningRelease agent = 8;
+}

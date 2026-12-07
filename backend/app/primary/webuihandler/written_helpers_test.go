@@ -2,10 +2,15 @@ package webuihandler
 
 import (
 	"fmt"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 // writtenEntity is the newest leaf of a type in a receipt. A receipt states
@@ -117,24 +122,79 @@ func moveReferrers(t *testing.T, h *Handler, ctx apigen.Context, entityType apig
 	return preview.ReferencingDeployments, preview.ReferencingNetworkPolicies
 }
 
-func (h *Handler) nodesEvict(ctx apigen.Context, req *apigen.NodeEvictRequest) (*pq.NodeEvent, error) {
-	u, err := h.PostV1NodesEvict(ctx, req)
+// nodesEvict evicts a node as the evict dialog states it: an update of the
+// node to evicted through the write.
+func (h *Handler) nodesEvict(ctx apigen.Context, id uint64) (*pq.NodeEvent, error) {
+	u, err := h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{statetest.Evicted(h.Store, id)}})
 	if err != nil {
 		return nil, err
 	}
 	return nodeOf(u), nil
 }
 
-func (h *Handler) secretsCreate(ctx apigen.Context, req *apigen.SecretCreateRequest) (*pq.SecretEvent, error) {
-	u, err := h.PostV1SecretsCreate(ctx, req)
+const (
+	secretValueWrites     = apigen.OperationGroup_OPERATION_GROUP_SECRET_VALUE
+	secretPlacementWrites = apigen.OperationGroup_OPERATION_GROUP_SECRET_PLACEMENT
+)
+
+// secretCreateRequest is the create of a secret as a test states it: a
+// write of the group of secret values. SystemSpace names space 0.
+type secretCreateRequest struct {
+	Key              string
+	Value            []byte
+	SpaceID          uint64
+	VaultDirectoryID apigen.Maybe[uint64]
+	SystemSpace      bool
+}
+
+// secretSetRequest is the next value of a secret as a test states it.
+type secretSetRequest struct {
+	SecretID uint64
+	Value    []byte
+}
+
+// secretRenameRequest is the next key of a secret as a test states it: a
+// write of the group of secret placement.
+type secretRenameRequest struct {
+	SecretID uint64
+	NewKey   string
+}
+
+func (h *Handler) postSecretsCreate(ctx apigen.Context, req *secretCreateRequest) (*apigen.BlockFrame, error) {
+	secret := apigen.Secret{SpaceID: secretCreateSpace(req.SpaceID, req.SystemSpace), Fs: apigen.SecretFs{Key: req.Key, DirectoryID: req.VaultDirectoryID}}
+	if req.SystemSpace {
+		secret.Fs.DirectoryID = apigen.Maybe[uint64]{}
+	}
+	return h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: secretValueWrites, Mutations: []apigen.Mutation{statetest.SecretValueWrite(h.Store, secret, req.Value)}})
+}
+
+func (h *Handler) postSecretsSet(ctx apigen.Context, req *secretSetRequest) (*apigen.BlockFrame, error) {
+	return h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: secretValueWrites, Mutations: []apigen.Mutation{
+		statetest.SecretValueWrite(h.Store, apigen.Secret{ID: req.SecretID}, req.Value),
+	}})
+}
+
+// postSecretsPlace states the place of a secret as change leaves it.
+func (h *Handler) postSecretsPlace(ctx apigen.Context, id uint64, change func(*apigen.SecretFs)) (*apigen.BlockFrame, error) {
+	return h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: secretPlacementWrites, Mutations: []apigen.Mutation{
+		statetest.SecretPlacementWrite(h.Store, id, change),
+	}})
+}
+
+func (h *Handler) postSecretsRename(ctx apigen.Context, req *secretRenameRequest) (*apigen.BlockFrame, error) {
+	return h.postSecretsPlace(ctx, req.SecretID, func(fs *apigen.SecretFs) { fs.Key = req.NewKey })
+}
+
+func (h *Handler) secretsCreate(ctx apigen.Context, req *secretCreateRequest) (*pq.SecretEvent, error) {
+	u, err := h.postSecretsCreate(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	return secretOf(u), nil
 }
 
-func (h *Handler) secretsSet(ctx apigen.Context, req *apigen.SecretSetRequest) (*pq.SecretEvent, error) {
-	u, err := h.PostV1SecretsSet(ctx, req)
+func (h *Handler) secretsSet(ctx apigen.Context, req *secretSetRequest) (*pq.SecretEvent, error) {
+	u, err := h.postSecretsSet(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -149,10 +209,167 @@ func (h *Handler) secretsGenerate(ctx apigen.Context, req *apigen.SecretGenerate
 	return secretOf(u), nil
 }
 
-func (h *Handler) secretsMove(ctx apigen.Context, req *apigen.SecretMoveRequest) (*pq.SecretEvent, error) {
-	u, err := h.PostV1SecretsMove(ctx, req)
+// secretsMove moves a secret as the explorer states it: to another space as
+// the write of a move, and inside its space as a write of the group of
+// secret placement.
+func (h *Handler) secretsMove(ctx apigen.Context, req *secretMoveRequest) (*pq.SecretEvent, error) {
+	var (
+		u   *apigen.BlockFrame
+		err error
+	)
+	held, _ := secrets.Get(h.Store.Queries(), req.SecretID)
+	if req.SpaceID.Present && (held == nil || held.Value.SpaceID != req.SpaceID.Value) {
+		u, err = h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: secretMoves, Mutations: h.secretMoveMutations(req)})
+	} else {
+		u, err = h.postSecretsPlace(ctx, req.SecretID, func(fs *apigen.SecretFs) { fs.DirectoryID = req.VaultDirectoryID })
+	}
 	if err != nil {
 		return nil, err
 	}
 	return secretOf(u), nil
+}
+
+const (
+	viewedUpdates = apigen.OperationGroup_OPERATION_GROUP_VIEWED_UPDATES
+	userApprovals = apigen.OperationGroup_OPERATION_GROUP_USER_APPROVAL
+
+	userEntityT         = apigen.CoreEntityType_CORE_ENTITY_USER
+	userInviteEntityT   = apigen.CoreEntityType_CORE_ENTITY_USER_INVITE
+	userRecoveryEntityT = apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY
+	nodeInviteEntityT   = apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE
+	agentSessionEntityT = apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION
+	agentInviteEntityT  = apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE
+)
+
+// postViewedUpdate is the update of one entity as a browser states it: the
+// entity it holds, without the fields no viewer receives, with one change.
+func (h *Handler) postViewedUpdate(ctx apigen.Context, t apigen.CoreEntityType, id uint64, change func(*apigen.CoreEntityValueOneof)) (*apigen.BlockFrame, error) {
+	return h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: viewedUpdates, Mutations: []apigen.Mutation{
+		statetest.ViewedUpdate(h.Store, t, id, change),
+	}})
+}
+
+func revokedNow() apigen.Maybe[time.Time] { return apigen.Some(time.Now().Truncate(time.Second)) }
+
+func (h *Handler) userInvitesRevoke(ctx apigen.Context, id uint64) (*apigen.BlockFrame, error) {
+	return h.postViewedUpdate(ctx, userInviteEntityT, id, func(v *apigen.CoreEntityValueOneof) { v.UserInvite.RevokedAt = revokedNow() })
+}
+
+func (h *Handler) userRecoveriesRevoke(ctx apigen.Context, id uint64) (*apigen.BlockFrame, error) {
+	return h.postViewedUpdate(ctx, userRecoveryEntityT, id, func(v *apigen.CoreEntityValueOneof) { v.UserRecovery.RevokedAt = revokedNow() })
+}
+
+// nodesAccept and nodesReject answer a request for enrolment as the
+// Enrollments tab states the answer: an update of the node through the
+// write.
+func (h *Handler) nodesAccept(ctx apigen.Context, id uint64, name string) (*apigen.BlockFrame, error) {
+	return h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{statetest.Accepted(h.Store, id, name)}})
+}
+
+func (h *Handler) nodesReject(ctx apigen.Context, id uint64) (*apigen.BlockFrame, error) {
+	return h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{statetest.Rejected(h.Store, id)}})
+}
+
+func (h *Handler) nodeInvitesRevoke(ctx apigen.Context, id uint64) (*apigen.BlockFrame, error) {
+	return h.postViewedUpdate(ctx, nodeInviteEntityT, id, func(v *apigen.CoreEntityValueOneof) { v.NodeInvite.RevokedAt = revokedNow() })
+}
+
+// agentSessionsApprove approves the request of an agent as the browser of
+// the user states it.
+func (h *Handler) agentSessionsApprove(ctx apigen.Context, sessionID string) error {
+	row, err := h.Store.Queries().GetAgentSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	_, err = h.postViewedUpdate(ctx, agentSessionEntityT, row.ID, func(v *apigen.CoreEntityValueOneof) {
+		v.AgentSession.Status = apigen.AgentSessionStatus_AGENT_SESSION_STATUS_APPROVED
+		v.AgentSession.ApprovedAt = revokedNow()
+	})
+	return err
+}
+
+type userApproveRequest struct {
+	UserID uint64
+	Grants []apigen.AuthzGrantSource
+}
+
+// usersApprove approves a user as the browser of a cluster admin states it:
+// the user made active, and a grant for each source that selects the user.
+func (h *Handler) usersApprove(ctx apigen.Context, req *userApproveRequest) (*apigen.BlockFrame, error) {
+	mutations := []apigen.Mutation{statetest.ViewedUpdate(h.Store, userEntityT, req.UserID, func(v *apigen.CoreEntityValueOneof) {
+		v.User.Status = apigen.UserStatus_USER_STATUS_ACTIVE
+	})}
+	for _, source := range req.Grants {
+		m := apigen.CreateMutationOf(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, 0, apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{
+			AuthzGrant: &apigen.AuthzGrant{Users: authz.ExactUsers(req.UserID), Grant: source},
+		}})
+		m.Header.Version = 1
+		mutations = append(mutations, m)
+	}
+	return h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: userApprovals, Mutations: mutations})
+}
+
+// usersReject rejects a user as the browser of a cluster admin states it:
+// the user made rejected, and nothing else.
+func (h *Handler) usersReject(ctx apigen.Context, userID uint64) (*apigen.BlockFrame, error) {
+	return h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: userApprovals, Mutations: []apigen.Mutation{
+		statetest.ViewedUpdate(h.Store, userEntityT, userID, func(v *apigen.CoreEntityValueOneof) {
+			v.User.Status = apigen.UserStatus_USER_STATUS_REJECTED
+		}),
+	}})
+}
+
+// nodeInviteCreated is a node invite as the browser that created it holds
+// it: the id the write gave it and the token the browser made.
+type nodeInviteCreated struct {
+	ID    uint64
+	Token string
+}
+
+var nodeInviteSecrets atomic.Uint64
+
+// postNodeInvite creates a node invite as a browser does: it makes the
+// secret of the token, states its hash, and forms the token with the id of
+// the receipt.
+func (h *Handler) postNodeInvite(ctx apigen.Context, invite apigen.NodeInvite) (*nodeInviteCreated, error) {
+	secret := fmt.Sprintf("secret-%d", nodeInviteSecrets.Add(1))
+	invite.TokenHash = apigen.Some(hashToken(secret))
+	m := apigen.CreateMutationOf(nodeInviteEntityT, 0, apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{NodeInvite: &invite}})
+	m.Header.Version = 1
+	frame, err := h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{m}})
+	if err != nil {
+		return nil, err
+	}
+	id := writtenEntity(frame, nodeInviteEntityT).entity.Value.NodeInvite.ID
+	return &nodeInviteCreated{ID: id, Token: fmt.Sprintf("%s%d.%s", nodeInviteTokenKind, id, secret)}, nil
+}
+
+// agentInviteCreated is an agent session invite as the browser that created
+// it holds it: the id the write gave it and the token the browser made.
+type agentInviteCreated struct {
+	ID    uint64
+	Token string
+}
+
+// postAgentInvite creates an agent session invite as a browser does: it
+// makes the secret of the token, states its hash, and forms the token with
+// the id of the receipt. An invite that states no expiry expires in an hour.
+func (h *Handler) postAgentInvite(ctx apigen.Context, invite apigen.AgentSessionInvite) (*agentInviteCreated, error) {
+	secret := fmt.Sprintf("secret-%d", nodeInviteSecrets.Add(1))
+	invite.TokenHash = apigen.Some(hashToken(secret))
+	if invite.ExpiresAt.IsZero() {
+		invite.ExpiresAt = time.Now().Add(time.Hour).Truncate(time.Second)
+	}
+	m := apigen.CreateMutationOf(agentInviteEntityT, 0, apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{AgentSessionInvite: &invite}})
+	m.Header.Version = 1
+	frame, err := h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{m}})
+	if err != nil {
+		return nil, err
+	}
+	id := writtenEntity(frame, agentInviteEntityT).entity.Value.AgentSessionInvite.ID
+	return &agentInviteCreated{ID: id, Token: fmt.Sprintf("%s%d.%s", agentInviteTokenKind, id, secret)}, nil
+}
+
+func (h *Handler) agentInvitesRevoke(ctx apigen.Context, id uint64) (*apigen.BlockFrame, error) {
+	return h.postViewedUpdate(ctx, agentInviteEntityT, id, func(v *apigen.CoreEntityValueOneof) { v.AgentSessionInvite.RevokedAt = revokedNow() })
 }

@@ -11,24 +11,16 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/issuedtls"
 )
 
-type IssuedTLSValue struct {
-	CertPEM   []byte    `json:"cert_pem"`
-	KeyPEM    []byte    `json:"key_pem"`
-	CACertPEM []byte    `json:"ca_cert_pem"`
-	IssuedAt  time.Time `json:"issued_at"`
-	NotAfter  time.Time `json:"not_after"`
-	Version   uint32    `json:"version"`
-}
-
 type IssuedTLSProvider interface {
-	FetchIssuedTLS(ctx context.Context, cfg *apigen.DeploymentRecord) (*IssuedTLSValue, error)
+	FetchIssuedTLS(ctx context.Context, cfg *apigen.DeploymentRecord) (*issuedtls.Value, error)
 }
 
 type IssuedTLSPersistence interface {
-	LoadIssuedTLS() (map[uint64]*IssuedTLSValue, error)
-	StoreIssuedTLS(map[uint64]*IssuedTLSValue) error
+	LoadIssuedTLS() (map[uint64]*issuedtls.Value, error)
+	StoreIssuedTLS(map[uint64]*issuedtls.Value) error
 	RetainIssuedTLS(keep map[uint64]struct{}) (int, error)
 }
 
@@ -82,11 +74,11 @@ func (r *RuntimeInputs) EnsureIssuedTLSReady(ctx context.Context, cfg *apigen.De
 	r.mu.Lock()
 	r.issuedTLSValues[cfg.Deployment.ID] = value
 	r.mu.Unlock()
-	r.persistIssuedTLS(ctx, map[uint64]*IssuedTLSValue{cfg.Deployment.ID: value})
+	r.persistIssuedTLS(ctx, map[uint64]*issuedtls.Value{cfg.Deployment.ID: value})
 	return nil
 }
 
-func (r *RuntimeInputs) ResolveIssuedTLS(deploymentID uint64) (*IssuedTLSValue, bool) {
+func (r *RuntimeInputs) ResolveIssuedTLS(deploymentID uint64) (*issuedtls.Value, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	value, ok := r.issuedTLSValues[deploymentID]
@@ -141,7 +133,7 @@ func RetainIssuedTLSDirs(keep map[uint64]struct{}) (int, error) {
 	return removed, nil
 }
 
-func (r *RuntimeInputs) persistIssuedTLS(ctx context.Context, values map[uint64]*IssuedTLSValue) {
+func (r *RuntimeInputs) persistIssuedTLS(ctx context.Context, values map[uint64]*issuedtls.Value) {
 	p, ok := r.persistence.(IssuedTLSPersistence)
 	if !ok {
 		return

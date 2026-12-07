@@ -18,7 +18,7 @@ var reducedTypes = []apigen.CoreEntityType{
 	apigen.CoreEntityType_CORE_ENTITY_INSTANCE,
 	apigen.CoreEntityType_CORE_ENTITY_NODE,
 	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS,
-	apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS,
+	apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS,
 	apigen.CoreEntityType_CORE_ENTITY_SECRET,
 	apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE,
 	apigen.CoreEntityType_CORE_ENTITY_ASSET,
@@ -42,6 +42,13 @@ var reducedTypes = []apigen.CoreEntityType{
 	apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT,
 	apigen.CoreEntityType_CORE_ENTITY_USER_INVITE,
 	apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY,
+	apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE,
+	apigen.CoreEntityType_CORE_ENTITY_NODE_PROFILE,
+	apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS,
+	apigen.CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT,
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_SESSION,
+	apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY,
+	apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE,
 }
 
 var materialisedTables = []string{
@@ -50,19 +57,35 @@ var materialisedTables = []string{
 	"spaces", "users", "network_policies", "space_domain_policies", "node_access_policies", "authz_grant_templates", "authz_grants",
 	"agent_sessions", "user_sessions", "nix_store_resets", "secret_keyslots", "system_config",
 	"deployments", "deployment_versions", "scheduled_instances", "scheduled_instance_status", "scheduled_instance_status_history",
-	"nodes", "node_status", "node_status_history",
+	"nodes", "node_observed_status", "node_observed_status_history", "node_reported_status", "node_reported_status_history",
 	"log_chunks", "deployment_metrics_chunks", "node_metrics_chunks",
 	"acme_issuance_attempts",
 	"user_invites", "user_recoveries",
+	"node_invites",
+	"node_profiles",
+	"service_accounts", "instance_sessions",
+	"root_keys",
+	"agent_session_invites",
+}
+
+// firstEntityID is the first id of a type. Deployment 1 and instance 1 are
+// the proxy of every node, which is no entity, so the ids of deployments and
+// of instances start at 2.
+func firstEntityID(t apigen.CoreEntityType) uint64 {
+	switch t {
+	case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
+		return 2
+	}
+	return 1
 }
 
 // NextEntityID allocates the next id of a reduced type. Ids are never reused:
 // the counter only moves forward, here and in the reducer.
 func (q *Queries) NextEntityID(ctx context.Context, t apigen.CoreEntityType) (uint64, error) {
 	var id uint64
-	err := q.db.QueryRowContext(ctx, `INSERT INTO entity_ids (entity_type, next) VALUES (?, 2)
+	err := q.db.QueryRowContext(ctx, `INSERT INTO entity_ids (entity_type, next) VALUES (?, ?)
 ON CONFLICT (entity_type) DO UPDATE SET next = next + 1
-RETURNING next - 1`, int64(t)).Scan(&id)
+RETURNING next - 1`, int64(t), firstEntityID(t)+1).Scan(&id)
 	return id, err
 }
 
@@ -73,7 +96,7 @@ func (q *Queries) PeekEntityID(ctx context.Context, t apigen.CoreEntityType) (ui
 	var id uint64
 	err := q.db.QueryRowContext(ctx, `SELECT next FROM entity_ids WHERE entity_type = ?`, int64(t)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 1, nil
+		return firstEntityID(t), nil
 	}
 	return id, err
 }
@@ -121,7 +144,10 @@ func (r *reduction) close(ctx context.Context) error {
 		}
 	}
 	for id := range r.nodeStatuses {
-		if err := r.pruneUnheld(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, "node_status", "node_id", "nodes", id); err != nil {
+		if err := r.pruneUnheld(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, "node_observed_status", "node_id", "nodes", id); err != nil {
+			return err
+		}
+		if err := r.pruneUnheld(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS, "node_reported_status", "node_id", "nodes", id); err != nil {
 			return err
 		}
 	}
@@ -174,7 +200,7 @@ func (r *reduction) touched(ctx context.Context, m *apigen.Mutation) error {
 		if deleted {
 			note(&r.nodeStatuses, m.EntityID())
 		}
-	case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS:
 		if !deleted {
 			note(&r.nodeStatuses, m.EntityID())
 		}
@@ -189,8 +215,7 @@ func (r *reduction) touched(ctx context.Context, m *apigen.Mutation) error {
 func (r *reduction) reduce(ctx context.Context, event *storedEvent, m *apigen.Mutation) (apigen.WriteMetadata, error) {
 	q := r.q
 	t, id, kind := m.Type(), m.EntityID(), m.Kind()
-	header := &event.header
-	md := event.metadata(0, header.Time)
+	md := event.metadata(0, event.blockTime)
 	switch kind {
 	case apigen.MutationKind_MUTATION_KIND_CREATE, apigen.MutationKind_MUTATION_KIND_UPDATE, apigen.MutationKind_MUTATION_KIND_DELETE, apigen.MutationKind_MUTATION_KIND_CLONE:
 	default:
@@ -247,8 +272,10 @@ func (q *Queries) reduceWrite(ctx context.Context, md *apigen.WriteMetadata, t a
 		return q.reduceNode(ctx, md, id, v.Node)
 	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 		return q.reduceInstanceStatus(ctx, md, id, v.InstanceStatus)
-	case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
-		return q.reduceNodeStatus(ctx, md, id, v.NodeStatus)
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS:
+		return q.reduceNodeObservedStatus(ctx, md, id, v.NodeObservedStatus)
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS:
+		return q.reduceNodeReportedStatus(ctx, md, id, v.NodeReportedStatus)
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET:
 		return q.reduceSecret(ctx, md, id, v.Secret)
 	case apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:
@@ -269,6 +296,12 @@ func (q *Queries) reduceWrite(ctx context.Context, md *apigen.WriteMetadata, t a
 		return q.reduceSpaceDomainPolicy(ctx, md, id, v.SpaceDomainPolicy)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY:
 		return q.reduceNodeAccessPolicy(ctx, md, id, v.NodeAccessPolicy)
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_PROFILE:
+		return q.reduceNodeProfile(ctx, md, id, v.NodeProfile)
+	case apigen.CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT:
+		return q.reduceServiceAccount(ctx, md, id, v.ServiceAccount)
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_SESSION:
+		return q.reduceInstanceSession(ctx, md, id, v.InstanceSession)
 	case apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT:
 		return q.reduceAcmeIssuanceAttempt(ctx, md, id, v.AcmeIssuanceAttempt)
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE:
@@ -283,10 +316,16 @@ func (q *Queries) reduceWrite(ctx context.Context, md *apigen.WriteMetadata, t a
 		return q.reduceUserInvite(ctx, md, id, v.UserInvite)
 	case apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY:
 		return q.reduceUserRecovery(ctx, md, id, v.UserRecovery)
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE:
+		return q.reduceNodeInvite(ctx, md, id, v.NodeInvite)
+	case apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE:
+		return q.reduceAgentSessionInvite(ctx, md, id, v.AgentSessionInvite)
 	case apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET:
 		return q.reduceNixStoreReset(ctx, md, id, v.NixStoreReset)
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT:
 		return q.reduceSecretKeyslot(ctx, md, id, v.SecretKeyslot)
+	case apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY:
+		return q.reduceRootKey(ctx, md, id, v.RootKey)
 	case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:
 		return q.reduceSystemConfig(ctx, md, id, v.SystemConfig)
 	case apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK, apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK:
@@ -305,8 +344,10 @@ func (q *Queries) reduceDelete(ctx context.Context, md *apigen.WriteMetadata, t 
 		return q.deleteNodeRow(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 		return q.deleteInstanceStatusRow(ctx, id)
-	case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
-		return q.deleteNodeStatusRow(ctx, id)
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS:
+		return q.deleteNodeObservedStatusRow(ctx, id)
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS:
+		return q.deleteNodeReportedStatusRow(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET:
 		return q.deleteSecretRows(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE:
@@ -327,6 +368,10 @@ func (q *Queries) reduceDelete(ctx context.Context, md *apigen.WriteMetadata, t 
 		return q.deleteSpaceDomainPolicyRow(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY:
 		return q.deleteNodeAccessPolicyRow(ctx, id)
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_PROFILE:
+		return q.deleteNodeProfileRow(ctx, id)
+	case apigen.CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT:
+		return q.deleteServiceAccountRow(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT:
 		return q.deleteAcmeIssuanceAttemptRow(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE:
@@ -341,10 +386,16 @@ func (q *Queries) reduceDelete(ctx context.Context, md *apigen.WriteMetadata, t 
 		return q.deleteUserInviteRow(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY:
 		return q.deleteUserRecoveryRow(ctx, id)
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE:
+		return q.deleteNodeInviteRow(ctx, id)
+	case apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE:
+		return q.deleteAgentSessionInviteRow(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET:
 		return q.deleteNixStoreResetRow(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT:
 		return q.deleteSecretKeyslotRow(ctx, id)
+	case apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY:
+		return q.deleteRootKeyRow(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:
 		return q.deleteSystemConfigRow(ctx, id)
 	case apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK, apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK:

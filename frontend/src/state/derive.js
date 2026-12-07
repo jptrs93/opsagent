@@ -2,6 +2,9 @@ import van from 'vanjs-core';
 import {deriveDeploymentRows} from './deploymentMerge.js';
 import {formatIpAddress} from '../lib/ipaddr.js';
 import {stateStats} from '../lib/stateStats.js';
+import {NODE_PROFILE, SERVICE_ACCOUNT, entityOf} from './tree.js';
+import {machineDevices, machineSummary} from '../lib/nodeCapacity.js';
+import {userRejected} from '../lib/userLinks.js';
 
 // deploymentsS is the one-row-per-desired-deployment UI view. Each row merges
 // the latest desired config with all non-final instances and keeps
@@ -18,9 +21,14 @@ export const enrollmentsS = van.state([]);
 // newest first; the server filters the stream before sending them.
 export const agentSessionsS = van.state([]);
 export const userSessionsS = van.state([]);
+// agentSessionInvitesS holds the agent links of the signed-in user, newest
+// first.
+export const agentSessionInvitesS = van.state([]);
 // userInvitesS and userRecoveriesS hold the invites and the recovery links of
 // the cluster, newest first. Only a cluster admin is sent them.
 export const userInvitesS = van.state([]);
+// nodeInvitesS holds the node invites, which a viewer of nodes is sent.
+export const nodeInvitesS = van.state([]);
 export const userRecoveriesS = van.state([]);
 export const secretRefsS = van.state([]);
 export const plainValueRefsS = van.state([]);
@@ -44,6 +52,12 @@ export const networkPoliciesS = van.state([]);
 // expectedBlockSeq of an update.
 export const spaceDomainPoliciesS = van.state([]);
 export const nodeAccessPoliciesS = van.state([]);
+// nodeProfilesS holds the node profiles by id order. Only a viewer of the
+// cluster settings is sent them.
+export const nodeProfilesS = van.state([]);
+// serviceAccountsS holds the service accounts the viewer sees, by name,
+// each with the version of its last write.
+export const serviceAccountsS = van.state([]);
 export const acmeAttemptsS = van.state([]);
 // ingressDiagnosticsS arrives as a full snapshot whenever the primary
 // re-renders the cluster network map: per-deployment ingress warnings.
@@ -87,33 +101,62 @@ export const expandValueVersionRefs = metas => (metas || []).flatMap(meta => (me
 
 const memberStatus = status => status >= 4 && status <= 7;
 const runSpacesByNode = tree => new Map((tree.nodeAccess?.items || []).map(item => [Number(item.nodeId), (item.runDeploymentSpaces || []).map(Number)]));
-export const nodeViewModel = (event, runSpaces) => ({
+export const nodeViewModel = (event, runSpaces, reported) => ({
     id: event.nodeId, blockSeq: event.blockSeq,
     name: event.value.operator?.name || '', identifier: event.value.reported?.identifier || '',
     roles: event.value.operator?.roles || [], allowedSpaces: runSpaces?.get(event.nodeId) || [],
     enrolledAt: new Date(event.value.operator?.enrolledTime || 0),
-    status: event.value.status, enrollmentRequestedAt: event.value.enrollmentRequestedAt,
+    status: event.value.status, invite: Number(event.value.invite || 0),
     draining: event.value.status === 6, evicted: event.value.status === 8, eventTime: event.eventTime || 0,
     addresses: event.value.reported?.underlayAddress ? [formatIpAddress(event.value.reported.underlayAddress)] : [],
-    hostAddresses: (event.value.reported?.hostAddresses || []).map(formatIpAddress), hostAddressesUnknown: event.value.reported?.hostAddressesUnknown === true,
+    hostAddresses: (event.value.reported?.hostAddresses || []).map(formatIpAddress),
     wgPublicKey: event.value.reported?.wgPublicKey || '',
+    capacitySummary: machineSummary(event.value.reported), gpus: machineDevices(event.value.reported),
+    architecture: Number(event.value.reported?.architecture || 0),
+    ...softwareView(event.value, Number(event.version || 0), reported),
+    profileId: event.value.profile ? Number(event.value.profile) : 0,
 });
+
+const FAILED_AGENT = 1, FAILED_PROXY = 2, FAILED_PROFILE_SSH = 3;
+
+// softwareView is the software a node is to run and how the node stands
+// against it. reported is the latest status the node stated of its
+// reconciliation, which names the version of the node it is of: settled says
+// that it is of the version the tree holds, and the failures of the agent
+// and of the proxy are read from a settled status alone. The profile the
+// status is of names its own version, so its failure is read beside it.
+export const softwareView = (node, version, reported) => {
+    const settled = !!reported && Number(reported.nodeVersion) === version;
+    const failure = part => (reported?.failures || []).find(f => Number(f.part) === part)?.reason;
+    return {
+        agentVersion: node.reported?.agent?.version || '', netVersion: reported?.proxy?.version || '',
+        agentWanted: node.software?.agent?.version || '', netWanted: node.software?.net?.version || '',
+        settled,
+        agentFailure: settled ? failure(FAILED_AGENT) ?? null : null,
+        proxyFailure: settled ? failure(FAILED_PROXY) ?? null : null,
+        appliedProfile: reported?.profile, sshFailure: failure(FAILED_PROFILE_SSH) ?? null,
+        runtimeVersions: reported?.runtimeVersions || '',
+    };
+};
 
 export const authzGrantViewModel = event => ({
     ...event.value, id: event.authzGrantId, blockSeq: event.blockSeq, author: event.author, createdAt: event.createdTime,
 });
 
+// A node is not a member until a user accepts its request for enrolment.
+// The rows are the nodes that are not members and not evicted: a request
+// that is open (status 1), and one that a user rejected.
 export function deriveEnrollments(tree) {
-    return [...tree.nodes.values()].filter(event => event.value.status !== 8 && (event.value.enrollmentRequestedAt || !memberStatus(event.value.status))).map(event => {
-        const observed = tree.nodeStatuses.get(event.nodeId) || {};
+    return [...tree.nodes.values()].filter(event => event.value.status !== 8 && !memberStatus(event.value.status)).map(event => {
+        const observed = tree.nodeObservedStatuses.get(event.nodeId) || {};
         return {
             id: event.nodeId, blockSeq: event.blockSeq,
-            createdAt: new Date(event.value.enrollmentRequestedAt || event.createdTime),
+            createdAt: new Date(event.createdTime), invite: Number(event.value.invite || 0),
             requestingMachineId: event.value.reported?.identifier || '', requestingIpAddress: observed.remoteAddress || '',
             underlayAddress: event.value.reported?.underlayAddress ? formatIpAddress(event.value.reported.underlayAddress) : '',
             hostAddresses: (event.value.reported?.hostAddresses || []).map(formatIpAddress),
-            opendeployVersion: observed.opendeployVersion || '', isConnected: observed.isConnected === true,
-            status: event.value.enrollmentRequestedAt ? 1 : event.value.status,
+            agentVersion: event.value.reported?.agent?.version || '', isConnected: observed.isConnected === true,
+            status: event.value.status,
         };
     }).sort((a, b) => b.createdAt - a.createdAt || b.id - a.id);
 }
@@ -124,23 +167,29 @@ export function publishDerived(tree, changed) {
     const any = (...names) => names.some(name => changed.has(name));
     blockSeqS.val = tree.blockSeq;
     if (any('deployments', 'instances', 'instanceStatuses')) deploymentsS.val = deriveDeploymentRows(tree);
-    if (any('nodes', 'nodeStatuses', 'nodeAccess')) {
+    if (any('nodes', 'nodeObservedStatuses', 'nodeReportedStatuses', 'nodeAccess')) {
         const events = [...tree.nodes.values()];
         const runSpaces = runSpacesByNode(tree);
-        const withAccess = event => nodeViewModel(event, runSpaces);
+        const withAccess = event => nodeViewModel(event, runSpaces, tree.nodeReportedStatuses.get(event.nodeId));
         nodesS.val = sortByName(events.filter(e => memberStatus(e.value.status)).map(withAccess));
-        nodeStatusesS.val = [...tree.nodeStatuses.values()];
+        nodeStatusesS.val = [...tree.nodeObservedStatuses.values()];
         enrollmentsS.val = deriveEnrollments(tree);
         machinesS.val = [...nodesS.val, ...sortByName(events.filter(e => e.value.status === 8).map(withAccess))].map(node => {
-            const status = node.evicted ? {} : tree.nodeStatuses.get(node.id) || {};
-            return {...node, isPrimary: node.roles.includes(0), connected: status.isConnected === true, connectedAt: status.lastConnectedAt,
-                runtimeVersions: status.runtimeVersions || '', opendeployVersion: status.opendeployVersion || ''};
+            const status = node.evicted ? {} : tree.nodeObservedStatuses.get(node.id) || {};
+            return {...node, isPrimary: node.roles.includes(0), connected: status.isConnected === true, connectedAt: status.lastConnectedAt};
         });
     }
-    if (any('users')) usersMapS.val = new Map([...tree.users].map(([id, user]) => [id, {...user, createdAt: Number(user.createdAt || 0)}]));
+    if (any('users')) usersMapS.val = new Map([...tree.users].filter(([, user]) => !userRejected(user)).map(([id, user]) => [id, {...user, createdAt: Number(user.createdAt || 0)}]));
     if (any('agentSessions')) agentSessionsS.val = newestFirst(tree.agentSessions);
     if (any('userSessions')) userSessionsS.val = newestFirst(tree.userSessions);
+    if (any('agentSessionInvites')) agentSessionInvitesS.val = newestFirst(tree.agentSessionInvites);
     if (any('userInvites')) userInvitesS.val = newestFirst(tree.userInvites);
+    if (any('nodeInvites')) nodeInvitesS.val = newestFirst(tree.nodeInvites);
+    if (any('nodeProfiles')) nodeProfilesS.val = [...tree.nodeProfiles.values()]
+        .map(profile => ({...profile, version: entityOf(tree, NODE_PROFILE, profile.id)?.version || 0}))
+        .sort((a, b) => Number(a.id) - Number(b.id));
+    if (any('serviceAccounts')) serviceAccountsS.val = sortByName([...tree.serviceAccounts.values()]
+        .map(account => ({...account, id: Number(account.id), version: entityOf(tree, SERVICE_ACCOUNT, account.id)?.version || 0})));
     if (any('userRecoveries')) userRecoveriesS.val = newestFirst(tree.userRecoveries);
     if (any('secrets')) {secretMetasS.val = sortByName([...tree.secrets.values()].map(secretViewModel)); secretRefsS.val = expandValueVersionRefs(secretMetasS.val);}
     if (any('plainValues')) {plainValuesS.val = sortByName([...tree.plainValues.values()].map(plainValueViewModel)); plainValueRefsS.val = expandValueVersionRefs(plainValuesS.val);}

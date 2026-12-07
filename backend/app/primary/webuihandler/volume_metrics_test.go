@@ -14,16 +14,16 @@ import (
 func TestMetricsLatestListsTheVolumesTheViewerCanSee(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	node := ensureTestNode(h.Store, "primary", "primary")
-	h.NodeID = node.ID
+	sessionOf(h, node.ID)
 	spec := remoteDeploymentSpec("nginx", hostNetworking())
 	web := createTestDeployment(h.Store, "primary", nodes.DefaultSpaceID, "web", &spec)
 	db := createTestDeployment(h.Store, "primary", staging.ID, "db", &spec)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	h.Metrics = metricstore.Start(ctx, t.TempDir(), 99)
+	h.Cluster.(*oneNode).metrics = metricstore.Start(ctx, t.TempDir(), 99)
 	at := time.Now().Add(-time.Minute)
-	h.Metrics.Volumes = func() []metrics.VolumeReading {
+	h.Cluster.(*oneNode).metrics.Volumes = func() []metrics.VolumeReading {
 		return []metrics.VolumeReading{
 			{DeploymentID: int32(db.Deployment.ID), Time: at, Usage: metrics.VolumeUsage{Bytes: 2 << 30, Inodes: 40}},
 			{DeploymentID: int32(web.Deployment.ID), Time: at, Usage: metrics.VolumeUsage{Bytes: 8192, Inodes: 2}},
@@ -39,8 +39,8 @@ func TestMetricsLatestListsTheVolumesTheViewerCanSee(t *testing.T) {
 		t.Fatalf("cluster admin got %d volumes, want the two of live deployments: %+v", len(all.Volumes), all.Volumes)
 	}
 	for _, v := range all.Volumes {
-		if v.NodeID != h.NodeID {
-			t.Fatalf("volume carries node %d, want the node that was asked, %d", v.NodeID, h.NodeID)
+		if v.NodeID != h.Cluster.(*oneNode).id {
+			t.Fatalf("volume carries node %d, want the node that was asked, %d", v.NodeID, h.Cluster.(*oneNode).id)
 		}
 	}
 	if all.Volumes[0].DeploymentID > all.Volumes[1].DeploymentID {

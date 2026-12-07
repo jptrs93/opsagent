@@ -6,9 +6,10 @@ import (
 
 	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 const testUserPassword = "correct horse battery"
@@ -16,11 +17,7 @@ const testUserPassword = "correct horse battery"
 // setupAuth wires authz and gives the test user a password.
 func setupAuth(t *testing.T, h *Handler, user *apigen.User) {
 	t.Helper()
-	authzService, err := authz.Open(h.Store)
-	if err != nil {
-		t.Fatalf("authz.Open: %v", err)
-	}
-	h.Authz = authzService
+	h.Authz = grants.Open(h.Store)
 	if user != nil {
 		setPassword(t, h, user.ID, testUserPassword)
 	}
@@ -77,7 +74,7 @@ func TestPasswordLoginUsesTheUsersOwnPassword(t *testing.T) {
 
 	// Nothing is created on the fly any more, and a user without a password
 	// cannot use the route.
-	users.Write(h.Store, &apigen.User{ID: 2, Name: apigen.Some("passkey-only")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 2, Name: apigen.Some("passkey-only")})
 	for _, tc := range []struct {
 		name, user, password string
 		want                 error

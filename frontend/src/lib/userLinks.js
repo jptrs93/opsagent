@@ -2,10 +2,12 @@
 // the state of an invite or of a recovery link. Kept free of van and capi
 // imports so they can be unit tested outside a browser.
 
-export const USER_ACTIVE = 1, USER_UNAPPROVED_LOCKED = 2, USER_RECOVERING_LOCKED = 3;
+export const USER_ACTIVE = 1, USER_UNAPPROVED_LOCKED = 2, USER_RECOVERING_LOCKED = 3, USER_REJECTED = 4;
 
 export const userUnapproved = (user) => Number(user?.status || 0) === USER_UNAPPROVED_LOCKED;
 export const userRecovering = (user) => Number(user?.status || 0) === USER_RECOVERING_LOCKED;
+// A rejected user stays in the state and no page lists it.
+export const userRejected = (user) => Number(user?.status || 0) === USER_REJECTED;
 export const userLocked = (user) => userUnapproved(user) || userRecovering(user);
 
 const validTime = (value) => value instanceof Date && value.getTime() > 0;

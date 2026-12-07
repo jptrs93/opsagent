@@ -3,6 +3,7 @@ import {AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE} from "../state/tree.js";
 import {create, update, write} from "../state/write.js";
 import {spinnerButton} from "./spinnerbutton.js";
 import {ruleDisplay} from "./ruleDisplay.js";
+import {userUnapproved} from "../lib/userLinks.js";
 import {checkIcon, chevronDownIcon, closeIcon, plusIcon} from "../lib/icons.js";
 import {
     ARGUMENT_KINDS,
@@ -16,10 +17,13 @@ import {
     argumentSelector,
     denyEffect,
     exactSelector,
+    exactServiceAccountsSelector,
     exactUsersSelector,
     formatRef,
     grantExcludedUserIds,
     grantForAllUsers,
+    grantForServiceAccounts,
+    grantServiceAccountIds,
     grantUserIds,
     parseEntityRefs,
     positionValueName,
@@ -555,8 +559,9 @@ export function grantEditor({templates, spaces, spaceNames, openMenu, menuPrefix
     return {node, build};
 }
 
-// The users of a grant: the ones picked, or everyone but the ones picked.
-const userSelectorEditor = ({mode, picked, users}) => {
+// The users of a grant: the ones picked, or everyone but the ones picked, or
+// the service accounts picked.
+const userSelectorEditor = ({mode, picked, users, serviceAccounts}) => {
     const toggle = (id) => {
         const next = new Set(picked.val);
         next.has(id) ? next.delete(id) : next.add(id);
@@ -573,37 +578,42 @@ const userSelectorEditor = ({mode, picked, users}) => {
         div({class: "flex items-center gap-3"},
             fieldLabel("Users"),
             choiceButton(mode, "exact", "Selected users", {"data-testid": "grant-users-exact", onclick: choose("exact")}),
-            choiceButton(mode, "all", "All users", {"data-testid": "grant-users-all", onclick: choose("all")})),
+            choiceButton(mode, "all", "All users", {"data-testid": "grant-users-all", onclick: choose("all")}),
+            choiceButton(mode, "accounts", "Service accounts", {"data-testid": "grant-users-accounts", onclick: choose("accounts")})),
         () => div({class: "flex flex-col gap-1.5"},
             p({class: "text-xs text-gray-500"}, mode.val === "all"
-                ? "Applies to every user, including ones created later. Pick users to leave out."
-                : "Applies to the users picked here."),
+                ? "Applies to every approved user, including ones approved later, and to no service account. Pick users to leave out."
+                : mode.val === "accounts" ? "Applies to the service accounts picked here: a deployment that runs as one acts with this grant."
+                    : "Applies to the users picked here. A user who waits for an approval is given grants in the approval."),
+            mode.val === "accounts" && !(serviceAccounts() || []).length
+                ? p({class: "text-xs text-gray-400"}, "No service accounts visible. Make one on the Service accounts tab.") : "",
             div({class: "flex flex-wrap items-center gap-1.5"},
-                ...(users() || []).map((user) => button({
+                ...(mode.val === "accounts" ? serviceAccounts() || [] : (users() || []).filter((user) => mode.val !== "exact" || !userUnapproved(user))).map((user) => button({
                     type: "button",
-                    "data-testid": `grant-user-${user.id}`,
+                    "data-testid": mode.val === "accounts" ? `grant-account-${user.id}` : `grant-user-${user.id}`,
                     class: () => `rounded px-2 py-0.5 text-xs border cursor-pointer transition-colors ` +
                         (!picked.val.includes(user.id) ? "border-gray-600 text-gray-400 hover:bg-surface-hover"
                             : mode.val === "all" ? "border-red-500/60 text-red-300 bg-red-500/10 line-through"
                                 : "border-brand text-gray-100 bg-brand/15"),
                     onclick: () => toggle(user.id),
-                }, user.name || `user ${user.id}`)))));
+                }, user.name || `${mode.val === "accounts" ? "service account" : "user"} ${user.id}`)))));
 };
 
 // grantOverlay creates a grant, or edits `record` when given. A grant applies
 // a grant template (with argument bindings) or one rule to the users it selects. `user`
-// starts a new grant with that one user picked.
-export function grantOverlay({record, user, users, templates, spaces, spaceNames, onClose}) {
+// starts a new grant with that one user picked, and `serviceAccount` with that
+// one service account.
+export function grantOverlay({record, user, serviceAccount, users, serviceAccounts = () => [], templates, spaces, spaceNames, onClose}) {
     const editing = Boolean(record);
     const error = van.state(null);
     const saving = van.state(false);
     const openMenu = van.state(null);
     const name = van.state(record?.name || "");
     const enabled = van.state(!record?.disabled);
-    const userMode = van.state(grantForAllUsers(record) ? "all" : "exact");
+    const userMode = van.state(grantForAllUsers(record) ? "all" : grantForServiceAccounts(record) || serviceAccount ? "accounts" : "exact");
     const picked = van.state(editing
-        ? (grantForAllUsers(record) ? grantExcludedUserIds(record) : grantUserIds(record))
-        : user ? [Number(user.id)] : []);
+        ? (grantForAllUsers(record) ? grantExcludedUserIds(record) : grantForServiceAccounts(record) ? grantServiceAccountIds(record) : grantUserIds(record))
+        : user ? [Number(user.id)] : serviceAccount ? [Number(serviceAccount.id)] : []);
     // An existing grant keeps what it grants unless the editor is opened:
     // the editor cannot show every rule a grant may hold.
     const replacing = van.state(!editing);
@@ -617,7 +627,8 @@ export function grantOverlay({record, user, users, templates, spaces, spaceNames
             const payload = {
                 name: name.val.trim() || undefined,
                 disabled: !enabled.val,
-                users: userMode.val === "all" ? allUsersExcludingSelector(picked.val) : exactUsersSelector(picked.val),
+                users: userMode.val === "all" ? allUsersExcludingSelector(picked.val)
+                    : userMode.val === "accounts" ? exactServiceAccountsSelector(picked.val) : exactUsersSelector(picked.val),
                 grant: replacing.val ? editor.build() : record.grant,
             };
             if (editing) {
@@ -650,11 +661,12 @@ export function grantOverlay({record, user, users, templates, spaces, spaceNames
     };
 
     const title = editing ? `Edit grant ${record.name || record.id}`
-        : user ? `Grant access to ${user.name || `user ${user.id}`}` : "New grant";
+        : user ? `Grant access to ${user.name || `user ${user.id}`}`
+            : serviceAccount ? `Grant access to service account ${serviceAccount.name}` : "New grant";
 
     return overlayShell({
         title,
-        subtitle: "A grant applies a grant template or one rule to the users it selects. A deny beats every allow, except for managing access.",
+        subtitle: "A grant applies a grant template or one rule to the users or the service accounts it selects. A deny beats every allow, except for managing access.",
         body: [
             div({class: "flex flex-wrap items-center gap-x-6 gap-y-3"},
                 nameField(name, "optional_name"),
@@ -662,7 +674,7 @@ export function grantOverlay({record, user, users, templates, spaces, spaceNames
                     fieldLabel("Status"),
                     choiceButton(enabled, true, "Enabled", {"data-testid": "grant-enabled"}),
                     choiceButton(enabled, false, "Disabled", {"data-testid": "grant-disabled"}))),
-            userSelectorEditor({mode: userMode, picked, users}),
+            userSelectorEditor({mode: userMode, picked, users, serviceAccounts}),
             () => replacing.val ? editor.node : current(),
         ],
         actions: overlayActions({
@@ -671,7 +683,7 @@ export function grantOverlay({record, user, users, templates, spaces, spaceNames
             onSave: save,
             onClose,
             saving,
-            disabled: () => userMode.val === "exact" && !picked.val.length,
+            disabled: () => userMode.val !== "all" && !picked.val.length,
         }),
         backdrop: menuBackdrop(openMenu),
     });

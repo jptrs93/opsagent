@@ -1,6 +1,6 @@
 // The Users & access page: a top tab strip in the Deployments page's style
-// with three pinned tabs, Users, Grants and Grant templates, each with a
-// toolbar on the 30px baseline. A user's row carries the grants that list it;
+// with the pinned tabs Users, Grants, Grant templates and Service accounts
+// (pages/serviceAccounts.js), each with a toolbar on the 30px baseline. A user's row carries the grants that list it;
 // the Grants table carries every grant, the ones for all users included.
 // Every rule pill, grant template name and grant chip opens the rule
 // explainer (components/ruleExplainer.js) on click. A user comes into
@@ -10,11 +10,10 @@
 // controls that approve, reject and recover a user. The You tab is the
 // signed-in user's own account.
 import van from "vanjs-core";
-import {capi} from "../capi/index.js";
-import {AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE} from "../state/tree.js";
-import {remove, update, write} from "../state/write.js";
+import {AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, USER_INVITE, USER_RECOVERY} from "../state/tree.js";
+import {rejectUser, remove, revokeLink as revokeLinkWrite, update, write} from "../state/write.js";
 import {loginS} from "../state/login.js";
-import {authzGrantsS, authzTemplatesS, spacesS, userInvitesS, userRecoveriesS, usersMapS} from "../state/deployments.js";
+import {authzGrantsS, authzTemplatesS, serviceAccountsS, spacesS, userInvitesS, userRecoveriesS, usersMapS} from "../state/deployments.js";
 import {
     describeGrant, describeGrantUsers, exactUsersSelector, grantForAllUsers, grantRevokeBlock, grantRule, grantTemplateId,
     grantUserIds, groupGrantsByUser, isClusterAdminGrant, templateArguments,
@@ -22,9 +21,11 @@ import {
 import {grantSubject} from "../lib/authzExplain.js";
 import {grantOverlay, grantTemplateOverlay} from "../components/accessEditors.js";
 import {accountPanel} from "../components/accountPanel.js";
+import {serviceAccountsPage} from "./serviceAccounts.js";
 import {approveOverlay, inviteOverlay, linkChoiceOverlay, recoveryOverlay} from "../components/userLinks.js";
 import {inviteStatus, inviteUses, recoveryStatus, userLocked, userRecovering, userUnapproved} from "../lib/userLinks.js";
 import {formatDate} from "../lib/date.js";
+import {authorDisplayName} from "../lib/users.js";
 import {ruleDisplay} from "../components/ruleDisplay.js";
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {closeExplainer, explainable, explainerWidth, mountExplainerLayer, renderExplainer} from "../components/ruleExplainer.js";
@@ -36,6 +37,7 @@ const USERS = "users";
 const TEMPLATES = "templates";
 const GRANTS = "grants";
 const INVITES = "invites";
+const ACCOUNTS = "accounts";
 const YOU = "you";
 
 const sortedUsers = () => [...usersMapS.val.entries()]
@@ -64,6 +66,10 @@ export function usersPage({account, isAdmin = () => false} = {}) {
     // | {type: "link"} | {type: "invite", chosen} | {type: "approve", user} | {type: "recovery", user, chosen} | {type: "confirm", ...}.
     const overlayS = van.state(null);
     const userName = (id) => usersMapS.val.get(Number(id))?.name || `user ${id}`;
+    const accountName = (id) => {
+        const account = (serviceAccountsS.val || []).find((a) => a.id === Number(id));
+        return `service account ${account ? account.name : id}`;
+    };
 
     // An explanation stays with the tab it was opened on, and a dialog opened
     // from a chip (revoke, grant) takes its place.
@@ -160,7 +166,12 @@ export function usersPage({account, isAdmin = () => false} = {}) {
         const close = () => { overlayS.val = null; };
         const shared = {spaces: liveSpaces, spaceNames: spaceNameMap, onClose: close};
         if (active.type === "template") return grantTemplateOverlay({record: active.record, ...shared});
-        if (active.type === "grant") return grantOverlay({record: active.record, user: active.user, users: sortedUsers, templates: () => authzTemplatesS.val, ...shared});
+        if (active.type === "grant") {
+            return grantOverlay({
+                record: active.record, user: active.user, serviceAccount: active.serviceAccount, users: sortedUsers,
+                serviceAccounts: () => serviceAccountsS.val, templates: () => authzTemplatesS.val, ...shared,
+            });
+        }
         const linkShared = {templates: () => authzTemplatesS.val, ...shared};
         const back = active.chosen ? () => { overlayS.val = {type: "link"}; } : undefined;
         if (active.type === "link") {
@@ -340,9 +351,9 @@ export function usersPage({account, isAdmin = () => false} = {}) {
                 overlayS.val = {
                     type: "confirm",
                     title: `Reject ${who}`,
-                    body: `Delete ${who}? The account was never approved. Its sessions end and the username is free again.`,
+                    body: `Reject ${who}? The account was never approved. It can no longer sign in, and the username is free again.`,
                     confirmLabel: "Reject",
-                    onConfirm: () => capi.postV1UsersReject({userId: user.id}),
+                    onConfirm: () => rejectUser(user.id),
                 };
             }, undefined, `user-reject-${user.id}`) : "",
             userUnapproved(user) ? "" : iconButton(lifeBuoyIcon({class: "w-3.5 h-3.5"}), `Create a recovery link for ${who}`,
@@ -361,7 +372,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
     };
 
     const inviteButton = (testid = "invite-users-button") => toolbarButton("Invite or recover user", () => { overlayS.val = {type: "link"}; }, {"data-testid": testid}, true);
-    const madeBy = (author) => author?.user ? userName(author.user) : "—";
+    const madeBy = (author) => authorDisplayName(author) || "—";
 
     const usersPanel = div(
         {class: "flex h-full min-h-0 flex-col", "data-testid": "users-tab-panel"},
@@ -399,7 +410,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
             td({class: "text-gray-400 whitespace-nowrap"}, formatDate(invite.expiresAt, "—")),
             td({class: "whitespace-nowrap"}, statusBadge(status, `invite-status-${invite.id}`)),
             td({class: "pl-2 text-right whitespace-nowrap w-px classic:pr-0"},
-                status.open ? revokeLink(`the invite ${name}`, () => capi.postV1UserInvitesRevoke({inviteId: invite.id}), `invite-revoke-${invite.id}`) : ""),
+                status.open ? revokeLink(`the invite ${name}`, () => revokeLinkWrite(USER_INVITE, invite.id), `invite-revoke-${invite.id}`) : ""),
         );
     };
 
@@ -414,7 +425,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
             td({class: "text-gray-400 whitespace-nowrap"}, formatDate(recovery.expiresAt, "—")),
             td({class: "whitespace-nowrap"}, statusBadge(status, `recovery-status-${recovery.id}`)),
             td({class: "pl-2 text-right whitespace-nowrap w-px classic:pr-0"},
-                status.open ? revokeLink(`the recovery link of ${who}`, () => capi.postV1UserRecoveriesRevoke({recoveryId: recovery.id}), `recovery-revoke-${recovery.id}`) : ""),
+                status.open ? revokeLink(`the recovery link of ${who}`, () => revokeLinkWrite(USER_RECOVERY, recovery.id), `recovery-revoke-${recovery.id}`) : ""),
         );
     };
 
@@ -574,7 +585,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
             templatesById: templatesById(),
             selfUserId: Number(loginS.val?.userId || 0),
         });
-        const users = describeGrantUsers(grant, userName);
+        const users = describeGrantUsers(grant, userName, accountName);
         return tr(
             {class: `access-row align-middle ${grant.disabled ? "opacity-60" : ""}`, "data-testid": `grant-row-${grant.id}`},
             td({class: "min-w-0"},
@@ -607,14 +618,14 @@ export function usersPage({account, isAdmin = () => false} = {}) {
         const query = grantSearch.val.trim().toLowerCase();
         if (!query) return true;
         const chip = describeGrant(grant, templatesById(), spaceNameMap());
-        return [grant.name || "", describeGrantUsers(grant, userName), chip.label].some((text) => text.toLowerCase().includes(query));
+        return [grant.name || "", describeGrantUsers(grant, userName, accountName), chip.label].some((text) => text.toLowerCase().includes(query));
     };
 
     const grantsTable = () => {
         const grants = (authzGrantsS.val || []).filter(matchesGrantSearch);
         if (!grants.length) {
             return emptyLine(grantSearch.val.trim() ? "No grants match your search."
-                : "No grants. A grant applies a grant template or one rule to the users it selects.");
+                : "No grants. A grant applies a grant template or one rule to the users or the service accounts it selects.");
         }
         return div({class: "access-table-wrap"},
             table({class: "w-full table-fixed text-[13px]"},
@@ -632,12 +643,15 @@ export function usersPage({account, isAdmin = () => false} = {}) {
         div({class: "app-scroll flex flex-1 min-h-0 flex-col overflow-y-auto"}, readingHint("rule or grant template"), grantsTable),
     );
 
+    const accountsPanel = serviceAccountsPage({onGrant: (serviceAccount) => { overlayS.val = {type: "grant", serviceAccount}; }});
+
     // --- tab strip ----------------------------------------------------------------
 
-    const strip = tabStrip({label: "Users, grants and grant templates"},
+    const strip = tabStrip({label: "Users, grants, grant templates and service accounts"},
         tabButton({id: USERS, activeTab, title: "Users", testid: `users-tab-${USERS}`, count: () => String(sortedUsers().length)}),
         tabButton({id: GRANTS, activeTab, title: "Grants", testid: `users-tab-${GRANTS}`, count: () => String((authzGrantsS.val || []).length)}),
         tabButton({id: TEMPLATES, activeTab, title: "Grant templates", testid: `users-tab-${TEMPLATES}`, count: () => String((authzTemplatesS.val || []).length)}),
+        tabButton({id: ACCOUNTS, activeTab, title: "Service accounts", testid: `users-tab-${ACCOUNTS}`, count: () => String((serviceAccountsS.val || []).length)}),
         span({class: () => isAdmin() ? "contents" : "hidden"},
             tabButton({id: INVITES, activeTab, title: "Invites", testid: `users-tab-${INVITES}`,
                 count: () => String((userInvitesS.val || []).filter((i) => inviteStatus(i).open).length)})),
@@ -668,6 +682,7 @@ export function usersPage({account, isAdmin = () => false} = {}) {
                 panel(USERS, usersPanel),
                 panel(TEMPLATES, templatesPanel),
                 panel(GRANTS, grantsPanel),
+                panel(ACCOUNTS, accountsPanel),
                 panel(INVITES, invitesPanel),
                 account ? panel(YOU, youPanel()) : "")),
         overlay,

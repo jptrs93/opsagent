@@ -63,7 +63,7 @@ func TestPortForwardOnPlatformPortRejectedAtWriteTime(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	primary := ensureTestNode(h.Store, "primary", "primary")
 	worker := ensureTestNode(h.Store, "worker", "worker")
-	h.NodeID = primary.ID
+	sessionOf(h, primary.ID)
 	settings := h.SystemConfig.Snapshot().Settings
 	_, clusterPort, ok := strings.Cut(h.SystemConfig.MustLoadStringSetting(settings.Cluster.Listen), ":")
 	if !ok || clusterPort == "" {
@@ -94,7 +94,7 @@ func TestSettingsChangeRejectedWhenListenerMovesOntoAForward(t *testing.T) {
 	tcp := apigen.PortForwardProtocol_PORT_FORWARD_PROTOCOL_TCP
 	h, _ := newEnforcementTestHandler(t)
 	primary := ensureTestNode(h.Store, "primary", "primary")
-	h.NodeID = primary.ID
+	sessionOf(h, primary.ID)
 	if _, err := h.deploymentsCreate(enforceCtx(1, false), &deploymentCreateRequest{Name: "db", SpaceID: nodes.DefaultSpaceID, Scheduling: apigen.DedicatedScheduling(false, primary.ID), Spec: forwardSpec(tcp, 15432)}); err != nil {
 		t.Fatal(err)
 	}

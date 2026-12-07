@@ -139,6 +139,9 @@ message ProjectionFrame {
   ProjectionNode tree = 4;
   repeated ProjectionChange changes = 5;
   repeated ProjectionWatermark status_watermarks = 6;
+  // In a snapshot: the version of the latest reported status the primary
+  // holds of the node, 0 when it holds none.
+  uint32 node_status_version = 7;
 }
 
 // NetMapStatus reports durable acceptance separately from kernel application.

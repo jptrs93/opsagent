@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodeaccesspolicies"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
@@ -24,7 +24,7 @@ func TestAWriteAnswersWithEveryEntityItTouched(t *testing.T) {
 	admin := enforceCtx(1, false)
 	follower := followAs(t, h, admin)
 
-	frame, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{
+	frame, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{
 		writeMutationOf(pq.Create, spaceEntity, 0, 1, apigen.CoreEntityValueOneof{Space: &apigen.Space{Name: "team"}}),
 		writeMutationOf(pq.Update, spaceEntity, staging.ID, 2, apigen.CoreEntityValueOneof{Space: &apigen.Space{ID: staging.ID, Name: "stage"}}),
 		writeMutationOf(pq.Create, vaultDirectoryEntity, 0, 1, apigen.CoreEntityValueOneof{VaultDirectory: &apigen.VaultDirectory{SpaceID: staging.ID, Key: "certs"}}),
@@ -37,8 +37,8 @@ func TestAWriteAnswersWithEveryEntityItTouched(t *testing.T) {
 	if len(spaces) != 2 || spaces[staging.ID].Value.Space.Name != "stage" || len(dirs) != 1 {
 		t.Fatalf("receipt holds spaces %+v and directories %+v, want the two spaces and the directory", spaces, dirs)
 	}
-	if frame.BlockSeq != h.Store.LastBlockSeq() {
-		t.Fatalf("receipt is at block %d, the write is block %d", frame.BlockSeq, h.Store.LastBlockSeq())
+	if frame.Block.BlockSeq != h.Store.Head().Block.BlockSeq {
+		t.Fatalf("receipt is at block %d, the write is block %d", frame.Block.BlockSeq, h.Store.Head().Block.BlockSeq)
 	}
 	follower.drain()
 	follower.assertCurrent("after a write of three mutations")
@@ -48,14 +48,14 @@ func TestAWriteStatesItsOperationGroupInTheLog(t *testing.T) {
 	h, _ := newEnforcementTestHandler(t)
 	admin := enforceCtx(1, false)
 	create := []apigen.Mutation{writeMutationOf(pq.Create, spaceEntity, 0, 1, apigen.CoreEntityValueOneof{Space: &apigen.Space{Name: "team"}})}
-	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{Mutations: create}); !errors.Is(err, WriteGroupErr) {
+	if _, err := h.postWrite(admin, &apigen.WriteRequest{Mutations: create}); !errors.Is(err, WriteGroupErr) {
 		t.Fatalf("a write that states no group: %v, want %v", err, WriteGroupErr)
 	}
-	before := h.Store.LastBlockSeq()
-	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: create}); err != nil {
+	before := h.Store.Head().Block.BlockSeq
+	if _, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: create}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	blocks, err := h.Queries.Blocks(t.Context(), before, h.Store.LastBlockSeq())
+	blocks, err := h.Queries.Blocks(t.Context(), before, h.Store.Head().Block.BlockSeq)
 	if err != nil || len(blocks) != 1 || len(blocks[0].Core.Value.Events) != 1 {
 		t.Fatalf("blocks of the write: %+v, %v", blocks, err)
 	}
@@ -70,7 +70,7 @@ func TestAWriteStatesItsOperationGroupInTheLog(t *testing.T) {
 func TestAWriteIsRefusedWhole(t *testing.T) {
 	h, staging := newEnforcementTestHandler(t)
 	admin := enforceCtx(1, false)
-	before := h.Store.LastBlockSeq()
+	before := h.Store.Head().Block.BlockSeq
 	rename := func(version uint32, name string) apigen.Mutation {
 		return writeMutationOf(pq.Update, spaceEntity, staging.ID, version, apigen.CoreEntityValueOneof{Space: &apigen.Space{ID: staging.ID, Name: name}})
 	}
@@ -91,10 +91,10 @@ func TestAWriteIsRefusedWhole(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := h.PostV1Write(tc.ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: tc.ms}); !errors.Is(err, tc.want) {
+			if _, err := h.postWrite(tc.ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: tc.ms}); !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
-			if after := h.Store.LastBlockSeq(); after != before {
+			if after := h.Store.Head().Block.BlockSeq; after != before {
 				t.Fatalf("a refused write made block %d", after)
 			}
 		})
@@ -122,17 +122,17 @@ func TestAWriteIsJudgedByTheStateItLeaves(t *testing.T) {
 		}})
 	}
 
-	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{remove}}); !errors.Is(err, nodeaccesspolicies.PlacementsInUseErr) {
+	if _, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{remove}}); !errors.Is(err, laws.NodeAccessPolicyPlacementsInUseErr) {
 		t.Fatalf("the delete alone: %v, want PlacementsInUseErr", err)
 	}
-	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{replacement(staging.ID)}}); !errors.Is(err, nodeaccesspolicies.DuplicateNameErr) {
+	if _, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{replacement(staging.ID)}}); !errors.Is(err, laws.NodeAccessPolicyDuplicateNameErr) {
 		t.Fatalf("the create alone: %v, want DuplicateNameErr", err)
 	}
-	if _, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{remove, replacement(nodes.DefaultSpaceID)}}); !errors.Is(err, nodeaccesspolicies.PlacementsInUseErr) {
+	if _, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{remove, replacement(nodes.DefaultSpaceID)}}); !errors.Is(err, laws.NodeAccessPolicyPlacementsInUseErr) {
 		t.Fatalf("a replacement that names another space: %v, want PlacementsInUseErr", err)
 	}
 	for _, ms := range [][]apigen.Mutation{{replacement(staging.ID), remove}} {
-		frame, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: ms})
+		frame, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: ms})
 		if err != nil {
 			t.Fatalf("the replacement in one write: %v", err)
 		}
@@ -158,7 +158,7 @@ func TestAWriteOfGrantsReadsTheGrantsTheEngineHolds(t *testing.T) {
 		return writeMutationOf(kind, grantEntity, id, version, apigen.CoreEntityValueOneof{AuthzGrant: g})
 	}
 	write := func(ms ...apigen.Mutation) error {
-		_, err := h.PostV1Write(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: ms})
+		_, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: ms})
 		return err
 	}
 
@@ -177,7 +177,7 @@ func TestAWriteOfGrantsReadsTheGrantsTheEngineHolds(t *testing.T) {
 			held = g
 		}
 	}
-	version := h.writer().Version(grantEntity, held.ID)
+	version := seedVersion(h.Store, grantEntity, held.ID)
 	remove := grant(pq.Delete, held.ID, version, nil)
 	if err := write(remove); !errors.Is(err, AccessLastAdminErr) {
 		t.Fatalf("the delete of the grant of the one admin: %v, want AccessLastAdminErr", err)

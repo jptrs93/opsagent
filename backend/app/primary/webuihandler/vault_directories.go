@@ -4,9 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 )
 
 var VaultDirectoryNameInvalidErr = apigen.NewApiErr("Folder name is not a valid file name", "vault_directory_name_invalid", http.StatusBadRequest)
@@ -18,17 +17,17 @@ var ValueSpaceMoveUnsupportedErr = apigen.NewApiErr("Moving between spaces is no
 
 func mapVaultDirectoryErr(err error) error {
 	switch {
-	case errors.Is(err, values.ErrDirectoryNotFound):
+	case errors.Is(err, laws.ErrVaultDirectoryNotFound):
 		return VaultDirectoryNotFoundErr
-	case errors.Is(err, values.ErrDirectoryNotEmpty):
+	case errors.Is(err, laws.ErrVaultDirectoryNotEmpty):
 		return VaultDirectoryNotEmptyErr
-	case errors.Is(err, values.ErrDirectoryCycle):
+	case errors.Is(err, laws.ErrVaultDirectoryCycle):
 		return VaultDirectoryCycleErr
-	case errors.Is(err, values.ErrSpaceMoveUnsupported):
+	case errors.Is(err, laws.ErrValueSpaceMoveUnsupported):
 		return ValueSpaceMoveUnsupportedErr
-	case errors.Is(err, values.ErrAlreadyExists):
+	case errors.Is(err, laws.ErrValueAlreadyExists):
 		return VaultDirectoryNameTakenErr
-	case errors.Is(err, values.ErrNameInvalid):
+	case errors.Is(err, laws.ErrValueNameInvalid):
 		return VaultDirectoryNameInvalidErr
 	}
 	return err

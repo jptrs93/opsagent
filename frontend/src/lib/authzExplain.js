@@ -16,6 +16,7 @@ export const VERB_GLOSS = {
     use_host_mounts: "mount host paths into a deployment",
     use_host_network: "run a deployment on the host network",
     use_privileged_ports: "give a deployment a host port below 1024",
+    run_as: "save a deployment that acts on the cluster as a service account",
 };
 
 export const ENTITY_GLOSS = {
@@ -29,6 +30,7 @@ export const ENTITY_GLOSS = {
     user: "the user roster: adding users and issuing their sign-in links",
     access: "grant templates, grants and node access policies",
     domain_policy: "space domain policies: which spaces may publish which ingress hostnames",
+    service_account: "service accounts: the identities a deployment acts on the cluster as",
 };
 
 // PAIR_GLOSS says, per applicable action and resource type, what holding
@@ -64,6 +66,7 @@ export const PAIR_GLOSS = {
     "node:update": "rename a node, choose which spaces may run on it, and drain it",
     "node:delete": "evict a node from the cluster",
     "node:view": "see nodes and pending enrolments",
+    "node:view_logs": "read the logs and the metrics of the agent and the proxy of a node",
     "cluster:update": "change cluster settings, rotate the root key, unlock secrets, reset Nix stores",
     "cluster:view": "read cluster settings and the exported config",
     "user:create": "nothing today: a cluster admin alone invites, approves and recovers users",
@@ -76,11 +79,16 @@ export const PAIR_GLOSS = {
     "domain_policy:update": "edit, enable and disable space domain policies",
     "domain_policy:delete": "delete space domain policies",
     "domain_policy:view": "see the space domain policies",
+    "service_account:create": "make new service accounts",
+    "service_account:update": "rename a service account",
+    "service_account:delete": "delete a service account that no deployment and no grant names",
+    "service_account:view": "see a service account",
+    "service_account:run_as": "save a deployment that runs as the service account, and so acts with its grants",
 };
 
 // Requests on these entity types are checked in the _system space (0), not
 // in the space of any item, so a rule that leaves space 0 out never covers them.
-export const CLUSTER_LEVEL = new Set(["node", "cluster", "user", "access", "domain_policy"]);
+export const CLUSTER_LEVEL = new Set(["node", "cluster", "user", "access", "domain_policy", "service_account"]);
 const SYSTEM_SPACE_ID = 0;
 
 // resolveSelector reads one selector into a mode, the listed values, and, when
@@ -186,32 +194,27 @@ export const APPLICABLE = {
     secret: ["create", "update", "delete", "view", "reveal"],
     plain_value: ["create", "update", "delete", "view"],
     asset: ["create", "update", "delete", "view"],
-    node: ["create", "update", "delete", "view"],
+    node: ["create", "update", "delete", "view", "view_logs"],
     cluster: ["update", "view"],
     user: ["create", "view"],
     access: ["create", "update", "delete", "view"],
     domain_policy: ["create", "update", "delete", "view"],
+    service_account: ["create", "update", "delete", "view", "run_as"],
 };
 
 // SYSTEM_APPLICABLE is the part of that checked in the _system space (0):
-// the cluster-level types live only there, a new space is checked there
-// because it has no id yet, and the per-node system deployments (opendeploy
-// itself and netproxy) live there: they can be viewed, their logs read, their
-// workload updated and a stale one deleted, but a user never creates them.
-// Updating a deployment re-checks the host permissions its saved spec uses,
-// and the system deployments use host networking and host mounts, so those
-// two apply there as well; they claim no host port, so use_privileged_ports
-// does not. Secrets, plain values and assets never live in space 0
-// (the API folds it into the default space) and _system itself cannot be
-// renamed or deleted.
+// the cluster-level types live only there, and a new space is checked there
+// because it has no id yet. No deployment lives in space 0. Secrets, plain
+// values and assets never live in space 0 (the API folds it into the
+// default space) and _system itself cannot be renamed or deleted.
 export const SYSTEM_APPLICABLE = {
     space: ["create"],
-    deployment: ["update", "delete", "view", "view_logs", "use_host_mounts", "use_host_network"],
-    node: ["create", "update", "delete", "view"],
+    node: ["create", "update", "delete", "view", "view_logs"],
     cluster: ["update", "view"],
     user: ["create", "view"],
     access: ["create", "update", "delete", "view"],
     domain_policy: ["create", "update", "delete", "view"],
+    service_account: ["create", "update", "delete", "view", "run_as"],
 };
 
 // SPACE_APPLICABLE is the part checked in a real space.
@@ -228,11 +231,11 @@ export const SPACE_APPLICABLE = {
 export const VERB_SHORT = {
     create: "create", update: "update", delete: "delete", view: "view",
     view_logs: "logs", reveal: "reveal", use_host_mounts: "host mounts", use_host_network: "host net",
-    use_privileged_ports: "low ports",
+    use_privileged_ports: "low ports", run_as: "run as",
 };
 export const ENTITY_SHORT = {
     space: "space", deployment: "deploy", secret: "secret", plain_value: "plain value", asset: "asset",
-    node: "node", cluster: "cluster", user: "user", access: "access", domain_policy: "domains",
+    node: "node", cluster: "cluster", user: "user", access: "access", domain_policy: "domains", service_account: "account",
 };
 
 const NA_BY_TYPE = {
@@ -245,13 +248,13 @@ const NA_BY_TYPE = {
 export const notApplicableReason = (verb, type, system = null) => {
     if (!APPLICABLE[type].includes(verb)) {
         if (verb === "reveal") return "reveal applies to secrets only";
-        if (verb === "view_logs") return "view_logs applies to deployments only";
+        if (verb === "view_logs") return "view_logs applies to deployments and nodes only";
+        if (verb === "run_as") return "run_as applies to service accounts only";
         if (verb.startsWith("use_")) return `${verb} applies to deployments only`;
         return NA_BY_TYPE[type] || `${verb} does not apply to ${entityTypePlural(type)}`;
     }
     if (system) {
-        if (type === "deployment" && verb === "use_privileged_ports") return "the system deployments claim no host ports";
-        if (type === "deployment") return "deployments in _system are the per-node system deployments, created by opendeploy itself";
+        if (type === "deployment") return "no deployment lives in _system";
         if (type === "space") return "the _system space cannot be renamed or deleted";
         return `${entityTypePlural(type)} live in real spaces, never in _system`;
     }

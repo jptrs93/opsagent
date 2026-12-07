@@ -6,6 +6,7 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
+	"github.com/jptrs93/opsagent/backend/lib/clustersettings"
 )
 
 func TestValidateResolvedSettings(t *testing.T) {
@@ -13,7 +14,7 @@ func TestValidateResolvedSettings(t *testing.T) {
 		return &apigen.ClusterSettings{
 			HttpWeb:  apigen.HttpWebSettings{Enabled: systemconfig.BoolLiteral(httpEnabled), Listen: systemconfig.StringLiteral(httpListen)},
 			HttpsWeb: apigen.HttpsWebSettings{Enabled: systemconfig.BoolLiteral(httpsEnabled), Listen: systemconfig.StringLiteral(httpsListen)},
-			Cluster:  apigen.ClusterListenSettings{Listen: systemconfig.StringLiteral(":7443"), EnrollmentListen: systemconfig.StringLiteral(":7444")},
+			Cluster:  apigen.ClusterListenSettings{Listen: systemconfig.StringLiteral(":7443")},
 		}
 	}
 	cases := []struct {
@@ -33,7 +34,7 @@ func TestValidateResolvedSettings(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := systemconfig.ValidateResolved(tc.settings)
+			err := clustersettings.ValidateResolved(tc.settings)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -50,10 +51,9 @@ func TestValidateResolvedSettings(t *testing.T) {
 func TestValidateResolvedSettingsRequiresClusterListeners(t *testing.T) {
 	settings := &apigen.ClusterSettings{
 		HttpsWeb: apigen.HttpsWebSettings{Enabled: systemconfig.BoolLiteral(true), Listen: systemconfig.StringLiteral(":8443")},
-		Cluster:  apigen.ClusterListenSettings{Listen: systemconfig.StringLiteral(":7443")},
 	}
-	err := systemconfig.ValidateResolved(settings)
-	if err == nil || !strings.Contains(err.Error(), "cluster.enrollment_listen is required") {
-		t.Fatalf("got %v, want the enrollment listen to be required", err)
+	err := clustersettings.ValidateResolved(settings)
+	if err == nil || !strings.Contains(err.Error(), "cluster.listen is required") {
+		t.Fatalf("got %v, want the cluster listen to be required", err)
 	}
 }

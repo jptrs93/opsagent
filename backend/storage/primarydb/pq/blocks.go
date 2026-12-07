@@ -29,7 +29,7 @@ const Epoch uint64 = 1
 
 func StreamOf(t apigen.CoreEntityType) Stream {
 	switch t {
-	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS,
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS,
 		apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK, apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK:
 		return StreamReported
 	}
@@ -56,9 +56,10 @@ func streamOf(b *apigen.Block, s Stream) *apigen.Maybe[apigen.StreamBlock] {
 }
 
 const (
-	sessionKindNone  = 0
-	sessionKindUser  = 1
-	sessionKindAgent = 2
+	sessionKindNone     = 0
+	sessionKindUser     = 1
+	sessionKindAgent    = 2
+	sessionKindInstance = 3
 )
 
 func sessionColumns(s apigen.Maybe[apigen.EventSession]) (kind int64, id uint64) {
@@ -68,6 +69,8 @@ func sessionColumns(s apigen.Maybe[apigen.EventSession]) (kind int64, id uint64)
 		return sessionKindUser, *v.UserSession
 	case v.AgentSession != nil:
 		return sessionKindAgent, *v.AgentSession
+	case v.InstanceSession != nil:
+		return sessionKindInstance, *v.InstanceSession
 	}
 	return sessionKindNone, 0
 }
@@ -78,6 +81,8 @@ func sessionOf(kind int64, id uint64) apigen.Maybe[apigen.EventSession] {
 		return apigen.Some(apigen.EventSession{Value: apigen.EventSessionValueOneof{UserSession: &id}})
 	case sessionKindAgent:
 		return apigen.Some(apigen.EventSession{Value: apigen.EventSessionValueOneof{AgentSession: &id}})
+	case sessionKindInstance:
+		return apigen.Some(apigen.EventSession{Value: apigen.EventSessionValueOneof{InstanceSession: &id}})
 	}
 	return apigen.Maybe[apigen.EventSession]{}
 }
@@ -87,8 +92,10 @@ type storedMutation struct {
 	payload []byte
 }
 
+// blockTime is the time of the block of the event.
 type storedEvent struct {
 	blockSeq  int64
+	blockTime int64
 	writeSeq  uint64
 	header    apigen.EventHeader
 	mutations []storedMutation
@@ -99,7 +106,7 @@ type storedEvent struct {
 func (e *storedEvent) metadata(version uint32, created int64) apigen.WriteMetadata {
 	h := &e.header
 	return apigen.WriteMetadata{
-		Acceptance:  apigen.WriteAcceptance{BlockSeq: e.blockSeq, WriteSeq: e.writeSeq, Time: h.Time},
+		Acceptance:  apigen.WriteAcceptance{BlockSeq: e.blockSeq, WriteSeq: e.writeSeq, Time: e.blockTime},
 		Authorship:  apigen.WriteAuthorship{AuthorKind: h.AuthorKind, Author: h.Author, Session: h.Session, Version: version, Time: h.AuthorTime},
 		CreatedTime: created,
 	}
@@ -108,6 +115,7 @@ func (e *storedEvent) metadata(version uint32, created int64) apigen.WriteMetada
 type storedBlock struct {
 	seq    int64
 	epoch  uint64
+	time   int64
 	events map[Stream][]*storedEvent
 	seal   apigen.BlockSeal
 }
@@ -121,9 +129,11 @@ type Hash = [sha256.Size]byte
 //	mutation hash  H(H(header), H(body))
 //	event hash     H(header, the hash of each mutation, H(signature))
 //	stream hash    H(the stream hash before the block, the stream's field
-//	                 number, block_seq, the hash of each event)
+//	                 number, block_seq, the time of the block, the hash of
+//	                 each event)
 //
 // A header is the encoding of its message. A body is the payload as stored.
+// The time of a block is under the hash of each stream it writes.
 func mutationHash(m *storedMutation) Hash {
 	header, body := sha256.Sum256(m.header.Encode()), sha256.Sum256(m.payload)
 	h := sha256.New()
@@ -133,8 +143,12 @@ func mutationHash(m *storedMutation) Hash {
 }
 
 func eventHash(e *storedEvent) Hash {
+	return hashEvent(e.header.Encode(), e)
+}
+
+func hashEvent(header []byte, e *storedEvent) Hash {
 	h := sha256.New()
-	h.Write(e.header.Encode())
+	h.Write(header)
 	for i := range e.mutations {
 		m := mutationHash(&e.mutations[i])
 		h.Write(m[:])
@@ -144,12 +158,13 @@ func eventHash(e *storedEvent) Hash {
 	return Hash(h.Sum(nil))
 }
 
-func streamHash(before []byte, s Stream, blockSeq int64, events []*storedEvent) []byte {
+func streamHash(before []byte, s Stream, b *storedBlock) []byte {
 	h := sha256.New()
 	h.Write(before)
 	h.Write([]byte{byte(s)})
-	h.Write(binary.BigEndian.AppendUint64(nil, uint64(blockSeq)))
-	for _, e := range events {
+	h.Write(binary.BigEndian.AppendUint64(nil, uint64(b.seq)))
+	h.Write(binary.BigEndian.AppendUint64(nil, uint64(b.time)))
+	for _, e := range b.events[s] {
 		hash := eventHash(e)
 		h.Write(hash[:])
 	}
@@ -172,30 +187,24 @@ func cloneSeal(seal apigen.BlockSeal) apigen.BlockSeal {
 	return seal
 }
 
-// LastSeal is the number and the seal of the last block. A log with no block
-// is at 0 with the empty seal.
-func (q *Queries) LastSeal(ctx context.Context) (int64, apigen.BlockSeal, error) {
-	seal := EmptySeal()
-	var seq int64
-	err := q.db.QueryRowContext(ctx, `SELECT block_seq, core_write_seq, core_hash, reported_write_seq, reported_hash FROM blocks ORDER BY block_seq DESC LIMIT 1`).
-		Scan(&seq, &seal.Core.WriteSeq, &seal.Core.Hash, &seal.Reported.WriteSeq, &seal.Reported.Hash)
+const blockColumns = `block_seq, epoch, time, core_write_seq, core_hash, reported_write_seq, reported_hash`
+
+func scanBlock(scan func(...any) error, b *apigen.BlockMeta) error {
+	return scan(&b.BlockSeq, &b.Epoch, &b.Time, &b.Seal.Core.WriteSeq, &b.Seal.Core.Hash, &b.Seal.Reported.WriteSeq, &b.Seal.Reported.Hash)
+}
+
+// LastBlock is the last block of the log without its events. A log with no
+// block is at block 0 with the empty seal.
+func (q *Queries) LastBlock(ctx context.Context) (apigen.BlockMeta, error) {
+	var b apigen.BlockMeta
+	err := scanBlock(q.db.QueryRowContext(ctx, `SELECT `+blockColumns+` FROM blocks ORDER BY block_seq DESC LIMIT 1`).Scan, &b)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, EmptySeal(), nil
+		return apigen.BlockMeta{Seal: EmptySeal()}, nil
 	}
-	return seq, seal, err
+	return b, err
 }
 
 // LastBlockSeq is the number of the last block, and 0 for a log with none.
-// BlockTime is the leader's clock at a block: the time of its last event. A
-// block that does not exist is at 0.
-func (q *Queries) BlockTime(ctx context.Context, blockSeq int64) (int64, error) {
-	var at sql.NullInt64
-	err := q.db.QueryRowContext(ctx, `SELECT MAX(time) FROM (
-		SELECT time FROM core_write_events WHERE block_seq = ?1
-		UNION ALL SELECT time FROM reported_write_events WHERE block_seq = ?1)`, blockSeq).Scan(&at)
-	return at.Int64, err
-}
-
 func (q *Queries) LastBlockSeq(ctx context.Context) (int64, error) {
 	var seq int64
 	err := q.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(block_seq), 0) FROM blocks`).Scan(&seq)
@@ -216,12 +225,12 @@ type BlockWriter struct {
 	bytes  int64
 }
 
-// OpenBlock starts the block after the one numbered last, whose seal is
-// before. q runs in the transaction of the block.
-func (q *Queries) OpenBlock(last int64, before apigen.BlockSeal) *BlockWriter {
+// OpenBlock starts the block after last, at time on the leader's clock. q
+// runs in the transaction of the block.
+func (q *Queries) OpenBlock(last apigen.BlockMeta, time int64) *BlockWriter {
 	return &BlockWriter{
 		q:      q,
-		block:  apigen.Block{BlockSeq: last + 1, Epoch: Epoch, Seal: cloneSeal(before)},
+		block:  apigen.Block{BlockSeq: last.BlockSeq + 1, Epoch: Epoch, Time: time, Seal: cloneSeal(last.Seal)},
 		stored: map[Stream][]*storedEvent{},
 		open:   map[Stream]bool{},
 		fold:   reduction{q: q},
@@ -268,7 +277,7 @@ func (w *BlockWriter) event(ctx context.Context, s Stream) (*storedEvent, *apige
 	if !w.open[s] {
 		head := headOf(&w.block.Seal, s)
 		head.WriteSeq++
-		event := &storedEvent{blockSeq: w.block.BlockSeq, writeSeq: head.WriteSeq, header: w.header}
+		event := &storedEvent{blockSeq: w.block.BlockSeq, blockTime: w.block.Time, writeSeq: head.WriteSeq, header: w.header}
 		if err := w.q.insertEvent(ctx, s, event); err != nil {
 			return nil, nil, err
 		}
@@ -340,14 +349,16 @@ func (w *BlockWriter) Seal(ctx context.Context) (*apigen.Block, error) {
 	if w.Empty() {
 		return nil, fmt.Errorf("block %d: no mutation", w.block.BlockSeq)
 	}
+	stored := &storedBlock{seq: w.block.BlockSeq, epoch: w.block.Epoch, time: w.block.Time, events: w.stored}
 	for _, s := range Streams {
-		if events := w.stored[s]; len(events) > 0 {
+		if len(w.stored[s]) > 0 {
 			head := headOf(&w.block.Seal, s)
-			head.Hash = streamHash(head.Hash, s, w.block.BlockSeq, events)
+			head.Hash = streamHash(head.Hash, s, stored)
 		}
 	}
+	stored.seal = w.block.Seal
 	var err error
-	if w.bytes, err = w.q.insertBlock(ctx, &storedBlock{seq: w.block.BlockSeq, epoch: w.block.Epoch, events: w.stored, seal: w.block.Seal}); err != nil {
+	if w.bytes, err = w.q.insertBlock(ctx, stored); err != nil {
 		return nil, err
 	}
 	return &w.block, nil
@@ -360,8 +371,8 @@ func (w *BlockWriter) Bytes() int64 { return w.bytes }
 // size of the block to the size of the log, and returns that size: the bytes
 // of the block as a record of a file of blocks.
 func (q *Queries) insertBlock(ctx context.Context, b *storedBlock) (int64, error) {
-	if _, err := q.db.ExecContext(ctx, `INSERT INTO blocks (block_seq, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash) VALUES (?, ?, ?, ?, ?, ?)`,
-		b.seq, b.epoch, b.seal.Core.WriteSeq, b.seal.Core.Hash, b.seal.Reported.WriteSeq, b.seal.Reported.Hash); err != nil {
+	if _, err := q.db.ExecContext(ctx, `INSERT INTO blocks (`+blockColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		b.seq, b.epoch, b.time, b.seal.Core.WriteSeq, b.seal.Core.Hash, b.seal.Reported.WriteSeq, b.seal.Reported.Hash); err != nil {
 		return 0, err
 	}
 	size := blockBytes(b)
@@ -412,8 +423,8 @@ func (q *Queries) measureLog(ctx context.Context) error {
 
 func (q *Queries) insertEvent(ctx context.Context, s Stream, e *storedEvent) error {
 	sessionKind, sessionID := sessionColumns(e.header.Session)
-	_, err := q.db.ExecContext(ctx, `INSERT INTO `+s.events()+` (write_seq, block_seq, time, author_kind, author, session_kind, session_id, author_time, operation_group) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.writeSeq, e.blockSeq, e.header.Time, int64(e.header.AuthorKind), e.header.Author, sessionKind, sessionID, e.header.AuthorTime, int64(e.header.OperationGroupID))
+	_, err := q.db.ExecContext(ctx, `INSERT INTO `+s.events()+` (write_seq, block_seq, author_kind, author, session_kind, session_id, author_time, operation_group) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.writeSeq, e.blockSeq, int64(e.header.AuthorKind), e.header.Author, sessionKind, sessionID, e.header.AuthorTime, int64(e.header.OperationGroupID))
 	return err
 }
 
@@ -424,18 +435,19 @@ func (q *Queries) insertMutation(ctx context.Context, s Stream, writeSeq uint64,
 }
 
 func (q *Queries) storedBlocks(ctx context.Context, after, upTo int64) ([]*storedBlock, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT block_seq, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash FROM blocks WHERE block_seq > ? AND block_seq <= ? ORDER BY block_seq`, after, upTo)
+	rows, err := q.db.QueryContext(ctx, `SELECT `+blockColumns+` FROM blocks WHERE block_seq > ? AND block_seq <= ? ORDER BY block_seq`, after, upTo)
 	if err != nil {
 		return nil, err
 	}
 	var out []*storedBlock
 	bySeq := map[int64]*storedBlock{}
 	for rows.Next() {
-		b := &storedBlock{events: map[Stream][]*storedEvent{}}
-		if err := rows.Scan(&b.seq, &b.epoch, &b.seal.Core.WriteSeq, &b.seal.Core.Hash, &b.seal.Reported.WriteSeq, &b.seal.Reported.Hash); err != nil {
+		var meta apigen.BlockMeta
+		if err := scanBlock(rows.Scan, &meta); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		b := &storedBlock{seq: meta.BlockSeq, epoch: meta.Epoch, time: meta.Time, seal: meta.Seal, events: map[Stream][]*storedEvent{}}
 		out = append(out, b)
 		bySeq[b.seq] = b
 	}
@@ -449,9 +461,6 @@ func (q *Queries) storedBlocks(ctx context.Context, after, upTo int64) ([]*store
 		}
 		for _, e := range events {
 			b := bySeq[e.blockSeq]
-			if b == nil {
-				return nil, fmt.Errorf("%s event %d: block %d is missing", s, e.writeSeq, e.blockSeq)
-			}
 			b.events[s] = append(b.events[s], e)
 		}
 	}
@@ -459,12 +468,12 @@ func (q *Queries) storedBlocks(ctx context.Context, after, upTo int64) ([]*store
 }
 
 // storedEvents reads the events of one stream that match where, in order of
-// write_seq, each with its mutations in the order they were written. An
-// event of a converted log may hold no mutation.
+// write_seq, each with the time of its block and with its mutations in the
+// order they were written. An event of a converted log may hold no mutation.
 func (q *Queries) storedEvents(ctx context.Context, s Stream, where string, args ...any) ([]*storedEvent, error) {
-	rows, err := q.db.QueryContext(ctx, `SELECT e.write_seq, e.block_seq, e.time, e.author_kind, e.author, e.session_kind, e.session_id, e.author_time, e.operation_group,
+	rows, err := q.db.QueryContext(ctx, `SELECT e.write_seq, e.block_seq, b.time, e.author_kind, e.author, e.session_kind, e.session_id, e.author_time, e.operation_group,
 m.entity_type, m.entity_id, m.kind, m.version, m.source_id, m.payload
-FROM `+s.events()+` e LEFT JOIN `+s.mutations()+` m ON m.write_seq = e.write_seq
+FROM `+s.events()+` e LEFT JOIN blocks b ON b.block_seq = e.block_seq LEFT JOIN `+s.mutations()+` m ON m.write_seq = e.write_seq
 WHERE `+where+`
 ORDER BY e.write_seq, m.idx`, args...)
 	if err != nil {
@@ -475,16 +484,19 @@ ORDER BY e.write_seq, m.idx`, args...)
 	for rows.Next() {
 		var writeSeq, sessionID uint64
 		var blockSeq, authorKind, sessionKind, group int64
-		var entityType, entityID, kind, version, source sql.NullInt64
+		var blockTime, entityType, entityID, kind, version, source sql.NullInt64
 		var header apigen.EventHeader
 		var m storedMutation
-		if err := rows.Scan(&writeSeq, &blockSeq, &header.Time, &authorKind, &header.Author, &sessionKind, &sessionID, &header.AuthorTime, &group,
+		if err := rows.Scan(&writeSeq, &blockSeq, &blockTime, &authorKind, &header.Author, &sessionKind, &sessionID, &header.AuthorTime, &group,
 			&entityType, &entityID, &kind, &version, &source, &m.payload); err != nil {
 			return nil, err
 		}
+		if !blockTime.Valid {
+			return nil, fmt.Errorf("%s event %d: block %d is missing", s, writeSeq, blockSeq)
+		}
 		if n := len(out); n == 0 || out[n-1].writeSeq != writeSeq {
 			header.AuthorKind, header.Session, header.OperationGroupID = apigen.AuthorKind(authorKind), sessionOf(sessionKind, sessionID), apigen.OperationGroup(group)
-			out = append(out, &storedEvent{blockSeq: blockSeq, writeSeq: writeSeq, header: header})
+			out = append(out, &storedEvent{blockSeq: blockSeq, blockTime: blockTime.Int64, writeSeq: writeSeq, header: header})
 		}
 		if !entityType.Valid {
 			continue
@@ -534,7 +546,7 @@ func decodeStoredEvent(e *storedEvent) (apigen.WriteEvent, error) {
 }
 
 func decodeStoredBlock(b *storedBlock) (*apigen.Block, error) {
-	block := &apigen.Block{BlockSeq: b.seq, Epoch: b.epoch, Seal: b.seal}
+	block := &apigen.Block{BlockSeq: b.seq, Epoch: b.epoch, Time: b.time, Seal: b.seal}
 	for _, s := range Streams {
 		for _, e := range b.events[s] {
 			event, err := decodeStoredEvent(e)
@@ -567,9 +579,11 @@ func (q *Queries) Blocks(ctx context.Context, after, upTo int64) ([]*apigen.Bloc
 }
 
 // StreamBlock is what one block wrote to one stream, read without the other
-// stream: the events, and the head of the stream after the block.
+// stream: the time of the block, the events, and the head of the stream
+// after the block.
 type StreamBlock struct {
 	BlockSeq int64
+	Time     int64
 	Events   []apigen.WriteEvent
 	Head     apigen.StreamHead
 }
@@ -614,7 +628,7 @@ func (q *Queries) StreamBlocks(ctx context.Context, s Stream, afterWriteSeq uint
 			return nil, fmt.Errorf("%s: %w", s, err)
 		}
 		if n := len(out); n == 0 || out[n-1].BlockSeq != e.blockSeq {
-			out = append(out, StreamBlock{BlockSeq: e.blockSeq, Head: heads[e.blockSeq]})
+			out = append(out, StreamBlock{BlockSeq: e.blockSeq, Time: e.blockTime, Head: heads[e.blockSeq]})
 		}
 		current := &out[len(out)-1]
 		current.Events = append(current.Events, event)
@@ -628,7 +642,11 @@ const logPageBlocks = 2_000
 // and of the events of each stream have no gap, and the hash of each stream
 // is the one the log gives.
 func (q *Queries) VerifyLog(ctx context.Context) error {
-	return q.walkLog(ctx, func(b *storedBlock, s Stream, head *apigen.StreamHead) error {
+	return q.verifyLog(ctx, streamHash)
+}
+
+func (q *Queries) verifyLog(ctx context.Context, hash streamHasher) error {
+	return q.walkLog(ctx, hash, func(b *storedBlock, s Stream, head *apigen.StreamHead) error {
 		sealed := headOf(&b.seal, s)
 		if sealed.WriteSeq != head.WriteSeq || !bytes.Equal(sealed.Hash, head.Hash) {
 			return fmt.Errorf("block %d: the seal of %s is event %d with hash %x, and the log gives event %d with hash %x", b.seq, s, sealed.WriteSeq, sealed.Hash, head.WriteSeq, head.Hash)
@@ -637,11 +655,14 @@ func (q *Queries) VerifyLog(ctx context.Context) error {
 	})
 }
 
+type streamHasher func(before []byte, s Stream, b *storedBlock) []byte
+
 // walkLog reads every block in order and gives each stream of each block to
-// visit, with the head of the stream after the block as the log gives it. It
-// refuses a gap in the numbers of the blocks or of the events of a stream.
-func (q *Queries) walkLog(ctx context.Context, visit func(b *storedBlock, s Stream, head *apigen.StreamHead) error) error {
-	last, _, err := q.LastSeal(ctx)
+// visit, with the head of the stream after the block as the log gives it
+// under hash. It refuses a gap in the numbers of the blocks or of the events
+// of a stream.
+func (q *Queries) walkLog(ctx context.Context, hash streamHasher, visit func(b *storedBlock, s Stream, head *apigen.StreamHead) error) error {
+	last, err := q.LastBlockSeq(ctx)
 	if err != nil {
 		return err
 	}
@@ -670,7 +691,7 @@ func (q *Queries) walkLog(ctx context.Context, visit func(b *storedBlock, s Stre
 					head.WriteSeq = e.writeSeq
 				}
 				if len(events) > 0 {
-					head.Hash = streamHash(head.Hash, s, b.seq, events)
+					head.Hash = hash(head.Hash, s, b)
 				}
 				if err := visit(b, s, head); err != nil {
 					return err

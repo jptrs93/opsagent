@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    PICKUP_TTL_MS,
+    REQUEST_TTL_MS,
     STATUS,
     orderSessions,
+    pickupExpired,
+    requestExpired,
     sessionExpired,
     sessionLive,
     sessionPending,
@@ -47,7 +51,7 @@ test("a missing token is not treated as expired", () => {
     assert.equal(sessionExpired({}, NOW), false);
     assert.equal(sessionExpired({token: undefined}, NOW), false);
     assert.equal(sessionExpired({token: {prefix: "tok", expiresAt: new Date(0)}}, NOW), false);
-    assert.equal(sessionPending(pending("p")), true);
+    assert.equal(sessionPending(pending("p"), NOW), true);
 });
 
 test("status reports why a session stopped, not just that it did", () => {
@@ -95,4 +99,27 @@ test("only pending and live sessions can be stopped", () => {
 test("an empty or missing list is handled", () => {
     assert.deepEqual(orderSessions([], NOW), []);
     assert.deepEqual(orderSessions(undefined, NOW), []);
+});
+
+test("a request older than its time to be approved is expired, with nothing written", () => {
+    const request = {...pending("p"), createdAt: new Date(NOW - REQUEST_TTL_MS)};
+    assert.equal(requestExpired(request, NOW), true);
+    assert.equal(sessionPending(request, NOW), false);
+    assert.equal(sessionStoppable(request, NOW), false);
+    assert.equal(sessionStatus(request, NOW).label, "Expired");
+    const fresh = {...pending("q"), createdAt: new Date(NOW - REQUEST_TTL_MS + 1000)};
+    assert.equal(requestExpired(fresh, NOW), false);
+    assert.equal(sessionPending(fresh, NOW), true);
+    assert.deepEqual(orderSessions([request, session("a"), fresh], NOW).map((s) => s.id), ["q", "a", "p"]);
+});
+
+test("an approval that was not collected in time is expired", () => {
+    const approved = {...session("a"), token: undefined, approvedAt: new Date(NOW - PICKUP_TTL_MS)};
+    assert.equal(pickupExpired(approved, NOW), true);
+    assert.equal(sessionLive(approved, NOW), false);
+    assert.equal(sessionStatus(approved, NOW).label, "Expired, not collected");
+    const waiting = {...approved, approvedAt: new Date(NOW - PICKUP_TTL_MS + 1000)};
+    assert.equal(pickupExpired(waiting, NOW), false);
+    assert.equal(sessionStatus(waiting, NOW).label, "Approved, not collected");
+    assert.equal(pickupExpired({...session("b"), approvedAt: new Date(NOW - 2 * PICKUP_TTL_MS)}, NOW), false);
 });

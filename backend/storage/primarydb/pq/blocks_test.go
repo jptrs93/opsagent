@@ -79,7 +79,7 @@ func TestTheLogReadsBackAsBlocksAndAsEachStream(t *testing.T) {
 	if !reflect.DeepEqual(user.Seal.Reported, genesis.Seal.Reported) {
 		t.Fatal("a block that does not write reported changed its head")
 	}
-	if h := user.Core.Value.Events[0].Header; h.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_USER || h.Author != 7 || h.Session.Value.Value.UserSession == nil || *h.Session.Value.Value.UserSession != 3 || h.Time != 1000 || h.AuthorTime != 1000 {
+	if h := user.Core.Value.Events[0].Header; h.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_USER || h.Author != 7 || h.Session.Value.Value.UserSession == nil || *h.Session.Value.Value.UserSession != 3 || user.Time != 1000 || h.AuthorTime != 1000 {
 		t.Fatalf("the header of a user's write: %+v", h)
 	}
 	if h := agent.Core.Value.Events[0].Header; h.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_USER || h.Author != 7 || h.Session.Value.Value.AgentSession == nil || *h.Session.Value.Value.AgentSession != 4 {
@@ -99,13 +99,13 @@ func TestTheLogReadsBackAsBlocksAndAsEachStream(t *testing.T) {
 	if len(core) != 2 || len(statuses) != 2 {
 		t.Fatalf("block 4 holds %d core events and %d reported events, want two of each", len(core), len(statuses))
 	}
-	if !reflect.DeepEqual(core[0].Header, statuses[0].Header) || core[0].Header.Author != 1 || core[0].Header.Time != 5000 {
+	if !reflect.DeepEqual(core[0].Header, statuses[0].Header) || core[0].Header.Author != 1 || core[0].Header.AuthorTime != 5000 || three.Time != 5000 {
 		t.Fatalf("an author that writes both streams has the headers %+v and %+v", core[0].Header, statuses[0].Header)
 	}
-	if h := statuses[1].Header; h.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_NODE || h.Author != 9 || h.Time != 5001 {
+	if h := statuses[1].Header; h.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_NODE || h.Author != 9 || h.AuthorTime != 5001 {
 		t.Fatalf("the header of a worker's report: %+v", h)
 	}
-	if h := core[1].Header; h.Author != 7 || h.Time != 5002 {
+	if h := core[1].Header; h.Author != 7 || h.AuthorTime != 5002 {
 		t.Fatalf("the header of the user's write in block 4: %+v", h)
 	}
 	for i, want := range [][]string{{"INSTANCE:CREATE:v1"}, {"PLAIN_VALUE:CREATE:v1"}} {
@@ -131,7 +131,7 @@ func TestTheLogReadsBackAsBlocksAndAsEachStream(t *testing.T) {
 	if md, err := q.MetadataOf(ctx, instanceType, 5); err != nil || !accepted(md, 4, 4, 5000) || md.Authorship.Author != 1 || md.Authorship.Version != 1 {
 		t.Fatalf("the metadata of the instance block 4 wrote = %+v, %v", md, err)
 	}
-	if md, err := q.MetadataOf(ctx, plainValueType, 3); err != nil || !accepted(md, 4, 5, 5002) ||
+	if md, err := q.MetadataOf(ctx, plainValueType, 3); err != nil || !accepted(md, 4, 5, 5000) || md.Authorship.Time != 5002 ||
 		md.Authorship.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_USER || md.Authorship.Author != 7 || md.Authorship.Session.Value.Value.UserSession == nil {
 		t.Fatalf("the metadata of the plain value block 4 wrote = %+v, %v", md, err)
 	}
@@ -230,7 +230,7 @@ func TestViewStateIsMarkedAtTheCloseOfEachEvent(t *testing.T) {
 	if err != nil || len(versions) != 2 || versions[0].Version() != 1 || versions[1].Version() != 2 {
 		t.Fatalf("versions while the instance pins the first = %+v, %v", versions, err)
 	}
-	if md := versions[1].Metadata; md.Acceptance.BlockSeq != 2 || md.Acceptance.WriteSeq != 4 || md.CreatedTime != 1000 || md.Acceptance.Time != 1001 {
+	if md := versions[1].Metadata; md.Acceptance.BlockSeq != 2 || md.Acceptance.WriteSeq != 4 || md.CreatedTime != 1000 || md.Acceptance.Time != 1000 || md.Authorship.Time != 1001 {
 		t.Fatalf("the metadata of the second version = %+v", md)
 	}
 	gone := *instance
@@ -250,14 +250,15 @@ func TestVerifyLogFindsAChangedRow(t *testing.T) {
 		"a payload":           {`UPDATE core_write_event_mutations SET payload = payload || x'00' WHERE write_seq = 2 AND idx = 0`, "block 2: the seal of core"},
 		"a mutation header":   {`UPDATE core_write_event_mutations SET entity_id = 99 WHERE write_seq = 3 AND idx = 2`, "block 3: the seal of core"},
 		"a stated version":    {`UPDATE core_write_event_mutations SET version = 9 WHERE write_seq = 3 AND idx = 0`, "block 3: the seal of core"},
-		"an event header":     {`UPDATE reported_write_events SET time = time + 1 WHERE write_seq = 1`, "block 4: the seal of reported"},
+		"an event header":     {`UPDATE reported_write_events SET author_time = author_time + 1 WHERE write_seq = 1`, "block 4: the seal of reported"},
+		"the time of a block": {`UPDATE blocks SET time = time + 1 WHERE block_seq = 5`, "block 5: the seal of reported"},
 		"an author":           {`UPDATE core_write_events SET author = 8 WHERE write_seq = 5`, "block 4: the seal of core"},
 		"a session":           {`UPDATE core_write_events SET session_id = 9 WHERE write_seq = 2`, "block 2: the seal of core"},
 		"a removed mutation":  {`DELETE FROM core_write_event_mutations WHERE write_seq = 3 AND idx = 2`, "block 3: the seal of core"},
 		"a renumbered event":  {`UPDATE reported_write_event_mutations SET write_seq = 4 WHERE write_seq = 3; UPDATE reported_write_events SET write_seq = 4 WHERE write_seq = 3`, "reported event 4 follows event 2"},
 		"a seal":              {`UPDATE blocks SET core_hash = x'00' WHERE block_seq = 5`, "block 5: the seal of core"},
 		"a removed block":     {`DELETE FROM blocks WHERE block_seq = 3`, "block 3 is missing"},
-		"a block of no event": {`INSERT INTO blocks (block_seq, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash) SELECT 6, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash FROM blocks WHERE block_seq = 5`, "block 6: no event"},
+		"a block of no event": {`INSERT INTO blocks (block_seq, epoch, time, core_write_seq, core_hash, reported_write_seq, reported_hash) SELECT 6, epoch, time, core_write_seq, core_hash, reported_write_seq, reported_hash FROM blocks WHERE block_seq = 5`, "block 6: no event"},
 		"a renumbered block":  {`UPDATE blocks SET block_seq = 7 WHERE block_seq = 5; UPDATE reported_write_events SET block_seq = 7 WHERE block_seq = 5`, "block 7 follows block 4"},
 	} {
 		q := openForTest(filepath.Join(t.TempDir(), "primary.db"))

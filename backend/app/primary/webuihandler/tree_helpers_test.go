@@ -203,21 +203,17 @@ func (f *testFollower) apply(msg *apigen.EventStreamMsg) {
 		return
 	}
 	block := &msg.Block.Value
-	if block.BlockSeq != msg.BlockSeq || block.Time == 0 {
-		f.t.Fatalf("a block frame at block %d and time %d in a message at block %d", block.BlockSeq, block.Time, msg.BlockSeq)
+	at := &block.Block
+	if at.BlockSeq != msg.BlockSeq || at.Time == 0 || at.Epoch == 0 || len(at.Seal.Core.Hash) == 0 || len(at.Seal.Reported.Hash) == 0 {
+		f.t.Fatalf("a block frame at the block %+v in a message at block %d", *at, msg.BlockSeq)
 	}
 	if !block.Core.Present && !block.Reported.Present {
-		f.t.Fatalf("a block frame at block %d holds no frame", block.BlockSeq)
+		f.t.Fatalf("a block frame at block %d holds no frame", at.BlockSeq)
 	}
-	if block.Core.Present && block.Core.Value.WriteSeq < f.coreSeq || block.Reported.Present && block.Reported.Value.WriteSeq < f.reportedSeq {
-		f.t.Fatalf("a frame at event %d of core and %d of reported followed one at %d and %d", block.Core.Value.WriteSeq, block.Reported.Value.WriteSeq, f.coreSeq, f.reportedSeq)
+	if at.Seal.Core.WriteSeq < f.coreSeq || at.Seal.Reported.WriteSeq < f.reportedSeq {
+		f.t.Fatalf("a frame at event %d of core and %d of reported followed one at %d and %d", at.Seal.Core.WriteSeq, at.Seal.Reported.WriteSeq, f.coreSeq, f.reportedSeq)
 	}
-	if block.Core.Present {
-		f.coreSeq = block.Core.Value.WriteSeq
-	}
-	if block.Reported.Present {
-		f.reportedSeq = block.Reported.Value.WriteSeq
-	}
+	f.coreSeq, f.reportedSeq = at.Seal.Core.WriteSeq, at.Seal.Reported.WriteSeq
 	sentOf(frameOf(msg)).Each(func(_ apigen.StateTree, change *apigen.StateChange) {
 		for _, key := range change.Path {
 			if key > maxBrowserInteger {

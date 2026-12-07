@@ -6,7 +6,6 @@ import {
 import {deploymentsS, deploymentsStreamS, machinesS, spacesS} from "../state/deployments.js";
 import {deploymentHistoryPanel} from "../components/deploymentHistory.js";
 import {deploymentNetworkPolicies} from "../components/networkPolicySummary.js";
-import {openDeployGroupUpdateOverlay} from "../components/openDeployGroupUpdateOverlay.js";
 import {prepareOutputOverlay} from "../components/prepareOutputOverlay.js";
 import {runReportOverlay} from "../components/runReportOverlay.js";
 import {exportConfigOverlay} from "../components/exportConfigOverlay.js";
@@ -18,7 +17,7 @@ import {formatDeploymentLabel, restartDeploymentOverlay, restartDeploymentPayloa
 import {capi} from "../capi/index.js";
 import {deleteDeployment, updateDeployment} from "../state/deploymentWrites.js";
 import {nodeDisplayName} from "../lib/machines.js";
-import {containerWorkload, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyRecords, isSelfDeployment, placementNodeId, desiredRunning} from "../lib/deployment.js";
+import {containerWorkload, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyRecords, placementNodeId, desiredRunning} from "../lib/deployment.js";
 import {deploymentUsages} from "../lib/referenceUsage.js";
 import {authorDisplayName} from "../lib/users.js";
 import {preparerPhase} from "../lib/preparerStatus.js";
@@ -32,56 +31,10 @@ const { div, h2, p, button, input, label: labelTag, a, table, thead, tbody, tr, 
 const INSPECTOR_WIDTH_KEY = 'opsagent_status_inspector_width';
 const HIDDEN_SPACES_KEY = 'opsagent_status_hidden_spaces';
 const HIDDEN_STATES_KEY = 'opsagent_status_hidden_states';
-const SHOW_OPENDEPLOY_KEY = 'opsagent_show_opendeploy';
-const OPENDEPLOY_SPACE_ID = 0;
 const STATUS_NO_DEPLOYMENT = 1;
 const STATUS_RUNNING = 2;
 const STATUS_STOPPED = 3;
 const STATUS_STARTING = 4;
-const openDeployRepo = 'github.com/jptrs93/opsagent';
-
-const isOpenDeployDeployment = deployment => {
-    const name = deployment?.name || deployment?.name || '';
-    const spaceId = Number(deployment?.spaceId ?? deployment?.spaceId ?? -1);
-    return spaceId === OPENDEPLOY_SPACE_ID && (name === 'opendeploy' || name === 'opendeploy-net');
-};
-
-// makeSystemGroups collapses the per-node system deployment rows into one
-// merged group row per name. Members are ordered secondaries first (by node
-// name), primary last — the same order the group upgrade overlay walks.
-const makeSystemGroups = (rows, machines) => {
-    const byName = new Map();
-    const rest = [];
-    for (const row of rows) {
-        if (isOpenDeployDeployment(row)) {
-            if (!byName.has(row.name)) byName.set(row.name, []);
-            byName.get(row.name).push(row);
-        } else {
-            rest.push(row);
-        }
-    }
-    const isPrimaryNode = (nodeId) => (machines || []).some(machine => machine.isPrimary && Number(machine.id) === Number(nodeId));
-    // opendeploy-net first, opendeploy last, matching the pre-group sort that
-    // kept the agent's own deployment at the bottom of the table.
-    const groups = ['opendeploy-net', 'opendeploy'].flatMap(name => {
-        const members = byName.get(name);
-        if (!members?.length) return [];
-        const sorted = [...members]
-            .map(member => ({...member, isPrimaryNode: isPrimaryNode(member.nodeId)}))
-            .sort((a, b) => (a.isPrimaryNode - b.isPrimaryNode)
-                || (a.node || '').localeCompare(b.node || '')
-                || (a.id - b.id));
-        return [{
-            isSystemGroup: true,
-            id: sorted[0].id,
-            name,
-            spaceId: OPENDEPLOY_SPACE_ID,
-            spaceName: sorted[0].spaceName,
-            members: sorted,
-        }];
-    });
-    return {rest, groups};
-};
 
 function loadInspectorWidth() {
     try {
@@ -99,9 +52,8 @@ function loadHiddenSpaces() {
     try {
         const raw = localStorage.getItem(HIDDEN_SPACES_KEY);
         if (raw) return new Set(JSON.parse(raw).map(Number));
-        if (localStorage.getItem(SHOW_OPENDEPLOY_KEY) === 'true') return new Set();
     } catch {}
-    return new Set([OPENDEPLOY_SPACE_ID]);
+    return new Set();
 }
 
 function saveHiddenSpaces(set) {
@@ -117,7 +69,7 @@ const RUN_STATES = [
     {key: 'stopped', label: 'Stopped', dot: 'bg-gray-500'},
 ];
 const DEFAULT_HIDDEN_STATES = new Set(['stopped']);
-const rowRunState = (row) => (row.isSystemGroup || row.runnerType === 'opendeploy' || row.desiredRunning) ? 'running' : 'stopped';
+const rowRunState = (row) => row.desiredRunning ? 'running' : 'stopped';
 
 function loadHiddenStates() {
     try {
@@ -339,9 +291,6 @@ function revertDeploymentTargetVersionOverlay(deploymentId, historyConfig, getCu
 }
 
 const deploymentSourceView = (config) => {
-    if (isOpenDeployDeployment(config?.deployment)) {
-        return {variant: 'githubRelease', repo: openDeployRepo};
-    }
     const source = deploymentWorkload(config)?.source?.value || {};
     if (source.nixImageBuild) {
         return {variant: 'nixImageBuild', repo: source.nixImageBuild.repo || ''};
@@ -376,7 +325,6 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
     const prep = d.status?.preparer || {};
     const {variant, repo} = deploymentSourceView(d.config);
 
-    const runnerType = isSelfDeployment(d.config) ? 'opendeploy' : 'container';
     const spaceId = identity.spaceId || 0;
     const nodeId = placementNodeId(d.config);
     const node = nodeDisplayName(nodeId, machines);
@@ -384,7 +332,6 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
     const neverStarted = !d.instance && !desiredRunning(d.config);
     const existingStatus = runner.status || (neverStarted ? STATUS_STOPPED : 0);
     const uiExistingStatus = nodeMissing && existingStatus === STATUS_RUNNING ? 0 : existingStatus;
-    const systemDeployment = isOpenDeployDeployment({spaceId, name: identity.name});
     const instances = (d.instances || []).map((state) => {
         const instance = state.instance || {};
         const instanceRunner = state.status?.runner || {};
@@ -425,12 +372,9 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
         spaceName: spaceNames.get(spaceId) || `space ${spaceId}`,
         variant,
         repo,
-        runnerType,
         runnerPresent: Boolean(d.status?.runner),
         existingStatus: uiExistingStatus,
-        canDelete: systemDeployment
-            ? nodeMissing
-            : uiExistingStatus === STATUS_STOPPED || (nodeMissing && uiExistingStatus === 0),
+        canDelete: uiExistingStatus === STATUS_STOPPED || (nodeMissing && uiExistingStatus === 0),
         nodeMissing,
         existingVersion: runner.runningVersion || '',
         numberOfRestarts: runner.numberOfRestarts || 0,
@@ -515,24 +459,12 @@ const instanceStatusView = (member, instance) => {
     };
 };
 
-const subInstances = (row) => row.isSystemGroup
-    ? row.members.flatMap((member) => {
-        const instances = member.instances?.length > 0 ? member.instances : [member];
-        return instances.map((instance, index) => ({
-            member,
-            instance,
-            node: member.node,
-            isPrimaryNode: Boolean(member.isPrimaryNode),
-            testSuffix: `${row.name}-${member.node}${instances.length > 1 ? `-${instance.instanceId || index + 1}` : ''}`,
-        }));
-    })
-    : (row.instances?.length > 0 ? row.instances : [row]).map((instance, index) => ({
-        member: row,
-        instance,
-        node: instance.node || row.node,
-        isPrimaryNode: false,
-        testSuffix: `${row.name}-${instance.instanceId || index + 1}`,
-    }));
+const subInstances = (row) => (row.instances?.length > 0 ? row.instances : [row]).map((instance, index) => ({
+    member: row,
+    instance,
+    node: instance.node || row.node,
+    testSuffix: `${row.name}-${instance.instanceId || index + 1}`,
+}));
 
 const groupSubs = (subs, keyFn) => {
     const out = [];
@@ -625,7 +557,6 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     const search = van.state('');
     const selectedRowId = van.state(null);
     const inspectorTab = van.state('details');
-    const historyMemberId = van.state(0);
     const hiddenSpaces = van.state(loadHiddenSpaces());
     const hiddenStates = van.state(loadHiddenStates());
     const collapsedSpaces = van.state(new Set());
@@ -640,7 +571,6 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     const select = (rowId) => {
         if (selectedRowId.val !== rowId || deletedOpen.val) {
             inspectorTab.val = 'details';
-            historyMemberId.val = 0;
             historyCache = {key: '', node: null};
         }
         deletedOpen.val = null;
@@ -662,7 +592,6 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         };
         load().then((history) => { historyS.val = history; }).catch(() => {});
         inspectorTab.val = 'details';
-        historyMemberId.val = 0;
         historyCache = {key: '', node: null};
         selectedRowId.val = null;
         deletedOpen.val = {record, historyS, load};
@@ -704,10 +633,6 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     };
 
     const onUpdate = (deploymentRow) => {
-        if (deploymentRow.isSystemGroup) {
-            overlayNode.val = openDeployGroupUpdateOverlay(deploymentRow, closeOverlay);
-            return;
-        }
         hooks.onUpdate(deploymentRow, findRawConfig(deploymentRow.id));
     };
 
@@ -775,7 +700,6 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         select(newId);
     };
     const onMove = (deploymentRow) => {
-        if (deploymentRow.isSystemGroup || deploymentRow.spaceId === OPENDEPLOY_SPACE_ID) return;
         overlayNode.val = spaceMoveOverlay({
             kind: "deployment",
             id: deploymentRow.id,
@@ -795,7 +719,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         });
     };
     const onRestart = (deploymentRow) => {
-        if (!deploymentRow.desiredRunning || deploymentRow.isSystemGroup) return;
+        if (!deploymentRow.desiredRunning) return;
         overlayNode.val = restartDeploymentOverlay({
             deploymentRow,
             rawConfig: findRawConfig(deploymentRow.id),
@@ -838,7 +762,6 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         row.node,
         row.spaceName,
         row.repo,
-        row.runnerType,
         row.existingVersion,
         row.deployedVersion,
         ...(row.instances || []).map(instance => instance.existingVersion),
@@ -847,20 +770,14 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     const filterDeployments = (rows) => {
         const query = search.val.trim().toLowerCase();
         if (!query) return rows;
-        return rows.filter(row => {
-            const values = row.isSystemGroup
-                ? [row.name, row.spaceName, ...row.members.flatMap(rowSearchValues)]
-                : rowSearchValues(row);
-            return values.some(value => String(value || '').toLowerCase().includes(query));
-        });
+        return rows.filter(row => rowSearchValues(row).some(value => String(value || '').toLowerCase().includes(query)));
     };
 
     const deploymentViewS = van.derive(() => {
         const allRows = mapDeploymentsToView(deploymentsS.val, spacesS.val, machinesS.val);
         const spaceRows = allRows.filter(row => !hiddenSpaces.val.has(Number(row.spaceId)));
         const visibleRows = spaceRows.filter(row => !hiddenStates.val.has(rowRunState(row)));
-        const {rest, groups} = makeSystemGroups(visibleRows, machinesS.val);
-        const filtered = filterDeployments([...rest, ...groups]);
+        const filtered = filterDeployments(visibleRows);
 
         if (deploymentsStreamS.val.status !== 'connected' && allRows.length === 0) {
             return {message: deploymentsStreamS.val.sentence, rows: []};
@@ -878,10 +795,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             return {message: 'No deployments match your search.', rows: []};
         }
 
-        const groupRank = (row) => row.isSystemGroup ? (row.name === 'opendeploy' ? 2 : 1) : 0;
-        const rows = [...filtered].sort((a, b) => (a.spaceId === 0) - (b.spaceId === 0)
-            || (a.spaceId - b.spaceId)
-            || (groupRank(a) - groupRank(b))
+        const rows = [...filtered].sort((a, b) => (a.spaceId - b.spaceId)
             || (a.name || '').localeCompare(b.name || '')
             || (a.node || '').localeCompare(b.node || '')
             || (a.id - b.id));
@@ -930,7 +844,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
                 class: `flex items-center ${stacked ? 'gap-1.5' : 'gap-1'} min-w-0 ${view.tone}` +
                     (view.hasRunOutput ? ' cursor-pointer hover:brightness-125' : ''),
             };
-            if (!row.isSystemGroup && total === 1) attrs["data-testid"] = `deployment-runner-status-${row.name}`;
+            if (total === 1) attrs["data-testid"] = `deployment-runner-status-${row.name}`;
             if (view.hasRunOutput) {
                 attrs.title = view.runOutputTitle;
                 attrs.onclick = (e) => { e.stopPropagation(); onShowRunOutput(g.first.member); };
@@ -969,7 +883,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         const labels = groups.map((g) => countLabel(g, total));
         const line = (g, i) => {
             const phase = preparePhaseView(g.first.instance);
-            const testID = !row.isSystemGroup && i === 0 ? `deployment-prepare-status-${row.name}` : undefined;
+            const testID = i === 0 ? `deployment-prepare-status-${row.name}` : undefined;
             if (!phase) {
                 return span({class: "text-gray-500", ...(testID ? {"data-testid": testID} : {})}, '-');
             }
@@ -1022,15 +936,8 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             last ? span({class: "truncate text-[11px] text-gray-500"}, formatDateTime(last, "")) : "");
     };
 
-    const latestAudit = (row) => {
-        if (!row.isSystemGroup) return {by: row.deployedBy, at: row.deployedAt};
-        const newest = [...row.members].sort((a, b) =>
-            (b.deployedAt instanceof Date ? b.deployedAt.getTime() : 0) - (a.deployedAt instanceof Date ? a.deployedAt.getTime() : 0))[0];
-        return {by: newest?.deployedBy, at: newest?.deployedAt};
-    };
-
     const deploymentRow = (row) => {
-        const audit = latestAudit(row);
+        const audit = {by: row.deployedBy, at: row.deployedAt};
         return tr(
             {
                 class: () => `dep-row ${selectedRowId.val === row.id ? "dep-row-selected" : ""}`,
@@ -1207,7 +1114,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     const spaceFilter = spacesFilter({
         hiddenS: hiddenSpaces,
         spaces: orderedSpaces,
-        defaultHidden: new Set([OPENDEPLOY_SPACE_ID]),
+        defaultHidden: new Set(),
         onChange: saveHiddenSpaces,
         buttonClass: "dep-filter",
         testid: "deployments-space-filter",
@@ -1320,21 +1227,19 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
                 factRow("Space", span({class: "inline-flex items-center gap-1.5 font-mono"},
                     spaceDot(row.spaceId), row.spaceName)),
                 factRow("Nodes", span({class: "font-mono"}, nodes.join(", ") || '-')),
-                ...(row.isSystemGroup ? [] : [
-                    factRow("Created", formatDateTime(row.createdAt, "-")),
-                    factRow(row.deleted ? "Deleted" : "Deployed", div({class: "flex items-center gap-1.5"},
-                        span(formatDateTime(row.deployedAt, "-")),
-                        span({class: "text-gray-600"}, "·"),
-                        span(() => authorDisplayName(row.deployedBy) || 'unknown'))),
-                    factRow("Target", row.deployedVersion
-                        ? span({class: "font-mono", title: row.deployedVersion}, shortVersion(row.deployedVersion))
-                        : span({class: "text-gray-500"}, '-')),
-                    ...(row.hasNetworking && !row.deleted ? [
-                        factRow("DNS name", div({class: "flex items-center gap-1.5 min-w-0"},
-                            span({class: "truncate font-mono"}, dns),
-                            copyButton(dns, "DNS name"))),
-                    ] : []),
-                ]),
+                factRow("Created", formatDateTime(row.createdAt, "-")),
+                factRow(row.deleted ? "Deleted" : "Deployed", div({class: "flex items-center gap-1.5"},
+                    span(formatDateTime(row.deployedAt, "-")),
+                    span({class: "text-gray-600"}, "·"),
+                    span(() => authorDisplayName(row.deployedBy) || 'unknown'))),
+                factRow("Target", row.deployedVersion
+                    ? span({class: "font-mono", title: row.deployedVersion}, shortVersion(row.deployedVersion))
+                    : span({class: "text-gray-500"}, '-')),
+                ...(row.hasNetworking && !row.deleted ? [
+                    factRow("DNS name", div({class: "flex items-center gap-1.5 min-w-0"},
+                        span({class: "truncate font-mono"}, dns),
+                        copyButton(dns, "DNS name"))),
+                ] : []),
             ));
     };
 
@@ -1358,9 +1263,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
                     {class: "dep-mini-row"},
                     miniTd({class: "font-mono text-gray-500"}, String(sub.instance.instanceId || '-')),
                     miniTd({class: "font-mono text-gray-300"},
-                        span({class: "flex items-center gap-1.5 min-w-0"},
-                            span({class: "truncate"}, sub.node || '-'),
-                            sub.isPrimaryNode ? span({class: "text-[9px] uppercase tracking-wide text-gray-500"}, 'primary') : '')),
+                        span({class: "truncate"}, sub.node || '-')),
                     miniTd({},
                         span({
                             class: `flex items-center gap-1.5 ${view.tone}` +
@@ -1448,27 +1351,21 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             factsTable(row),
             sectionLabel(`Instances · ${subInstances(row).length}`),
             div({class: "px-2 pb-2"}, instancesTable(row), crashNotes(row)),
-            ...(row.isSystemGroup ? [] : [
-                sectionLabel("Network policies"),
-                div({class: "px-2 pb-2"}, deploymentNetworkPolicies(row.id, row.spaceId)),
-            ])),
+            sectionLabel("Network policies"),
+            div({class: "px-2 pb-2"}, deploymentNetworkPolicies(row.id, row.spaceId))),
         div({class: "dep-hr flex flex-none flex-wrap gap-1.5 border-t px-3 py-2.5"},
             inspectorActionButton("Update", () => onUpdate(row), "dep-btn-primary"),
-            ...(row.isSystemGroup ? [] : [
-                ...(row.desiredRunning ? [inspectorActionButton("Restart", () => onRestart(row))] : []),
-                inspectorActionButton("Fork", () => onFork(row)),
-                inspectorActionButton("View config", () => onViewConfig(row)),
-                inspectorActionButton("Prepare output", () => onShowPrepareOutput(row)),
-                ...(row.variant === 'nixImageBuild' && row.repo ? [
-                    inspectorActionButton("Reset build store", () => onResetNixStore(row)),
-                ] : []),
-                ...(row.spaceId === OPENDEPLOY_SPACE_ID ? [] : [
-                    inspectorActionButton("Move", () => onMove(row), "", "deployment-move"),
-                ]),
-                ...(row.canDelete ? [
-                    inspectorActionButton("Delete", () => onDelete(row), "dep-btn-delete"),
-                ] : []),
-            ])),
+            ...(row.desiredRunning ? [inspectorActionButton("Restart", () => onRestart(row))] : []),
+            inspectorActionButton("Fork", () => onFork(row)),
+            inspectorActionButton("View config", () => onViewConfig(row)),
+            inspectorActionButton("Prepare output", () => onShowPrepareOutput(row)),
+            ...(row.variant === 'nixImageBuild' && row.repo ? [
+                inspectorActionButton("Reset build store", () => onResetNixStore(row)),
+            ] : []),
+            inspectorActionButton("Move", () => onMove(row), "", "deployment-move"),
+            ...(row.canDelete ? [
+                inspectorActionButton("Delete", () => onDelete(row), "dep-btn-delete"),
+            ] : [])),
     ];
 
     const historyPanelFor = (deploymentId) => {
@@ -1487,23 +1384,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         return [historyCache.node];
     };
 
-    const historyTab = (row) => {
-        if (!row.isSystemGroup) return [historyPanelFor(row.id)];
-        const memberId = row.members.some((m) => m.id === historyMemberId.val)
-            ? historyMemberId.val
-            : row.members[0].id;
-        return [
-            div({class: "dep-hr flex flex-none flex-wrap items-center gap-1 border-b px-2 py-1.5"},
-                ...row.members.map((member) => button({
-                    type: "button",
-                    class: `rounded px-2 py-0.5 text-[11px] cursor-pointer transition-colors ${member.id === memberId
-                        ? "bg-gray-700 text-gray-100"
-                        : "text-gray-500 hover:text-gray-200 hover:bg-gray-800"}`,
-                    onclick: () => { historyMemberId.val = member.id; },
-                }, member.node || `#${member.id}`))),
-            historyPanelFor(memberId),
-        ];
-    };
+    const historyTab = (row) => [historyPanelFor(row.id)];
 
     const inspectorTabButton = (key, text) => button({
         type: "button",

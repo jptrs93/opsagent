@@ -425,3 +425,23 @@ test("form: a rollover without a timeout sends an empty readiness signal", () =>
     assert.deepEqual(containerOf(model.toDocument().spec).readinessSignal, {timeoutSeconds: 45});
     assert.equal(containerOf(model.toDocument().spec).upgradeStrategy, 2);
 });
+
+test("the service account a deployment runs as is kept, changed and removed by the form", () => {
+    const deployment = nixDeployment();
+    deployment.deployment.spec.serviceAccount = 4;
+    const model = new DeploymentCreationUpdate({mode: "update", deploymentRow: nixRow(), deployment, validateSource: fakeValidate().validateSource});
+    assert.equal(model.form.serviceAccountId.val, 4);
+    assert.equal(model.toDocument().spec.serviceAccount, 4);
+    assert.equal(model.toUpdatePayload(), null, "a form that changes nothing sends nothing");
+
+    model.form.serviceAccountId.val = 5;
+    assert.equal(model.toUpdatePayload().update.spec.spec.serviceAccount, 5);
+
+    model.form.serviceAccountId.val = 0;
+    assert.equal("serviceAccount" in model.toUpdatePayload().update.spec.spec, false);
+
+    const document = model.toDocument();
+    document.spec.serviceAccount = 6;
+    model.replaceDocument(document);
+    assert.equal(model.form.serviceAccountId.val, 6);
+});

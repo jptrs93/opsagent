@@ -1,4 +1,5 @@
 import van from "vanjs-core";
+import {COMPONENT_NAMES, NETPROXY_DEPLOYMENT_ID, NODE_COMPONENT_NET} from "../lib/nodeComponents.js";
 import {capi} from "../capi/index.js";
 import {loginS} from "../state/login.js";
 import {deploymentsS, machinesS} from "../state/deployments.js";
@@ -404,13 +405,14 @@ function overviewView({hiddenSpaces, openDeployment}) {
         const rows = l.entries.map(e => {
             const s = e.sample;
             const deploymentId = Number(s?.deploymentId || 0);
-            const item = selectedDeployment(items, deploymentId);
+            const proxy = deploymentId === NETPROXY_DEPLOYMENT_ID;
+            const item = proxy ? null : selectedDeployment(items, deploymentId);
             const volumeInfo = volumes.get(placementKey(deploymentId, s?.nodeId));
             return {
                 volumeInfo,
                 volume: volumeInfo ? Number(volumeInfo.bytes) : NaN,
-                entry: e, item, deploymentId,
-                name: item?.config?.deployment?.name || `#${s?.deploymentId}`,
+                entry: e, item, deploymentId, proxy, nodeId: Number(s?.nodeId || 0),
+                name: proxy ? COMPONENT_NAMES[NODE_COMPONENT_NET] : item?.config?.deployment?.name || `#${s?.deploymentId}`,
                 spaceId: deploymentSpaceID(item),
                 node: nodeDisplayName(s.nodeId, machines) || '',
                 run: runLabel(s),
@@ -451,7 +453,8 @@ function overviewView({hiddenSpaces, openDeployment}) {
                 "data-deployment-id": String(r.deploymentId),
                 class: "data-row cursor-pointer",
                 onclick: () => {
-                    if (r.deploymentId) openDeployment({deploymentId: r.deploymentId, name: r.name, spaceId: r.item ? r.spaceId : null});
+                    if (r.proxy) openProxy({nodeId: r.nodeId, name: `${r.name} · ${r.node}`});
+                    else if (r.deploymentId) openDeployment({deploymentId: r.deploymentId, name: r.name, spaceId: r.item ? r.spaceId : null});
                 },
             },
                 td({class: "metrics-cell"}, span({class: "flex items-center gap-1.5"}, spaceDot(r.spaceId), span({class: "text-gray-200"}, r.name))),
@@ -625,7 +628,7 @@ function nodeView({nodeId, isVisible}) {
     };
 }
 
-function deploymentView({deploymentId, isVisible, deleted = null}) {
+function deploymentView({deploymentId, query = null, testid = `metrics-panel-${deploymentId}`, isVisible, deleted = null}) {
     const range = van.state({kind: 'preset', key: DEFAULT_PRESET});
     const split = van.state(false);
     const result = van.state(null);
@@ -635,7 +638,7 @@ function deploymentView({deploymentId, isVisible, deleted = null}) {
         const {startTs, endTs} = resolveRange(range.rawVal);
         const t0 = performance.now();
         const resp = await capi.postV1MetricsQuery({
-            deploymentId,
+            ...(query || {deploymentId}),
             timeStart: new Date(startTs),
             timeEnd: new Date(endTs),
             fields: QUERY_FIELDS,
@@ -691,7 +694,7 @@ function deploymentView({deploymentId, isVisible, deleted = null}) {
     const area = chartArea({charts: CHARTS, states: chartStates, gridTestid: "metrics-charts", chartTestid: (key) => `metrics-chart-${key}`});
 
     const content = div(
-        {"data-testid": `metrics-panel-${deploymentId}`, class: "flex h-full min-h-0 flex-col"},
+        {"data-testid": testid, class: "flex h-full min-h-0 flex-col"},
         div({class: "page-toolbar"},
             splitToggle,
             deleted
@@ -743,6 +746,18 @@ export function metricsPage({active = () => true, openS = null} = {}) {
         if (!views.has(id)) {
             mountPanel(id, deploymentView({deploymentId, isVisible: () => shown === id, deleted}));
             tabs.val = [...tabs.val, {id, title: name, spaceId, deleted: Boolean(deleted)}];
+        }
+        activeTab.val = id;
+    };
+
+    const openProxy = ({nodeId, name}) => {
+        const id = `proxy-${nodeId}`;
+        if (!views.has(id)) {
+            mountPanel(id, deploymentView({
+                deploymentId: 0, testid: `metrics-panel-proxy-${nodeId}`, isVisible: () => shown === id,
+                query: {deploymentId: 0, targetNodeId: nodeId, nodeComponent: NODE_COMPONENT_NET},
+            }));
+            tabs.val = [...tabs.val, {id, title: name, spaceId: 0, deleted: false}];
         }
         activeTab.val = id;
     };

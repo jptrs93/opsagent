@@ -62,36 +62,46 @@ func TestParseInstallPrimaryRejectsInvalidTLSPEMFile(t *testing.T) {
 	}
 }
 
-func TestParseInstallSecondaryRequiresEnrollmentFingerprint(t *testing.T) {
-	_, _, err := parseInstallSecondary([]string{"--cluster-addr", "primary:9443", "--enrollment-addr", "primary:9444"})
-	if err == nil || !strings.Contains(err.Error(), "--enrollment-fingerprint") {
-		t.Fatalf("parseInstallSecondary err = %v, want enrollment fingerprint error", err)
+const testNodeInviteLink = "https://primary.example/node-invite/n_1.secret?ca=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func TestParseInstallSecondaryRequiresAnInvite(t *testing.T) {
+	_, _, err := parseInstallSecondary([]string{"--cluster-addr", "primary:9443"})
+	if err == nil || !strings.Contains(err.Error(), "--invite") {
+		t.Fatalf("parseInstallSecondary err = %v, want an error that names --invite", err)
 	}
 }
 
-func TestParseInstallSecondaryStoresEnrollmentFingerprint(t *testing.T) {
-	_, opts, err := parseInstallSecondary([]string{
-		"--cluster-addr", "primary:9443",
-		"--enrollment-addr", "primary:9444",
-		"--enrollment-fingerprint", "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-	})
+func TestParseInstallSecondaryRefusesWhatIsNoInviteLink(t *testing.T) {
+	for _, link := range []string{
+		"primary:9444",
+		"https://primary.example/node-invite/n_1.secret",
+		"https://primary.example/node-invite/i_1.secret?ca=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"https://primary.example/invite/n_1.secret?ca=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	} {
+		if _, _, err := parseInstallSecondary([]string{"--cluster-addr", "primary:9443", "--invite", link}); err == nil || !strings.Contains(err.Error(), "--invite") {
+			t.Fatalf("parseInstallSecondary(%q) err = %v, want an error that names --invite", link, err)
+		}
+	}
+}
+
+func TestParseInstallSecondaryStoresTheInvite(t *testing.T) {
+	_, opts, err := parseInstallSecondary([]string{"--cluster-addr", "primary:9443", "--invite", testNodeInviteLink})
 	if err != nil {
 		t.Fatalf("parseInstallSecondary: %v", err)
 	}
-	if opts.enrollmentFingerprint == nil || *opts.enrollmentFingerprint == "" {
-		t.Fatal("enrollment fingerprint was not stored")
+	if opts.nodeInvite == nil || *opts.nodeInvite != testNodeInviteLink {
+		t.Fatal("the invite was not stored")
 	}
 	env := string(renderEnvTemplate(opts))
-	if !strings.Contains(env, "OPENDEPLOY_PRIMARY_ENROLLMENT_FINGERPRINT=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") {
-		t.Fatalf("env missing enrollment fingerprint:\n%s", env)
+	if !strings.Contains(env, "OPENDEPLOY_NODE_INVITE="+testNodeInviteLink+"\n") || !strings.Contains(env, "OPENDEPLOY_PRIMARY_CLUSTER_ADDR=primary:9443") {
+		t.Fatalf("env missing the invite or the cluster address:\n%s", env)
 	}
 }
 
 func TestParseInstallStoresOptionalUnderlayAddress(t *testing.T) {
 	_, opts, err := parseInstallSecondary([]string{
 		"--cluster-addr", "primary:9443",
-		"--enrollment-addr", "primary:9444",
-		"--enrollment-fingerprint", "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"--invite", testNodeInviteLink,
 		"--underlay-address", "10.0.0.2",
 	})
 	if err != nil {

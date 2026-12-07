@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/issuedtls"
 )
 
 type SecretProvider interface {
@@ -38,7 +39,7 @@ type RuntimeInputs struct {
 	mu              sync.RWMutex
 	secretValues    map[apigen.ValueRef]string
 	plainValues     map[apigen.ValueRef]string
-	issuedTLSValues map[uint64]*IssuedTLSValue
+	issuedTLSValues map[uint64]*issuedtls.Value
 }
 
 func New(assets AssetProvider, secrets SecretProvider, plainValueProvider PlainValueProvider) *RuntimeInputs {
@@ -48,7 +49,7 @@ func New(assets AssetProvider, secrets SecretProvider, plainValueProvider PlainV
 		plainValueProvider: plainValueProvider,
 		secretValues:       make(map[apigen.ValueRef]string),
 		plainValues:        make(map[apigen.ValueRef]string),
-		issuedTLSValues:    make(map[uint64]*IssuedTLSValue),
+		issuedTLSValues:    make(map[uint64]*issuedtls.Value),
 	}
 }
 

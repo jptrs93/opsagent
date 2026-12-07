@@ -1,5 +1,5 @@
 import van from "vanjs-core";
-import {containerWorkload, dedicatedScheduling, desiredRunning, isSelfIdentity} from "../lib/deployment.js";
+import {containerWorkload, dedicatedScheduling, desiredRunning} from "../lib/deployment.js";
 import {
     deploymentToForm,
     emptyDeploymentForm,
@@ -597,7 +597,7 @@ export class DeploymentCreationUpdate {
         // Reset the layers now, before the selection below, so the derive
         // pass that follows sees the tuple already handled.
         this.syncSourceTuple();
-        this.desiredRunning.val = isSelfIdentity(identity.spaceId, identity.name) ? true : Boolean(scheduling.running);
+        this.desiredRunning.val = Boolean(scheduling.running);
         const version = (workload.version || '').trim();
         if (this.isImage()) {
             this.containerImage.selectedTag.val = version;

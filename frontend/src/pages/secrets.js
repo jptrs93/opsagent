@@ -1,6 +1,6 @@
 import van from "vanjs-core";
 import {written, DEPLOYMENT, SECRET, PLAIN_VALUE, VAULT_DIRECTORY} from "../state/tree.js";
-import {create, created, held, remove, update, write} from "../state/write.js";
+import {create, createSecret, created, held, placeSecret, remove, setSecret, update, write} from "../state/write.js";
 import {spaceMoveOverlay} from "../components/spaceMoveOverlay.js";
 import {movedSelectionKey} from "../lib/spaceMove.js";
 import {capi} from "../capi/index.js";
@@ -56,7 +56,6 @@ const settingPlainValueRefs = (settings) => [
     ["Web UI ACME hosts", settings?.httpsWeb?.acmeHosts?.value?.value?.plainValueRef?.plainValueId],
     ["Web UI ACME email", settings?.httpsWeb?.acmeEmail?.value?.value?.plainValueRef?.plainValueId],
     ["Cluster listen", settings?.cluster?.listen?.value?.value?.plainValueRef?.plainValueId],
-    ["Cluster enrollment listen", settings?.cluster?.enrollmentListen?.value?.value?.plainValueRef?.plainValueId],
     ["Backup enabled", settings?.backup?.enabled?.value?.value?.plainValueRef?.plainValueId],
     ["Backup S3 access key ID", settings?.backup?.s3AccessKeyId?.value?.value?.plainValueRef?.plainValueId],
     ["Backup S3 bucket", settings?.backup?.s3Bucket?.value?.value?.plainValueRef?.plainValueId],
@@ -321,12 +320,13 @@ export function secretsPage() {
 
     const saveItemValue = async (item, value, {updateReferencedDeployments = false, referencingDeployments = []} = {}) => {
         if (item.kind === "secret") {
-            await capi.postV1SecretsSet({
-                secretId: item.id,
-                value: new TextEncoder().encode(value),
-                updateReferencingDeployments: updateReferencedDeployments,
-                referencingDeployments: updateReferencedDeployments ? referencingDeployments : [],
-            });
+            // One write states the value and every deployment that moves to
+            // the version it makes.
+            const version = Number(held(SECRET, item.id)?.at || 0) + 1;
+            await setSecret(item.id, value,
+                (updateReferencedDeployments ? referencingDeployments : []).map(ref => update(DEPLOYMENT, ref.deploymentId,
+                    deployment => repinEnv(deployment, "secret", item.id, version), {blockSeq: ref.expectedBlockSeq})),
+            );
         } else {
             // One write states the value and every deployment that moves to
             // its new version.
@@ -357,11 +357,8 @@ export function secretsPage() {
     const createResource = async (type, value, name) => {
         const {spaceId, directoryId} = createDest.val;
         error.val = null;
-        const request = type === "secret" && inSystemSpace(spaceId)
-            ? {key: name, systemSpace: true}
-            : {key: name, spaceId, vaultDirectoryId: dirIdForWire(directoryId)};
         const meta = type === "secret"
-            ? await capi.postV1SecretsCreate({...request, value: new TextEncoder().encode(value)})
+            ? await createSecret({spaceId, directoryId: inSystemSpace(spaceId) ? undefined : dirIdForWire(directoryId), key: name, value})
             : await write(create(PLAIN_VALUE, {id: 0, spaceId, fs: {key: name.trim(), directoryId: dirIdForWire(directoryId)}, value}));
         // A create while the filter hides its type would vanish on save, so the
         // filter opens back up and the tree walks to the new row.
@@ -414,7 +411,7 @@ export function secretsPage() {
             if (sel.type === "dir") {
                 await write(update(VAULT_DIRECTORY, sel.dir.id, entity => { entity.key = name; }));
             } else if (sel.type === "item" && sel.item.kind === "secret") {
-                await capi.postV1SecretsRename({secretId: sel.item.id, newKey: name});
+                await placeSecret(sel.item.id, fs => { fs.key = name; });
             } else if (sel.type === "item") {
                 await write(update(PLAIN_VALUE, sel.item.id, entity => { entity.fs.key = name; }));
             }
@@ -457,8 +454,7 @@ export function secretsPage() {
                     openSpaceMove(item, {spaceId: spaceId.val, directoryId: destination});
                     return;
                 }
-                const request = {vaultDirectoryId: dirIdForWire(destination)};
-                if (item.kind === "secret") await capi.postV1SecretsMove({secretId: item.id, ...request});
+                if (item.kind === "secret") await placeSecret(item.id, fs => { fs.directoryId = dirIdForWire(destination); });
                 else await write(update(PLAIN_VALUE, item.id, entity => { entity.fs.directoryId = dirIdForWire(destination); }));
                 expandTo(spaceId.val, destination);
             },
@@ -921,9 +917,7 @@ export function secretsPage() {
                     entity.parentId = dirIdForWire(destination.directoryId);
                 }));
             } else if (drag.kind === "secret") {
-                await capi.postV1SecretsMove({
-                    secretId: drag.id, vaultDirectoryId: dirIdForWire(destination.directoryId), spaceId: destination.spaceId,
-                });
+                await placeSecret(drag.id, fs => { fs.directoryId = dirIdForWire(destination.directoryId); });
             } else {
                 await write(update(PLAIN_VALUE, drag.id, entity => { entity.fs.directoryId = dirIdForWire(destination.directoryId); }));
             }

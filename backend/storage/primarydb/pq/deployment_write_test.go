@@ -20,11 +20,11 @@ func TestDeploymentWritesKeepTheAuthorAndTheVersionOfEachWrite(t *testing.T) {
 		t.Helper()
 		var applied []apigen.Applied
 		if err := q.Tx(ctx, func(tx *Queries) error {
-			last, seal, err := tx.LastSeal(ctx)
+			last, err := tx.LastBlock(ctx)
 			if err != nil {
 				return err
 			}
-			w := tx.OpenBlock(last, seal)
+			w := tx.OpenBlock(last, at)
 			w.Begin(agent.Header(at))
 			applied = w.Apply(ctx, m)
 			w.End(ctx)

@@ -12,8 +12,9 @@ func DeploymentKeyMatches(def apigen.Deployment, nodeID, spaceID uint64, name st
 		def.Name == name
 }
 
-// OperatorStore is the runtime store used by preparers and runners. Status is
-// keyed by instance id.
+// OperatorStore is the instances of a node as its reconciler holds them, read
+// by the operator, the preparers and the runners. Status is keyed by
+// instance id.
 type OperatorStore interface {
 	MustWriteInstanceStatus(instanceID uint64, f func(s *apigen.InstanceStatus) bool)
 	MustFetchScheduledSnapshotAndSubscribe(predicate InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func())

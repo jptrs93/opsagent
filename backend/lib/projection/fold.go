@@ -10,9 +10,9 @@ import (
 	"strings"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 )
 
 const (
@@ -33,10 +33,9 @@ type versionEntry struct {
 }
 
 type routeRef struct {
-	path     Path
-	node     uint64
-	ordinal  uint32
-	netproxy bool
+	path    Path
+	node    uint64
+	ordinal uint32
 }
 
 type ruleRef struct {
@@ -50,15 +49,22 @@ type Plan struct {
 }
 
 type Inputs struct {
-	Prefix      []byte
-	Nodes       []*apigen.Node
-	Deployments []*apigen.DeploymentRecord
-	Instances   []apigen.InstanceState
+	Prefix []byte
+	Nodes  []*apigen.Node
+	// NodeVersions is the version the state holds each node at.
+	NodeVersions map[uint64]uint32
+	Deployments  []*apigen.DeploymentRecord
+	Instances    []apigen.InstanceState
 	// StatusVersions is the version of the latest status of each instance
 	// that has one.
 	StatusVersions map[uint64]uint32
-	Policies       []*apigen.NetworkPolicy
-	Attempts       []*apigen.AcmeIssuanceAttempt
+	// NodeStatusVersions is the version of the latest status each node
+	// stated of its reconciliation, for each that stated one.
+	NodeStatusVersions map[uint64]uint32
+	Policies           []*apigen.NetworkPolicy
+	Attempts           []*apigen.NodeAcmeAttempt
+	// Profiles is every node profile with the version the state holds it at.
+	Profiles []*apigen.DesiredProfile
 }
 
 // A removed path is the highest one that ceased to exist.
@@ -106,6 +112,10 @@ type Fold struct {
 	current    map[uint64]*apigen.DeploymentRecord
 	policies   map[uint64]*apigen.NetworkPolicy
 	watermarks map[uint64]uint32
+	// nodeStatuses is the version of the latest status each node stated of
+	// its reconciliation.
+	nodeStatuses map[uint64]uint32
+	profiles     map[uint64]*apigen.DesiredProfile
 
 	byDeployment map[uint64]map[uint64]struct{}
 	byNode       map[uint64]map[uint64]struct{}
@@ -153,6 +163,8 @@ func (f *Fold) reset() {
 		current:      make(map[uint64]*apigen.DeploymentRecord),
 		policies:     make(map[uint64]*apigen.NetworkPolicy),
 		watermarks:   make(map[uint64]uint32),
+		nodeStatuses: make(map[uint64]uint32),
+		profiles:     make(map[uint64]*apigen.DesiredProfile),
 		byDeployment: make(map[uint64]map[uint64]struct{}),
 		byNode:       make(map[uint64]map[uint64]struct{}),
 		attempts:     make(map[uint64]string),
@@ -343,11 +355,17 @@ func isMember(status apigen.NodeLifecycleStatus) bool {
 func (f *Fold) Seed(blockSeq int64, in Inputs) {
 	f.reset()
 	f.blockSeq = blockSeq
+	maps.Copy(f.nodeStatuses, in.NodeStatusVersions)
 	if len(in.Prefix) > 0 {
 		f.put(Path{BranchCluster}, in.Prefix)
 	}
+	for _, profile := range in.Profiles {
+		f.profiles[profile.Profile.ID] = profile
+	}
 	for _, node := range in.Nodes {
 		f.nodes[node.ID] = node
+		f.putNode(node, in.NodeVersions[node.ID])
+		f.refreshProfile(node.ID)
 	}
 	for _, record := range in.Deployments {
 		f.current[record.Deployment.ID] = record
@@ -387,6 +405,7 @@ func (f *Fold) Seed(blockSeq int64, in Inputs) {
 	}
 	for id := range f.nodes {
 		f.refreshLive(id)
+		f.refreshProxy(id)
 	}
 	f.planDirty, f.scopeAll, f.rulesDirty = true, true, false
 	f.finish()
@@ -406,6 +425,8 @@ var mutationOrder = map[apigen.CoreEntityType]int{
 	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS: 6,
 
 	apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT: 7,
+	apigen.CoreEntityType_CORE_ENTITY_NODE_PROFILE:          8,
+	apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS:  9,
 }
 
 // Apply folds mutations a block applied into the tree, at the number of the
@@ -435,7 +456,7 @@ func (f *Fold) Apply(blockSeq int64, applied []apigen.Applied) error {
 		case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
 			f.applyDeployment(a)
 		case apigen.CoreEntityType_CORE_ENTITY_NODE:
-			f.applyNode(m)
+			f.applyNode(a)
 		case apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY:
 			f.applyPolicy(m)
 		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
@@ -445,7 +466,11 @@ func (f *Fold) Apply(blockSeq int64, applied []apigen.Applied) error {
 		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 			f.applyStatus(m)
 		case apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT:
-			f.applyAttempt(m)
+			f.applyAttempt(a)
+		case apigen.CoreEntityType_CORE_ENTITY_NODE_PROFILE:
+			f.applyProfile(a)
+		case apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS:
+			f.nodeStatuses[m.EntityID()] = m.Header.Version
 		}
 	}
 	f.finish()
@@ -529,7 +554,47 @@ func (f *Fold) applyDeployment(a *apigen.Applied) {
 	}
 }
 
-func (f *Fold) applyNode(m *apigen.Mutation) {
+// putNode writes the leaf of a member's own entity, with the version the
+// state holds it at.
+func (f *Fold) putNode(node *apigen.Node, version uint32) {
+	leaf := apigen.NodeEntityLeaf{Node: *node, Version: version}
+	f.put(Path{BranchNodeExclusive, node.ID, NodeEntity}, leaf.EncodeUnchecked())
+}
+
+// refreshProfile writes the leaf of the profile a member references, with
+// the version the state holds it at, and removes it when the member
+// references none.
+func (f *Fold) refreshProfile(nodeID uint64) {
+	at := Path{BranchNodeExclusive, nodeID, NodeProfile}
+	node := f.nodes[nodeID]
+	if node == nil || !node.Profile.Present || f.profiles[node.Profile.Value] == nil {
+		if _, held := f.tree.Leaf(at); held {
+			f.del(at)
+		}
+		return
+	}
+	f.put(at, f.profiles[node.Profile.Value].Encode())
+}
+
+func (f *Fold) applyProfile(a *apigen.Applied) {
+	m := &a.Mutation
+	id := m.EntityID()
+	if m.Kind() == apigen.MutationKind_MUTATION_KIND_DELETE {
+		delete(f.profiles, id)
+	} else {
+		value := *m.Entity().Value.NodeProfile
+		value.ID = id
+		f.profiles[id] = &apigen.DesiredProfile{Profile: value, Version: uint64(a.Metadata.Authorship.Version)}
+	}
+	for nodeID, node := range f.nodes {
+		if node.Profile.Present && node.Profile.Value == id {
+			f.refreshProfile(nodeID)
+		}
+	}
+}
+
+func (f *Fold) applyNode(a *apigen.Applied) {
+	m := &a.Mutation
 	id := m.EntityID()
 	prev := f.nodes[id]
 	var next *apigen.Node
@@ -548,19 +613,50 @@ func (f *Fold) applyNode(m *apigen.Mutation) {
 		f.dirty[id] = struct{}{}
 		f.refreshPeer(id)
 		f.del(Path{BranchNodeExclusive, id, NodeLive})
+		f.del(Path{BranchNodeExclusive, id, NodeEntity})
+		f.del(Path{BranchNodeExclusive, id, NodeProfile})
 		f.dropScope(id)
+		f.refreshProxy(id)
 		f.planDirty = true
 		return
 	}
 	f.nodes[id] = next
+	f.putNode(next, a.Metadata.Authorship.Version)
+	f.refreshProfile(id)
 	if prev == nil {
 		f.refreshLive(id)
+		f.refreshProxy(id)
 		f.scopeNodes[id] = struct{}{}
 		f.planDirty = true
-	} else if !slices.Equal(ingressplan.HostAddresses(prev.Reported.HostAddresses), ingressplan.HostAddresses(next.Reported.HostAddresses)) || prev.Reported.HostAddressesUnknown != next.Reported.HostAddressesUnknown {
+	} else if !slices.Equal(ingressplan.HostAddresses(prev.Reported.HostAddresses), ingressplan.HostAddresses(next.Reported.HostAddresses)) {
 		f.planDirty = true
 	}
 	f.refreshPeer(id)
+}
+
+// ProxyRoutePath is the route of the proxy of a node. The proxy is no
+// instance of the state: its addresses are those of deployment <node id> in
+// space 0, which holds no deployment, at ordinal 0 and instance 1. The fold
+// writes the route of each member.
+func ProxyRoutePath(nodeID uint64) Path {
+	return Path{BranchRoutes, systemSpaceID, nodeID, RoutePlacement, nodesoftware.NetproxyInstanceID}
+}
+
+func (f *Fold) refreshProxy(nodeID uint64) {
+	path := ProxyRoutePath(nodeID)
+	_, held := f.tree.Leaf(path)
+	if _, member := f.nodes[nodeID]; member {
+		if !held {
+			route := apigen.ProjectionRoute{HostingNodeID: nodeID}
+			f.put(path, route.Encode())
+			f.scopeAll = true
+		}
+		return
+	}
+	if held {
+		f.del(path)
+		f.scopeAll = true
+	}
 }
 
 func (f *Fold) applyPolicy(m *apigen.Mutation) {
@@ -682,10 +778,9 @@ func (f *Fold) refreshRoute(instanceID uint64) {
 		if isVirtual(record) && inst.State.WantsRunning() {
 			has = true
 			next = routeRef{
-				path:     Path{BranchRoutes, record.Deployment.SpaceID, record.Deployment.ID, RoutePlacement, instanceID},
-				node:     inst.NodeID,
-				ordinal:  inst.InstanceOrdinal,
-				netproxy: internaldeploy.IsNetproxyIdentity(record.Deployment.SpaceID, record.Deployment.Name),
+				path:    Path{BranchRoutes, record.Deployment.SpaceID, record.Deployment.ID, RoutePlacement, instanceID},
+				node:    inst.NodeID,
+				ordinal: inst.InstanceOrdinal,
 			}
 			route := apigen.ProjectionRoute{HostingNodeID: inst.NodeID, Ordinal: inst.InstanceOrdinal}
 			leaf = route.Encode()
@@ -715,9 +810,6 @@ func (f *Fold) refreshRoute(instanceID uint64) {
 			for publisher := range f.publishers[deployment] {
 				f.scopeNodes[publisher] = struct{}{}
 			}
-		}
-		if next.netproxy {
-			f.scopeAll = true
 		}
 	}
 	f.put(next.path, leaf)
@@ -787,9 +879,6 @@ func (f *Fold) dropRoute(instanceID uint64, old routeRef) {
 		for publisher := range f.publishers[deployment] {
 			f.scopeNodes[publisher] = struct{}{}
 		}
-	}
-	if old.netproxy {
-		f.scopeAll = true
 	}
 	f.refreshServing(space, deployment, old.ordinal)
 }
@@ -1057,11 +1146,7 @@ func (f *Fold) refreshPlan() {
 		in.Nodes = append(in.Nodes, ingressplan.Node{ID: id, HostAddresses: ingressplan.HostAddresses(f.nodes[id].Reported.HostAddresses)})
 	}
 	for _, id := range slices.Sorted(maps.Keys(f.current)) {
-		record := f.current[id]
-		if internaldeploy.IsInternalConfig(record) {
-			continue
-		}
-		in.Deployments = append(in.Deployments, ingressInput(record))
+		in.Deployments = append(in.Deployments, ingressInput(f.current[id]))
 	}
 	result := ingressplan.Evaluate(in)
 	next := Plan{Publish: make(map[uint64][]apigen.IngressPublish, len(result.Publish)), Published: result.PublishedDeployments, Diagnostics: &apigen.IngressDiagnosticList{Items: []apigen.IngressDiagnostic{}}}
@@ -1107,17 +1192,13 @@ func (f *Fold) refreshPlan() {
 }
 
 func (f *Fold) computeScope(nodeID uint64) []Path {
-	paths := []Path{{BranchCluster}, {BranchNodeExclusive, nodeID}}
+	paths := []Path{{BranchCluster}, {BranchNodeExclusive, nodeID}, ProxyRoutePath(nodeID)}
 	own := make(map[uint64]struct{})
 	hosted := make(map[uint64]struct{})
 	for instanceID := range f.routesByNode[nodeID] {
 		route := f.routes[instanceID]
 		space, deployment := route.path[1], route.path[2]
 		hosted[deployment] = struct{}{}
-		if space == systemSpaceID {
-			paths = append(paths, route.path)
-			continue
-		}
 		own[space] = struct{}{}
 		if _, ok := f.dns[deployment]; ok {
 			paths = append(paths, Path{BranchDns, space, deployment})
@@ -1178,13 +1259,8 @@ func (f *Fold) computeScope(nodeID uint64) []Path {
 			paths = append(paths, Path{BranchPeers, PeersByIngress, deployment})
 		}
 		for publisher := range f.publishers[deployment] {
-			if publisher == nodeID {
-				continue
-			}
-			for instanceID := range f.routesByNode[publisher] {
-				if route := f.routes[instanceID]; route.netproxy {
-					paths = append(paths, route.path)
-				}
+			if publisher != nodeID {
+				paths = append(paths, ProxyRoutePath(publisher))
 			}
 		}
 	}
@@ -1273,6 +1349,10 @@ func (f *Fold) dropScope(nodeID uint64) {
 	delete(f.scopes, nodeID)
 }
 
+// NodeStatusVersion is the version of the latest status a node stated of its
+// reconciliation, and 0 when it stated none.
+func (f *Fold) NodeStatusVersion(nodeID uint64) uint32 { return f.nodeStatuses[nodeID] }
+
 func (f *Fold) Watermarks(nodeID uint64) []apigen.ProjectionWatermark {
 	var out []apigen.ProjectionWatermark
 	for id, inst := range f.instances {
@@ -1324,9 +1404,6 @@ func (f *Fold) AcmeClaims() map[string]AcmeClaim {
 		}
 	}
 	for _, record := range f.current {
-		if internaldeploy.IsInternalConfig(record) {
-			continue
-		}
 		for hostname, method := range ingressplan.AcmeRoutes(&record.Deployment.Spec) {
 			out[hostname] = AcmeClaim{Method: method}
 		}

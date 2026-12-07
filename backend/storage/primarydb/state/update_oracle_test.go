@@ -61,8 +61,11 @@ func assertBlockMetadata(t *testing.T, published publishedBlock) {
 		m      *apigen.Mutation
 	}
 	last := map[entityKey]write{}
+	if published.Time == 0 {
+		t.Fatalf("block %d states no time", published.BlockSeq)
+	}
 	for event := range published.Events() {
-		if event.Header.Time == 0 || event.Header.AuthorKind == apigen.AuthorKind_AUTHOR_KIND_UNSPECIFIED || len(event.Mutations) == 0 {
+		if event.Header.AuthorTime == 0 || event.Header.AuthorKind == apigen.AuthorKind_AUTHOR_KIND_UNSPECIFIED || len(event.Mutations) == 0 {
 			t.Fatalf("block %d holds a malformed event: %+v", published.BlockSeq, event.Header)
 		}
 		for i := range event.Mutations {
@@ -83,7 +86,7 @@ func assertBlockMetadata(t *testing.T, published publishedBlock) {
 				continue
 			}
 			e := w.m.Entity().Value
-			if (e.Instance == nil || !e.Instance.State.IsFinal()) && e.InstanceStatus == nil && e.NodeStatus == nil {
+			if (e.Instance == nil || !e.Instance.State.IsFinal()) && e.InstanceStatus == nil && e.NodeObservedStatus == nil {
 				t.Fatalf("%v %d has no row after block %d wrote it", key.t, key.id, published.BlockSeq)
 			}
 			continue
@@ -94,7 +97,7 @@ func assertBlockMetadata(t *testing.T, published publishedBlock) {
 		if md.BlockSeq() < published.BlockSeq {
 			t.Fatalf("%v %d kept the metadata of block %d after block %d wrote it", key.t, key.id, md.BlockSeq(), published.BlockSeq)
 		}
-		if md.Acceptance.Time != w.header.Time || md.Authorship.Time != w.header.AuthorTime || !reflect.DeepEqual(md.Authorship.AuthorOf(), w.header.AuthorOf()) || md.Authorship.Version != w.m.Header.Version {
+		if md.Acceptance.Time != published.Time || md.Authorship.Time != w.header.AuthorTime || !reflect.DeepEqual(md.Authorship.AuthorOf(), w.header.AuthorOf()) || md.Authorship.Version != w.m.Header.Version {
 			t.Fatalf("%v %d metadata %+v differs from its event %+v at version %d in block %d", key.t, key.id, md, *w.header, w.m.Header.Version, published.BlockSeq)
 		}
 	}
@@ -379,10 +382,11 @@ var oracleTypes = []apigen.CoreEntityType{
 	apigen.CoreEntityType_CORE_ENTITY_SPACE, apigen.CoreEntityType_CORE_ENTITY_USER,
 	apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT,
 	apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION, apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET,
-	apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG,
-	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS,
+	apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY, apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG,
+	apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS,
 	apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK, apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK, apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK,
 	apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT,
+	apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE,
 }
 
 // assertFoldMatchesLiveTables checks a fold of the full event range against
@@ -414,8 +418,8 @@ func assertFoldMatchesLiveTables(t *testing.T, s *Engine, fold foldState) {
 	for _, st := range erru.Must(q.ListLatestInstanceStatuses(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, st.InstanceID, entity(pq.InstanceStatusMutation(1, st)))
 	}
-	for _, st := range erru.Must(q.ListLatestNodeStatuses(ctx)) {
-		put(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, st.NodeID, entity(pq.NodeStatusMutation(1, st)))
+	for _, st := range erru.Must(q.ListLatestNodeObservedStatuses(ctx)) {
+		put(apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, st.NodeID, entity(pq.NodeObservedStatusMutation(1, st)))
 	}
 	for _, row := range erru.Must(q.ListSecretRows(ctx)) {
 		v := erru.Must(q.GetSecretVersion(ctx, apigen.ValueRef{ID: row.ID, Version: row.ValueVersion}))
@@ -470,6 +474,12 @@ func assertFoldMatchesLiveTables(t *testing.T, s *Engine, fold foldState) {
 	}
 	for _, k := range erru.Must(q.ListSecretKeyslots(ctx)) {
 		put(apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, k.ID, entity(pq.SecretKeyslotMutation(pq.Create, k)))
+	}
+	for _, r := range erru.Must(q.ListRootKeys(ctx)) {
+		put(apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY, r.Key.ID, entity(pq.RootKeyMutation(pq.Create, r.Key.ID, r.Key)))
+	}
+	for _, r := range erru.Must(q.ListAgentSessionInvites(ctx)) {
+		put(apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE, r.Invite.ID, entity(pq.AgentSessionInviteMutation(pq.Create, r.Invite.ID, r.Invite)))
 	}
 	for _, kind := range pq.ChunkKinds {
 		for _, r := range erru.Must(q.ListChunks(ctx, kind)) {
@@ -563,7 +573,7 @@ func createNodeAccessPolicyForTest(s *Engine, name string, author apigen.Author)
 		if err != nil {
 			return err
 		}
-		policy := nodeaccess.Builtins()[1]
+		policy := nodeaccess.Builtins()[0]
 		policy.Name, policy.Builtin = name, apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_NONE
 		b.Apply(ctx, pq.NodeAccessPolicyMutation(pq.Create, id, policy))
 		return nil
@@ -719,9 +729,9 @@ func seedEquivalenceScenario(t *testing.T, s *Engine) equivalenceScenario {
 	ctx := apigen.Context{}
 	node := testNode(s, "primary")
 	other := testNode(s, "secondary")
-	setNodeStatusForTest(s, node.Identifier, true, time.Now())
-	setNodeStatusForTest(s, other.Identifier, false, time.Now())
-	setNodeStatusForTest(s, node.Identifier, true, time.Now())
+	setNodeObservedStatusForTest(s, node.Identifier, true, time.Now())
+	setNodeObservedStatusForTest(s, other.Identifier, false, time.Now())
+	setNodeObservedStatusForTest(s, node.Identifier, true, time.Now())
 	running := func(st *apigen.InstanceStatus) {
 		st.BumpUpdatedAt()
 		st.Runner = runnerStatus(apigen.RunningStatus_RUNNING_STATUS_RUNNING, 42)
@@ -979,15 +989,15 @@ func machineKeyslot(nodeID uint64) apigen.KeyslotWrapping {
 	return apigen.KeyslotWrapping{Value: apigen.KeyslotWrappingValueOneof{MachineKey: &apigen.MachineKey{NodeID: nodeID}}}
 }
 
-func recoveryKeyslot() apigen.KeyslotWrapping {
-	return apigen.KeyslotWrapping{Value: apigen.KeyslotWrappingValueOneof{RecoveryCode: &apigen.RecoveryCode{KdfSalt: []byte{3}}}}
+func formerRootKeyKeyslot() apigen.KeyslotWrapping {
+	return apigen.KeyslotWrapping{Value: apigen.KeyslotWrappingValueOneof{FormerRootKey: &apigen.FormerRootKey{KdfSalt: []byte{3}}}}
 }
 
 func sameKeyslotWrapping(a, b apigen.KeyslotWrapping) bool {
 	switch {
 	case a.Value.MachineKey != nil && b.Value.MachineKey != nil:
 		return a.Value.MachineKey.NodeID == b.Value.MachineKey.NodeID
-	case a.Value.RecoveryCode != nil && b.Value.RecoveryCode != nil:
+	case a.Value.FormerRootKey != nil && b.Value.FormerRootKey != nil:
 		return true
 	}
 	return false
@@ -1012,6 +1022,28 @@ func writeKeyslotForTest(t *testing.T, s *Engine, wrapping apigen.KeyslotWrappin
 			slot.ID = id
 		}
 		b.Apply(ctx, pq.SecretKeyslotMutation(kind, slot))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rotateRootKeyForTest(t *testing.T, s *Engine, smkVersion uint32) {
+	t.Helper()
+	ctx := context.Background()
+	if err := Write(s, apigen.UserAuthor(7), func(q *pq.Queries, b *Block) error {
+		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY)
+		if err != nil {
+			return err
+		}
+		ms := []pq.Mutation{pq.RootKeyMutation(pq.Create, id, apigen.RootKey{SmkVersion: smkVersion, WrappedSmk: []byte{byte(smkVersion)}, Nonce: []byte{2}, KdfSalt: []byte{3}})}
+		for _, r := range erru.Must(q.ListRootKeys(ctx)) {
+			if !r.Key.RevokedAt.Present {
+				r.Key.RevokedAt = apigen.Some(b.Now())
+				ms = append(ms, pq.RootKeyMutation(pq.Update, r.Key.ID, r.Key))
+			}
+		}
+		b.Apply(ctx, ms...)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -1047,7 +1079,7 @@ func testSystemConfig(hash string) *apigen.SystemConfig {
 		Settings: apigen.ClusterSettings{
 			HttpWeb:  apigen.HttpWebSettings{Enabled: boolSetting(true), Listen: stringSetting(":8080")},
 			HttpsWeb: apigen.HttpsWebSettings{Enabled: boolSetting(false), Listen: stringSetting(":8443"), TlsSelfManaged: boolSetting(true), AcmeHosts: stringSetting(""), AcmeEmail: stringSetting(hash)},
-			Cluster:  apigen.ClusterListenSettings{Listen: stringSetting(":7443"), EnrollmentListen: stringSetting(":7444")},
+			Cluster:  apigen.ClusterListenSettings{Listen: stringSetting(":7443")},
 			Backup: apigen.BackupSettings{Enabled: boolSetting(false), S3AccessKeyID: stringSetting(""), S3Bucket: stringSetting(""), S3Path: stringSetting(""),
 				S3Region: stringSetting(""), S3Endpoint: stringSetting("")},
 			LargeAssets: apigen.LargeAssetsSettings{UseSeparateS3: boolSetting(false), S3AccessKeyID: stringSetting(""), S3Bucket: stringSetting(""), S3Path: stringSetting(""),
@@ -1075,13 +1107,38 @@ func writeSystemConfigForTest(t *testing.T, s *Engine, hash string) {
 	}
 }
 
-// seedLatestOnlyHistory writes creates and updates of the session, reset,
-// keyslot, and settings types, with one keyslot removed again.
+// writeAgentInvitesForTest writes two agent session invites of the user:
+// one that counts a request and is revoked, and one that is deleted again.
+func writeAgentInvitesForTest(t *testing.T, s *Engine, userID uint64) {
+	t.Helper()
+	ctx := context.Background()
+	var kept, removed uint64
+	create := func(id *uint64) WriteOperation {
+		return func(q *pq.Queries, b *Block) {
+			*id = erru.Must(q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE))
+			b.Apply(ctx, pq.AgentSessionInviteMutation(pq.Create, *id, apigen.AgentSessionInvite{
+				Label: "laptop", UserID: userID, TokenHash: apigen.Some([]byte{byte(*id)}), MaxUses: apigen.Some(uint32(3)), ExpiresAt: time.Unix(1_900_000_000, 0),
+			}))
+		}
+	}
+	<-s.QueueOperation(s.Self(), create(&kept))
+	<-s.QueueOperation(s.Self(), create(&removed))
+	<-s.QueueOperation(s.Self(), func(q *pq.Queries, b *Block) {
+		row := erru.Must(q.GetAgentSessionInvite(ctx, kept))
+		row.Invite.Uses, row.Invite.RevokedAt = 1, apigen.Some(time.Unix(1_800_000_000, 0))
+		b.Apply(ctx, pq.AgentSessionInviteMutation(pq.Update, kept, row.Invite), pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE, removed))
+	})
+}
+
+// seedLatestOnlyHistory writes creates and updates of the session, agent
+// session invite, reset, keyslot, root key, and settings types, with one
+// keyslot and one invite removed again.
 func seedLatestOnlyHistory(t *testing.T, s *Engine) {
 	t.Helper()
 	createAgentSessionForTest(t, s, "agent-pending", 1)
 	createAgentSessionForTest(t, s, "agent-approved", 1)
 	approveAgentSessionForTest(t, s, "agent-approved")
+	writeAgentInvitesForTest(t, s, 1)
 	createUserSessionForTest(t, s, "user-live", 1, false)
 	createUserSessionForTest(t, s, "user-revoked", 2, true)
 	requestNixStoreResetForTest(t, s, "github.com/acme/app", 1_000)
@@ -1089,9 +1146,11 @@ func seedLatestOnlyHistory(t *testing.T, s *Engine) {
 	requestNixStoreResetForTest(t, s, "github.com/acme/lib", 3_000)
 	writeKeyslotForTest(t, s, machineKeyslot(1), 1)
 	writeKeyslotForTest(t, s, machineKeyslot(2), 1)
-	writeKeyslotForTest(t, s, recoveryKeyslot(), 1)
-	writeKeyslotForTest(t, s, recoveryKeyslot(), 2)
+	writeKeyslotForTest(t, s, formerRootKeyKeyslot(), 1)
+	writeKeyslotForTest(t, s, formerRootKeyKeyslot(), 2)
 	deleteKeyslotsForTest(t, s, 2)
+	rotateRootKeyForTest(t, s, 1)
+	rotateRootKeyForTest(t, s, 2)
 	writeSystemConfigForTest(t, s, "one")
 	writeSystemConfigForTest(t, s, "two")
 	seedChunkHistory(t, s)

@@ -3,6 +3,7 @@ package nodepublisher
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/netip"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
@@ -30,7 +30,7 @@ type testCluster struct {
 	t      *testing.T
 	store  *state.Engine
 	prefix network.Prefix
-	nodes  []*nodes.Node
+	nodes  []*state.Node
 }
 
 func newTestCluster(t *testing.T, dbPath string) *testCluster {
@@ -49,36 +49,34 @@ func newTestCluster(t *testing.T, dbPath string) *testCluster {
 	return c
 }
 
-func (c *testCluster) addPrimaryNode(name, identifier, underlay, wgKey string, hostAddresses ...string) *nodes.Node {
+func (c *testCluster) addPrimaryNode(name, identifier, underlay, wgKey string, hostAddresses ...string) *state.Node {
 	node := nodestest.EnsureNode(c.store, name, identifier, netip.MustParseAddr(underlay), wgKey)
 	return c.report(node, underlay, wgKey, hostAddresses...)
 }
 
-func (c *testCluster) report(node *nodes.Node, underlay, wgKey string, hostAddresses ...string) *nodes.Node {
+func (c *testCluster) report(node *state.Node, underlay, wgKey string, hostAddresses ...string) *state.Node {
 	addresses := make([]apigen.IpAddress, 0, len(hostAddresses))
 	for _, a := range hostAddresses {
 		addresses = append(addresses, mustAddr(a))
 	}
-	return nodes.ReportNode(c.store, node.Identifier, apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: mustAddr(underlay), WgPublicKey: wgKey, HostAddresses: addresses})
-}
-
-func (c *testCluster) enroll(name, identifier, underlay, wgKey string) *nodes.Node {
-	c.t.Helper()
-	request, expected, err := nodes.UpsertEnrollmentRequest(c.store, "192.0.2.99", "test", apigen.NodeReported{Identifier: identifier, UnderlayAddress: mustAddr(underlay), WgPublicKey: wgKey, HostAddresses: []apigen.IpAddress{mustAddr(underlay)}})
-	if err != nil {
-		c.t.Fatal(err)
+	_, err := statetest.ReportNode(c.store, node.ID, func(r *apigen.NodeReported) {
+		r.UnderlayAddress, r.WgPublicKey, r.HostAddresses = mustAddr(underlay), wgKey, apigen.CanonicalAddresses(addresses)
+	})
+	if err != nil && !errors.Is(err, state.ErrUnchanged) {
+		c.t.Fatalf("report of node %d: %v", node.ID, err)
 	}
-	if _, err := nodes.AcceptEnrollmentRequest(c.store, c.store.Self(), request.ID, name, identifier, expected); err != nil {
-		c.t.Fatal(err)
-	}
-	id := erru.Must(nodes.NodeIDByIdentifier(c.store.Queries(), identifier))
-	for _, node := range nodes.ListNodes(c.store.Queries()) {
-		if node.ID == id {
-			return node
+	for _, n := range nodes.ListNodes(c.store.Queries()) {
+		if n.ID == node.ID {
+			return n
 		}
 	}
-	c.t.Fatalf("enrolled node %s not listed", identifier)
+	c.t.Fatalf("node %d not listed", node.ID)
 	return nil
+}
+
+func (c *testCluster) enroll(name, identifier, underlay, wgKey string) *state.Node {
+	c.t.Helper()
+	return nodestest.Enroll(c.store, name, apigen.NodeReported{Identifier: identifier, UnderlayAddress: mustAddr(underlay), WgPublicKey: wgKey, HostAddresses: []apigen.IpAddress{mustAddr(underlay)}})
 }
 
 func (c *testCluster) blockSeq() int64 {
@@ -261,11 +259,11 @@ type shadow struct {
 	*followed
 	instances   map[uint64]apigen.NodeInstance
 	netMap      *oracleMap
-	acme        []apigen.AcmeIssuanceAttempt
+	acme        []apigen.NodeAcmeAttempt
 	deployments [][2]uint64
 }
 
-func encodeAttempts(attempts []apigen.AcmeIssuanceAttempt) []byte {
+func encodeAttempts(attempts []apigen.NodeAcmeAttempt) []byte {
 	var out []byte
 	for i := range attempts {
 		out = append(out, attempts[i].Encode()...)
@@ -488,7 +486,7 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 	var policies []uint64
 	ctx := apigen.Context{}
 	spaces := []uint64{nodes.DefaultSpaceID, 2, 3}
-	pickNode := func() *nodes.Node { return c.nodes[rng.Intn(len(c.nodes))] }
+	pickNode := func() *state.Node { return c.nodes[rng.Intn(len(c.nodes))] }
 	step := 0
 	run := func(what string, op func()) {
 		step++
@@ -608,7 +606,7 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 			run("replicated status", func() {
 				inst := created[rng.Intn(len(created))]
 				held := erru.Must(c.store.Queries().StatusVersion(context.Background(), apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, inst.id))
-				if err := instances.WriteReportedStatuses(c.store, inst.node, []apigen.StatusVersion{{Version: held + 1, Status: apigen.InstanceStatus{InstanceID: inst.id, UpdatedAt: apigen.Some(time.Now())}}}); err != nil {
+				if err := statetest.StateStatuses(c.store, inst.node, apigen.StatusVersion{Version: held + 1, Status: apigen.InstanceStatus{InstanceID: inst.id, UpdatedAt: apigen.Some(time.Now())}}); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -645,8 +643,13 @@ func testPublisherFoldMatchesTablesAndFullRender(t *testing.T, seed int64) {
 		s.assertEquals(t, mustSnapshot(t, p, nodeID), nodeID)
 	}
 
+	for _, id := range deployments {
+		if erru.Must(c.store.Queries().GetLatestDeployment(context.Background(), id)).Deployment.PlacementNodeID() == third.ID {
+			run("delete deployment", func() { statetest.DeleteDeployment(c.store, ctx, id) })
+		}
+	}
 	run("evict", func() {
-		if _, err := nodes.EvictNode(ctx, c.store, third.Identifier, 0, true); err != nil {
+		if _, err := statetest.EvictNode(c.store, c.store.Self(), third.ID); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -677,7 +680,7 @@ func TestPublisherStatusWritesProduceNoUpdate(t *testing.T) {
 		t.Fatalf("instances before any status = %+v", snapshot.Instances)
 	}
 	for version := uint32(1); version <= 2; version++ {
-		if err := instances.WriteReportedStatuses(c.store, node.ID, []apigen.StatusVersion{{Version: version, Status: apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: apigen.Some(time.Now())}}}); err != nil {
+		if err := statetest.StateStatuses(c.store, node.ID, apigen.StatusVersion{Version: version, Status: apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: apigen.Some(time.Now())}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -829,7 +832,7 @@ func TestPublisherScopesAcmeByNode(t *testing.T) {
 	if update == nil || derived.Snapshot || !derived.AcmeChanged || derived.NetChanged || len(derived.Instances) != 0 {
 		t.Fatalf("attempt update = %+v, want the attempt and nothing else", derived)
 	}
-	if len(derived.Acme) != 1 || derived.Acme[0].ID != app || derived.Acme[0].Hostname != "app.example.test" {
+	if len(derived.Acme) != 1 || derived.Acme[0].Attempt.ID != app || derived.Acme[0].Attempt.Hostname != "app.example.test" || derived.Acme[0].Version != 1 {
 		t.Fatalf("hosting node attempts = %+v", derived.Acme)
 	}
 	if got, _ := otherNode.next(t, "attempt"); got != nil {
@@ -845,10 +848,10 @@ func TestPublisherScopesAcmeByNode(t *testing.T) {
 	}
 
 	writeAttempt(t, c.store, app, "app.example.test", apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED)
-	if _, derived := hostingNode.next(t, "attempt state"); derived == nil || len(derived.Acme) != 1 || derived.Acme[0].State != apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED {
+	if _, derived := hostingNode.next(t, "attempt state"); derived == nil || len(derived.Acme) != 1 || derived.Acme[0].Attempt.State != apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED {
 		t.Fatalf("attempt state update = %+v", derived)
 	}
-	if snapshot := mustDerived(t, p, hosting.ID); len(snapshot.Acme) != 1 || snapshot.Acme[0].ID != app {
+	if snapshot := mustDerived(t, p, hosting.ID); len(snapshot.Acme) != 1 || snapshot.Acme[0].Attempt.ID != app || snapshot.Acme[0].Version != 2 {
 		t.Fatalf("hosting node snapshot attempts = %+v", snapshot.Acme)
 	}
 	if snapshot := mustDerived(t, p, other.ID); len(snapshot.Acme) != 0 {
@@ -884,14 +887,6 @@ func TestPublisherListsLiveDeploymentsByNode(t *testing.T) {
 	}
 	defer p.Close()
 
-	var watched [][][2]uint64
-	if err := p.WatchNode(node.ID, func(update *projection.Derived) {
-		if update.Live != nil {
-			watched = append(watched, livePairs(update.Live))
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
 	own, _, snapshot, unsubscribe := follow(t, p, node.ID)
 	defer unsubscribe()
 	otherNode, _, _, unsubscribeOther := follow(t, p, other.ID)
@@ -923,11 +918,6 @@ func TestPublisherListsLiveDeploymentsByNode(t *testing.T) {
 	_, emptied := otherNode.next(t, "last deployment delete")
 	if emptied == nil || emptied.Live == nil || emptied.Live.Live == nil || len(emptied.Live.Live) != 0 {
 		t.Fatalf("update after the node's last deployment was deleted = %+v, want a present empty list", emptied)
-	}
-
-	wantWatched := [][][2]uint64{want, ownVolumes(running.Deployment.ID)}
-	if len(watched) != len(wantWatched) || !slices.Equal(watched[0], wantWatched[0]) || !slices.Equal(watched[1], wantWatched[1]) {
-		t.Fatalf("watcher saw live deployments %v, want %v", watched, wantWatched)
 	}
 }
 
@@ -1104,4 +1094,54 @@ func applyNetworkPolicy(store *state.Engine, kind apigen.MutationKind, id uint64
 		panic(err)
 	}
 	return id
+}
+
+// A node reads its first projection as soon as it is a member. The block
+// that makes it one states its software, so no projection of a member is
+// without the release of the proxy the node starts from, and the route to its
+// proxy.
+func TestTheFirstProjectionOfAnAcceptedNodeHoldsItsSoftwareAndTheRouteOfItsProxy(t *testing.T) {
+	c := newTestCluster(t, filepath.Join(t.TempDir(), "primary.db"))
+	c.store.HoldScheduler(false)
+	p, err := New(c.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	id, _, err := statetest.RequestEnrollment(c.store, apigen.NodeReported{Identifier: "third-id", UnderlayAddress: mustAddr("192.0.2.30"), WgPublicKey: testWGKeyC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.SnapshotForNode(id); err == nil {
+		t.Fatal("a node whose request is open has a projection")
+	}
+	receipt, err := statetest.AcceptEnrollment(c.store, c.store.Self(), id, "third")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.BlockSeq != c.blockSeq() {
+		t.Fatalf("the accept is block %d and the store is at %d: the accept is not one block", receipt.BlockSeq, c.blockSeq())
+	}
+	if err := p.WaitForBlock(context.Background(), receipt.BlockSeq); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := mustSnapshot(t, p, id)
+	if snapshot.BlockSeq != receipt.BlockSeq {
+		t.Fatalf("the projection is of block %d, want the block %d of the accept", snapshot.BlockSeq, receipt.BlockSeq)
+	}
+	follower := projection.NewFollower(id)
+	derived, err := follower.Apply(&snapshot.Tree.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(derived.Instances) != 0 {
+		t.Fatalf("the first projection holds the instances %+v, want none", derived.Instances)
+	}
+	node, err := projection.NodeOf(follower.Held().Tree, id)
+	if err != nil || node == nil || !node.Node.Software.Present {
+		t.Fatalf("the first projection holds the node %+v (%v), want it with its software", node, err)
+	}
+	if _, ok := follower.Held().Tree.Leaf(projection.ProxyRoutePath(id)); !ok {
+		t.Fatal("the first projection holds no route to the proxy of the node")
+	}
 }

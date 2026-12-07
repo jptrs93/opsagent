@@ -7,19 +7,29 @@ Base URL for this server: `{{.BaseURL}}`
 
 ## 1. Get a session
 
-You have no credential yet. Ask for one, show the operator the approval code,
-and wait for them to approve it in their browser.
+You have no credential yet. The operator made an agent link, and its token
+is in the URL of this document. Ask for a session with it, show the operator
+the approval code, and wait for them to approve it in their browser.
 
 ```sh
 curl -sS -X POST '{{.BaseURL}}/v1/agent-sessions/request-start' \
   -H 'Content-Type: application/json' -H 'Accept: application/json' \
-  -d '{"user_id": {{.UserID}}}'
+  -d '{"invite": "{{.Invite}}"}'
 ```
 
 The response is `{"session_id": "...", "approval_code": "K7M-4QP2", "status": 1,
-"request_expires_at": "..."}`. If that user already has a request waiting,
+"request_expires_at": "..."}`. If the operator already has a request waiting,
 the call is `409 agent_session_request_pending`: ask the operator to approve
 or reject the earlier one first.
+
+The link grants nothing by itself: every request waits for the operator's
+approval. It can be revoked, it expires, and it may allow a limited number
+of requests. The call is then `410 agent_session_invite_closed`, and a token
+the server does not know is `401 agent_session_invite_invalid`. Do not
+retry either: ask the operator for a new link from the Sessions page.
+
+- **The link token is a secret too.** Do not print it or write it anywhere
+  but the request above.
 
 - **`approval_code` is meant to be shown.** Print it and tell the operator to
   approve the request on the Sessions page in OpenDeploy, checking the code
@@ -67,7 +77,8 @@ RFC 3339 strings (`"2026-09-04T05:00:00Z"`); both observed status types use an
 the `time` of a commit are integer Unix milliseconds. Errors come back as
 `{"code": 403, "display_err": "Access denied"}` — `code` repeats the HTTP
 status. Do not retry a `4xx`; it will fail again. Retry `5xx` and connection
-errors.
+errors. `POST /v1/write` is the exception: it answers a write it refuses with
+`200` and the refusal in the body (section 4).
 
 ## 3. What your session may do
 
@@ -94,9 +105,19 @@ in the approving operator's spaces except:
   host access. A move to another space needs them in the destination space.
   An administrator can explicitly delegate these
   permissions. Managed volumes and asset mounts do not require `use_host_mounts`.
-- **The cluster itself.** Node management, enrollment, cluster settings,
-  access rules and grants, domain policies, node access policies, config
-  export, Nix store resets, and OpenDeploy's own internal deployments all
+- **Deployments that run as a service account.** A deployment whose
+  `spec.service_account` names a service account acts with the grants of
+  that account from inside its containers. Every write of such a deployment
+  requires `run_as` on the account, whether the saved spec names it or the
+  new one does, so a rename, a version change and a start or stop are covered.
+  A service account is
+  a cluster-level entity, and none of this is inherited by agents under the
+  builtin roles. Keep `spec.service_account` as the snapshot gives it when
+  you update a deployment, and expect an `access` rejection for a deployment
+  that has one.
+- **The cluster itself.** Node management, enrollment, the software of the
+  nodes, cluster settings, access rules and grants, domain policies, node
+  access policies, config export, and Nix store resets all
   live at the cluster level (space `0`) and
   default to human-only — either invisible to you or `403`. Nodes are the
   exception on the read side: the state snapshot (section 4) includes every
@@ -111,13 +132,18 @@ A denial is `403 Access denied`. Where you cannot even see the entity you get
 `404` instead, so a `404` on something the operator says exists means it is
 outside your session, not missing. Neither is a bug and neither has a
 workaround: ask the operator to do that step in the browser, or to widen your
-access if they meant to.
+access if they meant to. A write (section 4) answers both as one `access`
+refusal, which does not say which of the two it is.
 
 Separately, anything that touches the operator's own credentials or sessions is
 closed to agent tokens whatever their grants say, and answers
 `403 delegation_not_permitted`: rotating the root key, inviting, approving,
 rejecting and recovering users, passkey registration, `/v1/user-sessions/*`, and creating, approving, or
-listing agent sessions. There is no grant that opens these, so do not ask for
+listing agent sessions. The writes among them (the approval of a user or of
+an agent session, the create or the revoke of an agent link, the revoke of
+a user invite or a recovery, the name of the user) are writes of the groups
+`1`, `13` and `14`, which refuse an agent session
+with an `access` rejection. There is no grant that opens these, so do not ask for
 one. The one you keep is `/v1/agent-sessions/revoke` for your own session_id.
 
 ## 4. Reading and writing state
@@ -125,10 +151,12 @@ one. The one you keep is `/v1/agent-sessions/revoke` for your own session_id.
 `POST /v1/global/events` with an empty body (`{}`) is the starting point. It
 returns one message filtered to your access: `block_seq` (the cluster's
 current block), `node_access` (below), `secrets_status` (section 8) and `block`,
-a block frame. It holds `block_seq`, the `time` of that block, and a frame
-for each part of the state: `core` holds what users and the primary wrote,
-and `reported` holds the statuses the nodes observed. Each of the two holds
-`write_seq`, the number of the last write to that part, and `changes`. Each
+a block frame. It holds `block`, the block the frame is at, and a frame for
+each part of the state: `core` holds what users and the primary wrote, and
+`reported` holds the statuses the nodes observed. `block` holds the
+`block_seq`, the `epoch` and the `time` of that block, and its `seal`, which
+holds for `core` and for `reported` the `write_seq` of the last write to that
+part and the `hash` of its log. Each of the two frames holds `changes`. Each
 entry of `changes` is one leaf of the cluster's state, and this answer holds
 every leaf you can see: it is the snapshot the rest of this document refers
 to. An entry of `core.changes`:
@@ -151,8 +179,8 @@ entity. The entity's own field is named after the kind (`deployment`,
 `instance`, `node`, `secret`, `plain_value`, `asset`, `network_policy`,
 `space`, `user`, `vault_directory`, `asset_directory`, `grant_template`,
 `grant`, `system_config`, `nix_store_reset`, `space_domain_policy`,
-`node_access_policy`), except `attempt` under `acme_attempt` and `session`
-under `agent_session` and `user_session`. An observed status has no
+`node_access_policy`, `service_account`), except `attempt` under `acme_attempt`, `session`
+under `agent_session` and `user_session`, and `invite` under `node_invite` and `agent_session_invite`. An observed status has no
 `metadata`: `{"instance_status": {...}}` and `{"node_status": {...}}` hold the
 status itself, and they are the entries of `reported.changes`. The
 `entity_id` of a status is the id of its instance or its node, and its
@@ -175,14 +203,21 @@ Entity types are numbers in JSON: 1 `deployment`, 2 `instance`, 3 `node`,
 13 `authz_grant`, 15 `system_config`,
 16 `instance_status`, 17 `node_status`, 18 `agent_session`,
 19 `user_session`, 20 `nix_store_reset`, 22 `space_domain_policy`,
-23 `node_access_policy`, 27 `acme_issuance_attempt`. Empty arrays and zero
+23 `node_access_policy`, 27 `acme_issuance_attempt`, 30 `node_invite` (a link
+a machine follows to ask to join the cluster, sent to a viewer of nodes
+without its token), 33 `service_account` (an identity a deployment runs as,
+sent to a viewer that holds `view` on it), 36 `agent_session_invite` (an
+agent link of your user, without its token). Empty arrays and zero
 values may be omitted in JSON; treat missing fields as empty.
 
 `metadata` holds what is stated about the write that produced the entity,
 never the payload: `acceptance.block_seq` and `acceptance.time` (the block of
 the write and its time in epoch ms), `authorship.author_kind` and
 `authorship.author` (kind 1 is a user and `author` its id, kind 2 is a node,
-the primary included, and `author` its node id, kind 3 is the root key),
+the primary included, and `author` its node id, kind 3 is the root key, and
+kind 6 is a node invite, which authors the node of a machine that asked to
+join, and kind 8 is an agent session invite, which authors the request of an
+agent for a session),
 `authorship.session` (for a user alone: `user_session` or `agent_session`
 with the id of the session entity, so a write of an agent is a user's write
 whose session is an agent session), `authorship.version` (the count of the
@@ -232,20 +267,39 @@ A plain value adds `value` in plaintext; an asset has `fs.key`, `sha256`,
 `size_bytes`, and `storage_key`.
 
 **Folders, grants and sessions** are entries like any other: the folders of
-a space (types 10 and 11), the grants that select your user (type 13) and your
-own sessions (types 18 and 19) are in the snapshot. There is no list endpoint
+a space (types 10 and 11), the grants that select your user (type 13), your
+own sessions (types 18 and 19) and the agent links of your user (type 36) are in the snapshot. There is no list endpoint
 for them.
 
 **Nodes** are entity type 3: `id`, `status` (4 is a normal member),
-`operator` (`name`, `roles`, `enrolled_time`), and
+`operator` (`name`, `roles`, `enrolled_time`), `software` (the release the
+node is to run of its agent and of its proxy), and
 `reported` (`identifier`, `underlay_address`, `wg_public_key`,
-`host_addresses`). Placement uses the node's `entity_id`, not the display
+`host_addresses`, `architecture`, `capacity`, and `software`, what the node
+runs). Placement uses the node's `entity_id`, not the display
 name. Which spaces a node may run is not on the node: the same message
 carries `node_access`, `{"items": [{"node_id": 2, "run_deployment_spaces":
 [1, 3]}]}`, with one item per node you can see listing the spaces you can
 see that it may run. Place a deployment only on a node whose item lists the
-deployment's space. Space `0` is never listed; every node runs it. Enrollment acceptance (operator-only) sends the `metadata.acceptance.block_seq` of the node
-entry you reviewed as `expected_block_seq` (0 skips the check).
+deployment's space. Space `0` holds no deployment and is never listed.
+
+**The software of a node.** Every node runs two parts of OpenDeploy, which
+are not deployments: the agent (`software.agent`) and the proxy
+(`software.net`). Each is `{"version": "v0.0.700", "sha256": "<base64>"}`,
+the hash of the release binary for the node's `reported.architecture` (`1`
+amd64, `2` arm64). What the node runs is `reported.software`: `agent` and
+`net` with the version and the hash of the binary that runs, and
+`agent.failed` (`version`, `reason`) when it could not install the last
+release it was given. An upgrade is a write (section 4) of the node with
+another `software`, which needs `update` on the node; a release of another
+version than the node held must state its hash, or the write is refused by
+rule `11`. `POST /v1/releases` `{}` lists the last 50 releases, each with
+`binaries`, the `architecture` and `sha256` of each binary from the
+release's `sha256sums.txt` (`{"version": "v0.0.700"}` gives that release
+alone). Upgrade one node at a time, the
+workers first and the primary last, and wait until `reported.software`
+states the release before the next node. A worker on a newer cluster
+protocol keeps running what it has until the primary follows.
 
 Per deployment:
 
@@ -255,7 +309,7 @@ Per deployment:
   delete) or an observed `status`, and `instances`, every instance the
   deployment had, oldest first.
 - `POST /v1/deployments/versions` `{"deployment_id": <id>}` returns deployable
-  git commits, release tags, or image tags for `target_version`, under the
+  git commits or image tags for `target_version`, under the
   key matching the spec's source kind.
 - `POST /v1/deployments/recently-deleted` `{"limit": 25, "offset": 0}`
   returns `items`, newest deletion first, and `total`, the count over all
@@ -286,8 +340,12 @@ whole, as the write leaves it, and the version the write makes:
 - `operation_group_id` names what kind of write this is, and is required.
   `1` is a write of entities: any number of creates, updates and deletes. `2`,
   `3` and `4` are the move of a deployment, a plain value and an asset to
-  another space (section 5, "Moving to another space"). A write that states
-  no group, or one the primary does not take, is `400 write_group_unknown`.
+  another space (section 5, "Moving to another space"). `10` and `11` are the
+  value and the place of a secret, and `12` is the move of a secret to
+  another space (section 8). `13` and `14` are the writes of a signed-in
+  person on users, links and sessions (section 12, Sessions), which are
+  refused to you but for one. A write that states no group,
+  or one the primary does not take, is refused as `malformed`.
 - `kind` is `1` create, `2` update, `3` delete. `5`, a clone, is written in a
   move alone.
 - `entity_type` is the number the snapshot gives the type (above). The field under `payload.value`
@@ -306,23 +364,95 @@ is. The state is checked as the whole write leaves it, so a change that needs
 several entities to move together goes in one request (a plain value and the
 deployments that pin it, section 7).
 
-What refuses a write:
+**A write answers `200` whether it was made or refused. Read `result` every
+time.** The body holds one of two fields:
 
-- `409 version_conflict`: the entity was written since you read it. Read it
-  again and redo your change on top. This is the concurrency check; there is
-  no `expected_block_seq` here.
-- `400 write_unchanged`: an update that states the entity as it already is.
-- A field that cannot change after the create: the space of an entity, the
-  content of an asset (`400 write_fixed_field`), `builtin`. A move to
-  another space is a write of its own group.
-- `400` on a body that is not in normal form. The primary changes nothing in
-  what you state: a name with space around it, or a list of a policy that is
-  not sorted and free of duplicates, is refused. State it clean. The normal
-  form of a deployment is in section 5.
-- `400 write_not_writable`: the type or kind is not written here. A secret
-  takes a delete alone, an asset an update and a delete, a node an update.
-- `403` and `404` as everywhere (section 3), and the refusals of each
-  entity's own rules, named in its section.
+```json
+{"result": {"receipt": {"block": {"block_seq": 812, ...}, "core": {"changes": [ ... ]}}}}
+{"result": {"refused": {"rejection": {"value": {"stale": {"mutations": [0]}}}}}}
+```
+
+A refused write changed nothing. Another status means the request did not
+reach the write: your session was refused (`401`, `403`), the body is not
+JSON of this shape (`400`), or the primary failed (`5xx`).
+
+`rejection.value` holds exactly one field, which is the class of the
+refusal. A mutation is named by its position in your request, from `0`.
+
+- `stale`, `{"mutations": [0]}`: the entity was written since you read it.
+  Read it again and redo your change on top. This is the concurrency check;
+  there is no `expected_block_seq` here.
+- `access`, `{"items": [{"mutation": 0, "verb": 1, "kind": 2, "paths": []}]}`:
+  you do not hold a permission the write needs, or an entity it names does
+  not exist or is outside your session. The refusal does not say which.
+  `verb` is `1` create, `2` update, `3` delete, `4` view, `7` host mounts, `8`
+  host network, `9` privileged ports. `kind` is `1` space, `2` deployment, `3`
+  secret, `4` plain value, `5` asset, `6` node, `7` cluster, `9` access, `10`
+  domain policy. A `paths` entry points at the reference that names the
+  entity. Do not retry: ask the operator (section 3).
+- `group`, `{"group": 1, "rule": 4, "mutations": [0], "entities": []}`: the
+  write is not one its operation group takes. `rule` says why:
+
+  | `rule` | The write is refused because |
+  |---|---|
+  | `1` | The type or kind is not written here. A secret takes a delete alone, a node an update |
+  | `2`, `3` | A create states `builtin`, or a deployment create states `volume_id` |
+  | `4` | An update states the entity as it already is |
+  | `5` | An asset names content the content store does not hold: no upload was answered with that `storage_key`, `sha256` and `size_bytes` (section 6) |
+  | `6`, `7` | An update changes a field of a node other than its name and status, or a node status it may not change |
+  | `8` | A deployment is deleted before it has stopped (section 5) |
+  | `20` to `29` | A move (section 5, "Moving to another space") |
+  | `42` to `45` | The cluster settings: large assets not all local, secrets locked, a web certificate that does not parse, a listener that cannot be bound |
+
+- `laws`, `{"mutations": [{"violations": [{"law": { ... }, "paths": [ ... ]}]}], "truncated": false}`:
+  the write breaks a rule of the data. Its list has one entry for each
+  mutation of your request, in order, and an entry with no `violations` is
+  not at fault. `truncated` `true` means there may be more violations than
+  the ones listed.
+- `malformed`, `{"reason": 3, "at": [{"mutation": 0}]}`: the request is not a
+  write. `reason` is `1` no known group, `2` no mutation, `3` a header that
+  does not fit its kind (a delete with a body, a create with an id or a
+  version other than `1`), `4` a body that is not the type or id its header
+  states, `5` an entity named twice, `6` a value that is not of its type (a
+  union with no alternative, an enum number that is no case).
+
+A refusal carries no message. A violation names its law by numbers:
+`{"module": 2, "level": 1, "owner": 4, "owner_n": 11, "kind": 1, "n": 2}`.
+
+- `level` says what the law reads. `1` is the value you stated and nothing
+  else, and `2` the entity before and after your write: the request itself
+  is wrong and will fail again as it is. `3` and `4` read other entities:
+  the request conflicts with the state of the cluster.
+- `owner` and `owner_n` name what declares the law. `owner` `1` is an entity
+  type and `owner_n` its type number (`1` a deployment, `8` a space). `2` is a
+  type inside an entity, `4` a kind of value (a name, a port, a path), `5` an
+  enum, `6` a group of laws.
+- `kind` `1` is a written law and `n` its number. `kind` `2` is a key that
+  must be unique. `kind` `3` is a reference that must name an entity that
+  exists, and `n` is the field that holds the reference.
+- `paths` say where in the entity. A path is `steps`, each `{"kind", "n"}`:
+  `1` a field by its number, `2` a position in a list, `3` a map key (in
+  `key`, base64, for a string key), `4` an alternative of a union by its
+  number. The numbers are the field numbers of the API's schema and not the
+  JSON names.
+
+The laws you are most likely to meet:
+
+| `level`, `owner`, `owner_n`, `kind`, `n` | The law |
+|---|---|
+| `1`, any, any, `1`, any | A value at `paths` is not valid, or not in normal form. The primary changes nothing in what you state: a name with space around it, a list of a policy that is not sorted and free of duplicates, or a path that is not clean is refused. State it clean. The normal form of a deployment is in section 5 |
+| `2`, any, any, `1`, any | A field that cannot change after the create (the space of an entity, the name of a deployment, `builtin`), or a built-in that cannot be changed or deleted. A move to another space is a write of its own group |
+| `1`, `1`, `1`, `1`, `5` | A running deployment states no workload version |
+| `4`, `6`, `2`, `1`, `1` | A deployment with this name is already on the node, in the space |
+| `4`, `6`, `2`, `1`, `2` | The node may not run the space (section 9, node access) |
+| `4`, `6`, `2`, `1`, `3` | The space may not publish the hostname (section 9, domain policies) |
+| `4`, `6`, `2`, `1`, `4` | A host port or listener is one the cluster settings reserve |
+| `3`, `1`, `1`, `1`, `13` | Another deployment holds the volume |
+| `3` or `4`, any, any, `3`, any | A delete of an entity that another entity still names. The owner is the type that holds the reference |
+| `3`, any, any, `2` or `1`, any | A name or a key that is taken |
+
+For any other law, report the numbers and the path to the operator: the
+project's data model names each law.
 
 The cluster settings are the `system_config` entity (type 15, id 1). An update
 states every setting: take `settings` from the snapshot, change it, and send
@@ -355,7 +485,7 @@ curl -sS -X POST '{{.BaseURL}}/v1/write' \
 
 `scheduling.placement.value.dedicated_nodes.nodes` must name exactly one
 node, and the node must allow the space. `name` is unique per (name, space,
-node) — a clash is `409 duplicate_deployment`. Create it stopped, then deploy
+node) — a clash is refused as a law (section 4). Create it stopped, then deploy
 a version as in "Changing" below.
 
 Write the `spec` by copying a working deployment's spec out of the snapshot
@@ -363,6 +493,12 @@ Write the `spec` by copying a working deployment's spec out of the snapshot
 validated shape and inventing one field-by-field mostly produces `400`s. The
 workload lives in `spec.workload.value.container` (`source`, `runtime`,
 `version`, `upgrade_strategy`).
+
+A write of a deployment checks the spec against the cluster's state and
+nothing else. It does not reach the repository or the registry, and it does
+not read the secret an HTTPS route names as its certificate. A wrong one is
+accepted and then fails on the node when the deployment is prepared. So check
+first.
 
 Before pointing a spec at a repo or image you have not used here before,
 `POST /v1/repos/validate` checks it is reachable:
@@ -373,11 +509,36 @@ Before pointing a spec at a repo or image you have not used here before,
 {"source": {"container_image": {"image": "ghcr.io/owner/app", "refresh_versions": true}}}
 ```
 
-The response to create, and to every write below, is a **receipt**:
+Before starting a Nix deployment at a commit, check the exact commit and
+flake the same way. Read `git_repository.ok`, `commit_check.ok` and
+`nix_flake_file.ok` under `source.nix_image_build` in the answer:
 
 ```json
-{"block_seq": 3124, "time": 1756990000000,
- "core": {"write_seq": 2212, "changes": [
+{"source": {"nix_image_build": {"repo_url": "github.com/owner/repo",
+                                "selected_commit": {"id": "<40-character commit>"},
+                                "selected_flake_path": "flake.nix",
+                                "check_repo": true, "check_commit": true, "check_flake_path": true}}}
+```
+
+`POST /v1/secrets/check-certificate` with
+`{"secret_id": 12, "version": 3, "hostname": "app.example.com"}` answers
+whether that version of a secret is a certificate an HTTPS route of the
+hostname can serve: `result` is `1` when it is, `2` when the value is not a
+certificate and its key, `3` when the certificate does not cover the hostname
+and `4` when it has expired, with `not_after`. It needs the permission to
+reveal the secret, which you do not hold by default (section 8). Without it,
+ask the operator to check the certificate, or read the prepare output after
+the write: a value that is no certificate, or one that does not cover the
+hostname, fails the preparation of the deployment.
+
+The response to create, and to every write below, holds a **receipt**. The
+write (`POST /v1/write`) states it under `result.receipt` (section 4), and an
+endpoint of its own states it as the whole body:
+
+```json
+{"block": {"block_seq": 3124, "epoch": 1, "time": 1756990000000,
+           "seal": {"core": {"write_seq": 2212, "hash": "..."}, "reported": {"write_seq": 9120, "hash": "..."}}},
+ "core": {"changes": [
    {"path": [2, 2, 2, 25], "entity_type": 1, "entity_id": 25, "removed": true},
    {"path": [2, 2, 2, 25, 1], "entity_type": 1, "entity_id": 25, "leaf": {"id": 25}},
    {"path": [2, 2, 2, 25, 2], "entity_type": 1, "entity_id": 25,
@@ -420,14 +581,14 @@ What to change, for each kind of change:
 
 `space_id` and `volume_id` cannot change. A deployment keeps its space for
 life; to move it, see "Moving to another space". A field you leave out is
-*dropped*. `409 version_conflict` means the deployment was written since you
+*dropped*. A `stale` refusal means the deployment was written since you
 read it: read it again and redo your change on top. An update that changes
-nothing is `400 write_unchanged`.
+nothing is refused by rule `4` of the group.
 
 **The spec must be in normal form.** The primary changes nothing in what you
-state, and refuses a deployment that differs from its normal form with
-`400 deployment_not_normal`. A spec copied from the snapshot is in normal
-form. For what you add or edit:
+state, and refuses a deployment that differs from its normal form with the
+law of the value that is not normal, at its path (section 4). A spec copied
+from the snapshot is in normal form. For what you add or edit:
 
 - No space around an env var name, a mount path (`default_volume`, `mounts`,
   `cross_deployment_mounts`, `asset_mounts`), a host path or an extra name of
@@ -466,13 +627,15 @@ with the old id. Ask the operator first, as for a delete (section 10).
    entity and are not carried over.
 2. If `refusals` is empty, send the move as a write of the move group of
    the entity type (`operation_group_id` `2` deployment, `3` plain value, `4`
-   asset). Its mutations state exactly what the move does:
+   asset, `12` secret). Its mutations state exactly what the move does:
    - First, the clone: `kind` `5`, `entity_id` `0`, `version` `1`, and
      `source_id` the id of the entity that moves. Its body is that entity as
      the snapshot holds it, with `"id": 0` and `space_id` the destination. A
      deployment also states `volume_id`: its own `volume_id`, or its id when
-     it has none. A plain value or an asset states the destination folder in
-     `fs.directory_id` (left out for the space root).
+     it has none. A plain value, an asset or a secret states the destination
+     folder in `fs.directory_id` (left out for the space root). A secret
+     states no `value` and no `sealed`: the primary seals its value again
+     for the new id.
    - Then one update for each entity of the two lists of the preview, whole,
      at its `version` plus one, with every reference to the old id changed
      to name the clone. The clone has no id yet: name it by the placeholder
@@ -494,10 +657,11 @@ with the old id. Ask the operator first, as for a delete (section 10).
    ```
 
    The primary derives the same mutations and refuses a write that differs
-   from them: `400 move_malformed` for a write that is not this shape,
-   `400 move_mutations_differ` for a body or a set of entities that differs,
-   and `409 version_conflict` for an entity written since you read it.
-   Preview again, read the entities again, and build the write again.
+   from them (section 4): rule `20` of the group for a write that is not this
+   shape, rule `22` for referrers that differ from the ones the primary
+   holds, rule `23` for a body or a set of entities that differs, and
+   `stale` for an entity written since you read it. Preview again, read the
+   entities again, and build the write again.
 3. The receipt holds every entity the move touched. The entry of the moved
    type is the new entity, and its `entity_id` is the new id. Use it from
    then on; the old id is deleted.
@@ -512,7 +676,8 @@ new deployment: a referencing deployment must be in the destination space,
 unless the destination is the global space. You need `delete` on the old
 entity, `create` in the destination, and `update` on everything rewritten.
 
-A secret moves through `POST /v1/secrets/move` with a `space_id` (section 8).
+A secret of the system space does not move, and the move of a secret needs
+the secrets unlocked (section 8).
 The new plain value, asset or secret holds the current value alone, as
 `version` 1, and every pin of the old id is rewritten to it. A deployment that
 pins an older version must be rolled to the current one first.
@@ -521,8 +686,10 @@ pins an older version must be rolled to the current one first.
 
 A delete is a mutation of the write (section 4):
 `{"operation_group_id": 1, "mutations": [{"header": {"entity_type": 1, "kind": 3, "entity_id": <id>, "version": <version + 1>}}]}`.
-The workload must already be stopped, and nothing else may reference its
-address. Ask the operator first (see section 10).
+The workload must already be stopped (rule `8` of the group otherwise), and
+nothing else may name the deployment: an address in another deployment's
+environment, a mount from it, or a network policy (a law of `kind` `3`
+otherwise). Ask the operator first (see section 10).
 
 ### Referencing values from a spec
 
@@ -575,8 +742,9 @@ returns the newest matches in a single round trip — no pagination, no tailing:
   the limit.
 - Records are in `records`, each with `time` (unix nanoseconds), `level`,
   `msg`, `fields`, and `run`.
-- `deployment_id: 0` with `target_node_id` searches that node's own OpenDeploy
-  agent log instead of a workload's.
+- `deployment_id: 0` with `target_node_id` and `node_component` searches the
+  log of a part of that node instead of a workload's: `1` its agent, `2` its
+  proxy. It needs `view_logs` on the node.
 
 `POST /v1/deployments/run-report` `{"instance_id": 807, "run": 1}`
 summarises one run of one instance: start and stop times, exit code, and the
@@ -599,7 +767,12 @@ node, running or not: `deployment_id`, `node_id`, `bytes` (allocated, as `du`
 reports), `inodes`, and `time`, when it was measured in Unix milliseconds.
 Each volume is measured every 30 minutes.
 
-`POST /v1/metrics/query` returns one deployment's history on a time grid:
+An entry of `deployment_id` `1` is the proxy of the node that sampled it,
+and is listed when you hold `view_logs` on that node.
+
+`POST /v1/metrics/query` returns one deployment's history on a time grid
+(or, with `deployment_id` `0`, `target_node_id` and `node_component` `2`,
+the history of the proxy of that node):
 
 ```json
 {"deployment_id": 24,
@@ -666,29 +839,37 @@ An asset has a stable `id`. Its snapshot entries carry `fs.key`,
 Assets live in a per-space folder tree (entity type 11,
 root = directory `0`), and keys are unique per folder, not globally.
 
-To update an existing asset, upload against its stable id:
+The bytes and the asset are written in two requests. First upload the bytes.
+The body is the raw content, and it needs no declared length:
 
 ```sh
-curl -sS -X POST '{{.BaseURL}}/v1/assets/upload?asset_id=12' \
+curl -sS -X POST '{{.BaseURL}}/v1/assets/content' \
   -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' \
   --data-binary @nginx.conf
 ```
 
-**Use `?asset_id=`, never `?key=`, for updates.** `?asset_id=` appends a new
-version to that exact asset, which is almost always what you want. `?key=`
-means "create a new asset" and fails with `400 asset_key_exists` if the key is
-taken in that folder — unless you also pass `unique_key=true`, which suffixes it
-(`nginx.conf1`) and hands you a *different* asset that no deployment is using.
-Only create when the operator asked for a brand-new asset:
+The answer is `{"storage_key": …, "sha256": …, "size_bytes": …}`: what the
+primary now holds. The upload writes no asset. Compare `size_bytes`, and the
+hash when you have it, with the file you sent.
 
-```
-POST /v1/assets/upload?key=nginx.conf&space_id=2&directory_id=0
-```
+Then write the asset through the write (section 4, entity type 6), with the
+three fields copied from the answer as they are:
 
-The upload response is a receipt; the highest `version` among its entries is
-the new content version. Uploading bytes identical to the current version is a no-op
-that returns the current state. Uploading does not change what deployments
-serve; update the spec to pin that version (section 5).
+- **A new version of an existing asset** is an update. Send the asset whole
+  as the snapshot holds it, with `storage_key`, `sha256` and `size_bytes`
+  replaced. This is almost always what you want: the asset keeps its id, and
+  its `version` moves on by one.
+- **A new asset** is a create, with `fs.key`, `fs.directory_id` (left out at
+  the space root) and `space_id`. Only create when the operator asked for a
+  brand-new asset. A key that is taken in that folder is refused with a law
+  of `kind` `3`.
+
+A write that states other content fields than an upload answered with is
+refused by rule `5`. Content that no asset names is removed a day after its
+upload, so write the asset soon after. An update that states the content the
+asset already has is refused by rule `4`. The receipt holds the asset with
+its new `version`. Writing an asset does not change what deployments serve;
+update the spec to pin that version (section 5).
 
 Reading and organising:
 
@@ -696,10 +877,11 @@ Reading and organising:
 - A rename, and a move to another folder of the same space, are updates of
   the `asset` through the write (section 4): change `fs.key` or
   `fs.directory_id` (leave `directory_id` out for the space root) and send the
-  asset whole. Its content fields (`sha256`, `size_bytes`, `storage_key`) and
-  its `space_id` cannot change there.
+  asset whole, with its content fields (`sha256`, `size_bytes`,
+  `storage_key`) as they are. Its `space_id` cannot change there.
 - A delete is the delete mutation of entity type 6. It is refused while a
-  deployment or a cluster setting pins the asset, and the message names them.
+  deployment or a cluster setting pins the asset, with a law of `kind` `3`
+  (section 4).
   Destructive, see section 10.
 - A move to another space makes a new asset in that space and deletes this
   one. It is a write of operation group `4` (section 5, "Moving to another
@@ -727,7 +909,7 @@ A plain value is written through the write (section 4), as entity type 5:
   changes `fs.key` or `fs.directory_id` alone is a rename or a move inside
   the space and makes no value version.
 - Delete: the delete mutation. It is refused while a deployment or a cluster
-  setting pins the value, and the message names them. Destructive, see
+  setting pins the value, with a law of `kind` `3` (section 4). Destructive, see
   section 10.
 
 To set a value and move the deployments that pin it to the new version, state
@@ -761,12 +943,22 @@ returned in the snapshot. Never put a credential in one — use section 8.
 **The default posture: you can create a secret but not read one.** Secret
 metadata is visible to you as `secret` entities (name, folder, value versions
 — never plaintext). Everything that would expose or destroy a value is denied
-by default: `/v1/secrets/reveal`, `/v1/secrets/set`, `/v1/secrets/create`
-(which carries a plaintext value), `/v1/secrets/rename`, `/v1/secrets/move`,
-and the delete of a secret (the delete mutation of entity type 4 through the
-write) return `403` unless the administrator has granted
-them to you. When they are denied, ask the operator to do those in the
-browser.
+by default: `/v1/secrets/reveal` returns `403`, and a
+write of a secret is refused with an `access` rejection, unless the
+administrator has granted them to you. The writes of a secret are the write
+of its value (`operation_group_id` `10`, which carries a plaintext value), the
+write of its place (`operation_group_id` `11`, a rename or a move to another
+folder of its space), its move to another space (`operation_group_id` `12`,
+section 5, "Moving to another space") and its delete (the delete mutation of
+entity type 4 in a write of group `1`). When they are denied, ask the operator to do those in
+the browser.
+
+With the grant, a write of group `10` is one create or one update of a
+secret whose payload states `value` (the plaintext, base64 in JSON) and no
+`sealed`, and after an update any number of updates of deployments, which can
+pin the value version the write makes (the current one plus 1). A create
+also needs `reveal` in the space. A write of group `11` is updates of secrets
+that state `fs` as it should be and no `value`.
 
 What you can do is `generate`, because the value is produced inside the server
 and never leaves it:
@@ -781,8 +973,9 @@ curl -sS -X POST '{{.BaseURL}}/v1/secrets/generate' \
 The response is a receipt containing only metadata:
 
 ```json
-{"block_seq": 3125, "time": 1756990000000,
- "core": {"write_seq": 2214, "changes": [
+{"block": {"block_seq": 3125, "epoch": 1, "time": 1756990000000,
+           "seal": {"core": {"write_seq": 2214, "hash": "..."}, "reported": {"write_seq": 9131, "hash": "..."}}},
+ "core": {"changes": [
    {"path": [2, 2, 3, 30], "entity_type": 4, "entity_id": 30, "removed": true},
    {"path": [2, 2, 3, 30, 1], "entity_type": 4, "entity_id": 30, "leaf": {"id": 30}},
    {"path": [2, 2, 3, 30, 2, 1], "entity_type": 4, "entity_id": 30, "version": 1,
@@ -810,8 +1003,8 @@ receives the value at spawn time; you never handle it.
   quoting problem in a shell or connection string.
 - **The name must be new.** An existing name in that space root is
   `400 secret_name_exists`. `generate` cannot rotate a secret, only create one;
-  rotating means `/v1/secrets/set`, so unless you hold that, ask the operator
-  to rotate.
+  rotating means a write of the secret's value (`operation_group_id` `10`),
+  so unless you hold that, ask the operator to rotate.
 - Generated secrets land in the space root. Names are unique per folder, not
   globally.
 - `password` is one specification among future others. Send exactly one.
@@ -825,9 +1018,9 @@ it — that is not something you can fix.
 Spaces are entity type 8 in the snapshot (`id`, `name`), written through the
 write (section 4). You can rename one (an update that states
 `{"id": 2, "name": "staging"}`) and delete one (the delete mutation), but by
-default **not create one** — a create is `403` under the builtin rules. A
-delete is refused while anything is in the space or names it, and the message
-counts what does. Deleting a space is the most destructive call in this API;
+default **not create one** — a create is an `access` refusal under the
+builtin rules. A delete is refused while anything is in the space or names
+it, with a law of `kind` `3` for each kind of reference that does. Deleting a space is the most destructive call in this API;
 treat it as section 10 and expect to be told no.
 
 ### Network policies
@@ -857,11 +1050,11 @@ create). A delete is destructive (section 10).
 
 Which space may publish which ingress hostname is decided by the cluster's
 domain policies, entity type 22. They are cluster-level and human-only by
-default: your snapshot normally holds none, and the write routes are `403`.
-What you will meet is the refusal. A deployment create, spec update, or move
-to another space whose `networking.ingress` names a hostname its space is not allowed is
-`403 ingress_domain_not_allowed`, and the message names the hostname and the
-deny that refused it, or says that no policy allows it. Choose a hostname the
+default: your snapshot normally holds none, and a write of one is an `access`
+refusal. What you will meet is the refusal. A deployment create, spec update, or move
+to another space whose `networking.ingress` names a hostname its space is not allowed
+breaks the law of published hostnames (section 4), and the path names the
+route. Choose a hostname the
 space is allowed, or ask the operator to change the policy. Do not work
 around it with another space.
 
@@ -885,22 +1078,20 @@ allows, and a hostname no allow covers is refused.
 A policy is written through the write (section 4) as a `space_domain_policy`
 with `id`, `name`, `disabled` and `rule`. Its lists are stated in normal
 form: space ids ascending, domains in lower case and sorted, no duplicates.
-A create, an update or a delete is refused with
-`409 space_domain_policy_routes_in_use` when the change
-would leave a hostname some deployment already publishes without permission;
-the message lists them. A cluster starts with one policy,
+A create, an update or a delete breaks the law of published hostnames
+(section 4) when the change
+would leave a hostname some deployment already publishes without permission. A cluster starts with one policy,
 `default_ingress_domains`, which allows every space every hostname.
 
 ### Node access policies
 
 Which node may run which space's deployments is decided by the cluster's
 node access policies, entity type 23. They are cluster-level and human-only
-by default: your snapshot normally holds none, and the write routes are
-`403` or `404`. What you read is their outcome, `node_access` (section 4),
+by default: your snapshot normally holds none, and a write of one is an
+`access` refusal. What you read is their outcome, `node_access` (section 4),
 and what you may meet is the refusal. A deployment create, or a move to
-another space, on a node that may not run the space is
-`409 node_space_not_allowed`, and the message names the node, the space, and
-the deny that refused it, or says that no policy allows it. Choose a node
+another space, on a node that may not run the space breaks the law of
+placements (section 4). Choose a node
 that `node_access` lists for the space, or ask the operator to change the
 policy. Do not work around it with another space.
 
@@ -921,20 +1112,17 @@ exactly one list: `exact_…` covers the listed values, `all_…_excluding`
 covers everything else, and an empty excluding list covers everything.
 Permission `1` is running deployments, the only node permission. Enabled
 denies are checked first, then enabled allows, and what no allow covers is
-refused. Space `0` is allowed before any policy is read.
+refused. Space `0` holds no deployment, so no node runs it.
 
-A cluster holds two built-ins: `system_everywhere` (`builtin` 1, every node
-runs space `0`, always enabled) and `all_spaces_everywhere` (`builtin` 2,
-every node runs every space, may be disabled). Neither can be edited or
-deleted.
+A cluster holds one built-in: `all_spaces_everywhere` (`builtin` 2, every
+node runs every space, may be disabled). It cannot be edited or deleted.
 
 A policy is written through the write (section 4) as a `node_access_policy`
 with `id`, `name`, `disabled`, `builtin` (`0` for a policy you make), `nodes`
 and `rule`. Its lists are stated sorted and without duplicates. A create, an
-update or a delete is refused with
-`409 node_access_policy_placements_in_use` when the change would leave a
-deployment, running or stopped, on a node that may no longer run it; the
-message lists them.
+update or a delete breaks the law of placements (section 4) when the change
+would leave a deployment, running or stopped, on a node that may no longer
+run it.
 
 ## 10. Rules that apply everywhere
 
@@ -965,6 +1153,7 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | `POST /v1/moves/preview` | yes |
 | `GET /v1/assets/content` | yes |
 | `POST /v1/repos/validate` | yes |
+| `POST /v1/releases` | yes |
 | `GET /v1/healthz`, `GET /v1/tls/ca.crt`, `GET /v1/auth/methods` | yes, no auth |
 | `POST /v1/deployments/log-query` `/run-report` | operator (logs) |
 | `POST /v1/metrics/query` `/latest` | operator (logs) |
@@ -977,11 +1166,10 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 
 | Endpoint | |
 |---|---|
-| `POST /v1/assets/upload` | yes |
+| `POST /v1/assets/content` | yes |
 | `POST /v1/secrets/generate` | yes |
-| `POST /v1/secrets/create` `/set` `/reveal` `/rename` `/move` | operator (secret values) |
+| `POST /v1/secrets/reveal` `/move` | operator (secret values) |
 | `POST /v1/secrets/unlock` | operator (cluster) |
-| `POST /v1/nodes/evict`, `/v1/nodes/enrollments/*` | operator (cluster) |
 | `POST /v1/nix-store/reset` | operator (cluster) |
 
 `POST /v1/write` (section 4), by the entity a mutation names:
@@ -989,15 +1177,20 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | Entity | |
 |---|---|
 | `deployment` create, update, delete | yes, a delete subject to deletion requirements; host-access deployments require additional permissions (section 3) |
-| `asset` update, delete; `asset_directory` | yes |
+| `asset`; `asset_directory` | yes |
 | `plain_value`; `vault_directory` | yes |
 | `space` update, delete | yes |
 | `network_policy` | yes |
 | `space` create | operator |
 | `secret` delete | operator (secret values) |
+| the value or the place of a `secret` (`operation_group_id` `10`, `11`), and its move to another space (`12`) | operator (secret values) |
 | `space_domain_policy`, `node_access_policy` | operator (cluster) |
-| `node` update (its name, and status `4` or `6` to end or begin a drain) | operator (cluster) |
+| `node` update (its name, its `software`, and status `4` or `6` to end or begin a drain) | operator (cluster) |
+| `node` update of a node in status `1` (a request for enrolment): status `4` with its `operator.name`, `operator.enrolled_time` and `software` to accept it, status `2` to reject it | operator (cluster) |
+| `node` update of a member to status `8`, its eviction, refused while a deployment is placed on the node (rule `10` names them); the primary finalises its instances in the same block | operator (cluster), `node:delete` |
+| `node_invite` create (group `1`, with the SHA-256 of a secret you make as `token_hash`) and its revoke (group `13`, the invite as the tree holds it with `revoked_at`) | operator (cluster); the token is `n_<id>.<secret>` and the link also needs `GET /v1/node-invites/cluster-ca` |
 | `authz_grant_template`, `authz_grant` | operator (cluster) |
+| `service_account` create, update, delete; a deployment whose spec names one | operator (cluster); a deployment needs `run_as` on the account |
 | `system_config` update | operator (cluster) |
 | a move (`operation_group_id` `2`, `3`, `4`) | yes; needs delete on the entity, create in the destination and update on everything rewritten |
 
@@ -1008,9 +1201,9 @@ the live API's answer is the truth. A `403` will not change on retry: ask.
 | `GET /v1/agent-sessions/instructions`, `POST /v1/agent-sessions/request-start` `/get-session` | yes, no auth |
 | `POST /v1/agent-sessions/revoke` (your own session_id only) | yes |
 | `GET /v1/auth/current/session` | yes, but see below |
-| `POST /v1/agent-sessions/approve` `/create` | human-only |
+| `POST /v1/agent-sessions/create`, the approval of a session (a write of `operation_group_id` `13`), and the create (`1`) and the revoke (`13`) of an `agent_session_invite` | human-only |
 | `/v1/root-key/rotate`, `/v1/auth/passkey/register/*`, `/v1/user-sessions/*`, `/v1/account/*` | human-only |
-| `/v1/user-invites/*`, `/v1/user-recoveries/*`, `/v1/users/approve` `/reject` | human-only, cluster admins |
+| `/v1/user-invites/create`, `/v1/user-recoveries/create`, the revoke of an invite or a recovery (`operation_group_id` `13`) and the approval or the rejection of a user (`14`) | human-only, cluster admins |
 | `/v1/root/admins/*`, `/v1/auth/password/login`, `/v1/auth/passkey/login/*`, `/v1/auth/link/info`, `/v1/auth/invite/accept`, `/v1/auth/recovery/redeem` | browser sign-in and enrolment, not for agents |
 
 `GET /v1/auth/current/session` returns the caller's own session — user id,

@@ -13,11 +13,12 @@ type AssetStore struct {
 	CreatedAt    int64
 }
 
-const completeAssetStoreRow = `UPDATE asset_store SET sha256 = ?, local_status = ?, remote_status = ? WHERE id = ?
+const completeAssetStoreRow = `UPDATE asset_store SET sha256 = ?, size_bytes = ?, local_status = ?, remote_status = ? WHERE id = ?
 `
 
 type CompleteAssetStoreRowParams struct {
 	Sha256       string
+	SizeBytes    int64
 	LocalStatus  int64
 	RemoteStatus int64
 	ID           string
@@ -26,10 +27,19 @@ type CompleteAssetStoreRowParams struct {
 func (q *Queries) CompleteAssetStoreRow(ctx context.Context, arg CompleteAssetStoreRowParams) error {
 	_, err := q.db.ExecContext(ctx, completeAssetStoreRow,
 		arg.Sha256,
+		arg.SizeBytes,
 		arg.LocalStatus,
 		arg.RemoteStatus,
 		arg.ID,
 	)
+	return err
+}
+
+const touchAssetStoreRow = `UPDATE asset_store SET created_at = ? WHERE id = ?
+`
+
+func (q *Queries) TouchAssetStoreRow(ctx context.Context, id string, createdAt int64) error {
+	_, err := q.db.ExecContext(ctx, touchAssetStoreRow, createdAt, id)
 	return err
 }
 

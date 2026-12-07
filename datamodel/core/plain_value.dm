@@ -1,23 +1,29 @@
-type PlainValue@5 root {
+type PlainValue@R5 {
     id@1: u64 [key]
-    fs@2: type PlainValueFs {
-        key@1: string [max_length = 255, min_length = 1]
+    fs@2: type PlainValueFs@C28 {
+        key@1: FileName
         directory_id@2: ?VaultDirectory.id
-        laws {
-            file_name {
-                forbid key in [".", ".."]
-                forbid key.contains("/") || key.contains("\\") || key.contains("\u0000")
-            }
+    }
+    space_id@3: Space.id
+    value@4: string
+    laws value {
+        not_in_system_space@4 {
+            prose "space_id is not the system space (0)"
         }
     }
-    space_id@3: Space.id [mutable = false]
-    value@4: string
-    laws {
-        directory_in_space {
-            assert fs.directory_id is absent || fs.directory_id->space_id == space_id
+    laws instance {
+        fixed_after_creation@1 on update {
+            immutable (space_id)
         }
-        plain_value_sibling_key {
+    }
+    laws entity {
+        plain_value_sibling_key@2 {
             unique (space_id, fs.directory_id, fs.key)
+        }
+    }
+    laws global {
+        directory_in_space@3 {
+            assert fs.directory_id is absent || fs.directory_id->space_id == space_id
         }
     }
 }

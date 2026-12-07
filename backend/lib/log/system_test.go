@@ -79,11 +79,36 @@ func TestSystemLogWriterFlushesPartialLineOnClose(t *testing.T) {
 	assertWalRecords(t, filepath.Join(base, "0", "20260615_1430.wal"), []binaryRecord{{time: now.UnixNano(), version: 0, run: 1, stream: logv2.StreamStdout, line: "partial"}})
 }
 
+func TestTheLogOfTheAgentStatesItsNodeOnceNamed(t *testing.T) {
+	base := t.TempDir()
+	now := time.Date(2026, 6, 15, 14, 30, 0, 0, time.UTC)
+	w, err := newSystemLogWriterWithClock(SystemLogBasePath(base), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("before\n")); err != nil {
+		t.Fatal(err)
+	}
+	w.setNode(7)
+	if _, err := w.Write([]byte("after\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	assertWalRecords(t, filepath.Join(base, "0", "20260615_1430.wal"), []binaryRecord{
+		{time: now.UnixNano(), run: 1, stream: logv2.StreamStdout, line: "before\n"},
+		{time: now.UnixNano(), run: 1, node: 7, stream: logv2.StreamStdout, line: "after\n"},
+	})
+}
+
 type binaryRecord struct {
 	time       int64
 	version    int32
 	run        int32
 	deployment int32
+	node       int32
 	stream     int8
 	line       string
 }
@@ -121,6 +146,7 @@ func assertWalRecords(t *testing.T, path string, want []binaryRecord) {
 			version:    meta.Version,
 			run:        meta.Run,
 			deployment: meta.Deployment,
+			node:       meta.Node,
 			stream:     meta.Stream,
 			line:       string(payload[logv2.RecordPayloadHeaderLen:]),
 		})

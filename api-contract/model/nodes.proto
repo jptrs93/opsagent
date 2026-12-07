@@ -10,9 +10,15 @@ option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
 enum NodeLifecycleStatus {
   NODE_LIFECYCLE_STATUS_UNSPECIFIED = 0;
+  // The node asked for enrolment and no user has answered.
   NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED = 1;
+  // A user rejected the request. The identifier of the node is refused for
+  // good.
   NODE_LIFECYCLE_STATUS_ENROLLMENT_CANCELLED = 2;
-  NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUEST_EXPIRED = 3;
+  // 3 was a request the primary expired, up to v0.0.643. Storage format 7
+  // restates it as cancelled.
+  reserved 3;
+  reserved "NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUEST_EXPIRED";
   NODE_LIFECYCLE_STATUS_MEMBER_NORMAL = 4;
   NODE_LIFECYCLE_STATUS_MEMBER_UNHEALTHY = 5;
   NODE_LIFECYCLE_STATUS_MEMBER_DRAINING = 6;
@@ -25,15 +31,58 @@ enum NodeRole {
   NODE_ROLE_SECONDARY = 1;
 }
 
+// A node is created by its request for enrolment, which an invite authors,
+// and is a member once a user accepts the request.
 message Node {
   uint64 id = 1 [(cp.js_type) = "number"];
   NodeLifecycleStatus status = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
-  optional int64 enrollment_requested_at = 3 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
   NodeOperator operator = 4 [(cp.go_value) = true];
   NodeReported reported = 5 [(cp.go_value) = true];
-  // The time of the node's newest enrolment request, kept once the request
-  // ends. A new request takes a time above it.
-  optional int64 last_enrollment_requested_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  // The invite whose link the request of the node followed. Absent on the
+  // node of the primary and on a node of a release before invites.
+  optional uint64 invite = 7 [(cp.js_type) = "number"];
+  // The software a user wants the node to run. A member states it, and a
+  // node that waits for an accept states none.
+  NodeSoftware software = 8;
+  // The profile whose configuration the node applies to its machine. Absent:
+  // the node configures nothing of its machine beyond itself.
+  optional uint64 profile = 9 [(cp.js_type) = "number"];
+  reserved 3, 6;
+  reserved "enrollment_requested_at", "last_enrollment_requested_at";
+}
+
+// NodeSoftware is the release of each component a node runs. A write that
+// changes a version states its hash; a hash is absent only on a node that
+// storage format 7 wrote.
+message NodeSoftware {
+  SoftwareRelease agent = 1 [(cp.go_value) = true]; // the agent, a host binary under systemd
+  SoftwareRelease net = 2 [(cp.go_value) = true];   // opendeploy-net, the proxy of the node, a container built from the same binary
+}
+
+message SoftwareRelease {
+  string version = 1;
+  // The SHA-256 of the release binary of the architecture of the node.
+  optional bytes sha256 = 2 [(buf.validate.field).bytes.len = 32];
+}
+
+// RunningRelease is the release of the agent a node runs, as the node
+// states it.
+message RunningRelease {
+  string version = 1;
+  bytes sha256 = 2 [(buf.validate.field).bytes.len = 32]; // of the binary that runs
+}
+
+// NodeInvite is a link that a machine which holds it follows to request
+// enrolment. Each request creates a node that waits for a user to accept
+// it. An invite gives no membership.
+message NodeInvite {
+  uint64 id = 1 [(cp.js_type) = "number"];
+  string label = 2;
+  optional bytes token_hash = 3 [(buf.validate.field).bytes.min_len = 1]; // replica class only, never sent to a browser
+  optional uint32 max_uses = 4 [(buf.validate.field).uint32.gte = 1];     // absent: no limit
+  uint32 uses = 5; // the nodes created with the invite, whatever became of them
+  optional int64 expires_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"]; // absent: until it is revoked
+  optional int64 revoked_at = 7 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
 }
 
 message NodeOperator {
@@ -48,30 +97,90 @@ message NodeReported {
   IpAddress underlay_address = 2 [(cp.go_value) = true];
   string wg_public_key = 3;
   repeated IpAddress host_addresses = 4;
-  bool host_addresses_unknown = 5;       // a failed inventory leaves the last known addresses unchanged
+  reserved 5;
+  // The architecture and the capacity are stated by every request for
+  // enrolment and every report. They are absent on a node of a release up
+  // to v0.0.643 until its first report.
+  optional CpuArchitecture architecture = 6;
+  NodeCapacity capacity = 7;
+  // The release of the agent the node runs. Stated by every request for
+  // enrolment and by every report.
+  RunningRelease agent = 8;
 }
 
-message NodeStatus {
+enum CpuArchitecture {
+  CPU_ARCHITECTURE_UNSPECIFIED = 0;
+  CPU_ARCHITECTURE_AMD64 = 1;
+  CPU_ARCHITECTURE_ARM64 = 2;
+}
+
+// NodeCapacity is what a machine has, as the node reads it.
+message NodeCapacity {
+  uint32 cpu_count = 1;                                   // the logical CPUs online
+  uint64 memory_bytes = 2 [(cp.js_type) = "number"];      // MemTotal of /proc/meminfo
+  uint64 disk_bytes = 3 [(cp.js_type) = "number"];        // the size of the filesystem that holds the data directory
+  repeated NodeDevice devices = 4;                        // in ascending order of kind and then id
+}
+
+message NodeDevice {
+  DeviceKind kind = 1;
+  string id = 2;                                          // the UUID of an NVIDIA GPU
+  string model = 3;
+  optional uint64 memory_bytes = 4 [(cp.js_type) = "number"]; // absent when the node cannot read it
+}
+
+enum DeviceKind {
+  DEVICE_KIND_UNSPECIFIED = 0;
+  DEVICE_KIND_NVIDIA_GPU = 1;
+}
+
+// NodeObservedStatus is what the primary observes of a node: whether the
+// node holds a session, since when, and the address it connects from. The
+// primary writes it.
+message NodeObservedStatus {
   uint64 node_id = 1 [(cp.js_type) = "number"];
   google.protobuf.Timestamp updated_at = 2 [(buf.validate.field).required = true];
   bool is_connected = 3;
   optional int64 last_connected_at = 4 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
   string remote_address = 5;
-  string opendeploy_version = 6;
-  string runtime_versions = 7;
+  reserved 6, 7;
+  reserved "opendeploy_version", "runtime_versions";
 }
 
-message EnrollmentRequestStatus {
-  uint64 id = 1 [(cp.js_type) = "number"];
-  int64 created_at = 2 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
-  string requesting_ip_address = 3;
-  string requesting_machine_id = 4;
-  string opendeploy_version = 5;
-  string underlay_address = 6;
-  NodeLifecycleStatus status = 7;
-  bool is_connected = 8;
+// NodeReportedStatus is what a node states of its reconciliation. The node
+// writes it once every part has an outcome, applied or failed, and writes
+// none while a part is in progress.
+message NodeReportedStatus {
+  uint64 node_id = 1 [(cp.js_type) = "number"];
+  // The version of its Node the node finished reconciling.
+  uint32 node_version = 2 [(buf.validate.field).uint32.gte = 1];
+  // The profile the node applied to its machine. Absent while it applies
+  // none.
+  AppliedProfile profile = 3;
+  // The parts that failed at those versions, in ascending order of part.
+  repeated ReconcileFailure failures = 4;
+  // The proxy of the node. Absent on a node that is to run none.
+  ProxyStatus proxy = 5;
+  // The versions of containerd and runc the node holds.
+  string runtime_versions = 6;
 }
 
-message NodeEnrollmentInfo {
-  string enrollment_tls_spki_sha256 = 1;
+enum ReconcilePart {
+  RECONCILE_PART_UNSPECIFIED = 0;
+  RECONCILE_PART_AGENT = 1;       // the install of the wanted release of the agent
+  RECONCILE_PART_PROXY = 2;       // the build or the run of the wanted release of the proxy
+  RECONCILE_PART_PROFILE_SSH = 3; // the SSH section of the profile
+}
+
+message ReconcileFailure {
+  ReconcilePart part = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  string reason = 2;
+}
+
+// ProxyStatus is the proxy of a node as the node runs it: the release of
+// its instance, and the status of that instance.
+message ProxyStatus {
+  string version = 1;
+  PreparerStatus preparer = 2;
+  RunnerStatus runner = 3;
 }

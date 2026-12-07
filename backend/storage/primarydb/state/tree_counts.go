@@ -176,10 +176,11 @@ type counts struct {
 	// many grants that are not disabled apply each grant template.
 	disabledGrants uint64
 	templateUse    map[uint64]uint32
-	// nodeStatuses is the version of the latest status of each node, and
-	// nodeStatusSum their sum.
-	nodeStatuses  map[uint64]uint32
-	nodeStatusSum uint64
+	// nodeStatuses is the version of the latest status of each node, for
+	// each of the two types of node status, and nodeStatusSum their sum.
+	nodeStatuses  map[entityKey]uint32
+	nodeStatusSum map[apigen.CoreEntityType]uint64
+	nodeStatusOf  map[apigen.CoreEntityType]uint64
 	deployments   map[uint64]pq.DeploymentTally
 	sums          deploymentSums
 }
@@ -196,7 +197,9 @@ func newCounts() counts {
 		pinsOf:         map[entityKey][]pin{},
 		evicted:        map[uint64]struct{}{},
 		templateUse:    map[uint64]uint32{},
-		nodeStatuses:   map[uint64]uint32{},
+		nodeStatuses:   map[entityKey]uint32{},
+		nodeStatusSum:  map[apigen.CoreEntityType]uint64{},
+		nodeStatusOf:   map[apigen.CoreEntityType]uint64{},
 		deployments:    map[uint64]pq.DeploymentTally{},
 	}
 }
@@ -242,13 +245,20 @@ func (c *counts) setValue(key entityKey, rows []*apigen.EntityRow) {
 	c.moveValue(key, c.values[key], next)
 }
 
-func (c *counts) setNodeStatus(node uint64, version uint32) {
-	c.nodeStatusSum += uint64(version) - uint64(c.nodeStatuses[node])
+func (c *counts) setNodeStatus(key entityKey, version uint32) {
+	old, had := c.nodeStatuses[key]
+	c.nodeStatusSum[key.t] += uint64(version) - uint64(old)
 	if version == 0 {
-		delete(c.nodeStatuses, node)
+		if had {
+			c.nodeStatusOf[key.t]--
+		}
+		delete(c.nodeStatuses, key)
 		return
 	}
-	c.nodeStatuses[node] = version
+	if !had {
+		c.nodeStatusOf[key.t]++
+	}
+	c.nodeStatuses[key] = version
 }
 
 // setGrant counts a grant as it is now, in place of how it was. Either is
@@ -331,9 +341,9 @@ func (t *Trees) countsOf(typ apigen.CoreEntityType) apigen.StateLeafValueOneof {
 		return apigen.StateLeafValueOneof{NodeCounts: &apigen.NodeCounts{
 			Total: held + pruned.Entities, Reconciling: held - evicted, Evicted: evicted, Pruned: pruned.Entities,
 		}}
-	case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS:
 		return apigen.StateLeafValueOneof{NodeStatusCounts: &apigen.NodeStatusCounts{
-			Total: c.nodeStatusSum + pruned.Versions, Latest: uint64(len(c.nodeStatuses)), Pruned: pruned.Versions,
+			Total: c.nodeStatusSum[typ] + pruned.Versions, Latest: c.nodeStatusOf[typ], Pruned: pruned.Versions,
 		}}
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, apigen.CoreEntityType_CORE_ENTITY_ASSET:
 		return apigen.StateLeafValueOneof{ValueCounts: &apigen.ValueCounts{

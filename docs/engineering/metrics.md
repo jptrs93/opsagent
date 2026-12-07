@@ -87,8 +87,13 @@ TargetSpec {Key, PID, CgroupsPath, HostNetwork}
   two concurrent entries for the same deployment.
 - `Register` never fails. A target whose cgroup cannot be located still
   registers and yields empty samples.
-- The internal OpenDeploy self-deployment is not registered yet. It would pass
-  its systemd unit cgroup (readable from `/proc/self/cgroup`) with no PID.
+- The agent is not registered: it is no container, and the node metrics
+  cover it. The proxy of the node is a container run like any other and is
+  sampled as deployment 1 and instance 1 of its node; `/v1/metrics/query`
+  reaches it by the node and the component `NET`, and `/v1/metrics/latest`
+  keeps its entries for a caller with `view_logs` on the node
+  ([api.md](api.md#metrics)). Deployment 0 still means every deployment in a
+  query of the store, and nothing is sampled as deployment 0.
 - A target whose files vanish mid-tick yields an empty sample; the runner's
   deregistration follows within the tick. The first failure per registration
   is logged at debug.
@@ -590,9 +595,10 @@ reads including `memory.peak`, terminal sample on `Close`, aligned ticks),
 containers, runner registration at the hook points above,
 the `MetricsSample` proto, and the `lib/metrics/metricstore` package (WAL
 writer, compactor, retention, `Scan`/`Collect`/`Latest`/`Rate` primitives).
-Primary and secondary start `metricstore.Default` on
-`ainit.StaticConfig.MetricsDir` with their node id and run the sampler into
-it at 10 seconds.
+Every node starts `metricstore.Default` on
+`ainit.StaticConfig.MetricsDir` with its node id and runs the sampler into
+it at 10 seconds (`secondary.run`, which is also the runtime of the
+primary's node).
 
 The e2e metrics flow verifies sampling of freshly started containers and of
 containers adopted after an agent upgrade. The e2e archive checks compact a
@@ -609,7 +615,7 @@ flow deploys `testexamples/loadgen` on a worker and on the primary and
 checks the overview, the charts, the scope controls, and that adopted
 containers are sampled again after an agent upgrade.
 
-Node metrics are wired in the same way: primary and secondary start
+Node metrics are wired in the same way: every node starts
 `metricstore.DefaultNode` on `<metrics>/node` and run `metrics.RunNode` into
 it with the roots from `metrics.OpenDeployRoots()`. They are served by
 `POST /v1/metrics/nodes/query` and `POST /v1/metrics/nodes/latest`, shown on
@@ -618,7 +624,7 @@ of the Nodes page. The e2e metrics flow checks both nodes report CPU, memory
 and filesystem figures, that a node's charts carry data, and that the Disk
 column fills in.
 
-Volume usage is wired in: primary and secondary run
+Volume usage is wired in: every node runs
 `metrics.Default.RunVolumes` on `ainit.StaticConfig.VolumesDir` with the
 volume sweeper's `Holders`, and hand `metrics.Default.Volumes` to the store. `POST /v1/metrics/latest` returns the
 last reading of every volume, `POST /v1/metrics/query` serves `volume_bytes`
@@ -629,8 +635,7 @@ the overview and in their charts.
 Not yet for node metrics: charts of `extra_filesystems` entries and
 host-mount paths of deployments as a source for that map.
 
-Not yet: the writable snapshot layer's usage, the self-deployment target,
-stored rollup (the rollup engine runs at query time), and reading from the
+Not yet: the writable snapshot layer's usage, stored rollup (the rollup engine runs at query time), and reading from the
 bucket. Sealed files are recorded as chunks and sent to the bucket when the
 archive is on ([chunk-archive.md](chunk-archive.md)). A leaked-cgroup sweep is not needed: a cgroup belongs to a
 container, and the runner removes leftover containers of its family before

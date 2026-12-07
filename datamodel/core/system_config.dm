@@ -1,7 +1,7 @@
-type SystemConfig@15 root {
+type SystemConfig@R15 {
     reserve @3
-    id@1: u8 [key, max = 1, min = 1]
-    settings@2: type ClusterSettings {
+    id@1: SingletonId [key]
+    settings@2: type ClusterSettings@C54 {
         http_web@1: type HttpWebSettings {
             enabled@1: BoolSetting
             listen@2: StringSetting
@@ -16,7 +16,7 @@ type SystemConfig@15 root {
         }
         cluster@3: type ClusterListenSettings {
             listen@1: StringSetting
-            enrollment_listen@2: StringSetting
+            reserve @2
         }
         repo@4: type RepoSettings {
             github_token@1: ?SecretRef
@@ -48,14 +48,30 @@ type SystemConfig@15 root {
             enabled@1: BoolSetting
             s3_path@2: StringSetting
         }
+        laws global {
+            a_web_listener_enabled@1 {
+                prose "at least one of http_web and https_web is enabled, with a setting that names a plain value read as the value it names"
+            }
+            listen_addresses_valid@2 {
+                prose "the listen address of each enabled web listener and of the cluster listener is set and is a host and a port, with an IPv4 host in the plain form"
+            }
+            web_listeners_differ@3 {
+                prose "the two web listeners have different listen addresses when both are enabled"
+            }
+        }
     }
-    network_ula_prefix@4: [6]u8 [mutable = false]
-    laws {
-        locally_assigned_ula {
+    network_ula_prefix@4: [6]u8
+    laws value {
+        locally_assigned_ula@1 {
             assert network_ula_prefix[0] == 253
         }
-        never_deleted on delete {
+    }
+    laws instance {
+        never_deleted@2 on delete {
             forbid true
+        }
+        fixed_after_creation@3 on update {
+            immutable (network_ula_prefix)
         }
     }
 }
@@ -64,6 +80,11 @@ type StringSetting {
     value@1: string@1 | PlainValueRef@2
 }
 
-type BoolSetting {
+type BoolSetting@C55 {
     value@1: bool@1 | PlainValueRef@2
+    laws global {
+        referenced_value_is_bool@1 {
+            prose "a plain value the setting names holds true or false"
+        }
+    }
 }

@@ -247,20 +247,20 @@ export const httpsIngressCases = [
           ...rootRoutes(),
           httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, pathPrefix: '/api', stripPrefix: true, cert: webCert()}),
         ],
-        expectError: /already claimed by another deployment/,
+        expectError: /Deployment\.route_claimed_once/,
       });
     },
   },
   {
     id: 'https-cert-coverage-rejected',
-    title: 'verify certificate coverage rejection',
-    description: 'Confirms a cert secret that does not cover the route hostname is rejected at save time.',
+    title: 'verify certificate coverage warning',
+    description: 'Confirms the editor warns before it saves a cert secret that does not cover the route hostname. No write makes the check.',
     requires: ['https-form-roundtrip-preserved'],
     async run(ctx) {
       await setDeploymentHttpsRoutes(ctx.page, {
         name: 'https-echo-root',
         routes: [httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, cert: apiCert()})],
-        expectError: /does not cover web\.ingress\.opendeploy\.test/,
+        expectWarning: /certificate of web\.ingress\.opendeploy\.test does not cover that hostname/,
       });
     },
   },
@@ -276,7 +276,7 @@ export const httpsIngressCases = [
           ...rootRoutes(),
           httpsRouteBlock({hostname: WEB_HOST, containerPort: 8080, pathPrefix: '/other', cert: 'acme()'}),
         ],
-        expectError: /certSource for web\.ingress\.opendeploy\.test must match/,
+        expectError: /Deployment\.cert_source_per_hostname/,
       });
     },
   },

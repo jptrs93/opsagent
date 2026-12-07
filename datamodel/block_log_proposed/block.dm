@@ -24,9 +24,14 @@ import "core"
 //       mutation hash   H(H(header), H(body))
 //       event hash      H(header, the hash of each mutation, H(signature))
 //       stream hash     H(the stream hash before the block, the tag of the
-//                         stream's field, block_seq, the hash of each event)
+//                         stream's field, block_seq, the time of the block,
+//                         the hash of each event)
 //   A signature that is absent is hashed as the empty byte string. The
-//   built chain has this form since storage format 6.
+//   built chain has this form since storage format 7.
+// - A block states the leader's clock once, and that is the time of every
+//   write of the block. The header of an event states no time of the leader.
+//   Number 1 of the header was that time, stated in each event, until
+//   storage format 7.
 // - The header of an event states the operation group of the write it is
 //   the event of, so the group is under the hash and under the signature. 0
 //   is an event of a write that states no group.
@@ -48,6 +53,9 @@ import "core"
 //   and a recovery authors the new credentials of its user. An event of a
 //   user names the session it was made in. A write made outside a session,
 //   such as a sign-in, names none.
+// - The author of a write made with a root key is the id of that root key
+//   (core.RootKey). The genesis block is authored by the kind RootKey with
+//   id 0: it precedes the first root key.
 // - An event made in a session is signed by the key of that session. The session is an entity of core and holds its public key,
 //   so a holder of core checks the event against the session it names. An
 //   event carries no certificate. The public key of a session is not a field
@@ -77,7 +85,10 @@ import "core"
 //   in the seal of this block.
 // - The hash of a head is over the log of its stream: every event, in order.
 //   The state root of a head is over the state of its stream after the block:
-//   the root of the state tree in the state_trees module.
+//   every entity that is not pruned, and the state those entities do not
+//   give, such as the pruned counts. The hash scheme is not chosen. It is
+//   independent of the structure of the state trees in the state_trees
+//   module, and the data under the roots is enough to derive those trees.
 // - The node projection tree is not under the seal. The node that
 //   distributes it builds it from core state, and it has no root.
 // - A block that does not write a stream leaves the head of that stream as it
@@ -94,29 +105,37 @@ enum AuthorKind {
     RootKey@3
     UserInvite@4
     UserRecovery@5
+    NodeInvite@6
+    ServiceAccount@7
+    AgentSessionInvite@8
 }
 
-type StreamBlock {
-    events@1: []type WriteEvent {
-        header@1: type EventHeader {
-            // the leader's clock
-            time@1: i64
+type StreamBlock@C1 {
+    events@1: []type WriteEvent@C2 {
+        header@1: type EventHeader@C3 {
+            reserve @1
             author_kind@2: AuthorKind
+            // the id of the user, the node, the root key, the invite, the
+            // recovery or the service account. 0 for the root key of the
+            // genesis block
             author@3: u64
-            session@4: ?(core.UserSession.id@1 | core.AgentSession.id@2)
+            session@4: ?(core.UserSession.id@1 | core.AgentSession.id@2 | core.InstanceSession.id@3)
             reserve @5
             // the author's clock at the write
             author_time@6: i64
             // the operation group of the write. 0 where the write states none
             operation_group_id@7: u32
-            laws {
-                session_of_a_user {
-                    forbid author_kind != User && session is present
+            laws value {
+                session_of_a_user@1 {
+                    forbid author_kind != User && author_kind != ServiceAccount && session is present
+                }
+                session_of_its_kind@2 {
+                    prose "a user states a user session or an agent session, and a service account the session of an instance"
                 }
             }
         }
-        mutations@2: []type Mutation {
-            header@1: type MutationHeader {
+        mutations@2: []type Mutation@C4 {
+            header@1: type MutationHeader@C5 {
                 // the tag of a root type of the core module
                 entity_type@1: u32
                 kind@2: enum MutationKind {
@@ -131,8 +150,8 @@ type StreamBlock {
                 // Required in both streams.
                 version@4: u32
                 source_id@5: u64
-                laws {
-                    fields_of_a_kind {
+                laws value {
+                    fields_of_a_kind@1 {
                         forbid kind != Clone && source_id != 0
                         forbid kind == Clone && source_id == 0
                     }
@@ -144,17 +163,27 @@ type StreamBlock {
             }
             reserve @3
             reserve @4
-            laws {
-                payload_of_a_change {
+            laws value {
+                payload_of_a_change@1 {
                     forbid header.kind == Delete && body.payload is present
                     forbid header.kind != Delete && body.payload is absent
                 }
             }
-        } [min_items = 1]
+        }
         reserve @3
         // the author's, over the event. Absent until writes are signed
-        signature@4: ?bytes [min_length = 1]
-    } [min_items = 1]
+        signature@4: ?core.NonEmptyBytes
+        laws value {
+            mutations_not_empty@1 {
+                assert mutations.len() >= 1
+            }
+        }
+    }
+    laws value {
+        events_not_empty@1 {
+            assert events.len() >= 1
+        }
+    }
 }
 
 // Where one stream is after a block.
@@ -164,20 +193,23 @@ type StreamHead {
     state_root@3: [32]u8
 }
 
-type Block root {
-    block_seq@1: u64 [min = 1]
+type Block@R1 {
+    block_seq@1: core.PositiveU64 [key]
     epoch@2: u64
     core@3: ?StreamBlock
     reported@4: ?StreamBlock
     reserve @5
+    // the leader's clock at the block, epoch ms. It is under the hash of
+    // each stream the block writes
+    time@7: i64
     seal@6: type BlockSeal {
         core@1: StreamHead
         reported@2: StreamHead
         reserve @3
-        signature@4: bytes [min_length = 1]
+        signature@4: core.NonEmptyBytes
     }
-    laws {
-        writes_a_stream {
+    laws value {
+        writes_a_stream@1 {
             assert core is present || reported is present
         }
     }

@@ -87,7 +87,7 @@
     <tr><td><code class="inl">443</code></td><td>Web UI over HTTPS</td><td>Your browser.</td></tr>
     <tr><td><code class="inl">80</code></td><td>Let's Encrypt validation</td><td>The internet, only with an OpenDeploy managed certificate.</td></tr>
     <tr><td><code class="inl">8080</code></td><td>Web UI over HTTP</td><td>Your browser, only with an HTTP-only install.</td></tr>
-    <tr><td><code class="inl">9443</code>, <code class="inl">9444</code></td><td>Cluster and node enrolment</td><td>Every secondary node.</td></tr>
+    <tr><td><code class="inl">9443</code></td><td>Cluster</td><td>Every secondary node. A secondary also reaches the Web UI port to enrol.</td></tr>
   </tbody>
 </table>
 
@@ -140,7 +140,7 @@
 
       <p>In this configuration a TLS certificate is obtained automatically from Let's Encrypt, which confirms the machine controls the hostname by connecting to it. Ports 80 and 443 must be reachable from the internet. The certificate is requested the first time a browser connects, so the first load takes a few seconds, and renewal is automatic from then on.</p>
 
-      <p>The Web UI is reached at <code class="inl">https://opendeploy.example.com</code>. Worker nodes joining later connect on ports 9443 and 9444.</p>
+      <p>The Web UI is reached at <code class="inl">https://opendeploy.example.com</code>. Worker nodes joining later enrol on the Web UI port and connect on port 9443.</p>
     {:else if selected === 'managed-private'}
       <p>A public hostname can point at a private address, for example on a VPN, and still carry a certificate from Let's Encrypt. Let's Encrypt then confirms the hostname by looking up a DNS record rather than by connecting to the machine, so the machine never has to be reachable from the internet.</p>
 
@@ -180,7 +180,6 @@
     <tr><td><code class="inl">--web-tls-self-signed true</code></td><td><code class="inl">false</code></td><td>Serve a certificate issued by a local authority that the installer generates. Cannot be combined with the option above.</td></tr>
     <tr><td><code class="inl">--require-passkey true</code></td><td><code class="inl">false</code></td><td>Turn password sign-in off so only passkeys open a session.</td></tr>
     <tr><td><code class="inl">--cluster-listen host:port</code></td><td><code class="inl">:9443</code></td><td>Where worker nodes connect once enrolled.</td></tr>
-    <tr><td><code class="inl">--enrollment-listen host:port</code></td><td><code class="inl">:9444</code></td><td>Where new worker nodes enrol.</td></tr>
     <tr><td><code class="inl">--underlay-address addr</code></td><td>detected</td><td>The address other nodes reach this machine on for cross-node tunnels.</td></tr>
     <tr><td><code class="inl">--passkey-extra-origins a,b</code></td><td>none</td><td>Extra browser origins allowed for passkeys, such as a proxy with its own port.</td></tr>
     <tr><td><code class="inl">--restore-backup true</code></td><td><code class="inl">false</code></td><td>Restore the database from S3 before first boot, with <code class="inl">--restore-s3-bucket</code>, <code class="inl">--restore-s3-path</code>, <code class="inl">--restore-s3-region</code>, <code class="inl">--restore-s3-access-key-id</code>, <code class="inl">--restore-s3-secret-access-key</code>, an optional <code class="inl">--restore-s3-endpoint</code>, and the <code class="inl">--root-key</code> that unlocks it. See <a href="{base}/guides/back-up-and-restore/">Back up and restore</a>.</td></tr>

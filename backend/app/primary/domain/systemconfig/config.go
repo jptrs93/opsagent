@@ -4,11 +4,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/jptrs93/opsagent/backend/lib/clustersettings"
+
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/pubsubu"
@@ -41,7 +44,6 @@ type Initial struct {
 	AcmeHosts         []string
 	AcmeEmail         string
 	ClusterListen     string
-	EnrollmentListen  string
 	// RequirePasskey turns password sign-in off so only passkeys open a
 	// session. Off by default.
 	RequirePasskey bool
@@ -49,12 +51,11 @@ type Initial struct {
 
 func DefaultInitial() Initial {
 	return Initial{
-		WebHTTPListen:    ":8080",
-		WebHTTPSEnabled:  true,
-		WebHTTPSListen:   ":443",
-		AcmeHosts:        []string{"opendeploy.example.com"},
-		ClusterListen:    ":9443",
-		EnrollmentListen: ":9444",
+		WebHTTPListen:   ":8080",
+		WebHTTPSEnabled: true,
+		WebHTTPSListen:  ":443",
+		AcmeHosts:       []string{"opendeploy.example.com"},
+		ClusterListen:   ":9443",
 	}
 }
 
@@ -90,8 +91,7 @@ func DefaultSettings(initial Initial) *apigen.ClusterSettings {
 			AcmeEmail:      StringLiteral(initial.AcmeEmail),
 		},
 		Cluster: apigen.ClusterListenSettings{
-			Listen:           StringLiteral(initial.ClusterListen),
-			EnrollmentListen: StringLiteral(initial.EnrollmentListen),
+			Listen: StringLiteral(initial.ClusterListen),
 		},
 		Backup: apigen.BackupSettings{
 			Enabled:       BoolLiteral(false),
@@ -121,13 +121,8 @@ func DefaultSettings(initial Initial) *apigen.ClusterSettings {
 	}
 }
 
-func NormalizeSettings(settings apigen.ClusterSettings) apigen.ClusterSettings {
-	apigen.FillClusterSettingDefaults(&settings)
-	return settings
-}
-
 func normalizeConfig(cfg apigen.SystemConfig) apigen.SystemConfig {
-	cfg.Settings = NormalizeSettings(cfg.Settings)
+	cfg.Settings = clustersettings.NormalizeSettings(cfg.Settings)
 	return cfg
 }
 
@@ -292,7 +287,7 @@ func (s *Service) UpdateSettingsInternal(settings apigen.ClusterSettings) error 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.Snapshot()
-	cfg.Settings = NormalizeSettings(settings)
+	cfg.Settings = clustersettings.NormalizeSettings(settings)
 	return s.saveAndNotifyLocked(cfg, s.Storage.Self())
 }
 

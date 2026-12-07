@@ -35,21 +35,31 @@
 //   nothing else. It is found by the reference in the issued attempt and
 //   never by a name.
 // - Requested: written by the primary.
-// - ChallengePosted: the initiator has opened the order and reported the
-//   challenge.
+// - ChallengePosted: written by the initiator, once it has opened the order,
+//   with the challenge.
 // - ChallengeReady: written by the primary once every connected answering
 //   node has an entry in ready_reports. The initiator asks the CA to validate
 //   only in this state.
-// - ready_reports: an answering node reports that it serves the answer, and
-//   the primary adds an entry with the node and the time. An entry names an
-//   answering node, a node has one entry, and an entry is added in
-//   ChallengePosted alone. The mutation that adds an entry writes
-//   ChallengeReady in the same commit when it completes the set.
+// - ready_reports: an answering node that serves the answer writes the
+//   attempt with an entry of its own, which holds the node and the time the
+//   node states. An entry names an answering node, a node has one entry, and
+//   an entry is added in ChallengePosted alone. When an entry completes the
+//   set, the primary writes ChallengeReady in an event of its own in the
+//   same block.
 // - Issued: the initiator has registered the certificate.
-// - Failed: reported by the initiator, or written by the primary when the
-//   initiator is lost, the attempt has run past its deadline, or the routes
-//   of the hostname no longer state this method. The primary creates no
-//   attempt for the hostname before retry_after.
+// - Failed: written by the initiator, or by the primary when the initiator
+//   is lost, the attempt has run past its deadline, or the routes of the
+//   hostname no longer state this method. The primary creates no attempt
+//   for the hostname before retry_after. The initiator states retry_after,
+//   and it is not later than the deadline of the attempt and the delay of
+//   its number.
+// - Since 2026-12-06 a node writes the attempt itself: the challenge, its
+//   ready entry and the failure are each an update of the whole attempt at
+//   the version after the one the node read, in an operation group of their
+//   own (wire, GroupRule 80 to 82). The certificate is a write of a group
+//   of its own (wire, GroupRule 90 to 92): the secret of the hostname, which
+//   states its value, and the attempt as Issued. The primary seals the
+//   value of the secret (core, Secret.value).
 // - Requested goes straight to Issued when the CA still holds a valid
 //   authorisation for the account and sets no challenge.
 // - attempt is 1 for a hostname with no failure since its last certificate
@@ -57,7 +67,8 @@
 //   the choice of the next initiator are functions of it.
 // - Kept for a hostname: its last issued attempt, which is the binding of
 //   the hostname to its certificate, and its last attempt. Older ones are
-//   deleted. Every attempt of a hostname is deleted once no route claims it.
+//   deleted. They are kept when no route claims the hostname, and an open
+//   attempt of such a hostname is closed as failed.
 // - A node reads the attempts of a hostname from its projection, under acme
 //   in the node projection tree of the state_trees module. It stores the
 //   projection and reads it at agent start. What a node does for a hostname is a function of that
@@ -89,14 +100,14 @@
 //   attempt and retry_after would move there. It would also be the place for
 //   the spaces of a hostname and for a key of its own.
 
-type AcmeIssuanceAttempt@27 root {
+type AcmeIssuanceAttempt@R27 {
     id@1: u64 [key]
-    hostname@2: string [max_length = 253, min_length = 1, mutable = false]
-    attempt@3: u32 [min = 1, mutable = false]
-    method@4: Deployment.DeploymentSpec.NetworkingConfig.Ingress.HttpsConfig.AcmeCertSource.AcmeChallenge [mutable = false]
-    initiator@5: Node.id [mutable = false]
-    answering_nodes@6: []Node.id [min_items = 1, mutable = false]
-    state@7: enum AcmeIssuanceState {
+    hostname@2: Hostname
+    attempt@3: PositiveU32
+    method@4: Deployment.DeploymentSpec.NetworkingConfig.Ingress.HttpsConfig.AcmeCertSource.AcmeChallenge
+    initiator@5: Node.id
+    answering_nodes@6: []Node.id
+    state@7: enum AcmeIssuanceState@E1 {
         Requested@1
         ChallengePosted@2
         ChallengeReady@3
@@ -110,8 +121,8 @@ type AcmeIssuanceAttempt@27 root {
         }
     }
     challenge@8: ?type AcmeChallengeAnswer {
-        token@1: string [min_length = 1]
-        key_authorization@2: string [min_length = 1]
+        token@1: NonEmptyString
+        key_authorization@2: NonEmptyString
     }
     certificate@9: ?type AcmeIssuedCertificate {
         secret@1: SecretRef
@@ -122,27 +133,37 @@ type AcmeIssuanceAttempt@27 root {
         reason@1: string
         retry_after@2: i64
     }
-    ready_reports@11: []type AcmeChallengeReadyReport {
+    ready_reports@11: []type AcmeChallengeReadyReport@C1 {
         node@1: Node.id
         time@2: i64
     }
-    laws {
-        one_open_attempt where state in [Requested, ChallengePosted, ChallengeReady] {
-            unique (hostname)
-        }
-        initiator_answers {
+    laws value {
+        initiator_answers@1 {
             assert answering_nodes.contains(initiator)
         }
-        challenge_when_posted {
+        challenge_when_posted@2 {
             assert state not in [ChallengePosted, ChallengeReady] || challenge is present
         }
-        certificate_when_issued {
+        certificate_when_issued@3 {
             assert state != Issued || certificate is present
             forbid state != Issued && certificate is present
         }
-        failure_when_failed {
+        failure_when_failed@4 {
             assert state != Failed || failure is present
             forbid state != Failed && failure is present
+        }
+        answering_nodes_not_empty@5 {
+            assert answering_nodes.len() >= 1
+        }
+    }
+    laws instance {
+        fixed_after_creation@6 on update {
+            immutable (hostname, attempt, method, initiator, answering_nodes)
+        }
+    }
+    laws entity {
+        one_open_attempt@7 where state in [Requested, ChallengePosted, ChallengeReady] {
+            unique (hostname)
         }
     }
 }

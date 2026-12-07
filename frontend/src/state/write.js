@@ -3,10 +3,12 @@
 // tree holds and sends them in one request.
 import {capi} from '../capi/index.js';
 import {encodeCoreEntity} from '../capi/model.js';
+import {RULE_UNCHANGED, WriteRefused, refusedBy} from '../lib/writeRefusal.js';
 import {heldEntity} from './deployments.js';
 import {
-    ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, NETWORK_POLICY, NODE, NODE_ACCESS_POLICY, PLAIN_VALUE,
-    SECRET, SPACE, SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, VAULT_DIRECTORY, changesOf, readLeaf,
+    AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, NETWORK_POLICY, NODE, NODE_ACCESS_POLICY,
+    NODE_INVITE, NODE_PROFILE, PLAIN_VALUE, SECRET, SERVICE_ACCOUNT, SPACE, SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER, USER_INVITE, USER_RECOVERY, USER_SESSION,
+    VAULT_DIRECTORY, changesOf, readLeaf,
 } from './tree.js';
 
 const CREATE = 1, UPDATE = 2, DELETE = 3, CLONE = 5;
@@ -17,6 +19,9 @@ const fields = {
     [NETWORK_POLICY]: 'networkPolicy', [SPACE]: 'space', [VAULT_DIRECTORY]: 'vaultDirectory', [ASSET_DIRECTORY]: 'assetDirectory',
     [AUTHZ_GRANT_TEMPLATE]: 'authzGrantTemplate', [AUTHZ_GRANT]: 'authzGrant', [SYSTEM_CONFIG]: 'systemConfig',
     [SPACE_DOMAIN_POLICY]: 'spaceDomainPolicy', [NODE_ACCESS_POLICY]: 'nodeAccessPolicy',
+    [USER]: 'user', [USER_INVITE]: 'userInvite', [USER_RECOVERY]: 'userRecovery', [NODE_INVITE]: 'nodeInvite',
+    [NODE_PROFILE]: 'nodeProfile', [AGENT_SESSION]: 'agentSession', [USER_SESSION]: 'userSession',
+    [SERVICE_ACCOUNT]: 'serviceAccount', [AGENT_SESSION_INVITE]: 'agentSessionInvite',
 };
 
 // A receipt states an entity sooner than the stream brings it to the tree.
@@ -84,23 +89,102 @@ export const ENTITY_WRITES = 1;
 export const DEPLOYMENT_MOVE = 2;
 export const PLAIN_VALUE_MOVE = 3;
 export const ASSET_MOVE = 4;
+export const SECRET_VALUE = 10;
+export const SECRET_PLACEMENT = 11;
+export const VIEWED_UPDATES = 13;
+export const USER_APPROVAL = 14;
+
+const bytesOf = value => new TextEncoder().encode(value);
+
+// createSecret sends the create of a secret with the value it states, which
+// the primary seals. A secret states its value in a write of its own group.
+export const createSecret = ({spaceId, directoryId, key, value}) => writeGroup(SECRET_VALUE,
+    create(SECRET, {id: 0, spaceId: Number(spaceId), fs: {key: key.trim(), directoryId}, value: bytesOf(value)}));
+
+// setSecret sends the next value of a secret, with the mutations of the
+// deployments that move to the value version the write makes: the one after
+// held(SECRET, id).at.
+export const setSecret = (id, value, ...deployments) => writeGroup(SECRET_VALUE,
+    update(SECRET, id, entity => { entity.value = bytesOf(value); }), ...deployments);
+
+// placeSecret sends the key and the directory of a secret as change leaves
+// them. The secret keeps its value: the tree holds a secret with no value,
+// and the write states none.
+export const placeSecret = (id, change) => writeGroup(SECRET_PLACEMENT, update(SECRET, id, entity => { change(entity.fs); }));
+
+// The time a write states, in whole seconds: the tables of the sessions
+// hold seconds.
+const now = () => new Date(Math.floor(Date.now() / 1000) * 1000);
+
+// revokeLink revokes a user invite, a user recovery, a node invite or an
+// agent session invite. The tree holds each of them without the hash of its
+// token, and the write states none: the primary keeps the one it holds.
+export const revokeLink = (type, id) => writeGroup(VIEWED_UPDATES, update(type, id, entity => { entity.revokedAt = now(); }));
+
+const SESSION_APPROVED = 2, USER_ACTIVE = 1, USER_REJECTED = 4;
+
+// approveAgentSession approves the request of an agent for a session of the
+// user who is signed in.
+export const approveAgentSession = id => writeGroup(VIEWED_UPDATES, update(AGENT_SESSION, id, entity => {
+    entity.status = SESSION_APPROVED;
+    entity.approvedAt = now();
+}));
+
+// approveUser makes a locked user active and gives it a grant for each
+// source, in one write.
+export const approveUser = (id, sources) => writeGroup(USER_APPROVAL,
+    update(USER, id, entity => { entity.status = USER_ACTIVE; }),
+    ...sources.map(source => create(AUTHZ_GRANT, {id: 0, name: '', disabled: false, builtin: 0, users: {exactUsers: {values: [Number(id)]}}, grant: source})));
+
+// rejectUser makes a user who followed an invite and was not approved
+// rejected. The user stays in the state, signs in no more, and its name is
+// free for another user.
+export const rejectUser = id => writeGroup(USER_APPROVAL, update(USER, id, entity => { entity.status = USER_REJECTED; }));
+
+const NODE_MEMBER_NORMAL = 4, NODE_ENROLLMENT_CANCELLED = 2;
+
+// acceptEnrollment answers the request for enrolment of a node: the node as
+// a member under name, enrolled now, to run the release of the agent it
+// runs, as agent and as proxy, with the hash its request states. A request
+// another user answered since the tree held it is refused as stale.
+export const acceptEnrollment = (id, name) => write(update(NODE, id, entity => {
+    const running = entity.reported?.agent || {};
+    const release = () => ({version: running.version || '', sha256: running.sha256});
+    entity.status = NODE_MEMBER_NORMAL;
+    entity.operator.name = name;
+    entity.operator.enrolledTime = now();
+    entity.software = {agent: release(), net: release()};
+}));
+
+// moveNodeSoftware states the software a member is to run, as next gives it
+// from the node the tree holds. A release of another version than the node
+// held states its hash.
+export const moveNodeSoftware = (id, next) => write(update(NODE, id, entity => { entity.software = next(entity); }));
+
+// rejectEnrollment closes the request for enrolment of a node.
+export const rejectEnrollment = id => write(update(NODE, id, entity => { entity.status = NODE_ENROLLMENT_CANCELLED; }));
 
 // write sends the mutations as one write of the group of entity writes and
 // returns its receipt. It returns undefined, and sends nothing, when no
 // mutation is left: every update it was given changed nothing.
 export const write = (...mutations) => writeGroup(ENTITY_WRITES, ...mutations);
 
-// writeGroup sends the mutations as one write of an operation group.
+// writeGroup sends the mutations as one write of an operation group. The
+// primary answers a write that it made and a write that it refused with the
+// status 200: another status is a request that did not reach the write, or
+// a failure. A write the primary refuses throws a WriteRefused, which holds
+// the refusal.
+// A write of one update that changes nothing returns undefined.
 export async function writeGroup(group, ...mutations) {
     const stated = mutations.flat().filter(Boolean);
     if (!stated.length) return undefined;
-    let frame;
-    try {
-        frame = await capi.postV1Write({operationGroupId: group, mutations: stated});
-    } catch (e) {
-        if (stated.length === 1 && e.apiErr?.internalErr === 'write_unchanged') return undefined;
-        throw e;
+    const {result} = await capi.postV1Write({operationGroupId: group, mutations: stated});
+    if (result.refused) {
+        const refused = new WriteRefused(result.refused);
+        if (stated.length === 1 && refusedBy(refused, RULE_UNCHANGED)) return undefined;
+        throw refused;
     }
+    const frame = result.receipt;
     received(frame);
     for (const m of stated) {
         if (m.header.kind === DELETE) receipts.delete(key(m.header.entityType, m.header.entityId));

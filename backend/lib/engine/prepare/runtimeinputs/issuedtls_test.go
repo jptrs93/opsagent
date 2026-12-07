@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/issuedtls"
 )
 
 type countingIssuedTLSProvider struct {
@@ -15,7 +16,7 @@ type countingIssuedTLSProvider struct {
 	life  time.Duration
 }
 
-func (p *countingIssuedTLSProvider) FetchIssuedTLS(context.Context, *apigen.DeploymentRecord) (*IssuedTLSValue, error) {
+func (p *countingIssuedTLSProvider) FetchIssuedTLS(context.Context, *apigen.DeploymentRecord) (*issuedtls.Value, error) {
 	p.calls++
 	if p.err != nil {
 		return nil, p.err
@@ -25,19 +26,19 @@ func (p *countingIssuedTLSProvider) FetchIssuedTLS(context.Context, *apigen.Depl
 		life = time.Hour
 	}
 	serial := []byte{byte(p.calls)}
-	return &IssuedTLSValue{CertPEM: serial, KeyPEM: serial, CACertPEM: []byte("ca"), IssuedAt: time.Now(), NotAfter: time.Now().Add(life)}, nil
+	return &issuedtls.Value{CertPEM: serial, KeyPEM: serial, CACertPEM: []byte("ca"), IssuedAt: time.Now(), NotAfter: time.Now().Add(life)}, nil
 }
 
 type issuedTLSPersistence struct {
 	*fakePersistence
-	issued map[uint64]*IssuedTLSValue
+	issued map[uint64]*issuedtls.Value
 }
 
-func (p *issuedTLSPersistence) LoadIssuedTLS() (map[uint64]*IssuedTLSValue, error) {
+func (p *issuedTLSPersistence) LoadIssuedTLS() (map[uint64]*issuedtls.Value, error) {
 	return p.issued, nil
 }
 
-func (p *issuedTLSPersistence) StoreIssuedTLS(values map[uint64]*IssuedTLSValue) error {
+func (p *issuedTLSPersistence) StoreIssuedTLS(values map[uint64]*issuedtls.Value) error {
 	for id, value := range values {
 		p.issued[id] = value
 	}
@@ -181,7 +182,7 @@ func TestIssuedTLSKeepsAValidValueWhenTheProviderFails(t *testing.T) {
 }
 
 func TestPersistedIssuedTLSIsReusedAfterAProcessRestart(t *testing.T) {
-	store := &issuedTLSPersistence{fakePersistence: newFakePersistence(), issued: map[uint64]*IssuedTLSValue{}}
+	store := &issuedTLSPersistence{fakePersistence: newFakePersistence(), issued: map[uint64]*issuedtls.Value{}}
 	provider := &countingIssuedTLSProvider{}
 	first, err := NewPersistent(nil, nil, nil, store)
 	if err != nil {

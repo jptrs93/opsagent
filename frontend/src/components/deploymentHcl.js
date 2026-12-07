@@ -43,6 +43,7 @@ export const deploymentHclCompletionOptions = [
     {label: "listen", type: "keyword", info: "Where a route is published: node and address selectors"},
     {label: "space", type: "function", info: "Resolve a space by name"},
     {label: "node", type: "function", info: "Resolve a node by name"},
+    {label: "service_account", type: "function", info: "Resolve the service account the deployment runs as by name"},
     {label: "secret", type: "function", info: 'Resolve a secret: secret("space", "folder/name"[, version])'},
     {label: "plain_value", type: "function", info: 'Resolve a plain value: plain_value("space", "folder/name"[, version])'},
     {label: "asset", type: "function", info: 'Resolve an asset: asset("space", "folder/key"[, version])'},
@@ -308,6 +309,7 @@ function normalizedCatalogs(catalogs) {
         deployments: list("deployments"),
         vaultDirectories: list("vaultDirectories"),
         assetDirectories: list("assetDirectories"),
+        serviceAccounts: list("serviceAccounts"),
     };
 }
 
@@ -391,6 +393,7 @@ function quote(value) {
 function nameForID(catalogs, type, id, spaceId) {
     const collection = type === "space" ? catalogs.spaces
         : type === "node" ? catalogs.nodes
+            : type === "service_account" ? catalogs.serviceAccounts
             : type === "asset" ? catalogs.assets
                 : type === "secret" ? catalogs.secretRefs
                     : type === "plainValue" ? catalogs.plainValueRefs
@@ -500,6 +503,7 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
     add(0, "deployment {");
     add(1, `name = ${quote(identity.name)}`);
     add(1, `space = space(${quote(nameForID(refs, "space", spaceId))})`);
+    if (spec.serviceAccount) add(1, `service_account = service_account(${quote(nameForID(refs, "service_account", spec.serviceAccount))})`);
     add(0);
     add(1, "container {");
     add(2, "source {");
@@ -758,7 +762,8 @@ function integerValue(text, diagnostics, attr, description, minimum = 0, maximum
 function resolveNamed(text, diagnostics, expression, type, name, catalogs, spaceId, options = {}) {
     const collection = type === "space" ? catalogs.spaces
         : type === "node" ? catalogs.nodes
-            : catalogs.deployments;
+            : type === "service_account" ? catalogs.serviceAccounts
+                : catalogs.deployments;
     let matches = scopedItems(collection, type, type === "deployment" ? spaceId : undefined)
         .filter(item => itemName(item, type) === name);
     if (type === "deployment" && options.nodeId !== undefined && options.nodeId !== null) {
@@ -775,7 +780,7 @@ function resolveNamed(text, diagnostics, expression, type, name, catalogs, space
         const scope = type === "node" ? " in the cluster"
             : type === "deployment" ? " in the selected space"
                 : "";
-        diagnostics.push(diagnostic(text, expression, `No ${type} named ${quote(name)} exists${scope}.`));
+        diagnostics.push(diagnostic(text, expression, `No ${type.replace("_", " ")} named ${quote(name)} exists${scope}.`));
         return null;
     }
     if (matches.length > 1) {
@@ -1280,13 +1285,14 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
         const attr = firstAttribute(deployment, moved);
         if (attr) diagnostics.push(diagnostic(text, attr.nameToken, SCHEDULING_BLOCK_HINT));
     }
-    validateMembers(text, diagnostics, deployment, new Set(["name", "space", "node", "desired_running"]), new Set(["container", "network", "scheduling"]));
+    validateMembers(text, diagnostics, deployment, new Set(["name", "space", "service_account", "node", "desired_running"]), new Set(["container", "network", "scheduling"]));
 
     const nameAttr = requireAttribute(text, diagnostics, deployment, "name");
     const spaceAttr = requireAttribute(text, diagnostics, deployment, "space");
     const name = stringValue(text, diagnostics, nameAttr, "Deployment name", {nonempty: true});
     const space = typedReference(text, diagnostics, spaceAttr, "space", "space", catalogs);
     const spaceId = space ? Number(space.id) : null;
+    const account = typedReference(text, diagnostics, firstAttribute(deployment, "service_account"), "service_account", "service_account", catalogs);
 
     const scheduling = exactlyOneBlock(text, diagnostics, deployment, "scheduling");
     let nodesAttr = null;
@@ -1472,7 +1478,7 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
     return {
         identity: {name, spaceId},
         scheduling: {running, placement: {value: {dedicatedNodes: {nodes: nodeId ? [nodeId] : []}}}},
-        spec: {workload: {value: {container}}, networking},
+        spec: {workload: {value: {container}}, ...(account ? {serviceAccount: Number(account.id)} : {}), networking},
     };
 }
 

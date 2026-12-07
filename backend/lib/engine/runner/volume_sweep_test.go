@@ -185,7 +185,7 @@ func TestPlacedVolumesComeFromThePinnedConfig(t *testing.T) {
 	moved.Config.Deployment.ID = 12
 	moved.Config.Deployment.VolumeID = apigen.Some[uint64](5)
 	plain := apigen.InstanceState{Instance: apigen.Instance{ID: 2, Deployment: apigen.DeploymentRef{DeploymentID: 7, Version: 3}}}
-	s := NewVolumeSweeper(placedStore{states: []apigen.InstanceState{moved, plain}}, nil)
+	s := NewVolumeSweeper(placedStore{states: []apigen.InstanceState{moved, plain}})
 	if got := s.placed(); len(got) != 2 || got[12] != 5 || got[7] != 7 {
 		t.Fatalf("placed volumes = %v, want deployment 12 on volume 5 and deployment 7 on its own", got)
 	}

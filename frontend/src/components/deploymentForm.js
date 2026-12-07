@@ -1,5 +1,4 @@
 import van from "vanjs-core";
-import {written, ASSET} from "../state/tree.js";
 import {caretRightIcon, chevronDownIcon, editIcon, eyeOpenIcon, refreshIcon, xIcon} from "../lib/icons.js";
 import {groupEnvRows, isBooleanRow, isTruthyEnvValue} from "../lib/envVarGrouping.js";
 import {nodeAllowsSpace} from "../lib/nodeSpaces.js";
@@ -95,6 +94,7 @@ export function emptyDeploymentForm() {
         assetMounts: [],
         volumeMounts: [],
         issuedTlsMount: null,
+        serviceAccountId: 0,
     });
 }
 
@@ -148,6 +148,7 @@ export function deploymentToForm(record) {
             ...(runtime.mounts || []).map(m => mountToFormRow(m)),
         ],
         issuedTlsMount: runtime.issuedTlsMount || null,
+        serviceAccountId: Number(spec.serviceAccount || 0),
     });
 }
 
@@ -245,6 +246,7 @@ export function deploymentForm(form, opts = {}) {
                 {class: "flex flex-col gap-2"},
                 div(
                     {class: "flex flex-col gap-2"},
+                    () => serviceAccountRow(form, stateValue(opts.serviceAccounts) || []),
                     envSummary(form),
                     commandSummary(form),
                     volumeMountsSummary(form),
@@ -296,6 +298,7 @@ const DEPLOYMENT_FORM_DOCUMENT_FIELDS = [
     'assetMounts',
     'volumeMounts',
     'issuedTlsMount',
+    'serviceAccountId',
 ];
 
 export function replaceDeploymentFormFromConfig(form, config) {
@@ -333,6 +336,8 @@ export function formToSpec(form, workloadState = {}) {
         upgradeStrategy: Number(form.containerUpgradeStrategy.val || CONTAINER_UPGRADE_RECREATE),
     };
     const spec = {workload: {value: {container}}};
+    const serviceAccount = Number(form.serviceAccountId.val || 0);
+    if (serviceAccount) spec.serviceAccount = serviceAccount;
     spec.networking = {
         mode: Number(form.networkingMode.val || NETWORKING_MODE_VIRTUAL),
     };
@@ -438,6 +443,7 @@ function makeFormState(values) {
         assetMounts: van.state(values.assetMounts || []),
         volumeMounts: van.state(values.volumeMounts || []),
         issuedTlsMount: van.state(values.issuedTlsMount || null),
+        serviceAccountId: van.state(Number(values.serviceAccountId || 0)),
         identityLockNotice: van.state(''),
         identityLockNoticeTimer: null,
         envPaneOpen: van.state(false),
@@ -659,6 +665,28 @@ function upgradeStrategySummary(form) {
                 if (form.upgradeStrategyPaneOpen.val) closeRuntimePanes(form, 'strategy');
             },
         }, () => form.upgradeStrategyPaneOpen.val ? "Close" : "Configure"),
+    );
+}
+
+// serviceAccountRow is the service account the deployment runs as. An
+// account the viewer does not see stays selected by its id, so a save by a
+// user who may not view it keeps it.
+function serviceAccountRow(form, accounts) {
+    const current = Number(form.serviceAccountId.val || 0);
+    const known = accounts.some(account => Number(account.id) === current);
+    return div(
+        {class: "flex items-center justify-between gap-3"},
+        span({class: "text-xs text-gray-400"}, "Runs as"),
+        select({
+            "data-testid": "deployment-service-account-select",
+            class: "editor-input w-56 text-xs",
+            title: "The service account whose grants the containers of this deployment act with. Saving needs run_as on the account.",
+            onchange: e => { form.serviceAccountId.val = Number(e.target.value || 0); },
+        },
+            option({value: "0", selected: !current}, "no service account"),
+            ...accounts.map(account => option({value: String(account.id), selected: Number(account.id) === current}, account.name)),
+            ...(current && !known ? [option({value: String(current), selected: true}, `service account ${current}`)] : []),
+        ),
     );
 }
 
@@ -1436,9 +1464,8 @@ export function assetMountEditorOverlay(form, target, opts = {}) {
     const close = () => { if (typeof opts.onClose === 'function') opts.onClose(); };
     const onSaved = async (saved) => {
         if (opts.onSaved) await opts.onSaved(saved);
-        const asset = written(saved, ASSET);
         form.assetMounts.val = (form.assetMounts.val || []).map(m => m.id === target.mountID
-            ? {...m, assetId: Number(asset?.id || 0), version: Number(asset?.meta?.valueVersion || 0)}
+            ? {...m, assetId: Number(saved?.id || 0), version: Number(saved?.version || 0)}
             : m);
         close();
     };

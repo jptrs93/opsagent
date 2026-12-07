@@ -1,11 +1,11 @@
 // In-memory backend for the nodes fixture. The datasets are written straight
-// into the real state stores (machinesS, enrollmentsS, spacesS,
+// into the real state stores (machinesS, enrollmentsS, nodeInvitesS, spacesS,
 // systemConfigS, deploymentsS) and installMockApi() replaces the node
 // endpoints on the generated capi object with functions that mutate those
-// stores, so rename, node access policies, drain, evict and enrollment accept
-// all work end to end and the tables update live. A node's allowedSpaces is
+// stores, so rename, node access policies, drain, evict and the answer to an
+// enrollment request all work end to end and the tables update live. A node's allowedSpaces is
 // derived from the policies, as the server derives it.
-import {deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, spacesS, systemConfigS, plainValueRefsS} from "/src/state/deployments.js";
+import {deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, nodeInvitesS, spacesS, systemConfigS, plainValueRefsS, usersMapS} from "/src/state/deployments.js";
 import {denyEffect, exactNodes, runPermission} from "/src/lib/nodeAccessPolicies.js";
 import {builtinPolicies, runSpaces, writePolicies} from "/fixtures/nodeAccess.js";
 
@@ -36,13 +36,13 @@ const node = (id, name, identifier, overrides = {}) => ({
     name, identifier,
     roles: [], allowedSpaces: [],
     enrolledAt: ago(40 * DAY),
-    status: 4, enrollmentRequestedAt: null,
+    status: 4, invite: 0,
     draining: false, evicted: false, eventTime: 0,
     addresses: [`fd7a:115c:a1e0::${id}`],
-    hostAddresses: [`10.0.0.${10 + id}`], hostAddressesUnknown: false,
+    hostAddresses: [`10.0.0.${10 + id}`],
     wgPublicKey: KEYS[id % KEYS.length],
     isPrimary: false, connected: true, connectedAt: ago(3 * DAY),
-    runtimeVersions: "containerd 2.0.4, runc 1.2.6", opendeployVersion: "v0.0.617",
+    runtimeVersions: "containerd 2.0.4, runc 1.2.6", agentVersion: "v0.0.617", netVersion: "v0.0.617",
     ...overrides,
 });
 
@@ -50,17 +50,20 @@ const primary = (id, name, identifier, overrides = {}) =>
     node(id, name, identifier, {roles: [0], isPrimary: true, connectedAt: undefined, ...overrides});
 
 const evictedNode = (id, name, identifier, when) =>
-    node(id, name, identifier, {status: 8, evicted: true, eventTime: when.getTime(), connected: false, connectedAt: undefined, runtimeVersions: "", opendeployVersion: ""});
+    node(id, name, identifier, {status: 8, evicted: true, eventTime: when.getTime(), connected: false, connectedAt: undefined, runtimeVersions: "", agentVersion: "", netVersion: ""});
 
 const enrollment = (id, machineId, ip, when, overrides = {}) => ({
     id, blockSeq: 200 + id,
     createdAt: when,
     requestingMachineId: machineId, requestingIpAddress: ip,
     underlayAddress: "", hostAddresses: [ip],
-    opendeployVersion: "v0.0.617", isConnected: true,
-    status: 1,
+    agentVersion: "v0.0.617", netVersion: "v0.0.617", isConnected: false,
+    status: 1, invite: 1,
     ...overrides,
 });
+
+// A node invite as the follower of the state trees holds it.
+const invite = (id, label, when, overrides = {}) => ({id, label, uses: 0, createdAt: when, author: {user: 1}, ...overrides});
 
 const SPACES = [
     {id: 0, name: "_system"},
@@ -81,22 +84,8 @@ const systemConfig = () => ({
     settings: {
         cluster: {
             listen: literal("primary.example.internal:9443"),
-            enrollmentListen: literal("primary.example.internal:9444"),
         },
     },
-});
-
-// The self deployment on the primary supplies the version in the install
-// command, as the shipped page reads it.
-const selfDeployment = (nodeId, version) => ({
-    config: {
-        deployment: {
-            spaceId: 0, name: "opendeploy",
-            spec: {workload: {value: {container: {version}}}},
-            scheduling: {running: true, placement: {value: {dedicatedNodes: {nodes: [nodeId]}}}},
-        },
-    },
-    status: {runner: {runningVersion: version}},
 });
 
 const userDeployment = (name, spaceId, nodeId) => ({
@@ -125,7 +114,7 @@ export const DATASETS = {
             }),
             node(4, "worker-c", "c4d9e1f0-8b2a-4c6d-b3e7-1a5f9c8d2e77", {
                 draining: true, status: 6, connectedAt: ago(5 * DAY),
-                runtimeVersions: "containerd 2.0.3, runc 1.2.5", opendeployVersion: "v0.0.616",
+                runtimeVersions: "containerd 2.0.3, runc 1.2.5", agentVersion: "v0.0.616", netVersion: "v0.0.616",
             }),
             node(5, "edge-1", "d8f3a7b2-6e1c-4f9a-8d2b-3c7e1f5a9b88", {
                 connected: false, connectedAt: ago(9 * DAY), hostAddresses: ["198.51.100.20"],
@@ -135,8 +124,11 @@ export const DATASETS = {
         enrollments: [
             enrollment(7, "f5b1d9e3-2c7a-4b8f-a6e0-4d9c3b7f1a00", "10.0.0.17", ago(6 * MIN)),
         ],
+        invites: [
+            invite(1, "rack 4", ago(3 * DAY), {maxUses: 6, uses: 3}),
+            invite(2, "first rollout", ago(90 * DAY), {uses: 4, revokedAt: ago(60 * DAY)}),
+        ],
         deployments: [
-            selfDeployment(1, "v0.0.617"),
             userDeployment("api", 3, 2), userDeployment("worker", 3, 2), userDeployment("api", 2, 3),
         ],
     }),
@@ -157,7 +149,7 @@ export const DATASETS = {
                     draining: i === 4, status: i === 4 ? 6 : 4,
                     connectedAt: ago((i + 1) * 7 * HOUR),
                     runtimeVersions: i % 5 === 0 ? "containerd 2.0.3, runc 1.2.5" : "containerd 2.0.4, runc 1.2.6",
-                    opendeployVersion: i % 5 === 0 ? "v0.0.616" : "v0.0.617",
+                    agentVersion: i % 5 === 0 ? "v0.0.616" : "v0.0.617", netVersion: i % 5 === 0 ? "v0.0.616" : "v0.0.617",
                 });
             }),
             evictedNode(20, "worker-old-1", "f1e2d3c4-b5a6-4978-8c9d-0e1f2a3b4c5d", ago(60 * DAY)),
@@ -165,11 +157,16 @@ export const DATASETS = {
         ],
         enrollments: [
             enrollment(30, "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "10.0.0.40", ago(2 * MIN)),
-            enrollment(31, "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e", "10.0.0.41", ago(25 * MIN), {opendeployVersion: "v0.0.616"}),
-            enrollment(32, "2c3d4e5f-6a7b-4c8d-ae9f-1a2b3c4d5e6f", "198.51.100.77", ago(3 * HOUR)),
+            enrollment(31, "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e", "10.0.0.41", ago(25 * MIN), {agentVersion: "v0.0.616", netVersion: "v0.0.616"}),
+            enrollment(32, "2c3d4e5f-6a7b-4c8d-ae9f-1a2b3c4d5e6f", "198.51.100.77", ago(3 * HOUR), {invite: 2}),
+        ],
+        invites: [
+            invite(1, "edge pool", ago(2 * DAY), {uses: 9, expiresAt: new Date(Date.now() + 28 * DAY)}),
+            invite(2, "", ago(5 * HOUR), {maxUses: 1, uses: 1}),
+            invite(3, "gpu racks", ago(40 * DAY), {maxUses: 4, uses: 2, expiresAt: ago(10 * DAY)}),
+            invite(4, "first rollout", ago(120 * DAY), {uses: 6, revokedAt: ago(100 * DAY)}),
         ],
         deployments: [
-            selfDeployment(1, "v0.0.617"),
             ...Array.from({length: 24}, (_, i) => userDeployment(`svc-${i}`, 1 + (i % 6), 2 + (i % 11))),
         ],
     }),
@@ -178,7 +175,7 @@ export const DATASETS = {
         spaces: SPACES.slice(0, 2),
         machines: [primary(1, "primary", "7c1f0a6e-primary-0001")],
         enrollments: [],
-        deployments: [selfDeployment(1, "v0.0.617")],
+        deployments: [],
     }),
 
     trouble: () => ({
@@ -187,12 +184,13 @@ export const DATASETS = {
             primary(1, "primary", "7c1f0a6e-primary-0001"),
             node(2, "worker-a", "a19b4f02-5ca3-4ad2-9b61-ee0d1c2a3b44", {connected: false, connectedAt: ago(3 * DAY)}),
             node(3, "worker-b", "b7e2c813-1d4f-4a8e-a0c2-9f3b7d1e5c66", {connected: false, connectedAt: ago(3 * DAY)}),
-            node(4, "worker-c", "c4d9e1f0-8b2a-4c6d-b3e7-1a5f9c8d2e77", {draining: true, status: 6, runtimeVersions: "", opendeployVersion: "v0.0.611", hostAddresses: [], hostAddressesUnknown: true}),
+            node(4, "worker-c", "c4d9e1f0-8b2a-4c6d-b3e7-1a5f9c8d2e77", {draining: true, status: 6, runtimeVersions: "", agentVersion: "v0.0.611", netVersion: "v0.0.611", hostAddresses: []}),
         ],
         enrollments: [
-            enrollment(8, "f5b1d9e3-2c7a-4b8f-a6e0-4d9c3b7f1a00", "10.0.0.18", ago(2 * DAY), {opendeployVersion: "v0.0.611"}),
+            enrollment(8, "f5b1d9e3-2c7a-4b8f-a6e0-4d9c3b7f1a00", "10.0.0.18", ago(2 * DAY), {agentVersion: "v0.0.611", netVersion: "v0.0.611"}),
         ],
-        deployments: [selfDeployment(1, "v0.0.617"), userDeployment("api", 3, 2)],
+        invites: [invite(1, "", ago(9 * DAY))],
+        deployments: [userDeployment("api", 3, 2)],
     }),
 };
 
@@ -217,6 +215,8 @@ export function populate(name) {
     nodeAccessPoliciesS.val = [...builtinPolicies().map((p) => ({...p, blockSeq: 1})), ...(POLICIES[name] || (() => []))()];
     machinesS.val = withAccess(data.machines);
     enrollmentsS.val = data.enrollments;
+    nodeInvitesS.val = data.invites || [];
+    usersMapS.val = new Map([[1, {id: 1, name: "admin"}]]);
     deploymentsS.val = data.deployments;
     systemConfigS.val = systemConfig();
     plainValueRefsS.val = [];
@@ -254,10 +254,6 @@ export function installMockApi(capi, {delayMs = 300} = {}) {
         // yields keeps it quiet instead of retrying against the dev server.
         postV1GlobalEventStream() {
             return (async function* () { await new Promise(() => {}); })();
-        },
-        async getV1NodesEnrollmentsInfo() {
-            await delay(delayMs);
-            return {enrollmentTlsSpkiSha256: "sha256:4f2a9c1e7b3d5a8f0c6e2b9d1a7f3c5e8b0d2f4a6c8e0b1d3f5a7c9e1b3d5f7a"};
         },
         async postV1MetricsNodesLatest() {
             await delay(delayMs);
@@ -312,31 +308,6 @@ export function installMockApi(capi, {delayMs = 300} = {}) {
                 acmeHostnames: [],
                 githubToken: held.length > 0,
             };
-        },
-        async postV1NodesEvict({identifier, expectedBlockSeq, force}) {
-            await delay(delayMs);
-            const machine = find(identifier);
-            if (machine.isPrimary) throw fail(409, "primary", "the primary cannot be evicted");
-            if (Number(expectedBlockSeq) !== Number(machine.blockSeq)) throw fail(409, "stale", "the node changed; reload and try again");
-            const pinned = deploymentsS.val.filter((row) => Number(row.config?.deployment?.scheduling?.placement?.value?.dedicatedNodes?.nodes?.[0]) === machine.id
-                && Number(row.config?.deployment?.spaceId) !== 0);
-            if (pinned.length && !force) throw fail(409, "pinned", "deployments are still placed on this node");
-            replace(machine, {status: 8, evicted: true, draining: false, connected: false, connectedAt: undefined, runtimeVersions: "", eventTime: Date.now()});
-            return {};
-        },
-        async postV1NodesEnrollmentsAccept({id, nodeName, expectedBlockSeq}) {
-            await delay(delayMs);
-            const req = enrollmentsS.val.find((e) => Number(e.id) === Number(id));
-            if (!req) throw fail(404, "not_found", "no such enrollment request");
-            if (Number(expectedBlockSeq) !== Number(req.blockSeq)) throw fail(409, "stale", "the request changed; reload and try again");
-            if (!nodeName?.trim()) throw fail(400, "invalid_name", "a node needs a name");
-            if (machinesS.val.some((m) => !m.evicted && m.name === nodeName)) throw fail(409, "duplicate_name", `a node named ${nodeName} already exists`);
-            enrollmentsS.val = enrollmentsS.val.filter((e) => e !== req);
-            machinesS.val = withAccess([...machinesS.val, node(req.id || nextNodeId(), nodeName, req.requestingMachineId, {
-                enrolledAt: new Date(), connectedAt: new Date(), opendeployVersion: req.opendeployVersion,
-                addresses: [`fd7a:115c:a1e0::${req.id}`], hostAddresses: req.hostAddresses,
-            })]);
-            return {};
         },
     });
 }

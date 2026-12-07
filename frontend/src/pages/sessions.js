@@ -1,11 +1,13 @@
 import van from "vanjs-core";
 import {capi} from "../capi/index.js";
-import {agentSessionsS, userSessionsS} from "../state/deployments.js";
+import {approveAgentSession, revokeLink} from "../state/write.js";
+import {AGENT_SESSION_INVITE} from "../state/tree.js";
+import {agentSessionInvitesS, agentSessionsS, userSessionsS} from "../state/deployments.js";
 import {clearLoginState, loginS} from "../state/login.js";
-import {checkIcon, copyIcon} from "../lib/icons.js";
+import {plusIcon} from "../lib/icons.js";
 import {formatHistoryTime} from "../lib/date.js";
+import {agentLinkName, agentLinkStatus, agentLinkUses, sessionLinkName} from "../lib/agentLinks.js";
 import {
-    agentPrompt,
     orderSessions,
     sessionExpiresAt,
     sessionPending,
@@ -14,6 +16,8 @@ import {
 } from "../lib/agentSessions.js";
 import {userSessionLive, userSessionStatus, summarizeUserAgent} from "../lib/userSessions.js";
 import {tabButton, tabStrip} from "../components/tabs.js";
+import {agentLinkOverlay} from "../components/agentLinkOverlay.js";
+import {confirmOverlay} from "../components/nodeInviteOverlay.js";
 
 const {button, div, p, span, table, tbody, td, th, thead, tr} = van.tags;
 
@@ -47,27 +51,6 @@ const rowAction = ({label, name = label, title = name, tone, disabled, onclick})
     onclick,
 }, label);
 
-function copyableText({value, testId}) {
-    const copied = van.state(false);
-    const copy = async () => {
-        try {
-            await navigator.clipboard.writeText(value());
-            copied.val = true;
-            setTimeout(() => { copied.val = false; }, 2000);
-        } catch {
-            copied.val = false;
-        }
-    };
-    return div(
-        {class: "access-copyable", "data-testid": testId},
-        span({class: "access-copyable-text"}, value),
-        button(
-            {type: "button", class: "access-action access-action-quiet", onclick: () => { void copy(); }},
-            () => copied.val ? checkIcon({class: "h-3 w-3 text-green-400"}) : copyIcon({class: "h-3 w-3"}),
-            () => copied.val ? "Copied" : "Copy"),
-    );
-}
-
 const errorLine = (error, testId) => () => error.val
     ? p({class: "px-2 pt-1.5 text-xs text-red-400 slate:px-3 graphite:px-3", "data-testid": testId}, error.val)
     : "";
@@ -75,6 +58,8 @@ const errorLine = (error, testId) => () => error.val
 function agentSessionsTab() {
     const error = van.state("");
     const busyID = van.state("");
+    const overlay = van.state(null);
+    const closeOverlay = () => { overlay.val = null; };
 
     const run = async (id, fn) => {
         busyID.val = id;
@@ -88,7 +73,7 @@ function agentSessionsTab() {
         }
     };
 
-    const approve = (session) => run(session.id, () => capi.postV1AgentSessionsApprove({sessionId: session.sessionId}));
+    const approve = (session) => run(session.id, () => approveAgentSession(session.id));
     const stop = (session) => run(session.id, () => capi.postV1AgentSessionsRevoke({sessionId: session.sessionId}));
 
     const row = (session) => {
@@ -106,6 +91,10 @@ function agentSessionsTab() {
                     ? span({class: "rounded bg-code px-1.5 py-0.5 text-gray-100"}, session.approvalCode || "")
                     : span({class: "text-gray-600"}, "—")),
             tdCell("whitespace-nowrap font-mono text-gray-500", session.requestingAddress || "unknown"),
+            tdCell("whitespace-nowrap text-gray-400",
+                session.invite
+                    ? sessionLinkName(session, agentSessionInvitesS.val)
+                    : span({class: "text-gray-600"}, "—")),
             tdCell("w-px",
                 div({class: "flex items-center justify-end gap-1.5"},
                     pending ? rowAction({
@@ -126,27 +115,77 @@ function agentSessionsTab() {
         );
     };
 
-    const promptText = () => agentPrompt(window.location.origin, loginS.val?.userId || 0);
+    const openLink = () => {
+        overlay.val = agentLinkOverlay({userId: loginS.val?.userId || 0, onClose: closeOverlay});
+    };
+
+    const linkRow = (link) => {
+        const status = agentLinkStatus(link);
+        const name = agentLinkName(link);
+        const revoke = () => {
+            overlay.val = confirmOverlay({
+                title: `Revoke the agent link ${name}`,
+                body: `Revoke the agent link ${name}? An agent can no longer ask for a session with it. The sessions it was used for, and the requests that wait, are not changed.`,
+                confirmLabel: "Revoke",
+                testid: "agent-link-revoke-overlay",
+                onConfirm: () => revokeLink(AGENT_SESSION_INVITE, link.id),
+                onClose: closeOverlay,
+            });
+        };
+        return tr(
+            {class: "access-tr", "data-testid": `agent-link-row-${link.id}`},
+            tdCell(`whitespace-nowrap ${link.label ? "text-gray-300" : "text-gray-500"}`, name),
+            tdCell("whitespace-nowrap text-gray-400 tabular-nums", formatHistoryTime(link.createdAt)),
+            tdCell("whitespace-nowrap text-gray-400 tabular-nums", span({"data-testid": `agent-link-uses-${link.id}`}, agentLinkUses(link))),
+            tdCell("whitespace-nowrap text-gray-400 tabular-nums", formatHistoryTime(link.expiresAt)),
+            statusCell(status, span({"data-testid": `agent-link-status-${link.id}`}, status.label)),
+            tdCell("w-px",
+                div({class: "flex items-center justify-end"},
+                    link.revokedAt ? "" : rowAction({
+                        label: "Revoke",
+                        name: `Revoke the agent link ${name}`,
+                        tone: "access-action-danger",
+                        onclick: revoke,
+                    }))),
+        );
+    };
 
     return div(
         {class: "flex flex-1 min-h-0 flex-col"},
         div(
-            {class: "flex flex-none flex-col items-start gap-1.5 p-2 slate:px-3 slate:py-3 graphite:px-3 graphite:py-2.5"},
-            p({class: "text-xs text-gray-400"},
-                "Give this to an agent. It will fetch its own instructions and request a session, which you can approve below."),
-            copyableText({value: promptText, testId: "agent-prompt"}),
+            {class: "flex flex-none items-start justify-between gap-3 p-2 slate:px-3 slate:py-3 graphite:px-3 graphite:py-2.5"},
+            div({class: "flex min-w-0 flex-col gap-0.5"},
+                span({class: "text-xs font-semibold text-gray-200"}, "Agent links"),
+                p({class: "text-xs text-gray-400"},
+                    "An agent given a link can ask for a session. Each request appears below and waits for your approval.")),
+            button({
+                type: "button", "data-testid": "agent-link-open",
+                class: "access-toolbar-button access-toolbar-primary flex-none",
+                onclick: openLink,
+            }, plusIcon({class: "w-3.5 h-3.5"}), "New agent link"),
         ),
+        () => {
+            const links = agentSessionInvitesS.val;
+            return div(
+                {class: "app-scroll max-h-44 flex-none overflow-y-auto", "data-testid": "agent-link-list"},
+                denseTable(
+                    [thCell("Link"), thCell("Created"), thCell("Requests"), thCell("Expires"), thCell("Status"), thCell("", "w-px")],
+                    links.length ? links.map(linkRow) : [emptyRow(6, "No agent links yet")],
+                ),
+            );
+        },
         errorLine(error, "agent-session-error"),
         () => {
             const ordered = orderSessions(agentSessionsS.val);
             return div(
                 {class: "app-scroll flex-1 min-h-0 overflow-y-auto", "data-testid": "agent-session-list"},
                 denseTable(
-                    [thCell("Started"), thCell("Status"), thCell("Approval code"), thCell("IP address"), thCell("", "w-px")],
-                    ordered.length ? ordered.map(row) : [emptyRow(5, "No sessions yet")],
+                    [thCell("Started"), thCell("Status"), thCell("Approval code"), thCell("IP address"), thCell("Link"), thCell("", "w-px")],
+                    ordered.length ? ordered.map(row) : [emptyRow(6, "No sessions yet")],
                 ),
             );
         },
+        () => overlay.val || "",
     );
 }
 

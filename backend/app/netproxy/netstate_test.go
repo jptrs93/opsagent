@@ -21,7 +21,7 @@ type netStateWriterStore struct {
 	updates chan []apigen.InstanceState
 }
 
-func (s *netStateWriterStore) FetchScheduledSnapshot(storage.InstancePredicate) []apigen.InstanceState {
+func (s *netStateWriterStore) FetchScheduledSnapshot() []apigen.InstanceState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.current

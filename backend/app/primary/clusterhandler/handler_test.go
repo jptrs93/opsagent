@@ -50,7 +50,11 @@ func TestBuildAllowedRefs(t *testing.T) {
 	}
 }
 
-func TestSessionLeavesOutAStatusOfAnotherMachinesInstance(t *testing.T) {
+// A session submits the write a node states with the node as its author,
+// and answers it: a write that names an instance of another node is refused
+// whole and the reply names the mutation, and a write of the node's own
+// instance is made.
+func TestSessionSubmitsAWriteAsItsNodeAndAnswersIt(t *testing.T) {
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	m1Node := nodestest.EnsureNode(store, "m1", "m1", netip.MustParseAddr("10.0.0.1"), "")
 	m2Node := nodestest.EnsureNode(store, "m2", "m2", netip.MustParseAddr("10.0.0.2"), "")
@@ -62,27 +66,37 @@ func TestSessionLeavesOutAStatusOfAnotherMachinesInstance(t *testing.T) {
 	m2Inst := statetest.CreateInstance(store, m2.Deployment.ID, m2.Version(), m2Node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 
 	sess := newSession(context.Background(), func() {}, m1Node.ID, "m1", instancePredicateForNode(m1Node.ID), store, &sessionNetMapProvider{})
-	crossMachine := &apigen.InstanceStatus{
-		InstanceID: m2Inst.ID,
-		Runner:     apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING}),
+	running := func(instanceID uint64) apigen.Mutation {
+		st := apigen.InstanceStatus{InstanceID: instanceID, Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})}
+		st.BumpUpdatedAt()
+		return apigen.InstanceStatusMutationOf(1, st)
 	}
-	crossMachine.BumpUpdatedAt()
-	sess.handleStatusBatch(&apigen.StatusBatch{Statuses: []apigen.StatusVersion{{Version: 1, Status: *crossMachine}}})
-	if got, err := store.Queries().GetLatestInstanceStatus(context.Background(), m2Inst.ID); err == nil && got.Runner.Present && got.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_RUNNING {
-		t.Fatal("cross-machine status write was accepted")
+	state := func(seq uint64, ms ...apigen.Mutation) apigen.NodeWriteReply {
+		t.Helper()
+		sess.handleWrite(&apigen.NodeWrite{Seq: seq, Write: apigen.WriteRequest{OperationGroupID: apigen.OperationGroup_OPERATION_GROUP_INSTANCE_STATUSES, Mutations: ms}})
+		msg := <-sess.outbox
+		if !msg.WriteReply.Present || msg.WriteReply.Value.Seq != seq {
+			t.Fatalf("write %d was answered with %+v", seq, msg)
+		}
+		return msg.WriteReply.Value
 	}
-
-	sameMachine := &apigen.InstanceStatus{
-		InstanceID: m1Inst.ID,
-		Runner:     apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING}),
+	reply := state(1, running(m2Inst.ID), running(m1Inst.ID))
+	if access := reply.Refused.Value.Rejection.Value.Access; !reply.Refused.Present || access == nil || len(access.Items) != 1 || access.Items[0].Mutation != 0 {
+		t.Fatalf("a write that names an instance of another node was answered with %+v", reply)
 	}
-	sameMachine.BumpUpdatedAt()
-	sess.handleStatusBatch(&apigen.StatusBatch{Statuses: []apigen.StatusVersion{{Version: 1, Status: *crossMachine}, {Version: 1, Status: *sameMachine}}})
-	if _, err := store.Queries().GetLatestInstanceStatus(context.Background(), m2Inst.ID); err == nil {
-		t.Fatal("a status of another machine's instance was accepted in a batch with one of the node's own")
+	for _, id := range []uint64{m1Inst.ID, m2Inst.ID} {
+		if _, err := store.Queries().GetLatestInstanceStatus(context.Background(), id); err == nil {
+			t.Fatalf("the refused write wrote a status of instance %d", id)
+		}
 	}
-	if got, err := store.Queries().GetLatestInstanceStatus(context.Background(), m1Inst.ID); err != nil || !got.Runner.Present || got.Runner.Value.Status != apigen.RunningStatus_RUNNING_STATUS_RUNNING {
-		t.Fatalf("same-machine status write was rejected; status = %v", got)
+	if reply := state(2, running(m1Inst.ID)); reply.Refused.Present {
+		t.Fatalf("a write of the node's own instance was refused: %+v", reply.Refused.Value)
+	}
+	if got, err := store.Queries().GetLatestInstanceStatus(context.Background(), m1Inst.ID); err != nil || got.Runner.Value.Status != apigen.RunningStatus_RUNNING_STATUS_RUNNING {
+		t.Fatalf("the status of the node's own instance = %v, %v", got, err)
+	}
+	if reply := state(3, apigen.CreateMutationOf(apigen.CoreEntityType_CORE_ENTITY_SPACE, 0, apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{Space: &apigen.Space{Name: "x"}}})); !reply.Refused.Present {
+		t.Fatal("a node wrote a mutation that the group of instance statuses does not take")
 	}
 }
 
@@ -145,27 +159,42 @@ func TestSessionRoutingUsesNodeID(t *testing.T) {
 	}
 }
 
-func TestSessionClusterHelloUpdatesAuthenticatedNodeUnderlay(t *testing.T) {
+func TestSessionSubmitsTheReportOfItsNode(t *testing.T) {
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
 	primary := nodestest.EnsureNode(store, "primary", "primary", netip.MustParseAddr("192.0.2.1"), "")
-	nodes.ReportNode(store, primary.Identifier, apigen.NodeReported{Identifier: primary.Identifier, UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("192.0.2.1")), WgPublicKey: primary.WGPublicKey, HostAddresses: primary.HostAddresses})
-	secondary := nodestest.EnsureNode(store, "secondary", "secondary-cn", netip.MustParseAddr("192.0.2.2"), "")
-	nodes.ReportNode(store, secondary.Identifier, apigen.NodeReported{Identifier: secondary.Identifier, UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("192.0.2.2")), WgPublicKey: secondary.WGPublicKey, HostAddresses: secondary.HostAddresses})
+	secondary := nodestest.EnsureNode(store, "secondary", "secondary-cn", netip.MustParseAddr("192.0.2.2"), statetest.WGKeyOf("secondary"))
 	sess := newSession(context.Background(), func() {}, secondary.ID, secondary.Identifier, instancePredicateForNode(secondary.ID), store, &sessionNetMapProvider{})
 
-	const helloWGKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
-	sess.handleIncoming(&apigen.MsgToPrimary{ClusterHello: apigen.Some(apigen.ClusterHello{Reported: apigen.NodeReported{UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("192.0.2.3")), WgPublicKey: helloWGKey}, ClusterProtocolVersion: apigen.ClusterProtocolVersion})})
+	report := func(seq uint64, underlay string) apigen.NodeWriteReply {
+		t.Helper()
+		m := statetest.NodeReport(store, secondary.ID, func(r *apigen.NodeReported) { r.UnderlayAddress = apigen.AddrOf(netip.MustParseAddr(underlay)) })
+		sess.handleIncoming(&apigen.MsgToPrimary{Write: apigen.Some(apigen.NodeWrite{Seq: seq, Write: apigen.WriteRequest{OperationGroupID: apigen.OperationGroup_OPERATION_GROUP_NODE_REPORT, Mutations: []apigen.Mutation{m}}})})
+		msg := <-sess.outbox
+		if !msg.WriteReply.Present || msg.WriteReply.Value.Seq != seq {
+			t.Fatalf("write %d was answered with %+v", seq, msg)
+		}
+		return msg.WriteReply.Value
+	}
+	if reply := report(1, "192.0.2.3"); reply.Refused.Present {
+		t.Fatalf("the report of the node was refused: %+v", reply.Refused.Value)
+	}
 	if got := nodeAddresses(t, store, secondary.ID); len(got) != 1 || got[0] != "192.0.2.3" {
 		t.Fatalf("secondary addresses = %v, want [192.0.2.3]", got)
 	}
 	if got := nodeAddresses(t, store, primary.ID); len(got) != 1 || got[0] != "192.0.2.1" {
 		t.Fatalf("primary addresses = %v, want [192.0.2.1]", got)
 	}
-
-	sess.handleIncoming(&apigen.MsgToPrimary{ClusterHello: apigen.Some(apigen.ClusterHello{Reported: apigen.NodeReported{UnderlayAddress: apigen.AddrOf(netip.MustParseAddr("2001:db8::3")), WgPublicKey: helloWGKey}, ClusterProtocolVersion: apigen.ClusterProtocolVersion})})
+	if reply := report(2, "2001:db8::3"); !reply.Refused.Present {
+		t.Fatal("a report of another address family than the cluster was written")
+	}
 	if got := nodeAddresses(t, store, secondary.ID); len(got) != 1 || got[0] != "192.0.2.3" {
-		t.Fatalf("invalid hello changed secondary addresses to %v", got)
+		t.Fatalf("a refused report changed secondary addresses to %v", got)
+	}
+
+	sess.handleIncoming(&apigen.MsgToPrimary{ClusterHello: apigen.Some(apigen.ClusterHello{ClusterProtocolVersion: apigen.ClusterProtocolVersion, OpendeployVersion: "v9.9.9"})})
+	if got := nodeAddresses(t, store, secondary.ID); len(got) != 1 || got[0] != "192.0.2.3" {
+		t.Fatalf("a hello changed secondary addresses to %v", got)
 	}
 }
 

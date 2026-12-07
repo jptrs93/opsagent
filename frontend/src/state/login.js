@@ -8,7 +8,7 @@ import {userLocked} from "../lib/userLinks.js";
  * @property {number} userId - The authenticated user ID
  * @property {string} name - The authenticated user name
  * @property {Date} expiry - The expiration date of the token
- * @property {number} status - UserStatus: 1 active, 2 unapproved and locked, 3 recovering and locked
+ * @property {number} status - UserStatus: 1 active, 2 unapproved and locked, 3 recovering and locked (4, rejected, never signs in)
  * @property {string} sessionId - The user session this token belongs to
  */
 

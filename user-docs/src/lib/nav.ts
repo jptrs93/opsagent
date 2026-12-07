@@ -10,7 +10,8 @@ export const groups: Group[] = [
       ['uninstall', 'Uninstall'], ['next', 'Where next'],
     ] },
     { slug: 'guides/enrol-a-node', title: 'Enrol a node', sections: [
-      ['prerequisites', 'Prerequisites'], ['install', 'Install the agent'], ['accept', 'Accept the request'],
+      ['prerequisites', 'Prerequisites'], ['invite', 'Create a node invite'], ['install', 'Install the agent'],
+      ['accept', 'Accept the request'], ['revoke', 'Revoke the invite'],
       ['after', 'After enrolment'], ['remove', 'Remove a node'],
     ] },
     { slug: 'guides/expose-a-service', title: 'Expose a service', sections: [

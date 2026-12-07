@@ -25,29 +25,8 @@ message UserLinkCreated {
   int64 expires_at = 3 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
 }
 
-message UserInviteRevokeRequest {
-  uint64 invite_id = 1 [(cp.js_type) = "number"];
-}
-
 // UserRecoveryCreateRequest makes a recovery link for one user.
 message UserRecoveryCreateRequest {
   uint64 user_id = 1 [(cp.js_type) = "number"];
 }
 
-message UserRecoveryRevokeRequest {
-  uint64 recovery_id = 1 [(cp.js_type) = "number"];
-}
-
-// UserApproveRequest makes a locked user active. grants is given to a user
-// who followed an invite, in the same write, and is empty for a user in
-// recovery, whose grants stayed.
-message UserApproveRequest {
-  uint64 user_id = 1 [(cp.js_type) = "number"];
-  repeated AuthzGrantSource grants = 2;
-}
-
-// UserRejectRequest deletes a user who followed an invite and was not
-// approved.
-message UserRejectRequest {
-  uint64 user_id = 1 [(cp.js_type) = "number"];
-}

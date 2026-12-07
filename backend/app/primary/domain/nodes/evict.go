@@ -5,30 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts"
 	"github.com/jptrs93/opsagent/backend/lib/engine/imageref"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
-
-var ErrNodeNotMember = errors.New("node is not a cluster member")
-var ErrNodeIsPrimary = errors.New("the primary node cannot be drained or evicted")
-var ErrNodeVersionChanged = errors.New("node changed since it was last read")
-var ErrEnrollmentIdentifierEvicted = errors.New("identifier was evicted from the cluster")
-
-type ErrNodeHasDeployments struct {
-	Count int
-}
-
-func (e *ErrNodeHasDeployments) Error() string {
-	return fmt.Sprintf("%d deployments still target this node", e.Count)
-}
 
 func MemberNodeIDByIdentifier(q *pq.Queries, identifier string) (uint64, error) {
 	return q.GetNodeIDByIdentifierWithStatus(context.Background(), identifier, pq.MemberNodeStatuses)
@@ -37,125 +20,6 @@ func MemberNodeIDByIdentifier(q *pq.Queries, identifier string) (uint64, error) 
 func IsEvictedIdentifier(q *pq.Queries, identifier string) bool {
 	_, err := q.GetNodeIDByIdentifierWithStatus(context.Background(), identifier, []int64{int64(apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED)})
 	return err == nil
-}
-
-// IsMember reports whether the node is a member of the cluster.
-func IsMember(node *apigen.Node) bool { return isMemberStatus(node.Status) }
-
-// IsPrimary reports whether the node is the primary.
-func IsPrimary(node *apigen.Node) bool { return slices.Contains(node.Operator.Roles, NodeRolePrimary) }
-
-func isPrimaryRow(row pq.CurrentNode) bool {
-	return slices.Contains(row.Event.Value.Operator.Roles, NodeRolePrimary)
-}
-
-// EvictNode evicts the node as long as it has no event newer than
-// expectedBlockSeq; zero skips the check.
-func EvictNode(ctx apigen.Context, store *state.Engine, identifier string, expectedBlockSeq int64, force bool) (*pq.NodeEvent, error) {
-	var row pq.CurrentNode
-	err := state.Write(store, ctx.Author(), func(q *pq.Queries, b *state.Block) error {
-		current, err := q.GetNodeRowByIdentifier(ctx, identifier)
-		if err != nil {
-			return err
-		}
-		if !isMemberStatus(current.Event.Value.Status) {
-			return ErrNodeNotMember
-		}
-		if isPrimaryRow(current) {
-			return ErrNodeIsPrimary
-		}
-		if expectedBlockSeq != 0 && current.Event.Meta.BlockSeq() > expectedBlockSeq {
-			return ErrNodeVersionChanged
-		}
-		nodeID := current.Event.NodeID
-		var ms []pq.Mutation
-		active, err := q.ListActiveDeployments(ctx)
-		if err != nil {
-			return err
-		}
-		pinned := 0
-		for _, cfg := range active {
-			if cfg.Deployment.PlacementNodeID() != nodeID {
-				continue
-			}
-			if !internaldeploy.IsInternalConfig(cfg) {
-				pinned++
-			}
-		}
-		if pinned > 0 && !force {
-			return &ErrNodeHasDeployments{Count: pinned}
-		}
-		for _, cfg := range active {
-			if cfg.Deployment.PlacementNodeID() != nodeID || !internaldeploy.IsInternalConfig(cfg) {
-				continue
-			}
-			ms = append(ms, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT, cfg.Deployment.ID))
-		}
-		instances, err := q.ListNonFinalInstances(ctx)
-		if err != nil {
-			return err
-		}
-		for _, event := range instances {
-			inst := event.Value
-			if inst.NodeID != nodeID {
-				continue
-			}
-			finalized := inst
-			finalized.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
-			ms = append(ms, pq.InstanceMutation(pq.Update, &finalized))
-			previous, err := q.GetLatestInstanceStatus(ctx, inst.ID)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			tombstone := &apigen.InstanceStatus{InstanceID: inst.ID, UpdatedAt: previous.UpdatedAt}
-			tombstone.BumpUpdatedAt()
-			write, err := q.NextInstanceStatus(ctx, tombstone)
-			if err != nil {
-				return err
-			}
-			ms = append(ms, write)
-		}
-		previousStatus, err := q.GetLatestNodeStatus(ctx, nodeID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		statusTombstone := &apigen.NodeStatus{NodeID: nodeID}
-		if previousStatus != nil {
-			statusTombstone.UpdatedAt = previousStatus.UpdatedAt
-		}
-		statusTombstone.BumpUpdatedAt()
-		statusWrite, err := q.NextNodeStatus(ctx, statusTombstone)
-		if err != nil {
-			return err
-		}
-		ms = append(ms, statusWrite)
-		keyslots, err := q.NodeSecretKeyslotDeletes(ctx, nodeID)
-		if err != nil {
-			return err
-		}
-		ms = append(ms, keyslots...)
-		chunks, err := q.NodeChunkReleases(ctx, nodeID)
-		if err != nil {
-			return err
-		}
-		ms = append(ms, chunks...)
-		row, _ = appendNodeVersion(current, func(spec *nodeEventSpec) {
-			spec.Status = apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_EVICTED
-			spec.EnrollmentRequestedAt = 0
-		})
-		ms = append(ms, pq.NodeMutation(pq.Update, &row.Event.Value))
-		applied := b.Apply(ctx, ms...)
-		row.Event.Meta = applied[len(applied)-1].Metadata
-		acmeattempts.NodeDisconnected(ctx, q, b, b.Now(), nodeID)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &row.Event, nil
 }
 
 type Exposure struct {
@@ -175,7 +39,7 @@ func NodeExposure(ctx context.Context, q *pq.Queries, nodeID uint64) (Exposure, 
 		return out, err
 	}
 	for _, cfg := range active {
-		if cfg.Deployment.PlacementNodeID() == nodeID && !internaldeploy.IsInternalConfig(cfg) {
+		if cfg.Deployment.PlacementNodeID() == nodeID {
 			out.Deployments = append(out.Deployments, cfg)
 		}
 	}

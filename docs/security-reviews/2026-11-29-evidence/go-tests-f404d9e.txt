@@ -1,0 +1,102 @@
+# go test -count=1 ./... (backend/) in a worktree at f404d9ef, 7 December 2026, go1.27.4, with the built frontend of the main checkout copied to backend/web/dist
+?   	github.com/jptrs93/opsagent/backend	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/ainit	0.176s
+ok  	github.com/jptrs93/opsagent/backend/apigen	0.241s
+?   	github.com/jptrs93/opsagent/backend/apigen/apigentest	[no test files]
+?   	github.com/jptrs93/opsagent/backend/apigen/lawgen	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/app/installer	0.522s
+ok  	github.com/jptrs93/opsagent/backend/app/netproxy	0.451s
+ok  	github.com/jptrs93/opsagent/backend/app/netproxy/netstatewatch	0.473s
+?   	github.com/jptrs93/opsagent/backend/app/primary	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/app/primary/backup	0.702s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/clusterhandler	1.017s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/clusterserver	0.934s
+?   	github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/acmeissue	3.961s
+?   	github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/assets	5.007s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/chunks	3.310s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/deployments	3.385s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/grants	5.679s
+?   	github.com/jptrs93/opsagent/backend/app/primary/domain/instances	[no test files]
+?   	github.com/jptrs93/opsagent/backend/app/primary/domain/nixstores	[no test files]
+?   	github.com/jptrs93/opsagent/backend/app/primary/domain/nodeaccesspolicies	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/nodes	5.240s
+?   	github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/pki	3.236s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/secrets	5.493s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/spacedomainpolicies	3.089s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig	4.715s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/users	3.572s
+?   	github.com/jptrs93/opsagent/backend/app/primary/domain/values	[no test files]
+?   	github.com/jptrs93/opsagent/backend/app/primary/domain/viewscope	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/app/primary/nodepublisher	8.481s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/webui	3.860s
+ok  	github.com/jptrs93/opsagent/backend/app/primary/webuihandler	19.866s
+ok  	github.com/jptrs93/opsagent/backend/app/primarybootstrap	2.205s
+ok  	github.com/jptrs93/opsagent/backend/app/secondary	2.251s
+ok  	github.com/jptrs93/opsagent/backend/app/secondary/localinputs	2.188s
+ok  	github.com/jptrs93/opsagent/backend/lib/acmenode	2.931s
+ok  	github.com/jptrs93/opsagent/backend/lib/acmenode/acmetest	1.924s
+?   	github.com/jptrs93/opsagent/backend/lib/acmenode/acmetest/cmd/acmetestd	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/lib/authz	2.034s
+ok  	github.com/jptrs93/opsagent/backend/lib/blockfile	1.551s
+ok  	github.com/jptrs93/opsagent/backend/lib/chunkarchive	1.505s
+ok  	github.com/jptrs93/opsagent/backend/lib/clustersettings	1.614s
+ok  	github.com/jptrs93/opsagent/backend/lib/deployrules	1.498s
+ok  	github.com/jptrs93/opsagent/backend/lib/domainpolicy	1.400s
+ok  	github.com/jptrs93/opsagent/backend/lib/engine	6.704s
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/ctrd	1.756s
+?   	github.com/jptrs93/opsagent/backend/lib/engine/imageref	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy	1.846s
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/prepare	1.941s
+?   	github.com/jptrs93/opsagent/backend/lib/engine/prepare/containerimage	[no test files]
+?   	github.com/jptrs93/opsagent/backend/lib/engine/prepare/nix2container	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixdocker	1.981s
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixstore	3.242s
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/prepare/opendeployrelease	1.859s
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/prepare/preparerlog	1.960s
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs	2.461s
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/registryauth	2.435s
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/runner	2.583s
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/versionprovider	2.505s
+ok  	github.com/jptrs93/opsagent/backend/lib/enrollment	2.176s
+ok  	github.com/jptrs93/opsagent/backend/lib/ingressplan	2.180s
+ok  	github.com/jptrs93/opsagent/backend/lib/inproc	2.184s
+?   	github.com/jptrs93/opsagent/backend/lib/issuedtls	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/lib/laws	0.974s
+ok  	github.com/jptrs93/opsagent/backend/lib/log	1.065s
+ok  	github.com/jptrs93/opsagent/backend/lib/log/logconsumer	1.114s
+ok  	github.com/jptrs93/opsagent/backend/lib/log/logmanager	5.686s
+ok  	github.com/jptrs93/opsagent/backend/lib/log/v2	0.911s
+?   	github.com/jptrs93/opsagent/backend/lib/machinekey	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/lib/metrics	1.014s
+ok  	github.com/jptrs93/opsagent/backend/lib/metrics/metricstore	2.018s
+?   	github.com/jptrs93/opsagent/backend/lib/middleware/clientaddr	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/lib/middleware/ratelimit	1.267s
+ok  	github.com/jptrs93/opsagent/backend/lib/netaudit	1.366s
+?   	github.com/jptrs93/opsagent/backend/lib/netmapstate	[no test files]
+?   	github.com/jptrs93/opsagent/backend/lib/netpolicy	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/lib/network	1.428s
+ok  	github.com/jptrs93/opsagent/backend/lib/nodeaccess	1.553s
+ok  	github.com/jptrs93/opsagent/backend/lib/projection	1.696s
+ok  	github.com/jptrs93/opsagent/backend/lib/repo/git	6.428s
+ok  	github.com/jptrs93/opsagent/backend/lib/repo/github	1.447s
+?   	github.com/jptrs93/opsagent/backend/lib/repo/githubcredentials	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/lib/runtimebin	3.406s
+?   	github.com/jptrs93/opsagent/backend/lib/s3util	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/lib/statetree	1.418s
+ok  	github.com/jptrs93/opsagent/backend/lib/wgkey	1.363s
+?   	github.com/jptrs93/opsagent/backend/storage	[no test files]
+?   	github.com/jptrs93/opsagent/backend/storage/logdb	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/storage/primarydb/pq	3.686s
+?   	github.com/jptrs93/opsagent/backend/storage/primarydb/pq/pqtest	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/storage/primarydb/state	6.830s
+?   	github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest	[no test files]
+ok  	github.com/jptrs93/opsagent/backend/storage/secondarydb/sq	1.290s
+ok  	github.com/jptrs93/opsagent/backend/storage/secondarydb/state	1.536s
+ok  	github.com/jptrs93/opsagent/backend/storage/sqlitedb	1.516s
+ok  	github.com/jptrs93/opsagent/backend/util/certu	1.598s
+?   	github.com/jptrs93/opsagent/backend/util/debug/acmedebug	[no test files]
+?   	github.com/jptrs93/opsagent/backend/util/stringu	[no test files]
+?   	github.com/jptrs93/opsagent/backend/util/version	[no test files]

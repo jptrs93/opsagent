@@ -1,6 +1,7 @@
 package pq
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"fmt"
@@ -102,7 +103,8 @@ func openPanicForTest(dbPath string) (message string) {
 	return ""
 }
 
-// eventForTest is the mutations one author writes in a block.
+// eventForTest is the mutations one author writes in a block, at a time on
+// its own clock. A block is of the time of its first event.
 type eventForTest struct {
 	author apigen.Author
 	at     int64
@@ -117,11 +119,11 @@ func tryBlockForTest(q *Queries, events ...eventForTest) (*apigen.Block, error) 
 	ctx := context.Background()
 	var block *apigen.Block
 	err := q.Tx(ctx, func(tx *Queries) error {
-		last, seal, err := tx.LastSeal(ctx)
+		last, err := tx.LastBlock(ctx)
 		if err != nil {
 			return err
 		}
-		w := tx.OpenBlock(last, seal)
+		w := tx.OpenBlock(last, events[0].at)
 		for _, e := range events {
 			w.Begin(e.author.Header(e.at))
 			if _, err := w.apply(ctx, e.ms); err != nil {
@@ -160,7 +162,7 @@ func kindsOf(ms []apigen.Mutation) []string {
 	types := map[apigen.CoreEntityType]string{
 		apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT: "DEPLOYMENT", apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE: "PLAIN_VALUE",
 		apigen.CoreEntityType_CORE_ENTITY_INSTANCE: "INSTANCE", apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS: "INSTANCE_STATUS",
-		apigen.CoreEntityType_CORE_ENTITY_SPACE: "SPACE", apigen.CoreEntityType_CORE_ENTITY_NODE: "NODE", apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS: "NODE_STATUS",
+		apigen.CoreEntityType_CORE_ENTITY_SPACE: "SPACE", apigen.CoreEntityType_CORE_ENTITY_NODE: "NODE", apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS: "NODE_STATUS",
 	}
 	kinds := map[apigen.MutationKind]string{
 		apigen.MutationKind_MUTATION_KIND_CREATE: "CREATE", apigen.MutationKind_MUTATION_KIND_UPDATE: "UPDATE",
@@ -197,11 +199,13 @@ func nodeForTest(id uint64, name string, roles ...apigen.NodeRole) *apigen.Node 
 		Reported: apigen.NodeReported{Identifier: name, UnderlayAddress: apigen.IpAddress{Value: apigen.IpAddressValueOneof{Ipv4: &apigen.IPv4Address{Octets: []byte{10, 0, 0, byte(id)}}}}}}
 }
 
+var testRelease = apigen.RunningRelease{Version: "v0.0.1", Sha256: bytes.Repeat([]byte{1}, 32)}
+
 // openForTest opens the database at dbPath, and creates a cluster there
 // first when no file is.
 func openForTest(dbPath string) *Queries {
 	if _, err := os.Stat(dbPath); err != nil {
-		CreateCluster(dbPath, PrimaryNode{Name: "primary", Identifier: "primary", Underlay: netip.MustParseAddr("192.0.2.1")})
+		CreateCluster(dbPath, PrimaryNode{Name: "primary", Identifier: "primary", Underlay: netip.MustParseAddr("192.0.2.1"), Release: testRelease})
 	}
 	return Open(dbPath)
 }
@@ -221,14 +225,14 @@ func stateForTest(t *testing.T, q *Queries) {
 	status := func(id uint64, at int64, restarts uint32) *apigen.InstanceStatus {
 		return &apigen.InstanceStatus{InstanceID: id, UpdatedAt: apigen.Some(time.UnixMilli(at)), Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING, NumberOfRestarts: restarts})}
 	}
-	nodeStatus := func(at int64, connected bool) *apigen.NodeStatus {
-		return &apigen.NodeStatus{NodeID: 9, UpdatedAt: apigen.Some(time.UnixMilli(at)), IsConnected: connected}
+	nodeObservedStatus := func(at int64, connected bool) *apigen.NodeObservedStatus {
+		return &apigen.NodeObservedStatus{NodeID: 9, UpdatedAt: apigen.Some(time.UnixMilli(at)), IsConnected: connected}
 	}
-	writeBlockForTest(t, q, by(primary, 6500, NodeMutation(Create, nodeForTest(9, "worker"))), by(worker, 6501, NodeStatusMutation(1, nodeStatus(1_800_000_000_000, true))))
+	writeBlockForTest(t, q, by(primary, 6500, NodeMutation(Create, nodeForTest(9, "worker"))), by(worker, 6501, NodeObservedStatusMutation(1, nodeObservedStatus(1_800_000_000_000, true))))
 	writeBlockForTest(t, q, by(user, 7000, DeploymentMutation(Update, deploymentForTest(42, "renamed"))))
 	writeBlockForTest(t, q, by(primary, 7100, InstanceMutation(Update, instance(5, 42, 1, final)), InstanceMutation(Create, instance(6, 42, 2, serving))))
 	writeBlockForTest(t, q, by(worker, 7200, InstanceStatusMutation(1, status(6, 1_800_000_000_500, 0))))
-	writeBlockForTest(t, q, by(worker, 7300, InstanceStatusMutation(2, status(6, 1_800_000_000_900, 1)), NodeStatusMutation(2, nodeStatus(1_800_000_000_900, false))))
+	writeBlockForTest(t, q, by(worker, 7300, InstanceStatusMutation(2, status(6, 1_800_000_000_900, 1)), NodeObservedStatusMutation(2, nodeObservedStatus(1_800_000_000_900, false))))
 	writeBlockForTest(t, q, by(worker, 7400, InstanceStatusMutation(1, status(8, 1_800_000_000_950, 0))))
 	writeBlockForTest(t, q, by(user, 8000, DeploymentMutation(Create, deploymentForTest(43, "gone"))), by(primary, 8000, InstanceMutation(Create, instance(7, 43, 1, serving))))
 	writeBlockForTest(t, q, by(worker, 8100, InstanceStatusMutation(1, status(7, 1_800_000_001_000, 0))))

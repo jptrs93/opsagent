@@ -1,7 +1,9 @@
 package webuihandler
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -47,8 +49,31 @@ func TestAgentSessionHandshakeOverJSON(t *testing.T) {
 		return out
 	}
 
+	invite := h.mustAgentInvite(t, user, apigen.AgentSessionInvite{})
+	refused := func(t *testing.T, body string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/v1/agent-sessions/request-start", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("building request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		res, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatalf("POST request-start: %v", err)
+		}
+		defer res.Body.Close()
+		return res.StatusCode
+	}
+	if got := refused(t, `{"user_id": 1}`); got != http.StatusUnauthorized {
+		t.Fatalf("a request by user id: status %d, want 401", got)
+	}
+	if got := refused(t, `{"invite": "`+invite.Token+`x"}`); got != http.StatusUnauthorized {
+		t.Fatalf("a request with a wrong secret: status %d, want 401", got)
+	}
+
 	// Step 1, exactly as the instructions spell it.
-	started := post(t, "/v1/agent-sessions/request-start", `{"user_id": 1}`)
+	started := post(t, "/v1/agent-sessions/request-start", `{"invite": "`+invite.Token+`"}`)
 	id, _ := started["session_id"].(string)
 	if id == "" {
 		t.Fatalf("request-start returned no id: %#v", started)
@@ -69,8 +94,8 @@ func TestAgentSessionHandshakeOverJSON(t *testing.T) {
 		t.Fatal("a pending get-session handed out a token")
 	}
 
-	if _, err := h.PostV1AgentSessionsApprove(h.operatorCtx(t, user), &apigen.AgentSessionApproveRequest{SessionID: id}); err != nil {
-		t.Fatalf("PostV1AgentSessionsApprove: %v", err)
+	if err := h.agentSessionsApprove(h.operatorCtx(t, user), id); err != nil {
+		t.Fatalf("the approval of an agent session: %v", err)
 	}
 
 	collected := post(t, "/v1/agent-sessions/get-session", `{"session_id": "`+id+`"}`)
@@ -109,5 +134,41 @@ func TestAgentSessionHandshakeOverJSON(t *testing.T) {
 	}
 	if got := authed(t); got != http.StatusUnauthorized {
 		t.Fatalf("status after revoke = %d, want 401", got)
+	}
+}
+
+// The browser and the worker speak binary protobuf, and so may an agent.
+func TestAgentSessionRequestStartOverProtobuf(t *testing.T) {
+	h, user := newAuthTestHandler(t)
+	server := httptest.NewServer(apigen.CreateApiServerMux(h, &apigen.MuxConfig{
+		VerifyAuth:         h.VerifyAuth,
+		MaxRequestBodySize: 1 << 20,
+	}))
+	t.Cleanup(server.Close)
+	invite := h.mustAgentInvite(t, user, apigen.AgentSessionInvite{})
+
+	res, err := server.Client().Post(server.URL+"/v1/agent-sessions/request-start", "application/x-protobuf",
+		bytes.NewReader((&apigen.AgentSessionRequestStartRequest{Invite: invite.Token}).Encode()))
+	if err != nil {
+		t.Fatalf("POST request-start: %v", err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d, %v: %s", res.StatusCode, err, body)
+	}
+	started, err := apigen.DecodeAgentSessionRequest(body)
+	if err != nil {
+		t.Fatalf("decoding the answer: %v", err)
+	}
+	if started.SessionID == "" || started.ApprovalCode == "" || started.Status != apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING {
+		t.Fatalf("request-start = %+v, want a pending request with its code", started)
+	}
+	if err := h.agentSessionsApprove(h.operatorCtx(t, user), started.SessionID); err != nil {
+		t.Fatalf("the approval of an agent session: %v", err)
+	}
+	got, err := h.PostV1AgentSessionsGetSession(bg(), &apigen.AgentSessionGetRequest{SessionID: started.SessionID})
+	if err != nil || got.Token == "" {
+		t.Fatalf("pickup = %#v, %v, want a token", got, err)
 	}
 }

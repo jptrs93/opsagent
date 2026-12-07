@@ -38,8 +38,9 @@ func runningStatus(q *pq.Queries, instanceID uint64, at time.Time, status apigen
 
 // A block cut after three operations holds the events of each in the order
 // they ran: the event of its author, and the event of the primary where the
-// scheduler reacted. Each operation has its own time and its own number in
-// its stream, and every write of the block is at the block's number.
+// scheduler reacted. Each event has its own number in its stream, and every
+// write of the block is at the block's number and of the block's time, which
+// is one reading of the clock.
 func TestABlockHoldsTheEventsOfSeveralOperations(t *testing.T) {
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	defer store.Close()
@@ -51,10 +52,11 @@ func TestABlockHoldsTheEventsOfSeveralOperations(t *testing.T) {
 	store.SetClock(func() time.Time { return base.Add(time.Duration(tick.Add(1)) * time.Second) })
 	commits, unsubscribe := subscribeCommits(store)
 	defer unsubscribe()
-	before, sealBefore, err := store.Queries().LastSeal(ctx)
+	head, err := store.Queries().LastBlock(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	before, sealBefore := head.BlockSeq, head.Seal
 
 	alice, bob := apigen.UserAuthor(7).InUserSession(3), apigen.UserAuthor(8).InAgentSession(4)
 	worker, primary := apigen.NodeAuthor(node.ID), store.Self()
@@ -126,15 +128,15 @@ func TestABlockHoldsTheEventsOfSeveralOperations(t *testing.T) {
 		}
 		return out
 	}
-	if at[0].Equal(at[1]) || at[1].Equal(at[2]) {
-		t.Fatalf("the operations of the block read one time: %v", at)
+	if !at[0].Equal(at[1]) || !at[1].Equal(at[2]) || block.Time != at[0].UnixMilli() || block.Time <= base.UnixMilli() {
+		t.Fatalf("the operations of the block read the times %v and the block is of %d, want one reading of the clock", at, block.Time)
 	}
 	wantCore := []event{
-		{alice.Header(at[0].UnixMilli()), []apigen.CoreEntityType{spaceType}},
-		{bob.Header(at[1].UnixMilli()), []apigen.CoreEntityType{deploymentType}},
-		{primary.Header(at[1].UnixMilli()), []apigen.CoreEntityType{instanceType}},
+		{alice.Header(block.Time), []apigen.CoreEntityType{spaceType}},
+		{bob.Header(block.Time), []apigen.CoreEntityType{deploymentType}},
+		{primary.Header(block.Time), []apigen.CoreEntityType{instanceType}},
 	}
-	wantReported := []event{{worker.Header(at[2].UnixMilli()), []apigen.CoreEntityType{instanceStatusType}}}
+	wantReported := []event{{worker.Header(block.Time), []apigen.CoreEntityType{instanceStatusType}}}
 	if got := eventsOf(block.Core); !reflect.DeepEqual(got, wantCore) {
 		t.Fatalf("core events = %+v, want %+v", got, wantCore)
 	}
@@ -148,16 +150,15 @@ func TestABlockHoldsTheEventsOfSeveralOperations(t *testing.T) {
 		typ      apigen.CoreEntityType
 		id       uint64
 		writeSeq uint64
-		at       time.Time
 		author   apigen.Author
 	}{
-		{spaceType, spaceID, sealBefore.Core.WriteSeq + 1, at[0], alice},
-		{deploymentType, deploymentID, sealBefore.Core.WriteSeq + 2, at[1], bob},
-		{instanceType, instanceID, sealBefore.Core.WriteSeq + 3, at[1], primary},
+		{spaceType, spaceID, sealBefore.Core.WriteSeq + 1, alice},
+		{deploymentType, deploymentID, sealBefore.Core.WriteSeq + 2, bob},
+		{instanceType, instanceID, sealBefore.Core.WriteSeq + 3, primary},
 	} {
 		md := erru.Must(store.Queries().MetadataOf(ctx, want.typ, want.id))
-		if md.Acceptance.BlockSeq != block.BlockSeq || md.Acceptance.WriteSeq != want.writeSeq || md.Acceptance.Time != want.at.UnixMilli() || !reflect.DeepEqual(md.Authorship.AuthorOf(), want.author) || md.Authorship.Version != 1 {
-			t.Fatalf("%v %d was written as %+v, want event %d of block %d at %d by %+v", want.typ, want.id, md, want.writeSeq, block.BlockSeq, want.at.UnixMilli(), want.author)
+		if md.Acceptance.BlockSeq != block.BlockSeq || md.Acceptance.WriteSeq != want.writeSeq || md.Acceptance.Time != block.Time || !reflect.DeepEqual(md.Authorship.AuthorOf(), want.author) || md.Authorship.Version != 1 {
+			t.Fatalf("%v %d was written as %+v, want event %d of block %d at %d by %+v", want.typ, want.id, md, want.writeSeq, block.BlockSeq, block.Time, want.author)
 		}
 	}
 	if len(commit.Changes) == 0 || commit.Projection.BlockSeq != block.BlockSeq {
@@ -331,8 +332,10 @@ type walked struct {
 }
 
 // runWalk writes the steps to a fresh store, cutting a block after the number
-// of steps the next entry of cuts gives. The time of a step is its position,
-// so two stores that run the same steps state the same times. It returns the
+// of steps the next entry of cuts gives. The clock stands still for the
+// walk, at a time after the start of the store: a write is of the time of
+// its block, so with a clock that moves the cut would decide the time of a
+// write. It returns the
 // blocks, the events and the rows the steps wrote, and leaves out what the
 // start of the store wrote before them, which is at the wall clock.
 func runWalk(t *testing.T, steps []walkStep, cuts []int) walked {
@@ -341,26 +344,27 @@ func runWalk(t *testing.T, steps []walkStep, cuts []int) walked {
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { store.Close() })
 	store.OnFatal = func(_ context.Context, err error) { panic(err) }
-	var position atomic.Int64
+	var walking atomic.Int64
 	base := time.UnixMilli(1_800_000_000_000)
-	store.SetClock(func() time.Time { return base.Add(time.Duration(position.Load()) * time.Second) })
+	store.SetClock(func() time.Time { return base.Add(time.Duration(walking.Load()) * time.Second) })
 	store.HoldBarrier(true)
 	nodestest.EnsureNode(store, "primary", "primary", testUnderlay, "")
 	startScheduler(t, store)
 	commits, unsubscribe := subscribeCommits(store)
 	defer unsubscribe()
 	out := walked{store: store, events: map[pq.Stream][][]byte{}}
-	_, started, err := store.Queries().LastSeal(ctx)
+	head, err := store.Queries().LastBlock(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	started := head.Seal
+	walking.Store(1)
 
 	for done, round := 0, 0; done < len(steps); round++ {
 		size := min(cuts[round%len(cuts)], len(steps)-done)
 		store.HoldCut(true)
 		results := make([]<-chan error, 0, size)
 		for _, step := range steps[done : done+size] {
-			position.Add(1)
 			ran := make(chan struct{})
 			results = append(results, store.QueueOperation(step.author, func(q *pq.Queries, b *state.Block) {
 				defer close(ran)

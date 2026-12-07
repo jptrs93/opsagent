@@ -70,6 +70,10 @@ func (q *Queries) GetUserSession(ctx context.Context, sessionID string) (UserSes
 	return scanUserSession(q.db.QueryRowContext(ctx, `SELECT `+userSessionColumns+` FROM user_sessions WHERE session_id = ?`, sessionID))
 }
 
+func (q *Queries) GetUserSessionByID(ctx context.Context, id uint64) (UserSession, error) {
+	return scanUserSession(q.db.QueryRowContext(ctx, `SELECT `+userSessionColumns+` FROM user_sessions WHERE id = ?`, id))
+}
+
 func (q *Queries) ListUserSessionsForUser(ctx context.Context, userID uint64) ([]UserSession, error) {
 	return q.listUserSessions(ctx, `WHERE user_id = ? ORDER BY created_at DESC, id DESC`, userID)
 }

@@ -26,6 +26,7 @@ func TestAPathNamesItsEntity(t *testing.T) {
 		{Grant(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, EntityID: 4}},
 		{NixStoreReset(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_NIX_STORE_RESET, EntityID: 4}},
 		{Keyslot(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, EntityID: 4}},
+		{RootKey(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY, EntityID: 4}},
 		{AcmeHostname("a.example"), apigen.StatePlace{Kind: key}},
 		{AcmeAttempt("a.example", 4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, EntityID: 4}},
 		{Space(7), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_SPACE, EntityID: 7}},
@@ -47,16 +48,17 @@ func TestAPathNamesItsEntity(t *testing.T) {
 		{StatusID(InstanceStatus(7, 4, 9)), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, EntityID: 9}},
 		{StatusVersionsDescriptor(InstanceStatus(7, 4, 9)), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, EntityID: 9}},
 		{StatusVersion(InstanceStatus(7, 4, 9), 5), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, EntityID: 9, Version: 5}},
-		{NodeStatus(4), apigen.StatePlace{Kind: element, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, EntityID: 4}},
-		{StatusID(NodeStatus(4)), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, EntityID: 4}},
-		{StatusVersionsDescriptor(NodeStatus(4)), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, EntityID: 4}},
-		{StatusVersion(NodeStatus(4), 5), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, EntityID: 4, Version: 5}},
+		{NodeObservedStatus(4), apigen.StatePlace{Kind: element, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, EntityID: 4}},
+		{StatusID(NodeObservedStatus(4)), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, EntityID: 4}},
+		{StatusVersionsDescriptor(NodeObservedStatus(4)), apigen.StatePlace{Kind: key, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, EntityID: 4}},
+		{StatusVersion(NodeObservedStatus(4), 5), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, EntityID: 4, Version: 5}},
 		{LogChunk(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK, EntityID: 4}},
 		{DeploymentMetricsChunk(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK, EntityID: 4}},
 		{NodeMetricsChunk(4), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_NODE_METRICS_CHUNK, EntityID: 4}},
 		{SessionUserID(4), apigen.StatePlace{Kind: key}},
 		{AgentSession(4, 9), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION, EntityID: 9}},
 		{UserSession(4, 9), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_USER_SESSION, EntityID: 9}},
+		{AgentSessionInvite(4, 9), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE, EntityID: 9}},
 		{UserInvite(9), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_USER_INVITE, EntityID: 9}},
 		{UserRecovery(9), apigen.StatePlace{Kind: entity, EntityType: apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY, EntityID: 9}},
 		{Deployments(7), apigen.StatePlace{}},
@@ -221,10 +223,10 @@ func newWorld() world {
 		}
 	}
 	for i := uint64(1); i <= 4; i++ {
-		w.leaves = append(w.leaves, Grant(i), User(i), StatusID(NodeStatus(i)), StatusVersionsDescriptor(NodeStatus(i)), StatusVersion(NodeStatus(i), 2), AgentSession(i, 1), UserSession(i, 1), SessionUserID(i))
-		w.rules = append(w.rules, Grant(i), User(i), NodeStatus(i), SessionUser(i), UserSession(i, 1))
+		w.leaves = append(w.leaves, Grant(i), User(i), StatusID(NodeObservedStatus(i)), StatusVersionsDescriptor(NodeObservedStatus(i)), StatusVersion(NodeObservedStatus(i), 2), AgentSession(i, 1), UserSession(i, 1), SessionUserID(i))
+		w.rules = append(w.rules, Grant(i), User(i), NodeObservedStatus(i), SessionUser(i), UserSession(i, 1))
 	}
-	w.rules = append(w.rules, Grants(), Users(), Spaces(), NodeStatuses(), Ref{Tree: Core}, Ref{Tree: Reported}, at(Core, coreSessions))
+	w.rules = append(w.rules, Grants(), Users(), Spaces(), NodeObservedStatuses(), Ref{Tree: Core}, Ref{Tree: Reported}, at(Core, coreSessions))
 	return w
 }
 

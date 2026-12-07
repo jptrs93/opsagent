@@ -42,7 +42,6 @@ type Publisher struct {
 	applied     int64
 	waiters     []blockWaiter
 	subscribers map[*subscriber]struct{}
-	watchers    []*nodeWatcher
 	closed      bool
 	unsubscribe func()
 
@@ -74,7 +73,7 @@ func (p *Publisher) seed() error {
 	_, _, unsubscribe := state.Subscribe(p.store, func() struct{} {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		p.applied = p.store.LastBlockSeq()
+		p.applied = p.store.Head().Block.BlockSeq
 		p.publishDiagnosticsLocked(p.store.Projection().Diagnostics())
 		p.wakeWaitersLocked()
 		return struct{}{}
@@ -135,6 +134,7 @@ func (p *Publisher) snapshotFrame(fold *projection.Fold, nodeID uint64, blockSeq
 		panic(fmt.Sprintf("pruning the projection tree for node %d: %v", nodeID, err))
 	}
 	frame.StatusWatermarks = fold.Watermarks(nodeID)
+	frame.NodeStatusVersion = fold.NodeStatusVersion(nodeID)
 	return frame
 }
 
@@ -147,11 +147,6 @@ func (p *Publisher) enqueueLocked(out outputs) {
 			updates[nodeID] = update
 		}
 		return update
-	}
-	for _, w := range p.watchers {
-		if frame := out.frames[w.nodeID]; frame != nil {
-			w.apply(frame)
-		}
 	}
 	for sub := range p.subscribers {
 		update := updateOf(sub.nodeID)
@@ -335,61 +330,6 @@ func publishLatest[T any](ch chan T, next T) {
 		default:
 		}
 	}
-}
-
-// SnapshotAndSubscribeNet gives the network of a member node's projection and
-// then the network after every frame that changes it. A projection whose
-// network cannot be read is logged and gives nothing.
-func (p *Publisher) SnapshotAndSubscribeNet(nodeID uint64) (*projection.Net, <-chan *projection.Net, func()) {
-	out := make(chan *projection.Net, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	follow := func(follower *projection.Follower, update *apigen.NodeProjection) *projection.Net {
-		if !update.Tree.Present {
-			return nil
-		}
-		derived, err := follower.Apply(&update.Tree.Value)
-		if err != nil {
-			panic(fmt.Sprintf("following the projection of node %d: %v", nodeID, err))
-		}
-		if !derived.NetChanged {
-			return nil
-		}
-		net, err := follower.Net()
-		if err != nil {
-			slog.ErrorContext(ctx, fmt.Sprintf("reading the network of the projection of node %d failed blockSeq=%d", nodeID, derived.BlockSeq), "err", err)
-			return nil
-		}
-		return net
-	}
-	snapshot, updates, unsubscribe := p.subscribeMember(nodeID)
-	follower := projection.NewFollower(nodeID)
-	initial := follow(follower, &snapshot)
-	go func() {
-		defer func() { unsubscribe() }()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case update, ok := <-updates:
-				if !ok {
-					if p.isClosed() {
-						return
-					}
-					var next apigen.NodeProjection
-					next, updates, unsubscribe = p.subscribeMember(nodeID)
-					follower = projection.NewFollower(nodeID)
-					if net := follow(follower, &next); net != nil {
-						publishLatest(out, net)
-					}
-					continue
-				}
-				if m := follow(follower, update); m != nil {
-					publishLatest(out, m)
-				}
-			}
-		}
-	}()
-	return initial, out, cancel
 }
 
 func (p *Publisher) subscribeMember(nodeID uint64) (apigen.NodeProjection, <-chan *apigen.NodeProjection, func()) {

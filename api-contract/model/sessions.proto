@@ -25,6 +25,21 @@ message AgentSession {
   string requesting_address = 6;
   optional string approval_code = 7 [(buf.validate.field).string.min_len = 1];
   AgentToken token = 8;
+  optional uint64 invite = 9 [(cp.js_type) = "number"]; // the agent session invite the request followed
+}
+
+// AgentSessionInvite is a link of a user that an agent which holds it
+// follows to request an agent session of that user. Each request waits for
+// the user to approve it. An invite gives no session.
+message AgentSessionInvite {
+  uint64 id = 1 [(cp.js_type) = "number"];
+  string label = 2;
+  optional bytes token_hash = 3 [(buf.validate.field).bytes.min_len = 1]; // replica class only, never sent to a browser
+  optional uint32 max_uses = 4 [(buf.validate.field).uint32.gte = 1];     // absent: no limit
+  uint32 uses = 5; // the requests made with the invite, whatever became of them
+  int64 expires_at = 6 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  optional int64 revoked_at = 7 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];
+  uint64 user_id = 8 [(cp.js_type) = "number"]; // the user whose sessions the invite is for
 }
 
 // AgentToken is the minted bearer token: the hash is replica class only and

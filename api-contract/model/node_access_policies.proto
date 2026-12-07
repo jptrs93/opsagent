@@ -15,7 +15,8 @@ enum NodePermission {
 
 enum NodeAccessBuiltin {
   NODE_ACCESS_BUILTIN_NONE = 0;
-  NODE_ACCESS_BUILTIN_SYSTEM = 1;   // every node runs the system space; always enabled
+  reserved 1; // every node ran the system space; storage format 7 removed the policy
+  reserved "NODE_ACCESS_BUILTIN_SYSTEM";
   NODE_ACCESS_BUILTIN_DEFAULT = 2;  // every node runs every space; may be disabled
 }
 

@@ -9,29 +9,29 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-func TestRejectedMatchesWireDecodedAndWrappedErrors(t *testing.T) {
-	decoded, err := apigen.DecodeApiErr(IdentifierEnrolledErr.Encode())
+func TestEvictedMatchesWireDecodedAndWrappedErrors(t *testing.T) {
+	decoded, err := apigen.DecodeApiErr(NodeEvictedErr.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if decoded.InternalErr != "" {
 		t.Fatal("internal code unexpectedly crossed the wire")
 	}
-	if !Rejected(decoded) {
-		t.Fatal("decoded rejection was not recognised")
+	if !Evicted(decoded) {
+		t.Fatal("decoded eviction was not recognised")
 	}
-	if !Rejected(fmt.Errorf("stream: %w", IdentifierEnrolledErr)) {
-		t.Fatal("wrapped rejection was not recognised")
+	if !Evicted(fmt.Errorf("stream: %w", NodeEvictedErr)) {
+		t.Fatal("wrapped eviction was not recognised")
 	}
-	if Rejected(errors.New("connection reset")) {
-		t.Fatal("transport error treated as rejection")
+	if Evicted(errors.New("connection reset")) {
+		t.Fatal("transport error treated as an eviction")
 	}
-	badRequest := apigen.NewApiErr("Secondary certificate request is invalid", "enrollment_invalid_csr", http.StatusBadRequest)
-	decoded, err = apigen.DecodeApiErr(badRequest.Encode())
+	conflict := apigen.NewApiErr("The request changed", "enrollment_request_changed", http.StatusConflict)
+	decoded, err = apigen.DecodeApiErr(conflict.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if Rejected(decoded) || Rejected(badRequest) {
-		t.Fatal("bad request treated as rejection")
+	if Evicted(decoded) || Evicted(conflict) {
+		t.Fatal("a conflict treated as an eviction")
 	}
 }

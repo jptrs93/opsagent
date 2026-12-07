@@ -71,10 +71,11 @@ test("the system and space tables partition the applicable pairs", () => {
     for (const [type, verbs] of Object.entries(SPACE_APPLICABLE)) for (const verb of verbs) assert.ok(APPLICABLE[type].includes(verb), `${type}:${verb}`);
 });
 
-test("node logs are carried by the system deployments, not the node", () => {
-    assert.ok(!APPLICABLE.node.includes("view_logs"));
-    assert.ok(SYSTEM_APPLICABLE.deployment.includes("view_logs"));
-    assert.equal(notApplicableReason("view_logs", "node"), "view_logs applies to deployments only");
+test("the logs of the agent and the proxy of a node are read by view_logs on the node", () => {
+    assert.ok(APPLICABLE.node.includes("view_logs"));
+    assert.ok(SYSTEM_APPLICABLE.node.includes("view_logs"));
+    assert.ok(!SYSTEM_APPLICABLE.deployment);
+    assert.equal(notApplicableReason("view_logs", "cluster"), "view_logs applies to deployments and nodes only");
 });
 
 test("resolveSelector reads each mode and marks the universe tokens", () => {
@@ -121,17 +122,17 @@ test("a rule over every space gets a System tab first and one Any space tab", ()
 
     const system = cellsOf(tab(m, "system"));
     assert.equal(system["node:view"].state, "user");
-    assert.equal(system["node:view_logs"].state, "na");
-    assert.equal(system["deployment:create"].state, "na");
-    assert.equal(system["deployment:update"].state, "user");
-    assert.equal(system["deployment:use_host_network"].state, "user");
-    assert.equal(system["deployment:use_privileged_ports"]?.state ?? "na", "na");
+    assert.equal(system["node:view_logs"].state, "user");
+    assert.equal(system["deployment:create"]?.state ?? "na", "na");
+    assert.equal(system["deployment:update"]?.state ?? "na", "na");
     assert.equal(system["secret:view"].state, "na");
     assert.equal(system["space:create"].state, "user");
     assert.equal(system["space:update"].state, "na");
     assert.equal(system["domain_policy:update"].state, "user");
     assert.equal(system["domain_policy:reveal"].state, "na");
-    assert.deepEqual(tab(m, "system").grid.types.map((t) => t.name), ["space", "deployment", "node", "cluster", "user", "access", "domain_policy"]);
+    assert.equal(system["service_account:run_as"].state, "user");
+    assert.equal(system["service_account:reveal"].state, "na");
+    assert.deepEqual(tab(m, "system").grid.types.map((t) => t.name), ["space", "node", "cluster", "user", "access", "domain_policy", "service_account"]);
 
     const any = cellsOf(tab(m, "1-2-3"));
     assert.equal(any["space:create"].state, "na");

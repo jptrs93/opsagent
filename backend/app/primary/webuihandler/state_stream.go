@@ -36,31 +36,30 @@ func (f *treeFollower) attachNodeAccess(trees *state.Trees, viewer viewscope.Vie
 }
 
 // open is the first block frame of a connection: a frame for each tree, with
-// every leaf of the scope, at the head of its stream.
+// every leaf of the scope, at the last block.
 func (f *treeFollower) open() *apigen.EventStreamMsg {
 	trees := f.h.Store.Trees()
 	viewer := f.h.viewerLocked(f.ctx, trees)
 	f.scope, f.admin = viewscope.Compute(trees, viewer), viewer.Admin()
-	msg := &apigen.EventStreamMsg{BlockSeq: trees.BlockSeq()}
+	head := f.h.Store.Head()
+	msg := &apigen.EventStreamMsg{BlockSeq: head.Block.BlockSeq}
 	sent := &statetree.Sent{}
 	trees.Forest.Snapshot(f.scope, sent)
-	core, reported := f.h.Store.Heads()
 	msg.Block = apigen.Some(apigen.BlockFrame{
-		BlockSeq: trees.BlockSeq(), Time: f.h.Store.LastBlockTime(),
-		Core:     apigen.Some(apigen.CoreFrame{WriteSeq: core, Changes: sent.Core}),
-		Reported: apigen.Some(apigen.ReportedFrame{WriteSeq: reported, Changes: sent.Reported}),
+		Block:    head.Block,
+		Core:     apigen.Some(apigen.CoreFrame{Changes: sent.Core}),
+		Reported: apigen.Some(apigen.ReportedFrame{Changes: sent.Reported}),
 	})
 	if f.admin {
-		msg.Block.Value.LogSizeBytes = uint64(f.h.Store.LogBytes())
+		msg.Block.Value.LogSizeBytes = uint64(head.LogBytes)
 	}
 	f.attachNodeAccess(trees, viewer, msg)
 	return msg
 }
 
 // step is the message of a block: its block frame, with a frame for each
-// tree the block changed within the scope, at the head of its stream, and the
-// change of scope before the changes when the block wrote something a scope
-// is computed from. A block that changes nothing the viewer holds sends
+// tree the block changed within the scope, and the change of scope before
+// the changes when the block wrote something a scope is computed from. A block that changes nothing the viewer holds sends
 // nothing. A cluster admin is sent the block frame of every block with both
 // frames, whatever they hold.
 func (f *treeFollower) step(c *state.Commit) (*apigen.EventStreamMsg, bool) {
@@ -79,15 +78,15 @@ func (f *treeFollower) step(c *state.Commit) (*apigen.EventStreamMsg, bool) {
 	if !f.admin && sent.Len() == 0 {
 		return msg, msg.NodeAccess.Present
 	}
-	frame := apigen.BlockFrame{BlockSeq: c.Block.BlockSeq, Time: state.BlockTime(c.Block)}
+	frame := apigen.BlockFrame{Block: c.Block.Meta()}
 	if f.admin {
 		frame.LogSizeBytes = uint64(c.LogBytes)
 	}
 	if f.admin || len(sent.Core) > 0 {
-		frame.Core = apigen.Some(apigen.CoreFrame{WriteSeq: c.Block.Seal.Core.WriteSeq, Changes: sent.Core})
+		frame.Core = apigen.Some(apigen.CoreFrame{Changes: sent.Core})
 	}
 	if f.admin || len(sent.Reported) > 0 {
-		frame.Reported = apigen.Some(apigen.ReportedFrame{WriteSeq: c.Block.Seal.Reported.WriteSeq, Changes: sent.Reported})
+		frame.Reported = apigen.Some(apigen.ReportedFrame{Changes: sent.Reported})
 	}
 	msg.Block = apigen.Some(frame)
 	return msg, true

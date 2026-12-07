@@ -5,7 +5,7 @@ import {DEPLOYMENT, NETWORK_POLICY} from "../state/tree.js";
 import * as writes from "../state/write.js";
 import {
     MOVE_KINDS, entityLabel, grantLabel, hiddenGrantsLine, moveBlocked, moveGroup, moveMutations, movePreviewRequest,
-    movedId, referrersChangedError, referrersDiffer, refusalView, secretMoveRequest,
+    movedId, referrersChangedError, referrersDiffer, refusalView,
 } from "../lib/spaceMove.js";
 import {spaceTag} from "./spacesFilter.js";
 
@@ -105,9 +105,7 @@ export function spaceMoveOverlay({kind, id, name, spaceId, expectedBlockSeq = 0,
         notice.val = "";
         saving.val = true;
         try {
-            const receipt = kind === "secret"
-                ? await api.postV1SecretsMove(secretMoveRequest(subject, target, shown))
-                : await write.writeGroup(moveGroup(kind), moveMutations(subject, target, shown, write));
+            const receipt = await write.writeGroup(moveGroup(kind), moveMutations(subject, target, shown, write));
             onMoved?.(movedId(receipt, kind), target, receipt);
             onClose();
         } catch (e) {

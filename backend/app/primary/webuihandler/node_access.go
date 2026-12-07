@@ -5,7 +5,6 @@ import (
 
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
 )
 
@@ -26,7 +25,7 @@ func (h *Handler) readNodeAccess() *nodeAccessView {
 func (h *Handler) runSpaces(ctx apigen.Context, access *nodeAccessView, nodeID uint64) []uint64 {
 	out := []uint64{}
 	for _, spaceID := range nodeaccess.RunSpaces(access.policies, nodeID, access.spaces) {
-		if spaceID != internaldeploy.SpaceID && h.spaceVisible(ctx, spaceID) {
+		if h.spaceVisible(ctx, spaceID) {
 			out = append(out, spaceID)
 		}
 	}

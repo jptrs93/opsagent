@@ -3,34 +3,71 @@ package webuihandler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/ainit"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
-func createTestAsset(h *Handler, ctx apigen.Context, key string, spaceID, directoryID uint64, blob []byte) (*pq.AssetEvent, error) {
-	query := url.Values{"key": {key}, "space_id": {strconv.FormatUint(spaceID, 10)}}
-	if directoryID != 0 {
-		query.Set("directory_id", strconv.FormatUint(directoryID, 10))
+// uploadTestContent sends blob to the content upload and returns what the
+// store answered.
+func uploadTestContent(h *Handler, ctx apigen.Context, blob []byte) (*apigen.StoredAssetContent, error) {
+	req := httptest.NewRequest("POST", "/v1/assets/content", bytes.NewReader(blob))
+	req.ContentLength = -1
+	recorder := httptest.NewRecorder()
+	if err := h.PostV1AssetsContent(ctx, req, recorder); err != nil {
+		return nil, err
 	}
-	req := httptest.NewRequest("POST", "/v1/assets/upload?"+query.Encode(), bytes.NewReader(blob))
-	return h.uploadAsset(ctx, req)
+	return apigen.DecodeStoredAssetContent(recorder.Body.Bytes())
+}
+
+// createTestAsset uploads blob and creates the asset that names it, as a
+// client does.
+func createTestAsset(h *Handler, ctx apigen.Context, key string, spaceID, directoryID uint64, blob []byte) (*pq.AssetEvent, error) {
+	content, err := uploadTestContent(h, ctx, blob)
+	if err != nil {
+		return nil, err
+	}
+	a := &apigen.Asset{
+		Fs: apigen.AssetFs{Key: key, DirectoryID: values.DirectoryRef(directoryID)}, SpaceID: spaceID,
+		SizeBytes: content.SizeBytes, Sha256: content.Sha256, StorageKey: content.StorageKey,
+	}
+	frame, err := writeEntity(h, ctx, pq.Create, assetEntity, 0, apigen.CoreEntityValueOneof{Asset: a})
+	if err != nil {
+		return nil, err
+	}
+	return assetOf(frame), nil
+}
+
+// uploadTestAssetVersion uploads blob and gives the asset that content.
+func uploadTestAssetVersion(h *Handler, ctx apigen.Context, assetID uint64, blob []byte) (*pq.AssetEvent, error) {
+	content, err := uploadTestContent(h, ctx, blob)
+	if err != nil {
+		return nil, err
+	}
+	held, _ := heldAsset(h, assetID)
+	held.SizeBytes, held.Sha256, held.StorageKey = content.SizeBytes, content.Sha256, content.StorageKey
+	frame, err := writeEntity(h, ctx, pq.Update, assetEntity, assetID, apigen.CoreEntityValueOneof{Asset: &held})
+	if err != nil {
+		return nil, err
+	}
+	return assetOf(frame), nil
 }
 
 // newAssetTestHandler extends the auth test handler with an asset store whose
@@ -124,11 +161,6 @@ func TestCreateAssetInsideDirectory(t *testing.T) {
 	if !ok || idOf(stored.Value.Fs.DirectoryID) != dir.ID {
 		t.Fatalf("created asset = %+v, want directory %d", stored, dir.ID)
 	}
-	// The acting user is recorded on the version row; the UI's author display
-	// depends on it.
-	if statetest.ValueVersions(h.Store, stored)[0].Author != user.ID {
-		t.Fatalf("author = %d, want %d", statetest.ValueVersions(h.Store, stored)[0].Author, user.ID)
-	}
 
 	// The same key is free in the root: the sibling namespace is per directory.
 	if _, err := createTestAsset(h, testCtx(user), "site.conf", 1, 0, []byte("other")); err != nil {
@@ -160,35 +192,74 @@ func TestCreateAssetIntoMissingOrForeignDirectoryIsNotFound(t *testing.T) {
 	}
 }
 
-func TestUploadAssetIntoDirectory(t *testing.T) {
+func TestAContentUploadWritesNoAssetAndAWriteNamesIt(t *testing.T) {
 	h, user := newAssetTestHandler(t)
+	ctx := testCtx(user)
 	dir := mustCreateAssetDir(t, h, user, 1, 0, "bundles")
 
-	upload := func(query string) {
-		t.Helper()
-		req := httptest.NewRequest("POST", "/v1/assets/upload?"+query, strings.NewReader("payload"))
-		req.Header.Set("Accept", "application/json")
-		if err := h.PostV1AssetsUpload(testCtx(user), req, httptest.NewRecorder()); err != nil {
-			t.Fatalf("PostV1AssetsUpload(%s): %v", query, err)
-		}
+	content, err := uploadTestContent(h, ctx, []byte("payload"))
+	if err != nil {
+		t.Fatalf("content upload: %v", err)
+	}
+	sum := sha256.Sum256([]byte("payload"))
+	if content.StorageKey == "" || !bytes.Equal(content.Sha256, sum[:]) || content.SizeBytes != 7 {
+		t.Fatalf("content = %+v, want a key with the hash and the size of the bytes", content)
+	}
+	if listed := assets.ListAssets(h.Store.Queries()); len(listed) != 0 {
+		t.Fatalf("a content upload made %d assets, want none", len(listed))
 	}
 
-	upload("key=app.tar&unique_key=1&space_id=1&directory_id=" + strconv.Itoa(int(dir.ID)))
-	uploaded, ok := assets.GetAssetInDirectory(h.Store.Queries(), 1, dir.ID, "app.tar")
-	if !ok {
-		t.Fatalf("uploaded asset not found in directory %d", dir.ID)
+	named := &apigen.Asset{
+		Fs: apigen.AssetFs{Key: "app.tar", DirectoryID: values.DirectoryRef(dir.ID)}, SpaceID: 1,
+		SizeBytes: content.SizeBytes, Sha256: content.Sha256, StorageKey: content.StorageKey,
 	}
-	if stored, ok := assets.GetAsset(h.Store.Queries(), uploaded.ID); !ok || statetest.ValueVersions(h.Store, stored)[0].Author != user.ID {
-		t.Fatalf("uploaded version created-by = %+v, want user %d", stored, user.ID)
+	wrong := *named
+	wrong.SizeBytes++
+	_, err = writeEntity(h, ctx, pq.Create, assetEntity, 0, apigen.CoreEntityValueOneof{Asset: &wrong})
+	var group *apigen.GroupError
+	if !errors.As(err, &group) || group.Rule != apigen.GroupRule_GROUP_RULE_ASSET_CONTENT_NOT_STORED {
+		t.Fatalf("a create that states another size than the store holds = %v, want the rule of stored content", err)
+	}
+	frame, err := writeEntity(h, ctx, pq.Create, assetEntity, 0, apigen.CoreEntityValueOneof{Asset: named})
+	if err != nil {
+		t.Fatalf("create of the asset that names the content: %v", err)
+	}
+	created := assetOf(frame)
+	if created.ValueVersion != 1 {
+		t.Fatalf("created asset = %+v, want a first value version", created)
 	}
 
-	// A taken key is suffixed within the same directory, not the root.
-	upload("key=app.tar&unique_key=1&space_id=1&directory_id=" + strconv.Itoa(int(dir.ID)))
-	if _, ok := assets.GetAssetInDirectory(h.Store.Queries(), 1, dir.ID, "app.tar1"); !ok {
-		t.Fatalf("second upload did not suffix within the directory")
+	second, err := uploadTestAssetVersion(h, ctx, created.AssetID, []byte("payload 2"))
+	if err != nil || second.ValueVersion != 2 {
+		t.Fatalf("a write of other content = %+v, %v, want value version 2", second, err)
 	}
-	if _, ok := assets.GetAssetInDirectory(h.Store.Queries(), 1, 0, "app.tar"); ok {
-		t.Fatalf("upload leaked into the space root")
+	body := httptest.NewRecorder()
+	if err := h.GetV1AssetsContent(ctx, httptest.NewRequest("GET", "/v1/assets/content?asset_id="+strconv.FormatUint(created.AssetID, 10)+"&version=2", nil), body); err != nil || body.Body.String() != "payload 2" {
+		t.Fatalf("content of version 2 = %q, %v", body.Body.String(), err)
+	}
+}
+
+func TestAContentUploadNeedsAPermissionOnAssets(t *testing.T) {
+	h, staging := newEnforcementTestHandler(t)
+	h.Assets = testAssetStore(t, h)
+	spaceop, viewer := enforceCtx(2, false), enforceCtx(3, false)
+
+	if _, err := uploadTestContent(h, viewer, []byte("x")); !errors.Is(err, AccessDeniedErr) {
+		t.Fatalf("a content upload by a user who may write no asset = %v, want AccessDeniedErr", err)
+	}
+	if rows := assets.ListAssetStoreRowMetas(h.Store.Queries()); len(rows) != 0 {
+		t.Fatalf("a refused upload left %d rows in the content store", len(rows))
+	}
+	created, err := createTestAsset(h, spaceop, "app.conf", nodes.DefaultSpaceID, 0, []byte("x"))
+	if err != nil {
+		t.Fatalf("an upload and a create by a user who may write assets of the space: %v", err)
+	}
+	// The user is the author of the version, which the pages show.
+	if stored, ok := assets.GetAsset(h.Store.Queries(), created.AssetID); !ok || statetest.ValueVersions(h.Store, stored)[0].Author != 2 {
+		t.Fatalf("created asset = %+v, want a first version written by user 2", stored)
+	}
+	if _, err := createTestAsset(h, spaceop, "app.conf", staging.ID, 0, []byte("y")); !errors.Is(err, AccessDeniedErr) {
+		t.Fatalf("a create in a space the user may not write = %v, want AccessDeniedErr", err)
 	}
 }
 
@@ -240,7 +311,7 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createTestAsset: %v", err)
 	}
-	asset, err := h.uploadAsset(ctx, httptest.NewRequest("POST", "/v1/assets/upload?asset_id="+strconv.FormatUint(first.AssetID, 10), bytes.NewReader([]byte("a: 2"))))
+	asset, err := uploadTestAssetVersion(h, ctx, first.AssetID, []byte("a: 2"))
 	if err != nil {
 		t.Fatalf("upload of a second version: %v", err)
 	}
@@ -265,10 +336,10 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 
 	before := lastBlockSeq(t, h)
 	preview := previewOf(t, h, ctx, assetType, asset.AssetID, other.ID)
-	refusedWith(t, preview, values.MoveReferencesOutsideSpaceErr, web.Deployment.ID, old.Deployment.ID)
-	refusedWith(t, preview, values.MovePinsOldVersionErr, old.Deployment.ID)
-	if _, err := h.assetsMove(ctx, &assetMoveRequest{AssetID: asset.AssetID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, values.MovePinsOldVersionErr) {
-		t.Fatalf("move with a mount of an old version: err = %v, want %v", err, values.MovePinsOldVersionErr)
+	refusedWith(t, preview, state.MoveReferencesOutsideSpaceErr, web.Deployment.ID, old.Deployment.ID)
+	refusedWith(t, preview, state.MovePinsOldVersionErr, old.Deployment.ID)
+	if _, err := h.assetsMove(ctx, &assetMoveRequest{AssetID: asset.AssetID, SpaceID: optID(1), ReferencingDeployments: preview.ReferencingDeployments}); !errors.Is(err, state.MovePinsOldVersionErr) {
+		t.Fatalf("move with a mount of an old version: err = %v, want %v", err, state.MovePinsOldVersionErr)
 	}
 	if after := lastBlockSeq(t, h); after != before {
 		t.Fatalf("refused moves wrote: block %d, was %d", after, before)
@@ -322,8 +393,8 @@ func TestCrossSpaceAssetMove(t *testing.T) {
 	}
 
 	// A mounted asset cannot be deleted.
-	if err := deleteEntity(h, ctx, assetEntity, moved.AssetID); !errors.Is(err, deployments.ReferenceInUseErr) {
-		t.Fatalf("mounted asset delete err = %v, want deployments.ReferenceInUseErr", err)
+	if err := deleteEntity(h, ctx, assetEntity, moved.AssetID); !errors.Is(err, deployrules.ReferenceInUseErr) {
+		t.Fatalf("mounted asset delete err = %v, want deployrules.ReferenceInUseErr", err)
 	}
 
 	if _, err := h.assetDirectoriesWrite(ctx, pq.Update, &apigen.AssetDirectory{

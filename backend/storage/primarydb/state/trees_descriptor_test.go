@@ -81,15 +81,15 @@ func TestTheTreesHoldTheViewStateAndADescriptorOfEachList(t *testing.T) {
 		}
 		nodes := 0
 		for node := range s.Trees().Nodes {
-			had := erru.Must(s.q.CountNodeStatusHistory(ctx, node))
+			had := erru.Must(s.q.CountNodeObservedStatusHistory(ctx, node))
 			if had == 0 {
 				continue
 			}
 			nodes++
-			if got := count(statetree.StatusVersionsDescriptor(statetree.NodeStatus(node))); got != had {
+			if got := count(statetree.StatusVersionsDescriptor(statetree.NodeObservedStatus(node))); got != had {
 				t.Fatalf("the descriptor of the statuses of node %d counts %d, the tables hold %d", node, got, had)
 			}
-			if !forest.Has(statetree.StatusVersion(statetree.NodeStatus(node), uint32(had))) {
+			if !forest.Has(statetree.StatusVersion(statetree.NodeObservedStatus(node), uint32(had))) {
 				t.Fatalf("the tree does not hold version %d, the latest status of node %d", had, node)
 			}
 		}
@@ -97,7 +97,7 @@ func TestTheTreesHoldTheViewStateAndADescriptorOfEachList(t *testing.T) {
 			t.Fatal("the scenario holds no node status")
 		}
 		fresh := newTrees()
-		if err := fresh.seed(ctx, s.q, s.Trees().BlockSeq()); err != nil {
+		if err := fresh.seed(ctx, s.q); err != nil {
 			t.Fatal(err)
 		}
 		if held, seeded := forest.Dump(), fresh.Forest.Dump(); !reflect.DeepEqual(held, seeded) {

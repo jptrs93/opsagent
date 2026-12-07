@@ -88,16 +88,6 @@ func TestDecideIgnoresDisabledPolicies(t *testing.T) {
 	}
 }
 
-func TestDecideAlwaysAllowsTheSystemSpace(t *testing.T) {
-	denyAll := policy("deny", true, allNodesBut(), allSpacesBut())
-	if got := Decide([]apigen.NodeAccessPolicy{denyAll}, 1, Run, 0); !got.Allowed {
-		t.Fatalf("a deny reached the system space: %+v", got)
-	}
-	if got := Decide(nil, 1, Run, 0); !got.Allowed {
-		t.Fatalf("the system space needs no policy: %+v", got)
-	}
-}
-
 func TestDecideMatchesThePermissionPosition(t *testing.T) {
 	other := policy("other", false, allNodesBut(), allSpacesBut())
 	other.Rule.Selector.Permissions = apigen.NodePermissionSelector{AllPermissionsExcluding: apigen.Some(apigen.NodePermissionList{Values: []apigen.NodePermission{Run}})}
@@ -115,10 +105,10 @@ func TestRunSpaces(t *testing.T) {
 		policy("everything", false, allNodesBut(), allSpacesBut()),
 		policy("node 7 is prod only", true, exactNodes(7), allSpacesBut(3)),
 	}
-	if got := RunSpaces(policies, 7, []uint64{0, 1, 2, 3}); !slices.Equal(got, []uint64{0, 3}) {
-		t.Fatalf("node 7 runs %v, want [0 3]", got)
+	if got := RunSpaces(policies, 7, []uint64{1, 2, 3}); !slices.Equal(got, []uint64{3}) {
+		t.Fatalf("node 7 runs %v, want [3]", got)
 	}
-	if got := RunSpaces(policies, 8, []uint64{0, 1, 2, 3}); !slices.Equal(got, []uint64{0, 1, 2, 3}) {
+	if got := RunSpaces(policies, 8, []uint64{1, 2, 3}); !slices.Equal(got, []uint64{1, 2, 3}) {
 		t.Fatalf("node 8 runs %v, want every space", got)
 	}
 }
@@ -170,8 +160,8 @@ func TestNormalizeRefusesMalformedPolicies(t *testing.T) {
 
 func TestBuiltinsAreValidAndDistinct(t *testing.T) {
 	builtins := Builtins()
-	if len(builtins) != 2 {
-		t.Fatalf("%d builtins, want 2", len(builtins))
+	if len(builtins) != 1 {
+		t.Fatalf("%d builtins, want 1", len(builtins))
 	}
 	for _, b := range builtins {
 		normalized := b
@@ -185,7 +175,7 @@ func TestBuiltinsAreValidAndDistinct(t *testing.T) {
 			t.Fatalf("builtin %q is not marked", b.Name)
 		}
 	}
-	system, everything := builtins[0], builtins[1]
+	everything := builtins[0]
 	if got := Decide([]apigen.NodeAccessPolicy{everything}, 4, Run, 9); !got.Allowed {
 		t.Fatalf("the default does not allow a user space: %+v", got)
 	}
@@ -193,8 +183,5 @@ func TestBuiltinsAreValidAndDistinct(t *testing.T) {
 	disabled.Disabled = true
 	if !SameDefinition(everything, disabled) {
 		t.Fatal("enabling a policy changed its definition")
-	}
-	if SameDefinition(system, everything) {
-		t.Fatal("the two builtins have one definition")
 	}
 }

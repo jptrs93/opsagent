@@ -10,8 +10,8 @@ import (
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/goutil/pubsubu"
 	"github.com/jptrs93/goutil/timeu"
+	"github.com/jptrs93/opsagent/backend/lib/deployrules"
 	"github.com/jptrs93/opsagent/backend/lib/engine/ctrd"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/containerimage"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixdocker"
@@ -19,11 +19,11 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/preparerlog"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
 	"github.com/jptrs93/opsagent/backend/lib/engine/runner"
+	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/repo/githubcredentials"
 	"github.com/jptrs93/opsagent/backend/storage"
-	"github.com/jptrs93/opsagent/backend/util/version"
 )
 
 type DeploymentOperator struct {
@@ -33,6 +33,12 @@ type DeploymentOperator struct {
 	NixDocker         *nixdocker.Preparer
 	RuntimeInputs     *runtimeinputs.RuntimeInputs
 	ImageReady        func(context.Context, string) error
+}
+
+// isNetproxy reports whether the instance is the proxy of the node, which
+// the node runs as deployment 1 in space 0 from its software.
+func isNetproxy(cfg *apigen.DeploymentRecord) bool {
+	return cfg.Deployment.SpaceID == 0 && cfg.Deployment.ID == nodesoftware.NetproxyDeploymentID
 }
 
 func preparerReady(status *apigen.InstanceStatus) bool {
@@ -58,8 +64,8 @@ func operatorCtx(instanceID uint64, cfg *apigen.DeploymentRecord) context.Contex
 	return logu.AddKV(ctx, "name", configName(cfg))
 }
 
-func (op DeploymentOperator) RunAll(predicate storage.InstancePredicate) {
-	deps, ch, unsubscribe := op.Store.MustFetchScheduledSnapshotAndSubscribe(predicate)
+func (op DeploymentOperator) RunAll() {
+	deps, ch, unsubscribe := op.Store.MustFetchScheduledSnapshotAndSubscribe(nil)
 	subs := &pubsubu.PubSub[[]apigen.InstanceState]{}
 
 	rootCtx := logu.AddTag(context.Background(), "DeploymentOperator")
@@ -123,8 +129,36 @@ func (op DeploymentOperator) Run(
 	var currentRunner runner.Runner
 	var candidate runner.RolloverCandidate
 	var candidateReady <-chan rolloverCandidateResult
+	artifactRepairPending := false
+	artifactRepairStarted := false
+	// releaseChanged prepares and starts the proxy of the node again: the one
+	// instance whose config changes in place, with the release it runs.
+	releaseChanged := func() {
+		slog.InfoContext(ctx, fmt.Sprintf("Run: the proxy runs another release, preparing version=%d", config.Version()))
+		if candidate != nil {
+			candidate.Stop()
+			candidate = nil
+			candidateReady = nil
+		}
+		if currentRunner != nil {
+			currentRunner.Stop()
+		}
+		currentRunner = runner.Stopped()
+		if currentPreparer != nil {
+			currentPreparer.Cancel()
+		}
+		currentPreparer = op.startPreparer(instanceID, &config)
+		artifactRepairPending = true
+		artifactRepairStarted = false
+	}
 	shouldRun := target.WantsRunning()
-	if shouldRun {
+	held, hasContainer := uint32(0), false
+	if shouldRun && isNetproxy(&config) {
+		held, hasContainer = runner.PlacementVersion(ctx, config.Deployment.ID, instanceID)
+	}
+	if hasContainer && held != config.Version() {
+		releaseChanged()
+	} else if shouldRun {
 		slog.InfoContext(ctx, fmt.Sprintf("Run: reattaching running preparer preparer=[%s] version=%d",
 			fmtPreparerStatus(status.Preparer), config.Version()))
 		currentPreparer = op.reAttachPreparer(instanceID, &config, status.Preparer)
@@ -154,13 +188,15 @@ func (op DeploymentOperator) Run(
 			slog.WarnContext(ctx, "Run: claiming the instance address on startup failed", "err", err)
 		}
 	}
-	artifactRepairPending := false
-	artifactRepairStarted := false
 	reconcile := func(update apigen.InstanceState) bool {
 		currentState = update
+		changed := isNetproxy(&update.Config) && update.Config.Version() != config.Version()
 		config = update.Config
 		status = update.Status.Value
 		target = update.Instance.State
+		if changed && target.WantsRunning() {
+			releaseChanged()
+		}
 		if artifactRepairPending && status.Preparer.Present && status.Preparer.Value.Rollup() != apigen.PreparationStatus_PREPARATION_STATUS_READY {
 			artifactRepairStarted = true
 		}
@@ -333,9 +369,32 @@ func (op DeploymentOperator) prepare(ctx context.Context, instanceID uint64, dep
 		log.Error("resolving runtime inputs: %v", err)
 		return prepare.StatusUpdate{Inputs: apigen.InputsStatus_INPUTS_STATUS_FAILED}
 	}
+	if err := checkCertificates(op.RuntimeInputs, dep, time.Now()); err != nil {
+		log.Error("resolving runtime inputs: %v", err)
+		return prepare.StatusUpdate{Inputs: apigen.InputsStatus_INPUTS_STATUS_FAILED}
+	}
 	log.Write("runtime inputs ready")
 
 	return op.prepareImage(ctx, instanceID, dep, log)
+}
+
+// checkCertificates reads each secret that an ingress route of dep names as
+// its certificate. A value that is not a certificate and its key, and a
+// certificate that does not cover the hostname of its route, fail the
+// preparation. No write makes this check, and a version of a secret holds
+// one value for good, so no later attempt differs. An expired certificate
+// does not fail the preparation: the node serves it as it is.
+func checkCertificates(inputs *runtimeinputs.RuntimeInputs, dep *apigen.DeploymentRecord, now time.Time) error {
+	for _, cert := range deployrules.CertSecrets(&dep.Deployment.Spec) {
+		value, _ := inputs.ResolveSecret(cert.Ref)
+		switch result, _ := deployrules.CheckCertificate([]byte(value), cert.Hostname, now); result {
+		case apigen.CertificateCheckResult_CERTIFICATE_CHECK_RESULT_NOT_A_CERTIFICATE_AND_KEY:
+			return fmt.Errorf("ingress %s: secret %s does not hold a certificate and its key", cert.Hostname, cert.Ref)
+		case apigen.CertificateCheckResult_CERTIFICATE_CHECK_RESULT_HOSTNAME_NOT_COVERED:
+			return fmt.Errorf("ingress %s: the certificate in secret %s does not cover the hostname", cert.Hostname, cert.Ref)
+		}
+	}
+	return nil
 }
 
 // prepareImage runs stage 2. Inputs are ready by the time it is called, so every
@@ -349,11 +408,9 @@ func (op DeploymentOperator) prepareImage(ctx context.Context, instanceID uint64
 	)
 	container := dep.Deployment.Spec.Container()
 	switch {
-	case internaldeploy.IsSelfConfig(dep):
-		started, run = apigen.ImageStatus_IMAGE_STATUS_DOWNLOADING, op.OpendeployRelease.PrepareBinary
 	case container != nil && container.Source.Value.NixImageBuild != nil:
 		started, run = apigen.ImageStatus_IMAGE_STATUS_BUILDING, op.NixDocker.Prepare
-	case container != nil && container.Source.Value.RemoteImage != nil && container.Source.Value.RemoteImage.Image == internaldeploy.NetproxyImage:
+	case isNetproxy(dep):
 		started, run = apigen.ImageStatus_IMAGE_STATUS_DOWNLOADING, op.OpendeployRelease.PrepareImage
 	case container != nil && container.Source.Value.RemoteImage != nil:
 		started = apigen.ImageStatus_IMAGE_STATUS_PULLING
@@ -386,15 +443,13 @@ func (op DeploymentOperator) reAttachPreparer(instanceID uint64, dep *apigen.Dep
 		// The image check comes first because it is local and decisive: a missing
 		// image genuinely needs the artifact rebuilt. Runtime inputs are checked
 		// after, so that a primary that is briefly unreachable cannot mask it.
-		if !internaldeploy.IsSelfConfig(dep) {
-			imageReady := op.ImageReady
-			if imageReady == nil {
-				imageReady = ctrd.Default.ImageReady
-			}
-			if err := imageReady(ctx, prev.Value.Artifact); err != nil {
-				slog.WarnContext(ctx, fmt.Sprintf("reAttachPreparer: prepared image unavailable, preparing again version=%d artifact=%q", dep.Version(), prev.Value.Artifact), "err", err)
-				return op.startPreparer(instanceID, dep)
-			}
+		imageReady := op.ImageReady
+		if imageReady == nil {
+			imageReady = ctrd.Default.ImageReady
+		}
+		if err := imageReady(ctx, prev.Value.Artifact); err != nil {
+			slog.WarnContext(ctx, fmt.Sprintf("reAttachPreparer: prepared image unavailable, preparing again version=%d artifact=%q", dep.Version(), prev.Value.Artifact), "err", err)
+			return op.startPreparer(instanceID, dep)
 		}
 		if err := op.RuntimeInputs.EnsureReady(ctx, dep); err != nil {
 			slog.WarnContext(ctx, fmt.Sprintf("reAttachPreparer: prepared runtime inputs unavailable, retrying in the background version=%d", dep.Version()), "err", err)
@@ -406,13 +461,8 @@ func (op DeploymentOperator) reAttachPreparer(instanceID uint64, dep *apigen.Dep
 		slog.InfoContext(ctx, fmt.Sprintf("reAttachPreparer: no workload version to prepare version=%d", dep.Version()))
 		return prepare.Finished()
 	}
-	if internaldeploy.IsSelfConfig(dep) && !prev.Present && dep.WorkloadVersion() == version.Version {
-		slog.InfoContext(ctx, fmt.Sprintf("reAttachPreparer: current opendeploy build already installed version=%d workloadVersion=%s", dep.Version(), dep.WorkloadVersion()))
-		return prepare.Finished()
-	}
 	// A preparer status that is absent or not READY means this instance has
-	// not completed prepare yet. Always prepare — including OpenDeploy
-	// self-upgrades — so a new instance cannot ack RUNNING without install.
+	// not completed prepare yet.
 	return op.startPreparer(instanceID, dep)
 }
 
@@ -498,7 +548,7 @@ type rolloverCandidateResult struct {
 // not been promoted, so it never reported ready either. A crashed placement
 // that is serving has nothing to wait behind and restarts as an ordinary runner.
 func awaitingReadiness(config *apigen.DeploymentRecord, target apigen.InstanceTarget, prev apigen.Maybe[apigen.RunnerStatus]) bool {
-	if internaldeploy.IsSelfConfig(config) || config.EffectiveUpgradeStrategy() != apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_ROLLOVER {
+	if config.EffectiveUpgradeStrategy() != apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_ROLLOVER {
 		return false
 	}
 	if !prev.Present {

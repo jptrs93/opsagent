@@ -27,7 +27,7 @@ func countLeaf(t *testing.T, forest *statetree.Forest, typ apigen.CoreEntityType
 func checkCountsAgainstAStart(t *testing.T, s *Engine, step string) {
 	t.Helper()
 	fresh := newTrees()
-	if err := fresh.seed(context.Background(), s.q, s.Trees().BlockSeq()); err != nil {
+	if err := fresh.seed(context.Background(), s.q); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(s.Trees().Forest.Dump(), fresh.Forest.Dump()) {
@@ -121,8 +121,11 @@ OR EXISTS (SELECT 1 FROM scheduled_instances i WHERE i.deployment_id = v.deploym
 		apigen.CoreEntityType_CORE_ENTITY_NODE: {NodeCounts: &apigen.NodeCounts{
 			Total: one(`SELECT COUNT(*) FROM nodes`), Reconciling: one(`SELECT COUNT(*) FROM nodes`),
 		}},
-		apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS: {NodeStatusCounts: &apigen.NodeStatusCounts{
-			Total: one(`SELECT COUNT(*) FROM node_status_history`), Latest: one(`SELECT COUNT(DISTINCT node_id) FROM node_status_history`),
+		apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS: {NodeStatusCounts: &apigen.NodeStatusCounts{
+			Total: one(`SELECT COUNT(*) FROM node_observed_status_history`), Latest: one(`SELECT COUNT(DISTINCT node_id) FROM node_observed_status_history`),
+		}},
+		apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS: {NodeStatusCounts: &apigen.NodeStatusCounts{
+			Total: one(`SELECT COUNT(*) FROM node_reported_status_history`), Latest: one(`SELECT COUNT(DISTINCT node_id) FROM node_reported_status_history`),
 		}},
 	}
 	for typ, tables := range map[apigen.CoreEntityType][2]string{
@@ -142,8 +145,10 @@ OR EXISTS (SELECT 1 FROM scheduled_instances i WHERE i.deployment_id = v.deploym
 		apigen.CoreEntityType_CORE_ENTITY_USER:                  "users",
 		apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT: "acme_issuance_attempts",
 		apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT:        "secret_keyslots",
+		apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY:              "root_keys",
 		apigen.CoreEntityType_CORE_ENTITY_USER_SESSION:          "user_sessions",
 		apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION:         "agent_sessions",
+		apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE:  "agent_session_invites",
 	} {
 		pruned := prunedOf(typ).Entities
 		want[typ] = apigen.StateLeafValueOneof{Counts: &apigen.EntityCounts{Total: one(`SELECT COUNT(*) FROM `+table) + pruned, Pruned: pruned}}

@@ -7,6 +7,7 @@ import {deploymentUiHasOpenPane, deploymentUiWidget} from "./deploymentUiWidget.
 import {DeploymentCreationUpdate} from "./deploymentCreationUpdate.js";
 import {sourceFooterWidgets} from "./deploymentSourceFooter.js";
 import {defaultPlacement, placeholderDeploymentName} from "../lib/nodeSpaces.js";
+import {certificateProblems} from "../lib/certificateCheck.js";
 
 const {div, span, button, p} = van.tags;
 
@@ -64,6 +65,7 @@ export function deploymentEditorWidget(opts) {
     const assets = catalogs.assets || [];
     const secretRefs = catalogs.secretRefs || [];
     const plainValueRefs = catalogs.plainValueRefs || [];
+    const serviceAccounts = catalogs.serviceAccounts || [];
     // Folder trees the HCL resolves reference paths against.
     const vaultDirectories = catalogs.vaultDirectories || [];
     const assetDirectories = catalogs.assetDirectories || [];
@@ -96,7 +98,6 @@ export function deploymentEditorWidget(opts) {
         }
     }
 
-    const canEditState = mode === 'create' || deploymentRow?.runnerType !== 'opendeploy';
     const requestDescription = van.state('');
     const errorMsg = van.state('');
     let requestSeq = 0;
@@ -160,7 +161,7 @@ export function deploymentEditorWidget(opts) {
         });
         if (reason) return reason;
         return deploymentUpdate.versionInvalidReason()
-            || (canEditState ? deploymentUpdate.runningInvalidReason() : '');
+            || deploymentUpdate.runningInvalidReason();
     };
 
     let codeWidget = null;
@@ -170,6 +171,9 @@ export function deploymentEditorWidget(opts) {
         ? (codeEditorError.val || (codeEditorStatus.val === 'loading' ? 'Loading code editor.' : '') || codeWidget?.invalidReason() || documentInvalidReason())
         : documentInvalidReason();
 
+    // The certificate problems the user was shown last. A submit that finds
+    // the same problems again is the user saving anyway.
+    let shownCertificateProblems = '';
     const doSubmit = async () => withRequest(mode === 'create' ? 'Creating deployment.' : 'Updating deployment.', async () => {
         errorMsg.val = '';
         const reason = invalidReason();
@@ -180,6 +184,15 @@ export function deploymentEditorWidget(opts) {
         const payload = mode === 'create'
             ? deploymentUpdate.toCreatePayload()
             : deploymentUpdate.toUpdatePayload();
+        const writtenSpec = mode === 'create' ? payload.spec : payload?.update?.spec?.spec;
+        if (writtenSpec && typeof actions.checkCertificate === 'function') {
+            const problems = (await certificateProblems(writtenSpec, actions.checkCertificate)).join(' ');
+            if (problems && problems !== shownCertificateProblems) {
+                shownCertificateProblems = problems;
+                errorMsg.val = `${problems} ${mode === 'create' ? 'Create' : 'Update'} again to save anyway.`;
+                throw new Error(errorMsg.val);
+            }
+        }
         try {
             let result = null;
             if (mode === 'create') {
@@ -187,12 +200,12 @@ export function deploymentEditorWidget(opts) {
                 if (!written(result, DEPLOYMENT)?.id) throw new Error('Create response did not include a deployment ID');
             } else {
                 if (payload) {
-                    if (result) payload.expectedBlockSeq = Number(result.blockSeq || 0);
+                    if (result) payload.expectedBlockSeq = Number(result.block?.blockSeq || 0);
                     result = await actions.updateDeployment(payload);
                 }
                 const runningPayload = deploymentUpdate.toRunningPayload(payload);
                 if (runningPayload) {
-                    if (result) runningPayload.expectedBlockSeq = Number(result.blockSeq || 0);
+                    if (result) runningPayload.expectedBlockSeq = Number(result.block?.blockSeq || 0);
                     result = await actions.updateDeployment(runningPayload);
                 }
             }
@@ -219,7 +232,7 @@ export function deploymentEditorWidget(opts) {
     // editor is clean: with edits pending, an update is what the user wants,
     // and it replaces the placement anyway.
     const overlay = van.state(null);
-    const restartAvailable = mode === 'update' && canEditState && deploymentRow;
+    const restartAvailable = mode === 'update' && deploymentRow;
     const restartDisabledReason = () => {
         if (!deploymentRow?.desiredRunning) return 'The deployment is not running.';
         if (dirty.val) return 'Save or discard changes to restart.';
@@ -255,7 +268,6 @@ export function deploymentEditorWidget(opts) {
         form,
         deploymentRow,
         deploymentUpdate,
-        canEditState,
         spaces,
         nodes,
         nodesLoaded,
@@ -263,6 +275,7 @@ export function deploymentEditorWidget(opts) {
         secretRefs,
         plainValueRefs,
         deployments,
+        serviceAccounts,
         loadAsset: actions.loadAsset,
         createAsset: request => withRequest('Saving asset.', async () => {
             if (typeof actions.createAsset !== 'function') throw new Error('actions.createAsset is required');
@@ -273,10 +286,8 @@ export function deploymentEditorWidget(opts) {
             return actions.saveVersion(request);
         }),
     });
-    // Code editing needs the catalogs the HCL resolves names against; the
-    // system deployments have no container spec to edit as code.
-    const codeAvailable = () => (mode === 'create' || deploymentRow?.runnerType === 'container')
-        && stateValue(nodesLoaded) !== false;
+    // Code editing needs the catalogs the HCL resolves names against.
+    const codeAvailable = () => stateValue(nodesLoaded) !== false;
     const codeHost = div(
         {class: 'editor-code flex h-full min-h-0 min-w-0 flex-1 items-center justify-center'},
         p({class: 'text-xs text-gray-500'}, 'Loading code editor...'),
@@ -290,7 +301,7 @@ export function deploymentEditorWidget(opts) {
             const deploymentCodeWidget = await loadDeploymentCodeWidget();
             codeWidget = deploymentCodeWidget({
                 document: deploymentUpdate.document,
-                catalogs: {spaces, nodes, assets, secretRefs, plainValueRefs, deployments, vaultDirectories, assetDirectories},
+                catalogs: {spaces, nodes, assets, secretRefs, plainValueRefs, deployments, vaultDirectories, assetDirectories, serviceAccounts},
                 versionCompletions: () => deploymentUpdate.versionOptions(),
                 constraints: mode === 'update' ? {
                     immutableName: form.name.val,

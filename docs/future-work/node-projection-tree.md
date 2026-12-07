@@ -34,7 +34,7 @@ Two values are distinct.
 
 | Root | Covers | Needed by |
 |---|---|---|
-| State root | The state of the data model, derived from the log by the rules of the fold. It is the root of a state tree. Until 2026-12-03 the notes called it the live-state root | A stream whose blocks before a point are not kept, and a start from a snapshot |
+| State root | The state of the data model, derived from the log by the rules of the fold. It is the result of a hash scheme over the entities that are not pruned, independent of the structure of a state tree (see [The state root](entity-state-trees.md#the-state-root)). Until 2026-12-03 the notes called it the live-state root | A stream whose blocks before a point are not kept, and a start from a snapshot |
 | Projection root | A transformation of that state into the form a worker uses | A worker, and a node that distributes projections |
 
 - Every node that holds the full history can replay it. A signature on the

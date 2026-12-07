@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	logv2 "github.com/jptrs93/opsagent/backend/lib/log/v2"
@@ -21,8 +22,25 @@ func SystemLogBasePath(runOutputDir string) string {
 	return filepath.Join(runOutputDir, fmt.Sprintf("%d", SystemLogDeploymentID))
 }
 
+// NewSystemLogWriter opens the log of the agent. The log of the process
+// states the node of its records once SetSystemLogNode names it.
 func NewSystemLogWriter(basePath string) (io.WriteCloser, error) {
-	return newSystemLogWriterWithClock(basePath, time.Now)
+	w, err := newSystemLogWriterWithClock(basePath, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	systemWriter.Store(w)
+	return w, nil
+}
+
+var systemWriter atomic.Pointer[systemLogWriter]
+
+// SetSystemLogNode states the node in every later record of the log of the
+// agent. A process whose log is not the log of the agent ignores it.
+func SetSystemLogNode(nodeID int32) {
+	if w := systemWriter.Load(); w != nil {
+		w.setNode(nodeID)
+	}
 }
 
 func newSystemLogWriterWithClock(basePath string, now func() time.Time) (*systemLogWriter, error) {
@@ -62,6 +80,12 @@ func (w *systemLogWriter) Write(p []byte) (int, error) {
 		start = end
 	}
 	return len(p), nil
+}
+
+func (w *systemLogWriter) setNode(nodeID int32) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.out.SetNode(nodeID)
 }
 
 func (w *systemLogWriter) Close() error {

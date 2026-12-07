@@ -10,6 +10,8 @@ import (
 	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 // The account routes are self-service: each acts on the caller's own user
@@ -52,15 +54,22 @@ func (h *Handler) PostV1AccountRename(ctx apigen.Context, req *apigen.AccountRen
 	if name == "" {
 		return nil, UsernameRequiredErr
 	}
-	m, err := users.Rename(h.Store, ctx.User.ID, ctx.Author(), name)
-	if errors.Is(err, users.ErrNameTaken) {
-		return nil, UserNameTakenErr
-	}
+	user, err := users.ByID(h.Store.Queries(), ctx.User.ID)
 	if err != nil {
 		return nil, err
 	}
-	slog.InfoContext(ctx, "renamed account", "user", ctx.User.ID)
-	return h.writtenToWriter(ctx, m.Type, m.ID), nil
+	user.Name = apigen.Some(name)
+	_, err = h.viewedUpdate(ctx, apigen.CoreEntityType_CORE_ENTITY_USER, user.ID, apigen.CoreEntityValueOneof{User: user})
+	switch {
+	case errors.Is(err, laws.ErrUserNameTaken):
+		return nil, UserNameTakenErr
+	case errors.Is(err, state.ErrUnchanged):
+	case err != nil:
+		return nil, err
+	default:
+		slog.InfoContext(ctx, "renamed account", "user", ctx.User.ID)
+	}
+	return h.writtenToWriter(ctx, apigen.CoreEntityType_CORE_ENTITY_USER, user.ID), nil
 }
 
 // PostV1AccountPassword sets, changes, or clears the caller's password. The

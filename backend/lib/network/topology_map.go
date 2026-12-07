@@ -34,6 +34,42 @@ func (m *Manager) ApplyRemote(r Remote) error {
 	return r.Apply(m.ReconcileTopology, m.SetPolicyRules, m.SetNetproxyPublish)
 }
 
+// RemoteOf is the kernel intent of the network the core of node local
+// derived. The core checked every value, so an error is a network the core
+// should not have handed over.
+func RemoteOf(n *apigen.NodeNet, local int32) (Remote, error) {
+	prefix, err := ParsePrefix(n.Prefix)
+	if err != nil {
+		return Remote{}, err
+	}
+	r := Remote{
+		Topology: Topology{Prefix: prefix, LocalNodeID: local, LocalWGPort: uint16(n.LocalWgPort), Routes: make([]RemoteRoute, 0, len(n.Routes))},
+		Rules:    make([]PolicyRule, 0, len(n.Rules)),
+		Publish:  make([]IngressPublish, 0, len(n.Publish)),
+	}
+	for _, p := range n.Peers {
+		r.Topology.Peers = append(r.Topology.Peers, Peer{NodeID: int32(p.NodeID), Endpoint: p.UnderlayAddress.Addr(), WGKey: p.WgPublicKey, WGPort: uint16(p.WgListenPort)})
+	}
+	for _, route := range n.Routes {
+		r.Topology.Routes = append(r.Topology.Routes, RemoteRoute{Prefix: route.Prefix.Prefix(), NodeID: int32(route.NodeID)})
+	}
+	for i := range n.Rules {
+		rule, err := PolicyRuleFromWire(&n.Rules[i])
+		if err != nil {
+			return Remote{}, fmt.Errorf("policy rule: %w", err)
+		}
+		r.Rules = append(r.Rules, rule)
+	}
+	for _, p := range n.Publish {
+		publish := IngressPublish{Port: uint16(p.Port)}
+		if p.Address.Present {
+			publish.Address = p.Address.Value.Addr()
+		}
+		r.Publish = append(r.Publish, publish)
+	}
+	return r, nil
+}
+
 func PolicyRuleFromWire(rule *apigen.NetPolicyRule) (PolicyRule, error) {
 	if rule == nil {
 		return PolicyRule{}, fmt.Errorf("policy rule is nil")

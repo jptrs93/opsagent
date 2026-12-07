@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 )
 
@@ -21,13 +20,6 @@ func spacePeer(spaceID uint64) apigen.NetworkPolicyPeer {
 
 func deploymentPeer(deploymentID uint64) apigen.NetworkPolicyPeer {
 	return apigen.NetworkPolicyPeer{Target: apigen.NetworkPolicyPeerTarget{Value: apigen.NetworkPolicyPeerTargetValueOneof{Deployment: &apigen.DeploymentPeer{DeploymentID: deploymentID}}}}
-}
-
-func netproxyInstance(instanceID, deploymentID, nodeID uint64) apigen.InstanceState {
-	item := servingInstance(instanceID, deploymentID, nodeID, uint64(network.SystemSpaceID))
-	item.Config.Deployment.Name = internaldeploy.NetproxyName
-	item.Instance.InstanceOrdinal = uint32(nodeID)
-	return item
 }
 
 func routeSet(m *oracleMap) map[string]uint64 {
@@ -61,7 +53,6 @@ func TestScopePartitionedSpacesStayLocal(t *testing.T) {
 	prefix := network.GeneratePrefix()
 	nodeList := []*apigen.Node{testNode(1, "192.0.2.1", testWGKeyA), testNode(2, "192.0.2.2", testWGKeyB), testNode(3, "192.0.2.3", testWGKeyA)}
 	instances := []apigen.InstanceState{
-		netproxyInstance(1, 1, 1), netproxyInstance(2, 1, 2), netproxyInstance(3, 1, 3),
 		servingInstance(100, 10, 1, 3), servingInstance(101, 11, 1, 3),
 		servingInstance(200, 20, 2, 4),
 		servingInstance(300, 30, 3, 4),
@@ -71,8 +62,8 @@ func TestScopePartitionedSpacesStayLocal(t *testing.T) {
 	if got := nodeSet(one); len(got) != 1 {
 		t.Fatalf("node 1 peers = %v, want only itself", got)
 	}
-	if got := routeSet(one); len(got) != 6 {
-		t.Fatalf("node 1 routes = %v, want its own three placements only", got)
+	if got := routeSet(one); len(got) != 5 {
+		t.Fatalf("node 1 routes = %v, want its own two placements and its proxy only", got)
 	}
 	if got := catalogSet(one); len(got) != 2 {
 		t.Fatalf("node 1 catalog = %v, want deployments 10 and 11", got)
@@ -84,7 +75,7 @@ func TestScopePartitionedSpacesStayLocal(t *testing.T) {
 	if _, ok := routeSet(two)[rc.placements[rc.byDeployment[30][0]].instance.String()]; !ok {
 		t.Fatalf("node 2 routes = %v, want deployment 30 on node 3", routeSet(two))
 	}
-	if _, ok := routeSet(two)[rc.placements[rc.byDeployment[1][2]].placement.String()]; ok {
+	if _, ok := routeSet(two)[rc.placements[rc.proxies[3]].placement.String()]; ok {
 		t.Fatal("node 2 must not route node 3's netproxy: space 0 is never shared")
 	}
 	if one.TargetNodeID != 1 || two.TargetNodeID != 2 {
@@ -130,7 +121,6 @@ func TestScopeIngressPublisherReachesBackends(t *testing.T) {
 	prefix := network.GeneratePrefix()
 	nodeList := []*apigen.Node{testNode(1, "192.0.2.1", testWGKeyA), testNode(2, "192.0.2.2", testWGKeyB), testNode(3, "192.0.2.3", testWGKeyA)}
 	instances := []apigen.InstanceState{
-		netproxyInstance(1, 1, 1), netproxyInstance(2, 1, 2), netproxyInstance(3, 1, 3),
 		servingInstance(200, 20, 2, 4),
 		servingInstance(300, 30, 3, 5),
 	}
@@ -143,10 +133,10 @@ func TestScopeIngressPublisherReachesBackends(t *testing.T) {
 	if _, ok := catalogSet(one)[20]; !ok {
 		t.Fatalf("node 1 catalog = %v, want the published backend resolvable", catalogSet(one))
 	}
-	if _, ok := routeSet(two)[rc.placements[rc.byDeployment[1][0]].placement.String()]; !ok {
+	if _, ok := routeSet(two)[rc.placements[rc.proxies[1]].placement.String()]; !ok {
 		t.Fatalf("node 2 routes = %v, want node 1's netproxy for replies", routeSet(two))
 	}
-	if _, ok := routeSet(two)[rc.placements[rc.byDeployment[1][2]].placement.String()]; ok {
+	if _, ok := routeSet(two)[rc.placements[rc.proxies[3]].placement.String()]; ok {
 		t.Fatal("node 2 must not route node 3's netproxy: it publishes nothing on node 2")
 	}
 	if got := nodeSet(three); len(got) != 1 {
@@ -177,10 +167,7 @@ func TestScopeClosureProperty(t *testing.T) {
 		var model []modelPlacement
 		deploymentSpaces := make(map[uint64]uint64)
 		for i := 1; i <= nodeCount; i++ {
-			if rng.Intn(4) > 0 {
-				instances = append(instances, netproxyInstance(uint64(i), 1, uint64(i)))
-				model = append(model, modelPlacement{nodeID: uint64(i), deploymentID: 1, spaceID: 0, netproxy: true})
-			}
+			model = append(model, modelPlacement{nodeID: uint64(i), spaceID: 0, netproxy: true})
 		}
 		deploymentID := uint64(10)
 		instanceID := uint64(100)

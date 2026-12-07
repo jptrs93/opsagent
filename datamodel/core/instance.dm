@@ -1,8 +1,8 @@
-type Instance@2 root {
+type Instance@R2 {
     id@1: u64 [key]
-    node_id@2: Node.id [mutable = false]
-    instance_ordinal@3: u32 [mutable = false]
-    state@4: enum InstanceTarget {
+    node_id@2: Node.id
+    instance_ordinal@3: u32
+    state@4: enum InstanceTarget@E3 {
         RunServing@0
         Terminate@1
         Finalized@2
@@ -16,12 +16,17 @@ type Instance@2 root {
             Terminate -> Finalized
         }
     }
-    deployment@6: type DeploymentRef {
+    deployment@6: type DeploymentRef@C22 {
         deployment_id@1: Deployment.id
-        version@2: u32 [min = 1]
-    } [mutable = false]
-    laws {
-        serving_slot where state == RunServing {
+        version@2: PositiveU32
+    }
+    laws instance {
+        fixed_after_creation@1 on update {
+            immutable (node_id, instance_ordinal, deployment)
+        }
+    }
+    laws entity {
+        serving_slot@2 where state == RunServing {
             unique (deployment.deployment_id, instance_ordinal)
         }
     }

@@ -23,7 +23,7 @@ export function deploymentChoices(deployments, spaces, machines) {
                 deleted: Boolean(item?.config?.meta?.deleted),
             };
         })
-        .filter((choice) => choice.id > 0);
+        .filter((choice) => choice.id !== 0);
 
     const twins = new Map();
     for (const choice of choices) twins.set(twinKey(choice), (twins.get(twinKey(choice)) || 0) + 1);

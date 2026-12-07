@@ -67,6 +67,7 @@ func ensureStaticDirs(command Command, cfg *StaticConfiguration, dataDir string)
 	cfg.NetproxyDir = path.Join(dataDir, "netproxy")
 	cfg.NetproxyStatePath = path.Join(cfg.NetproxyDir, "netstate.pb")
 	cfg.ReadinessDir = path.Join(dataDir, "readiness")
+	cfg.InstanceSessionsDir = path.Join(dataDir, "instance-sessions")
 	cfg.ResolvConfDir = path.Join(dataDir, "resolvconf")
 	cfg.TLSDir = path.Join(dataDir, "tls")
 	cfg.ACMECacheDir = path.Join(dataDir, ".certs")
@@ -90,38 +91,39 @@ func ensureStaticDirs(command Command, cfg *StaticConfiguration, dataDir string)
 	fileu.MustEnsureDirWithPerm(cfg.GitWorktreesDir, 0o750)
 	fileu.MustEnsureDirWithPerm(cfg.NetproxyDir, 0o750)
 	fileu.MustEnsureDirWithPerm(cfg.ReadinessDir, 0o750)
+	fileu.MustEnsureDirWithPerm(cfg.InstanceSessionsDir, 0o750)
 	fileu.MustEnsureDirWithPerm(cfg.ResolvConfDir, 0o755)
 	fileu.MustEnsureDirWithPerm(cfg.TLSDir, 0o750)
 	fileu.MustEnsureDirWithPerm(cfg.ACMECacheDir, 0o700)
 }
 
 type StaticConfiguration struct {
-	DataDir           string
-	AssetCacheDir     string
-	LogWALDir         string
-	LogArchiveDir     string
-	MetricsDir        string
-	NixStoresDir      string
-	PrepareOutputDir  string
-	VolumesDir        string
-	ReleasesDir       string
-	LargeAssetsDir    string
-	GitCacheDir       string
-	GitMetadataDir    string
-	GitWorktreesDir   string
-	NetproxyDir       string
-	NetproxyStatePath string
-	ReadinessDir      string
-	ResolvConfDir     string
-	TLSDir            string
-	ACMECacheDir      string
-	CtrdAddress       string
-	CtrdNamespace     string
+	DataDir             string
+	AssetCacheDir       string
+	LogWALDir           string
+	LogArchiveDir       string
+	MetricsDir          string
+	NixStoresDir        string
+	PrepareOutputDir    string
+	VolumesDir          string
+	ReleasesDir         string
+	LargeAssetsDir      string
+	GitCacheDir         string
+	GitMetadataDir      string
+	GitWorktreesDir     string
+	NetproxyDir         string
+	NetproxyStatePath   string
+	ReadinessDir        string
+	InstanceSessionsDir string
+	ResolvConfDir       string
+	TLSDir              string
+	ACMECacheDir        string
+	CtrdAddress         string
+	CtrdNamespace       string
 
-	PrimaryClusterAddr           string `env:"OPENDEPLOY_PRIMARY_CLUSTER_ADDR,"`           // secondaries only: primary's mTLS cluster address
-	PrimaryEnrollmentAddr        string `env:"OPENDEPLOY_PRIMARY_ENROLLMENT_ADDR,"`        // secondaries only: primary's unauthenticated enrollment address
-	PrimaryEnrollmentFingerprint string `env:"OPENDEPLOY_PRIMARY_ENROLLMENT_FINGERPRINT,"` // secondaries only: sha256 SPKI fingerprint for enrollment TLS pinning
-	UnderlayAddress              string `env:"OPENDEPLOY_UNDERLAY_ADDRESS,"`               // optional; derived from cluster connectivity when empty
+	PrimaryClusterAddr string `env:"OPENDEPLOY_PRIMARY_CLUSTER_ADDR,"` // secondaries only: primary's mTLS cluster address
+	NodeInvite         string `env:"OPENDEPLOY_NODE_INVITE,"`          // secondaries only: the link of the node invite the machine asks for enrolment with
+	UnderlayAddress    string `env:"OPENDEPLOY_UNDERLAY_ADDRESS,"`     // optional; derived from cluster connectivity when empty
 
 	PasskeyExtraOrigins []string `env:"OPENDEPLOY_PASSKEY_EXTRA_ORIGINS,"`
 

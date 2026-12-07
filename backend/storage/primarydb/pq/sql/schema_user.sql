@@ -42,10 +42,22 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     requesting_address TEXT    NOT NULL,
     approval_code      TEXT    NOT NULL,
     approved_at        INTEGER NOT NULL,   -- epoch s
+    invite             INTEGER NOT NULL DEFAULT 0,  -- the agent session invite the request followed, 0 when none
     metadata           BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
 CREATE INDEX IF NOT EXISTS idx_agent_sessions_user ON agent_sessions (user_id, created_at);
+
+-- An agent session invite is a materialised view of the write log, one row
+-- for each, with the entity as data_blob.
+CREATE TABLE IF NOT EXISTS agent_session_invites (
+    id        INTEGER PRIMARY KEY,
+    user_id   INTEGER NOT NULL,
+    data_blob BLOB    NOT NULL,   -- AgentSessionInvite
+    metadata  BLOB    NOT NULL  -- WriteMetadata of the last write
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_session_invites_user ON agent_session_invites (user_id);
 
 CREATE TABLE IF NOT EXISTS user_sessions (
     id                 INTEGER PRIMARY KEY,

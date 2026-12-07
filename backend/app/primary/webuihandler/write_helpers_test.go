@@ -20,21 +20,23 @@ const (
 )
 
 func writeEntityAt(h *Handler, ctx apigen.Context, kind apigen.MutationKind, typ apigen.CoreEntityType, id uint64, version uint32, v apigen.CoreEntityValueOneof) (*apigen.BlockFrame, error) {
-	return h.PostV1Write(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{writeMutationOf(kind, typ, id, version, v)}})
+	return h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{writeMutationOf(kind, typ, id, version, v)}})
 }
+
+const networkPolicyEntity = apigen.CoreEntityType_CORE_ENTITY_NETWORK_POLICY
 
 // nextMutation is a mutation that states the version after the one the entity is at.
 func nextMutation(h *Handler, kind apigen.MutationKind, typ apigen.CoreEntityType, id uint64, v apigen.CoreEntityValueOneof) apigen.Mutation {
 	version := uint32(1)
 	if kind != pq.Create {
-		version = h.writer().Version(typ, id)
+		version = seedVersion(h.Store, typ, id)
 	}
 	return writeMutationOf(kind, typ, id, version, v)
 }
 
 // writeEntity writes one mutation through PostV1Write at the version after the one the entity is at.
 func writeEntity(h *Handler, ctx apigen.Context, kind apigen.MutationKind, typ apigen.CoreEntityType, id uint64, v apigen.CoreEntityValueOneof) (*apigen.BlockFrame, error) {
-	return h.PostV1Write(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{nextMutation(h, kind, typ, id, v)}})
+	return h.postWrite(ctx, &apigen.WriteRequest{OperationGroupID: entityWrites, Mutations: []apigen.Mutation{nextMutation(h, kind, typ, id, v)}})
 }
 
 // entityBody is an entity as the body of a mutation, with its type and id.

@@ -17,9 +17,20 @@ in [todo.md](../product/todo.md).
 ```
 
 - WAL buckets are 30-minute UTC windows. Every container run of a deployment
-  on the node appends to the same bucket file; deployment `0` is the system
-  log. A record is routed to the bucket its own timestamp belongs to, so a
-  record never lands in a bucket file outside its time window.
+  on the node appends to the same bucket file. A record is routed to the
+  bucket its own timestamp belongs to, so a record never lands in a bucket
+  file outside its time window.
+- Two deployment ids are the software of the node, which is no deployment
+  (`lib/nodesoftware`). Deployment `0` is the log of the agent (the system
+  log). Its writer states the id of the node in every record once the core
+  knows it (`log.SetSystemLogNode`); records an agent wrote before then, and
+  every record of a release up to v0.0.643, hold node 0. Deployment `1` is
+  the log of the proxy, which the node runs as deployment 1 and instance 1.
+  A log query reaches either by the node and the component
+  (`NodeComponent`, [api.md](api.md#deployments)); the numbers stay inside
+  the storage of the node. The log of the proxy of a release up to v0.0.643
+  stays under the id of its removed deployment, which no query reaches,
+  until retention removes it.
 - A WAL frame is `magic 0xfd | len | payload | crc32c | len`. The payload
   carries a format-version byte, the record metadata (version, run,
   deployment, node, instance ordinal, stream), the timestamp, a per-(run,
@@ -181,9 +192,9 @@ removes both.
 
 ## Query
 
-`POST /v1/deployments/log-query` is served by `Manager.Query`. The primary
-answers for its own node and forwards a query with a `target_node_id` to
-the owning secondary over the cluster session.
+`POST /v1/deployments/log-query` is served by `Manager.Query` on the node
+that holds the logs. The primary forwards every query to the owning node
+over its cluster session, its own node included.
 
 - Filters AND together. Ops: `eq`, `neq`, `in`, `exists`, `not_exists`,
   `contains`, `not_contains`, `gt`, `gte`, `lt`, `lte`. A range op with a

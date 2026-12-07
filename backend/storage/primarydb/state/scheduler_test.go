@@ -45,7 +45,7 @@ func statesByID(store *state.Engine, deploymentID uint64) map[uint64]apigen.Inst
 
 func markRunning(t *testing.T, store *state.Engine, instanceID uint64, status apigen.RunningStatus) {
 	t.Helper()
-	instances.WriteStatus(store, instanceID, func(st *apigen.InstanceStatus) bool {
+	statetest.WriteStatus(store, instanceID, func(st *apigen.InstanceStatus) bool {
 		st.BumpUpdatedAt()
 		st.Runner = apigen.Some(apigen.RunnerStatus{Status: status})
 		return true

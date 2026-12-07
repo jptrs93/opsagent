@@ -1,246 +1,150 @@
+// Package secondary wires the runtime of a node: its core (package core),
+// which follows the primary and holds the database, and its reconciler
+// (package reconciler), which programs the machine. They meet through the
+// values of package contract.
 package secondary
 
 import (
 	"context"
-	"crypto/tls"
+	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/util/certu"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
-	"sync"
-	"time"
 
+	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/ainit"
-	"github.com/jptrs93/opsagent/backend/app/netproxy"
-	"github.com/jptrs93/opsagent/backend/app/secondary/localinputs"
-	"github.com/jptrs93/opsagent/backend/lib/acmenode"
-	"github.com/jptrs93/opsagent/backend/lib/chunkarchive"
-	"github.com/jptrs93/opsagent/backend/lib/engine"
-	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixdocker"
-	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/opendeployrelease"
-	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
-	"github.com/jptrs93/opsagent/backend/lib/engine/runner"
-	"github.com/jptrs93/opsagent/backend/lib/log/logmanager"
+	"github.com/jptrs93/opsagent/backend/app/secondary/core"
+	"github.com/jptrs93/opsagent/backend/app/secondary/reconciler"
 	"github.com/jptrs93/opsagent/backend/lib/machinekey"
-	"github.com/jptrs93/opsagent/backend/lib/metrics"
-	"github.com/jptrs93/opsagent/backend/lib/metrics/metricstore"
-	"github.com/jptrs93/opsagent/backend/lib/netaudit"
-	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
-	"github.com/jptrs93/opsagent/backend/lib/network"
-	"github.com/jptrs93/opsagent/backend/lib/projection"
-	"github.com/jptrs93/opsagent/backend/lib/repo/git"
-	githubrepo "github.com/jptrs93/opsagent/backend/lib/repo/github"
-	"github.com/jptrs93/opsagent/backend/lib/wgkey"
-	"github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
+	"github.com/jptrs93/opsagent/backend/lib/runtimebin"
+	"github.com/jptrs93/opsagent/backend/util/certu"
+	"github.com/jptrs93/opsagent/backend/util/version"
 )
 
-type runtimeConfig struct {
-	TLS                *tls.Config
-	ClusterCertPath    string
-	ClusterKeyPath     string
-	PrimaryClusterAddr string
-	UnderlayAddress    string // explicit tunnel endpoint; otherwise resolved for every reconnect
-	NodeIdentifier     string
-	NodeID             uint64
-	DataDir            string
-	GitCacheDir        string
-	ReleasesDir        string
-	NetproxyStatePath  string
-	ClusterPrefix      network.Prefix
-	NetDeploymentID    uint64
-	// WGPublicKey is the node's base64 WireGuard public key, re-reported in
-	// every cluster hello.
-	WGPublicKey string
-}
-
-// bootSyncTimeout bounds how long a booting secondary holds the deployment
-// operator back waiting for the primary's first snapshot. Cached assignments
-// can be arbitrarily stale — a fresh assignment arriving seconds later has
-// repeatedly meant acting on the cache first did real damage (self-version
-// downgrade fights, netns setup from identityless configs) — so when the
-// primary is reachable the operator starts from the synced state instead. The
-// timeout keeps an offline secondary self-managing: past it, the operator runs
-// from the cache exactly as before the gate existed.
-const bootSyncTimeout = 15 * time.Second
-
-// run intentionally runs forever; fatal failures should panic and let the
-// service manager restart the process.
-func run(ctx context.Context, cfg runtimeConfig) {
-	store := state.Open(filepath.Join(cfg.DataDir, "secondary.db"))
-	certManager, err := newClusterCertManager(cfg.ClusterCertPath, cfg.ClusterKeyPath)
-	if err != nil {
-		slog.WarnContext(ctx, "loading cluster cert for renewal failed; certificate renewal is disabled", "err", err)
-	} else {
-		cfg.TLS.GetClientCertificate = certManager.getClientCertificate
+// Run runs a worker. A machine with no cluster certificate enrols first.
+func Run(ctx context.Context) {
+	ctx = logu.AddTag(ctx, "Secondary")
+	cfg := ainit.StaticConfig
+	slog.InfoContext(ctx, fmt.Sprintf("opendeploy secondary booting version=%v dataDir=%v", version.Version, cfg.DataDir))
+	if core.EvictedMarkerExists(cfg.DataDir) {
+		slog.ErrorContext(ctx, "this node was evicted from the cluster and will not start; reinstall the secondary to enroll a new identity")
+		<-ctx.Done()
+		return
 	}
-	primaryHTTPClient := newPrimaryHTTPClient(cfg.TLS, certu.PrimaryServerName)
-	primaryURL := "https://" + cfg.PrimaryClusterAddr
-	if certManager != nil {
-		go runClusterCertRenewal(ctx, certManager, primaryURL, primaryHTTPClient)
+	ainit.WarnIfNotRoot(ctx)
+	runtimebin.ReconcileAtStartup(ctx)
+	if cfg.PrimaryClusterAddr == "" {
+		panic("OPENDEPLOY_PRIMARY_CLUSTER_ADDR must be set when running secondary")
 	}
-	githubCredentials := NewPrimaryGithubCredentialsProvider(primaryURL, primaryHTTPClient)
-	network.SetDefault(network.New(cfg.ClusterPrefix, int32(cfg.NetDeploymentID)))
-	// Load-or-generate must precede the reconcile from the stored projection
-	// so peers come back up directly after an offline reboot. Freshly enrolled secondaries
-	// already hold the file from enrollment. WireGuard is the only cross-node
-	// transport, so a key failure blocks boot.
-	nodeKey, err := wgkey.LoadOrGenerate(cfg.DataDir)
-	if err != nil {
-		panic(fmt.Errorf("loading WireGuard node key: %w", err))
-	}
-	network.Default.SetWGPrivateKey(nodeKey.Private)
-	cfg.WGPublicKey = nodeKey.PublicBase64()
-	netMapHolder := netmapstate.NewHolder()
-	acmeHolder := acmenode.NewHolder()
-	applyStoredProjection(ctx, store, cfg.NodeID, netMapHolder, acmeHolder)
-
-	assetProvider := NewPrimaryAssetProvider(primaryURL, primaryHTTPClient)
-	secretProvider := NewPrimarySecretProvider(primaryURL, primaryHTTPClient)
-	plainValueProvider := NewPrimaryPlainValueProvider(primaryURL, primaryHTTPClient)
-
-	// Runtime inputs are loaded from local storage before the operator starts, so
-	// a secondary that reboots while the primary is unreachable can still resolve
-	// every secret and plain value its workloads need. Failures here are not fatal:
-	// NewPersistent still returns a usable RuntimeInputs, it just starts empty and
-	// refetches, which is the pre-persistence behaviour.
-	var inputPersistence runtimeinputs.Persistence
-	localInputs, err := localinputs.Open(ctx, store, &machinekey.File{Path: filepath.Join(cfg.DataDir, machinekey.FileName)})
-	if err != nil {
-		slog.WarnContext(ctx, "opening local runtime input store failed; runtime inputs will be fetched from the primary on every restart", "err", err)
-	} else {
-		inputPersistence = localInputs
-	}
-	runtimeInputs, err := runtimeinputs.NewPersistent(assetProvider, secretProvider, plainValueProvider, inputPersistence)
-	if err != nil {
-		slog.WarnContext(ctx, "loading persisted runtime inputs failed; they will be refetched from the primary", "err", err)
-	}
-	runtimeInputs.SetIssuedTLSProvider(NewPrimaryIssuedTLSProvider(primaryURL, primaryHTTPClient))
-	gitManager := git.NewManager(cfg.GitCacheDir, githubCredentials)
-	githubClient := githubrepo.NewClient()
-	opendeployReleasePreparer := opendeployrelease.New(cfg.ReleasesDir, githubClient)
-	nixDockerPreparer := nixdocker.New(gitManager)
-
-	acmeNode := &acmenode.Node{
-		NodeID:         cfg.NodeID,
-		Holder:         acmeHolder,
-		Primary:        newPrimaryAcme(primaryURL, primaryHTTPClient),
-		DirectoryURL:   acmenode.DirectoryURL(),
-		AccountKeyPath: filepath.Join(cfg.DataDir, acmenode.AccountKeyFileName),
-	}
-	go acmeNode.Run(ctx)
-	certsHeld := make(chan struct{}, 1)
-	go runCertSecretFetch(ctx, store, runtimeInputs, instancePredicateForNode(cfg.NodeID), acmeHolder, certsHeld)
-	go netproxy.NetStateWriter{
-		Store:          store,
-		Predicate:      instancePredicateForNode(cfg.NodeID),
-		NodeIdentifier: cfg.NodeIdentifier,
-		Path:           cfg.NetproxyStatePath,
-		Certs:          runtimeInputs,
-		Acme:           acmeHolder,
-		Nets:           netMapHolder,
-		CertsHeld:      certsHeld,
-		Served:         acmeNode.Served,
-	}.Run(ctx)
-	go netaudit.Run(ctx, network.Default, netaudit.DefaultInterval)
-	go nixDockerPreparer.RunMaintenance(ctx)
-	volumeSweeper := runner.NewVolumeSweeper(store, instancePredicateForNode(cfg.NodeID))
-	runner.DefaultVolumes = volumeSweeper
-	metricstore.Default = metricstore.Start(ctx, ainit.StaticConfig.MetricsDir, int32(cfg.NodeID))
-	metricstore.Default.Volumes = metrics.Default.Volumes
-	go metrics.Default.Run(ctx, metrics.DefaultInterval, metricstore.Default)
-	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir, volumeSweeper.Holders)
-	metricstore.DefaultNode = metricstore.StartNode(ctx, metricstore.NodeDir(ainit.StaticConfig.MetricsDir), int32(cfg.NodeID))
-	go metrics.RunNode(ctx, metrics.DefaultInterval, metrics.OpenDeployRoots(), metricstore.DefaultNode)
-	logManager = logmanager.StartManager(ctx, store, instancePredicateForNode(cfg.NodeID))
-	go (&chunkarchive.Archiver{
-		NodeID:     int32(cfg.NodeID),
-		MetricsDir: ainit.StaticConfig.MetricsDir,
-		Logs:       logManager,
-		Registry:   newPrimaryChunkRegistry(primaryURL, primaryHTTPClient),
-	}).Run(ctx)
-	go runRuntimeInputRetention(ctx, store, runtimeInputs, instancePredicateForNode(cfg.NodeID), acmeHolder)
-	go volumeSweeper.Run(ctx)
-
-	// Boot sync gate: hold the operator until the primary's first snapshot has
-	// been applied to the store, or bootSyncTimeout if the primary is
-	// unreachable. RunAll snapshots and subscribes atomically, so everything
-	// applied before it starts is in its initial view.
-	synced := make(chan struct{})
-	notifySynced := sync.OnceFunc(func() { close(synced) })
-	go func() {
-		select {
-		case <-synced:
-		case <-time.After(bootSyncTimeout):
-			slog.WarnContext(ctx, fmt.Sprintf("no primary snapshot received after %s; starting deployment operator from cached assignments", bootSyncTimeout))
-		case <-ctx.Done():
+	caPath, certPath, keyPath := certu.SecondaryTLSPaths(cfg.TLSDir)
+	if !certu.SecondaryTLSMaterialExists(caPath, certPath, keyPath) {
+		if cfg.NodeInvite == "" {
+			panic("OPENDEPLOY_NODE_INVITE must be set before secondary enrollment")
+		}
+		slog.InfoContext(ctx, "secondary cluster certs missing; starting enrollment")
+		observer := &reconciler.Observer{DataDir: cfg.DataDir, UnderlayAddress: cfg.UnderlayAddress, UnderlayTarget: cfg.PrimaryClusterAddr}
+		err := core.Enroll(ctx, core.EnrollmentConfig{
+			Invite:            cfg.NodeInvite,
+			DataDir:           cfg.DataDir,
+			ClusterCAPath:     caPath,
+			ClusterCertPath:   certPath,
+			ClusterKeyPath:    keyPath,
+			OpendeployVersion: version.Version,
+			Facts:             observer.Observe,
+		})
+		if errors.Is(err, core.ErrEnrollmentClosed) {
+			slog.ErrorContext(ctx, "secondary enrollment ended and this node will not start", "err", err)
+			<-ctx.Done()
 			return
 		}
-		runner.SweepForeignContainers(ctx, store, instancePredicateForNode(cfg.NodeID))
-		engine.DeploymentOperator{
-			GithubCredentials: githubCredentials,
-			Store:             store,
-			OpendeployRelease: opendeployReleasePreparer,
-			NixDocker:         nixDockerPreparer,
-			RuntimeInputs:     runtimeInputs,
-		}.RunAll(instancePredicateForNode(cfg.NodeID))
-	}()
-
-	runPrimaryConnLoop(ctx, cfg, store, primaryHTTPClient, acmeHolder, netMapHolder, volumeSweeper, notifySynced)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			panic(fmt.Sprintf("secondary enrollment: %v", err))
+		}
+	}
+	nodeIdentifier := certu.MustCertLoadCommonName(certPath)
+	slog.InfoContext(ctx, fmt.Sprintf("opendeploy starting secondary version=%v nodeIdentifier=%v clusterAddr=%v", version.Version, nodeIdentifier, cfg.PrimaryClusterAddr))
+	run(ctx, core.Config{
+		TLS:                certu.MustLoadTLSConfig(caPath, certPath, keyPath),
+		ClusterCertPath:    certPath,
+		ClusterKeyPath:     keyPath,
+		PrimaryClusterAddr: cfg.PrimaryClusterAddr,
+		NodeIdentifier:     nodeIdentifier,
+		DataDir:            cfg.DataDir,
+	}, cfg.UnderlayAddress, cfg.PrimaryClusterAddr)
 }
 
-// applyStoredProjection reads the projection the node last stored, so a node
-// that starts with the primary away routes as it did and serves the
-// certificates and challenge answers it served. No session delivered these
-// attempts, so the node runs no order for them.
-func applyStoredProjection(ctx context.Context, store *state.Service, nodeID uint64, netMaps *netmapstate.Holder, acme *acmenode.Holder) {
-	held, ok, err := store.StoredProjectionTree(nodeID)
-	if err != nil {
-		slog.WarnContext(ctx, "reading the stored projection failed; the network waits for the primary", "err", err)
-		return
-	}
-	if !ok {
-		return
-	}
-	if attempts, err := projection.ReadAcme(held.Tree); err != nil {
-		slog.WarnContext(ctx, "reading the ACME attempts of the stored projection failed", "err", err)
-	} else {
-		acme.Set(attempts, false)
-	}
-	net, err := projection.ReadNet(held.Tree, nodeID, held.Scope, held.BlockSeq)
-	if err != nil {
-		slog.WarnContext(ctx, "reading the network of the stored projection failed; the network waits for the primary", "err", err)
-		return
-	}
-	netMaps.Set(net)
-	if err := network.Default.ApplyRemote(net.Remote); err != nil {
-		slog.WarnContext(ctx, "programming the network of the stored projection failed", "err", err)
-	}
+// Local is the node of a primary: what a worker reads from its enrolment and
+// its certificate, as the primary states it of its own node.
+type Local struct {
+	// Primary reaches the cluster handler of the process
+	// (clusterserver.ServeLocal).
+	Primary         *http.Client
+	NodeIdentifier  string
+	NodeID          uint64
+	UnderlayAddress string
 }
 
-// newPrimaryHTTPClient builds the HTTP/2-only client a secondary uses to dial the
-// primary's cluster endpoint over mTLS. serverName overrides the TLS SNI/verify
-// name, needed when dialing the primary by IP (so verification matches the
-// cert's DNS SAN rather than requiring an IP SAN).
-//
-// No http.Client.Timeout is set: it is a whole-request deadline and would abort
-// the long-lived cluster stream. Connection liveness is handled by the HTTP/2
-// PING-based health check.
-func newPrimaryHTTPClient(tlsConfig *tls.Config, serverName string) *http.Client {
-	cfg := tlsConfig.Clone()
-	if serverName != "" {
-		cfg.ServerName = serverName
+// RunLocal runs the node of a primary in the process of the primary. It is
+// the runtime of a worker: it holds a database of its own, takes what it
+// runs from the projection the primary sends it, and states its statuses to
+// the primary as writes. It differs from a worker in the connection alone,
+// which takes no socket and no certificate, so it is not enrolled and renews
+// no certificate. It runs until ctx ends.
+func RunLocal(ctx context.Context, l Local) {
+	ctx = logu.AddTag(ctx, "Node")
+	cfg := ainit.StaticConfig
+	run(ctx, core.Config{
+		Primary:        l.Primary,
+		MachineKey:     heldMachineKey{Path: filepath.Join(cfg.DataDir, machinekey.FileName)},
+		NodeIdentifier: l.NodeIdentifier,
+		NodeID:         l.NodeID,
+		DataDir:        cfg.DataDir,
+	}, l.UnderlayAddress, "")
+}
+
+// run opens the core, starts the reconciler and follows the primary. It
+// runs forever; a fatal failure panics and the service manager restarts the
+// process.
+func run(ctx context.Context, cc core.Config, underlayAddress, underlayTarget string) {
+	cfg := ainit.StaticConfig
+	c := core.Open(ctx, cc)
+	p := c.Provided()
+	rc := reconciler.Config{
+		NodeIdentifier:    cc.NodeIdentifier,
+		DataDir:           cfg.DataDir,
+		GitCacheDir:       cfg.GitCacheDir,
+		ReleasesDir:       cfg.ReleasesDir,
+		NetproxyStatePath: cfg.NetproxyStatePath,
+		UnderlayAddress:   underlayAddress,
+		UnderlayTarget:    underlayTarget,
+		Report:            c.Report,
+		Assets:            p.Assets,
+		Secrets:           p.Secrets,
+		PlainValues:       p.PlainValues,
+		IssuedTLS:         p.IssuedTLS,
+		GithubCredentials: p.GithubCredentials,
+		AcmeWrites:        p.AcmeWrites,
+		Metrics:           p.Metrics,
+		NodeMetrics:       p.NodeMetrics,
 	}
-	protocols := new(http.Protocols)
-	protocols.SetHTTP2(true)
-	return &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: cfg,
-			Protocols:       protocols,
-			HTTP2: &http.HTTP2Config{
-				SendPingTimeout: 5 * time.Second,  // PING a silent primary after 5s idle
-				PingTimeout:     10 * time.Second, // tear down if no ACK within 10s (~15s total to detect a dead primary)
-			},
-		},
+	if p.InputPersistence != nil {
+		rc.InputPersistence = p.InputPersistence
 	}
+	c.Run(ctx, reconciler.Start(ctx, rc))
+}
+
+// heldMachineKey is the machine key of a primary as its node reads it. The
+// key is the primary's: it wraps the keys of the secret store, so the node
+// never establishes one.
+type heldMachineKey struct{ Path string }
+
+func (k heldMachineKey) Load() ([]byte, error) { return os.ReadFile(k.Path) }
+
+func (k heldMachineKey) Establish() ([]byte, error) {
+	return nil, fmt.Errorf("the machine key of a primary is not established by its node")
 }

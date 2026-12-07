@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -20,10 +19,7 @@ var (
 	// ErrLinkInvalid covers every reason an invite or a recovery cannot be
 	// followed, so a caller cannot tell which check failed.
 	ErrLinkInvalid = errors.New("link cannot be followed")
-	ErrNotLocked   = errors.New("user is not awaiting approval")
 	ErrUnapproved  = errors.New("user was never approved")
-	ErrNotInvited  = errors.New("user is not one an invite made and nobody approved")
-	ErrHoldsGrants = errors.New("user is named by a grant")
 )
 
 // CreateInvite writes a new invite and returns its id. token gives the
@@ -41,26 +37,6 @@ func CreateInvite(store *state.Engine, author apigen.Author, invite apigen.UserI
 		return nil
 	})
 	return id, err
-}
-
-// RevokeInvite stops an invite from making users. The users it made stay.
-func RevokeInvite(store *state.Engine, author apigen.Author, id uint64) error {
-	ctx := context.Background()
-	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		row, err := q.GetUserInvite(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if row.Invite.RevokedAt.Present {
-			return nil
-		}
-		row.Invite.RevokedAt = apigen.Some(b.Now())
-		b.Apply(ctx, pq.UserInviteMutation(pq.Update, id, row.Invite))
-		return nil
-	})
 }
 
 func inviteOpen(invite *apigen.UserInvite, tokenHash []byte, now time.Time) bool {
@@ -123,10 +99,7 @@ func CreateRecovery(store *state.Engine, author apigen.Author, recovery apigen.U
 	ctx := context.Background()
 	var id uint64
 	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		user, err := q.GetUserRow(ctx, recovery.UserID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+		user, err := found(ctx, q, recovery.UserID)
 		if err != nil {
 			return err
 		}
@@ -141,25 +114,6 @@ func CreateRecovery(store *state.Engine, author apigen.Author, recovery apigen.U
 		return nil
 	})
 	return id, err
-}
-
-func RevokeRecovery(store *state.Engine, author apigen.Author, id uint64) error {
-	ctx := context.Background()
-	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		row, err := q.GetUserRecovery(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if row.Recovery.RevokedAt.Present || row.Recovery.RedeemedAt.Present {
-			return nil
-		}
-		row.Recovery.RevokedAt = apigen.Some(b.Now())
-		b.Apply(ctx, pq.UserRecoveryMutation(pq.Update, id, row.Recovery))
-		return nil
-	})
 }
 
 func recoveryOpen(recovery *apigen.UserRecovery, tokenHash []byte, now time.Time) bool {
@@ -187,8 +141,8 @@ func RecoveryUser(q *pq.Queries, id uint64, tokenHash []byte, now time.Time) (*a
 }
 
 // replaceCredentials is the mutations that leave a user with the given
-// password and no passkey, in the given status, and end every session it
-// holds.
+// password and no passkey, in the given status, end every session it holds
+// and revoke every agent session invite of the user that is open.
 func replaceCredentials(ctx context.Context, q *pq.Queries, user *apigen.User, passwordHash apigen.Maybe[string], status apigen.UserStatus, now time.Time) ([]pq.Mutation, error) {
 	user.PasswordHash = passwordHash
 	user.Authentication.Credentials = nil
@@ -197,7 +151,19 @@ func replaceCredentials(ctx context.Context, q *pq.Queries, user *apigen.User, p
 	if err != nil {
 		return nil, err
 	}
-	return append([]pq.Mutation{pq.UserMutation(pq.Update, *user)}, ended...), nil
+	ms := append([]pq.Mutation{pq.UserMutation(pq.Update, *user)}, ended...)
+	invites, err := q.ListAgentSessionInvitesForUser(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range invites {
+		if !row.Invite.Open(now) {
+			continue
+		}
+		row.Invite.RevokedAt = apigen.Some(now)
+		ms = append(ms, pq.AgentSessionInviteMutation(pq.Update, row.Invite.ID, row.Invite))
+	}
+	return ms, nil
 }
 
 // RedeemRecovery sets the new credentials of the user a recovery names, as a
@@ -237,16 +203,12 @@ func RedeemRecovery(store *state.Engine, recoveryID uint64, tokenHash []byte, pa
 
 // RecoverWithRootKey sets the new credentials of a user as a write of the
 // root key and leaves the user active: the root key approves what it sets.
-func RecoverWithRootKey(store *state.Engine, userID uint64, passwordHash apigen.Maybe[string]) (*apigen.User, error) {
+func RecoverWithRootKey(store *state.Engine, userID uint64, passwordHash apigen.Maybe[string], author apigen.Author) (*apigen.User, error) {
 	ctx := context.Background()
 	var user *apigen.User
-	err := state.Write(store, apigen.RootKeyAuthor(), func(q *pq.Queries, b *state.Block) error {
+	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
 		var err error
-		user, err = q.GetFullUser(ctx, userID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
+		if user, err = found(ctx, q, userID); err != nil {
 			return err
 		}
 		ms, err := replaceCredentials(ctx, q, user, passwordHash, apigen.UserStatus_USER_STATUS_ACTIVE, b.Now())
@@ -257,81 +219,4 @@ func RecoverWithRootKey(store *state.Engine, userID uint64, passwordHash apigen.
 		return nil
 	})
 	return user, err
-}
-
-// Approve makes a locked user active, with the extra mutations the caller
-// builds for it, its grants, in the same write. It returns the user
-// mutation for the write receipt.
-func Approve(store *state.Engine, author apigen.Author, userID uint64, extra func(q *pq.Queries, userID uint64) ([]pq.Mutation, error)) (pq.Mutation, error) {
-	ctx := context.Background()
-	var m pq.Mutation
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		user, err := q.GetFullUser(ctx, userID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if user.Status == apigen.UserStatus_USER_STATUS_ACTIVE {
-			return ErrNotLocked
-		}
-		user.Status = apigen.UserStatus_USER_STATUS_ACTIVE
-		m = pq.UserMutation(pq.Update, *user)
-		more, err := extra(q, userID)
-		if err != nil {
-			return err
-		}
-		b.Apply(ctx, append([]pq.Mutation{m}, more...)...)
-		return nil
-	})
-	return m, err
-}
-
-// Reject deletes a user who followed an invite and was not approved, with
-// the sessions it holds. A user a grant names is not deleted.
-func Reject(store *state.Engine, author apigen.Author, userID uint64) error {
-	ctx := context.Background()
-	return state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		user, err := q.GetUserRow(ctx, userID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if user.Status != apigen.UserStatus_USER_STATUS_UNAPPROVED_LOCKED {
-			return ErrNotInvited
-		}
-		grants, err := q.ListAuthzGrants(ctx)
-		if err != nil {
-			return err
-		}
-		for _, row := range grants {
-			g, err := pq.AuthzGrantEntity(row)
-			if err != nil {
-				return err
-			}
-			if slices.Contains(g.Users.ExactUsers.Value.Values, userID) || slices.Contains(g.Users.AllUsersExcluding.Value.Values, userID) {
-				return ErrHoldsGrants
-			}
-		}
-		ms := []pq.Mutation{pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_USER, userID)}
-		sessions, err := q.ListUserSessionsForUser(ctx, userID)
-		if err != nil {
-			return err
-		}
-		for _, s := range sessions {
-			ms = append(ms, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_USER_SESSION, s.ID))
-		}
-		agents, err := q.ListAgentSessionsForUser(ctx, userID)
-		if err != nil {
-			return err
-		}
-		for _, s := range agents {
-			ms = append(ms, pq.DeleteMutation(apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION, s.ID))
-		}
-		b.Apply(ctx, ms...)
-		return nil
-	})
 }

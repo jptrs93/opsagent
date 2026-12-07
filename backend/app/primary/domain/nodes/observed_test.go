@@ -20,7 +20,7 @@ func TestNodeObservationHistorySurvivesRestartAndClockRegression(t *testing.T) {
 	node := testNode(s, "primary")
 	future := time.Now().Add(24 * time.Hour).UnixNano()
 	if err := state.Write(s, s.Self(), func(q *pq.Queries, b *state.Block) error {
-		write, err := q.NextNodeStatus(context.Background(), &apigen.NodeStatus{NodeID: node.ID, UpdatedAt: apigen.TimeOf(time.Unix(0, future)), IsConnected: true})
+		write, err := q.NextNodeObservedStatus(context.Background(), &apigen.NodeObservedStatus{NodeID: node.ID, UpdatedAt: apigen.TimeOf(time.Unix(0, future)), IsConnected: true})
 		if err != nil {
 			return err
 		}
@@ -35,9 +35,9 @@ func TestNodeObservationHistorySurvivesRestartAndClockRegression(t *testing.T) {
 	s = statetest.Open(path)
 	defer s.Close()
 	before := lastBlock(t, s)
-	SetNodeStatusByIdentifier(s, node.Identifier, false, time.Time{})
-	SetNodeStatusByIdentifier(s, node.Identifier, true, time.Now())
-	history := erru.Must(s.Queries().ListNodeStatusHistorySince(context.Background(), node.ID, time.Time{}))
+	Disconnected(s, node.ID)
+	Connected(s, node.ID, "", time.Now())
+	history := erru.Must(s.Queries().ListNodeObservedStatusHistorySince(context.Background(), node.ID, time.Time{}))
 	if len(history) != 3 || !history[0].IsConnected || history[1].IsConnected || !history[2].IsConnected {
 		t.Fatalf("connection history = %+v", history)
 	}
@@ -46,11 +46,11 @@ func TestNodeObservationHistorySurvivesRestartAndClockRegression(t *testing.T) {
 			t.Fatalf("clock %d = %v", i, status.UpdatedAt)
 		}
 	}
-	latest := erru.Must(s.Queries().ListLatestNodeStatuses(context.Background()))
+	latest := erru.Must(s.Queries().ListLatestNodeObservedStatuses(context.Background()))
 	if lastBlock(t, s) != before+2 || len(latest) != 1 || !bytes.Equal(latest[0].Encode(), history[2].Encode()) {
 		t.Fatalf("latest observation = %+v", latest)
 	}
-	if got := erru.Must(s.Queries().ListNodeStatusHistorySince(context.Background(), node.ID, history[0].UpdatedAt.Value)); len(got) != 2 {
+	if got := erru.Must(s.Queries().ListNodeObservedStatusHistorySince(context.Background(), node.ID, history[0].UpdatedAt.Value)); len(got) != 2 {
 		t.Fatalf("history since = %+v", got)
 	}
 }

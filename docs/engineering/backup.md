@@ -34,7 +34,10 @@ A file is a sequence of records, and a record is one block in a frame
 
 - The payload is the `Block` of `events.proto` in its wire encoding, as
   `datamodel/block_log_proposed/block.dm` states it: `block_seq`, the
-  epoch, the stream block of each stream the block writes, and the seal.
+  epoch, the time of the block, the stream block of each stream the block
+  writes, and the seal. The header of an event holds no time of the
+  primary, so a file of `format6/`, whose records hold it there, is not a
+  file of `format7/`.
 - The payload of a mutation is the bytes the log stores. The hash of a
   stream is over those bytes, and an encoding of a decoded entity need not
   give them back. `pq/blockfile.go` writes a record from the stored rows
@@ -46,8 +49,8 @@ A file is a sequence of records, and a record is one block in a frame
 ## The bucket layout
 
 ```
-<backup path>/format6/blocks_000000000001_000000048213.bin.gz
-<backup path>/format6/blocks_000000048214_000000048219.bin
+<backup path>/format7/blocks_000000000001_000000048213.bin.gz
+<backup path>/format7/blocks_000000048214_000000048219.bin
 ```
 
 - The directory names the storage format of the log
@@ -103,7 +106,11 @@ change. The primary reads `LastBlockSeq` under the write lock
   before it deletes.
 - **Other formats.** A directory of an older format is deleted once the
   directory of the run's format holds the whole local log. A directory of a
-  newer format is never deleted: a newer release wrote it.
+  newer format is never deleted: a newer release wrote it. So the first
+  primary of format 7 deletes `format6/`, which holds the log with the
+  system deployments, once `format7/` holds the converted log. The copy the
+  conversion leaves beside the database (`<db>.pre-format-7`) is then the
+  only copy of the log before it ([Storage format 7](api.md#storage-format-7)).
 - **Stop.** A stop uploads the blocks written since the last upload, for up
   to 20 seconds.
 
@@ -146,7 +153,7 @@ The installer reaches no bucket and takes no bucket credential.
 ### The copy
 
 The copy is a local directory that holds the directories of the backup
-path: `<directory>/format6/` with the files of the bucket under their
+path: `<directory>/format7/` with the files of the bucket under their
 names. Any tool that copies the objects of a bucket makes it. The restore
 command of the Settings page shows the AWS CLI:
 

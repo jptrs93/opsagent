@@ -73,6 +73,7 @@ were to run Raft, and was revised on 2026-11-27 for a leader and a standby
 | A block is built in memory and applied in one state store transaction, which commits after the sync returns | [Write path](#write-path) | Agreed |
 | A mutation that returns an error has touched nothing, and an error after the first touch stops the process | [Mutation contract](#mutation-contract) | Agreed as the pattern |
 | Checks under the lock reduced to the staged state | [Validation against staged state](#validation-against-staged-state) | A stated direction; not for now |
+| The leader's clock is stated once in a block and not in the header of each event | [The time of a block](#the-time-of-a-block) | Stated by the user 2026-12-07 and built that day, with the choices of the assistant listed there |
 | What cuts a block | [What cuts a block](#what-cuts-a-block) | Open |
 | The order at a cut; the process stops on a sync error | [Order at a cut](#order-at-a-cut) | Agreed |
 | One code path for a self-hosted cluster and the managed service | [Tenancy](#tenancy) | Proposed |
@@ -87,6 +88,7 @@ statements about other systems are from memory or from a web search on
 type Block                   // one block of a tenant, complete with its seal
   block_seq: u64             // the tenant's one order
   epoch:     u64             // the control entry the leader writes under
+  time:      i64             // the leader's clock at the block; the time of every write of it
   core:      ?StreamBlock    // absent when the block writes nothing to the stream
   reported:  ?StreamBlock
   seal:      BlockSeal
@@ -99,7 +101,6 @@ type WriteEvent              // the mutations of one author to one stream
   mutations: []Mutation      // all of one stream
 
 type EventHeader
-  time:        u64           // the leader's clock
   author:      u64           // with its kind and its session
   author_time: u64           // the author's clock at the write
 
@@ -187,10 +188,12 @@ type ControlEntry            // the control stream; never written by the leader
   The watermark moves to the write connection of a worker. The model above
   and the data model files state this. The two points before this one
   predate it.
-- The state root of a stream is a field of that stream's head. It is the root
-  of the stream's state tree (see
-  [Entity state trees](entity-state-trees.md)). Agreed on 2026-11-29: the
-  model is of the target, and the state trees for users are the direction.
+- The state root of a stream is a field of that stream's head. Agreed on
+  2026-11-29: the model is of the target, and the state trees for users are
+  the direction. It was the root of the stream's state tree until
+  2026-12-06. Since then it is the result of a hash scheme over the entities
+  of the stream that are not pruned, independent of the structure of the
+  state trees (see [The state root](entity-state-trees.md#the-state-root)).
 - A block that does not write a stream leaves the head of that stream as it
   was.
 - An earlier form stored the signature beside the block as a `BlockSignature`.
@@ -420,7 +423,7 @@ The mutation functions that write more than one stream today:
 | Operation | Core | Other stream |
 |---|---|---|
 | A status report | The instances the scheduler's `reconcile` changes | The status, in node-reported |
-| An enrolment request | The node row | The node status, in node-reported |
+| An enrolment request, until 2026-12-06 | The node row | The node status, in node-reported. Since that day the request writes core alone, and the primary writes the observed status in a block of its own |
 | The eviction of a node | The deployments, the finalised instances, the keyslots, the node | The removal of the instance and node statuses and the release of the chunk records, in node-reported |
 
 Each becomes two events or more in one block. The first full session of a
@@ -828,8 +831,8 @@ longer `Commit`.
 | Class | Operations | A repeat today |
 |---|---|---|
 | A change that states the version it replaces | Updates and deletes of a deployment, a network policy, a domain policy and a node access policy. The update of a grant. Drain, evict and the acceptance of an enrolment. A value set that rolls deployments | Refused as a conflict. `expected_seq` is optional on each of them |
-| A create under a unique name | A deployment, a user, a grant template, a secret, a plain value, an asset, a directory, a policy | Refused: the name exists |
-| A change that sets a state | A rename, a move, a delete, a revoke, the upload of the same content to an asset, a status report, a node's observed meta, the chunk sync, a chunk marked archived, an enrolment request | The same state |
+| A create under a unique name | A deployment, a user, a grant template, a secret, a plain value, an asset, a directory, a policy. Since 2026-12-06 the node of an enrolment request, by its identifier | Refused: the name exists |
+| A change that sets a state | A rename, a move, a delete, a revoke, the upload of the same content to an asset, a status report, a node's observed meta, the chunk sync, a chunk marked archived | The same state |
 | A write of the primary | The scheduler, the seeds and built-ins | No client and no retry |
 | A create with no name | A grant without a name, a user session, an agent session, an enrol or recovery link | A second row. A second grant is redundant. A second session or link is unused and expires |
 | A new version with no stated version | A secret or plain value set without deployments, a generated secret, the cluster settings | A second version. For a generated secret it has another value, and the last one is current |
@@ -844,7 +847,7 @@ The changes to requests that follow. None is built.
 | A grant | A create equal in content to a live one is refused |
 | The restart of a deployment | Covered by the required token. The request can also name the generation it moves to |
 | The reset of a nix store | To be read, then the same treatment |
-| A session, a link, a recovery code | Left as it is. The reply holds a secret. The reply was lost, so the client needs a new one, and a stored reply would be a stored secret |
+| A session, a link, a root key | Left as it is. The reply holds a secret. The reply was lost, so the client needs a new one, and a stored reply would be a stored secret |
 
 The replay of a signed create has no earlier write to name. Its rule is in
 [The replay of a create](#the-replay-of-a-create).
@@ -917,6 +920,31 @@ What it costs, not worked through:
 - A change of the encoder or of a prune rule is a change of the protocol.
 - Proposed here: the rules stay few and general, such as the id at version 1.
   A list of server-set fields for each type is avoided.
+
+### The time of a block
+
+Until 2026-12-07 the header of every event stated the leader's clock, and
+the time of a block was read from its last event. The user stated the
+change that day: the time is at the level of the block alone, the write
+metadata of an entity may still carry it as a copy, the same for every
+write of a block, and the engine gives the metadata of the last block as
+one struct through one method, as a step towards the minimum materialised
+state of `datamodel/state_trees/min_materialised_state.dm`. It is built as
+part of storage format 7 ([api.md](../engineering/api.md#a-block)).
+
+| Decision | Standing |
+|---|---|
+| `Block.time`, no time of the leader in the header of an event, `acceptance.time` and `created_time` as copies of it | Stated by the user |
+| `BlockMeta {block_seq, epoch, time, seal}` and one method, `Engine.Head()`, in place of `LastBlockSeq`, `LastBlockTime`, `LogBytes` and `Heads` | Stated by the user. The name `Head` and the fields were chosen by the assistant |
+| The size of the log is beside the block in `state.Head` and not in `BlockMeta`: it depends on the encoding of a block file and no hash is over it | Chosen by the assistant |
+| The time of a block is an input of the hash of each stream the block writes, after `block_seq` | Chosen by the assistant. Without it nothing would hold the time, since no header states it |
+| The conversion is part of the one to format 7, which sealed every block again already. A block whose events are of different times refuses it | Chosen by the assistant. The flippingcopilot log holds no such block |
+| The clock is read once when a block is opened, so the operations of a block of several operations read one time | Chosen by the assistant. A block holds one operation in production |
+| A `BlockFrame` states its block as a `BlockMeta`, and `CoreFrame` and `ReportedFrame` state no `write_seq` | Chosen by the assistant and not confirmed. The assistant had said it would leave the frame and then read "the full refactor" as including it |
+| The seal in a frame sends the hash of the log of each stream to every viewer and in the JSON form an agent reads | A consequence of the row above, not confirmed. A viewer checks nothing against it |
+| `state.Trees` hold no block number: the head of the engine is the block they are at | Chosen by the assistant |
+| `author_time` stays in the header and equals the time of the block | Unchanged. No author states a time of its own yet |
+| No law that the time of a block is at or after the time of the block before | Not adopted. The assistant proposed it, and the flippingcopilot log has 93 blocks (among blocks 1562 to 2773) whose time is before that of the block before, two of them at time 0, from the conversions of earlier releases. A law from a later block on, or a clock that never goes back in the engine, is open |
 
 ## Storage
 

@@ -68,7 +68,8 @@ message HttpsWebSettings {
 
 message ClusterListenSettings {
   StringSetting listen = 1 [(cp.go_value) = true];
-  StringSetting enrollment_listen = 2 [(cp.go_value) = true];
+  reserved 2;
+  reserved "enrollment_listen";
 }
 
 message RepoSettings {

@@ -22,6 +22,8 @@ const (
 	NodeLive     = 5
 	NodeScope    = 6
 	NodeSelf     = 7
+	NodeEntity   = 8
+	NodeProfile  = 9
 
 	PeersBySpace   = 4
 	PeersByIngress = 5

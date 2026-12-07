@@ -88,26 +88,8 @@ service ApiServer {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1UserInvitesRevoke(UserInviteRevokeRequest) returns (BlockFrame) {
-    option (cp.url) = "/v1/user-invites/revoke";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
   rpc PostV1UserRecoveriesCreate(UserRecoveryCreateRequest) returns (UserLinkCreated) {
     option (cp.url) = "/v1/user-recoveries/create";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1UserRecoveriesRevoke(UserRecoveryRevokeRequest) returns (BlockFrame) {
-    option (cp.url) = "/v1/user-recoveries/revoke";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1UsersApprove(UserApproveRequest) returns (BlockFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1UsersReject(UserRejectRequest) returns (cp.Empty) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
@@ -159,11 +141,6 @@ service ApiServer {
     option (cp.policy) = { policy_type: NO_AUTH };
   }
 
-  rpc PostV1AgentSessionsApprove(AgentSessionApproveRequest) returns (AgentSession) {
-    option (cp.url) = "/v1/agent-sessions/approve";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
   rpc PostV1AgentSessionsCreate(cp.Empty) returns (AgentSessionCreated) {
     option (cp.url) = "/v1/agent-sessions/create";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
@@ -181,120 +158,128 @@ service ApiServer {
 
   rpc PostV1GlobalEvents(EventStreamRequest) returns (EventStreamMsg) {
     option (cp.url) = "/v1/global/events";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "root" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" scopes: "root" };
   }
 
   rpc PostV1GlobalEventStream(EventStreamRequest) returns (stream EventStreamMsg) {
     option (cp.url) = "/v1/global/event-stream";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "root" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" scopes: "root" };
   }
 
   rpc PostV1GlobalExportedConfig(cp.Empty) returns (ExportedConfigBlob) {
     option (cp.url) = "/v1/global/exported-config";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1MovesPreview(MovePreviewRequest) returns (MovePreview) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1DeploymentsRecentlyDeleted(RecentlyDeletedDeploymentsRequest) returns (RecentlyDeletedDeployments) {
     option (cp.url) = "/v1/deployments/recently-deleted";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1DeploymentsHistory(DeploymentHistoryRequest) returns (DeploymentHistory) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1DeploymentsVersions(DeploymentVersionsRequest) returns (DeploymentVersions) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
+  }
+
+  rpc PostV1Releases(ReleasesRequest) returns (Releases) {
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1DeploymentsLogQuery(LogQueryRequest) returns (LogQueryResponse) {
     option (cp.url) = "/v1/deployments/log-query";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1DeploymentsRunReport(DeploymentRunReportRequest) returns (DeploymentRunReport) {
     option (cp.url) = "/v1/deployments/run-report";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1MetricsQuery(MetricsQueryRequest) returns (MetricsQueryResponse) {
     option (cp.url) = "/v1/metrics/query";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1MetricsLatest(MetricsLatestRequest) returns (MetricsLatestResponse) {
     option (cp.url) = "/v1/metrics/latest";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1MetricsNodesQuery(NodeMetricsQueryRequest) returns (NodeMetricsQueryResponse) {
     option (cp.url) = "/v1/metrics/nodes/query";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1MetricsNodesLatest(NodeMetricsLatestRequest) returns (NodeMetricsLatestResponse) {
     option (cp.url) = "/v1/metrics/nodes/latest";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1DeploymentsPrepareOutput(PrepareOutputRequest) returns (stream PrepareOutputChunk) {
     option (cp.url) = "/v1/deployments/prepare-output";
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1ReposValidate(RepoValidateRequest) returns (RepoValidateResponse) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1NodesEvict(NodeEvictRequest) returns (BlockFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1NodesExposure(NodeExposureRequest) returns (NodeExposure) {
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
+  }
+
+  // GetV1NodeInvitesClusterCa is the fingerprint of the cluster CA, which the
+  // link of a node invite carries. The browser makes the token of an invite
+  // and the link, and creates the invite through the write.
+  rpc GetV1NodeInvitesClusterCa(cp.Empty) returns (ClusterCaFingerprint) {
+    option (cp.url) = "/v1/node-invites/cluster-ca";
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc GetV1NodesEnrollmentsInfo(cp.Empty) returns (NodeEnrollmentInfo) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+  // PostV1NodesEnrollmentsRequest is the request of a machine for
+  // enrolment: a write of the operation group of enrolment requests, which
+  // the invite of the token authors.
+  rpc PostV1NodesEnrollmentsRequest(NodeEnrollmentRequest) returns (WriteReply) {
+    option (cp.policy) = { policy_type: NO_AUTH };
   }
 
-  rpc PostV1NodesEnrollmentsAccept(EnrollmentAcceptRequest) returns (EnrollmentRequestStatus) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+  // PostV1NodesEnrollmentsCertificate is what a machine asks until its
+  // request is answered: the state of the node of its key, with its
+  // certificate once a user accepted it.
+  rpc PostV1NodesEnrollmentsCertificate(NodeCertificateRequest) returns (NodeCertificateReply) {
+    option (cp.policy) = { policy_type: NO_AUTH };
   }
 
-  // PostV1Write is the one write of whole-entity mutations. The frame it
-  // answers with holds every entity the write touched, within what the
-  // caller takes.
-  rpc PostV1Write(WriteRequest) returns (BlockFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SecretsCreate(SecretCreateRequest) returns (BlockFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SecretsSet(SecretSetRequest) returns (BlockFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+  // PostV1Write is the one write of whole-entity mutations. The mux runs no
+  // generated validation on the request: the engine checks the write against
+  // the types and the laws. It answers 200 with a receipt or with the refusal
+  // of the write.
+  rpc PostV1Write(WriteRequest) returns (WriteReply) {
+    option (cp.go_unvalidated) = true;
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1SecretsGenerate(SecretGenerateRequest) returns (BlockFrame) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
   }
 
-  rpc PostV1SecretsRename(SecretRenameRequest) returns (BlockFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
-  rpc PostV1SecretsMove(SecretMoveRequest) returns (BlockFrame) {
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
-  }
-
   rpc PostV1SecretsReveal(SecretRevealRequest) returns (SecretRevealResponse) {
     option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+  }
+
+  // PostV1SecretsCheckCertificate reads a version of a secret as the
+  // certificate of a hostname. It changes nothing. A write of a deployment
+  // does not make this check: a client makes it before the write.
+  rpc PostV1SecretsCheckCertificate(SecretCertificateCheckRequest) returns (SecretCertificateCheck) {
+    option (cp.url) = "/v1/secrets/check-certificate";
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
   rpc PostV1SecretsUnlock(SecretUnlockRequest) returns (SecretsStatusResponse) {
@@ -306,13 +291,16 @@ service ApiServer {
     option (cp.url) = "/v1/assets/content";
     option (cp.go_custom) = true;
     option (cp.compression) = COMPRESSION_MODE_NEVER;
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
-  rpc PostV1AssetsUpload(cp.Empty) returns (BlockFrame) {
-    option (cp.url) = "/v1/assets/upload";
+  // PostV1AssetsContent stores the bytes of the request body in the content
+  // store and answers with the key that names them, their hash and their
+  // size. It writes no asset: a write of an asset names the content after.
+  rpc PostV1AssetsContent(cp.Empty) returns (StoredAssetContent) {
+    option (cp.url) = "/v1/assets/content";
     option (cp.go_custom) = true;
-    option (cp.policy) = { policy_type: ANY_OF scopes: "full" };
+    option (cp.policy) = { policy_type: ANY_OF scopes: "full" scopes: "account" };
   }
 
 }

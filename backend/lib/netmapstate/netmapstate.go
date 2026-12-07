@@ -1,24 +1,24 @@
-// Package netmapstate holds the network a node last read from its projection,
+// Package netmapstate holds the network the core of a node last derived,
 // shared between the cluster session and the netstate writer.
 package netmapstate
 
 import (
 	"sync"
 
-	"github.com/jptrs93/opsagent/backend/lib/projection"
+	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
 type Holder struct {
 	mu          sync.Mutex
-	state       *projection.Net
-	subscribers map[chan *projection.Net]struct{}
+	state       *apigen.NodeNet
+	subscribers map[chan *apigen.NodeNet]struct{}
 }
 
 func NewHolder() *Holder {
-	return &Holder{subscribers: make(map[chan *projection.Net]struct{})}
+	return &Holder{subscribers: make(map[chan *apigen.NodeNet]struct{})}
 }
 
-func (h *Holder) Set(state *projection.Net) {
+func (h *Holder) Set(state *apigen.NodeNet) {
 	if state == nil {
 		return
 	}
@@ -38,16 +38,16 @@ func (h *Holder) Set(state *projection.Net) {
 	}
 }
 
-func (h *Holder) Get() *projection.Net {
+func (h *Holder) Get() *apigen.NodeNet {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.state
 }
 
-func (h *Holder) SnapshotAndSubscribe() (*projection.Net, <-chan *projection.Net, func()) {
+func (h *Holder) SnapshotAndSubscribe() (*apigen.NodeNet, <-chan *apigen.NodeNet, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	updates := make(chan *projection.Net, 1)
+	updates := make(chan *apigen.NodeNet, 1)
 	h.subscribers[updates] = struct{}{}
 	var once sync.Once
 	return h.state, updates, func() {

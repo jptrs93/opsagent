@@ -1,6 +1,6 @@
 import van from "vanjs-core";
 import {written, SECRET, SYSTEM_CONFIG} from "../state/tree.js";
-import {update, write} from "../state/write.js";
+import {createSecret, setSecret, update, write} from "../state/write.js";
 import {capi} from "../capi/index.js";
 import {rootKeyDialog} from "../components/rootKeyRotate.js";
 import {codeBlock} from "../components/codeBlock.js";
@@ -11,6 +11,9 @@ import {
     closeIcon, eyeOpenIcon, infoIcon, plusIcon, searchIcon, secretKeyIcon,
 } from "../lib/icons.js";
 import {secretRefsS, secretsStatusS, systemConfigS, plainValueRefsS} from "../state/deployments.js";
+
+// The space a secret made from a setting is created in.
+const DEFAULT_SPACE_ID = 1;
 
 const {button, col, colgroup, div, h2, input, label: labelEl, option, p, select, span, table, tbody, td, tr} = van.tags;
 
@@ -86,7 +89,6 @@ const emptySettings = () => ({
     },
     cluster: {
         listen: stringSetting(":9443"),
-        enrollmentListen: stringSetting(":9444"),
     },
     auth: {
         passwordLoginEnabled: boolSetting(false),
@@ -212,7 +214,6 @@ const settingsSections = [
         title: "Cluster",
         settings: [
             {label: "Cluster listen", key: "CLUSTER_LISTEN", type: "text", setting: (cfg) => cfg.cluster?.listen, apply: applyTo("cluster", "listen")},
-            {label: "Cluster enrollment listen", key: "ENROLLMENT_LISTEN", type: "text", setting: (cfg) => cfg.cluster?.enrollmentListen, apply: applyTo("cluster", "enrollmentListen")},
         ],
     },
     {
@@ -416,10 +417,7 @@ export function settingsPage() {
         if (!target) throw new Error("No setting selected for the new secret");
         try {
             error.val = null;
-            const saved = await capi.postV1SecretsCreate({
-                key: name,
-                value: new TextEncoder().encode(value),
-            });
+            const saved = await createSecret({spaceId: DEFAULT_SPACE_ID, key: name, value});
             const secret = written(saved, SECRET);
             patchDraft(target.settingKey, {secretKey: refKey(secret?.id, secret?.meta?.valueVersion)});
         } catch (e) {
@@ -461,10 +459,7 @@ export function settingsPage() {
         if (!target) throw new Error("No secret selected for editing");
         try {
             error.val = null;
-            const saved = await capi.postV1SecretsSet({
-                secretId: target.stableId,
-                value: new TextEncoder().encode(value),
-            });
+            const saved = await setSecret(target.stableId, value);
             const secret = written(saved, SECRET);
             patchDraft(target.settingKey, {secretKey: refKey(secret?.id, secret?.meta?.valueVersion)});
         } catch (e) {
@@ -515,7 +510,6 @@ export function settingsPage() {
             ["--require-passkey", boolValue(effectiveBoolSettingValue(cfg.auth?.requirePasskey, false))],
             ["--web-listen", webListen || ":443"],
             ["--cluster-listen", effectiveStringSettingValue(cfg.cluster?.listen, ":9443")],
-            ["--enrollment-listen", effectiveStringSettingValue(cfg.cluster?.enrollmentListen, ":9444")],
             ["--restore-blocks", RESTORE_BLOCKS_DIR],
         ];
         const acmeHosts = effectiveStringSettingValue(httpsWeb.acmeHosts, "");

@@ -1,9 +1,9 @@
--- The complete secondary (worker) schema. A worker's database holds only
--- machine-local runtime state: the durable assignment blobs pushed by the
--- primary, the append-only status history the worker itself writes, sealed
--- copies of the runtime inputs its workloads need for cold start, and small
--- machine-local key/value state. Nothing here is replicated, and none of the
--- primary's control-plane data (users, secrets, plain values, assets, nodes) ever
+-- The complete secondary (worker) schema. A worker's database is the core's:
+-- the projection tree the node last received from the primary, the
+-- append-only status history the node itself writes, sealed copies of the
+-- runtime inputs its workloads need for cold start, and small machine-local
+-- key/value state. Nothing here is replicated, and none of the primary's
+-- control-plane data (users, secrets, plain values, assets, nodes) ever
 -- touches this file — a copy of secondary.db carries no cluster credentials
 -- or cross-node state.
 --
@@ -11,9 +11,9 @@
 -- worker appends rows locally and sends them to the primary, which holds
 -- them as the statuses of the instance in primarydb.
 
--- Small machine-local key/value state, e.g. the worker's cached cluster network
--- parameters (programmed into the network on boot before the primary is
--- reachable). Never replicated.
+-- Small machine-local key/value state: the format version, the node id the
+-- core stored at enrolment, and the spine of the projection tree. Never
+-- replicated.
 CREATE TABLE IF NOT EXISTS local_kv (
     key   TEXT PRIMARY KEY,
     value BLOB NOT NULL
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS local_kv (
 -- Each row is sealed under this node's own machine KEK, which is independent of
 -- the primary's key hierarchy and lives outside the DB — so this file alone
 -- decrypts nowhere, including on the primary. There is deliberately no key
--- hierarchy and no recovery slot: the primary is authoritative, so a lost
+-- hierarchy and no root key: the primary is authoritative, so a lost
 -- machine key just means refetching.
 --
 -- Rows never go stale. Secret and plain values are immutable and versioned,
@@ -49,30 +49,24 @@ CREATE TABLE IF NOT EXISTS local_runtime_inputs (
 -- row for each leaf, and for each branch with no child, under a path of the
 -- node's scope. The levels above the scope are one blob in local_kv under
 -- projection_tree_spine. Written in the transaction that applies a frame.
--- Nothing reads it yet.
+-- A node that starts and does not reach the primary within the boot timeout
+-- reads its first desired state from it.
 CREATE TABLE IF NOT EXISTS projection_tree (
     path BLOB PRIMARY KEY,     -- each element of the path as 8 bytes, big-endian
     kind INTEGER NOT NULL,     -- 0 = branch with no child, 1 = leaf
     leaf BLOB NOT NULL
 ) WITHOUT ROWID;
 
--- Durable copy of each non-final InstanceState blob pushed by the
--- primary. This is the worker's source of truth for what it should be running:
--- each blob is a full assignment with its pinned config version, so workloads
--- cold-start without the primary being reachable.
-CREATE TABLE IF NOT EXISTS local_scheduled_instance_cache (
-    instance_id INTEGER PRIMARY KEY,
-    blob        BLOB NOT NULL
-);
-
 -- The statuses of each instance this node runs. A status is a version the
 -- node states: 1 for the first status of an instance and the next number for
 -- each later one. The row with the greatest version is the current status.
 -- The node reports the versions above the one the primary holds, and takes
 -- the number after the primary's for its current status when it is behind
--- (app/secondary/cluster_session.go). A row with version 0 is the last
+-- (app/secondary/core/statuses.go). A row with version 0 is the last
 -- status a release before format 4 wrote, which has no number. Rows are
--- never deleted, and this local copy is never replicated.
+-- never deleted, and this local copy is never replicated. The latest row of
+-- each instance goes to the reconciler in every desired state, so a runner
+-- re-attaches to the container its restart count names.
 --
 -- Every secondary read here is covered by the primary key.
 CREATE TABLE IF NOT EXISTS scheduled_instance_status (

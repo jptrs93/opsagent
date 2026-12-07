@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
 )
@@ -112,7 +113,7 @@ func TestOpenRefusesADatabaseFromANewerRelease(t *testing.T) {
 func TestANewClusterStartsWithTheGenesisBlock(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "primary.db")
-	CreateCluster(dbPath, PrimaryNode{Name: "first", Identifier: "machine-a", Underlay: netip.MustParseAddr("192.0.2.7"), WGPublicKey: "key"})
+	CreateCluster(dbPath, PrimaryNode{Name: "first", Identifier: "machine-a", Underlay: netip.MustParseAddr("192.0.2.7"), WGPublicKey: "key", Release: testRelease})
 	q := Open(dbPath)
 	blocks, err := q.Blocks(ctx, 0, 10)
 	if err != nil || len(blocks) != 1 || blocks[0].BlockSeq != 1 {
@@ -129,6 +130,12 @@ func TestANewClusterStartsWithTheGenesisBlock(t *testing.T) {
 	want := []apigen.CoreEntityType{space, space}
 	for range nodeaccess.Builtins() {
 		want = append(want, access)
+	}
+	for range authz.BuiltinTemplates() {
+		want = append(want, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT_TEMPLATE)
+	}
+	for range authz.BuiltinGrants() {
+		want = append(want, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT)
 	}
 	if want = append(want, domain, node); !slices.Equal(types, want) {
 		t.Fatalf("the genesis block holds %v, want %v", types, want)
@@ -179,7 +186,7 @@ func TestCreateClusterRefusesADatabaseThatExists(t *testing.T) {
 			t.Fatalf("a second create stopped with %q", message)
 		}
 	}()
-	CreateCluster(dbPath, PrimaryNode{Name: "second", Identifier: "machine-b"})
+	CreateCluster(dbPath, PrimaryNode{Name: "second", Identifier: "machine-b", Release: testRelease})
 }
 
 func seedCloneForTest(t *testing.T, q *Queries) (source, clone uint64) {
@@ -303,8 +310,8 @@ func TestAnUnknownStoredKindIsAnError(t *testing.T) {
 		"a source on a plain create": {apigen.MutationKind_MUTATION_KIND_CREATE, 3, "names source 3"},
 	} {
 		q := openForTest(filepath.Join(t.TempDir(), "primary.db"))
-		if _, err := q.db.ExecContext(ctx, `INSERT INTO blocks (block_seq, epoch, core_write_seq, core_hash, reported_write_seq, reported_hash) VALUES (2, 1, 2, x'', 0, x'');
-INSERT INTO core_write_events (write_seq, block_seq, time, author_kind, author, session_kind, session_id, author_time) VALUES (2, 2, 1000, 2, 1, 0, 0, 1000)`); err != nil {
+		if _, err := q.db.ExecContext(ctx, `INSERT INTO blocks (block_seq, epoch, time, core_write_seq, core_hash, reported_write_seq, reported_hash) VALUES (2, 1, 1000, 2, x'', 0, x'');
+INSERT INTO core_write_events (write_seq, block_seq, author_kind, author, session_kind, session_id, author_time) VALUES (2, 2, 2, 1, 0, 0, 1000)`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := q.db.ExecContext(ctx, `INSERT INTO core_write_event_mutations (write_seq, idx, entity_type, entity_id, kind, version, source_id, payload) VALUES (2, 0, ?, 5, ?, 1, ?, ?)`,

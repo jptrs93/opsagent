@@ -61,47 +61,8 @@ func SubscribeBlocks(s *Engine) (chan *apigen.Block, func()) {
 	return ch, unsubscribe
 }
 
-func (s *Engine) MustFetchScheduledSnapshotAndSubscribe(predicate storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func()) {
-	ctx := context.Background()
-	q := s.q
-	return Subscribe(s, func() []apigen.InstanceState {
-		return liveScheduledStates(q, predicate)
-	}, func(c *Commit) ([]apigen.InstanceState, bool) {
-		var out []apigen.InstanceState
-		for _, id := range affectedInstanceIDs(c.Block) {
-			state, err := q.GetInstanceState(ctx, id)
-			if err != nil {
-				continue
-			}
-			if predicate == nil || predicate(*state) {
-				out = append(out, *state)
-			}
-		}
-		return out, len(out) > 0
-	})
-}
-
 func (s *Engine) FetchScheduledSnapshot(predicate storage.InstancePredicate) []apigen.InstanceState {
 	return liveScheduledStates(s.q, predicate)
-}
-
-func affectedInstanceIDs(b *apigen.Block) []uint64 {
-	seen := map[uint64]bool{}
-	var ids []uint64
-	add := func(id uint64) {
-		if !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	for m := range b.Mutations() {
-		switch m.Type() {
-		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE, apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
-			add(m.EntityID())
-		}
-	}
-	slices.Sort(ids)
-	return ids
 }
 
 func liveScheduledStates(q *pq.Queries, predicate storage.InstancePredicate) []apigen.InstanceState {

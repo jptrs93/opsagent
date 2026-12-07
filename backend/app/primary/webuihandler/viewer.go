@@ -4,8 +4,8 @@ import (
 	"slices"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/viewscope"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
@@ -32,7 +32,7 @@ func (c *treeRules) of(trees *state.Trees) *authz.Rules {
 	for _, id := range ids {
 		grants = append(grants, trees.Grants[id])
 	}
-	c.gen, c.rules = trees.AccessGen, authz.NewRules(trees.Templates, grants)
+	c.gen, c.rules = trees.AccessGen, authz.NewRules(trees.Templates, grants, trees.Approved)
 	return c.rules
 }
 
@@ -40,9 +40,7 @@ func (c *treeRules) of(trees *state.Trees) *authz.Rules {
 // state lock.
 func (h *Handler) viewerLocked(ctx apigen.Context, trees *state.Trees) viewscope.Viewer {
 	v := viewscope.Viewer{Delegated: ctx.Delegated}
-	if ctx.User != nil {
-		v.UserID = ctx.User.ID
-	}
+	v.Who, _ = principalOf(ctx)
 	if h.Authz != nil {
 		v.Rules = h.treeRules.of(trees)
 		v.Checked = true
@@ -53,11 +51,7 @@ func (h *Handler) viewerLocked(ctx apigen.Context, trees *state.Trees) viewscope
 // receiptFrame is a receipt: the changes to the core tree at the last block.
 // The caller holds the write lock.
 func (h *Handler) receiptFrame(sent *statetree.Sent) *apigen.BlockFrame {
-	head, _ := h.Store.Heads()
-	return &apigen.BlockFrame{
-		BlockSeq: h.Store.LastBlockSeq(), Time: h.Store.LastBlockTime(),
-		Core: apigen.Some(apigen.CoreFrame{WriteSeq: head, Changes: sent.Core}),
-	}
+	return &apigen.BlockFrame{Block: h.Store.Head().Block, Core: apigen.Some(apigen.CoreFrame{Changes: sent.Core})}
 }
 
 func (h *Handler) receipt(ctx apigen.Context, typ apigen.CoreEntityType, id uint64, filtered bool) *apigen.BlockFrame {

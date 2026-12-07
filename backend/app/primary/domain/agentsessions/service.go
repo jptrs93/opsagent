@@ -84,21 +84,6 @@ func (s *Service) ListAgentSessionsForUser(userID uint64) ([]Record, error) {
 	return out, nil
 }
 
-// ListPendingAgentSessionsForUser returns the user's open session requests,
-// newest first. There is normally at most one, but stale requests are only
-// closed lazily, so a caller has to be prepared for several.
-func (s *Service) ListPendingAgentSessionsForUser(userID uint64) ([]Record, error) {
-	rows, err := s.store.Queries().ListPendingAgentSessionsForUser(context.Background(), userID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Record, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, agentSessionRowToRecord(row))
-	}
-	return out, nil
-}
-
 // appendTransition applies change to the live row and publishes the result
 // as an update; a change that returns false writes nothing.
 func (s *Service) appendTransition(id string, author apigen.Author, change func(row *pq.AgentSession) bool) (bool, error) {
@@ -122,30 +107,6 @@ func (s *Service) appendTransition(id string, author apigen.Author, change func(
 	return changed, err
 }
 
-// SetAgentSessionStatus moves a session to a new state. approvedAt is
-// written together with it so the row can never claim a state whose
-// timestamp is missing.
-func (s *Service) SetAgentSessionStatus(id string, status apigen.AgentSessionStatus, approvedAt time.Time, author apigen.Author) error {
-	_, err := s.appendTransition(id, author, func(row *pq.AgentSession) bool {
-		row.Status, row.ApprovedAt = int64(status), unixOrZero(approvedAt)
-		return true
-	})
-	return err
-}
-
-// ApproveAgentSession approves one of userID's pending requests. It reports
-// false when the row was not pending, which is how a second approval of the
-// same request is rejected.
-func (s *Service) ApproveAgentSession(id string, userID uint64, at time.Time, author apigen.Author) (bool, error) {
-	return s.appendTransition(id, author, func(row *pq.AgentSession) bool {
-		if row.UserID != userID || row.Status != int64(apigen.AgentSessionStatus_AGENT_SESSION_STATUS_PENDING) {
-			return false
-		}
-		row.Status, row.ApprovedAt = int64(apigen.AgentSessionStatus_AGENT_SESSION_STATUS_APPROVED), at.Unix()
-		return true
-	})
-}
-
 // ClaimAgentSessionToken records a freshly minted token against an approved
 // session and reports whether this caller was the one that claimed it. A false
 // return means another request got there first; the caller must discard the
@@ -158,20 +119,6 @@ func (s *Service) ClaimAgentSessionToken(id string, tokenHash []byte, tokenPrefi
 		row.TokenHash, row.TokenPrefix, row.ExpiresAt = tokenHash, tokenPrefix, unixOrZero(expiresAt)
 		return true
 	})
-}
-
-// RevokeAgentSession is scoped by user id so one operator cannot revoke
-// another's session by guessing its id. A session already rejected
-// or revoked is left as it is.
-func (s *Service) RevokeAgentSession(id string, userID uint64, status apigen.AgentSessionStatus, author apigen.Author) error {
-	_, err := s.appendTransition(id, author, func(row *pq.AgentSession) bool {
-		if row.UserID != userID || row.Status == int64(apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REJECTED) || row.Status == int64(apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REVOKED) {
-			return false
-		}
-		row.Status = int64(status)
-		return true
-	})
-	return err
 }
 
 func unixOrZero(t time.Time) int64 {

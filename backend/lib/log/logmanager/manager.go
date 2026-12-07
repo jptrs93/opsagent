@@ -3,7 +3,6 @@ package logmanager
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -14,8 +13,6 @@ import (
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
-	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/logdb"
 )
 
@@ -25,11 +22,6 @@ var (
 	defaultSearchWindow    = 12 * time.Hour
 	fieldStatsSample       = int64(5_000)
 )
-
-type instanceStore interface {
-	FetchScheduledSnapshot(predicate storage.InstancePredicate) []apigen.InstanceState
-	MustFetchScheduledSnapshotAndSubscribe(predicate storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func())
-}
 
 type Manager struct {
 	ctx           context.Context
@@ -43,6 +35,10 @@ type Manager struct {
 	unlinkMu      sync.Mutex
 	pendingUnlink map[string]struct{}
 	sealSkip      map[int64]bool
+
+	alignMu   sync.Mutex
+	producing map[uint64]int32
+	scanOnce  sync.Once
 }
 
 func newManager(db *logdb.Queries) *Manager {
@@ -55,52 +51,41 @@ func newManager(db *logdb.Queries) *Manager {
 		nudge:         make(chan struct{}, 1),
 		pendingUnlink: map[string]struct{}{},
 		sealSkip:      map[int64]bool{},
+		producing:     map[uint64]int32{},
 	}
 }
 
-func StartManager(ctx context.Context, store instanceStore, predicate storage.InstancePredicate) *Manager {
+// StartManager starts the maintenance of the log files at once. The scan
+// for new collectors starts with the first Align, so every producer the
+// instances name is counted before a collector is made for its deployment.
+func StartManager(ctx context.Context) *Manager {
 	m := newManager(logdb.Open(logDBPath()))
-	snapshot, updates, unsub := store.MustFetchScheduledSnapshotAndSubscribe(predicate)
-	producing := map[uint64]int32{}
-	m.alignProducers(producing, snapshot)
-	go m.runProducerAlignment(ctx, store, predicate, producing, updates, unsub)
-	go func() {
-		defer close(m.scanStopped)
-		for ctx.Err() == nil {
-			m.startNewCollectors()
-			contextu.Sleep(ctx, deploymentScanInterval)
-		}
-	}()
+	m.ctx = logu.AddTag(ctx, "LogManager")
 	go m.runMaintenance(ctx)
 	return m
 }
 
-func (m *Manager) runProducerAlignment(ctx context.Context, store instanceStore, predicate storage.InstancePredicate, producing map[uint64]int32, updates chan []apigen.InstanceState, unsub func()) {
-	defer func() { unsub() }()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case _, ok := <-updates:
-			if !ok {
-				unsub()
-				slog.WarnContext(ctx, "instance subscription closed; resubscribing")
-				var snapshot []apigen.InstanceState
-				snapshot, updates, unsub = store.MustFetchScheduledSnapshotAndSubscribe(predicate)
-				m.alignProducers(producing, snapshot)
-				continue
+// Align counts a producer for each instance whose runner is up, and drops
+// the producers of the instances that are not. items is every instance of
+// the node with its latest status.
+func (m *Manager) Align(items []apigen.InstanceState) {
+	m.alignMu.Lock()
+	m.alignProducers(m.producing, items)
+	m.alignMu.Unlock()
+	m.scanOnce.Do(func() {
+		go func() {
+			defer close(m.scanStopped)
+			for m.ctx.Err() == nil {
+				m.startNewCollectors()
+				contextu.Sleep(m.ctx, deploymentScanInterval)
 			}
-			m.alignProducers(producing, store.FetchScheduledSnapshot(predicate))
-		}
-	}
+		}()
+	})
 }
 
 func (m *Manager) alignProducers(producing map[uint64]int32, items []apigen.InstanceState) {
 	desired := map[uint64]int32{}
 	for _, it := range items {
-		if internaldeploy.IsSelfIdentity(it.Config.Deployment.SpaceID, it.Config.Deployment.Name) {
-			continue
-		}
 		switch it.Status.Value.Runner.Value.Status {
 		case apigen.RunningStatus_RUNNING_STATUS_STARTING, apigen.RunningStatus_RUNNING_STATUS_RUNNING, apigen.RunningStatus_RUNNING_STATUS_CRASHED:
 			desired[it.Instance.ID] = int32(it.Instance.Deployment.DeploymentID)

@@ -34,6 +34,10 @@ message MsgToSecondary {
   NodeProjection node_update = 15;
   NodeMetricsQueryRequest node_metrics_query_request = 16;
   NodeMetricsLatestRequest node_metrics_latest_request = 17;
+  NodeWriteReply write_reply = 18;
+  // Where a workload of the node reaches the API of the primary, at the
+  // session head.
+  ApiEndpoint api = 19;
 }
 
 message NixStoreResetItem {
@@ -50,9 +54,7 @@ message NixStoreResets {
 message ClusterHello {
   string opendeploy_version = 1;
   uint32 cluster_protocol_version = 2;
-  string runtime_versions = 3;
-  NodeReported reported = 4 [(cp.go_value) = true];
-  reserved 5;
+  reserved 3, 4, 5;
 }
 
 // StatusVersion is a status of an instance as the version the node states
@@ -62,20 +64,29 @@ message StatusVersion {
   InstanceStatus status = 2 [(cp.go_value) = true];
 }
 
-// StatusBatch is the statuses a node reports in one write, of any number of
-// instances, those of one instance in order of version. The primary takes a
-// batch whole as one write, or refuses it whole. It skips a version it
-// holds, and the version after the one it holds must come next. A batch
-// holds at most 1000 statuses: a node with more to report drops the oldest
-// of an instance and numbers the rest again.
-message StatusBatch {
-  repeated StatusVersion statuses = 1;
+// NodeWrite is a write a node states: an operation group and the mutations
+// of whole entities, as the one write of the public API takes them. The
+// author is the node of the session. A node waits for the reply of a write
+// before it states the next, and seq names the write in its reply.
+message NodeWrite {
+  uint64 seq = 1;
+  WriteRequest write = 2 [(cp.go_value) = true];
+}
+
+// NodeWriteReply answers a NodeWrite. refused is absent for a write that
+// was made.
+message NodeWriteReply {
+  uint64 seq = 1;
+  OperationError refused = 2;
+  // For a write that was made: the id of the entity of each mutation, in
+  // the order the write was applied. A create is given its id here.
+  repeated uint64 entity_ids = 3;
 }
 
 // MsgToPrimary frames carry one field each. cluster_hello keeps tag 6.
 message MsgToPrimary {
-  reserved 1;
-  reserved "status_write";
+  reserved 1, 13;
+  reserved "status_write", "status_batch";
   optional bytes log_data = 2;
   optional bool log_end = 3;
   optional string log_request_id = 4;        // tags log_data, log_end, and query replies with the originating request_id
@@ -87,15 +98,7 @@ message MsgToPrimary {
   MetricsLatestResponse metrics_latest_response = 10;
   NodeMetricsQueryResponse node_metrics_query_response = 11;
   NodeMetricsLatestResponse node_metrics_latest_response = 12;
-  StatusBatch status_batch = 13;
-}
-
-// InstanceState is the authoritative runtime assignment view: the
-// schedule row, the deployment version it pins, and the latest observed status.
-message InstanceState {
-  Instance instance = 1 [(cp.go_value) = true];
-  DeploymentRecord config = 2 [(cp.go_value) = true];
-  InstanceStatus status = 3;
+  NodeWrite write = 14;
 }
 
 message NodeInstance {
@@ -133,25 +136,20 @@ message NodeProjection {
 // The four reports of a node on an ACME issuance attempt. The first, the
 // third and the fourth come from the initiator of the attempt, the second
 // from an answering node.
-message ClusterAcmeChallengeRequest {
-  uint64 attempt_id = 1 [(cp.js_type) = "number"];
-  string token = 2 [(buf.validate.field).string.min_len = 1];
-  string key_authorization = 3 [(buf.validate.field).string.min_len = 1];
+// NodeAcmeAttempt is the leaf of an ACME issuance attempt in the projection
+// of a node: the attempt and the version the state holds it at, which a
+// report of the node states the next of.
+message NodeAcmeAttempt {
+  AcmeIssuanceAttempt attempt = 1 [(cp.go_value) = true];
+  uint32 version = 2;
 }
 
-message ClusterAcmeReadyRequest {
-  uint64 attempt_id = 1 [(cp.js_type) = "number"];
-}
-
-message ClusterAcmeCertificateRequest {
-  uint64 attempt_id = 1 [(cp.js_type) = "number"];
-  bytes chain_pem = 2;  // the leaf first
-  bytes key_pem = 3;    // the key of the leaf
-}
-
-message ClusterAcmeFailureRequest {
-  uint64 attempt_id = 1 [(cp.js_type) = "number"];
-  string reason = 2;
+// NodeEntityLeaf is the leaf of a node's own entity in its projection: the
+// node and the version the state holds it at, which a report of the node
+// states the next of.
+message NodeEntityLeaf {
+  Node node = 1 [(cp.go_value) = true];
+  uint32 version = 2;
 }
 
 message ClusterSecretsRequest {

@@ -28,6 +28,7 @@ const (
 	blockFieldCore     = 3
 	blockFieldReported = 4
 	blockFieldSeal     = 6
+	blockFieldTime     = 7
 )
 
 func blockFieldOf(s Stream) int {
@@ -103,7 +104,8 @@ func encodeBlockRecord(b *storedBlock) []byte {
 		}
 		out = appendBytesField(out, blockFieldOf(s), stream)
 	}
-	return appendBytesField(out, blockFieldSeal, b.seal.Encode())
+	out = appendBytesField(out, blockFieldSeal, b.seal.Encode())
+	return appendVarintField(out, blockFieldTime, uint64(b.time))
 }
 
 func decodeBlockRecord(record []byte) (*storedBlock, error) {
@@ -134,6 +136,8 @@ func decodeBlockRecord(record []byte) (*storedBlock, error) {
 				return err
 			}
 			b.seal, sealed = *seal, true
+		case blockFieldTime:
+			b.time = int64(v)
 		}
 		return nil
 	})
@@ -225,10 +229,11 @@ func (q *Queries) WriteBlocks(ctx context.Context, w io.Writer, from, to, stopAt
 // gap, and a block whose seal is not what its events give after the seal of
 // the block before.
 func (q *Queries) AppendBlocks(ctx context.Context, r io.Reader) error {
-	last, seal, err := q.LastSeal(ctx)
+	head, err := q.LastBlock(ctx)
 	if err != nil {
 		return err
 	}
+	last, seal := head.BlockSeq, head.Seal
 	records := blockfile.NewReader(r)
 	for {
 		record, err := records.Next()
@@ -252,10 +257,10 @@ func (q *Queries) AppendBlocks(ctx context.Context, r io.Reader) error {
 			head, events := headOf(&seal, s), b.events[s]
 			for _, e := range events {
 				head.WriteSeq++
-				e.blockSeq, e.writeSeq = b.seq, head.WriteSeq
+				e.blockSeq, e.blockTime, e.writeSeq = b.seq, b.time, head.WriteSeq
 			}
 			if len(events) > 0 {
-				head.Hash = streamHash(head.Hash, s, b.seq, events)
+				head.Hash = streamHash(head.Hash, s, b)
 			}
 			if sealed := headOf(&b.seal, s); sealed.WriteSeq != head.WriteSeq || !bytes.Equal(sealed.Hash, head.Hash) {
 				return fmt.Errorf("block %d: the seal of %s is event %d with hash %x, and its events give event %d with hash %x", b.seq, s, sealed.WriteSeq, sealed.Hash, head.WriteSeq, head.Hash)
@@ -289,7 +294,6 @@ func CreateFromBlocks(ctx context.Context, dbPath string, read func(appendFile f
 		return 0, fmt.Errorf("create database: %s already holds a database", dbPath)
 	}
 	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema*.sql")
-	sqlitedb.ApplyMigrations(db, migrations)
 	markFormatVersion(db)
 	q := &Queries{db: &conn{raw: db, root: db, failure: &failure{}}}
 	var last int64

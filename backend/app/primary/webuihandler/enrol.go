@@ -11,10 +11,10 @@ import (
 
 	"github.com/jptrs93/goutil/authu"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
-	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 )
 
 // Enrolment and recovery. An invite is a link that many may follow: each
@@ -34,17 +34,14 @@ var (
 	UserNameTakenErr     = apigen.NewApiErr("Username already in use", "user_name_taken", http.StatusConflict)
 	UserNotFoundErr      = apigen.NewApiErr("User not found", "user_not_found", http.StatusNotFound)
 	LinkInvalidErr       = apigen.NewApiErr("This link is not valid any more", "link_invalid", http.StatusUnauthorized)
-	LinkNotFoundErr      = apigen.NewApiErr("Link not found", "link_not_found", http.StatusNotFound)
 	PasswordWeakErr      = apigen.NewApiErr("Password must be at least 8 characters", "password_too_short", http.StatusBadRequest)
 	PasswordRequiredErr  = apigen.NewApiErr("Password is required", "password_required", http.StatusBadRequest)
 	AdminOnlyErr         = apigen.NewApiErr("Only a cluster admin can do this", "admin_only", http.StatusForbidden)
 	InviteExpiryErr      = apigen.NewApiErr("An invite lasts between 1 and 365 days", "invite_expiry_invalid", http.StatusBadRequest)
 	InviteMaxUsesErr     = apigen.NewApiErr("An invite that is limited allows at least one user", "invite_max_uses_invalid", http.StatusBadRequest)
-	UserNotLockedErr     = apigen.NewApiErr("User is not awaiting approval", "user_not_locked", http.StatusConflict)
 	UserUnapprovedErr    = apigen.NewApiErr("User was never approved, so it has nothing to recover", "user_unapproved", http.StatusConflict)
 	UserNotInvitedErr    = apigen.NewApiErr("Only a user who followed an invite and was not approved can be rejected", "user_not_invited", http.StatusConflict)
 	UserHoldsGrantsErr   = apigen.NewApiErr("A grant names this user; remove it from the grant first", "user_holds_grants", http.StatusConflict)
-	RecoveryGrantsErr    = apigen.NewApiErr("A recovering user keeps its grants; approve it with none", "recovery_grants", http.StatusBadRequest)
 	RootKeyNotAdminErr   = apigen.NewApiErr("The root key recovers cluster admins only", "root_key_not_admin", http.StatusForbidden)
 	InvalidRootKeyErr    = apigen.NewApiErr("Invalid root key", "invalid_root_key", http.StatusUnauthorized)
 	NoRootKeyErr         = apigen.NewApiErr("The cluster has no root key", "no_root_key", http.StatusServiceUnavailable)
@@ -91,15 +88,17 @@ func (h *Handler) requireAdmin(ctx apigen.Context) error {
 	return nil
 }
 
-func (h *Handler) requireRootKey(rootKey string) error {
-	switch err := h.Secrets.VerifyRootKey(rootKey); {
+func (h *Handler) requireRootKey(rootKey string) (apigen.Author, error) {
+	id, err := h.Secrets.VerifyRootKey(rootKey)
+	switch {
 	case errors.Is(err, secrets.ErrNoRootKey):
-		return NoRootKeyErr
+		return apigen.Author{}, NoRootKeyErr
 	case errors.Is(err, secrets.ErrInvalidRootKey):
-		return InvalidRootKeyErr
-	default:
-		return err
+		return apigen.Author{}, InvalidRootKeyErr
+	case err != nil:
+		return apigen.Author{}, err
 	}
+	return apigen.RootKeyAuthor(id), nil
 }
 
 func newUser(name string) (*apigen.User, error) {
@@ -139,7 +138,7 @@ func splitLinkToken(token, kind string) (uint64, bool) {
 // PostV1RootAdminsList is the cluster admins, for the holder of the root key
 // to pick the one it recovers.
 func (h *Handler) PostV1RootAdminsList(ctx apigen.Context, req *apigen.RootAdminListRequest) (*apigen.RootAdminList, error) {
-	if err := h.requireRootKey(req.RootKey); err != nil {
+	if _, err := h.requireRootKey(req.RootKey); err != nil {
 		return nil, err
 	}
 	all, err := h.Store.Queries().ListUsers(ctx)
@@ -158,7 +157,8 @@ func (h *Handler) PostV1RootAdminsList(ctx apigen.Context, req *apigen.RootAdmin
 // PostV1RootAdminsCreate creates an active user with the cluster admin role
 // in one write of the root key.
 func (h *Handler) PostV1RootAdminsCreate(ctx apigen.Context, req *apigen.RootAdminCreateRequest) (*apigen.LoginResponse, error) {
-	if err := h.requireRootKey(req.RootKey); err != nil {
+	author, err := h.requireRootKey(req.RootKey)
+	if err != nil {
 		return nil, err
 	}
 	user, err := newUser(req.Name)
@@ -169,8 +169,8 @@ func (h *Handler) PostV1RootAdminsCreate(ctx apigen.Context, req *apigen.RootAdm
 		return nil, err
 	}
 	user.Status = apigen.UserStatus_USER_STATUS_ACTIVE
-	_, err = h.Authz.CreateGrantsWithin([]apigen.AuthzGrantSource{clusterAdminTemplate}, func(build authz.GrantMutations) error {
-		_, err := users.Create(h.Store, user, apigen.RootKeyAuthor(), build)
+	_, err = h.Authz.CreateGrantsWithin([]apigen.AuthzGrantSource{clusterAdminTemplate}, func(build grants.GrantMutations) error {
+		_, err := users.Create(h.Store, user, author, build)
 		return err
 	})
 	switch {
@@ -186,7 +186,8 @@ func (h *Handler) PostV1RootAdminsCreate(ctx apigen.Context, req *apigen.RootAdm
 // PostV1RootAdminsRecover sets the new credentials of a cluster admin in one
 // write of the root key.
 func (h *Handler) PostV1RootAdminsRecover(ctx apigen.Context, req *apigen.RootAdminRecoverRequest) (*apigen.LoginResponse, error) {
-	if err := h.requireRootKey(req.RootKey); err != nil {
+	author, err := h.requireRootKey(req.RootKey)
+	if err != nil {
 		return nil, err
 	}
 	if !h.Authz.IsAdmin(req.UserID) {
@@ -196,7 +197,7 @@ func (h *Handler) PostV1RootAdminsRecover(ctx apigen.Context, req *apigen.RootAd
 	if err != nil {
 		return nil, err
 	}
-	user, err := users.RecoverWithRootKey(h.Store, req.UserID, hash)
+	user, err := users.RecoverWithRootKey(h.Store, req.UserID, hash, author)
 	if errors.Is(err, users.ErrNotFound) {
 		return nil, UserNotFoundErr
 	}
@@ -320,21 +321,6 @@ func (h *Handler) PostV1UserInvitesCreate(ctx apigen.Context, req *apigen.UserIn
 	return &apigen.UserLinkCreated{Token: token, ID: id, ExpiresAt: invite.ExpiresAt}, nil
 }
 
-func (h *Handler) PostV1UserInvitesRevoke(ctx apigen.Context, req *apigen.UserInviteRevokeRequest) (*apigen.BlockFrame, error) {
-	if err := h.requireAdmin(ctx); err != nil {
-		return nil, err
-	}
-	err := users.RevokeInvite(h.Store, ctx.Author(), req.InviteID)
-	if errors.Is(err, users.ErrNotFound) {
-		return nil, LinkNotFoundErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	slog.InfoContext(ctx, "revoked user invite", "invite", req.InviteID)
-	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_USER_INVITE, req.InviteID), nil
-}
-
 func (h *Handler) PostV1UserRecoveriesCreate(ctx apigen.Context, req *apigen.UserRecoveryCreateRequest) (*apigen.UserLinkCreated, error) {
 	if err := h.requireAdmin(ctx); err != nil {
 		return nil, err
@@ -356,75 +342,4 @@ func (h *Handler) PostV1UserRecoveriesCreate(ctx apigen.Context, req *apigen.Use
 	}
 	slog.InfoContext(ctx, "created user recovery", "recovery", id, "target", req.UserID)
 	return &apigen.UserLinkCreated{Token: token, ID: id, ExpiresAt: recovery.ExpiresAt}, nil
-}
-
-func (h *Handler) PostV1UserRecoveriesRevoke(ctx apigen.Context, req *apigen.UserRecoveryRevokeRequest) (*apigen.BlockFrame, error) {
-	if err := h.requireAdmin(ctx); err != nil {
-		return nil, err
-	}
-	err := users.RevokeRecovery(h.Store, ctx.Author(), req.RecoveryID)
-	if errors.Is(err, users.ErrNotFound) {
-		return nil, LinkNotFoundErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	slog.InfoContext(ctx, "revoked user recovery", "recovery", req.RecoveryID)
-	return h.written(ctx, apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY, req.RecoveryID), nil
-}
-
-// PostV1UsersApprove makes a locked user active. A user who followed an
-// invite gets its grants in the same write; a recovering user keeps the
-// grants it has.
-func (h *Handler) PostV1UsersApprove(ctx apigen.Context, req *apigen.UserApproveRequest) (*apigen.BlockFrame, error) {
-	if err := h.requireAdmin(ctx); err != nil {
-		return nil, err
-	}
-	target, err := users.ByID(h.Store.Queries(), req.UserID)
-	if errors.Is(err, users.ErrNotFound) {
-		return nil, UserNotFoundErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	if target.Status == apigen.UserStatus_USER_STATUS_RECOVERING_LOCKED && len(req.Grants) != 0 {
-		return nil, RecoveryGrantsErr
-	}
-	var userM pq.Mutation
-	_, err = h.Authz.CreateGrantsWithin(req.Grants, func(build authz.GrantMutations) error {
-		var err error
-		userM, err = users.Approve(h.Store, ctx.Author(), req.UserID, build)
-		return err
-	})
-	switch {
-	case errors.Is(err, users.ErrNotFound):
-		return nil, UserNotFoundErr
-	case errors.Is(err, users.ErrNotLocked):
-		return nil, UserNotLockedErr
-	case err != nil:
-		return nil, mapAuthzErr(err)
-	}
-	slog.InfoContext(ctx, "approved user", "target", req.UserID, "grants", len(req.Grants))
-	return h.written(ctx, userM.Type, userM.ID), nil
-}
-
-// PostV1UsersReject deletes a user who followed an invite and was not
-// approved.
-func (h *Handler) PostV1UsersReject(ctx apigen.Context, req *apigen.UserRejectRequest) error {
-	if err := h.requireAdmin(ctx); err != nil {
-		return err
-	}
-	err := users.Reject(h.Store, ctx.Author(), req.UserID)
-	switch {
-	case errors.Is(err, users.ErrNotFound):
-		return UserNotFoundErr
-	case errors.Is(err, users.ErrNotInvited):
-		return UserNotInvitedErr
-	case errors.Is(err, users.ErrHoldsGrants):
-		return UserHoldsGrantsErr
-	case err != nil:
-		return err
-	}
-	slog.InfoContext(ctx, "rejected user", "target", req.UserID)
-	return nil
 }

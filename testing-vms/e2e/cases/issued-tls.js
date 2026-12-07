@@ -153,12 +153,12 @@ export const issuedTLSCases = [
       await setDeploymentIssuedTLSMount(ctx.page, {
         name: SERVER,
         mount: {containerPath: 'relative/tls'},
-        expectError: 'containerPath must be absolute',
+        expectError: /ContainerPath\.clean_absolute/,
       });
       await setDeploymentIssuedTLSMount(ctx.page, {
         name: SERVER,
         mount: {containerPath: MOUNT_PATH, extraNames: ['bad name']},
-        expectError: 'is not a valid host name or IP address',
+        expectError: /IssuedName\.plain/,
       });
     },
   },

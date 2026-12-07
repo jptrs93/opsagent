@@ -10,15 +10,6 @@ import (
 	"database/sql"
 )
 
-const deleteLocalInstanceCache = `-- name: DeleteLocalInstanceCache :exec
-DELETE FROM local_scheduled_instance_cache WHERE instance_id = ?
-`
-
-func (q *Queries) DeleteLocalInstanceCache(ctx context.Context, instanceID int64) error {
-	_, err := q.db.ExecContext(ctx, deleteLocalInstanceCache, instanceID)
-	return err
-}
-
 const deleteLocalRuntimeInput = `-- name: DeleteLocalRuntimeInput :exec
 DELETE FROM local_runtime_inputs WHERE kind = ? AND ref_id = ? AND ref_version = ?
 `
@@ -201,33 +192,6 @@ func (q *Queries) ListLatestInstanceStatuses(ctx context.Context) ([]InstanceSta
 	return items, nil
 }
 
-const listLocalInstanceCache = `-- name: ListLocalInstanceCache :many
-SELECT instance_id, blob FROM local_scheduled_instance_cache
-`
-
-func (q *Queries) ListLocalInstanceCache(ctx context.Context) ([]LocalInstanceCache, error) {
-	rows, err := q.db.QueryContext(ctx, listLocalInstanceCache)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []LocalInstanceCache
-	for rows.Next() {
-		var i LocalInstanceCache
-		if err := rows.Scan(&i.InstanceID, &i.Blob); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listLocalRuntimeInputs = `-- name: ListLocalRuntimeInputs :many
 SELECT kind, ref_id, ref_version, ciphertext, nonce, fetched_at FROM local_runtime_inputs
 `
@@ -275,22 +239,6 @@ type RenumberInstanceStatusParams struct {
 
 func (q *Queries) RenumberInstanceStatus(ctx context.Context, arg RenumberInstanceStatusParams) error {
 	_, err := q.db.ExecContext(ctx, renumberInstanceStatus, arg.Next, arg.InstanceID, arg.Version)
-	return err
-}
-
-const upsertLocalInstanceCache = `-- name: UpsertLocalInstanceCache :exec
-INSERT INTO local_scheduled_instance_cache (instance_id, blob)
-VALUES (?, ?)
-ON CONFLICT(instance_id) DO UPDATE SET blob = excluded.blob
-`
-
-type UpsertLocalInstanceCacheParams struct {
-	InstanceID int64
-	Blob       []byte
-}
-
-func (q *Queries) UpsertLocalInstanceCache(ctx context.Context, arg UpsertLocalInstanceCacheParams) error {
-	_, err := q.db.ExecContext(ctx, upsertLocalInstanceCache, arg.InstanceID, arg.Blob)
 	return err
 }
 

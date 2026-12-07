@@ -6,14 +6,13 @@ REPO_ROOT=$(dirname "$SCRIPT_DIR")
 
 cd "$REPO_ROOT"
 
-CLEANPROTO_BRANCH=feat/go-presence-and-oneofs
-CLEANPROTO_COMMIT=92995203ecc3d672ca61b5692796a90827b32e89
+CLEANPROTO_VERSION=v1.26.0
 CLEANPROTO_DIR=${CLEANPROTO_DIR:-$REPO_ROOT/../cleanproto}
 if [ -d "$CLEANPROTO_DIR" ]; then
   echo "cleanproto: building from $CLEANPROTO_DIR" >&2
   CLEANPROTO="go run -C $CLEANPROTO_DIR ./cmd/cleanproto"
 else
-  CLEANPROTO="go run github.com/jptrs93/cleanproto/cmd/cleanproto@$CLEANPROTO_COMMIT"
+  CLEANPROTO="go run github.com/jptrs93/cleanproto/cmd/cleanproto@$CLEANPROTO_VERSION"
 fi
 
 COMBINED_PROTO=$(mktemp api-contract/.combined.XXXXXX.proto)
@@ -29,7 +28,7 @@ trap 'rm -f "$COMBINED_PROTO"' EXIT
                api-contract/model/metrics.proto api-contract/model_metrics_operations.proto \
                api-contract/model/secrets.proto api-contract/model_secrets_operations.proto \
                api-contract/model/plain_values.proto \
-               api-contract/model/assets.proto \
+               api-contract/model/assets.proto api-contract/model_assets_operations.proto \
                api-contract/model_spaces_operations.proto \
                api-contract/model_write_operations.proto \
                api-contract/model/auth.proto api-contract/model_auth_operations.proto \
@@ -41,13 +40,16 @@ trap 'rm -f "$COMBINED_PROTO"' EXIT
                api-contract/model/network_policies.proto \
                api-contract/model/space_domain_policies.proto \
                api-contract/model/node_access_policies.proto \
+               api-contract/model/node_profiles.proto \
+               api-contract/model/service_accounts.proto \
                api-contract/model/chunks.proto api-contract/model_chunks_operations.proto \
                api-contract/model/acme.proto \
                api-contract/model_cluster_operations.proto \
+               api-contract/model_node_contract.proto \
                api-contract/model_enrollment_operations.proto \
                api-contract/model/system_config.proto api-contract/model/backup.proto \
                api-contract/model/events.proto api-contract/model/state_trees.proto \
-               api-contract/api_service.proto api-contract/cluster_service.proto api-contract/enrollment_service.proto; do
+               api-contract/api_service.proto api-contract/cluster_service.proto; do
     sed '/^syntax = /d; /^package /d; /^import /d; /^option go_package = /d' "$proto"
   done
 } > "$COMBINED_PROTO"

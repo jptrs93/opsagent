@@ -3,6 +3,7 @@ package installer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net"
 	"os"
@@ -11,8 +12,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
+	"github.com/jptrs93/opsagent/backend/lib/nodecapacity"
 	"github.com/jptrs93/opsagent/backend/lib/runtimebin"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 	buildversion "github.com/jptrs93/opsagent/backend/util/version"
@@ -26,30 +29,28 @@ type staged struct {
 }
 
 type installOptions struct {
-	role                  string
-	httpOnly              *bool
-	passwordLogin         *bool
-	requirePasskey        *bool
-	webListen             *string
-	webTLSSelfSigned      *bool
-	webTLSCertPEM         *string
-	passkeyExtraOrigins   *string
-	clusterListen         *string
-	enrollmentListen      *string
-	webHosts              *string
-	clusterAddr           *string
-	enrollmentAddr        *string
-	enrollmentFingerprint *string
-	underlayAddress       *string
-	restore               *restoreOptions
+	role                string
+	httpOnly            *bool
+	passwordLogin       *bool
+	requirePasskey      *bool
+	webListen           *string
+	webTLSSelfSigned    *bool
+	webTLSCertPEM       *string
+	passkeyExtraOrigins *string
+	clusterListen       *string
+	webHosts            *string
+	clusterAddr         *string
+	nodeInvite          *string
+	underlayAddress     *string
+	restore             *restoreOptions
 }
 
 func (o installOptions) hasEnvOverrides() bool {
-	return o.passkeyExtraOrigins != nil || o.clusterAddr != nil || o.enrollmentAddr != nil || o.enrollmentFingerprint != nil || o.underlayAddress != nil
+	return o.passkeyExtraOrigins != nil || o.clusterAddr != nil || o.nodeInvite != nil || o.underlayAddress != nil
 }
 
 func (o installOptions) hasSystemConfigOverrides() bool {
-	return o.httpOnly != nil || o.requirePasskey != nil || o.webListen != nil || o.webTLSSelfSigned != nil || o.webTLSCertPEM != nil || o.clusterListen != nil || o.enrollmentListen != nil || o.webHosts != nil
+	return o.httpOnly != nil || o.requirePasskey != nil || o.webListen != nil || o.webTLSSelfSigned != nil || o.webTLSCertPEM != nil || o.clusterListen != nil || o.webHosts != nil
 }
 
 func doInstall(version string, opts installOptions) error {
@@ -341,6 +342,14 @@ func runFreshInstall(version, arch string, st *staged, opts installOptions) erro
 	if err := ensureDir(assetCacheDir, 0o700); err != nil {
 		return err
 	}
+	step("Reading the capacity of this machine")
+	m, err := readMachine()
+	if err != nil {
+		return err
+	}
+	if m.release, err = releaseOf(version, st.agentBin); err != nil {
+		return err
+	}
 	if opts.restore != nil {
 		step("Restoring primary database")
 		if err := restorePrimaryBackup(dataDir, *opts.restore, opts); err != nil {
@@ -370,7 +379,7 @@ func runFreshInstall(version, arch string, st *staged, opts installOptions) erro
 	}
 	info("symlinked %s -> %s", binPath, dst)
 
-	rootKeyMade, err := initializePrimary(opts)
+	rootKeyMade, err := initializePrimary(opts, m)
 	if err != nil {
 		return err
 	}
@@ -418,7 +427,7 @@ func runFreshInstall(version, arch string, st *staged, opts installOptions) erro
 
 // initializePrimary creates the state of a new primary and prints its root
 // key. It reports false when it preserved the state that exists.
-func initializePrimary(opts installOptions) (bool, error) {
+func initializePrimary(opts installOptions, m machine) (bool, error) {
 	if opts.role != "primary" {
 		return false, nil
 	}
@@ -462,9 +471,6 @@ func initializePrimary(opts installOptions) (bool, error) {
 	if opts.clusterListen != nil {
 		initial.ClusterListen = *opts.clusterListen
 	}
-	if opts.enrollmentListen != nil {
-		initial.EnrollmentListen = *opts.enrollmentListen
-	}
 	initial.AcmeHosts = webHosts(opts)
 	var webTLSCertPEM []byte
 	if opts.webTLSCertPEM != nil {
@@ -478,6 +484,9 @@ func initializePrimary(opts installOptions) (bool, error) {
 		Initial:         initial,
 		WebTLSCertPEM:   webTLSCertPEM,
 		UnderlayAddress: underlayAddress,
+		Architecture:    m.architecture,
+		Capacity:        m.capacity,
+		Release:         m.release,
 	})
 	if err != nil {
 		return false, fmt.Errorf("initializing primary: %w", err)
@@ -488,6 +497,46 @@ func initializePrimary(opts installOptions) (bool, error) {
 	}
 	info("initialized primary database, secrets, root key, network prefix, and TLS identity")
 	return true, nil
+}
+
+// machine is what the installer reads of the machine. A worker states it in
+// its request for enrolment, and the node of a primary holds it from the
+// genesis, so a node holds it from the start.
+type machine struct {
+	architecture apigen.CpuArchitecture
+	capacity     apigen.NodeCapacity
+	release      apigen.RunningRelease
+}
+
+// releaseOf is the release the installer installs: its version and the
+// SHA-256 of the staged binary.
+func releaseOf(version, binary string) (apigen.RunningRelease, error) {
+	data, err := os.ReadFile(binary)
+	if err != nil {
+		return apigen.RunningRelease{}, fmt.Errorf("hashing the staged binary: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	return apigen.RunningRelease{Version: version, Sha256: sum[:]}, nil
+}
+
+// readMachine reads the architecture and the capacity of the machine. An
+// install stops on a machine it cannot read.
+func readMachine() (machine, error) {
+	if dryRun {
+		planned("read the architecture and the capacity of this machine")
+		return machine{}, nil
+	}
+	arch, err := nodecapacity.Architecture()
+	if err != nil {
+		return machine{}, err
+	}
+	capacity, err := nodecapacity.Host.Read(context.Background(), dataDir)
+	if err != nil {
+		return machine{}, fmt.Errorf("reading the capacity of this machine: %w", err)
+	}
+	info("%d CPUs, %d MiB of memory, %d GiB of disk under %s, %d NVIDIA GPUs",
+		capacity.CpuCount, capacity.MemoryBytes>>20, capacity.DiskBytes>>30, dataDir, len(capacity.Devices))
+	return machine{architecture: arch, capacity: capacity}, nil
 }
 
 func printRootKey(rootKey string) {

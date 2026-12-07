@@ -4,6 +4,248 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.644 (released 2026-12-07)
+
+### What changed
+
+- **A node is a core and a reconciler.** The agent of every node, the
+  primary's own included, runs two parts in one process: a core that holds
+  `secondary.db`, the session with the primary and the storage of logs and
+  metrics, and a reconciler that runs the containers, the network and the
+  files of the proxy.
+- **The agent and the proxy are the software of a node, not deployments.**
+  The system deployments `opendeploy` and `opendeploy-net` are gone, and no
+  deployment is in space 0. A node states the release it is to run of its
+  agent and of its proxy, each with the SHA-256 of the release binary for
+  its architecture (`Node.software`), and reports the release of the agent
+  that runs (`reported.agent`). The node checks the hash of the binary
+  before it installs it.
+- **A node states how it stands against what it is told.** Once its agent,
+  its proxy and its profile each have an outcome, a node states a status
+  (`NodeReportedStatus`) that names the version of the node it is of, a
+  failure for each part that failed, the status of its proxy, the profile it
+  applied and the versions of its runtimes. What the primary observes of a
+  node, its connection, is a status of its own (`NodeObservedStatus`). The
+  history of the statuses of a node is kept by the conversion as observed
+  statuses, without the versions of the runtimes, which a node states again
+  in its first status after the upgrade. The Nodes page shows both in an Agent column and in the
+  inspector, and *Upgrade software* upgrades the nodes one at a time,
+  workers first and the primary last. The Deployments page has no row for
+  them. The logs of the agent and of the proxy are read on the Logs page as
+  `opendeploy-agent` and `opendeploy-proxy` of a node, and the proxy's
+  metrics on the Metrics page; both need `view_logs` on the node.
+- **Service accounts.** A deployment can run as a service account
+  (`spec.service_account`), and its containers then call the API of the
+  primary with the grants of that account. A cluster admin makes accounts
+  and their grants on Users & access › Service accounts, and a deployment
+  that runs as an account can be written only with `run_as` on it. A
+  container obtains a session from its node over a Unix socket at
+  `OPENDEPLOY_SESSION_SOCK_PATH` ([deployments.md](docs/product/deployments.md#running-as-a-service-account)).
+  Nothing changes for a cluster that makes no account. The tables
+  `service_accounts` and `instance_sessions` are added when the database is
+  opened, with no format step, and every node gains the directory
+  `<data dir>/instance-sessions`.
+- **The root key is an entity of its own.** A root key is recorded as a
+  `RootKey` (entity type 35, the table `root_keys`): the secrets master key
+  wrapped under a key derived from the root key, with the time it was
+  revoked. Until now it was a keyslot of the secrets store. At its first
+  start the primary moves the root key of the cluster into a `RootKey`
+  with the same wrap, in one write of its own node, with no format step.
+  The root key the operators hold keeps working and nothing is asked of
+  them. A rotation creates a `RootKey` and revokes the one before it. A
+  revoked `RootKey` stays as a record and keeps its wrap, and the primary
+  refuses its key in the root key requests, in the unlock and in a
+  restore. A write made with a root key names the `RootKey` as its author.
+- **A rejected user is kept, with the status `REJECTED`.** Rejecting a
+  user who followed an invite no longer deletes the user and its sessions.
+  The user stays in the state, signs in no more, and its sessions resolve
+  to nobody. Its name is free for another user. The Users page lists no
+  rejected user. The request `POST /v1/users/reject` is removed: a
+  rejection is a write of the group of user approval (14). The log of a
+  cluster keeps the deletes that earlier releases wrote.
+- **A grant applies to approved users alone.** A user who followed an
+  invite and was not approved, rejected or not, holds no grant. A write of
+  a grant that names such a user is refused, and a grant for all users
+  does not select one. The rule that a cluster keeps a cluster admin now
+  asks that an approved user holds the grant. A grant an earlier release
+  wrote for a user who was still waiting stays as it is until it is
+  edited; the pages offered none.
+- **The built-ins are written with the cluster, and not at a start.** The
+  genesis block of a new cluster holds the built-in grant templates and
+  the built-in grant beside the built-in node access policy. A start of
+  the primary no longer compares the stored built-ins with the definitions
+  of its release and writes the difference. Nothing changes for an
+  existing cluster: no release since v0.0.641 changed a built-in, and the
+  conversion to format 7 removes `system_everywhere`. A release that
+  changes a built-in from now on brings a migration.
+- **An agent asks for a session with an agent link.** A request for an
+  agent session names the token of an agent session invite
+  (`AgentSessionInvite`, entity type 36, the table `agent_session_invites`),
+  which a user makes for itself on Sessions › Agent links: a label, an
+  expiry and an optional limit of requests. The user still approves every
+  request on the Sessions page. `POST /v1/agent-sessions/request-start`
+  takes `{"invite": "<token>"}` and no longer `user_id`, and the
+  instructions are at `/v1/agent-sessions/instructions?invite=<token>`. A
+  request with a user id is refused with `401
+  agent_session_invite_invalid`, and one with a link that is revoked,
+  expired or used up with `410 agent_session_invite_closed`. An agent
+  session records the link its request followed (`AgentSession.invite`,
+  the column `agent_sessions.invite`). The table and the column come with
+  the conversion to format 7, with no format step of their own.
+  A link stays open for at most 366 days, and a recovery of its user
+  revokes it. Nothing writes the expiry of a request or of an approval
+  that was not collected: the session stays `PENDING` or `APPROVED`, a
+  poll answers `REJECTED` for it and the Sessions page shows it as expired.
+- **Every node runs its proxy as deployment 1 and instance 1**, with its
+  addresses derived from the id of the node. In a new cluster the ids of
+  deployments and of instances start at 2.
+- **The node access policy `system_everywhere` is gone.** One built-in is
+  left, `all_spaces_everywhere`.
+- **The primary's database is storage format 7.** The conversion removes
+  the system deployments from the whole write log, as if they never
+  existed, and keeps every block and write number ([api.md](docs/engineering/api.md#storage-format-7)).
+  Their instances, statuses and log and metrics chunk records go with them,
+  and so do the built-in `system_everywhere`, every network policy that
+  names a system deployment, and the system deployments named in a grant.
+  A request for enrolment that had expired is restated as cancelled. This
+  release is a required release: the release after it removes the
+  conversion and refuses a database below format 7.
+- **A block states its time once.** The primary's clock is a field of the
+  block (`Block.time`, the column `blocks.time`) and no longer of the
+  header of each event. The time is an input of the hash of each stream,
+  so the conversion to format 7 writes the seal of every block again. The
+  time an entity shows for a write does not change.
+- **A block frame states its block whole.** A `BlockFrame` holds `block`
+  (`block_seq`, `epoch`, `time` and the seal) in place of `block_seq` and
+  `time`, and the frame of a tree holds `changes` alone: the `write_seq`
+  of a stream is in the seal. An agent that reads `block_seq` or `time`
+  at the top of a frame, or `write_seq` in `core` or `reported`, reads
+  them under `block` (`block.block_seq`, `block.time`,
+  `block.seal.core.write_seq`). The instructions an agent session is
+  given state the new form.
+- **The cluster protocol is 21.** A node and a primary on different
+  protocols do not hold a session.
+- **The reconciler waits for its first snapshot.** At agent start nothing
+  on the machine is touched until the primary's first snapshot arrives:
+  running containers, routes, WireGuard peers and the proxy files stay as
+  the last agent left them. When the primary does not answer within 15
+  seconds, the node starts from the projection it stored. At the first
+  start on this release there is none (see below), and the node waits for
+  the primary.
+- **The worker database is format 5.** The instance cache table is gone, and
+  the id of the node is held in `local_kv`. At its first start a node takes
+  its id from the cached instances, deletes the statuses of the instances of
+  the system deployments (the cached instances in space 0), deletes the
+  projection it stored, drops the table and stamps format 5, in one
+  transaction. The release after this one removes that step.
+- **A new worker reads no projection at enrolment.** `GET
+  /v1/cluster/projection` is removed. An accepted worker stores its node id
+  with its certificate and takes its first projection from its first
+  session.
+- **The primary's node is seeded with statuses alone** when its
+  `secondary.db` does not exist yet. Its instances come from its first
+  snapshot.
+
+### Before upgrading
+
+- Every node must have started v0.0.641, as for v0.0.642 and v0.0.643. A
+  node whose database is below format 4 stops at start and names v0.0.641.
+  The primary's database must be format 6, the format of v0.0.641 to
+  v0.0.643.
+- The conversion to format 7 refuses a log it cannot rewrite. Each of these
+  is fixed on v0.0.643 before the upgrade:
+  - a deployment in space 0 other than `opendeploy` and `opendeploy-net`:
+    delete it;
+  - a deployment of a user that references a system deployment: remove the
+    reference;
+  - a grant that names system deployments alone: delete the grant, or name
+    a deployment of a user in it.
+  A cluster whose deployment 1 or instance 1 is not of a system deployment,
+  or with a member node that holds no system deployment, cannot convert on
+  this release. Nor can a log with a block whose events are of different
+  times (`block <n> holds events of different times`), which no release
+  wrote.
+- The data directory of the primary needs free space for one more copy of
+  `primary.db`.
+- With Backup enabled, the primary writes the log again under `format7/`
+  and deletes `format6/` once `format7/` holds the whole log. Copy
+  `format6/` elsewhere first to keep a backup that v0.0.643 restores.
+  A restore of this release reads `format7/` alone.
+
+### Rollout
+
+- Workers first, the primary last. This is the last rollout through the
+  system deployments: upgrade `opendeploy` alone, and leave
+  `opendeploy-net`.
+- The cluster protocol changes, so a worker on this release cannot report
+  its release to a v0.0.643 primary, and the group upgrade overlay of
+  v0.0.643 halts after 10 minutes on the first worker. Run it once for each
+  node, with Align versions off and that node alone changed: each worker,
+  then the primary. Closing the overlay after the write stops its loop and
+  leaves the write made.
+- A worker on this release converts `secondary.db` and waits for the
+  primary. Its containers and its proxy keep running, but no container that
+  stops is started again until the primary follows. Upgrade the primary
+  promptly after the workers.
+- The primary converts its database when it starts and serves nothing until
+  it is done. It copies the database to `primary.db.pre-format-7` first.
+- Each node then connects and receives its software: the agent at the
+  release its `opendeploy` deployment last stated, and the proxy at the
+  release its `opendeploy-net` deployment last stated, with no hash. The
+  node installs no release it does not hold, so the proxy is built from the
+  binary the node already holds. The node removes the proxy container of
+  the earlier release, starts the proxy as instance 1 at its new address,
+  and rewrites the `resolv.conf` of each container it adopts. DNS and
+  ingress on the node are interrupted once.
+- A worker left on v0.0.643 after the primary has moved receives nothing.
+  Upgrade it on the node:
+
+  ```sh
+  sudo /var/lib/opendeploy/bin/opendeploy upgrade
+  ```
+
+### After upgrading
+
+- The primary logs `database converted from format 6 to format 7 in
+  <duration>: blocks=<n>, mutations removed=<n>, system deployments=<n>,
+  their instances=<n>, their chunk records=<n>, node access policies=<n>,
+  network policies=<n>, node payloads rewritten=<n>, node status payloads
+  rewritten=<n>, grant payloads rewritten=<n>, settings payloads
+  rewritten=<n>`.
+- If it stops instead, with `conversion from format 6: the database is left
+  at format 6, with a copy at <path>/primary.db.pre-format-7: <reason>`,
+  the database is unchanged, and v0.0.643 starts on it.
+- A release before this one refuses the converted database. To go back,
+  stop the primary and put `primary.db.pre-format-7` in place of
+  `primary.db`. Writes made since the conversion are lost. Delete the copy
+  once the cluster is known to be good.
+- A node logs `applying a snapshot blockSeq=<n> instances=<m> stored=false`
+  once its first session gives it a snapshot, and only then adopts its
+  containers. At its first start on this release, with the primary still on
+  v0.0.643, it logs `no primary snapshot after 15s and no stored projection;
+  the node waits for the primary`. Later, with the primary away, it logs `no
+  primary snapshot after 15s; starting from the stored projection` and
+  starts from the stored tree.
+- A node logs `removed the proxy container <id> of an earlier release` once
+  it runs the proxy of this release.
+- Open Nodes. Each node shows its agent and its proxy at the release it
+  runs. Upgrade the proxies from *Upgrade software* to a release with its
+  hashes, so that every node states the hash of what it runs.
+- The logs of the proxy of v0.0.643 stay under the id of its removed
+  deployment, which no query reaches, until retention removes them. The
+  history of the system deployments is gone from the log and from
+  Deployments.
+- The dashboard asks a cluster admin to rotate the root key again, also in
+  a cluster where a user had rotated it: the `RootKey` the upgrade made is
+  authored by the primary's node. Rotate it once from Settings, or leave
+  the prompt.
+- An instructions URL with `?user_id=` that was given to an agent no
+  longer works, and an agent that asks for a session with a user id is
+  refused. Create an agent link on Sessions and give the agent its line.
+  Agent sessions that are open keep working until they expire, and a
+  request that waited for an approval at the upgrade can still be approved.
+- A browser tab opened before the upgrade must be reloaded.
+
 ## v0.0.643 (released 2026-12-04)
 
 v0.0.643 does not hold the removal of what Litestream left. A cluster that

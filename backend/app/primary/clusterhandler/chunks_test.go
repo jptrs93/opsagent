@@ -11,7 +11,6 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/chunks"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes/nodestest"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
@@ -52,7 +51,7 @@ func TestChunkEndpointsActForTheNodeTheCertificateNames(t *testing.T) {
 		t.Fatal("sync without a machine identity was accepted")
 	}
 
-	if _, err := nodes.EvictNode(apigen.Context{Ctx: context.Background()}, store, node.Identifier, node.Meta.BlockSeq(), true); err != nil {
+	if _, err := statetest.EvictNode(store, store.Self(), node.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := handler.PostV1ClusterChunksSync(peer, listing); !errors.Is(err, clusterForbiddenErr) {

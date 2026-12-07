@@ -1,10 +1,14 @@
 package acmeissue
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,6 +27,8 @@ const (
 
 var testTime = time.UnixMilli(1_800_000_000_000)
 
+const certificateGroup = apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_CERTIFICATE
+
 type fixture struct {
 	t     *testing.T
 	store *state.Engine
@@ -33,6 +39,7 @@ func newFixture(t *testing.T, names ...string) *fixture {
 	t.Helper()
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	t.Cleanup(func() { _ = store.Close() })
+	statetest.SealInTheClear(store)
 	f := &fixture{t: t, store: store, nodes: map[string]uint64{}}
 	for _, name := range names {
 		f.addNode(name)
@@ -61,7 +68,11 @@ func (f *fixture) addNode(name string) {
 }
 
 func (f *fixture) connect(name string, connected bool) {
-	nodes.SetNodeStatusByIdentifier(f.store, name, connected, testTime)
+	if connected {
+		nodes.Connected(f.store, f.nodes[name], "", testTime)
+		return
+	}
+	nodes.Disconnected(f.store, f.nodes[name])
 }
 
 func (f *fixture) create(hostname string, attempt uint32, initiator string, answering ...string) uint64 {
@@ -99,24 +110,87 @@ func (f *fixture) ids(hostname string) []uint64 {
 	return out
 }
 
+func (f *fixture) report(id uint64, node string, change func(*apigen.AcmeIssuanceAttempt)) error {
+	return statetest.AcmeReport(f.store, f.nodes[node], id, change)
+}
+
+func (f *fixture) postAnswer(id uint64, node, token, keyAuthorization string) error {
+	return f.report(id, node, func(a *apigen.AcmeIssuanceAttempt) {
+		a.State = stateChallengePosted
+		a.Challenge = apigen.Some(apigen.AcmeChallengeAnswer{Token: token, KeyAuthorization: keyAuthorization})
+	})
+}
+
 func (f *fixture) post(id uint64, node string) error {
-	return PostChallenge(context.Background(), f.store, f.nodes[node], id, apigen.AcmeChallengeAnswer{Token: "tok", KeyAuthorization: "tok.thumb"})
+	return f.postAnswer(id, node, "tok", "tok.thumb")
 }
 
 func (f *fixture) ready(id uint64, node string) error {
-	return ReportReady(context.Background(), f.store, testTime.Add(time.Second), f.nodes[node], id)
+	return f.report(id, node, func(a *apigen.AcmeIssuanceAttempt) {
+		a.ReadyReports = append(slices.Clone(a.ReadyReports), apigen.AcmeChallengeReadyReport{Node: f.nodes[node], Time: testTime.Add(time.Second)})
+	})
 }
 
-func (f *fixture) issue(id uint64, node string) error {
-	ctx := context.Background()
-	return state.Write(f.store, f.store.Self(), func(q *pq.Queries, b *state.Block) error {
-		reg, err := CheckRegistration(ctx, q, f.nodes[node], id)
-		if err != nil {
-			return err
-		}
-		reg.Apply(ctx, b, apigen.AcmeIssuedCertificate{Secret: apigen.SecretRef{SecretID: 9, Version: 1}, NotBefore: testTime, NotAfter: testTime.Add(90 * 24 * time.Hour)})
-		return nil
+func (f *fixture) fail(id uint64, node, reason string, retryAfter time.Time) error {
+	return f.report(id, node, func(a *apigen.AcmeIssuanceAttempt) {
+		a.State, a.Failure = stateFailed, apigen.Some(apigen.AcmeIssuanceFailure{Reason: reason, RetryAfter: retryAfter})
 	})
+}
+
+// written is the time of the last write of an attempt.
+func (f *fixture) written(id uint64) time.Time {
+	return time.UnixMilli(f.row(id).Meta.Acceptance.Time)
+}
+
+// wantRule fails the test unless err is the refusal of a write for the
+// rule of its group.
+func (f *fixture) wantRule(err error, rule apigen.GroupRule) {
+	f.t.Helper()
+	if r := rejectionOf(f.t, err); r.Group == nil || r.Group.Rule != rule || r.Group.Group != apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_REPORT {
+		f.t.Fatalf("refusal = %+v, want the rule %v of the group of reports", r, rule)
+	}
+}
+
+// wantNoAccess fails the test unless err is an access refusal that names
+// the mutation of the write.
+func (f *fixture) wantNoAccess(err error, cause error) {
+	f.t.Helper()
+	if r := rejectionOf(f.t, err); r.Access == nil || len(r.Access.Items) != 1 || !errors.Is(err, cause) {
+		f.t.Fatalf("err = %v, want an access refusal that names the mutation for %v", err, cause)
+	}
+}
+
+func (f *fixture) wantLaws(err error) {
+	f.t.Helper()
+	if r := rejectionOf(f.t, err); r.Laws == nil {
+		f.t.Fatalf("err = %v, want a refusal for a law", err)
+	}
+}
+
+// issue states a certificate of the hostname of the attempt as the node.
+func (f *fixture) issue(id uint64, node string) error {
+	chain, key := statetest.Certificate(f.get(id).Hostname, testTime, testTime.Add(90*24*time.Hour))
+	return statetest.AcmeCertificate(f.store, f.nodes[node], id, chain, key)
+}
+
+// certificate submits the write of the certificate of an attempt as the
+// node, as change makes it of the write a node states.
+func (f *fixture) certificate(id uint64, node string, change func(secret *apigen.Mutation, attempt *apigen.Mutation)) error {
+	chain, key := statetest.Certificate(f.get(id).Hostname, testTime, testTime.Add(90*24*time.Hour))
+	mutations := statetest.AcmeCertificateWrite(f.store, id, chain, key)
+	change(&mutations[0], &mutations[1])
+	ctx := context.Background()
+	_, err := f.store.Submit(ctx, state.Operation{Author: apigen.NodeAuthor(f.nodes[node]), Group: certificateGroup, Mutations: mutations}).Wait(ctx)
+	return err
+}
+
+// wantCertificateRule fails the test unless err is the refusal of a write
+// for the rule of the group of the certificate.
+func (f *fixture) wantCertificateRule(err error, rule apigen.GroupRule) {
+	f.t.Helper()
+	if r := rejectionOf(f.t, err); r.Group == nil || r.Group.Rule != rule || r.Group.Group != certificateGroup {
+		f.t.Fatalf("refusal = %+v, want the rule %v of the group of the certificate", r, rule)
+	}
 }
 
 func (f *fixture) wantState(id uint64, want apigen.AcmeIssuanceState) apigen.AcmeIssuanceAttempt {
@@ -143,8 +217,9 @@ func TestAttemptTakesEachStateInTurn(t *testing.T) {
 		t.Fatalf("a requested attempt holds reported fields: %+v", created)
 	}
 
-	wantErr(t, f.ready(id, "a"), ErrWrongState)
-	wantErr(t, f.post(id, "b"), ErrNotInitiator)
+	const changesMore = apigen.GroupRule_GROUP_RULE_ACME_REPORT_CHANGES_MORE
+	f.wantRule(f.ready(id, "a"), changesMore)
+	f.wantNoAccess(f.post(id, "b"), state.ErrNotInitiator)
 	if err := f.post(id, "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -152,11 +227,12 @@ func TestAttemptTakesEachStateInTurn(t *testing.T) {
 	if posted.Challenge.Value.Token != "tok" || posted.Challenge.Value.KeyAuthorization != "tok.thumb" {
 		t.Fatalf("challenge = %+v", posted.Challenge)
 	}
-	if err := f.post(id, "a"); err != nil {
-		t.Fatalf("a repeated challenge report: %v", err)
+	f.wantRule(f.post(id, "a"), changesMore)
+	f.wantRule(f.postAnswer(id, "a", "other", "other.thumb"), changesMore)
+	if got := f.get(id).Challenge.Value.Token; got != "tok" {
+		t.Fatalf("challenge token = %q after a second challenge was refused", got)
 	}
-	wantErr(t, PostChallenge(context.Background(), f.store, f.nodes["a"], id, apigen.AcmeChallengeAnswer{Token: "other", KeyAuthorization: "other.thumb"}), ErrWrongState)
-	wantErr(t, f.issue(id, "a"), ErrWrongState)
+	f.wantLaws(f.issue(id, "a"))
 
 	if err := f.ready(id, "a"); err != nil {
 		t.Fatal(err)
@@ -164,9 +240,11 @@ func TestAttemptTakesEachStateInTurn(t *testing.T) {
 	if got := f.wantState(id, stateChallengePosted); len(got.ReadyReports) != 1 || got.ReadyReports[0].Node != f.nodes["a"] {
 		t.Fatalf("ready reports = %+v", got.ReadyReports)
 	}
-	if err := f.ready(id, "a"); err != nil {
-		t.Fatalf("a repeated ready report: %v", err)
-	}
+	f.wantRule(f.ready(id, "a"), changesMore)
+	f.wantRule(f.report(id, "a", func(a *apigen.AcmeIssuanceAttempt) {
+		a.ReadyReports = append(slices.Clone(a.ReadyReports), apigen.AcmeChallengeReadyReport{Node: f.nodes["b"], Time: testTime})
+	}), changesMore)
+	f.wantRule(f.report(id, "a", func(a *apigen.AcmeIssuanceAttempt) { a.State = stateChallengeReady }), changesMore)
 	if got := f.wantState(id, stateChallengePosted); len(got.ReadyReports) != 1 {
 		t.Fatalf("a repeated ready report added an entry: %+v", got.ReadyReports)
 	}
@@ -176,23 +254,24 @@ func TestAttemptTakesEachStateInTurn(t *testing.T) {
 	if got := f.wantState(id, stateChallengeReady); len(got.ReadyReports) != 2 {
 		t.Fatalf("ready reports = %+v", got.ReadyReports)
 	}
-	if err := f.ready(id, "b"); err != nil {
-		t.Fatalf("a ready report for a ready attempt: %v", err)
-	}
+	f.wantNoAccess(f.ready(id, "b"), state.ErrNotInitiator)
 
-	wantErr(t, f.issue(id, "b"), ErrNotInitiator)
+	f.wantNoAccess(f.issue(id, "b"), state.ErrNotInitiator)
 	if err := f.issue(id, "a"); err != nil {
 		t.Fatal(err)
 	}
 	issued := f.wantState(id, stateIssued)
-	if !issued.Certificate.Present || issued.Certificate.Value.Secret.SecretID != 9 || issued.Failure.Present {
+	if !issued.Certificate.Present || issued.Certificate.Value.Secret.Version != 1 || issued.Failure.Present {
 		t.Fatalf("issued attempt = %+v", issued)
 	}
 
-	wantErr(t, f.post(id, "a"), ErrAttemptClosed)
-	wantErr(t, f.ready(id, "a"), ErrAttemptClosed)
-	wantErr(t, f.issue(id, "a"), ErrAttemptClosed)
-	wantErr(t, ReportFailure(context.Background(), f.store, testTime, f.nodes["a"], id, "late"), ErrAttemptClosed)
+	f.wantLaws(f.post(id, "a"))
+	if laws := rejectionOf(t, f.ready(id, "a")).Laws; !breaks(laws, apigen.LawAcmeIssuanceStateTransitions) {
+		t.Fatalf("a ready entry on a closed attempt: %+v, want the law of the state transitions", laws)
+	}
+	f.wantLaws(f.issue(id, "a"))
+	f.wantLaws(f.fail(id, "a", "late", f.written(id)))
+	f.wantState(id, stateIssued)
 	if err := f.store.CheckProjection(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -224,8 +303,6 @@ func TestCreateRefusals(t *testing.T) {
 	wantErr(t, err, ErrOpenAttempt)
 	f.create("other.test", 1, "b", "b")
 
-	wantErr(t, f.post(999, "a"), ErrAttemptNotFound)
-	wantErr(t, f.ready(999, "a"), ErrAttemptNotFound)
 }
 
 func TestReadyReportFromANodeThatDoesNotAnswer(t *testing.T) {
@@ -234,7 +311,10 @@ func TestReadyReportFromANodeThatDoesNotAnswer(t *testing.T) {
 	if err := f.post(id, "a"); err != nil {
 		t.Fatal(err)
 	}
-	wantErr(t, f.ready(id, "c"), ErrNotAnswering)
+	f.wantNoAccess(f.ready(id, "c"), state.ErrNoSuchAttempt)
+	if got := f.get(id); len(got.ReadyReports) != 0 {
+		t.Fatalf("ready reports = %+v", got.ReadyReports)
+	}
 }
 
 func TestAnsweringNodeThatIsNotConnectedIsNotWaitedFor(t *testing.T) {
@@ -303,7 +383,7 @@ func TestInitiatorDisconnectFailsItsOpenAttempts(t *testing.T) {
 			t.Fatalf("failure = %+v", got.Failure)
 		}
 	}
-	if got := f.get(posted).Failure.Value.RetryAfter.Sub(f.get(requested).Failure.Value.RetryAfter); got != acmeattempts.RetryDelay(3)-acmeattempts.RetryDelay(1) {
+	if got := f.get(posted).Failure.Value.RetryAfter.Sub(f.get(requested).Failure.Value.RetryAfter); got != apigen.AcmeRetryDelay(3)-apigen.AcmeRetryDelay(1) {
 		t.Fatalf("retry delays differ by %v", got)
 	}
 	f.wantState(other, stateRequested)
@@ -313,7 +393,7 @@ func TestEvictionOfTheInitiatorFailsItsOpenAttempts(t *testing.T) {
 	f := newFixture(t, "a", "b")
 	mine := f.create("one.test", 1, "a", "a", "b")
 	other := f.create("two.test", 1, "b", "a", "b")
-	if _, err := nodes.EvictNode(apigen.Context{Ctx: context.Background()}, f.store, "a", 0, true); err != nil {
+	if _, err := statetest.EvictNode(f.store, f.store.Self(), f.nodes["a"]); err != nil {
 		t.Fatal(err)
 	}
 	f.wantState(mine, stateFailed)
@@ -327,31 +407,256 @@ func TestFailureReports(t *testing.T) {
 	f := newFixture(t, "a", "b")
 	ctx := context.Background()
 	id := f.create("example.test", 2, "a", "a", "b")
-	wantErr(t, ReportFailure(ctx, f.store, testTime, f.nodes["b"], id, "no"), ErrNotInitiator)
-	if err := ReportFailure(ctx, f.store, testTime, f.nodes["a"], id, "the CA refused the order"); err != nil {
+	retryAfter := f.written(id).Add(apigen.AcmeRetryDelay(2))
+	f.wantNoAccess(f.fail(id, "b", "no", retryAfter), state.ErrNotInitiator)
+	latest := f.written(id).Add(apigen.AcmeAttemptDeadline + apigen.AcmeRetryDelay(2))
+	f.wantRule(f.fail(id, "a", "no", latest.Add(time.Millisecond)), apigen.GroupRule_GROUP_RULE_ACME_REPORT_RETRY_TOO_LATE)
+	f.wantRule(f.report(id, "a", func(a *apigen.AcmeIssuanceAttempt) {
+		a.State, a.Failure = stateFailed, apigen.Some(apigen.AcmeIssuanceFailure{Reason: "no", RetryAfter: retryAfter})
+		a.Attempt = 1
+	}), apigen.GroupRule_GROUP_RULE_ACME_REPORT_CHANGES_MORE)
+	f.wantState(id, stateRequested)
+	if err := f.fail(id, "a", "the CA refused the order", retryAfter); err != nil {
 		t.Fatal(err)
 	}
 	got := f.wantState(id, stateFailed)
-	if got.Failure.Value.Reason != "the CA refused the order" || !got.Failure.Value.RetryAfter.Equal(testTime.Add(5*time.Minute)) {
+	if got.Failure.Value.Reason != "the CA refused the order" || !got.Failure.Value.RetryAfter.Equal(retryAfter) {
 		t.Fatalf("failure = %+v", got.Failure)
 	}
 	if got.Certificate.Present {
 		t.Fatal("a failed attempt holds a certificate")
 	}
+	_ = ctx
+}
 
-	next := f.create("example.test", 3, "b", "a", "b")
-	if err := Fail(ctx, f.store, next, "the routes state another method", testTime); err != nil {
+// A report is the write of the node, in the group of reports. The primary
+// writes the state challenge ready in its own event of the same block, once
+// the report completes the set.
+func TestAReportIsTheEventOfItsNodeAndThePrimaryWritesReady(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	id := f.create("example.test", 1, "a", "a", "b")
+	if err := f.post(id, "a"); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.wantState(next, stateFailed); !got.Failure.Value.RetryAfter.Equal(testTime) {
-		t.Fatalf("retry after = %v", got.Failure.Value.RetryAfter)
-	}
-	if err := Fail(ctx, f.store, next, "again", testTime.Add(time.Hour)); err != nil {
+	if err := f.ready(id, "a"); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.get(next); got.Failure.Value.Reason != "the routes state another method" {
+	blocks, unsubscribe := state.SubscribeBlocks(f.store)
+	defer unsubscribe()
+	if err := f.ready(id, "b"); err != nil {
+		t.Fatal(err)
+	}
+	block := <-blocks
+	var states []apigen.AcmeIssuanceState
+	var authors []uint64
+	for event := range block.Events() {
+		for i := range event.Mutations {
+			m := &event.Mutations[i]
+			if m.Type() != apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT {
+				continue
+			}
+			if event.Header.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_NODE {
+				t.Fatalf("the author of an event is %v, want a node", event.Header.AuthorKind)
+			}
+			states, authors = append(states, m.Entity().Value.AcmeIssuanceAttempt.State), append(authors, event.Header.Author)
+			if node := event.Header.Author == f.nodes["b"]; node != (event.Header.OperationGroupID == apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_REPORT) {
+				t.Fatalf("the event of author %d states the group %v", event.Header.Author, event.Header.OperationGroupID)
+			}
+		}
+	}
+	if !slices.Equal(states, []apigen.AcmeIssuanceState{stateChallengePosted, stateChallengeReady}) || !slices.Equal(authors, []uint64{f.nodes["b"], f.store.Self().ID}) {
+		t.Fatalf("the block writes the attempt as %v by %v, want the entry by the node and then the state ready by the primary", states, authors)
+	}
+	if got := f.row(id); got.Meta.Authorship.Version != 5 || got.Value.State != stateChallengeReady {
+		t.Fatalf("the attempt is at version %d in %v, want version 5 and ready", got.Meta.Authorship.Version, got.Value.State)
+	}
+	if err := f.store.CheckProjection(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A node states the version after the one it read. A write at any other is
+// stale, and so is a write that the engine refuses for nothing else.
+func TestAReportAtAnotherVersionIsStale(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	id := f.create("example.test", 1, "a", "a", "b")
+	read := f.row(id)
+	if err := f.post(id, "a"); err != nil {
+		t.Fatal(err)
+	}
+	submit := func(node string, version uint32, attempt apigen.AcmeIssuanceAttempt) error {
+		_, err := f.store.Submit(ctx, state.Operation{
+			Author: apigen.NodeAuthor(f.nodes[node]), Group: apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_REPORT,
+			Mutations: []apigen.Mutation{apigen.AcmeIssuanceAttemptUpdateOf(version, attempt)},
+		}).Wait(ctx)
+		return err
+	}
+	late := acmeattempts.Failed(read.Value, "no", f.written(id))
+	if err := submit("a", read.Meta.Authorship.Version+1, late); !errors.Is(err, state.ErrVersion) || rejectionOf(t, err).Stale == nil {
+		t.Fatalf("a failure stated on the attempt as it was before the challenge: err = %v, want a stale write", err)
+	}
+	f.wantState(id, stateChallengePosted)
+
+	gone := late
+	gone.ID = 999
+	f.wantNoAccess(submit("a", 2, gone), state.ErrNoSuchAttempt)
+
+	user := state.Operation{Author: apigen.Author{Kind: apigen.AuthorKind_AUTHOR_KIND_USER, ID: 1}, Group: apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_REPORT,
+		Mutations: []apigen.Mutation{apigen.AcmeIssuanceAttemptUpdateOf(read.Meta.Authorship.Version+2, acmeattempts.Failed(f.get(id), "no", f.written(id)))}}
+	_, err := f.store.Submit(ctx, user).Wait(ctx)
+	if r := rejectionOf(t, err); r.Access == nil || len(r.Access.Items) != 0 {
+		t.Fatalf("a user states a report: %+v, want an access refusal with no item", r)
+	}
+
+	empty := acmeattempts.Failed(f.get(id), "no", f.written(id))
+	empty.Challenge.Value.Token = ""
+	if laws := rejectionOf(t, submit("a", read.Meta.Authorship.Version+2, empty)).Laws; !breaks(laws, apigen.LawNonEmptyStringNotEmpty) {
+		t.Fatalf("a report that states a challenge with no token: %+v, want the law of the scalar", laws)
+	}
+	create := apigen.AcmeIssuanceAttemptUpdateOf(read.Meta.Authorship.Version+2, late)
+	create.Header.Kind = apigen.MutationKind_MUTATION_KIND_CREATE
+	_, err = f.store.Submit(ctx, state.Operation{Author: apigen.NodeAuthor(f.nodes["a"]), Group: apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_REPORT, Mutations: []apigen.Mutation{create}}).Wait(ctx)
+	f.wantRule(err, apigen.GroupRule_GROUP_RULE_ACME_REPORT_SHAPE)
+	f.wantState(id, stateChallengePosted)
+}
+
+func (f *fixture) row(id uint64) *pq.AcmeIssuanceAttemptEvent {
+	f.t.Helper()
+	row, err := f.store.Queries().GetAcmeIssuanceAttempt(context.Background(), id)
+	if err != nil {
+		f.t.Fatalf("reading attempt %d: %v", id, err)
+	}
+	return row
+}
+
+// breaks reports whether the one violation of a write of one mutation is of
+// the law.
+func breaks(v *apigen.LawViolations, law apigen.Law) bool {
+	if v == nil || len(v.Mutations) != 1 || len(v.Mutations[0].Violations) != 1 {
+		return false
+	}
+	return reflect.DeepEqual(v.Mutations[0].Violations[0].Law, law.Identity())
+}
+
+// rejectionOf is the refusal of a write as it is answered.
+func rejectionOf(t *testing.T, err error) apigen.OperationRejectionValueOneof {
+	t.Helper()
+	var refused *state.OperationError
+	if !errors.As(err, &refused) {
+		t.Fatalf("err = %v, want the refusal of an operation", err)
+	}
+	rejection, ok := refused.Rejection()
+	if !ok {
+		t.Fatalf("the refusal %v has no class", err)
+	}
+	return rejection.Rejection.Value
+}
+
+// The primary fails an attempt as a write of a group of its own. The write
+// states the attempt as the primary read it, so an attempt that a node wrote
+// since then refuses it as stale, and the attempt is as the node left it.
+func TestThePrimaryFailsAnAttemptAsAWriteThatIsStaleOnceTheAttemptChanged(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	id := f.create("example.test", 1, "a", "a", "b")
+	blocks, unsubscribe := state.SubscribeBlocks(f.store)
+	defer unsubscribe()
+
+	read := f.row(id)
+	if err := f.postAnswer(id, "a", "t", "k"); err != nil {
+		t.Fatal(err)
+	}
+	<-blocks
+	err := Fail(ctx, f.store, read, "the attempt passed its deadline", testTime)
+	if !errors.Is(err, state.ErrVersion) || rejectionOf(t, err).Stale == nil {
+		t.Fatalf("failing an attempt that was written since it was read: err = %v, want a stale write", err)
+	}
+	f.wantState(id, stateChallengePosted)
+
+	if err := Fail(ctx, f.store, f.row(id), "the attempt passed its deadline", testTime); err != nil {
+		t.Fatal(err)
+	}
+	got := f.wantState(id, stateFailed)
+	if got.Failure.Value.Reason != "the attempt passed its deadline" || !got.Failure.Value.RetryAfter.Equal(testTime) || got.Challenge.Value.Token != "t" {
+		t.Fatalf("the failed attempt = %+v, want the attempt as it was with its failure", got)
+	}
+	block := <-blocks
+	var stated bool
+	for event := range block.Events() {
+		if h := event.Header; h.OperationGroupID == apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_FAILURE {
+			stated = h.AuthorKind == apigen.AuthorKind_AUTHOR_KIND_NODE && h.Author == f.store.Self().ID
+		}
+	}
+	if !stated {
+		t.Fatal("no event of the block holds the group of the failure with the primary's node as its author")
+	}
+
+	// A closed attempt takes no failure, whatever version the write states.
+	err = Fail(ctx, f.store, f.row(id), "again", testTime.Add(time.Hour))
+	if laws := rejectionOf(t, err).Laws; !breaks(laws, apigen.LawAcmeIssuanceStateTransitions) {
+		t.Fatalf("failing a closed attempt: err = %v, want the law of the state transitions", err)
+	}
+	if got := f.get(id); got.Failure.Value.Reason != "the attempt passed its deadline" {
 		t.Fatalf("a closed attempt was failed again: %+v", got.Failure)
 	}
+}
+
+func TestTheFailureOfAnAttemptIsRefusedOutsideItsGroup(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	id := f.create("example.test", 1, "a", "a", "b")
+	other := f.create("other.test", 1, "b", "b")
+	const group = apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_FAILURE
+	failure := func(id uint64, change func(*apigen.AcmeIssuanceAttempt)) apigen.Mutation {
+		row := f.row(id)
+		attempt := acmeattempts.Failed(row.Value, "no", testTime)
+		if change != nil {
+			change(&attempt)
+		}
+		m := pq.AcmeIssuanceAttemptMutation(pq.Update, id, attempt)
+		m.Version = row.Meta.Authorship.Version + 1
+		return m.Wire()
+	}
+	submit := func(author apigen.Author, mutations ...apigen.Mutation) apigen.OperationRejectionValueOneof {
+		t.Helper()
+		_, err := f.store.Submit(ctx, state.Operation{Author: author, Group: group, Mutations: mutations}).Wait(ctx)
+		return rejectionOf(t, err)
+	}
+	self := f.store.Self()
+	rule := func(r apigen.OperationRejectionValueOneof) apigen.GroupRule {
+		if r.Group == nil {
+			return 0
+		}
+		return r.Group.Rule
+	}
+
+	if r := submit(apigen.NodeAuthor(f.nodes["a"]), failure(id, nil)); r.Access == nil || len(r.Access.Items) != 0 {
+		t.Fatalf("the initiator states the failure in the group of the primary: %+v, want an access refusal with no item", r)
+	}
+	if r := submit(self, failure(id, nil), failure(other, nil)); rule(r) != apigen.GroupRule_GROUP_RULE_ACME_FAILURE_SHAPE {
+		t.Fatalf("two failures in one write: %+v", r)
+	}
+	if r := submit(self, failure(id, func(a *apigen.AcmeIssuanceAttempt) {
+		a.State, a.Failure = stateChallengePosted, apigen.Maybe[apigen.AcmeIssuanceFailure]{}
+		a.Challenge = apigen.Some(apigen.AcmeChallengeAnswer{Token: "t", KeyAuthorization: "k"})
+	})); rule(r) != apigen.GroupRule_GROUP_RULE_ACME_FAILURE_SHAPE {
+		t.Fatalf("an update to another state: %+v", r)
+	}
+	if r := submit(self, failure(id, func(a *apigen.AcmeIssuanceAttempt) { a.Failure = apigen.Maybe[apigen.AcmeIssuanceFailure]{} })); !breaks(r.Laws, apigen.LawAcmeIssuanceAttemptFailureWhenFailed) {
+		t.Fatalf("a failed attempt with no failure: %+v", r)
+	}
+	if r := submit(self, failure(id, func(a *apigen.AcmeIssuanceAttempt) { a.Initiator = f.nodes["b"] })); rule(r) != apigen.GroupRule_GROUP_RULE_ACME_FAILURE_CHANGES_MORE {
+		t.Fatalf("a failure that names another initiator: %+v", r)
+	}
+	gone := failure(id, nil)
+	gone.Header.EntityID = 999
+	gone.Entity().Value.AcmeIssuanceAttempt.ID = 999
+	if r := submit(self, gone); r.Access == nil || len(r.Access.Items) != 1 {
+		t.Fatalf("the failure of an attempt that does not exist: %+v, want an access refusal that names the mutation", r)
+	}
+	f.wantState(id, stateRequested)
+	f.wantState(other, stateRequested)
 }
 
 func TestRetentionKeepsTheLastIssuedAndTheLastAttempt(t *testing.T) {
@@ -362,7 +667,7 @@ func TestRetentionKeepsTheLastIssuedAndTheLastAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := f.create("example.test", 1, "a", "a")
-	if err := ReportFailure(ctx, f.store, testTime, f.nodes["a"], second, "no"); err != nil {
+	if err := statetest.FailAcmeAttempt(f.store, second, "no"); err != nil {
 		t.Fatal(err)
 	}
 	third := f.create("example.test", 2, "a", "a")
@@ -375,18 +680,6 @@ func TestRetentionKeepsTheLastIssuedAndTheLastAttempt(t *testing.T) {
 	if got := f.ids("example.test"); len(got) != 1 || got[0] != third {
 		t.Fatalf("attempts = %v, want [%d]", got, third)
 	}
-
-	other := f.create("other.test", 1, "a", "a")
-	if err := state.Write(f.store, f.store.Self(), func(q *pq.Queries, b *state.Block) error {
-		DeleteHostname(ctx, q, b, "example.test")
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.ids("example.test"); len(got) != 0 {
-		t.Fatalf("attempts = %v after the hostname was deleted", got)
-	}
-	f.wantState(other, stateRequested)
 	if err := f.store.CheckProjection(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -395,8 +688,130 @@ func TestRetentionKeepsTheLastIssuedAndTheLastAttempt(t *testing.T) {
 func TestRetryDelay(t *testing.T) {
 	want := []time.Duration{time.Minute, time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour, 24 * time.Hour, 24 * time.Hour}
 	for attempt, delay := range want {
-		if got := acmeattempts.RetryDelay(uint32(attempt)); got != delay {
-			t.Fatalf("acmeattempts.RetryDelay(%d) = %v, want %v", attempt, got, delay)
+		if got := apigen.AcmeRetryDelay(uint32(attempt)); got != delay {
+			t.Fatalf("apigen.AcmeRetryDelay(%d) = %v, want %v", attempt, got, delay)
 		}
+	}
+}
+
+// The initiator states the certificate of an attempt as one write: the
+// internal secret of the hostname with the value it states, and the attempt
+// as issued. The engine seals the value, so the secret it writes holds the
+// sealed value alone. The first certificate of a hostname creates the secret
+// and names it by a placeholder, and a later one gives the secret its next
+// version. The primary deletes the attempts the certificate makes old in an
+// event of its own.
+func TestTheCertificateOfAnAttemptIsOneWriteOfItsInitiator(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	q := f.store.Queries()
+	first := f.create("example.test", 1, "a", "a", "b")
+
+	const shape, changesMore, invalid = apigen.GroupRule_GROUP_RULE_ACME_CERTIFICATE_SHAPE, apigen.GroupRule_GROUP_RULE_ACME_CERTIFICATE_CHANGES_MORE, apigen.GroupRule_GROUP_RULE_ACME_CERTIFICATE_INVALID
+	chain, key := statetest.Certificate("example.test", testTime, testTime.Add(90*24*time.Hour))
+	alone := statetest.AcmeCertificateWrite(f.store, first, chain, key)[1:]
+	_, err := f.store.Submit(ctx, state.Operation{Author: apigen.NodeAuthor(f.nodes["a"]), Group: certificateGroup, Mutations: alone}).Wait(ctx)
+	f.wantCertificateRule(err, shape)
+	f.wantCertificateRule(f.certificate(first, "a", func(secret, _ *apigen.Mutation) { secret.Entity().Value.Secret.Value = nil }), shape)
+	f.wantCertificateRule(f.certificate(first, "a", func(secret, _ *apigen.Mutation) {
+		secret.Entity().Value.Secret.Sealed = apigen.Some(apigen.SealedSecret{SmkVersion: 1, Ciphertext: []byte{1}, Nonce: []byte{1}})
+	}), shape)
+	f.wantCertificateRule(f.certificate(first, "a", func(secret, _ *apigen.Mutation) { secret.Entity().Value.Secret.Fs.Key = "internal.other" }), changesMore)
+	f.wantCertificateRule(f.certificate(first, "a", func(secret, _ *apigen.Mutation) { secret.Entity().Value.Secret.SpaceID = 1 }), changesMore)
+	f.wantCertificateRule(f.certificate(first, "a", func(_, attempt *apigen.Mutation) {
+		attempt.Entity().Value.AcmeIssuanceAttempt.AnsweringNodes = []uint64{f.nodes["a"]}
+	}), changesMore)
+	f.wantCertificateRule(f.certificate(first, "a", func(_, attempt *apigen.Mutation) {
+		attempt.Entity().Value.AcmeIssuanceAttempt.Certificate.Value.Secret.SecretID = 77
+	}), changesMore)
+	other, otherKey := statetest.Certificate("other.test", testTime, testTime.Add(time.Hour))
+	f.wantCertificateRule(f.certificate(first, "a", func(secret, _ *apigen.Mutation) {
+		secret.Entity().Value.Secret.Value = slices.Concat(other, []byte("\n"), otherKey)
+	}), invalid)
+	f.wantCertificateRule(f.certificate(first, "a", func(secret, _ *apigen.Mutation) {
+		secret.Entity().Value.Secret.Value = slices.Concat(chain, []byte("\n"), otherKey)
+	}), invalid)
+	f.wantCertificateRule(f.certificate(first, "a", func(_, attempt *apigen.Mutation) {
+		attempt.Entity().Value.AcmeIssuanceAttempt.Certificate.Value.NotAfter = testTime.Add(time.Hour)
+	}), invalid)
+	if r := rejectionOf(t, f.certificate(first, "a", func(_, attempt *apigen.Mutation) { attempt.Header.Version++ })); r.Stale == nil {
+		t.Fatalf("a certificate at another version of the attempt: %+v, want a stale write", r)
+	}
+	f.wantNoAccess(f.issue(first, "b"), state.ErrNotInitiator)
+	f.wantState(first, stateRequested)
+
+	blocks, unsubscribe := state.SubscribeBlocks(f.store)
+	defer unsubscribe()
+	if err := f.issue(first, "a"); err != nil {
+		t.Fatal(err)
+	}
+	ref := f.wantState(first, stateIssued).Certificate.Value.Secret
+	stored, err := q.GetSecretVersionJoined(ctx, ref.Ref())
+	if err != nil || ref.Version != 1 || stored.Secret.SpaceID != 0 || stored.Secret.Key != "internal.acme.cert.example.test" {
+		t.Fatalf("the certificate names %+v, which is %+v, %v: want version 1 of the internal secret of the hostname", ref, stored.Secret, err)
+	}
+	if !bytes.Contains(stored.Version.Ciphertext, []byte("BEGIN CERTIFICATE")) {
+		t.Fatal("the secret does not hold the value the seal of the engine made")
+	}
+	block := <-blocks
+	var written []string
+	for event := range block.Events() {
+		if event.Header.Author != f.nodes["a"] || event.Header.OperationGroupID != certificateGroup {
+			t.Fatalf("the event of the first certificate is of author %d and group %v", event.Header.Author, event.Header.OperationGroupID)
+		}
+		for i := range event.Mutations {
+			m := &event.Mutations[i]
+			written = append(written, fmt.Sprint(m.Type(), m.Kind()))
+			if secret := m.Entity().Value.Secret; secret != nil && (len(secret.Value) != 0 || !secret.Sealed.Present || secret.ID != ref.SecretID) {
+				t.Fatalf("the secret of the log holds a stated value, no sealed value or another id: %d", secret.ID)
+			}
+		}
+	}
+	if want := []string{fmt.Sprint(apigen.CoreEntityType_CORE_ENTITY_SECRET, pq.Create), fmt.Sprint(apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, pq.Update)}; !slices.Equal(written, want) {
+		t.Fatalf("the block of the first certificate writes %v, want %v", written, want)
+	}
+
+	second := f.create("example.test", 1, "a", "a", "b")
+	if r := rejectionOf(t, f.certificate(second, "a", func(secret, attempt *apigen.Mutation) {
+		secret.Header.Version++
+		attempt.Entity().Value.AcmeIssuanceAttempt.Certificate.Value.Secret.Version++
+	})); r.Stale == nil {
+		t.Fatalf("a certificate at another version of the secret: %+v, want a stale write", r)
+	}
+	f.wantCertificateRule(f.certificate(second, "a", func(secret, attempt *apigen.Mutation) {
+		created := apigen.SecretValueMutationOf(pq.Create, 1, apigen.Secret{Fs: secret.Entity().Value.Secret.Fs, Value: secret.Entity().Value.Secret.Value})
+		*secret = created
+		attempt.Entity().Value.AcmeIssuanceAttempt.Certificate.Value.Secret = apigen.SecretRef{SecretID: apigen.PlaceholderID(0), Version: 1}
+	}), changesMore)
+	if err := f.issue(second, "a"); err != nil {
+		t.Fatal(err)
+	}
+	renewed := f.wantState(second, stateIssued).Certificate.Value.Secret
+	if renewed.SecretID != ref.SecretID || renewed.Version != 2 {
+		t.Fatalf("the certificate of the renewal names %+v, want version 2 of secret %d", renewed, ref.SecretID)
+	}
+	block = <-blocks
+	block = <-blocks
+	var deleted []uint64
+	for event := range block.Events() {
+		for i := range event.Mutations {
+			if m := &event.Mutations[i]; m.Kind() == pq.Delete {
+				if event.Header.Author != f.store.Self().ID || m.Type() != apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT {
+					t.Fatalf("author %d deletes a %v", event.Header.Author, m.Type())
+				}
+				deleted = append(deleted, m.EntityID())
+			}
+		}
+	}
+	if !slices.Equal(deleted, []uint64{first}) || !slices.Equal(f.ids("example.test"), []uint64{second}) {
+		t.Fatalf("the block of the renewal deletes the attempts %v and leaves %v, want the first deleted by the primary", deleted, f.ids("example.test"))
+	}
+
+	f.store.SetSecretSealer(func(uint64, []byte) (apigen.SealedSecret, bool) { return apigen.SealedSecret{}, false })
+	third := f.create("example.test", 1, "a", "a", "b")
+	f.wantCertificateRule(f.issue(third, "a"), apigen.GroupRule_GROUP_RULE_SECRETS_LOCKED)
+	f.wantState(third, stateRequested)
+	if err := f.store.CheckProjection(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

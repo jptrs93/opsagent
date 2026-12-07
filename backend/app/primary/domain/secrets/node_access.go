@@ -3,7 +3,6 @@ package secrets
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
@@ -59,26 +58,4 @@ func (m *Manager) ResolveForNode(ctx context.Context, nodeID uint64, refs []apig
 		}
 	}
 	return m.resolveMany(refs)
-}
-
-// NodeProvider gives the primary's own node its secrets through the check
-// every node passes.
-type NodeProvider struct {
-	Secrets *Manager
-	NodeID  atomic.Uint64
-}
-
-func (p *NodeProvider) FetchSecrets(ctx context.Context, refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
-	return p.Secrets.ResolveForNode(ctx, p.NodeID.Load(), refs)
-}
-
-// ResolveSecret gives the primary's own proxy a certificate secret. It
-// reports false while the store is locked.
-func (p *NodeProvider) ResolveSecret(ref apigen.ValueRef) (string, bool) {
-	values, err := p.FetchSecrets(context.Background(), []apigen.ValueRef{ref})
-	if err != nil {
-		return "", false
-	}
-	value, ok := values[ref]
-	return value, ok
 }

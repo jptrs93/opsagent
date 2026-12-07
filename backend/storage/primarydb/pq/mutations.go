@@ -97,6 +97,21 @@ func SpaceDomainPolicyMutation(kind apigen.MutationKind, id uint64, p apigen.Spa
 	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_SPACE_DOMAIN_POLICY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{SpaceDomainPolicy: &p})}
 }
 
+func NodeProfileMutation(kind apigen.MutationKind, id uint64, p apigen.NodeProfile) Mutation {
+	p.ID = id
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_PROFILE, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{NodeProfile: &p})}
+}
+
+func ServiceAccountMutation(kind apigen.MutationKind, id uint64, a apigen.ServiceAccount) Mutation {
+	a.ID = id
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{ServiceAccount: &a})}
+}
+
+func InstanceSessionMutation(kind apigen.MutationKind, id uint64, s apigen.InstanceSession) Mutation {
+	s.ID = id
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_SESSION, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{InstanceSession: &s})}
+}
+
 func NodeAccessPolicyMutation(kind apigen.MutationKind, id uint64, p apigen.NodeAccessPolicy) Mutation {
 	p.ID = id
 	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_ACCESS_POLICY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{NodeAccessPolicy: &p})}
@@ -158,11 +173,18 @@ func InstanceStatusMutation(version uint32, st *apigen.InstanceStatus) Mutation 
 	return Mutation{Kind: statusKind(version), Version: version, Type: apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, ID: st.InstanceID, Entity: entityOf(apigen.CoreEntityValueOneof{InstanceStatus: &value})}
 }
 
-// NodeStatusMutation is the write of a status as a version of the statuses
-// of its node.
-func NodeStatusMutation(version uint32, st *apigen.NodeStatus) Mutation {
+// NodeObservedStatusMutation is the write of a status as a version of the
+// statuses the primary observed of its node.
+func NodeObservedStatusMutation(version uint32, st *apigen.NodeObservedStatus) Mutation {
 	value := *st
-	return Mutation{Kind: statusKind(version), Version: version, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, ID: st.NodeID, Entity: entityOf(apigen.CoreEntityValueOneof{NodeStatus: &value})}
+	return Mutation{Kind: statusKind(version), Version: version, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, ID: st.NodeID, Entity: entityOf(apigen.CoreEntityValueOneof{NodeObservedStatus: &value})}
+}
+
+// NodeReportedStatusMutation is the write of a status as a version of the
+// statuses its node stated of its reconciliation.
+func NodeReportedStatusMutation(version uint32, st *apigen.NodeReportedStatus) Mutation {
+	value := *st
+	return Mutation{Kind: statusKind(version), Version: version, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS, ID: st.NodeID, Entity: entityOf(apigen.CoreEntityValueOneof{NodeReportedStatus: &value})}
 }
 
 // NextInstanceStatus is the write that makes st the next status of its
@@ -172,10 +194,11 @@ func (q *Queries) NextInstanceStatus(ctx context.Context, st *apigen.InstanceSta
 	return InstanceStatusMutation(version+1, st), err
 }
 
-// NextNodeStatus is the write that makes st the next status of its node.
-func (q *Queries) NextNodeStatus(ctx context.Context, st *apigen.NodeStatus) (Mutation, error) {
-	version, err := q.StatusVersion(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS, st.NodeID)
-	return NodeStatusMutation(version+1, st), err
+// NextNodeObservedStatus is the write that makes st the next status the
+// primary observed of its node.
+func (q *Queries) NextNodeObservedStatus(ctx context.Context, st *apigen.NodeObservedStatus) (Mutation, error) {
+	version, err := q.StatusVersion(ctx, apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, st.NodeID)
+	return NodeObservedStatusMutation(version+1, st), err
 }
 
 // AgentSessionMutation and UserSessionMutation carry the session document
@@ -204,6 +227,18 @@ func UserRecoveryMutation(kind apigen.MutationKind, id uint64, recovery apigen.U
 	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{UserRecovery: &recovery})}
 }
 
+// NodeInviteMutation carries the invite with its token hash.
+func NodeInviteMutation(kind apigen.MutationKind, id uint64, invite apigen.NodeInvite) Mutation {
+	invite.ID = id
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{NodeInvite: &invite})}
+}
+
+// AgentSessionInviteMutation carries the invite with its token hash.
+func AgentSessionInviteMutation(kind apigen.MutationKind, id uint64, invite apigen.AgentSessionInvite) Mutation {
+	invite.ID = id
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{AgentSessionInvite: &invite})}
+}
+
 func NixStoreResetMutation(kind apigen.MutationKind, id uint64, r *apigen.NixStoreReset) Mutation {
 	value := *r
 	value.ID = id
@@ -212,6 +247,11 @@ func NixStoreResetMutation(kind apigen.MutationKind, id uint64, r *apigen.NixSto
 
 func SecretKeyslotMutation(kind apigen.MutationKind, k apigen.SecretKeyslot) Mutation {
 	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, ID: k.ID, Entity: entityOf(apigen.CoreEntityValueOneof{SecretKeyslot: &k})}
+}
+
+func RootKeyMutation(kind apigen.MutationKind, id uint64, k apigen.RootKey) Mutation {
+	k.ID = id
+	return Mutation{Kind: kind, Type: apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY, ID: id, Entity: entityOf(apigen.CoreEntityValueOneof{RootKey: &k})}
 }
 
 // DeleteMutation is the delete of one entity; the payload stays empty.
@@ -255,8 +295,10 @@ func StampEntityID(e *apigen.CoreEntity, id uint64) {
 		v.SystemConfig.ID = uint32(id)
 	case v.InstanceStatus != nil:
 		v.InstanceStatus.InstanceID = id
-	case v.NodeStatus != nil:
-		v.NodeStatus.NodeID = id
+	case v.NodeObservedStatus != nil:
+		v.NodeObservedStatus.NodeID = id
+	case v.NodeReportedStatus != nil:
+		v.NodeReportedStatus.NodeID = id
 	case v.AgentSession != nil:
 		v.AgentSession.ID = id
 	case v.UserSession != nil:
@@ -265,10 +307,18 @@ func StampEntityID(e *apigen.CoreEntity, id uint64) {
 		v.NixStoreReset.ID = id
 	case v.SecretKeyslot != nil:
 		v.SecretKeyslot.ID = id
+	case v.RootKey != nil:
+		v.RootKey.ID = id
 	case v.SpaceDomainPolicy != nil:
 		v.SpaceDomainPolicy.ID = id
 	case v.NodeAccessPolicy != nil:
 		v.NodeAccessPolicy.ID = id
+	case v.NodeProfile != nil:
+		v.NodeProfile.ID = id
+	case v.ServiceAccount != nil:
+		v.ServiceAccount.ID = id
+	case v.InstanceSession != nil:
+		v.InstanceSession.ID = id
 	case v.LogChunk != nil:
 		v.LogChunk.ID = id
 	case v.DeploymentMetricsChunk != nil:
@@ -281,5 +331,9 @@ func StampEntityID(e *apigen.CoreEntity, id uint64) {
 		v.UserInvite.ID = id
 	case v.UserRecovery != nil:
 		v.UserRecovery.ID = id
+	case v.NodeInvite != nil:
+		v.NodeInvite.ID = id
+	case v.AgentSessionInvite != nil:
+		v.AgentSessionInvite.ID = id
 	}
 }

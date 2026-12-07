@@ -1,13 +1,11 @@
 import van from "vanjs-core";
-import {written, ASSET, ASSET_DIRECTORY} from "../state/tree.js";
+import {ASSET, ASSET_DIRECTORY} from "../state/tree.js";
 import {create, created, remove, update, write} from "../state/write.js";
 import {spaceMoveOverlay} from "../components/spaceMoveOverlay.js";
 import {movedSelectionKey} from "../lib/spaceMove.js";
 import {capi} from "../capi/index.js";
-import {handleErr} from "../capi/err.js";
-import {decodeBlockFrame} from "../capi/model.js";
 import {assetEditorOverlay, preloadAssetCodeEditor} from "../components/assetEditor.js";
-import {loadAssetPreview, uploadAsset} from "../lib/assetContent.js";
+import {createAsset, freeAssetKey, loadAssetPreview, saveAssetVersion} from "../lib/assetContent.js";
 import {referenceUsageOverlay} from "../components/referenceUsageOverlay.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
 import {formatDate, formatDateTime} from "../lib/date.js";
@@ -29,7 +27,6 @@ import {
 import {assetDirectoriesS, assetMetasS, deploymentsS, machinesS, spacesS} from "../state/deployments.js";
 import {authorDisplayName} from "../lib/users.js";
 import {spaceDot, spacesFilter} from "../components/spacesFilter.js";
-import {loginS} from "../state/login.js";
 
 // selectEl: the pages define their own row-selection helper named `select`.
 const {button, col, colgroup, dd, div, dl, dt, h2, input, option, p, select: selectEl, span, table, tbody, td, th, thead, tr} = van.tags;
@@ -50,50 +47,6 @@ const loadView = () => {
 
 const assetRefMatches = (assetID, ref) =>
     Number(ref?.assetId || 0) === assetID;
-
-// The upload query carries the destination folder only away from the root: an
-// absent directory_id is the space root, matching the optional ids elsewhere.
-const uploadParams = ({key, spaceId, directoryId}) => ({
-    key,
-    space_id: String(Number(spaceId || 0)),
-    ...(dirIdForWire(directoryId) ? {directory_id: String(dirIdForWire(directoryId))} : {}),
-});
-
-async function uploadAssetFile(file, params, token, onProgress) {
-    const query = new URLSearchParams(params);
-    return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", `/v1/assets/upload?${query}`);
-        xhr.withCredentials = true;
-        xhr.responseType = "arraybuffer";
-        xhr.setRequestHeader("Accept", "application/x-protobuf");
-        xhr.setRequestHeader("Content-Type", "application/octet-stream");
-        if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
-
-        xhr.upload.onprogress = (event) => {
-            onProgress(event.loaded, event.lengthComputable ? event.total : file.size);
-        };
-        xhr.onload = async () => {
-            if (xhr.status >= 200 && xhr.status < 300) {
-                onProgress(file.size, file.size);
-                resolve(decodeBlockFrame(xhr.response));
-                return;
-            }
-            try {
-                await handleErr({
-                    ok: false,
-                    status: xhr.status,
-                    arrayBuffer: async () => xhr.response || new ArrayBuffer(0),
-                });
-            } catch (e) {
-                reject(e);
-            }
-        };
-        xhr.onerror = () => reject(new Error("Asset upload failed"));
-        xhr.onabort = () => reject(new Error("Asset upload cancelled"));
-        xhr.send(file);
-    });
-}
 
 export function assetsPage() {
     const saved = loadView();
@@ -162,6 +115,11 @@ export function assetsPage() {
 
     const currentItems = () => makeAssetItems(assetMetasS.val);
     const currentDirs = () => assetDirectoriesS.val || [];
+    // The names of a folder: its assets and its folders share them.
+    const siblingKeys = (spaceId, directoryId) => new Set([
+        ...currentItems().filter((item) => item.spaceId === Number(spaceId) && item.directoryId === Number(directoryId || 0)).map((item) => item.name),
+        ...currentDirs().filter((dir) => Number(dir.spaceId) === Number(spaceId) && Number(dir.parentId || 0) === Number(directoryId || 0)).map((dir) => dir.key),
+    ]);
     // listedSpaces is the page's whole notion of "the spaces": the opendeploy
     // space is dropped once here so it stays out of the tree, the filter menu
     // and every destination picker without each of them re-testing for it.
@@ -519,18 +477,21 @@ export function assetsPage() {
             uploadLoaded.val = 0;
             uploadTotal.val = target.file.size;
             uploadedKey.val = "";
-            const params = target.mode === "version"
-                ? {asset_id: String(target.assetId)}
-                : {...uploadParams({key: name, spaceId: target.spaceId, directoryId: target.directoryId}), unique_key: "1"};
-            const version = await uploadAssetFile(target.file, params, loginS.val?.token, (loaded, total) => {
+            const onProgress = (loaded, total) => {
                 uploadLoaded.val = loaded;
                 uploadTotal.val = total || target.file.size;
-            });
-            const uploaded = written(version, ASSET);
-            uploadedKey.val = uploaded?.entity?.fs?.key || "";
-            uploadName.val = uploaded?.entity?.fs?.key || "";
+            };
+            let key = target.key, id = target.assetId;
+            if (target.mode === "version") {
+                await saveAssetVersion(target.assetId, target.file, onProgress);
+            } else {
+                key = freeAssetKey(name, siblingKeys(target.spaceId, target.directoryId));
+                id = (await createAsset({key, spaceId: target.spaceId, directoryId: target.directoryId}, target.file, onProgress)).id;
+            }
+            uploadedKey.val = key;
+            uploadName.val = key;
             expandTo(target.spaceId, target.directoryId);
-            selectedKey.val = `asset:${uploaded?.id}`;
+            selectedKey.val = `asset:${id}`;
         } catch (e) {
             uploadError.val = e.message;
         } finally {
@@ -1479,12 +1440,12 @@ export function assetsPage() {
             // create request is overridden with whatever it is showing on save.
             createAsset: async (request) => {
                 const {spaceId, directoryId} = createDest.val;
-                const created = await uploadAsset(uploadParams({key: request.key, spaceId, directoryId}), request.blob);
+                const created = await createAsset({key: request.key, spaceId, directoryId}, request.blob);
                 expandTo(spaceId, directoryId);
-                selectedKey.val = `asset:${written(created, ASSET)?.id}`;
+                selectedKey.val = `asset:${created.id}`;
                 return created;
             },
-            saveVersion: (request) => uploadAsset({asset_id: Number(request.assetId)}, request.blob),
+            saveVersion: (request) => saveAssetVersion(request.assetId, request.blob),
             // The editor is a modal here, so a successful save closes it like
             // the secrets value overlay; the saved asset stays selected in the
             // tree and the inspector carries the update.

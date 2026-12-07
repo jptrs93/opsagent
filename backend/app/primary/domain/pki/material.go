@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/util/certu"
 )
 
@@ -46,7 +47,7 @@ func EnsureWebUILocalTLS(store *secrets.Manager, names []string) (bundle, caCert
 	if err == nil && webUIBundleCurrent(bundle, caCertPEM, names) {
 		return bundle, caCertPEM, nil
 	}
-	if err != nil && !errors.Is(err, secrets.ErrNotFound) {
+	if err != nil && !errors.Is(err, laws.ErrSecretNotFound) {
 		return nil, nil, err
 	}
 	certPEM, keyPEM, err := certu.SignWebUICertificate(caCertPEM, caKeyPEM, webUILeafCommonName, names, webUILeafValidity)
@@ -69,7 +70,7 @@ func ensureWebUILocalCA(store *secrets.Manager) (certPEM, keyPEM []byte, err err
 	if certErr == nil && keyErr == nil {
 		return certPEM, keyPEM, nil
 	}
-	if (certErr != nil && !errors.Is(certErr, secrets.ErrNotFound)) || (keyErr != nil && !errors.Is(keyErr, secrets.ErrNotFound)) {
+	if (certErr != nil && !errors.Is(certErr, laws.ErrSecretNotFound)) || (keyErr != nil && !errors.Is(keyErr, laws.ErrSecretNotFound)) {
 		return nil, nil, errors.Join(certErr, keyErr)
 	}
 	certPEM, keyPEM, err = certu.GenerateWebUICA(webUILocalCAName, webUILocalCAValidity)
@@ -119,7 +120,7 @@ func BootstrapWorkloadCA(store *secrets.Manager) (certPEM, keyPEM []byte, err er
 	if certErr == nil && keyErr == nil {
 		return certPEM, keyPEM, nil
 	}
-	if (certErr != nil && !errors.Is(certErr, secrets.ErrNotFound)) || (keyErr != nil && !errors.Is(keyErr, secrets.ErrNotFound)) {
+	if (certErr != nil && !errors.Is(certErr, laws.ErrSecretNotFound)) || (keyErr != nil && !errors.Is(keyErr, laws.ErrSecretNotFound)) {
 		return nil, nil, errors.Join(certErr, keyErr)
 	}
 	certPEM, keyPEM, err = certu.GenerateWorkloadCA("opendeploy-workload-ca")
@@ -140,7 +141,7 @@ func BootstrapPrimary(store *secrets.Manager, primaryIdentifier, primaryServerNa
 	if err == nil {
 		return mat, nil
 	}
-	if !errors.Is(err, secrets.ErrNotFound) {
+	if !errors.Is(err, laws.ErrSecretNotFound) {
 		return nil, err
 	}
 	caCert, caKey, err := certu.GenerateClusterCA("opendeploy-cluster")

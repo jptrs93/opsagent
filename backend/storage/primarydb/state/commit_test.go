@@ -13,6 +13,7 @@ import (
 	"github.com/jptrs93/goutil/erru"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
@@ -98,7 +99,7 @@ func TestGrantEventsMatchRowsAndBootstrapReplay(t *testing.T) {
 		assertSnapshotMatchesRebuild(t, s.q)
 		if entity := m.Entity(); entity != nil {
 			header := &block.Core.Value.Events[0].Header
-			if md := block.rows[entityKey{m.Type(), id}]; md.CreatedTime != header.Time || !reflect.DeepEqual(md.Authorship.AuthorOf(), header.AuthorOf()) {
+			if md := block.rows[entityKey{m.Type(), id}]; md.CreatedTime != block.Time || !reflect.DeepEqual(md.Authorship.AuthorOf(), header.AuthorOf()) {
 				t.Fatalf("grant metadata %+v differs from the header of its event %+v", md, header)
 			}
 			return entity.Value.AuthzGrant
@@ -128,7 +129,7 @@ func TestGrantEventsMatchRowsAndBootstrapReplay(t *testing.T) {
 		t.Fatalf("newest logged grant mutation = %v, want a delete", latest.Kind())
 	}
 	grants := replay[apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT]
-	if len(grants) != 1 || grants[second] == nil {
+	if len(grants) != 1+len(authz.BuiltinGrants()) || grants[second] == nil {
 		t.Fatal("grant deletion removed an unrelated grant")
 	}
 	history := erru.Must(s.q.Blocks(ctx, createdRow.Meta.BlockSeq()-1, createdRow.Meta.BlockSeq()))

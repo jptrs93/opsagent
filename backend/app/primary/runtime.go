@@ -3,55 +3,35 @@ package primary
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/deployments"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/instances"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nixstores"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
-	"io"
-	"log/slog"
-	"net/netip"
-	"os"
-	"path/filepath"
-	"slices"
-	"time"
+	"github.com/jptrs93/opsagent/backend/app/secondary/core"
 
-	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/netproxy"
 	"github.com/jptrs93/opsagent/backend/app/primary/backup"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeissue"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/assets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/chunks"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
-	"github.com/jptrs93/opsagent/backend/app/primary/nodepublisher"
 	"github.com/jptrs93/opsagent/backend/app/primary/webui"
 	"github.com/jptrs93/opsagent/backend/app/primary/webuihandler"
 	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
-	"github.com/jptrs93/opsagent/backend/lib/acmenode"
-	"github.com/jptrs93/opsagent/backend/lib/engine"
-	"github.com/jptrs93/opsagent/backend/lib/engine/plainvaluedist"
-	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixdocker"
-	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/opendeployrelease"
-	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/runtimeinputs"
-	"github.com/jptrs93/opsagent/backend/lib/engine/runner"
 	"github.com/jptrs93/opsagent/backend/lib/engine/versionprovider"
-	"github.com/jptrs93/opsagent/backend/lib/metrics"
-	"github.com/jptrs93/opsagent/backend/lib/metrics/metricstore"
-	"github.com/jptrs93/opsagent/backend/lib/netaudit"
 	"github.com/jptrs93/opsagent/backend/lib/network"
-	nodeprojection "github.com/jptrs93/opsagent/backend/lib/projection"
 	repogit "github.com/jptrs93/opsagent/backend/lib/repo/git"
 	githubrepo "github.com/jptrs93/opsagent/backend/lib/repo/github"
 	"github.com/jptrs93/opsagent/backend/lib/repo/githubcredentials"
-	"github.com/jptrs93/opsagent/backend/lib/runtimebin"
-	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
-	"github.com/jptrs93/opsagent/backend/util/version"
+	workerstate "github.com/jptrs93/opsagent/backend/storage/secondarydb/state"
 )
 
 type runtime struct {
@@ -64,10 +44,7 @@ type runtime struct {
 	gitVersions           *versionprovider.GitVersionProvider
 	githubReleaseVersions *versionprovider.GithubReleaseVersionProvider
 	secrets               *secrets.Manager
-	nodeSecrets           *secrets.NodeProvider
-	operator              engine.DeploymentOperator
 	issuedTLS             *pki.Issuer
-	nixDocker             *nixdocker.Preparer
 	nixStores             *nixstores.Service
 	chunks                *chunks.Service
 }
@@ -113,13 +90,7 @@ func newRuntime() (*runtime, error) {
 		},
 	}
 
-	secretProvider := &secrets.NodeProvider{Secrets: secretsMgr}
-	plainValueProvider := plainvaluedist.NewPrimaryProvider(func(refs []apigen.ValueRef) (map[apigen.ValueRef]string, error) {
-		return values.ResolvePlainValues(store.Queries(), refs)
-	})
-	runtimeInputs := runtimeinputs.New(localAssetProvider{assetStore}, secretProvider, plainValueProvider)
 	tlsIssuer := &pki.Issuer{Secrets: secretsMgr}
-	runtimeInputs.SetIssuedTLSProvider(&pki.IssuedTLSProvider{Issuer: tlsIssuer})
 	gitManager := repogit.NewManager(ainit.StaticConfig.GitCacheDir, githubCredentials)
 	githubClient := githubrepo.NewClient(githubrepo.WithTokenSource(func(ctx context.Context) string {
 		creds, err := githubCredentials.LoadCredentials(ctx)
@@ -128,8 +99,7 @@ func newRuntime() (*runtime, error) {
 		}
 		return creds.Token
 	}))
-	nixDocker := nixdocker.New(gitManager)
-	nixStores, err := nixstores.New(store, nixDocker.Stores().RequestReset)
+	nixStores, err := nixstores.New(store)
 	if err != nil {
 		return nil, fmt.Errorf("loading nix store resets: %w", err)
 	}
@@ -143,17 +113,8 @@ func newRuntime() (*runtime, error) {
 		gitVersions:           versionprovider.NewGitVersionProvider(gitManager),
 		githubReleaseVersions: versionprovider.NewGithubReleaseVersionProvider(githubClient),
 		secrets:               secretsMgr,
-		nodeSecrets:           secretProvider,
-		operator: engine.DeploymentOperator{
-			GithubCredentials: githubCredentials,
-			Store:             instances.Store{Engine: store},
-			OpendeployRelease: opendeployrelease.New(ainit.StaticConfig.ReleasesDir, githubClient),
-			NixDocker:         nixDocker,
-			RuntimeInputs:     runtimeInputs,
-		},
-		issuedTLS: tlsIssuer,
-		nixDocker: nixDocker,
-		nixStores: nixStores,
+		issuedTLS:             tlsIssuer,
+		nixStores:             nixStores,
 		chunks: &chunks.Service{
 			DB:      store,
 			Secrets: secretsMgr,
@@ -182,136 +143,48 @@ func (r *runtime) webUIHandlerDependencies() webuihandler.Dependencies {
 	}
 }
 
-func (r *runtime) start(ctx context.Context, nodeID uint64, nodeIdentifier string, projection *nodepublisher.Publisher) {
-	r.nodeSecrets.NodeID.Store(nodeID)
-	deployments.EnsureSystem(r.store, nodeID, version.Version)
-	nodes.SetNodeStatusByIdentifier(r.store, nodeIdentifier, true, time.Now())
-	// No session of a worker outlives the primary's process, and a process
-	// that stopped wrote no disconnect.
+// start writes what the primary writes at a start and runs what it runs
+// over the state.
+func (r *runtime) start(ctx context.Context, nodeID uint64) {
+	// No session outlives the primary's process, and a process that stopped
+	// wrote no disconnect.
 	for _, node := range nodes.ListNodes(r.store.Queries()) {
-		if node.ID == nodeID {
-			continue
-		}
-		if status, err := r.store.Queries().GetLatestNodeStatus(ctx, node.ID); err == nil && status.IsConnected {
-			nodes.SetNodeStatusByIdentifier(r.store, node.Identifier, false, time.Time{})
+		if status := erru.Must(r.store.Queries().LatestNodeObservedStatus(ctx, node.ID)); status.IsConnected {
+			nodes.Disconnected(r.store, node.ID)
 		}
 	}
-	nodes.UpdateNodeObservedMeta(r.store, nodeIdentifier, "", version.Version, runtimebin.InstalledSummary())
-	go r.runHostAddressInventory(ctx, nodeIdentifier)
-	netproxyCfg := deployments.EnsureNetproxy(r.store, nodeID, version.Version)
-	network.Default.SetNetproxyDeploymentID(int32(netproxyCfg.Deployment.ID))
-	for _, node := range nodes.ListNodes(r.store.Queries()) {
-		if node.ID != nodeID {
-			deployments.EnsureNetproxy(r.store, node.ID, version.Version)
-		}
-	}
-
-	predicate := storage.InstancePredicate(func(state apigen.InstanceState) bool {
-		return state.Instance.NodeID == nodeID
-	})
 	if err := instances.ScheduleAll(ctx, r.store); err != nil {
 		panic(fmt.Sprintf("schedule every deployment at start: %v", err))
 	}
 	go instances.RunSweep(ctx, r.store)
 	go (&acmeissue.Manager{Store: r.store, Secrets: r.secrets}).Run(ctx)
-	acmeHolder := acmenode.NewHolder()
-	acmeNode := &acmenode.Node{
-		NodeID:         nodeID,
-		Holder:         acmeHolder,
-		Primary:        acmeissue.Local{Store: r.store, Secrets: r.secrets, NodeID: nodeID},
-		DirectoryURL:   acmenode.DirectoryURL(),
-		AccountKeyPath: filepath.Join(ainit.StaticConfig.DataDir, acmenode.AccountKeyFileName),
-	}
-	go acmeNode.Run(ctx)
-	netSource := netproxy.NetSourceFunc(func() (*nodeprojection.Net, <-chan *nodeprojection.Net, func()) {
-		return projection.SnapshotAndSubscribeNet(nodeID)
-	})
-	go netproxy.NetStateWriter{
-		Store:          r.store,
-		Predicate:      predicate,
-		NodeIdentifier: nodeIdentifier,
-		Path:           ainit.StaticConfig.NetproxyStatePath,
-		Certs:          r.nodeSecrets,
-		Acme:           acmeHolder,
-		Nets:           netSource,
-		Served:         acmeNode.Served,
-	}.Run(ctx)
-	go netaudit.Run(ctx, network.Default, netaudit.DefaultInterval)
-	go r.nixDocker.RunMaintenance(ctx)
-	volumeSweeper := runner.NewVolumeSweeper(instances.Store{Engine: r.store}, predicate)
-	runner.DefaultVolumes = volumeSweeper
-	metricstore.Default = metricstore.Start(ctx, ainit.StaticConfig.MetricsDir, int32(nodeID))
-	metricstore.Default.Volumes = metrics.Default.Volumes
-	go metrics.Default.Run(ctx, metrics.DefaultInterval, metricstore.Default)
-	go metrics.Default.RunVolumes(ctx, ainit.StaticConfig.VolumesDir, volumeSweeper.Holders)
-	metricstore.DefaultNode = metricstore.StartNode(ctx, metricstore.NodeDir(ainit.StaticConfig.MetricsDir), int32(nodeID))
-	go metrics.RunNode(ctx, metrics.DefaultInterval, metrics.OpenDeployRoots(), metricstore.DefaultNode)
-	if err := projection.WatchNode(nodeID, func(update *nodeprojection.Derived) {
-		if update.AcmeChanged {
-			acmeHolder.Set(update.Acme, true)
-		}
-		if update.Live != nil {
-			volumeSweeper.SetLive(update.Live.Live)
-		} else if len(update.Instances) > 0 {
-			volumeSweeper.Kick()
-		}
-	}); err != nil {
-		panic(fmt.Sprintf("watch node projection: %v", err))
-	}
-	go volumeSweeper.Run(ctx)
-	go func() {
-		runner.SweepForeignContainers(ctx, instances.Store{Engine: r.store}, predicate)
-		r.operator.RunAll(predicate)
-	}()
 }
 
-// runHostAddressInventory keeps the primary's own host address inventory
-// current: the set is stored on startup and whenever a poll observes a change,
-// mirroring what secondaries report through ClusterHello.
-func (r *runtime) runHostAddressInventory(ctx context.Context, nodeIdentifier string) {
-	ctx = logu.AddTag(ctx, "HostAddresses")
-	var last []netip.Addr
-	haveInventory := false
-	for {
-		prefix, hasPrefix := network.Default.PrefixValue()
-		addrs, err := network.EnumerateHostAddresses(prefix, hasPrefix)
+// seedLocalNode makes the database of the primary's node when the data
+// directory holds none: the latest status of each instance the node runs,
+// as the version the primary holds. A primary of a release before its node
+// was a worker's ran the node from its own tables, and this is the one copy
+// out of them: the reconciler finds the containers as the statuses left
+// them.
+func (r *runtime) seedLocalNode(nodeID uint64) error {
+	dbPath := filepath.Join(ainit.StaticConfig.DataDir, core.DBName)
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		return err
+	}
+	items := r.store.FetchScheduledSnapshot(func(state apigen.InstanceState) bool { return state.Instance.NodeID == nodeID })
+	var statuses []apigen.StatusVersion
+	for i := range items {
+		if !items[i].Status.Present {
+			continue
+		}
+		version, err := r.store.Queries().StatusVersion(context.Background(), apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS, items[i].Instance.ID)
 		if err != nil {
-			slog.WarnContext(ctx, "enumerating host addresses failed", "err", err)
-		} else if current := addrs; !haveInventory || !slices.Equal(current, last) {
-			for _, node := range nodes.ListNodes(r.store.Queries()) {
-				if node.Identifier == nodeIdentifier {
-					reported := node.Reported()
-					reported.HostAddresses = hostAddressesOf(current)
-					nodes.ReportNode(r.store, nodeIdentifier, reported)
-					break
-				}
-			}
-			last = current
-			haveInventory = true
+			return err
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(network.HostAddressPollInterval):
+		if version > 0 {
+			statuses = append(statuses, apigen.StatusVersion{Version: version, Status: items[i].Status.Value})
 		}
 	}
-}
-
-func hostAddressesOf(addrs []netip.Addr) []apigen.IpAddress {
-	out := make([]apigen.IpAddress, 0, len(addrs))
-	for _, addr := range addrs {
-		out = append(out, apigen.AddrOf(addr))
-	}
-	return out
-}
-
-// localAssetProvider narrows the assets package's OpenAsset to the operator's pure
-// id-to-stream contract.
-type localAssetProvider struct {
-	store *assets.Store
-}
-
-func (p localAssetProvider) OpenAsset(ctx context.Context, ref apigen.ValueRef) (io.ReadCloser, error) {
-	_, body, err := p.store.OpenAsset(ctx, ref)
-	return body, err
+	workerstate.Seed(dbPath, statuses)
+	return nil
 }

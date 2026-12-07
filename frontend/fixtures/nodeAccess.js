@@ -1,4 +1,4 @@
-import {allNodesExcluding, allowEffect, alwaysEnabled, decide, isBuiltin, isDeny, readNodes, readSpaces, runPermission} from "/src/lib/nodeAccessPolicies.js";
+import {allNodesExcluding, allowEffect, decide, isBuiltin, isDeny, readNodes, readSpaces, runPermission} from "/src/lib/nodeAccessPolicies.js";
 
 const builtin = (id, name, kind, spaces) => ({
     id, name, disabled: false, builtin: kind, nodes: allNodesExcluding(),
@@ -18,7 +18,6 @@ export function writePolicies(policies, {op, id, policy}, placements, refuse) {
     if (op === "delete" && isBuiltin(current)) throw refuse(409, "A built-in node access policy can only be enabled or disabled");
     if (op === "update" && isBuiltin(current)) {
         if (definition(current) !== definition(policy)) throw refuse(409, "A built-in node access policy can only be enabled or disabled");
-        if (alwaysEnabled(current) && policy.disabled) throw refuse(409, "This built-in node access policy cannot be disabled");
     }
     if (op !== "delete" && policies.some((p) => p !== current && p.name === policy.name)) {
         throw refuse(409, "A node access policy with this name already exists");

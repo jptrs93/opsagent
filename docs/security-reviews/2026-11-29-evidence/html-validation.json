@@ -2,13 +2,13 @@
   "desktop": {
     "width": 1440,
     "scrollWidth": 1440,
-    "findings": 42
+    "findings": 41
   },
   "mobile": {
     "width": 390,
     "scrollWidth": 390
   },
-  "printVisible": 42,
+  "printVisible": 41,
   "filters": "passed",
   "search": "passed",
   "anchorReset": "passed",

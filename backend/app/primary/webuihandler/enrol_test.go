@@ -9,9 +9,10 @@ import (
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/agentsessions"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/authz"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/lib/authz"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 const (
@@ -32,10 +33,10 @@ func newEnrolHandler(t *testing.T) (h *Handler, rootKey string, admin, plain api
 	if err != nil {
 		t.Fatalf("RotateRootKey: %v", err)
 	}
-	if _, err := h.Authz.CreateGrant(clusterAdminGrant(user.ID), h.Store.Self()); err != nil {
+	if _, err := seedGrant(h.Store, clusterAdminGrant(user.ID)); err != nil {
 		t.Fatal(err)
 	}
-	users.Write(h.Store, &apigen.User{ID: 2, Name: apigen.Some("plain")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 2, Name: apigen.Some("plain")})
 	setPassword(t, h, 2, testUserPassword)
 	return h, rootKey, h.operatorCtx(t, user), h.operatorCtx(t, &apigen.User{ID: 2})
 }
@@ -128,8 +129,12 @@ func TestRootKeyCreatesAClusterAdminInOneWrite(t *testing.T) {
 	if !slices.Equal(types, []apigen.CoreEntityType{apigen.CoreEntityType_CORE_ENTITY_USER, apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT}) {
 		t.Fatalf("one block must carry the user and its grant, got %v", types)
 	}
-	if header.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_ROOT_KEY || header.Session.Present {
-		t.Fatalf("the write is stated by the root key with no session, got %+v", header)
+	rootKeyID, err := h.Secrets.VerifyRootKey(rootKey)
+	if err != nil || rootKeyID == 0 {
+		t.Fatalf("the root key verifies as RootKey %d, %v", rootKeyID, err)
+	}
+	if header.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_ROOT_KEY || header.Author != rootKeyID || header.Session.Present {
+		t.Fatalf("the write is stated by root key %d with no session, got %+v", rootKeyID, header)
 	}
 	if res.Status != active || res.Name != "alice" || !h.Authz.IsAdmin(res.UserID) {
 		t.Fatalf("response = %+v, admin %v; want an active cluster admin", res, h.Authz.IsAdmin(res.UserID))
@@ -167,6 +172,7 @@ func TestRootKeyRecoversOnlyAClusterAdmin(t *testing.T) {
 	if err := h.agentSessions().InsertAgentSession(agentsessions.Record{ID: "held", UserID: 1, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_APPROVED}, h.Store.Self()); err != nil {
 		t.Fatal(err)
 	}
+	adminsLink := statetest.AgentSessionInvite(h.Store, apigen.AgentSessionInvite{UserID: 1})
 	recoverAs := func(userID uint64) (*apigen.LoginResponse, error) {
 		return h.PostV1RootAdminsRecover(bg(), &apigen.RootAdminRecoverRequest{RootKey: rootKey, UserID: userID, Password: apigen.Some("a new password")})
 	}
@@ -186,7 +192,11 @@ func TestRootKeyRecoversOnlyAClusterAdmin(t *testing.T) {
 		t.Fatalf("PostV1RootAdminsRecover: %v", err)
 	}
 	types, header := nextBlock(t, sub)
-	if header.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_ROOT_KEY || types[0] != apigen.CoreEntityType_CORE_ENTITY_USER ||
+	rootKeyID, err := h.Secrets.VerifyRootKey(rootKey)
+	if err != nil || rootKeyID == 0 {
+		t.Fatalf("the root key verifies as RootKey %d, %v", rootKeyID, err)
+	}
+	if header.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_ROOT_KEY || header.Author != rootKeyID || types[0] != apigen.CoreEntityType_CORE_ENTITY_USER ||
 		!slices.Contains(types, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION) || !slices.Contains(types, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION) {
 		t.Fatalf("the root key writes the user and ends its sessions in one block, got %v by %+v", types, header)
 	}
@@ -198,6 +208,9 @@ func TestRootKeyRecoversOnlyAClusterAdmin(t *testing.T) {
 	}
 	if rec, err := h.agentSessions().FetchAgentSession("held"); err != nil || rec.Status != apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REVOKED {
 		t.Fatalf("agent session after recovery = %+v, %v; want revoked", rec, err)
+	}
+	if row, err := h.Store.Queries().GetAgentSessionInvite(bg(), adminsLink); err != nil || !row.Invite.RevokedAt.Present {
+		t.Fatalf("agent session invite after recovery = %+v, %v; want revoked", row.Invite, err)
 	}
 	if u, _ := users.ByID(h.Store.Queries(), 1); len(u.Authentication.Credentials) != 0 {
 		t.Fatalf("passkeys after recovery = %d, want none", len(u.Authentication.Credentials))
@@ -250,7 +263,7 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 		t.Fatalf("account of a user with no grant = %+v, %v", own, err)
 	}
 	// A locked user reaches its account and nothing else.
-	if err := fullSessionPolicy.CanAccess(carol.Locked()); err == nil {
+	if err := fullSessionPolicy.CanAccess(carol.PolicyLabel()); err == nil {
 		t.Fatal("a locked user passed the policy of an ordinary route")
 	}
 	if view, err := h.GetV1Account(carol); err != nil || view.Status != unapproved || view.UserID != res.UserID {
@@ -288,16 +301,32 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 	// The approver gives the grants; the invite only offered some.
 	rule := ruleSource(allowRule(apigen.AuthzSelector{Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW), Spaces: exactSpaces(0),
 		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER), EntityRefs: allEntityRefs()}))
-	approve := &apigen.UserApproveRequest{UserID: res.UserID, Grants: []apigen.AuthzGrantSource{rule}}
-	if _, err := h.PostV1UsersApprove(plain, approve); !errors.Is(err, AdminOnlyErr) {
-		t.Fatalf("a user who is no admin approves: %v", err)
+	approve := &userApproveRequest{UserID: res.UserID, Grants: []apigen.AuthzGrantSource{rule}}
+	if _, err := h.usersApprove(plain, approve); !errors.Is(err, state.ErrUserNotFound) {
+		t.Fatalf("a user who is no admin approves: %v, want ErrUserNotFound", err)
 	}
-	if _, err := h.PostV1UsersApprove(carol, approve); err == nil {
-		t.Fatal("a locked user approved itself")
+	for _, grants := range [][]apigen.AuthzGrantSource{{rule}, nil} {
+		if _, err := h.usersApprove(carol, &userApproveRequest{UserID: res.UserID, Grants: grants}); !errors.Is(err, state.ErrDenied) {
+			t.Fatalf("a locked user approved itself with %d grants: %v, want a refusal of access", len(grants), err)
+		}
 	}
-	receipt, err := h.PostV1UsersApprove(admin, approve)
+	other := statetest.ViewedUpdate(h.Store, userEntityT, res.UserID, func(v *apigen.CoreEntityValueOneof) { v.User.Status = active })
+	grant := apigen.CreateMutationOf(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, 0, apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{
+		AuthzGrant: &apigen.AuthzGrant{Users: authz.ExactUsers(2), Grant: rule},
+	}})
+	grant.Header.Version = 1
+	if _, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: userApprovals, Mutations: []apigen.Mutation{other, grant}}); !errors.Is(err, state.ErrUserApprovalChangesMore) {
+		t.Fatalf("an approval with a grant of another user: %v, want ErrUserApprovalChangesMore", err)
+	}
+	renamed := statetest.ViewedUpdate(h.Store, userEntityT, res.UserID, func(v *apigen.CoreEntityValueOneof) {
+		v.User.Status, v.User.Name = active, apigen.Some("carolina")
+	})
+	if _, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: userApprovals, Mutations: []apigen.Mutation{renamed}}); !errors.Is(err, state.ErrUserApprovalChangesMore) {
+		t.Fatalf("an approval that renames the user: %v, want ErrUserApprovalChangesMore", err)
+	}
+	receipt, err := h.usersApprove(admin, approve)
 	if err != nil {
-		t.Fatalf("PostV1UsersApprove: %v", err)
+		t.Fatalf("the approval of a user: %v", err)
 	}
 	if u := writtenEntity(receipt, apigen.CoreEntityType_CORE_ENTITY_USER); u == nil || u.entity.Value.User.Status != active || u.meta.Authorship.User() != 1 {
 		t.Fatalf("receipt = %+v, want the active user written by the admin", receipt)
@@ -320,10 +349,13 @@ func TestInviteMakesALockedUserUntilAnAdminApproves(t *testing.T) {
 	if heldUsers(t, h, plain)[res.UserID] == nil {
 		t.Fatal("an approved user is not seen by the others")
 	}
-	if _, err := h.PostV1UsersApprove(admin, &apigen.UserApproveRequest{UserID: res.UserID}); !errors.Is(err, UserNotLockedErr) {
-		t.Fatalf("approving an active user err = %v, want UserNotLockedErr", err)
+	if _, err := h.usersApprove(admin, &userApproveRequest{UserID: res.UserID}); !errors.Is(err, state.ErrUnchanged) {
+		t.Fatalf("approving an active user err = %v, want ErrUnchanged", err)
 	}
-	if _, err := h.PostV1UsersApprove(admin, &apigen.UserApproveRequest{UserID: 999}); !errors.Is(err, UserNotFoundErr) {
+	if _, err := h.usersApprove(admin, &userApproveRequest{UserID: res.UserID, Grants: []apigen.AuthzGrantSource{rule}}); !errors.Is(err, state.ErrUnchanged) {
+		t.Fatalf("approving an active user with a grant err = %v, want ErrUnchanged", err)
+	}
+	if _, err := h.usersApprove(admin, &userApproveRequest{UserID: 999}); !errors.Is(err, state.ErrUserNotFound) {
 		t.Fatalf("approving an unknown user err = %v", err)
 	}
 }
@@ -389,15 +421,25 @@ func TestInviteRefusals(t *testing.T) {
 		t.Fatalf("expired invite err = %v", err)
 	}
 
-	if _, err := h.PostV1UserInvitesRevoke(plain, &apigen.UserInviteRevokeRequest{InviteID: open.ID}); !errors.Is(err, AdminOnlyErr) {
-		t.Fatalf("a user who is no admin revokes: %v", err)
+	if _, err := h.userInvitesRevoke(plain, open.ID); !errors.Is(err, state.ErrLinkNotFound) {
+		t.Fatalf("a user who is no admin revokes: %v, want ErrLinkNotFound", err)
 	}
-	if _, err := h.PostV1UserInvitesRevoke(admin, &apigen.UserInviteRevokeRequest{InviteID: 999}); !errors.Is(err, LinkNotFoundErr) {
+	revoke := func(v *apigen.CoreEntityValueOneof) { v.UserInvite.RevokedAt = revokedNow() }
+	if _, err := statetest.ViewedUpdateBy(h.Store, apigen.UserAuthor(1).InAgentSession(5), userInviteEntityT, open.ID, revoke); !errors.Is(err, state.ErrLinkNotFound) {
+		t.Fatalf("an agent session of a cluster admin revokes: %v, want ErrLinkNotFound", err)
+	}
+	if _, err := h.userInvitesRevoke(admin, 999); !errors.Is(err, state.ErrLinkNotFound) {
 		t.Fatalf("revoking an unknown invite err = %v", err)
 	}
-	receipt, err := h.PostV1UserInvitesRevoke(admin, &apigen.UserInviteRevokeRequest{InviteID: open.ID})
+	stated := statetest.ViewedUpdate(h.Store, userInviteEntityT, open.ID, func(v *apigen.CoreEntityValueOneof) {
+		v.UserInvite.RevokedAt, v.UserInvite.TokenHash = revokedNow(), apigen.Some(hashToken("another token"))
+	})
+	if _, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: viewedUpdates, Mutations: []apigen.Mutation{stated}}); !errors.Is(err, state.ErrViewedUpdatesShape) {
+		t.Fatalf("a revoke that states the hash of a token: %v, want ErrViewedUpdatesShape", err)
+	}
+	receipt, err := h.userInvitesRevoke(admin, open.ID)
 	if err != nil {
-		t.Fatalf("PostV1UserInvitesRevoke: %v", err)
+		t.Fatalf("the revoke of an invite: %v", err)
 	}
 	if held := writtenEntity(receipt, apigen.CoreEntityType_CORE_ENTITY_USER_INVITE); held == nil || !held.entity.Value.UserInvite.RevokedAt.Present || held.entity.Value.UserInvite.Uses != 2 {
 		t.Fatalf("receipt = %+v, want the revoked invite with its two uses", receipt)
@@ -411,48 +453,100 @@ func TestInviteRefusals(t *testing.T) {
 	}
 }
 
-func TestRejectDeletesAUserWhoWasNeverApproved(t *testing.T) {
+func TestRejectLeavesAUserWhoWasNeverApprovedRejected(t *testing.T) {
 	h, _, admin, plain := newEnrolHandler(t)
 	invite := h.mustInvite(t, admin, apigen.UserInviteCreateRequest{})
 	res, carol := h.mustAccept(t, invite.Token, "carol")
-	held, _ := h.mustAccept(t, invite.Token, "held")
-
-	if err := h.PostV1UsersReject(plain, &apigen.UserRejectRequest{UserID: res.UserID}); !errors.Is(err, AdminOnlyErr) {
-		t.Fatalf("a user who is no admin rejects: %v", err)
-	}
-	if err := h.PostV1UsersReject(admin, &apigen.UserRejectRequest{UserID: 2}); !errors.Is(err, UserNotInvitedErr) {
-		t.Fatalf("rejecting an active user err = %v, want UserNotInvitedErr", err)
-	}
-	if err := h.PostV1UsersReject(admin, &apigen.UserRejectRequest{UserID: 999}); !errors.Is(err, UserNotFoundErr) {
-		t.Fatalf("rejecting an unknown user err = %v", err)
-	}
-	if _, err := h.Authz.CreateGrant(clusterAdminGrant(held.UserID), admin.Author()); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.PostV1UsersReject(admin, &apigen.UserRejectRequest{UserID: held.UserID}); !errors.Is(err, UserHoldsGrantsErr) {
-		t.Fatalf("rejecting a user a grant names err = %v, want UserHoldsGrantsErr", err)
+	status := func(id uint64) apigen.UserStatus {
+		t.Helper()
+		user, err := h.Store.Queries().GetFullUser(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return user.Status
 	}
 
-	if err := h.PostV1UsersReject(admin, &apigen.UserRejectRequest{UserID: res.UserID}); err != nil {
-		t.Fatalf("PostV1UsersReject: %v", err)
+	if _, err := h.usersReject(plain, res.UserID); !errors.Is(err, state.ErrUserNotFound) {
+		t.Fatalf("a user who is no admin rejects: %v, want ErrUserNotFound", err)
 	}
-	if _, err := users.ByID(h.Store.Queries(), res.UserID); !errors.Is(err, users.ErrNotFound) {
-		t.Fatalf("the rejected user remains: %v", err)
+	if _, err := h.usersReject(admin, 2); !errors.Is(err, state.ErrUserApprovalChangesMore) {
+		t.Fatalf("rejecting an active user err = %v, want ErrUserApprovalChangesMore", err)
 	}
+	withGrant := []apigen.Mutation{statetest.ViewedUpdate(h.Store, userEntityT, res.UserID, func(v *apigen.CoreEntityValueOneof) {
+		v.User.Status = apigen.UserStatus_USER_STATUS_REJECTED
+	})}
+	grant := apigen.CreateMutationOf(apigen.CoreEntityType_CORE_ENTITY_AUTHZ_GRANT, 0, apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{
+		AuthzGrant: &apigen.AuthzGrant{Users: authz.ExactUsers(res.UserID), Grant: adminGrantSource()},
+	}})
+	grant.Header.Version = 1
+	if _, err := h.postWrite(admin, &apigen.WriteRequest{OperationGroupID: userApprovals, Mutations: append(withGrant, grant)}); !errors.Is(err, state.ErrUserApprovalChangesMore) {
+		t.Fatalf("a rejection that gives a grant err = %v, want ErrUserApprovalChangesMore", err)
+	}
+
+	if _, err := h.usersReject(admin, res.UserID); err != nil {
+		t.Fatalf("the rejection of a user who was not approved: %v", err)
+	}
+	if got := status(res.UserID); got != apigen.UserStatus_USER_STATUS_REJECTED {
+		t.Fatalf("the status of the rejected user = %v", got)
+	}
+	statetest.AssertRebuildReproducesSnapshot(t, h.Store.Queries())
 	if _, err := h.verifyToken(carol.Token); !errors.Is(err, InvalidAuthTokenErr) {
 		t.Fatalf("the session of the rejected user still verifies: %v", err)
 	}
-	if sessions, _ := users.ListUserSessions(h.Store.Queries(), res.UserID); len(sessions) != 0 {
-		t.Fatalf("sessions of the rejected user = %d, want none", len(sessions))
+	if sessions, _ := users.ListUserSessions(h.Store.Queries(), res.UserID); len(sessions) != 1 {
+		t.Fatalf("sessions of the rejected user = %d, want the one it held, which no write touched", len(sessions))
 	}
-	// The name is free again.
-	h.mustAccept(t, invite.Token, "carol")
+	if _, err := h.PostV1AuthPasswordLogin(bg(), &apigen.PasswordLoginRequest{Username: "carol", Password: testUserPassword}); !errors.Is(err, InvalidPasswordLoginErr) {
+		t.Fatalf("the sign-in of a rejected user err = %v, want InvalidPasswordLoginErr", err)
+	}
+	if heldUsers(t, h, admin)[res.UserID] == nil || heldUsers(t, h, plain)[res.UserID] != nil {
+		t.Fatal("a rejected user is seen by a cluster admin and by no other user")
+	}
+
+	// The rejection is final.
+	if _, err := h.usersApprove(admin, &userApproveRequest{UserID: res.UserID}); !errors.Is(err, state.ErrUserApprovalChangesMore) {
+		t.Fatalf("approving a rejected user err = %v, want ErrUserApprovalChangesMore", err)
+	}
+	if _, err := h.usersReject(admin, res.UserID); !errors.Is(err, WriteUnchangedErr) {
+		t.Fatalf("rejecting a rejected user err = %v, want WriteUnchangedErr", err)
+	}
+	if _, err := h.PostV1UserRecoveriesCreate(admin, &apigen.UserRecoveryCreateRequest{UserID: res.UserID}); !errors.Is(err, UserNotFoundErr) {
+		t.Fatalf("a recovery of a rejected user err = %v, want UserNotFoundErr", err)
+	}
+
+	// The name is free for a rename, which the law index checks.
+	for _, name := range []string{"carol", "plain"} {
+		if _, err := h.PostV1AccountRename(plain, &apigen.AccountRenameRequest{Name: name}); err != nil {
+			t.Fatalf("a rename to %q with a rejected user of the name carol: %v", name, err)
+		}
+	}
+
+	// The name is free for an invite: another user takes it and signs in
+	// under it, is rejected as well, and a third is approved under it.
+	second, _ := h.mustAccept(t, invite.Token, "carol")
+	if found, err := users.ByName(h.Store.Queries(), "carol"); err != nil || found.ID != second.UserID {
+		t.Fatalf("the user named carol = %+v, %v, want the one who took the name", found, err)
+	}
+	if _, err := h.PostV1AuthPasswordLogin(bg(), &apigen.PasswordLoginRequest{Username: "carol", Password: testUserPassword}); err != nil {
+		t.Fatalf("the sign-in of the user who took the name: %v", err)
+	}
+	if _, err := h.usersReject(admin, second.UserID); err != nil {
+		t.Fatalf("a second rejected user under one name: %v", err)
+	}
+	third, _ := h.mustAccept(t, invite.Token, "carol")
+	if _, err := h.usersApprove(admin, &userApproveRequest{UserID: third.UserID}); err != nil {
+		t.Fatalf("approving the user who took the name of two rejected users: %v", err)
+	}
+	if _, err := h.PostV1AuthInviteAccept(bg(), &apigen.InviteAcceptRequest{Token: invite.Token, Name: "carol", Password: apigen.Some(testUserPassword)}); !errors.Is(err, UserNameTakenErr) {
+		t.Fatalf("the name of an active user err = %v, want UserNameTakenErr", err)
+	}
+	statetest.AssertRebuildReproducesSnapshot(t, h.Store.Queries())
 }
 
 func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	h, _, admin, plain := newEnrolHandler(t)
-	if _, err := h.Authz.CreateGrant(ruleGrant(2, allowRule(apigen.AuthzSelector{Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW), Spaces: exactSpaces(0),
-		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER), EntityRefs: allEntityRefs()})), h.Store.Self()); err != nil {
+	if _, err := seedGrant(h.Store, ruleGrant(2, allowRule(apigen.AuthzSelector{Permissions: exactVerbs(apigen.AuthzVerb_AUTHZ_VERB_VIEW), Spaces: exactSpaces(0),
+		EntityTypes: exactEntityTypes(apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER), EntityRefs: allEntityRefs()}))); err != nil {
 		t.Fatal(err)
 	}
 	users.UpdateMatching(h.Store, func(u *apigen.User) bool { return u.ID == 2 }, func(u *apigen.User) {
@@ -461,6 +555,9 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	if err := h.agentSessions().InsertAgentSession(agentsessions.Record{ID: "held", UserID: 2, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), Status: apigen.AgentSessionStatus_AGENT_SESSION_STATUS_APPROVED}, h.Store.Self()); err != nil {
 		t.Fatal(err)
 	}
+	openLink := statetest.AgentSessionInvite(h.Store, apigen.AgentSessionInvite{UserID: 2})
+	expiredLink := statetest.AgentSessionInvite(h.Store, apigen.AgentSessionInvite{UserID: 2, ExpiresAt: time.Now().Add(-time.Hour).Truncate(time.Second)})
+	othersLink := statetest.AgentSessionInvite(h.Store, apigen.AgentSessionInvite{UserID: 1})
 	invite := h.mustInvite(t, admin, apigen.UserInviteCreateRequest{})
 	waiting, _ := h.mustAccept(t, invite.Token, "waiting")
 
@@ -477,8 +574,8 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostV1UserRecoveriesCreate: %v", err)
 	}
-	if _, err := h.PostV1UserRecoveriesRevoke(admin, &apigen.UserRecoveryRevokeRequest{RecoveryID: revoked.ID}); err != nil {
-		t.Fatalf("PostV1UserRecoveriesRevoke: %v", err)
+	if _, err := h.userRecoveriesRevoke(admin, revoked.ID); err != nil {
+		t.Fatalf("the revoke of a recovery: %v", err)
 	}
 	redeem := func(token string) (*apigen.LoginResponse, error) {
 		return h.PostV1AuthRecoveryRedeem(bg(), &apigen.RecoveryRedeemRequest{Token: token, Password: apigen.Some("a new password")})
@@ -534,6 +631,11 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 	if rec, err := h.agentSessions().FetchAgentSession("held"); err != nil || rec.Status != apigen.AgentSessionStatus_AGENT_SESSION_STATUS_REVOKED {
 		t.Fatalf("agent session after recovery = %+v, %v; want revoked", rec, err)
 	}
+	for id, revoked := range map[uint64]bool{openLink: true, expiredLink: false, othersLink: false} {
+		if row, err := h.Store.Queries().GetAgentSessionInvite(bg(), id); err != nil || row.Invite.RevokedAt.Present != revoked {
+			t.Fatalf("agent session invite %d after recovery = %+v, %v; want revoked %v", id, row.Invite, err, revoked)
+		}
+	}
 	if u, _ := users.ByID(h.Store.Queries(), 2); len(u.Authentication.Credentials) != 0 || u.Status != recovering {
 		t.Fatalf("user after recovery = %+v", u)
 	}
@@ -551,25 +653,25 @@ func TestRecoverySetsNewCredentialsAndLocksUntilApproved(t *testing.T) {
 		t.Fatal("the admin does not see the recovering user")
 	}
 
-	// A recovering user keeps its grants and is not deleted by a reject.
-	if err := h.PostV1UsersReject(admin, &apigen.UserRejectRequest{UserID: 2}); !errors.Is(err, UserNotInvitedErr) {
-		t.Fatalf("rejecting a recovering user err = %v, want UserNotInvitedErr", err)
+	// A recovering user keeps its grants and is not rejected.
+	if _, err := h.usersReject(admin, 2); !errors.Is(err, state.ErrUserApprovalChangesMore) {
+		t.Fatalf("rejecting a recovering user err = %v, want ErrUserApprovalChangesMore", err)
 	}
-	if _, err := h.PostV1UsersApprove(admin, &apigen.UserApproveRequest{UserID: 2, Grants: []apigen.AuthzGrantSource{adminGrantSource()}}); !errors.Is(err, RecoveryGrantsErr) {
-		t.Fatalf("approving a recovering user with grants err = %v, want RecoveryGrantsErr", err)
+	if _, err := h.usersApprove(admin, &userApproveRequest{UserID: 2, Grants: []apigen.AuthzGrantSource{adminGrantSource()}}); !errors.Is(err, state.ErrUserApprovalChangesMore) {
+		t.Fatalf("approving a recovering user with grants err = %v, want ErrUserApprovalChangesMore", err)
 	}
 	// A second recovery is allowed while the user is locked.
 	if _, err := h.PostV1UserRecoveriesCreate(admin, &apigen.UserRecoveryCreateRequest{UserID: 2}); err != nil {
 		t.Fatalf("recovery of a recovering user: %v", err)
 	}
-	if _, err := h.PostV1UsersApprove(admin, &apigen.UserApproveRequest{UserID: 2}); err != nil {
-		t.Fatalf("PostV1UsersApprove: %v", err)
+	if _, err := h.usersApprove(admin, &userApproveRequest{UserID: 2}); err != nil {
+		t.Fatalf("the approval of a recovering user: %v", err)
 	}
 	again, err := h.verifyToken(res.Token)
 	if err != nil || again.Locked() {
 		t.Fatalf("the session after approval = locked %v, %v", again.Locked(), err)
 	}
-	if !h.Authz.HasAccess(2, authz.RequestedAccess{Verb: apigen.AuthzVerb_AUTHZ_VERB_VIEW, EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER, EntityID: 1}) {
+	if !h.Authz.HasAccess(authz.User(2), authz.RequestedAccess{Verb: apigen.AuthzVerb_AUTHZ_VERB_VIEW, EntityType: apigen.AuthzEntityKind_AUTHZ_ENTITY_KIND_USER, EntityID: 1}) {
 		t.Fatal("the recovered user lost the grant it held")
 	}
 }
@@ -625,7 +727,7 @@ func TestAccountRoutesKeepAWayIn(t *testing.T) {
 	}
 
 	// Rename refuses a taken name, trimmed.
-	users.Write(h.Store, &apigen.User{ID: 2, Name: apigen.Some("taken")})
+	statetest.WriteUser(h.Store, &apigen.User{ID: 2, Name: apigen.Some("taken")})
 	if _, err := h.PostV1AccountRename(ctx, &apigen.AccountRenameRequest{Name: " taken "}); !errors.Is(err, UserNameTakenErr) {
 		t.Fatalf("rename to taken err = %v", err)
 	}

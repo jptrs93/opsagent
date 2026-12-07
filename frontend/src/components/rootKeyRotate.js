@@ -69,7 +69,7 @@ export function rootKeyRotatePrompt({isAdmin}) {
                     ? "This cluster has no root key. Without one, nobody can create or recover a cluster admin when no admin can sign in, " +
                       "and the secrets of a backup cannot be unlocked. Make one now: it is shown once."
                     : "The cluster has no record that one of its users made the current root key. It is the key the installer printed, " +
-                      "a key a command on the host printed, or a recovery code from an earlier release. Whoever saw it holds it. " +
+                      "a key a command on the host printed, or the root key of an earlier release. Whoever saw it holds it. " +
                       "Rotate it now: the old key stops working and the new one is shown once."),
                 () => error.val ? p({class: "text-xs text-red-400", "data-testid": "root-key-prompt-error"}, error.val) : "",
                 div({class: "flex items-center justify-end gap-2"},

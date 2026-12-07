@@ -6,12 +6,17 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/app/primary/domain/grants"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/lib/statetree"
 )
 
 func TestWriteEndpointsReturnTheWrittenEntityUnderItsBlock(t *testing.T) {
 	h, user := newAuthTestHandler(t)
+	h.Authz = grants.Open(h.Store)
+	if _, err := seedGrant(h.Store, clusterAdminGrant(user.ID)); err != nil {
+		t.Fatal(err)
+	}
 	ctx := apigen.Context{Ctx: context.Background(), User: user}
 	created, err := createEntity(h, ctx, &apigen.PlainValue{Fs: apigen.PlainValueFs{Key: "app.conf"}, SpaceID: nodes.DefaultSpaceID, Value: "one"})
 	if err != nil {
@@ -22,11 +27,11 @@ func TestWriteEndpointsReturnTheWrittenEntityUnderItsBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	written := writtenEntity(created, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE)
-	if written == nil || created.BlockSeq != seq {
+	if written == nil || created.Block.BlockSeq != seq {
 		t.Fatalf("create response = %+v, want the value at block %d", created, seq)
 	}
 	id, cfg, meta := written.place.EntityID, written.entity.Value.PlainValue, written.meta
-	if cfg == nil || cfg.Value != "one" || meta.Authorship.Version != 1 || written.place.Version != 1 || meta.CreatedTime != meta.Acceptance.Time || meta.BlockSeq() != created.BlockSeq || meta.Authorship.User() != user.ID || meta.Authorship.Session.Present {
+	if cfg == nil || cfg.Value != "one" || meta.Authorship.Version != 1 || written.place.Version != 1 || meta.CreatedTime != meta.Acceptance.Time || meta.BlockSeq() != created.Block.BlockSeq || meta.Authorship.User() != user.ID || meta.Authorship.Session.Present {
 		t.Fatalf("created config = %+v with metadata %+v", cfg, meta)
 	}
 	// A receipt of a value states the whole element: a removal of it, its id
@@ -45,10 +50,10 @@ func TestWriteEndpointsReturnTheWrittenEntityUnderItsBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next := writtenEntity(changed, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); next == nil || next.entity.Value.PlainValue.Value != "two" || next.place.Version != 2 || changed.BlockSeq != seq+1 || next.meta.CreatedTime != meta.CreatedTime {
+	if next := writtenEntity(changed, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE); next == nil || next.entity.Value.PlainValue.Value != "two" || next.place.Version != 2 || changed.Block.BlockSeq != seq+1 || next.meta.CreatedTime != meta.CreatedTime {
 		t.Fatalf("set response = %+v, want version 2 at block %d", changed, seq+1)
 	}
-	secret, err := h.PostV1SecretsCreate(ctx, &apigen.SecretCreateRequest{Key: "db", Value: []byte("x")})
+	secret, err := h.postSecretsCreate(ctx, &secretCreateRequest{Key: "db", Value: []byte("x")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +78,7 @@ func TestAReceiptIsWithinWhatTheWriterTakes(t *testing.T) {
 	const plainValue = apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE
 	id := writtenEntity(created, plainValue).place.EntityID
 	frame := h.written(enforceCtx(3, false), plainValue, id)
-	if sentOf(frame).Len() != 0 || frame.BlockSeq != created.BlockSeq {
+	if sentOf(frame).Len() != 0 || frame.Block.BlockSeq != created.Block.BlockSeq {
 		t.Fatalf("a writer that takes nothing of the element was sent %+v", frame)
 	}
 	if frame = h.writtenToWriter(enforceCtx(3, false), plainValue, id); writtenEntity(frame, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE) == nil {

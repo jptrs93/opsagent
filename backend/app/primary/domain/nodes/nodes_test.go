@@ -1,9 +1,7 @@
 package nodes
 
 import (
-	"errors"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -11,7 +9,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
-func testNode(store *state.Engine, identifier string) *Node {
+func testNode(store *state.Engine, identifier string) *state.Node {
 	return ensureNode(store, identifier, identifier, testUnderlay, "")
 }
 
@@ -37,27 +35,20 @@ func TestANewClusterHoldsTheNodeOfThePrimary(t *testing.T) {
 
 func TestAcceptEnrollmentRequestCreatesNode(t *testing.T) {
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
-	const wgPublicKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
-	req, expectedVersion := mustUpsertEnrollmentRequest(t, store, "127.0.0.1", "v0.0.200", apigen.NodeReported{Identifier: "requesting-id", UnderlayAddress: mustAddr("10.0.0.2"), WgPublicKey: wgPublicKey})
-	if req.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED || !req.IsConnected {
-		t.Fatalf("request = %+v, want connected enrollment-requested", req)
-	}
-	if req.RequestingIpAddress != "127.0.0.1" || req.OpendeployVersion != "v0.0.200" {
-		t.Fatalf("request observed meta = %+v, want 127.0.0.1/v0.0.200", req)
+	defer store.Close()
+	reported := workerReported("requesting-id", "10.0.0.2")
+	id, _ := requestEnrollment(t, store, reported)
+	pending := latestNodeEvent(t, store, "requesting-id")
+	if pending.Value.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_ENROLLMENT_REQUESTED || pending.Value.Operator.Name != "requesting-id" || pending.Value.Operator.EnrolledTime.Present {
+		t.Fatalf("pending node = %+v, want a request for enrolment named by its identifier", pending.Value)
 	}
 	if members := ListNodes(store.Queries()); len(members) != 1 || members[0].ID != store.Self().ID {
 		t.Fatalf("requested node listed as member: %+v", members)
 	}
 
-	status, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), req.ID, "secondary-1", req.RequestingMachineID, expectedVersion)
-	if err != nil {
-		t.Fatalf("AcceptEnrollmentRequest: %v", err)
-	}
-	if status.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL {
-		t.Fatalf("status = %v, want member normal", status.Status)
-	}
-	if status.UnderlayAddress != "10.0.0.2" {
-		t.Fatalf("underlay address = %q, want 10.0.0.2", status.UnderlayAddress)
+	accepted := accept(t, store, id, "secondary-1")
+	if accepted.Status != apigen.NodeLifecycleStatus_NODE_LIFECYCLE_STATUS_MEMBER_NORMAL || accepted.ID != id || accepted.Name != "secondary-1" {
+		t.Fatalf("accepted = %+v, want the member secondary-1", accepted)
 	}
 	nodes := ListNodes(store.Queries())
 	if len(nodes) != 2 {
@@ -67,8 +58,8 @@ func TestAcceptEnrollmentRequestCreatesNode(t *testing.T) {
 	if node.Name != "secondary-1" || node.Identifier != "requesting-id" {
 		t.Fatalf("node identity = name %q identifier %q, want secondary-1/requesting-id", node.Name, node.Identifier)
 	}
-	if node.ID != req.ID {
-		t.Fatalf("node id = %d, want request id %d", node.ID, req.ID)
+	if node.ID != id {
+		t.Fatalf("node id = %d, want request id %d", node.ID, id)
 	}
 	if node.EnrolledAt.IsZero() || node.CreatedAt.IsZero() {
 		t.Fatalf("node timestamps = %+v, want created and enrolled set", node)
@@ -79,77 +70,14 @@ func TestAcceptEnrollmentRequestCreatesNode(t *testing.T) {
 	if node.UnderlayAddress.String() != "10.0.0.2" {
 		t.Fatalf("node underlay address = %v, want 10.0.0.2", node.UnderlayAddress)
 	}
-	if node.WGPublicKey != wgPublicKey {
-		t.Fatalf("node wg public key = %q, want %q", node.WGPublicKey, wgPublicKey)
+	if node.WGPublicKey != reported.WgPublicKey {
+		t.Fatalf("node wg public key = %q, want %q", node.WGPublicKey, reported.WgPublicKey)
 	}
-}
-
-func TestSetNodeWGPublicKeyIsDiffGatedAndVersioned(t *testing.T) {
-	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
-	defer store.Close()
-	node := ensureNode(store, "primary", "primary", testUnderlay, "")
-
-	const keyA = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
-	const keyB = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
-
-	before := lastBlock(t, store)
-	updated := ReportNode(store, node.Identifier, apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: node.Reported().UnderlayAddress, WgPublicKey: keyA, HostAddresses: node.HostAddresses})
-	if updated.WGPublicKey != keyA {
-		t.Fatalf("node wg key = %q, want %q", updated.WGPublicKey, keyA)
+	row := latestNodeEvent(t, store, "requesting-id")
+	if !row.Value.Invite.Present {
+		t.Fatal("the accepted node no longer names the invite its request followed")
 	}
-	afterSet := lastBlock(t, store)
-	if afterSet != before+1 {
-		t.Fatalf("last block after set = %d, want %d", afterSet, before+1)
-	}
-
-	ReportNode(store, node.Identifier, apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: node.Reported().UnderlayAddress, WgPublicKey: keyA, HostAddresses: node.HostAddresses})
-	if last := lastBlock(t, store); last != afterSet {
-		t.Fatalf("unchanged key advanced the last block to %d", last)
-	}
-
-	ReportNode(store, node.Identifier, apigen.NodeReported{Identifier: node.Identifier, UnderlayAddress: node.Reported().UnderlayAddress, WgPublicKey: keyB, HostAddresses: node.HostAddresses})
-	if last := lastBlock(t, store); last != afterSet+1 {
-		t.Fatalf("last block after change = %d, want %d", last, afterSet+1)
-	}
-
-}
-
-func TestAcceptEnrollmentRequestRejectsReplacedSessionRevision(t *testing.T) {
-	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
-	defer store.Close()
-	first, firstVersion := mustUpsertEnrollmentRequest(t, store, "127.0.0.1", "v1", apigen.NodeReported{Identifier: "requesting-id", UnderlayAddress: mustAddr("10.0.0.2"), WgPublicKey: ""})
-	second, secondVersion := mustUpsertEnrollmentRequest(t, store, "127.0.0.2", "v2", apigen.NodeReported{Identifier: "requesting-id", UnderlayAddress: mustAddr("10.0.0.3"), WgPublicKey: ""})
-	if second.ID != first.ID {
-		t.Fatalf("replacement request id = %d, want %d", second.ID, first.ID)
-	}
-	if secondVersion <= firstVersion {
-		t.Fatalf("replacement revision %d did not advance past %d", secondVersion, firstVersion)
-	}
-	_, err := AcceptEnrollmentRequest(store, apigen.UserAuthor(1), first.ID, "secondary-1", first.RequestingMachineID, firstVersion)
-	if !errors.Is(err, ErrEnrollmentRequestChanged) {
-		t.Fatalf("accept error = %v, want ErrEnrollmentRequestChanged", err)
-	}
-	if nodes := ListNodes(store.Queries()); len(nodes) != 1 || nodes[0].ID != store.Self().ID {
-		t.Fatalf("stale enrollment created nodes: %+v", nodes)
-	}
-}
-
-func TestSpaceCreateWritesNoNode(t *testing.T) {
-	s := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
-	defer s.Close()
-	ensureNode(s, "one", "one", testUnderlay, "")
-	ensureNode(s, "two", "two", testUnderlay, "")
-	before := lastBlock(t, s)
-	sub, unsub := state.SubscribeBlocks(s)
-	defer unsub()
-	space, err := CreateSpace(s, "new", s.Self())
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := <-sub
-	statetest.AssertBlockMatchesLog(t, s, block)
-	spaces := mutationsOf(block, apigen.CoreEntityType_CORE_ENTITY_SPACE)
-	if block.BlockSeq != before+1 || len(spaces) != 1 || spaces[0].EntityID() != space.ID || len(slices.Collect(block.Mutations())) != 1 {
-		t.Fatalf("space transaction: %+v", block)
+	if a := row.Meta.Authorship; a.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_NODE || a.Author != store.Self().ID || a.Version != 2 {
+		t.Fatalf("the accept is authored by %v %d at version %d, want the node of the primary at version 2", a.AuthorKind, a.Author, a.Version)
 	}
 }

@@ -19,7 +19,6 @@
         }
         cluster: type ClusterListenSettings {
             listen: StringSetting
-            enrollment_listen: StringSetting
         }
         repo: type RepoSettings {
             github_token: ?SecretRef

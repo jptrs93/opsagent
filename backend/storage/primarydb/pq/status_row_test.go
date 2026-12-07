@@ -63,13 +63,13 @@ func TestAStatusReadsBackFromItsRowAsItWasReported(t *testing.T) {
 		t.Fatalf("the row of an instance status reads back as\n%+v\nwant the report\n%+v", got, want)
 	}
 
-	node := &apigen.NodeStatus{
+	node := &apigen.NodeObservedStatus{
 		NodeID: 3, UpdatedAt: apigen.Some(now), IsConnected: true, LastConnectedAt: apigen.Some(now),
-		RemoteAddress: "192.0.2.7:4411", OpendeployVersion: "v0.0.1", RuntimeVersions: "containerd 2.0.4, runc 1.2.6",
+		RemoteAddress: "192.0.2.7:4411",
 	}
-	requireEveryFieldSet(t, reflect.ValueOf(*node), "NodeStatus")
-	writeBlockForTest(t, q, by(primary, now.UnixMilli(), NodeStatusMutation(1, node)))
-	gotNode, err := q.GetLatestNodeStatus(ctx, 3)
+	requireEveryFieldSet(t, reflect.ValueOf(*node), "NodeObservedStatus")
+	writeBlockForTest(t, q, by(primary, now.UnixMilli(), NodeObservedStatusMutation(1, node)))
+	gotNode, err := q.LatestNodeObservedStatus(ctx, 3)
 	if err != nil {
 		t.Fatal(err)
 	}

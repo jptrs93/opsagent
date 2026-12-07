@@ -5,8 +5,6 @@ package acmeissue
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,26 +23,17 @@ import (
 )
 
 const (
-	certSecretPrefix = secrets.InternalPrefix + "acme.cert."
-	idleInterval     = 12 * time.Hour
-	lockedInterval   = time.Minute
+	idleInterval   = 12 * time.Hour
+	lockedInterval = time.Minute
 )
-
-var (
-	ErrInvalidCertificate = errors.New("the certificate is not for the hostname of the attempt or does not match its key")
-	errStillClaimed       = errors.New("the hostname is claimed")
-)
-
-// CertSecretName names the internal secret that holds the certificate and
-// key of a hostname.
-func CertSecretName(hostname string) string {
-	return certSecretPrefix + hostname
-}
 
 type Manager struct {
 	Store   *state.Engine
 	Secrets *secrets.Manager
 	Now     func() time.Time
+	// afterRead runs in a pass once it has read the attempts, in a test
+	// that writes between the read of a pass and its writes.
+	afterRead func()
 }
 
 func relevant(c *state.Commit) (struct{}, bool) {
@@ -52,7 +41,7 @@ func relevant(c *state.Commit) (struct{}, bool) {
 	return struct{}{}, b.Has(apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT) ||
 		b.Has(apigen.CoreEntityType_CORE_ENTITY_INSTANCE) ||
 		b.Has(apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT) ||
-		b.Has(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS) ||
+		b.Has(apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS) ||
 		b.Has(apigen.CoreEntityType_CORE_ENTITY_NODE)
 }
 
@@ -123,6 +112,9 @@ func (m *Manager) Reconcile(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
+	if m.afterRead != nil {
+		m.afterRead()
+	}
 	byHostname := make(map[string]*hostnameAttempts)
 	for _, row := range rows {
 		h := byHostname[row.Value.Hostname]
@@ -156,21 +148,31 @@ func (m *Manager) Reconcile(ctx context.Context) (time.Time, error) {
 		}
 		if h.open != nil {
 			open := h.open
-			deadline := time.UnixMilli(open.Meta.Acceptance.Time).Add(Deadline)
+			deadline := time.UnixMilli(open.Meta.Acceptance.Time).Add(apigen.AcmeAttemptDeadline)
+			reason, retryAfter := "", now
 			switch {
 			case open.Value.Method != claim.Method:
-				if err := Fail(ctx, m.Store, open.AttemptID, "the routes of the hostname state another method", now); err != nil {
-					return time.Time{}, err
-				}
-				due(now)
+				reason = "the routes of the hostname state another method"
 			case !now.Before(deadline):
-				if err := Fail(ctx, m.Store, open.AttemptID, "the attempt passed its deadline", now.Add(acmeattempts.RetryDelay(open.Value.Attempt))); err != nil {
-					return time.Time{}, err
-				}
-				due(now.Add(acmeattempts.RetryDelay(open.Value.Attempt)))
+				reason, retryAfter = "the attempt passed its deadline", now.Add(apigen.AcmeRetryDelay(open.Value.Attempt))
 			default:
 				due(deadline)
+				continue
 			}
+			// An attempt that was written since this pass read it is not
+			// the attempt the decision was made on: its deadline counts
+			// from that write, and it may be closed. The next pass reads it
+			// again.
+			err := Fail(ctx, m.Store, open, reason, retryAfter)
+			if errors.Is(err, state.ErrVersion) {
+				slog.InfoContext(ctx, fmt.Sprintf("ACME attempt %d of %s was written since it was read; it is read again", open.AttemptID, hostname))
+				due(now)
+				continue
+			}
+			if err != nil {
+				return time.Time{}, err
+			}
+			due(retryAfter)
 			continue
 		}
 		if !unlocked {
@@ -219,30 +221,26 @@ func (m *Manager) Reconcile(ctx context.Context) (time.Time, error) {
 		if err != nil {
 			return time.Time{}, err
 		}
-		due(now.Add(Deadline))
+		due(now.Add(apigen.AcmeAttemptDeadline))
 		slog.InfoContext(ctx, fmt.Sprintf("ACME attempt %d created for %s number=%d method=%s initiator=%d", id, hostname, number, ingressplan.AcmeMethodName(claim.Method), initiator))
 	}
+	// A hostname that no route claims keeps its certificate and its
+	// attempts: a route that claims it again is served the certificate it
+	// has. An attempt that is open is closed, since no node answers it.
 	for _, hostname := range slices.Sorted(maps.Keys(byHostname)) {
-		if _, claimed := claims[hostname]; claimed {
+		open := byHostname[hostname].open
+		if _, claimed := claims[hostname]; claimed || open == nil {
 			continue
 		}
-		err := m.Secrets.DeleteInternalWith(CertSecretName(hostname), secrets.InternalWrite{
-			Check: func(ctx context.Context, q *pq.Queries) error {
-				if _, claimed := m.Store.Projection().AcmeClaims()[hostname]; claimed {
-					return errStillClaimed
-				}
-				return nil
-			},
-			Apply: func(ctx context.Context, q *pq.Queries, b *state.Block, _ apigen.ValueRef) {
-				DeleteHostname(ctx, q, b, hostname)
-			},
-		})
-		if err != nil && !errors.Is(err, errStillClaimed) {
+		err := Fail(ctx, m.Store, open, "no route claims the hostname", now)
+		if errors.Is(err, state.ErrVersion) {
+			due(now)
+			continue
+		}
+		if err != nil {
 			return time.Time{}, err
 		}
-		if err == nil {
-			slog.InfoContext(ctx, fmt.Sprintf("ACME attempts and certificate of %s deleted: no route claims the hostname", hostname))
-		}
+		slog.InfoContext(ctx, fmt.Sprintf("ACME attempt %d of %s closed: no route claims the hostname", open.AttemptID, hostname))
 	}
 	return next, nil
 }
@@ -265,72 +263,4 @@ func chooseInitiator(candidates []uint64, failed, previous uint64) uint64 {
 		return previous
 	}
 	return candidates[0]
-}
-
-func parseLeaf(value []byte, hostname string) (*x509.Certificate, error) {
-	pair, err := tls.X509KeyPair(value, value)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidCertificate, err)
-	}
-	leaf, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidCertificate, err)
-	}
-	if err := leaf.VerifyHostname(hostname); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidCertificate, err)
-	}
-	return leaf, nil
-}
-
-// Register stores the certificate the initiator of an attempt obtained and
-// writes the attempt as issued, in one commit. The secret is the internal
-// secret of the hostname: created for its first certificate, and given a new
-// version after that.
-func Register(ctx context.Context, store *state.Engine, secretsMgr *secrets.Manager, nodeID, attemptID uint64, chainPEM, keyPEM []byte) error {
-	row, err := attemptByID(ctx, store.Queries(), attemptID)
-	if err != nil {
-		return err
-	}
-	hostname := row.Value.Hostname
-	value := slices.Concat(chainPEM, []byte("\n"), keyPEM)
-	leaf, err := parseLeaf(value, hostname)
-	if err != nil {
-		return err
-	}
-	var registration *Registration
-	_, err = secretsMgr.SetInternalWith(CertSecretName(hostname), value, secrets.InternalWrite{
-		Check: func(ctx context.Context, q *pq.Queries) error {
-			var err error
-			registration, err = CheckRegistration(ctx, q, nodeID, attemptID)
-			return err
-		},
-		Apply: func(ctx context.Context, q *pq.Queries, b *state.Block, ref apigen.ValueRef) {
-			registration.Apply(ctx, b, apigen.AcmeIssuedCertificate{Secret: ref.Secret(), NotAfter: leaf.NotAfter, NotBefore: leaf.NotBefore})
-		},
-	})
-	return err
-}
-
-// Local is the primary's own node reporting on an attempt. It makes the
-// writes a worker's report makes, with no cluster call.
-type Local struct {
-	Store   *state.Engine
-	Secrets *secrets.Manager
-	NodeID  uint64
-}
-
-func (l Local) ReportChallenge(ctx context.Context, attemptID uint64, token, keyAuthorization string) error {
-	return PostChallenge(ctx, l.Store, l.NodeID, attemptID, apigen.AcmeChallengeAnswer{Token: token, KeyAuthorization: keyAuthorization})
-}
-
-func (l Local) ReportReady(ctx context.Context, attemptID uint64) error {
-	return ReportReady(ctx, l.Store, time.Now(), l.NodeID, attemptID)
-}
-
-func (l Local) RegisterCertificate(ctx context.Context, attemptID uint64, chainPEM, keyPEM []byte) error {
-	return Register(ctx, l.Store, l.Secrets, l.NodeID, attemptID, chainPEM, keyPEM)
-}
-
-func (l Local) ReportFailure(ctx context.Context, attemptID uint64, reason string) error {
-	return ReportFailure(ctx, l.Store, time.Now(), l.NodeID, attemptID, reason)
 }

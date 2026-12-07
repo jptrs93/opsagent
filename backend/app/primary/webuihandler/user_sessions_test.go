@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
 func TestUserSessionLoginListRevoke(t *testing.T) {
@@ -67,7 +67,7 @@ func TestUserSessionRevokeForeignID(t *testing.T) {
 	mine := h.operatorCtx(t, user)
 
 	other := &apigen.User{ID: 2, Name: apigen.Some("other")}
-	users.Write(h.Store, other)
+	statetest.WriteUser(h.Store, other)
 	otherCtx := h.operatorCtx(t, other)
 
 	if err := h.PostV1UserSessionsRevoke(otherCtx, &apigen.UserSessionRevokeRequest{SessionID: mine.SessionID}); !errors.Is(err, UserSessionNotFoundErr) {

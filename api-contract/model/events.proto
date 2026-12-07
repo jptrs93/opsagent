@@ -10,7 +10,10 @@ option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 
 // AuthorKind is who can author a write. A node covers the primary. An invite
 // authors the create of the user that follows it, and a recovery the write
-// that sets the new credentials of its user.
+// that sets the new credentials of its user. A node invite authors the
+// create of the node whose request for enrolment follows it. An agent
+// session invite authors the create of the agent session an agent requests
+// with it.
 enum AuthorKind {
   AUTHOR_KIND_UNSPECIFIED = 0;
   AUTHOR_KIND_USER = 1;
@@ -18,14 +21,19 @@ enum AuthorKind {
   AUTHOR_KIND_ROOT_KEY = 3;
   AUTHOR_KIND_USER_INVITE = 4;
   AUTHOR_KIND_USER_RECOVERY = 5;
+  AUTHOR_KIND_NODE_INVITE = 6;
+  AUTHOR_KIND_SERVICE_ACCOUNT = 7;
+  AUTHOR_KIND_AGENT_SESSION_INVITE = 8;
 }
 
-// EventSession names the session an event of a user was made in.
+// EventSession names the session an event of a user or of a service account
+// was made in. A service account writes in the session of an instance.
 message EventSession {
   oneof value {
     option (buf.validate.oneof).required = true;
     uint64 user_session = 1 [(cp.js_type) = "number"];
     uint64 agent_session = 2 [(cp.js_type) = "number"];
+    uint64 instance_session = 3 [(cp.js_type) = "number"];
   }
 }
 
@@ -49,19 +57,82 @@ enum OperationGroup {
   OPERATION_GROUP_PLAIN_VALUE_MOVE = 3;
   // The move of an asset to another space, as the move of a plain value.
   OPERATION_GROUP_ASSET_MOVE = 4;
+  // The statuses a node states of instances it runs: any number of versions
+  // of the status of any number of instances, those of one instance in order
+  // of version.
+  OPERATION_GROUP_INSTANCE_STATUSES = 5;
+  // The failure of an ACME issuance attempt on the primary's decision: one
+  // update of the attempt that closes it as failed.
+  OPERATION_GROUP_ACME_ATTEMPT_FAILURE = 6;
+  // A report a node states of an ACME issuance attempt that names it: one
+  // update of the attempt that posts its challenge, adds the ready entry of
+  // the node, or closes it as failed.
+  OPERATION_GROUP_ACME_ATTEMPT_REPORT = 7;
+  // The certificate the initiator of an ACME issuance attempt obtained: the
+  // internal secret of the hostname, created or given another value, and an
+  // update of the attempt that closes it as issued with that certificate.
+  OPERATION_GROUP_ACME_ATTEMPT_CERTIFICATE = 8;
+  // The request of a machine for enrolment, which a node invite authors:
+  // one create of a node in the status enrolment requested. The primary
+  // counts the node against the invite in its own event of the same block.
+  OPERATION_GROUP_NODE_ENROLLMENT_REQUEST = 9;
+  // A secret with a value its author states: one create or one update of a
+  // secret that states its value, which the primary seals, and any updates
+  // of deployments made with it, which can pin the value version the write
+  // makes.
+  OPERATION_GROUP_SECRET_VALUE = 10;
+  // The place of secrets: updates of secrets that state no value. Each
+  // changes the key or the directory of its secret, and the secret keeps
+  // the value it has.
+  OPERATION_GROUP_SECRET_PLACEMENT = 11;
+  // The move of a secret to another space: the clone of the secret, which
+  // states no value and no sealed value, the update of each deployment that
+  // names the secret, and the delete of the secret. The primary seals the
+  // value again for the clone.
+  OPERATION_GROUP_SECRET_MOVE = 12;
+  // Updates of entities stated as a viewer holds them: without the fields
+  // that no viewer receives, which the primary carries from the entity it
+  // holds. It takes the update of a user, a user invite, a user recovery, a
+  // node invite, an agent session invite, a user session and an agent
+  // session, and each changes what its type lets its author change.
+  OPERATION_GROUP_VIEWED_UPDATES = 13;
+  // The approval or the rejection of a user. An approval is the update of
+  // one locked user, stated as a viewer holds it, that makes the user
+  // active, and the creates of the grants given with the approval, each of
+  // which selects that user alone. A rejection is the update of one user
+  // who followed an invite and was not approved, to the rejected status,
+  // and nothing else.
+  OPERATION_GROUP_USER_APPROVAL = 14;
+  // The report of a node: one update of the node of its author that states
+  // what the node reads of itself, its underlay address, its WireGuard
+  // public key, its host addresses, its architecture, its capacity and the
+  // release of its agent, and changes nothing else.
+  OPERATION_GROUP_NODE_REPORT = 15;
+  // The status a node states of its reconciliation: one create or one
+  // update of the reported status of the node of its author.
+  OPERATION_GROUP_NODE_STATUS = 16;
+  // The session of an instance that runs as a service account: one create
+  // of an instance session, which the node of the instance states.
+  OPERATION_GROUP_INSTANCE_SESSION = 17;
+  // The request of an agent for a session of a user, which an agent session
+  // invite of that user authors: one create of an agent session in the
+  // status pending. The primary counts the request against the invite, and
+  // rejects the requests of the user that have expired, in its own event of
+  // the same block.
+  OPERATION_GROUP_AGENT_SESSION_REQUEST = 18;
 }
 
 // EventHeader is what one author states about the mutations it wrote to one
 // stream in one block. Its encoding is the bytes the hash of the event is
-// over.
+// over. It states no time of the leader: the block does.
 message EventHeader {
-  int64 time = 1 [(cp.js_type) = "number"]; // the leader's clock, epoch ms
   AuthorKind author_kind = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
   uint64 author = 3 [(cp.js_type) = "number"];
   EventSession session = 4;
   int64 author_time = 6 [(cp.js_type) = "number"]; // the author's clock at the write, epoch ms
   OperationGroup operation_group_id = 7 [(buf.validate.field).enum = {defined_only: true}];
-  reserved 5;
+  reserved 1, 5;
+  reserved "time";
 }
 
 // WriteEvent is the mutations of one author to one stream. An operation that
@@ -106,8 +177,21 @@ message Block {
   StreamBlock core = 3;
   StreamBlock reported = 4;
   BlockSeal seal = 6 [(cp.go_value) = true];
+  // The leader's clock at the block, epoch ms: one reading, which is the
+  // time of every write of the block. It is an input of the hash of each
+  // stream the block writes.
+  int64 time = 7 [(cp.js_type) = "number"];
   reserved 5;
   reserved "sessions";
+}
+
+// BlockMeta is a block without its events: its number, its epoch, its time
+// and its seal. It is the block that a state is at.
+message BlockMeta {
+  int64 block_seq = 1 [(cp.js_type) = "number"];
+  uint64 epoch = 2 [(cp.js_type) = "number"];
+  int64 time = 3 [(cp.js_type) = "number"];
+  BlockSeal seal = 4 [(cp.go_value) = true];
 }
 
 // Mutation is one write to one entity: a header that names the entity and
@@ -163,7 +247,7 @@ enum CoreEntityType { // numbers equal the CoreEntity field numbers
   // 14 was the global rule, converted to a grant by the format 3 open.
   CORE_ENTITY_SYSTEM_CONFIG = 15;
   CORE_ENTITY_INSTANCE_STATUS = 16;
-  CORE_ENTITY_NODE_STATUS = 17;
+  CORE_ENTITY_NODE_OBSERVED_STATUS = 17;
   CORE_ENTITY_AGENT_SESSION = 18;
   CORE_ENTITY_USER_SESSION = 19;
   CORE_ENTITY_NIX_STORE_RESET = 20;
@@ -176,6 +260,13 @@ enum CoreEntityType { // numbers equal the CoreEntity field numbers
   CORE_ENTITY_ACME_ISSUANCE_ATTEMPT = 27;
   CORE_ENTITY_USER_INVITE = 28;
   CORE_ENTITY_USER_RECOVERY = 29;
+  CORE_ENTITY_NODE_INVITE = 30;
+  CORE_ENTITY_NODE_PROFILE = 31;
+  CORE_ENTITY_NODE_REPORTED_STATUS = 32;
+  CORE_ENTITY_SERVICE_ACCOUNT = 33;
+  CORE_ENTITY_INSTANCE_SESSION = 34;
+  CORE_ENTITY_ROOT_KEY = 35; // replica only; never in the browser class
+  CORE_ENTITY_AGENT_SESSION_INVITE = 36;
 }
 
 message CoreEntity {
@@ -196,7 +287,7 @@ message CoreEntity {
     AuthzGrant authz_grant = 13;
     SystemConfig system_config = 15;
     InstanceStatus instance_status = 16;
-    NodeStatus node_status = 17;
+    NodeObservedStatus node_observed_status = 17;
     AgentSession agent_session = 18;
     UserSession user_session = 19;
     NixStoreReset nix_store_reset = 20;
@@ -209,6 +300,13 @@ message CoreEntity {
     AcmeIssuanceAttempt acme_issuance_attempt = 27;
     UserInvite user_invite = 28;
     UserRecovery user_recovery = 29;
+    NodeInvite node_invite = 30;
+    NodeProfile node_profile = 31;
+    NodeReportedStatus node_reported_status = 32;
+    ServiceAccount service_account = 33;
+    InstanceSession instance_session = 34;
+    RootKey root_key = 35;
+    AgentSessionInvite agent_session_invite = 36;
   }
 }
 

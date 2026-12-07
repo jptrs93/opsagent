@@ -10,10 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/app/primarybootstrap"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq/pqtest"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 	"github.com/jptrs93/opsagent/backend/util/stringu"
 )
@@ -40,14 +43,12 @@ func TestApplyRestoredSystemConfigOverrides(t *testing.T) {
 	httpOnly := true
 	webListen := ":8443"
 	clusterListen := ":9443"
-	enrollmentListen := ":9444"
 	acmeHostList := "new.example.com"
 	err = applyRestoredSystemConfigOverrides(dbPath, installOptions{
-		httpOnly:         &httpOnly,
-		webListen:        &webListen,
-		clusterListen:    &clusterListen,
-		enrollmentListen: &enrollmentListen,
-		webHosts:         &acmeHostList,
+		httpOnly:      &httpOnly,
+		webListen:     &webListen,
+		clusterListen: &clusterListen,
+		webHosts:      &acmeHostList,
 	})
 	if err != nil {
 		t.Fatalf("apply overrides: %v", err)
@@ -71,9 +72,6 @@ func TestApplyRestoredSystemConfigOverrides(t *testing.T) {
 	}
 	if got := service.MustLoadStringSetting(cfg.Settings.Cluster.Listen); got != ":9443" {
 		t.Fatalf("ClusterListen = %q, want :9443", got)
-	}
-	if got := service.MustLoadStringSetting(cfg.Settings.Cluster.EnrollmentListen); got != ":9444" {
-		t.Fatalf("EnrollmentListen = %q, want :9444", got)
 	}
 	if got := stringu.ParseStringList(service.MustLoadStringSetting(cfg.Settings.HttpsWeb.AcmeHosts)); len(got) != 1 || got[0] != "new.example.com" {
 		t.Fatalf("AcmeHosts = %#v, want [new.example.com]", got)
@@ -131,30 +129,11 @@ func TestRestoreFlagsNameADirectoryAndWhereTheRootKeyIsRead(t *testing.T) {
 func TestARestoreFromBlockFilesAndTheRootKeyMakesAPrimary(t *testing.T) {
 	ctx := context.Background()
 	source := t.TempDir()
-	made, err := (primarybootstrap.Service{DataDir: source}).Initialize(ctx, primarybootstrap.Options{Initial: systemconfig.DefaultInitial()})
+	made, err := (primarybootstrap.Service{DataDir: source}).Initialize(ctx, primarybootstrap.Options{Initial: systemconfig.DefaultInitial(), Architecture: pqtest.Architecture, Capacity: pqtest.Capacity(), Release: pqtest.Release()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocks := filepath.Join(t.TempDir(), "copy")
-	formatDir := filepath.Join(blocks, fmt.Sprintf("format%d", pq.DataModelFormatVersion))
-	if err := os.MkdirAll(formatDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	q := pq.Open(filepath.Join(source, "primary.db"))
-	last, err := q.LastBlockSeq(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var file bytes.Buffer
-	if _, err := q.WriteBlocks(ctx, &file, 1, last, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := q.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(formatDir, fmt.Sprintf("blocks_%012d_%012d.bin", 1, last)), file.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	blocks, last := copyBlocks(t, source)
 	keyFile := filepath.Join(t.TempDir(), "root.key")
 	restoreInto := func(key string) (string, error) {
 		t.Helper()
@@ -190,5 +169,86 @@ func TestARestoreFromBlockFilesAndTheRootKeyMakesAPrimary(t *testing.T) {
 	empty := restoreOptions{BlocksDir: filepath.Join(blocks, "absent"), RootKey: rootKeySource{file: keyFile}}
 	if err := restorePrimaryBackup(t.TempDir(), empty, installOptions{role: "primary"}); err == nil || !strings.Contains(err.Error(), "is not a directory") {
 		t.Fatalf("a restore from a directory that does not exist: %v", err)
+	}
+}
+
+func copyBlocks(t *testing.T, source string) (string, int64) {
+	t.Helper()
+	ctx := context.Background()
+	blocks := filepath.Join(t.TempDir(), "copy")
+	formatDir := filepath.Join(blocks, fmt.Sprintf("format%d", pq.DataModelFormatVersion))
+	if err := os.MkdirAll(formatDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	q := pq.Open(filepath.Join(source, "primary.db"))
+	last, err := q.LastBlockSeq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file bytes.Buffer
+	if _, err := q.WriteBlocks(ctx, &file, 1, last, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(formatDir, fmt.Sprintf("blocks_%012d_%012d.bin", 1, last)), file.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return blocks, last
+}
+
+func TestARestoreRefusesARevokedRootKeyAndWritesAsTheOneItTakes(t *testing.T) {
+	ctx := context.Background()
+	source := t.TempDir()
+	made, err := (primarybootstrap.Service{DataDir: source}).Initialize(ctx, primarybootstrap.Options{Initial: systemconfig.DefaultInitial(), Architecture: pqtest.Architecture, Capacity: pqtest.Capacity(), Release: pqtest.Release()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	machineID, err := primarybootstrap.MachineID(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := state.Open(filepath.Join(source, "primary.db"), machineID)
+	mgr, err := secrets.Open(source, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := mgr.RotateRootKey(store.Self())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	blocks, _ := copyBlocks(t, source)
+	keyFile := filepath.Join(t.TempDir(), "root.key")
+	restoreInto := func(key string) (string, error) {
+		t.Helper()
+		if err := os.WriteFile(keyFile, []byte(key+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		return dir, restorePrimaryBackup(dir, restoreOptions{BlocksDir: blocks, RootKey: rootKeySource{file: keyFile}}, installOptions{role: "primary"})
+	}
+	if _, err := restoreInto(made.RootKey); !errors.Is(err, secrets.ErrInvalidRootKey) {
+		t.Fatalf("a restore with a revoked root key: %v", err)
+	}
+	dir, err := restoreInto(rotated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := pq.Open(filepath.Join(dir, "primary.db"))
+	defer restored.Close()
+	slots, err := restored.ListSecretKeyslots(ctx)
+	if err != nil || len(slots) != 1 {
+		t.Fatalf("the restored keyslots are %+v, %v, want one", slots, err)
+	}
+	md, err := restored.MetadataOf(ctx, apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT, slots[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := md.Authorship; a.AuthorKind != apigen.AuthorKind_AUTHOR_KIND_ROOT_KEY || a.Author != 2 {
+		t.Fatalf("the machine keyslot of the restored primary is authored by %+v, want root key 2", a)
 	}
 }

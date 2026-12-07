@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS asset_store (
     size_bytes    INTEGER NOT NULL DEFAULT 0,
     local_status  INTEGER NOT NULL DEFAULT 0,
     remote_status INTEGER NOT NULL DEFAULT 0,
-    created_at    INTEGER NOT NULL             -- epoch ms
+    created_at    INTEGER NOT NULL             -- epoch ms of the last upload of the content
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_store_sha256 ON asset_store (sha256) WHERE sha256 != '';

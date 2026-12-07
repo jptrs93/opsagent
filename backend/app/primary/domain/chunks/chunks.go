@@ -126,7 +126,7 @@ func (s *Service) Sync(ctx context.Context, nodeID uint64, req *apigen.ClusterCh
 		return nil, err
 	}
 	resp := &apigen.ClusterChunksSyncResponse{}
-	err = state.Write(s.DB, apigen.NodeAuthor(nodeID), func(q *pq.Queries, b *state.Block) error {
+	err = state.Write(s.DB, s.DB.Self(), func(q *pq.Queries, b *state.Block) error {
 		*resp = apigen.ClusterChunksSyncResponse{}
 		var ms []pq.Mutation
 		for _, kind := range pq.ChunkKinds {

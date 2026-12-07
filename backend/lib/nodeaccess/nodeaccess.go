@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 )
 
 const (
@@ -16,7 +15,6 @@ const (
 
 	Run = apigen.NodePermission_NODE_PERMISSION_RUN_DEPLOYMENTS
 
-	SystemName  = "system_everywhere"
 	DefaultName = "all_spaces_everywhere"
 )
 
@@ -26,10 +24,6 @@ type Decision struct {
 }
 
 func Decide(policies []apigen.NodeAccessPolicy, nodeID uint64, permission apigen.NodePermission, spaceID uint64) Decision {
-	// Before any policy is read, so no deny can stop a node running OpenDeploy's own deployments.
-	if permission == Run && spaceID == internaldeploy.SpaceID {
-		return Decision{Allowed: true}
-	}
 	allowed := false
 	for i := range policies {
 		p := &policies[i]
@@ -51,10 +45,12 @@ func Refusal(node, space string, d Decision) string {
 	return fmt.Sprintf("Node %q may not run deployments of space %q: no node access policy allows it", node, space)
 }
 
+// RunSpaces is the spaces of spaceIDs whose deployments the node may run.
+// Space 0 holds no deployment, so no node runs it.
 func RunSpaces(policies []apigen.NodeAccessPolicy, nodeID uint64, spaceIDs []uint64) []uint64 {
 	out := make([]uint64, 0, len(spaceIDs))
 	for _, spaceID := range spaceIDs {
-		if Decide(policies, nodeID, Run, spaceID).Allowed {
+		if spaceID != 0 && Decide(policies, nodeID, Run, spaceID).Allowed {
 			out = append(out, spaceID)
 		}
 	}
@@ -179,8 +175,6 @@ func allowRunOnEveryNode(name string, builtin apigen.NodeAccessBuiltin, spaces a
 
 func Builtins() []apigen.NodeAccessPolicy {
 	return []apigen.NodeAccessPolicy{
-		allowRunOnEveryNode(SystemName, apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_SYSTEM,
-			apigen.AuthzSpaceSelector{ExactSpaces: apigen.Some(apigen.SpaceIdList{Values: []uint64{internaldeploy.SpaceID}})}),
 		allowRunOnEveryNode(DefaultName, apigen.NodeAccessBuiltin_NODE_ACCESS_BUILTIN_DEFAULT,
 			apigen.AuthzSpaceSelector{AllSpacesExcluding: apigen.Some(apigen.SpaceIdList{Values: []uint64{}})}),
 	}

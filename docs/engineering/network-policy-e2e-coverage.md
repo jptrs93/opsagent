@@ -90,7 +90,7 @@ on the same node.
 | `network-policy-source-deployment-scoped` | a deployment source compiles to that deployment's prefix: a second global-space probe stays denied |
 | `network-policy-space-destination` | a space destination opens every deployment in it |
 | `network-policy-revoked` | revoking restores the deny for fresh connections and clears the derived view, leaving the same-space default untouched |
-| `network-policy-dangling-fails-closed` | a rule whose peer was deleted is flagged dangling and opens nothing — ids are never recycled |
+| `network-policy-named-deployment-kept` | the delete of a deployment that a rule names is refused for the law that the reference exists, so no rule is left anchored to nothing; the deployment is deleted once the rule is |
 | `network-policy-same-space-rejected` | a rule redundant with the same-space default is rejected on write |
 
 ## Group B — cross-node and the primary

@@ -35,13 +35,18 @@ type cluster struct {
 
 	mu       sync.Mutex
 	attempts map[uint64]*apigen.AcmeIssuanceAttempt
+	versions map[uint64]uint32
+	stale    int
 	certs    map[uint64][]byte
-	reasons  map[uint64]string
-	holders  map[uint64]*Holder
-	nodes    map[uint64]*Node
-	served   map[uint64][]apigen.AcmeHttpChallenge
-	held     map[uint64]bool
-	asked    []acmetest.Challenge
+	// secrets is the certificate secret of each hostname: its id and its
+	// last value version.
+	secrets map[string]apigen.SecretRef
+	reasons map[uint64]string
+	holders map[uint64]*Holder
+	nodes   map[uint64]*Node
+	served  map[uint64][]apigen.AcmeHttpChallenge
+	held    map[uint64]bool
+	asked   []acmetest.Challenge
 }
 
 type report struct {
@@ -53,7 +58,7 @@ func newCluster(t *testing.T, nodeIDs ...uint64) *cluster {
 	t.Helper()
 	c := &cluster{
 		t: t, ca: acmetest.New(),
-		attempts: make(map[uint64]*apigen.AcmeIssuanceAttempt), certs: make(map[uint64][]byte), reasons: make(map[uint64]string),
+		attempts: make(map[uint64]*apigen.AcmeIssuanceAttempt), versions: make(map[uint64]uint32), certs: make(map[uint64][]byte), secrets: make(map[string]apigen.SecretRef), reasons: make(map[uint64]string),
 		holders: make(map[uint64]*Holder), nodes: make(map[uint64]*Node), served: make(map[uint64][]apigen.AcmeHttpChallenge), held: make(map[uint64]bool),
 	}
 	t.Cleanup(c.ca.Close)
@@ -122,7 +127,7 @@ func (c *cluster) validate(asked acmetest.Challenge) error {
 }
 
 func (c *cluster) publishLocked() {
-	var attempts []apigen.AcmeIssuanceAttempt
+	var attempts []apigen.NodeAcmeAttempt
 	for _, id := range slices.Sorted(func(yield func(uint64) bool) {
 		for id := range c.attempts {
 			if !yield(id) {
@@ -130,7 +135,7 @@ func (c *cluster) publishLocked() {
 			}
 		}
 	}) {
-		attempts = append(attempts, *c.attempts[id])
+		attempts = append(attempts, apigen.NodeAcmeAttempt{Attempt: *c.attempts[id], Version: c.versions[id]})
 	}
 	for _, holder := range c.holders {
 		holder.Set(slices.Clone(attempts), true)
@@ -141,6 +146,7 @@ func (c *cluster) put(attempt apigen.AcmeIssuanceAttempt) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.attempts[attempt.ID] = &attempt
+	c.versions[attempt.ID]++
 	c.publishLocked()
 }
 
@@ -174,69 +180,64 @@ func (c *cluster) waitFor(id uint64, want apigen.AcmeIssuanceState) apigen.AcmeI
 	}
 }
 
-func (r report) apply(attemptID uint64, fn func(*apigen.AcmeIssuanceAttempt) error) error {
+// Write takes the write of a node as the primary does: a write at another
+// version of the attempt than the next is stale, and any other replaces the
+// attempt. The ready entry of the last answering node makes the attempt
+// ready. A certificate is a write of the secret of the hostname and of the
+// attempt: the first creates the secret, which the attempt names by a
+// placeholder, and a later one states its next version.
+func (r report) Write(_ context.Context, write *apigen.WriteRequest) (*apigen.OperationError, error) {
+	// The write is taken as the session carries it.
+	sent := apigen.MsgToPrimary{Write: apigen.Some(apigen.NodeWrite{Seq: 1, Write: *write})}
+	received, err := apigen.DecodeMsgToPrimary(sent.Encode())
+	if err != nil {
+		return nil, err
+	}
+	write = &received.Write.Value.Write
+	m := &write.Mutations[len(write.Mutations)-1]
+	stated := *m.Entity().Value.AcmeIssuanceAttempt
 	r.c.mu.Lock()
 	defer r.c.mu.Unlock()
-	a := r.c.attempts[attemptID]
-	if a == nil {
-		return errors.New("no such attempt")
+	a := r.c.attempts[stated.ID]
+	if a == nil || !a.State.Open() {
+		return nil, errors.New("no open attempt")
 	}
-	if !a.State.Open() {
-		return errors.New("the attempt is closed")
+	if m.Header.Version != r.c.versions[stated.ID]+1 {
+		r.c.stale++
+		return &apigen.OperationError{Rejection: apigen.OperationRejection{Value: apigen.OperationRejectionValueOneof{Stale: &apigen.Stale{Mutations: []uint32{0}}}}}, nil
 	}
-	if err := fn(a); err != nil {
-		return err
+	if write.OperationGroupID == apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_CERTIFICATE {
+		if a.Initiator != r.nodeID || a.State == challengePosted || stated.State != issued || len(write.Mutations) != 2 {
+			return nil, errors.New("not the certificate of the initiator of an attempt that takes one")
+		}
+		sm := &write.Mutations[0]
+		secret, ref := sm.Entity().Value.Secret, stated.Certificate.Value.Secret
+		held := r.c.secrets[a.Hostname]
+		kind, id, named := apigen.MutationKind_MUTATION_KIND_CREATE, uint64(0), apigen.PlaceholderID(0)
+		if held.Version != 0 {
+			kind, id, named = apigen.MutationKind_MUTATION_KIND_UPDATE, held.SecretID, held.SecretID
+		}
+		if sm.Kind() != kind || sm.EntityID() != id || sm.Header.Version != held.Version+1 || ref.SecretID != named || ref.Version != held.Version+1 || secret.Fs.Key != "internal.acme.cert."+a.Hostname {
+			return nil, fmt.Errorf("the certificate states the secret %q as %v of %d at version %d and names %d at version %d, with version %d held", secret.Fs.Key, sm.Kind(), sm.EntityID(), sm.Header.Version, ref.SecretID, ref.Version, held.Version)
+		}
+		if held.Version == 0 {
+			held.SecretID = 500 + uint64(len(r.c.secrets))
+		}
+		held.Version++
+		r.c.secrets[a.Hostname] = held
+		stated.Certificate.Value.Secret = held
+		r.c.certs[stated.ID] = slices.Clone(secret.Value)
 	}
+	if stated.State == challengePosted && len(stated.ReadyReports) == len(stated.AnsweringNodes) {
+		stated.State = challengeReady
+	}
+	if stated.State == failed {
+		r.c.reasons[stated.ID] = stated.Failure.Value.Reason
+	}
+	r.c.attempts[stated.ID] = &stated
+	r.c.versions[stated.ID]++
 	r.c.publishLocked()
-	return nil
-}
-
-func (r report) ReportChallenge(_ context.Context, attemptID uint64, token, keyAuthorization string) error {
-	return r.apply(attemptID, func(a *apigen.AcmeIssuanceAttempt) error {
-		if a.Initiator != r.nodeID || a.State != requested {
-			return errors.New("not the initiator of a requested attempt")
-		}
-		a.State = challengePosted
-		a.Challenge = apigen.Some(apigen.AcmeChallengeAnswer{Token: token, KeyAuthorization: keyAuthorization})
-		return nil
-	})
-}
-
-func (r report) ReportReady(_ context.Context, attemptID uint64) error {
-	return r.apply(attemptID, func(a *apigen.AcmeIssuanceAttempt) error {
-		if a.State != challengePosted || !slices.Contains(a.AnsweringNodes, r.nodeID) {
-			return errors.New("not an answering node of a posted attempt")
-		}
-		if !reported(a, r.nodeID) {
-			a.ReadyReports = append(a.ReadyReports, apigen.AcmeChallengeReadyReport{Node: r.nodeID, Time: time.Now()})
-		}
-		if len(a.ReadyReports) == len(a.AnsweringNodes) {
-			a.State = challengeReady
-		}
-		return nil
-	})
-}
-
-func (r report) RegisterCertificate(_ context.Context, attemptID uint64, chainPEM, keyPEM []byte) error {
-	return r.apply(attemptID, func(a *apigen.AcmeIssuanceAttempt) error {
-		if a.Initiator != r.nodeID || a.State == challengePosted {
-			return errors.New("not the initiator of an attempt that takes a certificate")
-		}
-		a.State = issued
-		r.c.certs[attemptID] = slices.Concat(chainPEM, keyPEM)
-		return nil
-	})
-}
-
-func (r report) ReportFailure(_ context.Context, attemptID uint64, reason string) error {
-	return r.apply(attemptID, func(a *apigen.AcmeIssuanceAttempt) error {
-		if a.Initiator != r.nodeID {
-			return errors.New("not the initiator")
-		}
-		a.State = failed
-		r.c.reasons[attemptID] = reason
-		return nil
-	})
+	return nil, nil
 }
 
 func (c *cluster) wantCertificate(id uint64, hostname string) {
@@ -324,6 +325,27 @@ func TestRequestedGoesStraightToIssuedWhenTheCAHoldsAValidAuthorisation(t *testi
 	c.wantCertificate(4, "app.example.test")
 }
 
+// The first certificate of a hostname creates its secret, which the attempt
+// names by the placeholder of the create. A renewal gives the secret the
+// version after the one the last issued attempt names.
+func TestNodeGivesTheSecretOfAHostnameItsNextVersionAtARenewal(t *testing.T) {
+	c := newCluster(t, 1)
+	attempt := apigen.AcmeIssuanceAttempt{ID: 7, Hostname: "app.example.test", Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: 1, AnsweringNodes: []uint64{1}, State: requested}
+	c.put(attempt)
+	first := c.waitFor(7, issued).Certificate.Value
+	c.wantCertificate(7, "app.example.test")
+	attempt.ID = 8
+	c.put(attempt)
+	second := c.waitFor(8, issued).Certificate.Value
+	c.wantCertificate(8, "app.example.test")
+	if first.Secret.Version != 1 || second.Secret.SecretID != first.Secret.SecretID || second.Secret.Version != 2 {
+		t.Fatalf("the certificates name %+v and then %+v, want version 1 and version 2 of one secret", first.Secret, second.Secret)
+	}
+	if first.NotAfter.IsZero() || !first.NotAfter.After(first.NotBefore) {
+		t.Fatalf("the first certificate states the validity %v to %v", first.NotBefore, first.NotAfter)
+	}
+}
+
 func TestInitiatorReportsAFailedValidation(t *testing.T) {
 	c := newCluster(t, 1)
 	c.ca.Validate = func(acmetest.Challenge) error { return errors.New("no answer") }
@@ -353,13 +375,51 @@ func TestNodeRunsNoOrderForAttemptsNoSessionDelivered(t *testing.T) {
 	c.mu.Lock()
 	c.attempts[8] = &attempt
 	c.mu.Unlock()
-	c.holders[1].Set([]apigen.AcmeIssuanceAttempt{attempt}, false)
+	c.holders[1].Set([]apigen.NodeAcmeAttempt{{Attempt: attempt, Version: 1}}, false)
 	time.Sleep(200 * time.Millisecond)
 	if c.ca.Orders() != 0 || c.get(8).State != requested {
 		t.Fatalf("orders=%d attempt=%+v, want nothing done for a stored projection", c.ca.Orders(), c.get(8))
 	}
 	c.put(attempt)
 	c.waitFor(8, issued)
+}
+
+func TestNodeMakesAReportAgainOnTheAttemptWrittenSinceItReadIt(t *testing.T) {
+	c := newCluster(t, 2)
+	c.hold(2, true)
+	c.put(apigen.AcmeIssuanceAttempt{ID: 9, Hostname: "app.example.test", Attempt: 1, Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01, Initiator: 1, AnsweringNodes: []uint64{1, 2}, State: challengePosted,
+		Challenge: apigen.Some(apigen.AcmeChallengeAnswer{Token: "t", KeyAuthorization: "t.k"})})
+	c.mu.Lock()
+	c.versions[9]++
+	c.mu.Unlock()
+	c.hold(2, false)
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			c.mu.Lock()
+			ok := done()
+			c.mu.Unlock()
+			if ok {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	wait("the report at the version the node read to be refused as stale", func() bool { return c.stale > 0 })
+	if got := c.get(9); len(got.ReadyReports) != 0 {
+		t.Fatalf("ready reports = %+v after a stale write, want none", got.ReadyReports)
+	}
+	c.mu.Lock()
+	c.publishLocked()
+	c.mu.Unlock()
+	wait("the report on the attempt the next frame brought", func() bool { return reported(c.attempts[9], 2) })
+	if c.versions[9] != 3 {
+		t.Fatalf("version = %d, want the report written once, as version 3", c.versions[9])
+	}
 }
 
 func TestBindingsNameTheLastIssuedAttemptOfAHostname(t *testing.T) {

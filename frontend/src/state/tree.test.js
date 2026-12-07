@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {decodeEventStreamMsg, encodeEventStreamMsg, encodeStateLeaf} from '../capi/model.js';
-import {applyMessage, createTree, deploymentRecordOf, descriptorKey, entityOf, readLeaf, resetTree, written} from './tree.js';
-import {CORE, REPORTED, counts, frame, gone, goneElement, gonePath, idLeaf, metadataOf, put, receipt, status} from './frames.js';
+import {applyMessage, authorOf, createTree, deploymentRecordOf, descriptorKey, entityOf, readLeaf, resetTree, written} from './tree.js';
+import {CORE, REPORTED, blockMeta, counts, frame, gone, goneElement, gonePath, idLeaf, metadataOf, put, receipt, status} from './frames.js';
 
 const DEPLOYMENT = 1, INSTANCE = 2, NODE = 3, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7, SPACE = 8, USER = 9, VAULT_DIRECTORY = 10,
-    AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 15, INSTANCE_STATUS = 16, NODE_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19,
-    SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27, USER_INVITE = 28, USER_RECOVERY = 29;
+    AUTHZ_GRANT_TEMPLATE = 12, AUTHZ_GRANT = 13, SYSTEM_CONFIG = 15, INSTANCE_STATUS = 16, NODE_OBSERVED_STATUS = 17, AGENT_SESSION = 18, USER_SESSION = 19,
+    SPACE_DOMAIN_POLICY = 22, NODE_ACCESS_POLICY = 23, ACME_ISSUANCE_ATTEMPT = 27, USER_INVITE = 28, USER_RECOVERY = 29, NODE_INVITE = 30, AGENT_SESSION_INVITE = 36;
 
 const deployment = (name = 'api') => ({id: 7, name, spaceId: 1});
 const instance = (id, version = 1, state = 0, instanceOrdinal = 0, deploymentId = 7) => ({id, deployment: {deploymentId, version}, state, instanceOrdinal});
@@ -126,17 +126,17 @@ test('a value is replaced version by version and keeps its order', () => {
 test('observed statuses are the leaf as it is, and one with nothing observed clears the entry', () => {
     const tree = createTree();
     const status = (updatedAt, extra) => put(INSTANCE_STATUS, 11, {instanceId: 11, updatedAt: new Date(updatedAt), ...extra}, {}, {deployment: 7});
-    const node = (updatedAt, extra) => put(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(updatedAt), ...extra});
+    const node = (updatedAt, extra) => put(NODE_OBSERVED_STATUS, 1, {nodeId: 1, updatedAt: new Date(updatedAt), ...extra});
     applyMessage(tree, frame(7, [status(10, {runner: {status: 2}}), node(10, {isConnected: true})]));
     assert.equal(tree.instanceStatuses.get(11).runner.status, 2);
-    assert.equal(tree.nodeStatuses.get(1).isConnected, true);
+    assert.equal(tree.nodeObservedStatuses.get(1).isConnected, true);
     applyMessage(tree, frame(8, [status(20, {preparer: {}, runner: {}}), node(20, {isConnected: false})]));
     assert.equal(tree.instanceStatuses.size, 0);
-    assert.equal(tree.nodeStatuses.size, 0);
+    assert.equal(tree.nodeObservedStatuses.size, 0);
     applyMessage(tree, frame(9, [node(21, {isConnected: true})]));
-    assert.equal(tree.nodeStatuses.get(1).isConnected, true);
-    applyMessage(tree, frame(10, [gone(NODE_STATUS, 1)]));
-    assert.equal(tree.nodeStatuses.size, 0);
+    assert.equal(tree.nodeObservedStatuses.get(1).isConnected, true);
+    applyMessage(tree, frame(10, [gone(NODE_OBSERVED_STATUS, 1)]));
+    assert.equal(tree.nodeObservedStatuses.size, 0);
 });
 
 test('a status is a version: the next one replaces it, and the descriptor of the versions is kept', () => {
@@ -145,8 +145,8 @@ test('a status is a version: the next one replaces it, and the descriptor of the
     const running = restarts => ({instanceId: 11, updatedAt: new Date(restarts), runner: {status: 2, numberOfRestarts: restarts}});
     const counts = () => [tree.descriptors.get(descriptorKey(REPORTED, [1, 3, 2, 7, 2, 11, 2])), tree.descriptors.get(descriptorKey(REPORTED, [2, 1, 2]))];
     assert.deepEqual([...applyMessage(tree, frame(7, [
-        ...status(INSTANCE_STATUS, 11, running(1), where(4)), ...status(NODE_STATUS, 1, {nodeId: 1, isConnected: true}, {version: 2}),
-    ]))].sort(), ['descriptors', 'instanceStatuses', 'nodeStatuses']);
+        ...status(INSTANCE_STATUS, 11, running(1), where(4)), ...status(NODE_OBSERVED_STATUS, 1, {nodeId: 1, isConnected: true}, {version: 2}),
+    ]))].sort(), ['descriptors', 'instanceStatuses', 'nodeObservedStatuses']);
     assert.deepEqual(counts(), [4, 2]);
     assert.equal(entityOf(tree, INSTANCE_STATUS, 11).version, 4);
 
@@ -157,7 +157,7 @@ test('a status is a version: the next one replaces it, and the descriptor of the
     assert.equal(tree.instanceStatuses.get(11).runner.numberOfRestarts, 3, 'the removal of the version before leaves the latest');
 
     applyMessage(tree, frame(10, [gonePath(REPORTED, [1, 3, 2, 7, 2, 11]), gonePath(REPORTED, [2, 1])]));
-    assert.deepEqual([tree.instanceStatuses.size, tree.nodeStatuses.size, tree.descriptors.size], [0, 0, 0], 'the element of the statuses holds its versions and its descriptor');
+    assert.deepEqual([tree.instanceStatuses.size, tree.nodeObservedStatuses.size, tree.descriptors.size], [0, 0, 0], 'the element of the statuses holds its versions and its descriptor');
 });
 
 test('sidecars update without advancing the block and survive a snapshot', () => {
@@ -177,10 +177,10 @@ test('sidecars update without advancing the block and survive a snapshot', () =>
 
 test('a snapshot replaces every collection even when its block goes backwards', () => {
     const tree = createTree();
-    applyMessage(tree, frame(9, [version(1), put(SPACE, 0, {id: 0, name: 'system'}), put(AUTHZ_GRANT, 1, {id: 1}), put(NODE, 1, {id: 1}), put(NODE_STATUS, 1, {nodeId: 1, updatedAt: new Date(5), isConnected: true})]));
+    applyMessage(tree, frame(9, [version(1), put(SPACE, 0, {id: 0, name: 'system'}), put(AUTHZ_GRANT, 1, {id: 1}), put(NODE, 1, {id: 1}), put(NODE_OBSERVED_STATUS, 1, {nodeId: 1, updatedAt: new Date(5), isConnected: true})]));
     open(tree, frame(2, [put(SPACE, 1, {id: 1, name: 'global'}, {blockSeq: 2})]));
     assert.equal(tree.deployments.size, 0);
-    assert.equal(tree.nodeStatuses.size, 0);
+    assert.equal(tree.nodeObservedStatuses.size, 0);
     assert.deepEqual([...tree.spaces.keys()], [1]);
     assert.equal(tree.authzGrants.size, 0);
     assert.equal(tree.blockSeq, 2);
@@ -240,25 +240,25 @@ test('a count leaf is kept by entity type, with the head of the log and the last
     const tree = createTree();
     const changed = applyMessage(tree, frame(9, [
         counts(CORE, DEPLOYMENT, {total: 3, reconciling: 2, deleted: 1, versionsTotal: 12, versionsReconciling: 3, versionsDeleted: 4}),
-        counts(REPORTED, NODE_STATUS, {total: 42, latest: 2}),
-        version(2, {blockSeq: 6}), ...status(NODE_STATUS, 1, {isConnected: true}, {version: 21}),
+        counts(REPORTED, NODE_OBSERVED_STATUS, {total: 42, latest: 2}),
+        version(2, {blockSeq: 6}), ...status(NODE_OBSERVED_STATUS, 1, {isConnected: true}, {version: 21}),
     ]), true);
     assert.deepEqual([...changed].filter(name => name === 'counts'), ['counts']);
     assert.deepEqual(tree.counts.get(DEPLOYMENT), {tree: CORE, total: 3, reconciling: 2, deleted: 1, pruned: 0, versionsTotal: 12, versionsReconciling: 3, versionsDeleted: 4, versionsPruned: 0});
-    assert.deepEqual(tree.counts.get(NODE_STATUS), {tree: REPORTED, total: 42, latest: 2, pruned: 0});
+    assert.deepEqual(tree.counts.get(NODE_OBSERVED_STATUS), {tree: REPORTED, total: 42, latest: 2, pruned: 0});
     assert.deepEqual(tree.head, {blockSeq: 9, time: 9000, core: 9, reported: 9, logBytes: 0});
-    assert.deepEqual([tree.wrote.get(DEPLOYMENT), tree.wrote.get(NODE_STATUS) || 0], [6, 0], 'the first frame states what is held: the block of a leaf is the block of its metadata');
+    assert.deepEqual([tree.wrote.get(DEPLOYMENT), tree.wrote.get(NODE_OBSERVED_STATUS) || 0], [6, 0], 'the first frame states what is held: the block of a leaf is the block of its metadata');
 
-    assert.deepEqual([...applyMessage(tree, {blockSeq: 10, block: {blockSeq: 10, time: 10_500, logSizeBytes: 52_000, core: {writeSeq: 9, changes: []}, reported: {writeSeq: 10, changes: [
-        ...status(NODE_STATUS, 1, {isConnected: false}, {version: 22}).slice(1).map(({tree: _, ...change}) => change),
-        (({tree: _, ...change}) => change)(counts(REPORTED, NODE_STATUS, {total: 43, latest: 2})),
-    ]}}})].sort(), ['counts', 'descriptors', 'nodeStatuses']);
+    assert.deepEqual([...applyMessage(tree, {blockSeq: 10, block: {block: blockMeta(10, {time: 10_500, core: 9}), logSizeBytes: 52_000, core: {changes: []}, reported: {changes: [
+        ...status(NODE_OBSERVED_STATUS, 1, {isConnected: false}, {version: 22}).slice(1).map(({tree: _, ...change}) => change),
+        (({tree: _, ...change}) => change)(counts(REPORTED, NODE_OBSERVED_STATUS, {total: 43, latest: 2})),
+    ]}}})].sort(), ['counts', 'descriptors', 'nodeObservedStatuses']);
     assert.deepEqual(tree.head, {blockSeq: 10, time: 10_500, core: 9, reported: 10, logBytes: 52_000}, 'a cluster admin is sent the size of the log in each block frame');
-    assert.deepEqual([tree.wrote.get(DEPLOYMENT), tree.wrote.get(NODE_STATUS)], [6, 10]);
-    assert.equal(tree.counts.get(NODE_STATUS).total, 43);
+    assert.deepEqual([tree.wrote.get(DEPLOYMENT), tree.wrote.get(NODE_OBSERVED_STATUS)], [6, 10]);
+    assert.equal(tree.counts.get(NODE_OBSERVED_STATUS).total, 43);
 
-    assert.deepEqual([...applyMessage(tree, {blockSeq: 11, block: {blockSeq: 11, time: 11_000, logSizeBytes: 52_400, core: {writeSeq: 10, changes: []}}})], [], 'a block frame with no change moves the head alone');
-    assert.deepEqual(tree.head, {blockSeq: 11, time: 11_000, core: 10, reported: 10, logBytes: 52_400}, 'a frame that is not sent leaves the write_seq of its stream');
+    assert.deepEqual([...applyMessage(tree, {blockSeq: 11, block: {block: blockMeta(11, {core: 10, reported: 10}), logSizeBytes: 52_400, core: {changes: []}}})], [], 'a block frame with no change moves the head alone');
+    assert.deepEqual(tree.head, {blockSeq: 11, time: 11_000, core: 10, reported: 10, logBytes: 52_400}, 'the seal of the block states the write_seq of a stream whose frame is not sent');
 
     applyMessage(tree, frame(12, [gonePath(CORE, [6]), gonePath(REPORTED, [7])]));
     assert.equal(tree.counts.size, 0, 'a viewer who is no longer a cluster admin loses the counts');
@@ -337,6 +337,7 @@ test('the author of a write is its user, through an agent session or not, and no
     assert.deepEqual(meta({blockSeq: 8, author: 9, createdTime: 100}), {createdTime: 100, updatedTime: 8000, blockSeq: 8, author: {user: 9, agent: false}});
     assert.deepEqual(meta({blockSeq: 8, author: 3, agentSession: 5}).author, {user: 3, agent: true});
     assert.deepEqual(meta({blockSeq: 8}), {createdTime: 0, updatedTime: 8000, blockSeq: 8, author: {user: 0, agent: false}});
+    assert.deepEqual(authorOf({authorKind: 7, author: 4, session: {value: {instanceSession: 12}}}), {user: 0, agent: false, serviceAccount: 4});
     const tree = createTree();
     applyMessage(tree, frame(8, [put(NETWORK_POLICY, 3, {action: 1}, {blockSeq: 8, author: 3, agentSession: 5})]));
     assert.deepEqual(tree.networkPolicies.get(3).author, {user: 3, agent: true});
@@ -356,11 +357,14 @@ test('a path names its entity by the kind of its leaf', () => {
     assert.deepEqual(at(put(USER, 6, {id: 6})), [USER, 6, 0]);
     assert.deepEqual(at(put(ACME_ISSUANCE_ATTEMPT, 8, {id: 8}, {}, {group: 99})), [ACME_ISSUANCE_ATTEMPT, 8, 0]);
     assert.deepEqual(at(put(INSTANCE_STATUS, 12, {instanceId: 12}, {}, {space: 3, deployment: 7, version: 5})), [INSTANCE_STATUS, 12, 5]);
-    assert.deepEqual(at(put(NODE_STATUS, 4, {nodeId: 4}, {}, {version: 3})), [NODE_STATUS, 4, 3]);
+    assert.deepEqual(at(put(NODE_OBSERVED_STATUS, 4, {nodeId: 4}, {}, {version: 3})), [NODE_OBSERVED_STATUS, 4, 3]);
     assert.deepEqual(at(put(AGENT_SESSION, 2, {id: 2}, {}, {user: 6})), [AGENT_SESSION, 2, 0]);
     assert.deepEqual(at(put(USER_SESSION, 2, {id: 2}, {}, {user: 6})), [USER_SESSION, 2, 0]);
     assert.deepEqual(at(put(USER_INVITE, 3, {id: 3})), [USER_INVITE, 3, 0]);
     assert.deepEqual(at(put(USER_RECOVERY, 4, {id: 4})), [USER_RECOVERY, 4, 0]);
+    assert.deepEqual(at(put(NODE_INVITE, 5, {id: 5})), [NODE_INVITE, 5, 0]);
+    assert.deepEqual(at(put(AGENT_SESSION_INVITE, 8, {id: 8, userId: 6}, {}, {user: 6})), [AGENT_SESSION_INVITE, 8, 0]);
+    assert.deepEqual(put(AGENT_SESSION_INVITE, 8, {id: 8, userId: 6}, {}, {user: 6}).path, [4, 6, 4, 8]);
     assert.equal(readLeaf(idLeaf(SECRET, 9)), undefined);
 });
 

@@ -965,3 +965,44 @@ def _apply_fix3():
 
 
 _apply_fix3()
+
+
+# ================================================================ Fix of 6 December 2026, commit f404d9ef (it replaced 25ad8727), not released
+# Node invites replace the enrollment listener. A request for enrolment is a
+# write that the invite of its token authors, so RR-23 closes: a caller with
+# no token creates no node. Three open findings named the enrollment listener
+# and are given a note. Only the enrolment paths of the commit were read; the
+# commit also holds other work, which this layer does not cover.
+# reproduce_rr23.py runs the checks against the tree it sits in.
+FIX4_COMMIT = "f404d9ef45f6fdc98d1f7b65010c1f77447fbc9a"
+FIX4_DATE = "6 December 2026 (f404d9e)"
+
+FIX4_NOTES = {
+"OD-10": "The enrollment listener is removed in f404d9e, a local commit that is not released, so port 9444 is no longer open. Three listeners are left: the Web UI over HTTPS and over plain HTTP, and the cluster listener. Their server literals still set no ReadHeaderTimeout, ReadTimeout or WriteTimeout at that commit. The two enrolment routes of a machine are now on the Web UI listener.",
+"RR-04": "The enrollment listener is removed in f404d9e, not released. The loopback listeners a host-mode container reaches on the primary are now the Web UI and the cluster listener. The enrolment routes are on the Web UI listener: the request needs the token of a node invite, and the certificate read answers a caller that holds the key of a member with a certificate for that key. The closure criterion reads as the Web UI and cluster listeners from that commit on.",
+"RR-09": "One part of the note of 22 November no longer holds from f404d9e, not released. A worker no longer pins the primary's leaf. The link of a node invite carries the SHA-256 of the public key of the cluster CA, and the worker takes no certificate of another CA. A fix can therefore give the primary's leaf a new key. Nothing reissues the leaf at that commit.",
+}
+
+FIX4_OBSERVATIONS = [
+    "A worker sends the token of its node invite and its certificate request to the Web UI listener without authenticating that listener, because the link may name a listener with a certificate of a local authority. It checks the reply instead: the certificate it stores must chain to the CA whose fingerprint the link carries and must hold its own key. A party on the path between a new worker and that listener can therefore read the token and create nodes that wait for a user, up to the limit of the invite. It cannot obtain a certificate for the worker's key, and a node is a member only after a user accepts it by the identifier the worker logs. Before node invites such a request needed no token at all. The owner accepted this on 6 December; it is not written as an accepted position.",
+    "A node invite with no limit lets a holder of its link create one waiting node for each key, at one request every five seconds for each source address after a burst of five, until a user revokes it. A rejected node keeps its row for good. The limit and the expiry of an invite are optional and the dialog leaves both empty. The limiter is still keyed on the exact source address and not on a /64.",
+    "The certificate read of a machine carries no credential. It answers any certificate request with the state of the node whose identifier is the hash of its key, and signs a leaf for the key of a member on every read. The limiter allows ten reads a second for each source address after a burst of 40.",
+    "The link of a node invite stays in the environment file of a worker after it has joined (mode 0600), and is in the install command a user pastes. Root on one worker therefore holds a token that creates waiting nodes until the invite is revoked or reaches its limit.",
+]
+
+
+def _apply_fix4():
+    by_id = {x["id"]: x for x in FINDINGS}
+    rr23 = by_id["RR-23"]
+    for fid, note in FIX4_NOTES.items():
+        by_id[fid]["history"] = by_id[fid]["history"] + [[FIX4_DATE, note]]
+    FINDINGS[:] = [x for x in FINDINGS if x["id"] != "RR-23"]
+    CLOSED.insert(0, dict(
+        id="RR-23", prior="Low", title=rr23["title"],
+        how="Closed on 6 December. The fix is in " + FIX4_COMMIT[:7] + ", a local commit of 7 December that is not released and that replaced 25ad872, the commit of 6 December on which the checks first ran. The enrollment listener and port 9444 are gone. A machine asks to join on the Web UI listener with the token of a node invite, which a user with node:create makes and can revoke. The handler checks the token before anything is written, so a caller with no token, or with a token no invite holds, is refused and creates no node and no block. The request is a write that the invite authors, and the engine refuses it when the invite is revoked, expired or at its limit. A machine has one request: the identifier of a node is the hash of its key, the request must carry a certificate request of that key, and a second request of an identifier is refused without a write, so repeating a request no longer appends to the log. A request waits for a user and no longer expires, so a waiting machine writes once. The route keeps the limiter of one request every five seconds for each source address after a burst of five. Three closure checks were run at 25ad872 and again at " + FIX4_COMMIT[:7] + " on 7 December, and pass. What is left is no longer open to a party that only reaches a port, and is recorded as observations under the limits: an invite with no limit bounds its holder by the limiter and a revoke alone, a rejected node keeps its row for good, nothing collects such rows, and the limiter is keyed on the exact source address. A fourth check states these as they are at the commit. No run of the VM harness is recorded with this re-check.",
+        commit=FIX4_COMMIT,
+        sources=[["backend/app/primary/webuihandler/node_enrol.go", 112], ["backend/app/primary/webuihandler/node_enrol.go", 135], ["backend/storage/primarydb/state/write_enrollment.go", 83], ["backend/storage/primarydb/state/write_enrollment.go", 139], ["backend/app/primary/run.go", 140]],
+    ))
+
+
+_apply_fix4()

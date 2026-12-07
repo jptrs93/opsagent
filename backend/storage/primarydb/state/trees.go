@@ -40,9 +40,19 @@ type Index struct {
 	NodeAccessPolicies map[uint64]*apigen.NodeAccessPolicy
 	NetworkPolicies    map[uint64]*apigen.NetworkPolicy
 	Deployments        map[uint64]DeploymentFacts
-	// LockedUsers is the users no admin has approved: those who followed an
-	// invite or a recovery.
+	// LockedUsers is the users that are not active: those who followed an
+	// invite or a recovery and wait for an approval, and those who were
+	// rejected.
 	LockedUsers map[uint64]struct{}
+	// Approved is the users a grant applies to: the active ones and those
+	// in recovery. AccessGen moves when a user enters it.
+	Approved map[uint64]struct{}
+}
+
+// approved reports whether a user of the status holds grants: one who is
+// active or in recovery.
+func approved(s apigen.UserStatus) bool {
+	return s == apigen.UserStatus_USER_STATUS_ACTIVE || s == apigen.UserStatus_USER_STATUS_RECOVERING_LOCKED
 }
 
 // Trees is the core and reported state trees with the index beside
@@ -56,7 +66,6 @@ type Trees struct {
 	// from the current version of every entity.
 	Laws *laws.Index
 
-	seq       int64
 	at        map[entityKey]statetree.Ref
 	instances map[uint64]uint64
 	members   map[uint64][]uint64
@@ -73,7 +82,7 @@ func newTrees() *Trees {
 			Spaces: map[uint64]struct{}{}, Nodes: map[uint64]struct{}{},
 			Templates: map[uint64]*apigen.AuthzGrantTemplate{}, Grants: map[uint64]*apigen.AuthzGrant{},
 			NodeAccessPolicies: map[uint64]*apigen.NodeAccessPolicy{}, NetworkPolicies: map[uint64]*apigen.NetworkPolicy{},
-			Deployments: map[uint64]DeploymentFacts{}, LockedUsers: map[uint64]struct{}{},
+			Deployments: map[uint64]DeploymentFacts{}, LockedUsers: map[uint64]struct{}{}, Approved: map[uint64]struct{}{},
 		},
 		at:        map[entityKey]statetree.Ref{},
 		instances: map[uint64]uint64{},
@@ -82,9 +91,6 @@ func newTrees() *Trees {
 		counts:    newCounts(),
 	}
 }
-
-// BlockSeq is the number of the last block the trees hold.
-func (t *Trees) BlockSeq() int64 { return t.seq }
 
 func valueKind(typ apigen.CoreEntityType) (statetree.ValueKind, bool) {
 	switch typ {
@@ -131,6 +137,8 @@ func singleRef(e *apigen.EntityRow) (statetree.Ref, bool) {
 		return statetree.NixStoreReset(id), true
 	case apigen.CoreEntityType_CORE_ENTITY_SECRET_KEYSLOT:
 		return statetree.Keyslot(id), true
+	case apigen.CoreEntityType_CORE_ENTITY_ROOT_KEY:
+		return statetree.RootKey(id), true
 	case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:
 		return statetree.SystemConfig(), true
 	case apigen.CoreEntityType_CORE_ENTITY_SPACE:
@@ -157,10 +165,22 @@ func singleRef(e *apigen.EntityRow) (statetree.Ref, bool) {
 		if v.UserSession != nil {
 			return statetree.UserSession(v.UserSession.UserID, id), true
 		}
+	case apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE:
+		if v.AgentSessionInvite != nil {
+			return statetree.AgentSessionInvite(v.AgentSessionInvite.UserID, id), true
+		}
 	case apigen.CoreEntityType_CORE_ENTITY_USER_INVITE:
 		return statetree.UserInvite(id), true
 	case apigen.CoreEntityType_CORE_ENTITY_USER_RECOVERY:
 		return statetree.UserRecovery(id), true
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_INVITE:
+		return statetree.NodeInvite(id), true
+	case apigen.CoreEntityType_CORE_ENTITY_NODE_PROFILE:
+		return statetree.NodeProfile(id), true
+	case apigen.CoreEntityType_CORE_ENTITY_SERVICE_ACCOUNT:
+		return statetree.ServiceAccount(id), true
+	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_SESSION:
+		return statetree.InstanceSession(id), true
 	case apigen.CoreEntityType_CORE_ENTITY_LOG_CHUNK:
 		return statetree.LogChunk(id), true
 	case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT_METRICS_CHUNK:
@@ -239,6 +259,13 @@ func (t *Trees) reindexSingle(typ apigen.CoreEntityType, id uint64, e *apigen.Co
 		if e != nil && e.Value.User.Status != apigen.UserStatus_USER_STATUS_ACTIVE {
 			t.LockedUsers[id] = struct{}{}
 		}
+		_, was := t.Approved[id]
+		if now := e != nil && approved(e.Value.User.Status); now != was {
+			t.AccessGen++
+			if delete(t.Approved, id); now {
+				t.Approved[id] = struct{}{}
+			}
+		}
 	}
 }
 
@@ -254,11 +281,13 @@ func (t *Trees) keyLeaves(typ apigen.CoreEntityType, e *apigen.CoreEntity) {
 		t.sessionUser(v.AgentSession.UserID)
 	case apigen.CoreEntityType_CORE_ENTITY_USER_SESSION:
 		t.sessionUser(v.UserSession.UserID)
+	case apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE:
+		t.sessionUser(v.AgentSessionInvite.UserID)
 	}
 }
 
 func (t *Trees) sessionUser(user uint64) {
-	t.keyed(statetree.SessionUserID(user), statetree.IDLeaf(user), statetree.AgentSessions(user), statetree.UserSessions(user))
+	t.keyed(statetree.SessionUserID(user), statetree.IDLeaf(user), statetree.AgentSessions(user), statetree.UserSessions(user), statetree.AgentSessionInvites(user))
 }
 
 func (t *Trees) putSingle(e *apigen.EntityRow) error {
@@ -297,7 +326,8 @@ func (t *Trees) dropSingle(typ apigen.CoreEntityType, id uint64) error {
 	}
 	var held *apigen.CoreEntity
 	switch typ {
-	case apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION:
+	case apigen.CoreEntityType_CORE_ENTITY_ACME_ISSUANCE_ATTEMPT, apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION,
+		apigen.CoreEntityType_CORE_ENTITY_AGENT_SESSION_INVITE:
 		raw, _ := t.Forest.Leaf(ref)
 		leaf, err := apigen.DecodeStateLeaf(raw)
 		if err != nil {
@@ -310,6 +340,8 @@ func (t *Trees) dropSingle(typ apigen.CoreEntityType, id uint64) error {
 			held = &apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{AgentSession: &v.AgentSession.Session}}
 		case v.UserSession != nil:
 			held = &apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{UserSession: &v.UserSession.Session}}
+		case v.AgentSessionInvite != nil:
+			held = &apigen.CoreEntity{Value: apigen.CoreEntityValueOneof{AgentSessionInvite: &v.AgentSessionInvite.Invite}}
 		}
 	}
 	delete(t.at, key)
@@ -426,15 +458,18 @@ func (t *Trees) setInstanceStatus(instance uint64, st *apigen.InstanceStatus, ve
 	t.keyed(statetree.ReportedSpaceID(space), statetree.IDLeaf(space), statetree.ReportedDeployments(space))
 }
 
-// setNodeStatus makes the statuses of a node the given one, which is the
-// version it states. A nil status removes them.
-func (t *Trees) setNodeStatus(node uint64, st *apigen.NodeStatus, version uint32) {
-	element, leaves := statetree.NodeStatus(node), statetree.Leaves{}
-	if st != nil {
-		statusLeaves(leaves, element, node, version, apigen.StateLeafValueOneof{NodeStatus: st})
+// setNodeStatus makes the statuses of one type of a node the given one,
+// which is the version it states. A status of version 0 removes them.
+func (t *Trees) setNodeStatus(typ apigen.CoreEntityType, node uint64, st *apigen.CoreEntityValueOneof, version uint32) {
+	element, leaves := statetree.NodeObservedStatus(node), statetree.Leaves{}
+	if typ == apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS {
+		element = statetree.NodeReportedStatus(node)
+	}
+	if version != 0 {
+		statusLeaves(leaves, element, node, version, apigen.StateLeafValueOneof{NodeObservedStatus: st.NodeObservedStatus, NodeReportedStatus: st.NodeReportedStatus})
 	}
 	t.Forest.Sync(element, leaves)
-	t.counts.setNodeStatus(node, version)
+	t.counts.setNodeStatus(entityKey{typ, node}, version)
 }
 
 // setValue makes the element of a secret, a plain value or an asset what its
@@ -477,7 +512,7 @@ func (t *Trees) setValue(typ apigen.CoreEntityType, id uint64, rows []*apigen.En
 	return nil
 }
 
-func (t *Trees) seed(ctx context.Context, q *pq.Queries, seq int64) error {
+func (t *Trees) seed(ctx context.Context, q *pq.Queries) error {
 	fresh := newTrees()
 	fresh.AccessGen = t.AccessGen + 1
 	entries, err := q.ViewSnapshot(ctx)
@@ -504,8 +539,8 @@ func (t *Trees) seed(ctx context.Context, q *pq.Queries, seq int64) error {
 		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 			deployment := instances[e.ID]
 			deployments[deployment] = append(deployments[deployment], e)
-		case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
-			fresh.setNodeStatus(e.ID, e.Entity.Value.NodeStatus, e.Metadata.Authorship.Version)
+		case apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS:
+			fresh.setNodeStatus(e.Type, e.ID, &e.Entity.Value, e.Metadata.Authorship.Version)
 		case apigen.CoreEntityType_CORE_ENTITY_SECRET, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, apigen.CoreEntityType_CORE_ENTITY_ASSET:
 			key := entityKey{e.Type, e.ID}
 			if _, seen := values[key]; !seen {
@@ -542,7 +577,6 @@ func (t *Trees) seed(ctx context.Context, q *pq.Queries, seq int64) error {
 	}
 	fresh.putCounts()
 	fresh.Forest.Discard()
-	fresh.seq = seq
 	*t = *fresh
 	return nil
 }
@@ -587,11 +621,10 @@ func statusOf(a *apigen.Applied) (*apigen.CoreEntityValueOneof, uint32) {
 // counts follow: a deployment is counted again with its rows, a status of an
 // instance of the view state adds one to its class, and a status of any
 // other instance, or the delete of one, counts its deployment again.
-func (t *Trees) apply(ctx context.Context, q *pq.Queries, seq int64, applied []apigen.Applied) error {
+func (t *Trees) apply(ctx context.Context, q *pq.Queries, applied []apigen.Applied) error {
 	if len(applied) == 0 {
 		return nil
 	}
-	t.seq = seq
 	deployments := map[uint64]struct{}{}
 	values := map[entityKey]struct{}{}
 	var statuses []int
@@ -627,12 +660,12 @@ func (t *Trees) apply(ctx context.Context, q *pq.Queries, seq int64, applied []a
 				}
 				deployments[deployment] = struct{}{}
 			}
-		case apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS:
+		case apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS, apigen.CoreEntityType_CORE_ENTITY_NODE_REPORTED_STATUS:
 			if _, held := t.Nodes[id]; !held {
 				prunes = true
 			}
 			status, version := statusOf(&applied[i])
-			t.setNodeStatus(id, status.NodeStatus, version)
+			t.setNodeStatus(typ, id, status, version)
 		case apigen.CoreEntityType_CORE_ENTITY_SECRET, apigen.CoreEntityType_CORE_ENTITY_PLAIN_VALUE, apigen.CoreEntityType_CORE_ENTITY_ASSET:
 			values[entityKey{typ, id}] = struct{}{}
 		case apigen.CoreEntityType_CORE_ENTITY_SYSTEM_CONFIG:
@@ -720,16 +753,16 @@ func (t *Trees) Element(typ apigen.CoreEntityType, id uint64) (statetree.Ref, bo
 // Trees is the state trees. See the type for when it may be read.
 func (s *Engine) Trees() *Trees { return s.trees }
 
-func (s *Engine) treesApplied(ctx context.Context, q *pq.Queries, seq int64, applied []apigen.Applied) {
+func (s *Engine) treesApplied(ctx context.Context, q *pq.Queries, applied []apigen.Applied) {
 	defer func() { s.accessGen.Store(s.trees.AccessGen) }()
-	if err := s.trees.apply(ctx, q, seq, applied); err != nil {
+	if err := s.trees.apply(ctx, q, applied); err != nil {
 		s.fatal(ctx, err)
 	}
 }
 
 func (s *Engine) checkStateTrees(ctx context.Context) error {
 	fresh := newTrees()
-	if err := fresh.seed(ctx, s.q, s.trees.seq); err != nil {
+	if err := fresh.seed(ctx, s.q); err != nil {
 		return err
 	}
 	held, want := s.trees.Forest.Dump(), fresh.Forest.Dump()
@@ -763,6 +796,7 @@ func indexDiff(got, want *Index) error {
 		"network policies":     {got.NetworkPolicies, want.NetworkPolicies},
 		"deployments":          {got.Deployments, want.Deployments},
 		"locked users":         {got.LockedUsers, want.LockedUsers},
+		"approved users":       {got.Approved, want.Approved},
 	} {
 		if !reflect.DeepEqual(pair[0], pair[1]) {
 			return fmt.Errorf("state trees: the index of %s differs from the tables:\n held:   %+v\n tables: %+v", name, pair[0], pair[1])

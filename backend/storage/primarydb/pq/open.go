@@ -14,9 +14,6 @@ import (
 //go:embed sql/schema*.sql
 var schemaFiles embed.FS
 
-//go:embed sql/migrations.sql
-var migrations string
-
 type rawDB interface {
 	ExecContext(context.Context, string, ...interface{}) (sql.Result, error)
 	QueryContext(context.Context, string, ...interface{}) (*sql.Rows, error)
@@ -141,9 +138,10 @@ func (q *Queries) OnStorageFailure(fn func(context.Context, error)) {
 
 func Open(dbPath string) *Queries {
 	db := sqlitedb.MustOpenWriter(dbPath)
-	requireDataModelFormat(db)
+	if requireDataModelFormat(db) == format6 {
+		convertFromFormat6(context.Background(), db, dbPath)
+	}
 	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema*.sql")
-	sqlitedb.ApplyMigrations(db, migrations)
 	markFormatVersion(db)
 	q := &Queries{db: &conn{raw: db, root: db, failure: &failure{}}}
 	if err := q.measureLog(context.Background()); err != nil {

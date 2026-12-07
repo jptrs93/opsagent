@@ -2,14 +2,12 @@ package webuihandler
 
 import (
 	_ "embed"
-	"errors"
 	"fmt"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/users"
 	"html"
 	"net/http"
-	"strconv"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
@@ -19,11 +17,11 @@ var agentInstructionsMarkdown string
 
 var agentInstructionsTemplate = template.Must(template.New("agent-instructions").Parse(agentInstructionsMarkdown))
 
-var AgentInstructionsUserRequiredErr = apigen.NewApiErr("A user_id query parameter is required", "agent_instructions_user_required", http.StatusBadRequest)
+var AgentInstructionsInviteRequiredErr = apigen.NewApiErr("An invite query parameter is required", "agent_instructions_invite_required", http.StatusBadRequest)
 
 type agentInstructionsData struct {
 	BaseURL string
-	UserID  uint64
+	Invite  string
 }
 
 // GetV1AgentSessionsInstructions renders the API instructions an agent needs to
@@ -31,30 +29,26 @@ type agentInstructionsData struct {
 // operator hands to an agent, and it grants nothing — the agent still has to
 // request a session and wait for that same operator to approve it.
 //
-// user_id only decides whose approval queue a later request-start lands in. It
-// is validated here so a mistyped URL fails immediately rather than at the
-// first API call, hours of agent work later.
+// invite is the token of an agent session invite, which a later
+// request-start states. It is checked here so a mistyped, revoked or
+// expired link fails immediately rather than at the first API call.
 func (h *Handler) GetV1AgentSessionsInstructions(ctx apigen.Context, request *http.Request, writer http.ResponseWriter) error {
-	raw := strings.TrimSpace(request.URL.Query().Get("user_id"))
-	if raw == "" {
-		return AgentInstructionsUserRequiredErr
+	token := strings.TrimSpace(request.URL.Query().Get("invite"))
+	if token == "" {
+		return AgentInstructionsInviteRequiredErr
 	}
-	userID, err := strconv.ParseUint(raw, 10, 64)
+	invite, err := h.agentSessionInviteOf(ctx, token)
 	if err != nil {
-		return AgentSessionUserNotFoundErr
+		return err
 	}
-	user, err := users.Matching(h.Store.Queries(), func(u *apigen.User) bool { return u.ID == userID })
-	if errors.Is(err, users.ErrNotFound) {
-		return AgentSessionUserNotFoundErr
-	}
-	if err != nil {
-		return fmt.Errorf("resolving user for agent instructions: %w", err)
+	if !invite.Open(time.Now()) {
+		return AgentSessionInviteClosedErr
 	}
 
 	var body strings.Builder
 	if err := agentInstructionsTemplate.Execute(&body, agentInstructionsData{
 		BaseURL: requestBaseURL(request),
-		UserID:  user.ID,
+		Invite:  token,
 	}); err != nil {
 		return fmt.Errorf("rendering agent instructions: %w", err)
 	}

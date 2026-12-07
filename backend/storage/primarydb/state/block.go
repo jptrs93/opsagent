@@ -11,19 +11,25 @@ import (
 
 // Block is what the engine writes to disk at one cut: the events of the
 // operations that ran since the cut before. Its transaction is opened by the
-// first of them and committed when the block is finalised.
+// first of them, which is when the clock is read, and committed when the
+// block is finalised.
 type Block struct {
 	engine *Engine
 	tx     *sql.Tx
 	q      *pq.Queries
 	w      *pq.BlockWriter
 
-	// now, applied and schedule belong to the operation that is running. now
-	// is its one reading of the clock. applied is what the author whose
-	// events are open has applied: the operation, and then the scheduler.
-	now      time.Time
+	// now is the time of the block: its one reading of the clock.
+	now time.Time
+
+	// applied, schedule and changes belong to the operation that is
+	// running. applied is what the author whose events are open has
+	// applied: the operation, and then the scheduler. changes is the entity
+	// writes of the operation with the entity before each, which the rules
+	// of the primary read.
 	applied  []apigen.Applied
 	schedule []uint64
+	changes  []*Change
 
 	// results is the callers to answer once the block is on disk: one for
 	// each operation that wrote.
@@ -37,8 +43,8 @@ func (b *Block) shouldFinalise() bool { return len(b.results) >= b.engine.cutAft
 // Seq is the number of the block. Every operation of a block writes at it.
 func (b *Block) Seq() int64 { return b.w.Seq() }
 
-// Now is the time of the operation: the one reading of the clock that its
-// events and the events of the scheduler state.
+// Now is the time of the block: the one reading of the clock that every
+// write of the block is of.
 func (b *Block) Now() time.Time { return b.now }
 
 // Trees is the state trees with the indexes the engine folds beside them, as
@@ -76,6 +82,6 @@ func (b *Block) endEvents(ctx context.Context) []apigen.Applied {
 	b.w.End(ctx)
 	applied := b.applied
 	b.applied = nil
-	b.engine.treesApplied(ctx, b.q, b.Seq(), applied)
+	b.engine.treesApplied(ctx, b.q, applied)
 	return applied
 }

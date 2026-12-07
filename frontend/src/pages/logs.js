@@ -9,7 +9,8 @@ import {
     xIcon,
 } from "../lib/icons.js";
 import {loginS} from "../state/login.js";
-import {deploymentsS} from "../state/deployments.js";
+import {deploymentsS, machinesS} from "../state/deployments.js";
+import {componentTarget, nodeComponentItems} from "../lib/nodeComponents.js";
 import {deletedScopeItems, openedDeletedS} from "../state/deletedDeployments.js";
 import {deletedLine, deletedTag} from "../components/deletedDeployment.js";
 import {deploymentDeleted, historyRecords, placementNodeId} from "../lib/deployment.js";
@@ -23,8 +24,6 @@ import {fmtShortTime as fmtShort, resolveRange as resolveRangeOf, timeRangePicke
 const {button, div, input, p, pre, span} = van.tags;
 const {svg: svgEl, rect, line: svgLine} = van.tags("http://www.w3.org/2000/svg");
 
-const SYSTEM_SPACE_ID = 0;
-const SYSTEM_DEPLOYMENT_NAME = 'opendeploy';
 const LOG_LINE_LIMIT = 5000;
 const HISTOGRAM_BUCKETS = 90;
 const MIN = 60_000;
@@ -114,12 +113,6 @@ function deploymentSpaceID(item) {
 
 function selectedDeployment(items, id) {
     return items.find(item => item.config?.deployment?.id === id) || null;
-}
-
-function isSystemDeployment(item) {
-    return item?.config?.deployment?.name === SYSTEM_DEPLOYMENT_NAME && (
-        deploymentSpaceID(item) === SYSTEM_SPACE_ID
-    );
 }
 
 // A LogRecord's int64 nano timestamp arrives as a JS number; only its
@@ -294,21 +287,20 @@ export function logsPage(selectedDeploymentId) {
 
     const liveDeployments = () => (deploymentsS.val || []).filter(item => item.config?.deployment?.id && !deploymentDeleted(item.config));
 
-    const scopeDeployments = () => [...liveDeployments(), ...deletedScopeItems()];
+    const scopeDeployments = () => [...liveDeployments(), ...nodeComponentItems(machinesS.val), ...deletedScopeItems()];
     const selectedDeleted = () => {
         const selected = selectedDeployment(scopeDeployments(), Number(deploymentId.val || 0));
         return deploymentDeleted(selected?.config) ? selected.config : null;
     };
 
-    // scopePayload resolves the deployment scope for a request: the system
-    // deployment queries as deployment 0 on its node.
+    // scopePayload resolves the scope of a request: the agent and the proxy
+    // of a node query as their component on that node.
     const scopePayload = () => {
+        const component = componentTarget(deploymentId.val);
+        if (component) return {deploymentId: 0, targetNodeId: component.nodeId, nodeComponent: component.component};
         const selected = selectedDeployment(scopeDeployments(), Number(deploymentId.val || 0));
         if (deploymentDeleted(selected?.config)) return {deploymentId: Number(deploymentId.val || 0), targetNodeId: 0};
-        return {
-            deploymentId: isSystemDeployment(selected) ? 0 : Number(deploymentId.val || 0),
-            targetNodeId: placementNodeId(selected?.config),
-        };
+        return {deploymentId: Number(deploymentId.val || 0), targetNodeId: placementNodeId(selected?.config)};
     };
 
     const resolveRange = () => resolveRangeOf(range.val);
@@ -476,7 +468,7 @@ export function logsPage(selectedDeploymentId) {
     let versionsForDeployment = 0;
     const ensureWorkloadVersions = async () => {
         const id = Number(deploymentId.val || 0);
-        if (!id) { workloadVersionsS.val = []; return; }
+        if (!id || componentTarget(id)) { workloadVersionsS.val = []; return; }
         if (versionsForDeployment === id && workloadVersionsS.val) return;
         versionsForDeployment = id;
         workloadVersionsS.val = null;

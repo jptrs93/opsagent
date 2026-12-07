@@ -10,6 +10,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/pki"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq/pqtest"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
@@ -22,14 +23,9 @@ func TestInitializeCreatesCompletePrimaryState(t *testing.T) {
 	initial := systemconfig.DefaultInitial()
 	initial.WebTLSSelfManaged = true
 	service := Service{DataDir: dir}
-	result, err := service.Initialize(context.Background(), Options{
-		Initial: initial,
-	})
+	result, err := service.Initialize(context.Background(), options(initial))
 	if err != nil {
 		t.Fatalf("Initialize: %v", err)
-	}
-	if !strings.HasPrefix(result.EnrollmentFingerprint, "sha256:") {
-		t.Fatalf("EnrollmentFingerprint = %q", result.EnrollmentFingerprint)
 	}
 	if err := service.Validate(context.Background()); err != nil {
 		t.Fatalf("Validate: %v", err)
@@ -57,8 +53,8 @@ func TestInitializeCreatesCompletePrimaryState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("secrets.Open: %v", err)
 	}
-	if err := secretsMgr.VerifyRootKey(result.RootKey); err != nil || !secretsMgr.RootKeyRotationDue() {
-		t.Fatalf("the root key of a new cluster: verify %v, rotation due %v; want it to verify and be due a rotation", err, secretsMgr.RootKeyRotationDue())
+	if id, err := secretsMgr.VerifyRootKey(result.RootKey); err != nil || id != 1 || !secretsMgr.RootKeyRotationDue() {
+		t.Fatalf("the root key of a new cluster: RootKey %d, verify %v, rotation due %v; want RootKey 1 that verifies and is due a rotation", id, err, secretsMgr.RootKeyRotationDue())
 	}
 	clusterMaterial, err := pki.LoadPrimary(secretsMgr)
 	if err != nil {
@@ -90,10 +86,10 @@ func TestInitializeRejectsExistingDatabase(t *testing.T) {
 	dir := t.TempDir()
 	initial := systemconfig.DefaultInitial()
 	service := Service{DataDir: dir}
-	if _, err := service.Initialize(context.Background(), Options{Initial: initial}); err != nil {
+	if _, err := service.Initialize(context.Background(), options(initial)); err != nil {
 		t.Fatalf("first Initialize: %v", err)
 	}
-	if _, err := service.Initialize(context.Background(), Options{Initial: initial}); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if _, err := service.Initialize(context.Background(), options(initial)); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("second Initialize error = %v, want already exists", err)
 	}
 }
@@ -102,7 +98,7 @@ func TestInitializeRejectsExistingDatabase(t *testing.T) {
 // without the file does not start.
 func TestMachineIDIsReadFromTheFileTheInstallWrote(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := (Service{DataDir: dir}).Initialize(context.Background(), Options{Initial: systemconfig.DefaultInitial()}); err != nil {
+	if _, err := (Service{DataDir: dir}).Initialize(context.Background(), options(systemconfig.DefaultInitial())); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	installed, err := MachineID(dir)
@@ -130,7 +126,7 @@ func TestAFailedInitializeLeavesNoMachineFiles(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "machine.key"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (Service{DataDir: dir}).Initialize(context.Background(), Options{Initial: systemconfig.DefaultInitial()}); err == nil || !strings.Contains(err.Error(), "initializing secrets store") {
+	if _, err := (Service{DataDir: dir}).Initialize(context.Background(), options(systemconfig.DefaultInitial())); err == nil || !strings.Contains(err.Error(), "initializing secrets store") {
 		t.Fatalf("Initialize with a machine key that cannot be written = %v, want the failure of the secrets store", err)
 	}
 	for _, name := range []string{"primary.db", "machine.key", machineIDFile} {
@@ -138,4 +134,8 @@ func TestAFailedInitializeLeavesNoMachineFiles(t *testing.T) {
 			t.Fatalf("%s after a failed Initialize: %v, want no file", name, err)
 		}
 	}
+}
+
+func options(initial systemconfig.Initial) Options {
+	return Options{Initial: initial, Architecture: pqtest.Architecture, Capacity: pqtest.Capacity(), Release: pqtest.Release()}
 }

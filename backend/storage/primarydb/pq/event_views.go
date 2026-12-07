@@ -53,6 +53,24 @@ type NodeAccessPolicyEvent struct {
 	Value              apigen.NodeAccessPolicy
 }
 
+type NodeProfileEvent struct {
+	NodeProfileID uint64
+	Meta          apigen.WriteMetadata
+	Value         apigen.NodeProfile
+}
+
+type ServiceAccountEvent struct {
+	ServiceAccountID uint64
+	Meta             apigen.WriteMetadata
+	Value            apigen.ServiceAccount
+}
+
+type InstanceSessionEvent struct {
+	SessionID uint64
+	Meta      apigen.WriteMetadata
+	Value     apigen.InstanceSession
+}
+
 type InstanceEvent struct {
 	InstanceID uint64
 	Meta       apigen.WriteMetadata
@@ -102,6 +120,10 @@ func (v *SpaceDomainPolicyEvent) Mutation(kind apigen.MutationKind) Mutation {
 
 func (v *NodeAccessPolicyEvent) Mutation(kind apigen.MutationKind) Mutation {
 	return NodeAccessPolicyMutation(kind, v.NodeAccessPolicyID, v.Value)
+}
+
+func (v *NodeProfileEvent) Mutation(kind apigen.MutationKind) Mutation {
+	return NodeProfileMutation(kind, v.NodeProfileID, v.Value)
 }
 
 func (v *AcmeIssuanceAttemptEvent) Mutation(kind apigen.MutationKind) Mutation {

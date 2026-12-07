@@ -5,62 +5,21 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	logv2 "github.com/jptrs93/opsagent/backend/lib/log/v2"
-	"github.com/jptrs93/opsagent/backend/storage"
 	"github.com/jptrs93/opsagent/backend/storage/logdb"
 )
 
-type fakeInstanceStore struct {
-	mu    sync.Mutex
-	items []apigen.InstanceState
-	subs  []chan []apigen.InstanceState
-}
-
-func (f *fakeInstanceStore) FetchScheduledSnapshot(storage.InstancePredicate) []apigen.InstanceState {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.items)
-}
-
-func (f *fakeInstanceStore) MustFetchScheduledSnapshotAndSubscribe(storage.InstancePredicate) ([]apigen.InstanceState, chan []apigen.InstanceState, func()) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	ch := make(chan []apigen.InstanceState, 16)
-	f.subs = append(f.subs, ch)
-	return slices.Clone(f.items), ch, func() {}
-}
-
-func (f *fakeInstanceStore) set(items ...apigen.InstanceState) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.items = items
-	for _, ch := range f.subs {
-		select {
-		case ch <- []apigen.InstanceState{{}}:
-		default:
-		}
-	}
-}
-
-func instanceState(instanceID, deploymentID uint64, status apigen.RunningStatus, opendeploy bool) apigen.InstanceState {
+func instanceState(instanceID, deploymentID uint64, status apigen.RunningStatus) apigen.InstanceState {
 	var st apigen.InstanceState
 	st.Instance.ID = instanceID
 	st.Instance.Deployment.DeploymentID = deploymentID
 	st.Status = apigen.Some(apigen.InstanceStatus{Runner: apigen.Some(apigen.RunnerStatus{Status: status})})
-	if opendeploy {
-		st.Config.Deployment.SpaceID = internaldeploy.SpaceID
-		st.Config.Deployment.Name = internaldeploy.SelfName
-		st.Config.Deployment.Spec = *internaldeploy.SelfSpec()
-	}
 	return st
 }
 
@@ -774,15 +733,13 @@ func TestManagerAlignsCollectorsFromInstanceStream(t *testing.T) {
 		record(t, "2026-06-15T14:30:01Z", 1, 1, logv2.StreamStdout, "alpha\n"),
 	)
 
-	fake := &fakeInstanceStore{}
-	fake.set(
-		instanceState(1, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_RUNNING, false),
-		instanceState(2, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_STARTING, false),
-		instanceState(3, 43, apigen.RunningStatus_RUNNING_STATUS_RUNNING, true),
-		instanceState(4, 44, apigen.RunningStatus_RUNNING_STATUS_STOPPED, false),
-	)
 	ctx, cancel := context.WithCancel(context.Background())
-	m := StartManager(ctx, fake, nil)
+	m := StartManager(ctx)
+	m.Align([]apigen.InstanceState{
+		instanceState(1, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_RUNNING),
+		instanceState(2, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_STARTING),
+		instanceState(4, 44, apigen.RunningStatus_RUNNING_STATUS_STOPPED),
+	})
 	t.Cleanup(func() {
 		cancel()
 		<-m.scanStopped
@@ -797,9 +754,6 @@ func TestManagerAlignsCollectorsFromInstanceStream(t *testing.T) {
 		defer c.mu.Unlock()
 		return c.producerCount == 2 && c.collectorRunning
 	})
-	if m.collector(43) != nil {
-		t.Fatal("opendeploy instance armed a collector")
-	}
 	if m.collector(44) != nil {
 		t.Fatal("stopped instance armed a collector")
 	}
@@ -811,10 +765,10 @@ func TestManagerAlignsCollectorsFromInstanceStream(t *testing.T) {
 		return len(managerQueryLines(t, m, testDeploymentID)) == 2
 	})
 
-	fake.set(
-		instanceState(1, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_STOPPED, false),
-		instanceState(2, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_CRASHED, false),
-	)
+	m.Align([]apigen.InstanceState{
+		instanceState(1, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_STOPPED),
+		instanceState(2, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_CRASHED),
+	})
 	waitFor(t, "count dropped to one with crashed instance still producing", func() bool {
 		c := m.collector(testDeploymentID)
 		c.mu.Lock()
@@ -822,9 +776,9 @@ func TestManagerAlignsCollectorsFromInstanceStream(t *testing.T) {
 		return c.producerCount == 1 && c.collectorRunning
 	})
 
-	fake.set(
-		instanceState(2, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_STOPPED, false),
-	)
+	m.Align([]apigen.InstanceState{
+		instanceState(2, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_STOPPED),
+	})
 	waitCollectorStopped(t, m.collector(testDeploymentID))
 	files := listFiles(t, db)
 	total := int64(0)
@@ -848,10 +802,9 @@ func TestManagerStartupArmsRunningInstancesBeforeDirScan(t *testing.T) {
 		record(t, "2026-06-15T14:30:01Z", 1, 1, logv2.StreamStdout, "alpha\n"),
 	)
 
-	fake := &fakeInstanceStore{}
-	fake.set(instanceState(1, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_RUNNING, false))
 	ctx, cancel := context.WithCancel(context.Background())
-	m := StartManager(ctx, fake, nil)
+	m := StartManager(ctx)
+	m.Align([]apigen.InstanceState{instanceState(1, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_RUNNING)})
 	t.Cleanup(func() {
 		cancel()
 		<-m.scanStopped
@@ -859,7 +812,7 @@ func TestManagerStartupArmsRunningInstancesBeforeDirScan(t *testing.T) {
 
 	c := m.collector(testDeploymentID)
 	if c == nil {
-		t.Fatal("running instance not armed synchronously at startup")
+		t.Fatal("running instance not armed synchronously by the first alignment")
 	}
 	c.mu.Lock()
 	count := c.producerCount
@@ -873,7 +826,7 @@ func TestManagerStartupArmsRunningInstancesBeforeDirScan(t *testing.T) {
 		t.Fatalf("dir scan committed WAL of a running deployment, files = %+v", files)
 	}
 
-	fake.set(instanceState(1, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_STOPPED, false))
+	m.Align([]apigen.InstanceState{instanceState(1, testDeploymentID, apigen.RunningStatus_RUNNING_STATUS_STOPPED)})
 	waitCollectorStopped(t, c)
 }
 
@@ -894,7 +847,8 @@ func TestManagerRunsCollectorsAndServesQueries(t *testing.T) {
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	m := StartManager(ctx, &fakeInstanceStore{}, nil)
+	m := StartManager(ctx)
+	m.Align(nil)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		got := managerQueryLines(t, m, testDeploymentID)

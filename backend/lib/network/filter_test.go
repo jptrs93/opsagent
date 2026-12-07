@@ -153,7 +153,7 @@ func TestRenderFilterStateBuildAttachment(t *testing.T) {
 	build := testBuildAttachment(t, m, "od16777215s0", "b1")
 	workload := testAttachment(t, p, "od7s0", 5, 7, 12)
 	peers := []netip.Addr{netip.MustParseAddr("192.168.104.11"), netip.MustParseAddr("2001:db8::11"), netip.MustParseAddr("192.168.104.11")}
-	state := RenderFilterState(p, true, 3, []*ContainerNet{workload, build}, nil, peers)
+	state := RenderFilterState(p, true, proxyDNS(t, p, 3), []*ContainerNet{workload, build}, nil, peers)
 
 	if !slices.Equal(state.Build6, []string{"od16777215s0"}) || !slices.Equal(state.Build4, []string{"od16777215s0"}) {
 		t.Fatalf("build sets wrong: v6=%v v4=%v", state.Build6, state.Build4)
@@ -212,7 +212,7 @@ func TestRenderFilterStateBuildAttachment(t *testing.T) {
 }
 
 func TestRenderFilterStateEgressWithoutPrefix(t *testing.T) {
-	state := RenderFilterState(Prefix{}, false, 0, nil, nil, []netip.Addr{netip.MustParseAddr("10.0.0.9")})
+	state := RenderFilterState(Prefix{}, false, netip.Addr{}, nil, nil, []netip.Addr{netip.MustParseAddr("10.0.0.9")})
 	if len(state.BuildEgress6.Rules) != 1 || state.BuildEgress6.Rules[0].Daddr != netip.MustParsePrefix("fe80::/10") {
 		t.Fatalf("v6 egress without prefix = %v", state.BuildEgress6.Rules)
 	}
@@ -225,7 +225,7 @@ func TestRenderFilterStateUndecodableIdentityFailsClosed(t *testing.T) {
 	p := mustPrefix(t, []byte{0xfd, 0xab, 0xcd, 0xef, 0x01, 0x23})
 	broken := testAttachment(t, p, "od7s0", 5, 7, 12)
 	broken.InboundAddr = netip.MustParseAddr("2001:db8::1")
-	state := RenderFilterState(p, true, 0, []*ContainerNet{broken}, nil, nil)
+	state := RenderFilterState(p, true, netip.Addr{}, []*ContainerNet{broken}, nil, nil)
 
 	if !slices.Equal(state.Managed6, []string{"od7s0"}) {
 		t.Fatalf("managed6 = %v, want [od7s0]", state.Managed6)
@@ -243,7 +243,7 @@ func TestRenderFilterStateUndecodableIdentityFailsClosed(t *testing.T) {
 
 func TestRenderFilterStateEmptyWithoutAttachments(t *testing.T) {
 	p := mustPrefix(t, []byte{0xfd, 0xab, 0xcd, 0xef, 0x01, 0x23})
-	state := RenderFilterState(p, true, 0, nil, nil, nil)
+	state := RenderFilterState(p, true, netip.Addr{}, nil, nil, nil)
 	if len(state.ElementKeys()) != 0 || len(state.DstChains) != 0 {
 		t.Fatalf("state for empty attachment set is not empty: %+v", state)
 	}
@@ -252,7 +252,7 @@ func TestRenderFilterStateEmptyWithoutAttachments(t *testing.T) {
 func TestRenderFilterStateDefaultBoundary(t *testing.T) {
 	p := mustPrefix(t, []byte{0xfd, 0xab, 0xcd, 0xef, 0x01, 0x23})
 	cn := testAttachment(t, p, "od7s0", 5, 7, 12)
-	state := RenderFilterState(p, true, 0, []*ContainerNet{cn}, nil, nil)
+	state := RenderFilterState(p, true, netip.Addr{}, []*ContainerNet{cn}, nil, nil)
 
 	if !slices.Equal(state.Managed6, []string{"od7s0"}) || !slices.Equal(state.Managed4, []string{"od7s0"}) {
 		t.Fatalf("managed sets wrong: v6=%v v4=%v", state.Managed6, state.Managed4)
@@ -291,15 +291,15 @@ func TestRenderFilterStateDefaultBoundary(t *testing.T) {
 
 func TestRenderFilterStateNetproxyAndSystemSpace(t *testing.T) {
 	p := mustPrefix(t, []byte{0xfd, 0xab, 0xcd, 0xef, 0x01, 0x23})
-	cn := testAttachment(t, p, "od3s0", SystemSpaceID, 3, 9)
-	state := RenderFilterState(p, true, 3, []*ContainerNet{cn}, nil, nil)
+	cn := testAttachment(t, p, "od1s0", SystemSpaceID, NetproxyDeploymentID, 9)
+	state := RenderFilterState(p, true, proxyDNS(t, p, 1), []*ContainerNet{cn}, nil, nil)
 
-	dst := chainByName(t, state.DstChains, "wl_dst_3")
+	dst := chainByName(t, state.DstChains, "wl_dst_1")
 	want := []string{
-		"ip6 wl_dst_3 udp dport 53 accept",
-		"ip6 wl_dst_3 tcp dport 53 accept",
-		"ip6 wl_dst_3 saddr fdab:cdef:123::/64 accept",
-		"ip6 wl_dst_3 saddr fdab:cdef:123::/48 counter drop",
+		"ip6 wl_dst_1 udp dport 53 accept",
+		"ip6 wl_dst_1 tcp dport 53 accept",
+		"ip6 wl_dst_1 saddr fdab:cdef:123::/64 accept",
+		"ip6 wl_dst_1 saddr fdab:cdef:123::/48 counter drop",
 	}
 	if got := ruleKeys("ip6", dst.Name, dst.Rules); !slices.Equal(got, want) {
 		t.Fatalf("netproxy dst chain rules = %q, want %q", got, want)
@@ -309,7 +309,7 @@ func TestRenderFilterStateNetproxyAndSystemSpace(t *testing.T) {
 func TestRenderFilterStateGlobalSpaceAcceptsAllClusterSources(t *testing.T) {
 	p := mustPrefix(t, []byte{0xfd, 0xab, 0xcd, 0xef, 0x01, 0x23})
 	cn := testAttachment(t, p, "od9s0", GlobalSpaceID, 9, 4)
-	state := RenderFilterState(p, true, 0, []*ContainerNet{cn}, nil, nil)
+	state := RenderFilterState(p, true, netip.Addr{}, []*ContainerNet{cn}, nil, nil)
 
 	dst := chainByName(t, state.DstChains, "wl_dst_9")
 	want := []string{"ip6 wl_dst_9 saddr fdab:cdef:123::/48 accept"}
@@ -328,7 +328,7 @@ func TestRenderFilterStateRolloverSharesDispatchAndChain(t *testing.T) {
 	if current.OutboundAddr == candidate.OutboundAddr {
 		t.Fatal("rollover attachments must have distinct outbound addresses")
 	}
-	state := RenderFilterState(p, true, 0, []*ContainerNet{candidate, current}, nil, nil)
+	state := RenderFilterState(p, true, netip.Addr{}, []*ContainerNet{candidate, current}, nil, nil)
 
 	if !slices.Equal(state.Managed6, []string{"od7s0", "od7s1"}) {
 		t.Fatalf("managed6 = %v", state.Managed6)
@@ -371,7 +371,7 @@ func TestRenderFilterStateOverrideRules(t *testing.T) {
 		{Source: PolicyPeer{SpaceID: 6}, Destination: PolicyPeer{SpaceID: 5}},
 		{Source: PolicyPeer{SpaceID: 6}, Destination: PolicyPeer{SpaceID: 9}},
 	}
-	state := RenderFilterState(p, true, 0, []*ContainerNet{cn, other}, rules, nil)
+	state := RenderFilterState(p, true, netip.Addr{}, []*ContainerNet{cn, other}, rules, nil)
 
 	dst := chainByName(t, state.DstChains, "wl_dst_7")
 	want := []string{
@@ -401,7 +401,7 @@ func TestRenderFilterStateOverrideRules(t *testing.T) {
 func TestRenderFilterStateWithoutPrefixKeepsV4Boundary(t *testing.T) {
 	p := mustPrefix(t, []byte{0xfd, 0xab, 0xcd, 0xef, 0x01, 0x23})
 	cn := testAttachment(t, p, "od7s0", 5, 7, 12)
-	state := RenderFilterState(Prefix{}, false, 0, []*ContainerNet{cn}, nil, nil)
+	state := RenderFilterState(Prefix{}, false, netip.Addr{}, []*ContainerNet{cn}, nil, nil)
 	if len(state.Managed6) != 0 || len(state.SrcOK6) != 0 || len(state.Dispatch) != 0 || len(state.DstChains) != 0 {
 		t.Fatalf("v6 state rendered without prefix: %+v", state)
 	}
@@ -414,7 +414,7 @@ func TestRenderFilterStateAttachmentWithoutV4HasNoSrcOK4(t *testing.T) {
 	p := mustPrefix(t, []byte{0xfd, 0xab, 0xcd, 0xef, 0x01, 0x23})
 	cn := testAttachment(t, p, "od7s0", 5, 7, 12)
 	cn.V4 = netip.Addr{}
-	state := RenderFilterState(p, true, 0, []*ContainerNet{cn}, nil, nil)
+	state := RenderFilterState(p, true, netip.Addr{}, []*ContainerNet{cn}, nil, nil)
 	if !slices.Equal(state.Managed4, []string{"od7s0"}) {
 		t.Fatalf("managed4 = %v", state.Managed4)
 	}
@@ -426,7 +426,7 @@ func TestRenderFilterStateAttachmentWithoutV4HasNoSrcOK4(t *testing.T) {
 func TestFilterStateElementKeys(t *testing.T) {
 	p := mustPrefix(t, []byte{0xfd, 0xab, 0xcd, 0xef, 0x01, 0x23})
 	cn := testAttachment(t, p, "od7s0", 5, 7, 12)
-	state := RenderFilterState(p, true, 0, []*ContainerNet{cn}, nil, nil)
+	state := RenderFilterState(p, true, netip.Addr{}, []*ContainerNet{cn}, nil, nil)
 	keys := state.ElementKeys()
 	for _, want := range []string{
 		"ip6 set managed od7s0",
@@ -471,4 +471,13 @@ func TestFilterRuleKeyPortForms(t *testing.T) {
 	if got, want := ranged.Key("ip", "c"), "ip c udp dport 100-200 counter drop"; got != want {
 		t.Fatalf("key = %q, want %q", got, want)
 	}
+}
+
+func proxyDNS(t *testing.T, p Prefix, nodeID int32) netip.Addr {
+	t.Helper()
+	addr, err := NetproxyAddr(p, nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr
 }

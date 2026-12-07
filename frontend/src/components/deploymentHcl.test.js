@@ -445,3 +445,22 @@ test("the space of an existing deployment cannot be changed in code", () => {
     ]);
     assert.notEqual(parseDeploymentHcl(moved, {...catalogs, spaces}).document, null);
 });
+
+test("the service account a deployment runs as is named in the deployment block", () => {
+    const accounts = {...catalogs, serviceAccounts: [{id: 4, name: "deployer"}, {id: 5, name: "ci runner"}]};
+    const doc = document({mode: 1});
+    doc.spec.serviceAccount = 5;
+    const text = deploymentDocumentToHcl(doc, accounts);
+    assert.match(text, /\n {2}service_account = service_account\("ci runner"\)\n/);
+    const {document: parsed, diagnostics} = parseDeploymentHcl(text, accounts);
+    assert.deepEqual(diagnostics, [], text);
+    assert.equal(parsed.spec.serviceAccount, 5);
+
+    const none = deploymentDocumentToHcl(document({mode: 1}), accounts);
+    assert.doesNotMatch(none, /service_account/);
+    assert.equal("serviceAccount" in parseDeploymentHcl(none, accounts).document.spec, false);
+
+    const missing = parseDeploymentHcl(text.replace("ci runner", "nobody"), accounts);
+    assert.equal(missing.document, null);
+    assert.match(missing.diagnostics[0].message, /No service account named "nobody" exists\./);
+});

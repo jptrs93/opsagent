@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
+	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 	"github.com/jptrs93/opsagent/backend/lib/repo/github"
 )
 
 func TestPrepareReleaseDirCreatesUsablePath(t *testing.T) {
 	releasesDir := filepath.Join(t.TempDir(), "releases")
 	p := &Preparer{releasesDir: filepath.Clean(releasesDir)}
-	dir, err := p.prepareReleaseDir("jptrs93/opsagent", "v1.2.3")
+	dir, err := p.prepareReleaseDir(filepath.Join(releasesDir, "jptrs93", "opsagent", "v1.2.3"))
 	if err != nil {
 		t.Fatalf("prepareReleaseDir: %v", err)
 	}
@@ -43,13 +43,13 @@ func TestEnsureReleaseDirModeCorrectsRestrictiveDir(t *testing.T) {
 func TestFindAssetSelectsCurrentArchitecture(t *testing.T) {
 	assets := []github.Asset{
 		{Name: "opendeploy-linux-other"},
-		{Name: internaldeploy.ReleaseAsset},
+		{Name: nodesoftware.ReleaseAsset},
 		{Name: "sha256sums.txt"},
 	}
 
 	asset := findAsset(assets)
-	if asset == nil || asset.Name != internaldeploy.ReleaseAsset {
-		t.Fatalf("findAsset() = %#v, want %q", asset, internaldeploy.ReleaseAsset)
+	if asset == nil || asset.Name != nodesoftware.ReleaseAsset {
+		t.Fatalf("findAsset() = %#v, want %q", asset, nodesoftware.ReleaseAsset)
 	}
 	if asset := findAsset([]github.Asset{{Name: "opendeploy-linux-other"}}); asset != nil {
 		t.Fatalf("findAsset() = %#v, want nil", asset)

@@ -30,6 +30,9 @@ type Route struct {
 	PathPrefix string // HTTPS only, normalised
 	CertSource string // HTTPS only, e.g. "acme" or "secret:12@3"
 	Listen     []apigen.IngressListen
+	// Index is the position of the route among the ingress routes of its
+	// spec.
+	Index int
 }
 
 // Deployment is the evaluator's view of one deployment.
@@ -56,7 +59,7 @@ type Node struct {
 }
 
 // Reservation is a listener the platform itself holds: the Web UI's HTTPS and
-// HTTP servers and the cluster and enrollment listeners on the primary, and
+// HTTP servers and the cluster listener on the primary, and
 // the WireGuard port on every node. An invalid Address reserves every address
 // of the node on that port.
 type Reservation struct {
@@ -91,7 +94,33 @@ type Publish struct {
 type Diagnostic struct {
 	DeploymentID uint64
 	Message      string
+	// Law is the law that an error states, and Part the part of the
+	// candidate that breaks it. A warning and an exclusion state neither.
+	Law  apigen.Law
+	Part Part
 }
+
+// Part is a part of the networking of a deployment: an ingress route by its
+// position among the routes of the spec, or a port forward by its protocol
+// and host port.
+type Part struct {
+	Kind  PartKind
+	Route int
+	UDP   bool
+	Port  uint32
+}
+
+type PartKind int
+
+const (
+	NoPart PartKind = iota
+	RoutePart
+	ForwardPart
+)
+
+func routePart(r *Route) Part { return Part{Kind: RoutePart, Route: r.Index} }
+
+func forwardPart(udp bool, port uint32) Part { return Part{Kind: ForwardPart, UDP: udp, Port: port} }
 
 type Result struct {
 	// Publish is the per-node DNAT set, sorted and deduplicated.
@@ -256,10 +285,11 @@ func Evaluate(in Inputs) Result {
 				}
 				if reserved := matchForwardReservation(in.Reservations, dep.NodeID, udp, port); reserved != nil {
 					if in.Candidate != 0 && dep.ID == in.Candidate {
-						result.Errors = append(result.Errors, Diagnostic{dep.ID, fmt.Sprintf(
-							"networking.portForwarding: %s host port %d on node %d is reserved by the %s", protocolName(udp), port, dep.NodeID, reserved.Name)})
+						result.Errors = append(result.Errors, Diagnostic{DeploymentID: dep.ID, Message: fmt.Sprintf(
+							"networking.portForwarding: %s host port %d on node %d is reserved by the %s", protocolName(udp), port, dep.NodeID, reserved.Name),
+							Law: apigen.LawDeploymentAndSchedulingListenersNotReserved, Part: forwardPart(udp, port)})
 					} else {
-						result.Excluded = append(result.Excluded, Diagnostic{dep.ID, fmt.Sprintf(
+						result.Excluded = append(result.Excluded, Diagnostic{DeploymentID: dep.ID, Message: fmt.Sprintf(
 							"%s port forward %d on node %d collides with the %s", protocolName(udp), port, dep.NodeID, reserved.Name)})
 					}
 				}
@@ -273,10 +303,11 @@ func Evaluate(in Inputs) Result {
 					continue
 				}
 				if in.Candidate != 0 && (dep.ID == in.Candidate || owner == in.Candidate) {
-					result.Errors = append(result.Errors, Diagnostic{in.Candidate, fmt.Sprintf(
-						"networking.portForwarding: %s host port %d is already forwarded by another deployment on this node", protocolName(udp), port)})
+					result.Errors = append(result.Errors, Diagnostic{DeploymentID: in.Candidate, Message: fmt.Sprintf(
+						"networking.portForwarding: %s host port %d is already forwarded by another deployment on this node", protocolName(udp), port),
+						Law: apigen.LawDeploymentHostPortForwardedOnce, Part: forwardPart(udp, port)})
 				} else {
-					result.Warnings = append(result.Warnings, Diagnostic{dep.ID, fmt.Sprintf(
+					result.Warnings = append(result.Warnings, Diagnostic{DeploymentID: dep.ID, Message: fmt.Sprintf(
 						"%s port forward %d on node %d receives no traffic: an older deployment forwards the same port", protocolName(udp), port, dep.NodeID)})
 				}
 			}
@@ -307,16 +338,22 @@ func Evaluate(in Inputs) Result {
 				key := portKey{c.nodeID, c.port}
 				if reserved := matchReservation(in.Reservations, c); reserved != nil {
 					if in.Candidate != 0 && dep.ID == in.Candidate {
-						result.Errors = append(result.Errors, Diagnostic{dep.ID, fmt.Sprintf(
-							"networking.ingress: %s on node %d port %d (%s) is reserved by the %s", route.Hostname, c.nodeID, c.port, c.set, reserved.Name)})
+						result.Errors = append(result.Errors, Diagnostic{DeploymentID: dep.ID, Message: fmt.Sprintf(
+							"networking.ingress: %s on node %d port %d (%s) is reserved by the %s", route.Hostname, c.nodeID, c.port, c.set, reserved.Name),
+							Law: apigen.LawDeploymentAndSchedulingListenersNotReserved, Part: routePart(route)})
 					} else {
-						result.Excluded = append(result.Excluded, Diagnostic{dep.ID, fmt.Sprintf(
+						result.Excluded = append(result.Excluded, Diagnostic{DeploymentID: dep.ID, Message: fmt.Sprintf(
 							"%s is not published on node %d port %d (%s): reserved by the %s", route.Hostname, c.nodeID, c.port, c.set, reserved.Name)})
 					}
 					continue
 				}
 				if _, ok := tcpPorts[key]; ok {
-					result.Errors = append(result.Errors, Diagnostic{in.Candidate, fmt.Sprintf("networking: TCP host port %d conflicts with ingress on this node", c.port)})
+					part := forwardPart(false, c.port)
+					if dep.ID == in.Candidate {
+						part = routePart(route)
+					}
+					result.Errors = append(result.Errors, Diagnostic{DeploymentID: in.Candidate, Message: fmt.Sprintf("networking: TCP host port %d conflicts with ingress on this node", c.port),
+						Law: apigen.LawDeploymentForwardAndIngressPortsDisjoint, Part: part})
 					continue
 				}
 				if !resolveClaim(&result, in.Candidate, accepted[key], c) {
@@ -332,7 +369,7 @@ func Evaluate(in Inputs) Result {
 					if names := hostModeByNode[c.nodeID]; len(names) > 0 {
 						if _, done := warnedHostMode[warned]; !done {
 							warnedHostMode[warned] = struct{}{}
-							result.Warnings = append(result.Warnings, Diagnostic{dep.ID, fmt.Sprintf(
+							result.Warnings = append(result.Warnings, Diagnostic{DeploymentID: dep.ID, Message: fmt.Sprintf(
 								"ingress is published on every address of node %d, where host-mode deployment(s) %s may bind the same ports", c.nodeID, strings.Join(names, ", "))})
 						}
 					}
@@ -398,11 +435,15 @@ func routePrefix(route *Route) string {
 // stored deployments was saved before the sets stopped counting; the newer
 // deployment is warned, like a stored port-forward collision.
 func resolveClaim(result *Result, candidate uint64, accepted []*claim, c *claim) bool {
-	collide := func(other *claim, message string) bool {
+	collide := func(other *claim, law apigen.Law, message string) bool {
 		if candidate != 0 && (c.deployment.ID == candidate || other.deployment.ID == candidate) {
-			result.Errors = append(result.Errors, Diagnostic{candidate, "networking.ingress: " + message})
+			mine := c
+			if c.deployment.ID != candidate {
+				mine = other
+			}
+			result.Errors = append(result.Errors, Diagnostic{DeploymentID: candidate, Message: "networking.ingress: " + message, Law: law, Part: routePart(mine.route)})
 		} else {
-			result.Warnings = append(result.Warnings, Diagnostic{c.deployment.ID, fmt.Sprintf("not published on node %d: %s", c.nodeID, message)})
+			result.Warnings = append(result.Warnings, Diagnostic{DeploymentID: c.deployment.ID, Message: fmt.Sprintf("not published on node %d: %s", c.nodeID, message)})
 		}
 		return false
 	}
@@ -417,13 +458,13 @@ func resolveClaim(result *Result, candidate uint64, accepted []*claim, c *claim)
 			continue
 		}
 		if c.route.Kind == apigen.IngressKind_INGRESS_KIND_HTTPS {
-			return collide(other, fmt.Sprintf("HTTPS route %s%s is already claimed by another deployment on this node", c.route.Hostname, c.route.PathPrefix))
+			return collide(other, apigen.LawDeploymentRouteClaimedOnce, fmt.Sprintf("HTTPS route %s%s is already claimed by another deployment on this node", c.route.Hostname, c.route.PathPrefix))
 		}
-		return collide(other, fmt.Sprintf("%s on host port %d is already claimed by another deployment on this node", c.route.Hostname, c.port))
+		return collide(other, apigen.LawDeploymentRouteClaimedOnce, fmt.Sprintf("%s on host port %d is already claimed by another deployment on this node", c.route.Hostname, c.port))
 	}
 	for _, other := range sameHost {
 		if other.deployment.ID != c.deployment.ID && other.route.Kind != c.route.Kind {
-			return collide(other, fmt.Sprintf("%s cannot use both HTTPS and TLS_PASSTHROUGH on host port %d on this node", c.route.Hostname, c.port))
+			return collide(other, apigen.LawDeploymentOneKindPerHostnameOnNode, fmt.Sprintf("%s cannot use both HTTPS and TLS_PASSTHROUGH on host port %d on this node", c.route.Hostname, c.port))
 		}
 	}
 	if c.route.Kind == apigen.IngressKind_INGRESS_KIND_HTTPS {
@@ -431,7 +472,7 @@ func resolveClaim(result *Result, candidate uint64, accepted []*claim, c *claim)
 		// deployment too: netproxy serves one certificate per hostname.
 		for _, other := range sameHost {
 			if other.route.Kind == c.route.Kind && other.route.CertSource != c.route.CertSource {
-				return collide(other, fmt.Sprintf("certSource for %s must match across all HTTPS routes on this node", c.route.Hostname))
+				return collide(other, apigen.LawDeploymentCertSourcePerHostname, fmt.Sprintf("certSource for %s must match across all HTTPS routes on this node", c.route.Hostname))
 			}
 		}
 	}
@@ -550,13 +591,13 @@ func DeploymentFromSpec(id, nodeID uint64, name string, spec *apigen.DeploymentS
 			dep.UDPPorts = append(dep.UDPPorts, pf.HostPort)
 		}
 	}
-	for _, route := range spec.Networking.Ingress {
+	for i, route := range spec.Networking.Ingress {
 		switch {
 		case route.Config.Value.TlsPassthrough != nil:
-			dep.Routes = append(dep.Routes, Route{Kind: apigen.IngressKind_INGRESS_KIND_TLS_PASSTHROUGH, Hostname: route.Hostname, HostPort: route.Config.Value.TlsPassthrough.HostPort.Value, Listen: route.Listen})
+			dep.Routes = append(dep.Routes, Route{Kind: apigen.IngressKind_INGRESS_KIND_TLS_PASSTHROUGH, Hostname: route.Hostname, HostPort: route.Config.Value.TlsPassthrough.HostPort.Value, Listen: route.Listen, Index: i})
 		case route.Config.Value.Https != nil:
 			https := route.Config.Value.Https
-			dep.Routes = append(dep.Routes, Route{Kind: apigen.IngressKind_INGRESS_KIND_HTTPS, Hostname: route.Hostname, PathPrefix: https.PathPrefix, CertSource: CertSourceClaim(https.CertSource), Listen: route.Listen})
+			dep.Routes = append(dep.Routes, Route{Kind: apigen.IngressKind_INGRESS_KIND_HTTPS, Hostname: route.Hostname, PathPrefix: https.PathPrefix, CertSource: CertSourceClaim(https.CertSource), Listen: route.Listen, Index: i})
 		}
 	}
 	return dep
@@ -596,14 +637,11 @@ func WebUIReservations(primaryNodeID uint64, httpsEnabled bool, httpsListen stri
 	return out
 }
 
-// ClusterReservations lists the primary's cluster and enrollment listeners and
-// the WireGuard port every node listens on.
-func ClusterReservations(primaryNodeID uint64, clusterListen, enrollmentListen string, wireGuardPort uint32) []Reservation {
+// ClusterReservations lists the primary's cluster listener and the WireGuard
+// port every node listens on.
+func ClusterReservations(primaryNodeID uint64, clusterListen string, wireGuardPort uint32) []Reservation {
 	var out []Reservation
 	if r, ok := listenReservation(primaryNodeID, clusterListen, "cluster listener (cluster.listen)"); ok {
-		out = append(out, r)
-	}
-	if r, ok := listenReservation(primaryNodeID, enrollmentListen, "enrollment listener (cluster.enrollment_listen)"); ok {
 		out = append(out, r)
 	}
 	if wireGuardPort != 0 {

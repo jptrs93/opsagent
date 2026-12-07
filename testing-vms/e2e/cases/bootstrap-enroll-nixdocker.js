@@ -23,9 +23,13 @@ import {networkPolicyInteractionCases} from './network-policy-interactions.js';
 import {pgBackRestCases} from './postgres-pgbackrest.js';
 import {metricsAfterUpgradeCases, metricsDeployCases, metricsVerifyCases} from './metrics.js';
 import {archiveEnableCases, archiveVerifyCases} from './archive.js';
+import {serviceAccountAfterUpgradeCases, serviceAccountCases} from './service-accounts.js';
 import {installVirtualAuthenticator} from '../helpers/webauthn.js';
 import {
   acceptWaitingWorker,
+  createNodeInvite,
+  nodeInvitesEnabled,
+  revokeNodeInvite,
   bootstrapFirstUser,
   configureLargeAssetStorage,
   configureGithubToken,
@@ -33,6 +37,7 @@ import {
   createPlainValue,
   createNixDockerCrasherDeployment,
   runContainerAsNonRootUser,
+  applyNodeProfile,
   createNixDockerDeployment,
   createPostgresClientDeployment,
   createPostgresDeployment,
@@ -42,21 +47,20 @@ import {
   expectBackupStorageDisabled,
   expectDeploymentOutput,
   expectReferenceUsage,
-  expectOpenDeployAgentVersion,
-  expectOpenDeployNetVersion,
+  expectNodeSoftware,
   expectOpenDeployLogs,
   expectDeploymentRunning,
   runBackupRestoreSetup,
   signOutAndLoginWithPasskey,
   passwordLoginRoundTrip,
   uploadAsset,
+  upgradeNodeSoftware,
   upgradeOpenDeployAgents,
-  upgradeOpenDeployNet,
-  upgradeOpenDeployNetGroup,
   verifyAssetDirectoryExplorer,
   verifyVaultDirectoryExplorer,
 } from '../helpers/ui.js';
 
+const NODE_INVITE_LABEL = 'e2e workers';
 const PRE_MIGRATION_LARGE_ASSETS = [
   {key: 'e2e-large-asset-local.bin', path: '/tmp/e2e-large-asset-local.bin', seed: 17},
   {key: 'e2e-large-asset-migrated.bin', path: '/tmp/e2e-large-asset-migrated.bin', seed: 73},
@@ -150,16 +154,17 @@ export const orderedCases = [
   {
     id: 'primary-version-verified',
     title: 'verify primary version',
-    description: 'Verifies the primary OpenDeploy deployment is running the expected install version.',
+    description: 'Verifies the primary runs the install version as its agent and its proxy.',
     requires: ['passkey-login'],
     async run(ctx) {
-      await expectOpenDeployAgentVersion(ctx.page, {machine: 'primary', version: requiredEnv('OPD_INSTALL_VERSION')});
+      const version = requiredEnv('OPD_INSTALL_VERSION');
+      await expectNodeSoftware(ctx.page, {machine: 'primary', agent: version, net: version});
     },
   },
   {
     id: 'opendeploy-logs-verified',
     title: 'verify opendeploy logs',
-    description: 'Checks that the built-in OpenDeploy deployment emits logs in the UI.',
+    description: 'Checks that the agent and the proxy of the primary emit logs in the UI.',
     requires: ['passkey-login'],
     async run(ctx) {
       await expectOpenDeployLogs(ctx.page);
@@ -181,10 +186,20 @@ export const orderedCases = [
   },
   ...userInviteCases,
   {
+    id: 'node-invite-created',
+    title: 'create a node invite',
+    description: 'Makes a node invite in the UI, checks its link and install command, and hands the link to the workers, which were installed with an invite the primary does not hold.',
+    requires: ['passkey-login'],
+    async run(ctx) {
+      if (!nodeInvitesEnabled()) return;
+      await createNodeInvite(ctx.page, {label: NODE_INVITE_LABEL});
+    },
+  },
+  {
     id: 'worker-enrolled',
     title: 'enroll worker',
     description: 'Accepts worker-1 by its persistent secondary enrollment identity.',
-    requires: ['passkey-login'],
+    requires: ['node-invite-created'],
     async run(ctx) {
       await acceptWaitingWorker(ctx.page, {
         machineID: requiredEnv('OPD_WORKER_1_MACHINE_ID'),
@@ -203,6 +218,16 @@ export const orderedCases = [
         workerName: 'worker-2',
         expectNoPending: true,
       });
+    },
+  },
+  {
+    id: 'node-invite-revoked',
+    title: 'revoke the node invite',
+    description: 'Checks that the one invite counted both workers, and revokes it. The workers it made stay members.',
+    requires: ['worker-2-enrolled'],
+    async run(ctx) {
+      if (!nodeInvitesEnabled()) return;
+      await revokeNodeInvite(ctx.page, {label: NODE_INVITE_LABEL, expectedUses: 2, members: ['worker-1', 'worker-2']});
     },
   },
   nixDockerBaselineCase,
@@ -353,6 +378,7 @@ export const orderedCases = [
       ]);
     },
   },
+  ...serviceAccountCases,
   ...accessEnforcementCases,
   {
     id: 'backup-storage-disabled',
@@ -502,6 +528,24 @@ export const orderedCases = [
     },
   },
   {
+    id: 'node-profile-applied',
+    title: 'apply a node profile with SSH keys to worker-1',
+    description: 'Creates an Exact node profile with no password for the account Lima signs in as, with the key Lima signs in with and a test key, and for an account the machine does not have; sets it on worker-1 and waits until the node applied it and states the missing account; the orchestrator signs in with the test key afterwards.',
+    requires: ['worker-enrolled'],
+    async run(ctx) {
+      const testKey = requiredEnv('OPD_NODE_PROFILE_TEST_KEY');
+      await applyNodeProfile(ctx.page, {
+        name: 'e2e-ssh',
+        machine: 'worker-1',
+        accounts: [
+          {user: requiredEnv('OPD_NODE_PROFILE_USER'), keys: [requiredEnv('OPD_NODE_PROFILE_LIMA_KEY'), testKey]},
+          {user: 'e2e-nobody', keys: [testKey]},
+        ],
+        missing: ['e2e-nobody'],
+      });
+    },
+  },
+  {
     id: 'postgres-user-secret-created',
     title: 'create postgres user secret',
     description: 'Creates the Postgres username secret.',
@@ -562,16 +606,16 @@ export const orderedCases = [
           }
         },
         afterUpgrade: async () => {
-          // The opendeploy and opendeploy-net groups are deliberately
-          // uncoupled: the agent rollout must leave every node's net
-          // deployment untouched, and the net group is then upgraded as its
-          // own aligned group rollout.
-          for (const machine of ['primary', 'worker-1', 'worker-2']) {
-            await expectOpenDeployNetVersion(ctx.page, {machine, version: requiredEnv('OPD_INSTALL_VERSION')});
+          // The agent and the proxy are upgraded apart: the agent rollout
+          // leaves every proxy on the install version, and the proxies are
+          // then upgraded in one rollout over every node.
+          const machines = ['primary', 'worker-1', 'worker-2'];
+          for (const machine of machines) {
+            await expectNodeSoftware(ctx.page, {machine, net: requiredEnv('OPD_INSTALL_VERSION')});
           }
-          await upgradeOpenDeployNetGroup(ctx.page, {version: requiredEnv('OPD_UPGRADE_VERSION')});
-          for (const machine of ['primary', 'worker-1', 'worker-2']) {
-            await expectOpenDeployNetVersion(ctx.page, {machine, version: requiredEnv('OPD_UPGRADE_VERSION')});
+          await upgradeNodeSoftware(ctx.page, {version: requiredEnv('OPD_UPGRADE_VERSION'), machines, agent: false});
+          for (const machine of machines) {
+            await expectNodeSoftware(ctx.page, {machine, agent: requiredEnv('OPD_UPGRADE_VERSION'), net: requiredEnv('OPD_UPGRADE_VERSION')});
           }
           await expectTLSPassthroughRoutes();
           await expectHTTPSIngressRoutes();
@@ -581,6 +625,7 @@ export const orderedCases = [
       });
     },
   },
+  ...serviceAccountAfterUpgradeCases,
   ...metricsAfterUpgradeCases,
   {
     id: 'postgres-deployment-created',
@@ -639,8 +684,8 @@ export const orderedCases = [
   },
   {
     id: 'opendeploy-net-upgraded-on-worker-1',
-    title: 'upgrade opendeploy-net on worker-1',
-    description: 'Upgrades worker-1 netproxy and verifies its virtual-network containers remain running.',
+    title: 'upgrade the proxy of worker-1',
+    description: 'Upgrades the proxy of worker-1 and verifies its virtual-network containers remain running.',
     requires: ['postgres-address-client-deployment-created', 'postgres-cross-node-client-deployment-created'],
     async run(ctx) {
       const virtualWorkloads = ['nixdockerbuild-virtual', 'rollover-virtual', 'port-forward-virtual', 'postgres18', 'postgresclient', 'postgresclient-address'];
@@ -648,7 +693,8 @@ export const orderedCases = [
       for (const name of virtualWorkloads) {
         restartCounts.set(name, await deploymentRestartCount(ctx.page, {name, machine: 'worker-1'}));
       }
-      await upgradeOpenDeployNet(ctx.page, {machine: 'worker-1', version: 'v1.0.1'});
+      await upgradeNodeSoftware(ctx.page, {version: 'v1.0.1', machines: ['worker-1'], agent: false});
+      await expectNodeSoftware(ctx.page, {machine: 'worker-1', net: 'v1.0.1'});
       for (const name of virtualWorkloads) {
         await expectDeploymentRunning(ctx.page, {name, machine: 'worker-1'});
         await expectDeploymentRestartCount(ctx.page, {name, machine: 'worker-1', count: restartCounts.get(name)});

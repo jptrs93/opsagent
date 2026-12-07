@@ -1,22 +1,17 @@
 package acmeissue
 
 import (
+	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
-	"math/big"
 	"testing"
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/acmeattempts"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/nodes"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/secrets"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -86,27 +81,9 @@ func (m *managerFixture) last(hostname string) apigen.AcmeIssuanceAttempt {
 	return m.get(ids[len(ids)-1])
 }
 
-func testCertificate(t *testing.T, hostname string, notBefore, notAfter time.Time) (chainPEM, keyPEM []byte) {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: hostname}, DNSNames: []string{hostname}, NotBefore: notBefore, NotAfter: notAfter}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-}
-
 func (m *managerFixture) register(id uint64, node, hostname string, lifetime time.Duration) error {
-	chain, key := testCertificate(m.t, hostname, m.now, m.now.Add(lifetime))
-	return Register(context.Background(), m.store, m.secrets, m.nodes[node], id, chain, key)
+	chain, key := statetest.Certificate(hostname, m.now, m.now.Add(lifetime))
+	return statetest.AcmeCertificate(m.store, m.nodes[node], id, chain, key)
 }
 
 func TestManagerCreatesAnAttemptForAClaimedHostname(t *testing.T) {
@@ -125,13 +102,46 @@ func TestManagerCreatesAnAttemptForAClaimedHostname(t *testing.T) {
 	if attempt.State != stateRequested || attempt.Attempt != 1 || attempt.Method != http01 || attempt.Initiator != m.nodes["b"] || len(attempt.AnsweringNodes) != 1 || attempt.AnsweringNodes[0] != m.nodes["b"] {
 		t.Fatalf("attempt = %+v, want a first HTTP-01 attempt that node b initiates and answers", attempt)
 	}
-	if !next.Equal(m.now.Add(Deadline)) {
-		t.Fatalf("next pass at %v, want the deadline of the attempt %v", next, m.now.Add(Deadline))
+	if !next.Equal(m.now.Add(apigen.AcmeAttemptDeadline)) {
+		t.Fatalf("next pass at %v, want the deadline of the attempt %v", next, m.now.Add(apigen.AcmeAttemptDeadline))
 	}
 	m.reconcile()
 	if ids := m.ids("app.example.test"); len(ids) != 1 {
 		t.Fatalf("attempts = %v, want the one open attempt", ids)
 	}
+}
+
+// A pass decides on the attempts it read. A node that writes an attempt
+// after that read makes the failure of the pass stale: the pass leaves the
+// attempt as the node wrote it and asks for a pass at once, which reads the
+// attempt again and counts its deadline from the write of the node.
+func TestManagerReadsAgainAnAttemptThatWasWrittenSinceItsPassReadIt(t *testing.T) {
+	m := newManagerFixture(t, "a")
+	m.publish("web-a", "app.example.test", http01, "a")
+	m.reconcile()
+	attempt := m.last("app.example.test")
+
+	m.now = m.writtenAt(attempt.ID).Add(apigen.AcmeAttemptDeadline)
+	m.manager.afterRead = func() {
+		m.manager.afterRead = nil
+		if err := m.postAnswer(attempt.ID, "a", "t", "k"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if next := m.reconcile(); !next.Equal(m.now) {
+		t.Fatalf("next pass at %v, want a pass at once, %v", next, m.now)
+	}
+	m.wantState(attempt.ID, stateChallengePosted)
+
+	posted := m.writtenAt(attempt.ID)
+	m.now = posted.Add(apigen.AcmeAttemptDeadline - time.Second)
+	if next := m.reconcile(); !next.Equal(posted.Add(apigen.AcmeAttemptDeadline)) {
+		t.Fatalf("next pass at %v, want the deadline counted from the write of the node, %v", next, posted.Add(apigen.AcmeAttemptDeadline))
+	}
+	m.wantState(attempt.ID, stateChallengePosted)
+	m.now = posted.Add(apigen.AcmeAttemptDeadline)
+	m.reconcile()
+	m.wantState(attempt.ID, stateFailed)
 }
 
 func TestManagerFailsAnAttemptPastItsDeadlineAndRetriesAfterTheDelay(t *testing.T) {
@@ -144,31 +154,31 @@ func TestManagerFailsAnAttemptPastItsDeadlineAndRetriesAfterTheDelay(t *testing.
 		t.Fatalf("first attempt = %+v, want the lowest publishing node as initiator and both as answering nodes", first)
 	}
 
-	m.now = m.writtenAt(first.ID).Add(Deadline - time.Second)
+	m.now = m.writtenAt(first.ID).Add(apigen.AcmeAttemptDeadline - time.Second)
 	m.reconcile()
 	m.wantState(first.ID, stateRequested)
 	m.now = m.now.Add(time.Second)
 	m.reconcile()
 	failed := m.get(first.ID)
-	if failed.State != stateFailed || !failed.Failure.Value.RetryAfter.Equal(m.now.Add(acmeattempts.RetryDelay(1))) {
+	if failed.State != stateFailed || !failed.Failure.Value.RetryAfter.Equal(m.now.Add(apigen.AcmeRetryDelay(1))) {
 		t.Fatalf("attempt past its deadline = %+v, want Failed with the delay of a first failure", failed)
 	}
 
 	next := m.reconcile()
-	if ids := m.ids("app.example.test"); len(ids) != 1 || !next.Equal(m.now.Add(acmeattempts.RetryDelay(1))) {
+	if ids := m.ids("app.example.test"); len(ids) != 1 || !next.Equal(m.now.Add(apigen.AcmeRetryDelay(1))) {
 		t.Fatalf("attempts = %v next = %v, want no attempt before retry_after", ids, next)
 	}
-	m.now = m.now.Add(acmeattempts.RetryDelay(1))
+	m.now = m.now.Add(apigen.AcmeRetryDelay(1))
 	m.reconcile()
 	second := m.last("app.example.test")
 	if second.ID == first.ID || second.Attempt != 2 || second.Initiator != m.nodes["b"] {
 		t.Fatalf("second attempt = %+v, want attempt 2 from the next publishing node", second)
 	}
 
-	if err := ReportFailure(context.Background(), m.store, m.now, m.nodes["b"], second.ID, "dns"); err != nil {
+	if err := m.fail(second.ID, "b", "dns", m.written(second.ID).Add(apigen.AcmeRetryDelay(2))); err != nil {
 		t.Fatal(err)
 	}
-	m.now = m.now.Add(acmeattempts.RetryDelay(2))
+	m.now = m.now.Add(apigen.AcmeRetryDelay(2))
 	m.reconcile()
 	third := m.last("app.example.test")
 	if third.Attempt != 3 || third.Initiator != m.nodes["a"] {
@@ -185,24 +195,18 @@ func TestManagerRenewsUnderTheInitiatorOfTheLastCertificate(t *testing.T) {
 	m.publish("web-b", "app.example.test", http01, "b")
 	m.reconcile()
 	first := m.last("app.example.test")
-	if err := ReportFailure(context.Background(), m.store, m.now, m.nodes["a"], first.ID, "dns"); err != nil {
+	if err := m.fail(first.ID, "a", "dns", m.now.Add(apigen.AcmeRetryDelay(1))); err != nil {
 		t.Fatal(err)
 	}
-	m.now = m.now.Add(acmeattempts.RetryDelay(1))
+	m.now = m.now.Add(apigen.AcmeRetryDelay(1))
 	m.reconcile()
 	second := m.last("app.example.test")
 
-	if err := m.register(second.ID, "a", "app.example.test", 90*24*time.Hour); !errors.Is(err, ErrNotInitiator) {
-		t.Fatalf("a certificate from a node that is not the initiator: err = %v, want ErrNotInitiator", err)
-	}
-	if err := m.register(second.ID, "b", "other.example.test", 90*24*time.Hour); !errors.Is(err, ErrInvalidCertificate) {
-		t.Fatalf("a certificate for another hostname: err = %v, want ErrInvalidCertificate", err)
-	}
-	chain, _ := testCertificate(t, "app.example.test", m.now, m.now.Add(time.Hour))
-	_, otherKey := testCertificate(t, "app.example.test", m.now, m.now.Add(time.Hour))
-	if err := Register(context.Background(), m.store, m.secrets, m.nodes["b"], second.ID, chain, otherKey); !errors.Is(err, ErrInvalidCertificate) {
-		t.Fatalf("a certificate with another key: err = %v, want ErrInvalidCertificate", err)
-	}
+	m.wantNoAccess(m.register(second.ID, "a", "app.example.test", 90*24*time.Hour), state.ErrNotInitiator)
+	m.wantCertificateRule(m.register(second.ID, "b", "other.example.test", 90*24*time.Hour), apigen.GroupRule_GROUP_RULE_ACME_CERTIFICATE_INVALID)
+	chain, _ := statetest.Certificate("app.example.test", m.now, m.now.Add(time.Hour))
+	_, otherKey := statetest.Certificate("app.example.test", m.now, m.now.Add(time.Hour))
+	m.wantCertificateRule(statetest.AcmeCertificate(m.store, m.nodes["b"], second.ID, chain, otherKey), apigen.GroupRule_GROUP_RULE_ACME_CERTIFICATE_INVALID)
 	m.wantState(second.ID, stateRequested)
 
 	issuedAt := m.now
@@ -214,8 +218,15 @@ func TestManagerRenewsUnderTheInitiatorOfTheLastCertificate(t *testing.T) {
 		t.Fatalf("issued attempt = %+v", issued)
 	}
 	meta, ok := m.secrets.MetaByRef(issued.Certificate.Value.Secret.Ref())
-	if !ok || meta.SpaceID != 0 || meta.Key != CertSecretName("app.example.test") || meta.Version != 1 {
+	if !ok || meta.SpaceID != 0 || meta.Key != laws.AcmeCertificateSecretName("app.example.test") || meta.Version != 1 {
 		t.Fatalf("certificate secret = %+v, want version 1 of the internal secret of the hostname in space 0", meta)
+	}
+	value, err := m.secrets.RevealByRef(issued.Certificate.Value.Secret.Ref())
+	if err != nil || !bytes.HasPrefix(value, []byte("-----BEGIN CERTIFICATE-----")) || !bytes.Contains(value, []byte("EC PRIVATE KEY")) {
+		t.Fatalf("the secrets store opens the certificate secret as %d bytes, %v: want the chain and the key the node stated", len(value), err)
+	}
+	if byName, err := m.secrets.RevealInternal(laws.AcmeCertificateSecretName("app.example.test")); err != nil || !bytes.Equal(byName, value) {
+		t.Fatalf("the secrets store opens the secret by its name as %d bytes, %v: want the value of its newest version", len(byName), err)
 	}
 
 	next := m.reconcile()
@@ -268,7 +279,7 @@ func TestManagerClosesAnAttemptWhenTheMethodChanges(t *testing.T) {
 	}
 }
 
-func TestManagerDeletesTheAttemptsAndTheCertificateOfAnUnclaimedHostname(t *testing.T) {
+func TestManagerKeepsTheCertificateOfAnUnclaimedHostname(t *testing.T) {
 	m := newManagerFixture(t, "a")
 	m.store.HoldScheduler(true)
 	record, inst := m.publish("web", "app.example.test", http01, "a")
@@ -280,17 +291,48 @@ func TestManagerDeletesTheAttemptsAndTheCertificateOfAnUnclaimedHostname(t *test
 	ref := m.get(attempt.ID).Certificate.Value.Secret.Ref()
 
 	statetest.SetInstanceState(m.store, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
-	m.reconcile()
-	if ids := m.ids("app.example.test"); len(ids) != 1 {
-		t.Fatalf("attempts = %v, want the issued one while the deployment still claims the hostname", ids)
-	}
 	statetest.DeleteDeployment(m.store, apigen.Context{}, record.Deployment.ID)
 	m.reconcile()
-	if ids := m.ids("app.example.test"); len(ids) != 0 {
-		t.Fatalf("attempts = %v, want none once no route claims the hostname", ids)
+	if ids := m.ids("app.example.test"); len(ids) != 1 || ids[0] != attempt.ID {
+		t.Fatalf("attempts = %v, want the issued one kept once no route claims the hostname", ids)
 	}
-	if _, ok := m.secrets.MetaByRef(ref); ok {
-		t.Fatal("the certificate secret outlived the last claim of its hostname")
+	if _, ok := m.secrets.MetaByRef(ref); !ok {
+		t.Fatal("the certificate secret was deleted with the last claim of its hostname")
+	}
+
+	m.publish("web2", "app.example.test", http01, "a")
+	m.reconcile()
+	if ids := m.ids("app.example.test"); len(ids) != 1 || ids[0] != attempt.ID {
+		t.Fatalf("attempts = %v, want no order for a hostname whose certificate is still good", ids)
+	}
+	if err := m.store.CheckProjection(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManagerClosesTheOpenAttemptOfAnUnclaimedHostname(t *testing.T) {
+	m := newManagerFixture(t, "a")
+	m.store.HoldScheduler(true)
+	record, inst := m.publish("web", "app.example.test", http01, "a")
+	m.reconcile()
+	open := m.last("app.example.test")
+
+	statetest.SetInstanceState(m.store, inst.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+	statetest.DeleteDeployment(m.store, apigen.Context{}, record.Deployment.ID)
+	m.reconcile()
+	closed := m.get(open.ID)
+	if closed.State != stateFailed || closed.Failure.Value.RetryAfter.After(m.now) {
+		t.Fatalf("the attempt of an unclaimed hostname = %+v, want Failed with no delay", closed)
+	}
+	m.reconcile()
+	if ids := m.ids("app.example.test"); len(ids) != 1 {
+		t.Fatalf("attempts = %v, want the closed one alone while no route claims the hostname", ids)
+	}
+
+	m.publish("web2", "app.example.test", http01, "a")
+	m.reconcile()
+	if next := m.last("app.example.test"); next.ID == open.ID || !next.State.Open() {
+		t.Fatalf("the attempt after the hostname is claimed again = %+v, want a new open attempt at once", next)
 	}
 	if err := m.store.CheckProjection(context.Background()); err != nil {
 		t.Fatal(err)
@@ -300,10 +342,10 @@ func TestManagerDeletesTheAttemptsAndTheCertificateOfAnUnclaimedHostname(t *test
 func TestANodeIsGivenTheCertificateOfAHostnameItPublishes(t *testing.T) {
 	m := newManagerFixture(t, "a", "b", "c")
 	m.publish("web", "app.example.test", http01, "b")
-	if err := m.secrets.SetInternal(secrets.InternalPrefix+"cluster.ca.key", []byte("ca-key")); err != nil {
+	if err := m.secrets.SetInternal(laws.InternalSecretPrefix+"cluster.ca.key", []byte("ca-key")); err != nil {
 		t.Fatal(err)
 	}
-	ca, ok := secrets.IDByNameInSpace(m.store.Queries(), 0, secrets.InternalPrefix+"cluster.ca.key")
+	ca, ok := secrets.IDByNameInSpace(m.store.Queries(), 0, laws.InternalSecretPrefix+"cluster.ca.key")
 	if !ok {
 		t.Fatal("internal secret missing")
 	}
@@ -326,13 +368,7 @@ func TestANodeIsGivenTheCertificateOfAHostnameItPublishes(t *testing.T) {
 		t.Fatalf("a node asked for an internal secret its projection does not name: err = %v, want ErrNotNodeDependent", err)
 	}
 
-	own := &secrets.NodeProvider{Secrets: m.secrets}
-	own.NodeID.Store(m.nodes["a"])
-	if _, held := own.ResolveSecret(ref); held {
-		t.Fatal("the primary's own node resolved the certificate of a hostname it does not publish")
-	}
-	own.NodeID.Store(m.nodes["b"])
-	if value, held := own.ResolveSecret(ref); !held || value == "" {
-		t.Fatal("the primary's own node did not resolve the certificate of a hostname it publishes")
+	if values, err := m.secrets.ResolveForNode(ctx, m.nodes["b"], []apigen.ValueRef{ref}); err != nil || values[ref] == "" {
+		t.Fatalf("a node that publishes the hostname did not resolve its certificate: %v", err)
 	}
 }

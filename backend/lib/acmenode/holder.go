@@ -15,6 +15,9 @@ import (
 // state and acts as an initiator on a live one alone.
 type State struct {
 	Attempts []apigen.AcmeIssuanceAttempt
+	// Versions is the version the state of the primary holds each attempt
+	// at, by the id of the attempt. A report of the node states the next.
+	Versions map[uint64]uint32
 	Live     bool
 }
 
@@ -28,10 +31,14 @@ func NewHolder() *Holder {
 	return &Holder{subscribers: make(map[chan struct{}]struct{})}
 }
 
-func (h *Holder) Set(attempts []apigen.AcmeIssuanceAttempt, live bool) {
+func (h *Holder) Set(held []apigen.NodeAcmeAttempt, live bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.state = State{Attempts: attempts, Live: live}
+	h.state = State{Attempts: make([]apigen.AcmeIssuanceAttempt, len(held)), Versions: make(map[uint64]uint32, len(held)), Live: live}
+	for i := range held {
+		h.state.Attempts[i] = held[i].Attempt
+		h.state.Versions[held[i].Attempt.ID] = held[i].Version
+	}
 	h.notifyLocked()
 }
 

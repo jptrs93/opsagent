@@ -13,7 +13,7 @@ held between 2026-11-28 and 2026-12-03.
 | Topic | Section | Standing |
 |---|---|---|
 | An independent tree for each stream, each with its own root | [One tree for each stream](#one-tree-for-each-stream) | Agreed. Built without hashes or roots in the seal |
-| The root of a state tree is the state root of its stream. No further tree | [The state root](#the-state-root) | Stated by the user. Named the state root on 2026-12-03 |
+| Each stream has one state root and no further tree. The root is the result of a hash scheme over the data of the stream, and the scheme is independent of the structure of the state trees | [The state root](#the-state-root) | Stated by the user. Named the state root on 2026-12-03. The independence was stated on 2026-12-06 as the preference. No scheme is chosen |
 | The author and the write of an entity are special data that belong to the entity and are under its hash. A wrapper type for every entity | [The write facts of an entity](#the-write-facts-of-an-entity) | Preferred by the user. `WriteMetadata` is built without signatures |
 | The assignment leaf of the node projection tree carries the write metadata of the entities it embeds, as sibling fields | [Write metadata in the assignment](#write-metadata-in-the-assignment) | Raised by the user 2026-11-30. A field for each embedded entity is proposed. Not built. The user left the leaf shapes as they are; the `DeploymentRecord` of the leaf carries the `WriteMetadata` of the deployment version |
 | A tree holds everything that is not pruned. A frame carries the view state and a descriptor for the rest | [What a frame leaves out](#what-a-frame-leaves-out) | Agreed 2026-12-03. Built with a count as the descriptor. The section lists what is not built |
@@ -46,7 +46,10 @@ A tenant has two state trees, one for each stream that holds entities. Until
 | `CoreStateTree` | Core | Deployments and their versions, instances, nodes, spaces, values, policies, users, grants, settings, keyslots, agent sessions and user sessions |
 | `ReportedStateTree` | Node-reported | Every status of each instance and node, and the chunk records |
 
-- Each tree has its own root. The roots are not combined into one tree.
+- Each stream has its own state root. The roots are not combined into one
+  tree. Since 2026-12-06 a root is not the hash of a tree along its paths
+  (see [The state root](#the-state-root)), and the points below that have a
+  holder check a part of a tree against a root predate that.
 - The leader signs once for a tenant block. One signature was confirmed on
   2026-11-29. It covers the head of each stream. A head holds the hash of the
   stream's log and the state root of the stream, and the head of core also
@@ -76,12 +79,50 @@ A tenant has two state trees, one for each stream that holds entities. Until
 ### The state root
 
 [Two roots](node-projection-tree.md#two-roots) names a state root that is
-needed once the blocks of a stream are no longer kept, and defers it. The
-roots of the state trees are that root, one for each stream: two since
-2026-12-02, when the sessions became a branch of the core tree. A stream
-whose blocks are dropped records the root of its own tree at the checkpoint.
-No further tree is planned. Until 2026-12-03 the notes called it the
-live-state root.
+needed once the blocks of a stream are no longer kept, and defers it. Each
+stream has one: two since 2026-12-02, when the sessions became a branch of
+the core tree. A stream whose blocks are dropped records its state root at
+the checkpoint. No further tree is planned. Until 2026-12-03 the notes
+called it the live-state root.
+
+Stated by the user on 2026-12-06 as the preference: the state root is
+independent of the structure of the state trees.
+
+- **The data.** The root of a stream is computed over every entity of the
+  stream that is not pruned, each by its identity (type, id, version) with
+  its write metadata and its body, and over the state that those entities do
+  not give. The pruned counts are such state: the entities they count are
+  gone.
+- **The scheme.** A hash scheme turns that data into the root. The scheme and
+  its structure, such as a set hash, an order of the entities or a tree over
+  their identities, are chosen so that the root is produced with the least
+  work, and in the end maintained as entities change and not computed again
+  from the whole.
+- **The scheme is part of the protocol.** It is deterministic, and every
+  holder of the data computes the same root. A holder of a snapshot checks
+  the snapshot by computing the root.
+- **A state tree is not tied to the scheme.** The paths, the tags and the
+  place of an entity in a tree are not hashed. The structure of a tree can
+  change and the root stays as it was.
+- **The data is enough to derive every state tree.** The core tree follows
+  from the data under the core root. The reported tree places a status under
+  the deployment of its instance, so it follows from the data under both
+  roots. The node projection tree follows from core.
+- What a tree holds that is derived is not under the root: a total, a
+  reconciling count, a descriptor, and the mark of the view state.
+- Until 2026-12-06 the notes named the state root as the root of the
+  stream's state tree. `datamodel/block_log_proposed/block.dm` states the
+  root as above.
+- Not chosen: the scheme. The candidates are in
+  [Forms](write-log-state-hash-and-protocol-version.md#forms). Raised by the
+  assistant and not confirmed: the id counters are state the fold reads and
+  belong under the root, and a scheme that is to be maintained later with
+  the same result has to be a set hash or a tree over the identities from
+  the start, because one running hash over the entities in order cannot be
+  maintained.
+- Discussed on 2026-12-06 and not decided: a seal that states the state root
+  at some blocks and not at every block, and a snapshot as a file kept beside
+  the log that a holder checks against the root.
 
 A state tree holds every entity of its stream that is not pruned, so it is
 complete by construction. What a user may not read is outside the user's

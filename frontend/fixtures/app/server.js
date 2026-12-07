@@ -23,7 +23,7 @@ const by = (user, agent = false) => ({user, agent});
 // blockSeq, author} with version or valueVersion, author being {user, agent}
 // as the pages read one. These state it as the wire does.
 const LOG_BYTES_A_BLOCK = 2_350;
-const writeOf = (meta) => ({blockSeq: meta.blockSeq, time: meta.updatedTime, author: meta.author.user, agentSession: meta.author.agent ? 1 : 0, createdTime: meta.createdTime});
+const writeOf = (meta) => ({blockSeq: meta.blockSeq, time: meta.updatedTime, author: meta.author.user, agentSession: meta.author.agent ? 1 : 0, createdTime: meta.createdTime, written: meta.written});
 const versionOf = (type, meta) => type === T.DEPLOYMENT || STATUSES.has(type) ? Number(meta.version || 1) : VALUES.has(type) ? Number(meta.valueVersion || 1) : 0;
 // wrapperOf is a version of a deployment in a history answer. With no entity
 // it is the version that deletes.
@@ -90,7 +90,7 @@ class Store {
             const deployment = this.latest(T.DEPLOYMENT, instance?.deployment?.deploymentId)?.entity;
             return deployment ? {space: Number(deployment.spaceId || 0), deployment: Number(deployment.id), version: versionOf(type, meta)} : undefined;
         }
-        if (type === T.AGENT_SESSION || type === T.USER_SESSION) return {user: Number(entity.userId || 0)};
+        if (type === T.AGENT_SESSION || type === T.USER_SESSION || type === T.AGENT_SESSION_INVITE) return {user: Number(entity.userId || 0)};
         return {space: Number(entity.spaceId || 0), version: versionOf(type, meta)};
     }
 
@@ -187,7 +187,7 @@ class Store {
         }
         this.counted.clear();
         changes.push(...this.countChanges());
-        return {...blockFrame(this.blockSeq, changes), time: this.lastTime, logSizeBytes: this.blockSeq * LOG_BYTES_A_BLOCK};
+        return {...blockFrame(this.blockSeq, changes, {time: this.lastTime}), logSizeBytes: this.blockSeq * LOG_BYTES_A_BLOCK};
     }
 
     // receipt is the answer of a write endpoint: each entity whole, a
@@ -230,7 +230,7 @@ class Store {
             written.push(item);
         }
         this.lastTime = time;
-        const message = {block: {...blockFrame(this.blockSeq, [...changes, ...this.countChanges()]), time, logSizeBytes: this.blockSeq * LOG_BYTES_A_BLOCK}, blockSeq: this.blockSeq};
+        const message = {block: {...blockFrame(this.blockSeq, [...changes, ...this.countChanges()], {time}), logSizeBytes: this.blockSeq * LOG_BYTES_A_BLOCK}, blockSeq: this.blockSeq};
         if (ops.some((op) => NODE_ACCESS_INPUTS.has(op.type))) {
             this.sidecars.nodeAccess = this.nodeAccess();
             message.nodeAccess = this.sidecars.nodeAccess;
@@ -754,10 +754,6 @@ export function installServer(capi, {log = console} = {}) {
         status: store.get(T.USER, userId)?.status || 1,
     });
     const createdLink = (prefix, id, expiresAt) => rt("UserLinkCreated", {token: `${prefix}_${id}.${commitSha(`tok${prefix}${id}`).slice(0, 32)}`, id, expiresAt});
-    const grantOps = (userId, grants) => {
-        let grantId = store.nextId(T.AUTHZ_GRANT);
-        return (grants || []).map((grant) => ({op: "create", type: T.AUTHZ_GRANT, id: grantId, entity: {id: grantId++, disabled: false, builtin: 0, users: {exactUsers: {values: [userId]}}, grant}}));
-    };
 
     const deploymentOf = (id) => {
         const item = store.latest(T.DEPLOYMENT, Number(id));
@@ -892,11 +888,6 @@ export function installServer(capi, {log = console} = {}) {
         const item = store.all(T.NODE).find((n) => n.entity.reported?.identifier === identifier);
         if (!item) throw refuse(404, "Node not found");
         return item;
-    };
-    const updateNode = (identifier, patch) => {
-        const item = nodeByIdentifier(identifier);
-        const entity = patch(clone(item.entity));
-        return store.commit(SIGNED_IN_USER, [{op: "update", type: T.NODE, id: item.id, entity}]);
     };
 
     const refuseWrite = (type, kind, id, entity) => {
@@ -1148,13 +1139,6 @@ export function installServer(capi, {log = console} = {}) {
             {deployments: listed(T.DEPLOYMENT, "deploymentId"), policies: listed(T.NETWORK_POLICY, "networkPolicyId")});
     };
 
-    const moveValue = (ops, type, id, directoryId, spaceId, referencingDeployments) => {
-        const current = store.get(type, id);
-        if (!current) throw refuse(404, `${MOVED[type].noun} not found`);
-        if (spaceId == null || Number(spaceId) === Number(current.spaceId)) return ops.move(id, directoryId);
-        return executeMove(type, id, Number(spaceId), Number(directoryId || 0), {deployments: referencingDeployments});
-    };
-
     const handlers = {
         postV1GlobalEventStream: (_, options = {}) => store.stream(options.signal),
 
@@ -1213,29 +1197,22 @@ export function installServer(capi, {log = console} = {}) {
             store.commit(SIGNED_IN_USER, [{op: "create", type: T.USER_INVITE, id, entity: {id, label, ...(maxUses ? {maxUses} : {}), uses: 0, expiresAt, grants: grants || []}}]);
             return createdLink("i", id, expiresAt);
         },
-        async postV1UserInvitesRevoke({inviteId}) {
-            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.USER_INVITE, id: Number(inviteId), entity: {...store.get(T.USER_INVITE, inviteId), revokedAt: new Date()}}]);
-        },
         async postV1UserRecoveriesCreate({userId}) {
             const id = store.nextId(T.USER_RECOVERY);
             const expiresAt = new Date(Date.now() + 7 * DAY);
             store.commit(SIGNED_IN_USER, [{op: "create", type: T.USER_RECOVERY, id, entity: {id, userId: Number(userId), expiresAt}}]);
             return createdLink("r", id, expiresAt);
         },
-        async postV1UserRecoveriesRevoke({recoveryId}) {
-            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.USER_RECOVERY, id: Number(recoveryId), entity: {...store.get(T.USER_RECOVERY, recoveryId), revokedAt: new Date()}}]);
-        },
-        async postV1UsersApprove({userId, grants}) {
-            const id = Number(userId);
-            return store.commit(SIGNED_IN_USER, [{op: "update", type: T.USER, id, entity: {...store.get(T.USER, id), status: 1}}, ...grantOps(id, grants)]);
-        },
-        async postV1UsersReject({userId}) { store.commit(SIGNED_IN_USER, [{op: "delete", type: T.USER, id: Number(userId)}]); },
 
         // The one write. The fixture checks no version and no law but the
-        // few refusals its screens show.
+        // few refusals its screens show, which it throws as errors of the
+        // API. It answers a write it makes as the receipt of a reply.
         async postV1Write({operationGroupId, mutations}) {
-            if (Number(operationGroupId) !== 1) return statedMove(mutations);
-            const ops = [], started = [];
+            // The writes of entities, of a secret's value (10) and place
+            // (11), the viewed updates (13) and the approval of a user (14),
+            // which state their entities as an entity write states any other.
+            if (![1, 10, 11, 13, 14].includes(Number(operationGroupId))) return {result: {receipt: await statedMove(mutations)}};
+            const ops = [], started = [], named = [], stated = [], evicted = [];
             for (const m of mutations) {
                 const type = Number(m.header.entityType), kind = Number(m.header.kind);
                 if (kind === 3) {
@@ -1254,21 +1231,38 @@ export function installServer(capi, {log = console} = {}) {
                 refuseWrite(type, kind, id, entity);
                 const op = {op: kind === 1 ? "create" : "update", type, id, entity};
                 if (kind === 2 && VALUES.has(type)) op.valueChanged = type === T.PLAIN_VALUE && store.get(type, id)?.value !== entity.value;
+                // The store holds a node invite and an agent link without
+                // the hash of its token.
+                if (type === T.NODE_INVITE || type === T.AGENT_SESSION_INVITE) delete entity.tokenHash;
+                if (type === T.SECRET) {
+                    // The store holds a secret without the value its write states.
+                    if (entity.value?.length) {
+                        stated.push({id, value: new TextDecoder().decode(entity.value)});
+                        op.valueChanged = kind === 2;
+                    }
+                    delete entity.value;
+                }
+                if (type === T.ASSET && (kind === 1 || store.get(type, id)?.storageKey !== entity.storageKey)) {
+                    if (!uploadedContent.has(entity.storageKey)) throw refuse(409, "The content store does not hold the content the asset names");
+                    op.valueChanged = true;
+                    named.push({id, storageKey: entity.storageKey});
+                }
+                if (type === T.NODE && entity.status === 8 && store.get(T.NODE, id)?.status !== 8) {
+                    const held = store.all(T.DEPLOYMENT).filter((d) => Number(d.entity.scheduling?.placement?.value?.dedicatedNodes?.nodes?.[0]) === id && Number(d.entity.spaceId) !== 0);
+                    if (held.length) throw refuse(409, "Deployments are still placed on this node");
+                    evicted.push(id);
+                }
                 ops.push(op);
                 if (type === T.DEPLOYMENT) started.push(id);
             }
             const receipt = store.commit(SIGNED_IN_USER, ops);
+            for (const id of evicted) store.commit(0, [{op: "update", type: T.NODE_STATUS, id, entity: {...store.get(T.NODE_STATUS, id), updatedAt: new Date(), isConnected: false}}]);
+            for (const {id, storageKey} of named) assetContent.set(`${id}:${store.latest(T.ASSET, id).meta.valueVersion}`, uploadedContent.get(storageKey));
+            for (const {id, value} of stated) secretValues.set(`${id}:${store.latest(T.SECRET, id).meta.valueVersion}`, value);
             for (const id of started) setTimeout(() => void rollout(id), 600);
-            return receipt;
+            return {result: {receipt}};
         },
 
-        async postV1AgentSessionsApprove({sessionId}) {
-            const item = store.all(T.AGENT_SESSION).find((s) => s.entity.sessionId === sessionId);
-            const entity = {...item.entity, status: 2, approvedAt: new Date()};
-            delete entity.approvalCode;
-            store.commit(SIGNED_IN_USER, [{op: "update", type: T.AGENT_SESSION, id: item.id, entity}]);
-            return rt("AgentSession", entity);
-        },
         async postV1AgentSessionsRevoke({sessionId}) {
             const item = store.all(T.AGENT_SESSION).find((s) => s.entity.sessionId === sessionId);
             store.commit(SIGNED_IN_USER, [{op: "update", type: T.AGENT_SESSION, id: item.id, entity: {...item.entity, status: item.entity.status === 1 ? 3 : 4}}]);
@@ -1383,19 +1377,20 @@ export function installServer(capi, {log = console} = {}) {
         async postV1ArchiveStatus() { await sleep(250); return buildArchiveStatus(store); },
         async postV1GlobalExportedConfig() { return rt("ExportedConfigBlob", {blob: bytesOf("export", 2048)}); },
 
-        async postV1SecretsCreate(request) { return secrets.create(request).update; },
         async postV1SecretsGenerate(request) { return secrets.create(request).update; },
-        async postV1SecretsSet({secretId, value, updateReferencingDeployments}) {
-            const update = secrets.set(Number(secretId), null, updateReferencingDeployments, "secret");
-            secretValues.set(`${secretId}:${store.latest(T.SECRET, Number(secretId)).meta.valueVersion}`, new TextDecoder().decode(value || new Uint8Array()));
-            return update;
-        },
-        async postV1SecretsRename({secretId, newKey}) { return secrets.rename(Number(secretId), newKey); },
-        async postV1SecretsMove({secretId, vaultDirectoryId, spaceId, referencingDeployments}) { return moveValue(secrets, T.SECRET, Number(secretId), vaultDirectoryId, spaceId, referencingDeployments); },
         async postV1SecretsReveal({secretId, version}) {
             await sleep(150);
             const value = secretValues.get(`${secretId}:${version}`) ?? revealDefault(Number(secretId), Number(version));
             return rt("SecretRevealResponse", {value: new TextEncoder().encode(value)});
+        },
+        // A secret holds a certificate when its name says so, and the
+        // certificate covers the hostnames under example.com.
+        async postV1SecretsCheckCertificate({secretId, hostname}) {
+            await sleep(150);
+            const name = String(store.get(T.SECRET, Number(secretId))?.fs?.key || "");
+            if (!/cert|tls/i.test(name)) return rt("SecretCertificateCheck", {result: 2});
+            const notAfter = new Date(Date.now() + 60 * 24 * 3600 * 1000);
+            return rt("SecretCertificateCheck", {result: /(^|\.)example\.com$/.test(String(hostname)) ? 1 : 3, notAfter});
         },
         async postV1RootKeyRotate() {
             await sleep(400);
@@ -1409,12 +1404,8 @@ export function installServer(capi, {log = console} = {}) {
 
 
 
-        async getV1NodesEnrollmentsInfo() { return rt("NodeEnrollmentInfo", {enrollmentTlsSpkiSha256: "4f2a9c1e7b3d5a8f0c6e2b9d1a7f3c5e8b0d2f4a6c8e0b1d3f5a7c9e1b3d5f7a"}); },
-        async postV1NodesEvict({identifier}) {
-            const item = nodeByIdentifier(identifier);
-            const update = updateNode(identifier, (n) => ({...n, status: 8}));
-            store.commit(0, [{op: "update", type: T.NODE_STATUS, id: item.id, entity: {...store.get(T.NODE_STATUS, item.id), updatedAt: new Date(), isConnected: false}}]);
-            return update;
+        async getV1NodeInvitesClusterCa() {
+            return rt("ClusterCaFingerprint", {fingerprint: "sha256:4f2a9c1e7b3d5a8f0c6e2b9d1a7f3c5e8b0d2f4a6c8e0b1d3f5a7c9e1b3d5f7a"});
         },
         async postV1NodesExposure({identifier}) {
             const item = nodeByIdentifier(identifier);
@@ -1427,16 +1418,9 @@ export function installServer(capi, {log = console} = {}) {
                 acmeHostnames: ["api.example.com"], githubToken: true,
             });
         },
-        async postV1NodesEnrollmentsAccept({id, nodeName}) {
-            const item = store.latest(T.NODE, Number(id));
-            if (!item) throw refuse(404, "Enrollment request not found");
-            const entity = {...clone(item.entity), status: 4, operator: {...item.entity.operator, name: nodeName, enrolledTime: new Date()}};
-            delete entity.enrollmentRequestedAt;
-            store.commit(SIGNED_IN_USER, [{op: "update", type: T.NODE, id: item.id, entity}]);
-            return rt("EnrollmentRequestStatus", {id: item.id, createdAt: new Date(), requestingMachineId: entity.reported.identifier, opendeployVersion: AGENT_VERSION, status: 4, isConnected: true});
-        },
     };
 
+    const uploadedContent = new Map();
     const assetVersion = (assetId, version) => {
         const history = store.history(T.ASSET, Number(assetId));
         return history.find((h) => Number(h.meta.valueVersion) === Number(version)) || history[history.length - 1];
@@ -1444,6 +1428,10 @@ export function installServer(capi, {log = console} = {}) {
 
     installFetch(async (url, init) => {
         const u = new URL(url, location.origin);
+        if (u.pathname === "/v1/assets/content" && init?.method === "POST") {
+            const body = new Uint8Array(await new Response(init?.body).arrayBuffer());
+            return new Response(await upload(body), {status: 200});
+        }
         if (u.pathname === "/v1/assets/content") {
             const version = assetVersion(u.searchParams.get("asset_id"), u.searchParams.get("version"));
             const bytes = assetContent.get(`${version?.id}:${version?.meta.valueVersion}`) || bytesOf(`asset-${version?.id}`, Math.min(4096, Number(version?.entity.sizeBytes || 64)));
@@ -1452,24 +1440,17 @@ export function installServer(capi, {log = console} = {}) {
         if (u.pathname === "/v1/tls/ca.crt") {
             return new Response(dataset.rows.length ? "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUFixtureLocalWebUiCA\n-----END CERTIFICATE-----\n" : "", {status: 200});
         }
-        if (u.pathname === "/v1/assets/upload") {
-            const body = new Uint8Array(await new Response(init?.body).arrayBuffer());
-            return new Response(await upload(u.searchParams, body), {status: 200});
-        }
         return null;
     }, log);
 
-    const upload = async (params, bytes) => {
-        const key = params.get("key");
-        const spaceId = Number(params.get("space_id") || 0);
-        const directoryId = Number(params.get("directory_id") || 0);
-        const existing = store.all(T.ASSET).find((a) => a.entity.fs.key === key && Number(a.entity.spaceId) === spaceId && Number(a.entity.fs.directoryId || 0) === directoryId);
-        const id = existing ? existing.id : store.nextId(T.ASSET);
+    // upload is the content upload: it keeps the bytes under a storage key
+    // and answers with what an asset states to name them. A write of an
+    // asset names the key after.
+    const upload = async (bytes) => {
         const sha256 = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-        const entity = {id, fs: {key, ...(directoryId ? {directoryId} : {})}, spaceId, sizeBytes: bytes.length, sha256, storageKey: `a/${commitSha(`up${id}${Date.now()}`).slice(0, 32)}`};
-        const update = store.commit(SIGNED_IN_USER, [{op: existing ? "update" : "create", type: T.ASSET, id, entity, valueChanged: true}]);
-        assetContent.set(`${id}:${store.latest(T.ASSET, id).meta.valueVersion}`, bytes);
-        return model.encodeBlockFrame(update);
+        const storageKey = `a/${commitSha(`up${uploadedContent.size}${Date.now()}`).slice(0, 32)}`;
+        uploadedContent.set(storageKey, bytes);
+        return model.encodeStoredAssetContent({storageKey, sha256, sizeBytes: bytes.length});
     };
     installXhr(upload);
 
@@ -1537,7 +1518,7 @@ function installXhr(upload) {
                     this.upload.onprogress?.({loaded, total: bytes.length, lengthComputable: true});
                     await sleep(120);
                 }
-                const encoded = this.fixtureUrl.pathname === "/v1/assets/upload" ? await upload(this.fixtureUrl.searchParams, bytes) : null;
+                const encoded = this.fixtureUrl.pathname === "/v1/assets/content" ? await upload(bytes) : null;
                 Object.defineProperty(this, "status", {value: encoded ? 200 : 404});
                 Object.defineProperty(this, "response", {value: encoded ? encoded.buffer : new ArrayBuffer(0)});
                 this.onload?.();

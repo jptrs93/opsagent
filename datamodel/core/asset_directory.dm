@@ -1,21 +1,30 @@
-type AssetDirectory@11 root {
+type AssetDirectory@R11 {
     id@1: u64 [key]
-    space_id@2: Space.id [mutable = false]
-    key@3: string [max_length = 255, min_length = 1]
+    space_id@2: Space.id
+    key@3: FileName
     parent_id@4: ?AssetDirectory.id
-    laws {
-        file_name {
-            forbid key in [".", ".."]
-            forbid key.contains("/") || key.contains("\\") || key.contains("\u0000")
-        }
-        parent_in_space {
-            assert parent_id is absent || parent_id->space_id == space_id
-        }
-        not_own_parent {
+    laws value {
+        not_own_parent@1 {
             forbid parent_id == id
         }
-        asset_directory_sibling_key {
+        not_in_system_space@5 {
+            prose "space_id is not the system space (0)"
+        }
+    }
+    laws instance {
+        fixed_after_creation@2 on update {
+            immutable (space_id)
+        }
+    }
+    laws entity {
+        parent_in_space@3 {
+            assert parent_id is absent || parent_id->space_id == space_id
+        }
+        asset_directory_sibling_key@4 {
             unique (space_id, parent_id, key)
+        }
+        no_parent_cycle@6 {
+            prose "following parent_id from a directory never reaches the directory again"
         }
     }
 }

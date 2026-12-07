@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/app/primary/domain/values"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 )
 
 var InvalidReferencingDeploymentsErr = apigen.NewApiErr(
@@ -20,30 +20,11 @@ var ReferencingDeploymentsChangedErr = apigen.NewApiErr(
 	http.StatusConflict,
 )
 
-func requestedDeploymentVersions(update bool, refs []apigen.DeploymentExpectedBlockSeq) ([]apigen.DeploymentExpectedBlockSeq, error) {
-	if !update && len(refs) != 0 {
-		return nil, InvalidReferencingDeploymentsErr
-	}
-	seen := make(map[uint64]struct{}, len(refs))
-	out := make([]apigen.DeploymentExpectedBlockSeq, 0, len(refs))
-	for _, ref := range refs {
-		if ref.DeploymentID == 0 || ref.ExpectedBlockSeq < 0 {
-			return nil, InvalidReferencingDeploymentsErr
-		}
-		if _, duplicate := seen[ref.DeploymentID]; duplicate {
-			return nil, InvalidReferencingDeploymentsErr
-		}
-		seen[ref.DeploymentID] = struct{}{}
-		out = append(out, ref)
-	}
-	return out, nil
-}
-
 func versionedValueSetError(err error) error {
 	switch {
-	case errors.Is(err, values.ErrInvalidReferencingDeployments):
+	case errors.Is(err, state.ErrInvalidReferencingDeployments):
 		return InvalidReferencingDeploymentsErr
-	case errors.Is(err, values.ErrReferencingDeploymentsChanged):
+	case errors.Is(err, state.ErrReferencingDeploymentsChanged):
 		return ReferencingDeploymentsChangedErr
 	default:
 		return err

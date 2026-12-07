@@ -84,11 +84,6 @@ func (q *Queries) ListUserRows(ctx context.Context) ([]UserRow, error) {
 	return out, rows.Err()
 }
 
-func (q *Queries) GetUser(ctx context.Context, userID uint64) (apigen.User, error) {
-	r, err := q.GetUserRow(ctx, userID)
-	return r.Public(), err
-}
-
 func (q *Queries) ListUsers(ctx context.Context) ([]apigen.User, error) {
 	rows, err := q.ListUserRows(ctx)
 	if err != nil {

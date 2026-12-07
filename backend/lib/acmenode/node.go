@@ -18,6 +18,7 @@ import (
 
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"golang.org/x/crypto/acme"
 )
 
@@ -29,12 +30,114 @@ const (
 	reportInterval = 10 * time.Second
 )
 
-// Primary is what a node reports to on an attempt.
+// Primary is what a node states its writes to. Write answers with the
+// refusal of a write the primary refused, and nil for a write it made.
 type Primary interface {
-	ReportChallenge(ctx context.Context, attemptID uint64, token, keyAuthorization string) error
-	ReportReady(ctx context.Context, attemptID uint64) error
-	RegisterCertificate(ctx context.Context, attemptID uint64, chainPEM, keyPEM []byte) error
-	ReportFailure(ctx context.Context, attemptID uint64, reason string) error
+	Write(ctx context.Context, write *apigen.WriteRequest) (*apigen.OperationError, error)
+}
+
+// errNoReport is the answer of a report that the attempt, as the node holds
+// it now, no longer takes.
+var errNoReport = errors.New("the attempt no longer takes this report")
+
+// report states one report on an attempt: an update of the attempt as the
+// node holds it, with what change makes of it, at the version after the one
+// the node holds. An attempt that was written since the node read it refuses
+// the write as stale, and the report is made again on the attempt the next
+// frame of the projection brings. change returns errNoReport when that
+// attempt no longer takes the report.
+func (n *Node) report(ctx context.Context, attemptID uint64, change func(*apigen.AcmeIssuanceAttempt) error) error {
+	return n.write(ctx, attemptID, func(_ State, attempt apigen.AcmeIssuanceAttempt, version uint32) (*apigen.WriteRequest, error) {
+		if err := change(&attempt); err != nil {
+			return nil, err
+		}
+		return &apigen.WriteRequest{
+			OperationGroupID: apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_REPORT,
+			Mutations:        []apigen.Mutation{apigen.AcmeIssuanceAttemptUpdateOf(version+1, attempt)},
+		}, nil
+	})
+}
+
+// write states one write on an attempt, which build makes of the attempt
+// and its version as the node holds them. A write the primary refuses as
+// stale is made again on what the next frame of the projection brings.
+func (n *Node) write(ctx context.Context, attemptID uint64, build func(state State, attempt apigen.AcmeIssuanceAttempt, version uint32) (*apigen.WriteRequest, error)) error {
+	updates, unsubscribe := n.Holder.Subscribe()
+	defer unsubscribe()
+	for {
+		state := n.Holder.Get()
+		index := slices.IndexFunc(state.Attempts, func(a apigen.AcmeIssuanceAttempt) bool { return a.ID == attemptID })
+		if index < 0 || !state.Live {
+			return errNoReport
+		}
+		write, err := build(state, state.Attempts[index], state.Versions[attemptID])
+		if err != nil {
+			return err
+		}
+		refused, err := n.Primary.Write(ctx, write)
+		if err != nil {
+			return err
+		}
+		if refused == nil {
+			return nil
+		}
+		if refused.Rejection.Value.Stale == nil {
+			return fmt.Errorf("the primary refused the write: %+v", refused.Rejection.Value)
+		}
+		select {
+		case <-updates:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// reportCertificate states the certificate of an attempt: the internal
+// secret of its hostname with the chain and the key of the leaf as the value
+// the write states, and the attempt as issued with the reference to that
+// version of the secret and the validity of the leaf. A hostname that has a
+// certificate has its secret, which the write gives its next version. The
+// secret of a first certificate is created, and the attempt names it by the
+// placeholder of its mutation.
+func (n *Node) reportCertificate(ctx context.Context, attemptID uint64, chainPEM, keyPEM []byte) error {
+	block, _ := pem.Decode(chainPEM)
+	if block == nil {
+		return errors.New("the order returned no certificate")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return fmt.Errorf("parsing the certificate of the order: %w", err)
+	}
+	return n.write(ctx, attemptID, func(state State, attempt apigen.AcmeIssuanceAttempt, version uint32) (*apigen.WriteRequest, error) {
+		secret := apigen.Secret{
+			Fs:    apigen.SecretFs{Key: laws.AcmeCertificateSecretName(attempt.Hostname)},
+			Value: slices.Concat(chainPEM, []byte("\n"), keyPEM),
+		}
+		kind, ref := apigen.MutationKind_MUTATION_KIND_CREATE, apigen.SecretRef{SecretID: apigen.PlaceholderID(0), Version: 1}
+		if held, ok := Bindings(state.Attempts)[attempt.Hostname]; ok {
+			secret.ID = held.ID
+			kind, ref = apigen.MutationKind_MUTATION_KIND_UPDATE, apigen.SecretRef{SecretID: held.ID, Version: held.Version + 1}
+		}
+		attempt.State = apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_ISSUED
+		attempt.Certificate = apigen.Some(apigen.AcmeIssuedCertificate{Secret: ref, NotAfter: leaf.NotAfter, NotBefore: leaf.NotBefore})
+		return &apigen.WriteRequest{
+			OperationGroupID: apigen.OperationGroup_OPERATION_GROUP_ACME_ATTEMPT_CERTIFICATE,
+			Mutations: []apigen.Mutation{
+				apigen.SecretValueMutationOf(kind, ref.Version, secret),
+				apigen.AcmeIssuanceAttemptUpdateOf(version+1, attempt),
+			},
+		}, nil
+	})
+}
+
+func (n *Node) reportChallenge(ctx context.Context, attemptID uint64, answer apigen.AcmeChallengeAnswer) error {
+	return n.report(ctx, attemptID, func(a *apigen.AcmeIssuanceAttempt) error {
+		if a.State != apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_REQUESTED {
+			return errNoReport
+		}
+		a.State, a.Challenge = apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_POSTED, apigen.Some(answer)
+		return nil
+	})
 }
 
 // DirectoryURL is the directory of the CA a node orders from.
@@ -193,7 +296,14 @@ func (n *Node) reportReady(ctx context.Context, attemptID uint64) {
 	n.mu.Unlock()
 	reportCtx, cancel := context.WithTimeout(ctx, reportTimeout)
 	defer cancel()
-	if err := n.Primary.ReportReady(reportCtx, attemptID); err != nil {
+	err := n.report(reportCtx, attemptID, func(a *apigen.AcmeIssuanceAttempt) error {
+		if a.State != apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_CHALLENGE_POSTED || reported(a, n.NodeID) {
+			return errNoReport
+		}
+		a.ReadyReports = append(slices.Clone(a.ReadyReports), apigen.AcmeChallengeReadyReport{Node: n.NodeID, Time: time.UnixMilli(time.Now().UnixMilli())})
+		return nil
+	})
+	if err != nil && !errors.Is(err, errNoReport) {
 		slog.WarnContext(ctx, fmt.Sprintf("reporting that the answer of ACME attempt %d is served failed", attemptID), "err", err)
 	}
 }
@@ -202,7 +312,15 @@ func (n *Node) fail(ctx context.Context, attemptID uint64, cause error) {
 	slog.WarnContext(ctx, fmt.Sprintf("ACME attempt %d failed", attemptID), "err", cause)
 	reportCtx, cancel := context.WithTimeout(ctx, reportTimeout)
 	defer cancel()
-	if err := n.Primary.ReportFailure(reportCtx, attemptID, cause.Error()); err != nil {
+	err := n.report(reportCtx, attemptID, func(a *apigen.AcmeIssuanceAttempt) error {
+		if !a.State.Open() {
+			return errNoReport
+		}
+		a.State = apigen.AcmeIssuanceState_ACME_ISSUANCE_STATE_FAILED
+		a.Failure = apigen.Some(apigen.AcmeIssuanceFailure{Reason: cause.Error(), RetryAfter: time.UnixMilli(time.Now().Add(apigen.AcmeRetryDelay(a.Attempt)).UnixMilli())})
+		return nil
+	})
+	if err != nil && !errors.Is(err, errNoReport) {
 		slog.WarnContext(ctx, fmt.Sprintf("reporting the failure of ACME attempt %d failed", attemptID), "err", err)
 	}
 }
@@ -220,7 +338,7 @@ func challengeType(method apigen.AcmeChallenge) string {
 func (n *Node) issue(ctx context.Context, r *run, attempt apigen.AcmeIssuanceAttempt) {
 	chain, key, err := n.order(ctx, r, attempt)
 	if err == nil {
-		err = n.Primary.RegisterCertificate(ctx, attempt.ID, chain, key)
+		err = n.reportCertificate(ctx, attempt.ID, chain, key)
 	}
 	if err == nil {
 		slog.InfoContext(ctx, fmt.Sprintf("ACME certificate registered for %s attempt=%d", attempt.Hostname, attempt.ID))
@@ -259,7 +377,7 @@ func (n *Node) order(ctx context.Context, r *run, attempt apigen.AcmeIssuanceAtt
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := n.Primary.ReportChallenge(ctx, attempt.ID, challenge.Token, keyAuthorization); err != nil {
+		if err := n.reportChallenge(ctx, attempt.ID, apigen.AcmeChallengeAnswer{Token: challenge.Token, KeyAuthorization: keyAuthorization}); err != nil {
 			return nil, nil, fmt.Errorf("reporting the challenge: %w", err)
 		}
 		select {

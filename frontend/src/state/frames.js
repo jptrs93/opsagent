@@ -3,8 +3,8 @@
 // stand in for the server. The app never builds a frame.
 import {encodeStateLeaf} from '../capi/model.js';
 import {
-    ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, INSTANCE,
-    INSTANCE_STATUS, NETWORK_POLICY, NIX_STORE_RESET, NODE, NODE_ACCESS_POLICY, NODE_STATUS, PLAIN_VALUE, SECRET, SPACE,
+    ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, INSTANCE,
+    INSTANCE_STATUS, NETWORK_POLICY, NIX_STORE_RESET, NODE, NODE_ACCESS_POLICY, NODE_INVITE, NODE_OBSERVED_STATUS, NODE_PROFILE, NODE_REPORTED_STATUS, PLAIN_VALUE, SECRET, SERVICE_ACCOUNT, SPACE,
     SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER, USER_INVITE, USER_RECOVERY, USER_SESSION, VAULT_DIRECTORY,
 } from './tree.js';
 
@@ -20,12 +20,14 @@ const kinds = {
     [INSTANCE]: ['instance', 'instance'], [SECRET]: ['secret', 'secret'], [PLAIN_VALUE]: ['plainValue', 'plainValue'],
     [VAULT_DIRECTORY]: ['vaultDirectory', 'vaultDirectory'], [ASSET]: ['asset', 'asset'], [ASSET_DIRECTORY]: ['assetDirectory', 'assetDirectory'],
     [USER]: ['user', 'user'], [AGENT_SESSION]: ['agentSession', 'session'], [USER_SESSION]: ['userSession', 'session'],
-    [USER_INVITE]: ['userInvite', 'invite'], [USER_RECOVERY]: ['userRecovery', 'recovery'],
-    [INSTANCE_STATUS]: ['instanceStatus'], [NODE_STATUS]: ['nodeStatus'],
+    [USER_INVITE]: ['userInvite', 'invite'], [USER_RECOVERY]: ['userRecovery', 'recovery'], [NODE_INVITE]: ['nodeInvite', 'invite'],
+    [NODE_PROFILE]: ['nodeProfile', 'nodeProfile'], [SERVICE_ACCOUNT]: ['serviceAccount', 'serviceAccount'],
+    [AGENT_SESSION_INVITE]: ['agentSessionInvite', 'invite'],
+    [INSTANCE_STATUS]: ['instanceStatus'], [NODE_OBSERVED_STATUS]: ['nodeObservedStatus'], [NODE_REPORTED_STATUS]: ['nodeReportedStatus'],
 };
 
 const clusterLists = {[NODE]: 2, [NETWORK_POLICY]: 3, [SPACE_DOMAIN_POLICY]: 4, [NODE_ACCESS_POLICY]: 5, [AUTHZ_GRANT_TEMPLATE]: 6, [AUTHZ_GRANT]: 7,
-    [USER_INVITE]: 12, [USER_RECOVERY]: 13};
+    [USER_INVITE]: 12, [USER_RECOVERY]: 13, [NODE_INVITE]: 14, [NODE_PROFILE]: 15, [SERVICE_ACCOUNT]: 16};
 const valueLists = {[SECRET]: 3, [PLAIN_VALUE]: 4, [ASSET]: 6};
 const directoryLists = {[VAULT_DIRECTORY]: 5, [ASSET_DIRECTORY]: 7};
 
@@ -35,7 +37,8 @@ export const elementOf = (type, id, {space = 1} = {}) => ({tree: CORE, path: [2,
 // pathOf is where the leaf of an entity sits. where names what the id does
 // not: the space of a space-owned entity, the version of a deployment or a
 // value, the deployment of an instance or a status, the version a status is,
-// the user of a session, the group of an ACME attempt.
+// the user of a session or of an agent session invite, the group of an ACME
+// attempt.
 export function pathOf(type, id, where = {}) {
     const {space = 1, version = 1, deployment = 0, user = 0, group = 1} = where;
     if (type === SYSTEM_CONFIG) return {tree: CORE, path: [1, 1]};
@@ -48,9 +51,11 @@ export function pathOf(type, id, where = {}) {
     if (directoryLists[type]) return {tree: CORE, path: [2, space, directoryLists[type], id]};
     if (type === USER) return {tree: CORE, path: [3, id]};
     if (type === INSTANCE_STATUS) return {tree: REPORTED, path: [1, space, 2, deployment, 2, id, 3, version]};
-    if (type === NODE_STATUS) return {tree: REPORTED, path: [2, id, 3, version]};
+    if (type === NODE_OBSERVED_STATUS) return {tree: REPORTED, path: [2, id, 3, version]};
+    if (type === NODE_REPORTED_STATUS) return {tree: REPORTED, path: [8, id, 3, version]};
     if (type === AGENT_SESSION) return {tree: CORE, path: [4, user, 2, id]};
     if (type === USER_SESSION) return {tree: CORE, path: [4, user, 3, id]};
+    if (type === AGENT_SESSION_INVITE) return {tree: CORE, path: [4, user, 4, id]};
     throw new Error(`no path for entity type ${type}`);
 }
 
@@ -86,7 +91,7 @@ const reconcilingCounts = [SYSTEM_CONFIG, NETWORK_POLICY, SPACE_DOMAIN_POLICY, N
 const countFields = {
     [DEPLOYMENT]: 'deploymentCounts', [INSTANCE]: 'instanceCounts', [NODE]: 'nodeCounts',
     [SECRET]: 'valueCounts', [PLAIN_VALUE]: 'valueCounts', [ASSET]: 'valueCounts',
-    [INSTANCE_STATUS]: 'instanceStatusCounts', [NODE_STATUS]: 'nodeStatusCounts',
+    [INSTANCE_STATUS]: 'instanceStatusCounts', [NODE_OBSERVED_STATUS]: 'nodeStatusCounts', [NODE_REPORTED_STATUS]: 'nodeStatusCounts',
     ...Object.fromEntries(reconcilingCounts.map(type => [type, 'reconcilingCounts'])),
 };
 
@@ -117,13 +122,20 @@ export const gone = (type, id, where = {}) => ({...pathOf(type, id, where), remo
 export const goneElement = (type, id, where = {}) => ({...elementOf(type, id, where), removed: true, leaf: new Uint8Array()});
 export const gonePath = (tree, path) => ({tree, path, removed: true, leaf: new Uint8Array()});
 
+// blockMeta is a block as a block frame states it: its number, its epoch,
+// its time and its seal. The event number of each stream stands at the block
+// number unless it is given.
+export const blockMeta = (blockSeq, {time = blockSeq * 1000, core = blockSeq, reported = blockSeq} = {}) => ({
+    blockSeq, epoch: 1, time,
+    seal: {core: {writeSeq: core, hash: new Uint8Array(32)}, reported: {writeSeq: reported, hash: new Uint8Array(32)}},
+});
+
 // blockFrame is the changes as a block frame states them: a frame for each
 // tree, in the order given. The builders above name the tree of a change,
-// and a block frame states it by the frame the change is in. The event
-// number of each stream stands at the block number.
-export const blockFrame = (blockSeq, changes) => {
-    const of = tree => ({writeSeq: blockSeq, changes: changes.filter(change => change.tree === tree).map(({tree: _, ...change}) => change)});
-    return {blockSeq, time: blockSeq * 1000, core: of(CORE), reported: of(REPORTED)};
+// and a block frame states it by the frame the change is in.
+export const blockFrame = (blockSeq, changes, at) => {
+    const of = tree => ({changes: changes.filter(change => change.tree === tree).map(({tree: _, ...change}) => change)});
+    return {block: blockMeta(blockSeq, at), core: of(CORE), reported: of(REPORTED)};
 };
 
 export const frame = (blockSeq, changes, extra = {}) => ({blockSeq, block: blockFrame(blockSeq, changes), ...extra});

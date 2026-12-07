@@ -282,14 +282,31 @@ func testNode(s *Engine, identifier string) testNodeRef {
 	return testNodeRef{ID: row.Event.NodeID, Identifier: identifier}
 }
 
-func setNodeStatusForTest(s *Engine, identifier string, connected bool, at time.Time) {
+func connectionStatusForTest(ctx context.Context, q *pq.Queries, identifier string, connected bool, at time.Time) (*apigen.NodeObservedStatus, error) {
+	id, err := q.GetNodeIDByIdentifier(ctx, identifier)
+	if err != nil {
+		return nil, err
+	}
+	status, err := q.LatestNodeObservedStatus(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	status.BumpUpdatedAt()
+	status.IsConnected = connected
+	if connected {
+		status.LastConnectedAt = apigen.TimeOf(time.UnixMilli(at.UnixMilli()))
+	}
+	return status, nil
+}
+
+func setNodeObservedStatusForTest(s *Engine, identifier string, connected bool, at time.Time) {
 	ctx := context.Background()
 	erru.Must(0, Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
-		status, err := q.NodeConnectionStatus(ctx, identifier, connected, time.UnixMilli(at.UnixMilli()))
+		status, err := connectionStatusForTest(ctx, q, identifier, connected, at)
 		if err != nil {
 			return err
 		}
-		write, err := q.NextNodeStatus(ctx, status)
+		write, err := q.NextNodeObservedStatus(ctx, status)
 		if err != nil {
 			return err
 		}

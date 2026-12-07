@@ -2,6 +2,7 @@ package webuihandler
 
 import (
 	"crypto/subtle"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -82,16 +83,20 @@ func (h *Handler) PostV1UserSessionsRevoke(ctx apigen.Context, req *apigen.UserS
 	if strings.TrimSpace(req.SessionID) == "" {
 		return UserSessionNotFoundErr
 	}
-	revoked, err := users.RevokeUserSession(h.Store, ctx.Author(), req.SessionID, ctx.User.ID, time.Now())
-	if err != nil {
-		return fmt.Errorf("revoking user session: %w", err)
+	row, err := h.Store.Queries().GetUserSession(ctx, req.SessionID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && row.UserID != ctx.User.ID {
+		return UserSessionNotFoundErr
 	}
-	if !revoked {
-		rec, fetchErr := users.UserSessionByID(h.Store.Queries(), req.SessionID)
-		if fetchErr != nil || rec.UserID != ctx.User.ID {
-			return UserSessionNotFoundErr
-		}
+	if err != nil {
+		return fmt.Errorf("fetching user session: %w", err)
+	}
+	if row.RevokedAt != 0 {
 		return nil
+	}
+	session := row.Entity()
+	session.RevokedAt = apigen.Some(time.Now().Truncate(time.Second))
+	if _, err := h.viewedUpdate(ctx, apigen.CoreEntityType_CORE_ENTITY_USER_SESSION, row.ID, apigen.CoreEntityValueOneof{UserSession: session}); err != nil {
+		return fmt.Errorf("revoking user session: %w", err)
 	}
 	slog.InfoContext(ctx, "revoked user session", "session", req.SessionID, "user", ctx.User.ID)
 	return nil

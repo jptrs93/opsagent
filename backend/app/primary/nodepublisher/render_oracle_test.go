@@ -8,9 +8,9 @@ import (
 	"strings"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
 	"github.com/jptrs93/opsagent/backend/lib/ingressplan"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 )
 
 type renderInputs struct {
@@ -45,6 +45,9 @@ type renderContext struct {
 	byNode       map[uint64][]int
 	bySpace      map[uint64][]int
 	byDeployment map[uint64][]int
+	// proxies is the placement of the proxy of each node, which is no
+	// instance: the fold writes the route of the proxy of every member.
+	proxies      map[uint64]int
 	services     []apigen.ProjectionDnsService
 	serviceIndex map[uint64]int
 	policyRules  []apigen.NetPolicyRule
@@ -61,6 +64,7 @@ func prepareRender(prefix network.Prefix, inputs renderInputs, plan ingressPlan)
 		byNode:       make(map[uint64][]int),
 		bySpace:      make(map[uint64][]int),
 		byDeployment: make(map[uint64][]int),
+		proxies:      make(map[uint64]int),
 		serviceIndex: make(map[uint64]int),
 		out:          make(map[uint64]map[uint64]struct{}),
 		in:           make(map[uint64]map[uint64]struct{}),
@@ -76,6 +80,14 @@ func prepareRender(prefix network.Prefix, inputs renderInputs, plan ingressPlan)
 		}
 		rc.nodes[node.ID] = apigen.ProjectionPeer{NodeID: node.ID, UnderlayAddress: underlay, WgPublicKey: node.Reported.WgPublicKey, WgListenPort: uint32(network.DefaultWGListenPort), IngressPublish: plan.publish[node.ID]}
 		rc.nodeIDs = append(rc.nodeIDs, node.ID)
+		proxy, err := prefix.PlacementCIDR(int32(systemSpaceID), int32(node.ID), 0, int32(nodesoftware.NetproxyInstanceID))
+		if err != nil {
+			panic(fmt.Sprintf("deriving the placement prefix of the proxy of node %d: %v", node.ID, err))
+		}
+		index := len(rc.placements)
+		rc.placements = append(rc.placements, placement{instanceID: nodesoftware.NetproxyInstanceID, nodeID: node.ID, spaceID: systemSpaceID, netproxy: true, placement: proxy})
+		rc.byNode[node.ID] = append(rc.byNode[node.ID], index)
+		rc.proxies[node.ID] = index
 	}
 
 	type ordinalKey struct {
@@ -107,7 +119,6 @@ func prepareRender(prefix network.Prefix, inputs renderInputs, plan ingressPlan)
 			nodeID:       inst.NodeID,
 			deploymentID: deploymentID,
 			spaceID:      cfg.Deployment.SpaceID,
-			netproxy:     internaldeploy.IsNetproxyIdentity(cfg.Deployment.SpaceID, cfg.Deployment.Name),
 			placement:    placementPrefix,
 		}
 		key := ordinalKey{deploymentID, inst.InstanceOrdinal}
@@ -280,9 +291,6 @@ func renderIngressPlan(inputs renderInputs) ingressPlan {
 		in.Nodes = append(in.Nodes, ingressplan.Node{ID: node.ID, HostAddresses: ingressplan.HostAddresses(node.Reported.HostAddresses)})
 	}
 	for _, cfg := range inputs.deployments {
-		if internaldeploy.IsInternalConfig(cfg) {
-			continue
-		}
 		in.Deployments = append(in.Deployments, ingressplan.DeploymentFromSpec(cfg.Deployment.ID, cfg.Deployment.PlacementNodeID(), cfg.Deployment.Name, &cfg.Deployment.Spec))
 	}
 	result := ingressplan.Evaluate(in)

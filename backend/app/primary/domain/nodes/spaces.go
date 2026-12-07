@@ -11,11 +11,11 @@ import (
 	"github.com/jptrs93/goutil/erru"
 	"github.com/jptrs93/goutil/ptru"
 	"github.com/jptrs93/opsagent/backend/apigen"
-	"github.com/jptrs93/opsagent/backend/lib/engine/internaldeploy"
+	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
 
-const DefaultSpaceID uint64 = 1
+const DefaultSpaceID = laws.DefaultSpaceID
 
 func NormalizedUserSpaceID(spaceID uint64) uint64 {
 	if spaceID == 0 {
@@ -41,13 +41,6 @@ func InvalidateNodeRuntimeState(store *state.Engine, nodeID uint64) (int64, erro
 		}
 		for _, event := range instances {
 			inst := event.Value
-			cfg, err := q.GetDeploymentVersion(ctx, inst.Deployment.DeploymentID, inst.Deployment.Version)
-			if err != nil {
-				return err
-			}
-			if internaldeploy.IsSelfConfig(cfg) {
-				continue
-			}
 			previous, err := q.GetLatestInstanceStatus(ctx, inst.ID)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
@@ -64,16 +57,13 @@ func InvalidateNodeRuntimeState(store *state.Engine, nodeID uint64) (int64, erro
 			ms = append(ms, write)
 			invalidated++
 		}
-		previous, err := q.GetLatestNodeStatus(ctx, nodeID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		previous, err := q.LatestNodeObservedStatus(ctx, nodeID)
+		if err != nil {
 			return err
 		}
-		tombstone := &apigen.NodeStatus{NodeID: nodeID}
-		if previous != nil {
-			tombstone.UpdatedAt = previous.UpdatedAt
-		}
+		tombstone := &apigen.NodeObservedStatus{NodeID: nodeID, UpdatedAt: previous.UpdatedAt}
 		tombstone.BumpUpdatedAt()
-		statusWrite, err := q.NextNodeStatus(ctx, tombstone)
+		statusWrite, err := q.NextNodeObservedStatus(ctx, tombstone)
 		if err != nil {
 			return err
 		}
@@ -94,19 +84,4 @@ func ListSpaces(q *pq.Queries) []*apigen.Space {
 		out = append(out, ptru.To(row))
 	}
 	return out
-}
-
-func CreateSpace(store *state.Engine, name string, author apigen.Author) (*apigen.Space, error) {
-	ctx := context.Background()
-	var space *apigen.Space
-	err := state.Write(store, author, func(q *pq.Queries, b *state.Block) error {
-		id, err := q.NextEntityID(ctx, apigen.CoreEntityType_CORE_ENTITY_SPACE)
-		if err != nil {
-			return err
-		}
-		space = &apigen.Space{ID: id, Name: name}
-		b.Apply(ctx, pq.SpaceMutation(pq.Create, *space))
-		return nil
-	})
-	return space, err
 }

@@ -1,0 +1,115 @@
+// The refusal of a write, as the browser reads it. A refused write is
+// answered with one class of refusal, which states identities and paths and
+// no sentence: the sentences are made here.
+import {laws} from './lawTable.js';
+
+export const MALFORMED = 'malformed', GROUP = 'group', ACCESS = 'access', STALE = 'stale', LAWS = 'laws';
+
+// The rules of GroupRule that a page reads.
+export const RULE_UNCHANGED = 4, RULE_MOVE_REFERRERS_DIFFER = 22, RULE_MOVE_MUTATIONS_DIFFER = 23;
+
+const MALFORMED_TEXT = {
+    1: 'The write states no operation group that the primary takes.',
+    2: 'The write states no mutation.',
+    3: 'A mutation has a header that is not one of its kind.',
+    4: 'A mutation has a body that is not the entity its header names.',
+    5: 'The write states an entity twice.',
+    6: 'A value is not of its type.',
+};
+
+const RULE_TEXT = {
+    1: 'This entity type and kind of mutation is not written through a write.',
+    2: 'A create states that the entity is built in, which only the primary states.',
+    3: 'A create states a volume id, which only a move states.',
+    4: 'The update changes nothing.',
+    5: 'The primary does not hold the content the asset names. Upload it again.',
+    6: 'A write of a node changes its name, its status, its software and its profile, and an accept also the time of the enrolment.',
+    7: 'A write moves a member between normal and draining or evicts it, or answers a request for enrolment once. The node of the primary keeps its status.',
+    8: 'A deployment must be stopped before it is deleted.',
+    9: 'A node invite is created with the hash of its token, no use and no revocation.',
+    10: 'Deployments are still placed on this node. Delete them or place them on another node before you evict it.',
+    11: 'A member states the release of its agent and of its proxy, and a release of another version states the hash of its binary.',
+    12: 'An agent link is created with the hash of its token, no use, no revocation and an expiry within a year.',
+    20: 'The mutations are not those of a move.',
+    21: 'The destination is the space the object is in.',
+    22: 'What references the object changed. Review it and try again.',
+    23: 'The mutations of the write are not the move it states.',
+    24: 'Nothing moves to the system space.',
+    26: 'A deployment must be stopped before it is moved.',
+    27: 'A deployment pins a version that is not the current one. Roll it to the current version and repeat the move.',
+    28: 'A value named by a cluster setting cannot leave the global space.',
+    29: 'The content of the asset is not on the primary.',
+    42: 'Disable Backup and wait for large assets to migrate locally before changing the large asset S3 configuration.',
+    43: 'Secrets are locked.',
+    44: 'The certificate of the web listener must contain a PEM certificate chain and private key.',
+    45: 'A listener the settings name cannot be bound.',
+    130: 'The mutations are not updates the group of viewed updates takes.',
+    131: 'The update changes more than the one change its entity takes.',
+    132: 'A name has no space around it, and the time of a session is in whole seconds.',
+    133: 'The request of the agent is past its time limit. Ask the agent to request a session again.',
+    140: 'The mutations are not the approval or the rejection of a user.',
+    141: 'An approval makes a locked user active and gives grants to that user alone, and a user in recovery is given none. A rejection is of a user who was not approved, and gives no grant.',
+    150: 'The mutations are not the report of a node.',
+    151: 'A node reports its underlay address, its WireGuard key, its host addresses, its machine, the software it runs and the profile it applied, and changes nothing else.',
+    152: 'A node states its underlay address, its WireGuard key in its canonical form and its host addresses in order.',
+    153: 'The underlay address is of another address family than the other members.',
+};
+
+const ACCESS_TEXT = 'Access denied: you do not have permission for this, or something it names does not exist.';
+const STALE_TEXT = 'It changed since this page read it. Review the current state and try again.';
+
+const lawKey = (l) => [l.module, l.level, l.owner, l.ownerN, l.kind, l.n].map(Number).join('.');
+
+// lawName is the name of a law as the data model writes it, and its
+// identity: ["Deployment.volume_held_once", "core.entity.Deployment@R1.13"]. A law the
+// data model implies and does not name (a key, a reference that exists, the
+// transitions of an enum) is named by its identity. A law the table does not
+// hold is named by its numbers.
+export function lawName(identity) {
+    const known = laws[lawKey(identity)];
+    return known ? [known[1] || known[0], known[0]] : [`law ${lawKey(identity)}`, lawKey(identity)];
+}
+
+const STEP = {1: (s) => `.${s.n}`, 2: (s) => `[${s.n}]`, 3: (s) => `{${s.key?.length ? new TextDecoder().decode(s.key) : s.n}}`, 4: (s) => `|${s.n}`};
+
+// pathText writes a path by the tags of the data model: .2 a field, [0] a
+// position, {key} a map key, |3 an alternative of a union.
+export const pathText = (path) => (path?.steps || []).map((s) => (STEP[s.kind] || (() => '?'))(s)).join('').replace(/^\./, '');
+
+const sentenceOfLaw = (v) => {
+    const [name] = lawName(v.law);
+    const paths = (v.paths || []).map(pathText).filter(Boolean);
+    return paths.length ? `${name} (at ${paths.join(', ')})` : name;
+};
+
+// refusalOf reads the refusal of a write: its class, what the class states,
+// and a sentence for a page that has none of its own.
+export function refusalOf(operationError) {
+    const v = operationError?.rejection?.value || {};
+    if (v.malformed) return {class: MALFORMED, reason: v.malformed.reason, text: MALFORMED_TEXT[v.malformed.reason] || 'The write is malformed.'};
+    if (v.group) return {class: GROUP, rule: v.group.rule, entities: v.group.entities || [], mutations: v.group.mutations || [], text: RULE_TEXT[v.group.rule] || `The write is refused by rule ${v.group.rule} of its operation group.`};
+    if (v.access) return {class: ACCESS, items: v.access.items || [], text: ACCESS_TEXT};
+    if (v.stale) return {class: STALE, mutations: v.stale.mutations || [], text: STALE_TEXT};
+    const violations = (v.laws?.mutations || []).flatMap((m, mutation) => (m.violations || []).map((violation) => ({mutation, ...violation})));
+    const names = [...new Set(violations.map(sentenceOfLaw))];
+    const text = names.length ? `The write breaks ${names.length === 1 ? 'a rule' : 'these rules'}: ${names.join('; ')}.` : 'The write is refused.';
+    return {class: LAWS, violations, truncated: !!v.laws?.truncated, text};
+}
+
+// WriteRefused is the error of a write that the primary refused.
+export class WriteRefused extends Error {
+    constructor(operationError) {
+        const refusal = refusalOf(operationError);
+        super(refusal.text);
+        this.name = 'WriteRefused';
+        this.refusal = refusal;
+    }
+}
+
+// refusedBy says whether an error is the refusal of a write by a rule of its
+// operation group.
+export const refusedBy = (error, rule) => error?.refusal?.class === GROUP && error.refusal.rule === rule;
+
+// breaksLaw says whether an error is the refusal of a write for a law, by
+// the name of the law: breaksLaw(e, "Deployment.volume_held_once").
+export const breaksLaw = (error, name) => error?.refusal?.class === LAWS && error.refusal.violations.some((v) => lawName(v.law)[0] === name);

@@ -24,16 +24,16 @@ import (
 // Default is the process-wide instance, wired by the bootstrap.
 var Default = New(Prefix{}, 0)
 
-func New(prefix Prefix, netproxyDeploymentID int32) *Manager {
+func New(prefix Prefix, nodeID int32) *Manager {
 	return &Manager{
-		ctx:                  logu.AddTag(context.Background(), "Network"),
-		prefix:               prefix,
-		hasPrefix:            !prefix.IsZero(),
-		netproxyDeploymentID: netproxyDeploymentID,
-		containerNets:        map[string]*ContainerNet{},
-		filterNets:           map[string]*ContainerNet{},
-		hostPorts:            map[int32]hostPortsEntry{},
-		current:              map[int32]*ContainerNet{},
+		ctx:           logu.AddTag(context.Background(), "Network"),
+		prefix:        prefix,
+		hasPrefix:     !prefix.IsZero(),
+		nodeID:        nodeID,
+		containerNets: map[string]*ContainerNet{},
+		filterNets:    map[string]*ContainerNet{},
+		hostPorts:     map[int32]hostPortsEntry{},
+		current:       map[int32]*ContainerNet{},
 	}
 }
 
@@ -64,9 +64,9 @@ type Manager struct {
 	// attachments, which share the reserved build identity.
 	buildSeq atomic.Uint32
 
-	// netproxyDeploymentID identifies this machine's netproxy system
-	// deployment; the local DNS address derives from it.
-	netproxyDeploymentID int32
+	// nodeID is the node of this machine, which the address of its proxy
+	// derives from. 0 until the first snapshot.
+	nodeID int32
 
 	// hostPorts is the desired DNAT state per deployment; the nftables table is
 	// rebuilt from this map on every change.
@@ -361,24 +361,44 @@ func (m *Manager) PrefixValue() (Prefix, bool) {
 	return m.prefix, m.hasPrefix
 }
 
-// SetNetproxyDeploymentID records this machine's netproxy system deployment;
-// the machine-local DNS address is its instance address. Containers spawned
-// afterwards get a resolv.conf pointing at it.
-func (m *Manager) SetNetproxyDeploymentID(id int32) {
+// SetNodeID records the node of this machine. The address of its proxy, the
+// machine-local DNS address, derives from it.
+func (m *Manager) SetNodeID(id int32) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.netproxyDeploymentID = id
+	m.nodeID = id
+}
+
+// addressDeployment is the deployment the addresses of a container of
+// deploymentID encode: the node for the proxy, which is keyed as deployment
+// NetproxyDeploymentID, and the deployment itself otherwise.
+func (m *Manager) addressDeployment(deploymentID int32) int32 {
+	if deploymentID == NetproxyDeploymentID {
+		return m.NodeID()
+	}
+	return deploymentID
+}
+
+// NodeID is the node of this machine, 0 until it is known.
+func (m *Manager) NodeID() int32 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nodeID
 }
 
 // DNSAddr returns the machine-local netproxy DNS address, and whether both the
-// prefix and the netproxy deployment are known yet.
+// prefix and the node are known yet.
 func (m *Manager) DNSAddr() (netip.Addr, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.hasPrefix || m.netproxyDeploymentID == 0 {
+	return m.dnsAddrLocked()
+}
+
+func (m *Manager) dnsAddrLocked() (netip.Addr, bool) {
+	if !m.hasPrefix || m.nodeID == 0 {
 		return netip.Addr{}, false
 	}
-	addr, err := m.prefix.InboundAddr(0, m.netproxyDeploymentID, 0)
+	addr, err := NetproxyAddr(m.prefix, m.nodeID)
 	return addr, err == nil
 }
 
@@ -474,10 +494,4 @@ func (m *Manager) BuildNetSpec(buildID string) (ContainerNetSpec, error) {
 		InboundAddr:  inbound,
 		OutboundAddr: outbound,
 	}, nil
-}
-
-func (m *Manager) IsNetproxyDeployment(id int32) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.netproxyDeploymentID != 0 && id == m.netproxyDeploymentID
 }

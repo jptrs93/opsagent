@@ -66,10 +66,12 @@ func seedProjection(ctx context.Context, q *pq.Queries, fold *projection.Fold, s
 	if err != nil {
 		return err
 	}
+	in.NodeVersions = make(map[uint64]uint32, len(nodes))
 	for i := range nodes {
 		node := nodes[i].Event.Value
 		node.ID = nodes[i].Event.NodeID
 		in.Nodes = append(in.Nodes, &node)
+		in.NodeVersions[node.ID] = nodes[i].Event.Meta.Authorship.Version
 	}
 	if in.Deployments, err = q.ListActiveDeployments(ctx); err != nil {
 		return err
@@ -78,6 +80,9 @@ func seedProjection(ctx context.Context, q *pq.Queries, fold *projection.Fold, s
 		return err
 	}
 	if in.StatusVersions, err = q.LiveInstanceStatusVersions(ctx); err != nil {
+		return err
+	}
+	if in.NodeStatusVersions, err = q.NodeReportedStatusVersions(ctx); err != nil {
 		return err
 	}
 	policies, err := q.ListNetworkPolicies(ctx)
@@ -94,8 +99,14 @@ func seedProjection(ctx context.Context, q *pq.Queries, fold *projection.Fold, s
 		return err
 	}
 	for _, event := range attempts {
-		attempt := event.Value
-		in.Attempts = append(in.Attempts, &attempt)
+		in.Attempts = append(in.Attempts, &apigen.NodeAcmeAttempt{Attempt: event.Value, Version: event.Meta.Authorship.Version})
+	}
+	profiles, err := q.ListNodeProfiles(ctx)
+	if err != nil {
+		return err
+	}
+	for _, event := range profiles {
+		in.Profiles = append(in.Profiles, &apigen.DesiredProfile{Profile: event.Value, Version: uint64(event.Meta.Authorship.Version)})
 	}
 	fold.Seed(seq, in)
 	return nil

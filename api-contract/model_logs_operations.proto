@@ -41,9 +41,11 @@ message LogFilter {
 // logs page needs (per-level histogram over the full range, total match
 // count, per-field sampled value stats) in a single round trip. No
 // pagination.
+// LogQueryRequest names a deployment, or a node and one of its components.
 message LogQueryRequest {
-  uint64 deployment_id = 1 [(cp.js_type) = "number"];
-  uint64 target_node_id = 2 [(cp.js_type) = "number"];   // Required for system log queries (deployment_id = 0).
+  uint64 deployment_id = 1 [(cp.js_type) = "number"];    // 0 with node_component
+  uint64 target_node_id = 2 [(cp.js_type) = "number"];   // the node of node_component
+  NodeComponent node_component = 12;
   uint32 deployment_version = 3;   // Deployment version to search (0 = all versions). Each placement runs one deployment version, so it identifies a container lifetime together with node, instance and run.
   optional int64 time_start = 4 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];  // Inclusive; absent = time_end - 12h.
   optional int64 time_end = 5 [(cp.go_type) = "time.Time", (cp.js_type) = "Date"];    // Exclusive; absent = now, pinned server-side and echoed in stats.
@@ -99,4 +101,14 @@ message LogQueryResponse {
   repeated LogFieldStats fields = 3;  // Parsed field keys seen during the scan with sampled stats, sorted by name.
   repeated LogRecord records = 4;     // Ordered per request order (desc = newest first).
   repeated string warnings = 5;       // Partial-result notes, e.g. an unreadable archive file skipped.
+}
+
+
+// NodeComponent is the software of a node whose log a query reads. A node
+// stores the log of its agent as deployment 0 and of its proxy as
+// deployment 1; the numbers stay inside its storage.
+enum NodeComponent {
+  NODE_COMPONENT_UNSPECIFIED = 0;
+  NODE_COMPONENT_AGENT = 1;
+  NODE_COMPONENT_NET = 2;
 }

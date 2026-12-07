@@ -23,9 +23,9 @@ func TestMergedCommitConditionallyStoresABlock(t *testing.T) {
 	before := erru.Must(s.q.LastBlockSeq(ctx))
 	sub, unsub := subscribePublished(s)
 	defer unsub()
-	setNodeStatusForTest(s, node.Identifier, true, time.Now())
+	setNodeObservedStatusForTest(s, node.Identifier, true, time.Now())
 	observed := <-sub
-	if len(mutationsOfBlock(observed.Block)) != 1 || !observed.Has(apigen.CoreEntityType_CORE_ENTITY_NODE_STATUS) || observed.Core.Present || observed.BlockSeq != before+1 {
+	if len(mutationsOfBlock(observed.Block)) != 1 || !observed.Has(apigen.CoreEntityType_CORE_ENTITY_NODE_OBSERVED_STATUS) || observed.Core.Present || observed.BlockSeq != before+1 {
 		t.Fatalf("observed-only publication: %+v", observed.Block)
 	}
 	assertBlockMatchesLog(t, s, observed)
@@ -72,11 +72,11 @@ func TestMergedReadThenWriteConcurrentWithSessionCommits(t *testing.T) {
 		for i := 0; i < writes; i++ {
 			err := Write(s, s.Self(), func(q *pq.Queries, b *Block) error {
 				runtime.Gosched()
-				status, err := q.NodeConnectionStatus(ctx, node.Identifier, true, time.Now())
+				status, err := connectionStatusForTest(ctx, q, node.Identifier, true, time.Now())
 				if err != nil {
 					return err
 				}
-				write, err := q.NextNodeStatus(ctx, status)
+				write, err := q.NextNodeObservedStatus(ctx, status)
 				if err != nil {
 					return err
 				}
@@ -126,7 +126,7 @@ func TestMergedReadThenWriteConcurrentWithSessionCommits(t *testing.T) {
 			t.Fatalf("session %s carries block %d, before the run started", row.SessionID, row.Meta.BlockSeq())
 		}
 	}
-	if len(erru.Must(s.q.ListNodeStatusHistorySince(context.Background(), node.ID, time.Time{}))) != writes {
+	if len(erru.Must(s.q.ListNodeObservedStatusHistorySince(context.Background(), node.ID, time.Time{}))) != writes {
 		t.Fatal("observation history lost writes")
 	}
 }

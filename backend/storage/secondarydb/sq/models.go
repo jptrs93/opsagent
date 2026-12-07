@@ -25,11 +25,6 @@ type InstanceStatus struct {
 	RunnerCrashReason    int64
 }
 
-type LocalInstanceCache struct {
-	InstanceID int64
-	Blob       []byte
-}
-
 type LocalKv struct {
 	Key   string
 	Value []byte

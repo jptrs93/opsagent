@@ -892,6 +892,7 @@ func mergeDeployment(b []byte, m *Deployment) (*Deployment, error) {
 func (m DeploymentSpec) IsZero() bool {
 	return m.Workload.IsZero() &&
 		m.Networking.IsZero() &&
+		m.ServiceAccount.IsZero() &&
 		len(m.unknownFields) == 0
 }
 
@@ -925,6 +926,13 @@ func (m *DeploymentSpec) encodeUnchecked() []byte {
 		if value != nil {
 			b = AppendTag(b, 2, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		if m.ServiceAccount.Present {
+			v := m.ServiceAccount.Value
+			value := &v
+			b = AppendUint64FieldOpt(b, value, 3)
 		}
 	}
 	return append(b, m.unknownFields...)
@@ -978,6 +986,16 @@ func mergeDeploymentSpec(b []byte, m *DeploymentSpec) (*DeploymentSpec, error) {
 			}
 			if err == nil {
 				m.Networking = *value
+			}
+		case 3:
+			var value *uint64
+			if m.ServiceAccount.Present {
+				v := m.ServiceAccount.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.ServiceAccount = Maybe[uint64]{Value: *value, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -5359,13 +5377,6 @@ func (m *DeploymentVersions) encodeUnchecked() []byte {
 		}
 	}
 	{
-		value := m.Source.GithubRelease
-		if value != nil {
-			b = AppendTag(b, 3, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
 		value := m.Source.ContainerImage
 		if value != nil {
 			b = AppendTag(b, 4, BytesType)
@@ -5411,20 +5422,6 @@ func mergeDeploymentVersions(b []byte, m *DeploymentVersions) (*DeploymentVersio
 			}
 			if err == nil {
 				m.Source = DeploymentVersionsSourceOneof{NixImageBuild: value}
-			}
-		case 3:
-			var value *DeploymentGithubReleaseVersions
-			value = m.Source.GithubRelease
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *DeploymentGithubReleaseVersions
-				item, err = mergeDeploymentGithubReleaseVersions(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Source = DeploymentVersionsSourceOneof{GithubRelease: value}
 			}
 		case 4:
 			var value *DeploymentContainerImageVersions
@@ -5518,76 +5515,6 @@ func mergeDeploymentNixImageBuildVersions(b []byte, m *DeploymentNixImageBuildVe
 				item, err = DecodeVersion(msgBytes)
 				if err == nil {
 					m.Commits = append(m.Commits, *item)
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *DeploymentGithubReleaseVersions) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *DeploymentGithubReleaseVersions) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *DeploymentGithubReleaseVersions) encodeUnchecked() []byte {
-	var b []byte
-	for _, item := range m.Releases {
-		b = AppendTag(b, 1, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *DeploymentGithubReleaseVersions) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeDeploymentGithubReleaseVersions(b []byte) (*DeploymentGithubReleaseVersions, error) {
-	return mergeDeploymentGithubReleaseVersions(b, nil)
-}
-
-func mergeDeploymentGithubReleaseVersions(b []byte, m *DeploymentGithubReleaseVersions) (*DeploymentGithubReleaseVersions, error) {
-	if m == nil {
-		m = new(DeploymentGithubReleaseVersions)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *Version
-				item, err = DecodeVersion(msgBytes)
-				if err == nil {
-					m.Releases = append(m.Releases, *item)
 				}
 			}
 		default:
@@ -7274,6 +7201,7 @@ func (m *LogQueryRequest) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.DeploymentID, 1)
 	b = AppendUint64Field(b, m.TargetNodeID, 2)
+	b = AppendInt32Field(b, int32(m.NodeComponent), 12)
 	b = AppendUint32Field(b, m.DeploymentVersion, 3)
 	{
 		if m.TimeStart.Present {
@@ -7330,6 +7258,12 @@ func mergeLogQueryRequest(b []byte, m *LogQueryRequest) (*LogQueryRequest, error
 			b, m.DeploymentID, err = ConsumeVarUint64(b, typ)
 		case 2:
 			b, m.TargetNodeID, err = ConsumeVarUint64(b, typ)
+		case 12:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.NodeComponent = NodeComponent(raw)
+			}
 		case 3:
 			b, m.DeploymentVersion, err = ConsumeVarUint32(b, typ)
 		case 4:
@@ -10148,6 +10082,7 @@ func (m *MetricsQueryRequest) encodeUnchecked() []byte {
 	b = AppendInt64Field(b, m.StepMs, 8)
 	b = AppendRepeated(b, m.Fields, AppendFieldDecorator(AppendStringElem, 9))
 	b = AppendStringField(b, m.RequestID, 10)
+	b = AppendInt32Field(b, int32(m.NodeComponent), 11)
 	return append(b, m.unknownFields...)
 }
 
@@ -10211,6 +10146,12 @@ func mergeMetricsQueryRequest(b []byte, m *MetricsQueryRequest) (*MetricsQueryRe
 			}
 		case 10:
 			b, m.RequestID, err = ConsumeString(b, typ)
+		case 11:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.NodeComponent = NodeComponent(raw)
+			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -11268,6 +11209,7 @@ func (m Secret) IsZero() bool {
 		m.Fs.IsZero() &&
 		m.SpaceID == 0 &&
 		m.Sealed.IsZero() &&
+		len(m.Value) == 0 &&
 		len(m.unknownFields) == 0
 }
 
@@ -11308,6 +11250,7 @@ func (m *Secret) encodeUnchecked() []byte {
 			}
 		}
 	}
+	b = AppendBytesField(b, m.Value, 5)
 	return append(b, m.unknownFields...)
 }
 
@@ -11367,6 +11310,8 @@ func mergeSecret(b []byte, m *Secret) (*Secret, error) {
 			if err == nil {
 				m.Sealed = Maybe[SealedSecret]{Value: *value, Present: true}
 			}
+		case 5:
+			b, m.Value, err = ConsumeBytesCopy(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -11621,7 +11566,7 @@ func mergeSecretKeyslot(b []byte, m *SecretKeyslot) (*SecretKeyslot, error) {
 }
 
 func (m KeyslotWrapping) IsZero() bool {
-	return (m.Value.MachineKey == nil && m.Value.RecoveryCode == nil) &&
+	return (m.Value.MachineKey == nil && m.Value.FormerRootKey == nil) &&
 		len(m.unknownFields) == 0
 }
 
@@ -11651,7 +11596,7 @@ func (m *KeyslotWrapping) encodeUnchecked() []byte {
 		}
 	}
 	{
-		value := m.Value.RecoveryCode
+		value := m.Value.FormerRootKey
 		if value != nil {
 			b = AppendTag(b, 2, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
@@ -11696,18 +11641,18 @@ func mergeKeyslotWrapping(b []byte, m *KeyslotWrapping) (*KeyslotWrapping, error
 				m.Value = KeyslotWrappingValueOneof{MachineKey: value}
 			}
 		case 2:
-			var value *RecoveryCode
-			value = m.Value.RecoveryCode
+			var value *FormerRootKey
+			value = m.Value.FormerRootKey
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *RecoveryCode
-				item, err = mergeRecoveryCode(msgBytes, value)
+				var item *FormerRootKey
+				item, err = mergeFormerRootKey(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.Value = KeyslotWrappingValueOneof{RecoveryCode: value}
+				m.Value = KeyslotWrappingValueOneof{FormerRootKey: value}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -11780,7 +11725,7 @@ func mergeMachineKey(b []byte, m *MachineKey) (*MachineKey, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *RecoveryCode) Encode() []byte {
+func (m *FormerRootKey) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -11788,28 +11733,28 @@ func (m *RecoveryCode) Encode() []byte {
 	return b
 }
 
-func (m *RecoveryCode) EncodeChecked() ([]byte, error) {
+func (m *FormerRootKey) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *RecoveryCode) encodeUnchecked() []byte {
+func (m *FormerRootKey) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendBytesField(b, m.KdfSalt, 1)
 	return append(b, m.unknownFields...)
 }
 
-func (m *RecoveryCode) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *FormerRootKey) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeRecoveryCode(b []byte) (*RecoveryCode, error) {
-	return mergeRecoveryCode(b, nil)
+func DecodeFormerRootKey(b []byte) (*FormerRootKey, error) {
+	return mergeFormerRootKey(b, nil)
 }
 
-func mergeRecoveryCode(b []byte, m *RecoveryCode) (*RecoveryCode, error) {
+func mergeFormerRootKey(b []byte, m *FormerRootKey) (*FormerRootKey, error) {
 	if m == nil {
-		m = new(RecoveryCode)
+		m = new(FormerRootKey)
 	}
 	var num Number
 	var typ Type
@@ -11836,8 +11781,18 @@ func mergeRecoveryCode(b []byte, m *RecoveryCode) (*RecoveryCode, error) {
 	return m, nil
 }
 
+func (m RootKey) IsZero() bool {
+	return m.ID == 0 &&
+		m.SmkVersion == 0 &&
+		len(m.WrappedSmk) == 0 &&
+		len(m.Nonce) == 0 &&
+		len(m.KdfSalt) == 0 &&
+		m.RevokedAt.IsZero() &&
+		len(m.unknownFields) == 0
+}
+
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *SecretCreateRequest) Encode() []byte {
+func (m *RootKey) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -11845,38 +11800,41 @@ func (m *SecretCreateRequest) Encode() []byte {
 	return b
 }
 
-func (m *SecretCreateRequest) EncodeChecked() ([]byte, error) {
+func (m *RootKey) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *SecretCreateRequest) encodeUnchecked() []byte {
+func (m *RootKey) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendStringField(b, m.Key, 1)
-	b = AppendBytesField(b, m.Value, 2)
-	b = AppendUint64Field(b, m.SpaceID, 3)
+	b = AppendUint64Field(b, m.ID, 1)
+	b = AppendUint32Field(b, m.SmkVersion, 2)
+	b = AppendBytesField(b, m.WrappedSmk, 3)
+	b = AppendBytesField(b, m.Nonce, 4)
+	b = AppendBytesField(b, m.KdfSalt, 5)
 	{
-		if m.VaultDirectoryID.Present {
-			v := m.VaultDirectoryID.Value
+		if m.RevokedAt.Present {
+			v := m.RevokedAt.Value
 			value := &v
-			b = AppendUint64FieldOpt(b, value, 4)
+			if value != nil {
+				b = AppendInt64FromTimeElem(b, *value, 6)
+			}
 		}
 	}
-	b = AppendBoolField(b, m.SystemSpace, 5)
 	return append(b, m.unknownFields...)
 }
 
-func (m *SecretCreateRequest) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *RootKey) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeSecretCreateRequest(b []byte) (*SecretCreateRequest, error) {
-	return mergeSecretCreateRequest(b, nil)
+func DecodeRootKey(b []byte) (*RootKey, error) {
+	return mergeRootKey(b, nil)
 }
 
-func mergeSecretCreateRequest(b []byte, m *SecretCreateRequest) (*SecretCreateRequest, error) {
+func mergeRootKey(b []byte, m *RootKey) (*RootKey, error) {
 	if m == nil {
-		m = new(SecretCreateRequest)
+		m = new(RootKey)
 	}
 	var num Number
 	var typ Type
@@ -11889,99 +11847,24 @@ func mergeSecretCreateRequest(b []byte, m *SecretCreateRequest) (*SecretCreateRe
 		}
 		switch num {
 		case 1:
-			b, m.Key, err = ConsumeString(b, typ)
+			b, m.ID, err = ConsumeVarUint64(b, typ)
 		case 2:
-			b, m.Value, err = ConsumeBytesCopy(b, typ)
+			b, m.SmkVersion, err = ConsumeVarUint32(b, typ)
 		case 3:
-			b, m.SpaceID, err = ConsumeVarUint64(b, typ)
+			b, m.WrappedSmk, err = ConsumeBytesCopy(b, typ)
 		case 4:
-			var value *uint64
-			if m.VaultDirectoryID.Present {
-				v := m.VaultDirectoryID.Value
+			b, m.Nonce, err = ConsumeBytesCopy(b, typ)
+		case 5:
+			b, m.KdfSalt, err = ConsumeBytesCopy(b, typ)
+		case 6:
+			var value *time.Time
+			if m.RevokedAt.Present {
+				v := m.RevokedAt.Value
 				value = &v
 			}
-			b, value, err = ConsumeVarUint64Opt(b, typ)
+			b, value, err = ConsumeTimeFromInt64Opt(b, typ)
 			if err == nil {
-				m.VaultDirectoryID = Maybe[uint64]{Value: *value, Present: true}
-			}
-		case 5:
-			b, m.SystemSpace, err = ConsumeBool(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *SecretSetRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *SecretSetRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *SecretSetRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.SecretID, 1)
-	b = AppendBytesField(b, m.Value, 2)
-	b = AppendBoolField(b, m.UpdateReferencingDeployments, 3)
-	for _, item := range m.ReferencingDeployments {
-		b = AppendTag(b, 4, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *SecretSetRequest) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeSecretSetRequest(b []byte) (*SecretSetRequest, error) {
-	return mergeSecretSetRequest(b, nil)
-}
-
-func mergeSecretSetRequest(b []byte, m *SecretSetRequest) (*SecretSetRequest, error) {
-	if m == nil {
-		m = new(SecretSetRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.SecretID, err = ConsumeVarUint64(b, typ)
-		case 2:
-			b, m.Value, err = ConsumeBytesCopy(b, typ)
-		case 3:
-			b, m.UpdateReferencingDeployments, err = ConsumeBool(b, typ)
-		case 4:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *DeploymentExpectedBlockSeq
-				item, err = DecodeDeploymentExpectedBlockSeq(msgBytes)
-				if err == nil {
-					m.ReferencingDeployments = append(m.ReferencingDeployments, *item)
-				}
+				m.RevokedAt = Maybe[time.Time]{Value: *value, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -12161,171 +12044,6 @@ func mergeSecretGenerateRequest(b []byte, m *SecretGenerateRequest) (*SecretGene
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *SecretRenameRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *SecretRenameRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *SecretRenameRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.SecretID, 1)
-	b = AppendStringField(b, m.NewKey, 2)
-	return append(b, m.unknownFields...)
-}
-
-func (m *SecretRenameRequest) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeSecretRenameRequest(b []byte) (*SecretRenameRequest, error) {
-	return mergeSecretRenameRequest(b, nil)
-}
-
-func mergeSecretRenameRequest(b []byte, m *SecretRenameRequest) (*SecretRenameRequest, error) {
-	if m == nil {
-		m = new(SecretRenameRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.SecretID, err = ConsumeVarUint64(b, typ)
-		case 2:
-			b, m.NewKey, err = ConsumeString(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *SecretMoveRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *SecretMoveRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *SecretMoveRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.SecretID, 1)
-	{
-		if m.VaultDirectoryID.Present {
-			v := m.VaultDirectoryID.Value
-			value := &v
-			b = AppendUint64FieldOpt(b, value, 2)
-		}
-	}
-	{
-		if m.SpaceID.Present {
-			v := m.SpaceID.Value
-			value := &v
-			b = AppendUint64FieldOpt(b, value, 3)
-		}
-	}
-	for _, item := range m.ReferencingDeployments {
-		b = AppendTag(b, 4, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *SecretMoveRequest) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeSecretMoveRequest(b []byte) (*SecretMoveRequest, error) {
-	return mergeSecretMoveRequest(b, nil)
-}
-
-func mergeSecretMoveRequest(b []byte, m *SecretMoveRequest) (*SecretMoveRequest, error) {
-	if m == nil {
-		m = new(SecretMoveRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.SecretID, err = ConsumeVarUint64(b, typ)
-		case 2:
-			var value *uint64
-			if m.VaultDirectoryID.Present {
-				v := m.VaultDirectoryID.Value
-				value = &v
-			}
-			b, value, err = ConsumeVarUint64Opt(b, typ)
-			if err == nil {
-				m.VaultDirectoryID = Maybe[uint64]{Value: *value, Present: true}
-			}
-		case 3:
-			var value *uint64
-			if m.SpaceID.Present {
-				v := m.SpaceID.Value
-				value = &v
-			}
-			b, value, err = ConsumeVarUint64Opt(b, typ)
-			if err == nil {
-				m.SpaceID = Maybe[uint64]{Value: *value, Present: true}
-			}
-		case 4:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *DeploymentExpectedBlockSeq
-				item, err = DecodeDeploymentExpectedBlockSeq(msgBytes)
-				if err == nil {
-					m.ReferencingDeployments = append(m.ReferencingDeployments, *item)
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *SecretRevealRequest) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -12429,6 +12147,153 @@ func mergeSecretRevealResponse(b []byte, m *SecretRevealResponse) (*SecretReveal
 		switch num {
 		case 1:
 			b, m.Value, err = ConsumeBytesCopy(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *SecretCertificateCheckRequest) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *SecretCertificateCheckRequest) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *SecretCertificateCheckRequest) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.SecretID, 1)
+	b = AppendUint32Field(b, m.Version, 2)
+	b = AppendStringField(b, m.Hostname, 3)
+	return append(b, m.unknownFields...)
+}
+
+func (m *SecretCertificateCheckRequest) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeSecretCertificateCheckRequest(b []byte) (*SecretCertificateCheckRequest, error) {
+	return mergeSecretCertificateCheckRequest(b, nil)
+}
+
+func mergeSecretCertificateCheckRequest(b []byte, m *SecretCertificateCheckRequest) (*SecretCertificateCheckRequest, error) {
+	if m == nil {
+		m = new(SecretCertificateCheckRequest)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.SecretID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.Version, err = ConsumeVarUint32(b, typ)
+		case 3:
+			b, m.Hostname, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *SecretCertificateCheck) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *SecretCertificateCheck) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *SecretCertificateCheck) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.Result), 1)
+	{
+		if m.NotAfter.Present {
+			v := m.NotAfter.Value
+			value := &v
+			if value != nil {
+				b = AppendInt64FromTimeElem(b, *value, 2)
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *SecretCertificateCheck) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeSecretCertificateCheck(b []byte) (*SecretCertificateCheck, error) {
+	return mergeSecretCertificateCheck(b, nil)
+}
+
+func mergeSecretCertificateCheck(b []byte, m *SecretCertificateCheck) (*SecretCertificateCheck, error) {
+	if m == nil {
+		m = new(SecretCertificateCheck)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Result = CertificateCheckResult(raw)
+			}
+		case 2:
+			var value *time.Time
+			if m.NotAfter.Present {
+				v := m.NotAfter.Value
+				value = &v
+			}
+			b, value, err = ConsumeTimeFromInt64Opt(b, typ)
+			if err == nil {
+				m.NotAfter = Maybe[time.Time]{Value: *value, Present: true}
+			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -13152,6 +13017,69 @@ func mergeAssetDirectory(b []byte, m *AssetDirectory) (*AssetDirectory, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *StoredAssetContent) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *StoredAssetContent) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *StoredAssetContent) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.StorageKey, 1)
+	b = AppendBytesField(b, m.Sha256, 2)
+	b = AppendUint64Field(b, m.SizeBytes, 3)
+	return append(b, m.unknownFields...)
+}
+
+func (m *StoredAssetContent) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeStoredAssetContent(b []byte) (*StoredAssetContent, error) {
+	return mergeStoredAssetContent(b, nil)
+}
+
+func mergeStoredAssetContent(b []byte, m *StoredAssetContent) (*StoredAssetContent, error) {
+	if m == nil {
+		m = new(StoredAssetContent)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.StorageKey, err = ConsumeString(b, typ)
+		case 2:
+			b, m.Sha256, err = ConsumeBytesCopy(b, typ)
+		case 3:
+			b, m.SizeBytes, err = ConsumeVarUint64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *SpaceList) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -13545,6 +13473,12 @@ func mergeMovePreview(b []byte, m *MovePreview) (*MovePreview, error) {
 	return m, nil
 }
 
+func (m WriteRequest) IsZero() bool {
+	return len(m.Mutations) == 0 &&
+		m.OperationGroupID == 0 &&
+		len(m.unknownFields) == 0
+}
+
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *WriteRequest) Encode() []byte {
 	b, err := m.EncodeChecked()
@@ -13607,6 +13541,1250 @@ func mergeWriteRequest(b []byte, m *WriteRequest) (*WriteRequest, error) {
 			if err == nil {
 				m.OperationGroupID = OperationGroup(raw)
 			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *WriteReply) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *WriteReply) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *WriteReply) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Result.Receipt
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Result.Refused
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *WriteReply) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeWriteReply(b []byte) (*WriteReply, error) {
+	return mergeWriteReply(b, nil)
+}
+
+func mergeWriteReply(b []byte, m *WriteReply) (*WriteReply, error) {
+	if m == nil {
+		m = new(WriteReply)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *BlockFrame
+			value = m.Result.Receipt
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *BlockFrame
+				item, err = mergeBlockFrame(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Result = WriteReplyResultOneof{Receipt: value}
+			}
+		case 2:
+			var value *OperationError
+			value = m.Result.Refused
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *OperationError
+				item, err = mergeOperationError(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Result = WriteReplyResultOneof{Refused: value}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m LawIdentity) IsZero() bool {
+	return m.Module == 0 &&
+		m.Level == 0 &&
+		m.Owner == 0 &&
+		m.OwnerN == 0 &&
+		m.Kind == 0 &&
+		m.N == 0 &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *LawIdentity) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *LawIdentity) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *LawIdentity) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint32Field(b, m.Module, 1)
+	b = AppendInt32Field(b, int32(m.Level), 2)
+	b = AppendInt32Field(b, int32(m.Owner), 3)
+	b = AppendUint32Field(b, m.OwnerN, 4)
+	b = AppendInt32Field(b, int32(m.Kind), 5)
+	b = AppendUint32Field(b, m.N, 6)
+	return append(b, m.unknownFields...)
+}
+
+func (m *LawIdentity) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeLawIdentity(b []byte) (*LawIdentity, error) {
+	return mergeLawIdentity(b, nil)
+}
+
+func mergeLawIdentity(b []byte, m *LawIdentity) (*LawIdentity, error) {
+	if m == nil {
+		m = new(LawIdentity)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Module, err = ConsumeVarUint32(b, typ)
+		case 2:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Level = LawLevel(raw)
+			}
+		case 3:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Owner = LawOwnerKind(raw)
+			}
+		case 4:
+			b, m.OwnerN, err = ConsumeVarUint32(b, typ)
+		case 5:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Kind = LawKind(raw)
+			}
+		case 6:
+			b, m.N, err = ConsumeVarUint32(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *PathStep) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *PathStep) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *PathStep) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.Kind), 1)
+	b = AppendUint64Field(b, m.N, 2)
+	b = AppendBytesField(b, m.Key, 3)
+	return append(b, m.unknownFields...)
+}
+
+func (m *PathStep) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodePathStep(b []byte) (*PathStep, error) {
+	return mergePathStep(b, nil)
+}
+
+func mergePathStep(b []byte, m *PathStep) (*PathStep, error) {
+	if m == nil {
+		m = new(PathStep)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Kind = PathStepKind(raw)
+			}
+		case 2:
+			b, m.N, err = ConsumeVarUint64(b, typ)
+		case 3:
+			b, m.Key, err = ConsumeBytesCopy(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *Path) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *Path) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *Path) encodeUnchecked() []byte {
+	var b []byte
+	for _, item := range m.Steps {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *Path) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodePath(b []byte) (*Path, error) {
+	return mergePath(b, nil)
+}
+
+func mergePath(b []byte, m *Path) (*Path, error) {
+	if m == nil {
+		m = new(Path)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *PathStep
+				item, err = DecodePathStep(msgBytes)
+				if err == nil {
+					m.Steps = append(m.Steps, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *Violation) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *Violation) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *Violation) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Law
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	for _, item := range m.Paths {
+		b = AppendTag(b, 2, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *Violation) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeViolation(b []byte) (*Violation, error) {
+	return mergeViolation(b, nil)
+}
+
+func mergeViolation(b []byte, m *Violation) (*Violation, error) {
+	if m == nil {
+		m = new(Violation)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *LawIdentity
+			value = &m.Law
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *LawIdentity
+				item, err = mergeLawIdentity(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Law = *value
+			}
+		case 2:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *Path
+				item, err = DecodePath(msgBytes)
+				if err == nil {
+					m.Paths = append(m.Paths, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *MutationViolations) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *MutationViolations) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *MutationViolations) encodeUnchecked() []byte {
+	var b []byte
+	for _, item := range m.Violations {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *MutationViolations) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeMutationViolations(b []byte) (*MutationViolations, error) {
+	return mergeMutationViolations(b, nil)
+}
+
+func mergeMutationViolations(b []byte, m *MutationViolations) (*MutationViolations, error) {
+	if m == nil {
+		m = new(MutationViolations)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *Violation
+				item, err = DecodeViolation(msgBytes)
+				if err == nil {
+					m.Violations = append(m.Violations, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *OperationError) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *OperationError) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *OperationError) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Rejection
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *OperationError) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeOperationError(b []byte) (*OperationError, error) {
+	return mergeOperationError(b, nil)
+}
+
+func mergeOperationError(b []byte, m *OperationError) (*OperationError, error) {
+	if m == nil {
+		m = new(OperationError)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *OperationRejection
+			value = &m.Rejection
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *OperationRejection
+				item, err = mergeOperationRejection(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Rejection = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m OperationRejection) IsZero() bool {
+	return (m.Value.Malformed == nil && m.Value.Group == nil && m.Value.Access == nil && m.Value.Stale == nil && m.Value.Laws == nil) &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *OperationRejection) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *OperationRejection) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *OperationRejection) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Value.Malformed
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Group
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Access
+		if value != nil {
+			b = AppendTag(b, 3, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Stale
+		if value != nil {
+			b = AppendTag(b, 4, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Laws
+		if value != nil {
+			b = AppendTag(b, 5, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *OperationRejection) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeOperationRejection(b []byte) (*OperationRejection, error) {
+	return mergeOperationRejection(b, nil)
+}
+
+func mergeOperationRejection(b []byte, m *OperationRejection) (*OperationRejection, error) {
+	if m == nil {
+		m = new(OperationRejection)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *Malformed
+			value = m.Value.Malformed
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *Malformed
+				item, err = mergeMalformed(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = OperationRejectionValueOneof{Malformed: value}
+			}
+		case 2:
+			var value *GroupRejection
+			value = m.Value.Group
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *GroupRejection
+				item, err = mergeGroupRejection(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = OperationRejectionValueOneof{Group: value}
+			}
+		case 3:
+			var value *AccessRejection
+			value = m.Value.Access
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AccessRejection
+				item, err = mergeAccessRejection(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = OperationRejectionValueOneof{Access: value}
+			}
+		case 4:
+			var value *Stale
+			value = m.Value.Stale
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *Stale
+				item, err = mergeStale(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = OperationRejectionValueOneof{Stale: value}
+			}
+		case 5:
+			var value *LawViolations
+			value = m.Value.Laws
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *LawViolations
+				item, err = mergeLawViolations(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = OperationRejectionValueOneof{Laws: value}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *MutationPaths) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *MutationPaths) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *MutationPaths) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint32Field(b, m.Mutation, 1)
+	for _, item := range m.Paths {
+		b = AppendTag(b, 2, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *MutationPaths) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeMutationPaths(b []byte) (*MutationPaths, error) {
+	return mergeMutationPaths(b, nil)
+}
+
+func mergeMutationPaths(b []byte, m *MutationPaths) (*MutationPaths, error) {
+	if m == nil {
+		m = new(MutationPaths)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Mutation, err = ConsumeVarUint32(b, typ)
+		case 2:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *Path
+				item, err = DecodePath(msgBytes)
+				if err == nil {
+					m.Paths = append(m.Paths, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *Malformed) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *Malformed) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *Malformed) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.Reason), 1)
+	for _, item := range m.At {
+		b = AppendTag(b, 2, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *Malformed) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeMalformed(b []byte) (*Malformed, error) {
+	return mergeMalformed(b, nil)
+}
+
+func mergeMalformed(b []byte, m *Malformed) (*Malformed, error) {
+	if m == nil {
+		m = new(Malformed)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Reason = MalformedReason(raw)
+			}
+		case 2:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *MutationPaths
+				item, err = DecodeMutationPaths(msgBytes)
+				if err == nil {
+					m.At = append(m.At, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *GroupRejection) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *GroupRejection) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *GroupRejection) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.Group), 1)
+	b = AppendInt32Field(b, int32(m.Rule), 2)
+	b = AppendRepeatedCompact(b, m.Mutations, 3, AppendCompactDecorator(AppendUint32Compact))
+	for _, item := range m.Entities {
+		b = AppendTag(b, 4, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *GroupRejection) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeGroupRejection(b []byte) (*GroupRejection, error) {
+	return mergeGroupRejection(b, nil)
+}
+
+func mergeGroupRejection(b []byte, m *GroupRejection) (*GroupRejection, error) {
+	if m == nil {
+		m = new(GroupRejection)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Group = OperationGroup(raw)
+			}
+		case 2:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Rule = GroupRule(raw)
+			}
+		case 3:
+			var items []uint32
+			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint32)
+			if err == nil {
+				m.Mutations = append(m.Mutations, items...)
+			}
+		case 4:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *EntityRef
+				item, err = DecodeEntityRef(msgBytes)
+				if err == nil {
+					m.Entities = append(m.Entities, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AccessRejection) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AccessRejection) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AccessRejection) encodeUnchecked() []byte {
+	var b []byte
+	for _, item := range m.Items {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AccessRejection) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAccessRejection(b []byte) (*AccessRejection, error) {
+	return mergeAccessRejection(b, nil)
+}
+
+func mergeAccessRejection(b []byte, m *AccessRejection) (*AccessRejection, error) {
+	if m == nil {
+		m = new(AccessRejection)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AccessRejectionItem
+				item, err = DecodeAccessRejectionItem(msgBytes)
+				if err == nil {
+					m.Items = append(m.Items, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AccessRejectionItem) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AccessRejectionItem) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AccessRejectionItem) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint32Field(b, m.Mutation, 1)
+	for _, item := range m.Paths {
+		b = AppendTag(b, 2, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	b = AppendInt32Field(b, int32(m.Verb), 3)
+	b = AppendInt32Field(b, int32(m.Kind), 4)
+	return append(b, m.unknownFields...)
+}
+
+func (m *AccessRejectionItem) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAccessRejectionItem(b []byte) (*AccessRejectionItem, error) {
+	return mergeAccessRejectionItem(b, nil)
+}
+
+func mergeAccessRejectionItem(b []byte, m *AccessRejectionItem) (*AccessRejectionItem, error) {
+	if m == nil {
+		m = new(AccessRejectionItem)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Mutation, err = ConsumeVarUint32(b, typ)
+		case 2:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *Path
+				item, err = DecodePath(msgBytes)
+				if err == nil {
+					m.Paths = append(m.Paths, *item)
+				}
+			}
+		case 3:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Verb = AuthzVerb(raw)
+			}
+		case 4:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Kind = AuthzEntityKind(raw)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *Stale) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *Stale) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *Stale) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendRepeatedCompact(b, m.Mutations, 1, AppendCompactDecorator(AppendUint32Compact))
+	return append(b, m.unknownFields...)
+}
+
+func (m *Stale) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeStale(b []byte) (*Stale, error) {
+	return mergeStale(b, nil)
+}
+
+func mergeStale(b []byte, m *Stale) (*Stale, error) {
+	if m == nil {
+		m = new(Stale)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var items []uint32
+			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint32)
+			if err == nil {
+				m.Mutations = append(m.Mutations, items...)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *LawViolations) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *LawViolations) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *LawViolations) encodeUnchecked() []byte {
+	var b []byte
+	for _, item := range m.Mutations {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	b = AppendBoolField(b, m.Truncated, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *LawViolations) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeLawViolations(b []byte) (*LawViolations, error) {
+	return mergeLawViolations(b, nil)
+}
+
+func mergeLawViolations(b []byte, m *LawViolations) (*LawViolations, error) {
+	if m == nil {
+		m = new(LawViolations)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *MutationViolations
+				item, err = DecodeMutationViolations(msgBytes)
+				if err == nil {
+					m.Mutations = append(m.Mutations, *item)
+				}
+			}
+		case 2:
+			b, m.Truncated, err = ConsumeBool(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -15579,6 +16757,7 @@ func (m AgentSession) IsZero() bool {
 		m.RequestingAddress == "" &&
 		m.ApprovalCode.IsZero() &&
 		m.Token.IsZero() &&
+		m.Invite.IsZero() &&
 		len(m.unknownFields) == 0
 }
 
@@ -15629,6 +16808,13 @@ func (m *AgentSession) encodeUnchecked() []byte {
 				b = AppendTag(b, 8, BytesType)
 				b = AppendBytes(b, value.encodeUnchecked())
 			}
+		}
+	}
+	{
+		if m.Invite.Present {
+			v := m.Invite.Value
+			value := &v
+			b = AppendUint64FieldOpt(b, value, 9)
 		}
 	}
 	return append(b, m.unknownFields...)
@@ -15706,6 +16892,152 @@ func mergeAgentSession(b []byte, m *AgentSession) (*AgentSession, error) {
 			if err == nil {
 				m.Token = Maybe[AgentToken]{Value: *value, Present: true}
 			}
+		case 9:
+			var value *uint64
+			if m.Invite.Present {
+				v := m.Invite.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.Invite = Maybe[uint64]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m AgentSessionInvite) IsZero() bool {
+	return m.ID == 0 &&
+		m.Label == "" &&
+		m.TokenHash.IsZero() &&
+		m.MaxUses.IsZero() &&
+		m.Uses == 0 &&
+		m.ExpiresAt.IsZero() &&
+		m.RevokedAt.IsZero() &&
+		m.UserID == 0 &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AgentSessionInvite) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AgentSessionInvite) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AgentSessionInvite) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.ID, 1)
+	b = AppendStringField(b, m.Label, 2)
+	{
+		if m.TokenHash.Present {
+			v := m.TokenHash.Value
+			value := &v
+			if value != nil {
+				b = AppendBytesElem(b, *value, 3)
+			}
+		}
+	}
+	{
+		if m.MaxUses.Present {
+			v := m.MaxUses.Value
+			value := &v
+			b = AppendUint32FieldOpt(b, value, 4)
+		}
+	}
+	b = AppendUint32Field(b, m.Uses, 5)
+	b = AppendInt64FromTime(b, m.ExpiresAt, 6)
+	{
+		if m.RevokedAt.Present {
+			v := m.RevokedAt.Value
+			value := &v
+			if value != nil {
+				b = AppendInt64FromTimeElem(b, *value, 7)
+			}
+		}
+	}
+	b = AppendUint64Field(b, m.UserID, 8)
+	return append(b, m.unknownFields...)
+}
+
+func (m *AgentSessionInvite) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAgentSessionInvite(b []byte) (*AgentSessionInvite, error) {
+	return mergeAgentSessionInvite(b, nil)
+}
+
+func mergeAgentSessionInvite(b []byte, m *AgentSessionInvite) (*AgentSessionInvite, error) {
+	if m == nil {
+		m = new(AgentSessionInvite)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.ID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.Label, err = ConsumeString(b, typ)
+		case 3:
+			var value *[]byte
+			if m.TokenHash.Present {
+				v := m.TokenHash.Value
+				value = &v
+			}
+			b, value, err = ConsumeBytesOpt(b, typ)
+			if err == nil {
+				m.TokenHash = Maybe[[]byte]{Value: *value, Present: true}
+			}
+		case 4:
+			var value *uint32
+			if m.MaxUses.Present {
+				v := m.MaxUses.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint32Opt(b, typ)
+			if err == nil {
+				m.MaxUses = Maybe[uint32]{Value: *value, Present: true}
+			}
+		case 5:
+			b, m.Uses, err = ConsumeVarUint32(b, typ)
+		case 6:
+			b, m.ExpiresAt, err = ConsumeTimeFromInt64(b, typ)
+		case 7:
+			var value *time.Time
+			if m.RevokedAt.Present {
+				v := m.RevokedAt.Value
+				value = &v
+			}
+			b, value, err = ConsumeTimeFromInt64Opt(b, typ)
+			if err == nil {
+				m.RevokedAt = Maybe[time.Time]{Value: *value, Present: true}
+			}
+		case 8:
+			b, m.UserID, err = ConsumeVarUint64(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -16135,7 +17467,7 @@ func (m *AgentSessionRequestStartRequest) EncodeChecked() ([]byte, error) {
 
 func (m *AgentSessionRequestStartRequest) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendUint64Field(b, m.UserID, 1)
+	b = AppendStringField(b, m.Invite, 2)
 	return append(b, m.unknownFields...)
 }
 
@@ -16161,8 +17493,8 @@ func mergeAgentSessionRequestStartRequest(b []byte, m *AgentSessionRequestStartR
 			return nil, err
 		}
 		switch num {
-		case 1:
-			b, m.UserID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.Invite, err = ConsumeString(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -16389,65 +17721,6 @@ func mergeAgentSessionPickup(b []byte, m *AgentSessionPickup) (*AgentSessionPick
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *AgentSessionApproveRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *AgentSessionApproveRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *AgentSessionApproveRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendStringField(b, m.SessionID, 1)
-	return append(b, m.unknownFields...)
-}
-
-func (m *AgentSessionApproveRequest) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeAgentSessionApproveRequest(b []byte) (*AgentSessionApproveRequest, error) {
-	return mergeAgentSessionApproveRequest(b, nil)
-}
-
-func mergeAgentSessionApproveRequest(b []byte, m *AgentSessionApproveRequest) (*AgentSessionApproveRequest, error) {
-	if m == nil {
-		m = new(AgentSessionApproveRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.SessionID, err = ConsumeString(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *AuthzEntityRef) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -16554,6 +17827,14 @@ func (m *AuthzEntityRefTarget) encodeUnchecked() []byte {
 		value := choice.Deployment
 		b = AppendUint64FieldOpt(b, value, 2)
 	}
+	{
+		var choice AuthzEntityRefTargetValueOneof
+		if m.Value.Present {
+			choice = m.Value.Value
+		}
+		value := choice.ServiceAccount
+		b = AppendUint64FieldOpt(b, value, 14)
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -16585,6 +17866,15 @@ func mergeAuthzEntityRefTarget(b []byte, m *AuthzEntityRefTarget) (*AuthzEntityR
 			b, value, err = ConsumeVarUint64Opt(b, typ)
 			if err == nil {
 				m.Value = Maybe[AuthzEntityRefTargetValueOneof]{Value: AuthzEntityRefTargetValueOneof{Deployment: value}, Present: true}
+			}
+		case 14:
+			var value *uint64
+			if m.Value.Present {
+				value = m.Value.Value.ServiceAccount
+			}
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.Value = Maybe[AuthzEntityRefTargetValueOneof]{Value: AuthzEntityRefTargetValueOneof{ServiceAccount: value}, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -19434,6 +20724,7 @@ func mergeAuthzGrantSource(b []byte, m *AuthzGrantSource) (*AuthzGrantSource, er
 func (m AuthzUserSelector) IsZero() bool {
 	return m.ExactUsers.IsZero() &&
 		m.AllUsersExcluding.IsZero() &&
+		m.ExactServiceAccounts.IsZero() &&
 		len(m.unknownFields) == 0
 }
 
@@ -19471,6 +20762,16 @@ func (m *AuthzUserSelector) encodeUnchecked() []byte {
 			value := &v
 			if value != nil {
 				b = AppendTag(b, 2, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	{
+		if m.ExactServiceAccounts.Present {
+			v := m.ExactServiceAccounts.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 3, BytesType)
 				b = AppendBytes(b, value.encodeUnchecked())
 			}
 		}
@@ -19532,6 +20833,84 @@ func mergeAuthzUserSelector(b []byte, m *AuthzUserSelector) (*AuthzUserSelector,
 			}
 			if err == nil {
 				m.AllUsersExcluding = Maybe[UserIdList]{Value: *value, Present: true}
+			}
+		case 3:
+			var value *ServiceAccountIdList
+			if m.ExactServiceAccounts.Present {
+				v := m.ExactServiceAccounts.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ServiceAccountIdList
+				item, err = mergeServiceAccountIdList(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.ExactServiceAccounts = Maybe[ServiceAccountIdList]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ServiceAccountIdList) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ServiceAccountIdList) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ServiceAccountIdList) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendRepeatedCompact(b, m.Values, 1, AppendCompactDecorator(AppendUint64Compact))
+	return append(b, m.unknownFields...)
+}
+
+func (m *ServiceAccountIdList) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeServiceAccountIdList(b []byte) (*ServiceAccountIdList, error) {
+	return mergeServiceAccountIdList(b, nil)
+}
+
+func mergeServiceAccountIdList(b []byte, m *ServiceAccountIdList) (*ServiceAccountIdList, error) {
+	if m == nil {
+		m = new(ServiceAccountIdList)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var items []uint64
+			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
+			if err == nil {
+				m.Values = append(m.Values, items...)
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -19915,65 +21294,6 @@ func mergeUserLinkCreated(b []byte, m *UserLinkCreated) (*UserLinkCreated, error
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *UserInviteRevokeRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *UserInviteRevokeRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *UserInviteRevokeRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.InviteID, 1)
-	return append(b, m.unknownFields...)
-}
-
-func (m *UserInviteRevokeRequest) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeUserInviteRevokeRequest(b []byte) (*UserInviteRevokeRequest, error) {
-	return mergeUserInviteRevokeRequest(b, nil)
-}
-
-func mergeUserInviteRevokeRequest(b []byte, m *UserInviteRevokeRequest) (*UserInviteRevokeRequest, error) {
-	if m == nil {
-		m = new(UserInviteRevokeRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.InviteID, err = ConsumeVarUint64(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *UserRecoveryCreateRequest) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -20032,200 +21352,14 @@ func mergeUserRecoveryCreateRequest(b []byte, m *UserRecoveryCreateRequest) (*Us
 	return m, nil
 }
 
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *UserRecoveryRevokeRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *UserRecoveryRevokeRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *UserRecoveryRevokeRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.RecoveryID, 1)
-	return append(b, m.unknownFields...)
-}
-
-func (m *UserRecoveryRevokeRequest) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeUserRecoveryRevokeRequest(b []byte) (*UserRecoveryRevokeRequest, error) {
-	return mergeUserRecoveryRevokeRequest(b, nil)
-}
-
-func mergeUserRecoveryRevokeRequest(b []byte, m *UserRecoveryRevokeRequest) (*UserRecoveryRevokeRequest, error) {
-	if m == nil {
-		m = new(UserRecoveryRevokeRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.RecoveryID, err = ConsumeVarUint64(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *UserApproveRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *UserApproveRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *UserApproveRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.UserID, 1)
-	for _, item := range m.Grants {
-		b = AppendTag(b, 2, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *UserApproveRequest) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeUserApproveRequest(b []byte) (*UserApproveRequest, error) {
-	return mergeUserApproveRequest(b, nil)
-}
-
-func mergeUserApproveRequest(b []byte, m *UserApproveRequest) (*UserApproveRequest, error) {
-	if m == nil {
-		m = new(UserApproveRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.UserID, err = ConsumeVarUint64(b, typ)
-		case 2:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *AuthzGrantSource
-				item, err = DecodeAuthzGrantSource(msgBytes)
-				if err == nil {
-					m.Grants = append(m.Grants, *item)
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *UserRejectRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *UserRejectRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *UserRejectRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.UserID, 1)
-	return append(b, m.unknownFields...)
-}
-
-func (m *UserRejectRequest) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeUserRejectRequest(b []byte) (*UserRejectRequest, error) {
-	return mergeUserRejectRequest(b, nil)
-}
-
-func mergeUserRejectRequest(b []byte, m *UserRejectRequest) (*UserRejectRequest, error) {
-	if m == nil {
-		m = new(UserRejectRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.UserID, err = ConsumeVarUint64(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
 func (m Node) IsZero() bool {
 	return m.ID == 0 &&
 		m.Status == 0 &&
-		m.EnrollmentRequestedAt.IsZero() &&
 		m.Operator.IsZero() &&
 		m.Reported.IsZero() &&
-		m.LastEnrollmentRequestedAt.IsZero() &&
+		m.Invite.IsZero() &&
+		m.Software.IsZero() &&
+		m.Profile.IsZero() &&
 		len(m.unknownFields) == 0
 }
 
@@ -20250,15 +21384,6 @@ func (m *Node) encodeUnchecked() []byte {
 	b = AppendUint64Field(b, m.ID, 1)
 	b = AppendInt32Field(b, int32(m.Status), 2)
 	{
-		if m.EnrollmentRequestedAt.Present {
-			v := m.EnrollmentRequestedAt.Value
-			value := &v
-			if value != nil {
-				b = AppendInt64FromTimeElem(b, *value, 3)
-			}
-		}
-	}
-	{
 		value := &m.Operator
 		if value != nil {
 			b = AppendTag(b, 4, BytesType)
@@ -20273,12 +21398,27 @@ func (m *Node) encodeUnchecked() []byte {
 		}
 	}
 	{
-		if m.LastEnrollmentRequestedAt.Present {
-			v := m.LastEnrollmentRequestedAt.Value
+		if m.Invite.Present {
+			v := m.Invite.Value
+			value := &v
+			b = AppendUint64FieldOpt(b, value, 7)
+		}
+	}
+	{
+		if m.Software.Present {
+			v := m.Software.Value
 			value := &v
 			if value != nil {
-				b = AppendInt64FromTimeElem(b, *value, 6)
+				b = AppendTag(b, 8, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
 			}
+		}
+	}
+	{
+		if m.Profile.Present {
+			v := m.Profile.Value
+			value := &v
+			b = AppendUint64FieldOpt(b, value, 9)
 		}
 	}
 	return append(b, m.unknownFields...)
@@ -20313,16 +21453,6 @@ func mergeNode(b []byte, m *Node) (*Node, error) {
 			if err == nil {
 				m.Status = NodeLifecycleStatus(raw)
 			}
-		case 3:
-			var value *time.Time
-			if m.EnrollmentRequestedAt.Present {
-				v := m.EnrollmentRequestedAt.Value
-				value = &v
-			}
-			b, value, err = ConsumeTimeFromInt64Opt(b, typ)
-			if err == nil {
-				m.EnrollmentRequestedAt = Maybe[time.Time]{Value: *value, Present: true}
-			}
 		case 4:
 			var value *NodeOperator
 			value = &m.Operator
@@ -20351,15 +21481,429 @@ func mergeNode(b []byte, m *Node) (*Node, error) {
 			if err == nil {
 				m.Reported = *value
 			}
+		case 7:
+			var value *uint64
+			if m.Invite.Present {
+				v := m.Invite.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.Invite = Maybe[uint64]{Value: *value, Present: true}
+			}
+		case 8:
+			var value *NodeSoftware
+			if m.Software.Present {
+				v := m.Software.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeSoftware
+				item, err = mergeNodeSoftware(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Software = Maybe[NodeSoftware]{Value: *value, Present: true}
+			}
+		case 9:
+			var value *uint64
+			if m.Profile.Present {
+				v := m.Profile.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.Profile = Maybe[uint64]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeSoftware) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeSoftware) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeSoftware) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Agent
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := &m.Net
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeSoftware) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeSoftware(b []byte) (*NodeSoftware, error) {
+	return mergeNodeSoftware(b, nil)
+}
+
+func mergeNodeSoftware(b []byte, m *NodeSoftware) (*NodeSoftware, error) {
+	if m == nil {
+		m = new(NodeSoftware)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *SoftwareRelease
+			value = &m.Agent
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *SoftwareRelease
+				item, err = mergeSoftwareRelease(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Agent = *value
+			}
+		case 2:
+			var value *SoftwareRelease
+			value = &m.Net
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *SoftwareRelease
+				item, err = mergeSoftwareRelease(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Net = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m SoftwareRelease) IsZero() bool {
+	return m.Version == "" &&
+		m.Sha256.IsZero() &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *SoftwareRelease) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *SoftwareRelease) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *SoftwareRelease) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Version, 1)
+	{
+		if m.Sha256.Present {
+			v := m.Sha256.Value
+			value := &v
+			if value != nil {
+				b = AppendBytesElem(b, *value, 2)
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *SoftwareRelease) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeSoftwareRelease(b []byte) (*SoftwareRelease, error) {
+	return mergeSoftwareRelease(b, nil)
+}
+
+func mergeSoftwareRelease(b []byte, m *SoftwareRelease) (*SoftwareRelease, error) {
+	if m == nil {
+		m = new(SoftwareRelease)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Version, err = ConsumeString(b, typ)
+		case 2:
+			var value *[]byte
+			if m.Sha256.Present {
+				v := m.Sha256.Value
+				value = &v
+			}
+			b, value, err = ConsumeBytesOpt(b, typ)
+			if err == nil {
+				m.Sha256 = Maybe[[]byte]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *RunningRelease) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *RunningRelease) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *RunningRelease) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Version, 1)
+	b = AppendBytesField(b, m.Sha256, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *RunningRelease) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeRunningRelease(b []byte) (*RunningRelease, error) {
+	return mergeRunningRelease(b, nil)
+}
+
+func mergeRunningRelease(b []byte, m *RunningRelease) (*RunningRelease, error) {
+	if m == nil {
+		m = new(RunningRelease)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Version, err = ConsumeString(b, typ)
+		case 2:
+			b, m.Sha256, err = ConsumeBytesCopy(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m NodeInvite) IsZero() bool {
+	return m.ID == 0 &&
+		m.Label == "" &&
+		m.TokenHash.IsZero() &&
+		m.MaxUses.IsZero() &&
+		m.Uses == 0 &&
+		m.ExpiresAt.IsZero() &&
+		m.RevokedAt.IsZero() &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeInvite) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeInvite) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeInvite) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.ID, 1)
+	b = AppendStringField(b, m.Label, 2)
+	{
+		if m.TokenHash.Present {
+			v := m.TokenHash.Value
+			value := &v
+			if value != nil {
+				b = AppendBytesElem(b, *value, 3)
+			}
+		}
+	}
+	{
+		if m.MaxUses.Present {
+			v := m.MaxUses.Value
+			value := &v
+			b = AppendUint32FieldOpt(b, value, 4)
+		}
+	}
+	b = AppendUint32Field(b, m.Uses, 5)
+	{
+		if m.ExpiresAt.Present {
+			v := m.ExpiresAt.Value
+			value := &v
+			if value != nil {
+				b = AppendInt64FromTimeElem(b, *value, 6)
+			}
+		}
+	}
+	{
+		if m.RevokedAt.Present {
+			v := m.RevokedAt.Value
+			value := &v
+			if value != nil {
+				b = AppendInt64FromTimeElem(b, *value, 7)
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeInvite) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeInvite(b []byte) (*NodeInvite, error) {
+	return mergeNodeInvite(b, nil)
+}
+
+func mergeNodeInvite(b []byte, m *NodeInvite) (*NodeInvite, error) {
+	if m == nil {
+		m = new(NodeInvite)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.ID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.Label, err = ConsumeString(b, typ)
+		case 3:
+			var value *[]byte
+			if m.TokenHash.Present {
+				v := m.TokenHash.Value
+				value = &v
+			}
+			b, value, err = ConsumeBytesOpt(b, typ)
+			if err == nil {
+				m.TokenHash = Maybe[[]byte]{Value: *value, Present: true}
+			}
+		case 4:
+			var value *uint32
+			if m.MaxUses.Present {
+				v := m.MaxUses.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint32Opt(b, typ)
+			if err == nil {
+				m.MaxUses = Maybe[uint32]{Value: *value, Present: true}
+			}
+		case 5:
+			b, m.Uses, err = ConsumeVarUint32(b, typ)
 		case 6:
 			var value *time.Time
-			if m.LastEnrollmentRequestedAt.Present {
-				v := m.LastEnrollmentRequestedAt.Value
+			if m.ExpiresAt.Present {
+				v := m.ExpiresAt.Value
 				value = &v
 			}
 			b, value, err = ConsumeTimeFromInt64Opt(b, typ)
 			if err == nil {
-				m.LastEnrollmentRequestedAt = Maybe[time.Time]{Value: *value, Present: true}
+				m.ExpiresAt = Maybe[time.Time]{Value: *value, Present: true}
+			}
+		case 7:
+			var value *time.Time
+			if m.RevokedAt.Present {
+				v := m.RevokedAt.Value
+				value = &v
+			}
+			b, value, err = ConsumeTimeFromInt64Opt(b, typ)
+			if err == nil {
+				m.RevokedAt = Maybe[time.Time]{Value: *value, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -20478,7 +22022,9 @@ func (m NodeReported) IsZero() bool {
 		m.UnderlayAddress.IsZero() &&
 		m.WgPublicKey == "" &&
 		len(m.HostAddresses) == 0 &&
-		m.HostAddressesUnknown == false &&
+		m.Architecture.IsZero() &&
+		m.Capacity.IsZero() &&
+		m.Agent.IsZero() &&
 		len(m.unknownFields) == 0
 }
 
@@ -20513,7 +22059,35 @@ func (m *NodeReported) encodeUnchecked() []byte {
 		b = AppendTag(b, 4, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
 	}
-	b = AppendBoolField(b, m.HostAddressesUnknown, 5)
+	{
+		if m.Architecture.Present {
+			v := m.Architecture.Value
+			value := &v
+			if value != nil {
+				b = AppendInt32Elem(b, int32(*value), 6)
+			}
+		}
+	}
+	{
+		if m.Capacity.Present {
+			v := m.Capacity.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 7, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	{
+		if m.Agent.Present {
+			v := m.Agent.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 8, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -20565,8 +22139,55 @@ func mergeNodeReported(b []byte, m *NodeReported) (*NodeReported, error) {
 					m.HostAddresses = append(m.HostAddresses, *item)
 				}
 			}
-		case 5:
-			b, m.HostAddressesUnknown, err = ConsumeBool(b, typ)
+		case 6:
+			var value *CpuArchitecture
+			if m.Architecture.Present {
+				v := m.Architecture.Value
+				value = &v
+			}
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				tmp := CpuArchitecture(raw)
+				value = &tmp
+			}
+			if err == nil {
+				m.Architecture = Maybe[CpuArchitecture]{Value: *value, Present: true}
+			}
+		case 7:
+			var value *NodeCapacity
+			if m.Capacity.Present {
+				v := m.Capacity.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeCapacity
+				item, err = mergeNodeCapacity(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Capacity = Maybe[NodeCapacity]{Value: *value, Present: true}
+			}
+		case 8:
+			var value *RunningRelease
+			if m.Agent.Present {
+				v := m.Agent.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *RunningRelease
+				item, err = mergeRunningRelease(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Agent = Maybe[RunningRelease]{Value: *value, Present: true}
+			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -20581,7 +22202,7 @@ func mergeNodeReported(b []byte, m *NodeReported) (*NodeReported, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *NodeStatus) Encode() []byte {
+func (m *NodeCapacity) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -20589,14 +22210,175 @@ func (m *NodeStatus) Encode() []byte {
 	return b
 }
 
-func (m *NodeStatus) EncodeChecked() ([]byte, error) {
+func (m *NodeCapacity) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *NodeStatus) encodeUnchecked() []byte {
+func (m *NodeCapacity) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint32Field(b, m.CpuCount, 1)
+	b = AppendUint64Field(b, m.MemoryBytes, 2)
+	b = AppendUint64Field(b, m.DiskBytes, 3)
+	for _, item := range m.Devices {
+		b = AppendTag(b, 4, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeCapacity) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeCapacity(b []byte) (*NodeCapacity, error) {
+	return mergeNodeCapacity(b, nil)
+}
+
+func mergeNodeCapacity(b []byte, m *NodeCapacity) (*NodeCapacity, error) {
+	if m == nil {
+		m = new(NodeCapacity)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.CpuCount, err = ConsumeVarUint32(b, typ)
+		case 2:
+			b, m.MemoryBytes, err = ConsumeVarUint64(b, typ)
+		case 3:
+			b, m.DiskBytes, err = ConsumeVarUint64(b, typ)
+		case 4:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeDevice
+				item, err = DecodeNodeDevice(msgBytes)
+				if err == nil {
+					m.Devices = append(m.Devices, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeDevice) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeDevice) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeDevice) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.Kind), 1)
+	b = AppendStringField(b, m.ID, 2)
+	b = AppendStringField(b, m.Model, 3)
+	{
+		if m.MemoryBytes.Present {
+			v := m.MemoryBytes.Value
+			value := &v
+			b = AppendUint64FieldOpt(b, value, 4)
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeDevice) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeDevice(b []byte) (*NodeDevice, error) {
+	return mergeNodeDevice(b, nil)
+}
+
+func mergeNodeDevice(b []byte, m *NodeDevice) (*NodeDevice, error) {
+	if m == nil {
+		m = new(NodeDevice)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Kind = DeviceKind(raw)
+			}
+		case 2:
+			b, m.ID, err = ConsumeString(b, typ)
+		case 3:
+			b, m.Model, err = ConsumeString(b, typ)
+		case 4:
+			var value *uint64
+			if m.MemoryBytes.Present {
+				v := m.MemoryBytes.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.MemoryBytes = Maybe[uint64]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeObservedStatus) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeObservedStatus) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeObservedStatus) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.NodeID, 1)
 	{
@@ -20619,20 +22401,18 @@ func (m *NodeStatus) encodeUnchecked() []byte {
 		}
 	}
 	b = AppendStringField(b, m.RemoteAddress, 5)
-	b = AppendStringField(b, m.OpendeployVersion, 6)
-	b = AppendStringField(b, m.RuntimeVersions, 7)
 	return append(b, m.unknownFields...)
 }
 
-func (m *NodeStatus) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *NodeObservedStatus) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeNodeStatus(b []byte) (*NodeStatus, error) {
-	return mergeNodeStatus(b, nil)
+func DecodeNodeObservedStatus(b []byte) (*NodeObservedStatus, error) {
+	return mergeNodeObservedStatus(b, nil)
 }
 
-func mergeNodeStatus(b []byte, m *NodeStatus) (*NodeStatus, error) {
+func mergeNodeObservedStatus(b []byte, m *NodeObservedStatus) (*NodeObservedStatus, error) {
 	if m == nil {
-		m = new(NodeStatus)
+		m = new(NodeObservedStatus)
 	}
 	var num Number
 	var typ Type
@@ -20681,9 +22461,136 @@ func mergeNodeStatus(b []byte, m *NodeStatus) (*NodeStatus, error) {
 			}
 		case 5:
 			b, m.RemoteAddress, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeReportedStatus) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeReportedStatus) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeReportedStatus) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.NodeID, 1)
+	b = AppendUint32Field(b, m.NodeVersion, 2)
+	{
+		if m.Profile.Present {
+			v := m.Profile.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 3, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	for _, item := range m.Failures {
+		b = AppendTag(b, 4, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	{
+		if m.Proxy.Present {
+			v := m.Proxy.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 5, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	b = AppendStringField(b, m.RuntimeVersions, 6)
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeReportedStatus) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeReportedStatus(b []byte) (*NodeReportedStatus, error) {
+	return mergeNodeReportedStatus(b, nil)
+}
+
+func mergeNodeReportedStatus(b []byte, m *NodeReportedStatus) (*NodeReportedStatus, error) {
+	if m == nil {
+		m = new(NodeReportedStatus)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.NodeID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.NodeVersion, err = ConsumeVarUint32(b, typ)
+		case 3:
+			var value *AppliedProfile
+			if m.Profile.Present {
+				v := m.Profile.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AppliedProfile
+				item, err = mergeAppliedProfile(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Profile = Maybe[AppliedProfile]{Value: *value, Present: true}
+			}
+		case 4:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ReconcileFailure
+				item, err = DecodeReconcileFailure(msgBytes)
+				if err == nil {
+					m.Failures = append(m.Failures, *item)
+				}
+			}
+		case 5:
+			var value *ProxyStatus
+			if m.Proxy.Present {
+				v := m.Proxy.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ProxyStatus
+				item, err = mergeProxyStatus(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Proxy = Maybe[ProxyStatus]{Value: *value, Present: true}
+			}
 		case 6:
-			b, m.OpendeployVersion, err = ConsumeString(b, typ)
-		case 7:
 			b, m.RuntimeVersions, err = ConsumeString(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -20699,7 +22606,7 @@ func mergeNodeStatus(b []byte, m *NodeStatus) (*NodeStatus, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *EnrollmentRequestStatus) Encode() []byte {
+func (m *ReconcileFailure) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -20707,37 +22614,29 @@ func (m *EnrollmentRequestStatus) Encode() []byte {
 	return b
 }
 
-func (m *EnrollmentRequestStatus) EncodeChecked() ([]byte, error) {
+func (m *ReconcileFailure) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *EnrollmentRequestStatus) encodeUnchecked() []byte {
+func (m *ReconcileFailure) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendUint64Field(b, m.ID, 1)
-	b = AppendInt64FromTime(b, m.CreatedAt, 2)
-	b = AppendStringField(b, m.RequestingIpAddress, 3)
-	b = AppendStringField(b, m.RequestingMachineID, 4)
-	b = AppendStringField(b, m.OpendeployVersion, 5)
-	b = AppendStringField(b, m.UnderlayAddress, 6)
-	b = AppendInt32Field(b, int32(m.Status), 7)
-	b = AppendBoolField(b, m.IsConnected, 8)
+	b = AppendInt32Field(b, int32(m.Part), 1)
+	b = AppendStringField(b, m.Reason, 2)
 	return append(b, m.unknownFields...)
 }
 
-func (m *EnrollmentRequestStatus) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
+func (m *ReconcileFailure) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeReconcileFailure(b []byte) (*ReconcileFailure, error) {
+	return mergeReconcileFailure(b, nil)
 }
 
-func DecodeEnrollmentRequestStatus(b []byte) (*EnrollmentRequestStatus, error) {
-	return mergeEnrollmentRequestStatus(b, nil)
-}
-
-func mergeEnrollmentRequestStatus(b []byte, m *EnrollmentRequestStatus) (*EnrollmentRequestStatus, error) {
+func mergeReconcileFailure(b []byte, m *ReconcileFailure) (*ReconcileFailure, error) {
 	if m == nil {
-		m = new(EnrollmentRequestStatus)
+		m = new(ReconcileFailure)
 	}
 	var num Number
 	var typ Type
@@ -20750,145 +22649,125 @@ func mergeEnrollmentRequestStatus(b []byte, m *EnrollmentRequestStatus) (*Enroll
 		}
 		switch num {
 		case 1:
-			b, m.ID, err = ConsumeVarUint64(b, typ)
-		case 2:
-			b, m.CreatedAt, err = ConsumeTimeFromInt64(b, typ)
-		case 3:
-			b, m.RequestingIpAddress, err = ConsumeString(b, typ)
-		case 4:
-			b, m.RequestingMachineID, err = ConsumeString(b, typ)
-		case 5:
-			b, m.OpendeployVersion, err = ConsumeString(b, typ)
-		case 6:
-			b, m.UnderlayAddress, err = ConsumeString(b, typ)
-		case 7:
 			var raw int32
 			b, raw, err = ConsumeVarInt32(b, typ)
 			if err == nil {
-				m.Status = NodeLifecycleStatus(raw)
+				m.Part = ReconcilePart(raw)
 			}
-		case 8:
-			b, m.IsConnected, err = ConsumeBool(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *NodeEnrollmentInfo) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *NodeEnrollmentInfo) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *NodeEnrollmentInfo) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendStringField(b, m.EnrollmentTlsSpkiSha256, 1)
-	return append(b, m.unknownFields...)
-}
-
-func (m *NodeEnrollmentInfo) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeNodeEnrollmentInfo(b []byte) (*NodeEnrollmentInfo, error) {
-	return mergeNodeEnrollmentInfo(b, nil)
-}
-
-func mergeNodeEnrollmentInfo(b []byte, m *NodeEnrollmentInfo) (*NodeEnrollmentInfo, error) {
-	if m == nil {
-		m = new(NodeEnrollmentInfo)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.EnrollmentTlsSpkiSha256, err = ConsumeString(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *NodeEvictRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *NodeEvictRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *NodeEvictRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendStringField(b, m.Identifier, 1)
-	b = AppendBoolField(b, m.Force, 2)
-	b = AppendInt64Field(b, m.ExpectedBlockSeq, 3)
-	return append(b, m.unknownFields...)
-}
-
-func (m *NodeEvictRequest) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeNodeEvictRequest(b []byte) (*NodeEvictRequest, error) {
-	return mergeNodeEvictRequest(b, nil)
-}
-
-func mergeNodeEvictRequest(b []byte, m *NodeEvictRequest) (*NodeEvictRequest, error) {
-	if m == nil {
-		m = new(NodeEvictRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.Identifier, err = ConsumeString(b, typ)
 		case 2:
-			b, m.Force, err = ConsumeBool(b, typ)
+			b, m.Reason, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ProxyStatus) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ProxyStatus) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ProxyStatus) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Version, 1)
+	{
+		if m.Preparer.Present {
+			v := m.Preparer.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 2, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	{
+		if m.Runner.Present {
+			v := m.Runner.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 3, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *ProxyStatus) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeProxyStatus(b []byte) (*ProxyStatus, error) {
+	return mergeProxyStatus(b, nil)
+}
+
+func mergeProxyStatus(b []byte, m *ProxyStatus) (*ProxyStatus, error) {
+	if m == nil {
+		m = new(ProxyStatus)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Version, err = ConsumeString(b, typ)
+		case 2:
+			var value *PreparerStatus
+			if m.Preparer.Present {
+				v := m.Preparer.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *PreparerStatus
+				item, err = mergePreparerStatus(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Preparer = Maybe[PreparerStatus]{Value: *value, Present: true}
+			}
 		case 3:
-			b, m.ExpectedBlockSeq, err = ConsumeVarInt64(b, typ)
+			var value *RunnerStatus
+			if m.Runner.Present {
+				v := m.Runner.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *RunnerStatus
+				item, err = mergeRunnerStatus(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Runner = Maybe[RunnerStatus]{Value: *value, Present: true}
+			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -21189,6 +23068,275 @@ func mergeNixStoreResetRequest(b []byte, m *NixStoreResetRequest) (*NixStoreRese
 		switch num {
 		case 1:
 			b, m.Repo, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ReleasesRequest) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ReleasesRequest) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ReleasesRequest) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Version, 1)
+	return append(b, m.unknownFields...)
+}
+
+func (m *ReleasesRequest) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeReleasesRequest(b []byte) (*ReleasesRequest, error) {
+	return mergeReleasesRequest(b, nil)
+}
+
+func mergeReleasesRequest(b []byte, m *ReleasesRequest) (*ReleasesRequest, error) {
+	if m == nil {
+		m = new(ReleasesRequest)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Version, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *Releases) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *Releases) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *Releases) encodeUnchecked() []byte {
+	var b []byte
+	for _, item := range m.Releases {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *Releases) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeReleases(b []byte) (*Releases, error) {
+	return mergeReleases(b, nil)
+}
+
+func mergeReleases(b []byte, m *Releases) (*Releases, error) {
+	if m == nil {
+		m = new(Releases)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *SoftwareReleaseInfo
+				item, err = DecodeSoftwareReleaseInfo(msgBytes)
+				if err == nil {
+					m.Releases = append(m.Releases, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *SoftwareReleaseInfo) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *SoftwareReleaseInfo) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *SoftwareReleaseInfo) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Version, 1)
+	b = AppendStringField(b, m.Label, 2)
+	b = AppendStringField(b, m.Author, 3)
+	b = AppendInt64FromTime(b, m.Time, 4)
+	for _, item := range m.Binaries {
+		b = AppendTag(b, 5, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *SoftwareReleaseInfo) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeSoftwareReleaseInfo(b []byte) (*SoftwareReleaseInfo, error) {
+	return mergeSoftwareReleaseInfo(b, nil)
+}
+
+func mergeSoftwareReleaseInfo(b []byte, m *SoftwareReleaseInfo) (*SoftwareReleaseInfo, error) {
+	if m == nil {
+		m = new(SoftwareReleaseInfo)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Version, err = ConsumeString(b, typ)
+		case 2:
+			b, m.Label, err = ConsumeString(b, typ)
+		case 3:
+			b, m.Author, err = ConsumeString(b, typ)
+		case 4:
+			b, m.Time, err = ConsumeTimeFromInt64(b, typ)
+		case 5:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ReleaseBinary
+				item, err = DecodeReleaseBinary(msgBytes)
+				if err == nil {
+					m.Binaries = append(m.Binaries, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ReleaseBinary) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ReleaseBinary) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ReleaseBinary) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.Architecture), 1)
+	b = AppendBytesField(b, m.Sha256, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *ReleaseBinary) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeReleaseBinary(b []byte) (*ReleaseBinary, error) {
+	return mergeReleaseBinary(b, nil)
+}
+
+func mergeReleaseBinary(b []byte, m *ReleaseBinary) (*ReleaseBinary, error) {
+	if m == nil {
+		m = new(ReleaseBinary)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Architecture = CpuArchitecture(raw)
+			}
+		case 2:
+			b, m.Sha256, err = ConsumeBytesCopy(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -22278,6 +24426,7 @@ func (m *ProjectionFrame) encodeUnchecked() []byte {
 		b = AppendTag(b, 6, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
 	}
+	b = AppendUint32Field(b, m.NodeStatusVersion, 7)
 	return append(b, m.unknownFields...)
 }
 
@@ -22343,6 +24492,8 @@ func mergeProjectionFrame(b []byte, m *ProjectionFrame) (*ProjectionFrame, error
 					m.StatusWatermarks = append(m.StatusWatermarks, *item)
 				}
 			}
+		case 7:
+			b, m.NodeStatusVersion, err = ConsumeVarUint32(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -25571,6 +27722,1026 @@ func mergeNodeAccessList(b []byte, m *NodeAccessList) (*NodeAccessList, error) {
 	return m, nil
 }
 
+func (m NodeProfile) IsZero() bool {
+	return m.ID == 0 &&
+		m.Name == "" &&
+		m.Ssh.IsZero() &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeProfile) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeProfile) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeProfile) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.ID, 1)
+	b = AppendStringField(b, m.Name, 2)
+	{
+		if m.Ssh.Present {
+			v := m.Ssh.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 3, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeProfile) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeProfile(b []byte) (*NodeProfile, error) {
+	return mergeNodeProfile(b, nil)
+}
+
+func mergeNodeProfile(b []byte, m *NodeProfile) (*NodeProfile, error) {
+	if m == nil {
+		m = new(NodeProfile)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.ID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.Name, err = ConsumeString(b, typ)
+		case 3:
+			var value *SshServer
+			if m.Ssh.Present {
+				v := m.Ssh.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *SshServer
+				item, err = mergeSshServer(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Ssh = Maybe[SshServer]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *SshServer) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *SshServer) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *SshServer) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendBoolField(b, m.PasswordAuthentication, 1)
+	b = AppendInt32Field(b, int32(m.Mode), 2)
+	for _, item := range m.Accounts {
+		b = AppendTag(b, 3, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *SshServer) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeSshServer(b []byte) (*SshServer, error) {
+	return mergeSshServer(b, nil)
+}
+
+func mergeSshServer(b []byte, m *SshServer) (*SshServer, error) {
+	if m == nil {
+		m = new(SshServer)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.PasswordAuthentication, err = ConsumeBool(b, typ)
+		case 2:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Mode = SshKeysMode(raw)
+			}
+		case 3:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *SshAccount
+				item, err = DecodeSshAccount(msgBytes)
+				if err == nil {
+					m.Accounts = append(m.Accounts, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *SshAccount) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *SshAccount) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *SshAccount) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.User, 1)
+	for _, item := range m.AuthorizedKeys {
+		b = AppendTag(b, 2, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *SshAccount) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeSshAccount(b []byte) (*SshAccount, error) {
+	return mergeSshAccount(b, nil)
+}
+
+func mergeSshAccount(b []byte, m *SshAccount) (*SshAccount, error) {
+	if m == nil {
+		m = new(SshAccount)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.User, err = ConsumeString(b, typ)
+		case 2:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AuthorizedKey
+				item, err = DecodeAuthorizedKey(msgBytes)
+				if err == nil {
+					m.AuthorizedKeys = append(m.AuthorizedKeys, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AuthorizedKey) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AuthorizedKey) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AuthorizedKey) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Key, 1)
+	b = AppendStringField(b, m.Comment, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *AuthorizedKey) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAuthorizedKey(b []byte) (*AuthorizedKey, error) {
+	return mergeAuthorizedKey(b, nil)
+}
+
+func mergeAuthorizedKey(b []byte, m *AuthorizedKey) (*AuthorizedKey, error) {
+	if m == nil {
+		m = new(AuthorizedKey)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Key, err = ConsumeString(b, typ)
+		case 2:
+			b, m.Comment, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AppliedProfile) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AppliedProfile) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AppliedProfile) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.ProfileID, 1)
+	b = AppendUint64Field(b, m.Version, 2)
+	b = AppendRepeated(b, m.SshMissingAccounts, AppendFieldDecorator(AppendStringElem, 3))
+	return append(b, m.unknownFields...)
+}
+
+func (m *AppliedProfile) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeAppliedProfile(b []byte) (*AppliedProfile, error) {
+	return mergeAppliedProfile(b, nil)
+}
+
+func mergeAppliedProfile(b []byte, m *AppliedProfile) (*AppliedProfile, error) {
+	if m == nil {
+		m = new(AppliedProfile)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.ProfileID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.Version, err = ConsumeVarUint64(b, typ)
+		case 3:
+			var item string
+			b, item, err = ConsumeRepeatedElement(b, typ, ConsumeString)
+			if err == nil {
+				m.SshMissingAccounts = append(m.SshMissingAccounts, item)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m ServiceAccount) IsZero() bool {
+	return m.ID == 0 &&
+		m.Name == "" &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ServiceAccount) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ServiceAccount) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ServiceAccount) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.ID, 1)
+	b = AppendStringField(b, m.Name, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *ServiceAccount) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeServiceAccount(b []byte) (*ServiceAccount, error) {
+	return mergeServiceAccount(b, nil)
+}
+
+func mergeServiceAccount(b []byte, m *ServiceAccount) (*ServiceAccount, error) {
+	if m == nil {
+		m = new(ServiceAccount)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.ID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.Name, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m InstanceSession) IsZero() bool {
+	return m.ID == 0 &&
+		m.ServiceAccountID == 0 &&
+		m.InstanceID == 0 &&
+		m.NodeID == 0 &&
+		len(m.SecretHash) == 0 &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *InstanceSession) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *InstanceSession) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *InstanceSession) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.ID, 1)
+	b = AppendUint64Field(b, m.ServiceAccountID, 2)
+	b = AppendUint64Field(b, m.InstanceID, 3)
+	b = AppendUint64Field(b, m.NodeID, 4)
+	b = AppendBytesField(b, m.SecretHash, 5)
+	return append(b, m.unknownFields...)
+}
+
+func (m *InstanceSession) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeInstanceSession(b []byte) (*InstanceSession, error) {
+	return mergeInstanceSession(b, nil)
+}
+
+func mergeInstanceSession(b []byte, m *InstanceSession) (*InstanceSession, error) {
+	if m == nil {
+		m = new(InstanceSession)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.ID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.ServiceAccountID, err = ConsumeVarUint64(b, typ)
+		case 3:
+			b, m.InstanceID, err = ConsumeVarUint64(b, typ)
+		case 4:
+			b, m.NodeID, err = ConsumeVarUint64(b, typ)
+		case 5:
+			b, m.SecretHash, err = ConsumeBytesCopy(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *InstanceSessionRequest) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *InstanceSessionRequest) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *InstanceSessionRequest) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendBytesField(b, m.SecretSha256, 1)
+	return append(b, m.unknownFields...)
+}
+
+func (m *InstanceSessionRequest) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeInstanceSessionRequest(b []byte) (*InstanceSessionRequest, error) {
+	return mergeInstanceSessionRequest(b, nil)
+}
+
+func mergeInstanceSessionRequest(b []byte, m *InstanceSessionRequest) (*InstanceSessionRequest, error) {
+	if m == nil {
+		m = new(InstanceSessionRequest)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.SecretSha256, err = ConsumeBytesCopy(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *InstanceSessionReply) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *InstanceSessionReply) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *InstanceSessionReply) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Result.Session
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Result.Error
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *InstanceSessionReply) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeInstanceSessionReply(b []byte) (*InstanceSessionReply, error) {
+	return mergeInstanceSessionReply(b, nil)
+}
+
+func mergeInstanceSessionReply(b []byte, m *InstanceSessionReply) (*InstanceSessionReply, error) {
+	if m == nil {
+		m = new(InstanceSessionReply)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *InstanceSessionGranted
+			value = m.Result.Session
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *InstanceSessionGranted
+				item, err = mergeInstanceSessionGranted(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Result = InstanceSessionReplyResultOneof{Session: value}
+			}
+		case 2:
+			var value *InstanceSessionError
+			value = m.Result.Error
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *InstanceSessionError
+				item, err = mergeInstanceSessionError(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Result = InstanceSessionReplyResultOneof{Error: value}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *InstanceSessionGranted) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *InstanceSessionGranted) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *InstanceSessionGranted) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.SessionID, 1)
+	b = AppendUint32Field(b, m.RenewAfterSeconds, 2)
+	b = AppendStringField(b, m.ApiOrigin, 3)
+	b = AppendStringField(b, m.ApiCaPem, 4)
+	return append(b, m.unknownFields...)
+}
+
+func (m *InstanceSessionGranted) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeInstanceSessionGranted(b []byte) (*InstanceSessionGranted, error) {
+	return mergeInstanceSessionGranted(b, nil)
+}
+
+func mergeInstanceSessionGranted(b []byte, m *InstanceSessionGranted) (*InstanceSessionGranted, error) {
+	if m == nil {
+		m = new(InstanceSessionGranted)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.SessionID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			b, m.RenewAfterSeconds, err = ConsumeVarUint32(b, typ)
+		case 3:
+			b, m.ApiOrigin, err = ConsumeString(b, typ)
+		case 4:
+			b, m.ApiCaPem, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *InstanceSessionError) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *InstanceSessionError) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *InstanceSessionError) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Kind.Temporary
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Kind.Refused
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	b = AppendStringField(b, m.Message, 3)
+	return append(b, m.unknownFields...)
+}
+
+func (m *InstanceSessionError) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeInstanceSessionError(b []byte) (*InstanceSessionError, error) {
+	return mergeInstanceSessionError(b, nil)
+}
+
+func mergeInstanceSessionError(b []byte, m *InstanceSessionError) (*InstanceSessionError, error) {
+	if m == nil {
+		m = new(InstanceSessionError)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *InstanceSessionTemporary
+			value = m.Kind.Temporary
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *InstanceSessionTemporary
+				item, err = mergeInstanceSessionTemporary(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Kind = InstanceSessionErrorKindOneof{Temporary: value}
+			}
+		case 2:
+			var value *InstanceSessionRefused
+			value = m.Kind.Refused
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *InstanceSessionRefused
+				item, err = mergeInstanceSessionRefused(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Kind = InstanceSessionErrorKindOneof{Refused: value}
+			}
+		case 3:
+			b, m.Message, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *InstanceSessionTemporary) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *InstanceSessionTemporary) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *InstanceSessionTemporary) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint32Field(b, m.RetryAfterSeconds, 1)
+	return append(b, m.unknownFields...)
+}
+
+func (m *InstanceSessionTemporary) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeInstanceSessionTemporary(b []byte) (*InstanceSessionTemporary, error) {
+	return mergeInstanceSessionTemporary(b, nil)
+}
+
+func mergeInstanceSessionTemporary(b []byte, m *InstanceSessionTemporary) (*InstanceSessionTemporary, error) {
+	if m == nil {
+		m = new(InstanceSessionTemporary)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.RetryAfterSeconds, err = ConsumeVarUint32(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *InstanceSessionRefused) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *InstanceSessionRefused) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *InstanceSessionRefused) encodeUnchecked() []byte {
+	var b []byte
+	return append(b, m.unknownFields...)
+}
+
+func (m *InstanceSessionRefused) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeInstanceSessionRefused(b []byte) (*InstanceSessionRefused, error) {
+	return mergeInstanceSessionRefused(b, nil)
+}
+
+func mergeInstanceSessionRefused(b []byte, m *InstanceSessionRefused) (*InstanceSessionRefused, error) {
+	if m == nil {
+		m = new(InstanceSessionRefused)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ApiEndpoint) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ApiEndpoint) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ApiEndpoint) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Scheme, 1)
+	b = AppendStringField(b, m.Host, 2)
+	b = AppendUint32Field(b, m.Port, 3)
+	b = AppendStringField(b, m.CaPem, 4)
+	return append(b, m.unknownFields...)
+}
+
+func (m *ApiEndpoint) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeApiEndpoint(b []byte) (*ApiEndpoint, error) {
+	return mergeApiEndpoint(b, nil)
+}
+
+func mergeApiEndpoint(b []byte, m *ApiEndpoint) (*ApiEndpoint, error) {
+	if m == nil {
+		m = new(ApiEndpoint)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Scheme, err = ConsumeString(b, typ)
+		case 2:
+			b, m.Host, err = ConsumeString(b, typ)
+		case 3:
+			b, m.Port, err = ConsumeVarUint32(b, typ)
+		case 4:
+			b, m.CaPem, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
 func (m ChunkLocation) IsZero() bool {
 	return m.Local == false &&
 		m.Archive.IsZero() &&
@@ -28033,6 +31204,26 @@ func (m *MsgToSecondary) encodeUnchecked() []byte {
 			}
 		}
 	}
+	{
+		if m.WriteReply.Present {
+			v := m.WriteReply.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 18, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	{
+		if m.Api.Present {
+			v := m.Api.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 19, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -28232,6 +31423,40 @@ func mergeMsgToSecondary(b []byte, m *MsgToSecondary) (*MsgToSecondary, error) {
 			if err == nil {
 				m.NodeMetricsLatestRequest = Maybe[NodeMetricsLatestRequest]{Value: *value, Present: true}
 			}
+		case 18:
+			var value *NodeWriteReply
+			if m.WriteReply.Present {
+				v := m.WriteReply.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeWriteReply
+				item, err = mergeNodeWriteReply(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.WriteReply = Maybe[NodeWriteReply]{Value: *value, Present: true}
+			}
+		case 19:
+			var value *ApiEndpoint
+			if m.Api.Present {
+				v := m.Api.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ApiEndpoint
+				item, err = mergeApiEndpoint(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Api = Maybe[ApiEndpoint]{Value: *value, Present: true}
+			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -28393,14 +31618,6 @@ func (m *ClusterHello) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendStringField(b, m.OpendeployVersion, 1)
 	b = AppendUint32Field(b, m.ClusterProtocolVersion, 2)
-	b = AppendStringField(b, m.RuntimeVersions, 3)
-	{
-		value := &m.Reported
-		if value != nil {
-			b = AppendTag(b, 4, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
 	return append(b, m.unknownFields...)
 }
 
@@ -28417,7 +31634,6 @@ func mergeClusterHello(b []byte, m *ClusterHello) (*ClusterHello, error) {
 	var num Number
 	var typ Type
 	var err error
-	var msgBytes []byte
 	for len(b) > 0 {
 		original := b
 		b, num, typ, err = ConsumeTag(b)
@@ -28429,22 +31645,6 @@ func mergeClusterHello(b []byte, m *ClusterHello) (*ClusterHello, error) {
 			b, m.OpendeployVersion, err = ConsumeString(b, typ)
 		case 2:
 			b, m.ClusterProtocolVersion, err = ConsumeVarUint32(b, typ)
-		case 3:
-			b, m.RuntimeVersions, err = ConsumeString(b, typ)
-		case 4:
-			var value *NodeReported
-			value = &m.Reported
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *NodeReported
-				item, err = mergeNodeReported(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Reported = *value
-			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -28538,7 +31738,7 @@ func mergeStatusVersion(b []byte, m *StatusVersion) (*StatusVersion, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *StatusBatch) Encode() []byte {
+func (m *NodeWrite) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -28546,31 +31746,35 @@ func (m *StatusBatch) Encode() []byte {
 	return b
 }
 
-func (m *StatusBatch) EncodeChecked() ([]byte, error) {
+func (m *NodeWrite) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *StatusBatch) encodeUnchecked() []byte {
+func (m *NodeWrite) encodeUnchecked() []byte {
 	var b []byte
-	for _, item := range m.Statuses {
-		b = AppendTag(b, 1, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
+	b = AppendUint64Field(b, m.Seq, 1)
+	{
+		value := &m.Write
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
 	}
 	return append(b, m.unknownFields...)
 }
 
-func (m *StatusBatch) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *NodeWrite) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeStatusBatch(b []byte) (*StatusBatch, error) {
-	return mergeStatusBatch(b, nil)
+func DecodeNodeWrite(b []byte) (*NodeWrite, error) {
+	return mergeNodeWrite(b, nil)
 }
 
-func mergeStatusBatch(b []byte, m *StatusBatch) (*StatusBatch, error) {
+func mergeNodeWrite(b []byte, m *NodeWrite) (*NodeWrite, error) {
 	if m == nil {
-		m = new(StatusBatch)
+		m = new(NodeWrite)
 	}
 	var num Number
 	var typ Type
@@ -28584,13 +31788,112 @@ func mergeStatusBatch(b []byte, m *StatusBatch) (*StatusBatch, error) {
 		}
 		switch num {
 		case 1:
+			b, m.Seq, err = ConsumeVarUint64(b, typ)
+		case 2:
+			var value *WriteRequest
+			value = &m.Write
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *StatusVersion
-				item, err = DecodeStatusVersion(msgBytes)
+				var item *WriteRequest
+				item, err = mergeWriteRequest(msgBytes, value)
 				if err == nil {
-					m.Statuses = append(m.Statuses, *item)
+					value = item
 				}
+			}
+			if err == nil {
+				m.Write = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeWriteReply) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeWriteReply) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeWriteReply) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.Seq, 1)
+	{
+		if m.Refused.Present {
+			v := m.Refused.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 2, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	b = AppendRepeatedCompact(b, m.EntityIds, 3, AppendCompactDecorator(AppendUint64Compact))
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeWriteReply) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeWriteReply(b []byte) (*NodeWriteReply, error) {
+	return mergeNodeWriteReply(b, nil)
+}
+
+func mergeNodeWriteReply(b []byte, m *NodeWriteReply) (*NodeWriteReply, error) {
+	if m == nil {
+		m = new(NodeWriteReply)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Seq, err = ConsumeVarUint64(b, typ)
+		case 2:
+			var value *OperationError
+			if m.Refused.Present {
+				v := m.Refused.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *OperationError
+				item, err = mergeOperationError(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Refused = Maybe[OperationError]{Value: *value, Present: true}
+			}
+		case 3:
+			var items []uint64
+			b, items, err = ConsumeRepeatedCompact(b, typ, VarintType, ConsumeVarUint64)
+			if err == nil {
+				m.EntityIds = append(m.EntityIds, items...)
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -28724,11 +32027,11 @@ func (m *MsgToPrimary) encodeUnchecked() []byte {
 		}
 	}
 	{
-		if m.StatusBatch.Present {
-			v := m.StatusBatch.Value
+		if m.Write.Present {
+			v := m.Write.Value
 			value := &v
 			if value != nil {
-				b = AppendTag(b, 13, BytesType)
+				b = AppendTag(b, 14, BytesType)
 				b = AppendBytes(b, value.encodeUnchecked())
 			}
 		}
@@ -28916,146 +32219,22 @@ func mergeMsgToPrimary(b []byte, m *MsgToPrimary) (*MsgToPrimary, error) {
 			if err == nil {
 				m.NodeMetricsLatestResponse = Maybe[NodeMetricsLatestResponse]{Value: *value, Present: true}
 			}
-		case 13:
-			var value *StatusBatch
-			if m.StatusBatch.Present {
-				v := m.StatusBatch.Value
+		case 14:
+			var value *NodeWrite
+			if m.Write.Present {
+				v := m.Write.Value
 				value = &v
 			}
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *StatusBatch
-				item, err = mergeStatusBatch(msgBytes, value)
+				var item *NodeWrite
+				item, err = mergeNodeWrite(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.StatusBatch = Maybe[StatusBatch]{Value: *value, Present: true}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *InstanceState) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *InstanceState) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *InstanceState) encodeUnchecked() []byte {
-	var b []byte
-	{
-		value := &m.Instance
-		if value != nil {
-			b = AppendTag(b, 1, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := &m.Config
-		if value != nil {
-			b = AppendTag(b, 2, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		if m.Status.Present {
-			v := m.Status.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 3, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
-			}
-		}
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *InstanceState) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
-
-func DecodeInstanceState(b []byte) (*InstanceState, error) {
-	return mergeInstanceState(b, nil)
-}
-
-func mergeInstanceState(b []byte, m *InstanceState) (*InstanceState, error) {
-	if m == nil {
-		m = new(InstanceState)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			var value *Instance
-			value = &m.Instance
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *Instance
-				item, err = mergeInstance(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Instance = *value
-			}
-		case 2:
-			var value *DeploymentRecord
-			value = &m.Config
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *DeploymentRecord
-				item, err = mergeDeploymentRecord(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Config = *value
-			}
-		case 3:
-			var value *InstanceStatus
-			if m.Status.Present {
-				v := m.Status.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *InstanceStatus
-				item, err = mergeInstanceStatus(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Status = Maybe[InstanceStatus]{Value: *value, Present: true}
+				m.Write = Maybe[NodeWrite]{Value: *value, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -29298,12 +32477,6 @@ func mergeNodeDeployments(b []byte, m *NodeDeployments) (*NodeDeployments, error
 	return m, nil
 }
 
-func (m NodeProjection) IsZero() bool {
-	return m.BlockSeq == 0 &&
-		m.Tree.IsZero() &&
-		len(m.unknownFields) == 0
-}
-
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *NodeProjection) Encode() []byte {
 	b, err := m.EncodeChecked()
@@ -29390,7 +32563,7 @@ func mergeNodeProjection(b []byte, m *NodeProjection) (*NodeProjection, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterAcmeChallengeRequest) Encode() []byte {
+func (m *NodeAcmeAttempt) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -29398,36 +32571,40 @@ func (m *ClusterAcmeChallengeRequest) Encode() []byte {
 	return b
 }
 
-func (m *ClusterAcmeChallengeRequest) EncodeChecked() ([]byte, error) {
+func (m *NodeAcmeAttempt) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *ClusterAcmeChallengeRequest) encodeUnchecked() []byte {
+func (m *NodeAcmeAttempt) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendUint64Field(b, m.AttemptID, 1)
-	b = AppendStringField(b, m.Token, 2)
-	b = AppendStringField(b, m.KeyAuthorization, 3)
+	{
+		value := &m.Attempt
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	b = AppendUint32Field(b, m.Version, 2)
 	return append(b, m.unknownFields...)
 }
 
-func (m *ClusterAcmeChallengeRequest) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
+func (m *NodeAcmeAttempt) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeAcmeAttempt(b []byte) (*NodeAcmeAttempt, error) {
+	return mergeNodeAcmeAttempt(b, nil)
 }
 
-func DecodeClusterAcmeChallengeRequest(b []byte) (*ClusterAcmeChallengeRequest, error) {
-	return mergeClusterAcmeChallengeRequest(b, nil)
-}
-
-func mergeClusterAcmeChallengeRequest(b []byte, m *ClusterAcmeChallengeRequest) (*ClusterAcmeChallengeRequest, error) {
+func mergeNodeAcmeAttempt(b []byte, m *NodeAcmeAttempt) (*NodeAcmeAttempt, error) {
 	if m == nil {
-		m = new(ClusterAcmeChallengeRequest)
+		m = new(NodeAcmeAttempt)
 	}
 	var num Number
 	var typ Type
 	var err error
+	var msgBytes []byte
 	for len(b) > 0 {
 		original := b
 		b, num, typ, err = ConsumeTag(b)
@@ -29436,11 +32613,21 @@ func mergeClusterAcmeChallengeRequest(b []byte, m *ClusterAcmeChallengeRequest) 
 		}
 		switch num {
 		case 1:
-			b, m.AttemptID, err = ConsumeVarUint64(b, typ)
+			var value *AcmeIssuanceAttempt
+			value = &m.Attempt
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AcmeIssuanceAttempt
+				item, err = mergeAcmeIssuanceAttempt(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Attempt = *value
+			}
 		case 2:
-			b, m.Token, err = ConsumeString(b, typ)
-		case 3:
-			b, m.KeyAuthorization, err = ConsumeString(b, typ)
+			b, m.Version, err = ConsumeVarUint32(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -29455,7 +32642,7 @@ func mergeClusterAcmeChallengeRequest(b []byte, m *ClusterAcmeChallengeRequest) 
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterAcmeReadyRequest) Encode() []byte {
+func (m *NodeEntityLeaf) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -29463,34 +32650,40 @@ func (m *ClusterAcmeReadyRequest) Encode() []byte {
 	return b
 }
 
-func (m *ClusterAcmeReadyRequest) EncodeChecked() ([]byte, error) {
+func (m *NodeEntityLeaf) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *ClusterAcmeReadyRequest) encodeUnchecked() []byte {
+func (m *NodeEntityLeaf) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendUint64Field(b, m.AttemptID, 1)
+	{
+		value := &m.Node
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	b = AppendUint32Field(b, m.Version, 2)
 	return append(b, m.unknownFields...)
 }
 
-func (m *ClusterAcmeReadyRequest) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
+func (m *NodeEntityLeaf) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeEntityLeaf(b []byte) (*NodeEntityLeaf, error) {
+	return mergeNodeEntityLeaf(b, nil)
 }
 
-func DecodeClusterAcmeReadyRequest(b []byte) (*ClusterAcmeReadyRequest, error) {
-	return mergeClusterAcmeReadyRequest(b, nil)
-}
-
-func mergeClusterAcmeReadyRequest(b []byte, m *ClusterAcmeReadyRequest) (*ClusterAcmeReadyRequest, error) {
+func mergeNodeEntityLeaf(b []byte, m *NodeEntityLeaf) (*NodeEntityLeaf, error) {
 	if m == nil {
-		m = new(ClusterAcmeReadyRequest)
+		m = new(NodeEntityLeaf)
 	}
 	var num Number
 	var typ Type
 	var err error
+	var msgBytes []byte
 	for len(b) > 0 {
 		original := b
 		b, num, typ, err = ConsumeTag(b)
@@ -29499,134 +32692,21 @@ func mergeClusterAcmeReadyRequest(b []byte, m *ClusterAcmeReadyRequest) (*Cluste
 		}
 		switch num {
 		case 1:
-			b, m.AttemptID, err = ConsumeVarUint64(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
+			var value *Node
+			value = &m.Node
+			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+				var item *Node
+				item, err = mergeNode(msgBytes, value)
+				if err == nil {
+					value = item
+				}
 			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterAcmeCertificateRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *ClusterAcmeCertificateRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *ClusterAcmeCertificateRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.AttemptID, 1)
-	b = AppendBytesField(b, m.ChainPem, 2)
-	b = AppendBytesField(b, m.KeyPem, 3)
-	return append(b, m.unknownFields...)
-}
-
-func (m *ClusterAcmeCertificateRequest) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeClusterAcmeCertificateRequest(b []byte) (*ClusterAcmeCertificateRequest, error) {
-	return mergeClusterAcmeCertificateRequest(b, nil)
-}
-
-func mergeClusterAcmeCertificateRequest(b []byte, m *ClusterAcmeCertificateRequest) (*ClusterAcmeCertificateRequest, error) {
-	if m == nil {
-		m = new(ClusterAcmeCertificateRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.AttemptID, err = ConsumeVarUint64(b, typ)
-		case 2:
-			b, m.ChainPem, err = ConsumeBytesCopy(b, typ)
-		case 3:
-			b, m.KeyPem, err = ConsumeBytesCopy(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+				m.Node = *value
 			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *ClusterAcmeFailureRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *ClusterAcmeFailureRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *ClusterAcmeFailureRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.AttemptID, 1)
-	b = AppendStringField(b, m.Reason, 2)
-	return append(b, m.unknownFields...)
-}
-
-func (m *ClusterAcmeFailureRequest) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeClusterAcmeFailureRequest(b []byte) (*ClusterAcmeFailureRequest, error) {
-	return mergeClusterAcmeFailureRequest(b, nil)
-}
-
-func mergeClusterAcmeFailureRequest(b []byte, m *ClusterAcmeFailureRequest) (*ClusterAcmeFailureRequest, error) {
-	if m == nil {
-		m = new(ClusterAcmeFailureRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.AttemptID, err = ConsumeVarUint64(b, typ)
 		case 2:
-			b, m.Reason, err = ConsumeString(b, typ)
+			b, m.Version, err = ConsumeVarUint32(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -30277,7 +33357,7 @@ func mergeClusterRenewCertificateResponse(b []byte, m *ClusterRenewCertificateRe
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *EnrollmentSecondaryMsg) Encode() []byte {
+func (m *DesiredState) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -30285,39 +33365,93 @@ func (m *EnrollmentSecondaryMsg) Encode() []byte {
 	return b
 }
 
-func (m *EnrollmentSecondaryMsg) EncodeChecked() ([]byte, error) {
+func (m *DesiredState) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *EnrollmentSecondaryMsg) encodeUnchecked() []byte {
+func (m *DesiredState) encodeUnchecked() []byte {
 	var b []byte
+	b = AppendInt64Field(b, m.BlockSeq, 1)
+	b = AppendBoolField(b, m.Snapshot, 2)
+	b = AppendBoolField(b, m.Stored, 3)
+	b = AppendUint64Field(b, m.NodeID, 4)
+	b = AppendBytesField(b, m.Prefix, 5)
+	for _, item := range m.Instances {
+		b = AppendTag(b, 6, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
 	{
-		if m.Hello.Present {
-			v := m.Hello.Value
+		if m.Live.Present {
+			v := m.Live.Value
 			value := &v
 			if value != nil {
-				b = AppendTag(b, 1, BytesType)
+				b = AppendTag(b, 7, BytesType)
 				b = AppendBytes(b, value.encodeUnchecked())
 			}
 		}
 	}
+	{
+		if m.Net.Present {
+			v := m.Net.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 8, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	{
+		if m.Acme.Present {
+			v := m.Acme.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 9, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	b = AppendBoolField(b, m.SessionEnded, 10)
+	for _, item := range m.NixStoreResets {
+		b = AppendTag(b, 11, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	b = AppendBoolField(b, m.Evicted, 12)
+	{
+		if m.Software.Present {
+			v := m.Software.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 13, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	{
+		if m.Profile.Present {
+			v := m.Profile.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 14, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	b = AppendUint32Field(b, m.NodeVersion, 15)
 	return append(b, m.unknownFields...)
 }
 
-func (m *EnrollmentSecondaryMsg) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
+func (m *DesiredState) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeDesiredState(b []byte) (*DesiredState, error) {
+	return mergeDesiredState(b, nil)
 }
 
-func DecodeEnrollmentSecondaryMsg(b []byte) (*EnrollmentSecondaryMsg, error) {
-	return mergeEnrollmentSecondaryMsg(b, nil)
-}
-
-func mergeEnrollmentSecondaryMsg(b []byte, m *EnrollmentSecondaryMsg) (*EnrollmentSecondaryMsg, error) {
+func mergeDesiredState(b []byte, m *DesiredState) (*DesiredState, error) {
 	if m == nil {
-		m = new(EnrollmentSecondaryMsg)
+		m = new(DesiredState)
 	}
 	var num Number
 	var typ Type
@@ -30331,21 +33465,326 @@ func mergeEnrollmentSecondaryMsg(b []byte, m *EnrollmentSecondaryMsg) (*Enrollme
 		}
 		switch num {
 		case 1:
-			var value *EnrollmentHello
-			if m.Hello.Present {
-				v := m.Hello.Value
+			b, m.BlockSeq, err = ConsumeVarInt64(b, typ)
+		case 2:
+			b, m.Snapshot, err = ConsumeBool(b, typ)
+		case 3:
+			b, m.Stored, err = ConsumeBool(b, typ)
+		case 4:
+			b, m.NodeID, err = ConsumeVarUint64(b, typ)
+		case 5:
+			b, m.Prefix, err = ConsumeBytesCopy(b, typ)
+		case 6:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *InstanceState
+				item, err = DecodeInstanceState(msgBytes)
+				if err == nil {
+					m.Instances = append(m.Instances, *item)
+				}
+			}
+		case 7:
+			var value *NodeDeployments
+			if m.Live.Present {
+				v := m.Live.Value
 				value = &v
 			}
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *EnrollmentHello
-				item, err = mergeEnrollmentHello(msgBytes, value)
+				var item *NodeDeployments
+				item, err = mergeNodeDeployments(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.Hello = Maybe[EnrollmentHello]{Value: *value, Present: true}
+				m.Live = Maybe[NodeDeployments]{Value: *value, Present: true}
+			}
+		case 8:
+			var value *NodeNet
+			if m.Net.Present {
+				v := m.Net.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeNet
+				item, err = mergeNodeNet(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Net = Maybe[NodeNet]{Value: *value, Present: true}
+			}
+		case 9:
+			var value *DesiredAcme
+			if m.Acme.Present {
+				v := m.Acme.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *DesiredAcme
+				item, err = mergeDesiredAcme(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Acme = Maybe[DesiredAcme]{Value: *value, Present: true}
+			}
+		case 10:
+			b, m.SessionEnded, err = ConsumeBool(b, typ)
+		case 11:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NixStoreResetItem
+				item, err = DecodeNixStoreResetItem(msgBytes)
+				if err == nil {
+					m.NixStoreResets = append(m.NixStoreResets, *item)
+				}
+			}
+		case 12:
+			b, m.Evicted, err = ConsumeBool(b, typ)
+		case 13:
+			var value *NodeSoftware
+			if m.Software.Present {
+				v := m.Software.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeSoftware
+				item, err = mergeNodeSoftware(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Software = Maybe[NodeSoftware]{Value: *value, Present: true}
+			}
+		case 14:
+			var value *DesiredProfile
+			if m.Profile.Present {
+				v := m.Profile.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *DesiredProfile
+				item, err = mergeDesiredProfile(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Profile = Maybe[DesiredProfile]{Value: *value, Present: true}
+			}
+		case 15:
+			b, m.NodeVersion, err = ConsumeVarUint32(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *DesiredProfile) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *DesiredProfile) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *DesiredProfile) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Profile
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	b = AppendUint64Field(b, m.Version, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *DesiredProfile) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeDesiredProfile(b []byte) (*DesiredProfile, error) {
+	return mergeDesiredProfile(b, nil)
+}
+
+func mergeDesiredProfile(b []byte, m *DesiredProfile) (*DesiredProfile, error) {
+	if m == nil {
+		m = new(DesiredProfile)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *NodeProfile
+			value = &m.Profile
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeProfile
+				item, err = mergeNodeProfile(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Profile = *value
+			}
+		case 2:
+			b, m.Version, err = ConsumeVarUint64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *InstanceState) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *InstanceState) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *InstanceState) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Instance
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := &m.Config
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		if m.Status.Present {
+			v := m.Status.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 3, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *InstanceState) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeInstanceState(b []byte) (*InstanceState, error) {
+	return mergeInstanceState(b, nil)
+}
+
+func mergeInstanceState(b []byte, m *InstanceState) (*InstanceState, error) {
+	if m == nil {
+		m = new(InstanceState)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *Instance
+			value = &m.Instance
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *Instance
+				item, err = mergeInstance(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Instance = *value
+			}
+		case 2:
+			var value *DeploymentRecord
+			value = &m.Config
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *DeploymentRecord
+				item, err = mergeDeploymentRecord(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Config = *value
+			}
+		case 3:
+			var value *InstanceStatus
+			if m.Status.Present {
+				v := m.Status.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *InstanceStatus
+				item, err = mergeInstanceStatus(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Status = Maybe[InstanceStatus]{Value: *value, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -30361,7 +33800,7 @@ func mergeEnrollmentSecondaryMsg(b []byte, m *EnrollmentSecondaryMsg) (*Enrollme
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *EnrollmentHello) Encode() []byte {
+func (m *DesiredAcme) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -30369,37 +33808,32 @@ func (m *EnrollmentHello) Encode() []byte {
 	return b
 }
 
-func (m *EnrollmentHello) EncodeChecked() ([]byte, error) {
+func (m *DesiredAcme) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *EnrollmentHello) encodeUnchecked() []byte {
+func (m *DesiredAcme) encodeUnchecked() []byte {
 	var b []byte
-	{
-		value := &m.Reported
-		if value != nil {
-			b = AppendTag(b, 1, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
+	for _, item := range m.Attempts {
+		b = AppendTag(b, 1, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
 	}
-	b = AppendBytesField(b, m.SecondaryCertificateRequest, 2)
-	b = AppendStringField(b, m.OpendeployVersion, 3)
-	b = AppendUint32Field(b, m.ClusterProtocolVersion, 4)
+	b = AppendBoolField(b, m.Live, 2)
 	return append(b, m.unknownFields...)
 }
 
-func (m *EnrollmentHello) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *DesiredAcme) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeEnrollmentHello(b []byte) (*EnrollmentHello, error) {
-	return mergeEnrollmentHello(b, nil)
+func DecodeDesiredAcme(b []byte) (*DesiredAcme, error) {
+	return mergeDesiredAcme(b, nil)
 }
 
-func mergeEnrollmentHello(b []byte, m *EnrollmentHello) (*EnrollmentHello, error) {
+func mergeDesiredAcme(b []byte, m *DesiredAcme) (*DesiredAcme, error) {
 	if m == nil {
-		m = new(EnrollmentHello)
+		m = new(DesiredAcme)
 	}
 	var num Number
 	var typ Type
@@ -30413,23 +33847,914 @@ func mergeEnrollmentHello(b []byte, m *EnrollmentHello) (*EnrollmentHello, error
 		}
 		switch num {
 		case 1:
-			var value *NodeReported
-			value = &m.Reported
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *NodeReported
-				item, err = mergeNodeReported(msgBytes, value)
+				var item *NodeAcmeAttempt
+				item, err = DecodeNodeAcmeAttempt(msgBytes)
+				if err == nil {
+					m.Attempts = append(m.Attempts, *item)
+				}
+			}
+		case 2:
+			b, m.Live, err = ConsumeBool(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeNet) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeNet) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeNet) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt64Field(b, m.BlockSeq, 1)
+	b = AppendBytesField(b, m.Prefix, 2)
+	b = AppendUint32Field(b, m.LocalWgPort, 3)
+	for _, item := range m.Peers {
+		b = AppendTag(b, 4, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	for _, item := range m.Routes {
+		b = AppendTag(b, 5, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	for _, item := range m.Rules {
+		b = AppendTag(b, 6, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	for _, item := range m.Publish {
+		b = AppendTag(b, 7, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	for _, item := range m.Services {
+		b = AppendTag(b, 8, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeNet) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeNet(b []byte) (*NodeNet, error) {
+	return mergeNodeNet(b, nil)
+}
+
+func mergeNodeNet(b []byte, m *NodeNet) (*NodeNet, error) {
+	if m == nil {
+		m = new(NodeNet)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.BlockSeq, err = ConsumeVarInt64(b, typ)
+		case 2:
+			b, m.Prefix, err = ConsumeBytesCopy(b, typ)
+		case 3:
+			b, m.LocalWgPort, err = ConsumeVarUint32(b, typ)
+		case 4:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeNetPeer
+				item, err = DecodeNodeNetPeer(msgBytes)
+				if err == nil {
+					m.Peers = append(m.Peers, *item)
+				}
+			}
+		case 5:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeNetRoute
+				item, err = DecodeNodeNetRoute(msgBytes)
+				if err == nil {
+					m.Routes = append(m.Routes, *item)
+				}
+			}
+		case 6:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NetPolicyRule
+				item, err = DecodeNetPolicyRule(msgBytes)
+				if err == nil {
+					m.Rules = append(m.Rules, *item)
+				}
+			}
+		case 7:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeNetPublish
+				item, err = DecodeNodeNetPublish(msgBytes)
+				if err == nil {
+					m.Publish = append(m.Publish, *item)
+				}
+			}
+		case 8:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ProjectionDnsService
+				item, err = DecodeProjectionDnsService(msgBytes)
+				if err == nil {
+					m.Services = append(m.Services, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeNetPeer) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeNetPeer) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeNetPeer) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendUint64Field(b, m.NodeID, 1)
+	{
+		value := &m.UnderlayAddress
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	b = AppendStringField(b, m.WgPublicKey, 3)
+	b = AppendUint32Field(b, m.WgListenPort, 4)
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeNetPeer) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeNetPeer(b []byte) (*NodeNetPeer, error) {
+	return mergeNodeNetPeer(b, nil)
+}
+
+func mergeNodeNetPeer(b []byte, m *NodeNetPeer) (*NodeNetPeer, error) {
+	if m == nil {
+		m = new(NodeNetPeer)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.NodeID, err = ConsumeVarUint64(b, typ)
+		case 2:
+			var value *IpAddress
+			value = &m.UnderlayAddress
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *IpAddress
+				item, err = mergeIpAddress(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.Reported = *value
+				m.UnderlayAddress = *value
+			}
+		case 3:
+			b, m.WgPublicKey, err = ConsumeString(b, typ)
+		case 4:
+			b, m.WgListenPort, err = ConsumeVarUint32(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeNetRoute) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeNetRoute) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeNetRoute) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Prefix
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	b = AppendUint64Field(b, m.NodeID, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeNetRoute) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeNetRoute(b []byte) (*NodeNetRoute, error) {
+	return mergeNodeNetRoute(b, nil)
+}
+
+func mergeNodeNetRoute(b []byte, m *NodeNetRoute) (*NodeNetRoute, error) {
+	if m == nil {
+		m = new(NodeNetRoute)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *IpPrefix
+			value = &m.Prefix
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *IpPrefix
+				item, err = mergeIpPrefix(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Prefix = *value
 			}
 		case 2:
-			b, m.SecondaryCertificateRequest, err = ConsumeBytesCopy(b, typ)
+			b, m.NodeID, err = ConsumeVarUint64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeNetPublish) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeNetPublish) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeNetPublish) encodeUnchecked() []byte {
+	var b []byte
+	{
+		if m.Address.Present {
+			v := m.Address.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 1, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	b = AppendUint32Field(b, m.Port, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeNetPublish) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeNetPublish(b []byte) (*NodeNetPublish, error) {
+	return mergeNodeNetPublish(b, nil)
+}
+
+func mergeNodeNetPublish(b []byte, m *NodeNetPublish) (*NodeNetPublish, error) {
+	if m == nil {
+		m = new(NodeNetPublish)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *IpAddress
+			if m.Address.Present {
+				v := m.Address.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *IpAddress
+				item, err = mergeIpAddress(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Address = Maybe[IpAddress]{Value: *value, Present: true}
+			}
+		case 2:
+			b, m.Port, err = ConsumeVarUint32(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ReconcilerStatus) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ReconcilerStatus) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ReconcilerStatus) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := m.Value.Instance
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Net
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.Node
+		if value != nil {
+			b = AppendTag(b, 3, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NodeStatus
+		if value != nil {
+			b = AppendTag(b, 4, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *ReconcilerStatus) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeReconcilerStatus(b []byte) (*ReconcilerStatus, error) {
+	return mergeReconcilerStatus(b, nil)
+}
+
+func mergeReconcilerStatus(b []byte, m *ReconcilerStatus) (*ReconcilerStatus, error) {
+	if m == nil {
+		m = new(ReconcilerStatus)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *InstanceStatus
+			value = m.Value.Instance
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *InstanceStatus
+				item, err = mergeInstanceStatus(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = ReconcilerStatusValueOneof{Instance: value}
+			}
+		case 2:
+			var value *NetApplied
+			value = m.Value.Net
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NetApplied
+				item, err = mergeNetApplied(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = ReconcilerStatusValueOneof{Net: value}
+			}
 		case 3:
-			b, m.OpendeployVersion, err = ConsumeString(b, typ)
+			var value *NodeFacts
+			value = m.Value.Node
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeFacts
+				item, err = mergeNodeFacts(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = ReconcilerStatusValueOneof{Node: value}
+			}
+		case 4:
+			var value *NodeReportedStatus
+			value = m.Value.NodeStatus
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeReportedStatus
+				item, err = mergeNodeReportedStatus(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = ReconcilerStatusValueOneof{NodeStatus: value}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NetApplied) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NetApplied) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NetApplied) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt64Field(b, m.BlockSeq, 1)
+	b = AppendStringField(b, m.Err, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *NetApplied) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNetApplied(b []byte) (*NetApplied, error) {
+	return mergeNetApplied(b, nil)
+}
+
+func mergeNetApplied(b []byte, m *NetApplied) (*NetApplied, error) {
+	if m == nil {
+		m = new(NetApplied)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.BlockSeq, err = ConsumeVarInt64(b, typ)
+		case 2:
+			b, m.Err, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeFacts) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeFacts) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeFacts) encodeUnchecked() []byte {
+	var b []byte
+	{
+		if m.UnderlayAddress.Present {
+			v := m.UnderlayAddress.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 1, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	b = AppendStringField(b, m.WgPublicKey, 2)
+	for _, item := range m.HostAddresses {
+		b = AppendTag(b, 3, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	b = AppendBoolField(b, m.HostAddressesUnknown, 4)
+	{
+		if m.Architecture.Present {
+			v := m.Architecture.Value
+			value := &v
+			if value != nil {
+				b = AppendInt32Elem(b, int32(*value), 6)
+			}
+		}
+	}
+	{
+		if m.Capacity.Present {
+			v := m.Capacity.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 7, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	{
+		if m.Agent.Present {
+			v := m.Agent.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 8, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeFacts) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeFacts(b []byte) (*NodeFacts, error) {
+	return mergeNodeFacts(b, nil)
+}
+
+func mergeNodeFacts(b []byte, m *NodeFacts) (*NodeFacts, error) {
+	if m == nil {
+		m = new(NodeFacts)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *IpAddress
+			if m.UnderlayAddress.Present {
+				v := m.UnderlayAddress.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *IpAddress
+				item, err = mergeIpAddress(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.UnderlayAddress = Maybe[IpAddress]{Value: *value, Present: true}
+			}
+		case 2:
+			b, m.WgPublicKey, err = ConsumeString(b, typ)
+		case 3:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *IpAddress
+				item, err = DecodeIpAddress(msgBytes)
+				if err == nil {
+					m.HostAddresses = append(m.HostAddresses, *item)
+				}
+			}
+		case 4:
+			b, m.HostAddressesUnknown, err = ConsumeBool(b, typ)
+		case 6:
+			var value *CpuArchitecture
+			if m.Architecture.Present {
+				v := m.Architecture.Value
+				value = &v
+			}
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				tmp := CpuArchitecture(raw)
+				value = &tmp
+			}
+			if err == nil {
+				m.Architecture = Maybe[CpuArchitecture]{Value: *value, Present: true}
+			}
+		case 7:
+			var value *NodeCapacity
+			if m.Capacity.Present {
+				v := m.Capacity.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeCapacity
+				item, err = mergeNodeCapacity(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Capacity = Maybe[NodeCapacity]{Value: *value, Present: true}
+			}
+		case 8:
+			var value *RunningRelease
+			if m.Agent.Present {
+				v := m.Agent.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *RunningRelease
+				item, err = mergeRunningRelease(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Agent = Maybe[RunningRelease]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ClusterCaFingerprint) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ClusterCaFingerprint) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ClusterCaFingerprint) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Fingerprint, 1)
+	return append(b, m.unknownFields...)
+}
+
+func (m *ClusterCaFingerprint) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeClusterCaFingerprint(b []byte) (*ClusterCaFingerprint, error) {
+	return mergeClusterCaFingerprint(b, nil)
+}
+
+func mergeClusterCaFingerprint(b []byte, m *ClusterCaFingerprint) (*ClusterCaFingerprint, error) {
+	if m == nil {
+		m = new(ClusterCaFingerprint)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Fingerprint, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeEnrollmentRequest) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeEnrollmentRequest) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeEnrollmentRequest) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Token, 1)
+	{
+		value := &m.Write
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	b = AppendBytesField(b, m.CertificateRequest, 3)
+	b = AppendUint32Field(b, m.ClusterProtocolVersion, 4)
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeEnrollmentRequest) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeNodeEnrollmentRequest(b []byte) (*NodeEnrollmentRequest, error) {
+	return mergeNodeEnrollmentRequest(b, nil)
+}
+
+func mergeNodeEnrollmentRequest(b []byte, m *NodeEnrollmentRequest) (*NodeEnrollmentRequest, error) {
+	if m == nil {
+		m = new(NodeEnrollmentRequest)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.Token, err = ConsumeString(b, typ)
+		case 2:
+			var value *WriteRequest
+			value = &m.Write
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *WriteRequest
+				item, err = mergeWriteRequest(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Write = *value
+			}
+		case 3:
+			b, m.CertificateRequest, err = ConsumeBytesCopy(b, typ)
 		case 4:
 			b, m.ClusterProtocolVersion, err = ConsumeVarUint32(b, typ)
 		default:
@@ -30446,7 +34771,7 @@ func mergeEnrollmentHello(b []byte, m *EnrollmentHello) (*EnrollmentHello, error
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *EnrollmentPrimaryMsg) Encode() []byte {
+func (m *NodeCertificateRequest) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -30454,28 +34779,84 @@ func (m *EnrollmentPrimaryMsg) Encode() []byte {
 	return b
 }
 
-func (m *EnrollmentPrimaryMsg) EncodeChecked() ([]byte, error) {
+func (m *NodeCertificateRequest) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *EnrollmentPrimaryMsg) encodeUnchecked() []byte {
+func (m *NodeCertificateRequest) encodeUnchecked() []byte {
 	var b []byte
-	{
-		if m.RequestStatus.Present {
-			v := m.RequestStatus.Value
-			value := &v
-			if value != nil {
-				b = AppendTag(b, 1, BytesType)
-				b = AppendBytes(b, value.encodeUnchecked())
+	b = AppendBytesField(b, m.CertificateRequest, 1)
+	b = AppendUint32Field(b, m.ClusterProtocolVersion, 2)
+	b = AppendStringField(b, m.OpendeployVersion, 3)
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeCertificateRequest) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeNodeCertificateRequest(b []byte) (*NodeCertificateRequest, error) {
+	return mergeNodeCertificateRequest(b, nil)
+}
+
+func mergeNodeCertificateRequest(b []byte, m *NodeCertificateRequest) (*NodeCertificateRequest, error) {
+	if m == nil {
+		m = new(NodeCertificateRequest)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.CertificateRequest, err = ConsumeBytesCopy(b, typ)
+		case 2:
+			b, m.ClusterProtocolVersion, err = ConsumeVarUint32(b, typ)
+		case 3:
+			b, m.OpendeployVersion, err = ConsumeString(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
 			}
 		}
+		if err != nil {
+			return nil, err
+		}
 	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeCertificateReply) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeCertificateReply) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeCertificateReply) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.State), 1)
 	{
-		if m.Accepted.Present {
-			v := m.Accepted.Value
+		if m.Enrolled.Present {
+			v := m.Enrolled.Value
 			value := &v
 			if value != nil {
 				b = AppendTag(b, 2, BytesType)
@@ -30486,15 +34867,15 @@ func (m *EnrollmentPrimaryMsg) encodeUnchecked() []byte {
 	return append(b, m.unknownFields...)
 }
 
-func (m *EnrollmentPrimaryMsg) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *NodeCertificateReply) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeEnrollmentPrimaryMsg(b []byte) (*EnrollmentPrimaryMsg, error) {
-	return mergeEnrollmentPrimaryMsg(b, nil)
+func DecodeNodeCertificateReply(b []byte) (*NodeCertificateReply, error) {
+	return mergeNodeCertificateReply(b, nil)
 }
 
-func mergeEnrollmentPrimaryMsg(b []byte, m *EnrollmentPrimaryMsg) (*EnrollmentPrimaryMsg, error) {
+func mergeNodeCertificateReply(b []byte, m *NodeCertificateReply) (*NodeCertificateReply, error) {
 	if m == nil {
-		m = new(EnrollmentPrimaryMsg)
+		m = new(NodeCertificateReply)
 	}
 	var num Number
 	var typ Type
@@ -30508,38 +34889,27 @@ func mergeEnrollmentPrimaryMsg(b []byte, m *EnrollmentPrimaryMsg) (*EnrollmentPr
 		}
 		switch num {
 		case 1:
-			var value *EnrollmentRequestStatus
-			if m.RequestStatus.Present {
-				v := m.RequestStatus.Value
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.State = NodeEnrollmentState(raw)
+			}
+		case 2:
+			var value *NodeEnrolled
+			if m.Enrolled.Present {
+				v := m.Enrolled.Value
 				value = &v
 			}
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *EnrollmentRequestStatus
-				item, err = mergeEnrollmentRequestStatus(msgBytes, value)
+				var item *NodeEnrolled
+				item, err = mergeNodeEnrolled(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.RequestStatus = Maybe[EnrollmentRequestStatus]{Value: *value, Present: true}
-			}
-		case 2:
-			var value *EnrollmentAccepted
-			if m.Accepted.Present {
-				v := m.Accepted.Value
-				value = &v
-			}
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *EnrollmentAccepted
-				item, err = mergeEnrollmentAccepted(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.Accepted = Maybe[EnrollmentAccepted]{Value: *value, Present: true}
+				m.Enrolled = Maybe[NodeEnrolled]{Value: *value, Present: true}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -30555,7 +34925,7 @@ func mergeEnrollmentPrimaryMsg(b []byte, m *EnrollmentPrimaryMsg) (*EnrollmentPr
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *EnrollmentRequestList) Encode() []byte {
+func (m *NodeEnrolled) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -30563,179 +34933,35 @@ func (m *EnrollmentRequestList) Encode() []byte {
 	return b
 }
 
-func (m *EnrollmentRequestList) EncodeChecked() ([]byte, error) {
+func (m *NodeEnrolled) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *EnrollmentRequestList) encodeUnchecked() []byte {
+func (m *NodeEnrolled) encodeUnchecked() []byte {
 	var b []byte
-	for _, item := range m.Items {
-		b = AppendTag(b, 1, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
-	}
-	return append(b, m.unknownFields...)
-}
-
-func (m *EnrollmentRequestList) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeEnrollmentRequestList(b []byte) (*EnrollmentRequestList, error) {
-	return mergeEnrollmentRequestList(b, nil)
-}
-
-func mergeEnrollmentRequestList(b []byte, m *EnrollmentRequestList) (*EnrollmentRequestList, error) {
-	if m == nil {
-		m = new(EnrollmentRequestList)
-	}
-	var num Number
-	var typ Type
-	var err error
-	var msgBytes []byte
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *EnrollmentRequestStatus
-				item, err = DecodeEnrollmentRequestStatus(msgBytes)
-				if err == nil {
-					m.Items = append(m.Items, *item)
-				}
-			}
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *EnrollmentAcceptRequest) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *EnrollmentAcceptRequest) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *EnrollmentAcceptRequest) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.ID, 1)
-	b = AppendStringField(b, m.NodeName, 2)
-	b = AppendInt64Field(b, m.ExpectedBlockSeq, 3)
-	return append(b, m.unknownFields...)
-}
-
-func (m *EnrollmentAcceptRequest) UnknownFields() []byte {
-	return append([]byte(nil), m.unknownFields...)
-}
-
-func DecodeEnrollmentAcceptRequest(b []byte) (*EnrollmentAcceptRequest, error) {
-	return mergeEnrollmentAcceptRequest(b, nil)
-}
-
-func mergeEnrollmentAcceptRequest(b []byte, m *EnrollmentAcceptRequest) (*EnrollmentAcceptRequest, error) {
-	if m == nil {
-		m = new(EnrollmentAcceptRequest)
-	}
-	var num Number
-	var typ Type
-	var err error
-	for len(b) > 0 {
-		original := b
-		b, num, typ, err = ConsumeTag(b)
-		if err != nil {
-			return nil, err
-		}
-		switch num {
-		case 1:
-			b, m.ID, err = ConsumeVarUint64(b, typ)
-		case 2:
-			b, m.NodeName, err = ConsumeString(b, typ)
-		case 3:
-			b, m.ExpectedBlockSeq, err = ConsumeVarInt64(b, typ)
-		default:
-			b, err = SkipFieldValue(b, num, typ)
-			if err == nil {
-				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *EnrollmentAccepted) Encode() []byte {
-	b, err := m.EncodeChecked()
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func (m *EnrollmentAccepted) EncodeChecked() ([]byte, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return m.encodeUnchecked(), nil
-}
-
-func (m *EnrollmentAccepted) encodeUnchecked() []byte {
-	var b []byte
-	b = AppendUint64Field(b, m.ID, 1)
+	b = AppendUint64Field(b, m.NodeID, 1)
 	b = AppendStringField(b, m.NodeName, 2)
 	b = AppendBytesField(b, m.CaCertificate, 3)
-	b = AppendBytesField(b, m.SecondaryCertificate, 4)
-	{
-		value := &m.NodeSnapshot
-		if value != nil {
-			b = AppendTag(b, 9, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	b = AppendUint64Field(b, m.NodeID, 10)
+	b = AppendBytesField(b, m.NodeCertificate, 4)
 	return append(b, m.unknownFields...)
 }
 
-func (m *EnrollmentAccepted) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *NodeEnrolled) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeEnrollmentAccepted(b []byte) (*EnrollmentAccepted, error) {
-	return mergeEnrollmentAccepted(b, nil)
+func DecodeNodeEnrolled(b []byte) (*NodeEnrolled, error) {
+	return mergeNodeEnrolled(b, nil)
 }
 
-func mergeEnrollmentAccepted(b []byte, m *EnrollmentAccepted) (*EnrollmentAccepted, error) {
+func mergeNodeEnrolled(b []byte, m *NodeEnrolled) (*NodeEnrolled, error) {
 	if m == nil {
-		m = new(EnrollmentAccepted)
+		m = new(NodeEnrolled)
 	}
 	var num Number
 	var typ Type
 	var err error
-	var msgBytes []byte
 	for len(b) > 0 {
 		original := b
 		b, num, typ, err = ConsumeTag(b)
@@ -30744,29 +34970,13 @@ func mergeEnrollmentAccepted(b []byte, m *EnrollmentAccepted) (*EnrollmentAccept
 		}
 		switch num {
 		case 1:
-			b, m.ID, err = ConsumeVarUint64(b, typ)
+			b, m.NodeID, err = ConsumeVarUint64(b, typ)
 		case 2:
 			b, m.NodeName, err = ConsumeString(b, typ)
 		case 3:
 			b, m.CaCertificate, err = ConsumeBytesCopy(b, typ)
 		case 4:
-			b, m.SecondaryCertificate, err = ConsumeBytesCopy(b, typ)
-		case 9:
-			var value *NodeProjection
-			value = &m.NodeSnapshot
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *NodeProjection
-				item, err = mergeNodeProjection(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.NodeSnapshot = *value
-			}
-		case 10:
-			b, m.NodeID, err = ConsumeVarUint64(b, typ)
+			b, m.NodeCertificate, err = ConsumeBytesCopy(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -31752,7 +35962,6 @@ func mergeHttpsWebSettings(b []byte, m *HttpsWebSettings) (*HttpsWebSettings, er
 
 func (m ClusterListenSettings) IsZero() bool {
 	return m.Listen.IsZero() &&
-		m.EnrollmentListen.IsZero() &&
 		len(m.unknownFields) == 0
 }
 
@@ -31778,13 +35987,6 @@ func (m *ClusterListenSettings) encodeUnchecked() []byte {
 		value := &m.Listen
 		if value != nil {
 			b = AppendTag(b, 1, BytesType)
-			b = AppendBytes(b, value.encodeUnchecked())
-		}
-	}
-	{
-		value := &m.EnrollmentListen
-		if value != nil {
-			b = AppendTag(b, 2, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
 		}
 	}
@@ -31827,20 +36029,6 @@ func mergeClusterListenSettings(b []byte, m *ClusterListenSettings) (*ClusterLis
 			}
 			if err == nil {
 				m.Listen = *value
-			}
-		case 2:
-			var value *StringSetting
-			value = &m.EnrollmentListen
-			b, msgBytes, err = ConsumeMessage(b, typ)
-			if err == nil {
-				var item *StringSetting
-				item, err = mergeStringSetting(msgBytes, value)
-				if err == nil {
-					value = item
-				}
-			}
-			if err == nil {
-				m.EnrollmentListen = *value
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -32895,6 +37083,10 @@ func (m *EventSession) encodeUnchecked() []byte {
 		value := m.Value.AgentSession
 		b = AppendUint64FieldOpt(b, value, 2)
 	}
+	{
+		value := m.Value.InstanceSession
+		b = AppendUint64FieldOpt(b, value, 3)
+	}
 	return append(b, m.unknownFields...)
 }
 
@@ -32932,6 +37124,13 @@ func mergeEventSession(b []byte, m *EventSession) (*EventSession, error) {
 			if err == nil {
 				m.Value = EventSessionValueOneof{AgentSession: value}
 			}
+		case 3:
+			var value *uint64
+			value = m.Value.InstanceSession
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.Value = EventSessionValueOneof{InstanceSession: value}
+			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -32946,8 +37145,7 @@ func mergeEventSession(b []byte, m *EventSession) (*EventSession, error) {
 }
 
 func (m EventHeader) IsZero() bool {
-	return m.Time == 0 &&
-		m.AuthorKind == 0 &&
+	return m.AuthorKind == 0 &&
 		m.Author == 0 &&
 		m.Session.IsZero() &&
 		m.AuthorTime == 0 &&
@@ -32973,7 +37171,6 @@ func (m *EventHeader) EncodeChecked() ([]byte, error) {
 
 func (m *EventHeader) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendInt64Field(b, m.Time, 1)
 	b = AppendInt32Field(b, int32(m.AuthorKind), 2)
 	b = AppendUint64Field(b, m.Author, 3)
 	{
@@ -33012,8 +37209,6 @@ func mergeEventHeader(b []byte, m *EventHeader) (*EventHeader, error) {
 			return nil, err
 		}
 		switch num {
-		case 1:
-			b, m.Time, err = ConsumeVarInt64(b, typ)
 		case 2:
 			var raw int32
 			b, raw, err = ConsumeVarInt32(b, typ)
@@ -33433,6 +37628,7 @@ func (m *Block) encodeUnchecked() []byte {
 			b = AppendBytes(b, value.encodeUnchecked())
 		}
 	}
+	b = AppendInt64Field(b, m.Time, 7)
 	return append(b, m.unknownFields...)
 }
 
@@ -33496,6 +37692,101 @@ func mergeBlock(b []byte, m *Block) (*Block, error) {
 				m.Reported = Maybe[StreamBlock]{Value: *value, Present: true}
 			}
 		case 6:
+			var value *BlockSeal
+			value = &m.Seal
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *BlockSeal
+				item, err = mergeBlockSeal(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Seal = *value
+			}
+		case 7:
+			b, m.Time, err = ConsumeVarInt64(b, typ)
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m BlockMeta) IsZero() bool {
+	return m.BlockSeq == 0 &&
+		m.Epoch == 0 &&
+		m.Time == 0 &&
+		m.Seal.IsZero() &&
+		len(m.unknownFields) == 0
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *BlockMeta) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *BlockMeta) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *BlockMeta) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt64Field(b, m.BlockSeq, 1)
+	b = AppendUint64Field(b, m.Epoch, 2)
+	b = AppendInt64Field(b, m.Time, 3)
+	{
+		value := &m.Seal
+		if value != nil {
+			b = AppendTag(b, 4, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *BlockMeta) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeBlockMeta(b []byte) (*BlockMeta, error) {
+	return mergeBlockMeta(b, nil)
+}
+
+func mergeBlockMeta(b []byte, m *BlockMeta) (*BlockMeta, error) {
+	if m == nil {
+		m = new(BlockMeta)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			b, m.BlockSeq, err = ConsumeVarInt64(b, typ)
+		case 2:
+			b, m.Epoch, err = ConsumeVarUint64(b, typ)
+		case 3:
+			b, m.Time, err = ConsumeVarInt64(b, typ)
+		case 4:
 			var value *BlockSeal
 			value = &m.Seal
 			b, msgBytes, err = ConsumeMessage(b, typ)
@@ -33916,7 +38207,7 @@ func (m *CoreEntity) encodeUnchecked() []byte {
 		}
 	}
 	{
-		value := m.Value.NodeStatus
+		value := m.Value.NodeObservedStatus
 		if value != nil {
 			b = AppendTag(b, 17, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
@@ -34003,6 +38294,55 @@ func (m *CoreEntity) encodeUnchecked() []byte {
 		value := m.Value.UserRecovery
 		if value != nil {
 			b = AppendTag(b, 29, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NodeInvite
+		if value != nil {
+			b = AppendTag(b, 30, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NodeProfile
+		if value != nil {
+			b = AppendTag(b, 31, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NodeReportedStatus
+		if value != nil {
+			b = AppendTag(b, 32, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.ServiceAccount
+		if value != nil {
+			b = AppendTag(b, 33, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.InstanceSession
+		if value != nil {
+			b = AppendTag(b, 34, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.RootKey
+		if value != nil {
+			b = AppendTag(b, 35, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.AgentSessionInvite
+		if value != nil {
+			b = AppendTag(b, 36, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
 		}
 	}
@@ -34241,18 +38581,18 @@ func mergeCoreEntity(b []byte, m *CoreEntity) (*CoreEntity, error) {
 				m.Value = CoreEntityValueOneof{InstanceStatus: value}
 			}
 		case 17:
-			var value *NodeStatus
-			value = m.Value.NodeStatus
+			var value *NodeObservedStatus
+			value = m.Value.NodeObservedStatus
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *NodeStatus
-				item, err = mergeNodeStatus(msgBytes, value)
+				var item *NodeObservedStatus
+				item, err = mergeNodeObservedStatus(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.Value = CoreEntityValueOneof{NodeStatus: value}
+				m.Value = CoreEntityValueOneof{NodeObservedStatus: value}
 			}
 		case 18:
 			var value *AgentSession
@@ -34421,6 +38761,104 @@ func mergeCoreEntity(b []byte, m *CoreEntity) (*CoreEntity, error) {
 			}
 			if err == nil {
 				m.Value = CoreEntityValueOneof{UserRecovery: value}
+			}
+		case 30:
+			var value *NodeInvite
+			value = m.Value.NodeInvite
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeInvite
+				item, err = mergeNodeInvite(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = CoreEntityValueOneof{NodeInvite: value}
+			}
+		case 31:
+			var value *NodeProfile
+			value = m.Value.NodeProfile
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeProfile
+				item, err = mergeNodeProfile(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = CoreEntityValueOneof{NodeProfile: value}
+			}
+		case 32:
+			var value *NodeReportedStatus
+			value = m.Value.NodeReportedStatus
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeReportedStatus
+				item, err = mergeNodeReportedStatus(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = CoreEntityValueOneof{NodeReportedStatus: value}
+			}
+		case 33:
+			var value *ServiceAccount
+			value = m.Value.ServiceAccount
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ServiceAccount
+				item, err = mergeServiceAccount(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = CoreEntityValueOneof{ServiceAccount: value}
+			}
+		case 34:
+			var value *InstanceSession
+			value = m.Value.InstanceSession
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *InstanceSession
+				item, err = mergeInstanceSession(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = CoreEntityValueOneof{InstanceSession: value}
+			}
+		case 35:
+			var value *RootKey
+			value = m.Value.RootKey
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *RootKey
+				item, err = mergeRootKey(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = CoreEntityValueOneof{RootKey: value}
+			}
+		case 36:
+			var value *AgentSessionInvite
+			value = m.Value.AgentSessionInvite
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AgentSessionInvite
+				item, err = mergeAgentSessionInvite(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = CoreEntityValueOneof{AgentSessionInvite: value}
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -35459,6 +39897,301 @@ func mergeNodeAccessPolicyWrapper(b []byte, m *NodeAccessPolicyWrapper) (*NodeAc
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeProfileWrapper) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeProfileWrapper) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeProfileWrapper) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Metadata
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := &m.NodeProfile
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeProfileWrapper) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeProfileWrapper(b []byte) (*NodeProfileWrapper, error) {
+	return mergeNodeProfileWrapper(b, nil)
+}
+
+func mergeNodeProfileWrapper(b []byte, m *NodeProfileWrapper) (*NodeProfileWrapper, error) {
+	if m == nil {
+		m = new(NodeProfileWrapper)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *WriteMetadata
+			value = &m.Metadata
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *WriteMetadata
+				item, err = mergeWriteMetadata(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Metadata = *value
+			}
+		case 2:
+			var value *NodeProfile
+			value = &m.NodeProfile
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeProfile
+				item, err = mergeNodeProfile(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.NodeProfile = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ServiceAccountWrapper) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ServiceAccountWrapper) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ServiceAccountWrapper) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Metadata
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := &m.ServiceAccount
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *ServiceAccountWrapper) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeServiceAccountWrapper(b []byte) (*ServiceAccountWrapper, error) {
+	return mergeServiceAccountWrapper(b, nil)
+}
+
+func mergeServiceAccountWrapper(b []byte, m *ServiceAccountWrapper) (*ServiceAccountWrapper, error) {
+	if m == nil {
+		m = new(ServiceAccountWrapper)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *WriteMetadata
+			value = &m.Metadata
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *WriteMetadata
+				item, err = mergeWriteMetadata(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Metadata = *value
+			}
+		case 2:
+			var value *ServiceAccount
+			value = &m.ServiceAccount
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ServiceAccount
+				item, err = mergeServiceAccount(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.ServiceAccount = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *InstanceSessionWrapper) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *InstanceSessionWrapper) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *InstanceSessionWrapper) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Metadata
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := &m.Session
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *InstanceSessionWrapper) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeInstanceSessionWrapper(b []byte) (*InstanceSessionWrapper, error) {
+	return mergeInstanceSessionWrapper(b, nil)
+}
+
+func mergeInstanceSessionWrapper(b []byte, m *InstanceSessionWrapper) (*InstanceSessionWrapper, error) {
+	if m == nil {
+		m = new(InstanceSessionWrapper)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *WriteMetadata
+			value = &m.Metadata
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *WriteMetadata
+				item, err = mergeWriteMetadata(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Metadata = *value
+			}
+		case 2:
+			var value *InstanceSession
+			value = &m.Session
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *InstanceSession
+				item, err = mergeInstanceSession(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Session = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *AuthzGrantTemplateWrapper) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -35834,6 +40567,103 @@ func mergeSecretKeyslotWrapper(b []byte, m *SecretKeyslotWrapper) (*SecretKeyslo
 			}
 			if err == nil {
 				m.Keyslot = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *RootKeyWrapper) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *RootKeyWrapper) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *RootKeyWrapper) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Metadata
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := &m.RootKey
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *RootKeyWrapper) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeRootKeyWrapper(b []byte) (*RootKeyWrapper, error) {
+	return mergeRootKeyWrapper(b, nil)
+}
+
+func mergeRootKeyWrapper(b []byte, m *RootKeyWrapper) (*RootKeyWrapper, error) {
+	if m == nil {
+		m = new(RootKeyWrapper)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *WriteMetadata
+			value = &m.Metadata
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *WriteMetadata
+				item, err = mergeWriteMetadata(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Metadata = *value
+			}
+		case 2:
+			var value *RootKey
+			value = &m.RootKey
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *RootKey
+				item, err = mergeRootKey(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.RootKey = *value
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -36835,6 +41665,103 @@ func mergeUserRecoveryWrapper(b []byte, m *UserRecoveryWrapper) (*UserRecoveryWr
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *NodeInviteWrapper) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *NodeInviteWrapper) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *NodeInviteWrapper) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Metadata
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := &m.Invite
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *NodeInviteWrapper) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeNodeInviteWrapper(b []byte) (*NodeInviteWrapper, error) {
+	return mergeNodeInviteWrapper(b, nil)
+}
+
+func mergeNodeInviteWrapper(b []byte, m *NodeInviteWrapper) (*NodeInviteWrapper, error) {
+	if m == nil {
+		m = new(NodeInviteWrapper)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *WriteMetadata
+			value = &m.Metadata
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *WriteMetadata
+				item, err = mergeWriteMetadata(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Metadata = *value
+			}
+		case 2:
+			var value *NodeInvite
+			value = &m.Invite
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeInvite
+				item, err = mergeNodeInvite(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Invite = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *UserWrapper) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -37210,6 +42137,105 @@ func mergeUserSessionWrapper(b []byte, m *UserSessionWrapper) (*UserSessionWrapp
 			}
 			if err == nil {
 				m.Session = *value
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *AgentSessionInviteWrapper) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *AgentSessionInviteWrapper) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *AgentSessionInviteWrapper) encodeUnchecked() []byte {
+	var b []byte
+	{
+		value := &m.Metadata
+		if value != nil {
+			b = AppendTag(b, 1, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := &m.Invite
+		if value != nil {
+			b = AppendTag(b, 2, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *AgentSessionInviteWrapper) UnknownFields() []byte {
+	return append([]byte(nil), m.unknownFields...)
+}
+
+func DecodeAgentSessionInviteWrapper(b []byte) (*AgentSessionInviteWrapper, error) {
+	return mergeAgentSessionInviteWrapper(b, nil)
+}
+
+func mergeAgentSessionInviteWrapper(b []byte, m *AgentSessionInviteWrapper) (*AgentSessionInviteWrapper, error) {
+	if m == nil {
+		m = new(AgentSessionInviteWrapper)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *WriteMetadata
+			value = &m.Metadata
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *WriteMetadata
+				item, err = mergeWriteMetadata(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Metadata = *value
+			}
+		case 2:
+			var value *AgentSessionInvite
+			value = &m.Invite
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AgentSessionInvite
+				item, err = mergeAgentSessionInvite(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Invite = *value
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -37905,6 +42931,13 @@ func (m *StateLeaf) encodeUnchecked() []byte {
 		}
 	}
 	{
+		value := m.Value.RootKey
+		if value != nil {
+			b = AppendTag(b, 10, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
 		value := m.Value.AcmeAttempt
 		if value != nil {
 			b = AppendTag(b, 11, BytesType)
@@ -37996,7 +43029,7 @@ func (m *StateLeaf) encodeUnchecked() []byte {
 		}
 	}
 	{
-		value := m.Value.NodeStatus
+		value := m.Value.NodeObservedStatus
 		if value != nil {
 			b = AppendTag(b, 24, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
@@ -38034,6 +43067,48 @@ func (m *StateLeaf) encodeUnchecked() []byte {
 		value := m.Value.UserRecovery
 		if value != nil {
 			b = AppendTag(b, 32, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NodeInvite
+		if value != nil {
+			b = AppendTag(b, 42, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NodeProfile
+		if value != nil {
+			b = AppendTag(b, 43, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.NodeReportedStatus
+		if value != nil {
+			b = AppendTag(b, 44, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.ServiceAccount
+		if value != nil {
+			b = AppendTag(b, 45, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.InstanceSession
+		if value != nil {
+			b = AppendTag(b, 46, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
+	{
+		value := m.Value.AgentSessionInvite
+		if value != nil {
+			b = AppendTag(b, 47, BytesType)
 			b = AppendBytes(b, value.encodeUnchecked())
 		}
 	}
@@ -38258,6 +43333,20 @@ func mergeStateLeaf(b []byte, m *StateLeaf) (*StateLeaf, error) {
 			if err == nil {
 				m.Value = StateLeafValueOneof{Keyslot: value}
 			}
+		case 10:
+			var value *RootKeyWrapper
+			value = m.Value.RootKey
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *RootKeyWrapper
+				item, err = mergeRootKeyWrapper(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = StateLeafValueOneof{RootKey: value}
+			}
 		case 11:
 			var value *AcmeIssuanceAttemptWrapper
 			value = m.Value.AcmeAttempt
@@ -38441,18 +43530,18 @@ func mergeStateLeaf(b []byte, m *StateLeaf) (*StateLeaf, error) {
 				m.Value = StateLeafValueOneof{InstanceStatus: value}
 			}
 		case 24:
-			var value *NodeStatus
-			value = m.Value.NodeStatus
+			var value *NodeObservedStatus
+			value = m.Value.NodeObservedStatus
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *NodeStatus
-				item, err = mergeNodeStatus(msgBytes, value)
+				var item *NodeObservedStatus
+				item, err = mergeNodeObservedStatus(msgBytes, value)
 				if err == nil {
 					value = item
 				}
 			}
 			if err == nil {
-				m.Value = StateLeafValueOneof{NodeStatus: value}
+				m.Value = StateLeafValueOneof{NodeObservedStatus: value}
 			}
 		case 25:
 			var value *LogChunk
@@ -38523,6 +43612,90 @@ func mergeStateLeaf(b []byte, m *StateLeaf) (*StateLeaf, error) {
 			}
 			if err == nil {
 				m.Value = StateLeafValueOneof{UserRecovery: value}
+			}
+		case 42:
+			var value *NodeInviteWrapper
+			value = m.Value.NodeInvite
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeInviteWrapper
+				item, err = mergeNodeInviteWrapper(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = StateLeafValueOneof{NodeInvite: value}
+			}
+		case 43:
+			var value *NodeProfileWrapper
+			value = m.Value.NodeProfile
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeProfileWrapper
+				item, err = mergeNodeProfileWrapper(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = StateLeafValueOneof{NodeProfile: value}
+			}
+		case 44:
+			var value *NodeReportedStatus
+			value = m.Value.NodeReportedStatus
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *NodeReportedStatus
+				item, err = mergeNodeReportedStatus(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = StateLeafValueOneof{NodeReportedStatus: value}
+			}
+		case 45:
+			var value *ServiceAccountWrapper
+			value = m.Value.ServiceAccount
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ServiceAccountWrapper
+				item, err = mergeServiceAccountWrapper(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = StateLeafValueOneof{ServiceAccount: value}
+			}
+		case 46:
+			var value *InstanceSessionWrapper
+			value = m.Value.InstanceSession
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *InstanceSessionWrapper
+				item, err = mergeInstanceSessionWrapper(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = StateLeafValueOneof{InstanceSession: value}
+			}
+		case 47:
+			var value *AgentSessionInviteWrapper
+			value = m.Value.AgentSessionInvite
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *AgentSessionInviteWrapper
+				item, err = mergeAgentSessionInviteWrapper(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Value = StateLeafValueOneof{AgentSessionInvite: value}
 			}
 		case 28:
 			var value *uint64
@@ -38762,8 +43935,13 @@ func (m *BlockFrame) EncodeChecked() ([]byte, error) {
 
 func (m *BlockFrame) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendInt64Field(b, m.BlockSeq, 1)
-	b = AppendInt64Field(b, m.Time, 2)
+	{
+		value := &m.Block
+		if value != nil {
+			b = AppendTag(b, 6, BytesType)
+			b = AppendBytes(b, value.encodeUnchecked())
+		}
+	}
 	{
 		if m.Core.Present {
 			v := m.Core.Value
@@ -38809,10 +43987,20 @@ func mergeBlockFrame(b []byte, m *BlockFrame) (*BlockFrame, error) {
 			return nil, err
 		}
 		switch num {
-		case 1:
-			b, m.BlockSeq, err = ConsumeVarInt64(b, typ)
-		case 2:
-			b, m.Time, err = ConsumeVarInt64(b, typ)
+		case 6:
+			var value *BlockMeta
+			value = &m.Block
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *BlockMeta
+				item, err = mergeBlockMeta(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Block = *value
+			}
 		case 3:
 			var value *CoreFrame
 			if m.Core.Present {
@@ -38880,7 +44068,6 @@ func (m *CoreFrame) EncodeChecked() ([]byte, error) {
 
 func (m *CoreFrame) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendUint64Field(b, m.WriteSeq, 1)
 	for _, item := range m.Changes {
 		b = AppendTag(b, 2, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
@@ -38909,8 +44096,6 @@ func mergeCoreFrame(b []byte, m *CoreFrame) (*CoreFrame, error) {
 			return nil, err
 		}
 		switch num {
-		case 1:
-			b, m.WriteSeq, err = ConsumeVarUint64(b, typ)
 		case 2:
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
@@ -38951,7 +44136,6 @@ func (m *ReportedFrame) EncodeChecked() ([]byte, error) {
 
 func (m *ReportedFrame) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendUint64Field(b, m.WriteSeq, 1)
 	for _, item := range m.Changes {
 		b = AppendTag(b, 2, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
@@ -38980,8 +44164,6 @@ func mergeReportedFrame(b []byte, m *ReportedFrame) (*ReportedFrame, error) {
 			return nil, err
 		}
 		switch num {
-		case 1:
-			b, m.WriteSeq, err = ConsumeVarUint64(b, typ)
 		case 2:
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {

@@ -30,7 +30,6 @@ const (
 	primaryConfigWebTLSSelfManaged = "WEB_TLS_SELF_MANAGED"
 	primaryConfigWebTLSCertPEM     = "WEB_TLS_CERT_PEM"
 	primaryConfigClusterListen     = "CLUSTER_LISTEN"
-	primaryConfigEnrollmentListen  = "ENROLLMENT_LISTEN"
 	primaryConfigAcmeHosts         = "ACME_HOSTS"
 )
 
@@ -167,9 +166,6 @@ func restoredSystemConfigOverrides(opts installOptions) []restoredSystemConfigOv
 	if opts.clusterListen != nil {
 		overrides = append(overrides, restoredSystemConfigOverride{key: primaryConfigClusterListen, value: *opts.clusterListen})
 	}
-	if opts.enrollmentListen != nil {
-		overrides = append(overrides, restoredSystemConfigOverride{key: primaryConfigEnrollmentListen, value: *opts.enrollmentListen})
-	}
 	if opts.webHosts != nil {
 		overrides = append(overrides, restoredSystemConfigOverride{key: primaryConfigAcmeHosts, value: *opts.webHosts})
 	}
@@ -220,7 +216,7 @@ func applyRestoredSystemConfigOverrides(dbPath string, opts installOptions) erro
 				_ = store.Close()
 				return fmt.Errorf("restored Web TLS certificate PEM must contain a certificate chain and private key: %w", err)
 			}
-			meta, err := secretsMgr.SetByName(secrets.TLSCertPEMSecretName, bundle, store.Self())
+			meta, err := secretsMgr.SetByName(secrets.TLSCertPEMSecretName, bundle)
 			if err != nil {
 				_ = store.Close()
 				return fmt.Errorf("creating restored Web TLS certificate secret: %w", err)
@@ -229,8 +225,6 @@ func applyRestoredSystemConfigOverrides(dbPath string, opts installOptions) erro
 			settings.HttpsWeb.TlsCertPem = apigen.Some(meta.Ref().Secret())
 		case primaryConfigClusterListen:
 			settings.Cluster.Listen = systemconfig.StringLiteral(override.value)
-		case primaryConfigEnrollmentListen:
-			settings.Cluster.EnrollmentListen = systemconfig.StringLiteral(override.value)
 		case primaryConfigAcmeHosts:
 			settings.HttpsWeb.AcmeHosts = systemconfig.StringLiteral(override.value)
 		}
@@ -311,7 +305,7 @@ func unlockRestoredSecrets(dbPath, rootKey string) error {
 		_ = store.Close()
 		return fmt.Errorf("open restored secrets store: %w", err)
 	}
-	if err := mgr.Unlock(rootKey, apigen.RootKeyAuthor()); err != nil {
+	if err := mgr.UnlockAsRootKey(rootKey); err != nil {
 		_ = store.Close()
 		return fmt.Errorf("unlock restored secrets store: %w", err)
 	}
