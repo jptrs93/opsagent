@@ -236,7 +236,10 @@ and the archive of the log and metrics files.
   | deleted | red | The fields `deleted` and `pruned` |
 - **Controls.** The scale (Linear, Log) and a menu of what the bars count:
   All state, All non deleted (every state but deleted) and Reconciling only
-  (the solid parts; a table with none is left out).
+  (the solid parts; a table with none is left out). They sit at the right
+  end of a toolbar above the chart, which does not scroll with it. Its left
+  end states what the bars show (`state-summary`): the rows, the part that
+  is reconciling, and how many tables hold rows.
 - The bar layout and the number formats are in `lib/stateBars.js`, and the
   styles in `styles/state.css`.
 - `fixtures/app/` has the page, fed by frames with count leaves as the app

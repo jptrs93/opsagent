@@ -160,8 +160,32 @@ export function statePage({isAdmin = () => false, statsS}) {
         return root;
     })();
 
+    // What the bars show under the scope: the tables, and the counts the
+    // toolbar states of them.
+    const shown = (data, sc) => {
+        const every = allTables(data);
+        const filtered = every.map((t) => scoped(sc, t));
+        const tables = sc === "reconciling" ? filtered.filter((t) => t.entities) : filtered;
+        return {every, tables, hidden: filtered.length - tables.length, total: sumRows(tables), reconciling: reconcilingIn(every)};
+    };
+
+    const summaryRows = () => {
+        const data = overview.val.data;
+        return data ? `${formatCount(shown(data, scope.val).total)} rows` : "";
+    };
+    const summaryDetail = () => {
+        const data = overview.val.data;
+        if (!data) return "";
+        const {every, tables, hidden, total, reconciling} = shown(data, scope.val);
+        return scope.val === "reconciling"
+            ? `${percent(reconciling, sumRows(every))} of ${formatCount(sumRows(every))} rows · ${hidden ? `${hidden} tables with nothing reconciling are left out` : "every table has rows reconciling"}`
+            : `${formatCount(reconciling)} reconciling (${percent(reconciling, total)}) · ${tables.filter((t) => t.entities).length} of ${tables.length} tables hold rows`;
+    };
+
     const toolbar = () => div({class: "page-toolbar cluster-toolbar gap-3 border-t border-gray-800 px-3 py-1.5 slate:border-line graphite:border-line"},
-        div({class: "flex-1"}),
+        div({class: "flex min-w-0 flex-1 items-baseline gap-x-2", "data-testid": "state-summary"},
+            span({class: "flex-none font-mono text-xs text-gray-300"}, summaryRows),
+            span({class: "truncate text-xs text-gray-500", title: summaryDetail}, summaryDetail)),
         div({class: "st-seg", role: "group", "aria-label": "Scale"},
             seg(scale, "linear", "Linear", {"data-testid": "state-scale-linear", title: "Bar length in proportion to the count"}),
             seg(scale, "log", "Log", {"data-testid": "state-scale-log", title: "Bar length by the order of magnitude, so the small tables show"})),
@@ -229,21 +253,9 @@ export function statePage({isAdmin = () => false, statsS}) {
         const data = overview.val.data;
         if (!data) return "";
         const trackW = Math.max(260, box.val.w - NAME_W - 40);
-        const sc = scope.val;
-        const every = allTables(data);
-        const reconciling = reconcilingIn(every);
-        const filtered = every.map((t) => scoped(sc, t));
-        const tables = sc === "reconciling" ? filtered.filter((t) => t.entities) : filtered;
-        const hidden = filtered.length - tables.length;
-        const total = sumRows(tables);
+        const {tables} = shown(data, scope.val);
         const max = Math.max(1, ...tables.map((t) => t.entities));
         return div({class: "flex flex-col py-3", "data-testid": "state-bars-chart"},
-            div({class: "flex flex-wrap items-baseline gap-x-2 px-3 pb-1.5"},
-                span({class: "font-mono text-xs text-gray-300"}, `${formatCount(total)} rows`),
-                span({class: "text-xs text-gray-500"},
-                    sc === "reconciling"
-                        ? `${percent(reconciling, sumRows(every))} of ${formatCount(sumRows(every))} rows · ${hidden ? `${hidden} tables with nothing reconciling are left out` : "every table has rows reconciling"}`
-                        : `${formatCount(reconciling)} reconciling (${percent(reconciling, total)}) · ${tables.filter((t) => t.entities).length} of ${tables.length} tables hold rows`)),
             ...groupsOf(tables).map((group) => group.length === 1
                 ? barRow(group[0], {max, trackW})
                 : div({class: "st-pair", "data-testid": `state-pair-${group[0].key}`},
