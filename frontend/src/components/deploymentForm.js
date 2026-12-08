@@ -13,6 +13,9 @@ import {
     validateLocalFlakePath,
 } from "./deploymentSource.js";
 import {acmeHostnamesOfRoutes, acmeStatusOf, describeAcmeStatus} from "../lib/acmeAttempts.js";
+import {MEMORY_UNITS, cpuMillisOf, cpusText, gpuCount, memoryFormState, memoryUnitFactor, resourceProblems, resourcesOf} from "../lib/containerResources.js";
+import {placeable} from "../lib/nodeCapacity.js";
+import {formatValue} from "./lineChart.js";
 
 const { div, h3, label, input, select, option, button, p, span, textarea, table, thead, tbody, tfoot, tr, th, td } = van.tags;
 
@@ -40,6 +43,8 @@ const DEV_SHM_UNITS = [
 const DEV_SHM_DEFAULT_VALUE = '64';
 const DEV_SHM_DEFAULT_UNIT = 'MB';
 const DEV_SHM_MAX_KB = 2147483647;
+const MEMORY_DEFAULT_VALUE = '512';
+const MEMORY_DEFAULT_UNIT = 'MiB';
 const DEFAULT_SPACE_ID = 1;
 const INTERNAL_SPACE_ID = 0;
 
@@ -89,6 +94,15 @@ export function emptyDeploymentForm() {
         containerDevShmSizeUnit: DEV_SHM_DEFAULT_UNIT,
         containerFileDescriptorLimitOverride: false,
         containerFileDescriptorLimit: '',
+        containerMemoryOverride: false,
+        containerMemoryValue: '',
+        containerMemoryUnit: MEMORY_DEFAULT_UNIT,
+        containerCpuOverride: false,
+        containerCpuValue: '',
+        containerCpuLimitOverride: false,
+        containerCpuLimitValue: '',
+        containerGpuOverride: false,
+        containerGpuCount: '',
         containerUpgradeStrategy: String(CONTAINER_UPGRADE_RECREATE),
         containerReadinessTimeoutSeconds: DEFAULT_READINESS_TIMEOUT_SECONDS,
         assetMounts: [],
@@ -111,6 +125,9 @@ export function deploymentToForm(record) {
     const networking = spec.networking || {};
     const devShm = devShmFormState(runtime.devShmSizeKb || 0);
     const fileDescriptorLimit = Number(runtime.fileDescriptorLimit || 0);
+    const resources = runtime.resources || {};
+    const memory = memoryFormState(resources.memoryBytes);
+    const stated = value => value !== undefined && value !== null;
     return makeFormState({
         deploymentId: deploymentId(record),
         name: deployment.name || '',
@@ -136,6 +153,15 @@ export function deploymentToForm(record) {
         containerDevShmSizeUnit: devShm.unit,
         containerFileDescriptorLimitOverride: fileDescriptorLimit > 0,
         containerFileDescriptorLimit: fileDescriptorLimit > 0 ? String(fileDescriptorLimit) : '',
+        containerMemoryOverride: stated(resources.memoryBytes),
+        containerMemoryValue: memory.value,
+        containerMemoryUnit: memory.unit,
+        containerCpuOverride: stated(resources.cpuMillis),
+        containerCpuValue: stated(resources.cpuMillis) ? cpusText(resources.cpuMillis) : '',
+        containerCpuLimitOverride: stated(resources.cpuLimitMillis),
+        containerCpuLimitValue: stated(resources.cpuLimitMillis) ? cpusText(resources.cpuLimitMillis) : '',
+        containerGpuOverride: gpuCount(resources) > 0,
+        containerGpuCount: gpuCount(resources) > 0 ? String(gpuCount(resources)) : '',
         containerUpgradeStrategy: String(container.upgradeStrategy || CONTAINER_UPGRADE_RECREATE),
         containerReadinessTimeoutSeconds: container.readinessSignal?.timeoutSeconds || DEFAULT_READINESS_TIMEOUT_SECONDS,
         envVars: envVarsToFormRows(runtime.envVars),
@@ -292,6 +318,15 @@ const DEPLOYMENT_FORM_DOCUMENT_FIELDS = [
     'containerDevShmSizeUnit',
     'containerFileDescriptorLimitOverride',
     'containerFileDescriptorLimit',
+    'containerMemoryOverride',
+    'containerMemoryValue',
+    'containerMemoryUnit',
+    'containerCpuOverride',
+    'containerCpuValue',
+    'containerCpuLimitOverride',
+    'containerCpuLimitValue',
+    'containerGpuOverride',
+    'containerGpuCount',
     'containerUpgradeStrategy',
     'containerReadinessTimeoutSeconds',
     'envVars',
@@ -360,6 +395,8 @@ export function formToSpec(form, workloadState = {}) {
     if (devShmSizeKb > 0) runtime.devShmSizeKb = devShmSizeKb;
     const fileDescriptorLimit = fileDescriptorLimitForForm(form);
     if (fileDescriptorLimit > 0) runtime.fileDescriptorLimit = fileDescriptorLimit;
+    const resources = formResources(form);
+    if (resources) runtime.resources = resources;
     const env = formEnvVars(form);
     if (Object.keys(env).length) runtime.envVars = env;
     const {crossDeploymentMounts, mounts} = formVolumeMounts(form);
@@ -406,6 +443,7 @@ export function formInvalidReason(form, opts = {}) {
         || invalidUpgradeStrategyReason(form)
         || invalidDevShmReason(form)
         || invalidFileDescriptorLimitReason(form)
+        || invalidResourcesReason(form, selectedNode)
         || invalidPortForwardingReason(form)
         || invalidIngressReason(form)
         || '';
@@ -437,6 +475,15 @@ function makeFormState(values) {
         containerDevShmSizeUnit: van.state(values.containerDevShmSizeUnit || DEV_SHM_DEFAULT_UNIT),
         containerFileDescriptorLimitOverride: van.state(Boolean(values.containerFileDescriptorLimitOverride)),
         containerFileDescriptorLimit: van.state(values.containerFileDescriptorLimit || ''),
+        containerMemoryOverride: van.state(Boolean(values.containerMemoryOverride)),
+        containerMemoryValue: van.state(values.containerMemoryValue || ''),
+        containerMemoryUnit: van.state(values.containerMemoryUnit || MEMORY_DEFAULT_UNIT),
+        containerCpuOverride: van.state(Boolean(values.containerCpuOverride)),
+        containerCpuValue: van.state(values.containerCpuValue || ''),
+        containerCpuLimitOverride: van.state(Boolean(values.containerCpuLimitOverride)),
+        containerCpuLimitValue: van.state(values.containerCpuLimitValue || ''),
+        containerGpuOverride: van.state(Boolean(values.containerGpuOverride)),
+        containerGpuCount: van.state(values.containerGpuCount || ''),
         containerUpgradeStrategy: van.state(String(values.containerUpgradeStrategy || CONTAINER_UPGRADE_RECREATE)),
         containerReadinessTimeoutSeconds: van.state(values.containerReadinessTimeoutSeconds ?? DEFAULT_READINESS_TIMEOUT_SECONDS),
         envVars: van.state(values.envVars || []),
@@ -1037,9 +1084,10 @@ export function listenSummary(listen, nodes = []) {
 function resourcesSummary(form) {
     return div(
         {class: "flex items-center justify-between gap-3"},
-        span({class: "text-xs text-gray-400"}, () => `Resources: /dev/shm ${devShmSummaryText(form)}, file descriptors ${fileDescriptorLimitSummaryText(form)}`),
+        span({class: "text-xs text-gray-400", "data-testid": "deployment-resources-summary"}, () => `Resources: ${[...statedResourcesSummary(form), `/dev/shm ${devShmSummaryText(form)}`, `file descriptors ${fileDescriptorLimitSummaryText(form)}`].join(", ")}`),
         button({
             type: "button",
+            "data-testid": "deployment-resources-configure",
             class: "text-xs text-blue-400 hover:text-blue-300 cursor-pointer",
             onclick: () => {
                 const opening = !form.resourcesPaneOpen.val;
@@ -1091,7 +1139,49 @@ export function upgradeStrategyPane(form) {
     );
 }
 
-export function resourcesPane(form) {
+function resourceGroup({name, title, override, onEnable, control, problem, help}) {
+    return div(
+        {class: "editor-group flex flex-col gap-3 border p-4"},
+        label({class: "flex items-center gap-2 text-sm text-gray-200"},
+            input({
+                type: "checkbox",
+                "data-testid": `deployment-${name}-override`,
+                checked: () => override.val,
+                onchange: e => {
+                    override.val = e.target.checked;
+                    if (e.target.checked) onEnable();
+                },
+            }),
+            span(title),
+        ),
+        control,
+        () => problem()
+            ? p({class: "text-xs text-amber-400", "data-testid": `deployment-${name}-problem`}, problem())
+            : p({class: "text-xs leading-relaxed text-gray-500"}, help()),
+    );
+}
+
+function resourceInput(name, override, state, attrs) {
+    return input({
+        "data-testid": `deployment-${name}-value`,
+        disabled: () => !override.val,
+        class: () => `${textInputClass(false, !override.val)} text-sm`,
+        value: () => override.val ? state.rawVal : '',
+        placeholder: "not set",
+        oninput: e => { state.val = e.target.value; },
+        ...attrs,
+    });
+}
+
+const fillWhenEmpty = (state, value) => () => { if (!state.val.trim()) state.val = value; };
+
+export function resourcesPane(form, opts = {}) {
+    const node = () => (stateValue(opts.nodes) || []).find(item => Number(item.id || 0) === Number(form.nodeId.val || 0));
+    const problems = () => resourceFieldProblems(form, node());
+    const nodeHint = (text) => {
+        const selected = node();
+        return selected?.capacity ? ` ${text(selected.capacity, selected.name || `node ${selected.id}`)}` : '';
+    };
     return div(
         {class: () => configurationPaneClass(form.resourcesPaneOpen.val)},
         div(
@@ -1106,6 +1196,59 @@ export function resourcesPane(form) {
         ),
         div(
             {class: "app-scroll flex-1 min-h-0 overflow-auto flex flex-col gap-4 p-4"},
+            resourceGroup({
+                name: "memory",
+                title: "Reserve and limit memory",
+                override: form.containerMemoryOverride,
+                onEnable: () => {
+                    fillWhenEmpty(form.containerMemoryValue, MEMORY_DEFAULT_VALUE)();
+                    if (!memoryUnitFactor(form.containerMemoryUnit.val)) form.containerMemoryUnit.val = MEMORY_DEFAULT_UNIT;
+                },
+                control: div(
+                    {class: "grid grid-cols-[minmax(0,1fr)_8rem] gap-3"},
+                    resourceInput("memory", form.containerMemoryOverride, form.containerMemoryValue, {type: "number", min: "1", step: "1"}),
+                    () => select({
+                        "data-testid": "deployment-memory-unit",
+                        disabled: !form.containerMemoryOverride.val,
+                        class: `${selectClass()} text-sm ${!form.containerMemoryOverride.val ? 'opacity-70 cursor-not-allowed pointer-events-none' : ''}`,
+                        onchange: e => { form.containerMemoryUnit.val = e.target.value; },
+                    }, ...MEMORY_UNITS
+                        .filter(unit => unit.value !== 'B' || form.containerMemoryUnit.val === 'B')
+                        .map(unit => option({value: unit.value, selected: unit.value === form.containerMemoryUnit.val}, unit.label))),
+                ),
+                problem: () => problems().memory,
+                help: () => `The memory an instance reserves, which is also its limit. File cache counts, and an instance that passes it is killed. Unchecked reserves none and sets no limit.${nodeHint((capacity, name) => `${name} has ${formatValue(Number(capacity.memoryBytes || 0), 'bytes')}, and ${formatValue(placeable(capacity).memoryBytes, 'bytes')} of it can be reserved.`)}`,
+            }),
+            resourceGroup({
+                name: "cpu",
+                title: "Reserve CPU",
+                override: form.containerCpuOverride,
+                onEnable: fillWhenEmpty(form.containerCpuValue, '1'),
+                control: resourceInput("cpu", form.containerCpuOverride, form.containerCpuValue, {type: "text", inputmode: "decimal"}),
+                problem: () => problems().cpu,
+                help: () => `In CPUs, such as 0.5. A reservation is a share: the instance may use more while CPUs are idle. It is approximate, and under contention an instance gets 90 to 100% of it.${nodeHint((capacity, name) => `${name} has ${capacity.cpuCount} ${Number(capacity.cpuCount) === 1 ? 'CPU' : 'CPUs'}.`)}`,
+            }),
+            resourceGroup({
+                name: "cpu-limit",
+                title: "Limit CPU",
+                override: form.containerCpuLimitOverride,
+                onEnable: fillWhenEmpty(form.containerCpuLimitValue, '1'),
+                control: resourceInput("cpu-limit", form.containerCpuLimitOverride, form.containerCpuLimitValue, {type: "text", inputmode: "decimal"}),
+                problem: () => problems().cpuLimit,
+                help: () => "In CPUs. A hard cap: the instance is held to it even while CPUs are idle. It can be set without a reservation, and is at least the reservation.",
+            }),
+            resourceGroup({
+                name: "gpus",
+                title: "NVIDIA GPUs",
+                override: form.containerGpuOverride,
+                onEnable: fillWhenEmpty(form.containerGpuCount, '1'),
+                control: resourceInput("gpus", form.containerGpuOverride, form.containerGpuCount, {type: "number", min: "1", step: "1"}),
+                problem: () => problems().gpus,
+                help: () => `Whole GPUs for each instance. A deployment with a GPU needs the Re-create upgrade strategy.${nodeHint((capacity, name) => {
+                    const count = placeable(capacity).gpus;
+                    return `${name} has ${count ? `${count} NVIDIA ${count === 1 ? 'GPU' : 'GPUs'}` : 'no NVIDIA GPU'}.`;
+                })}`,
+            }),
             div(
                 {class: "editor-group flex flex-col gap-3 border p-4"},
                 label({class: "flex items-center gap-2 text-sm text-gray-200"},
@@ -2213,6 +2356,65 @@ function invalidFileDescriptorLimitReason(form) {
 	if (!Number.isSafeInteger(value) || value <= 0) return 'File descriptor limit must be greater than zero.';
 	if (value > FILE_DESCRIPTOR_LIMIT_MAX) return `File descriptor limit must be ${FILE_DESCRIPTOR_LIMIT_MAX} or less.`;
 	return '';
+}
+
+function formResourceAmounts(form) {
+    const whole = text => /^[0-9]+$/.test(text.trim()) && Number.isSafeInteger(Number(text)) ? Number(text) : NaN;
+    const memory = whole(form.containerMemoryValue.val) * memoryUnitFactor(form.containerMemoryUnit.val);
+    return {
+        memoryBytes: form.containerMemoryOverride.val ? (Number.isSafeInteger(memory) ? memory : NaN) : undefined,
+        cpuMillis: form.containerCpuOverride.val ? cpuMillisOf(form.containerCpuValue.val) : undefined,
+        cpuLimitMillis: form.containerCpuLimitOverride.val ? cpuMillisOf(form.containerCpuLimitValue.val) : undefined,
+        gpus: form.containerGpuOverride.val ? whole(form.containerGpuCount.val) : undefined,
+    };
+}
+
+function formResources(form) {
+    const amounts = formResourceAmounts(form);
+    return resourcesOf(Object.fromEntries(Object.entries(amounts).filter(([, value]) => !Number.isNaN(value))));
+}
+
+const RESOURCE_FORMAT_PROBLEMS = {
+    memoryBytes: ['memory', 'Memory must be a whole number.'],
+    cpuMillis: ['cpu', 'The CPU reservation must be a number of CPUs with at most three decimals, such as 0.5.'],
+    cpuLimitMillis: ['cpuLimit', 'The CPU limit must be a number of CPUs with at most three decimals, such as 1.5.'],
+    gpus: ['gpus', 'The number of GPUs must be a whole number.'],
+};
+
+function resourceFieldProblems(form, node) {
+    const out = {};
+    for (const [key, value] of Object.entries(formResourceAmounts(form))) {
+        if (Number.isNaN(value)) out[RESOURCE_FORMAT_PROBLEMS[key][0]] = RESOURCE_FORMAT_PROBLEMS[key][1];
+    }
+    const found = resourceProblems(formResources(form), {
+        rollover: Number(form.containerUpgradeStrategy.val) === CONTAINER_UPGRADE_ROLLOVER,
+        capacity: node?.capacity,
+        nodeName: node?.name || '',
+    });
+    for (const problem of found) out[problem.field] ??= problem.text;
+    return out;
+}
+
+function invalidResourcesReason(form, node) {
+    const problems = resourceFieldProblems(form, node);
+    return problems.memory || problems.cpu || problems.cpuLimit || problems.gpus || '';
+}
+
+function statedResourcesSummary(form) {
+    const resources = formResources(form) || {};
+    const memory = memoryFormState(resources.memoryBytes);
+    const gpus = gpuCount(resources);
+    return [
+        resources.memoryBytes !== undefined ? `memory ${memory.unit === 'B' ? formatValue(resources.memoryBytes, 'bytes') : `${memory.value} ${memory.unit}`}` : '',
+        resources.cpuMillis !== undefined ? `CPU ${cpusText(resources.cpuMillis)}` : '',
+        resources.cpuLimitMillis !== undefined ? `CPU limit ${cpusText(resources.cpuLimitMillis)}` : '',
+        gpus > 0 ? `${gpus} ${gpus === 1 ? 'GPU' : 'GPUs'}` : '',
+    ].filter(Boolean);
+}
+
+export function showResourcesPane(form) {
+    closeRuntimePanes(form, 'resources');
+    form.resourcesPaneOpen.val = true;
 }
 
 function invalidUpgradeStrategyReason(form) {

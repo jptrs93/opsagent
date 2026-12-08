@@ -6,6 +6,9 @@ const CRASH_REASON_TEXT = {
     3: `${STOPPED}its readiness listener failed.`,
     4: "The agent gave up on this container: it did not report ready before the readiness timeout.",
     5: "The agent could not start this container: check the image and the user it runs as. The agent's log on the node has the error.",
+    6: "Out of memory: this container passed its memory limit and was killed. Raise the memory the deployment states, or lower what the workload uses.",
+    7: "Out of memory: the node ran short of memory and the kernel killed this container. It did not pass a limit of its own.",
+    8: "Device unavailable: the node could not give this container a GPU. Check the NVIDIA Container Toolkit on the node and that the GPU is still there.",
 };
 
 const CRASH_REASON_LABEL = {
@@ -14,6 +17,9 @@ const CRASH_REASON_LABEL = {
     3: "readiness listener failed",
     4: "readiness timed out",
     5: "start failed",
+    6: "out of memory: passed its memory limit",
+    7: "out of memory: the node ran short",
+    8: "device unavailable",
 };
 
 export const crashReasonLabel = (reason) => {

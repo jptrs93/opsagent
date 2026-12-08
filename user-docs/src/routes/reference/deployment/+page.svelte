@@ -1,6 +1,6 @@
 <script lang="ts">
   import CodeBlock from '$lib/CodeBlock.svelte';
-  import { deploymentType, fullExample, minimalExample, listenExamples } from '$lib/deployment-reference-snippets';
+  import { deploymentType, fullExample, minimalExample, listenExamples, gpuExample } from '$lib/deployment-reference-snippets';
   import { hostMode } from '$lib/networking-snippets';
   import { base } from '$app/paths';
 
@@ -157,13 +157,29 @@ ipv6() -> ListenAddress
 <section id="resources" class="page">
 <h2>container.resources</h2>
 
+<p>What each instance reserves on its node and is limited to. The block is optional, and so is every field. A deployment that states no memory has no memory limit, and one that states no CPU reserves none.</p>
+
 <table>
   <thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
+    <tr><td class="mono">memory_bytes</td><td>integer ≥ 4194304 (4 MiB)</td><td>none</td><td>The memory the instance reserves, which is also its limit. The file cache of the instance counts. An instance that passes it is killed and started again.</td></tr>
+    <tr><td class="mono">cpu_millis</td><td>integer ≥ 1</td><td>none</td><td>The CPU the instance reserves, in thousandths of a CPU: <code class="inl">500</code> is half a CPU. It is a share, so the instance may use more while CPUs are idle. The share is approximate: under contention an instance receives 90 to 100% of what it reserved.</td></tr>
+    <tr><td class="mono">cpu_limit_millis</td><td>integer ≥ 1, and ≥ <code class="inl">cpu_millis</code></td><td>none</td><td>A hard limit on the CPU the instance uses, in thousandths of a CPU. The instance is held to it even while CPUs are idle. It may be stated without <code class="inl">cpu_millis</code>, and then it reserves nothing.</td></tr>
+    <tr><td class="mono">nvidia_gpus</td><td>integer ≥ 1</td><td>none</td><td>The number of whole NVIDIA GPUs the instance is given. The upgrade strategy must be recreate. The node needs the NVIDIA driver and the NVIDIA Container Toolkit 1.20.1 or later.</td></tr>
     <tr><td class="mono">dev_shm_size_kb</td><td>integer ≥ 1</td><td>the container runtime's default</td><td>Size of the container's <code class="inl">/dev/shm</code> in KiB.</td></tr>
     <tr><td class="mono">file_descriptor_limit</td><td>integer ≥ 1</td><td>2048</td><td>The open-file limit applied to the process.</td></tr>
   </tbody>
 </table>
+
+<CodeBlock code={gpuExample} language="hcl" title="A deployment with a GPU" />
+
+<p>Memory is one number: the reservation and the limit are the same amount, so no instance takes memory that another reserved. Size it for the processes and for the files the workload reads through the cache. An instance that passes its limit is killed, and it shows as crashed with the note that it passed its memory limit. When the node itself runs short, the kernel kills the instances that state no memory first, and such an instance shows the note that the node ran short.</p>
+
+<p>A deployment that asks for more than its node has is refused. A create or an update is refused when <code class="inl">memory_bytes</code> is more than the memory of the node, <code class="inl">cpu_millis</code> is more than 1000 times its CPUs, or <code class="inl">nvidia_gpus</code> is more than its GPUs. The check reads the total capacity the node states and not what is free.</p>
+
+<p>An instance that does not fit waits. The reservations on a node sum to no more than its CPUs, its GPUs, and its memory less a reserve for the host. The reserve is 5% of the memory, no less than 500 MiB and no more than 8 GiB. An instance that does not fit beside the others is pending: it holds nothing, and it starts when room frees up. The Deployments page shows what it waits for, and the inspector of a node shows what is reserved on it.</p>
+
+<p>A GPU is held by one instance. The node chooses which of its GPUs an instance gets. A rollover runs two instances at once and would need the GPU twice, so a deployment with a GPU states the recreate strategy. An instance whose node cannot give it a GPU shows as crashed with the note that the device is unavailable.</p>
 </section>
 
 <!-- ============================================================ -->

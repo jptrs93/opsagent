@@ -78,6 +78,7 @@ type containerRunner struct {
 	issuedTLSMount    *apigen.IssuedTLSMount
 	devShmSizeKB      int64
 	fileDescLimit     int64
+	resources         apigen.ContainerResources
 	deploymentVersion uint32
 	// familyVersion is the version in this placement's container ids and in
 	// the paths of its readiness and resolv.conf directories: the deployment
@@ -238,6 +239,7 @@ func buildReAttachedContainerRunner(store storage.OperatorStore, inputs *runtime
 	r := buildContainerRunner(ctx, cancel, store, inputs, instanceID, nodeID, dep)
 	r.status = prev
 	r.startupMode = mode
+	nodeDevices.adopt(instanceID, prev.Devices)
 	return r
 }
 
@@ -272,6 +274,7 @@ func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store 
 		command:           cfg.OverrideCommand,
 		cwd:               cfg.OverrideWorkingDir,
 		networking:        dep.Deployment.Spec.Networking,
+		resources:         cfg.Resources.Value,
 	}
 	r.mounts, r.dataVolumeHost, r.crossMounts = containerMounts(dep)
 	r.runsAsAccount = dep.Deployment.Spec.ServiceAccount.Present
@@ -432,6 +435,7 @@ func (r *containerRunner) Stop() {
 
 func (r *containerRunner) run() {
 	defer close(r.done)
+	defer nodeDevices.release(r.instanceID)
 
 	crashCount := 0
 	hadProcess := false
@@ -478,11 +482,12 @@ func (r *containerRunner) run() {
 				if running {
 					<-exitDone
 					r.status.ExitCode = exitCode
+					kill := task.OOMKill()
 					r.deleteTask(task)
 					r.setTask(nil)
 					r.cleanupContainerNetState()
 					if !r.stopping.Load() {
-						r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_CRASHED, int(task.Pid()))
+						r.exited(task, kill)
 					}
 				}
 			}
@@ -588,6 +593,25 @@ func (r *containerRunner) run() {
 			continue
 		}
 
+		devices, err := r.takeDevices()
+		if err != nil {
+			if closeReady != nil {
+				closeReady()
+			}
+			r.cleanupContainerNet(cn)
+			slog.ErrorContext(r.ctx, "giving the container its devices failed", "err", err)
+			r.status.Devices = nil
+			r.crashed(apigen.CrashReason_CRASH_REASON_DEVICE_UNAVAILABLE)
+			crashCount++
+			if !r.sleepBackoff(crashCount) {
+				r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_STOPPED, 0)
+				return
+			}
+			continue
+		}
+		r.status.Devices = devices
+		cgroup := containerCgroup(r.resources, r.isNetproxy(), cpuCount())
+
 		spec := ctrd.ContainerSpec{
 			ID:             r.containerID,
 			Image:          r.status.RunningArtifact,
@@ -606,6 +630,9 @@ func (r *containerRunner) run() {
 			LogDeployment: int32(r.deploymentID),
 			LogNode:       int32(r.nodeID),
 			LogOrdinal:    containerInstanceOrdinal,
+
+			Cgroup:     &cgroup,
+			CDIDevices: cdiNames(devices),
 
 			BeforeStart: r.prepareMountSources,
 		}
@@ -629,7 +656,11 @@ func (r *containerRunner) run() {
 				}
 				return
 			}
-			r.crashed(apigen.CrashReason_CRASH_REASON_START_FAILED)
+			if errors.Is(err, ctrd.ErrDevice) {
+				r.crashed(apigen.CrashReason_CRASH_REASON_DEVICE_UNAVAILABLE)
+			} else {
+				r.crashed(apigen.CrashReason_CRASH_REASON_START_FAILED)
+			}
 			crashCount++
 			if !r.sleepBackoff(crashCount) {
 				r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_STOPPED, 0)
@@ -708,7 +739,7 @@ func (r *containerRunner) run() {
 			crashCount = 0
 		}
 		crashCount++
-		r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_CRASHED, int(task.Pid()))
+		r.exited(task, task.OOMKill())
 		r.deleteTask(task)
 		r.cleanupContainerNet(cn)
 
@@ -1632,10 +1663,38 @@ func (r *containerRunner) getContainerNet() *network.ContainerNet {
 }
 
 func (r *containerRunner) updateStatus(status apigen.RunningStatus, pid int) {
+	if status == apigen.RunningStatus_RUNNING_STATUS_STOPPED {
+		r.status.Devices = nil
+	}
 	r.status.Status = status
 	r.status.RunningPid = runningPid(pid)
 	r.status.CrashReason = apigen.CrashReason_CRASH_REASON_UNSPECIFIED
 	r.writeStatus()
+}
+
+// exited records a run that ended on its own, with what the kernel's OOM
+// killer did to it as the reason.
+func (r *containerRunner) exited(task *ctrd.Task, kill ctrd.OOMKill) {
+	r.status.Status = apigen.RunningStatus_RUNNING_STATUS_CRASHED
+	r.status.RunningPid = runningPid(int(task.Pid()))
+	r.status.CrashReason = oomCrashReason(kill)
+	r.writeStatus()
+}
+
+// takeDevices gives the next run the devices its deployment asks for.
+func (r *containerRunner) takeDevices() ([]string, error) {
+	if len(r.resources.Devices) == 0 {
+		return nil, nil
+	}
+	present, err := readDevices(r.ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading the devices of the node: %w", err)
+	}
+	ids, ok := nodeDevices.take(r.instanceID, r.resources.Devices, present)
+	if !ok {
+		return nil, errors.New("the node has too few devices that no other instance holds")
+	}
+	return ids, nil
 }
 
 func (r *containerRunner) crashed(reason apigen.CrashReason) {

@@ -153,13 +153,15 @@ test('the software and the profile of a node are read from the status it stated 
     assert.deepEqual([machine.agentVersion, machine.agentWanted, machine.netVersion, machine.settled], ['v1', 'v2', '', false]);
 
     const stated = {nodeId: 1, nodeVersion: 4, proxy: {version: 'v1'}, failures: [{part: 1, reason: 'hash differs'}, {part: 3, reason: 'no Include'}],
-        profile: {profileId: 3, version: 2}, runtimeVersions: 'containerd 2.1'};
+        profile: {profileId: 3, version: 2}, runtimeVersions: 'containerd 2.1',
+        nvidiaDriverVersion: '570.86.16', nvidiaContainerToolkitVersion: '1.20.1'};
     applyMessage(tree, frame(2, status(NODE_REPORTED_STATUS, 1, stated, {version: 1})));
     publishDerived(tree, new Set(['nodeReportedStatuses']));
     machine = machinesS.val.find(m => m.id === 1);
     assert.deepEqual([machine.settled, machine.agentFailure, machine.proxyFailure, machine.netVersion, machine.runtimeVersions], [false, null, null, 'v1', 'containerd 2.1'],
         'a failure of the software of an earlier version of the node is not stated');
     assert.deepEqual([machine.appliedProfile.version, machine.sshFailure], [2, 'no Include'], 'the outcome of a profile names its own version');
+    assert.deepEqual([machine.nvidiaDriverVersion, machine.nvidiaToolkitVersion], ['570.86.16', '1.20.1']);
 
     applyMessage(tree, frame(3, [gone(NODE_REPORTED_STATUS, 1, {version: 1}), ...status(NODE_REPORTED_STATUS, 1, {...stated, nodeVersion: 5, proxy: {version: 'v2'}, failures: [{part: 2, reason: 'the proxy crashed'}]}, {version: 2})]));
     publishDerived(tree, new Set(['nodeReportedStatuses']));

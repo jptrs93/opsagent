@@ -78,7 +78,7 @@ export function deploymentUiWidget(args) {
             editAsset: target => { editAssetTarget.val = target; },
         }),
         upgradeStrategyPane(form),
-        resourcesPane(form),
+        resourcesPane(form, {nodes}),
         networkingPane(form, {nodes, ingressDiagnostics: ingressDiagnosticsS, acmeAttempts: acmeAttemptsS}),
         () => editAssetTarget.val
             ? assetMountEditorOverlay(form, editAssetTarget.val, {

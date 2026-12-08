@@ -169,6 +169,19 @@ agent, and deliberately break kernel state. `network-policy-kernel-check-state`
 hands them the workloads' deployment ids through `test-results/netpolicy.env`,
 and their output lands in `test-results/network-policy-checks/`.
 
+`cases/container-resources.js` runs after the metrics cases, which leave the
+loadgen image built on worker-1. A loadgen that holds 300 MiB is deployed
+with a memory of 96 MiB, a CPU reservation and a CPU limit: it crashes, and
+the inspector states that it passed its memory limit. Lowered to 32 MiB it
+runs, and the case leaves `container-resources.env` for the orchestrator,
+which reads the cgroup of that container on the worker after the flows
+(`test-orchestrator/resourcescheck.go`): the limit, the protection, the CPU
+weight and quota, the group of a container that states no CPU, the sums on
+the two groups, and the OOM scores of a container, the proxy and the agent.
+Two deployments then reserve 3 GiB each on the 6 GiB worker: the second
+reads *Waiting for memory* and runs once the first is stopped. No case
+covers a device: the VMs have no GPU and no CDI spec.
+
 `cases/archive.js` covers the log and metrics archive
 (`docs/engineering/chunk-archive.md`). A metrics file is sealed only after its
 UTC day ends, so nothing seals within a run on its own. The orchestrator

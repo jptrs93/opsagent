@@ -21,6 +21,15 @@ test("each known crash reason reads as a sentence about the agent", () => {
     assert.match(crashReasonText(5), /could not start this container/);
 });
 
+test("an out of memory kill says whose memory ran out, and a device that could not be given is named", () => {
+    assert.match(crashReasonText(6), /^Out of memory: this container passed its memory limit/);
+    assert.match(crashReasonText(7), /^Out of memory: the node ran short of memory/);
+    assert.match(crashReasonText(8), /^Device unavailable: the node could not give this container a GPU/);
+    assert.equal(crashReasonLabel(6), "out of memory: passed its memory limit");
+    assert.equal(crashReasonLabel(7), "out of memory: the node ran short");
+    assert.equal(crashReasonLabel(8), "device unavailable");
+});
+
 test("a reason this build does not know still says the agent stopped the container", () => {
     assert.match(crashReasonText(99), /^The agent stopped this container\./);
 });

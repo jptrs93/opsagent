@@ -539,6 +539,86 @@ func (m *ContainerRuntime) validate(seen map[any]bool) error {
 		}
 		_ = value
 	}
+	{
+		v, present := m.Resources.Value, m.Resources.Present
+		var value *ContainerResources
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "resources")
+			}
+		}
+		_ = value
+	}
+	return nil
+}
+
+func (m *ContainerResources) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *ContainerResources) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	{
+		v, present := m.MemoryBytes.Value, m.MemoryBytes.Present
+		var value *uint64
+		if present {
+			value = &v
+		}
+		_ = value
+	}
+	{
+		v, present := m.CpuMillis.Value, m.CpuMillis.Present
+		var value *uint32
+		if present {
+			value = &v
+		}
+		_ = value
+	}
+	{
+		v, present := m.CpuLimitMillis.Value, m.CpuLimitMillis.Present
+		var value *uint32
+		if present {
+			value = &v
+		}
+		_ = value
+	}
+	for i, item := range m.Devices {
+		_ = i
+		if err := item.validate(seen); err != nil {
+			return wrapValidationError(err, fmt.Sprintf("devices[%d]", i))
+		}
+	}
+	return nil
+}
+
+func (m *DeviceRequest) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *DeviceRequest) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	switch int32(m.Kind) {
+	case 0, 1:
+	default:
+		return newValidationError([]string{"kind"}, "must be a defined enum value")
+	}
+	if slices.Contains([]int32{0}, int32(m.Kind)) {
+		return newValidationError([]string{"kind"}, "must not be one of the disallowed values")
+	}
+	if !(m.Count >= 1) {
+		return newValidationError([]string{"count"}, "must be at least 1")
+	}
 	return nil
 }
 
@@ -1343,7 +1423,7 @@ func (m *Instance) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.State) {
-	case 0, 1, 2, 3, 4:
+	case 0, 1, 2, 3, 4, 5:
 	default:
 		return newValidationError([]string{"state"}, "must be a defined enum value")
 	}
@@ -1355,6 +1435,11 @@ func (m *Instance) validate(seen map[any]bool) error {
 			}
 		}
 		_ = value
+	}
+	switch int32(m.PendingResource) {
+	case 0, 1, 2, 3:
+	default:
+		return newValidationError([]string{"pending_resource"}, "must be a defined enum value")
 	}
 	return nil
 }

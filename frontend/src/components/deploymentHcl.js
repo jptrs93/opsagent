@@ -3,6 +3,7 @@ import {FULL_GIT_COMMIT_RE, validateLocalFlakePath} from "./deploymentSource.js"
 import {deploymentDeleted, deploymentId, deploymentOf, placementNodeId} from "../lib/deployment.js";
 import {formatIpPrefix, IPV4_ANY_PREFIX, IPV6_ANY_PREFIX, parseIpPrefix} from "../lib/ipaddr.js";
 import {imageReference, imageRepositoryFromReference, imageVersionFromReference} from "./deploymentSource.js";
+import {MAX_U32, gpuCount, resourceProblems, resourcesOf} from "../lib/containerResources.js";
 const NETWORK_VIRTUAL = 1;
 const NETWORK_HOST = 2;
 const PROTOCOL_TCP = 1;
@@ -29,7 +30,7 @@ export const deploymentHclCompletionOptions = [
     {label: "nix_image_build", type: "keyword", info: "Nix-built container image"},
     {label: "process", type: "keyword", info: "Container process settings"},
     {label: "env_vars", type: "keyword", info: "Environment variables"},
-    {label: "resources", type: "keyword", info: "Container resource overrides"},
+    {label: "resources", type: "keyword", info: "What an instance reserves and is limited to: memory, CPU, GPUs, /dev/shm and file descriptors"},
     {label: "upgrade", type: "keyword", info: "Container upgrade policy"},
     {label: "network", type: "keyword", info: "Deployment networking"},
     {label: "scheduling", type: "keyword", info: "Where and whether the deployment runs"},
@@ -574,9 +575,15 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
         add(2, "]");
     }
 
-    if (runtime.devShmSizeKb || runtime.fileDescriptorLimit) {
+    const resources = runtime.resources || {};
+    const stated = value => value !== undefined && value !== null;
+    if (stated(resources.memoryBytes) || stated(resources.cpuMillis) || stated(resources.cpuLimitMillis) || gpuCount(resources) || runtime.devShmSizeKb || runtime.fileDescriptorLimit) {
         add(0);
         add(2, "resources {");
+        if (stated(resources.memoryBytes)) add(3, `memory_bytes = ${Number(resources.memoryBytes)}`);
+        if (stated(resources.cpuMillis)) add(3, `cpu_millis = ${Number(resources.cpuMillis)}`);
+        if (stated(resources.cpuLimitMillis)) add(3, `cpu_limit_millis = ${Number(resources.cpuLimitMillis)}`);
+        if (gpuCount(resources)) add(3, `nvidia_gpus = ${gpuCount(resources)}`);
         if (runtime.devShmSizeKb) add(3, `dev_shm_size_kb = ${Number(runtime.devShmSizeKb)}`);
         if (runtime.fileDescriptorLimit) add(3, `file_descriptor_limit = ${Number(runtime.fileDescriptorLimit)}`);
         add(2, "}");
@@ -1402,8 +1409,20 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
         parseMounts(text, diagnostics, firstAttribute(containerBlock, "mounts"), catalogs, spaceId, nodeId, runtime);
 
         const resources = firstBlock(containerBlock, "resources");
+        const resourceAttrs = {};
         if (resources) {
-            validateMembers(text, diagnostics, resources, new Set(["dev_shm_size_kb", "file_descriptor_limit"]), new Set());
+            validateMembers(text, diagnostics, resources, new Set(["memory_bytes", "cpu_millis", "cpu_limit_millis", "nvidia_gpus", "dev_shm_size_kb", "file_descriptor_limit"]), new Set());
+            resourceAttrs.memory = firstAttribute(resources, "memory_bytes");
+            resourceAttrs.cpu = firstAttribute(resources, "cpu_millis");
+            resourceAttrs.cpuLimit = firstAttribute(resources, "cpu_limit_millis");
+            resourceAttrs.gpus = firstAttribute(resources, "nvidia_gpus");
+            const statedResources = resourcesOf({
+                memoryBytes: integerValue(text, diagnostics, resourceAttrs.memory, "memory_bytes", 1),
+                cpuMillis: integerValue(text, diagnostics, resourceAttrs.cpu, "cpu_millis", 1, MAX_U32),
+                cpuLimitMillis: integerValue(text, diagnostics, resourceAttrs.cpuLimit, "cpu_limit_millis", 1, MAX_U32),
+                gpus: integerValue(text, diagnostics, resourceAttrs.gpus, "nvidia_gpus", 1, MAX_U32),
+            });
+            if (statedResources) runtime.resources = statedResources;
             const devShmAttr = firstAttribute(resources, "dev_shm_size_kb");
             const devShm = integerValue(text, diagnostics, devShmAttr, "dev_shm_size_kb", 1);
             if (devShmAttr && devShm !== null) runtime.devShmSizeKb = devShm;
@@ -1429,6 +1448,10 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
         // Rollover needs a readiness signal; without a timeout the server
         // default applies.
         if (container.upgradeStrategy === UPGRADE_ROLLOVER && !container.readinessSignal) container.readinessSignal = {};
+        const node = (catalogs.nodes || []).find(item => Number(item.id) === Number(nodeId));
+        for (const problem of resourceProblems(runtime.resources, {rollover: container.upgradeStrategy === UPGRADE_ROLLOVER, capacity: node?.capacity, nodeName: node?.name || ''})) {
+            diagnostics.push(diagnostic(text, resourceAttrs[problem.field]?.value || resources, problem.text));
+        }
     }
 
     // The network block is optional: virtual mode is the default, and the block

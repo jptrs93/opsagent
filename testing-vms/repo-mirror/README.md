@@ -24,6 +24,8 @@ Commands:
 
 Nix cache mode is controlled by `OPD_NIX_CACHE_MODE`:
 
-- `proxy-cache` (default) serves local files and fetches/stores misses from real `https://cache.nixos.org`, logging every miss as a warning.
+- `proxy-cache` (default) serves local files and fetches/stores misses from real `https://cache.nixos.org`, logging every miss as a warning. A path the real cache answers 404 for is remembered as missing (a `.missing` file beside it), so it is asked upstream once. `repo-mirror prepare` forgets these.
 - `strict` serves local files only and returns 404 for misses.
 - `off` disables proxying and returns 404 for cache paths.
+
+The archive of a flake input (`github.com/<owner>/<repo>/archive/<commit>.tar.gz` for `NixOS/nixpkgs` and `nlewo/nix2container`) is fetched once from real GitHub, stored under `/srv/flake-archives` and served from there, unless `OPD_REPO_MIRROR_PROXY_UNKNOWN` is off. With both stores warm, a run needs no internet for a Nix build whose inputs and paths an earlier run asked for.

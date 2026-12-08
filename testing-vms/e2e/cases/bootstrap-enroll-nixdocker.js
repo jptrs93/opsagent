@@ -23,6 +23,7 @@ import {networkPolicyInteractionCases} from './network-policy-interactions.js';
 import {pgBackRestCases} from './postgres-pgbackrest.js';
 import {metricsAfterUpgradeCases, metricsDeployCases, metricsVerifyCases} from './metrics.js';
 import {archiveEnableCases, archiveVerifyCases} from './archive.js';
+import {containerResourceCases} from './container-resources.js';
 import {serviceAccountAfterUpgradeCases, serviceAccountCases} from './service-accounts.js';
 import {installVirtualAuthenticator} from '../helpers/webauthn.js';
 import {
@@ -246,6 +247,7 @@ export const orderedCases = [
   ...websocketCases,
   ...issuedTLSCases,
   ...metricsVerifyCases,
+  ...containerResourceCases,
   ...networkPolicyCases,
   ...networkPolicyCrossNodeCases,
   ...networkPolicyInteractionCases,

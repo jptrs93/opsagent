@@ -88,5 +88,6 @@ CREATE TABLE IF NOT EXISTS scheduled_instance_status (
     runner_extra_blob       BLOB    NOT NULL DEFAULT x'',  -- JSON list of network diagnostics, empty when none
     runner_exit_code        INTEGER,
     runner_crash_reason     INTEGER NOT NULL DEFAULT 0,  -- CrashReason, 0 when the status gives none
+    runner_devices          TEXT    NOT NULL DEFAULT '',  -- JSON list of the device ids the run holds, empty when none
     PRIMARY KEY (scheduled_instance_id, version)
 );

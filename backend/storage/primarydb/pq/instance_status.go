@@ -15,7 +15,7 @@ import (
 const instanceStatusColumnsS = `s.scheduled_instance_id, s.updated_at,
  s.preparer_artifact, s.preparer_inputs_status, s.preparer_image_status,
  s.runner_pid, s.runner_artifact, s.runner_status, s.runner_num_restarts, s.runner_last_restart_at, s.runner_extra_blob, s.runner_exit_code,
- s.runner_crash_reason`
+ s.runner_crash_reason, s.runner_devices`
 
 type instanceStatusRow struct {
 	instanceID           sql.NullInt64
@@ -31,13 +31,14 @@ type instanceStatusRow struct {
 	runnerExtraBlob      []byte
 	runnerExitCode       sql.NullInt64
 	runnerCrashReason    sql.NullInt64
+	runnerDevices        sql.NullString
 }
 
 func (r *instanceStatusRow) fields() []any {
 	return []any{&r.instanceID, &r.updatedAt,
 		&r.preparerArtifact, &r.preparerInputsStatus, &r.preparerImageStatus,
 		&r.runnerPid, &r.runnerArtifact, &r.runnerStatus, &r.runnerNumRestarts, &r.runnerLastRestartAt, &r.runnerExtraBlob, &r.runnerExitCode,
-		&r.runnerCrashReason}
+		&r.runnerCrashReason, &r.runnerDevices}
 }
 
 func (r *instanceStatusRow) toStatus() *apigen.InstanceStatus {
@@ -83,6 +84,12 @@ func (r *instanceStatusRow) toStatus() *apigen.InstanceStatus {
 					"instance_id", st.InstanceID, "err", err)
 			} else {
 				run.NetworkDiagnostics = diagnostics
+			}
+		}
+		if r.runnerDevices.String != "" {
+			if err := json.Unmarshal([]byte(r.runnerDevices.String), &run.Devices); err != nil {
+				slog.WarnContext(logu.AddTag(context.Background(), "Store"), "decoding runner status devices",
+					"instance_id", st.InstanceID, "err", err)
 			}
 		}
 		st.Runner = apigen.Some(run)
@@ -161,7 +168,7 @@ func (q *Queries) ListLatestInstanceStatuses(ctx context.Context) ([]*apigen.Ins
 const instanceStatusHistoryFields = `updated_at,
  preparer_artifact, preparer_inputs_status, preparer_image_status,
  runner_pid, runner_artifact, runner_status, runner_num_restarts, runner_last_restart_at, runner_extra_blob, runner_exit_code,
- runner_crash_reason, metadata`
+ runner_crash_reason, runner_devices, metadata`
 
 const appendInstanceStatusHistory = `INSERT INTO scheduled_instance_status_history (scheduled_instance_id, n, ` + instanceStatusHistoryFields + `)
 SELECT scheduled_instance_id, ?,
@@ -211,6 +218,14 @@ func runnerStatusExtraBlob(r apigen.RunnerStatus) []byte {
 	return b
 }
 
+func runnerStatusDevices(r apigen.RunnerStatus) string {
+	if len(r.Devices) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(r.Devices)
+	return string(b)
+}
+
 func nullInt(v int64, valid bool) sql.NullInt64 {
 	return sql.NullInt64{Int64: v, Valid: valid}
 }
@@ -225,6 +240,7 @@ func (q *Queries) reduceInstanceStatus(ctx context.Context, md *apigen.WriteMeta
 	var preparerArtifact, runnerArtifact sql.NullString
 	var preparerInputs, preparerImage, runnerCrashReason int64
 	extra := []byte{}
+	devices := ""
 	if st.Preparer.Present {
 		p := st.Preparer.Value
 		preparerArtifact = sql.NullString{String: p.Artifact, Valid: true}
@@ -241,13 +257,14 @@ func (q *Queries) reduceInstanceStatus(ctx context.Context, md *apigen.WriteMeta
 		runnerExitCode = nullInt(int64(r.ExitCode.Value), r.ExitCode.Present)
 		runnerCrashReason = int64(r.CrashReason)
 		extra = runnerStatusExtraBlob(r)
+		devices = runnerStatusDevices(r)
 	}
 	return q.reduceStatus(ctx, md, id, appendInstanceStatusHistory, `INSERT INTO scheduled_instance_status (
  scheduled_instance_id, updated_at,
  preparer_artifact, preparer_inputs_status, preparer_image_status,
  runner_pid, runner_artifact, runner_status, runner_num_restarts, runner_last_restart_at, runner_extra_blob, runner_exit_code,
- runner_crash_reason, metadata
- ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ runner_crash_reason, runner_devices, metadata
+ ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
  ON CONFLICT (scheduled_instance_id) DO UPDATE SET
  updated_at = excluded.updated_at,
  preparer_artifact = excluded.preparer_artifact,
@@ -255,12 +272,12 @@ func (q *Queries) reduceInstanceStatus(ctx context.Context, md *apigen.WriteMeta
  runner_pid = excluded.runner_pid, runner_artifact = excluded.runner_artifact,
  runner_status = excluded.runner_status, runner_num_restarts = excluded.runner_num_restarts, runner_last_restart_at = excluded.runner_last_restart_at,
  runner_extra_blob = excluded.runner_extra_blob, runner_exit_code = excluded.runner_exit_code,
- runner_crash_reason = excluded.runner_crash_reason,
+ runner_crash_reason = excluded.runner_crash_reason, runner_devices = excluded.runner_devices,
  metadata = excluded.metadata`,
 		id, clockToNanos(st.UpdatedAt),
 		preparerArtifact, preparerInputs, preparerImage,
 		runnerPid, runnerArtifact, runnerStatus, runnerNumRestarts, runnerLastRestartAt, extra, runnerExitCode,
-		runnerCrashReason, metadataBlob(md))
+		runnerCrashReason, devices, metadataBlob(md))
 }
 
 func (q *Queries) deleteInstanceStatusRow(ctx context.Context, id uint64) error {
@@ -282,6 +299,9 @@ func CanonicalInstanceStatus(st *apigen.InstanceStatus) *apigen.InstanceStatus {
 		}
 		if len(r.NetworkDiagnostics) == 0 {
 			r.NetworkDiagnostics = nil
+		}
+		if len(r.Devices) == 0 {
+			r.Devices = nil
 		}
 		out.Runner = apigen.Some(r)
 	} else {

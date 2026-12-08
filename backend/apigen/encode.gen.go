@@ -1459,6 +1459,7 @@ func (m ContainerRuntime) IsZero() bool {
 		m.DevShmSizeKb.IsZero() &&
 		m.FileDescriptorLimit.IsZero() &&
 		m.IssuedTlsMount.IsZero() &&
+		m.Resources.IsZero() &&
 		len(m.unknownFields) == 0
 }
 
@@ -1523,6 +1524,16 @@ func (m *ContainerRuntime) encodeUnchecked() []byte {
 			value := &v
 			if value != nil {
 				b = AppendTag(b, 11, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	{
+		if m.Resources.Present {
+			v := m.Resources.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 12, BytesType)
 				b = AppendBytes(b, value.encodeUnchecked())
 			}
 		}
@@ -1654,6 +1665,206 @@ func mergeContainerRuntime(b []byte, m *ContainerRuntime) (*ContainerRuntime, er
 			if err == nil {
 				m.IssuedTlsMount = Maybe[IssuedTLSMount]{Value: *value, Present: true}
 			}
+		case 12:
+			var value *ContainerResources
+			if m.Resources.Present {
+				v := m.Resources.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *ContainerResources
+				item, err = mergeContainerResources(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Resources = Maybe[ContainerResources]{Value: *value, Present: true}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *ContainerResources) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *ContainerResources) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *ContainerResources) encodeUnchecked() []byte {
+	var b []byte
+	{
+		if m.MemoryBytes.Present {
+			v := m.MemoryBytes.Value
+			value := &v
+			b = AppendUint64FieldOpt(b, value, 1)
+		}
+	}
+	{
+		if m.CpuMillis.Present {
+			v := m.CpuMillis.Value
+			value := &v
+			b = AppendUint32FieldOpt(b, value, 2)
+		}
+	}
+	{
+		if m.CpuLimitMillis.Present {
+			v := m.CpuLimitMillis.Value
+			value := &v
+			b = AppendUint32FieldOpt(b, value, 3)
+		}
+	}
+	for _, item := range m.Devices {
+		b = AppendTag(b, 4, BytesType)
+		b = AppendBytes(b, item.encodeUnchecked())
+	}
+	return append(b, m.unknownFields...)
+}
+
+func (m *ContainerResources) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeContainerResources(b []byte) (*ContainerResources, error) {
+	return mergeContainerResources(b, nil)
+}
+
+func mergeContainerResources(b []byte, m *ContainerResources) (*ContainerResources, error) {
+	if m == nil {
+		m = new(ContainerResources)
+	}
+	var num Number
+	var typ Type
+	var err error
+	var msgBytes []byte
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var value *uint64
+			if m.MemoryBytes.Present {
+				v := m.MemoryBytes.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint64Opt(b, typ)
+			if err == nil {
+				m.MemoryBytes = Maybe[uint64]{Value: *value, Present: true}
+			}
+		case 2:
+			var value *uint32
+			if m.CpuMillis.Present {
+				v := m.CpuMillis.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint32Opt(b, typ)
+			if err == nil {
+				m.CpuMillis = Maybe[uint32]{Value: *value, Present: true}
+			}
+		case 3:
+			var value *uint32
+			if m.CpuLimitMillis.Present {
+				v := m.CpuLimitMillis.Value
+				value = &v
+			}
+			b, value, err = ConsumeVarUint32Opt(b, typ)
+			if err == nil {
+				m.CpuLimitMillis = Maybe[uint32]{Value: *value, Present: true}
+			}
+		case 4:
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *DeviceRequest
+				item, err = DecodeDeviceRequest(msgBytes)
+				if err == nil {
+					m.Devices = append(m.Devices, *item)
+				}
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *DeviceRequest) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *DeviceRequest) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *DeviceRequest) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendInt32Field(b, int32(m.Kind), 1)
+	b = AppendUint32Field(b, m.Count, 2)
+	return append(b, m.unknownFields...)
+}
+
+func (m *DeviceRequest) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeDeviceRequest(b []byte) (*DeviceRequest, error) {
+	return mergeDeviceRequest(b, nil)
+}
+
+func mergeDeviceRequest(b []byte, m *DeviceRequest) (*DeviceRequest, error) {
+	if m == nil {
+		m = new(DeviceRequest)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Kind = DeviceKind(raw)
+			}
+		case 2:
+			b, m.Count, err = ConsumeVarUint32(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -4095,6 +4306,7 @@ func (m Instance) IsZero() bool {
 		m.InstanceOrdinal == 0 &&
 		m.State == 0 &&
 		m.Deployment.IsZero() &&
+		m.PendingResource == 0 &&
 		len(m.unknownFields) == 0
 }
 
@@ -4127,6 +4339,7 @@ func (m *Instance) encodeUnchecked() []byte {
 			b = AppendBytes(b, value.encodeUnchecked())
 		}
 	}
+	b = AppendInt32Field(b, int32(m.PendingResource), 7)
 	return append(b, m.unknownFields...)
 }
 
@@ -4176,6 +4389,12 @@ func mergeInstance(b []byte, m *Instance) (*Instance, error) {
 			}
 			if err == nil {
 				m.Deployment = *value
+			}
+		case 7:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.PendingResource = PendingResource(raw)
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -4539,6 +4758,7 @@ func (m *RunnerStatus) encodeUnchecked() []byte {
 		}
 	}
 	b = AppendInt32Field(b, int32(m.CrashReason), 9)
+	b = AppendRepeated(b, m.Devices, AppendFieldDecorator(AppendStringElem, 10))
 	return append(b, m.unknownFields...)
 }
 
@@ -4613,6 +4833,12 @@ func mergeRunnerStatus(b []byte, m *RunnerStatus) (*RunnerStatus, error) {
 			b, raw, err = ConsumeVarInt32(b, typ)
 			if err == nil {
 				m.CrashReason = CrashReason(raw)
+			}
+		case 10:
+			var item string
+			b, item, err = ConsumeRepeatedElement(b, typ, ConsumeString)
+			if err == nil {
+				m.Devices = append(m.Devices, item)
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -22441,6 +22667,8 @@ func (m *NodeReportedStatus) encodeUnchecked() []byte {
 		}
 	}
 	b = AppendStringField(b, m.RuntimeVersions, 6)
+	b = AppendStringField(b, m.NvidiaDriverVersion, 7)
+	b = AppendStringField(b, m.NvidiaContainerToolkitVersion, 8)
 	return append(b, m.unknownFields...)
 }
 
@@ -22514,6 +22742,10 @@ func mergeNodeReportedStatus(b []byte, m *NodeReportedStatus) (*NodeReportedStat
 			}
 		case 6:
 			b, m.RuntimeVersions, err = ConsumeString(b, typ)
+		case 7:
+			b, m.NvidiaDriverVersion, err = ConsumeString(b, typ)
+		case 8:
+			b, m.NvidiaContainerToolkitVersion, err = ConsumeString(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {

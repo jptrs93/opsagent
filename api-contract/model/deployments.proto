@@ -70,6 +70,21 @@ message ContainerRuntime {
   optional uint32 dev_shm_size_kb = 9 [(buf.validate.field).uint32.gte = 1];
   optional uint32 file_descriptor_limit = 10 [(buf.validate.field).uint32.gte = 1];
   IssuedTLSMount issued_tls_mount = 11;
+  ContainerResources resources = 12;
+}
+
+// ContainerResources is what an instance reserves and is limited to. Each
+// field is optional, and a runtime with no field states no resources message.
+message ContainerResources {
+  optional uint64 memory_bytes = 1 [(cp.js_type) = "number"];  // the reservation and the limit
+  optional uint32 cpu_millis = 2;                              // the reservation, in thousandths of a CPU
+  optional uint32 cpu_limit_millis = 3;                        // the hard limit, in thousandths of a CPU
+  repeated DeviceRequest devices = 4;                          // in ascending order of kind, no kind twice
+}
+
+message DeviceRequest {
+  DeviceKind kind = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  uint32 count = 2 [(buf.validate.field).uint32.gte = 1];
 }
 
 message EnvVar {

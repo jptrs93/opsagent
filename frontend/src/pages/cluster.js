@@ -17,7 +17,9 @@ import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, nodeInvitesS, nodeProfilesS, systemConfigS, spacesS, plainValueRefsS} from "../state/deployments.js";
 import {profileState} from "../lib/nodeProfiles.js";
 import {nodeProfilesPage} from "./nodeProfiles.js";
-import {softwareLine} from "../lib/nodeSoftware.js";
+import {nvidiaLine, softwareLine} from "../lib/nodeSoftware.js";
+import {reservationLines, reservedOn} from "../lib/nodeCapacity.js";
+import {accountS} from "../state/account.js";
 import {allowedSpaceNames, runsEverySpace} from "../lib/nodeSpaces.js";
 import {dataDiskUsage, extraDiskUsages, latestByNode, usageTone} from "../lib/nodeMetrics.js";
 import {formatValue} from "../components/lineChart.js";
@@ -359,6 +361,34 @@ export function clusterPage() {
             ...extraDiskUsages(sample).map((fs) => usageLine(span({class: "break-all font-mono text-gray-400"}, fs.mount), fs, "node-inspector-disk-extra")));
     };
 
+    const gpusField = (machine) => {
+        const holders = reservedOn(machine.id, deploymentsS.val).holders;
+        return div({class: "flex flex-col gap-0.5", "data-testid": "node-inspector-gpus"},
+            ...machine.gpus.map((gpu) => {
+                const holder = holders.get(gpu.id);
+                return div({class: "flex flex-col", title: gpu.id},
+                    span(gpu.label),
+                    holder
+                        ? span({class: "text-[11px] text-gray-400", "data-testid": "node-inspector-gpu-holder"}, `held by ${holder.deployment} #${holder.instanceId}`)
+                        : "");
+            }));
+    };
+
+    const reservedField = (machine) => {
+        const reserved = reservedOn(machine.id, deploymentsS.val);
+        return div({class: "flex flex-col gap-0.5", "data-testid": "node-inspector-reserved"},
+            ...reservationLines(machine.capacity, reserved).map((line) => div(
+                {class: "flex items-baseline gap-2 tabular-nums", "data-testid": `node-inspector-reserved-${line.key}`},
+                span({class: "w-14 flex-none text-gray-400"}, line.label),
+                line.over
+                    ? span({class: "cluster-tone", "data-tone": "warn", title: "More is reserved than this node can place"}, line.text)
+                    : span(line.text))),
+            p({class: "pt-1 text-[11px] text-gray-500"},
+                "What the instances on this node reserve, of what can be reserved: its memory less 5% (no less than 500 MiB, no more than 8 GiB), every CPU and every GPU.",
+                accountS.val?.clusterAdmin ? "" : " Counts the deployments you can see.",
+                reserved.unknown ? ` ${reserved.unknown} ${reserved.unknown === 1 ? "instance runs" : "instances run"} a version this page does not hold and ${reserved.unknown === 1 ? "is" : "are"} not counted.` : ""));
+    };
+
     const actionsRow = (machine) => {
         const busy = van.state(false);
         const error = van.state("");
@@ -472,9 +502,11 @@ export function clusterPage() {
                     ? span({class: "tabular-nums", "data-testid": "node-inspector-machine"}, machine.capacitySummary)
                     : span({class: "text-gray-500", "data-testid": "node-inspector-machine"}, "Not reported")),
                 kvRow("GPUs", (machine.gpus || []).length
-                    ? div({class: "flex flex-col gap-0.5", "data-testid": "node-inspector-gpus"},
-                        ...machine.gpus.map(gpu => span({title: gpu.id}, gpu.label)))
+                    ? div(() => gpusField(machine))
                     : span({class: "text-gray-500", "data-testid": "node-inspector-gpus"}, machine.capacitySummary ? "None" : "Not reported")),
+                kvRow("Reserved", machine.capacity
+                    ? div(() => reservedField(machine))
+                    : span({class: "text-gray-500", "data-testid": "node-inspector-reserved"}, "Not reported")),
                 kvRow("Agent", span({class: "font-mono", "data-testid": "node-inspector-agent"}, softwareLine(machine.agentVersion, machine.agentWanted)),
                     machine.agentFailure != null
                         ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-agent-failure"},
@@ -488,6 +520,9 @@ export function clusterPage() {
                 kvRow("Runtime", machine.runtimeVersions
                     ? span({class: "font-mono"}, machine.runtimeVersions)
                     : span({class: "text-gray-500"}, "Not reported")),
+                nvidiaLine(machine.nvidiaDriverVersion, machine.nvidiaToolkitVersion)
+                    ? kvRow("NVIDIA", span({class: "font-mono", "data-testid": "node-inspector-nvidia"}, nvidiaLine(machine.nvidiaDriverVersion, machine.nvidiaToolkitVersion)))
+                    : "",
                 kvRow("Disk usage", div({"data-testid": "node-inspector-disk"}, () => diskField(machine)),
                     p({class: "pt-1 text-[11px] text-gray-500"}, "The filesystem that holds the OpenDeploy data, then any other filesystem an OpenDeploy directory sits on.")),
                 kvRow("Spaces", spacesField(machine))),

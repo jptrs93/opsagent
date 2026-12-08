@@ -154,7 +154,7 @@ Container runner behavior:
 - `file_descriptor_limit` (optional, at least 1) overrides the OCI `RLIMIT_NOFILE`; when absent, OpenDeploy sets both soft and hard limits to `2048`.
 - Every virtual container run gets a netns/veth pair, stable inbound IPv6 address `I`, run-scoped preferred outbound IPv6 address `O`, machine-local IPv4 egress address, and a host `/128` route for `O`. Both IPv6 addresses are assigned before process start; `I` has `preferred_lft=0`. Activation routes `I` to the current run, and optional nftables `port_forwarding` rules target that run.
 - Rollover candidates get a per-run Unix socket directory mounted at `/run/opendeploy` and `OPENDEPLOY_READINESS_SOCK_PATH=/run/opendeploy/readiness.sock`. The app signals readiness by writing `ready\n` to that socket after warmup. In virtual mode, OpenDeploy promotes the candidate by replacing the `I` route and `port_forwarding` rules, then stops the old runner. The promoted run continues to use `O` as its preferred outbound source for its full lifetime. In host mode, rollover is cooperative: the candidate shares the host network namespace, so it must defer binding conflicting host ports until after readiness and then wait for the old runner to stop.
-- Each run gets its own cgroup for free: containerd's default OCI `cgroupsPath` is `/{namespace}/{container id}`, and the id is unique per run. The runner registers the run with `lib/metrics` (node-level resource sampler) once the task is up and deregisters it in `deleteTask`; see `docs/engineering/metrics.md`.
+- Each run has its own cgroup: the runner states the `cgroupsPath` of the container, `/opendeploy/{container id}` or `/opendeploy/best_effort/{container id}`, and the id is unique per run. See [Container resources](#container-resources). The runner registers the run with `lib/metrics` (node-level resource sampler) once the task is up and deregisters it in `deleteTask`; see `docs/engineering/metrics.md`.
 - Before every start the runner removes any other container in its family, since a crash between a task delete and the next create can leave one behind.
 - At agent start, once the node's placements are known and before the operator creates runners, `runner.SweepForeignContainers` (`runner/sweep.go`) deletes containers in the namespace that belong to no instance on the node: ids outside the naming scheme and ids whose deployment and instance are unknown. Placement, not version, is the key, so a rollover's previous version is never touched. A foreign container with a running task is logged and left alone.
 - The reattach paths also sweep the deployment's leftover network state (stale named namespaces and slot veths). The sweep runs while runners are still reattaching, so it skips every container of the deployment that containerd still holds for another placement: during a rollover the serving placement and the candidate reattach at once, and neither network is tracked by the new process until its own runner has recovered it. A runner clears only its own family's earlier runs and state no container exists for.
@@ -162,6 +162,164 @@ Container runner behavior:
 - The version in a container id is written and never matched. Releases up to v0.0.635 wrote the spec version there, so a container started by such a release has another number in its id than the deployment version. An upgraded agent adopts it by placement and keeps the number of the adopted id for the placement's later runs, its readiness directory and its resolver directory, because the running container has those paths mounted. A placement with no container to adopt uses the deployment version.
 - Stop sends SIGTERM, waits up to 3 seconds, sends SIGKILL if needed, then deletes the task/container/snapshot.
 - A lost exit stream is not an exit. containerd is restarted by package upgrades (needrestart after a libc update) and by bundled-binary upgrades, and its unit uses `KillMode=process` so shims and containers survive; only the gRPC wait stream breaks. When the stream yields an error the runner polls the task's status every second for up to a minute: still running means it re-issues the wait on the same handle and the container is never touched; stopped means the exit code is read from the retained task status; not found, or no answer within the window, is treated as an exit with unknown code and takes the normal crash path.
+
+## Container resources
+
+A deployment states what each of its instances reserves and is limited to in
+`ContainerRuntime.resources` (`ContainerResources`: `memory_bytes`,
+`cpu_millis`, `cpu_limit_millis`, `devices`). The primary decides whether an
+instance fits its node ([api.md](api.md#the-resources-of-a-container)). This
+section is what a node does with an instance it is given. The numbers are in
+`lib/noderesources`.
+
+A node needs cgroup v2: the tree at `/sys/fs/cgroup` is the unified one.
+On a machine with cgroup v1 no container starts, since the spec of every
+container holds v2 settings. A fresh install refuses such a machine before
+it installs anything (`nodecapacity.Reader.UnifiedCgroups`, called by the
+installer's `readMachine`). Nothing checks a node that is already
+installed when its agent is upgraded.
+
+A worker of a release up to v0.0.646 ignores the resources and runs the
+instance with no limit and no device.
+
+### What the runner sets
+
+`runner.containerCgroup` (`runner/resources.go`) turns the resources into a
+`ctrd.Cgroup`, and `ctrd.withCgroup` writes it into the OCI spec.
+
+| Stated | Set on the cgroup of the container |
+|---|---|
+| `memory_bytes` | `memory.max` and `memory.min` at the amount, `memory.swap.max` at 0 |
+| `cpu_millis` | `cpu.weight` at `9400 * cpu_millis / (1000 * CPUs)`, between 1 and 10000 |
+| `cpu_limit_millis` | `cpu.max` as a quota of `cpu_limit_millis * 100` in a period of 100000 |
+| Nothing | `cpu.weight` at 100 |
+
+- **Memory is one number.** It is the limit and the reservation. The file
+  cache of the container counts toward it.
+- **The CPU share is approximate.** Under contention an instance receives
+  90 to 100% of what it reserved. A share is work-conserving: an instance
+  uses more while CPUs are idle. `cpu_limit_millis` is the hard limit, and
+  it may be stated alone.
+- **Every container is killed whole.** `memory.oom.group` is 1 on every
+  container, with or without a memory limit, so the OOM killer never takes
+  one process of a container and leaves the rest.
+- `cpu.weight`, `memory.min` and `memory.oom.group` are written through the
+  `unified` map of the spec, which only a cgroup v2 host accepts.
+- A container started by an earlier release keeps the cgroup it was created
+  with until its next run.
+
+### The cgroup tree
+
+```
+/sys/fs/cgroup
+├── system.slice          cpu 100   the agent, containerd, sshd
+├── user.slice            cpu 100
+└── opendeploy            cpu 2000  memory.min = every reservation below
+    ├── <states cpu_millis>   cpu by its share
+    ├── <the proxy>           cpu 100
+    └── best_effort       cpu 500   memory.min = the reservations below
+        ├── <states no cpu_millis>  cpu 100
+        └── <a Nix build>           cpu 100
+```
+
+- **The CPU decides the branch.** A container that states `cpu_millis`
+  stands under `opendeploy`, and any other under `opendeploy/best_effort`.
+  The memory is set on the container wherever it stands.
+- **The weights leave the host and the best-effort containers about 5%
+  each** when every CPU is reserved and busy: the weights of the reserving
+  containers sum to at most 9400, beside 500 for `best_effort` and 100 for
+  the proxy, and `opendeploy` at 2000 stands beside the two slices at 100.
+- **The agent makes the two groups** when it starts acting on the machine
+  (`reconciler.prepareMemoryOrder`, `ctrd.Cgroups.Ensure`): the directories,
+  the `cpu` and `memory` controllers for each, and the two weights. A failure
+  is logged and the node goes on.
+- **Each group carries the sum of the memory below it.** The kernel
+  protects the memory of a container only as far as every group above it is
+  protected. `ctrd.Cgroups` writes `memory.min` of `best_effort` as the sum
+  of its containers and `memory.min` of `opendeploy` as the sum of all. It
+  writes at the start of the agent, before a reserving container is created
+  and after a container is deleted.
+  - The sum is read from the `memory.min` of each container directory, so a
+    container the agent adopted at a restart is counted.
+  - A container this process is about to create is counted from a map by
+    container id, because its directory does not exist yet.
+- The uninstall sweep kills and removes the whole tree under `/opendeploy`,
+  the nested group included.
+
+### Which process the kernel kills
+
+When the node runs out of memory the kernel kills in this order: instances
+that state no memory and Nix builds, then instances that reserve memory, then
+the proxy, then the agent.
+
+| Process | `oom_score_adj` |
+|---|---|
+| A container that states no `memory_bytes`, a Nix build | 1000 |
+| A container that states `memory_bytes` | 0 |
+| The proxy of the node | -900 |
+| The agent, containerd | -999 |
+
+- A container states its score in its OCI spec. Before this, every container
+  inherited -998 from containerd and was the last thing killed.
+- The agent writes its own score to `/proc/self/oom_score_adj` at the same
+  point it makes the groups. What the agent starts on the host inherits it.
+- No memory limit is set on all containers together. An instance that states
+  no memory uses what is free and is killed first.
+- **The memory reserve** is what the scheduler leaves unreserved on a node
+  for the agent, the proxy, the kernel and the services of a minimal Linux:
+  5% of the memory, no less than 500 MiB and no more than 8 GiB
+  (`noderesources.MemoryReserveBytes`). It is arithmetic of the primary and
+  no cgroup setting. The reservation is approximate: on a node whose host
+  uses more than the reserve, a reserving instance can be killed below its
+  amount.
+
+### Why a run ended
+
+The runner reads `memory.events` of the container cgroup when a run ends,
+before it deletes the task (`ctrd.Task.OOMKill`).
+
+| `memory.events` | `crash_reason` |
+|---|---|
+| `oom_kill` is 0 | none |
+| `oom_kill` above 0 and `oom` above 0 | `OOM_KILLED`: the container reached its own limit |
+| `oom_kill` above 0 and `oom` is 0 | `NODE_OUT_OF_MEMORY`: the kernel killed it because the node ran short |
+
+A Nix build reads the same file and fails as out of memory for either.
+
+### Devices
+
+A device is a whole NVIDIA GPU. The primary counts the devices of a node and
+does not name them. The node chooses.
+
+- **The host needs** the NVIDIA driver and the NVIDIA Container Toolkit
+  1.20.1 or later, with the CDI specification it generates. OpenDeploy
+  installs neither.
+- **The node states the versions it finds**, for information, in its
+  reported status (`nvidia_driver_version`,
+  `nvidia_container_toolkit_version`). The driver is the content of
+  `/sys/module/nvidia/version`, and the toolkit is the last word of the
+  first line `nvidia-ctk --version` prints
+  (`nodecapacity.Reader.NvidiaSoftware`). The observer reads them with the
+  capacity, at the start of the agent and every ten minutes. Nothing decides
+  on them: a version does not say whether the CDI specification names a GPU.
+- **The runner chooses at each start of a run** (`runner.deviceTable`). It
+  reads the devices of the node (`nodecapacity.Reader.Devices`) and takes
+  the first of the kind, in the order the node states them, that no other
+  instance holds.
+- **The container is given them by CDI.** The names are
+  `nvidia.com/gpu=<UUID>`, injected by `cdi.WithCDIDevices` of containerd.
+- **The status states them.** `RunnerStatus.devices` is the ids the run
+  holds. It is empty once the instance has stopped.
+- **A start with no device** publishes `CRASHED` with the reason
+  `DEVICE_UNAVAILABLE` and is retried with the backoff. This covers too few
+  free devices, a device the node no longer has, and a CDI injection that
+  fails.
+- **After a restart of the agent** a runner that adopts a running container
+  takes the devices its last status states. The table is in memory. A run
+  that starts fresh in the moment before another runner has adopted could be
+  given a device that runner holds.
+- A deployment with a device states the `RECREATE` strategy (a value law),
+  since a rollover would hold the device twice.
 
 ## The volume id
 

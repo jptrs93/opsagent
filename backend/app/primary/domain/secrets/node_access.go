@@ -16,7 +16,7 @@ import (
 // the primary's own node. The space of a secret plays no part.
 func NodeRefs(ctx context.Context, store *state.Engine, nodeID uint64) (map[apigen.ValueRef]struct{}, error) {
 	refs := map[apigen.ValueRef]struct{}{}
-	snapshot := store.FetchScheduledSnapshot(func(s apigen.InstanceState) bool { return s.Instance.NodeID == nodeID })
+	snapshot := store.FetchScheduledSnapshot(func(s apigen.InstanceState) bool { return s.Instance.NodeID == nodeID && s.Instance.State.OnNode() })
 	for i := range snapshot {
 		for _, ref := range runtimeinputs.SecretRefs(&snapshot[i].Config) {
 			refs[ref] = struct{}{}

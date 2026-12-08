@@ -17,6 +17,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/laws"
 	"github.com/jptrs93/opsagent/backend/lib/network"
 	"github.com/jptrs93/opsagent/backend/lib/nodeaccess"
+	"github.com/jptrs93/opsagent/backend/lib/noderesources"
 )
 
 // nodeConnected reports whether the last status of the node states a
@@ -243,6 +244,9 @@ func CheckDeploymentAmong(ctx context.Context, q *pq.Queries, reservations []ing
 	if err := validateNodeNotDraining(among.Live, updated, nil); err != nil {
 		return err
 	}
+	if err := validateResourcesWithinCapacity(among.Live, updated, nil); err != nil {
+		return err
+	}
 	return specRules(ctx, q, among.Live, reservations, dep, among.Staged)
 }
 
@@ -306,6 +310,45 @@ func validateNodeNotDraining(live LiveState, updated, existing *apigen.Deploymen
 	return apigen.Breaks(apigen.LawDeploymentStoppedAfterWriteOnDrainingNode, deployrules.NodeDrainingErr, atRunning)
 }
 
+// validateResourcesWithinCapacity is the law that a deployment states no
+// more of a resource than its node has. It reads the total capacity and not
+// what is free. An update that leaves the resources as they were is not
+// checked, so a deployment on a node whose capacity fell can still be
+// stopped and edited.
+func validateResourcesWithinCapacity(live LiveState, updated, existing *apigen.DeploymentRecord) error {
+	resources := updated.Deployment.Resources()
+	need := noderesources.Of(resources)
+	if need.Zero() {
+		return nil
+	}
+	if existing != nil && noderesources.Of(existing.Deployment.Resources()).Equal(need) {
+		return nil
+	}
+	node := live.Nodes[updated.Deployment.PlacementNodeID()]
+	if node == nil {
+		return nil
+	}
+	breaks := func(at apigen.At, format string, args ...any) error {
+		return apigen.Breaks(apigen.LawDeploymentResourcesWithinNodeCapacity, deployrules.InvalidConfigErrf(format, args...), at)
+	}
+	if !node.Capacity.Present {
+		return breaks(atResources, "node %s states no capacity, so a deployment on it states no resources", node.Name)
+	}
+	total := noderesources.Total(node.Capacity.Value)
+	if need.MemoryBytes > total.MemoryBytes {
+		return breaks(atResources.F(1), "the deployment states %d bytes of memory and node %s has %d", need.MemoryBytes, node.Name, total.MemoryBytes)
+	}
+	if need.CPUMillis > total.CPUMillis {
+		return breaks(atResources.F(2), "the deployment states %d thousandths of a CPU and node %s has %d", need.CPUMillis, node.Name, total.CPUMillis)
+	}
+	for i, d := range resources.Devices {
+		if uint64(d.Count) > total.Devices[d.Kind] {
+			return breaks(atResources.F(4).I(i).F(2), "the deployment states %d devices of a kind and node %s has %d", d.Count, node.Name, total.Devices[d.Kind])
+		}
+	}
+	return nil
+}
+
 func validateNoDuplicateIdentity(live LiveState, updated *apigen.DeploymentRecord) error {
 	for _, other := range live.Deployments {
 		if other.Deployment.ID == updated.Deployment.ID {
@@ -339,6 +382,7 @@ func deploymentCreateChecks(ctx context.Context, q *pq.Queries, live LiveState, 
 		func() error { return validateNoDuplicateIdentity(live, updated) },
 		func() error { return validateNodeAllowsSpace(ctx, q, live, dep.PlacementNodeID(), dep.SpaceID) },
 		func() error { return validateNodeNotDraining(live, updated, nil) },
+		func() error { return validateResourcesWithinCapacity(live, updated, nil) },
 		func() error {
 			return ValidateNodeNetworkingClaims(live, reservations, dep.PlacementNodeID(), dep.ID, &dep.Spec)
 		},
@@ -378,6 +422,9 @@ func validateDeploymentUpdate(ctx context.Context, q *pq.Queries, live LiveState
 func updateRules(ctx context.Context, q *pq.Queries, live LiveState, reservations []ingressplan.Reservation, existing, updated *apigen.DeploymentRecord, staged Staged) error {
 	dep := &updated.Deployment
 	if err := validateNodeNotDraining(live, updated, existing); err != nil {
+		return err
+	}
+	if err := validateResourcesWithinCapacity(live, updated, existing); err != nil {
 		return err
 	}
 	if dep.Spec.Networking.Mode != apigen.NetworkingMode_NETWORKING_MODE_VIRTUAL &&

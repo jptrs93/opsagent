@@ -2,12 +2,13 @@ import van from "vanjs-core";
 import {written, DEPLOYMENT} from "../state/tree.js";
 import {spinnerButton} from "./spinnerbutton.js";
 import {restartDeploymentOverlay, restartDeploymentPayload} from "./restartDeploymentOverlay.js";
-import {formInvalidReason} from "./deploymentForm.js";
+import {formInvalidReason, showResourcesPane} from "./deploymentForm.js";
 import {deploymentUiHasOpenPane, deploymentUiWidget} from "./deploymentUiWidget.js";
 import {DeploymentCreationUpdate} from "./deploymentCreationUpdate.js";
 import {sourceFooterWidgets} from "./deploymentSourceFooter.js";
 import {defaultPlacement, placeholderDeploymentName} from "../lib/nodeSpaces.js";
 import {certificateProblems} from "../lib/certificateCheck.js";
+import {resourcesRefusalText} from "../lib/containerResources.js";
 
 const {div, span, button, p} = van.tags;
 
@@ -211,7 +212,10 @@ export function deploymentEditorWidget(opts) {
             }
             notifySuccess(mode, payload, result);
         } catch (e) {
-            errorMsg.val = e.message || (mode === 'create' ? 'Failed to create deployment' : 'Deploy failed');
+            const node = (stateValue(nodes) || []).find(item => Number(item.id || 0) === Number(form.nodeId.val || 0));
+            const resourcesText = resourcesRefusalText(e, node?.name || '');
+            if (resourcesText && editorMode.val === 'ui') showResourcesPane(form);
+            errorMsg.val = resourcesText || e.message || (mode === 'create' ? 'Failed to create deployment' : 'Deploy failed');
             throw e;
         }
     });

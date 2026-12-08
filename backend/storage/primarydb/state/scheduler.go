@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
+	"github.com/jptrs93/opsagent/backend/lib/noderesources"
 	"github.com/jptrs93/opsagent/backend/lib/projection"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
 )
@@ -129,9 +130,12 @@ func (s *Engine) reconcile(ctx context.Context, q *pq.Queries, b *Block, written
 		return
 	}
 	affected := map[uint64]bool{}
+	freed := map[uint64]bool{}
 	for i := range written {
 		m := &written[i].Mutation
 		switch m.Type() {
+		case apigen.CoreEntityType_CORE_ENTITY_NODE:
+			freed[m.EntityID()] = true
 		case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
 			affected[m.EntityID()] = true
 		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
@@ -154,20 +158,38 @@ func (s *Engine) reconcile(ctx context.Context, q *pq.Queries, b *Block, written
 		}
 	}
 	slices.Sort(ids)
-	if len(ids) == 0 {
+	if len(ids)+len(freed) == 0 {
 		return
 	}
 	evicted := evictedNodeIDs(ctx, q)
-	for _, id := range ids {
-		for {
-			cfg, instances := readSchedulingState(ctx, q, id)
-			pass := schedulerPass{ctx: ctx, q: q, seq: b.Seq(), block: b, now: b.now, scheduler: &s.scheduler, evicted: evicted}
-			pass.step(cfg, instances)
-			if !pass.changed {
-				break
+	for {
+		for _, id := range ids {
+			for {
+				cfg, instances := readSchedulingState(ctx, q, id)
+				pass := schedulerPass{ctx: ctx, q: q, seq: b.Seq(), block: b, now: b.now, scheduler: &s.scheduler, evicted: evicted, freed: freed}
+				pass.step(cfg, instances)
+				if !pass.changed {
+					break
+				}
 			}
 		}
+		if len(freed) == 0 {
+			return
+		}
+		ids = pendingOn(ctx, q, freed)
+		clear(freed)
 	}
+}
+
+// pendingOn is the deployments that hold a pending instance on one of the
+// nodes.
+func pendingOn(ctx context.Context, q *pq.Queries, nodes map[uint64]bool) []uint64 {
+	var ids []uint64
+	for _, nodeID := range slices.Sorted(maps.Keys(nodes)) {
+		ids = append(ids, must(q.ListPendingDeploymentIDsForNode(ctx, nodeID))...)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 type schedulerPass struct {
@@ -178,7 +200,10 @@ type schedulerPass struct {
 	now       time.Time
 	scheduler *scheduler
 	evicted   map[uint64]bool
-	changed   bool
+	// freed is the nodes on which the pass finalised an instance that held
+	// what it reserves. The pending instances of each are looked at next.
+	freed   map[uint64]bool
+	changed bool
 }
 
 func evictedNodeIDs(ctx context.Context, q *pq.Queries) map[uint64]bool {
@@ -199,8 +224,31 @@ func (p *schedulerPass) set(instance *schedulingInstance, target apigen.Instance
 	if instance.Event.Value.State == target {
 		return
 	}
+	if target == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED && instance.Event.Value.State.OnNode() {
+		p.freed[instance.Event.Value.NodeID] = true
+	}
 	instance.Event.Value.State = target
+	instance.Event.Value.PendingResource = 0
 	instance.Event.Meta = p.write(pq.Update, &instance.Event.Value)
+}
+
+// short is the resource the node of a deployment is short of for one more
+// instance of it, or 0 when the instance fits. It reads what the instances
+// placed on the node reserve, each by the version it pins, against the
+// capacity the node states less the memory reserve.
+func (p *schedulerPass) short(cfg *apigen.DeploymentRecord) apigen.PendingResource {
+	need := noderesources.Of(cfg.Deployment.Resources())
+	if need.Zero() {
+		return 0
+	}
+	nodeID := cfg.Deployment.PlacementNodeID()
+	node := must(p.q.GetNodeRowByID(p.ctx, nodeID))
+	var used noderesources.Amount
+	for _, event := range must(p.q.ListPlacedInstancesForNode(p.ctx, nodeID)) {
+		pinned := must(p.q.GetDeploymentVersion(p.ctx, event.Value.Deployment.DeploymentID, event.Value.Deployment.Version))
+		used.Add(noderesources.Of(pinned.Deployment.Resources()))
+	}
+	return noderesources.Short(need, used, noderesources.Placeable(node.Event.Value.Reported.Capacity.Value))
 }
 
 func (p *schedulerPass) step(cfg *apigen.DeploymentRecord, instances []schedulingInstance) {
@@ -209,6 +257,12 @@ func (p *schedulerPass) step(cfg *apigen.DeploymentRecord, instances []schedulin
 		entry := &instances[i]
 		inst := entry.Event.Value
 		obsolete := cfg != nil && inst.Deployment.Version != cfg.Version() && inst.InstanceOrdinal == defaultInstanceOrdinal
+		if inst.State == apigen.InstanceTarget_INSTANCE_TARGET_PENDING {
+			if !running || obsolete {
+				p.set(entry, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+			}
+			continue
+		}
 		retire := !running || obsolete && (cfg.EffectiveUpgradeStrategy() == apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE || inst.State == apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY)
 		if retire && inst.State.WantsRunning() {
 			p.set(entry, apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE)
@@ -227,21 +281,32 @@ func (p *schedulerPass) step(cfg *apigen.DeploymentRecord, instances []schedulin
 			if inst.State == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING {
 				serving = true
 			}
-			if inst.Deployment.Version == cfg.Version() && inst.State.WantsRunning() {
+			if inst.Deployment.Version == cfg.Version() && (inst.State.WantsRunning() || inst.State == apigen.InstanceTarget_INSTANCE_TARGET_PENDING) {
 				exact = entry
 			}
 			if cfg.EffectiveUpgradeStrategy() == apigen.ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE && inst.State == apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE {
 				blocked = true
 			}
 		}
-		if exact == nil && !blocked {
-			target := apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
-			if serving {
-				target = apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
-			}
-			p.write(pq.Create, newInstance(p.ctx, p.q, cfg, defaultInstanceOrdinal, target))
+		placed := apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING
+		if serving {
+			placed = apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY
 		}
-		if exact != nil {
+		if exact == nil && !blocked {
+			inst := newInstance(p.ctx, p.q, cfg, defaultInstanceOrdinal, placed)
+			if short := p.short(cfg); short != 0 {
+				inst.State, inst.PendingResource = apigen.InstanceTarget_INSTANCE_TARGET_PENDING, short
+			}
+			p.write(pq.Create, inst)
+		}
+		if exact != nil && exact.Event.Value.State == apigen.InstanceTarget_INSTANCE_TARGET_PENDING {
+			if short := p.short(cfg); short == 0 {
+				p.set(exact, placed)
+			} else if short != exact.Event.Value.PendingResource {
+				exact.Event.Value.PendingResource = short
+				exact.Event.Meta = p.write(pq.Update, &exact.Event.Value)
+			}
+		} else if exact != nil {
 			target := exact.Event.Value.State
 			ready := exact.Status.Runner.Present && exact.Status.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_RUNNING
 			if ready && (target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_STANDBY || target == apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING) {

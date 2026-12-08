@@ -8,7 +8,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 
 	"github.com/jptrs93/goutil/logu"
@@ -17,6 +19,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/app/netproxy"
 	"github.com/jptrs93/opsagent/backend/lib/acmenode"
 	"github.com/jptrs93/opsagent/backend/lib/engine"
+	"github.com/jptrs93/opsagent/backend/lib/engine/ctrd"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixdocker"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/nixstore"
 	"github.com/jptrs93/opsagent/backend/lib/engine/prepare/opendeployrelease"
@@ -26,6 +29,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/lib/netaudit"
 	"github.com/jptrs93/opsagent/backend/lib/netmapstate"
 	"github.com/jptrs93/opsagent/backend/lib/network"
+	"github.com/jptrs93/opsagent/backend/lib/noderesources"
 	"github.com/jptrs93/opsagent/backend/lib/nodesoftware"
 	"github.com/jptrs93/opsagent/backend/lib/repo/git"
 	githubrepo "github.com/jptrs93/opsagent/backend/lib/repo/github"
@@ -78,10 +82,13 @@ type Reconciler struct {
 	profiles  *profiles
 
 	// statusMu guards the version of the node's entity the last desired
-	// state carried and the last status of the node that was reported.
-	statusMu    sync.Mutex
-	nodeVersion uint32
-	nodeStatus  []byte
+	// state carried, the last status of the node that was reported and the
+	// versions of the NVIDIA driver and toolkit the observer last read.
+	statusMu      sync.Mutex
+	nodeVersion   uint32
+	nodeStatus    []byte
+	nvidiaDriver  string
+	nvidiaToolkit string
 
 	// mu serialises Apply.
 	mu         sync.Mutex
@@ -122,6 +129,7 @@ func Start(ctx context.Context, cfg Config) *Reconciler {
 	if _, err := r.observer.Observe(ctx); err != nil {
 		panic(err)
 	}
+	r.setNvidiaSoftware(r.observer.nvidiaDriver, r.observer.nvidiaToolkit)
 	network.Default.SetWGPrivateKey(r.observer.key.Private)
 	// A failure to read the persisted runtime inputs is not fatal: the
 	// inputs start empty and are fetched again.
@@ -257,6 +265,7 @@ func applyNet(ctx context.Context, blockSeq int64, net *apigen.NodeNet, local in
 // startLoops starts what acts on the machine, once the first snapshot is
 // held.
 func (r *Reconciler) startLoops(ctx context.Context) {
+	prepareMemoryOrder(ctx)
 	go r.acmeNode.Run(ctx)
 	certsHeld := make(chan struct{}, 1)
 	go runCertSecretFetch(ctx, r.instances, r.inputs, r.acme, certsHeld)
@@ -285,4 +294,17 @@ func (r *Reconciler) startLoops(ctx context.Context) {
 		NixDocker:         r.nix,
 		RuntimeInputs:     r.inputs,
 	}.RunAll()
+}
+
+// prepareMemoryOrder sets what the kernel takes last when the node runs out
+// of memory, and makes the groups the containers stand under. The agent is
+// killed after every container: a container states its own score, and what
+// the agent starts on the host inherits the score of the agent.
+func prepareMemoryOrder(ctx context.Context) {
+	if err := os.WriteFile("/proc/self/oom_score_adj", []byte(strconv.Itoa(noderesources.OOMScoreAgent)), 0o644); err != nil {
+		slog.ErrorContext(ctx, "setting the OOM score of the agent failed", "err", err)
+	}
+	if err := ctrd.Cgroups.Ensure(); err != nil {
+		slog.ErrorContext(ctx, "preparing the cgroups of the containers failed", "err", err)
+	}
 }

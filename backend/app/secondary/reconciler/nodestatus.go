@@ -31,11 +31,13 @@ func (r *Reconciler) reportNodeStatus() {
 		failures = append(failures, apigen.ReconcileFailure{Part: apigen.ReconcilePart_RECONCILE_PART_PROFILE_SSH, Reason: sshFailure})
 	}
 	status := apigen.NodeReportedStatus{
-		NodeVersion:     r.nodeVersion,
-		Profile:         profile,
-		Failures:        failures,
-		Proxy:           proxy,
-		RuntimeVersions: runtimebin.InstalledSummary(),
+		NodeVersion:                   r.nodeVersion,
+		Profile:                       profile,
+		Failures:                      failures,
+		Proxy:                         proxy,
+		RuntimeVersions:               runtimebin.InstalledSummary(),
+		NvidiaDriverVersion:           r.nvidiaDriver,
+		NvidiaContainerToolkitVersion: r.nvidiaToolkit,
 	}
 	encoded := status.Encode()
 	if bytes.Equal(encoded, r.nodeStatus) {
@@ -43,4 +45,16 @@ func (r *Reconciler) reportNodeStatus() {
 	}
 	r.nodeStatus = encoded
 	r.cfg.Report(apigen.ReconcilerStatus{Value: apigen.ReconcilerStatusValueOneof{NodeStatus: &status}})
+}
+
+// setNvidiaSoftware takes the versions the observer read and reports the
+// status of the node when they changed.
+func (r *Reconciler) setNvidiaSoftware(driver, toolkit string) {
+	r.statusMu.Lock()
+	changed := driver != r.nvidiaDriver || toolkit != r.nvidiaToolkit
+	r.nvidiaDriver, r.nvidiaToolkit = driver, toolkit
+	r.statusMu.Unlock()
+	if changed {
+		r.reportNodeStatus()
+	}
 }

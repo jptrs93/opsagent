@@ -5,6 +5,7 @@ import {print} from "./print.js";
 import {attribute, raw} from "./print.js";
 import {formatIpPrefix, parseIpPrefix} from "../lib/ipaddr.js";
 import {imageReference, imageRepositoryFromReference, imageVersionFromReference} from "../components/deploymentSource.js";
+import {MIN_MEMORY_BYTES} from "../lib/containerResources.js";
 
 export const GLOBAL_SPACE_ID = 1;
 
@@ -63,6 +64,15 @@ export const deploymentTypeDefinition = `type Deployment root {
                     container_path: string
                     extra_names: []string
                     ca_only: bool
+                }
+                resources: ?type ContainerResources {
+                    memory_bytes: ?u64
+                    cpu_millis: ?u32
+                    cpu_limit_millis: ?u32
+                    devices: []type DeviceRequest {
+                        kind: DeviceKind
+                        count: u32
+                    }
                 }
             }
             version: string
@@ -141,6 +151,10 @@ enum FilePermission {
     ReadWrite
     ReadOnly
     ReadExecute
+}
+
+enum DeviceKind {
+    NvidiaGpu
 }
 
 type IPv4Address {
@@ -442,6 +456,23 @@ export function deploymentRules(instance, report) {
     atLeast(workload?.readiness_signal, "timeout_seconds", 1);
     atLeast(runtime, "dev_shm_size_kb", 1);
     atLeast(runtime, "file_descriptor_limit", 1);
+    const resources = runtime?.resources;
+    if (resources) {
+        const devices = resources.devices || [];
+        const stated = field => resources[field] !== undefined && resources[field] !== null;
+        if (!stated("memory_bytes") && !stated("cpu_millis") && !stated("cpu_limit_millis") && !devices.length) {
+            report(resources, "resources must state memory_bytes, cpu_millis, cpu_limit_millis or a device.");
+        }
+        atLeast(resources, "memory_bytes", MIN_MEMORY_BYTES);
+        atLeast(resources, "cpu_millis", 1);
+        atLeast(resources, "cpu_limit_millis", 1);
+        if (stated("cpu_millis") && stated("cpu_limit_millis") && resources.cpu_limit_millis < resources.cpu_millis) {
+            report(resources, "cpu_limit_millis must be at least cpu_millis.");
+        }
+        for (const device of devices) atLeast(device, "count", 1);
+        if (new Set(devices.map(device => device.kind)).size !== devices.length) report(resources, "A kind of device is stated once.");
+        if (devices.length && workload.upgrade_strategy === "Rollover") report(resources, "A workload that states a device needs the Recreate strategy.");
+    }
     for (const forward of networking?.port_forwarding || []) {
         inRange(forward, "host_port", PORT);
         inRange(forward, "container_port", PORT);

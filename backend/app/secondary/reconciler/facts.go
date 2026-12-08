@@ -40,6 +40,9 @@ type Observer struct {
 	architecture apigen.Maybe[apigen.CpuArchitecture]
 	capacity     apigen.Maybe[apigen.NodeCapacity]
 	capacityAt   time.Time
+	// The versions of the NVIDIA driver and toolkit, read with the capacity.
+	nvidiaDriver  string
+	nvidiaToolkit string
 }
 
 // Observe reads the facts of the node. It loads the WireGuard key of the
@@ -94,14 +97,15 @@ func (o *Observer) readCapacity(ctx context.Context) {
 		return
 	}
 	o.capacityAt = time.Now()
+	reader := o.Capacity
+	if reader.Proc == "" {
+		reader = nodecapacity.Host
+	}
+	o.nvidiaDriver, o.nvidiaToolkit = reader.NvidiaSoftware(ctx)
 	arch, err := nodecapacity.Architecture()
 	if err != nil {
 		slog.ErrorContext(ctx, "reading the architecture of the machine failed; the node states the one it holds", "err", err)
 		return
-	}
-	reader := o.Capacity
-	if reader.Proc == "" {
-		reader = nodecapacity.Host
 	}
 	capacity, err := reader.Read(ctx, o.DataDir)
 	if err != nil {
@@ -130,6 +134,7 @@ func (r *Reconciler) runFacts(ctx context.Context) {
 		if err != nil {
 			panic(err)
 		}
+		r.setNvidiaSoftware(r.observer.nvidiaDriver, r.observer.nvidiaToolkit)
 		r.software.upgradeAgent(ctx)
 		if facts.HostAddressesUnknown && last != nil {
 			facts.HostAddresses, facts.HostAddressesUnknown = last.HostAddresses, last.HostAddressesUnknown

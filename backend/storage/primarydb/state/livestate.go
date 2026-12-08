@@ -21,6 +21,7 @@ type Node struct {
 	CreatedAt       time.Time
 	EnrolledAt      time.Time
 	HostAddresses   []apigen.IpAddress
+	Capacity        apigen.Maybe[apigen.NodeCapacity]
 }
 
 // NodeOf is the node of a row.
@@ -31,6 +32,7 @@ func NodeOf(r pq.CurrentNode) *Node {
 		Status: e.Value.Status, Roles: e.Value.Operator.Roles, UnderlayAddress: e.Value.Reported.UnderlayAddress, WGPublicKey: e.Value.Reported.WgPublicKey,
 		CreatedAt: time.UnixMilli(e.Meta.CreatedTime), EnrolledAt: e.Value.Operator.EnrolledTime.Value,
 		HostAddresses: e.Value.Reported.HostAddresses,
+		Capacity:      e.Value.Reported.Capacity,
 	}
 }
 

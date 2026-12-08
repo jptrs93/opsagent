@@ -52,6 +52,8 @@ var (
 	LawDeploymentProtectedHostPathsReserved = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 24}
 	// core.value.Deployment@R1.25
 	LawDeploymentNotInSpaceZero = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 25}
+	// core.global.Deployment@R1.26
+	LawDeploymentResourcesWithinNodeCapacity = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 26}
 	// core.global.Deployment@R1.space_id@3.exists
 	LawDeploymentSpaceIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 1, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
 	// core.instance.Instance@R2.key
@@ -62,6 +64,8 @@ var (
 	LawInstanceFixedAfterCreation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_INSTANCE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.entity.Instance@R2.2
 	LawInstanceServingSlot = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
+	// core.value.Instance@R2.3
+	LawInstancePendingStatesItsResource = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.global.Instance@R2.node_id@2.exists
 	LawInstanceNodeIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
 	// core.instance.Node@R3.key
@@ -502,6 +506,8 @@ var (
 	LawContainerSpecReadinessEnvKeyReserved = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 16, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.value.ContainerSpec@C16.4
 	LawContainerSpecReadinessOnlyWithRollover = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 16, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
+	// core.value.ContainerSpec@C16.5
+	LawContainerSpecDevicesNeedRecreate = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 16, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
 	// core.global.AddressEnv@C17.deployment_id@1.exists
 	LawAddressEnvDeploymentIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 17, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// core.global.AddressEnv@C17.space_id@2.exists
@@ -666,6 +672,14 @@ var (
 	LawSshAccountKeysOneLine = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
 	// core.global.DeploymentSpec@C59.service_account@3.exists
 	LawDeploymentSpecServiceAccountExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 59, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
+	// core.value.ContainerResources@C60.1
+	LawContainerResourcesStatesAResource = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 60, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.value.ContainerResources@C60.2
+	LawContainerResourcesMemoryAtLeast4Mib = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 60, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
+	// core.value.ContainerResources@C60.3
+	LawContainerResourcesCpuLimitAtLeastReservation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 60, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
+	// core.value.ContainerResources@C60.4
+	LawContainerResourcesDevicesSortedUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 60, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
 	// core.value.Port@S1.1
 	LawPortInRange = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.PositiveU32@S2.1
@@ -830,11 +844,13 @@ var lawIdentities = map[Law]string{
 	LawDeploymentPinnedValuesInReach:                                 "core.global.Deployment@R1.22",
 	LawDeploymentProtectedHostPathsReserved:                          "core.value.Deployment@R1.24",
 	LawDeploymentNotInSpaceZero:                                      "core.value.Deployment@R1.25",
+	LawDeploymentResourcesWithinNodeCapacity:                         "core.global.Deployment@R1.26",
 	LawDeploymentSpaceIdExists:                                       "core.global.Deployment@R1.space_id@3.exists",
 	LawInstanceKeyInstance:                                           "core.instance.Instance@R2.key",
 	LawInstanceKeyEntity:                                             "core.entity.Instance@R2.key",
 	LawInstanceFixedAfterCreation:                                    "core.instance.Instance@R2.1",
 	LawInstanceServingSlot:                                           "core.entity.Instance@R2.2",
+	LawInstancePendingStatesItsResource:                              "core.value.Instance@R2.3",
 	LawInstanceNodeIdExists:                                          "core.global.Instance@R2.node_id@2.exists",
 	LawNodeKeyInstance:                                               "core.instance.Node@R3.key",
 	LawNodeKeyEntity:                                                 "core.entity.Node@R3.key",
@@ -1055,6 +1071,7 @@ var lawIdentities = map[Law]string{
 	LawContainerSpecNixVersionIsCommit:                               "core.value.ContainerSpec@C16.2",
 	LawContainerSpecReadinessEnvKeyReserved:                          "core.value.ContainerSpec@C16.3",
 	LawContainerSpecReadinessOnlyWithRollover:                        "core.value.ContainerSpec@C16.4",
+	LawContainerSpecDevicesNeedRecreate:                              "core.value.ContainerSpec@C16.5",
 	LawAddressEnvDeploymentIdExists:                                  "core.global.AddressEnv@C17.deployment_id@1.exists",
 	LawAddressEnvSpaceIdExists:                                       "core.global.AddressEnv@C17.space_id@2.exists",
 	LawCrossDeploymentMountPermissionReadWriteOrReadOnly:             "core.value.CrossDeploymentMount@C18.1",
@@ -1137,6 +1154,10 @@ var lawIdentities = map[Law]string{
 	LawSshAccountHasAKey:                                             "core.value.SshAccount@C58.3",
 	LawSshAccountKeysOneLine:                                         "core.value.SshAccount@C58.4",
 	LawDeploymentSpecServiceAccountExists:                            "core.global.DeploymentSpec@C59.service_account@3.exists",
+	LawContainerResourcesStatesAResource:                             "core.value.ContainerResources@C60.1",
+	LawContainerResourcesMemoryAtLeast4Mib:                           "core.value.ContainerResources@C60.2",
+	LawContainerResourcesCpuLimitAtLeastReservation:                  "core.value.ContainerResources@C60.3",
+	LawContainerResourcesDevicesSortedUnique:                         "core.value.ContainerResources@C60.4",
 	LawPortInRange:                                                   "core.value.Port@S1.1",
 	LawPositiveU32Positive:                                           "core.value.PositiveU32@S2.1",
 	LawPositiveU64Positive:                                           "core.value.PositiveU64@S3.1",

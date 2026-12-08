@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS scheduled_instances (
     node_id                 INTEGER NOT NULL,
     instance_ordinal        INTEGER NOT NULL,
     state                   INTEGER NOT NULL,  -- InstanceTarget
+    pending_resource        INTEGER NOT NULL DEFAULT 0,  -- PendingResource, stated while the state is PENDING
     in_view                 INTEGER NOT NULL DEFAULT 1,  -- 0 once the instance left the view state
     metadata                BLOB    NOT NULL  -- WriteMetadata of the last write
 );
@@ -21,6 +22,10 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_instances_deployment_ordinal
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_instances_node
     ON scheduled_instances (node_id);
+
+-- The instances a node holds or that wait for it: every state but FINALIZED (2).
+CREATE INDEX IF NOT EXISTS idx_scheduled_instances_node_live
+    ON scheduled_instances (node_id) WHERE state != 2;
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_instances_view
     ON scheduled_instances (id) WHERE in_view = 1;
@@ -42,6 +47,7 @@ CREATE TABLE IF NOT EXISTS scheduled_instance_status (
     runner_extra_blob       BLOB    NOT NULL DEFAULT x'',  -- JSON list of network diagnostics
     runner_exit_code        INTEGER,
     runner_crash_reason     INTEGER NOT NULL DEFAULT 0,  -- CrashReason value
+    runner_devices          TEXT    NOT NULL DEFAULT '',  -- JSON list of the device ids the run holds, empty for none
     metadata                BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
@@ -64,6 +70,7 @@ CREATE TABLE IF NOT EXISTS scheduled_instance_status_history (
     runner_extra_blob       BLOB    NOT NULL DEFAULT x'',
     runner_exit_code        INTEGER,
     runner_crash_reason     INTEGER NOT NULL DEFAULT 0,
+    runner_devices          TEXT    NOT NULL DEFAULT '',
     metadata                BLOB    NOT NULL,  -- WriteMetadata of the write that made the status
     PRIMARY KEY (scheduled_instance_id, n)
 );

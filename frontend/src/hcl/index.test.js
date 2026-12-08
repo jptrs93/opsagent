@@ -53,6 +53,10 @@ const fullConfig = `deployment {
     ]
 
     resources {
+      memory_bytes = 2147483648
+      cpu_millis = 500
+      cpu_limit_millis = 1000
+      nvidia_gpus = 1
       dev_shm_size_kb = 65536
       file_descriptor_limit = 4096
     }

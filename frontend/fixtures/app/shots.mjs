@@ -90,6 +90,23 @@ const SHOTS = {
         await p.locator("[data-testid^='deployments-tab-']").nth(1).waitFor();
         await p.waitForTimeout(1200);
     }},
+    "status-pending": {steps: async (p) => {
+        await p.getByTestId("deployments-space-filter").waitFor();
+        await statusRow(p, "trainer").locator("td").first().click();
+        await p.getByTestId("deployment-inspector").waitFor();
+    }},
+    "status-devices": {steps: async (p) => {
+        await statusRow(p, "worker").locator("td").first().click();
+        await p.getByTestId("deployment-inspector").waitFor();
+    }},
+    "status-editor-resources": {steps: async (p) => {
+        await statusRow(p, "worker").hover();
+        await statusRow(p, "worker").getByRole("button", {name: "Update"}).click();
+        await p.locator("[data-testid^='deployments-tab-']").nth(1).waitFor();
+        await p.getByTestId("deployment-editor-mode-ui").click();
+        await p.getByTestId("deployment-resources-configure").click();
+        await p.getByTestId("deployment-memory-value").waitFor();
+    }},
     "status-create": {steps: async (p) => {
         await p.getByTestId("add-deployment-button").click();
         await p.locator("[data-testid^='deployments-tab-']").nth(1).waitFor();

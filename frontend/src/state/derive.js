@@ -111,6 +111,7 @@ export const nodeViewModel = (event, runSpaces, reported) => ({
     addresses: event.value.reported?.underlayAddress ? [formatIpAddress(event.value.reported.underlayAddress)] : [],
     hostAddresses: (event.value.reported?.hostAddresses || []).map(formatIpAddress),
     wgPublicKey: event.value.reported?.wgPublicKey || '',
+    capacity: event.value.reported?.capacity,
     capacitySummary: machineSummary(event.value.reported), gpus: machineDevices(event.value.reported),
     architecture: Number(event.value.reported?.architecture || 0),
     ...softwareView(event.value, Number(event.version || 0), reported),
@@ -136,6 +137,8 @@ export const softwareView = (node, version, reported) => {
         proxyFailure: settled ? failure(FAILED_PROXY) ?? null : null,
         appliedProfile: reported?.profile, sshFailure: failure(FAILED_PROFILE_SSH) ?? null,
         runtimeVersions: reported?.runtimeVersions || '',
+        nvidiaDriverVersion: reported?.nvidiaDriverVersion || '',
+        nvidiaToolkitVersion: reported?.nvidiaContainerToolkitVersion || '',
     };
 };
 

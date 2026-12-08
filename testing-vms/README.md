@@ -107,6 +107,8 @@ By default, unknown GitHub paths return 404 except the `NixOS/nixpkgs` and `nlew
 
 The repo mirror also handles `cache.nixos.org` for worker Nix builds. `OPD_NIX_CACHE_MODE=proxy-cache` is the default: cached paths are served locally and misses are fetched from real `https://cache.nixos.org`, stored under `/srv/nix-cache`, and logged as warnings. Set `OPD_NIX_CACHE_MODE=strict` to fail on misses, or `OPD_NIX_CACHE_MODE=off` to disable the Nix cache proxy.
 
+The mirror remembers a path the real cache does not have, and keeps the archive of a flake input at a commit under `/srv/flake-archives`, so each is asked upstream once. `repo-mirror-up` forgets the remembered misses. The first run after the mirror's disk is rebuilt, or after a `flake.lock` changes, needs the internet during the flows to fill both.
+
 ### ACME test CA
 
 In mock mode the `acme` step of a run builds `backend/lib/acmenode/acmetest/cmd/acmetestd` and starts it on the repo mirror VM as the transient unit `opendeploy-acmetest`, on port 14000. Each node gets `OPENDEPLOY_ACME_DIRECTORY=http://<repo mirror>:14000/dir` in `/etc/opendeploy/env`, so a node orders its ingress certificates there.

@@ -39,8 +39,12 @@ export const fullExample = `deployment {
     ]
 
     resources {
-      dev_shm_size_kb       = 65536   # /dev/shm size in KiB; default: the runtime's
-      file_descriptor_limit = 8192    # open files; default 2048
+      memory_bytes          = 2147483648   # memory reserved, which is also the limit; default: none
+      cpu_millis            = 500          # CPU reserved, in thousandths of a CPU; default: none
+      cpu_limit_millis      = 2000         # hard CPU limit; default: none
+      # nvidia_gpus         = 1            # whole GPUs; needs strategy = "recreate"
+      dev_shm_size_kb       = 65536        # /dev/shm size in KiB; default: the runtime's
+      file_descriptor_limit = 8192         # open files; default 2048
     }
 
     upgrade {
@@ -173,6 +177,18 @@ export const deploymentType = `type Deployment root {
                     extra_names: []string
                     ca_only: bool
                 }
+                resources: ?type ContainerResources {
+                    // the reservation, which is also the limit
+                    memory_bytes: ?u64
+                    // the reservation, in thousandths of a CPU
+                    cpu_millis: ?u32
+                    // the hard limit, in thousandths of a CPU
+                    cpu_limit_millis: ?u32
+                    devices: []type DeviceRequest {
+                        kind: DeviceKind
+                        count: u32
+                    }
+                }
             }
             version: string
             upgrade_strategy: enum ContainerUpgradeStrategy {
@@ -254,6 +270,10 @@ enum FilePermission {
     ReadExecute
 }
 
+enum DeviceKind {
+    NvidiaGpu
+}
+
 type IPv4Address {
     octets: [4]u8
 }
@@ -285,5 +305,18 @@ type PlainValueRef {
 type AssetRef {
     asset_id: Asset.id
     version: u32
+}
+`;
+
+export const gpuExample = `container {
+  resources {
+    memory_bytes = 34359738368   # 32 GiB
+    cpu_millis   = 8000          # 8 CPUs
+    nvidia_gpus  = 1
+  }
+
+  upgrade {
+    strategy = "recreate"        # the default; a rollover is refused with a GPU
+  }
 }
 `;

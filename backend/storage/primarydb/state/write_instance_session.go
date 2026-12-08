@@ -32,7 +32,7 @@ func InstanceAccount(ctx context.Context, q *pq.Queries, instanceID, nodeID uint
 	if err != nil {
 		return 0, false, err
 	}
-	if inst.Value.NodeID != nodeID || inst.Value.State == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
+	if inst.Value.NodeID != nodeID || !inst.Value.State.OnNode() {
 		return 0, false, nil
 	}
 	record, err := q.GetDeploymentVersion(ctx, inst.Value.Deployment.DeploymentID, inst.Value.Deployment.Version)

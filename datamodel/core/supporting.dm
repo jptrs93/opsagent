@@ -70,3 +70,9 @@ enum FilePermission {
     ReadOnly@2
     ReadExecute@3
 }
+
+// A kind of device of a node that a deployment may ask for.
+enum DeviceKind {
+    reserve @0
+    NvidiaGpu@1
+}

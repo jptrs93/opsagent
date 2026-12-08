@@ -23,6 +23,7 @@ type InstanceStatus struct {
 	RunnerExtraBlob      []byte
 	RunnerExitCode       sql.NullInt64
 	RunnerCrashReason    int64
+	RunnerDevices        string
 }
 
 type LocalKv struct {

@@ -34,15 +34,16 @@ func Architecture() (apigen.CpuArchitecture, error) {
 }
 
 // Reader reads the capacity under the given roots. Smi runs nvidia-smi with
-// the arguments and returns its output.
+// the arguments and returns its output, and Ctk does so for nvidia-ctk.
 type Reader struct {
 	Proc string
 	Sys  string
 	Smi  func(ctx context.Context, args ...string) ([]byte, error)
+	Ctk  func(ctx context.Context, args ...string) ([]byte, error)
 }
 
 // Host reads the capacity of this machine.
-var Host = Reader{Proc: "/proc", Sys: "/sys", Smi: runSmi}
+var Host = Reader{Proc: "/proc", Sys: "/sys", Smi: runTool("nvidia-smi"), Ctk: runTool("nvidia-ctk")}
 
 // Read reads the capacity of the machine whose data directory is dataDir,
 // with the devices in the order a node states them. A machine with no
@@ -66,6 +67,15 @@ func (r Reader) Read(ctx context.Context, dataDir string) (apigen.NodeCapacity, 
 		return apigen.NodeCapacity{}, fmt.Errorf("reading the NVIDIA GPUs: %w", err)
 	}
 	return apigen.NodeCapacity{CpuCount: cpus, MemoryBytes: memory, DiskBytes: disk, Devices: devices}, nil
+}
+
+// UnifiedCgroups fails on a machine whose cgroup tree is not cgroup v2 alone.
+func (r Reader) UnifiedCgroups() error {
+	root := filepath.Join(r.Sys, "fs", "cgroup")
+	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err != nil {
+		return fmt.Errorf("this machine does not use cgroup v2: %s is not a unified cgroup tree. OpenDeploy needs cgroup v2 to run containers; boot the machine with systemd.unified_cgroup_hierarchy=1, or use a distribution that defaults to it", root)
+	}
+	return nil
 }
 
 func (r Reader) cpuCount() (uint32, error) {
@@ -128,6 +138,27 @@ func diskBytes(dir string) (uint64, error) {
 		return 0, fmt.Errorf("the filesystem has no blocks")
 	}
 	return size, nil
+}
+
+// NvidiaSoftware reads the version of the NVIDIA kernel driver the machine
+// has loaded and of the NVIDIA Container Toolkit it has installed. Each is
+// empty on a machine without it.
+func (r Reader) NvidiaSoftware(ctx context.Context) (driver, toolkit string) {
+	if b, err := os.ReadFile(filepath.Join(r.Sys, "module/nvidia/version")); err == nil {
+		driver = strings.TrimSpace(string(b))
+	}
+	if out, err := r.Ctk(ctx, "--version"); err == nil {
+		line, _, _ := strings.Cut(string(out), "\n")
+		if fields := strings.Fields(line); len(fields) > 0 {
+			toolkit = fields[len(fields)-1]
+		}
+	}
+	return driver, toolkit
+}
+
+// Devices reads the devices of the machine, in the order a node states them.
+func (r Reader) Devices(ctx context.Context) ([]apigen.NodeDevice, error) {
+	return r.nvidiaGPUs(ctx)
 }
 
 // nvidiaGPUs lists the GPUs the NVIDIA kernel driver holds, with the model
@@ -198,8 +229,10 @@ func (r Reader) smiMemory(ctx context.Context) map[string]uint64 {
 	return memory
 }
 
-func runSmi(ctx context.Context, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	return exec.CommandContext(ctx, "nvidia-smi", args...).Output()
+func runTool(name string) func(ctx context.Context, args ...string) ([]byte, error) {
+	return func(ctx context.Context, args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, name, args...).Output()
+	}
 }

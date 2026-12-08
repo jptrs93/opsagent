@@ -167,6 +167,12 @@ message NodeReportedStatus {
   ProxyStatus proxy = 5;
   // The versions of containerd and runc the node holds.
   string runtime_versions = 6;
+  // The version of the NVIDIA kernel driver the machine has loaded and of
+  // the NVIDIA Container Toolkit it has installed, for information. Each is
+  // empty on a machine without it. The node reads them at its start and
+  // every ten minutes.
+  string nvidia_driver_version = 7;
+  string nvidia_container_toolkit_version = 8;
 }
 
 enum ReconcilePart {

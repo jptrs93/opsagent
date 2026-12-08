@@ -39,6 +39,12 @@ func (t InstanceTarget) WantsRunning() bool {
 	}
 }
 
+// OnNode reports whether the node of the instance is given it: every target
+// but pending, which waits for room on the node, and finalized.
+func (t InstanceTarget) OnNode() bool {
+	return t != InstanceTarget_INSTANCE_TARGET_PENDING && t != InstanceTarget_INSTANCE_TARGET_FINALIZED
+}
+
 // IsFinal reports whether the primary has accepted that this placement is gone.
 func (t InstanceTarget) IsFinal() bool {
 	return t == InstanceTarget_INSTANCE_TARGET_FINALIZED
@@ -123,6 +129,15 @@ func (d *Deployment) PlacementNodeID() uint64 {
 		return 0
 	}
 	return nodes.Nodes[0]
+}
+
+// Resources is what an instance of the deployment reserves and is limited
+// to. It is the zero value for a deployment that states none.
+func (d *Deployment) Resources() ContainerResources {
+	if container := d.Spec.Workload.Value.Container; container != nil {
+		return container.Runtime.Resources.Value
+	}
+	return ContainerResources{}
 }
 
 // ResolvedVolumeID is the volume of the deployment. Read it and not the

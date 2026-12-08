@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {nextSoftware, releaseHash, softwareLine, softwareProgress, upgradeOrder} from "./nodeSoftware.js";
+import {nextSoftware, nvidiaLine, releaseHash, softwareLine, softwareProgress, upgradeOrder} from "./nodeSoftware.js";
 
 const AMD64 = 1, ARM64 = 2;
 const hash = byte => new Uint8Array(32).fill(byte);
@@ -39,4 +39,8 @@ test("a line shows the version wanted beside the one that runs", () => {
     assert.equal(softwareLine("v1", "v1"), "v1");
     assert.equal(softwareLine("v1", "v2"), "v1 → v2");
     assert.equal(softwareLine("", ""), "-");
+    assert.equal(nvidiaLine("", ""), "");
+    assert.equal(nvidiaLine("570.86.16", "1.20.1"), "driver 570.86.16, container toolkit 1.20.1");
+    assert.equal(nvidiaLine("570.86.16", ""), "driver 570.86.16, container toolkit not found");
+    assert.equal(nvidiaLine("", "1.20.1"), "driver not loaded, container toolkit 1.20.1");
 });

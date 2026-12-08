@@ -37,7 +37,8 @@ const GLOBAL_SPACE_ID = 1;
 
 const schemaProperties = [
     "name", "space", "service_account", "node", "image", "repo", "flake", "target", "user", "command",
-    "working_dir", "mounts", "dev_shm_size_kb", "file_descriptor_limit", "strategy",
+    "working_dir", "mounts", "memory_bytes", "cpu_millis", "cpu_limit_millis", "nvidia_gpus",
+    "dev_shm_size_kb", "file_descriptor_limit", "strategy",
     "readiness_timeout_seconds", "version", "mode", "scheduling", "desired_running",
     "read_only", "executable", "hostname", "container_port", "host_port", "protocol", "allow", "deny",
     "path_prefix", "strip_prefix", "backend", "max_request_body_bytes", "flush_interval_ms", "cert",

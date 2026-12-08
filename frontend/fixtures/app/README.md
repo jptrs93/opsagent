@@ -58,6 +58,9 @@ Shots:
   and `logs-deleted` and `metrics-deleted` follow its links to the Logs and Metrics pages.
   `status-crash-reason` and `dialog-run-report-reason` open the staging `api`,
   whose rollover candidate the agent gave up on.
+  `status-pending` opens the dev `trainer`, whose instance waits for a GPU on `worker-b`,
+  `status-devices` opens the prod `worker`, which holds one, and `status-editor-resources`
+  opens the Resources pane of its editor.
 - `dialog-move-deployment` and `dialog-move-deployment-refused` are the move dialog of a deployment:
   the stopped staging `reports` to global, with a referencing deployment, a network policy and grants that are not carried,
   and the running prod `postgres` to staging, which is refused.

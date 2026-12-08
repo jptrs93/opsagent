@@ -50,6 +50,7 @@ func fullDeployment() *Deployment {
 					DevShmSizeKb:          Some[uint32](64),
 					FileDescriptorLimit:   Some[uint32](1024),
 					IssuedTlsMount:        Some(IssuedTLSMount{ContainerPath: "/tls", ExtraNames: []string{"web.example.com", "api.space-3.internal", "10.0.0.1"}}),
+					Resources:             Some(ContainerResources{MemoryBytes: Some[uint64](256 << 20), CpuMillis: Some[uint32](500), CpuLimitMillis: Some[uint32](1000)}),
 				},
 				Version:         testCommit,
 				UpgradeStrategy: ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_ROLLOVER,
@@ -142,6 +143,11 @@ func notOfTypeAt(c ValueCheck) []string {
 
 func container(d *Deployment) *ContainerSpec { return d.Spec.Workload.Value.Container }
 
+func recreate(d *Deployment) {
+	container(d).UpgradeStrategy = ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE
+	container(d).ReadinessSignal = Maybe[ContainerReadinessSignal]{}
+}
+
 func TestAFullDeploymentBreaksNoValueLaw(t *testing.T) {
 	if c := checkOf(fullDeployment()); !c.OK() {
 		t.Fatalf("laws = %v, not of type = %v", lawsOf(c.Laws), notOfTypeAt(c))
@@ -230,6 +236,23 @@ func TestEachValueLawOfADeploymentBrokenOnce(t *testing.T) {
 		{"an asset mount with surrounding space", func(d *Deployment) { container(d).Runtime.AssetMounts[0].ContainerPath = " /etc/web.conf" }, LawContainerPathCleanAbsolute, []string{".4.1|1.2.8[0].2"}},
 		{"a dev shm size of 0", func(d *Deployment) { container(d).Runtime.DevShmSizeKb = Some[uint32](0) }, LawPositiveU32Positive, []string{".4.1|1.2.9"}},
 		{"a file descriptor limit of 0", func(d *Deployment) { container(d).Runtime.FileDescriptorLimit = Some[uint32](0) }, LawPositiveU32Positive, []string{".4.1|1.2.10"}},
+		{"resources that state nothing", func(d *Deployment) { container(d).Runtime.Resources = Some(ContainerResources{}) }, LawContainerResourcesStatesAResource, []string{".4.1|1.2.12"}},
+		{"memory of 0", func(d *Deployment) { container(d).Runtime.Resources.Value.MemoryBytes = Some[uint64](0) }, LawPositiveU64Positive, []string{".4.1|1.2.12.1"}},
+		{"memory below 4 MiB", func(d *Deployment) { container(d).Runtime.Resources.Value.MemoryBytes = Some[uint64](4<<20 - 1) }, LawContainerResourcesMemoryAtLeast4Mib, []string{".4.1|1.2.12.1"}},
+		{"a CPU reservation of 0", func(d *Deployment) { container(d).Runtime.Resources.Value.CpuMillis = Some[uint32](0) }, LawPositiveU32Positive, []string{".4.1|1.2.12.2"}},
+		{"a CPU limit of 0", func(d *Deployment) { container(d).Runtime.Resources.Value.CpuLimitMillis = Some[uint32](0) }, LawPositiveU32Positive, []string{".4.1|1.2.12.3"}},
+		{"a CPU limit below the reservation", func(d *Deployment) { container(d).Runtime.Resources.Value.CpuLimitMillis = Some[uint32](499) }, LawContainerResourcesCpuLimitAtLeastReservation, []string{".4.1|1.2.12.3"}},
+		{"a device under rollover", func(d *Deployment) {
+			container(d).Runtime.Resources.Value.Devices = []DeviceRequest{{Kind: DeviceKind_DEVICE_KIND_NVIDIA_GPU, Count: 1}}
+		}, LawContainerSpecDevicesNeedRecreate, []string{".4.1|1.4"}},
+		{"a device count of 0", func(d *Deployment) {
+			recreate(d)
+			container(d).Runtime.Resources.Value.Devices = []DeviceRequest{{Kind: DeviceKind_DEVICE_KIND_NVIDIA_GPU, Count: 0}}
+		}, LawPositiveU32Positive, []string{".4.1|1.2.12.4[0].2"}},
+		{"a kind of device twice", func(d *Deployment) {
+			recreate(d)
+			container(d).Runtime.Resources.Value.Devices = []DeviceRequest{{Kind: DeviceKind_DEVICE_KIND_NVIDIA_GPU, Count: 1}, {Kind: DeviceKind_DEVICE_KIND_NVIDIA_GPU, Count: 1}}
+		}, LawContainerResourcesDevicesSortedUnique, []string{".4.1|1.2.12.4[1]"}},
 		{"an issued TLS mount with no path", func(d *Deployment) { container(d).Runtime.IssuedTlsMount.Value.ContainerPath = "" }, LawContainerPathCleanAbsolute, []string{".4.1|1.2.11.1"}},
 		{"extra names with the CA alone", func(d *Deployment) { container(d).Runtime.IssuedTlsMount.Value.CaOnly = true }, LawIssuedTLSMountNoExtraNamesWithCaOnly, []string{".4.1|1.2.11.2"}},
 		{"17 extra names", func(d *Deployment) {
@@ -338,6 +361,19 @@ func TestEachValueLawOfADeploymentBrokenOnce(t *testing.T) {
 		if got := lawPaths(check.Laws, c.law); !slices.Equal(got, c.paths) {
 			t.Errorf("%s: paths = %v, want %v", c.name, got, c.paths)
 		}
+	}
+}
+
+func TestADeploymentWithADeviceUnderRecreateBreaksNoValueLaw(t *testing.T) {
+	d := fullDeployment()
+	recreate(d)
+	container(d).Runtime.Resources = Some(ContainerResources{Devices: []DeviceRequest{{Kind: DeviceKind_DEVICE_KIND_NVIDIA_GPU, Count: 2}}})
+	if c := checkOf(d); !c.OK() {
+		t.Fatalf("laws = %v, not of type = %v", lawsOf(c.Laws), notOfTypeAt(c))
+	}
+	container(d).Runtime.Resources.Value.Devices[0].Kind = 9
+	if c := checkOf(d); len(c.Laws) != 0 || !slices.Equal(notOfTypeAt(c), []string{".4.1|1.2.12.4[0].1"}) {
+		t.Fatalf("a kind that is no case: laws = %v, not of type = %v", lawsOf(c.Laws), notOfTypeAt(c))
 	}
 }
 

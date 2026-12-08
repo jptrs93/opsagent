@@ -118,6 +118,19 @@
  * @property {number} devShmSizeKb
  * @property {number} fileDescriptorLimit
  * @property {IssuedTLSMount} issuedTlsMount
+ * @property {ContainerResources} resources
+ */
+/**
+ * @typedef {Object} ContainerResources
+ * @property {number} memoryBytes
+ * @property {number} cpuMillis
+ * @property {number} cpuLimitMillis
+ * @property {DeviceRequest[]} devices
+ */
+/**
+ * @typedef {Object} DeviceRequest
+ * @property {number} kind
+ * @property {number} count
  */
 /**
  * @typedef {Object} EnvVarValueOneof
@@ -301,6 +314,7 @@
  * @property {number} instanceOrdinal
  * @property {number} state
  * @property {DeploymentRef} deployment
+ * @property {number} pendingResource
  */
 /**
  * @typedef {Object} DeploymentRef
@@ -330,6 +344,7 @@
  * @property {string[]} networkDiagnostics
  * @property {number} exitCode
  * @property {number} crashReason
+ * @property {string[]} devices
  */
 /**
  * @typedef {Object} DeploymentRecord
@@ -1654,6 +1669,8 @@
  * @property {ReconcileFailure[]} failures
  * @property {ProxyStatus} proxy
  * @property {string} runtimeVersions
+ * @property {string} nvidiaDriverVersion
+ * @property {string} nvidiaContainerToolkitVersion
  */
 /**
  * @typedef {Object} ReconcileFailure
@@ -4352,6 +4369,11 @@ export function writeContainerRuntime(message, writer) {
         writeIssuedTLSMount(message.issuedTlsMount, writer);
         writer.ldelim();
     }
+    if (message.resources !== undefined && message.resources !== null) {
+        writer.uint32(tag(12, WIRE.LDELIM)).fork();
+        writeContainerResources(message.resources, writer);
+        writer.ldelim();
+    }
 }
 
 
@@ -4373,7 +4395,7 @@ export function encodeContainerRuntime(message) {
  */
 function decodeContainerRuntimeMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {user: "", envVars: {}, overrideCommand: [], overrideWorkingDir: "", defaultVolume: undefined, crossDeploymentMounts: [], mounts: [], assetMounts: [], devShmSizeKb: undefined, fileDescriptorLimit: undefined, issuedTlsMount: undefined };
+    const message = {user: "", envVars: {}, overrideCommand: [], overrideWorkingDir: "", defaultVolume: undefined, crossDeploymentMounts: [], mounts: [], assetMounts: [], devShmSizeKb: undefined, fileDescriptorLimit: undefined, issuedTlsMount: undefined, resources: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -4438,6 +4460,10 @@ function decodeContainerRuntimeMessage(reader, length) {
                 message.issuedTlsMount = decodeIssuedTLSMountMessage(reader, reader.uint32());
                 break;
             }
+            case 12: {
+                message.resources = decodeContainerResourcesMessage(reader, reader.uint32());
+                break;
+            }
             default:
                 reader.skipType(tag & 7);
         }
@@ -4453,6 +4479,150 @@ function decodeContainerRuntimeMessage(reader, length) {
 export function decodeContainerRuntime(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
     return decodeContainerRuntimeMessage(reader);
+}
+
+
+
+/**
+ * @param {ContainerResources} message
+ * @param {Writer} writer
+ */
+export function writeContainerResources(message, writer) {
+    if (message.memoryBytes !== undefined && message.memoryBytes !== null) {
+        writer.uint32(tag(1, WIRE.VARINT)).uint64(Math.trunc(message.memoryBytes));
+    }
+    if (message.cpuMillis !== undefined && message.cpuMillis !== null) {
+        writer.uint32(tag(2, WIRE.VARINT)).uint32(message.cpuMillis);
+    }
+    if (message.cpuLimitMillis !== undefined && message.cpuLimitMillis !== null) {
+        writer.uint32(tag(3, WIRE.VARINT)).uint32(message.cpuLimitMillis);
+    }
+    if (message.devices && message.devices.length > 0) {
+        for (const item of message.devices) {
+            writer.uint32(tag(4, WIRE.LDELIM)).fork();
+            writeDeviceRequest(item, writer);
+            writer.ldelim();
+        }
+    }
+}
+
+
+/**
+ * @param {ContainerResources} message
+ * @returns {Uint8Array}
+ */
+export function encodeContainerResources(message) {
+    const writer = Writer.create();
+    writeContainerResources(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {ContainerResources}
+ */
+function decodeContainerResourcesMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {memoryBytes: undefined, cpuMillis: undefined, cpuLimitMillis: undefined, devices: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.memoryBytes = readInt64(reader, "uint64");
+                break;
+            }
+            case 2: {
+                message.cpuMillis = reader.uint32();
+                break;
+            }
+            case 3: {
+                message.cpuLimitMillis = reader.uint32();
+                break;
+            }
+            case 4: {
+                message.devices.push(decodeDeviceRequestMessage(reader, reader.uint32()));
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {ContainerResources}
+ */
+export function decodeContainerResources(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeContainerResourcesMessage(reader);
+}
+
+
+
+/**
+ * @param {DeviceRequest} message
+ * @param {Writer} writer
+ */
+export function writeDeviceRequest(message, writer) {
+    if (message.kind !== undefined && message.kind !== null && message.kind !== 0) {
+        writer.uint32(tag(1, WIRE.VARINT)).int32(message.kind);
+    }
+    if (message.count !== undefined && message.count !== null && message.count !== 0) {
+        writer.uint32(tag(2, WIRE.VARINT)).uint32(message.count);
+    }
+}
+
+
+/**
+ * @param {DeviceRequest} message
+ * @returns {Uint8Array}
+ */
+export function encodeDeviceRequest(message) {
+    const writer = Writer.create();
+    writeDeviceRequest(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {DeviceRequest}
+ */
+function decodeDeviceRequestMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {kind: 0, count: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.kind = reader.int32();
+                break;
+            }
+            case 2: {
+                message.count = reader.uint32();
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {DeviceRequest}
+ */
+export function decodeDeviceRequest(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeDeviceRequestMessage(reader);
 }
 
 
@@ -6519,6 +6689,9 @@ export function writeInstance(message, writer) {
         writeDeploymentRef(message.deployment, writer);
         writer.ldelim();
     }
+    if (message.pendingResource !== undefined && message.pendingResource !== null && message.pendingResource !== 0) {
+        writer.uint32(tag(7, WIRE.VARINT)).int32(message.pendingResource);
+    }
 }
 
 
@@ -6540,7 +6713,7 @@ export function encodeInstance(message) {
  */
 function decodeInstanceMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {id: 0, nodeId: 0, instanceOrdinal: 0, state: 0, deployment: undefined };
+    const message = {id: 0, nodeId: 0, instanceOrdinal: 0, state: 0, deployment: undefined, pendingResource: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -6562,6 +6735,10 @@ function decodeInstanceMessage(reader, length) {
             }
             case 6: {
                 message.deployment = decodeDeploymentRefMessage(reader, reader.uint32());
+                break;
+            }
+            case 7: {
+                message.pendingResource = reader.int32();
                 break;
             }
             default:
@@ -6830,6 +7007,11 @@ export function writeRunnerStatus(message, writer) {
     if (message.crashReason !== undefined && message.crashReason !== null && message.crashReason !== 0) {
         writer.uint32(tag(9, WIRE.VARINT)).int32(message.crashReason);
     }
+    if (message.devices && message.devices.length > 0) {
+        for (const item of message.devices) {
+            writer.uint32(tag(10, WIRE.LDELIM)).string(item);
+        }
+    }
 }
 
 
@@ -6851,7 +7033,7 @@ export function encodeRunnerStatus(message) {
  */
 function decodeRunnerStatusMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {runningPid: undefined, runningArtifact: "", status: 0, numberOfRestarts: 0, lastRestartAt: undefined, networkDiagnostics: [], exitCode: undefined, crashReason: 0 };
+    const message = {runningPid: undefined, runningArtifact: "", status: 0, numberOfRestarts: 0, lastRestartAt: undefined, networkDiagnostics: [], exitCode: undefined, crashReason: 0, devices: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -6885,6 +7067,10 @@ function decodeRunnerStatusMessage(reader, length) {
             }
             case 9: {
                 message.crashReason = reader.int32();
+                break;
+            }
+            case 10: {
+                message.devices.push(reader.string());
                 break;
             }
             default:
@@ -21537,6 +21723,12 @@ export function writeNodeReportedStatus(message, writer) {
     if (message.runtimeVersions !== undefined && message.runtimeVersions !== null && message.runtimeVersions !== "") {
         writer.uint32(tag(6, WIRE.LDELIM)).string(message.runtimeVersions);
     }
+    if (message.nvidiaDriverVersion !== undefined && message.nvidiaDriverVersion !== null && message.nvidiaDriverVersion !== "") {
+        writer.uint32(tag(7, WIRE.LDELIM)).string(message.nvidiaDriverVersion);
+    }
+    if (message.nvidiaContainerToolkitVersion !== undefined && message.nvidiaContainerToolkitVersion !== null && message.nvidiaContainerToolkitVersion !== "") {
+        writer.uint32(tag(8, WIRE.LDELIM)).string(message.nvidiaContainerToolkitVersion);
+    }
 }
 
 
@@ -21558,7 +21750,7 @@ export function encodeNodeReportedStatus(message) {
  */
 function decodeNodeReportedStatusMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {nodeId: 0, nodeVersion: 0, profile: undefined, failures: [], proxy: undefined, runtimeVersions: "" };
+    const message = {nodeId: 0, nodeVersion: 0, profile: undefined, failures: [], proxy: undefined, runtimeVersions: "", nvidiaDriverVersion: "", nvidiaContainerToolkitVersion: "" };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -21584,6 +21776,14 @@ function decodeNodeReportedStatusMessage(reader, length) {
             }
             case 6: {
                 message.runtimeVersions = reader.string();
+                break;
+            }
+            case 7: {
+                message.nvidiaDriverVersion = reader.string();
+                break;
+            }
+            case 8: {
+                message.nvidiaContainerToolkitVersion = reader.string();
                 break;
             }
             default:

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"embed"
 	"errors"
+	"fmt"
 	"sync/atomic"
 
 	"github.com/jptrs93/opsagent/backend/storage/sqlitedb"
@@ -135,9 +136,33 @@ func (q *Queries) OnStorageFailure(fn func(context.Context, error)) {
 	q.db.failure.fatal = fn
 }
 
+// addedColumns is the columns a release after v0.0.646 added to a table of
+// format 7. An open adds each to a database that was created without it.
+var addedColumns = []struct{ table, column, definition string }{
+	{"scheduled_instances", "pending_resource", "INTEGER NOT NULL DEFAULT 0"},
+	{"scheduled_instance_status", "runner_devices", "TEXT NOT NULL DEFAULT ''"},
+	{"scheduled_instance_status_history", "runner_devices", "TEXT NOT NULL DEFAULT ''"},
+}
+
+func addColumns(db *sql.DB) {
+	for _, c := range addedColumns {
+		var present int64
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&present); err != nil {
+			panic(fmt.Errorf("reading the columns of %s: %w", c.table, err))
+		}
+		if present != 0 {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.column + ` ` + c.definition); err != nil {
+			panic(fmt.Errorf("adding %s.%s: %w", c.table, c.column, err))
+		}
+	}
+}
+
 func Open(dbPath string) *Queries {
 	db := sqlitedb.MustOpenWriter(dbPath)
 	requireDataModelFormat(db)
+	addColumns(db)
 	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema*.sql")
 	markFormatVersion(db)
 	return &Queries{db: &conn{raw: db, root: db, failure: &failure{}}}

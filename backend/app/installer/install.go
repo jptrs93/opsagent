@@ -520,11 +520,14 @@ func releaseOf(version, binary string) (apigen.RunningRelease, error) {
 }
 
 // readMachine reads the architecture and the capacity of the machine. An
-// install stops on a machine it cannot read.
+// install stops on a machine it cannot read, and on one without cgroup v2.
 func readMachine() (machine, error) {
 	if dryRun {
 		planned("read the architecture and the capacity of this machine")
 		return machine{}, nil
+	}
+	if err := nodecapacity.Host.UnifiedCgroups(); err != nil {
+		return machine{}, err
 	}
 	arch, err := nodecapacity.Architecture()
 	if err != nil {

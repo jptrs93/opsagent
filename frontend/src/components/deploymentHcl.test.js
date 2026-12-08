@@ -248,6 +248,50 @@ test("rollover without a timeout carries an empty readiness signal and a timeout
     assert.ok(zero.diagnostics.some(item => /readiness_timeout_seconds must be an integer from 1/.test(item.message)));
 });
 
+test("resources state memory, CPU and GPUs as attributes and round-trip", () => {
+    const doc = document({mode: 1});
+    containerOf(doc).runtime.resources = {memoryBytes: 2147483648, cpuMillis: 500, cpuLimitMillis: 1500, devices: [{kind: 1, count: 2}]};
+    containerOf(doc).runtime.fileDescriptorLimit = 4096;
+    const text = deploymentDocumentToHcl(doc, catalogs);
+    assert.match(text, /resources \{\n {6}memory_bytes = 2147483648\n {6}cpu_millis = 500\n {6}cpu_limit_millis = 1500\n {6}nvidia_gpus = 2\n {6}file_descriptor_limit = 4096\n {4}\}/);
+    const parsed = parseDeploymentHcl(text, catalogs);
+    assert.deepEqual(parsed.diagnostics, []);
+    assert.deepEqual(parsed.document, doc);
+
+    containerOf(doc).runtime.resources = {cpuLimitMillis: 250};
+    delete containerOf(doc).runtime.fileDescriptorLimit;
+    const limited = deploymentDocumentToHcl(doc, catalogs);
+    assert.match(limited, /resources \{\n {6}cpu_limit_millis = 250\n {4}\}/);
+    assert.deepEqual(parseDeploymentHcl(limited, catalogs).document, doc);
+
+    delete containerOf(doc).runtime.resources;
+    const none = deploymentDocumentToHcl(doc, catalogs);
+    assert.doesNotMatch(none, /resources/);
+    assert.equal("resources" in containerOf(parseDeploymentHcl(none.replace("    upgrade", "    resources {}\n    upgrade"), catalogs).document).runtime, false);
+});
+
+test("resources are checked by the laws of the primary and against the node", () => {
+    const doc = document({mode: 1});
+    containerOf(doc).runtime.resources = {memoryBytes: 2147483648, cpuMillis: 500, cpuLimitMillis: 1500, devices: [{kind: 1, count: 1}]};
+    const text = deploymentDocumentToHcl(doc, catalogs);
+    const messages = (source, refs = catalogs) => parseDeploymentHcl(source, refs).diagnostics.map(item => item.message);
+    assert.deepEqual(messages(text.replace("memory_bytes = 2147483648", "memory_bytes = 4194303")), ["Memory must be at least 4 MiB."]);
+    assert.deepEqual(messages(text.replace("cpu_millis = 500", "cpu_millis = 0")), ["cpu_millis must be an integer from 1 to 4294967295."]);
+    assert.deepEqual(messages(text.replace("cpu_limit_millis = 1500", "cpu_limit_millis = 499")), ["The CPU limit must be at least the CPU reservation."]);
+    assert.deepEqual(messages(text.replace("nvidia_gpus = 1", "nvidia_gpus = 0")), ["nvidia_gpus must be an integer from 1 to 4294967295."]);
+    assert.deepEqual(messages(text.replace("nvidia_gpus = 1", "gpus = 1")), ["Attribute gpus is not valid in resources."]);
+    const rollover = messages(text.replace("  }\n\n  scheduling", "    upgrade {\n      strategy = \"rollover\"\n    }\n  }\n\n  scheduling"));
+    assert.deepEqual(rollover, ["A deployment with a GPU needs the Re-create upgrade strategy: a rollover would hold the GPU twice."]);
+
+    const GiB = 1024 ** 3;
+    const sized = {...catalogs, nodes: [{id: 1, name: "primary"}, {id: 2, name: "worker-2", capacity: {cpuCount: 4, memoryBytes: 8 * GiB, devices: []}}]};
+    assert.deepEqual(messages(text, sized), ["worker-2 has no NVIDIA GPU."]);
+    const noGpu = text.replace("      nvidia_gpus = 1\n", "");
+    assert.deepEqual(messages(noGpu, sized), []);
+    assert.deepEqual(messages(noGpu.replace("memory_bytes = 2147483648", `memory_bytes = ${9 * GiB}`).replace("cpu_millis = 500", "cpu_millis = 4001").replace("cpu_limit_millis = 1500", "cpu_limit_millis = 5000"), sized),
+        ["Memory is more than the 8.00 GiB of worker-2.", "The CPU reservation is more than the 4 CPUs of worker-2."]);
+});
+
 const folderCatalogs = {
     ...catalogs,
     spaces: [{id: 1, name: "global"}, {id: 4, name: "prod"}],

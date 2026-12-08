@@ -374,6 +374,9 @@ func (f *Fold) Seed(blockSeq int64, in Inputs) {
 	for i := range in.Instances {
 		st := &in.Instances[i]
 		inst := st.Instance
+		if !inst.State.OnNode() {
+			continue
+		}
 		key := versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}
 		entry := f.versions[key]
 		if entry == nil {
@@ -707,7 +710,7 @@ func (f *Fold) applyInstance(m *apigen.Mutation) error {
 	if !final {
 		inst = *m.Entity().Value.Instance
 		inst.ID = id
-		final = inst.State == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
+		final = !inst.State.OnNode()
 	}
 	key := versionKey{inst.Deployment.DeploymentID, inst.Deployment.Version}
 	var prevKey versionKey

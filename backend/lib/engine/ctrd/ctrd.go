@@ -34,6 +34,9 @@ type BuildResult struct {
 	OOMKilled bool
 }
 
+// ErrDevice is a failure to give a container its devices.
+var ErrDevice = errors.New("device injection failed")
+
 // Mount is a single host bind mount into the container.
 type Mount struct {
 	Source   string
@@ -76,6 +79,11 @@ type ContainerSpec struct {
 	NoNetwork bool
 	// Resources are applied by RunBuild only.
 	Resources *Resources
+	// Cgroup is where the container stands and what its group is given.
+	// RunBuild sets it for a build.
+	Cgroup *Cgroup
+	// CDIDevices are the CDI names of the devices the container is given.
+	CDIDevices []string
 	// DefaultSeccomp applies containerd's default seccomp profile.
 	DefaultSeccomp bool
 

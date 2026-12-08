@@ -72,6 +72,12 @@ func instanceStatusRowToProto(r sq.InstanceStatus) *apigen.InstanceStatus {
 				run.NetworkDiagnostics = diagnostics
 			}
 		}
+		if r.RunnerDevices != "" {
+			if err := json.Unmarshal([]byte(r.RunnerDevices), &run.Devices); err != nil {
+				slog.WarnContext(logu.AddTag(context.Background(), "Store"), "decoding runner status devices",
+					"instance_id", r.InstanceID, "err", err)
+			}
+		}
 		st.Runner = apigen.Some(run)
 	}
 	return st
@@ -105,6 +111,10 @@ func instanceStatusProtoToInsertParams(st *apigen.InstanceStatus) sq.InsertInsta
 		p.RunnerExitCode = nullInt(int64(r.ExitCode.Value), r.ExitCode.Present)
 		p.RunnerCrashReason = int64(r.CrashReason)
 		p.RunnerExtraBlob = runnerStatusExtraBlob(r)
+		if len(r.Devices) > 0 {
+			devices, _ := json.Marshal(r.Devices)
+			p.RunnerDevices = string(devices)
+		}
 	}
 	return p
 }

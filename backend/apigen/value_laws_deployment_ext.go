@@ -19,6 +19,7 @@ const (
 	httpsRedirectHostPort    = 80
 	maxIssuedTLSExtraNames   = 16
 	maxIssuedNameLength      = 253
+	minMemoryBytes           = 4 << 20
 	flakeFileName            = "flake.nix"
 	localFlakeSelectorPrefix = ".#"
 )
@@ -321,6 +322,9 @@ func (s *ContainerSpec) checkValue(c *ValueCheck, at At) {
 			c.law(LawContainerSpecReadinessEnvKeyReserved, at.F(2).F(2).K(readinessSockPathEnvKey))
 		}
 	}
+	if rollover && len(s.Runtime.Resources.Value.Devices) > 0 {
+		c.law(LawContainerSpecDevicesNeedRecreate, at.F(4))
+	}
 	if s.ReadinessSignal.Present {
 		if s.UpgradeStrategy == ContainerUpgradeStrategy_CONTAINER_UPGRADE_STRATEGY_RECREATE {
 			c.law(LawContainerSpecReadinessOnlyWithRollover, at.F(5))
@@ -384,6 +388,10 @@ func (r *ContainerRuntime) checkValue(c *ValueCheck, at At) {
 		lawPositiveU32(c, at.F(10), r.FileDescriptorLimit.Value)
 	}
 
+	if r.Resources.Present {
+		r.Resources.Value.checkValue(c, at.F(12))
+	}
+
 	if r.IssuedTlsMount.Present {
 		m, mount := &r.IssuedTlsMount.Value, at.F(11)
 		lawContainerPath(c, mount.F(1), m.ContainerPath)
@@ -397,6 +405,39 @@ func (r *ContainerRuntime) checkValue(c *ValueCheck, at At) {
 			lawIssuedName(c, mount.F(2).I(i), name)
 		}
 	}
+}
+
+func (r *ContainerResources) checkValue(c *ValueCheck, at At) {
+	if !r.MemoryBytes.Present && !r.CpuMillis.Present && !r.CpuLimitMillis.Present && len(r.Devices) == 0 {
+		c.law(LawContainerResourcesStatesAResource, at)
+	}
+	if r.MemoryBytes.Present {
+		lawPositiveU64(c, at.F(1), r.MemoryBytes.Value)
+		if r.MemoryBytes.Value >= 1 && r.MemoryBytes.Value < minMemoryBytes {
+			c.law(LawContainerResourcesMemoryAtLeast4Mib, at.F(1))
+		}
+	}
+	if r.CpuMillis.Present {
+		lawPositiveU32(c, at.F(2), r.CpuMillis.Value)
+	}
+	if r.CpuLimitMillis.Present {
+		lawPositiveU32(c, at.F(3), r.CpuLimitMillis.Value)
+		if r.CpuMillis.Present && r.CpuLimitMillis.Value >= 1 && r.CpuLimitMillis.Value < r.CpuMillis.Value {
+			c.law(LawContainerResourcesCpuLimitAtLeastReservation, at.F(3))
+		}
+	}
+	var unordered []int
+	for i := range r.Devices {
+		d, device := &r.Devices[i], at.F(4).I(i)
+		if !caseOf(d.Kind, DeviceKind_DEVICE_KIND_NVIDIA_GPU, DeviceKind_DEVICE_KIND_NVIDIA_GPU) {
+			c.notOfType(device.F(1))
+		}
+		lawPositiveU32(c, device.F(2), d.Count)
+		if i > 0 && d.Kind <= r.Devices[i-1].Kind {
+			unordered = append(unordered, i)
+		}
+	}
+	c.lawAt(LawContainerResourcesDevicesSortedUnique, at.F(4), unordered)
 }
 
 // filePermission reports whether the permission is a case of its enum, and

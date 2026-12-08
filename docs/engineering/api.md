@@ -1415,6 +1415,8 @@ the version and the protocol alone and writes nothing.
 | `proxy` | The last status of the instance of the proxy (`ProxyStatus`: the release it is of, its preparer and its runner) |
 | `profile` | The profile the outcome is of (`AppliedProfile`: the id, the version and the accounts the machine does not have) |
 | `runtime_versions` | The versions of the runtimes the machine has installed |
+| `nvidia_driver_version` | The version of the NVIDIA kernel driver the machine has loaded. Empty on a machine with none |
+| `nvidia_container_toolkit_version` | The version of the NVIDIA Container Toolkit the machine has installed. Empty on a machine with none |
 
 - A node states a status once every part has an outcome against the last
   desired state: its agent runs the wanted release or failed to install it,
@@ -1423,6 +1425,9 @@ the version and the protocol alone and writes nothing.
   a part is in progress, so the latest status is the last outcome and never
   a step on the way. The reconciler builds it (`reconciler.reportNodeStatus`)
   and reports it to the core as a `ReconcilerStatus` when it is another one.
+- The two NVIDIA versions are for information. No law and no scheduler reads
+  them. The node reads them with its capacity, at its start and every ten
+  minutes, and states a status again when one changed.
 - **A write of the node is applied** once the latest status states
   `node_version` equal to the version of the node and lists no failure. The
   core hands the reconciler the version of the node's own entity as
@@ -1505,7 +1510,8 @@ CPU count, the memory, the disk and the memory of a device are above 0.
 
 - **The installer reads them first.** A fresh install reads the
   architecture and the capacity before it installs anything and stops on a
-  machine it cannot read. The installer of a primary gives them to the
+  machine it cannot read. It stops on a machine without cgroup v2 at the
+  same point ([engine.md](engine.md#container-resources)). The installer of a primary gives them to the
   genesis, which creates the node of the primary with them
   (`pq.PrimaryNode`).
 - **The request states them.** A worker reads them again for its request
@@ -1524,6 +1530,116 @@ CPU count, the memory, the disk and the memory of a device are above 0.
   and 152 refuse a request or a report that leaves them out.
 
 The web UI shows them in the inspector of a node (`lib/nodeCapacity.js`).
+
+###### The resources of a container
+
+`ContainerRuntime.resources` (field 12) is a `ContainerResources`: what
+each instance of the deployment reserves and is limited to. The product
+meaning is in
+[deployments.md](../product/deployments.md#resources), and what a node sets
+is in [engine.md](engine.md#container-resources).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `memory_bytes` (1) | optional `uint64` | The reservation and the limit |
+| `cpu_millis` (2) | optional `uint32` | The reservation, in thousandths of a CPU |
+| `cpu_limit_millis` (3) | optional `uint32` | The hard limit, in thousandths of a CPU |
+| `devices` (4) | repeated `DeviceRequest{kind, count}` | Whole devices of a kind (`DeviceKind`) |
+
+A runtime that states no field leaves the message out. The normal form of a
+spec holds no empty `resources`.
+
+**The value laws** (`apigen/value_laws_deployment_ext.go`):
+
+| Law | It holds when |
+|---|---|
+| `ContainerResources@C60.1` | The message states at least one field |
+| `ContainerResources@C60.2` | `memory_bytes` is at least 4 MiB |
+| `ContainerResources@C60.3` | `cpu_limit_millis` is no less than `cpu_millis` |
+| `ContainerResources@C60.4` | The devices are in ascending order of kind, no kind twice |
+| `ContainerSpec@C16.5` | A spec that states a device states the `RECREATE` strategy |
+| `Instance@R2.3` | An instance states `pending_resource` when its target is `PENDING`, and only then |
+
+A `memory_bytes`, a `cpu_millis` or a `cpu_limit_millis` of 0 breaks the
+built-in law that a quantity is above 0, and the schema refuses a device
+with no kind or a count of 0.
+
+**The global law** `Deployment@R1.26`
+(`state.validateResourcesWithinCapacity`): a create of a deployment that
+states resources, or an update that changes them, states no more than its
+node has in total.
+
+- The law reads the capacity the node states
+  ([The capacity of a node](#the-capacity-of-a-node)): its memory, its CPUs
+  as `cpu_count * 1000`, and the count of its devices of each kind. It does
+  not take off the memory reserve, and it does not read what other
+  deployments reserve.
+- A node that states no capacity takes no deployment that states resources.
+- An update that leaves the resources as they were is not checked, so a
+  deployment on a node whose capacity fell can still be stopped or edited.
+- The refusal names the field: the path of `resources` for a node with no
+  capacity, and below it field 1 for memory, field 2 for CPU and the count
+  of the device.
+
+**What the scheduler does** (`state/scheduler.go`, `lib/noderesources`):
+
+- **It counts before it makes an instance.** `short` sums what the
+  instances on the node reserve (`pq.ListPlacedInstancesForNode`: every
+  instance whose target is on the node, each by the deployment version it
+  pins) and adds the new instance. It compares the sum with what can be
+  reserved on the node (`noderesources.Placeable`): the capacity with the
+  memory reserve taken off the memory.
+- **An instance that does not fit is created `PENDING`**, with
+  `pending_resource` as the first resource the node is short of, in the
+  order memory, CPU, device. It names the node of its deployment.
+- **An instance that fits is created as before**, and a pending one moves
+  to `RUN_SERVING`, or to `RUN_STANDBY` when another instance of its
+  deployment serves.
+- **A pending instance is looked at again when its node may have room.**
+  `reconcile` gathers the nodes a block freed: a node a mutation of the
+  block wrote, and a node on which the pass finalised an instance. It runs
+  the rules for every deployment with a pending instance on such a node
+  (`pq.ListPendingDeploymentIDsForNode`), and repeats until no node is
+  freed.
+- **Nothing orders pending instances.** The order is that of the query.
+- **A pending instance is finalised** when its deployment stops, is deleted
+  or has a newer version.
+- An instance that states no resources always fits.
+- The standby of a rollover counts beside the instance it replaces.
+
+**A pending instance is not on its node** (`InstanceTarget.OnNode()`, false
+for `PENDING` and `FINALIZED`):
+
+- The projection fold gives it no leaf, so its node is not sent it
+  ([networking.md](networking.md)).
+- The node fetches none of its secrets, values or assets
+  (`secrets.NodeRefs`).
+- A status and an instance session the node states for it are refused, as
+  for an instance of another node.
+
+**What a node reports.** `RunnerStatus.devices` (field 9) is the ids of
+the devices the run holds. `CrashReason` gained `OOM_KILLED` (6),
+`NODE_OUT_OF_MEMORY` (7) and `DEVICE_UNAVAILABLE` (8).
+
+**Storage.** The format stays 7.
+
+- `scheduled_instances.pending_resource` is the enum number, 0 for none.
+  The partial index `idx_scheduled_instances_node_live` holds the instances
+  of a node that are not finalised.
+- `scheduled_instance_status.runner_devices` and the same column of
+  `scheduled_instance_status_history` hold the ids as a JSON list, and an
+  empty string for none.
+- An open adds the three columns to a database that was created without
+  them (`pq.addColumns`, [Format version](#format-version)).
+- The worker database holds `runner_devices` in its
+  `scheduled_instance_status`, added by `migrations.sql`. Its format stays 5.
+
+**The cluster protocol stays 21.** A worker of a release up to v0.0.646
+decodes a deployment with `resources` and ignores the field: it sets no
+limit, gives no device and reports no device, while the primary counts its
+reservations. A protocol mismatch ends the session of a worker, and the
+upgrade of its software arrives over that session, so the number was not
+raised.
 
 ###### The software of a node
 
@@ -2561,7 +2677,6 @@ func Subscribe[S, T any](e *Engine, read func() S, project func(*Commit) (T, boo
 |---|---|
 | The browser stream (`webuihandler/state_stream.go`) | `Changes` and the block, for one frame |
 | `nodepublisher` | `Projection` and the number of the block |
-| The instance feed (`Engine.MustFetchScheduledSnapshotAndSubscribe`) | One `[]InstanceState` batch: the state of each instance that a mutation of the block names, by the instance or by its status |
 | `instances.RunSweep` | A wake, when the block put an instance into draining |
 | The ACME manager (`acmeissue/manager.go`) | A wake, when the block wrote a deployment, an instance, an attempt, a node or a node status |
 | `clusterhandler.RunEvictionWatch` | The block (`SubscribeBlocks`), for a node it marks evicted |
@@ -2617,7 +2732,9 @@ and the two maps of the barrier. There is no start of the scheduler and no
   operation name (a deployment, an instance, the status of an instance) and
   those the operation marked with `Block.Schedule(ids...)`, and runs every
   rule for each until nothing changes. An operation that names none costs
-  one pass over its mutations.
+  one pass over its mutations. It then runs the rules for the deployments
+  with a pending instance on a node the block gave room
+  ([The resources of a container](#the-resources-of-a-container)).
 - **What the rules write is an event of the primary.** The engine opens the
   events of `Engine.Self()` before `reconcile` and closes them after it. The
   instances the rules write are therefore a second event of the block,
@@ -2681,8 +2798,7 @@ callback or inside `Engine.View`.
 
 Subscriptions are `state.Subscribe(store, read, project)`, described under
 [Publication](#publication). The stream handler reads its opening snapshot
-in `read`, so no block can fall between the read and the first frame. The
-instance feed delivers one `[]InstanceState` batch for a block.
+in `read`, so no block can fall between the read and the first frame.
 
 The scheduler reads current desired, target and observed rows through the same
 transaction and appends immediate target changes there. Startup recovery is
@@ -3227,8 +3343,10 @@ spec, the running flag or the restart generation.
 `scheduled_instances` is one row for every instance a deployment had
 (`deployment_id`,
 `deployment_version`, the payload's `deployment{deployment_id, version}`,
-`node_id`, `instance_ordinal`, `state`, `in_view`, `metadata`) with the
-`(deployment_id, instance_ordinal, id)` and `node_id` indexes. No rule
+`node_id`, `instance_ordinal`, `state`, `pending_resource`, `in_view`,
+`metadata`) with the `(deployment_id, instance_ordinal, id)` and `node_id`
+indexes and the partial index of the instances of a node that are not
+finalised. No rule
 prunes an instance, and its latest status and the statuses it had stay with
 it. The reducer marks the view state at the close of an event, once per
 deployment the event touched (`markDeploymentView`): a finalized instance
@@ -3278,7 +3396,10 @@ applying the schema (`pq/format_version.go`). The schema files create every
 table in its final form: there is no `migrations.sql`, and a change of the
 form of a table is a conversion of the storage format. A table that a later
 release of the same format adds is created by the open, with no step of the
-format.
+format. A column that a later release of the same format adds, with a
+default that every existing row takes, is added by the open as well
+(`pq.addedColumns`: `pending_resource` of an instance and `runner_devices`
+of a status, since v0.0.647).
 
 | What the database holds | What the open does |
 |---|---|

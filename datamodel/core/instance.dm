@@ -8,8 +8,12 @@ type Instance@R2 {
         Finalized@2
         RunStandby@3
         RunDraining@4
+        // The node has no room for the instance. It holds nothing and no
+        // node receives it.
+        Pending@5
         transitions {
-            start -> RunServing | RunStandby
+            start -> RunServing | RunStandby | Pending
+            Pending -> RunServing | RunStandby | Finalized
             RunStandby -> RunServing | Terminate | Finalized
             RunServing -> RunDraining | Terminate | Finalized
             RunDraining -> Terminate | Finalized
@@ -19,6 +23,17 @@ type Instance@R2 {
     deployment@6: type DeploymentRef@C22 {
         deployment_id@1: Deployment.id
         version@2: PositiveU32
+    }
+    // The resource a Pending instance waits for.
+    pending_resource@7: ?enum PendingResource {
+        Memory@1
+        Cpu@2
+        NvidiaGpu@3
+    }
+    laws value {
+        pending_states_its_resource@3 {
+            prose "pending_resource is present exactly when state is Pending"
+        }
     }
     laws instance {
         fixed_after_creation@1 on update {

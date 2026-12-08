@@ -39,6 +39,13 @@ export const upgradeOrder = (machines) => (machines || [])
     .filter(machine => !machine.evicted)
     .sort((a, b) => (a.isPrimary - b.isPrimary) || (a.name || '').localeCompare(b.name || '') || a.id - b.id);
 
+// nvidiaLine is the NVIDIA software a machine reported, or '' when it reported
+// none. A machine states the driver it has loaded and the toolkit it found.
+export function nvidiaLine(driver, toolkit) {
+    if (!driver && !toolkit) return "";
+    return `driver ${driver || "not loaded"}, container toolkit ${toolkit || "not found"}`;
+}
+
 // softwareLine is the version a machine runs of a part, with the version it
 // is to run when that is another.
 export function softwareLine(running, wanted) {

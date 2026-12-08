@@ -316,13 +316,13 @@ export function buildDataset(now = Date.now()) {
     const nixSource = (target, repo = "github.com/acme/platform") => ({value: {nixImageBuild: {repo, flake: "flake.nix", target}}});
     const imageSource = (image) => ({value: {remoteImage: {image}}});
     const https = (hostname, containerPort, extra = {}) => ({hostname, config: {value: {https: {containerPort, backendProtocol: 2, certSource: {value: {acme: {challenge: 1}}}, ...extra}}}});
-    const deployment = ({id, name, spaceId, node, source, version, env = {}, running = true, ingress, ports, rollover = false, volume = "/data", mounts, serviceAccount}) => ({
+    const deployment = ({id, name, spaceId, node, source, version, env = {}, running = true, ingress, ports, rollover = false, volume = "/data", mounts, serviceAccount, resources}) => ({
         id, name, spaceId,
         spec: {
             ...(serviceAccount ? {serviceAccount} : {}),
             workload: {value: {container: {
                 source, version,
-                runtime: {envVars: env, defaultVolume: volume ? {containerPath: volume} : {disabled: true}, ...(mounts ? {assetMounts: mounts} : {})},
+                runtime: {envVars: env, defaultVolume: volume ? {containerPath: volume} : {disabled: true}, ...(mounts ? {assetMounts: mounts} : {}), ...(resources ? {resources} : {})},
                 upgradeStrategy: rollover ? 2 : 1,
                 ...(rollover ? {readinessSignal: {timeoutSeconds: 120}} : {}),
             }}},
@@ -349,13 +349,19 @@ export function buildDataset(now = Date.now()) {
             put(T.INSTANCE, id, {
                 id, nodeId: inst.node || base.node, instanceOrdinal: inst.ordinal || 0, state: inst.state || 0,
                 deployment: {deploymentId: base.id, version: record.version},
+                ...(inst.pendingResource ? {pendingResource: inst.pendingResource} : {}),
             }, {author: 0, at: record.at + 2e3});
+            if (inst.state === 5) {
+                instances.push({id, deploymentId: base.id, node: inst.node || base.node, version: record.version, status: 0, restarts: 0, runner: false});
+                continue;
+            }
             const runner = inst.runner === null ? undefined : {
                 runningPid: inst.pid || 4000 + id, runningArtifact: `sha256:${hex(`art:${base.id}:${record.version}`, 64)}`,
                 status: inst.status ?? 2, numberOfRestarts: inst.restarts || 0,
                 ...(inst.restarts ? {lastRestartAt: new Date(ago(inst.lastRestart || 40 * MIN))} : {}),
                 ...(inst.exitCode != null ? {exitCode: inst.exitCode} : {}),
                 ...(inst.crashReason ? {crashReason: inst.crashReason} : {}),
+                ...(inst.devices ? {devices: inst.devices} : {}),
                 networkDiagnostics: inst.diagnostics || [],
             };
             put(T.INSTANCE_STATUS, id, {
@@ -382,12 +388,14 @@ export function buildDataset(now = Date.now()) {
     [{status: 2}]);
 
     addDeployment({id: 3, name: "worker", spaceId: SPACE.prod, node: NODE.b, source: nixSource(".#worker-image"),
-        env: {DATABASE_PASSWORD: secretEnv(1, 2), QUEUE_CONCURRENCY: literalEnv("8"), FEATURE_FLAGS: plainValueEnv(1, 2)}},
+        env: {DATABASE_PASSWORD: secretEnv(1, 2), QUEUE_CONCURRENCY: literalEnv("8"), FEATURE_FLAGS: plainValueEnv(1, 2)},
+        resources: {memoryBytes: 16 * GIB, cpuMillis: 4000, devices: [{kind: 1, count: 1}]}},
     [{ago: 40 * DAY, version: C("worker-1")}, {ago: 11 * DAY, version: C("worker-2"), author: 4}],
-    [{status: 2, restarts: 1, lastRestart: 3 * DAY}]);
+    [{status: 2, restarts: 1, lastRestart: 3 * DAY, devices: ["GPU-3f1c9a52-7d0e-4b2a-9c61-0e8d4f2a7b13"]}]);
 
     addDeployment({id: 4, name: "postgres", spaceId: SPACE.prod, node: NODE.b, source: imageSource("docker.io/library/postgres"), volume: "/var/lib/postgresql/data",
-        env: {POSTGRES_PASSWORD: secretEnv(1, 3), POSTGRES_DB: literalEnv("shop"), PGDATA: literalEnv("/var/lib/postgresql/data/pgdata")}},
+        env: {POSTGRES_PASSWORD: secretEnv(1, 3), POSTGRES_DB: literalEnv("shop"), PGDATA: literalEnv("/var/lib/postgresql/data/pgdata")},
+        resources: {memoryBytes: 32 * GIB, cpuMillis: 8000, cpuLimitMillis: 16000}},
     [{ago: 90 * DAY, version: "16.3"}, {ago: 9 * DAY, version: "16.4", author: 4}],
     [{status: 2}]);
 
@@ -452,6 +460,11 @@ export function buildDataset(now = Date.now()) {
     addDeployment({id: 17, name: "reports", spaceId: SPACE.staging, node: NODE.c, source: imageSource("ghcr.io/acme/reports"), running: false, volume: "/var/lib/reports"},
     [{ago: 26 * DAY, version: "2.3.0", running: true, author: 3}, {ago: 2 * DAY, version: "2.3.0", running: false, author: 3}],
     [{status: 3, state: 2, updated: 2 * DAY}]);
+
+    addDeployment({id: 18, name: "trainer", spaceId: SPACE.dev, node: NODE.b, source: imageSource("ghcr.io/acme/trainer"), volume: "/checkpoints",
+        resources: {memoryBytes: 64 * GIB, cpuMillis: 16000, devices: [{kind: 1, count: 2}]}},
+    [{ago: 35 * MIN, version: "0.9.2", author: 3}],
+    [{state: 5, pendingResource: 3}]);
 
     // --- policies -------------------------------------------------------------
     const space = (spaceId) => ({target: {value: {space: {spaceId}}}});

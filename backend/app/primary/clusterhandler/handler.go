@@ -94,7 +94,7 @@ func requireMachine(ctx context.Context) (string, error) {
 
 func instancePredicateForNode(nodeID uint64) storage.InstancePredicate {
 	return func(state apigen.InstanceState) bool {
-		return state.Instance.NodeID == nodeID
+		return state.Instance.NodeID == nodeID && state.Instance.State.OnNode()
 	}
 }
 

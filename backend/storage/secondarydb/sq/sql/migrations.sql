@@ -7,3 +7,6 @@
 -- with the conversions to formats 3, 4 and 5. v0.0.644 is a required
 -- release: sq.Open refuses a database below format 5 and names v0.0.644 as
 -- the release to start first.
+
+-- The devices a run holds, added after v0.0.646.
+ALTER TABLE scheduled_instance_status ADD COLUMN runner_devices TEXT NOT NULL DEFAULT '';

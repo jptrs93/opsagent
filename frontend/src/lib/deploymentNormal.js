@@ -4,6 +4,8 @@
 // A value the rules of a spec refuse is left as it is, so the primary names
 // what is wrong with it.
 
+import {normalResources} from "./containerResources.js";
+
 const ROLLOVER = 2;
 
 const trimmed = value => String(value ?? '').trim();
@@ -92,6 +94,7 @@ export function normalSpec(spec) {
             for (const mount of runtime.crossDeploymentMounts || []) mount.containerPath = trimmed(mount.containerPath);
             for (const mount of runtime.assetMounts || []) mount.containerPath = trimmed(mount.containerPath);
             if (runtime.issuedTlsMount) runtime.issuedTlsMount.extraNames = (runtime.issuedTlsMount.extraNames || []).map(trimmed);
+            runtime.resources = normalResources(runtime.resources);
         }
     }
     for (const route of out?.networking?.ingress || []) {

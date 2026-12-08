@@ -4,7 +4,78 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-## v0.0.646
+## v0.0.647
+
+The storage format of the primary stays 7 and that of a node stays 5. An
+open adds columns to both. The cluster protocol is unchanged.
+
+### What changes
+
+- **A deployment states the resources of its container.** The runtime of a
+  deployment takes a `resources` block with `memory_bytes`, `cpu_millis`,
+  `cpu_limit_millis` and `nvidia_gpus`, in the editor and in HCL.
+  - `memory_bytes` is a reservation and a limit in one. A container that
+    passes it is killed and its run reads `OOM_KILLED`.
+  - `cpu_millis` is a share under contention, and `cpu_limit_millis` is a
+    hard limit.
+  - `nvidia_gpus` is a count of whole GPUs. A deployment that states one
+    states the `RECREATE` strategy.
+- **A write is refused only against the whole of a node.** A deployment
+  that states more memory, CPU or GPUs than its node has in total is
+  refused, and so is one that states resources on a node that has reported
+  no capacity.
+- **An instance that does not fit waits.** When the node has the capacity
+  in total and not free, the instance is `PENDING` with the resource it
+  waits for, and runs once the node has room. The Deployments page shows
+  *Waiting for memory*, *CPU* or *a GPU*. The memory a node can give is
+  its total less a reserve of 5%, at least 500 MiB and at most 8 GiB.
+- **Every container runs in a new place in the cgroup tree.** A container
+  that states `cpu` and the proxy stand under `/sys/fs/cgroup/opendeploy`,
+  and every other container and every Nix build under
+  `/sys/fs/cgroup/opendeploy/best_effort`. A container that runs when its
+  node is upgraded keeps its cgroup until its next start.
+- **The order of OOM kills changes for every deployment.** When a node runs
+  out of memory the kernel kills a container that states no memory or a Nix
+  build first, then a container that states memory, then the proxy, and the
+  agent last. A kill takes the whole container (`memory.oom.group`), and
+  its run reads `NODE_OUT_OF_MEMORY`. A container takes its place in this
+  order at its next start.
+- **A GPU is given to a container by CDI.** The node needs the NVIDIA
+  driver and the NVIDIA Container Toolkit 1.20.1 or later. OpenDeploy
+  installs neither. A run that cannot be given its GPU reads
+  `DEVICE_UNAVAILABLE` and is retried. No container has been given a GPU on
+  a machine with one before this release: the path is covered by unit
+  tests alone.
+- **A node states the NVIDIA software it finds.** The inspector of a node
+  shows the version of the driver and of the toolkit, for information. It
+  reads them at the start of the agent and every ten minutes.
+- **The inspector of a node shows what is reserved** of its memory, CPU and
+  GPUs.
+- **A fresh install refuses a machine without cgroup v2.** An upgrade does
+  not check.
+
+### What changes on disk
+
+- The primary adds `scheduled_instances.pending_resource` and
+  `runner_devices` to `scheduled_instance_status` and its history when it
+  opens its database.
+- A node adds `runner_devices` to `scheduled_instance_status` in
+  `secondary.db`.
+
+### Before upgrading
+
+- **Check that every node uses cgroup v2.** `stat -fc %T /sys/fs/cgroup`
+  prints `cgroup2fs` on such a node. On a node with cgroup v1 no container
+  is expected to start on this release. That case was not run.
+
+### Rollout
+
+- Workers first, the primary last, from Nodes › *Upgrade software*.
+- State no resources on a deployment until its node runs this release. A
+  node of an earlier release sets no limit and gives no GPU, while the
+  primary counts what the deployment reserves.
+
+## v0.0.646 (released 2026-12-07)
 
 Nothing on disk changes its form and the cluster protocol is unchanged.
 

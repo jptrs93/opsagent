@@ -416,6 +416,7 @@ export async function createNixDockerDeployment(page, {
   verifyLogs = true,
   networkingMode = NETWORKING_HOST,
   serviceAccount,
+  resources,
 } = {}) {
   await step(`open deployment dialog ${name}`, async () => {
     await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
@@ -499,6 +500,7 @@ export async function createNixDockerDeployment(page, {
     await setDeploymentEnvVars(dialog, env);
     if (assetMount) await setDeploymentAssetMount(dialog, assetMount);
     if (serviceAccount) await dialog.getByTestId('deployment-service-account-select').selectOption({label: serviceAccount});
+    if (resources) await setDeploymentResources(dialog, resources);
   });
   await step(`submit deployment ${name}`, async () => {
     const submit = byTestId(dialog, 'create-deployment-submit', dialog.getByRole('button', {name: 'Create'}));
@@ -899,16 +901,45 @@ export async function setDeploymentProcessUser(page, {name, machine = 'worker-1'
 }
 
 export async function expectDeploymentStartFailed(page, {name, machine = 'worker-1'} = {}) {
+  await expectDeploymentCrashReason(page, {name, machine, text: 'The agent could not start this container'});
+}
+
+export async function expectDeploymentCrashReason(page, {name, machine = 'worker-1', text} = {}) {
+  await expectInspectorNote(page, {name, machine, label: 'Crashed', note: `deployment-crash-reason-${name}`, text, timeout: RESTART_TIMEOUT});
+}
+
+export async function expectDeploymentWaiting(page, {name, machine = 'worker-1', label, text} = {}) {
+  await expectInspectorNote(page, {name, machine, label, note: `deployment-pending-${name}`, text, timeout: LONG_UI_TIMEOUT});
+}
+
+async function expectInspectorNote(page, {name, machine, label, note, text, timeout}) {
   await byTestId(page, 'nav-status', page.getByText('Deployments')).click();
   const row = deploymentRow(page, {name, machine});
-  await expect(row.getByTestId(`deployment-runner-status-${name}`)).toHaveText('Crashed', {timeout: RESTART_TIMEOUT});
+  await expect(row.getByTestId(`deployment-runner-status-${name}`)).toHaveText(label, {timeout});
   await row.locator('td').first().click();
   const inspector = page.getByTestId('deployment-inspector');
   await expect(inspector).toBeVisible();
-  await expect(inspector.locator(`[data-testid^="deployment-crash-reason-${name}"]`).first())
-    .toContainText('The agent could not start this container', {timeout: LONG_UI_TIMEOUT});
+  await expect(inspector.locator(`[data-testid^="${note}"]`).first()).toContainText(text, {timeout: LONG_UI_TIMEOUT});
   await inspector.getByLabel('Close inspector').click();
   await expect(inspector).toBeHidden();
+}
+
+async function setDeploymentResources(dialog, {memoryMiB, memoryGiB, cpu, cpuLimit} = {}) {
+  await dialog.getByTestId('deployment-resources-configure').click();
+  if (memoryMiB || memoryGiB) {
+    await dialog.getByTestId('deployment-memory-override').check();
+    await dialog.getByTestId('deployment-memory-unit').selectOption(memoryGiB ? 'GiB' : 'MiB');
+    await dialog.getByTestId('deployment-memory-value').fill(String(memoryGiB || memoryMiB));
+  }
+  if (cpu) {
+    await dialog.getByTestId('deployment-cpu-override').check();
+    await dialog.getByTestId('deployment-cpu-value').fill(String(cpu));
+  }
+  if (cpuLimit) {
+    await dialog.getByTestId('deployment-cpu-limit-override').check();
+    await dialog.getByTestId('deployment-cpu-limit-value').fill(String(cpuLimit));
+  }
+  await dialog.getByTestId('deployment-resources-configure').click();
 }
 
 // applyNodeProfile creates a node profile whose SSH section accepts no

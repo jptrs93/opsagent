@@ -32,12 +32,14 @@ second table; everything before it is about the per-container table.
   including exited processes. The registered PID is used per tick only for
   the netns-scoped procfs reads.
 - **One cgroup per run, from the container id.** Container ids are
-  `opendeploy-{deploymentID}-{version}-{instanceID}-{run}`, and
-  containerd's default OCI `cgroupsPath` is `/{namespace}/{id}`, so every
-  run a node ever creates has its own cgroup under `/sys/fs/cgroup/opendeploy`
-  without the runner setting a path: a respawn is a new directory, never a
-  reused one. The runner hands the sampler the path read back from the task's
-  OCI spec, for created and adopted containers alike. The installer's
+  `opendeploy-{deploymentID}-{version}-{instanceID}-{run}`, and the runner
+  states the OCI `cgroupsPath` as `/opendeploy/{id}` or
+  `/opendeploy/best_effort/{id}` ([engine.md](engine.md#the-cgroup-tree)),
+  so every run a node creates has its own cgroup: a respawn is a new
+  directory, never a reused one. A container of a release up to v0.0.646
+  has containerd's default, `/{namespace}/{id}`. The runner hands the
+  sampler the path read back from the task's OCI spec, for created and
+  adopted containers alike. The installer's
   containerd config uses the cgroupfs driver, under which the path is taken
   literally. `/proc/<pid>/cgroup` is read once at registration as a tripwire
   that logs a mismatch; the runner's path is still the one sampled, and the

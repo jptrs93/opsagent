@@ -23,6 +23,7 @@ var (
 	atDeploymentSpace  = apigen.At{}.F(3)
 	atContainer        = apigen.At{}.F(4).F(1).Alt(1)
 	atRuntime          = atContainer.F(2)
+	atResources        = atRuntime.F(12)
 	atNetworking       = apigen.At{}.F(4).F(2)
 	atServiceAccount   = apigen.At{}.F(4).F(3)
 	atRunning          = apigen.At{}.F(5).F(1)

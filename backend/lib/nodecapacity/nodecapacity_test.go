@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jptrs93/opsagent/backend/apigen"
@@ -96,5 +97,40 @@ func TestCountCPUList(t *testing.T) {
 		if _, err := countCPUList(list); err == nil {
 			t.Errorf("countCPUList(%q) did not fail", list)
 		}
+	}
+}
+
+func TestAMachineNeedsTheUnifiedCgroupTree(t *testing.T) {
+	sys := t.TempDir()
+	r := Reader{Sys: sys}
+	if err := os.MkdirAll(filepath.Join(sys, "fs", "cgroup", "memory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UnifiedCgroups(); err == nil || !strings.Contains(err.Error(), "cgroup v2") {
+		t.Fatalf("a machine with the cgroup v1 trees gave %v, want a refusal that names cgroup v2", err)
+	}
+	if err := os.WriteFile(filepath.Join(sys, "fs", "cgroup", "cgroup.controllers"), []byte("cpu memory\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UnifiedCgroups(); err != nil {
+		t.Fatalf("a machine with the unified tree gave %v", err)
+	}
+}
+
+func TestTheNvidiaSoftwareOfAMachine(t *testing.T) {
+	sys := t.TempDir()
+	missing := func(context.Context, ...string) ([]byte, error) { return nil, errors.New("nvidia-ctk: not found") }
+	if driver, toolkit := (Reader{Sys: sys, Ctk: missing}).NvidiaSoftware(context.Background()); driver != "" || toolkit != "" {
+		t.Fatalf("a machine with neither stated driver %q and toolkit %q", driver, toolkit)
+	}
+	write(t, filepath.Join(sys, "module/nvidia/version"), "570.86.16\n")
+	var asked []string
+	found := func(_ context.Context, args ...string) ([]byte, error) {
+		asked = args
+		return []byte("NVIDIA Container Toolkit CLI version 1.20.1\ncommit: 9b69590c7428470a72f2ae05f826412976af1395\n"), nil
+	}
+	driver, toolkit := (Reader{Sys: sys, Ctk: found}).NvidiaSoftware(context.Background())
+	if driver != "570.86.16" || toolkit != "1.20.1" || len(asked) != 1 || asked[0] != "--version" {
+		t.Fatalf("driver %q, toolkit %q, asked %v", driver, toolkit, asked)
 	}
 }

@@ -43,8 +43,8 @@ INSERT INTO scheduled_instance_status (
     preparer_inputs_status, preparer_image_status,
     runner_pid, runner_artifact, runner_status,
     runner_num_restarts, runner_last_restart_at, runner_extra_blob,
-    runner_exit_code, runner_crash_reason
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    runner_exit_code, runner_crash_reason, runner_devices
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertInstanceStatusParams struct {
@@ -62,6 +62,7 @@ type InsertInstanceStatusParams struct {
 	RunnerExtraBlob      []byte
 	RunnerExitCode       sql.NullInt64
 	RunnerCrashReason    int64
+	RunnerDevices        string
 }
 
 func (q *Queries) InsertInstanceStatus(ctx context.Context, arg InsertInstanceStatusParams) error {
@@ -80,6 +81,7 @@ func (q *Queries) InsertInstanceStatus(ctx context.Context, arg InsertInstanceSt
 		arg.RunnerExtraBlob,
 		arg.RunnerExitCode,
 		arg.RunnerCrashReason,
+		arg.RunnerDevices,
 	)
 	return err
 }
@@ -90,7 +92,7 @@ SELECT scheduled_instance_id, version, updated_at,
        preparer_inputs_status, preparer_image_status,
        runner_pid, runner_artifact, runner_status,
        runner_num_restarts, runner_last_restart_at, runner_extra_blob,
-       runner_exit_code, runner_crash_reason
+       runner_exit_code, runner_crash_reason, runner_devices
 FROM scheduled_instance_status
 WHERE scheduled_instance_id = ? AND version > ?
 ORDER BY version ASC
@@ -125,6 +127,7 @@ func (q *Queries) ListInstanceStatusesAbove(ctx context.Context, arg ListInstanc
 			&i.RunnerExtraBlob,
 			&i.RunnerExitCode,
 			&i.RunnerCrashReason,
+			&i.RunnerDevices,
 		); err != nil {
 			return nil, err
 		}
@@ -145,7 +148,7 @@ SELECT s.scheduled_instance_id, s.version, s.updated_at,
        s.preparer_inputs_status, s.preparer_image_status,
        s.runner_pid, s.runner_artifact, s.runner_status,
        s.runner_num_restarts, s.runner_last_restart_at, s.runner_extra_blob,
-       s.runner_exit_code, s.runner_crash_reason
+       s.runner_exit_code, s.runner_crash_reason, s.runner_devices
 FROM scheduled_instance_status s
 JOIN (
     SELECT scheduled_instance_id, MAX(version) AS version
@@ -178,6 +181,7 @@ func (q *Queries) ListLatestInstanceStatuses(ctx context.Context) ([]InstanceSta
 			&i.RunnerExtraBlob,
 			&i.RunnerExitCode,
 			&i.RunnerCrashReason,
+			&i.RunnerDevices,
 		); err != nil {
 			return nil, err
 		}

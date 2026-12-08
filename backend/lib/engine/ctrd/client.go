@@ -1,7 +1,6 @@
 package ctrd
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -16,7 +15,9 @@ import (
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/contrib/seccomp"
+	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
+	"github.com/containerd/containerd/v2/pkg/cdi"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
@@ -24,6 +25,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/ainit"
 	"github.com/jptrs93/opsagent/backend/lib/engine/registryauth"
 	"github.com/jptrs93/opsagent/backend/lib/log/logconsumer"
+	"github.com/jptrs93/opsagent/backend/lib/noderesources"
 	"github.com/jptrs93/opsagent/backend/lib/repo/githubcredentials"
 	"github.com/opencontainers/runtime-spec/specs-go"
 )
@@ -212,6 +214,17 @@ func (c *Client) RunTask(ctx context.Context, spec ContainerSpec) (*Task, error)
 
 	c.remove(ctx, cl, spec.ID)
 
+	if spec.Cgroup != nil {
+		Cgroups.reserve(spec.ID, *spec.Cgroup)
+	}
+	task, err := c.runTask(ctx, cl, spec)
+	if err != nil {
+		Cgroups.release(spec.ID)
+	}
+	return task, err
+}
+
+func (c *Client) runTask(ctx context.Context, cl *containerd.Client, spec ContainerSpec) (*Task, error) {
 	img, err := cl.GetImage(ctx, spec.Image)
 	if err != nil {
 		if errdefs.IsNotFound(err) {
@@ -340,13 +353,31 @@ func buildSpecOpts(spec ContainerSpec, img containerd.Image) []oci.SpecOpts {
 			specOpts = append(specOpts, oci.WithPidsLimit(r.Pids))
 		}
 	}
+	if spec.Cgroup != nil {
+		specOpts = append(specOpts, withCgroup(*spec.Cgroup, spec.ID))
+	}
 	if spec.DefaultSeccomp {
 		specOpts = append(specOpts, seccomp.WithDefaultProfile())
 	}
 	if len(mounts) > 0 {
 		specOpts = append(specOpts, oci.WithMounts(mounts))
 	}
+	// CDI adds mounts, hooks and environment to the spec, so nothing after it
+	// may replace those fields.
+	if len(spec.CDIDevices) > 0 {
+		specOpts = append(specOpts, withCDIDevices(spec.CDIDevices))
+	}
 	return specOpts
+}
+
+func withCDIDevices(devices []string) oci.SpecOpts {
+	inject := cdi.WithCDIDevices(devices...)
+	return func(ctx context.Context, client oci.Client, c *containers.Container, s *oci.Spec) error {
+		if err := inject(ctx, client, c, s); err != nil {
+			return fmt.Errorf("%w: %v", ErrDevice, err)
+		}
+		return nil
+	}
 }
 
 func beforeStart(ctx context.Context, container containerd.Container, fn func(uid, gid uint32) error) error {
@@ -379,6 +410,7 @@ func (c *Client) RunBuild(ctx context.Context, spec ContainerSpec, stdout, stder
 	}
 	ctx = c.withNS(ctx)
 	c.remove(ctx, cl, spec.ID)
+	spec.Cgroup = &Cgroup{BestEffort: true, CPUWeight: noderesources.UnreservedCPUWeight, OOMScoreAdj: noderesources.OOMScoreUnreserved}
 
 	img, err := cl.GetImage(ctx, spec.Image)
 	if err != nil {
@@ -443,29 +475,7 @@ func (c *Client) RunBuild(ctx context.Context, spec ContainerSpec, stdout, stder
 	if err != nil {
 		return BuildResult{}, fmt.Errorf("reading task exit status: %w", err)
 	}
-	return BuildResult{Code: code, OOMKilled: oomKilled(cgroupsPathOf(ctx, container))}, nil
-}
-
-// oomKilled reads the container cgroup's memory.events before the task is
-// deleted, which removes the cgroup.
-func oomKilled(cgroupsPath string) bool {
-	if cgroupsPath == "" {
-		return false
-	}
-	f, err := os.Open(filepath.Join("/sys/fs/cgroup", cgroupsPath, "memory.events"))
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) == 2 && fields[0] == "oom_kill" {
-			n, _ := strconv.Atoi(fields[1])
-			return n > 0
-		}
-	}
-	return false
+	return BuildResult{Code: code, OOMKilled: readOOMKill(cgroupsPathOf(ctx, container)) != NoOOMKill}, nil
 }
 
 // cgroupsPathOf returns the cgroup containerd assigned in the OCI spec, by
@@ -559,6 +569,12 @@ func (t *Task) CgroupsPath() string {
 	return t.cgroupsPath
 }
 
+// OOMKill is what the kernel's OOM killer did to the container. It is read
+// before Delete.
+func (t *Task) OOMKill() OOMKill {
+	return readOOMKill(t.cgroupsPath)
+}
+
 func (t *Task) Pid() uint32 {
 	if t.task == nil {
 		return 0
@@ -610,7 +626,9 @@ func (t *Task) Delete(ctx context.Context) error {
 		_, _ = t.task.Delete(ctx)
 	}
 	if t.container != nil {
-		return t.container.Delete(ctx, containerd.WithSnapshotCleanup)
+		err := t.container.Delete(ctx, containerd.WithSnapshotCleanup)
+		Cgroups.release(t.container.ID())
+		return err
 	}
 	return nil
 }

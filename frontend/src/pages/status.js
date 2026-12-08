@@ -22,6 +22,7 @@ import {deploymentUsages} from "../lib/referenceUsage.js";
 import {authorDisplayName} from "../lib/users.js";
 import {preparerPhase} from "../lib/preparerStatus.js";
 import {crashReasonText} from "../lib/crashReason.js";
+import {PENDING_LABELS, TARGET_FINALIZED, TARGET_PENDING, pendingLabel, pendingText} from "../lib/containerResources.js";
 import {formatDateTime} from "../lib/date.js";
 import {deletedDeploymentItem} from "../lib/deletedDeployment.js";
 import {spaceDot, spacesFilter} from "../components/spacesFilter.js";
@@ -329,7 +330,8 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
     const nodeId = placementNodeId(d.config);
     const node = nodeDisplayName(nodeId, machines);
     const nodeMissing = Boolean(nodeId) && !machinesByNodeId.has(nodeId);
-    const neverStarted = !d.instance && !desiredRunning(d.config);
+    const neverReported = (instance, status) => instance.state === TARGET_FINALIZED && !status;
+    const neverStarted = d.instance ? neverReported(d.instance, d.status) : !desiredRunning(d.config);
     const existingStatus = runner.status || (neverStarted ? STATUS_STOPPED : 0);
     const uiExistingStatus = nodeMissing && existingStatus === STATUS_RUNNING ? 0 : existingStatus;
     const instances = (d.instances || []).map((state) => {
@@ -339,8 +341,9 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
         const pinnedVersion = deploymentWorkload(state.config)?.version || '';
         const instanceNodeId = Number(instance.nodeId || nodeId);
         const instanceNodeMissing = Boolean(instanceNodeId) && !machinesByNodeId.has(instanceNodeId);
-        const instanceStatus = instanceRunner.status || 0;
+        const instanceStatus = instanceRunner.status || (neverReported(instance, state.status) ? STATUS_STOPPED : 0);
         const sourceView = deploymentSourceView(state.config);
+        const gpus = machinesByNodeId.get(instanceNodeId)?.gpus || [];
         return {
             instanceId: instance.id || 0,
             deploymentVersion: Number(instance.deployment?.version || 0),
@@ -357,6 +360,8 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
             // on, so a rollover shows each instance against its own version.
             prepareVersion: pinnedVersion || workload.version || '',
             targetState: instance.state || 0,
+            pendingResource: Number(instance.pendingResource || 0),
+            devices: (instanceRunner.devices || []).map(id => gpus.find(gpu => gpu.id === id)?.label || id),
             nodeMissing: instanceNodeMissing,
             ...sourceView,
         };
@@ -391,6 +396,7 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
         version: Number(meta.version || 0),
         blockSeq: deploymentBlockSeq(d.config),
         targetState: d.instance?.state || 0,
+        pendingResource: Number(d.instance?.pendingResource || 0),
         instances,
     };
 };
@@ -425,11 +431,12 @@ const dnsLabel = (s) => {
 };
 const deploymentDnsName = (name, spaceId) => `${dnsLabel(name)}.space-${spaceId}.internal`;
 
-const STATUS_ORDER = ['Running', 'Starting', 'Preparing', 'Stopped', 'Crashed', 'Prepare failed', 'Unknown', 'No Deployment', 'No existing deployment'];
+const STATUS_ORDER = ['Running', 'Starting', 'Preparing', ...PENDING_LABELS, 'Stopped', 'Crashed', 'Prepare failed', 'Unknown', 'No Deployment', 'No existing deployment'];
 const STATUS_TONE = {
     'Running': 'ok',
     'Starting': 'warn',
     'Preparing': 'busy',
+    ...Object.fromEntries(PENDING_LABELS.map(label => [label, 'warn'])),
     'Stopped': 'off',
     'Crashed': 'err',
     'Prepare failed': 'err',
@@ -444,15 +451,19 @@ const instanceStatusView = (member, instance) => {
     const hasExisting = instance.existingStatus !== STATUS_NO_DEPLOYMENT;
     const preRunner = !instance.runnerPresent ? preparerPhase(instance.preparer) : null;
     const nodeMissing = instance.nodeMissing ?? member.nodeMissing;
+    const pending = instance.targetState === TARGET_PENDING;
     let label;
-    if (preRunner) label = preRunnerNames[preRunner.tone];
+    if (pending) label = pendingLabel(instance.pendingResource);
+    else if (preRunner) label = preRunnerNames[preRunner.tone];
     else if (!hasExisting) label = 'No existing deployment';
     else if (nodeMissing && instance.existingStatus === 0) label = 'Unknown';
     else label = existingStatusNames[instance.existingStatus] || 'Unknown';
-    const note = label === 'Crashed' ? crashReasonText(instance.crashReason) : '';
+    const note = pending ? pendingText(instance.pendingResource, instance.node || member.node)
+        : label === 'Crashed' ? crashReasonText(instance.crashReason) : '';
     return {
         label,
         note,
+        pending,
         tone: `dep-st-${STATUS_TONE[label] || STATUS_TONE.Unknown}`,
         hasRunOutput: hasExisting && instance.runnerPresent,
         runOutputTitle: note ? `${note} Click to view the run output.` : "View run output",
@@ -1309,13 +1320,25 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
 
     const crashNotes = (row) => {
         const notes = subInstances(row)
-            .map((sub) => ({sub, note: instanceStatusView(sub.member, sub.instance).note}))
+            .map((sub) => ({sub, ...instanceStatusView(sub.member, sub.instance)}))
             .filter((entry) => entry.note);
         if (notes.length === 0) return '';
         return div({class: "flex flex-col gap-1 px-1 pt-2"},
-            ...notes.map(({sub, note}) => p({class: "dep-st-err text-[11px] leading-snug", "data-testid": `deployment-crash-reason-${sub.testSuffix}`},
+            ...notes.map(({sub, note, pending}) => p({
+                class: `${pending ? "dep-st-warn" : "dep-st-err"} text-[11px] leading-snug`,
+                "data-testid": `deployment-${pending ? "pending" : "crash-reason"}-${sub.testSuffix}`,
+            },
                 span({class: "font-mono text-gray-500"}, `#${sub.instance.instanceId || '-'} `),
                 note)));
+    };
+
+    const deviceNotes = (row) => {
+        const holders = subInstances(row).filter((sub) => (sub.instance.devices || []).length > 0);
+        if (holders.length === 0) return '';
+        return div({class: "flex flex-col gap-1 px-1 pt-2"},
+            ...holders.map((sub) => p({class: "text-[11px] leading-snug text-gray-400", "data-testid": `deployment-devices-${sub.testSuffix}`},
+                span({class: "font-mono text-gray-500"}, `#${sub.instance.instanceId || '-'} `),
+                `holds ${sub.instance.devices.join(", ")}`)));
     };
 
     const sectionLabel = (text, first = false) => p({class: `dep-section ${first ? "" : "dep-section-break"}`}, text);
@@ -1334,7 +1357,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             sectionLabel(`Last instances · ${row.instances.length}`),
             div({class: "px-2 pb-2"},
                 row.instances.length > 0
-                    ? [instancesTable(row), crashNotes(row)]
+                    ? [instancesTable(row), crashNotes(row), deviceNotes(row)]
                     : p({class: "px-1 py-1 text-xs text-gray-500", "data-testid": "deleted-deployment-no-instances"},
                         open.historyS.val ? "No instance ran." : "Loading..."))),
         div({class: "dep-hr flex flex-none flex-wrap gap-1.5 border-t px-3 py-2.5"},
@@ -1349,7 +1372,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             sectionLabel("Overview", true),
             factsTable(row),
             sectionLabel(`Instances · ${subInstances(row).length}`),
-            div({class: "px-2 pb-2"}, instancesTable(row), crashNotes(row)),
+            div({class: "px-2 pb-2"}, instancesTable(row), crashNotes(row), deviceNotes(row)),
             sectionLabel("Network policies"),
             div({class: "px-2 pb-2"}, deploymentNetworkPolicies(row.id, row.spaceId))),
         div({class: "dep-hr flex flex-none flex-wrap gap-1.5 border-t px-3 py-2.5"},

@@ -89,10 +89,7 @@ type Node@R3 {
             // the size of the filesystem that holds the data directory
             disk_bytes@3: PositiveU64
             devices@4: []type NodeDevice {
-                kind@1: enum DeviceKind {
-                    reserve @0
-                    NvidiaGpu@1
-                }
+                kind@1: DeviceKind
                 // the UUID of an NVIDIA GPU
                 id@2: NonEmptyString
                 model@3: NonEmptyString

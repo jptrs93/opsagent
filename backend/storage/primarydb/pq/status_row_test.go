@@ -49,7 +49,7 @@ func TestAStatusReadsBackFromItsRowAsItWasReported(t *testing.T) {
 		}),
 		Runner: apigen.Some(apigen.RunnerStatus{
 			RunningPid: apigen.Some(uint32(77)), RunningArtifact: "sha256:aa", Status: apigen.RunningStatus_RUNNING_STATUS_CRASHED,
-			NumberOfRestarts: 3, LastRestartAt: apigen.Some(now), NetworkDiagnostics: []string{"port 80 is taken"},
+			NumberOfRestarts: 3, LastRestartAt: apigen.Some(now), NetworkDiagnostics: []string{"port 80 is taken"}, Devices: []string{"GPU-a"},
 			ExitCode: apigen.Some(int32(143)), CrashReason: apigen.CrashReason_CRASH_REASON_START_FAILED,
 		}),
 	}

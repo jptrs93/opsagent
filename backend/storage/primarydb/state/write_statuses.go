@@ -50,7 +50,7 @@ func (a nodeAccess) Runs(instanceID uint64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return inst.Value.NodeID == a.node && inst.Value.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED, nil
+	return inst.Value.NodeID == a.node && inst.Value.State.OnNode(), nil
 }
 
 // instanceStatuses is the pathway of the operation group of instance

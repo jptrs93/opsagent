@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,10 +27,13 @@ const (
 	gitRoot      = "/srv/git"
 	releaseRoot  = "/srv/releases"
 	nixCacheRoot = "/srv/nix-cache"
+	archiveRoot  = "/srv/flake-archives"
 	nixCacheHost = "cache.nixos.org"
+
+	missingSuffix = ".missing"
 )
 
-var errNixCacheNotFound = errors.New("nix cache upstream not found")
+var errUpstreamNotFound = errors.New("upstream not found")
 
 func main() {
 	if err := run(); err != nil {
@@ -57,10 +61,13 @@ func run() error {
 }
 
 func prepare() error {
-	for _, dir := range []string{gitRoot, releaseRoot, nixCacheRoot, "/srv/registry"} {
+	for _, dir := range []string{gitRoot, releaseRoot, nixCacheRoot, archiveRoot, "/srv/registry"} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
+	}
+	if err := forgetMissingNixPaths(); err != nil {
+		return err
 	}
 	if err := mirrorRepo("jptrs93/opsagent", "https://github.com/jptrs93/opsagent.git"); err != nil {
 		return err
@@ -261,6 +268,10 @@ func (handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		handleNixCache(w, r)
 		return
 	}
+	if localPath, ok := flakeArchivePath(requestHost(r), path); ok {
+		handleFlakeArchive(w, r, localPath)
+		return
+	}
 	if strings.HasPrefix(path, "/repos/") {
 		if !localReleaseAPIPath(path) {
 			proxyUnknown(w, r)
@@ -333,9 +344,17 @@ func handleNixCache(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad OPD_NIX_CACHE_MODE", http.StatusInternalServerError)
 		return
 	}
-	if err := fetchAndCacheNixPath(r.URL.Path, localPath); err != nil {
-		if errors.Is(err, errNixCacheNotFound) {
+	if _, err := os.Stat(localPath + missingSuffix); err == nil {
+		http.NotFound(w, r)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "warning: nix cache miss path=%s upstream=https://%s%s\n", r.URL.Path, nixCacheHost, r.URL.Path)
+	if err := fetchToFile("https://"+nixCacheHost+r.URL.Path, localPath); err != nil {
+		if errors.Is(err, errUpstreamNotFound) {
 			fmt.Fprintf(os.Stderr, "warning: nix cache miss path=%s upstream=404\n", r.URL.Path)
+			if err := os.WriteFile(localPath+missingSuffix, nil, 0o644); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: nix cache miss not remembered path=%s err=%v\n", r.URL.Path, err)
+			}
 			http.NotFound(w, r)
 			return
 		}
@@ -357,9 +376,51 @@ func validNixCachePath(path string) bool {
 	return strings.HasPrefix(clean, "nar/")
 }
 
-func fetchAndCacheNixPath(path string, localPath string) error {
-	upstreamURL := "https://" + nixCacheHost + path
-	fmt.Fprintf(os.Stderr, "warning: nix cache miss path=%s upstream=%s\n", path, upstreamURL)
+func forgetMissingNixPaths() error {
+	return filepath.WalkDir(nixCacheRoot, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(path, missingSuffix) {
+			return err
+		}
+		return os.Remove(path)
+	})
+}
+
+func flakeArchivePath(host, path string) (string, bool) {
+	parts := splitPath(path)
+	if host != "github.com" || len(parts) != 4 || parts[2] != "archive" || !slices.Contains(flakeInputProxyRepos, parts[0]+"/"+parts[1]) {
+		return "", false
+	}
+	rev, isArchive := strings.CutSuffix(parts[3], ".tar.gz")
+	if !isArchive || len(rev) != 40 || strings.Trim(rev, "0123456789abcdef") != "" {
+		return "", false
+	}
+	return filepath.Join(archiveRoot, parts[0], parts[1], parts[3]), true
+}
+
+func handleFlakeArchive(w http.ResponseWriter, r *http.Request, localPath string) {
+	if fileNonEmpty(localPath) {
+		serveFile(w, r, localPath)
+		return
+	}
+	mode := strings.ToLower(env("OPD_REPO_MIRROR_PROXY_UNKNOWN", "false"))
+	if mode == "" || mode == "false" || mode == "0" || mode == "no" || mode == "none" {
+		http.NotFound(w, r)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "warning: flake archive miss path=%s upstream=https://github.com%s\n", r.URL.Path, r.URL.Path)
+	if err := fetchToFile("https://github.com"+r.URL.Path, localPath); err != nil {
+		if errors.Is(err, errUpstreamNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "warning: flake archive proxy failed path=%s err=%v\n", r.URL.Path, err)
+		http.Error(w, "flake archive proxy failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	serveFile(w, r, localPath)
+}
+
+func fetchToFile(upstreamURL string, localPath string) error {
 	tmp := localPath + ".tmp"
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return err
@@ -374,7 +435,7 @@ func fetchAndCacheNixPath(path string, localPath string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return errNixCacheNotFound
+		return errUpstreamNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("upstream returned %s", resp.Status)
@@ -620,7 +681,7 @@ func serveFile(w http.ResponseWriter, r *http.Request, path string) {
 }
 
 func allowedServedFile(path string) bool {
-	for _, root := range []string{releaseRoot, nixCacheRoot} {
+	for _, root := range []string{releaseRoot, nixCacheRoot, archiveRoot} {
 		if path == root || strings.HasPrefix(path, root+string(os.PathSeparator)) {
 			return true
 		}

@@ -445,3 +445,71 @@ test("the service account a deployment runs as is kept, changed and removed by t
     model.replaceDocument(document);
     assert.equal(model.form.serviceAccountId.val, 6);
 });
+
+test("the resources a deployment states are kept, changed and removed by the form", () => {
+    const GiB = 1024 ** 3;
+    const deployment = nixDeployment();
+    containerOf(deployment.deployment.spec).runtime = {resources: {memoryBytes: 2 * GiB, cpuMillis: 500, cpuLimitMillis: 1500, devices: [{kind: 1, count: 1}]}};
+    const model = new DeploymentCreationUpdate({mode: "update", deploymentRow: nixRow(), deployment, validateSource: fakeValidate().validateSource});
+    const form = model.form;
+    assert.deepEqual([form.containerMemoryValue.val, form.containerMemoryUnit.val, form.containerCpuValue.val, form.containerCpuLimitValue.val, form.containerGpuCount.val], ["2", "GiB", "0.5", "1.5", "1"]);
+    assert.deepEqual(containerOf(model.toDocument().spec).runtime.resources, {memoryBytes: 2 * GiB, cpuMillis: 500, cpuLimitMillis: 1500, devices: [{kind: 1, count: 1}]});
+    assert.equal(model.toUpdatePayload(), null, "a form that changes nothing sends nothing");
+
+    form.containerMemoryValue.val = "512";
+    form.containerMemoryUnit.val = "MiB";
+    form.containerCpuValue.val = "0.25";
+    form.containerCpuLimitOverride.val = false;
+    form.containerGpuOverride.val = false;
+    assert.deepEqual(containerOf(model.toUpdatePayload().update.spec.spec).runtime.resources, {memoryBytes: 512 * 1024 * 1024, cpuMillis: 250});
+
+    form.containerMemoryOverride.val = false;
+    form.containerCpuOverride.val = false;
+    assert.equal("resources" in containerOf(model.toUpdatePayload().update.spec.spec).runtime, false);
+
+    const document = model.toDocument();
+    containerOf(document.spec).runtime.resources = {memoryBytes: 5000000, devices: [{kind: 1, count: 2}]};
+    model.replaceDocument(document);
+    assert.deepEqual([form.containerMemoryValue.val, form.containerMemoryUnit.val, form.containerGpuCount.val, form.containerCpuOverride.val], ["5000000", "B", "2", false]);
+    assert.deepEqual(containerOf(model.toDocument().spec).runtime.resources, {memoryBytes: 5000000, devices: [{kind: 1, count: 2}]});
+});
+
+test("form: resources are checked by the value laws and against the capacity the node states", () => {
+    const GiB = 1024 ** 3;
+    const model = new DeploymentCreationUpdate({mode: "update", deploymentRow: nixRow(), deployment: nixDeployment(), validateSource: fakeValidate().validateSource});
+    const form = model.form;
+    const node = capacity => ({nodeOptions: [{id: 11, name: "worker-1", allowedSpaces: [1], capacity}]});
+    const reason = (capacity) => formInvalidReason(form, node(capacity));
+    assert.equal(reason(), "");
+
+    form.containerMemoryOverride.val = true;
+    form.containerMemoryValue.val = "3";
+    assert.equal(reason(), "Memory must be at least 4 MiB.");
+    form.containerMemoryValue.val = "1.5";
+    assert.equal(reason(), "Memory must be a whole number.");
+    form.containerMemoryValue.val = "32";
+    form.containerMemoryUnit.val = "GiB";
+    assert.equal(reason(), "");
+    assert.equal(reason({cpuCount: 4, memoryBytes: 16 * GiB, devices: []}), "Memory is more than the 16.0 GiB of worker-1.");
+    form.containerMemoryValue.val = "16";
+
+    form.containerCpuOverride.val = true;
+    form.containerCpuValue.val = "half";
+    assert.match(reason(), /^The CPU reservation must be a number of CPUs/);
+    form.containerCpuValue.val = "2";
+    form.containerCpuLimitOverride.val = true;
+    form.containerCpuLimitValue.val = "1.5";
+    assert.equal(reason(), "The CPU limit must be at least the CPU reservation.");
+    form.containerCpuLimitValue.val = "2";
+    assert.equal(reason({cpuCount: 4, memoryBytes: 16 * GiB, devices: []}), "");
+    assert.equal(reason({cpuCount: 1, memoryBytes: 16 * GiB, devices: []}), "The CPU reservation is more than the 1 CPU of worker-1.");
+
+    form.containerGpuOverride.val = true;
+    form.containerGpuCount.val = "0";
+    assert.equal(reason(), "The number of GPUs must be at least 1.");
+    form.containerGpuCount.val = "1";
+    assert.equal(reason({cpuCount: 4, memoryBytes: 16 * GiB, devices: []}), "worker-1 has no NVIDIA GPU.");
+    assert.equal(reason({cpuCount: 4, memoryBytes: 16 * GiB, devices: [{kind: 1, id: "GPU-a"}]}), "");
+    form.containerUpgradeStrategy.val = "2";
+    assert.match(reason(), /needs the Re-create upgrade strategy/);
+});

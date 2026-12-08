@@ -18,8 +18,9 @@ enum RunningStatus {
 }
 
 // CrashReason is set on a CRASHED status the agent caused, by ending the
-// container itself or by failing to start it. A container that exited on its
-// own has none: its exit_code says how it ended.
+// container itself or by failing to start it, and on one the kernel caused by
+// an OOM kill. A container that exited on its own has none: its exit_code
+// says how it ended.
 enum CrashReason {
   CRASH_REASON_UNSPECIFIED = 0;
   CRASH_REASON_NETWORK_RECOVERY_FAILED = 1;
@@ -27,6 +28,9 @@ enum CrashReason {
   CRASH_REASON_READINESS_LISTENER_FAILED = 3;
   CRASH_REASON_READINESS_TIMED_OUT = 4;
   CRASH_REASON_START_FAILED = 5;
+  CRASH_REASON_OOM_KILLED = 6;           // the container passed its own memory limit
+  CRASH_REASON_NODE_OUT_OF_MEMORY = 7;   // the kernel killed it because the node ran short
+  CRASH_REASON_DEVICE_UNAVAILABLE = 8;   // the node could not give the container a device of its spec
 }
 
 // PreparationStatus is the rollup across both preparation stages and gates
@@ -65,12 +69,23 @@ enum ImageStatus {
 // placement. The three RUN_* states are identical to the node: all three mean
 // run this placement. They differ only in what the network state derives from
 // them. Exactly one placement per (deployment, ordinal) is RUN_SERVING.
+// PENDING is an instance its node has no room for: it holds nothing, no node
+// receives it, and the scheduler gives it a RUN_* state once it fits.
 enum InstanceTarget {
   INSTANCE_TARGET_RUN_SERVING = 0;
   INSTANCE_TARGET_TERMINATE = 1;
   INSTANCE_TARGET_FINALIZED = 2;
   INSTANCE_TARGET_RUN_STANDBY = 3;
   INSTANCE_TARGET_RUN_DRAINING = 4;
+  INSTANCE_TARGET_PENDING = 5;
+}
+
+// PendingResource is the resource a PENDING instance waits for.
+enum PendingResource {
+  PENDING_RESOURCE_UNSPECIFIED = 0;
+  PENDING_RESOURCE_MEMORY = 1;
+  PENDING_RESOURCE_CPU = 2;
+  PENDING_RESOURCE_NVIDIA_GPU = 3;
 }
 
 // Instance is one placement of a deployment ordinal on a node,
@@ -81,6 +96,7 @@ message Instance {
   uint32 instance_ordinal = 3;
   InstanceTarget state = 4 [(buf.validate.field).enum.defined_only = true];
   DeploymentRef deployment = 6 [(cp.go_value) = true];
+  PendingResource pending_resource = 7 [(buf.validate.field).enum.defined_only = true];  // stated while the state is PENDING, and only then
   reserved 5;
   reserved "space_id";
 }
@@ -118,6 +134,7 @@ message RunnerStatus {
   repeated string network_diagnostics = 7;
   optional int32 exit_code = 8;
   CrashReason crash_reason = 9;
+  repeated string devices = 10;   // the ids of the devices of the node the run holds, as its capacity states them
   reserved 1;
   reserved "deployment_spec_version";
 }

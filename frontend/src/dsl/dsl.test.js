@@ -436,6 +436,33 @@ test("running deployments need a version, and nix builds need a commit sha", () 
     assert.deepEqual(evaluateDeployment(printed, catalog).instance, ok.instance);
 });
 
+test("resources are a block of the runtime with a block for each kind of device", () => {
+    const base = (resources, strategy = "") => `deployment {
+  name = "train"
+  space_id = space("prod")
+  spec { workload { source { remote_image { image = "ghcr.io/acme/train" } } runtime { ${resources} } ${strategy} } }
+  scheduling { placement { nodes = [node("primary")] } }
+}`;
+    const ok = evaluateDeployment(base("resources { memory_bytes = 2147483648 cpu_millis = 500 cpu_limit_millis = 1500 devices { kind = \"NvidiaGpu\" count = 1 } }"), catalog);
+    assert.deepEqual(messages(ok), []);
+    assert.deepEqual(ok.instance.spec.workload.runtime.resources, {memory_bytes: 2147483648, cpu_millis: 500, cpu_limit_millis: 1500, devices: [{kind: "NvidiaGpu", count: 1}]});
+    const printed = printDeployment(ok.instance, catalog);
+    assert.match(printed, /resources \{\n\s+memory_bytes\s+= 2147483648\n\s+cpu_millis\s+= 500\n\s+cpu_limit_millis = 1500\n\n\s+devices \{\n\s+count = 1\n/);
+    assert.deepEqual(evaluateDeployment(printed, catalog).instance, ok.instance);
+    assert.equal(evaluateDeployment(base(""), catalog).instance.spec.workload.runtime.resources, undefined);
+
+    const refused = (resources, strategy) => messages(evaluateDeployment(base(resources, strategy), catalog));
+    assert.deepEqual(refused("resources { }"), ["resources must state memory_bytes, cpu_millis, cpu_limit_millis or a device."]);
+    assert.deepEqual(refused("resources { memory_bytes = 4194303 }"), ["memory_bytes must be at least 4194304."]);
+    assert.deepEqual(refused("resources { cpu_millis = 0 }"), ["cpu_millis must be at least 1."]);
+    assert.deepEqual(refused("resources { cpu_millis = 500 cpu_limit_millis = 499 }"), ["cpu_limit_millis must be at least cpu_millis."]);
+    assert.deepEqual(refused("resources { cpu_limit_millis = 250 }"), []);
+    assert.deepEqual(refused("resources { devices { kind = \"NvidiaGpu\" count = 0 } }"), ["count must be at least 1."]);
+    assert.deepEqual(refused("resources { devices { kind = \"NvidiaGpu\" count = 1 } devices { kind = \"NvidiaGpu\" count = 1 } }"), ["A kind of device is stated once."]);
+    assert.deepEqual(refused("resources { devices { kind = \"NvidiaGpu\" count = 1 } }", 'upgrade_strategy = "Rollover" readiness_signal { }'),
+        ["A workload that states a device needs the Recreate strategy."]);
+});
+
 test("the generic evaluator and printer work for any root with declared functions", () => {
     const {schema, diagnostics} = compileSchema(`
         type Shelf root {

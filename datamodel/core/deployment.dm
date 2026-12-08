@@ -97,6 +97,34 @@ type Deployment@R1 {
                         }
                     }
                 }
+                // What an instance reserves and is limited to. A runtime
+                // that states none of it states no resources.
+                resources@12: ?type ContainerResources@C60 {
+                    // the reservation, which is also the limit
+                    memory_bytes@1: ?PositiveU64
+                    // the reservation, in thousandths of a CPU
+                    cpu_millis@2: ?PositiveU32
+                    // the hard limit, in thousandths of a CPU
+                    cpu_limit_millis@3: ?PositiveU32
+                    devices@4: []type DeviceRequest {
+                        kind@1: DeviceKind
+                        count@2: PositiveU32
+                    }
+                    laws value {
+                        states_a_resource@1 {
+                            prose "memory_bytes, cpu_millis or cpu_limit_millis is present, or devices is not empty"
+                        }
+                        memory_at_least_4_mib@2 {
+                            prose "memory_bytes, when present, is at least 4194304"
+                        }
+                        cpu_limit_at_least_reservation@3 {
+                            prose "cpu_limit_millis, when cpu_millis is present too, is at least cpu_millis"
+                        }
+                        devices_sorted_unique@4 {
+                            prose "devices are in ascending order of kind, and no kind is there twice"
+                        }
+                    }
+                }
                 laws value {
                     command_args_normal@1 {
                         prose "no element of override_command is empty or has surrounding white space"
@@ -120,6 +148,11 @@ type Deployment@R1 {
                 }
                 readiness_only_with_rollover@4 {
                     forbid upgrade_strategy != Rollover && readiness_signal is present
+                }
+                // A rollover runs two instances at once, and a device is held
+                // by one.
+                devices_need_recreate@5 {
+                    prose "a spec whose runtime states a device states the upgrade strategy Recreate"
                 }
             }
         }@1
@@ -330,6 +363,14 @@ type Deployment@R1 {
         }
         pinned_values_in_reach@22 {
             prose "every secret, plain value and asset the spec pins is in the space of this deployment or in the default space"
+        }
+        // The total capacity the node states at the time of the write. What
+        // runs on the node is not read, and an instance that does not fit
+        // when it is scheduled is Pending. An update that leaves the
+        // resources as they were is not checked, so a deployment on a node
+        // whose capacity fell can be stopped.
+        resources_within_node_capacity@26 on change {
+            prose "a create of a deployment that states resources, or an update that changes them, leaves each no greater than the capacity its node states: memory_bytes its memory, cpu_millis 1000 times its CPUs, and the count of a kind its devices of the kind; a node that states no capacity takes no deployment that states resources"
         }
     }
 }

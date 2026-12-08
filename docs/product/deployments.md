@@ -107,7 +107,7 @@ For private GHCR images, configure the GitHub token in Settings with a classic p
 
 | Variant | Fields | Description |
 |---|---|---|
-| `runtime` | `user`, `envVars`, `overrideCommand`, `overrideWorkingDir`, `defaultVolume`, `crossDeploymentMounts`, `mounts`, `assetMounts`, `devShmSizeKb`, `fileDescriptorLimit` | Runs the selected source as a container via containerd with OpenDeploy-supervised crash/backoff. Networking is controlled by `spec.networking`. `envVars` maps a name to an `EnvVar` whose `value` oneof is `literal {value}`, `secret {secret: SecretRef{secretId, version}}`, `plainValue {plainValue: PlainValueRef{plainValueId, version}}`, `asset {key, asset: AssetRef{assetId, version}}`, or `address {deploymentId, spaceId}`. A deployment may reference secrets only from its own space or the global space; creates, updates, and space moves reject other pins with `secret_reference_outside_space`, and the editor's HCL references are fully qualified as `secret("space", "folder/name"[, version])`, `plain_value(...)`, and `asset("space", "folder/key"[, version])`, where the space must be one of those two (the server enforces own-or-global locality for secret, plain value, and asset pins). `defaultVolume` controls the per-deployment data volume. `crossDeploymentMounts` references another same-node deployment by ID; `mounts` is the raw host-path escape hatch (`HostMount {hostPath, containerPath, permission}`). Mount permissions are explicit `READ_WRITE`, `READ_ONLY`, or, where supported, `READ_EXECUTE`. `user` is a numeric `uid[:gid]` or a name from the image's `/etc/passwd`, and empty means the image's own `USER`; it never refers to an account on the node. The default volume and the issued TLS files are owned by the uid and gid the container resolves it to. `upgradeStrategy` (`RECREATE` or `ROLLOVER`, never unspecified) and `readinessSignal` (`{timeoutSeconds}`, or empty for the default wait; required by ROLLOVER) are fields on `ContainerSpec`. Linux only. |
+| `runtime` | `user`, `envVars`, `overrideCommand`, `overrideWorkingDir`, `defaultVolume`, `crossDeploymentMounts`, `mounts`, `assetMounts`, `devShmSizeKb`, `fileDescriptorLimit`, `resources` | Runs the selected source as a container via containerd with OpenDeploy-supervised crash/backoff. Networking is controlled by `spec.networking`. `envVars` maps a name to an `EnvVar` whose `value` oneof is `literal {value}`, `secret {secret: SecretRef{secretId, version}}`, `plainValue {plainValue: PlainValueRef{plainValueId, version}}`, `asset {key, asset: AssetRef{assetId, version}}`, or `address {deploymentId, spaceId}`. A deployment may reference secrets only from its own space or the global space; creates, updates, and space moves reject other pins with `secret_reference_outside_space`, and the editor's HCL references are fully qualified as `secret("space", "folder/name"[, version])`, `plain_value(...)`, and `asset("space", "folder/key"[, version])`, where the space must be one of those two (the server enforces own-or-global locality for secret, plain value, and asset pins). `defaultVolume` controls the per-deployment data volume. `crossDeploymentMounts` references another same-node deployment by ID; `mounts` is the raw host-path escape hatch (`HostMount {hostPath, containerPath, permission}`). Mount permissions are explicit `READ_WRITE`, `READ_ONLY`, or, where supported, `READ_EXECUTE`. `user` is a numeric `uid[:gid]` or a name from the image's `/etc/passwd`, and empty means the image's own `USER`; it never refers to an account on the node. The default volume and the issued TLS files are owned by the uid and gid the container resolves it to. `upgradeStrategy` (`RECREATE` or `ROLLOVER`, never unspecified) and `readinessSignal` (`{timeoutSeconds}`, or empty for the default wait; required by ROLLOVER) are fields on `ContainerSpec`. Linux only. |
 
 `issuedTlsMount` (HCL `mount(issued_tls({ extra_names = [...] }), path)`)
 places a certificate issued by the cluster's workload CA at `path`. The
@@ -120,6 +120,62 @@ else, so a workload cannot obtain a certificate for another space's identity.
 A node fetches a certificate for each deployment version it runs, so every
 version, a restart included, starts its container with a new certificate and
 key under the same CA.
+
+#### Resources
+
+`resources` states what each instance of the deployment reserves and is
+limited to. Every field is optional, and a deployment that states none
+leaves `resources` out.
+
+| Field | HCL | Meaning |
+|---|---|---|
+| `memory_bytes` | `memory_bytes` | The memory an instance reserves, which is also its limit. The file cache of the container counts. An instance that passes it is killed. At least 4 MiB |
+| `cpu_millis` | `cpu_millis` | The CPU an instance reserves, in thousandths of a CPU. It is a share: the instance uses more while CPUs are idle, and under contention it receives 90 to 100% of the amount |
+| `cpu_limit_millis` | `cpu_limit_millis` | A hard limit on CPU, held even while CPUs are idle. It can be stated without `cpu_millis`, and is no less than it |
+| `devices` | `nvidia_gpus` | Whole devices of a kind, as a count. The one kind is an NVIDIA GPU. A deployment with a device states the `RECREATE` strategy |
+
+```hcl
+resources {
+  memory_bytes     = 8589934592
+  cpu_millis       = 2000
+  cpu_limit_millis = 4000
+  nvidia_gpus      = 1
+}
+```
+
+The UI form states memory in MiB or GiB and CPU in CPUs. The HCL block also
+holds `dev_shm_size_kb` and `file_descriptor_limit`, which are fields of
+`runtime`.
+
+- **A write is refused only against the whole node.** A create, or an
+  update that changes the resources, is refused when the deployment states
+  more memory, CPU or devices than its node has in total. What is free on
+  the node at that moment is not read. A node that states no capacity takes
+  no deployment that states resources.
+- **An instance that does not fit waits.** When the scheduler makes an
+  instance and the node has no room for what it reserves, the instance is
+  created with the target `PENDING`
+  ([Instance target state](#instance-target-state)).
+- **What can be reserved on a node** is all its CPUs, all its devices, and
+  its memory less the memory reserve: 5% of the memory, no less than
+  500 MiB and no more than 8 GiB. The inspector of a node shows what is
+  reserved.
+- **An instance that states no memory** reserves none and has no limit. It
+  uses what is free, and it is the first thing killed when the node runs
+  short. An instance that states no CPU shares about 5% of the node with the
+  other such instances when every CPU is reserved and busy.
+- **A rollover reserves twice.** The standby of a `ROLLOVER` counts beside
+  the instance it replaces. A deployment that reserves more than half of
+  what its node can give waits at every rollover until the node has room
+  for both.
+- **A GPU needs the host prepared**: the NVIDIA driver and the NVIDIA
+  Container Toolkit 1.20.1 or later on the node. The node chooses which GPU
+  an instance is given.
+- A node of a release up to v0.0.646 applies none of this: the primary
+  counts the reservations, and the node sets no limit and gives no device.
+
+How a node applies them is in
+[engine.md](../engineering/engine.md#container-resources).
 
 No deployment is in space 0. The agent and the proxy (`opendeploy-net`)
 that run on every node are not deployments: they are the software a node
@@ -366,8 +422,8 @@ Nix desired versions, when set, are full immutable commit hashes. Branch selecti
 ### Instance target state
 
 Set by the primary scheduler. It describes what a placement should be doing, and
-nothing else: `RUN_SERVING`, `RUN_STANDBY`, `RUN_DRAINING`, `TERMINATE`, and
-`FINALIZED`. A placement whose runner has stopped is finalized unconditionally —
+nothing else: `PENDING`, `RUN_SERVING`, `RUN_STANDBY`, `RUN_DRAINING`,
+`TERMINATE`, and `FINALIZED`. A placement whose runner has stopped is finalized unconditionally —
 whether a replacement exists, and whether anyone still wants to look at how it
 ended, are not questions about its schedule.
 
@@ -377,6 +433,20 @@ nothing in flight to wait for; draining it would keep a placement the config has
 moved past alive until some later version happened to succeed. This is what keeps
 a rollout that fails repeatedly — a prepare that errors, a container that never
 reports ready — from leaving one live placement per pushed version.
+
+A `PENDING` instance is one its node has no room for. It names the node of
+its deployment and states the first resource the node is short of in
+`pending_resource` (`MEMORY`, `CPU` or `NVIDIA_GPU`).
+
+- The node is not sent it: a pending instance is in no projection, the node
+  fetches none of its secrets and reports no status for it. The Deployments
+  page reads *Waiting for memory*, *Waiting for CPU* or *Waiting for a GPU*.
+- The scheduler places it, as `RUN_SERVING` or as `RUN_STANDBY` beside a
+  serving instance, in the block that gives the node room: an instance on
+  the node is finalized, or the node is written.
+- Which of several pending instances is placed first is not defined.
+- A pending instance whose deployment stops, is deleted or moves to another
+  version is finalized. It never ran.
 
 Finalized instances are therefore not display state. Storage keeps every
 instance. The Web UI state stream carries the last instance of each
@@ -401,10 +471,13 @@ Driven by the runner. Tracks the running container task with `running_pid`,
 `running_artifact`, `status` (`NO_DEPLOYMENT`, `RUNNING`, `STOPPED`, `STARTING`,
 `CRASHED`), `number_of_restarts`, and `last_restart_at`. It carries no
 version: the runner of an instance runs the version the instance pins.
+`devices` is the ids of the devices the run holds (the UUID of each GPU), and
+it is empty once the instance has stopped.
 
 A status that ends a run says how it ended. `exit_code` is the container's
 exit code when the runner saw it exit. `crash_reason` is set on a `CRASHED`
-status when the agent ended the container itself or could not start it:
+status when the agent ended the container itself, could not start it, or the
+kernel killed it for memory:
 
 | `crash_reason` | The agent ended the container, or gave up on the start, because |
 |---|---|
@@ -413,8 +486,11 @@ status when the agent ended the container itself or could not start it:
 | `READINESS_LISTENER_FAILED` | the readiness listener of a rollover candidate failed, or could not be resumed after an agent restart |
 | `READINESS_TIMED_OUT` | a rollover candidate did not report ready before the readiness timeout |
 | `START_FAILED` | the container could not be created or started, for example because `user` names a user the image does not have. The start is retried with the backoff |
+| `OOM_KILLED` | the container passed the memory its deployment states, and the kernel killed it |
+| `NODE_OUT_OF_MEMORY` | the node ran short of memory and the kernel killed the container, which passed no limit of its own |
+| `DEVICE_UNAVAILABLE` | the node could not give the container a device it reserves: none of the kind is free, the device is gone, or the injection failed. The start is retried with the backoff |
 
-A container that exits on its own has no `crash_reason`. When the agent ends
+A container that exits on its own for any other cause has no `crash_reason`. When the agent ends
 a container and waits for it, the status carries both: the reason, and the
 exit code of the signal the agent sent (143 for `SIGTERM`, 137 for `SIGKILL`).
 The reason belongs to that one status. The next status the runner publishes

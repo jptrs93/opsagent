@@ -468,6 +468,9 @@ func (c *config) run() error {
 	if err := c.nodeProfileChecks(); err != nil {
 		return err
 	}
+	if err := c.containerResourceChecks(); err != nil {
+		return err
+	}
 	if err := c.archiveChecks(); err != nil {
 		return err
 	}
@@ -2874,6 +2877,7 @@ func (c *config) runPlaywrightFlows() error {
 		"OPD_ARCHIVE_STATE":               "/work/test-results/archive.env",
 		"OPD_VOLUME_OWNER_STATE":          "/work/test-results/volume-owner.env",
 		"OPD_NODE_PROFILE_STATE":          "/work/test-results/node-profile.env",
+		"OPD_CONTAINER_RESOURCES_STATE":   "/work/test-results/container-resources.env",
 		"OPD_NODE_PROFILE_USER":           nodeProfileUser,
 		"OPD_NODE_PROFILE_LIMA_KEY":       nodeProfileLimaKey,
 		"OPD_NODE_PROFILE_TEST_KEY":       nodeProfileTestKey,

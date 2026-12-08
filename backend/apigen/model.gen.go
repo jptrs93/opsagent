@@ -76,8 +76,9 @@ const (
 )
 
 // CrashReason is set on a CRASHED status the agent caused, by ending the
-// container itself or by failing to start it. A container that exited on its
-// own has none: its exit_code says how it ended.
+// container itself or by failing to start it, and on one the kernel caused by
+// an OOM kill. A container that exited on its own has none: its exit_code
+// says how it ended.
 type CrashReason int32
 
 const (
@@ -87,6 +88,9 @@ const (
 	CrashReason_CRASH_REASON_READINESS_LISTENER_FAILED CrashReason = 3
 	CrashReason_CRASH_REASON_READINESS_TIMED_OUT       CrashReason = 4
 	CrashReason_CRASH_REASON_START_FAILED              CrashReason = 5
+	CrashReason_CRASH_REASON_OOM_KILLED                CrashReason = 6
+	CrashReason_CRASH_REASON_NODE_OUT_OF_MEMORY        CrashReason = 7
+	CrashReason_CRASH_REASON_DEVICE_UNAVAILABLE        CrashReason = 8
 )
 
 // PreparationStatus is the rollup across both preparation stages and gates
@@ -131,6 +135,8 @@ const (
 // placement. The three RUN_* states are identical to the node: all three mean
 // run this placement. They differ only in what the network state derives from
 // them. Exactly one placement per (deployment, ordinal) is RUN_SERVING.
+// PENDING is an instance its node has no room for: it holds nothing, no node
+// receives it, and the scheduler gives it a RUN_* state once it fits.
 type InstanceTarget int32
 
 const (
@@ -139,6 +145,17 @@ const (
 	InstanceTarget_INSTANCE_TARGET_FINALIZED    InstanceTarget = 2
 	InstanceTarget_INSTANCE_TARGET_RUN_STANDBY  InstanceTarget = 3
 	InstanceTarget_INSTANCE_TARGET_RUN_DRAINING InstanceTarget = 4
+	InstanceTarget_INSTANCE_TARGET_PENDING      InstanceTarget = 5
+)
+
+// PendingResource is the resource a PENDING instance waits for.
+type PendingResource int32
+
+const (
+	PendingResource_PENDING_RESOURCE_UNSPECIFIED PendingResource = 0
+	PendingResource_PENDING_RESOURCE_MEMORY      PendingResource = 1
+	PendingResource_PENDING_RESOURCE_CPU         PendingResource = 2
+	PendingResource_PENDING_RESOURCE_NVIDIA_GPU  PendingResource = 3
 )
 
 // NodeComponent is the software of a node whose log a query reads. A node
@@ -1066,17 +1083,34 @@ type RemoteImage struct {
 
 type ContainerRuntime struct {
 	unknownFields         []byte
-	User                  string                 `json:"user,omitempty"`
-	EnvVars               map[string]EnvVar      `json:"env_vars,omitempty"`
-	OverrideCommand       []string               `json:"override_command,omitempty"`
-	OverrideWorkingDir    string                 `json:"override_working_dir,omitempty"`
-	DefaultVolume         DefaultVolumeMount     `json:"default_volume"`
-	CrossDeploymentMounts []CrossDeploymentMount `json:"cross_deployment_mounts,omitempty"`
-	Mounts                []HostMount            `json:"mounts,omitempty"`
-	AssetMounts           []AssetMount           `json:"asset_mounts,omitempty"`
-	DevShmSizeKb          Maybe[uint32]          `json:"dev_shm_size_kb,omitzero"`
-	FileDescriptorLimit   Maybe[uint32]          `json:"file_descriptor_limit,omitzero"`
-	IssuedTlsMount        Maybe[IssuedTLSMount]  `json:"issued_tls_mount,omitzero"`
+	User                  string                    `json:"user,omitempty"`
+	EnvVars               map[string]EnvVar         `json:"env_vars,omitempty"`
+	OverrideCommand       []string                  `json:"override_command,omitempty"`
+	OverrideWorkingDir    string                    `json:"override_working_dir,omitempty"`
+	DefaultVolume         DefaultVolumeMount        `json:"default_volume"`
+	CrossDeploymentMounts []CrossDeploymentMount    `json:"cross_deployment_mounts,omitempty"`
+	Mounts                []HostMount               `json:"mounts,omitempty"`
+	AssetMounts           []AssetMount              `json:"asset_mounts,omitempty"`
+	DevShmSizeKb          Maybe[uint32]             `json:"dev_shm_size_kb,omitzero"`
+	FileDescriptorLimit   Maybe[uint32]             `json:"file_descriptor_limit,omitzero"`
+	IssuedTlsMount        Maybe[IssuedTLSMount]     `json:"issued_tls_mount,omitzero"`
+	Resources             Maybe[ContainerResources] `json:"resources,omitzero"`
+}
+
+// ContainerResources is what an instance reserves and is limited to. Each
+// field is optional, and a runtime with no field states no resources message.
+type ContainerResources struct {
+	unknownFields  []byte
+	MemoryBytes    Maybe[uint64]   `json:"memory_bytes,omitzero"`
+	CpuMillis      Maybe[uint32]   `json:"cpu_millis,omitzero"`
+	CpuLimitMillis Maybe[uint32]   `json:"cpu_limit_millis,omitzero"`
+	Devices        []DeviceRequest `json:"devices,omitempty"`
+}
+
+type DeviceRequest struct {
+	unknownFields []byte
+	Kind          DeviceKind `json:"kind"`
+	Count         uint32     `json:"count"`
 }
 
 type EnvVar struct {
@@ -1277,11 +1311,12 @@ type DeploymentExpectedBlockSeq struct {
 // pinned to one deployment version.
 type Instance struct {
 	unknownFields   []byte
-	ID              uint64         `json:"id"`
-	NodeID          uint64         `json:"node_id"`
-	InstanceOrdinal uint32         `json:"instance_ordinal"`
-	State           InstanceTarget `json:"state"`
-	Deployment      DeploymentRef  `json:"deployment"`
+	ID              uint64          `json:"id"`
+	NodeID          uint64          `json:"node_id"`
+	InstanceOrdinal uint32          `json:"instance_ordinal"`
+	State           InstanceTarget  `json:"state"`
+	Deployment      DeploymentRef   `json:"deployment"`
+	PendingResource PendingResource `json:"pending_resource"`
 }
 
 type DeploymentRef struct {
@@ -1319,6 +1354,7 @@ type RunnerStatus struct {
 	NetworkDiagnostics []string         `json:"network_diagnostics,omitempty"`
 	ExitCode           Maybe[int32]     `json:"exit_code,omitzero"`
 	CrashReason        CrashReason      `json:"crash_reason"`
+	Devices            []string         `json:"devices,omitempty"`
 }
 
 // DeploymentRecord is one version of a deployment with the metadata of the
@@ -2950,6 +2986,12 @@ type NodeReportedStatus struct {
 	Proxy Maybe[ProxyStatus] `json:"proxy,omitzero"`
 	// The versions of containerd and runc the node holds.
 	RuntimeVersions string `json:"runtime_versions,omitempty"`
+	// The version of the NVIDIA kernel driver the machine has loaded and of
+	// the NVIDIA Container Toolkit it has installed, for information. Each is
+	// empty on a machine without it. The node reads them at its start and
+	// every ten minutes.
+	NvidiaDriverVersion           string `json:"nvidia_driver_version,omitempty"`
+	NvidiaContainerToolkitVersion string `json:"nvidia_container_toolkit_version,omitempty"`
 }
 
 type ReconcileFailure struct {

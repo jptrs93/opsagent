@@ -35,14 +35,24 @@ type InstanceStatus@R16 {
         network_diagnostics@7: []string
         exit_code@8: ?i32
         // Set on a crashed status that the agent caused, by ending the
-        // container itself or by failing to start it. A container that
-        // exited on its own has none: exit_code says how it ended.
+        // container itself or by failing to start it, and on one the kernel
+        // caused by an OOM kill. A container that exited on its own has
+        // none: exit_code says how it ended.
         crash_reason@9: ?enum CrashReason {
             NetworkRecoveryFailed@1
             NetworkPublishFailed@2
             ReadinessListenerFailed@3
             ReadinessTimedOut@4
             StartFailed@5
+            // the container passed its own memory limit
+            OomKilled@6
+            // the kernel killed it because the node ran short
+            NodeOutOfMemory@7
+            // the node could not give the container a device of its spec
+            DeviceUnavailable@8
         }
+        // The ids of the devices of the node the run holds, as the capacity
+        // of the node states them.
+        devices@10: []string
     }
 }
