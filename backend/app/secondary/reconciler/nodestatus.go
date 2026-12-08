@@ -23,12 +23,15 @@ func (r *Reconciler) reportNodeStatus() {
 	if !settled {
 		return
 	}
-	profile, sshFailure, settled := r.profiles.outcome()
+	profile, sshFailure, sudoFailure, settled := r.profiles.outcome()
 	if !settled {
 		return
 	}
 	if sshFailure != "" {
 		failures = append(failures, apigen.ReconcileFailure{Part: apigen.ReconcilePart_RECONCILE_PART_PROFILE_SSH, Reason: sshFailure})
+	}
+	if sudoFailure != "" {
+		failures = append(failures, apigen.ReconcileFailure{Part: apigen.ReconcilePart_RECONCILE_PART_PROFILE_SUDO, Reason: sudoFailure})
 	}
 	status := apigen.NodeReportedStatus{
 		NodeVersion:                   r.nodeVersion,

@@ -29,16 +29,21 @@ func profile(kind apigen.MutationKind, id uint64, version uint32, name string, s
 	return mutation(kind, nodeProfileT, id, version, apigen.CoreEntityValueOneof{NodeProfile: p})
 }
 
+func sudoProfile(name string, users ...string) apigen.Mutation {
+	p := &apigen.NodeProfile{Name: name, Sudo: apigen.Some(apigen.Sudo{PasswordlessUsers: users})}
+	return mutation(pq.Create, nodeProfileT, 0, 1, apigen.CoreEntityValueOneof{NodeProfile: p})
+}
+
 // keysOnly is an Exact section that accepts the keys for the account ops
 // alone.
 func keysOnly(keys ...string) *apigen.SshServer {
-	account := apigen.SshAccount{User: "ops"}
+	access := apigen.SshAccess{Users: []string{"ops"}}
 	for _, k := range keys {
-		account.AuthorizedKeys = append(account.AuthorizedKeys, apigen.AuthorizedKey{Key: k})
+		access.AuthorizedKeys = append(access.AuthorizedKeys, apigen.AuthorizedKey{Key: k})
 	}
 	ssh := &apigen.SshServer{Mode: apigen.SshKeysMode_SSH_KEYS_MODE_EXACT}
 	if len(keys) > 0 {
-		ssh.Accounts = []apigen.SshAccount{account}
+		ssh.Access = []apigen.SshAccess{access}
 	}
 	return ssh
 }
@@ -48,19 +53,28 @@ func TestANodeProfileIsWrittenWithItsLaws(t *testing.T) {
 	worker := nodestest.EnsureNode(store, "worker", "worker-id", netip.MustParseAddr("10.0.0.2"), "")
 
 	breaksValue(t, w, breaks(apigen.LawSshServerExactNeedsAWayIn, ".3"), profile(pq.Create, 0, 1, "ops", keysOnly()))
-	breaksValue(t, w, breaks(apigen.LawSshAccountKeysUnique, ".3.3[0].2[1].1"), profile(pq.Create, 0, 1, "ops", keysOnly(keyA, keyA+" other comment")))
-	breaksValue(t, w, breaks(apigen.LawSshAccountKeysOneLine, ".3.3[0].2[0].1"), profile(pq.Create, 0, 1, "ops", keysOnly(keyA+"\n"+keyB)))
+	breaksValue(t, w, breaks(apigen.LawSshAccessKeysUnique, ".3.3[0].2[1].1"), profile(pq.Create, 0, 1, "ops", keysOnly(keyA, keyA+" other comment")))
+	breaksValue(t, w, breaks(apigen.LawSshAccessKeysOneLine, ".3.3[0].2[0].1"), profile(pq.Create, 0, 1, "ops", keysOnly(keyA+"\n"+keyB)))
 	breaksValue(t, w, breaks(apigen.LawLabelTrimmed, ".2"), profile(pq.Create, 0, 1, " ops", nil))
 	twice := keysOnly(keyA)
-	twice.Accounts = append(twice.Accounts, twice.Accounts[0])
-	breaksValue(t, w, breaks(apigen.LawSshServerAccountsUnique, ".3.3[1].1"), profile(pq.Create, 0, 1, "ops", twice))
+	twice.Access[0].Users = []string{"ops", "deploy", "ops"}
+	breaksValue(t, w, breaks(apigen.LawSshAccessUsersUnique, ".3.3[0].1[2]"), profile(pq.Create, 0, 1, "ops", twice))
 	badName := keysOnly(keyA)
-	badName.Accounts[0].User = "Ops/../root"
-	breaksValue(t, w, breaks(apigen.LawSshAccountUserIsAnAccountName, ".3.3[0].1"), profile(pq.Create, 0, 1, "ops", badName))
+	badName.Access[0].Users = []string{"ops", "Ops/../root"}
+	breaksValue(t, w, breaks(apigen.LawSshAccessUserIsAnAccountName, ".3.3[0].1[1]"), profile(pq.Create, 0, 1, "ops", badName))
+	noUser := keysOnly(keyA)
+	noUser.Access[0].Users = nil
+	breaksValue(t, w, breaks(apigen.LawSshAccessHasAUser, ".3.3[0].1"), profile(pq.Create, 0, 1, "ops", noUser))
 	noKey := keysOnly(keyA)
-	noKey.Accounts[0].AuthorizedKeys = nil
+	noKey.Access[0].AuthorizedKeys = nil
 	noKey.PasswordAuthentication = true
-	breaksValue(t, w, breaks(apigen.LawSshAccountHasAKey, ".3.3[0].2"), profile(pq.Create, 0, 1, "ops", noKey))
+	breaksValue(t, w, breaks(apigen.LawSshAccessHasAKey, ".3.3[0].2"), profile(pq.Create, 0, 1, "ops", noKey))
+	breaksValue(t, w, breaks(apigen.LawSudoUserIsAnAccountName, ".4.1[0]"), sudoProfile("ops", "ALL"))
+	breaksValue(t, w, breaks(apigen.LawSudoUsersUnique, ".4.1[1]"), sudoProfile("ops", "ops", "ops"))
+	mustRun(t, w, sudoProfile("admins", "ops", "deploy"))
+	inTwoGroups := keysOnly(keyA)
+	inTwoGroups.Access = append(inTwoGroups.Access, apigen.SshAccess{Users: []string{"ops"}, AuthorizedKeys: []apigen.AuthorizedKey{{Key: keyB}}})
+	mustRun(t, w, profile(pq.Create, 0, 1, "two groups", inTwoGroups))
 	addedNoKeys := &apigen.SshServer{Mode: apigen.SshKeysMode_SSH_KEYS_MODE_ADDED}
 	mustRun(t, w, profile(pq.Create, 0, 1, "own keys", addedNoKeys))
 
@@ -135,11 +149,11 @@ func TestTheProjectionOfANodeHoldsItsProfile(t *testing.T) {
 		t.Fatalf("a node that references no profile holds %+v", p)
 	}
 	mustRun(t, w, nodeUpdate(t, w, worker.ID, func(n *apigen.Node) { n.Profile = apigen.Some(id) }))
-	if p := held(); p == nil || p.Profile.ID != id || p.Version != 1 || len(p.Profile.Ssh.Value.Accounts[0].AuthorizedKeys) != 1 {
+	if p := held(); p == nil || p.Profile.ID != id || p.Version != 1 || len(p.Profile.Ssh.Value.Access[0].AuthorizedKeys) != 1 {
 		t.Fatalf("the profile of the node = %+v, want profile %d at version 1", p, id)
 	}
 	mustRun(t, w, profile(pq.Update, id, 2, "ops", keysOnly(keyA, keyB)))
-	if p := held(); p == nil || p.Version != 2 || len(p.Profile.Ssh.Value.Accounts[0].AuthorizedKeys) != 2 {
+	if p := held(); p == nil || p.Version != 2 || len(p.Profile.Ssh.Value.Access[0].AuthorizedKeys) != 2 {
 		t.Fatalf("the profile of the node after an update = %+v, want version 2 with two keys", p)
 	}
 	mustRun(t, w, nodeUpdate(t, w, worker.ID, func(n *apigen.Node) { n.Profile = apigen.Maybe[uint64]{} }))

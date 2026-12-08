@@ -16,15 +16,16 @@ message NodeProfile {
   uint64 id = 1 [(cp.js_type) = "number"];
   string name = 2 [(buf.validate.field).string = {min_len: 1, max_len: 64}];
   SshServer ssh = 3;
+  Sudo sudo = 4;
 }
 
 // SshServer is the OpenSSH server of the machine: whether it accepts
-// passwords, and the keys each account accepts. The profile creates no
+// passwords, and the keys its accounts accept. The profile creates no
 // account.
 message SshServer {
   bool password_authentication = 1;
   SshKeysMode mode = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
-  repeated SshAccount accounts = 3;
+  repeated SshAccess access = 3;
 }
 
 // SshKeysMode is how the keys of a profile stand beside the keys an account
@@ -38,9 +39,13 @@ enum SshKeysMode {
   SSH_KEYS_MODE_EXACT = 2;
 }
 
-// SshAccount is the keys one account of the machine accepts.
-message SshAccount {
-  string user = 1 [(buf.validate.field).string.min_len = 1];
+// SshAccess is a group of keys and the accounts of the machine that accept
+// them. An account that several groups list accepts the keys of each.
+//
+// users was one name, user, up to v0.0.647. A list of one name is the same
+// bytes, so a profile of that release reads as one group for each account.
+message SshAccess {
+  repeated string users = 1 [(buf.validate.field).repeated.items.string.min_len = 1];
   repeated AuthorizedKey authorized_keys = 2;
 }
 
@@ -50,13 +55,21 @@ message AuthorizedKey {
   string comment = 2;
 }
 
+// Sudo is the accounts of the machine that run any command with sudo
+// without a password. It takes nothing from an account that another file of
+// the machine gives it to.
+message Sudo {
+  repeated string passwordless_users = 1 [(buf.validate.field).repeated.items.string.min_len = 1];
+}
+
 // AppliedProfile is the profile a node applied to its machine, or failed to
 // apply a section of: the profile and the version of it. The profile may be
 // deleted since, so the id is no reference.
 message AppliedProfile {
   uint64 profile_id = 1 [(cp.js_type) = "number"];
   uint64 version = 2 [(cp.js_type) = "number"];
-  // The accounts the SSH section lists that the machine does not have, in
-  // ascending order. Their keys are written and sign in to nothing.
-  repeated string ssh_missing_accounts = 3;
+  // The accounts the profile lists that the machine does not have, in
+  // ascending order. What the profile states of them is written and gives
+  // nothing until the account exists.
+  repeated string missing_accounts = 3;
 }

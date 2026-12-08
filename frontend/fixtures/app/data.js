@@ -205,14 +205,14 @@ export function buildDataset(now = Date.now()) {
     ];
     const OPS_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3m9yQe2Vb7Lr0hQf8sXc1nTzP4wJgA6dUo5RkiE2Ht";
     const CI_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF0aT7cWq3nLm8XyB2vR6eJd9Kp1sHu4GzQo5iNw3Cfb";
-    put(T.NODE_PROFILE, 1, {id: 1, name: "keys-only", ssh: {passwordAuthentication: false, mode: 2, accounts: [
-        {user: "ubuntu", authorizedKeys: [{key: OPS_KEY, comment: "ops@laptop"}]},
-        {user: "deploy", authorizedKeys: [{key: CI_KEY, comment: "ci-deploy"}]},
-    ]}},
+    put(T.NODE_PROFILE, 1, {id: 1, name: "keys-only", ssh: {passwordAuthentication: false, mode: 2, access: [
+        {users: ["ubuntu", "deploy"], authorizedKeys: [{key: OPS_KEY, comment: "ops@laptop"}]},
+        {users: ["deploy"], authorizedKeys: [{key: CI_KEY, comment: "ci-deploy"}]},
+    ]}, sudo: {passwordlessUsers: ["ubuntu"]}},
         {author: 1, at: ago(20 * DAY), meta: {written: 2}});
-    put(T.NODE_PROFILE, 2, {id: 2, name: "break-glass", ssh: {passwordAuthentication: true, mode: 1, accounts: [{user: "ubuntu", authorizedKeys: [{key: OPS_KEY, comment: "ops@laptop"}]}]}},
+    put(T.NODE_PROFILE, 2, {id: 2, name: "break-glass", ssh: {passwordAuthentication: true, mode: 1, access: [{users: ["ubuntu"], authorizedKeys: [{key: OPS_KEY, comment: "ops@laptop"}]}]}},
         {author: 1, at: ago(6 * DAY), meta: {written: 1}});
-    const profileOf = {[NODE.a]: {profile: 1, applied: {profileId: 1, version: 2, sshMissingAccounts: ["deploy"]}}, [NODE.b]: {profile: 2, applied: {profileId: 2, version: 1, sshFailure: "/etc/ssh/sshd_config has no Include of /etc/ssh/sshd_config.d/*.conf"}}};
+    const profileOf = {[NODE.a]: {profile: 1, applied: {profileId: 1, version: 2, missingAccounts: ["deploy"]}}, [NODE.b]: {profile: 2, applied: {profileId: 2, version: 1, sshFailure: "/etc/ssh/sshd_config has no Include of /etc/ssh/sshd_config.d/*.conf"}}};
     nodes.forEach((n, i) => {
         put(T.NODE, n.id, {
             profile: profileOf[n.id]?.profile,

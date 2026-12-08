@@ -25,6 +25,12 @@ conversion to format 5, `seedLocalNode` and the sweep of the proxy
 container of an earlier release, which the sections below still describe
 ([Required release v0.0.644](../engineering/api.md#required-release-v00644)).
 
+The node profile was reworked on 2026-12-08, after its first use on a
+cluster: groups in its SSH section, a sudo section, and the profile edited
+as code ([The rework of 2026-12-08](#the-rework-of-2026-12-08), built and
+not released). Where an earlier section names `SshAccount`, `accounts` or
+`ssh_missing_accounts`, the built form is that section.
+
 The statuses of a node were reworked after a review, the same day
 ([The statuses of a node](#the-statuses-of-a-node), built and not
 released). Where an earlier section names `reported.software`,
@@ -67,6 +73,14 @@ section and
 | The drop-in `00-opendeploy.conf` and a keys file for each account in `/etc/ssh/opendeploy_authorized_keys/`, the file of an account the profile drops removed; `sshd -t`, then `sshd -T` must show the values; a failure puts the files back; the node rewrites a file changed by hand within 30 seconds and tries a failed version again after 5 minutes | Chosen by the assistant while building |
 | Every desired state carries the profile, and the node keeps what it applied in its data directory | Chosen by the assistant while building |
 | The delete of a profile a node references is refused | Chosen by the assistant while building |
+| A profile is edited as code, in HCL, and a literal syntax of the data model language is deferred | Stated by the user on 2026-12-08 |
+| The profile has a sudo section for passwordless sudo | Asked for by the user on 2026-12-08; the assistant recommended a section of its own |
+| The SSH section lists groups, each a list of users and of keys | The user proposed pairs of users and keys and left the choice to the assistant, who recommended them; the user did not object |
+| `users` is a list in the field number `user` had, so no stored profile is converted; a key stays `{key, comment}` in the entity and is one line in the code | Chosen by the assistant while building |
+| An account may be in several groups and takes the keys of each; the law that no account is listed twice is retired | Chosen by the assistant while building |
+| The sudo section adds a rule and removes none; the file is `/etc/sudoers.d/zz-opendeploy`, checked by `visudo -c -f` before it is in place; an empty list is a section that grants nothing | Chosen by the assistant while building |
+| One list of missing accounts for both sections (`missing_accounts`), and a failure part of its own for sudo (`PROFILE_SUDO`) | Chosen by the assistant while building |
+| The code always prints `password_authentication` and `mode`, and the editor wraps long lines so the comment of a key is seen | Chosen by the assistant while building |
 
 ## What the code held before the change
 
@@ -573,6 +587,56 @@ Steps 1 to 5 are built as written. The report states one failure, of the
 SSH section, and the accounts the machine does not have, beside the id and
 the version the node applied (`AppliedProfile`). Step 6 is a case of the VM suite that sets a profile
 on a worker, waits for the inspector to show it applied, and removes it.
+
+### The rework of 2026-12-08
+
+The first profile on a cluster listed three keys twice, once for each of two
+accounts, and the form of the Profiles tab was disliked. The rework:
+
+```
+type NodeProfile {
+    id@1: u64 [key]
+    name@2: Label
+    ssh@3: ?type SshServer {
+        password_authentication@1: bool
+        mode@2: enum SshKeysMode { Added@1 Exact@2 }
+        access@3: []type SshAccess {
+            users@1: []NonEmptyString
+            authorized_keys@2: []type AuthorizedKey { key@1, comment@2 }
+        }
+    }
+    sudo@4: ?type Sudo {
+        passwordless_users@1: []NonEmptyString
+    }
+}
+```
+
+- **Groups.** An item of the SSH section is a list of users and a list of
+  keys. The field of the users has the number the one user had, so a profile
+  of v0.0.647 reads as one group for each account, and no conversion and no
+  storage format step is needed.
+- **sudo.** A second section, the accounts with passwordless sudo, as one
+  file in `/etc/sudoers.d/`.
+- **Code.** The Profiles tab edits a profile as HCL through
+  `frontend/src/dsl`, the first editor on that package.
+
+What is not done:
+
+- **A check that the rule of sudo takes effect.** The SSH section reads
+  `sshd -T` to see that no other file sets a value first. The sudo section
+  checks the syntax of its file alone. A file that sorts after
+  `zz-opendeploy` and asks the same account for a password would win, and
+  the node would state no failure.
+- **The rollout hazard.** An agent of v0.0.647 reads the last user of a
+  group alone and removes the keys file of the others. Nothing refuses a
+  profile with a group of two users while a node runs that release: the
+  rollout order (every node before a profile is edited) is what prevents it.
+- **Not seen on a machine.** The sudo section ran in unit tests and on no
+  real host before the VM run of this change.
+- **A literal syntax** for values of the data model language, as a form
+  between JSON and a Go struct literal, which the user proposed as the later
+  replacement of HCL for every entity. Its open questions are references by
+  name, unions and functions, which a deployment has and a profile has not.
 
 ### Later sections
 

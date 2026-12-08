@@ -7,49 +7,64 @@ func (p *NodeProfile) checkValue(c *ValueCheck, at At) {
 	if p.Ssh.Present {
 		p.Ssh.Value.checkValue(c, at.F(3))
 	}
+	if p.Sudo.Present {
+		p.Sudo.Value.checkValue(c, at.F(4))
+	}
 }
 
 func (s *SshServer) checkValue(c *ValueCheck, at At) {
-	accounts := at.F(3)
-	seen := map[string]bool{}
-	for i := range s.Accounts {
-		a := &s.Accounts[i]
-		a.checkValue(c, accounts.I(i))
-		if seen[a.User] {
-			c.law(LawSshServerAccountsUnique, accounts.I(i).F(1))
-		}
-		seen[a.User] = true
+	for i := range s.Access {
+		s.Access[i].checkValue(c, at.F(3).I(i))
 	}
-	if s.Mode == SshKeysMode_SSH_KEYS_MODE_EXACT && !s.PasswordAuthentication && len(s.Accounts) == 0 {
+	if s.Mode == SshKeysMode_SSH_KEYS_MODE_EXACT && !s.PasswordAuthentication && len(s.Access) == 0 {
 		c.law(LawSshServerExactNeedsAWayIn, at)
 	}
 }
 
-func (a *SshAccount) checkValue(c *ValueCheck, at At) {
-	lawNonEmptyString(c, at.F(1), a.User)
-	if a.User != "" && !IsAccountName(a.User) {
-		c.law(LawSshAccountUserIsAnAccountName, at.F(1))
+func (a *SshAccess) checkValue(c *ValueCheck, at At) {
+	users := at.F(1)
+	if len(a.Users) == 0 {
+		c.law(LawSshAccessHasAUser, users)
 	}
+	checkAccountNames(c, users, a.Users, LawSshAccessUserIsAnAccountName, LawSshAccessUsersUnique)
 	keys := at.F(2)
 	if len(a.AuthorizedKeys) == 0 {
-		c.law(LawSshAccountHasAKey, keys)
+		c.law(LawSshAccessHasAKey, keys)
 	}
 	seen := map[string]bool{}
 	for i := range a.AuthorizedKeys {
 		k := &a.AuthorizedKeys[i]
 		lawNonEmptyString(c, keys.I(i).F(1), k.Key)
 		if !oneLine(k.Key) {
-			c.law(LawSshAccountKeysOneLine, keys.I(i).F(1))
+			c.law(LawSshAccessKeysOneLine, keys.I(i).F(1))
 		}
 		if !oneLine(k.Comment) {
-			c.law(LawSshAccountKeysOneLine, keys.I(i).F(2))
+			c.law(LawSshAccessKeysOneLine, keys.I(i).F(2))
 		}
 		if body := KeyBody(k.Key); body != "" {
 			if seen[body] {
-				c.law(LawSshAccountKeysUnique, keys.I(i).F(1))
+				c.law(LawSshAccessKeysUnique, keys.I(i).F(1))
 			}
 			seen[body] = true
 		}
+	}
+}
+
+func (s *Sudo) checkValue(c *ValueCheck, at At) {
+	checkAccountNames(c, at.F(1), s.PasswordlessUsers, LawSudoUserIsAnAccountName, LawSudoUsersUnique)
+}
+
+func checkAccountNames(c *ValueCheck, at At, users []string, isName, unique Law) {
+	seen := map[string]bool{}
+	for i, user := range users {
+		lawNonEmptyString(c, at.I(i), user)
+		if user != "" && !IsAccountName(user) {
+			c.law(isName, at.I(i))
+		}
+		if seen[user] {
+			c.law(unique, at.I(i))
+		}
+		seen[user] = true
 	}
 }
 

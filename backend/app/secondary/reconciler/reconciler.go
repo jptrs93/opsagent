@@ -116,7 +116,7 @@ func Start(ctx context.Context, cfg Config) *Reconciler {
 	}
 	r.observer.Agent = apigen.Some(agent)
 	r.software = &software{releases: r.releases, agent: agent, install: installAgentBinary, changed: r.reportNodeStatus}
-	r.profiles = newProfiles(hostSSHFiles, systemSSH{}, r.reportNodeStatus)
+	r.profiles = newProfiles(hostSSHFiles, systemSSH{}, hostSudoFiles, systemSudo{}, r.reportNodeStatus)
 	r.instances = newInstances(func(st apigen.InstanceStatus, config *apigen.DeploymentRecord) {
 		cfg.Report(apigen.ReconcilerStatus{Value: apigen.ReconcilerStatusValueOneof{Instance: &st}})
 		if st.InstanceID == nodesoftware.NetproxyInstanceID {

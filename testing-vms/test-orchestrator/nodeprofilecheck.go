@@ -74,6 +74,13 @@ cd /etc/ssh/opendeploy_authorized_keys
 for f in *; do printf 'keysfile %s %s\n' "$f" "$(wc -l < "$f" | tr -d ' ')"; done
 `
 
+const nodeProfileSudoScript = `
+set -euo pipefail
+stat -c 'mode %a %U' /etc/sudoers.d/zz-opendeploy
+grep -v '^#' /etc/sudoers.d/zz-opendeploy
+visudo -c >/dev/null
+`
+
 func (c *config) nodeProfileChecks() error {
 	stateFile := filepath.Join(c.ResultsDir, "node-profile.env")
 	state, err := loadShellEnvFile(stateFile)
@@ -85,7 +92,7 @@ func (c *config) nodeProfileChecks() error {
 		return fmt.Errorf("the node profile case applied a profile to %q, and the check signs in to worker-1", state["NODE_PROFILE_MACHINE"])
 	}
 	vm := c.SecondaryName
-	return c.step("node profile checks", "sshd on worker-1 accepts the keys of its Exact node profile alone", func() error {
+	return c.step("node profile checks", "sshd on worker-1 accepts the keys of its Exact node profile alone, and sudo reads its sudo section", func() error {
 		effective, err := c.vmEnvSudoOutput(vm, map[string]string{}, nodeProfileSSHDScript)
 		if err != nil {
 			return fmt.Errorf("reading the configuration of sshd: %w\n%s", err, effective)
@@ -149,6 +156,16 @@ func (c *config) nodeProfileChecks() error {
 			return fmt.Errorf("a key in ~/.ssh/authorized_keys of %s and not in the profile signed in to %s:\n%s", user, vm, out)
 		}
 		logf("Node profile check: a key in ~/.ssh/authorized_keys and not in the profile is refused on %s", vm)
+
+		sudoers, err := c.vmEnvSudoOutput(vm, map[string]string{}, nodeProfileSudoScript)
+		if err != nil {
+			return fmt.Errorf("reading the sudo file of the profile: %w\n%s", err, sudoers)
+		}
+		wantSudo := "mode 440 root\n" + user + " ALL=(ALL:ALL) NOPASSWD: ALL\n" + nodeProfileMissingAccount + " ALL=(ALL:ALL) NOPASSWD: ALL"
+		if strings.TrimSpace(sudoers) != wantSudo {
+			return fmt.Errorf("the sudo file of the profile on %s is\n%s\nwant\n%s", vm, sudoers, wantSudo)
+		}
+		logf("Node profile check: the sudo file of the profile on %s holds its accounts and visudo takes the configuration", vm)
 		return nil
 	})
 }

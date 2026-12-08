@@ -7,7 +7,8 @@
 //   the machine as it is. A section that is present is owned whole by the
 //   node.
 // - ssh is the OpenSSH server: whether it accepts passwords, and the keys
-//   each account of the machine accepts. The profile creates no account.
+//   the accounts of the machine accept. The profile creates no account.
+// - sudo is the accounts that run any command with sudo without a password.
 type NodeProfile@R31 {
     id@1: u64 [key]
     name@2: Label
@@ -21,9 +22,12 @@ type NodeProfile@R31 {
             Added@1
             Exact@2
         }
-        accounts@3: []type SshAccount@C58 {
-            // the name of an account of the machine
-            user@1: NonEmptyString
+        // a group of keys and the accounts that accept them; an account
+        // that several groups list accepts the keys of each
+        access@3: []type SshAccess@C58 {
+            // the names of accounts of the machine. Up to v0.0.647 this was
+            // one name, user: a list of one name is the same bytes.
+            users@1: []NonEmptyString
             authorized_keys@2: []type AuthorizedKey {
                 // an OpenSSH public key line: the type and the key
                 key@1: NonEmptyString
@@ -31,7 +35,7 @@ type NodeProfile@R31 {
             }
             laws value {
                 user_is_an_account_name@1 {
-                    prose "user is a POSIX account name: a lowercase letter or an underscore, then lowercase letters, digits, underscores or hyphens, at most 32 in all"
+                    prose "each user is a POSIX account name: a lowercase letter or an underscore, then lowercase letters, digits, underscores or hyphens, at most 32 in all"
                 }
                 keys_unique@2 {
                     prose "no key is listed twice, the comment left out"
@@ -42,14 +46,30 @@ type NodeProfile@R31 {
                 keys_one_line@4 {
                     prose "no key and no comment holds a line break or another control character"
                 }
+                has_a_user@5 {
+                    forbid users == []
+                }
+                users_unique@6 {
+                    prose "no user is listed twice"
+                }
             }
         }
         laws value {
-            accounts_unique@1 {
-                prose "no account is listed twice"
-            }
+            reserve @1
             exact_needs_a_way_in@2 {
-                forbid mode == Exact && !password_authentication && accounts == []
+                forbid mode == Exact && !password_authentication && access == []
+            }
+        }
+    }
+    sudo@4: ?type Sudo@C61 {
+        // the accounts that run any command with sudo without a password
+        passwordless_users@1: []NonEmptyString
+        laws value {
+            user_is_an_account_name@1 {
+                prose "each user is a POSIX account name"
+            }
+            users_unique@2 {
+                prose "no user is listed twice"
             }
         }
     }

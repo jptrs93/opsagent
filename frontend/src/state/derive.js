@@ -118,7 +118,7 @@ export const nodeViewModel = (event, runSpaces, reported) => ({
     profileId: event.value.profile ? Number(event.value.profile) : 0,
 });
 
-const FAILED_AGENT = 1, FAILED_PROXY = 2, FAILED_PROFILE_SSH = 3;
+const FAILED_AGENT = 1, FAILED_PROXY = 2, FAILED_PROFILE_SSH = 3, FAILED_PROFILE_SUDO = 4;
 
 // softwareView is the software a node is to run and how the node stands
 // against it. reported is the latest status the node stated of its
@@ -135,7 +135,7 @@ export const softwareView = (node, version, reported) => {
         settled,
         agentFailure: settled ? failure(FAILED_AGENT) ?? null : null,
         proxyFailure: settled ? failure(FAILED_PROXY) ?? null : null,
-        appliedProfile: reported?.profile, sshFailure: failure(FAILED_PROFILE_SSH) ?? null,
+        appliedProfile: reported?.profile, sshFailure: failure(FAILED_PROFILE_SSH) ?? null, sudoFailure: failure(FAILED_PROFILE_SUDO) ?? null,
         runtimeVersions: reported?.runtimeVersions || '',
         nvidiaDriverVersion: reported?.nvidiaDriverVersion || '',
         nvidiaToolkitVersion: reported?.nvidiaContainerToolkitVersion || '',

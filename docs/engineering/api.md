@@ -1411,7 +1411,7 @@ the version and the protocol alone and writes nothing.
 | Field | What it states |
 |---|---|
 | `node_version` | The version of the `Node` the outcome is of |
-| `failures` | A `ReconcileFailure` for each part that failed, with the reason: `AGENT` (the install of the wanted release), `PROXY` (the proxy crashed, or its image could not be prepared), `PROFILE_SSH` (the SSH section of the profile) |
+| `failures` | A `ReconcileFailure` for each part that failed, with the reason: `AGENT` (the install of the wanted release), `PROXY` (the proxy crashed, or its image could not be prepared), `PROFILE_SSH` (the SSH section of the profile), `PROFILE_SUDO` (the sudo section of the profile) |
 | `proxy` | The last status of the instance of the proxy (`ProxyStatus`: the release it is of, its preparer and its runner) |
 | `profile` | The profile the outcome is of (`AppliedProfile`: the id, the version and the accounts the machine does not have) |
 | `runtime_versions` | The versions of the runtimes the machine has installed |
@@ -1439,8 +1439,8 @@ the version and the protocol alone and writes nothing.
   agent or of the profile succeeds.
 - `profile` names its own version, since a write of a `NodeProfile` leaves
   the version of the node as it was. The profile is applied unless
-  `failures` lists `PROFILE_SSH`. The id is a number and no reference, since
-  the profile may be deleted after.
+  `failures` lists `PROFILE_SSH` or `PROFILE_SUDO`. The id is a number and no
+  reference, since the profile may be deleted after.
 - The status holds no time. The metadata of its write states when it was
   made.
 
@@ -3896,26 +3896,41 @@ node applies when it references the profile. [engine.md](engine.md#node-profiles
 says what a node does with it.
 
 - **The entity.** An id, a name (a `Label`, unique among the profiles), and
-  one section, `ssh` (`SshServer`): whether sshd accepts passwords, a mode
-  (`SshKeysMode`), and the accounts whose keys it lists (`SshAccount`, the
-  name of an account of the machine and its keys, each an `AuthorizedKey`,
-  an OpenSSH public key line as the type and the key, and a comment). In
-  `ADDED` mode the keys of the profile are accepted beside the keys in the
-  account's own `~/.ssh/authorized_keys`. In `EXACT` mode they are the only
-  keys sshd accepts, and an account the profile does not list accepts none.
-  The profile creates no account. A section that is absent is not managed.
-  A profile is in no space.
-- **The value laws** of `SshServer`: no account is listed twice
-  (`accounts_unique`); an `EXACT` section that refuses passwords lists an
-  account (`exact_needs_a_way_in`). Those of `SshAccount`: the name is a
-  POSIX account name, a lowercase letter or an underscore and then
-  lowercase letters, digits, underscores or hyphens, at most 32 in all
-  (`user_is_an_account_name`), which also makes it a file name; no key is
-  listed twice, compared by the type and the key with the comment left out
-  (`keys_unique`); an account lists a key (`has_a_key`), so a section with
-  an account always has a key; no key and no comment holds a line break or
-  another control character (`keys_one_line`), since each key is one line
-  of a file sshd reads.
+  two sections, `ssh` and `sudo`. A section that is absent is not managed.
+  The profile creates no account. A profile is in no space.
+- **The SSH section** (`SshServer`): whether sshd accepts passwords, a mode
+  (`SshKeysMode`), and its groups (`access`, each an `SshAccess`). A group is
+  a list of keys and the accounts of the machine that accept them (`users`).
+  An account that several groups list accepts the keys of each. A key is an
+  `AuthorizedKey`: an OpenSSH public key line as the type and the key, and a
+  comment. In `ADDED` mode the keys of the profile are accepted beside the
+  keys in the account's own `~/.ssh/authorized_keys`. In `EXACT` mode they
+  are the only keys sshd accepts, and an account the profile lists in no
+  group accepts none.
+- **The sudo section** (`Sudo`): `passwordless_users`, the accounts that run
+  any command with sudo without a password. It takes nothing from an account
+  that another file of the machine gives it to.
+- **A group was one account** up to v0.0.647: the message was `SshAccount`
+  and its field 1 one string, `user`. `users` is a list in the same field,
+  and a list of one name is the same bytes, so the log of a cluster that
+  wrote a profile with that release reads as one group for each account
+  (`TestAnSshAccountOfV647ReadsAsAGroupOfOneUserAndWritesTheSameBytes`). An
+  agent of v0.0.647 reads the last name of a longer list alone, so every node
+  runs a later release before a profile lists two accounts in a group.
+- **The value laws** of `SshServer`: an `EXACT` section that refuses
+  passwords lists a group (`exact_needs_a_way_in`). Law 1 of it, no account
+  twice, is retired. Those of `SshAccess`: a group lists a user
+  (`has_a_user`); each is a POSIX account name, a lowercase letter or an
+  underscore and then lowercase letters, digits, underscores or hyphens, at
+  most 32 in all (`user_is_an_account_name`), which also makes it a file
+  name; no user is listed twice in a group (`users_unique`); no key is
+  listed twice in a group, compared by the type and the key with the comment
+  left out (`keys_unique`); a group lists a key (`has_a_key`); no key and no
+  comment holds a line break or another control character
+  (`keys_one_line`), since each key is one line of a file sshd reads. Those
+  of `Sudo`: each user is a POSIX account name (`user_is_an_account_name`),
+  which keeps a rule of sudo to one account, and no user is listed twice
+  (`users_unique`).
 - **The writes.** A profile is created, updated and deleted in the group of
   [entity writes](#entity-writes), with the matching verb on the `cluster`
   kind. A second profile with the name breaks the entity law
@@ -3942,11 +3957,12 @@ says what a node does with it.
 - **The outcome.** A node states the profile it applied in its reported
   status ([The statuses of a node](#the-statuses-of-a-node)):
   `profile` (`AppliedProfile`) is the id and the version of the profile the
-  outcome is of, with `ssh_missing_accounts`, the accounts the section
-  lists that the machine does not have, sorted. A `PROFILE_SSH` failure
-  states the reason the SSH section could not be applied, or could not be
-  removed. A missing account is no failure: its keys are written and sign
-  in to nothing until the account exists, and the node states the list
+  outcome is of, with `missing_accounts`, the accounts the profile lists
+  in either section that the machine does not have, sorted. A `PROFILE_SSH`
+  failure states the reason the SSH section could not be applied, or could
+  not be removed, and a `PROFILE_SUDO` failure the same of the sudo section.
+  A missing account is no failure: what the profile states of it is written
+  and gives nothing until the account exists, and the node states the list
   again when it changes. `profile` is absent while the node applies none.
 
 #### Node enrolment

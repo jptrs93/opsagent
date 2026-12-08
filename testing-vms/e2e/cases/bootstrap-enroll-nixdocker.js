@@ -529,17 +529,19 @@ export const orderedCases = [
   {
     id: 'node-profile-applied',
     title: 'apply a node profile with SSH keys to worker-1',
-    description: 'Creates an Exact node profile with no password for the account Lima signs in as, with the key Lima signs in with and a test key, and for an account the machine does not have; sets it on worker-1 and waits until the node applied it and states the missing account; the orchestrator signs in with the test key afterwards.',
+    description: 'Writes an Exact node profile with no password as code: a group with a test key for the account Lima signs in as and for an account the machine does not have, a group with the key Lima signs in with for the first account, and passwordless sudo for both; sets it on worker-1 and waits until the node applied it and states the missing account; the orchestrator signs in with the test key afterwards.',
     requires: ['worker-enrolled'],
     async run(ctx) {
+      const user = requiredEnv('OPD_NODE_PROFILE_USER');
       const testKey = requiredEnv('OPD_NODE_PROFILE_TEST_KEY');
       await applyNodeProfile(ctx.page, {
         name: 'e2e-ssh',
         machine: 'worker-1',
-        accounts: [
-          {user: requiredEnv('OPD_NODE_PROFILE_USER'), keys: [requiredEnv('OPD_NODE_PROFILE_LIMA_KEY'), testKey]},
-          {user: 'e2e-nobody', keys: [testKey]},
+        groups: [
+          {users: [user, 'e2e-nobody'], keys: [testKey]},
+          {users: [user], keys: [requiredEnv('OPD_NODE_PROFILE_LIMA_KEY')]},
         ],
+        sudo: [user, 'e2e-nobody'],
         missing: ['e2e-nobody'],
       });
     },

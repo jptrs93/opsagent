@@ -180,6 +180,7 @@ enum ReconcilePart {
   RECONCILE_PART_AGENT = 1;       // the install of the wanted release of the agent
   RECONCILE_PART_PROXY = 2;       // the build or the run of the wanted release of the proxy
   RECONCILE_PART_PROFILE_SSH = 3; // the SSH section of the profile
+  RECONCILE_PART_PROFILE_SUDO = 4; // the sudo section of the profile
 }
 
 message ReconcileFailure {

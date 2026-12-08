@@ -225,15 +225,21 @@ runs as root on the nodes and writes its output to
   uid can create a file in it through an open handle, which is how a
   container reaches a mount.
 
-`node-profile-applied` (`cases/bootstrap-enroll-nixdocker.js`) creates the
-node profile `e2e-ssh` on the Profiles tab of the Nodes page, in the mode
-*Only these keys* (`EXACT`) and with no password. It lists two accounts. The
-first is the account Lima signs in to worker-1 as (`OPD_NODE_PROFILE_USER`),
-with two keys, both given by the orchestrator: the key Lima signs in to
-every VM with (`~/.lima/_config/user.pub`), which an `EXACT` profile on a VM
-must keep or the orchestrator loses the machine, and a key made for the
-run, `.tmp/node-profile-key`. The second is `e2e-nobody`, an account the
-machine does not have, with the test key. The case sets the profile on
+`node-profile-applied` (`cases/bootstrap-enroll-nixdocker.js`) writes the
+node profile `e2e-ssh` as code in the editor of the Profiles tab of the
+Nodes page, in the mode `"Exact"` and with no password. Its SSH section has
+two groups:
+
+- The first lists the account Lima signs in to worker-1 as
+  (`OPD_NODE_PROFILE_USER`) and `e2e-nobody`, an account the machine does
+  not have, with a key made for the run, `.tmp/node-profile-key`.
+- The second lists the Lima account alone, with the key Lima signs in to
+  every VM with (`~/.lima/_config/user.pub`). An `EXACT` profile on a VM
+  must keep that key or the orchestrator loses the machine.
+
+Its sudo section lists both accounts. The case checks that the code of a new
+profile names what it needs before it can be saved, saves the profile, and
+opens it again to see that the code reads back. It then sets the profile on
 worker-1 from the inspector, waits until the node states it applied version
 1 and that the machine has no account `e2e-nobody`, checks that a delete of
 the profile is refused while worker-1 references it, and writes
@@ -246,10 +252,15 @@ After the volume owner checks, the `node profile checks` step
   `authorizedkeysfile /etc/ssh/opendeploy_authorized_keys/%u` and
   `authorizedkeyscommand none`.
 - `/etc/ssh/opendeploy_authorized_keys/` holds a file of two keys for the
-  Lima account and of one key for `e2e-nobody`, and no other.
+  Lima account, one from each group, and of one key for `e2e-nobody`, and no
+  other.
 - An SSH connection of its own, with the test key alone, signs in.
 - A key added to the `~/.ssh/authorized_keys` of the Lima user, and not in
   the profile, is refused. The step removes that key again.
+- `/etc/sudoers.d/zz-opendeploy` is owned by root with mode `0440`, holds a
+  rule for each of the two accounts, and `visudo -c` takes the configuration
+  of the machine. The Lima account has passwordless sudo from Lima itself,
+  so the step does not show that the rule is what grants it.
 
 The `ADDED` mode is covered by the unit tests of the reconciler
 (`app/secondary/reconciler/profile_test.go`) and not on a VM.

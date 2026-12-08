@@ -2041,16 +2041,17 @@
  * @property {number} id
  * @property {string} name
  * @property {SshServer} ssh
+ * @property {Sudo} sudo
  */
 /**
  * @typedef {Object} SshServer
  * @property {boolean} passwordAuthentication
  * @property {number} mode
- * @property {SshAccount[]} accounts
+ * @property {SshAccess[]} access
  */
 /**
- * @typedef {Object} SshAccount
- * @property {string} user
+ * @typedef {Object} SshAccess
+ * @property {string[]} users
  * @property {AuthorizedKey[]} authorizedKeys
  */
 /**
@@ -2059,10 +2060,14 @@
  * @property {string} comment
  */
 /**
+ * @typedef {Object} Sudo
+ * @property {string[]} passwordlessUsers
+ */
+/**
  * @typedef {Object} AppliedProfile
  * @property {number} profileId
  * @property {number} version
- * @property {string[]} sshMissingAccounts
+ * @property {string[]} missingAccounts
  */
 /**
  * @typedef {Object} ServiceAccount
@@ -26309,6 +26314,11 @@ export function writeNodeProfile(message, writer) {
         writeSshServer(message.ssh, writer);
         writer.ldelim();
     }
+    if (message.sudo !== undefined && message.sudo !== null) {
+        writer.uint32(tag(4, WIRE.LDELIM)).fork();
+        writeSudo(message.sudo, writer);
+        writer.ldelim();
+    }
 }
 
 
@@ -26330,7 +26340,7 @@ export function encodeNodeProfile(message) {
  */
 function decodeNodeProfileMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {id: 0, name: "", ssh: undefined };
+    const message = {id: 0, name: "", ssh: undefined, sudo: undefined };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -26344,6 +26354,10 @@ function decodeNodeProfileMessage(reader, length) {
             }
             case 3: {
                 message.ssh = decodeSshServerMessage(reader, reader.uint32());
+                break;
+            }
+            case 4: {
+                message.sudo = decodeSudoMessage(reader, reader.uint32());
                 break;
             }
             default:
@@ -26376,10 +26390,10 @@ export function writeSshServer(message, writer) {
     if (message.mode !== undefined && message.mode !== null && message.mode !== 0) {
         writer.uint32(tag(2, WIRE.VARINT)).int32(message.mode);
     }
-    if (message.accounts && message.accounts.length > 0) {
-        for (const item of message.accounts) {
+    if (message.access && message.access.length > 0) {
+        for (const item of message.access) {
             writer.uint32(tag(3, WIRE.LDELIM)).fork();
-            writeSshAccount(item, writer);
+            writeSshAccess(item, writer);
             writer.ldelim();
         }
     }
@@ -26404,7 +26418,7 @@ export function encodeSshServer(message) {
  */
 function decodeSshServerMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {passwordAuthentication: false, mode: 0, accounts: [] };
+    const message = {passwordAuthentication: false, mode: 0, access: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -26417,7 +26431,7 @@ function decodeSshServerMessage(reader, length) {
                 break;
             }
             case 3: {
-                message.accounts.push(decodeSshAccountMessage(reader, reader.uint32()));
+                message.access.push(decodeSshAccessMessage(reader, reader.uint32()));
                 break;
             }
             default:
@@ -26440,12 +26454,14 @@ export function decodeSshServer(buffer) {
 
 
 /**
- * @param {SshAccount} message
+ * @param {SshAccess} message
  * @param {Writer} writer
  */
-export function writeSshAccount(message, writer) {
-    if (message.user !== undefined && message.user !== null && message.user !== "") {
-        writer.uint32(tag(1, WIRE.LDELIM)).string(message.user);
+export function writeSshAccess(message, writer) {
+    if (message.users && message.users.length > 0) {
+        for (const item of message.users) {
+            writer.uint32(tag(1, WIRE.LDELIM)).string(item);
+        }
     }
     if (message.authorizedKeys && message.authorizedKeys.length > 0) {
         for (const item of message.authorizedKeys) {
@@ -26458,12 +26474,12 @@ export function writeSshAccount(message, writer) {
 
 
 /**
- * @param {SshAccount} message
+ * @param {SshAccess} message
  * @returns {Uint8Array}
  */
-export function encodeSshAccount(message) {
+export function encodeSshAccess(message) {
     const writer = Writer.create();
-    writeSshAccount(message, writer);
+    writeSshAccess(message, writer);
     return writer.finish();
 }
 
@@ -26471,16 +26487,16 @@ export function encodeSshAccount(message) {
 /**
  * @param {Reader} reader
  * @param {number} [length]
- * @returns {SshAccount}
+ * @returns {SshAccess}
  */
-function decodeSshAccountMessage(reader, length) {
+function decodeSshAccessMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {user: "", authorizedKeys: [] };
+    const message = {users: [], authorizedKeys: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
             case 1: {
-                message.user = reader.string();
+                message.users.push(reader.string());
                 break;
             }
             case 2: {
@@ -26497,11 +26513,11 @@ function decodeSshAccountMessage(reader, length) {
 
 /**
  * @param {ArrayBuffer} buffer
- * @returns {SshAccount}
+ * @returns {SshAccess}
  */
-export function decodeSshAccount(buffer) {
+export function decodeSshAccess(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
-    return decodeSshAccountMessage(reader);
+    return decodeSshAccessMessage(reader);
 }
 
 
@@ -26570,6 +26586,64 @@ export function decodeAuthorizedKey(buffer) {
 
 
 /**
+ * @param {Sudo} message
+ * @param {Writer} writer
+ */
+export function writeSudo(message, writer) {
+    if (message.passwordlessUsers && message.passwordlessUsers.length > 0) {
+        for (const item of message.passwordlessUsers) {
+            writer.uint32(tag(1, WIRE.LDELIM)).string(item);
+        }
+    }
+}
+
+
+/**
+ * @param {Sudo} message
+ * @returns {Uint8Array}
+ */
+export function encodeSudo(message) {
+    const writer = Writer.create();
+    writeSudo(message, writer);
+    return writer.finish();
+}
+
+
+/**
+ * @param {Reader} reader
+ * @param {number} [length]
+ * @returns {Sudo}
+ */
+function decodeSudoMessage(reader, length) {
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = {passwordlessUsers: [] };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: {
+                message.passwordlessUsers.push(reader.string());
+                break;
+            }
+            default:
+                reader.skipType(tag & 7);
+        }
+    }
+    return message;
+}
+
+
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {Sudo}
+ */
+export function decodeSudo(buffer) {
+    const reader = Reader.create(new Uint8Array(buffer));
+    return decodeSudoMessage(reader);
+}
+
+
+
+/**
  * @param {AppliedProfile} message
  * @param {Writer} writer
  */
@@ -26580,8 +26654,8 @@ export function writeAppliedProfile(message, writer) {
     if (message.version !== undefined && message.version !== null && message.version !== 0) {
         writer.uint32(tag(2, WIRE.VARINT)).uint64(Math.trunc(message.version));
     }
-    if (message.sshMissingAccounts && message.sshMissingAccounts.length > 0) {
-        for (const item of message.sshMissingAccounts) {
+    if (message.missingAccounts && message.missingAccounts.length > 0) {
+        for (const item of message.missingAccounts) {
             writer.uint32(tag(3, WIRE.LDELIM)).string(item);
         }
     }
@@ -26606,7 +26680,7 @@ export function encodeAppliedProfile(message) {
  */
 function decodeAppliedProfileMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {profileId: 0, version: 0, sshMissingAccounts: [] };
+    const message = {profileId: 0, version: 0, missingAccounts: [] };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -26619,7 +26693,7 @@ function decodeAppliedProfileMessage(reader, length) {
                 break;
             }
             case 3: {
-                message.sshMissingAccounts.push(reader.string());
+                message.missingAccounts.push(reader.string());
                 break;
             }
             default:

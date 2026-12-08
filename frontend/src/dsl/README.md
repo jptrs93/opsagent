@@ -51,6 +51,11 @@ Two layers:
 - `deployment.js` — the Deployment type definition, the catalog-backed
   functions and printers, the cross-field rules (the laws and constraints the
   type language leaves out), and `evaluateDeployment` / `printDeployment`.
+- `nodeProfile.js` — the NodeProfile type definition, its code form (a key
+  as one line, the two settings of an `ssh` block always printed), its rules,
+  and `evaluateNodeProfile` / `printNodeProfile`, which map between the code
+  and the profile of the API model. The Profiles tab of the Nodes page edits
+  a profile with it.
 
 ## Projection rules
 
@@ -87,6 +92,6 @@ records a diagnostic and the implementation returns `null` to fail. Field
 evaluation follows declaration order, so a function may read what earlier
 fields resolved to through `ctx.root`.
 
-`src/components/deploymentHcl.js` still serves the Web UI editor and maps
-straight to the API document; this package is the model it is intended to
-converge on.
+`src/components/deploymentHcl.js` still serves the deployment editor and
+maps straight to the API document; this package is the model it is intended
+to converge on. The editor of a node profile is on this package.

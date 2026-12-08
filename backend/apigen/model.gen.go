@@ -549,10 +549,11 @@ const (
 type ReconcilePart int32
 
 const (
-	ReconcilePart_RECONCILE_PART_UNSPECIFIED ReconcilePart = 0
-	ReconcilePart_RECONCILE_PART_AGENT       ReconcilePart = 1
-	ReconcilePart_RECONCILE_PART_PROXY       ReconcilePart = 2
-	ReconcilePart_RECONCILE_PART_PROFILE_SSH ReconcilePart = 3
+	ReconcilePart_RECONCILE_PART_UNSPECIFIED  ReconcilePart = 0
+	ReconcilePart_RECONCILE_PART_AGENT        ReconcilePart = 1
+	ReconcilePart_RECONCILE_PART_PROXY        ReconcilePart = 2
+	ReconcilePart_RECONCILE_PART_PROFILE_SSH  ReconcilePart = 3
+	ReconcilePart_RECONCILE_PART_PROFILE_SUDO ReconcilePart = 4
 )
 
 type ProjectionNodeKind int32
@@ -3486,22 +3487,27 @@ type NodeProfile struct {
 	ID            uint64           `json:"id"`
 	Name          string           `json:"name,omitempty"`
 	Ssh           Maybe[SshServer] `json:"ssh,omitzero"`
+	Sudo          Maybe[Sudo]      `json:"sudo,omitzero"`
 }
 
 // SshServer is the OpenSSH server of the machine: whether it accepts
-// passwords, and the keys each account accepts. The profile creates no
+// passwords, and the keys its accounts accept. The profile creates no
 // account.
 type SshServer struct {
 	unknownFields          []byte
-	PasswordAuthentication bool         `json:"password_authentication"`
-	Mode                   SshKeysMode  `json:"mode"`
-	Accounts               []SshAccount `json:"accounts,omitempty"`
+	PasswordAuthentication bool        `json:"password_authentication"`
+	Mode                   SshKeysMode `json:"mode"`
+	Access                 []SshAccess `json:"access,omitempty"`
 }
 
-// SshAccount is the keys one account of the machine accepts.
-type SshAccount struct {
+// SshAccess is a group of keys and the accounts of the machine that accept
+// them. An account that several groups list accepts the keys of each.
+//
+// users was one name, user, up to v0.0.647. A list of one name is the same
+// bytes, so a profile of that release reads as one group for each account.
+type SshAccess struct {
 	unknownFields  []byte
-	User           string          `json:"user,omitempty"`
+	Users          []string        `json:"users,omitempty"`
 	AuthorizedKeys []AuthorizedKey `json:"authorized_keys,omitempty"`
 }
 
@@ -3512,6 +3518,14 @@ type AuthorizedKey struct {
 	Comment string `json:"comment,omitempty"`
 }
 
+// Sudo is the accounts of the machine that run any command with sudo
+// without a password. It takes nothing from an account that another file of
+// the machine gives it to.
+type Sudo struct {
+	unknownFields     []byte
+	PasswordlessUsers []string `json:"passwordless_users,omitempty"`
+}
+
 // AppliedProfile is the profile a node applied to its machine, or failed to
 // apply a section of: the profile and the version of it. The profile may be
 // deleted since, so the id is no reference.
@@ -3519,9 +3533,10 @@ type AppliedProfile struct {
 	unknownFields []byte
 	ProfileID     uint64 `json:"profile_id"`
 	Version       uint64 `json:"version"`
-	// The accounts the SSH section lists that the machine does not have, in
-	// ascending order. Their keys are written and sign in to nothing.
-	SshMissingAccounts []string `json:"ssh_missing_accounts,omitempty"`
+	// The accounts the profile lists that the machine does not have, in
+	// ascending order. What the profile states of them is written and gives
+	// nothing until the account exists.
+	MissingAccounts []string `json:"missing_accounts,omitempty"`
 }
 
 // ServiceAccount is a principal that is no person: a workload acts on the

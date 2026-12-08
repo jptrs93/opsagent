@@ -27880,6 +27880,7 @@ func (m NodeProfile) IsZero() bool {
 	return m.ID == 0 &&
 		m.Name == "" &&
 		m.Ssh.IsZero() &&
+		m.Sudo.IsZero() &&
 		len(m.unknownFields) == 0
 }
 
@@ -27909,6 +27910,16 @@ func (m *NodeProfile) encodeUnchecked() []byte {
 			value := &v
 			if value != nil {
 				b = AppendTag(b, 3, BytesType)
+				b = AppendBytes(b, value.encodeUnchecked())
+			}
+		}
+	}
+	{
+		if m.Sudo.Present {
+			v := m.Sudo.Value
+			value := &v
+			if value != nil {
+				b = AppendTag(b, 4, BytesType)
 				b = AppendBytes(b, value.encodeUnchecked())
 			}
 		}
@@ -27958,6 +27969,23 @@ func mergeNodeProfile(b []byte, m *NodeProfile) (*NodeProfile, error) {
 			if err == nil {
 				m.Ssh = Maybe[SshServer]{Value: *value, Present: true}
 			}
+		case 4:
+			var value *Sudo
+			if m.Sudo.Present {
+				v := m.Sudo.Value
+				value = &v
+			}
+			b, msgBytes, err = ConsumeMessage(b, typ)
+			if err == nil {
+				var item *Sudo
+				item, err = mergeSudo(msgBytes, value)
+				if err == nil {
+					value = item
+				}
+			}
+			if err == nil {
+				m.Sudo = Maybe[Sudo]{Value: *value, Present: true}
+			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -27991,7 +28019,7 @@ func (m *SshServer) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendBoolField(b, m.PasswordAuthentication, 1)
 	b = AppendInt32Field(b, int32(m.Mode), 2)
-	for _, item := range m.Accounts {
+	for _, item := range m.Access {
 		b = AppendTag(b, 3, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
 	}
@@ -28030,10 +28058,10 @@ func mergeSshServer(b []byte, m *SshServer) (*SshServer, error) {
 		case 3:
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
-				var item *SshAccount
-				item, err = DecodeSshAccount(msgBytes)
+				var item *SshAccess
+				item, err = DecodeSshAccess(msgBytes)
 				if err == nil {
-					m.Accounts = append(m.Accounts, *item)
+					m.Access = append(m.Access, *item)
 				}
 			}
 		default:
@@ -28050,7 +28078,7 @@ func mergeSshServer(b []byte, m *SshServer) (*SshServer, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *SshAccount) Encode() []byte {
+func (m *SshAccess) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -28058,16 +28086,16 @@ func (m *SshAccount) Encode() []byte {
 	return b
 }
 
-func (m *SshAccount) EncodeChecked() ([]byte, error) {
+func (m *SshAccess) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *SshAccount) encodeUnchecked() []byte {
+func (m *SshAccess) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendStringField(b, m.User, 1)
+	b = AppendRepeated(b, m.Users, AppendFieldDecorator(AppendStringElem, 1))
 	for _, item := range m.AuthorizedKeys {
 		b = AppendTag(b, 2, BytesType)
 		b = AppendBytes(b, item.encodeUnchecked())
@@ -28075,15 +28103,15 @@ func (m *SshAccount) encodeUnchecked() []byte {
 	return append(b, m.unknownFields...)
 }
 
-func (m *SshAccount) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *SshAccess) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeSshAccount(b []byte) (*SshAccount, error) {
-	return mergeSshAccount(b, nil)
+func DecodeSshAccess(b []byte) (*SshAccess, error) {
+	return mergeSshAccess(b, nil)
 }
 
-func mergeSshAccount(b []byte, m *SshAccount) (*SshAccount, error) {
+func mergeSshAccess(b []byte, m *SshAccess) (*SshAccess, error) {
 	if m == nil {
-		m = new(SshAccount)
+		m = new(SshAccess)
 	}
 	var num Number
 	var typ Type
@@ -28097,7 +28125,11 @@ func mergeSshAccount(b []byte, m *SshAccount) (*SshAccount, error) {
 		}
 		switch num {
 		case 1:
-			b, m.User, err = ConsumeString(b, typ)
+			var item string
+			b, item, err = ConsumeRepeatedElement(b, typ, ConsumeString)
+			if err == nil {
+				m.Users = append(m.Users, item)
+			}
 		case 2:
 			b, msgBytes, err = ConsumeMessage(b, typ)
 			if err == nil {
@@ -28181,6 +28213,67 @@ func mergeAuthorizedKey(b []byte, m *AuthorizedKey) (*AuthorizedKey, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
+func (m *Sudo) Encode() []byte {
+	b, err := m.EncodeChecked()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (m *Sudo) EncodeChecked() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m.encodeUnchecked(), nil
+}
+
+func (m *Sudo) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendRepeated(b, m.PasswordlessUsers, AppendFieldDecorator(AppendStringElem, 1))
+	return append(b, m.unknownFields...)
+}
+
+func (m *Sudo) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+
+func DecodeSudo(b []byte) (*Sudo, error) {
+	return mergeSudo(b, nil)
+}
+
+func mergeSudo(b []byte, m *Sudo) (*Sudo, error) {
+	if m == nil {
+		m = new(Sudo)
+	}
+	var num Number
+	var typ Type
+	var err error
+	for len(b) > 0 {
+		original := b
+		b, num, typ, err = ConsumeTag(b)
+		if err != nil {
+			return nil, err
+		}
+		switch num {
+		case 1:
+			var item string
+			b, item, err = ConsumeRepeatedElement(b, typ, ConsumeString)
+			if err == nil {
+				m.PasswordlessUsers = append(m.PasswordlessUsers, item)
+			}
+		default:
+			b, err = SkipFieldValue(b, num, typ)
+			if err == nil {
+				m.unknownFields = append(m.unknownFields, original[:len(original)-len(b)]...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// Encode panics if validation fails. Use EncodeChecked for untrusted values.
 func (m *AppliedProfile) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
@@ -28200,7 +28293,7 @@ func (m *AppliedProfile) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.ProfileID, 1)
 	b = AppendUint64Field(b, m.Version, 2)
-	b = AppendRepeated(b, m.SshMissingAccounts, AppendFieldDecorator(AppendStringElem, 3))
+	b = AppendRepeated(b, m.MissingAccounts, AppendFieldDecorator(AppendStringElem, 3))
 	return append(b, m.unknownFields...)
 }
 
@@ -28232,7 +28325,7 @@ func mergeAppliedProfile(b []byte, m *AppliedProfile) (*AppliedProfile, error) {
 			var item string
 			b, item, err = ConsumeRepeatedElement(b, typ, ConsumeString)
 			if err == nil {
-				m.SshMissingAccounts = append(m.SshMissingAccounts, item)
+				m.MissingAccounts = append(m.MissingAccounts, item)
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)

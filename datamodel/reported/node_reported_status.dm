@@ -8,7 +8,7 @@ import "core"
 // - A node states a status once every part has an outcome: its agent runs
 //   the wanted release or failed to install it, its proxy runs the wanted
 //   release, crashed or could not be prepared, and the profile is applied
-//   or its SSH section failed. It states nothing while a part is in
+//   or a section of it failed. It states nothing while a part is in
 //   progress, so the latest status is the last outcome.
 // - node_version is the version of core.Node the outcome is of. A write of
 //   the node is applied once the latest status states the version of that
@@ -28,9 +28,10 @@ type NodeReportedStatus@R32 {
     profile@3: ?type AppliedProfile {
         profile_id@1: u64
         version@2: u64
-        // the accounts the SSH section lists that the machine does not
-        // have; their keys are written and sign in to nothing
-        ssh_missing_accounts@3: []string
+        // the accounts the profile lists that the machine does not have;
+        // what the profile states of them is written and gives nothing
+        // until the account exists
+        missing_accounts@3: []string
     }
     failures@4: []type ReconcileFailure {
         part@1: enum ReconcilePart {
@@ -41,6 +42,8 @@ type NodeReportedStatus@R32 {
             Proxy@2
             // the SSH section of the profile
             ProfileSsh@3
+            // the sudo section of the profile
+            ProfileSudo@4
         }
         reason@2: string
     }

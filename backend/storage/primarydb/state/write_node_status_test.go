@@ -31,7 +31,7 @@ func TestANodeStatesTheStatusOfItsReconciliationAsVersionsInTheReportedStream(t 
 	ctx := context.Background()
 	before := nodeLeaf(t, store, worker)
 	first := apigen.NodeReportedStatus{NodeVersion: before.Version, RuntimeVersions: "containerd 2.0.4",
-		Profile: apigen.Some(apigen.AppliedProfile{ProfileID: 4, Version: 2, SshMissingAccounts: []string{"ann", "zed"}}),
+		Profile: apigen.Some(apigen.AppliedProfile{ProfileID: 4, Version: 2, MissingAccounts: []string{"ann", "zed"}}),
 		Proxy:   apigen.Some(apigen.ProxyStatus{Version: "v1.0.0", Runner: apigen.Some(apigen.RunnerStatus{Status: apigen.RunningStatus_RUNNING_STATUS_RUNNING})})}
 	receipt, err := statetest.StateNodeStatus(store, worker, 1, first)
 	if err != nil {
@@ -93,8 +93,8 @@ func TestAStatusOfANodeIsInItsNormalForm(t *testing.T) {
 	for name, status := range map[string]apigen.NodeReportedStatus{
 		"failures out of order": {NodeVersion: 1, Failures: []apigen.ReconcileFailure{proxyFailure("a"), agent}},
 		"a part twice":          {NodeVersion: 1, Failures: []apigen.ReconcileFailure{proxyFailure("a"), proxyFailure("b")}},
-		"accounts out of order": {NodeVersion: 1, Profile: apigen.Some(apigen.AppliedProfile{ProfileID: 4, Version: 1, SshMissingAccounts: []string{"zed", "ann"}})},
-		"an account twice":      {NodeVersion: 1, Profile: apigen.Some(apigen.AppliedProfile{ProfileID: 4, Version: 1, SshMissingAccounts: []string{"ann", "ann"}})},
+		"accounts out of order": {NodeVersion: 1, Profile: apigen.Some(apigen.AppliedProfile{ProfileID: 4, Version: 1, MissingAccounts: []string{"zed", "ann"}})},
+		"an account twice":      {NodeVersion: 1, Profile: apigen.Some(apigen.AppliedProfile{ProfileID: 4, Version: 1, MissingAccounts: []string{"ann", "ann"}})},
 	} {
 		_, err := statetest.StateNodeStatus(store, worker, 1, status)
 		if err == nil {

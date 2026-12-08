@@ -31,7 +31,7 @@ func nodeStatusForm(st *apigen.NodeReportedStatus) bool {
 	if !slices.IsSortedFunc(st.Failures, ascending) || len(slices.CompactFunc(slices.Clone(st.Failures), func(a, b apigen.ReconcileFailure) bool { return a.Part == b.Part })) != len(st.Failures) {
 		return false
 	}
-	missing := st.Profile.Value.SshMissingAccounts
+	missing := st.Profile.Value.MissingAccounts
 	return slices.IsSorted(missing) && len(slices.Compact(slices.Clone(missing))) == len(missing)
 }
 

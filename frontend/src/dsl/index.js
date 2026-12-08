@@ -16,3 +16,12 @@ export {
     printDeployment,
     GLOBAL_SPACE_ID,
 } from "./deployment.js";
+export {
+    nodeProfileTypeDefinition,
+    nodeProfileSchema,
+    nodeProfileCodeForm,
+    nodeProfileRules,
+    newNodeProfileCode,
+    evaluateNodeProfile,
+    printNodeProfile,
+} from "./nodeProfile.js";

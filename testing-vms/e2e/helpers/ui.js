@@ -942,35 +942,50 @@ async function setDeploymentResources(dialog, {memoryMiB, memoryGiB, cpu, cpuLim
   await dialog.getByTestId('deployment-resources-configure').click();
 }
 
-// applyNodeProfile creates a node profile whose SSH section accepts no
-// password and, in Exact mode, the keys of each account alone, sets it on a
-// machine from the inspector of the node, and waits until the node states it
-// applied it, with the accounts the machine does not have. A delete of the
-// profile is refused while the node references it. The orchestrator then
-// signs in to the machine with a key of the profile.
-export async function applyNodeProfile(page, {name, machine, accounts, missing = []}) {
-  if (!accounts?.length || accounts.some((a) => !a.user || !a.keys?.length)) throw new Error('each account of the profile needs a name and keys');
+// applyNodeProfile writes a node profile as code: an SSH section that accepts
+// no password and, in Exact mode, the keys of its groups alone, and a sudo
+// section. It sets the profile on a machine from the inspector of the node,
+// and waits until the node states it applied it, with the accounts the
+// machine does not have. A delete of the profile is refused while the node
+// references it. The orchestrator then signs in to the machine with a key of
+// the profile.
+export async function applyNodeProfile(page, {name, machine, groups, sudo = [], missing = []}) {
+  if (!groups?.length || groups.some((g) => !g.users?.length || !g.keys?.length)) throw new Error('each group of the profile needs users and keys');
   await byTestId(page, 'nav-cluster', page.getByText('Machines')).click();
   await page.getByTestId('nodes-tab-profiles').click();
   await page.getByTestId('node-profile-add').click();
   const editor = page.getByTestId('node-profile-editor');
   await expect(editor).toBeVisible();
-  await editor.getByTestId('node-profile-name').fill(name);
-  await expect(editor.getByTestId('node-profile-manage-ssh')).toBeChecked();
-  await expect(editor.getByTestId('node-profile-mode-added')).toBeChecked();
-  await editor.getByTestId('node-profile-password').setChecked(false);
-  await editor.getByTestId('node-profile-mode-exact').check();
-  for (const [i, account] of accounts.entries()) {
-    if (i > 0) await editor.getByTestId('node-profile-account-add').click();
-    await editor.getByTestId(`node-profile-account-user-${i}`).fill(account.user);
-    await expect(editor.getByTestId('node-profile-save')).toBeDisabled();
-    await editor.getByTestId(`node-profile-account-keys-${i}`).fill(account.keys.join('\n'));
-  }
+  await expect(editor.getByTestId('node-profile-problem')).toHaveText('Name the profile.');
+  await expect(editor.getByTestId('node-profile-save')).toBeDisabled();
+  const code = [
+    'node_profile {',
+    `  name = ${JSON.stringify(name)}`,
+    '  ssh {',
+    '    password_authentication = false',
+    '    mode = "Exact"',
+    ...groups.flatMap((g) => ['    access {', `      users = ${JSON.stringify(g.users)}`, `      authorized_keys = ${JSON.stringify(g.keys)}`, '    }']),
+    '  }',
+    ...(sudo.length ? ['  sudo {', `    passwordless_users = ${JSON.stringify(sudo)}`, '  }'] : []),
+    '}',
+    '',
+  ].join('\n');
+  await fillCodeEditor(editor, 'The code of the node profile', code);
+  await expect(editor.getByTestId('node-profile-problem')).toHaveText('');
   await editor.getByTestId('node-profile-save').click();
   await expect(editor).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  const keys = accounts.reduce((n, a) => n + a.keys.length, 0);
-  await expect(page.getByTestId(`node-profile-ssh-${name}`)).toHaveText(
-    `${accounts.length} account${accounts.length === 1 ? '' : 's'} · ${keys} key${keys === 1 ? '' : 's'} · only these keys · passwords off`, {timeout: LONG_UI_TIMEOUT});
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const accounts = new Set(groups.flatMap((g) => g.users)).size;
+  const keys = new Set(groups.flatMap((g) => g.keys.map((k) => k.trim().split(/\s+/).slice(0, 2).join(' ')))).size;
+  await expect(page.getByTestId(`node-profile-summary-${name}`)).toHaveText(
+    `${plural(accounts, 'account')} · ${plural(keys, 'key')} · only these keys · passwords off${sudo.length ? ` · passwordless sudo for ${plural(sudo.length, 'account')}` : ''}`,
+    {timeout: LONG_UI_TIMEOUT});
+
+  await page.getByTestId(`node-profile-edit-${name}`).click();
+  await expect(editor.locator('.cm-content')).toContainText(JSON.stringify(groups[0].users).replaceAll(',', ', '), {timeout: LONG_UI_TIMEOUT});
+  await expect(editor.getByTestId('node-profile-problem')).toHaveText('');
+  await editor.getByTestId('node-profile-cancel').click();
+  await expect(editor).toBeHidden();
 
   await page.getByTestId('nodes-tab-nodes').click();
   const row = await clusterMachineRow(page, machine, LONG_UI_TIMEOUT);

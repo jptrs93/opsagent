@@ -658,18 +658,20 @@ var (
 	LawBoolSettingReferencedValueIsBool = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 55, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.NodeCapacity@C56.1
 	LawNodeCapacityDevicesSortedUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 56, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.SshServer@C57.1
-	LawSshServerAccountsUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 57, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.SshServer@C57.2
 	LawSshServerExactNeedsAWayIn = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 57, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
-	// core.value.SshAccount@C58.1
-	LawSshAccountUserIsAnAccountName = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
-	// core.value.SshAccount@C58.2
-	LawSshAccountKeysUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
-	// core.value.SshAccount@C58.3
-	LawSshAccountHasAKey = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
-	// core.value.SshAccount@C58.4
-	LawSshAccountKeysOneLine = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
+	// core.value.SshAccess@C58.1
+	LawSshAccessUserIsAnAccountName = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.value.SshAccess@C58.2
+	LawSshAccessKeysUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
+	// core.value.SshAccess@C58.3
+	LawSshAccessHasAKey = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
+	// core.value.SshAccess@C58.4
+	LawSshAccessKeysOneLine = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
+	// core.value.SshAccess@C58.5
+	LawSshAccessHasAUser = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 5}
+	// core.value.SshAccess@C58.6
+	LawSshAccessUsersUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 58, Kind: LawKind_LAW_KIND_WRITTEN, N: 6}
 	// core.global.DeploymentSpec@C59.service_account@3.exists
 	LawDeploymentSpecServiceAccountExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 59, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
 	// core.value.ContainerResources@C60.1
@@ -680,6 +682,10 @@ var (
 	LawContainerResourcesCpuLimitAtLeastReservation = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 60, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// core.value.ContainerResources@C60.4
 	LawContainerResourcesDevicesSortedUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 60, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
+	// core.value.Sudo@C61.1
+	LawSudoUserIsAnAccountName = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 61, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// core.value.Sudo@C61.2
+	LawSudoUsersUnique = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 61, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.value.Port@S1.1
 	LawPortInRange = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// core.value.PositiveU32@S2.1
@@ -1147,17 +1153,20 @@ var lawIdentities = map[Law]string{
 	LawClusterSettingsWebListenersDiffer:                             "core.global.ClusterSettings@C54.3",
 	LawBoolSettingReferencedValueIsBool:                              "core.global.BoolSetting@C55.1",
 	LawNodeCapacityDevicesSortedUnique:                               "core.value.NodeCapacity@C56.1",
-	LawSshServerAccountsUnique:                                       "core.value.SshServer@C57.1",
 	LawSshServerExactNeedsAWayIn:                                     "core.value.SshServer@C57.2",
-	LawSshAccountUserIsAnAccountName:                                 "core.value.SshAccount@C58.1",
-	LawSshAccountKeysUnique:                                          "core.value.SshAccount@C58.2",
-	LawSshAccountHasAKey:                                             "core.value.SshAccount@C58.3",
-	LawSshAccountKeysOneLine:                                         "core.value.SshAccount@C58.4",
+	LawSshAccessUserIsAnAccountName:                                  "core.value.SshAccess@C58.1",
+	LawSshAccessKeysUnique:                                           "core.value.SshAccess@C58.2",
+	LawSshAccessHasAKey:                                              "core.value.SshAccess@C58.3",
+	LawSshAccessKeysOneLine:                                          "core.value.SshAccess@C58.4",
+	LawSshAccessHasAUser:                                             "core.value.SshAccess@C58.5",
+	LawSshAccessUsersUnique:                                          "core.value.SshAccess@C58.6",
 	LawDeploymentSpecServiceAccountExists:                            "core.global.DeploymentSpec@C59.service_account@3.exists",
 	LawContainerResourcesStatesAResource:                             "core.value.ContainerResources@C60.1",
 	LawContainerResourcesMemoryAtLeast4Mib:                           "core.value.ContainerResources@C60.2",
 	LawContainerResourcesCpuLimitAtLeastReservation:                  "core.value.ContainerResources@C60.3",
 	LawContainerResourcesDevicesSortedUnique:                         "core.value.ContainerResources@C60.4",
+	LawSudoUserIsAnAccountName:                                       "core.value.Sudo@C61.1",
+	LawSudoUsersUnique:                                               "core.value.Sudo@C61.2",
 	LawPortInRange:                                                   "core.value.Port@S1.1",
 	LawPositiveU32Positive:                                           "core.value.PositiveU32@S2.1",
 	LawPositiveU64Positive:                                           "core.value.PositiveU64@S3.1",

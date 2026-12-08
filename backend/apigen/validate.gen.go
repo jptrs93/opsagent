@@ -7091,7 +7091,7 @@ func (m *ReconcileFailure) validate(seen map[any]bool) error {
 	seen[m] = true
 	defer delete(seen, m)
 	switch int32(m.Part) {
-	case 0, 1, 2, 3:
+	case 0, 1, 2, 3, 4:
 	default:
 		return newValidationError([]string{"part"}, "must be a defined enum value")
 	}
@@ -8530,6 +8530,19 @@ func (m *NodeProfile) validate(seen map[any]bool) error {
 		}
 		_ = value
 	}
+	{
+		v, present := m.Sudo.Value, m.Sudo.Present
+		var value *Sudo
+		if present {
+			value = &v
+		}
+		if value != nil {
+			if err := value.validate(seen); err != nil {
+				return wrapValidationError(err, "sudo")
+			}
+		}
+		_ = value
+	}
 	return nil
 }
 
@@ -8551,17 +8564,17 @@ func (m *SshServer) validate(seen map[any]bool) error {
 	if slices.Contains([]int32{0}, int32(m.Mode)) {
 		return newValidationError([]string{"mode"}, "must not be one of the disallowed values")
 	}
-	for i, item := range m.Accounts {
+	for i, item := range m.Access {
 		_ = i
 		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("accounts[%d]", i))
+			return wrapValidationError(err, fmt.Sprintf("access[%d]", i))
 		}
 	}
 	return nil
 }
 
-func (m *SshAccount) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *SshAccount) validate(seen map[any]bool) error {
+func (m *SshAccess) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *SshAccess) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}
@@ -8570,8 +8583,11 @@ func (m *SshAccount) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
-	if utf8.RuneCountInString(m.User) < 1 {
-		return newValidationError([]string{"user"}, "must be at least 1 character")
+	for i, item := range m.Users {
+		_ = i
+		if utf8.RuneCountInString(item) < 1 {
+			return newValidationError([]string{fmt.Sprintf("users[%d]", i)}, "must be at least 1 character")
+		}
 	}
 	for i, item := range m.AuthorizedKeys {
 		_ = i
@@ -8594,6 +8610,25 @@ func (m *AuthorizedKey) validate(seen map[any]bool) error {
 	defer delete(seen, m)
 	if utf8.RuneCountInString(m.Key) < 1 {
 		return newValidationError([]string{"key"}, "must be at least 1 character")
+	}
+	return nil
+}
+
+func (m *Sudo) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *Sudo) validate(seen map[any]bool) error {
+	if m == nil {
+		return newValidationError(nil, "message is nil")
+	}
+	if seen[m] {
+		return newValidationError(nil, "cyclic message graph cannot be encoded")
+	}
+	seen[m] = true
+	defer delete(seen, m)
+	for i, item := range m.PasswordlessUsers {
+		_ = i
+		if utf8.RuneCountInString(item) < 1 {
+			return newValidationError([]string{fmt.Sprintf("passwordless_users[%d]", i)}, "must be at least 1 character")
+		}
 	}
 	return nil
 }
