@@ -226,8 +226,8 @@ runs as root on the nodes and writes its output to
   container reaches a mount.
 
 `node-profile-applied` (`cases/bootstrap-enroll-nixdocker.js`) writes the
-node profile `e2e-ssh` as code in the editor of the Profiles tab of the
-Nodes page, in the mode `"Exact"` and with no password. Its SSH section has
+node profile `e2e-ssh` as code in the editor tab that *Add profile* opens
+on the Nodes page, in the mode `"Exact"` and with no password. Its SSH section has
 two groups:
 
 - The first lists the account Lima signs in to worker-1 as

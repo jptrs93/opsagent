@@ -4,7 +4,28 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-## v0.0.648
+## v0.0.649
+
+The Web UI alone changes. The storage formats and the cluster protocol are
+unchanged, and nothing on disk changes.
+
+### What changes
+
+- **A node profile is edited in a tab.** *Add profile* and Edit open the code
+  of a profile as a closable tab of the Nodes page, as the Deployments page
+  does for a deployment. A tab with changed code asks before it closes.
+- **The nodes table has a Proxy column** beside the Agent column. Each shows
+  its own failure in red.
+- **The button of an upgrade reads *Upgrade*,** where it read *Upgrade
+  software*, and its overlay is titled *Upgrade the OpenDeploy version of
+  the nodes*.
+
+### Rollout
+
+- Workers first, the primary last, from Nodes › *Upgrade*. The Web UI is
+  that of the primary, so it changes when the primary is upgraded.
+
+## v0.0.648 (released 2026-12-08)
 
 The storage formats and the cluster protocol are unchanged, and nothing on
 disk changes.

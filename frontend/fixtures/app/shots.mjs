@@ -332,12 +332,26 @@ const SHOTS = {
         await p.getByTestId("node-inspector").waitFor();
         await p.getByTestId("node-inspector-gpus").waitFor();
     }},
+    "dialog-node-software": {steps: async (p) => {
+        await nav(p, "cluster");
+        await p.getByTestId("node-software-open").click();
+        await p.getByRole("dialog", {name: "Upgrade the OpenDeploy version of the nodes"}).waitFor();
+    }},
     "cluster-profiles": {steps: async (p) => { await nav(p, "cluster"); await tab(p, "nodes-tab-profiles"); await p.getByTestId("node-profile-row-keys-only").waitFor(); }},
-    "dialog-node-profile": {steps: async (p) => {
+    "cluster-profile-editor": {steps: async (p) => {
         await nav(p, "cluster");
         await tab(p, "nodes-tab-profiles");
         await p.getByTestId("node-profile-edit-keys-only").click();
         await p.getByTestId("node-profile-editor").waitFor();
+    }},
+    "cluster-profile-new": {steps: async (p) => {
+        await nav(p, "cluster");
+        await tab(p, "nodes-tab-profiles");
+        await p.getByTestId("node-profile-edit-keys-only").click();
+        await p.getByTestId("node-profile-editor").waitFor();
+        await tab(p, "nodes-tab-profiles");
+        await p.getByTestId("node-profile-add").click();
+        await p.getByTestId("nodes-tab-profile-new-1").waitFor();
     }},
     "cluster-inspector-profile-failed": {steps: async (p) => {
         await nav(p, "cluster");

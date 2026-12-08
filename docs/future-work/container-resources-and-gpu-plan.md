@@ -390,11 +390,11 @@ libraries that its framework was built against, and not the driver.
   `/run/opengl-driver/lib`, the path that CUDA packages of nixpkgs search.
   The path depends on the distribution of the host, so an image is built
   for the hosts it runs on.
-- **A Nix image needs `/etc`.** The hook writes into `/etc` and does not
-  create it, so a start probably fails in an image without the directory.
-  This is read from the source of the toolkit and not tested. The other
-  way is a CDI spec made with `--disable-hook update-ldcache`, which a
-  registry image then cannot use.
+- **The hook worked in a Nix image.** The hook writes into `/etc`. In the
+  image of the training job, built with nix2container, it wrote
+  `/etc/ld.so.cache` and made the links by soname beside the driver files
+  (seen on 2026-12-08). A process of the image still does not read that
+  cache, so it opens a driver library by its path.
 - **Building a CUDA image with Nix** has three costs on a node: CUDA
   packages are unfree and `cache.nixos.org` holds no build of them, so a
   framework builds from source unless a prebuilt package is used
@@ -452,8 +452,8 @@ Steps 1 to 3, on 2026-12-08, released in v0.0.647.
 | The frontend tests (`pnpm test`) and build | Pass |
 | VM run: a container that passes its memory limit shows `OOM_KILLED`, a second deployment that does not fit is pending and runs once the first is stopped, and the cgroup of a container on the worker holds the limit, the weight and the scores (`cases/container-resources.js`, `test-orchestrator/resourcescheck.go`) | Passes. The full run of 2026-12-08 passed in 32m27s (flows 26m37s), with the three cases and the check of the orchestrator on worker-1: `Container resource check on opendeploy-secondary passed`. The five runs before it stopped for reasons outside this work: three on the host losing its network during a Nix build, one on the host sleeping, and one on a request of a websocket case that never reached the node. The three cases passed in each of the four that got to them |
 | VM case: a write that exceeds the node is refused | Not written. The editor refuses it before the write (`resourceProblems`), and the law is covered by its unit test |
-| VM case with a made-up CDI device | Not written. No CDI injection has run anywhere: the path from `RunnerStatus.devices` to `cdi.WithCDIDevices` is covered by unit tests of the choice alone |
-| By hand on `cillian-desktop` | Not done. It needs the rollout of v0.0.647 and the toolkit on the host |
+| VM case with a made-up CDI device | Not written. The path from `RunnerStatus.devices` to `cdi.WithCDIDevices` is covered by unit tests of the choice, and by the run on `cillian-desktop` below |
+| By hand on `cillian-desktop` | Done on 2026-12-08, on v0.0.648 with the toolkit 1.20.2 and the driver 580.196.07. The deployment `training_job` stated one GPU, its run stated the UUID of the RTX 5090 in `devices`, and its container saw the GPU through NVML and ran a kernel on it through the CUDA driver API, with a sample of the result equal to the CPU's (`coflip-server/training-job/gpu_test.py`, standard library alone, no CUDA toolkit in the image). Not run: a CUDA framework in the image, two deployments that want the one GPU, and the device after a restart of the agent |
 | A node with cgroup v1 | Not run. A container start is expected to fail there, since the spec of every container holds `unified` keys, and the metrics already need cgroup v2. A fresh install refuses such a machine (asked for by the user on 2026-12-08). The refusal is covered by a unit test alone; the installs of the VM run passed the check on cgroup v2 machines. A node that is already installed is not checked at an upgrade of its agent: the allevia nodes are to be confirmed before they are upgraded, and the work goes on as if they are cgroup v2 |
 
 ### Choices made while building
@@ -538,12 +538,15 @@ The assistant made these. The user has confirmed none.
    free device. The first step refuses the strategy outright.
 8. **The cache for CUDA builds.** Whether the node's `nix.conf` names a
    second substituter, as a cluster setting or fixed.
-9. **`cillian-desktop` was not inspected.** Its distribution, its driver
-   version and whether it has the toolkit are not known. Once it runs a
-   release with the reported versions, its inspector states the driver and
-   the toolkit. It states the
-   memory of its GPU, so `nvidia-smi` is installed. An RTX 5090 needs
-   driver 570.86.16 or later with the open kernel modules.
+9. **`cillian-desktop` has not been rebooted on its new kernel.** The
+   machine is Ubuntu 24.04 with an RTX 5090. On 2026-12-08 it was given the
+   toolkit 1.20.2 from NVIDIA's apt repository and the driver 580.196.07
+   (open kernel modules, `nvidia-driver-580-open` of Ubuntu), in place of
+   575.64.03, whose DKMS build had failed for every kernel after 6.14 since
+   2026-06-12 and had left the kernel packages half-configured. The module
+   was reloaded without a reboot, so the machine still runs kernel
+   6.14.0-33. Its next reboot starts 7.0.0-44, which has an initrd and the
+   module of the driver and has never been booted there.
 10. **Two instances on one GPU.** CDI keeps no record of who holds a
     device, so the same GPU can be injected into any number of containers,
     which then share it with no isolation of memory or faults. The plan

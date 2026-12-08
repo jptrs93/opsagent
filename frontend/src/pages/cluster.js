@@ -16,7 +16,7 @@ import {confirmOverlay, nodeInviteOverlay} from "../components/nodeInviteOverlay
 import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, nodeInvitesS, nodeProfilesS, systemConfigS, spacesS, plainValueRefsS} from "../state/deployments.js";
 import {profileState} from "../lib/nodeProfiles.js";
-import {nodeProfilesPage} from "./nodeProfiles.js";
+import {nodeProfileEditor, nodeProfilesPage} from "./nodeProfiles.js";
 import {nvidiaLine, softwareLine} from "../lib/nodeSoftware.js";
 import {reservationLines, reservedOn} from "../lib/nodeCapacity.js";
 import {accountS} from "../state/account.js";
@@ -29,7 +29,7 @@ import {copyAction, denseTable, emptyRow, rowAction, rowActions, sectionButton, 
 import {inviteStatus, inviteUses} from "../lib/userLinks.js";
 import {absoluteTime, asDate, formatDateTime, formatHistoryTime, relativeTime} from "../lib/date.js";
 import {authorDisplayName} from "../lib/users.js";
-import {checkIcon, closeIcon, copyIcon, plusIcon, searchIcon} from "../lib/icons.js";
+import {checkIcon, closeIcon, copyIcon, editIcon, plusIcon, searchIcon} from "../lib/icons.js";
 
 const MEMBER_NORMAL = 4, MEMBER_DRAINING = 6, MEMBER_EVICTED = 8;
 
@@ -42,8 +42,8 @@ const PROFILES = "profiles";
 const INSPECTOR_MIN = 260;
 const INSPECTOR_MAX = 560;
 const NODE_METRICS_STALE_MS = 10_000;
-const NODE_COLUMN_WIDTHS = [15, 11, 14, 11, 7, 7, 15, 10, 10];
-const NODE_COLUMN_WIDTHS_BESIDE_INSPECTOR = [17, 12, 15, 12, 7, 8, 13, 6, 10];
+const NODE_COLUMN_WIDTHS = [14, 10, 13, 10, 7, 7, 7, 13, 9, 10];
+const NODE_COLUMN_WIDTHS_BESIDE_INSPECTOR = [16, 11, 14, 11, 6, 8, 8, 11, 6, 9];
 
 // --- formatting ---------------------------------------------------------------
 
@@ -64,10 +64,8 @@ const spacesSummary = (machine) => {
 };
 
 const runtimeSummary = (versions) => (versions || "").replace(", ", " · ") || "-";
-const softwareFailures = (machine) => [
-    machine.agentFailure != null ? `Failed to install ${machine.agentWanted}: ${machine.agentFailure}` : "",
-    machine.proxyFailure != null ? `Proxy: ${machine.proxyFailure}` : "",
-].filter(Boolean);
+const agentFailureLine = (machine) => machine.agentFailure != null ? `Failed to install ${machine.agentWanted}: ${machine.agentFailure}` : "";
+const proxyFailureLine = (machine) => machine.proxyFailure != null ? `Proxy: ${machine.proxyFailure}` : "";
 
 const hostAddressesSummary = (machine) =>
     span({title: (machine.hostAddresses || []).join("\n") || "No host addresses reported"}, listSummary(machine.hostAddresses, "addresses"));
@@ -230,6 +228,9 @@ export function clusterPage() {
         const selected = () => selectedId.val === machine.id;
         const muted = machine.evicted;
         const cell = (cls, ...children) => td({class: `truncate py-1 pr-3 ${cls}`}, ...children);
+        const versionCell = (part, line, failure, testid) => cell(
+            `font-mono ${failure ? "text-red-400" : `text-gray-400 ${muted ? "" : "slate:text-[#5fcfc0] graphite:text-gray-300"}`}`,
+            span({title: [`${part} ${line}`, failure].filter(Boolean).join("\n"), "data-testid": testid}, machine.evicted ? "-" : line));
         return tr(
             {
                 class: () => `data-row cursor-pointer align-middle classic:border-gray-800/80 classic:last:border-0 ${
@@ -250,11 +251,8 @@ export function clusterPage() {
             cell("font-mono text-gray-300", span({title: (machine.addresses || []).join("\n")}, listSummary(machine.addresses, "addresses"))),
             cell("font-mono text-gray-300", div({"data-testid": "node-host-addresses"}, hostAddressesSummary(machine))),
             cell("text-gray-300", span({title: allowedSpaceNames(machine, spacesS.val).join(", ")}, machine.evicted ? "-" : spacesSummary(machine))),
-            cell(`font-mono ${softwareFailures(machine).length ? "text-red-400" : `text-gray-400 ${muted ? "" : "slate:text-[#5fcfc0] graphite:text-gray-300"}`}`, span({
-                title: [`Agent ${softwareLine(machine.agentVersion, machine.agentWanted)}`, `Proxy ${softwareLine(machine.netVersion, machine.netWanted)}`,
-                    ...softwareFailures(machine)].join("\n"),
-                "data-testid": "node-version",
-            }, machine.evicted ? "-" : softwareLine(machine.agentVersion, machine.agentWanted))),
+            versionCell("Agent", softwareLine(machine.agentVersion, machine.agentWanted), agentFailureLine(machine), "node-version"),
+            versionCell("Proxy", softwareLine(machine.netVersion, machine.netWanted), proxyFailureLine(machine), "node-proxy-version"),
             cell("font-mono text-gray-400", span({title: machine.runtimeVersions || "", "data-testid": "node-runtime-versions"}, runtimeSummary(machine.runtimeVersions))),
             cell("text-gray-300", () => diskCell(machine)),
             cell("text-gray-400 tabular-nums", span({title: machine.evicted ? absoluteTime(machine.eventTime) : absoluteTime(machine.connectedAt)},
@@ -269,7 +267,7 @@ export function clusterPage() {
             colgroup(...NODE_COLUMN_WIDTHS.map((wide, i) => col({
                 style: () => `width:${selectedId.val === null ? wide : NODE_COLUMN_WIDTHS_BESIDE_INSPECTOR[i]}%`,
             }))),
-            headerRow(["Node", "pl-3"], ["Status"], ["Address"], ["Host addresses"], ["Spaces"], ["Agent"], ["Runtime"], ["Disk"], ["Connected"]),
+            headerRow(["Node", "pl-3"], ["Status"], ["Address"], ["Host addresses"], ["Spaces"], ["Agent"], ["Proxy"], ["Runtime"], ["Disk"], ["Connected"]),
             tbody(...rows.map(nodeRow)));
     };
 
@@ -581,7 +579,7 @@ export function clusterPage() {
                 class: "toolbar-button",
                 title: "Move the agent and the proxy of the nodes to a release",
                 onclick: () => { overlay.val = nodeSoftwareOverlay(closeOverlay); },
-            }, "Upgrade software"),
+            }, "Upgrade"),
             () => evictedNodes().length
                 ? toggleButton(`Evicted (${evictedNodes().length})`, showEvicted, {title: "Show nodes removed from the cluster"})
                 : ""),
@@ -743,7 +741,53 @@ export function clusterPage() {
     };
 
     const accessPanel = nodeAccessPoliciesPage();
-    const profilesPanel = nodeProfilesPage();
+
+    // --- the editor tabs of the profiles -------------------------------------
+    // One closable tab for each profile being edited or made. Its panel stays
+    // mounted while hidden, so the code survives a switch of tabs.
+
+    const profileTabs = van.state([]);
+    const panelsHost = div({class: "page-body"});
+    const profileTabId = (profileId) => `profile-${profileId}`;
+    let nextNewProfileTab = 1;
+
+    const removeProfileTab = (tab) => {
+        const index = profileTabs.val.indexOf(tab);
+        tab.panel.remove();
+        profileTabs.val = profileTabs.val.filter((item) => item !== tab);
+        if (activeTab.val === tab.id) {
+            const neighbour = profileTabs.val[index] || profileTabs.val[index - 1];
+            activeTab.val = neighbour ? neighbour.id : PROFILES;
+        }
+    };
+
+    // The close of a tab asks before dropping changed code. Cancel and a write
+    // close without asking.
+    const closeProfileTab = (id, {confirmDirty = true} = {}) => {
+        const tab = profileTabs.val.find((item) => item.id === id);
+        if (!tab) return;
+        if (confirmDirty && tab.dirty.val && !window.confirm(`Discard unsaved changes to ${tab.title}?`)) return;
+        removeProfileTab(tab);
+    };
+
+    const openProfileTab = (profile) => {
+        const id = profile ? profileTabId(profile.id) : `profile-new-${nextNewProfileTab++}`;
+        if (profileTabs.val.some((item) => item.id === id)) {
+            activeTab.val = id;
+            return;
+        }
+        const dirty = van.state(false);
+        const content = nodeProfileEditor({profile, dirty, onClose: () => closeProfileTab(id, {confirmDirty: false})});
+        const panel = tabPanel(activeTab, id, content);
+        panelsHost.append(panel);
+        profileTabs.val = [...profileTabs.val, {id, title: profile ? profile.name : "New profile", create: !profile, dirty, panel}];
+        activeTab.val = id;
+    };
+
+    const profilesPanel = nodeProfilesPage({
+        onEdit: openProfileTab,
+        onDeleted: (profileId) => closeProfileTab(profileTabId(profileId), {confirmDirty: false}),
+    });
 
     const enrollmentsPanel = div(
         {class: "flex h-full min-h-0 flex-col", "data-testid": "enrollments-tab-panel"},
@@ -778,18 +822,30 @@ export function clusterPage() {
         tabButton({id: ACCESS, activeTab, title: "Space policies", testid: `nodes-tab-${ACCESS}`, count: () => String(nodeAccessPoliciesS.val.length)}),
         tabButton({id: PROFILES, activeTab, title: "Profiles", testid: `nodes-tab-${PROFILES}`, count: () => String(nodeProfilesS.val.length)}),
         tabButton({id: ENROLLMENTS, activeTab, title: "Enrollments", testid: `nodes-tab-${ENROLLMENTS}`, count: () => String(pendingEnrollments().length)}),
+        () => div({class: "contents"}, ...profileTabs.val.map((item) => tabButton({
+            id: item.id,
+            activeTab,
+            title: item.title,
+            testid: `nodes-tab-${item.id}`,
+            icon: item.create ? plusIcon : editIcon,
+            mono: !item.create,
+            deep: true,
+            dirty: item.dirty,
+            dirtyTestid: "nodes-tab-dirty",
+            onClose: () => closeProfileTab(item.id),
+        }))),
     );
 
-    const panel = (id, content) => tabPanel(activeTab, id, content);
+    van.add(panelsHost,
+        tabPanel(activeTab, NODES, nodesPanel),
+        tabPanel(activeTab, ACCESS, accessPanel),
+        tabPanel(activeTab, PROFILES, profilesPanel),
+        tabPanel(activeTab, ENROLLMENTS, enrollmentsPanel));
 
     return div(
         {class: "page", "data-testid": "nodes-page"},
         strip,
-        div({class: "page-body"},
-            panel(NODES, nodesPanel),
-            panel(ACCESS, accessPanel),
-            panel(PROFILES, profilesPanel),
-            panel(ENROLLMENTS, enrollmentsPanel)),
+        panelsHost,
         () => overlay.val || "",
     );
 }

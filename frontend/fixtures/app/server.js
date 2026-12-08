@@ -1370,6 +1370,13 @@ export function installServer(capi, {log = console} = {}) {
         async postV1MetricsLatest() { await sleep(150); return buildLatest(store); },
         async postV1MetricsQuery(request) { await sleep(220); return buildMetrics(store, request, deletedOf(request.deploymentId)); },
         async postV1MetricsNodesLatest() { await sleep(450); return buildNodeLatest(store); },
+        async postV1Releases() {
+            const binaries = [1, 2].map(architecture => ({architecture, sha256: new Uint8Array(32).fill(architecture)}));
+            return {releases: [
+                {version: "v0.0.648", label: "", author: "", time: new Date("2026-12-08T08:59:00Z"), binaries},
+                {version: "v0.0.647", label: "", author: "", time: new Date("2026-12-08T07:14:00Z"), binaries},
+            ]};
+        },
         async postV1MetricsNodesQuery(request) { await sleep(220); return buildNodeMetrics(store, request); },
         async postV1NixStoreReset() { await sleep(300); },
         async postV1ArchiveStatus() { await sleep(250); return buildArchiveStatus(store); },
