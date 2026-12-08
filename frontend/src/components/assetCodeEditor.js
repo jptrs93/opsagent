@@ -74,6 +74,7 @@ export function assetCodeEditor({
     wrap = false,
     lineNumbers = true,
     fontSize = "",
+    lineHeight = "",
     background = "",
     extensions = [],
 }) {
@@ -105,6 +106,7 @@ export function assetCodeEditor({
                     // precedence, so this is what lets a caller's overrides
                     // win over the theme's defaults.
                     ...(fontSize ? [EditorView.theme({".cm-content": {fontSize}})] : []),
+                    ...(lineHeight ? [EditorView.theme({".cm-content": {lineHeight}})] : []),
                     ...(background ? [EditorView.theme({
                         "&": {backgroundColor: background},
                         ".cm-gutters": {backgroundColor: background},

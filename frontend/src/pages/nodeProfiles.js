@@ -135,7 +135,7 @@ export function nodeProfileEditor({profile, dirty, onClose}) {
     return div(
         {class: "editor-root flex h-full w-full flex-col overflow-hidden", "data-testid": "node-profile-editor"},
         div({class: "min-h-0 flex-1", "data-testid": "node-profile-code"},
-            assetCodeEditor({value: text, disabled: saving, ariaLabel: "The code of the node profile", bare: true, wrap: true,
+            assetCodeEditor({value: text, disabled: saving, ariaLabel: "The code of the node profile", bare: true, wrap: true, fontSize: "12px", lineHeight: "1.65",
                 extensions: [deploymentHcl(), deploymentHclTheme, profileLinter]})),
         () => error.val ? div({class: "editor-error"}, p({class: "break-words text-xs text-red-400", "data-testid": "node-profile-error"}, error.val)) : "",
         div({class: "editor-footer flex shrink-0 items-center justify-between gap-4"},
