@@ -631,8 +631,13 @@ What is not done:
   group alone and removes the keys file of the others. Nothing refuses a
   profile with a group of two users while a node runs that release: the
   rollout order (every node before a profile is edited) is what prevents it.
-- **Not seen on a machine.** The sudo section ran in unit tests and on no
-  real host before the VM run of this change.
+- **Seen on a VM alone.** The VM suite passed on 2026-12-08 with the rework
+  (commit `11df2c2d`, 32m23s): it wrote a profile as code with two groups
+  and a sudo section, and on worker-1 found the keys files of the union, the
+  sign-in with a key of the profile, and the sudo file with mode `0440` that
+  `visudo -c` takes. No machine outside the suite ran the sudo section, and
+  the account of the VM has passwordless sudo from Lima, so no run shows the
+  rule granting it.
 - **A literal syntax** for values of the data model language, as a form
   between JSON and a Go struct literal, which the user proposed as the later
   replacement of HCL for every entity. Its open questions are references by
