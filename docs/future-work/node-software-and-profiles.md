@@ -27,8 +27,8 @@ container of an earlier release, which the sections below still describe
 
 The node profile was reworked on 2026-12-08, after its first use on a
 cluster: groups in its SSH section, a sudo section, and the profile edited
-as code ([The rework of 2026-12-08](#the-rework-of-2026-12-08), built and
-not released). Where an earlier section names `SshAccount`, `accounts` or
+as code ([The rework of 2026-12-08](#the-rework-of-2026-12-08), released in
+v0.0.648). Where an earlier section names `SshAccount`, `accounts` or
 `ssh_missing_accounts`, the built form is that section.
 
 The statuses of a node were reworked after a review, the same day

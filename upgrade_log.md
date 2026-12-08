@@ -4,7 +4,39 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-## v0.0.647
+## v0.0.648
+
+The storage formats and the cluster protocol are unchanged, and nothing on
+disk changes.
+
+### What changes
+
+- **The SSH section of a node profile lists groups.** A group is a list of
+  accounts and the keys they accept, where an item was one account. An
+  account that several groups list accepts the keys of each. A profile of an
+  earlier release reads as one group for each account and is not rewritten.
+- **A node profile has a sudo section.** `sudo { passwordless_users = [...] }`
+  gives the accounts it lists passwordless sudo, through
+  `/etc/sudoers.d/zz-opendeploy`. The section adds a rule and removes none.
+  A node checks the file with `visudo` before sudo reads it, and states a
+  failure of this section apart from one of the SSH section. It does not
+  check that another file of the machine sets no rule after it.
+- **A node profile is edited as code.** The Profiles tab of the Nodes page
+  shows a profile as HCL, with a key as the line of a `.pub` file, and marks
+  each problem in the code. The form is gone.
+- **The account a profile lists that a machine does not have** is stated for
+  both sections in one list.
+
+### Rollout
+
+- Workers first, the primary last, from Nodes › *Upgrade software*.
+- **Upgrade every node before a profile gets a group of two accounts.** An
+  agent of v0.0.647 reads the last account of a group alone and removes the
+  keys file of the others, which in `EXACT` mode, or on a machine whose own
+  key files were removed, locks those accounts out. Nothing refuses such a
+  write while a node runs the earlier release.
+
+## v0.0.647 (released 2026-12-08)
 
 The storage format of the primary stays 7 and that of a node stays 5. An
 open adds columns to both. The cluster protocol is unchanged.
