@@ -4,7 +4,26 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
-## v0.0.649
+## v0.0.650
+
+The Web UI alone changes. The storage formats and the cluster protocol are
+unchanged, and nothing on disk changes.
+
+### What changes
+
+- **The editor of a node profile has the type of the deployment editor:**
+  the same font size and line height.
+- **The summary of the State page stays in view.** The rows, the part that
+  is reconciling and the count of tables with rows moved from the top of
+  the chart to the toolbar above it, beside the scale, which does not
+  scroll.
+
+### Rollout
+
+- Workers first, the primary last, from Nodes › *Upgrade*. The Web UI is
+  that of the primary, so it changes when the primary is upgraded.
+
+## v0.0.649 (released 2026-12-08)
 
 The Web UI alone changes. The storage formats and the cluster protocol are
 unchanged, and nothing on disk changes.
