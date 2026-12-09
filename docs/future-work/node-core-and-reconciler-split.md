@@ -221,7 +221,7 @@ one process, and no message crosses a wire.
 
 | Package | Holds |
 |---|---|
-| `datamodel/node_contract/`, `api-contract/model_node_contract.proto` | The messages that cross: `DesiredState` and `ReconcilerStatus`, generated into `apigen` |
+| `datamodel/reconciliator_contract/`, `api-contract/model_node_contract.proto` | The messages that cross: `DesiredState` and `ReconcilerStatus`, generated into `apigen` |
 | `app/secondary/core` | `secondary.db`, the session, the `Follower`, the stored tree, the statuses and their sender, enrolment, certificate renewal, the fetches of the runtime inputs and their sealed copies (`core/localinputs`), eviction of what the core holds, and the data component |
 | `app/secondary/reconciler` | The instances of the desired state in memory, the operator, the runners, the network, the netproxy files, the ACME orders, the volume sweeper, the collectors, the facts of the node, and eviction of the machine |
 | `app/secondary` | The wiring: `Run` for a worker, `RunLocal` for the node of a primary |
@@ -234,7 +234,7 @@ one process, and no message crosses a wire.
 ### The contract as built
 
 The contract is values the core derives from the tree, not the tree. The
-messages are defined in `datamodel/node_contract/contract.dm` and
+messages are defined in `datamodel/reconciliator_contract/contract.dm` and
 `api-contract/model_node_contract.proto`, and generated into `apigen` like
 every other message. The two parts hand each other the Go values; the
 encoding is used by no transport yet, and a test checks that the desired

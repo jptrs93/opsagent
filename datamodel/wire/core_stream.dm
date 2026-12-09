@@ -1,4 +1,4 @@
-import "block_log_proposed"
+import "block"
 
 // What a holder of the core stream alone is sent: a verifier node.
 //
@@ -21,8 +21,8 @@ import "block_log_proposed"
 type CoreStreamFrame@M1 {
     block_seq@1: u64
     epoch@2: u64
-    events@3: ?block_log_proposed.StreamBlock
-    core_head@4: block_log_proposed.StreamHead
+    events@3: ?block.StreamBlock
+    core_head@4: block.StreamHead
     reported_head_hash@5: [32]u8
     reserve @6
     signature@7: bytes

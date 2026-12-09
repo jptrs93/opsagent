@@ -332,34 +332,15 @@ func assertFoldEqual(t *testing.T, label string, got, want foldState) {
 	}
 }
 
-// viewStateOf applies the rule of the view state to a full fold: finalized
-// instances stay only as the newest final of an ordinal with no live
-// instance under a live deployment, and statuses follow their instance.
+// viewStateOf applies the rule of the view state to a full fold: a final
+// instance is not in it, and statuses follow their instance.
 func viewStateOf(full foldState) foldState {
 	out := foldState{}
 	for typ, entities := range full {
 		out[typ] = maps.Clone(entities)
 	}
-	instances := full[apigen.CoreEntityType_CORE_ENTITY_INSTANCE]
-	type ordinal struct {
-		deployment uint64
-		ordinal    uint32
-	}
-	live := map[ordinal]bool{}
-	newestFinal := map[ordinal]uint64{}
-	for id, e := range instances {
-		inst := e.Value.Instance
-		k := ordinal{inst.Deployment.DeploymentID, inst.InstanceOrdinal}
-		if !inst.State.IsFinal() {
-			live[k] = true
-		} else if id > newestFinal[k] {
-			newestFinal[k] = id
-		}
-	}
-	for id, e := range instances {
-		inst := e.Value.Instance
-		k := ordinal{inst.Deployment.DeploymentID, inst.InstanceOrdinal}
-		if inst.State.IsFinal() && (live[k] || newestFinal[k] != id || full[apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT][inst.Deployment.DeploymentID] == nil) {
+	for id, e := range full[apigen.CoreEntityType_CORE_ENTITY_INSTANCE] {
+		if e.Value.Instance.State.IsFinal() {
 			delete(out[apigen.CoreEntityType_CORE_ENTITY_INSTANCE], id)
 		}
 	}
@@ -747,9 +728,9 @@ func seedEquivalenceScenario(t *testing.T, s *Engine) equivalenceScenario {
 	newRun := createInstanceForTest(s, pinned.Deployment.ID, pinned.Version()+1, other.ID, 1, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeInstanceStatusForTest(s, newRun.ID, running)
 	writeInstanceStatusForTest(s, newRun.ID, running)
-	retainedFinal := createInstanceForTest(s, pinned.Deployment.ID, pinned.Version()+1, node.ID, 2, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
-	writeInstanceStatusForTest(s, retainedFinal.ID, stopped)
-	setInstanceState(s, retainedFinal.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+	finalRun := createInstanceForTest(s, pinned.Deployment.ID, pinned.Version()+1, node.ID, 2, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
+	writeInstanceStatusForTest(s, finalRun.ID, stopped)
+	setInstanceState(s, finalRun.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 	superseded := createInstanceForTest(s, pinned.Deployment.ID, pinned.Version()+1, node.ID, 3, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	writeInstanceStatusForTest(s, superseded.ID, stopped)
 	setInstanceState(s, superseded.ID, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)

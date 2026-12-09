@@ -1,0 +1,31 @@
+// @generated from the module wire of datamodel/model.root. Do not edit.
+
+mod block_frame;
+mod core_stream;
+mod instance_session;
+mod node_projection;
+mod node_write_stream;
+mod write;
+
+pub use block_frame::{
+    BackupStatus, BlockFrame, CoreFrame, CoreStateChange, CoreStateLeaf, CoreStateLeafValue,
+    IngressDiagnostic, IngressDiagnosticList, ListDescriptor, NodeAccess, NodeAccessList,
+    ReportedFrame, ReportedStateChange, ReportedStateLeaf, ReportedStateLeafValue, SecretsStatus,
+    ViewerMessage,
+};
+pub use core_stream::CoreStreamFrame;
+pub use instance_session::{
+    ApiEndpoint, InstanceSessionError, InstanceSessionErrorKind, InstanceSessionGranted,
+    InstanceSessionRefused, InstanceSessionReply, InstanceSessionReplyResult,
+    InstanceSessionRequest, InstanceSessionTemporary,
+};
+pub use node_projection::{
+    ProjectionEntry, ProjectionFrame, ProjectionNode, ProjectionNodeKind, ProjectionPath,
+};
+pub use node_write_stream::{StatusBatch, StatusVersion, StatusWatermark, WriteStreamOpening};
+pub use write::{
+    AccessRejection, AccessRejectionItem, EntityRef, GroupRejection, GroupRule, LawIdentity,
+    LawKind, LawLevel, LawOwnerKind, LawViolations, Malformed, MalformedReason, MutationPaths,
+    MutationViolations, OperationError, OperationErrorRejection, Path, PathStep, PathStepKind,
+    Stale, Violation,
+};

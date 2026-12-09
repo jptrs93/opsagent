@@ -88,6 +88,14 @@ enum PendingResource {
   PENDING_RESOURCE_NVIDIA_GPU = 3;
 }
 
+// InstanceEnding is how a FINALIZED instance ended.
+enum InstanceEnding {
+  INSTANCE_ENDING_UNSPECIFIED = 0;
+  INSTANCE_ENDING_CONFIRMED = 1;     // its node reported that the runner stopped
+  INSTANCE_ENDING_NEVER_PLACED = 2;  // it was PENDING and never ran
+  INSTANCE_ENDING_NODE_EVICTED = 3;  // its node was evicted before it reported a stop
+}
+
 // Instance is one placement of a deployment ordinal on a node,
 // pinned to one deployment version.
 message Instance {
@@ -97,6 +105,7 @@ message Instance {
   InstanceTarget state = 4 [(buf.validate.field).enum.defined_only = true];
   DeploymentRef deployment = 6 [(cp.go_value) = true];
   PendingResource pending_resource = 7 [(buf.validate.field).enum.defined_only = true];  // stated while the state is PENDING, and only then
+  InstanceEnding ending = 8 [(buf.validate.field).enum.defined_only = true];  // stated while the state is FINALIZED, and only then
   reserved 5;
   reserved "space_id";
 }

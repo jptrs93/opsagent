@@ -27,6 +27,7 @@ func invalidSync(format string, args ...any) error {
 const (
 	defaultUploadWork = 16
 	maxUploadWork     = 64
+	maxSyncChunks     = 10000
 )
 
 type Object struct {
@@ -105,8 +106,11 @@ func listed(req *apigen.ClusterChunksSyncRequest, nodeID uint64) (map[apigen.Cor
 			if r.Day < req.FromDay || r.Day > req.ToDay {
 				return nil, invalidSync("%v of day %d is outside %d..%d", kind, r.Day, req.FromDay, req.ToDay)
 			}
-			if len(r.Sha256) != 32 || r.MinTime > r.MaxTime {
-				return nil, invalidSync("%v of day %d has no hash or an inverted time range", kind, r.Day)
+			entity := r.Entity()
+			if check := entity.CheckValue(); len(check.Laws) > 0 {
+				return nil, invalidSync("%v of day %d breaks %v", kind, r.Day, check.Laws[0].Law.Law())
+			} else if !check.OK() {
+				return nil, invalidSync("%v of day %d is not of its type", kind, r.Day)
 			}
 			if seen[identityOf(r)] {
 				return nil, invalidSync("%v of day %d is listed twice", kind, r.Day)
@@ -120,6 +124,9 @@ func listed(req *apigen.ClusterChunksSyncRequest, nodeID uint64) (map[apigen.Cor
 func (s *Service) Sync(ctx context.Context, nodeID uint64, req *apigen.ClusterChunksSyncRequest) (*apigen.ClusterChunksSyncResponse, error) {
 	if req.FromDay > req.ToDay {
 		return nil, invalidSync("from_day %d is after to_day %d", req.FromDay, req.ToDay)
+	}
+	if n := len(req.Logs.Value.Chunks) + len(req.DeploymentMetrics.Value.Chunks) + len(req.NodeMetrics.Value.Chunks); n > maxSyncChunks {
+		return nil, invalidSync("the listing holds %d chunks, above the limit of %d", n, maxSyncChunks)
 	}
 	sets, err := listed(req, nodeID)
 	if err != nil {

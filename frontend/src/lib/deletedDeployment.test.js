@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {deletedDeploymentItem, deletedPage, rememberDeleted} from "./deletedDeployment.js";
+import {historyItem} from "./deployment.js";
+import {deletedPage, rememberDeleted} from "./deletedDeployment.js";
 
 const spec = (version) => ({workload: {value: {container: {version}}}});
 
@@ -31,7 +32,7 @@ const history = {
 
 test("a deleted deployment keeps the newest instance of each ordinal", () => {
     const record = config(4, "bbb", true);
-    const item = deletedDeploymentItem(record, history);
+    const item = historyItem(record, history);
 
     assert.equal(item.config, record);
     assert.deepEqual(item.instances.map((s) => s.instance.id), [11, 12]);
@@ -41,7 +42,7 @@ test("a deleted deployment keeps the newest instance of each ordinal", () => {
 });
 
 test("an instance carries its pinned config and its last status", () => {
-    const item = deletedDeploymentItem(config(4, "bbb", true), history);
+    const item = historyItem(config(4, "bbb", true), history);
     const byId = new Map(item.allInstances.map((s) => [s.instance.id, s]));
 
     assert.equal(byId.get(12).config.meta.version, 3);
@@ -55,7 +56,7 @@ test("an instance carries its pinned config and its last status", () => {
 });
 
 test("a runner whose instance pins a version with no logged config gets no running version", () => {
-    const item = deletedDeploymentItem(config(2, "aaa", true), {
+    const item = historyItem(config(2, "aaa", true), {
         entries: [
             {value: {status: status(4, 2000, {status: 3})}},
             {value: {deployment: config(1, "aaa")}},
@@ -68,7 +69,7 @@ test("a runner whose instance pins a version with no logged config gets no runni
 });
 
 test("an instance without a status or a logged config is still listed", () => {
-    const item = deletedDeploymentItem(config(1, "aaa", true), {entries: [], instances: [instance(4, 8, 0, 5)]});
+    const item = historyItem(config(1, "aaa", true), {entries: [], instances: [instance(4, 8, 0, 5)]});
 
     assert.equal(item.instances.length, 1);
     assert.equal(item.instances[0].config, null);
@@ -79,7 +80,7 @@ test("a record without history has no instances", () => {
     const record = config(1, "aaa", true);
 
     for (const missing of [null, undefined, {}]) {
-        const item = deletedDeploymentItem(record, missing);
+        const item = historyItem(record, missing);
         assert.equal(item.config, record);
         assert.deepEqual(item.instances, []);
         assert.deepEqual(item.allInstances, []);

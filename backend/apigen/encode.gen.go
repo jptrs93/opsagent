@@ -4307,6 +4307,7 @@ func (m Instance) IsZero() bool {
 		m.State == 0 &&
 		m.Deployment.IsZero() &&
 		m.PendingResource == 0 &&
+		m.Ending == 0 &&
 		len(m.unknownFields) == 0
 }
 
@@ -4340,6 +4341,7 @@ func (m *Instance) encodeUnchecked() []byte {
 		}
 	}
 	b = AppendInt32Field(b, int32(m.PendingResource), 7)
+	b = AppendInt32Field(b, int32(m.Ending), 8)
 	return append(b, m.unknownFields...)
 }
 
@@ -4395,6 +4397,12 @@ func mergeInstance(b []byte, m *Instance) (*Instance, error) {
 			b, raw, err = ConsumeVarInt32(b, typ)
 			if err == nil {
 				m.PendingResource = PendingResource(raw)
+			}
+		case 8:
+			var raw int32
+			b, raw, err = ConsumeVarInt32(b, typ)
+			if err == nil {
+				m.Ending = InstanceEnding(raw)
 			}
 		default:
 			b, err = SkipFieldValue(b, num, typ)
@@ -24725,7 +24733,7 @@ func mergeNetMapStatus(b []byte, m *NetMapStatus) (*NetMapStatus, error) {
 }
 
 // Encode panics if validation fails. Use EncodeChecked for untrusted values.
-func (m *NetState) Encode() []byte {
+func (m *WorkerLocalNetState) Encode() []byte {
 	b, err := m.EncodeChecked()
 	if err != nil {
 		panic(err)
@@ -24733,14 +24741,14 @@ func (m *NetState) Encode() []byte {
 	return b
 }
 
-func (m *NetState) EncodeChecked() ([]byte, error) {
+func (m *WorkerLocalNetState) EncodeChecked() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return m.encodeUnchecked(), nil
 }
 
-func (m *NetState) encodeUnchecked() []byte {
+func (m *WorkerLocalNetState) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendInt64Field(b, m.Seq, 1)
 	b = AppendBytesField(b, m.UlaPrefix, 2)
@@ -24761,15 +24769,15 @@ func (m *NetState) encodeUnchecked() []byte {
 	return append(b, m.unknownFields...)
 }
 
-func (m *NetState) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
+func (m *WorkerLocalNetState) UnknownFields() []byte { return append([]byte(nil), m.unknownFields...) }
 
-func DecodeNetState(b []byte) (*NetState, error) {
-	return mergeNetState(b, nil)
+func DecodeWorkerLocalNetState(b []byte) (*WorkerLocalNetState, error) {
+	return mergeWorkerLocalNetState(b, nil)
 }
 
-func mergeNetState(b []byte, m *NetState) (*NetState, error) {
+func mergeWorkerLocalNetState(b []byte, m *WorkerLocalNetState) (*WorkerLocalNetState, error) {
 	if m == nil {
-		m = new(NetState)
+		m = new(WorkerLocalNetState)
 	}
 	var num Number
 	var typ Type

@@ -69,9 +69,7 @@ type Trees struct {
 	at        map[entityKey]statetree.Ref
 	instances map[uint64]uint64
 	members   map[uint64][]uint64
-	// running is the instances of the view state that are not final.
-	running map[uint64]struct{}
-	counts  counts
+	counts    counts
 }
 
 func newTrees() *Trees {
@@ -87,7 +85,6 @@ func newTrees() *Trees {
 		at:        map[entityKey]statetree.Ref{},
 		instances: map[uint64]uint64{},
 		members:   map[uint64][]uint64{},
-		running:   map[uint64]struct{}{},
 		counts:    newCounts(),
 	}
 }
@@ -374,7 +371,6 @@ func (t *Trees) setDeployment(id uint64, rows []*apigen.EntityRow, tally pq.Depl
 	old, had := t.Deployments[id]
 	for _, instance := range t.members[id] {
 		delete(t.instances, instance)
-		delete(t.running, instance)
 	}
 	delete(t.members, id)
 	space, found := old.Space, had
@@ -407,9 +403,6 @@ func (t *Trees) setDeployment(id uint64, rows []*apigen.EntityRow, tally pq.Depl
 			core.Set(statetree.Instance(space, id, e.ID), statetree.Encode(leaf))
 			t.instances[e.ID] = id
 			t.members[id] = append(t.members[id], e.ID)
-			if e.Entity.Value.Instance.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
-				t.running[e.ID] = struct{}{}
-			}
 		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE_STATUS:
 			if t.instances[e.ID] == id {
 				statusLeaves(reported, statetree.InstanceStatus(space, id, e.ID), e.ID, e.Metadata.Authorship.Version, leaf)

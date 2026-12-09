@@ -1,8 +1,8 @@
-// Each module is an independent log with its own namespace.
-module block_log_proposed@1
-module core@2
-module materialised_node_local@3
-module reported@4
-module state_trees@5
+// Each module is an independent namespace.
+module block@1
+module entities/core@2
+module entities/reported@4
+module materialised@5
 module wire@6
-module node_contract@7
+module reconciliator_contract@7
+module storage@8

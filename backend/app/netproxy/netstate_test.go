@@ -38,7 +38,7 @@ func (s *netStateWriterStore) MustFetchScheduledSnapshotAndSubscribe(storage.Ins
 }
 
 func netStateSeq(b []byte) (int64, error) {
-	state, err := apigen.DecodeNetState(b)
+	state, err := apigen.DecodeWorkerLocalNetState(b)
 	if err != nil {
 		return 0, err
 	}
@@ -48,7 +48,7 @@ func netStateSeq(b []byte) (int64, error) {
 func TestInitialArtifactSequenceContinuesPersistedSequenceAhead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "netstate.pb")
 	future := time.Now().Add(time.Hour).UnixMilli()
-	if err := WriteNetState(path, &apigen.NetState{Seq: future}); err != nil {
+	if err := WriteNetState(path, &apigen.WorkerLocalNetState{Seq: future}); err != nil {
 		t.Fatalf("writing netstate: %v", err)
 	}
 	if got := initialArtifactSequence(context.Background(), path, netStateSeq); got != future {
@@ -65,7 +65,7 @@ func TestInitialArtifactSequenceFloorsAtWallClock(t *testing.T) {
 	// A persisted sequence behind the clock is floored too: netproxy's own seq
 	// gates survive an agent state-dir wipe, so resuming a stale count would
 	// have it silently dropping every update.
-	if err := WriteNetState(path, &apigen.NetState{Seq: 41}); err != nil {
+	if err := WriteNetState(path, &apigen.WorkerLocalNetState{Seq: 41}); err != nil {
 		t.Fatalf("writing netstate: %v", err)
 	}
 	if got := initialArtifactSequence(context.Background(), path, netStateSeq); got < before {
@@ -94,7 +94,7 @@ func TestRunNetStateWriterProcessesUpdateQueuedWithInitialSnapshot(t *testing.T)
 	for {
 		data, err := os.ReadFile(path)
 		if err == nil {
-			state, decodeErr := apigen.DecodeNetState(data)
+			state, decodeErr := apigen.DecodeWorkerLocalNetState(data)
 			if decodeErr == nil && state.Seq >= 2 && len(state.Ingress) == 1 && state.Ingress[0].Hostname == "queued.example.com" {
 				break
 			}
@@ -112,12 +112,12 @@ func TestRunNetStateWriterProcessesUpdateQueuedWithInitialSnapshot(t *testing.T)
 	}
 }
 
-func waitForNetState(t *testing.T, path string, ready func(*apigen.NetState) bool) int64 {
+func waitForNetState(t *testing.T, path string, ready func(*apigen.WorkerLocalNetState) bool) int64 {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if b, err := os.ReadFile(path); err == nil {
-			if state, err := apigen.DecodeNetState(b); err == nil && ready(state) {
+			if state, err := apigen.DecodeWorkerLocalNetState(b); err == nil && ready(state) {
 				return state.Seq
 			}
 		}
@@ -148,7 +148,7 @@ func TestRunNetStateWriterSkipsRewriteWhenContentUnchanged(t *testing.T) {
 		close(done)
 	}()
 
-	initialSeq := waitForNetState(t, path, func(s *apigen.NetState) bool {
+	initialSeq := waitForNetState(t, path, func(s *apigen.WorkerLocalNetState) bool {
 		return len(s.Ingress) == 1 && s.Ingress[0].Hostname == "first.example.com"
 	})
 
@@ -159,7 +159,7 @@ func TestRunNetStateWriterSkipsRewriteWhenContentUnchanged(t *testing.T) {
 	store.setCurrent([]apigen.InstanceState{first, route("second.example.com")})
 	updates <- []apigen.InstanceState{first}
 
-	finalSeq := waitForNetState(t, path, func(s *apigen.NetState) bool { return len(s.Ingress) == 2 })
+	finalSeq := waitForNetState(t, path, func(s *apigen.WorkerLocalNetState) bool { return len(s.Ingress) == 2 })
 	if finalSeq != initialSeq+1 {
 		t.Fatalf("seq went %d -> %d; unchanged renders must not rewrite the file", initialSeq, finalSeq)
 	}

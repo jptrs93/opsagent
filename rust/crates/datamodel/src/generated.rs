@@ -1,0 +1,10 @@
+// @generated from datamodel/model.root. Do not edit.
+
+#![allow(clippy::module_inception)]
+
+pub mod block;
+pub mod entities;
+pub mod materialised;
+pub mod reconciliator_contract;
+pub mod storage;
+pub mod wire;

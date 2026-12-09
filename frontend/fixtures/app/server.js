@@ -83,10 +83,12 @@ class Store {
     nextId(type) { return this.all(type).reduce((max, item) => Math.max(max, Number(item.id)), 0) + 1; }
 
     // where names what the path of an entity needs beside its id. An
-    // instance or a status whose deployment is gone has no path.
+    // instance or a status whose deployment is gone has no path, and neither
+    // has a final instance or its status: the view state holds neither.
     where(type, entity, meta) {
         if (type === T.INSTANCE || type === T.INSTANCE_STATUS) {
             const instance = type === T.INSTANCE ? entity : this.latest(T.INSTANCE, entity.instanceId)?.entity;
+            if (instance?.state === 2) return undefined;
             const deployment = this.latest(T.DEPLOYMENT, instance?.deployment?.deploymentId)?.entity;
             return deployment ? {space: Number(deployment.spaceId || 0), deployment: Number(deployment.id), version: versionOf(type, meta)} : undefined;
         }
@@ -216,6 +218,9 @@ class Store {
                 continue;
             }
             const prev = this.latest(op.type, op.id)?.meta || {};
+            if (op.type === T.INSTANCE && op.entity.state === 2) {
+                changes.push(...this.removal(T.INSTANCE_STATUS, op.id), ...this.removal(T.INSTANCE, op.id));
+            }
             const extra = {};
             if (op.type === T.DEPLOYMENT) {
                 extra.version = Number(prev.version || 0) + 1;

@@ -3,7 +3,7 @@
 // ProjectionFrame is what a node receives from the node that distributes to
 // it: the primary, or a distributor. The node takes its instances, its live
 // deployments, its network state and the issuance attempts of its hostnames
-// from the content. The tree is NodeProjectionTree in the state_trees module.
+// from the content. The tree is NodeProjectionTree in the materialised module.
 //
 // - A frame holds content alone. It holds no hash, and a node checks nothing
 //   in it.

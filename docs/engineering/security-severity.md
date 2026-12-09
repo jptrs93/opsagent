@@ -1,11 +1,28 @@
 # Security audit severity guidance
 
-Methodology version: 2. The changes between versions are listed under
+Methodology version: 3. The changes between versions are listed under
 [Methodology history](#methodology-history).
 
 This document defines the severity scale for OpenDeploy security audits. It
 distinguishes the damage an exploit causes from the access required to attempt
 it, and provides consistent criteria for assessing and reporting findings.
+
+## Terms
+
+A report uses these words with one meaning each.
+
+| Term | Meaning |
+| --- | --- |
+| Space | The unit of access inside a cluster. A grant scopes a user to spaces. |
+| Team | The people who work in a space. The spaces of a cluster belong to the teams and the environments of one organisation. |
+| Cross-space | From authority in one space to a resource of another space. This is the name of the boundary in a finding. A space can be another environment of the same team, so the boundary is not named "cross-team". |
+| Other deployments on the node | The deployments that share a node with the attacker's workload, in any space. |
+| Tenant | An organisation with a cluster of its own. In the managed service one process serves the clusters of many tenants, and cross-tenant means from one cluster to another. The managed service is not built, so no released version has this boundary. |
+
+The words do not change a rating. A cross-space finding is rated on the matrix
+like any other: a caller who reaches a resource of another space crosses a
+boundary, whether that space belongs to another team or is another environment
+of the caller's own team.
 
 ## Industry conventions
 
@@ -77,6 +94,8 @@ these assumptions:
 - Cluster membership and deployment permissions are privately granted to known
   operators by an authorized administrator. Unknown internet users cannot grant
   themselves access.
+- The users of a cluster belong to one organisation. A space separates its
+  teams and environments. A space is not the boundary between organisations.
 - Scoped operators, agents, application code, and repository contributors are
   not automatically trusted with host or cluster administration.
 - Cluster administrators and host administrators are trusted within their
@@ -95,8 +114,8 @@ these assumptions:
 
 These are assessment assumptions, not guarantees that the implementation enforces
 every intended boundary. State deviations, particularly self-service membership,
-untrusted tenants, automatic builds of external contributions, and primary-node
-workload scheduling.
+a cluster shared with parties outside the organisation, automatic builds of
+external contributions, and primary-node workload scheduling.
 
 ## OpenDeploy scale
 
@@ -120,7 +139,7 @@ authority the key conveys and any further material needed to use it.
 
 | Opportunity | Definition |
 | --- | --- |
-| Broad | A repeatable path available to arbitrary internet attackers, freely admitted users, or ordinary untrusted inputs processed automatically. It also includes untrusted tenants admitted through routine customer onboarding who already hold the necessary permissions. No exceptional independent precondition or meaningful approval barrier limits exploitation. |
+| Broad | A repeatable path available to arbitrary internet attackers, freely admitted users, or ordinary untrusted inputs processed automatically. It also includes a tenant of the managed service, admitted through routine customer onboarding, on a path that leaves its own cluster. No exceptional independent precondition or meaningful approval barrier limits exploitation. |
 | Restricted | A feasible path requiring privately granted scoped access, control of a selected repository, an already compromised workload or worker, or verified restricted network access. Obtaining that starting position is a meaningful barrier, even if exploitation afterward is straightforward. |
 | Exceptional | A path that additionally requires substantial privileged access, difficult exploit conditions, or a specific independent compromise. Name the concrete barrier and show that it limits this exploit. |
 
@@ -142,7 +161,8 @@ conditional scenarios instead of assuming that the prerequisite is rare.
 
 **Critical** means severe compromise with broad exploit opportunity. The
 reference case is repeatable takeover by an unknown internet attacker. An
-authenticated escape available to untrusted tenants can also qualify.
+authenticated escape available to freely admitted users, or to a tenant of the
+managed service, can also qualify.
 
 **High** means severe compromise behind a meaningful access barrier, or material
 harm through a broadly available or feasible restricted path. Private deployment
@@ -174,7 +194,8 @@ vulnerabilities or imply that a particular installation exposes these paths.
 | Scenario | Opportunity and impact | Rating |
 | --- | --- | --- |
 | An unknown internet attacker can repeatedly exploit a public endpoint to gain control-plane administrative authority. | Broad; severe control-plane compromise. | **Critical** |
-| A freely admitted tenant can escape workload isolation and gain host administrative authority. | Broad; severe host compromise despite the requirement for an account. | **Critical** |
+| A freely admitted user can escape workload isolation and gain host administrative authority. | Broad; severe host compromise despite the requirement for an account. | **Critical** |
+| A tenant of the managed service can read or change the state of another tenant's cluster. | Broad; severe compromise across the tenant boundary. | **Critical** |
 | A privately authorized space operator can escalate ordinary deployment permissions to host administrative authority. | Restricted; severe host compromise. | **High** |
 | A privately authorized operator can obtain another deployment's service identity without gaining wider administrative authority. | Restricted; material unauthorized access. | **High** |
 | An unknown internet attacker can cause brief, bounded service disruption without persistent damage. | Broad; limited availability impact. | **Medium** |
@@ -239,10 +260,13 @@ These are cases of the rule under
 [Intentional privileged access](#intentional-privileged-access): a restriction
 promised within an authority must hold.
 
-The baseline assumes privately granted membership. An installation that admits
-untrusted tenants is a stated deviation. For that installation the report names
-the policies its operator must write. The rating of the behaviour does not
-change.
+The baseline assumes privately granted membership within one organisation. The
+policies separate its teams and environments. They are not designed to separate
+organisations: that is the tenant boundary of the managed service. An
+installation that puts parties outside the organisation in the spaces of one
+cluster uses spaces for what they do not support. A report on such an
+installation says so and names the policies its operator must write. The rating
+of the behaviour does not change.
 
 ## Evidence, priority, and reporting
 
@@ -290,3 +314,4 @@ environment, or a verified fix. These are different reasons for change.
 | --- | --- | --- |
 | 1 | September 2026 | The scale, the baseline and the reporting rules. |
 | 2 | 1 December 2026 | Added [Policies an administrator configures](#policies-an-administrator-configures). Version 1 did not say how the default of a policy bears on a rating. The re-review of 29 November 2026 read it as "a control that is off by default does not lower the rating" and kept RR-11 at High on that reading. Version 2 replaces that reading: a finding is rated on what a policy enforces, and a default is a product decision. |
+| 3 | 9 December 2026 | Added [Terms](#terms). Versions 1 and 2 said "tenant" for three things: the other side of a space boundary, the other deployments on a node, and an outside party admitted to a cluster. Version 3 names the boundary cross-space and its people a team, and keeps "tenant" for an organisation with a cluster of its own in the managed service. The baseline states that the users of a cluster belong to one organisation, and a cluster shared with outside parties is an unsupported use of spaces where version 2 called it a deviation. No rating changes. |

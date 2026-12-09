@@ -28,7 +28,7 @@ test('stopped desired deployment remains without assignments', () => {
 });
 
 test('latest desired config and every live pinned config retain distinct versions', () => {
-    const [row] = rows([1, 2, 3], [instance(11, 2), instance(10, 1), instance(12, 3, 2)]);
+    const [row] = rows([1, 2, 3], [instance(11, 2), instance(10, 1)]);
     assert.equal(row.config.meta.version, 3);
     assert.deepEqual(row.instances.map(s => s.instance.id), [10, 11]);
     assert.deepEqual(row.instances.map(s => s.config.meta.version), [1, 2]);
@@ -36,9 +36,10 @@ test('latest desired config and every live pinned config retain distinct version
     assert.equal(row.pinnedConfig.meta.version, 2);
 });
 
-test('each ordinal selects live instances or its newest finalized incarnation', () => {
-    const [row] = rows([1], [instance(10, 1, 2), instance(11, 1, 2), instance(12, 1, 2, 1), instance(13, 1, 0, 1)]);
-    assert.deepEqual(row.instances.map(s => s.instance.id), [11, 13]);
+test('a row holds every instance of the stream, oldest first', () => {
+    const [row] = rows([1], [instance(13, 1, 0, 1), instance(11, 1, 1), instance(12, 1, 4)]);
+    assert.deepEqual(row.instances.map(s => s.instance.id), [11, 12, 13]);
+    assert.equal(row.instance.id, 13);
 });
 
 test('the running version of a runner is the workload version its instance pins', () => {

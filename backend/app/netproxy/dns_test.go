@@ -21,7 +21,7 @@ func TestDNSForwardLogsRateLimitedUpstreamFailure(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	server := &dnsServer{ctx: context.Background(), warningLimiter: rate.NewLimiter(0, 1)}
-	server.state.Store(&apigen.NetState{UpstreamResolvers: []string{"127.0.0.1:notaport"}})
+	server.state.Store(&apigen.WorkerLocalNetState{UpstreamResolvers: []string{"127.0.0.1:notaport"}})
 	request := new(dns.Msg)
 	request.SetQuestion("example.com.", dns.TypeAAAA)
 
@@ -51,7 +51,7 @@ func TestDNSForwardRejectsWorkAtConcurrencyLimit(t *testing.T) {
 		forwardSlots:   make(chan struct{}, 1),
 	}
 	server.forwardSlots <- struct{}{}
-	server.state.Store(&apigen.NetState{UpstreamResolvers: []string{"192.0.2.53"}})
+	server.state.Store(&apigen.WorkerLocalNetState{UpstreamResolvers: []string{"192.0.2.53"}})
 	request := new(dns.Msg)
 	request.SetQuestion("example.com.", dns.TypeAAAA)
 
@@ -81,7 +81,7 @@ func TestDNSResolverAddressAddsDefaultPort(t *testing.T) {
 
 func TestDNSAnswersAAAAForCataloguedService(t *testing.T) {
 	server := &dnsServer{}
-	server.state.Store(&apigen.NetState{
+	server.state.Store(&apigen.WorkerLocalNetState{
 		DnsServices: []apigen.DnsService{{
 			Name: "db", Environment: "space-1",
 			Endpoints: []apigen.Endpoint{{Address: "fd12::1", State: apigen.EndpointState_ENDPOINT_STATE_READY}},
@@ -107,7 +107,7 @@ func TestDNSAnswersAAAAForCataloguedService(t *testing.T) {
 // name upstream and comes back NXDOMAIN.
 func TestDNSAnswersEmptyNoErrorForKnownServiceWithoutEndpoints(t *testing.T) {
 	server := &dnsServer{}
-	server.state.Store(&apigen.NetState{
+	server.state.Store(&apigen.WorkerLocalNetState{
 		DnsServices:       []apigen.DnsService{{Name: "db", Environment: "space-1"}},
 		UpstreamResolvers: []string{"192.0.2.53"},
 	})
@@ -127,7 +127,7 @@ func TestDNSAnswersEmptyNoErrorForKnownServiceWithoutEndpoints(t *testing.T) {
 // NXDOMAIN that contradicts the AAAA answer.
 func TestDNSAnswersEmptyNoErrorForNonAAAAQueryOnKnownService(t *testing.T) {
 	server := &dnsServer{}
-	server.state.Store(&apigen.NetState{
+	server.state.Store(&apigen.WorkerLocalNetState{
 		DnsServices: []apigen.DnsService{{
 			Name: "db", Environment: "space-1",
 			Endpoints: []apigen.Endpoint{{Address: "fd12::1", State: apigen.EndpointState_ENDPOINT_STATE_READY}},
@@ -147,7 +147,7 @@ func TestDNSAnswersEmptyNoErrorForNonAAAAQueryOnKnownService(t *testing.T) {
 
 func TestDNSReturnsServerFailureWithoutExternalResolver(t *testing.T) {
 	server := &dnsServer{}
-	server.state.Store(&apigen.NetState{})
+	server.state.Store(&apigen.WorkerLocalNetState{})
 	request := new(dns.Msg)
 	request.SetQuestion("example.com.", dns.TypeAAAA)
 	w := &testDNSResponseWriter{}

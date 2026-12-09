@@ -175,8 +175,8 @@ The data model files state the target since 2026-12-02.
 |---|---|
 | `datamodel/wire/node_projection.dm` | A frame holds `block_seq`, `snapshot` and `entries`, each a path with its content or a removal. A node of the tree is a leaf or a branch. The fields `root`, `tree`, `hash`, `skeleton` and `siblings` and the kinds `Stub` and `Keep` are gone |
 | `datamodel/wire/node_write_stream.dm` | New. `WriteStreamOpening` holds the status watermarks |
-| `datamodel/state_trees/node_projection_tree.dm` | The `scope` leaf is gone, and the header states that the tree has no hashes |
-| `datamodel/block_log_proposed/block.dm` | The head of core is a `StreamHead`, with no node state root |
+| `datamodel/materialised/node_projection_tree.dm` | The `scope` leaf is gone, and the header states that the tree has no hashes |
+| `datamodel/block/block.dm` | The head of core is a `StreamHead`, with no node state root |
 
 The form of the frame was chosen while writing the file and is not confirmed:
 a snapshot and an update are both a list of entries, and a snapshot lists each

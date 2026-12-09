@@ -24,7 +24,7 @@ Key files:
 
 ## User model
 
-The `User` payload is `{id, name?, authentication, email?, password_hash?, status, invite?}` (`datamodel/core/user.dm`). `authentication` (`UserAuthentication`: the WebAuthn id and the credential list, each credential carrying a `label`, `created_at` and `last_used_at`) and `password_hash` reach the replica class only; `statetree.PublicLeaf` clears both from every leaf a viewer receives, so the UI sees `{id, name, status, invite}`. The `users` table holds `authentication` as `data_blob` with `name`, `email`, `password_hash`, `status` and `invite` as columns, one row per live account keyed by integer id and maintained from the write log by the reducer. `name` is unique among the users that have one and are not rejected, and every user created since this model has one; `email` is unused and reserved for SSO.
+The `User` payload is `{id, name?, authentication, email?, password_hash?, status, invite?}` (`datamodel/entities/core/user.dm`). `authentication` (`UserAuthentication`: the WebAuthn id and the credential list, each credential carrying a `label`, `created_at` and `last_used_at`) and `password_hash` reach the replica class only; `statetree.PublicLeaf` clears both from every leaf a viewer receives, so the UI sees `{id, name, status, invite}`. The `users` table holds `authentication` as `data_blob` with `name`, `email`, `password_hash`, `status` and `invite` as columns, one row per live account keyed by integer id and maintained from the write log by the reducer. `name` is unique among the users that have one and are not rejected, and every user created since this model has one; `email` is unused and reserved for SSO.
 
 `status` is a `UserStatus`:
 

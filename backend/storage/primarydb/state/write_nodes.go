@@ -124,7 +124,12 @@ func (s *Engine) evict(ctx context.Context, q *pq.Queries, b *Block, nodeID uint
 		}
 		b.Schedule(inst.Deployment.DeploymentID)
 		finalised := inst
+		finalised.Ending = apigen.InstanceEnding_INSTANCE_ENDING_NODE_EVICTED
+		if inst.State == apigen.InstanceTarget_INSTANCE_TARGET_PENDING {
+			finalised.Ending = apigen.InstanceEnding_INSTANCE_ENDING_NEVER_PLACED
+		}
 		finalised.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
+		finalised.PendingResource = 0
 		ms = append(ms, pq.InstanceMutation(pq.Update, &finalised))
 		previous, err := q.GetLatestInstanceStatus(ctx, inst.ID)
 		if errors.Is(err, sql.ErrNoRows) {

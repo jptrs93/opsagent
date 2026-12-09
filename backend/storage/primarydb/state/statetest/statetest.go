@@ -193,6 +193,10 @@ func SetInstanceState(s *state.Engine, instanceID uint64, target apigen.Instance
 		}
 		next := current.Value
 		next.State = target
+		next.Ending = apigen.InstanceEnding_INSTANCE_ENDING_UNSPECIFIED
+		if target.IsFinal() {
+			next.Ending = apigen.InstanceEnding_INSTANCE_ENDING_CONFIRMED
+		}
 		b.Apply(ctx, pq.InstanceMutation(pq.Update, &next))
 		return nil
 	}))

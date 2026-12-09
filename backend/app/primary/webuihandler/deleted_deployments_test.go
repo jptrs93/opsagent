@@ -60,7 +60,7 @@ func runAndDelete(t *testing.T, h *Handler, spaceID uint64, name string, nodeID 
 	created := statetest.MustCreateStoppedDeploymentForNode(h.Store, apigen.Context{}, spaceID, name, nodeID, &spec)
 	inst := runStoppedInstance(t, h, created, nodeID)
 	deleted := statetest.DeleteDeployment(h.Store, apigen.Context{Ctx: context.Background(), User: &apigen.User{ID: 1}}, created.Deployment.ID)
-	if view := erru.Must(h.Queries.ListViewInstancesOf(context.Background(), created.Deployment.ID)); len(view) != 0 {
+	if view := erru.Must(h.Queries.ListNonFinalInstancesForDeployment(context.Background(), created.Deployment.ID)); len(view) != 0 {
 		t.Fatalf("instance %d after the delete: the view state holds %+v, want none", inst.ID, view)
 	}
 	return deleted, inst
@@ -298,10 +298,19 @@ func TestRunReportOfAnInstanceOutsideTheViewState(t *testing.T) {
 	live := statetest.MustCreateStoppedDeploymentForNode(h.Store, apigen.Context{}, nodes.DefaultSpaceID, "live", node.ID, &spec)
 	older := runStoppedInstance(t, h, live, node.ID)
 	newer := runStoppedInstance(t, h, live, node.ID)
-	if view := erru.Must(h.Queries.ListViewInstancesOf(context.Background(), live.Deployment.ID)); len(view) != 1 || view[0].InstanceID != newer.ID {
-		t.Fatalf("the view state holds %+v, want the newer final instance alone", view)
+	if view := erru.Must(h.Queries.ListNonFinalInstancesForDeployment(context.Background(), live.Deployment.ID)); len(view) != 0 {
+		t.Fatalf("the view state holds %+v, want no final instance", view)
 	}
-	for label, id := range map[string]uint64{"an instance outside the view state": older.ID, "an instance of the view state": newer.ID} {
+	history, err := h.PostV1DeploymentsHistory(enforceCtx(1, false), &apigen.DeploymentHistoryRequest{DeploymentID: live.Deployment.ID})
+	if err != nil || len(history.Instances) != 2 || history.Instances[0].ID != older.ID || history.Instances[1].ID != newer.ID {
+		t.Fatalf("the history holds the instances %+v (%v), want both final ones, oldest first", history, err)
+	}
+	for _, inst := range history.Instances {
+		if !inst.State.IsFinal() || inst.Ending != apigen.InstanceEnding_INSTANCE_ENDING_CONFIRMED {
+			t.Fatalf("the history holds the instance %+v, want it final and confirmed", inst)
+		}
+	}
+	for label, id := range map[string]uint64{"the older final instance": older.ID, "the newest final instance": newer.ID} {
 		if _, err := h.PostV1DeploymentsRunReport(enforceCtx(1, false), &apigen.DeploymentRunReportRequest{InstanceID: id, Run: 1}); err != nil {
 			t.Fatalf("%s: %v", label, err)
 		}

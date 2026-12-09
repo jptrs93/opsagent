@@ -38,15 +38,15 @@ type law struct {
 }
 
 var (
-	identityRe = regexp.MustCompile(`^([a-z_]+)\.(value|instance|entity|global)\.([A-Za-z_0-9]+)@([RCMSEG])(\d+)\.(\S+)`)
+	identityRe = regexp.MustCompile(`^([a-z_/]+)\.(value|instance|entity|global)\.([A-Za-z_0-9]+)@([RCMSEG])(\d+)\.(\S+)`)
 	existsRe   = regexp.MustCompile(`^([A-Za-z_0-9]+)@(\d+)\.exists$`)
-	moduleRe   = regexp.MustCompile(`^module\s+([a-z_]+)@(\d+)`)
+	moduleRe   = regexp.MustCompile(`^module\s+([a-z_/]+)@(\d+)`)
 )
 
 func main() {
 	e2e := flag.String("e2e", "", "the e2e binary")
 	model := flag.String("model", "", "the data model directory")
-	modules := flag.String("modules", "core,reported", "the modules to write constants for")
+	modules := flag.String("modules", "entities/core,entities/reported", "the modules to write constants for")
 	out := flag.String("out", "", "the Go file to write")
 	js := flag.String("js", "", "the JavaScript file to write")
 	flag.Parse()
@@ -82,7 +82,8 @@ func run(e2e, model string, modules []string, out, js string) error {
 		if m == nil || !take[m[1]] {
 			continue
 		}
-		l := law{identity: m[0], module: m[1], moduleN: numbers[m[1]], level: m[2], owner: m[3], ownerK: m[4][0]}
+		name := m[1][strings.LastIndexByte(m[1], '/')+1:]
+		l := law{identity: name + m[0][len(m[1]):], module: name, moduleN: numbers[m[1]], level: m[2], owner: m[3], ownerK: m[4][0]}
 		l.ownerN, _ = strconv.Atoi(m[5])
 		tail := m[6]
 		if rest := strings.Fields(line[len(m[0]):]); len(rest) >= 2 {

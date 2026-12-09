@@ -18,7 +18,7 @@ Chosen by the assistant was chosen while building and is not confirmed.
 |---|---|
 | The blocks in the bucket replace Litestream | Stated by the user |
 | Every 5 seconds the blocks not yet uploaded are written to `blocks_A_B.bin`, A and B inclusive | Stated by the user |
-| A file holds the block format of `datamodel/block_log_proposed/block.dm` | Stated by the user |
+| A file holds the block format of `datamodel/block/block.dm` | Stated by the user |
 | Compaction by size: the growing file is merged with the 20 or more files after it until it reaches 128 MB, and redundant files are deleted at every check | Stated by the user |
 | A restore replays every block from the genesis | Stated by the user as acceptable for now |
 | The storage format is part of the key of a file | Stated by the user |

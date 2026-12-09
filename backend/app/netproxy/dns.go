@@ -20,7 +20,7 @@ import (
 
 const maxConcurrentDNSForwards = 256
 
-// RunDNS answers .internal AAAA queries from NetState snapshots locally and
+// RunDNS answers .internal AAAA queries from WorkerLocalNetState snapshots locally and
 // forwards all unmatched queries to the configured upstream resolvers.
 func RunDNS(ctx context.Context, states netStateSubscriber, listen string) error {
 	if listen == "" {
@@ -72,12 +72,12 @@ func RunDNS(ctx context.Context, states netStateSubscriber, listen string) error
 
 type dnsServer struct {
 	ctx            context.Context
-	state          atomic.Pointer[apigen.NetState]
+	state          atomic.Pointer[apigen.WorkerLocalNetState]
 	warningLimiter *rate.Limiter
 	forwardSlots   chan struct{}
 }
 
-func (s *dnsServer) setState(next *apigen.NetState) {
+func (s *dnsServer) setState(next *apigen.WorkerLocalNetState) {
 	if next == nil {
 		return
 	}

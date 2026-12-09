@@ -14,6 +14,7 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 	"github.com/jptrs93/opsagent/backend/app/primary/domain/systemconfig"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/pq"
+	"github.com/jptrs93/opsagent/backend/storage/primarydb/state"
 	"github.com/jptrs93/opsagent/backend/storage/primarydb/state/statetest"
 )
 
@@ -238,6 +239,101 @@ func TestSyncRefusesAListingThatIsNotWellFormed(t *testing.T) {
 	}
 	if e.lastBlock(t) != before {
 		t.Fatal("a refused listing wrote to the log")
+	}
+}
+
+func TestSyncRefusesAChunkThatBreaksAValueLaw(t *testing.T) {
+	e := newEnv(t, false)
+	e.DB.OnFatal = func(_ context.Context, err error) { t.Errorf("a listing reached the stop of the process: %v", err) }
+	log := func(change func(*apigen.LogChunk)) *apigen.ClusterChunksSyncRequest {
+		c := logChunk(7, 5, 1, 1)
+		change(&c)
+		return &apigen.ClusterChunksSyncRequest{FromDay: 0, ToDay: 10, Logs: apigen.Some(apigen.LogChunkSet{Chunks: []apigen.LogChunk{c}})}
+	}
+	dep := func(change func(*apigen.DeploymentMetricsChunk)) *apigen.ClusterChunksSyncRequest {
+		c := depChunk(7, 5, 1, 1)
+		change(&c)
+		return &apigen.ClusterChunksSyncRequest{FromDay: 0, ToDay: 10, DeploymentMetrics: apigen.Some(apigen.DeploymentMetricsChunkSet{Chunks: []apigen.DeploymentMetricsChunk{c}})}
+	}
+	node := func(change func(*apigen.NodeMetricsChunk)) *apigen.ClusterChunksSyncRequest {
+		c := nodeChunk(5, 1, 1)
+		change(&c)
+		return &apigen.ClusterChunksSyncRequest{FromDay: 0, ToDay: 10, NodeMetrics: apigen.Some(apigen.NodeMetricsChunkSet{Chunks: []apigen.NodeMetricsChunk{c}})}
+	}
+	bad := map[string]*apigen.ClusterChunksSyncRequest{
+		"a log chunk of 2^63 bytes":                       log(func(c *apigen.LogChunk) { c.SizeBytes = 1 << 63 }),
+		"a log chunk of 2^63-1 bytes":                     log(func(c *apigen.LogChunk) { c.SizeBytes = math.MaxInt64 }),
+		"a log chunk above one tebibyte":                  log(func(c *apigen.LogChunk) { c.SizeBytes = 1<<40 + 1 }),
+		"a log chunk of 2^63 rows":                        log(func(c *apigen.LogChunk) { c.RowCount = 1 << 63 }),
+		"a log chunk of a deployment id of 2^63":          log(func(c *apigen.LogChunk) { c.DeploymentID = 1 << 63 }),
+		"a log chunk that ends before it starts":          log(func(c *apigen.LogChunk) { c.MinTime = c.MaxTime + 1 }),
+		"a deployment metrics chunk of 2^63 bytes":        dep(func(c *apigen.DeploymentMetricsChunk) { c.SizeBytes = 1 << 63 }),
+		"a deployment metrics chunk of 2^63 rows":         dep(func(c *apigen.DeploymentMetricsChunk) { c.RowCount = 1 << 63 }),
+		"a deployment metrics chunk of a deployment 2^63": dep(func(c *apigen.DeploymentMetricsChunk) { c.DeploymentID = 1 << 63 }),
+		"a node metrics chunk of 2^63 bytes":              node(func(c *apigen.NodeMetricsChunk) { c.SizeBytes = 1 << 63 }),
+		"a node metrics chunk of 2^63 rows":               node(func(c *apigen.NodeMetricsChunk) { c.RowCount = 1 << 63 }),
+		"a node metrics chunk whose hash is not 32 bytes": node(func(c *apigen.NodeMetricsChunk) { c.Sha256 = []byte{1} }),
+	}
+	before := e.lastBlock(t)
+	for name, req := range bad {
+		if _, err := e.Sync(context.Background(), 5, req); !errors.Is(err, InvalidSyncErr) {
+			t.Errorf("%s: got %v, want the invalid listing error", name, err)
+		}
+	}
+	if e.lastBlock(t) != before {
+		t.Fatal("a refused listing wrote to the log")
+	}
+	atLimit := logChunk(7, 5, 1, 1)
+	atLimit.DeploymentID, atLimit.RowCount, atLimit.SizeBytes = 1<<31-1, 1<<40, 1<<40
+	if resp := e.sync(t, 5, &apigen.ClusterChunksSyncRequest{FromDay: 0, ToDay: 10, Logs: apigen.Some(apigen.LogChunkSet{Chunks: []apigen.LogChunk{atLimit}})}); resp.Created != 1 {
+		t.Fatalf("a chunk at each limit: %+v, want it recorded", resp)
+	}
+}
+
+func TestSyncRefusesAListingAboveTheLimitOfOneRequest(t *testing.T) {
+	e := newEnv(t, false)
+	logs := make([]apigen.LogChunk, 0, maxSyncChunks)
+	for i := 0; i < maxSyncChunks-1; i++ {
+		logs = append(logs, logChunk(uint64(1+i%7), 20_000, int64(i), byte(i)))
+	}
+	over := everything(sets{logs: logs, deps: []apigen.DeploymentMetricsChunk{depChunk(7, 20_000, 1, 1)}, node: []apigen.NodeMetricsChunk{nodeChunk(20_000, 1, 1)}})
+	before := e.lastBlock(t)
+	if _, err := e.Sync(context.Background(), 5, over); !errors.Is(err, InvalidSyncErr) {
+		t.Fatalf("a listing of %d chunks: got %v, want the invalid listing error", maxSyncChunks+1, err)
+	}
+	if e.lastBlock(t) != before {
+		t.Fatal("a refused listing wrote to the log")
+	}
+	over.NodeMetrics = apigen.Some(apigen.NodeMetricsChunkSet{})
+	if resp := e.sync(t, 5, over); resp.Created != maxSyncChunks {
+		t.Fatalf("a listing of %d chunks created %d records", maxSyncChunks, resp.Created)
+	}
+}
+
+func TestStatusSumsSizesPastTheRangeOfAnInteger(t *testing.T) {
+	e := newEnv(t, false)
+	e.DB.OnFatal = func(_ context.Context, err error) { t.Errorf("the status reached the stop of the process: %v", err) }
+	ctx := context.Background()
+	err := state.Write(e.DB, e.DB.Self(), func(q *pq.Queries, b *state.Block) error {
+		var ms []pq.Mutation
+		for seq := int64(1); seq <= 2; seq++ {
+			r := pq.LogChunkRow(&apigen.LogChunk{NodeID: 5, DeploymentID: 7, Day: 20_000, Level: 2, Seq: seq, MinTime: 1, MaxTime: 2, RowCount: 1, SizeBytes: math.MaxInt64, Sha256: sum(byte(seq)),
+				Location: apigen.ChunkLocation{Local: true}})
+			r.ID = erru.Must(q.NextEntityID(ctx, logKind))
+			ms = append(ms, pq.ChunkMutation(pq.Create, r))
+		}
+		b.Apply(ctx, ms...)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := e.Status(ctx)
+	if err != nil {
+		t.Fatalf("the status of two records that sum past the range of an integer: %v", err)
+	}
+	if l := st.Nodes[0].Logs; l.Local.Chunks != 2 || l.Local.Bytes != math.MaxInt64 {
+		t.Fatalf("the status: %+v, want two chunks and the largest integer", l)
 	}
 }
 

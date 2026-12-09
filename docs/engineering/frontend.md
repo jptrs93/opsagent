@@ -29,7 +29,7 @@ Key files:
 - `frontend/src/state/deploymentWrites.js` — the writes of a deployment. A create, a change of the spec, a restart, a version that starts the deployment, the running state and a delete are mutations of the one write that state the deployment whole. A create and a change of the spec state it in normal form, which `lib/deploymentNormal.js` computes by the rules of the primary ([api.md](api.md#entity-writes)). The primary refuses a deployment that is not in that form and rewrites nothing.
 - `frontend/src/state/frames.js` — builds frames as the primary states them. The tests and the fixtures use it; the app never builds a frame.
 - `frontend/src/state/derive.js` — VanJS view states derived after each whole message. Value pickers derive pins from the versions a value holds.
-- `frontend/src/state/deploymentMerge.js` — deployment row derive, selecting live placements or the latest finalized incarnation per ordinal.
+- `frontend/src/state/deploymentMerge.js` — deployment row derive: the latest desired version with every instance of the stream, which holds the instances that are not final. The inspector of the Deployments page reads the last instances of a deployment with no instance in the stream from its history (`historyItem` in `lib/deployment.js`, `lastRun` in `pages/status.js`), as the inspector of a deleted deployment does.
 - `frontend/src/pages/` — page-level components.
 - `frontend/src/components/` — reusable UI pieces.
 - `frontend/src/capi/` — generated API client (`capi.js`, `model.js`) plus the stream decoder helper.

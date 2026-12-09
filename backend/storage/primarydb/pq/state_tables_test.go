@@ -30,7 +30,7 @@ func TestTheTablesHoldWhatLeftTheViewState(t *testing.T) {
 	if err != nil || len(instances) != 2 {
 		t.Fatalf("the instances of the deployment = %+v, %v", instances, err)
 	}
-	if view, err := q.ListViewInstancesOf(ctx, 42); err != nil || len(view) != 1 || view[0].InstanceID != 6 {
+	if view, err := q.ListNonFinalInstancesForDeployment(ctx, 42); err != nil || len(view) != 1 || view[0].InstanceID != 6 {
 		t.Fatalf("the instances of the view state = %+v, %v", view, err)
 	}
 	if tallies, err := q.DeploymentTallies(ctx, 42); err != nil || tallies[42].Versions != 2 || tallies[42].Instances != 2 {

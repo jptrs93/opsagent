@@ -1,5 +1,5 @@
-import "core"
-import "reported"
+import "entities/core"
+import "entities/reported"
 
 // What the primary sends a node on the connection the node writes on, and
 // the statuses a node writes on it.

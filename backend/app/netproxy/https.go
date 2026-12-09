@@ -290,7 +290,7 @@ func (s *httpsServer) buildRoute(route *apigen.HttpsNetIngress) *httpsRoute {
 	}
 }
 
-func (s *httpsServer) buildState(snapshot *apigen.NetState) *httpsState {
+func (s *httpsServer) buildState(snapshot *apigen.WorkerLocalNetState) *httpsState {
 	state := &httpsState{
 		hosts:      map[string]*httpsHost{},
 		challenges: map[string]string{},

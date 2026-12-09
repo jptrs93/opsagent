@@ -249,3 +249,56 @@ func TestTheStandbyOfARolloverReservesBesideTheInstanceItReplaces(t *testing.T) 
 		}
 	}
 }
+
+func wantEnding(t *testing.T, store *state.Engine, instanceID uint64, ending apigen.InstanceEnding) {
+	t.Helper()
+	row, err := store.Queries().GetInstance(context.Background(), instanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := row.Value
+	if !inst.State.IsFinal() || inst.Ending != ending || inst.PendingResource != 0 {
+		t.Fatalf("instance %d is %v ended as %v waiting for %v, want it final and ended as %v", instanceID, inst.State, inst.Ending, inst.PendingResource, ending)
+	}
+}
+
+func TestAFinalInstanceStatesHowItEnded(t *testing.T) {
+	w, store, node := resourceStore(t)
+	stopped := func(r *apigen.DeploymentRecord) { r.Deployment.Scheduling = apigen.DedicatedScheduling(false, node) }
+	a := created(mustRun(t, w, createDeployment(reserving("a", node, true, memoryOf(6*gib)))), 0)
+	ran := wantTarget(t, store, a, serving, 0)
+	if ran.Ending != 0 {
+		t.Fatalf("an instance that is not final states the ending %v", ran.Ending)
+	}
+	b := created(mustRun(t, w, createDeployment(reserving("b", node, true, memoryOf(4*gib)))), 0)
+	waiting := wantTarget(t, store, b, pending, apigen.PendingResource_PENDING_RESOURCE_MEMORY)
+
+	mustRun(t, w, updateDeployment(t, w, b, stopped))
+	wantEnding(t, store, waiting.ID, apigen.InstanceEnding_INSTANCE_ENDING_NEVER_PLACED)
+
+	mustRun(t, w, updateDeployment(t, w, a, stopped))
+	if terminating := wantTarget(t, store, a, apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE, 0); terminating.Ending != 0 {
+		t.Fatalf("an instance that waits for its node states the ending %v", terminating.Ending)
+	}
+	markRunning(t, store, ran.ID, apigen.RunningStatus_RUNNING_STATUS_STOPPED)
+	wantEnding(t, store, ran.ID, apigen.InstanceEnding_INSTANCE_ENDING_CONFIRMED)
+	statetest.AssertRebuildReproducesSnapshot(t, store.Queries())
+}
+
+func TestAnEvictionEndsTheInstancesOfTheNodeWithNoConfirmation(t *testing.T) {
+	w, store, _ := resourceStore(t)
+	worker := nodestest.EnsureNode(store, "worker", "worker", netip.MustParseAddr("10.0.0.2"), statetest.WGKeyOf("worker")).ID
+	a := created(mustRun(t, w, createDeployment(reserving("a", worker, true, memoryOf(6*gib)))), 0)
+	ran := wantTarget(t, store, a, serving, 0)
+	b := created(mustRun(t, w, createDeployment(reserving("b", worker, true, memoryOf(4*gib)))), 0)
+	waiting := wantTarget(t, store, b, pending, apigen.PendingResource_PENDING_RESOURCE_MEMORY)
+	mustRun(t, w, deleteDeployment(w, a), deleteDeployment(w, b))
+	wantEnding(t, store, waiting.ID, apigen.InstanceEnding_INSTANCE_ENDING_NEVER_PLACED)
+	wantTarget(t, store, a, apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE, 0)
+
+	if _, err := statetest.EvictNode(store, store.Self(), worker); err != nil {
+		t.Fatal(err)
+	}
+	wantEnding(t, store, ran.ID, apigen.InstanceEnding_INSTANCE_ENDING_NODE_EVICTED)
+	statetest.AssertRebuildReproducesSnapshot(t, store.Queries())
+}

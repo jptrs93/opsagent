@@ -1,4 +1,4 @@
-import "core"
+import "entities/core"
 
 // What the one write answers with when it refuses a write.
 //

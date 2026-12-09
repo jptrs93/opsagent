@@ -158,6 +158,16 @@ const (
 	PendingResource_PENDING_RESOURCE_NVIDIA_GPU  PendingResource = 3
 )
 
+// InstanceEnding is how a FINALIZED instance ended.
+type InstanceEnding int32
+
+const (
+	InstanceEnding_INSTANCE_ENDING_UNSPECIFIED  InstanceEnding = 0
+	InstanceEnding_INSTANCE_ENDING_CONFIRMED    InstanceEnding = 1
+	InstanceEnding_INSTANCE_ENDING_NEVER_PLACED InstanceEnding = 2
+	InstanceEnding_INSTANCE_ENDING_NODE_EVICTED InstanceEnding = 3
+)
+
 // NodeComponent is the software of a node whose log a query reads. A node
 // stores the log of its agent as deployment 0 and of its proxy as
 // deployment 1; the numbers stay inside its storage.
@@ -812,7 +822,7 @@ const (
 // The state trees of the primary: one for each stream. A leaf of the core
 // tree is an entity in a wrapper with the metadata of the write that
 // produced it. A leaf of the reported tree is the entity alone. The sessions
-// are entities of core, in a branch of the core tree. The shapes are datamodel/state_trees; the path of a leaf is a list
+// are entities of core, in a branch of the core tree. The shapes are datamodel/materialised; the path of a leaf is a list
 // of integers made of the tags below and the ids of the elements.
 //
 // A frame carries the view state of the trees. Where a list of a tree holds
@@ -1318,6 +1328,7 @@ type Instance struct {
 	State           InstanceTarget  `json:"state"`
 	Deployment      DeploymentRef   `json:"deployment"`
 	PendingResource PendingResource `json:"pending_resource"`
+	Ending          InstanceEnding  `json:"ending"`
 }
 
 type DeploymentRef struct {
@@ -3221,10 +3232,10 @@ type NetMapStatus struct {
 	ReconciliationError string `json:"reconciliation_error,omitempty"`
 }
 
-// NetState is the file the agent writes for the per-node dataplane
+// WorkerLocalNetState is the file the agent writes for the per-node dataplane
 // deployment (DNS and ingress proxy). Every tag is kept: the file outlives
 // an agent upgrade.
-type NetState struct {
+type WorkerLocalNetState struct {
 	unknownFields     []byte
 	Seq               int64               `json:"seq"`
 	UlaPrefix         []byte              `json:"ula_prefix"`
@@ -3282,7 +3293,7 @@ type HttpsNetIngress struct {
 	Backends            []IngressBackend    `json:"backends,omitempty"`
 }
 
-// CertBundle is the certificate file beside NetState. Every tag is kept.
+// CertBundle is the certificate file beside WorkerLocalNetState. Every tag is kept.
 type CertBundle struct {
 	unknownFields []byte
 	Seq           int64             `json:"seq"`

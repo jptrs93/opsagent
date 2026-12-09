@@ -5,7 +5,7 @@ the tables, a viewer's scope is computed from its grants, and the browser
 stream sends `BlockFrame`s of the paths in that scope. What is built is
 described in [api.md](../engineering/api.md) (the event stream and the state
 trees) and [frontend.md](../engineering/frontend.md). The shape is defined in
-`datamodel/state_trees/`. This note keeps what is not built, from discussions
+`datamodel/materialised/`. This note keeps what is not built, from discussions
 held between 2026-11-28 and 2026-12-03.
 
 ## Status
@@ -111,7 +111,7 @@ independent of the structure of the state trees.
 - What a tree holds that is derived is not under the root: a total, a
   reconciling count, a descriptor, and the mark of the view state.
 - Until 2026-12-06 the notes named the state root as the root of the
-  stream's state tree. `datamodel/block_log_proposed/block.dm` states the
+  stream's state tree. `datamodel/block/block.dm` states the
   root as above.
 - Not chosen: the scheme. The candidates are in
   [Forms](write-log-state-hash-and-protocol-version.md#forms). Raised by the

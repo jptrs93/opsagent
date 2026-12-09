@@ -10,7 +10,7 @@ option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 // The state trees of the primary: one for each stream. A leaf of the core
 // tree is an entity in a wrapper with the metadata of the write that
 // produced it. A leaf of the reported tree is the entity alone. The sessions
-// are entities of core, in a branch of the core tree. The shapes are datamodel/state_trees; the path of a leaf is a list
+// are entities of core, in a branch of the core tree. The shapes are datamodel/materialised; the path of a leaf is a list
 // of integers made of the tags below and the ids of the elements.
 //
 // A frame carries the view state of the trees. Where a list of a tree holds

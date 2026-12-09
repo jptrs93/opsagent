@@ -4,6 +4,66 @@ Notes for operators upgrading a cluster, newest release first. Each entry
 covers what changes on disk and on the wire, what to check before upgrading,
 and what to expect during and after the rollout.
 
+## v0.0.651 (released 2026-12-09)
+
+The storage format of the primary stays 7. An open of the primary adds one
+column to its database and removes one, and a release up to v0.0.650 does
+not start on that database afterwards. The storage format of a node and the
+cluster protocol are unchanged.
+
+### What changes
+
+- **A chunk record of a node is checked before it is written.** The
+  primary refuses a listing that holds a chunk with a size or a row count
+  above 2^40, a deployment id above 31 bits, an inverted time range or a
+  hash that is not 32 bytes, with `invalid_chunk_sync`. Up to v0.0.650 a
+  record with a size of 2^63 or more, or records whose sizes sum past the
+  range of an integer, stopped the process of the primary (RR-38 of the
+  security review of 9 December).
+- **One request lists at most 10,000 chunks.** A node sends about 2,000 in
+  a request and never splits a day, so a node that seals more than 10,000
+  files in one day has its listing refused. Nothing bounds the records of
+  one node over many requests.
+- **The archive status cannot overflow.** A sum of sizes past the range of
+  an integer reads as the largest integer.
+- **A final instance states how it ended.** `Instance.ending` is
+  `CONFIRMED` when the node reported that the runner stopped,
+  `NEVER_PLACED` for an instance that was pending and never ran, and
+  `NODE_EVICTED` when the node was evicted before it reported a stop. An
+  instance that was final before this release states `CONFIRMED`.
+- **A final instance is not in the view state.** The state the Web UI
+  follows holds the instances that are not final. The row of a stopped
+  deployment shows no version, restart count or prepare state. The
+  inspector of the deployment shows them under *Last instances*, which it
+  reads from the history of the deployment when it opens.
+- **The file a node writes for its proxy is named `WorkerLocalNetState`**
+  in the API contract, where it was `NetState`. Its bytes are the same.
+
+### What changes on disk
+
+- The primary adds `scheduled_instances.ending` when it opens its
+  database, and states `CONFIRMED` on every final instance.
+- The primary removes `scheduled_instances.in_view` and its index, and
+  takes out of the view state each version that a final instance alone
+  held there.
+- Nothing changes on a node.
+
+### Before upgrading
+
+- **Take a copy of the primary's database, or check that the backup of the
+  write log is current.** v0.0.650 does not start on a database that this
+  release opened, so the way back is a copy or a restore from the blocks.
+
+### Not checked
+
+- The end to end suite on the VMs was not run on this release. The unit
+  suites of the backend and the frontend pass.
+- The open was not run on a copy of a live database.
+
+### Rollout
+
+- Workers first, the primary last, from Nodes › *Upgrade*.
+
 ## v0.0.650
 
 The Web UI alone changes. The storage formats and the cluster protocol are

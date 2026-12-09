@@ -1,6 +1,6 @@
-import "core"
-import "reported"
-import "state_trees"
+import "entities/core"
+import "entities/reported"
+import "materialised"
 
 // What a viewer is sent: a browser, or the session of an agent.
 //
@@ -8,7 +8,7 @@ import "state_trees"
 // docs/engineering/api.md under Global state. CoreStreamFrame, in the file
 // beside this one, is what a verifier node is sent and is not built.
 //
-// A viewer holds a part of both state trees of the state_trees module,
+// A viewer holds a part of both state trees of the materialised module,
 // CoreStateTree and ReportedStateTree. A block frame states that part, or
 // the changes of one block to it, with a frame for each tree.
 //
@@ -122,7 +122,7 @@ type BlockFrame@M {
     reserve @1, @2
     // the block the frame is at: its number, its epoch, its time and its
     // seal, which states the number of the last event of each stream
-    block@6: state_trees.State.BlockMeta
+    block@6: materialised.State.BlockMeta
     core@3: ?CoreFrame
     reported@4: ?ReportedFrame
     // The size of the write log at the block: the bytes of every block up
@@ -205,47 +205,47 @@ type ReportedStateChange@C5 {
 //   hostname leaf of an ACME hostname group.
 // - A keyslot (9) and a root key (10) are in no scope.
 // - Numbers 34 to 38 and 41 are the counts of an entity type, one leaf for
-//   each type (state_trees/core_state_tree.dm).
+//   each type (materialised/core_state_tree.dm).
 type CoreStateLeaf {
     value@1: reserve @29
-        | state_trees.Wrapper<core.SystemConfig>@1
-        | state_trees.Wrapper<core.Node>@2
-        | state_trees.Wrapper<core.NetworkPolicy>@3
-        | state_trees.Wrapper<core.SpaceDomainPolicy>@4
-        | state_trees.Wrapper<core.NodeAccessPolicy>@5
-        | state_trees.Wrapper<core.AuthzGrantTemplate>@6
-        | state_trees.Wrapper<core.AuthzGrant>@7
-        | state_trees.Wrapper<core.NixStoreReset>@8
-        | state_trees.Wrapper<core.SecretKeyslot>@9
-        | state_trees.Wrapper<core.RootKey>@10
-        | state_trees.Wrapper<core.AcmeIssuanceAttempt>@11
-        | state_trees.Wrapper<core.Space>@12
-        | state_trees.Wrapper<?core.Deployment>@13
-        | state_trees.Wrapper<core.Instance>@14
-        | state_trees.Wrapper<core.Secret>@15
-        | state_trees.Wrapper<core.PlainValue>@16
-        | state_trees.Wrapper<core.VaultDirectory>@17
-        | state_trees.Wrapper<core.Asset>@18
-        | state_trees.Wrapper<core.AssetDirectory>@19
-        | state_trees.Wrapper<core.User>@20
-        | state_trees.Wrapper<core.AgentSession>@21
-        | state_trees.Wrapper<core.UserSession>@22
+        | materialised.Wrapper<core.SystemConfig>@1
+        | materialised.Wrapper<core.Node>@2
+        | materialised.Wrapper<core.NetworkPolicy>@3
+        | materialised.Wrapper<core.SpaceDomainPolicy>@4
+        | materialised.Wrapper<core.NodeAccessPolicy>@5
+        | materialised.Wrapper<core.AuthzGrantTemplate>@6
+        | materialised.Wrapper<core.AuthzGrant>@7
+        | materialised.Wrapper<core.NixStoreReset>@8
+        | materialised.Wrapper<core.SecretKeyslot>@9
+        | materialised.Wrapper<core.RootKey>@10
+        | materialised.Wrapper<core.AcmeIssuanceAttempt>@11
+        | materialised.Wrapper<core.Space>@12
+        | materialised.Wrapper<?core.Deployment>@13
+        | materialised.Wrapper<core.Instance>@14
+        | materialised.Wrapper<core.Secret>@15
+        | materialised.Wrapper<core.PlainValue>@16
+        | materialised.Wrapper<core.VaultDirectory>@17
+        | materialised.Wrapper<core.Asset>@18
+        | materialised.Wrapper<core.AssetDirectory>@19
+        | materialised.Wrapper<core.User>@20
+        | materialised.Wrapper<core.AgentSession>@21
+        | materialised.Wrapper<core.UserSession>@22
         | u64@28
         | string@30
-        | state_trees.Wrapper<core.UserInvite>@31
-        | state_trees.Wrapper<core.UserRecovery>@32
+        | materialised.Wrapper<core.UserInvite>@31
+        | materialised.Wrapper<core.UserRecovery>@32
         | ListDescriptor@33
-        | state_trees.CoreStateTree.CoreCounts.EntityCounts@34
-        | state_trees.CoreStateTree.CoreCounts.DeploymentCounts@35
-        | state_trees.CoreStateTree.CoreCounts.InstanceCounts@36
-        | state_trees.CoreStateTree.CoreCounts.NodeCounts@37
-        | state_trees.CoreStateTree.CoreCounts.ValueCounts@38
-        | state_trees.CoreStateTree.CoreCounts.ReconcilingEntityCounts@41
-        | state_trees.Wrapper<core.NodeInvite>@42
-        | state_trees.Wrapper<core.NodeProfile>@43
-        | state_trees.Wrapper<core.ServiceAccount>@45
-        | state_trees.Wrapper<core.InstanceSession>@46
-        | state_trees.Wrapper<core.AgentSessionInvite>@47
+        | materialised.CoreStateTree.CoreCounts.CoreEntityCounts@34
+        | materialised.CoreStateTree.CoreCounts.DeploymentCounts@35
+        | materialised.CoreStateTree.CoreCounts.InstanceCounts@36
+        | materialised.CoreStateTree.CoreCounts.NodeCounts@37
+        | materialised.CoreStateTree.CoreCounts.ValueCounts@38
+        | materialised.CoreStateTree.CoreCounts.ReconcilingEntityCounts@41
+        | materialised.Wrapper<core.NodeInvite>@42
+        | materialised.Wrapper<core.NodeProfile>@43
+        | materialised.Wrapper<core.ServiceAccount>@45
+        | materialised.Wrapper<core.InstanceSession>@46
+        | materialised.Wrapper<core.AgentSessionInvite>@47
 }
 
 // One leaf of the reported tree as a frame carries it. The numbers are
@@ -260,7 +260,7 @@ type CoreStateLeaf {
 //   instance or the node of a list of statuses.
 // - A chunk record (25 to 27) is in no scope.
 // - Numbers 34, 39 and 40 are the counts of an entity type, one leaf for
-//   each type (state_trees/reported_state_tree.dm).
+//   each type (materialised/reported_state_tree.dm).
 type ReportedStateLeaf {
     value@1: reported.InstanceStatus@23
         | reported.NodeObservedStatus@24
@@ -269,9 +269,9 @@ type ReportedStateLeaf {
         | reported.NodeMetricsChunk@27
         | u64@28
         | ListDescriptor@33
-        | state_trees.ReportedStateTree.ReportedCounts.EntityCounts@34
-        | state_trees.ReportedStateTree.ReportedCounts.InstanceStatusCounts@39
-        | state_trees.ReportedStateTree.ReportedCounts.NodeStatusCounts@40
+        | materialised.ReportedStateTree.ReportedCounts.ReportedEntityCounts@34
+        | materialised.ReportedStateTree.ReportedCounts.InstanceStatusCounts@39
+        | materialised.ReportedStateTree.ReportedCounts.NodeStatusCounts@40
         | reported.NodeReportedStatus@44
 }
 

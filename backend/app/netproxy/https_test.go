@@ -54,7 +54,7 @@ func TestHTTPSTerminationRoutesAndStripsPrefix(t *testing.T) {
 	server := newHTTPSServer(ctx, certs, func() *httpsState { return stateHolder.Load() }, nil)
 	go server.run()
 
-	snapshot := &apigen.NetState{Seq: 1, Ingress: []apigen.NetIngress{{
+	snapshot := &apigen.WorkerLocalNetState{Seq: 1, Ingress: []apigen.NetIngress{{
 		Kind:     apigen.IngressKind_INGRESS_KIND_HTTPS,
 		Hostname: "app.test",
 		Https: apigen.Some(apigen.HttpsNetIngress{

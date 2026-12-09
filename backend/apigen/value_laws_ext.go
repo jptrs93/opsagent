@@ -33,7 +33,7 @@ func (c *ValueCheck) OK() bool { return len(c.Laws) == 0 && len(c.NotOfType) == 
 // data model. It covers the entity types whose laws are written here: a
 // space, a directory, a plain value, an asset, a node, a deployment, a
 // grant, a grant template, the three policy types, the system config, an
-// ACME issuance attempt and an agent session invite.
+// ACME issuance attempt, an agent session invite and the three chunk types.
 func (e *CoreEntity) CheckValue() ValueCheck {
 	var c ValueCheck
 	at := At{}
@@ -90,6 +90,12 @@ func (e *CoreEntity) CheckValue() ValueCheck {
 		v.SystemConfig.checkValue(&c, at)
 	case v.AcmeIssuanceAttempt != nil:
 		v.AcmeIssuanceAttempt.checkValue(&c, at)
+	case v.LogChunk != nil:
+		v.LogChunk.checkValue(&c, at)
+	case v.DeploymentMetricsChunk != nil:
+		v.DeploymentMetricsChunk.checkValue(&c, at)
+	case v.NodeMetricsChunk != nil:
+		v.NodeMetricsChunk.checkValue(&c, at)
 	}
 	return c
 }

@@ -42,7 +42,7 @@ row marked Chosen by the assistant was built without a confirmation.
 | A value and a version of one are reconciling while pinned. The latest version of a value is unreferenced when nothing pins it | Stated by the user |
 | The page draws `pruned` with `deleted` | Stated by the user |
 | What was pruned is kept in a small table that the transaction of a prune adds to, filled for this release by a replay of the log and read at a start | Stated by the user |
-| The data model of the counts (`datamodel/state_trees/`) | Agreed |
+| The data model of the counts (`datamodel/materialised/`) | Agreed |
 | `latest` as the field of the statuses, with history as their leftover | Chosen by the assistant |
 | `ReconcilingEntityCounts` for the types that are reconciled against whole, and for the grants and the grant templates | Chosen by the assistant |
 | One table `pruned_counts(entity_type, entities, versions)`, read again by the fold after a block that pruned | Chosen by the assistant |

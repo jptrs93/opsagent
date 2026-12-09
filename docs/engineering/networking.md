@@ -231,7 +231,7 @@ with no child under its scope, and the levels above the scope as one
 `local_kv` value. The core reads the stored tree when the primary does not
 answer at agent start, for the snapshot it hands the reconciler
 (`Core.applyStored`). The kernel topology,
-the policy rules and the DNS catalog of `NetState` are read from the tree a
+the policy rules and the DNS catalog of `WorkerLocalNetState` are read from the tree a
 node holds, on a worker and on the primary's own node. The directions for
 the tree that are not built are in
 [../future-work/node-projection-tree.md](../future-work/node-projection-tree.md).
@@ -470,7 +470,7 @@ hostname another deployment serves over HTTPS is dropped the same way.
 Validation refuses both, so the render only meets them in claims stored before
 2026-11-24.
 
-The agent writes full node-local `NetState` protobuf snapshots to `/var/lib/opendeploy/netproxy/netstate.pb`. It atomically takes its initial deployment snapshot and subscribes before writing, so a concurrent route or endpoint update cannot be lost during startup. The snapshot contains DNS records and rendered ingress routes. Writes are content-diffed: `netstate.pb` and `certbundle.pb` each carry an independent sequence and are rewritten only when their own rendered content changed, so status heartbeats that change nothing rendered trigger no writes and no nftables reconciliation. Sequences seed at `max(persisted seq, unix-millis)` because netproxy's monotonic gates live in a separate process that survives an agent state-dir wipe. Netproxy watches its directory for the atomic write-rename updates and answers authoritatively for every catalogued name: AAAA records for established virtual endpoints anywhere in the cluster, and an empty `NOERROR` answer (any record type) for a service that exists but has no established ordinal, so `.internal` names of unestablished services are neither leaked upstream nor denied with `NXDOMAIN`. Names not in the catalog are forwarded to the host's upstream resolvers. Resolver discovery ignores loopback stubs that are unreachable from the netproxy namespace and falls back to the systemd-resolved or NetworkManager upstream resolver files. Forwarding is capped at 256 concurrent queries; overload and upstream failure return `SERVFAIL` rather than a cacheable negative answer.
+The agent writes full node-local `WorkerLocalNetState` protobuf snapshots to `/var/lib/opendeploy/netproxy/netstate.pb`. It atomically takes its initial deployment snapshot and subscribes before writing, so a concurrent route or endpoint update cannot be lost during startup. The snapshot contains DNS records and rendered ingress routes. Writes are content-diffed: `netstate.pb` and `certbundle.pb` each carry an independent sequence and are rewritten only when their own rendered content changed, so status heartbeats that change nothing rendered trigger no writes and no nftables reconciliation. Sequences seed at `max(persisted seq, unix-millis)` because netproxy's monotonic gates live in a separate process that survives an agent state-dir wipe. Netproxy watches its directory for the atomic write-rename updates and answers authoritatively for every catalogued name: AAAA records for established virtual endpoints anywhere in the cluster, and an empty `NOERROR` answer (any record type) for a service that exists but has no established ordinal, so `.internal` names of unestablished services are neither leaked upstream nor denied with `NXDOMAIN`. Names not in the catalog are forwarded to the host's upstream resolvers. Resolver discovery ignores loopback stubs that are unreachable from the netproxy namespace and falls back to the systemd-resolved or NetworkManager upstream resolver files. Forwarding is capped at 256 concurrent queries; overload and upstream failure return `SERVFAIL` rather than a cacheable negative answer.
 
 For TLS passthrough, netproxy listens on each rendered ingress TCP host port. It
 reads a bounded TLS ClientHello to select an exact SNI route, dials an
@@ -857,7 +857,7 @@ primary, with its account cached in `<DataDir>/.certs`. No order has been made a
 real CA; the VM harness orders from a test CA (see the end of this section).
 
 **The attempt.** Each try is an `AcmeIssuanceAttempt` entity (type 27,
-`api-contract/model/acme.proto`, `datamodel/core/acme_issuance_attempt.dm`).
+`api-contract/model/acme.proto`, `datamodel/entities/core/acme_issuance_attempt.dm`).
 It names the hostname, the attempt number, the method, the initiator node and
 the answering nodes. Its states are `Requested`, `ChallengePosted`,
 `ChallengeReady`, `Issued` and `Failed`. The primary is the only writer

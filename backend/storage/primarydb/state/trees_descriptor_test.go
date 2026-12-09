@@ -22,7 +22,7 @@ func TestTheTreesHoldTheViewStateAndADescriptorOfEachList(t *testing.T) {
 	ctx := context.Background()
 	scenario := seedEquivalenceScenario(t, s)
 	id := scenario.pinned.Deployment.ID
-	all, view := erru.Must(s.q.ListInstancesOfDeployment(ctx, id)), erru.Must(s.q.ListViewInstancesOf(ctx, id))
+	all, view := erru.Must(s.q.ListInstancesOfDeployment(ctx, id)), erru.Must(s.q.ListNonFinalInstancesForDeployment(ctx, id))
 	versions := erru.Must(s.q.ListDeploymentVersions(ctx, id))
 	if len(view) == 0 || len(view) >= len(all) {
 		t.Fatalf("the scenario holds %d instances of which %d are in the view state", len(all), len(view))

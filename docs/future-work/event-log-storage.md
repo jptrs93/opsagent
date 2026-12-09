@@ -60,7 +60,7 @@ were to run Raft, and was revised on 2026-11-27 for a leader and a standby
 | SQLite is removed as the state store. Structures in memory, each made to check a law of the data model, replace the tables | [State store](#state-store) | Agreed as the end state 2026-11-28; the structures and the time are open |
 | One SQLite file for a shard as the state store, while SQLite is still used | [State store](#state-store) | Agreed for the interim |
 | A block is synced at once. The snapshot of a state tree and the indexes for queries are synced at a slower rate, and a start replays the blocks between | [Slower sync of derived state](#slower-sync-of-derived-state) | Stated by the user 2026-12-02 as a possible pattern |
-| The node state root leaves the seal. The projection tree is a local concern of the node that distributes | [Model](#model) | Stated by the user 2026-12-02 and written in `datamodel/block_log_proposed/block.dm` |
+| The node state root leaves the seal. The projection tree is a local concern of the node that distributes | [Model](#model) | Stated by the user 2026-12-02 and written in `datamodel/block/block.dm` |
 | Sessions are part of core. A write carries the author's signature and no certificate, since a holder of core holds the sessions | [Streams](#streams) | Decided by the user later on 2026-12-02. It replaces the choice of earlier that day, a certificate of the session key on each write. Built in the code and written in `block.dm` |
 | The log as blocks on SQLite: a table of events for each stream, a seal of stream hashes, and the history converted | [The write log](../engineering/api.md#the-write-log) | Built 2026-12-02 without signatures or state roots, and with the epoch fixed at 1 |
 | A verifier node consumes the core stream alone, and is not sent a block that writes no core | [Streams](#streams) | Agreed 2026-12-02. `CoreStreamFrame` in `datamodel/wire/core_stream.dm`; its form is proposed |
@@ -135,7 +135,7 @@ type ControlEntry            // the control stream; never written by the leader
 ```
 
 - The full definition of a block is in
-  `datamodel/block_log_proposed/block.dm`.
+  `datamodel/block/block.dm`.
 - `Block` is the name in code for the block of one tenant. This note calls it
   a tenant block where it must be told from an outer block.
 - A block is complete. It holds its events and its seal, and it can be checked
@@ -249,7 +249,7 @@ tenant, and its outer block holds one tenant block.
 An outer block is a header and the tenant blocks. The header lists, for each
 block, the id of its tenant, its block number and its length. Each tenant
 block is whole, with its seal. The definition is in
-`datamodel/block_log_proposed/outer_block.dm`. Earlier text calls the outer
+`datamodel/block/outer_block.dm`. Earlier text calls the outer
 block a write block.
 
 - A block is the unit the leader writes with one sync and sends to the
@@ -639,7 +639,7 @@ state hash vouches for.
   holder that dropped the signature dropped the payload.
 - The signature of the write that made the current version of an entity is
   also in the state, in the write metadata of the entity
-  (`state_trees/write_metadata.dm`). Dropping it from the log does not
+  (`materialised/write_metadata.dm`). Dropping it from the log does not
   remove it there.
 - A certificate was separated with the signatures while an event had one.
   Since sessions are part of core an event has none.
@@ -929,7 +929,7 @@ change that day: the time is at the level of the block alone, the write
 metadata of an entity may still carry it as a copy, the same for every
 write of a block, and the engine gives the metadata of the last block as
 one struct through one method, as a step towards the minimum materialised
-state of `datamodel/state_trees/min_materialised_state.dm`. It is built as
+state of `datamodel/materialised/min_materialised_state.dm`. It is built as
 part of storage format 7 ([api.md](../engineering/api.md#a-block)).
 
 | Decision | Standing |

@@ -72,7 +72,7 @@ func (w NetStateWriter) Run(ctx context.Context) {
 	store, path := w.Store, w.Path
 	bundlePath := filepath.Join(filepath.Dir(path), CertBundleFileName)
 	netSeq := initialArtifactSequence(ctx, path, func(b []byte) (int64, error) {
-		state, err := apigen.DecodeNetState(b)
+		state, err := apigen.DecodeWorkerLocalNetState(b)
 		if err != nil {
 			return 0, err
 		}
@@ -200,7 +200,7 @@ func initialArtifactSequence(ctx context.Context, path string, seqOf func([]byte
 // contributes its DNS name, so the DNS server can answer authoritatively for a
 // service that exists but has no established ordinal instead of leaking the
 // lookup upstream.
-func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceState, challenges []apigen.AcmeHttpChallenge, catalog []apigen.ProjectionDnsService) *apigen.NetState {
+func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceState, challenges []apigen.AcmeHttpChallenge, catalog []apigen.ProjectionDnsService) *apigen.WorkerLocalNetState {
 	prefix, _ := network.Default.PrefixValue()
 	virtual := make([]apigen.InstanceState, 0, len(items))
 	for _, item := range items {
@@ -289,7 +289,7 @@ func RenderNetState(seq int64, nodeIdentifier string, items []apigen.InstanceSta
 		return services[i].Name < services[j].Name
 	})
 	sort.Slice(ingress, func(i, j int) bool { return ingressRouteKey(ingress[i]) < ingressRouteKey(ingress[j]) })
-	state := &apigen.NetState{
+	state := &apigen.WorkerLocalNetState{
 		Seq:               seq,
 		UlaPrefix:         prefix.Bytes(),
 		NodeIdentifier:    nodeIdentifier,
@@ -493,7 +493,7 @@ func WriteCertBundle(path string, bundle *apigen.CertBundle) error {
 	return os.Rename(tmp, path)
 }
 
-func WriteNetState(path string, state *apigen.NetState) error {
+func WriteNetState(path string, state *apigen.WorkerLocalNetState) error {
 	tmp := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
 	if err := os.WriteFile(tmp, state.Encode(), 0o640); err != nil {
 		return err

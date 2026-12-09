@@ -66,6 +66,8 @@ var (
 	LawInstanceServingSlot = Law{Module: 2, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// core.value.Instance@R2.3
 	LawInstancePendingStatesItsResource = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
+	// core.value.Instance@R2.4
+	LawInstanceFinalStatesItsEnding = Law{Module: 2, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
 	// core.global.Instance@R2.node_id@2.exists
 	LawInstanceNodeIdExists = Law{Module: 2, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 2, Kind: LawKind_LAW_KIND_EXISTS, N: 2}
 	// core.instance.Node@R3.key
@@ -792,6 +794,8 @@ var (
 	LawReportedLogChunkLevelRange = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 24, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
 	// reported.entity.LogChunk@R24.3
 	LawReportedLogChunkLogChunkFile = Law{Module: 4, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 24, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
+	// reported.value.LogChunk@R24.4
+	LawReportedLogChunkDeploymentIdFits31Bits = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 24, Kind: LawKind_LAW_KIND_WRITTEN, N: 4}
 	// reported.global.LogChunk@R24.node_id@3.exists
 	LawReportedLogChunkNodeIdExists = Law{Module: 4, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 24, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
 	// reported.instance.DeploymentMetricsChunk@R25.key
@@ -802,6 +806,8 @@ var (
 	LawReportedDeploymentMetricsChunkDeploymentMetricsChunkTimeRange = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 25, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 	// reported.entity.DeploymentMetricsChunk@R25.2
 	LawReportedDeploymentMetricsChunkDeploymentMetricsChunkFile = Law{Module: 4, Level: LawLevel_LAW_LEVEL_ENTITY, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 25, Kind: LawKind_LAW_KIND_WRITTEN, N: 2}
+	// reported.value.DeploymentMetricsChunk@R25.3
+	LawReportedDeploymentMetricsChunkDeploymentIdFits31Bits = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 25, Kind: LawKind_LAW_KIND_WRITTEN, N: 3}
 	// reported.global.DeploymentMetricsChunk@R25.node_id@3.exists
 	LawReportedDeploymentMetricsChunkNodeIdExists = Law{Module: 4, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 25, Kind: LawKind_LAW_KIND_EXISTS, N: 3}
 	// reported.instance.NodeMetricsChunk@R26.key
@@ -822,6 +828,10 @@ var (
 	LawReportedNodeReportedStatusNodeIdExists = Law{Module: 4, Level: LawLevel_LAW_LEVEL_GLOBAL, Owner: LawOwnerKind_LAW_OWNER_KIND_ROOT, OwnerN: 32, Kind: LawKind_LAW_KIND_EXISTS, N: 1}
 	// reported.value.ChunkLocation@C1.1
 	LawReportedChunkLocationHeldSomewhere = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_CHILD, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// reported.value.ChunkBytes@S1.1
+	LawReportedChunkBytesAtMostOneTebibyte = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 1, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
+	// reported.value.ChunkRows@S2.1
+	LawReportedChunkRowsAtMostTwoToThe40 = Law{Module: 4, Level: LawLevel_LAW_LEVEL_VALUE, Owner: LawOwnerKind_LAW_OWNER_KIND_SCALAR, OwnerN: 2, Kind: LawKind_LAW_KIND_WRITTEN, N: 1}
 )
 
 // lawIdentities is the identity of each law as the data model writes it.
@@ -857,6 +867,7 @@ var lawIdentities = map[Law]string{
 	LawInstanceFixedAfterCreation:                                    "core.instance.Instance@R2.1",
 	LawInstanceServingSlot:                                           "core.entity.Instance@R2.2",
 	LawInstancePendingStatesItsResource:                              "core.value.Instance@R2.3",
+	LawInstanceFinalStatesItsEnding:                                  "core.value.Instance@R2.4",
 	LawInstanceNodeIdExists:                                          "core.global.Instance@R2.node_id@2.exists",
 	LawNodeKeyInstance:                                               "core.instance.Node@R3.key",
 	LawNodeKeyEntity:                                                 "core.entity.Node@R3.key",
@@ -1220,11 +1231,13 @@ var lawIdentities = map[Law]string{
 	LawReportedLogChunkLogChunkTimeRange:                             "reported.value.LogChunk@R24.1",
 	LawReportedLogChunkLevelRange:                                    "reported.value.LogChunk@R24.2",
 	LawReportedLogChunkLogChunkFile:                                  "reported.entity.LogChunk@R24.3",
+	LawReportedLogChunkDeploymentIdFits31Bits:                        "reported.value.LogChunk@R24.4",
 	LawReportedLogChunkNodeIdExists:                                  "reported.global.LogChunk@R24.node_id@3.exists",
 	LawReportedDeploymentMetricsChunkKeyInstance:                     "reported.instance.DeploymentMetricsChunk@R25.key",
 	LawReportedDeploymentMetricsChunkKeyEntity:                       "reported.entity.DeploymentMetricsChunk@R25.key",
 	LawReportedDeploymentMetricsChunkDeploymentMetricsChunkTimeRange: "reported.value.DeploymentMetricsChunk@R25.1",
 	LawReportedDeploymentMetricsChunkDeploymentMetricsChunkFile:      "reported.entity.DeploymentMetricsChunk@R25.2",
+	LawReportedDeploymentMetricsChunkDeploymentIdFits31Bits:          "reported.value.DeploymentMetricsChunk@R25.3",
 	LawReportedDeploymentMetricsChunkNodeIdExists:                    "reported.global.DeploymentMetricsChunk@R25.node_id@3.exists",
 	LawReportedNodeMetricsChunkKeyInstance:                           "reported.instance.NodeMetricsChunk@R26.key",
 	LawReportedNodeMetricsChunkKeyEntity:                             "reported.entity.NodeMetricsChunk@R26.key",
@@ -1235,4 +1248,6 @@ var lawIdentities = map[Law]string{
 	LawReportedNodeReportedStatusKeyEntity:                           "reported.entity.NodeReportedStatus@R32.key",
 	LawReportedNodeReportedStatusNodeIdExists:                        "reported.global.NodeReportedStatus@R32.node_id@1.exists",
 	LawReportedChunkLocationHeldSomewhere:                            "reported.value.ChunkLocation@C1.1",
+	LawReportedChunkBytesAtMostOneTebibyte:                           "reported.value.ChunkBytes@S1.1",
+	LawReportedChunkRowsAtMostTwoToThe40:                             "reported.value.ChunkRows@S2.1",
 }

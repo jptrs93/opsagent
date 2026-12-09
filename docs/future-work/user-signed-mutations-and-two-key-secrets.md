@@ -1045,8 +1045,8 @@ independently of the proof.
 ### The author of a write
 
 Proposed on 2026-12-01. Written in the data model files on the same day:
-`AuthorKind` and the fields of an event in `block_log_proposed/block.dm`, and
-`Authorship` in `state_trees/write_metadata.dm`.
+`AuthorKind` and the fields of an event in `block/block.dm`, and
+`Authorship` in `materialised/write_metadata.dm`.
 
 When this was proposed the author of a write was one signed integer: 0 was
 the primary, a positive number a user, and a negative number the agent of a
@@ -1096,7 +1096,7 @@ Open:
 - Set aside the same day: sessions as a stream of their own with the fold
   of core reading core alone, where a write carried the certificate the
   user key gave the session key (`SessionCertificate`, removed from
-  `datamodel/block_log_proposed/block.dm`). It kept a signature checkable
+  `datamodel/block/block.dm`). It kept a signature checkable
   after its session was pruned, at about 100 bytes for a write with Ed25519
   and 3.7 KB or more with a post-quantum scheme. The other candidate was a
   verifier that also consumes the sessions stream.

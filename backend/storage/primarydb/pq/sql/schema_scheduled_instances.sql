@@ -1,10 +1,7 @@
 -- State tables, maintained by the reducer in pq/materialise.go.
--- scheduled_instances holds every instance: no rule prunes one. in_view marks
--- the instances of the view state, which are every non-final instance plus,
--- per ordinal of a deployment that is not deleted and has no non-final
--- instance, its newest final one. An instance that left the view state does
--- not return to it. The row is rewritten on each state change and carries the
--- metadata of the last write.
+-- scheduled_instances holds every instance: no rule prunes one. The instances
+-- of the view state are those that are not final. The row is rewritten on each
+-- state change and carries the metadata of the last write.
 CREATE TABLE IF NOT EXISTS scheduled_instances (
     id                      INTEGER PRIMARY KEY,
     deployment_id           INTEGER NOT NULL,
@@ -13,7 +10,7 @@ CREATE TABLE IF NOT EXISTS scheduled_instances (
     instance_ordinal        INTEGER NOT NULL,
     state                   INTEGER NOT NULL,  -- InstanceTarget
     pending_resource        INTEGER NOT NULL DEFAULT 0,  -- PendingResource, stated while the state is PENDING
-    in_view                 INTEGER NOT NULL DEFAULT 1,  -- 0 once the instance left the view state
+    ending                  INTEGER NOT NULL DEFAULT 0,  -- InstanceEnding, stated while the state is FINALIZED
     metadata                BLOB    NOT NULL  -- WriteMetadata of the last write
 );
 
@@ -26,9 +23,6 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_instances_node
 -- The instances a node holds or that wait for it: every state but FINALIZED (2).
 CREATE INDEX IF NOT EXISTS idx_scheduled_instances_node_live
     ON scheduled_instances (node_id) WHERE state != 2;
-
-CREATE INDEX IF NOT EXISTS idx_scheduled_instances_view
-    ON scheduled_instances (id) WHERE in_view = 1;
 
 -- The latest status of each instance. updated_at is the time the node
 -- observed the status, in unix nanos, and orders nothing. Every status the

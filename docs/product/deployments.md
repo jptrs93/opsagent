@@ -449,12 +449,22 @@ its deployment and states the first resource the node is short of in
   version is finalized. It never ran.
 
 Finalized instances are therefore not display state. Storage keeps every
-instance. The Web UI state stream carries the last instance of each
-`(deployment, instance_ordinal)` after it is finalized, until a newer
-instance is created for that ordinal or the deployment is deleted (the view
-state, see [api.md](../engineering/api.md#state-trees)). The history of a
-deployment lists the others. Reconciliation and routing snapshots never
+instance. The Web UI state stream carries no finalized instance (the view
+state, see [api.md](../engineering/api.md#state-trees)), so the row of a
+stopped deployment reads *Stopped* with no instance. The history of a
+deployment lists every instance it had, and the inspector of a stopped
+deployment reads the last instance of each ordinal from it and shows them
+under **Last instances**. Reconciliation and routing snapshots never
 include a finalized placement, which owns no address.
+
+A finalized instance states how it ended (`ending`):
+
+- `CONFIRMED`: its node reported that the runner stopped.
+- `NEVER_PLACED`: it was `PENDING` and never ran.
+- `NODE_EVICTED`: its node was evicted before it reported a stop.
+
+An instance at `TERMINATE` whose node has no connection stays at
+`TERMINATE` until the node reports or is evicted.
 
 ### PreparerStatus
 

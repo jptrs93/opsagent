@@ -153,10 +153,10 @@ message NetMapStatus {
   string reconciliation_error = 3;
 }
 
-// NetState is the file the agent writes for the per-node dataplane
+// WorkerLocalNetState is the file the agent writes for the per-node dataplane
 // deployment (DNS and ingress proxy). Every tag is kept: the file outlives
 // an agent upgrade.
-message NetState {
+message WorkerLocalNetState {
   int64 seq = 1 [(cp.js_type) = "number"];               // monotonic; consumers ignore snapshots with seq <= last applied
   bytes ula_prefix = 2;        // 6-byte ULA /48 prefix
   string node_identifier = 3;  // immutable identifier of the node this snapshot was rendered for
@@ -222,7 +222,7 @@ message HttpsNetIngress {
   repeated IngressBackend backends = 7;
 }
 
-// CertBundle is the certificate file beside NetState. Every tag is kept.
+// CertBundle is the certificate file beside WorkerLocalNetState. Every tag is kept.
 message CertBundle {
   int64 seq = 1 [(cp.js_type) = "number"];
   repeated CertBundleEntry certs = 2;

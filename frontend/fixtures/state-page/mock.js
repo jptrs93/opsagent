@@ -224,7 +224,7 @@ export function writeBlock(cluster) {
 // --- the entity tables ------------------------------------------------------------
 
 // The counts of an entity type as its count leaf states them
-// (datamodel/state_trees/core_state_tree.dm): `total` is every one ever
+// (datamodel/materialised/core_state_tree.dm): `total` is every one ever
 // written, and each other field one class. What the fields leave of the
 // total is not stated: the page derives it, and names it by the table.
 // `pruned` is drawn with `deleted`: both are gone for whoever reads the page.

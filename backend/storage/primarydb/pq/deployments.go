@@ -262,26 +262,18 @@ VALUES (?, ?, x'', 1, ?) ON CONFLICT (deployment_id, version) DO NOTHING`, id, m
 }
 
 // markDeploymentView sets the marks of the view state on one deployment
-// after its rows changed. A final instance leaves the view state when the
-// deployment is deleted, when its ordinal has a non-final instance, or when
-// the ordinal has a newer final one in the view state. A version leaves it
-// when it is not the current one and no instance of the view state pins it,
-// and the version that deletes a deployment leaves it with the last other
-// version. Nothing returns to the view state, and no row is removed.
+// after its rows changed. A version leaves the view state when it is not the
+// current one and no instance that is not final pins it, and the version
+// that deletes a deployment leaves it with the last other version. No
+// version returns to the view state, and no row is removed.
 func (q *Queries) markDeploymentView(ctx context.Context, id uint64) error {
 	var current sql.NullInt64
 	if err := q.db.QueryRowContext(ctx, `SELECT version FROM deployments WHERE id = ?`, id).Scan(&current); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	final := int64(apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
-	if err := q.exec(ctx, `UPDATE scheduled_instances SET in_view = 0 WHERE deployment_id = ? AND in_view = 1 AND state = ? AND (? = 0
-  OR EXISTS (SELECT 1 FROM scheduled_instances o WHERE o.deployment_id = scheduled_instances.deployment_id AND o.instance_ordinal = scheduled_instances.instance_ordinal AND o.state != ?)
-  OR id < (SELECT MAX(n.id) FROM scheduled_instances n WHERE n.deployment_id = scheduled_instances.deployment_id AND n.instance_ordinal = scheduled_instances.instance_ordinal AND n.state = ? AND n.in_view = 1))`,
-		id, final, boolToInt(current.Valid), final, final); err != nil {
-		return err
-	}
 	if err := q.exec(ctx, `UPDATE deployment_versions SET in_view = 0 WHERE deployment_id = ? AND in_view = 1 AND version != ? AND deleted = 0
-  AND version NOT IN (SELECT deployment_version FROM scheduled_instances WHERE deployment_id = ? AND in_view = 1)`, id, current.Int64, id); err != nil {
+  AND version NOT IN (SELECT deployment_version FROM scheduled_instances WHERE deployment_id = ? AND state != ?)`,
+		id, current.Int64, id, int64(apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)); err != nil {
 		return err
 	}
 	return q.exec(ctx, `UPDATE deployment_versions SET in_view = 0 WHERE deployment_id = ? AND in_view = 1 AND deleted = 1

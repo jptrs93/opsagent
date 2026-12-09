@@ -35,7 +35,7 @@ func InvalidateNodeRuntimeState(store *state.Engine, nodeID uint64) (int64, erro
 			return err
 		}
 		var ms []pq.Mutation
-		instances, err := q.ListViewInstancesForNode(ctx, nodeID)
+		instances, err := q.ListNonFinalInstancesForNode(ctx, nodeID)
 		if err != nil {
 			return err
 		}

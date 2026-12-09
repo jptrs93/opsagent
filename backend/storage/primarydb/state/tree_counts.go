@@ -101,7 +101,8 @@ func pinsOfDeployment(into map[pin]struct{}, d *apigen.Deployment) {
 
 // reconcilingPins is what the versions of a deployment that the cluster is
 // reconciled against pin: the current version of a deployment that is not
-// deleted, and each version an instance that is not final runs.
+// deleted, and each version an instance of the rows runs. The rows are those
+// of the view state, which holds no final instance.
 func reconcilingPins(rows []*apigen.EntityRow, deleted bool) []pin {
 	versions := map[uint32]struct{}{}
 	var newest uint32
@@ -110,9 +111,7 @@ func reconcilingPins(rows []*apigen.EntityRow, deleted bool) []pin {
 		case apigen.CoreEntityType_CORE_ENTITY_DEPLOYMENT:
 			newest = max(newest, e.Metadata.Authorship.Version)
 		case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
-			if i := e.Entity.Value.Instance; i.State != apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED {
-				versions[i.Deployment.Version] = struct{}{}
-			}
+			versions[e.Entity.Value.Instance.Deployment.Version] = struct{}{}
 		}
 	}
 	if !deleted {
@@ -397,11 +396,9 @@ func (t *Trees) countStatus(instance uint64, version uint32) {
 	deployment := t.instances[instance]
 	tally := t.counts.deployments[deployment]
 	tally.Statuses++
-	if _, running := t.running[instance]; running {
-		tally.RunningStatuses++
-		if version == 1 {
-			tally.RunningReported++
-		}
+	tally.RunningStatuses++
+	if version == 1 {
+		tally.RunningReported++
 	}
 	t.counts.setTally(deployment, tally)
 }

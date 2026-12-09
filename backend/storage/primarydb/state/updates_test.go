@@ -90,6 +90,7 @@ func TestAFinalizingCommitKeepsTheInstanceAndTheVersionThatLeftTheViewState(t *t
 		}
 		finalized := current.Value
 		finalized.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
+		finalized.Ending = apigen.InstanceEnding_INSTANCE_ENDING_CONFIRMED
 		inst := &apigen.Instance{ID: created, Deployment: apigen.DeploymentRef{DeploymentID: cfg.Deployment.ID, Version: cfg.Version()}, NodeID: node.ID, State: apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING}
 		b.Apply(ctx, pq.InstanceMutation(pq.Update, &finalized), pq.InstanceMutation(pq.Create, inst))
 		return nil
@@ -100,7 +101,7 @@ func TestAFinalizingCommitKeepsTheInstanceAndTheVersionThatLeftTheViewState(t *t
 	if _, err := s.q.GetDeploymentVersion(ctx, dep.Deployment.ID, dep.Version()); err != nil {
 		t.Fatalf("the unpinned version is not kept: %v", err)
 	}
-	if view := erru.Must(s.q.ListViewInstancesOf(ctx, dep.Deployment.ID)); len(view) != 1 || view[0].InstanceID != created {
+	if view := erru.Must(s.q.ListNonFinalInstancesForDeployment(ctx, dep.Deployment.ID)); len(view) != 1 || view[0].InstanceID != created {
 		t.Fatalf("the view state holds %+v, want the new instance alone", view)
 	}
 	if view := erru.Must(s.q.ListViewVersionsOf(ctx, dep.Deployment.ID)); len(view) != 1 || view[0].Version() != next.Version() {

@@ -300,8 +300,8 @@ row (`markDeploymentView` in `api.md`).
 
 | Rule | Statement | Since format 6 |
 |---|---|---|
-| Instance retention | A finalised instance leaves when its deployment has no current row, when a non-final instance exists at its ordinal, or when a newer final instance exists at its ordinal | A mark of the view state. No instance is pruned |
-| Version liveness | A deployment version is live while it is the current one or a retained instance pins it | A mark of the view state. No version is pruned |
+| Instance retention | A finalised instance leaves when its deployment has no current row, when a non-final instance exists at its ordinal, or when a newer final instance exists at its ordinal | Gone: the view state holds no final instance. No instance is pruned |
+| Version liveness | A deployment version is live while it is the current one or a retained instance pins it | A mark of the view state, for a version an instance that is not final pins. No version is pruned |
 | Value delete | A delete of a value removes the identity, its versions, and its key | In force. A cascade of the delete |
 | A status with no instance | A status reported for an instance that is not in the tables at the close of its event leaves no row | In force |
 

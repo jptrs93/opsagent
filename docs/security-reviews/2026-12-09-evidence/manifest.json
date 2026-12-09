@@ -1,0 +1,103 @@
+{
+  "report": "2026-12-09-opendeploy-security-re-review.html",
+  "previous_report": "2026-11-29-opendeploy-security-re-review.html",
+  "review_date": "2026-12-09",
+  "timezone": "Australia/Sydney",
+  "commit": "b193377ff3f5bcd2400d0a085413ba0cdcab5d01",
+  "release": "v0.0.650",
+  "tested_commit": "955bed544ae6af178550a6db3c98973362e75285",
+  "previous_report_commit": "5738fcdc7b3ef48274da8a76b3fd348343aafe83",
+  "methodology_version": 3,
+  "closed_on_this_date": [
+    "RR-15",
+    "RR-17"
+  ],
+  "retired_on_this_date": [
+    "RR-40"
+  ],
+  "narrowed_after": {
+    "RR-38": "v0.0.651"
+  },
+  "tree_note": "A re-check of the findings and closures of the report of 29 November 2026, read at v0.0.650 (b193377f). It is not an audit of the features added since v0.0.633. The tests and scans ran in a separate git worktree at 955bed54, which is v0.0.650 plus one commit that changes a document. Five reproductions were executed; the other tests of earlier dates no longer compile against the engine and were not run. The VM harness was not run. The changes of rating of 9 December (RR-01, RR-08, RR-29, RR-38) are the reviewer's and are not confirmed by the owner. RR-38 was narrowed the same day by a fix released in v0.0.651; its checks were run at the tree of that release, and the finding is back at Medium. v0.0.651 is one commit on v0.0.650, so 955bed54 is not in the repository; it held one document more than v0.0.650. v0.0.651 also holds work this re-check did not read.",
+  "release_binary_toolchain": "go1.27.4",
+  "release_binary_revision": "b193377ff3f5bcd2400d0a085413ba0cdcab5d01",
+  "release_binary_sha256_linux_amd64": "5f909b2751f5154a29b6488abd97de2a90d47b793e1150e1424815152e870aab",
+  "platform": "macOS-15.6.1-arm64-arm-64bit",
+  "go": "go1.27.4",
+  "vulnerability_database": "https://vuln.go.dev, last modified 2026-12-04T21:12:45Z",
+  "commands": {
+    "worktree": "git worktree add --detach <dir> 955bed54; pnpm install --frozen-lockfile (frontend/); go generate ./... (backend/)",
+    "go_tests": "go test -count=1 ./... (backend/)",
+    "frontend_tests": "pnpm test (frontend/)",
+    "frontend_audit": "pnpm audit --json; pnpm audit --prod --json (frontend/)",
+    "scans": "govulncheck -json ./... for host, GOOS=linux GOARCH=amd64 and GOOS=linux GOARCH=arm64 (backend/; govulncheck v1.8.0, the version the release workflow pins, built with go1.27.4 into a scratch GOBIN)",
+    "scan_summaries": "python3 docs/security-reviews/2026-12-09-evidence/summarize_govulncheck.py <raw.json> <summary.json>",
+    "release_toolchain": "gh release download v0.0.650 (linux-amd64 asset and sha256sums.txt); shasum -a 256; go version -m <binary>",
+    "reproductions": "python3 docs/security-reviews/2026-12-09-evidence/reproduce.py --tree <the worktree>",
+    "rr38_fix_checks": "python3 docs/security-reviews/2026-12-09-evidence/reproduce_rr38_fix.py --tree <a checkout at v0.0.651>",
+    "report": "python3 docs/security-reviews/2026-12-09-evidence/build_report.py",
+    "validation": "node docs/security-reviews/2026-12-09-evidence/validate_report.cjs"
+  },
+  "results": {
+    "open_findings": 38,
+    "closed_or_retired_since_audit": 20,
+    "open_by_severity": {
+      "Critical": 0,
+      "High": 0,
+      "Medium": 26,
+      "Low": 12
+    },
+    "accepted_by_design": 1,
+    "go_packages_passed": 75,
+    "go_packages_failed": 0,
+    "go_tests_failed": [],
+    "frontend_tests_passed": 418,
+    "frontend_tests_failed": 0,
+    "audit_reproductions_still_passing": 2,
+    "audit_reproductions_no_longer_passing": 0,
+    "recheck_checks_passing": 3,
+    "recheck_checks_failing": 0,
+    "frontend_advisories": 20,
+    "go_advisories": {
+      "host": {
+        "symbol": 0,
+        "module": 0
+      },
+      "linux-amd64": {
+        "symbol": 0,
+        "module": 0
+      },
+      "linux-arm64": {
+        "symbol": 0,
+        "module": 0
+      }
+    }
+  },
+  "files": {
+    "_script.js": "a34705c2634bbce8c80463f65ff1d1c8e37bc284e828c1105d9c8d572cfa7fec",
+    "_style.css": "375d9133c8b62c52cd253a5b5323a6fc410d43abc6aa7a700b6bfe50c85e62c6",
+    "build_report.py": "97f7f74025c3b8e43856c55e0ec9771012f0228c563bfc7189b9d1d2d0db649c",
+    "findings.json": "1f7ad5cefd4ac379b804f7df24cacd7316f05c1117a084a440424aa284541072",
+    "findings_data.py": "1a43acc42382b5f3e2ad6028c76fc0450a4ed51dcf4746fa2cb4252086055953",
+    "frontend-tests.txt": "e470df71ff48aef9d5c8f788ebfb45cbc2ad5ddc3190be6ca3036c7231501f35",
+    "go-tests.txt": "674300c78523e90c9bfa2b8f6b34666cd11e348318450c72a6579724793b6c81",
+    "govulncheck-host-summary.json": "326730947a5ce42efa5e696a1d4412ecd8883b1fac0039353e05c934daa78a63",
+    "govulncheck-host.json.gz": "5f1b56a98c91a394ecaa40dd79e89efc4385bfe868424e0c499ba2bb1846c678",
+    "govulncheck-linux-amd64-summary.json": "326730947a5ce42efa5e696a1d4412ecd8883b1fac0039353e05c934daa78a63",
+    "govulncheck-linux-amd64.json.gz": "939898eef619bb136280b8b63d98a3ca4707d6c323a412ac3b404a63b6442880",
+    "govulncheck-linux-arm64-summary.json": "326730947a5ce42efa5e696a1d4412ecd8883b1fac0039353e05c934daa78a63",
+    "govulncheck-linux-arm64.json.gz": "152c9fbb58ed19e7b4f5b30dfe2a9f58a3ff34076b43a9a4d286c8a25012ea17",
+    "html-validation.json": "103b69b92d2b782cfc006c59fbd0d8c1ee8c7b94ec9617623bc85e82e4eb73dd",
+    "pnpm-audit.json": "2d0cb4d58a4a38874e4c0d4dd00058442b59ad444a3b9b8f4b24318f177e20da",
+    "recheck_20261209.py": "d124808f708225ae1fffa90180220b17cd02c78b4f134efc3a91cae01788f729",
+    "report-desktop.png": "bda92aba73761630b50493f69e69415580bcfd9351af7f8ad71e61fec3e40d97",
+    "report-mobile.png": "fe3b44eac54f9822b592728d6770b777a46ee80345109f278920eb1e193230fd",
+    "reproduce.py": "57b0cfa42f8157ea07954db1a056c6fb6b62cf91658b07a1745d8e0190619843",
+    "reproduce_rr38_fix.py": "56150744b843612d8565bd738b14461a84ca7cbef2b247e29c1d7ca746c0202c",
+    "reproduction-results.txt": "fad71aa3df8bfee61181cafad71c1ccec60abe71100384e9c6015a95ce026f8b",
+    "rr38-fix-checks.txt": "1236992bcbad372e2659681e56cbf175b0a82f1e030dd793e2d2c5288d5a6a59",
+    "summarize_govulncheck.py": "51d1faf7e85caade64a5b266376c73e0f68a7143ab4269c95cd55c9c016a67f0",
+    "validate_report.cjs": "882b91ab2e82f91e44328e86e20b602c2c4a2d9f9ad4f935513302d4e2e47a38",
+    "write_manifest.py": "185388ed1743e068a89d07f23d986074ba4a705988f0cabd66420633edc23b74"
+  }
+}

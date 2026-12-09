@@ -419,7 +419,7 @@ A `RootKey` is the record of one root key:
   by the root key kind with id 0, since it precedes the first `RootKey`.
 - The root key writes are queue writers (`state.Write`) and not writes of an
   operation group. The laws of the entity are stated in
-  `datamodel/core/root_key.dm`: a key is revoked once, it is never deleted,
+  `datamodel/entities/core/root_key.dm`: a key is revoked once, it is never deleted,
   its wrap is fixed after creation, and one key stays unrevoked. The two
   function that writes a `RootKey` (`replaceRootKeys`) keeps them, and no
   check of the engine does.

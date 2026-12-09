@@ -105,7 +105,7 @@ type instanceStatusEnvelope struct {
 func (q *Queries) listInstanceStatusRows(ctx context.Context, view bool) ([]instanceStatusEnvelope, error) {
 	where := ``
 	if view {
-		where = ` WHERE s.scheduled_instance_id IN (SELECT id FROM scheduled_instances WHERE in_view = 1)`
+		where = ` WHERE s.scheduled_instance_id IN (SELECT id FROM scheduled_instances WHERE state != 2)`
 	}
 	rows, err := q.db.QueryContext(ctx, `SELECT `+instanceStatusColumnsS+`, s.metadata FROM scheduled_instance_status s`+where+` ORDER BY s.scheduled_instance_id`)
 	if err != nil {
@@ -314,10 +314,10 @@ func CanonicalInstanceStatus(st *apigen.InstanceStatus) *apigen.InstanceStatus {
 }
 
 // listViewInstanceStatusRowsOf returns the latest status of each instance of
-// a deployment that is in the view state, in instance order.
+// a deployment that is not final, in instance order.
 func (q *Queries) listViewInstanceStatusRowsOf(ctx context.Context, deploymentID uint64) ([]instanceStatusEnvelope, error) {
 	rows, err := q.db.QueryContext(ctx, `SELECT `+instanceStatusColumnsS+`, s.metadata FROM scheduled_instance_status s
-JOIN scheduled_instances e ON e.id = s.scheduled_instance_id WHERE e.deployment_id = ? AND e.in_view = 1 ORDER BY s.scheduled_instance_id`, deploymentID)
+JOIN scheduled_instances e ON e.id = s.scheduled_instance_id WHERE e.deployment_id = ? AND e.state != 2 ORDER BY s.scheduled_instance_id`, deploymentID)
 	if err != nil {
 		return nil, err
 	}

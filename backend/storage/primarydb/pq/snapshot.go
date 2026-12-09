@@ -24,9 +24,9 @@ func (q *Queries) SnapshotAll(ctx context.Context) ([]*apigen.EntityRow, error) 
 }
 
 // ViewSnapshot is the part of the state that is the view state: of the
-// deployments, the versions and the instances the reducer marks, with the
-// latest status of each such instance, and every other entity whole. Chunk
-// records are included.
+// deployments, the versions the reducer marks and the instances that are
+// not final, with the latest status of each such instance, and every other
+// entity whole. Chunk records are included.
 func (q *Queries) ViewSnapshot(ctx context.Context) ([]*apigen.EntityRow, error) {
 	return q.snapshot(ctx, true, true)
 }
@@ -117,7 +117,7 @@ func (q *Queries) ViewDeploymentRows(ctx context.Context, id uint64) ([]*apigen.
 	if err != nil {
 		return nil, err
 	}
-	instances, err := q.ListViewInstancesOf(ctx, id)
+	instances, err := q.ListNonFinalInstancesForDeployment(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +200,7 @@ func (q *Queries) snapshotOf(ctx context.Context, t apigen.CoreEntityType, view 
 	case apigen.CoreEntityType_CORE_ENTITY_INSTANCE:
 		list := q.ListAllInstances
 		if view {
-			list = q.ListViewInstances
+			list = q.ListNonFinalInstances
 		}
 		rows, err := list(ctx)
 		if err != nil {

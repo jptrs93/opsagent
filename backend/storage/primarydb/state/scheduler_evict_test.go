@@ -43,6 +43,7 @@ func TestSchedulerNeverPlacesOnEvictedNode(t *testing.T) {
 		for _, inst := range statetest.NonFinalInstances(store, cfg.Deployment.ID) {
 			finalised := *inst
 			finalised.State = apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED
+			finalised.Ending = apigen.InstanceEnding_INSTANCE_ENDING_NODE_EVICTED
 			ms = append(ms, pq.InstanceMutation(pq.Update, &finalised))
 		}
 		b.Apply(context.Background(), ms...)

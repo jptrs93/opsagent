@@ -33,7 +33,7 @@ A file is a sequence of records, and a record is one block in a frame
 | Payload | | The block |
 
 - The payload is the `Block` of `events.proto` in its wire encoding, as
-  `datamodel/block_log_proposed/block.dm` states it: `block_seq`, the
+  `datamodel/block/block.dm` states it: `block_seq`, the
   epoch, the time of the block, the stream block of each stream the block
   writes, and the seal. The header of an event holds no time of the
   primary, so a file of `format6/`, whose records hold it there, is not a

@@ -89,7 +89,7 @@ func TestReadTLSClientHelloFromGoTLSClient(t *testing.T) {
 }
 
 func TestIngressStateFromNetState(t *testing.T) {
-	state := ingressStateFromSnapshot(&apigen.NetState{
+	state := ingressStateFromSnapshot(&apigen.WorkerLocalNetState{
 		Seq: 7,
 		Ingress: []apigen.NetIngress{{
 			Kind:     apigen.IngressKind_INGRESS_KIND_TLS_PASSTHROUGH,
@@ -113,7 +113,7 @@ func TestIngressStateFromNetState(t *testing.T) {
 }
 
 func TestIngressStateFromNetStateIgnoresDNSPort(t *testing.T) {
-	state := ingressStateFromSnapshot(&apigen.NetState{
+	state := ingressStateFromSnapshot(&apigen.WorkerLocalNetState{
 		Seq: 1,
 		Ingress: []apigen.NetIngress{{
 			Kind:     apigen.IngressKind_INGRESS_KIND_TLS_PASSTHROUGH,

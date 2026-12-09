@@ -12,7 +12,7 @@ option go_package = "github.com/jptrs93/opsagent/backend/apigen";
 // hands the reconciler a DesiredState, and the reconciler hands the core a
 // ReconcilerStatus. They run in one process and no message crosses a wire
 // yet; the encoding is the one a pipe between two processes carries. The data
-// model is datamodel/node_contract.
+// model is datamodel/reconciliator_contract.
 
 // DesiredState is what the core wants the machine to run. The reconciler
 // does nothing on the machine before its first snapshot.

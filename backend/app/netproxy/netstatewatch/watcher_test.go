@@ -21,12 +21,12 @@ func TestSnapshotAndSubscribeCoalescesUpdates(t *testing.T) {
 		t.Fatalf("initial snapshot = %+v, want nil", snapshot)
 	}
 
-	w.publish(&apigen.NetState{Seq: 1})
+	w.publish(&apigen.WorkerLocalNetState{Seq: 1})
 	if got := receiveSnapshot(t, updates); got.Seq != 1 {
 		t.Fatalf("first update sequence = %d, want 1", got.Seq)
 	}
-	w.publish(&apigen.NetState{Seq: 2})
-	w.publish(&apigen.NetState{Seq: 3})
+	w.publish(&apigen.WorkerLocalNetState{Seq: 2})
+	w.publish(&apigen.WorkerLocalNetState{Seq: 3})
 	if got := receiveSnapshot(t, updates); got.Seq != 3 {
 		t.Fatalf("coalesced update sequence = %d, want 3", got.Seq)
 	}
@@ -69,7 +69,7 @@ func TestPublishLogsAcceptedNetstateSummary(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	w := New("netstate.pb")
-	state := &apigen.NetState{
+	state := &apigen.WorkerLocalNetState{
 		Seq:               7,
 		NodeIdentifier:    "primary",
 		DnsServices:       []apigen.DnsService{{Endpoints: []apigen.Endpoint{{}, {}}}},
@@ -98,7 +98,7 @@ func TestPublishLogsAcceptedNetstateSummary(t *testing.T) {
 	}
 }
 
-func receiveSnapshot(t *testing.T, updates <-chan *apigen.NetState) *apigen.NetState {
+func receiveSnapshot(t *testing.T, updates <-chan *apigen.WorkerLocalNetState) *apigen.WorkerLocalNetState {
 	t.Helper()
 	select {
 	case snapshot := <-updates:
@@ -112,7 +112,7 @@ func receiveSnapshot(t *testing.T, updates <-chan *apigen.NetState) *apigen.NetS
 func writeState(t *testing.T, path string, seq int64) {
 	t.Helper()
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, (&apigen.NetState{Seq: seq}).Encode(), 0o600); err != nil {
+	if err := os.WriteFile(tmp, (&apigen.WorkerLocalNetState{Seq: seq}).Encode(), 0o600); err != nil {
 		t.Fatalf("writing temporary state: %v", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {

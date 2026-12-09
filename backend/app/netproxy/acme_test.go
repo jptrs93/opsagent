@@ -69,7 +69,7 @@ func TestBuildStateRoutesAChallengeByItsMethod(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	server := newHTTPSServer(ctx, newCertStore(filepath.Join(t.TempDir(), CertBundleFileName)), func() *httpsState { return nil }, nil)
-	snapshot := &apigen.NetState{Seq: 1, AcmeChallenges: []apigen.AcmeHttpChallenge{
+	snapshot := &apigen.WorkerLocalNetState{Seq: 1, AcmeChallenges: []apigen.AcmeHttpChallenge{
 		{Hostname: "old.test", Token: "t0", KeyAuthorization: "t0.k"},
 		{Hostname: "http.test", Token: "t1", KeyAuthorization: "t1.k", Method: apigen.AcmeChallenge_ACME_CHALLENGE_HTTP_01},
 		{Hostname: "Alpn.Test", Token: "t2", KeyAuthorization: "t2.k", Method: apigen.AcmeChallenge_ACME_CHALLENGE_TLS_ALPN_01},
@@ -84,7 +84,7 @@ func TestBuildStateRoutesAChallengeByItsMethod(t *testing.T) {
 	if ports := (&ingressState{https: state}).wantedTLSPorts(); len(ports) != 1 {
 		t.Fatalf("ports = %v, want 443 for a node with a TLS-ALPN-01 answer and no route", ports)
 	}
-	if ports := (&ingressState{https: server.buildState(&apigen.NetState{AcmeChallenges: snapshot.AcmeChallenges[:2]})}).wantedTLSPorts(); len(ports) != 0 {
+	if ports := (&ingressState{https: server.buildState(&apigen.WorkerLocalNetState{AcmeChallenges: snapshot.AcmeChallenges[:2]})}).wantedTLSPorts(); len(ports) != 0 {
 		t.Fatalf("ports = %v, want none for HTTP-01 answers alone", ports)
 	}
 
@@ -97,7 +97,7 @@ func TestBuildStateRoutesAChallengeByItsMethod(t *testing.T) {
 	if next := server.buildState(snapshot).alpn["alpn.test"]; next == first {
 		t.Fatal("a new answer kept the certificate of the old one")
 	}
-	if left := server.buildState(&apigen.NetState{}); left != nil || len(server.alpnCerts.certs) != 0 {
+	if left := server.buildState(&apigen.WorkerLocalNetState{}); left != nil || len(server.alpnCerts.certs) != 0 {
 		t.Fatal("the certificate of an answer outlived the answer")
 	}
 }
@@ -123,7 +123,7 @@ func TestIngressAnswersATlsAlpnChallengeAndServesTheHostnameOtherwise(t *testing
 	s.https = newHTTPSServer(ctx, certs, func() *httpsState { return s.state.Load().https }, nil)
 	go s.https.run()
 	const keyAuthorization = "token.thumbprint"
-	s.state.Store(&ingressState{https: s.https.buildState(&apigen.NetState{Seq: 1,
+	s.state.Store(&ingressState{https: s.https.buildState(&apigen.WorkerLocalNetState{Seq: 1,
 		AcmeChallenges: []apigen.AcmeHttpChallenge{{Hostname: "app.test", Token: "token", KeyAuthorization: keyAuthorization, Method: apigen.AcmeChallenge_ACME_CHALLENGE_TLS_ALPN_01}},
 		Ingress: []apigen.NetIngress{{Kind: apigen.IngressKind_INGRESS_KIND_HTTPS, Hostname: "app.test", Https: apigen.Some(apigen.HttpsNetIngress{
 			PathPrefix: "/", CertID: "acme:app.test", Backends: []apigen.IngressBackend{{Address: "127.0.0.1", Port: 1}},
@@ -323,14 +323,16 @@ func TestNetStateWriterLeavesTheBundleUntilTheCertificateIsHeld(t *testing.T) {
 		}
 	}
 	wantServed()
-	waitForNetState(t, path, func(state *apigen.NetState) bool { return len(state.Ingress) == 1 && len(state.AcmeChallenges) == 0 })
+	waitForNetState(t, path, func(state *apigen.WorkerLocalNetState) bool {
+		return len(state.Ingress) == 1 && len(state.AcmeChallenges) == 0
+	})
 	if after, _ := os.ReadFile(bundlePath); !bytes.Equal(before, after) {
 		t.Fatal("the writer rewrote the bundle at start though the node holds no certificate secret")
 	}
 
 	holder.Set(held(issued, posted), true)
 	wantServed(2)
-	waitForNetState(t, path, func(state *apigen.NetState) bool {
+	waitForNetState(t, path, func(state *apigen.WorkerLocalNetState) bool {
 		return len(state.AcmeChallenges) == 1 && state.AcmeChallenges[0].Token == "token"
 	})
 	if after, _ := os.ReadFile(bundlePath); !bytes.Equal(before, after) {

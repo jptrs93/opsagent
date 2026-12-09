@@ -1,0 +1,2461 @@
+{
+  "commit": "b193377ff3f5bcd2400d0a085413ba0cdcab5d01",
+  "release": "v0.0.650",
+  "date": "2026-12-09",
+  "tested_commit": "955bed544ae6af178550a6db3c98973362e75285",
+  "methodology_version": 3,
+  "previous_report": "2026-11-29-opendeploy-security-re-review.html",
+  "previous_report_commit": "5738fcdc7b3ef48274da8a76b3fd348343aafe83",
+  "first_review_commit": "2ea3af1e8f141b0fff85012d1ed766af6c35b16f",
+  "baseline": "8e28a9f1b79e850ea773811448089616cc48fb24",
+  "closed_on_this_date": [
+    "RR-15",
+    "RR-17"
+  ],
+  "retired_on_this_date": [
+    "RR-40"
+  ],
+  "narrowed_after": {
+    "RR-38": "v0.0.651"
+  },
+  "findings": [
+    {
+      "id": "OD-02",
+      "origin": "audit",
+      "severity": "Low",
+      "prior": "Critical",
+      "area": "Host filesystem / authorization",
+      "status": "Source verified; residual",
+      "title": "Host mount validation stays lexical: symlinked sources are not resolved on the node",
+      "cwe": "CWE-59",
+      "impact": "The Critical path is closed: parents of protected roots and / are rejected, and custom host mounts now require use_host_mounts, which only cluster_admin holds. What remains is that a permitted host path is never resolved on the node before it is bind-mounted, so a symlink under an allowed directory still reaches a protected tree.",
+      "trigger": "A caller with use_host_mounts (cluster_admin by default) and a pre-existing symlink on the target node from an allowed path into a protected one. Both prerequisites are ones the design already treats as host-administrator trust.",
+      "evidence": "containerHostMountDenied in lib/deployrules cleans the path and compares it with the denylist in both directions; its comment states the check is lexical and that administrators own symlinks. The same list exists a second time as the value law Deployment@R1.24 (LawDeploymentProtectedHostPathsReserved), so there are two copies to keep in step. The runner copies HostPath into the mount unchanged and the containerd client only stats it to choose bind or rbind; no EvalSymlinks, openat2 or RESOLVE_BENEATH touches a mount source. The per-repository Nix store root, /var/lib/opendeploy-nix, is on neither list, and both are hard-coded to /var/lib/opendeploy* whatever data directory is configured.",
+      "validation": "Read at v0.0.650. The reproduction at the validator of 22 and 29 November no longer compiles against the engine and was not rerun. No mount was executed.",
+      "fix": "Resolve the source with EvalSymlinks on the node at mount time and re-apply the denylist to the resolved path, or open it with openat2 and RESOLVE_BENEATH relative to the allowed root. Fail the run rather than silently mount.",
+      "close": "A symlink from an allowed host path into /var/lib/opendeploy must fail the run with a clear error; ordinary host mounts must keep working; the Nix store root must be on the denylist.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. The gate and the denylist hold: a ported check shows /, /var, /var/lib and /var/lib/opendeploy rejected and a space_admin denied a custom mount. The same check shows a symlink that resolves to /var/lib/opendeploy passing the validator."
+        ],
+        [
+          "29 November 2026",
+          "Still open. The validator and the runner are unchanged, and the check that passes a symlink into /var/lib/opendeploy was rerun and still reproduces. The agent runs as root since v0.0.620; containerd made the bind mount as root before and after, so the reach is the same."
+        ],
+        [
+          "9 December 2026",
+          "Still open; the check moved and is now stated twice. The lexical denylist is in lib/deployrules and, since v0.0.644, a second time as the value law Deployment@R1.24. Neither list holds the Nix store root, the runner still copies the path unchanged, and nothing resolves it on the node. The validator test of 22 November names a function that no longer exists and was not rerun."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/deployrules/spec.go",
+          731,
+          767
+        ],
+        [
+          "backend/apigen/value_laws_deployment_ext.go",
+          29,
+          52
+        ],
+        [
+          "backend/lib/engine/runner/container.go",
+          1767,
+          1773
+        ],
+        [
+          "backend/lib/engine/ctrd/client.go",
+          275,
+          293
+        ]
+      ],
+      "refs": []
+    },
+    {
+      "id": "OD-06",
+      "origin": "audit",
+      "severity": "Medium",
+      "prior": "High",
+      "area": "Credentials",
+      "status": "Source verified",
+      "title": "Eligible workers receive the entire configured GitHub token",
+      "cwe": "CWE-269",
+      "impact": "Any node scheduled to run one Nix build or one ghcr.io image obtains the full personal access token, unscoped to repository or node. A compromised worker holds the organisation's token. The hostile-flake path to the token is closed: the build container gets an explicitly constructed environment and never sees it.",
+      "trigger": "Root on a worker, which any workload escape to the host now gives, since the agent runs as root. Eligibility needs only one scheduled instance that uses GitHub, including one the node is withholding the final status for (RR-36).",
+      "evidence": "GetV1ClusterGithubCredentials returns the raw token after a coarse usesGithub check, which any scheduled Nix image build or ghcr.io remote image satisfies. The worker caches it in memory. Host-side git runs as root with HOME set to the Git cache directory and receives the token as a github.com-scoped extraHeader through GIT_CONFIG variables, so it never reaches .git/config or argv, and the build container's env is TMPDIR, HOME and the CA bundle only.",
+      "validation": "Read at v0.0.650. The containerized build and its egress rules are unchanged since 16 September.",
+      "fix": "Mint a short-lived, repository-scoped installation token per checkout (GitHub App) or keep the token on the primary and have the primary perform fetches, shipping only the checkout to workers.",
+      "close": "A worker must be able to fetch only the repositories of its scheduled deployments, and a captured credential must expire within hours.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. The handler was ported to the new contract with the same body: one coarse usesGithub check, then the whole token."
+        ],
+        [
+          "29 November 2026",
+          "Still open; the handler body is the same. Two things changed around it. The agent runs as root since v0.0.620, so any escape from a workload to the host reaches the agent's memory, where the token is cached. Node access policies (v0.0.625) let an administrator narrow which nodes may run a space, and so which nodes become eligible; the default policy allows every node every space."
+        ],
+        [
+          "9 December 2026",
+          "Still open; the handler moved and its body is the same. Eligibility narrowed a little in v0.0.647: a pending or a finalised instance no longer counts. The worker caches the token in memory, the primary's own node is a worker runtime in process and obtains the token the same way, and the token is a secret reference in the cluster settings."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/clusterhandler/handler.go",
+          184,
+          197
+        ],
+        [
+          "backend/app/primary/clusterhandler/handler.go",
+          269,
+          280
+        ],
+        [
+          "backend/app/primary/clusterhandler/handler.go",
+          95,
+          99
+        ],
+        [
+          "backend/app/secondary/core/github_credentials.go",
+          13,
+          40
+        ],
+        [
+          "backend/lib/repo/git/gitmanager.go",
+          109,
+          131
+        ],
+        [
+          "backend/lib/engine/prepare/nixstore/build.go",
+          88,
+          92
+        ]
+      ],
+      "refs": []
+    },
+    {
+      "id": "OD-09",
+      "origin": "audit",
+      "severity": "Medium",
+      "area": "Authentication / availability",
+      "status": "Source verified",
+      "title": "Public password and root key verification has no global memory or concurrency budget",
+      "cwe": "CWE-770",
+      "impact": "Each password login, invite accept, recovery redeem and root key request costs a 64 MiB Argon2id hash. Per-address rate limits exist and key on the socket address, but nothing bounds aggregate concurrency, and the limiter keys on the exact address, so an IPv6 /64 supplies unlimited independent buckets. Each family allows a burst of ten per address. require_passkey turns password login off before hashing; it does not stop the hash of an invite accept or a recovery redeem that supplies a password, and a root key request always hashes.",
+      "trigger": "Unauthenticated access to the web listener from many source addresses.",
+      "evidence": "The middleware chain applies PerIP and PerIPAndPrefix limits; ratelimit.Global exists but is unused, and no semaphore wraps a password hash. The limiter allocates one bucket per distinct address string. PostV1AuthPasswordLogin hashes a decoy for unknown users. The invite accept and the recovery redeem call newPasswordHash before the link is looked up. The root key routes are NO_AUTH and call VerifyRootKey first.",
+      "validation": "Read at v0.0.650. Load and memory were not measured. RR-31 covers the authenticated hashing route that sits outside these limits.",
+      "fix": "Wrap password verification in a global semaphore sized for the node, key rate limits on a /64 for IPv6 and a /24 for IPv4, and return 503 rather than queueing when the budget is exhausted.",
+      "close": "A flood from many addresses must not raise the primary's resident memory beyond the semaphore's bound.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open, and the default exposure is wider on the unreleased branch: per-user password login is the default sign-in there, so two unauthenticated routes hash on demand instead of one."
+        ],
+        [
+          "29 November 2026",
+          "Still open. Per-user password login shipped in v0.0.619, so two unauthenticated routes hash on demand in every release since."
+        ],
+        [
+          "9 December 2026",
+          "Still open and wider. The master exchange is gone since v0.0.639. Four families of routes now hash on demand without a session: password login, the accept of a user invite, the redeem of a recovery link, and the three root key requests. An invite accept and a recovery redeem hash the submitted password before the link is looked up, so any well-formed token costs one hash, and a root key request verifies the key with Argon2id once for each unrevoked root key. ratelimit.Global is still unused, the limiter still keys on the exact address, and one address can now burst about twenty hashes at once, ten under /v1/auth and ten under /v1/root."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/run.go",
+          115,
+          136
+        ],
+        [
+          "backend/lib/middleware/ratelimit/ratelimit.go",
+          67,
+          83
+        ],
+        [
+          "backend/app/primary/webuihandler/password.go",
+          72,
+          97
+        ],
+        [
+          "backend/app/primary/webuihandler/enrol.go",
+          248,
+          261
+        ],
+        [
+          "backend/app/primary/webuihandler/enrol.go",
+          92,
+          103
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "OD-10",
+      "origin": "audit",
+      "severity": "Medium",
+      "area": "Listeners / availability",
+      "status": "Narrowed; source verified",
+      "title": "Public listeners lack header and TLS-handshake deadlines",
+      "cwe": "CWE-400",
+      "impact": "The Web UI and cluster mTLS listeners set no ReadHeaderTimeout, ReadTimeout or WriteTimeout. In Go 1.27 that means no TLS handshake deadline at all, so an unauthenticated peer can hold half-open connections on :443 and :9443 indefinitely and exhaust goroutines on the primary.",
+      "trigger": "Network reachability of the primary's public ports.",
+      "evidence": "The cluster server literal carries Handler, TLSConfig and BaseContext plus HTTP/2 ping timeouts, which act after the handshake; the Web UI literal carries Handler and BaseContext and serves both the HTTPS and the plain-HTTP listener. The stdlib derives the handshake deadline from the minimum positive server timeout, so three zeros yield none. Netproxy's HTTPS listener has a 10-second header timeout, but its ClientHello deadline is cleared before hand-off onto an unbuffered channel, leaving an unbounded queueing window.",
+      "validation": "Read at v0.0.650; no runtime probe was run.",
+      "fix": "Set ReadHeaderTimeout (10s), IdleTimeout (75s) and a bounded MaxHeaderBytes on every listener; keep the netproxy pre-handshake deadline until Accept, and cap the number of parked handoffs.",
+      "close": "A client that connects and sends nothing must be closed within the header timeout on every public port.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open on all four listeners. The Web UI server was rewritten into a manager with swappable listeners and still sets no timeout; the cluster and enrollment servers are byte-identical to 16 September. RR-28 raises the stakes: the release toolchain carries unauthenticated HTTP/2 and TLS denial-of-service advisories on the same listeners."
+        ],
+        [
+          "29 November 2026",
+          "Still open on all four listeners; the server literals have no diff. The toolchain advisories that made this more pressing on 22 November are fixed in the release (RR-28, closed)."
+        ],
+        [
+          "6 December 2026 (f404d9e)",
+          "The enrollment listener is removed in f404d9e, a local commit that is not released, so port 9444 is no longer open. Three listeners are left: the Web UI over HTTPS and over plain HTTP, and the cluster listener. Their server literals still set no ReadHeaderTimeout, ReadTimeout or WriteTimeout at that commit. The two enrolment routes of a machine are now on the Web UI listener."
+        ],
+        [
+          "9 December 2026",
+          "Narrowed. The enrollment listener and port 9444 are gone in v0.0.644; the note of 6 December called the change not released, and it is released. Three listeners are left on the primary, the Web UI over HTTPS and over plain HTTP and the cluster listener, and their server literals still set no ReadHeaderTimeout, ReadTimeout, WriteTimeout or IdleTimeout. The hand-off window of the proxy is unchanged. The TLS-ALPN-01 answer added in v0.0.637 is bounded by a handshake timeout of five seconds."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/clusterserver/server.go",
+          42,
+          54
+        ],
+        [
+          "backend/app/primary/webui/server.go",
+          266,
+          286
+        ],
+        [
+          "backend/app/netproxy/ingress.go",
+          267,
+          281
+        ],
+        [
+          "backend/app/netproxy/https.go",
+          142,
+          150
+        ],
+        [
+          "backend/app/netproxy/https.go",
+          455,
+          468
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "OD-11",
+      "origin": "audit",
+      "severity": "Medium",
+      "area": "Registry client / SSRF",
+      "status": "Reproduced at v0.0.650",
+      "title": "Registry-supplied URLs can reach internal services and forward bearer tokens",
+      "cwe": "CWE-918",
+      "impact": "A hostile registry's bearer challenge points the primary at any URL, including plain-HTTP loopback and private addresses, and its Link header re-targets an authenticated pagination request to another origin. The OpenDeploy GitHub token is not at risk: the transport injects it only at ghcr.io/token and strips Authorization elsewhere.",
+      "trigger": "Permission to create a deployment somewhere, which agent sessions hold, and a registry hostname the caller controls.",
+      "evidence": "registryBearerToken parses the realm and issues a GET with no scheme or host restriction. registryGet sets the registry's bearer token on whatever URL nextRegistryPageURL returns, and non-GHCR registries use the default client. The image reference parser accepts any host with a dot or port.",
+      "validation": "Both audit reproductions pass against v0.0.650 on loopback. Both entry points are blind requests: the repo-validate route returns a generic message for images, and the deployment versions route answers a failure with the generic 500 of the mux. Success against failure, and the tag list on a success, are the signal.",
+      "fix": "Require https for realms, resolve and reject loopback, link-local, RFC1918, ULA and cluster-prefix destinations before dialling, restrict pagination to the registry's own origin, and use the same hardened transport for every registry.",
+      "close": "A realm or Link pointing at 127.0.0.1 or a private range must be refused without a connection attempt.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. Both loopback reproductions were rerun unchanged on 22 November and pass; the three packages have an empty diff since 16 September."
+        ],
+        [
+          "29 November 2026",
+          "Still open. Both loopback reproductions were rerun unchanged at v0.0.633 and pass; the package has no diff."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged: versionprovider, registryauth and imageref have no diff since v0.0.633, and both loopback reproductions were rerun unchanged on 9 December and pass. One statement of the earlier validation is corrected: the deployment versions route answers a failure with the generic 500 of the mux and not with the error text, so both entry points are blind."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/engine/versionprovider/containerimage.go",
+          196,
+          220
+        ],
+        [
+          "backend/lib/engine/versionprovider/containerimage.go",
+          155,
+          164
+        ],
+        [
+          "backend/lib/engine/versionprovider/containerimage.go",
+          166,
+          181
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "OD-12",
+      "origin": "audit",
+      "severity": "Low",
+      "prior": "Medium",
+      "area": "Authentication",
+      "status": "Source verified; residual",
+      "title": "Passkey clone warnings are recorded but never acted on",
+      "cwe": "CWE-287",
+      "impact": "When an authenticator's signature counter fails to advance, the WebAuthn library sets CloneWarning on the credential and still accepts the login. Nothing in the backend reads the flag, so a cloned counter-based authenticator signs in without a refusal, a log line or an alert. Synced passkeys report a zero counter and are unaffected either way.",
+      "trigger": "A cloned authenticator that maintains a signature counter.",
+      "evidence": "The shared save callback now calls users.SetCredential, which replaces the entry with the same credential id and stamps it as used. The stored JSON therefore carries the latest counter and the library's cloneWarning field, but CloneWarning is not referenced anywhere under backend/.",
+      "validation": "Read at v0.0.650.",
+      "fix": "After FinishLogin, read CloneWarning on the returned credential and refuse the login or raise an operator-visible alert.",
+      "close": "A login whose signature counter does not advance must be refused or must raise an alert an administrator sees.",
+      "history": [
+        [
+          "22 November 2026",
+          "Narrowed. The duplicate-row defect closed in v0.0.614 (80b8fbd): credentials are replaced in place by id, and a ported check through the service callback leaves one row carrying the latest counter. What remains is the second half of the original fix."
+        ],
+        [
+          "29 November 2026",
+          "Still open. CloneWarning is still referenced nowhere in the backend and go-webauthn is still v0.16.3. The closure of the duplicate-row half holds; its check was rerun."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged: CloneWarning is read nowhere, the library versions are the same and the save callback is the same. The duplicate-row half closed on 22 November still holds by reading; its test no longer compiles against the engine and was not rerun."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/webuihandler/passkey.go",
+          60,
+          70
+        ],
+        [
+          "backend/app/primary/webuihandler/passkey.go",
+          221,
+          230
+        ],
+        [
+          "backend/app/primary/domain/users/users.go",
+          123,
+          137
+        ]
+      ],
+      "refs": []
+    },
+    {
+      "id": "OD-13",
+      "origin": "audit",
+      "severity": "Low",
+      "prior": "Medium",
+      "area": "Frontend supply chain",
+      "status": "Lockfile scanner verified",
+      "title": "Frontend build dependencies have outstanding advisories",
+      "cwe": "CWE-1104",
+      "impact": "Twenty advisories (9 high, 10 moderate, 1 low) are reported, all reached through vite, postcss, nanoid, source-map-js and yaml. None ships in the bundle served to browsers; the exposure is a developer running the dev server. pnpm audit --prod reports the same set because the tailwind vite plugin sits in dependencies.",
+      "trigger": "A developer running pnpm run dev against hostile input, or a build with attacker-controlled CSS source. Neither applies to the deployed Web UI.",
+      "evidence": "pnpm-lock.yaml is unchanged since 13 August. vite is pinned at 7.1.7 in devDependencies; tailwindcss and @tailwindcss/vite are in dependencies. The runtime dependency set is codemirror, lezer, bip39, vanjs and vanjs-feather, none of which carries an advisory.",
+      "validation": "pnpm audit --json and pnpm audit --prod --json, run on 9 December at v0.0.650.",
+      "fix": "Bump vite to the current 7.x, which pulls fixed postcss and nanoid, and move tailwindcss and @tailwindcss/vite to devDependencies so the production audit is meaningful.",
+      "close": "pnpm audit --prod must report zero advisories.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open and larger: 20 advisories on 22 November against 14 in September, with a byte-identical lockfile. The new entries are fresh advisories against the same pinned packages."
+        ],
+        [
+          "29 November 2026",
+          "Still open and unchanged: 20 advisories on 29 November, the same set as a week earlier. pnpm-lock.yaml has no commit since the last re-check; package.json gained a pnpm version pin and test entries only."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged: the lockfile has no commit since 13 August, and pnpm audit on 9 December reports the same 20 advisories (9 high, 10 moderate, 1 low) for the full and for the production tree."
+        ]
+      ],
+      "sources": [
+        [
+          "frontend/package.json",
+          20,
+          40
+        ]
+      ],
+      "refs": []
+    },
+    {
+      "id": "RR-01",
+      "origin": "review",
+      "severity": "Medium",
+      "area": "Workload isolation",
+      "status": "Narrowed; fix released in v0.0.647",
+      "title": "Workload containers have no pids limit, and memory and CPU limits apply only where the deployment states them",
+      "cwe": "CWE-770",
+      "impact": "Since v0.0.647 a deployment can state the memory and the CPU it reserves. A container that states memory is killed at its own limit. One that states none has no limit of its own: it may fill the node, the kernel then drops file cache for every process and kills by score, and such a container has the highest score, so it is killed before a container that reserved, the proxy, containerd and the agent. CPU is shared by weight, and the containers that state no CPU get about 5% together when every reserved CPU is in use. Two parts are left. No workload has a pids limit, so a fork bomb is bounded only by the memory its processes take. And a limit is the choice of the deployment's author: no node default and no setting of an administrator bounds a deployment that states nothing, so one leaking workload can slow a node and every other deployment on it until the kernel kills it, and again each time it restarts.",
+      "trigger": "Create or update permission on a deployment. No hostile intent is required; a memory leak in a deployment that states no memory suffices.",
+      "evidence": "The runner always gives the workload a cgroup (containerCgroup). memory.max, memory.min and cpu.max are written only when the deployment states memory_bytes or cpu_limit_millis; with nothing stated the container stands under /opendeploy/best_effort with cpu.weight 100, memory.oom.group 1 and oom_score_adj 1000. The parent group has no memory limit, which the resources plan records as a decision of the owner. The resources field is optional and no law requires it. oci.WithPidsLimit is applied from spec.Resources alone, which only the Nix build sets, and ctrd.Cgroup has no pids field. dev_shm_size_kb still has a lower bound of 1 and no upper bound and is not tied to memory_bytes; tmpfs pages are charged to the container's cgroup, so a stated memory limit bounds it in effect. The agent sets its own oom_score_adj to -999 at start, and an OOM kill is recorded on exit as OOM_KILLED or NODE_OUT_OF_MEMORY.",
+      "validation": "Read at v0.0.650. The VM run of the release showed a container that passes its memory limit as OOM_KILLED, and the limit, the weight and the scores in the cgroup of a container on a worker (container-resources-and-gpu-plan.md). The kill order on a node that runs out of memory, the tmpfs accounting and a fork bomb were not executed.",
+      "fix": "Give every workload a pids limit, from a node default with an override in the spec. Let an administrator set the memory limit of a deployment that states none, per cluster or per node, or bound the best_effort group by what the reservations leave. Bound dev_shm_size_kb by memory_bytes when both are stated.",
+      "close": "A workload that forks without bound must be stopped at a pids limit of its own cgroup. The memory part of the earlier criterion is met for a workload that states memory; for one that states none, the kill order of the node stands in for a limit.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. The runner was reworked for the new data model and the workload spec still never sets Resources; the deployment contract has no resource fields."
+        ],
+        [
+          "29 November 2026",
+          "Still open; the workload spec still sets no Resources and the contract has no resource fields. One addition, read from the unit files and not observed: the agent's root unit (v0.0.620) sets no memory or task limit and no OOM score adjustment, while the containerd unit has OOMScoreAdjust=-999, so under memory pressure the agent is a likelier victim than containerd."
+        ],
+        [
+          "9 December 2026",
+          "Narrowed, and re-rated from High to Medium. Container resources shipped in v0.0.647 (742e92c): a deployment states the memory and the CPU it reserves, the runner writes them to the container's cgroup, the node orders what the kernel kills, and an OOM kill is recorded as a crash reason. The remark of 29 November that the agent is a likelier OOM victim than containerd no longer holds: the agent sets its own score to -999 at start. Two parts are left: no workload has a pids limit, and a deployment that states nothing has no limit of its own. The title, the impact and the closure criterion are rewritten for what is left."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/engine/runner/resources.go",
+          20,
+          38
+        ],
+        [
+          "backend/lib/engine/ctrd/cgroups.go",
+          51,
+          79
+        ],
+        [
+          "backend/lib/engine/ctrd/client.go",
+          344,
+          358
+        ],
+        [
+          "backend/lib/engine/runner/container.go",
+          613,
+          638
+        ]
+      ],
+      "refs": [],
+      "prior": "High",
+      "rating": "Narrowed from High to Medium on 9 December. The outage the finding described, one workload taking the agent, containerd and the other deployments on the node down with it, is answered for memory by the limit and the kill order and for CPU by the weights. What is left is a slowdown of a node and the missing pids limit. The rating is the reviewer's; the owner has not confirmed it. That an instance which states no memory may use whatever is free is a decision the owner stated on the resources plan. It is not a policy of an administrator in the sense of methodology version 2, because the author of the deployment sets it and no administrator can."
+    },
+    {
+      "id": "RR-02",
+      "origin": "review",
+      "severity": "Medium",
+      "area": "Workload isolation",
+      "status": "Source verified",
+      "title": "Workloads run without a seccomp profile, as root, without a user namespace, and with CAP_NET_RAW",
+      "cwe": "CWE-250",
+      "impact": "The kernel attack surface exposed to a workload is larger than the Docker default: the full syscall table, root in the container, containerd's default capability set including CAP_NET_RAW, and no user-namespace boundary. This lowers the bar for every runtime escape, including the class OD-03 tracked.",
+      "trigger": "Any deployment permission and a hostile or compromised image.",
+      "evidence": "DefaultSeccomp is set only on build and maintenance specs, so seccomp.WithDefaultProfile is never applied to workloads. No WithUserNamespace, uid mapping, AppArmor or capability option appears in the workload path; the spec can set a user but nothing requires one.",
+      "validation": "Read at v0.0.650. The capability set and the seccomp state of a running container were not inspected.",
+      "fix": "Apply the default seccomp profile to workloads, drop CAP_NET_RAW and other unneeded capabilities, default to a non-root user when the image does not set one, and evaluate user namespaces once containerd's idmapped mount support is confirmed on target kernels.",
+      "close": "A workload must be unable to open a raw socket or call a syscall outside the default profile.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open; the containerd client code is unchanged since 16 September."
+        ],
+        [
+          "29 November 2026",
+          "Still open; the containerd client code has no diff. The pinned containerd module is now v2.3.7 and CAP_NET_RAW is still in its default capability list. The same default set lets a workload change owners, set the setuid bit and create device nodes, which matters for RR-16."
+        ],
+        [
+          "29 November 2026 (v0.0.635)",
+          "RR-16 was fixed in v0.0.635 by closing the volume, asset and Nix store roots to local users. What that leaves is part of this finding. A workload still runs as real root with the capability to create device nodes and no user namespace, so a host account whose uid and gid equal those of a process in a container reaches that container's files through /proc/<pid>/root. The kernel does not honour a setuid bit reached that way, because it treats a mount of another mount namespace as nosuid, but a device node the workload created can be opened. A party that controls a root workload and an unprivileged local account on the same node can therefore still reach the node's disks. This was reasoned from the kernel's rules and not executed. The owner's position on 29 November is that nodes are dedicated machines with no other local users, and that the root and user-namespace part of this finding is probably acceptable long term on that basis. That position does not cover the missing seccomp profile or CAP_NET_RAW, and it is not yet written as an accepted position. Dropping CAP_MKNOD from workloads closes the device-node route at little cost."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged. v0.0.647 changed the containerd client for cgroups and CDI devices only: the workload spec still sets no seccomp profile, no capability option, no user namespace and no default user. containerd is 2.3.7, whose default capability set still holds CAP_MKNOD and CAP_NET_RAW. That nodes are dedicated machines with no other local users is stated in engine.md and is still not an accepted position in auth.md."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/engine/ctrd/client.go",
+          359,
+          361
+        ],
+        [
+          "backend/lib/engine/runner/container.go",
+          615,
+          638
+        ],
+        [
+          "backend/lib/engine/ctrd/client.go",
+          323,
+          325
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-03",
+      "origin": "review",
+      "severity": "Medium",
+      "area": "Volumes / authorization",
+      "status": "Source verified",
+      "title": "Cross-deployment mounts give read-write access to default-space volumes with no authorization check",
+      "cwe": "CWE-285",
+      "impact": "A deployment in any space can mount, read-write, the default volume of any same-node deployment in the default space, and an agent session can do it too. The law checks locality only. A refusal no longer names the source deployment, but which law refuses still tells a caller whether an id exists, is on the same node and is in another space.",
+      "trigger": "Create or update permission in any space on a node that also hosts default-space deployments.",
+      "evidence": "The entity law Deployment@R1.12 (LawDeploymentMountSourcesInReach) allows a source in the caller's space or the default space, on the same node, with a default volume. The Authorize step of a deployment write runs SpecAccess and ViewOfAddedRefs; the second covers added secrets, plain values and assets, and not a deployment named by a mount. use_host_mounts inspects only Runtime.Mounts. The runner honours READ_WRITE. A delete of the source is refused while a mount names it, so a caller can also pin a default-space deployment against deletion.",
+      "validation": "Read at v0.0.650. The write handler and the route list were read for the refusal text; not every error mapper was.",
+      "fix": "Require view (or a dedicated mount verb) on the source deployment in its own space, and default cross-space mounts to read-only. Answer an unknown source and a source out of reach with one refusal.",
+      "close": "A caller without access to the source deployment must be refused, with a refusal that does not tell an unknown source from one out of reach.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. An existing test (TestDeploymentHostAccessDefaultsAndManagedVolumes) asserts the behaviour: a read-write cross mount succeeds without any host permission."
+        ],
+        [
+          "29 November 2026",
+          "Still open and unchanged. One new consequence: since v0.0.621 a deployment cannot be deleted while another deployment mounts its volume. The mount needs no permission on the source, so a caller with create in any space can pin a same-node deployment of the global space against deletion, and the refusal names the mounting deployments (RR-15)."
+        ],
+        [
+          "9 December 2026",
+          "Still open; one part closed. The check is now an entity law in the engine with the same logic: a source in the caller's space or the default space, on the same node. The Authorize step of a deployment write asks for view on added secrets, plain values and assets, and not on a deployment named by a mount. What changed is the refusal. Since v0.0.644 a refused write is answered with the identity of the law and a path, and the text that names the source deployment and its space goes to the server log alone. Which law refuses still tells a caller whether a deployment id exists, is on the same node and is in another space."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/storage/primarydb/state/deployment_rules.go",
+          137,
+          167
+        ],
+        [
+          "backend/storage/primarydb/state/write_deployments.go",
+          105,
+          124
+        ],
+        [
+          "backend/storage/primarydb/state/write_deployments.go",
+          299,
+          330
+        ],
+        [
+          "backend/lib/engine/runner/container.go",
+          1759,
+          1766
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-04",
+      "origin": "review",
+      "severity": "Medium",
+      "prior": "High",
+      "area": "Host networking / policy",
+      "status": "Source verified",
+      "title": "Host-network deployments bypass network policy and keep CAP_NET_RAW",
+      "cwe": "CWE-284",
+      "impact": "Selecting host networking now requires use_host_network, held by cluster_admin only, which is why the severity drops. The isolation gap itself is unchanged: a host-mode container shares the host netns, so it reaches every loopback listener, every other space's and node's workload addresses, and can sniff with CAP_NET_RAW. No nftables rule can match it.",
+      "trigger": "use_host_network, or an operator-authored wildcard template that inherited it (RR-21).",
+      "evidence": "The gate is enforced in the engine on create, on update against both the saved and the proposed spec (SpecAccess), and on space moves, and the built-in templates withhold the verb from space admins and agent sessions. The input chain matches only the build interface set and its policy is accept; host-mode containers have no veth to match on. The containerd client sets no capability option, so containerd's default set applies.",
+      "validation": "Read at v0.0.650; nothing was run on Linux.",
+      "fix": "Document host mode as host-administrator trust, drop CAP_NET_RAW from host-mode workloads, and consider an input-chain rule set keyed on the workload's uid or cgroup for the listeners it must not reach.",
+      "close": "A host-mode workload must be unable to reach the Web UI and cluster listeners on loopback.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. The permission gate was ported and holds; the isolation gap is identical."
+        ],
+        [
+          "29 November 2026",
+          "Still open; the permission gate holds and the filter rules have no diff."
+        ],
+        [
+          "6 December 2026 (f404d9e)",
+          "The enrollment listener is removed in f404d9e, not released. The loopback listeners a host-mode container reaches on the primary are now the Web UI and the cluster listener. The enrolment routes are on the Web UI listener: the request needs the token of a node invite, and the certificate read answers a caller that holds the key of a member with a certificate for that key. The closure criterion reads as the Web UI and cluster listeners from that commit on."
+        ],
+        [
+          "9 December 2026",
+          "Still open; the gate moved into the engine and holds. SpecAccess checks use_host_network on the saved and the proposed spec, and a space move checks it at the destination. A host-mode container still joins the host network namespace, the input chain still accepts, and no capability is dropped. The enrollment listener is gone since v0.0.644 (279a717; the note of 6 December names f404d9e, which was squashed into it before the release), so the listeners a host-mode workload reaches on the primary's loopback are the Web UI and the cluster listener."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/storage/primarydb/state/write_deployments.go",
+          203,
+          255
+        ],
+        [
+          "backend/storage/primarydb/state/move_access.go",
+          99,
+          125
+        ],
+        [
+          "backend/lib/network/filter.go",
+          151,
+          165
+        ],
+        [
+          "backend/lib/engine/ctrd/client.go",
+          318,
+          322
+        ]
+      ],
+      "refs": []
+    },
+    {
+      "id": "RR-05",
+      "origin": "review",
+      "severity": "Medium",
+      "prior": "High",
+      "area": "Host ports / ingress plan",
+      "status": "Narrowed; fix released in v0.0.619",
+      "title": "A port forward can still take a port above 1023 that a host service uses",
+      "cwe": "CWE-284 / CWE-362",
+      "impact": "A forward claims its port on every address of the node. The platform refuses a port another deployment forwards and its own listeners, and requires the permission use_privileged_ports below 1024, but it cannot know about other services the host runs. A deployer can still forward a port of 1024 or above that such a service uses, for example an sshd moved to 2222, a database or a monitoring agent, and traffic arriving for that port on the node's addresses then goes to the deployer's container. Connections to the service over loopback are not affected.",
+      "trigger": "Create or update permission on a deployment in any space, and a host service listening on a port of 1024 or above on a node the deployment can be placed on.",
+      "evidence": "The reservation list is built from the cluster settings and the WireGuard port only (deployrules, read by the engine in View.reservations), and the permission check looks at the port number (ClaimsPrivilegedPort and the verb use_privileged_ports, which the built-in templates withhold from space admins and agent sessions). A forward's prerouting rule matches fib daddr type local, so it takes precedence over a socket the host has bound on the same port. Nothing lets an administrator name further ports to protect.",
+      "validation": "Read at v0.0.650. The closure check of the part closed on 23 November no longer compiles against the engine and was not rerun; the two laws that closed it were read (see the closed table). The precedence of the DNAT rule over a host socket was not observed.",
+      "fix": "Let an administrator reserve further host ports per cluster or per node, or allow non-admin forwards only inside a configured port range.",
+      "close": "A deployer without a host permission must not be able to forward a port the administrator has reserved for a host service.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. The ingress plan was rewritten around per-node, per-port selector sets and forward handling is equivalent: only a forward against an ingress claim is rejected."
+        ],
+        [
+          "23 November 2026",
+          "Most of this finding was fixed in commit fa23e93, not released; that part is in the closed table as RR-05 (part). What remains is narrower and is described here."
+        ],
+        [
+          "29 November 2026",
+          "The fix of 23 November is released: it is in every release from v0.0.619, and the closure check passes at v0.0.633. The residual is unchanged: the reservation list still comes from the cluster settings and the WireGuard port only."
+        ],
+        [
+          "9 December 2026",
+          "Still open; the code moved into the engine with no change of substance. The reservation list is still the cluster settings and the WireGuard port (it lost the enrollment port in v0.0.644), the permission is still decided by the port number, and a node profile has an SSH and a sudo section and no list of ports. A forward still matches fib daddr type local on the node."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/deployrules/ingress.go",
+          35,
+          41
+        ],
+        [
+          "backend/storage/primarydb/state/write_deployments.go",
+          166,
+          201
+        ],
+        [
+          "backend/lib/ingressplan/ingressplan.go",
+          286,
+          312
+        ]
+      ],
+      "refs": []
+    },
+    {
+      "id": "RR-06",
+      "origin": "review",
+      "severity": "Medium",
+      "area": "Ingress proxy",
+      "status": "Source verified",
+      "title": "Ingress path-prefix routing forwards un-normalised paths between the prefixes of different deployments",
+      "cwe": "CWE-22 / CWE-436",
+      "impact": "Prefix matching runs on the decoded request path without cleaning, and forwarding sends either the raw bytes or a decoded-and-stripped path. /api/../secret routes on the /api prefix and reaches that prefix's backend, which will normalise it to /secret. Each prefix is the claim of one deployment, so the routing decision and the served resource can disagree between two deployments, and across a space boundary where the domain policies allow both spaces the hostname.",
+      "trigger": "An HTTPS ingress hostname shared by two path prefixes owned by different deployments on the same node, with the same certificate source, and an upstream that normalises paths. Across spaces this also needs the domain policies to allow both spaces the hostname, which the default policy does.",
+      "evidence": "routePrefixMatch is HasPrefix plus a segment-boundary check on r.URL.Path. The handler is the server itself, so no ServeMux cleaning applies. With strip enabled the trim operates on the decoded path and RawPath is discarded; without it the raw path is forwarded byte for byte. Route definitions are cleaned at admission; requests are not.",
+      "validation": "Read at v0.0.650. No request was sent, and how a given upstream normalises a path was not tested.",
+      "fix": "Reject requests whose decoded path contains dot segments or whose cleaned form differs, match and forward the same representation, and derive X-Forwarded-Prefix from the matched prefix.",
+      "close": "A request for /api/../secret must be refused or routed by its cleaned path, never forwarded to the /api backend.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open; the netproxy diff since 16 September is type-level only."
+        ],
+        [
+          "29 November 2026",
+          "Still open; https.go has no diff. Two deployments can still share one hostname under different path prefixes on a node. Across spaces, an administrator can now prevent that with a domain policy that allows the hostname to one space (v0.0.622); the default policy allows it. Two deployments of one space can always share."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged. https.go gained the TLS-ALPN-01 answer in v0.0.637 and nothing else: matching still runs on the uncleaned decoded path and forwarding still sends it on. An uncommitted edit of https.go in the working tree on 9 December renames the type of one parameter and touches neither. The title and the impact are reworded under the terms of methodology version 3; the finding is the same."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/netproxy/https.go",
+          67,
+          84
+        ],
+        [
+          "backend/app/netproxy/https.go",
+          190,
+          210
+        ],
+        [
+          "backend/app/netproxy/https.go",
+          252,
+          269
+        ],
+        [
+          "backend/lib/ingressplan/ingressplan.go",
+          450,
+          464
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-07",
+      "origin": "review",
+      "severity": "Medium",
+      "area": "Cluster networking",
+      "status": "Source verified; kernel effect inferred",
+      "title": "Duplicate WireGuard keys and underlay addresses are not rejected",
+      "cwe": "CWE-345",
+      "impact": "Nothing compares a node's reported WireGuard public key or underlay address with other nodes'. An enrolled node can report another node's key; both are published as distinct peers to every node whose projection holds both, and the kernel keys peers by public key, so the later configuration overwrites the earlier one and the victim's routes collapse onto the impostor.",
+      "trigger": "A member node, through its own report. It needs the victim's public key, which it receives when the two share a peer group: one for each space a node hosts a placement in, and one for each deployment published through ingress.",
+      "evidence": "reportedForm checks that the underlay parses, is not an IPv4-mapped address and that the key is in its canonical encoding; underlayFamilyFits compares the address family. Engine.nodeReport copies the stated underlay and key onto the node and applies the mutation with no comparison to other nodes, and the request for enrolment checks the identifier and the name alone. The node table has no uniqueness constraint on either column and the laws of a node key on its name. The projection fold copies the reported key into each peer leaf unchecked, and the topology check of a node rejects a duplicate node id, not a duplicate key.",
+      "validation": "Read at v0.0.650. The collapse of two peers with one key in the kernel is inferred, as before.",
+      "fix": "Make the WireGuard public key and the underlay address unique as a law of the node entity, on the request for enrolment and on the report, and bind the reported key to the node's enrolment identity.",
+      "close": "A report carrying another node's public key must be rejected and logged.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open, with a narrower prerequisite. The publisher that distributed every key to every node was replaced on 8 October; maps are now scoped per node. The render-time checks that the old publisher had were removed and no write-time uniqueness check replaced them."
+        ],
+        [
+          "29 November 2026",
+          "Still open; ReportNode, the node table and the publisher are unchanged at v0.0.633. Which spaces a node's map covers now follows the node access policies instead of the per-node list; under the default policy every node may run every space, so the prerequisite is as before."
+        ],
+        [
+          "9 December 2026",
+          "Still open; every function the finding named is gone and the gap is the same. The report of a node is a write group since v0.0.644: it checks that the author is the node, the form of the address and the key, and the address family, then applies what the node stated. The request for enrolment checks the identifier and the name. No law and no table constraint makes a key or an underlay address unique, the projection fold copies the key unchecked, and a node rejects a duplicate node id and not a duplicate key. node-writes-on-submit-plan.md lists the check under what is not built."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/storage/primarydb/state/write_report.go",
+          82,
+          100
+        ],
+        [
+          "backend/storage/primarydb/state/write_enrollment.go",
+          58,
+          70
+        ],
+        [
+          "backend/storage/primarydb/state/write_enrollment.go",
+          86,
+          103
+        ],
+        [
+          "backend/lib/projection/fold.go",
+          1062,
+          1072
+        ],
+        [
+          "backend/storage/primarydb/pq/sql/schema_nodes.sql",
+          4,
+          21
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-08",
+      "origin": "review",
+      "severity": "Low",
+      "area": "Agent sessions",
+      "status": "Narrowed; fix released in v0.0.644",
+      "title": "Agent-session approval is one click with the code shown read-only, and a holder of an agent link can occupy the single pending slot",
+      "cwe": "CWE-306 / CWE-451",
+      "impact": "Since v0.0.644 a request for an agent session needs the link of an agent session invite that the user made, so a party that only reaches the listener can no longer open a request for a user or learn which user ids exist. What is left concerns a holder of an open link: the user, every agent the link was pasted into, and the user's own agent sessions, which receive the link through the stream (AP-4). Such a holder can open the one pending request of the user, which blocks another agent for ten minutes, and the request it opens is approved by one click. The approval states the code on the wire, but the browser copies it from the state and the operator types nothing, so an operator who does not compare the code approves the planted request and hands its holder a delegated token.",
+      "trigger": "An open agent session invite link of the user. For a token, the user approving a request without comparing the code.",
+      "evidence": "request-start is NO_AUTH and takes the token of an agent session invite, compared in constant time; the engine checks the invite again inside the write (group 18) and refuses a second pending request of a user. Approval is a viewed update that states the whole session with the status APPROVED; approval_code is not a hidden field, so a write that states a wrong code is refused. approveAgentSession in the browser copies the session from the state tree and sets the status, and the page shows the code read-only beside the Approve button. The limiter allows a burst of three and then one request per twenty seconds per address.",
+      "validation": "Read at v0.0.650; not exercised.",
+      "fix": "Have the operator type or confirm the code the agent shows, and allow more than one pending request per user so that a request from one link holder cannot block another.",
+      "close": "An approval must need the operator to supply the code, and one link holder must not be able to block the request of another.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. The handlers and contract were rewritten with the same behaviour; existing tests pin the single pending slot."
+        ],
+        [
+          "29 November 2026",
+          "Still open; the handlers and the contract have no diff. auth.md still gives the request-start limit as 3 per 10 minutes."
+        ],
+        [
+          "9 December 2026",
+          "Narrowed, and re-rated from Medium to Low. The unauthenticated half is fixed in v0.0.644 (279a717): a request for an agent session takes the link of an agent session invite that the user made, compared in constant time, and an unknown invite and a wrong key answer alike, so the user-id oracle is gone. Approval changed form and not substance: it is a write that states the whole session, and a write that states a wrong code is refused, but the browser copies the code from the state and the operator types nothing. The single pending slot can still be held, now only by a holder of an open link."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/webuihandler/agent_sessions.go",
+          107,
+          128
+        ],
+        [
+          "backend/storage/primarydb/state/write_agent_sessions.go",
+          141,
+          178
+        ],
+        [
+          "backend/storage/primarydb/state/write_viewed.go",
+          321,
+          336
+        ],
+        [
+          "frontend/src/state/write.js",
+          126,
+          131
+        ],
+        [
+          "frontend/src/pages/sessions.js",
+          58,
+          75
+        ]
+      ],
+      "refs": [],
+      "prior": "Medium",
+      "rating": "Narrowed from Medium to Low on 9 December: the unauthenticated half is fixed, and what is left needs a link the user made and is bounded by the user's own approval, as AP-4 records for every link. The rating is the reviewer's; the owner has not confirmed it."
+    },
+    {
+      "id": "RR-09",
+      "origin": "review",
+      "severity": "Medium",
+      "area": "Cluster PKI / availability",
+      "status": "Source verified",
+      "title": "The primary's cluster leaf certificate expires after one year and nothing reissues it",
+      "cwe": "CWE-298",
+      "impact": "Worker leaves renew from 90 days out, but the primary's own leaf is minted once at bootstrap with a 365-day validity and never renewed. Workers verify the full chain, so on day 366 the cluster connection of every worker fails and, because renewal rides that connection, nothing self-heals. A cluster-wide outage on a known date.",
+      "trigger": "Time. The first affected installs reach the date one year after bootstrap.",
+      "evidence": "GenerateNodeCertificateWithServerName sets NotAfter to now plus 365 days. BootstrapPrimary returns early whenever material exists, and run.go only loads it. The Web UI local TLS material has a self-renew path; the cluster leaf does not.",
+      "validation": "Read at v0.0.650. No live leaf was inspected and no clock was advanced.",
+      "fix": "Reissue the primary leaf under the existing CA before expiry using the same window logic as workers, and hot-swap the listener's certificate via GetCertificate.",
+      "close": "A primary whose leaf is within the renewal window must present a fresh certificate without restart.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open; nothing reissues the leaf. A fix should keep the key, because the enrollment pin is derived from this certificate."
+        ],
+        [
+          "29 November 2026",
+          "Still open; nothing reissues the leaf. The date is one year after each cluster's bootstrap, and no live cluster's leaf was inspected."
+        ],
+        [
+          "6 December 2026 (f404d9e)",
+          "One part of the note of 22 November no longer holds from f404d9e, not released. A worker no longer pins the primary's leaf. The link of a node invite carries the SHA-256 of the public key of the cluster CA, and the worker takes no certificate of another CA. A fix can therefore give the primary's leaf a new key. Nothing reissues the leaf at that commit."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged: the leaf is valid for 365 days, minted once at bootstrap and loaded at start into a static TLS config. Two statements of the earlier notes changed. The fingerprint of the cluster CA in the link of a node invite is released (v0.0.644), so a fix may give the leaf a new key. And the primary's own node reaches the cluster handler in process without TLS since v0.0.644, so the expiry cuts off the workers and not the primary's own node."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/util/certu/sign.go",
+          126,
+          136
+        ],
+        [
+          "backend/app/primary/domain/pki/material.go",
+          139,
+          169
+        ],
+        [
+          "backend/app/primary/run.go",
+          55,
+          58
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-10",
+      "origin": "review",
+      "severity": "Medium",
+      "prior": "Low",
+      "area": "Authentication",
+      "status": "Source verified",
+      "title": "No re-authentication for passkey enrolment, a first password or root key rotation, and the session token lives in localStorage",
+      "cwe": "CWE-306 / CWE-922",
+      "impact": "Any live human session token can add a passkey to the account, and set a password on an account that has none, without a fresh assertion. A cluster admin's token can also rotate the root key without the current key, and the reply holds the new one. The root key creates a cluster admin and replaces a cluster admin's credentials on routes that need no session, so a stolen cluster-admin token yields a way back in that survives the revocation of the session. The token is stored in localStorage and echoed back by the current-session endpoint.",
+      "trigger": "A session token obtained through XSS, a shared machine or a logged response. Bearer headers mean there is no CSRF exposure.",
+      "evidence": "The passkey register endpoints require only requireHuman, and the route policy admits a locked user. PostV1RootKeyRotate requires a human session with update on the cluster, takes neither the current root key nor a fresh assertion, revokes the old key in the same write and returns the new one. Changing or clearing an existing password needs the current one; setting a first password and deleting a passkey do not. login.js persists the token under authSession. Sessions are server-side rows the owner can list and revoke, but revoking a session does not remove a passkey added through it, and signing out clears local storage without revoking the session.",
+      "validation": "Read at v0.0.650.",
+      "fix": "Require a fresh passkey assertion or the current password within the same request for enrolment, a first password and root key rotation, and stop echoing the token from the current-session endpoint.",
+      "close": "Root key rotation and passkey enrolment without a recent assertion or the current password must both fail.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open; both closure conditions fail. One new control exists on the unreleased branch: changing or clearing an existing account password requires the current one. Setting a first password and deleting a passkey do not."
+        ],
+        [
+          "29 November 2026",
+          "Still open; both closure conditions fail. The password work is released (v0.0.619): changing or clearing an existing account password needs the current one, while setting a first password and deleting a passkey do not."
+        ],
+        [
+          "9 December 2026",
+          "Still open; the mechanism of one half was replaced and the weakness carried over. The master password and the root session are gone since v0.0.639. Their successor is the root key, which a cluster admin's session rotates without the current key or a fresh assertion and is then given. Passkey enrolment is unchanged, and a locked user now reaches it."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/webuihandler/passkey.go",
+          180,
+          208
+        ],
+        [
+          "backend/app/primary/webuihandler/secrets.go",
+          195,
+          210
+        ],
+        [
+          "backend/app/primary/webuihandler/account.go",
+          78,
+          114
+        ],
+        [
+          "backend/app/primary/webuihandler/auth.go",
+          28,
+          38
+        ],
+        [
+          "frontend/src/state/login.js",
+          105,
+          120
+        ]
+      ],
+      "refs": []
+    },
+    {
+      "id": "RR-12",
+      "origin": "review",
+      "severity": "Medium",
+      "area": "Source resolver / SSRF",
+      "status": "Source verified",
+      "title": "The repository resolver accepts local paths, git@ SSH and any HTTP host",
+      "cwe": "CWE-918 / CWE-200",
+      "impact": "Anyone who can create a deployment gets outbound HTTP and SSH from the primary and a filesystem-existence oracle: an existing local path is passed to git and fails with \"not a git repository\", a missing one fails with a parse error, and a local git repository is cloned and built. Git runs on the host as root with root's SSH identity: validation on the primary is an ls-remote or a fetch into the Git cache, and the clone and checkout happen on the node that prepares the build.",
+      "trigger": "Create permission in any space, which agent sessions hold.",
+      "evidence": "resolveCloneURL returns any existing path and any git@ prefix verbatim, and accepts http and https for any host; only option injection and non-http schemes are rejected. The value law on the repository of a Nix build asks for a non-empty string and nothing else, and the repo-validate endpoint returns git's error text.",
+      "validation": "Read at v0.0.650. What host git and ssh do with such a URL was not tested, as before.",
+      "fix": "Accept only https URLs to an operator-configured host allowlist, reject local paths and git@ outright, and run validation fetches from a dedicated netns with the same egress policy as builds.",
+      "close": "A repo of /etc/passwd or of an internal http host must be rejected before any process is started.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open; backend/lib/repo has an empty diff since 16 September."
+        ],
+        [
+          "29 November 2026",
+          "Still open. One thing changed around it: host-side git runs as root since v0.0.620, with HOME set to the Git cache directory. File reach did not grow, because the old unit already gave git the capabilities to read any path. What moved is the SSH identity, now root's keys and known_hosts under /root/.ssh (the upgrade log tells operators to move deploy keys there), and git's ownership check, which now accepts a repository owned by root, including one a root workload writes into its own volume. On a node whose /root/.ssh holds a key for repositories that deployers should not read, this finding is High."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged: lib/repo/git and the repo-validate handler have no diff since v0.0.633. The rule on the repository of a Nix build moved into the value laws and still asks for a non-empty string alone."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/repo/git/gitmanager.go",
+          67,
+          104
+        ],
+        [
+          "backend/lib/repo/git/gitmanager.go",
+          109,
+          131
+        ],
+        [
+          "backend/app/primary/webuihandler/repo_validate.go",
+          60,
+          70
+        ],
+        [
+          "backend/apigen/value_laws_deployment_ext.go",
+          289,
+          301
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-14",
+      "origin": "review",
+      "severity": "Medium",
+      "area": "Backup / restore",
+      "status": "Narrowed; mechanism replaced in v0.0.643",
+      "title": "Restore from block files checks integrity, not authenticity: a rewritten or truncated log restores cleanly",
+      "cwe": "CWE-345",
+      "impact": "A restore reads the block files of the write log from a directory and builds every table from them. Each record has a checksum and each block a seal over a SHA-256 chain, so a careless edit fails the restore. Neither has a key or a signature, and nothing outside the bucket holds the last seal. A party that can write the backup bucket can alter a mutation, recompute the hashes, seals and checksums of that block and of every later one, and the restore accepts it: users with their password hashes, grants, grant templates, deployment specs and policies are plaintext mutations in the log. Removing the last files or records is not detected either, which rolls the cluster back, for example to before a root key rotation or the removal of a user. A secret's seal binds its id alone, so, as inferred before, an edit of the log can put a sealed value under another name.",
+      "trigger": "Write access to the backup bucket, or to the directory a restore reads, and an operator performing a disaster-recovery restore.",
+      "evidence": "The block file reader checks an unkeyed CRC-32C on each record, and the replay checks the seal of each block against the SHA-256 chain of its events. A signature of an event is not built: the hash of the empty byte string stands in its place. The restore takes the directory and the root key, and the root key only opens the wrap of the secrets. The restore refuses a gap between files and cannot see a missing tail. CreateFromBlocks builds every table from the log in one transaction and applies no laws and no permissions. The validation after a restore checks that the secrets unlock and that the TLS material loads. The associated data of a secret's seal is the secret id.",
+      "validation": "Read at v0.0.650. No altered or truncated set of block files was built and restored.",
+      "fix": "Sign the head of the log with a key that is not in the bucket, or keep a keyed record of the last seal outside it, and have the restore check it. Print the restored cluster admins, the count of deployments and the last block with its time for the operator to confirm. Put the secret's class and system name back into the seal's associated data.",
+      "close": "A backup in which a mutation was altered and the checksums and seals recomputed, or whose tail was removed, must fail the restore or be shown to the operator before the cluster starts.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. The data-model rewrite widened what is plaintext, and a change to how secrets are sealed removed one thing that used to be authenticated."
+        ],
+        [
+          "29 November 2026",
+          "Still open. restore.go changed only with the root-agent work: the ownership changes were removed and the database is left owned by root at 0600. No checksum, signature or manifest was added. The plaintext a tampered backup can alter now also holds the space domain policies and node access policies, so it can drop a hostname deny or a node restriction. The log and metrics archive shares the bucket, but nothing reads it back, so it is not a restore input."
+        ],
+        [
+          "9 December 2026",
+          "Narrowed; the mechanism was replaced. Litestream is gone: the backup is the write log as block files since v0.0.641, and a restore reads a directory of them since v0.0.643. A restore now checks integrity, with a checksum on each record and a seal on each block over a SHA-256 chain, and it builds every table from the log, so one part is closed: the tables can no longer disagree with the log. It does not check authenticity. Neither the checksum nor the chain has a key, a signature of an event is not built, and nothing outside the bucket holds the last seal. The party the finding names, one that can write the bucket, can still alter a mutation and recompute what follows, or remove the tail. The title, the impact and the closure criterion are rewritten for that."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/installer/restore.go",
+          75,
+          99
+        ],
+        [
+          "backend/storage/primarydb/pq/blockfile.go",
+          258,
+          284
+        ],
+        [
+          "backend/lib/blockfile/blockfile.go",
+          58,
+          78
+        ],
+        [
+          "backend/storage/primarydb/pq/blocks.go",
+          125,
+          131
+        ],
+        [
+          "backend/app/primary/domain/secrets/secrets.go",
+          633,
+          638
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-18",
+      "origin": "review",
+      "severity": "Low",
+      "area": "Audit trail",
+      "status": "Source verified",
+      "title": "Secret reveals and certificate checks leave no record, and the generated audit hook is unused",
+      "cwe": "CWE-778",
+      "impact": "Reveal authorises, decrypts and returns with no log line and no row, and so does the certificate check of a secret. Writes are recorded in the write log with an author, but reads leave no trace, so a compromised session can drain a space's secrets undetected. The mux exposes an Audit callback that nothing wires up or calls.",
+      "trigger": "Any principal with reveal.",
+      "evidence": "PostV1SecretsReveal, PostV1SecretsCheckCertificate and RevealByRef contain no logging. MuxConfig.Audit is declared, never set in run.go and never invoked by the generated mux, and the mux writes no access log.",
+      "validation": "Read at v0.0.650.",
+      "fix": "Append a reveal event with actor, secret id and source address to a retained audit table and wire the mux Audit hook for privileged verbs.",
+      "close": "Every reveal and certificate check must be attributable to a session after the fact.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open for reveals. One statement from September no longer holds: settings changes and user creation now carry an author in the write log."
+        ],
+        [
+          "29 November 2026",
+          "Still open for reveals. One addition: the routes that write network policies, space domain policies and node access policies record the author as the plain user id, where every other write records a delegated session as the negated id. A write an agent makes through those routes is logged as its owner's. By default an agent reaches only the network policy routes; the two newer kinds need a custom delegable rule at the cluster level."
+        ],
+        [
+          "9 December 2026",
+          "Narrowed. Two parts are closed. There is no root session: a root key request is authored as the RootKey entity it verified (v0.0.639). And every policy write goes through the one write, where a delegated request states its agent session, so the case added on 29 November is gone (v0.0.644). The rest is open: a reveal still leaves no log line and no row, the certificate check of a secret added in v0.0.644 decrypts under reveal and leaves none either, and MuxConfig.Audit is still never set or called."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/webuihandler/secrets.go",
+          123,
+          157
+        ],
+        [
+          "backend/apigen/mux.gen.go",
+          20,
+          24
+        ],
+        [
+          "backend/app/primary/run.go",
+          137,
+          143
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-19",
+      "origin": "review",
+      "severity": "Medium",
+      "area": "Log storage / availability",
+      "status": "Source verified",
+      "title": "There is no per-node log volume cap",
+      "cwe": "CWE-770",
+      "impact": "Retention is by age only (30 days) and ingestion has no rate limit or backpressure; drops happen only after a write already failed. A deployment logging more than the disk can hold in 30 days fills the volume, at which point compaction stops because the free-space check lives inside it. The log archive shares /var/lib with the primary database and containerd on a default install.",
+      "trigger": "One chatty or looping workload.",
+      "evidence": "retentionDays is the only pruning parameter; rollupTargetBytes is an output size target. ensureFreeSpace is called from compaction only.",
+      "validation": "Read at v0.0.650. Whether the agent stays up on a full volume was not traced through the collector and commit paths.",
+      "fix": "Add a per-node byte budget that evicts oldest files first, a per-deployment ingestion rate cap with drop accounting, and run the free-space check on the write path.",
+      "close": "A workload writing at line rate must not consume more than its budget, and the agent must keep running when the log volume is full.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open; the maintenance, free-space and writer code the finding rests on is untouched."
+        ],
+        [
+          "29 November 2026",
+          "Still open; retention is still by age only and the free-space check still runs only in roll-up. Sealing and the archive (v0.0.632) add no cap and delete nothing locally. The Nodes page now shows disk usage, which makes a filling volume visible and does not bound it."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged: lib/log changed only in producer alignment since v0.0.633. Retention is by age alone, the free-space check runs in the roll-up alone, and the archive deletes nothing on the node."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/log/logmanager/maintenance.go",
+          17,
+          26
+        ],
+        [
+          "backend/lib/log/logmanager/maintenance.go",
+          116,
+          119
+        ],
+        [
+          "backend/lib/log/logmanager/maintenance.go",
+          342,
+          344
+        ],
+        [
+          "backend/lib/log/v2/writer.go",
+          43,
+          59
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-20",
+      "origin": "new",
+      "severity": "Medium",
+      "area": "DNS / workload PKI",
+      "status": "Source verified",
+      "title": "Deployment names that collide under DNSLabel merge DNS endpoints and yield same-name certificates",
+      "cwe": "CWE-706",
+      "impact": "Names are unique on the raw string per node and space, but the DNS identity is the lossy DNSLabel: Api, api_x and api-x, or the same name on two nodes, collapse onto one label. Colliding services are merged rather than rejected, so a second deployment receives a share of the victim's traffic and, because its own DNS name is byte-identical, a legitimate issued-TLS certificate for the victim's exact name with no extra names at all.",
+      "trigger": "Create permission in the victim's space.",
+      "evidence": "Name validation requires non-emptiness only (a value law), and the identity law of a deployment keys on the node, the space and the raw name. DNSLabel lower-cases, maps underscores and drops other characters. The projection fold writes one DNS service per deployment under that label, the proxy appends endpoints to an existing service of the same label, and the DNS server answers with all of them. The issuer signs a certificate for the DNS name of the deployment.",
+      "validation": "Read at v0.0.650; not exercised.",
+      "fix": "Enforce uniqueness of DNSLabel(name) per space across nodes at write time, and reject names that change under DNSLabel.",
+      "close": "Creating api_x in a space that already has api-x must fail.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. The DNS catalog now comes only from the published map, which emits one entry per deployment under the lossy label."
+        ],
+        [
+          "29 November 2026",
+          "Still open; names.go and the name validation are unchanged. The change that stops the proxy merging across deployments (v0.0.621) covers ingress routes, not DNS services."
+        ],
+        [
+          "9 December 2026",
+          "Still open; the code moved and nothing refuses the collision. Name validation is the value law for a non-empty name, the identity law keys on the node, the space and the raw name, the DNS branch of the projection tree holds one service per deployment under the lossy label, and the proxy merges services by label."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/network/names.go",
+          10,
+          32
+        ],
+        [
+          "backend/lib/laws/laws.go",
+          133,
+          140
+        ],
+        [
+          "backend/storage/primarydb/state/deployment_rules.go",
+          352,
+          362
+        ],
+        [
+          "backend/lib/projection/fold.go",
+          907,
+          909
+        ],
+        [
+          "backend/app/netproxy/netstate.go",
+          219,
+          245
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-21",
+      "origin": "new",
+      "severity": "Medium",
+      "area": "Authorization / upgrade",
+      "status": "Source verified; conditional",
+      "title": "Operator-authored wildcard rules silently gain each new permission",
+      "cwe": "CWE-276",
+      "impact": "An all-verbs-excluding selector matches any verb not on its list and an all-entity-types-excluding selector any kind not on its list, and no release rewrites a stored selector. Any template or direct-rule grant an operator wrote with such a selector gains each permission added later without anyone having decided that: use_host_mounts and use_host_network in September, use_privileged_ports in v0.0.619, the domain_policy kind in v0.0.622, and the verb run_as and the service_account kind in v0.0.644, the kinds for rules whose spaces cover the cluster level.",
+      "trigger": "An existing cluster with at least one custom wildcard template. Whether any such template exists must be checked on each live cluster.",
+      "evidence": "verbMatches returns true for an all_verbs_excluding selector unless the verb is listed, and the entity-type match works the same way (lib/authz/evaluate.go). The built-in templates are written in the genesis block and no start rewrites them. No migration at any point added a verb or kind to stored exclusion lists. The upgrade log tells operators to check such rules for use_privileged_ports and for domain_policy; it has no such note for the two host verbs of September, which auth.md covers, or for run_as and service_account.",
+      "validation": "Read at v0.0.650. No live cluster was inspected for a custom rule with an excluding selector.",
+      "fix": "Add each new verb and kind to the exclusion list of every persisted excluding selector when it is introduced, starting with the three host verbs, domain_policy, run_as and service_account, or require new dangerous permissions to be opted into explicitly rather than matched by wildcard.",
+      "close": "After upgrade, no template other than cluster_admin may match use_host_mounts, use_host_network, use_privileged_ports or run_as, and no stored rule may gain domain_policy or service_account, unless an administrator added it.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open and still conditional. auth.md states that no custom-rule migration accompanies the host permissions. RR-27 is the same shape for a newer verb."
+        ],
+        [
+          "23 November 2026",
+          "RR-27, cited in the note above, was closed on 23 November. The fix for RR-05 adds a third host permission, use_privileged_ports, and a custom rule written as all verbs except a list picks it up the same way. This finding is otherwise unchanged."
+        ],
+        [
+          "29 November 2026",
+          "Still open, and wider. Two permissions were added since the last re-check and existing rules pick both up: use_privileged_ports (v0.0.619) through all-verbs-excluding selectors, and the domain_policy kind (v0.0.622) through all-entity-types-excluding selectors that cover the cluster level. Node access policies (v0.0.625) sit under the existing access kind, so every holder of access at the cluster level now also decides which node may run which space, and deny rules never apply to access. The upgrade log calls out the first two under Before upgrading, which is the documentation half of a fix; nothing rewrites a stored rule. One more effect of the id scheme: an exact rule naming grant template, grant or global rule N also matches node access policy N, because the match compares kind and id, and ids are numbered per type."
+        ],
+        [
+          "9 December 2026",
+          "Still open and wider; one part closed. The matching rule moved to lib/authz/evaluate.go unchanged. v0.0.644 added the verb run_as and the kind service_account, so a custom rule with excluding selectors whose spaces cover the cluster level gained every verb on every service account, and the upgrade log of that release has no note to check custom rules. Global rules were removed in v0.0.636; a grant that selects all users is their equivalent and gains the same way. The built-in templates are now written once in the genesis block, and no start rewrites them. The id collision noted on 29 November is closed since v0.0.639: an entity reference names a deployment or a service account."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/authz/evaluate.go",
+          40,
+          48
+        ],
+        [
+          "backend/lib/authz/evaluate.go",
+          60,
+          68
+        ],
+        [
+          "backend/lib/authz/builtin.go",
+          112,
+          133
+        ],
+        [
+          "api-contract/model/authz.proto",
+          11,
+          38
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-22",
+      "origin": "new",
+      "severity": "Medium",
+      "area": "Build network",
+      "status": "Source verified",
+      "title": "Build containers can reach the node's private network",
+      "cwe": "CWE-284",
+      "impact": "The documented build policy is public egress only. The IPv4 deny list is loopback and link-local, plus the cluster prefix and peer underlays; RFC1918 and other LAN ranges fall through to the forward chain's accept. A hostile flake's build, which any deployment author can trigger, reaches databases, storage and management interfaces on the node's private network.",
+      "trigger": "Create or update permission on a Nix deployment and a private network reachable from the node.",
+      "evidence": "buildDenied4 lists 169.254.0.0/16 and 127.0.0.0/8 only; buildEgressRules adds the cluster prefix and underlays and then accepts. Build attachments are masqueraded out the default interface.",
+      "validation": "Read at v0.0.650; not checked on a node.",
+      "fix": "Deny 10/8, 172.16/12, 192.168/16, non-cluster ULA and the node's own subnets by default, with an operator allow-list for legitimate private build inputs.",
+      "close": "A build must be unable to connect to an RFC1918 address that is not explicitly allowed.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open; the filter rules are unchanged. Non-cluster ULA space is likewise not denied on IPv6."
+        ],
+        [
+          "29 November 2026",
+          "Still open; filter.go has no diff."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged. Since 29 November filter.go changed only in how the proxy's DNS address is passed. The build deny set is still link-local and loopback, the forward chain still accepts and IPv4 is masqueraded out, so a build reaches the RFC 1918 ranges other than the cluster's own and any ULA outside the cluster prefix."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/network/filter.go",
+          47,
+          52
+        ],
+        [
+          "backend/lib/network/filter.go",
+          167,
+          203
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-24",
+      "origin": "new",
+      "severity": "Medium",
+      "area": "PKI lifecycle",
+      "status": "Source verified",
+      "title": "No revocation exists for cluster or workload certificates: 100-year CAs and 10-year leaves",
+      "cwe": "CWE-299",
+      "impact": "Both CAs are valid for a century and workload leaves for a decade, with no CRL, OCSP or serial denylist anywhere. OD-04 and OD-07 are now closed at the application layer, which is where containment lives: once a leaf under either CA is issued or stolen it stays cryptographically valid, and the only certificate-level remedy is re-bootstrapping the CA, which invalidates every node and workload certificate at once.",
+      "trigger": "Any leaf compromise or mis-issuance.",
+      "evidence": "caValidity is 100 years for both CAs, issuedtls.Validity is 10 years, and KeyUsageCRLSign is set on the CA templates but never used.",
+      "validation": "Read at v0.0.650.",
+      "fix": "Shorten workload leaves to days with automatic reissue on rollover, introduce a serial denylist distributed with the netmap, and plan CA rotation with an overlap window.",
+      "close": "Revoking one workload leaf must not require touching the CA.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open; lifetimes and the absence of any revocation list are unchanged."
+        ],
+        [
+          "29 November 2026",
+          "Still open; lifetimes and the absence of any revocation list are unchanged."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged: both CAs are valid for 100 years, a workload leaf for 10, and no CRL, OCSP, serial denylist or peer verification hook exists. ACME ingress certificates (v0.0.637) come from a public CA and are outside this finding."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/util/certu/sign.go",
+          55,
+          58
+        ],
+        [
+          "backend/lib/issuedtls/issuedtls.go",
+          9,
+          9
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-25",
+      "origin": "new",
+      "severity": "Low",
+      "area": "Secret rotation",
+      "status": "Source verified",
+      "title": "Secret rotation misses ingress TLS certificate references",
+      "cwe": "CWE-672",
+      "impact": "Rotation, which the browser assembles, finds and rewrites container env vars alone, while the pins of a deployment and the runtime input set also cover ingress HTTPS cert sources. Rotating a secret used as an ingress certificate leaves the route pinned to the old version silently, so a revoked key stays live.",
+      "trigger": "Normal rotation of a certificate secret.",
+      "evidence": "deploymentReferences in secrets.js matches on runtime.envVars alone and repinEnv in lib/deployment.js rewrites the same; the engine's secret value group neither finds the referencing deployments nor requires them. Deployment.Pins() and runtimeinputs.SecretRefs include CertSource.Secret.",
+      "validation": "Read at v0.0.650; not exercised in a browser.",
+      "fix": "Use the pins of a deployment (Deployment.Pins()) for both the match and the rewrite in the browser, or have the engine find and repin the referencing deployments.",
+      "close": "Rotating an ingress certificate secret must update the route's secret version.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open. Delete and move protection were moved onto the shared collectors, with a comment noting the env-only scan missed ingress certificate secrets; rotation was not moved over. The rotation dialog's reference count has the same blind spot."
+        ],
+        [
+          "29 November 2026",
+          "Still open; rotation still scans environment values only."
+        ],
+        [
+          "9 December 2026",
+          "Still open; the gap moved to the browser. The server-side scan was removed in v0.0.644: the secret value group accepts an update of one secret followed by any number of deployment updates, which the browser assembles (since v0.0.641). The browser's match and its rewrite read container env vars alone, so a secret used only as an ingress certificate offers no update of its deployments, and one used in both places has only its env pins moved. Deployment.Pins() and runtimeinputs.SecretRefs cover the certificate source, and the space-move helper in the browser repins it."
+        ]
+      ],
+      "sources": [
+        [
+          "frontend/src/pages/secrets.js",
+          83,
+          91
+        ],
+        [
+          "frontend/src/pages/secrets.js",
+          321,
+          329
+        ],
+        [
+          "frontend/src/lib/deployment.js",
+          35,
+          44
+        ],
+        [
+          "backend/lib/engine/prepare/runtimeinputs/secrets.go",
+          240,
+          263
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-26",
+      "origin": "new",
+      "severity": "Low",
+      "area": "Build ingest",
+      "status": "Source verified; inference",
+      "title": "The nix2container tar rewrite relies on containerd's unpack for path safety",
+      "cwe": "CWE-22",
+      "impact": "The layer tar builder applies a flake-controlled regex rewrite to entry destinations and splits on slashes without rejecting dot segments. The bytes become a layer blob that containerd 2.3.7 unpacks, so traversal safety rests on containerd's extraction protections rather than on this code.",
+      "trigger": "A hostile flake with a rewrite rule, and a containerd unpack regression.",
+      "evidence": "tarPath applies the flake-supplied regex rewrite to the destination and splitPath cleans the result and splits on slashes. Cleaning collapses dot segments inside an absolute path, but a rewrite that yields a relative path with leading .. survives and is emitted as entry names. Validation requires only that the source is a store path and that the regexes compile.",
+      "validation": "Read at v0.0.650. The path to an exploit remains an inference.",
+      "fix": "Reject rewritten destinations containing dot segments or absolute paths before writing the tar, add a test that a hostile rewrite cannot produce an escaping entry, and open a layer path without following symlinks out of the store.",
+      "close": "A rewrite producing ../ must fail the build.",
+      "history": [
+        [
+          "22 November 2026",
+          "Still open; the package is unchanged and has no tests."
+        ],
+        [
+          "29 November 2026",
+          "Still open; the package has no diff and still no tests. The bundled containerd is now 2.3.7. One addition on the input side, read in source and not executed: a layer may name a layer path, which only has to start with /nix/store/, and the agent opens it on the host, as root, with a call that follows symlinks. A flake output that is a symlink to a host file makes the agent read that file. The digest check keeps the content out of the image, but the mismatch error in the build log carries the SHA-256 and byte count of what was read, and a symlink to /dev/zero streams until the disk fills or the prepare is cancelled."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged: the nix2container package has no diff since v0.0.633 and still has no test file. containerd is 2.3.7."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/engine/prepare/nix2container/tar.go",
+          75,
+          104
+        ],
+        [
+          "backend/lib/engine/prepare/nix2container/image.go",
+          175,
+          183
+        ],
+        [
+          "backend/lib/engine/prepare/nix2container/tar.go",
+          237,
+          246
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-29",
+      "origin": "recheck",
+      "severity": "Low",
+      "area": "Cluster protocol / availability",
+      "status": "Narrowed; source verified, not executed",
+      "title": "A node can state a status with an epoch timestamp, which reads back without its required field and breaks that deployment's history",
+      "cwe": "CWE-20 / CWE-754",
+      "impact": "A status a node states is checked for its shape and its version and not for its timestamp. A status whose updated_at is the Unix epoch is stored as clock 0, and 0 reads back as absent, so the history of that deployment holds a status without its required field and the history route answers 500 until the row is repaired outside the UI. The event stream and the rest of the Web UI are not affected.",
+      "trigger": "Root on one enrolled worker that runs an instance of the deployment.",
+      "evidence": "instanceStatuses checks the shape of the write, that the node runs the instance and that the version follows the one held; it does not read UpdatedAt, and the value laws have no case for an instance status. clockToNanos stores the epoch as 0 and the read maps 0 to absent. A leaf of the state trees is encoded with EncodeUnchecked. The history route reads the status history of the deployment and answers through the generated Respond, which validates.",
+      "validation": "Read at v0.0.650; not executed. Not every reader of the live statuses was traced for a checked encode, and the browser was not run with a leaf that lacks updated_at.",
+      "fix": "In the status pathway of the engine, refuse a clock a node states whose stored value is zero, negative or far in the future, and store presence apart from the clock value.",
+      "close": "A status write with an epoch updated_at must be refused.",
+      "history": [
+        [
+          "29 November 2026",
+          "Still open; the reproduction passes at v0.0.633. No newer worker-supplied timestamp has the same problem: chunk times are plain integers and chunk records are left out of the opening snapshot. One correction to the fix: what is stored is the nanosecond count, so by Go's wrap-around arithmetic a clock far enough in the future to wrap to zero would behave like the epoch. That case was not executed."
+        ],
+        [
+          "9 December 2026",
+          "Narrowed, and re-rated from Medium to Low. The status of an instance is a write a node submits (v0.0.644), and that pathway still never looks at updated_at, so a status with the epoch is still accepted and still reads back with no timestamp. What it breaks is much smaller. Since v0.0.639 the browser stream carries the leaves of the state trees, which are encoded without validation, so such a status ends no stream and the Web UI stays up. The route left with a checked encode is the history of that one deployment, which answers 500. One earlier statement is withdrawn: an instance that already has a positive clock can now be given the epoch too, because statuses are ordered by version. The reproduction of 22 November no longer compiles and none was written for the new form."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/storage/primarydb/state/write_statuses.go",
+          96,
+          132
+        ],
+        [
+          "backend/storage/primarydb/pq/clock.go",
+          9,
+          21
+        ],
+        [
+          "backend/storage/primarydb/pq/instance_status.go",
+          262,
+          281
+        ],
+        [
+          "backend/app/primary/webuihandler/deployment_history.go",
+          32,
+          46
+        ]
+      ],
+      "refs": [],
+      "prior": "Medium",
+      "rating": "Narrowed from Medium to Low on 9 December: the loss of the Web UI for every viewer became a failing history route for one deployment. The reading was not executed, so the rating is provisional. It is the reviewer's; the owner has not confirmed it."
+    },
+    {
+      "id": "RR-30",
+      "origin": "recheck",
+      "severity": "Medium",
+      "area": "Cluster protocol / availability",
+      "status": "Source verified",
+      "title": "A worker can grow the primary's write log without bound, and any storage error while handling its writes stops the primary",
+      "cwe": "CWE-770 / CWE-248",
+      "impact": "Every status a node states is a block of the write log, which is never compacted, is published to every subscriber and is what the backup holds. A node can state the next version of an instance status at any rate, with strings that have no length rule, in frames of up to 16 MB, so a worker that loops them fills the primary's disk and its backups. Since v0.0.639 the engine stops the process on any storage error, by design, so a full disk, or any value of a worker that the store refuses, stops the primary and not one session.",
+      "trigger": "Root on one enrolled worker. Present in v0.0.617 and in every release since.",
+      "evidence": "The frame reader of a session is a bare goroutine, and handleWrite submits each write with no limit of rate or size beyond MaxRequestBodySize and panics on any error that is not a refusal. instanceStatuses compares the version alone, where the report and the status of a node refuse an unchanged value. The contract has no max_len on the status and report strings. The engine calls its stop on an error of a block's storage, and conn.check does the same for any statement. No statement deletes from the tables of the log.",
+      "validation": "Read at v0.0.650. Not every group a node authors was read for a bound on size.",
+      "fix": "Add length rules to the status and report strings in the contract, refuse a status that equals the held one apart from its version and clock, limit the rate of writes per session, and check every value a node states before it reaches the store. Longer term, compact the history of observed statuses.",
+      "close": "Oversized or high-rate writes from one session must be refused or coalesced, and no value a node can state may reach a storage error.",
+      "history": [
+        [
+          "29 November 2026",
+          "Still open. One correction: a hello identical to the stored row writes nothing, so a looping worker has to change a field each time. The chunk listing added in v0.0.632 is a further worker-driven write path and a larger one; it is tracked as RR-38. The panics on a commit error are unchanged at v0.0.633. The unpushed commit 01a1775f on branch apply-commit-contract rewrites every commit callback and keeps those panics; it was not reviewed."
+        ],
+        [
+          "9 December 2026",
+          "Still open; the form of both halves changed. A hello writes nothing now. The facts of a node and its reconcile status are writes that refuse an unchanged value, so a looping worker must change a field, but the status of an instance has no such check: any next version is a block. The session has no limit of rate or size, and the status and report strings still have no length rule. The second half is wider. The panic on an error that is not a refusal is still in handleWrite, and before it is reached the engine stops the process on any storage error, which api.md states as a decision since v0.0.639. The earlier closure criterion, that a commit error closes only the session, conflicts with that decision and is restated. RR-38 holds two writes of a worker that reach a storage error. node-writes-on-submit-plan.md lists the bound under what is not built."
+        ],
+        [
+          "9 December 2026 (v0.0.651)",
+          "The two writes of a worker that reached a storage error under RR-38 are refused before the write since v0.0.651. This finding is unchanged: the rate and the size of what a worker writes are unbounded, and a full disk stops the primary."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/clusterhandler/session.go",
+          127,
+          136
+        ],
+        [
+          "backend/app/primary/clusterhandler/session.go",
+          264,
+          284
+        ],
+        [
+          "backend/storage/primarydb/state/write_statuses.go",
+          111,
+          131
+        ],
+        [
+          "backend/storage/primarydb/state/write.go",
+          56,
+          87
+        ],
+        [
+          "backend/storage/primarydb/pq/open.go",
+          64,
+          75
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-31",
+      "origin": "recheck",
+      "severity": "Medium",
+      "area": "Authentication / availability",
+      "status": "Source verified",
+      "title": "Password change verifies Argon2 inside the global write lock, outside the credential rate limits",
+      "cwe": "CWE-667 / CWE-307",
+      "impact": "The self-service password route verifies the current password inside the engine operation that writes the user, so each attempt holds the engine's mutex and the open transaction of a block for one 64 MiB Argon2 computation. The route is not under the credential limiter, only the general 40 requests per second per address. Any signed-in user with no grants at all, a locked user included, can queue attempts faster than they are served and stall every other write: sign-ins, deployment changes, node status reports and stream openings. The same route answers a wrong current password with a distinct error, so a stolen session token can test passwords for the account far faster than the login route allows.",
+      "trigger": "Any human session on an account that has a password, a locked user included; a user can set one first. Present in every release from v0.0.619.",
+      "evidence": "PostV1AccountPassword calls authu.VerifyPassword inside the function passed to users.Update, which the engine runs as a queued operation on its one goroutine with its mutex held. Opening a stream takes the same mutex. The hash of the new password runs before the queue. The prefix limiters in run.go cover the /v1/auth and /v1/root routes only.",
+      "validation": "Read at v0.0.650. The growth of the queue was not measured.",
+      "fix": "Verify the current password before the operation is queued, then read the stored hash again inside it and abort if it changed. Put /v1/account/password under the same limiter as password login, and under the semaphore OD-09 recommends.",
+      "close": "A burst of wrong-current requests must not delay an unrelated write, and must be throttled like login attempts.",
+      "history": [
+        [
+          "29 November 2026",
+          "Still open, and now released: the route shipped in v0.0.619. account.go and the commit path have no diff at v0.0.633."
+        ],
+        [
+          "9 December 2026",
+          "Still open; the commit callback became an operation of the engine and the weakness carried over. The current password is verified inside the function the engine runs on its one goroutine, with the engine's mutex held and the transaction of the block open, so each attempt stalls every write, every stream open and every view for one hash. No prefix limiter covers /v1/account. Two additions: the hash of the new password runs before the queue for each request, so one address can drive about 100 hashes at once under the general limit, and the route admits a locked user, so anyone who followed an open invite reaches it before an approval."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/webuihandler/account.go",
+          78,
+          114
+        ],
+        [
+          "backend/app/primary/domain/users/users.go",
+          68,
+          93
+        ],
+        [
+          "backend/storage/primarydb/state/util.go",
+          8,
+          17
+        ],
+        [
+          "backend/app/primary/run.go",
+          115,
+          136
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-32",
+      "origin": "recheck",
+      "severity": "Medium",
+      "area": "Sessions",
+      "status": "Source verified",
+      "title": "An open event stream outlives its session's revocation and expiry",
+      "cwe": "CWE-613",
+      "impact": "A session is validated once, when the stream request arrives. Revoking the session, or letting it expire, stops new requests with that token, but a stream that is already open keeps delivering every block the user's grants allow: deployment specs, plain values, secret metadata, nodes and grants. That includes a stream a party opened with a stolen token before the user recovered the account. The stream ends only when the client disconnects or the primary restarts, and the listeners set no write or idle timeout (OD-10).",
+      "trigger": "A token that was valid when the stream was opened: a stolen user, agent or instance session token.",
+      "evidence": "VerifyAuth resolves the session at request start and records its expiry on the context, but the stream loop selects only on client disconnect, updates, side channels and a five-second heartbeat. A block that changes the scope recomputes it from the user id alone; the session row is never read again and no timer is armed at the expiry.",
+      "validation": "Read at v0.0.650; not executed.",
+      "fix": "Arm a timer at the session's expiry, and close the stream when a write revokes the connection's own session.",
+      "close": "Revoking a session must close its open streams within one block, and no stream may outlive its session's expiry.",
+      "history": [
+        [
+          "29 November 2026",
+          "Still open; the loop gained the node access list and still never re-checks the session or arms a timer at its expiry. A stream that outlives its session now also carries the node access list and, where the grants allow, the domain and node access policies."
+        ],
+        [
+          "9 December 2026",
+          "Still open. The root session is gone since v0.0.639, so that clause of the title is dropped. The stream loop has the same shape: it never reads the session row again and arms no timer at the expiry. Two holders are new. The session of an instance (v0.0.644, twelve hours) can open the stream. And a stream opened before a recovery survives it: the recovery revokes the user's sessions and locks the user, but a recovering user still counts as approved for the scope, so the earlier holder keeps receiving. The second was traced by reading and not executed. A change of grants is now sent as a difference in the same stream and no longer resets it."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/webuihandler/state_stream.go",
+          166,
+          204
+        ],
+        [
+          "backend/app/primary/webuihandler/auth.go",
+          94,
+          144
+        ],
+        [
+          "backend/app/primary/webuihandler/viewer.go",
+          39,
+          49
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-33",
+      "origin": "recheck",
+      "severity": "Medium",
+      "area": "Assets / integrity",
+      "status": "Source verified",
+      "title": "Asset content is served and installed without checking it against the recorded sha256",
+      "cwe": "CWE-345 / CWE-494",
+      "impact": "Since asset content moved out of the database, the primary streams an asset from the large-asset root or from S3 by storage key and the worker writes whatever arrives into its cache. The sha256 recorded in the write log is not checked on either side, and the worker has nothing to check against because the reference carries no digest. Anyone who can overwrite the object in the bucket, or the file on the primary, substitutes the content of files and executables mounted into every deployment that uses the asset, and the substituted copy stays in each worker's cache for that version.",
+      "trigger": "Write access to the asset bucket (by default the backup bucket) or to the large-asset root on the primary. No database change or restore is needed, which distinguishes this from RR-14.",
+      "evidence": "OpenAsset opens the local file or the S3 object and returns the database size. GetV1ClusterAsset copies the body to the worker. EnsureAssetsReady trusts an existing cache file by name and otherwise copies the stream to a temporary file and renames it. The reconciler's S3-to-local copy does verify size and sha256, so the check exists but is not on the serving path.",
+      "validation": "Traced in source at v0.0.650; no tampered object was served. S3 credentials stay on the primary.",
+      "fix": "Hash while streaming in OpenAsset and fail the transfer on a mismatch, send the sha256 to the worker in the projection or a header and verify before the rename, and verify cached files at least once per agent start.",
+      "close": "A worker must refuse to install an asset whose bytes do not match the sha256 recorded for that version.",
+      "history": [
+        [
+          "29 November 2026",
+          "Still open; the asset and runtime-input packages have no commit since the last re-check. The archive (v0.0.632) gives workers presigned uploads into the same bucket, but only for keys the primary builds under the archive prefix from numbers, so it does not let a worker overwrite an asset object."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged; one file moved. The primary serves an asset by its storage key without hashing, the worker has the asset id and version alone to go by and trusts a cache hit by name, and the hash is checked in the reconciler alone."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/domain/assets/store.go",
+          253,
+          281
+        ],
+        [
+          "backend/app/primary/clusterhandler/handler.go",
+          199,
+          228
+        ],
+        [
+          "backend/lib/engine/prepare/runtimeinputs/assets.go",
+          36,
+          48
+        ],
+        [
+          "backend/app/secondary/core/assets.go",
+          30,
+          48
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-34",
+      "origin": "recheck",
+      "severity": "Low",
+      "area": "Cross-space disclosure",
+      "status": "Narrowed; source verified",
+      "title": "Write refusals map deployment ids to spaces, and the move preview returns validator text about spaces the caller cannot see",
+      "cwe": "CWE-200 / CWE-209",
+      "impact": "A refused write no longer carries text, but its class and its law still answer questions about other spaces. Creating a network policy answers with a law when both peers exist and share a space and with an access rejection otherwise, before either access check, which maps deployment ids to spaces for a session with no grants at all. A caller who may write one deployment learns from an address or a mount reference whether a target id exists, which space it is in and whether it shares the node. The move preview goes further for a caller with view on one object: it returns the text of the checks on the clone, which can name the destination space, a denying policy, the key of a secret or the name of a deployment that the moved deployment refers to, and it lists every deployment and network policy that refers to the moved object by id. The same class as RR-03.",
+      "trigger": "For the network policy case, any approved user, agent session or instance session. For the reference case, create or update on one deployment. For the preview, view on the object to move.",
+      "evidence": "The Authorize step of a network policy computes the same-space law before it asks for access, and the class of the law is kept. An unknown address or mount target is an access rejection, and one that exists in another space is a law with its own identity and path; no view check covers a reference to a deployment. POST /v1/moves/preview fills the message of a refusal with the display text of the error, runs the checks of the clone before the permissions are applied, and returns the referrers of the moved object with no filter, where it does filter grants.",
+      "validation": "Read at v0.0.650; none of the differences was executed against a running primary.",
+      "fix": "Run the access checks before the same-space comparison, answer a reference to a deployment the caller cannot view as an unknown id, and in the move preview apply the permissions first, return the identity of a law in place of text, and filter the referrers by what the caller can view.",
+      "close": "A reference to an entity the caller cannot view must read the same as an unknown id on every write route and in the move preview.",
+      "history": [
+        [
+          "29 November 2026",
+          "Still open; the three validators are unchanged. The newer checks add refusals of the same kind: a save refused by a domain policy or a node access policy names the denying policy, which the caller may not be able to view, and the certificate probe still answers before the domain check runs."
+        ],
+        [
+          "9 December 2026",
+          "Narrowed. Three parts are closed. No write reads the value of a secret any more: the certificate check is a route of its own that needs reveal (v0.0.644). A reference to a value the caller cannot view and an unknown id answer alike, as an access rejection (the view check on added references dates from v0.0.639). And a refusal by a domain policy or a node access policy is the identity of a law with a path, with no policy name. What is left is the class of a refusal. A network policy is still tested for peers in one space before the access checks, and a reference of a deployment to another deployment answers with a different law for a target in another space than for a target that does not exist. The move preview of v0.0.636 is added here, and with it what is left of RR-15: it runs the checks of the clone before the permissions and returns their text, and it lists the deployments and network policies that refer to the moved object by id with no visibility filter. None of this was executed."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/storage/primarydb/state/write_policies.go",
+          84,
+          95
+        ],
+        [
+          "backend/storage/primarydb/state/write_policies.go",
+          147,
+          162
+        ],
+        [
+          "backend/storage/primarydb/state/deployment_rules.go",
+          116,
+          131
+        ],
+        [
+          "backend/app/primary/webuihandler/moves.go",
+          99,
+          121
+        ],
+        [
+          "backend/storage/primarydb/state/move_deployment.go",
+          229,
+          266
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-35",
+      "origin": "recheck",
+      "severity": "Low",
+      "area": "Agent sessions",
+      "status": "Source verified",
+      "title": "An agent's event stream carries its owner's other agent-session rows, including the pickup secret",
+      "cwe": "CWE-200",
+      "impact": "Agent-session rows are filtered by owner only, so a delegated connection receives every agent-session row of the user it acts for. The row carries the session id, which is the secret the unauthenticated pickup route is keyed on. An agent watching the stream can collect the token of the next request its owner approves before the intended agent does, and so hold a fresh six-hour token that survives the revocation of its own session. The authority gained is the same delegated authority it already had, for longer.",
+      "trigger": "An approved agent token, and the owner approving another agent request while it is connected.",
+      "evidence": "The scope of a viewer takes the sessions branch of its user (viewscope) and has no exclusion for delegated connections. The public form of an agent-session leaf clears the token hash alone, so session_id stays, and get-session is NO_AUTH, keyed by that id, and mints the token on the first call after approval. The list endpoints are removed and a delegated revoke is limited to its own session, so the stream is the only place an agent sees its siblings.",
+      "validation": "Read at v0.0.650; not executed.",
+      "fix": "Hide agent-session and user-session rows from delegated connections, or strip the session id from rows that have not been collected.",
+      "close": "A delegated stream must carry no session row other than, at most, its own.",
+      "history": [
+        [
+          "29 November 2026",
+          "Still open; the rule is still owner-only with no exclusion for delegated connections."
+        ],
+        [
+          "9 December 2026",
+          "Still open and wider. The scope rule moved to viewscope: a viewer takes the whole sessions branch of its user, with no test for a delegated connection. The leaf of an agent session still holds session_id, the key of the unauthenticated pickup; only the token hash is cleared. Since v0.0.644 the branch also holds the user's agent session invites with their link keys, which AP-4 accepts, and the user's browser session rows. AP-4 does not cover the session id of a sibling."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/domain/viewscope/viewscope.go",
+          321,
+          323
+        ],
+        [
+          "backend/apigen/hidden_ext.go",
+          11,
+          28
+        ],
+        [
+          "backend/lib/statetree/leaf.go",
+          158,
+          172
+        ],
+        [
+          "backend/app/primary/webuihandler/agent_sessions.go",
+          195,
+          226
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-36",
+      "origin": "recheck",
+      "severity": "Low",
+      "area": "Cluster protocol",
+      "status": "Source verified",
+      "title": "A node keeps a retired instance's entitlements for as long as it withholds the final status",
+      "cwe": "CWE-672",
+      "impact": "A node may fetch secrets, plain values, assets, GitHub credentials and issued TLS for every instance of its own that is neither pending nor finalized, and an instance is finalized only when the node itself states that it stopped. A compromised node that never states the final status after a deployment is stopped or deleted, the delete of a space move included, keeps minting certificates for that deployment's identity, keeps fetching the current GitHub token, and keeps the certificate of each ingress hostname it still publishes, until an administrator evicts the node. A later node access policy that denies the node the space does not end it.",
+      "trigger": "Root on one enrolled worker that has hosted the deployment.",
+      "evidence": "finalizeStopped moves an instance from TERMINATE to FINALIZED only when the runner status the node stated is terminal; the drain step has a deadline, but it only moves an instance to TERMINATE. The entitlement set is every instance on the node whose state is neither PENDING nor FINALIZED (OnNode), and the cluster handler, the secrets and the projection all use it. The cluster handler never reads the node access policies, and their placement law is keyed by deployments. Eviction finalizes the node's instances.",
+      "validation": "Read at v0.0.650. Whether the Web UI flags an instance that stays in TERMINATE was not checked.",
+      "fix": "Finalize a terminating instance after a deadline whatever the node reports, or key entitlement on the instance being wanted plus a short grace period, and require that the node may currently run the instance's space.",
+      "close": "An instance in TERMINATE must stop granting cluster-route access within a bounded time.",
+      "history": [
+        [
+          "29 November 2026",
+          "Still open; the scheduler and the entitlement query are unchanged. Node access policies do not end an entitlement: the cluster handler never reads them, and the check that refuses a policy write looks at live deployments only. An administrator can delete a deployment and then deny the node that space, and an instance the node is withholding the final status for keeps granting that space's pinned inputs. A deployment cannot change node, so 'moved away' in the earlier wording could only mean a move to another space."
+        ],
+        [
+          "9 December 2026",
+          "Still open; the code moved into the engine and three statements are corrected. The entitlement is every instance on the node that is neither pending nor finalised. A space is fixed for life since v0.0.636, so the case of a move is the delete that a move makes. And certificates are issued on the nodes since v0.0.637: what a withholding node keeps is the certificate secret of each hostname it still publishes, not a renewed bundle. The placement law of the node access policies reads deployments, so a deny is accepted while a deleted deployment still has an instance in TERMINATE on the node."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/storage/primarydb/state/scheduler.go",
+          360,
+          372
+        ],
+        [
+          "backend/apigen/model_ext.go",
+          42,
+          46
+        ],
+        [
+          "backend/app/primary/clusterhandler/handler.go",
+          95,
+          99
+        ],
+        [
+          "backend/app/primary/domain/secrets/node_access.go",
+          17,
+          24
+        ],
+        [
+          "backend/storage/primarydb/state/write_policies.go",
+          256,
+          271
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-37",
+      "origin": "recheck",
+      "severity": "Low",
+      "area": "Authentication / upgrade",
+      "status": "Source verified; documented in the upgrade log",
+      "title": "An install that had password login off accepts passwords after the upgrade",
+      "cwe": "CWE-1188",
+      "impact": "The old setting auth.password_login_enabled is accepted and ignored, and the new auth.require_passkey defaults to off when it is absent from stored settings. An install that ran passkey-only therefore starts accepting per-user password sign-in on the public listener as soon as any account has a password, and any session on a passwordless account can set one without re-authentication (RR-10).",
+      "trigger": "An upgrade from v0.0.617 or earlier to v0.0.619 or later of an install that ran with password login off, followed by a user, or a holder of that user's token, setting a password.",
+      "evidence": "FillClusterSettingDefaults fills require_passkey with false; nothing maps the old field to the new one. Password login is refused only when require_passkey is on. The upgrade log entry for v0.0.619 calls the change out and tells the operator to set require_passkey.",
+      "validation": "Read at v0.0.650 and at the required releases v0.0.638, v0.0.641 and v0.0.644, which an old install passes through in order; none maps the old setting. No upgrade was run.",
+      "fix": "Tell a cluster admin at start-up when every user holds a passkey and require_passkey is off. The fix recommended earlier, mapping a stored password_login_enabled of false at the upgrade, no longer works, because a new install stores false too. The upgrade log covers the operator who reads it.",
+      "close": "An install that had password login off must still refuse password sign-in after the upgrade until an administrator opts in.",
+      "history": [
+        [
+          "29 November 2026",
+          "Still open in code, and now documented. The upgrade log entry for v0.0.619 says under Before upgrading that password sign-in is on unless auth.require_passkey is set, and to set it after the upgrade to stay passkey-only. That is the second option of the recommended fix. Nothing maps the old setting, so the closure criterion is not met, and an install upgraded without reading the note is exposed as described."
+        ],
+        [
+          "9 December 2026",
+          "Still open and unchanged in code; the upgrade log still carries the note. Two things changed around it. With require_passkey off, an invite accept and a recovery redeem now require a password, so on an install that upgraded without setting it every new user gets a password. And a new install stores password_login_enabled as false, so the fix recommended earlier, mapping a stored false to require_passkey, can no longer tell an old passkey-only install from a new one."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/apigen/model_ext.go",
+          663,
+          680
+        ],
+        [
+          "backend/app/primary/webuihandler/password.go",
+          72,
+          75
+        ],
+        [
+          "backend/app/primary/webuihandler/enrol.go",
+          64,
+          79
+        ],
+        [
+          "upgrade_log.md",
+          2445,
+          2448
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    },
+    {
+      "id": "RR-38",
+      "origin": "nov29",
+      "severity": "Medium",
+      "area": "Cluster protocol / archive",
+      "status": "Narrowed in v0.0.651",
+      "title": "A node can list any number of chunk records over many requests",
+      "cwe": "CWE-770 / CWE-190",
+      "impact": "Each node lists its sealed log and metrics files to the primary, which keeps one record per file in the write log and as a leaf of a state tree in memory. Since v0.0.651 one request lists at most 10,000 chunks and each record is checked against its value laws. Nothing bounds the records of one node, the days it lists or the rate of its requests, with the archive on or off. A compromised worker can send one request for each day, day after day, and fill the primary's disk, memory and backups, and each request is one block that holds the engine while it is written. A full disk is a storage error, which stops the primary (RR-30). With the archive on, the primary presigns an upload of whatever size a record states, up to one tebibyte.",
+      "trigger": "Root on one enrolled worker. The bucket writes need the archive to be on.",
+      "evidence": "Sync refuses a request of more than 10,000 chunks over its three types, and listed refuses a chunk that breaks a value law: a size or a row count above 2^40, a deployment id above 31 bits, an inverted time range, a hash that is not 32 bytes. Nothing counts the records a node already has, the day of a chunk is any 32-bit number, deployment_id is not compared with the instances of the node, and the cluster listener has no rate limit. Each request is one operation of the engine. ChunkTotals sums sizes with TOTAL, which does not overflow. The records stay scoped to the calling node: a node cannot touch another node's records.",
+      "validation": "Checked on 9 December at the tree of v0.0.651 (rr38-fix-checks.txt). The two reproductions of the morning were run unchanged and no longer reproduce: the listing of 20,000 chunks and the record of 2^63 bytes are both refused as an invalid listing, and neither reaches the engine's stop of the process. The first now ends at its count, so the record of 2^63-1 bytes and the sum past the range of an integer are covered by the tests the fix added, which pass. What is left was executed: three requests of 10,000 chunks, for three days, left 30,000 records of one node. The growth of disk and memory was not measured, the routes of the cluster listener were not driven, and no presigned upload was made.",
+      "fix": "Bound the records of one node and the days a node may list, compare deployment_id with the deployments the node has run, and limit the rate of the three chunk routes per node. A day of more than 10,000 files needs a listing that can split a day.",
+      "close": "A node that lists more records than its limit must be refused, over any number of requests.",
+      "rating": "Back to Medium on 9 December, after the fix in v0.0.651. It was re-rated from Medium to High that morning, when the stop of the primary was reproduced, and the stop no longer reproduces. What is left is the growth of the primary's disk, memory and backups from a compromised worker, which is the rating the finding had on 29 November and the one RR-30 has. Both changes are the reviewer's; the owner has not confirmed them.",
+      "history": [
+        [
+          "9 December 2026",
+          "Still open, worse, and re-rated from Medium to High. The listing is as unbounded as it was. What an oversized record does changed with v0.0.639, since when a storage error stops the process. Two records whose sizes sum past the 64-bit range are accepted, and the next read of the archive status, which the Replication tab makes for any viewer of nodes, then stops the primary; it does so on every read until the rows are repaired. A second form needs no reader: a record with a size of 2^63 or more is refused by the database driver inside the write, which stops the primary on the listing itself, and the worker can send it again after each restart. Both were reproduced on 9 December with the stop of the process replaced by a hook."
+        ],
+        [
+          "9 December 2026 (v0.0.651)",
+          "Narrowed by a fix on the day of the re-check, and re-rated from High to Medium. Released in v0.0.651: the size, the row count and the deployment id of a chunk are value laws of the data model (a size and a row count of at most 2^40, a deployment id of at most 31 bits), and the listing checks the value laws of each record before the write. A request that lists more than 10,000 chunks is refused. The archive status sums sizes with a function that cannot overflow. Both stops of the primary that were reproduced in the morning are closed: the two reproductions were run unchanged at the release and neither reaches the stop. What is left is the total: nothing bounds the records of one node, the days it lists or the rate of its requests. The text below describes v0.0.651. A cluster on v0.0.650 has the stop until it is upgraded."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/app/primary/domain/chunks/chunks.go",
+          124,
+          131
+        ],
+        [
+          "backend/app/primary/domain/chunks/chunks.go",
+          102,
+          119
+        ],
+        [
+          "backend/apigen/value_laws_chunk_ext.go",
+          56,
+          66
+        ],
+        [
+          "backend/storage/primarydb/pq/chunks.go",
+          240,
+          246
+        ]
+      ],
+      "refs": [],
+      "prior": "High",
+      "commit": "v0.0.651"
+    },
+    {
+      "id": "RR-39",
+      "origin": "nov29",
+      "severity": "Medium",
+      "area": "Workload isolation / host filesystem",
+      "status": "Reproduced at function level; provisional",
+      "title": "Resuming a warming rollover candidate changes a file mode through a path the container controls",
+      "cwe": "CWE-367 / CWE-59",
+      "impact": "When the agent restarts while a rollover candidate is still starting, it listens again on the readiness socket inside that run's directory and then sets the socket's mode by path. The directory is mode 0777 and is mounted read-write into the running container, so a process in the container can rename a symlink over the socket between the two steps, and the agent, running as root, sets mode 0666 on whatever host file the link names. From the workload alone that can make a host binary or a key file unusable and break the node until it is repaired by hand. With an unprivileged local account on the node it makes files such as /etc/shadow writable, which is root on the node.",
+      "trigger": "Create or update permission on a deployment that uses the rollover strategy, and an agent restart while its candidate is warming. The author of the deployment can keep a candidate warming for as long as the readiness timeout allows, which has no upper bound, and every agent upgrade restarts the agent. One attempt per candidate per restart. Present from v0.0.628.",
+      "evidence": "resumeReadinessListener removes the dead socket and calls listenForReadiness, which binds the socket and then calls os.Chmod on its path; chmod follows a symlink. startReadinessListener creates the run directory with mode 0777, and the run loop mounts it into the container at /run/opendeploy. On a fresh start the same two calls run before any container holds the directory, so only the resume path added in v0.0.628 is exposed. Losing the race only fails that candidate.",
+      "validation": "Reproduced at function level again on 9 December at v0.0.650 (TestRecheckReadinessResumeChmodFollowsASwappedSymlink, unchanged from 29 November; the count of resumes is in reproduction-results.txt): the test calls the real listenForReadiness as the resume path does while a goroutine plays the container, and a file outside the run directory that started at 0600 ends at 0666. It was not run against a live agent, in a container or as root, and the odds for a tuned attacker on Linux were not measured, so the rating is provisional.",
+      "fix": "Do not operate on the socket by path once the container can reach the directory: create the socket with its final mode through the umask, or bind and chmod it in a directory only root can write and rename it into place. Give the run directory a mode that does not let the container replace entries.",
+      "close": "A container that swaps a symlink over the readiness socket during a resume must not change the mode of any file outside the run directory.",
+      "rating": "Medium: material impact from the workload alone, behind an exceptional prerequisite (an agent restart and a won race). On a node with unprivileged local accounts the consequence is root on the node, which the matrix rates High.",
+      "history": [
+        [
+          "9 December 2026",
+          "Still open and unchanged: listenForReadiness still binds the socket and then sets its mode by path, the resume path still calls it while the container holds the directory, and the directory is still 0777 and mounted read-write. The function-level reproduction of 29 November was rerun unchanged on 9 December and still reproduces."
+        ]
+      ],
+      "sources": [
+        [
+          "backend/lib/engine/runner/container.go",
+          1075,
+          1098
+        ],
+        [
+          "backend/lib/engine/runner/container.go",
+          1061,
+          1073
+        ],
+        [
+          "backend/lib/engine/runner/container.go",
+          575,
+          583
+        ]
+      ],
+      "refs": [],
+      "prior": ""
+    }
+  ],
+  "closed": [
+    {
+      "id": "RR-17",
+      "prior": "Low",
+      "title": "Restore credentials and the recovery code are passed on argv",
+      "how": "Closed on 9 December; fixed in 0710f98 (v0.0.643). A restore reads a directory of block files (--restore-blocks) and reaches no bucket, so the installer takes no S3 key. The recovery code no longer exists as a concept. The root key is read from the terminal with echo off, or from a file named by --root-key-file, and the unlock runs in the installer's own process, so no child receives the key on argv. The flags --restore-s3-*, --restore-backup, --recovery-code and --root-key are gone. Read at v0.0.650; no restore was run. Two pages of the user docs and one line of auth.md still show removed flags. The link of a node invite is still passed on argv to install secondary; what it gives waits for a user to accept the node (AP-4).",
+      "sources": [
+        [
+          "backend/app/installer/installer.go",
+          107
+        ],
+        [
+          "backend/app/installer/rootkey.go",
+          19
+        ]
+      ],
+      "commit": "b193377ff3f5bcd2400d0a085413ba0cdcab5d01"
+    },
+    {
+      "id": "RR-15",
+      "prior": "Medium",
+      "title": "Secret and plain value rotation writes deployments across spaces, and delete refusals leak cross-space names",
+      "how": "Closed on 9 December; fixed in 279a717 (v0.0.644). The one write answers both parts. A rotation no longer finds and rewrites deployments on the server: it is a write of the secret value group, or of entity writes for a plain value, in which the caller states each deployment update, and each one passes the ordinary authorization of a deployment write with the host permissions of its spec. A deployment the caller may not update is refused, and one the caller does not state keeps its pinned version. The author of each mutation is the author of the operation, with its agent session. A refused delete of a referenced secret, plain value or asset is answered with the identity of a law and a path; the names of the referring deployments are still composed and go to the primary's log alone. Read at v0.0.650 and not executed, and no test asserts the refusal across spaces in the secret value group. What the space move added in v0.0.636, a preview that lists the referring deployments by id, is recorded under RR-34.",
+      "sources": [
+        [
+          "backend/storage/primarydb/state/write_secrets.go",
+          39
+        ],
+        [
+          "backend/storage/primarydb/state/write_entities.go",
+          275
+        ],
+        [
+          "backend/storage/primarydb/state/write_deployments.go",
+          105
+        ],
+        [
+          "backend/app/primary/webuihandler/write.go",
+          53
+        ]
+      ],
+      "commit": "b193377ff3f5bcd2400d0a085413ba0cdcab5d01"
+    },
+    {
+      "id": "RR-40",
+      "prior": "Low",
+      "title": "Upgrading to v0.0.625 removes every node's allowed-space list",
+      "how": "Retired on 9 December; not fixed. The step is no longer in the code: the migration that drops the per-node lists without converting them left the tree in v0.0.639, and a database of a release before v0.0.644 is refused at a start. A cluster that upgrades from v0.0.624 or earlier still passes the step, in the first release from v0.0.625 to v0.0.638 that it starts, so no change of the current code can meet the closure criterion. The upgrade log still tells the operator to write down every narrowed node before upgrading and to recreate each as a deny. No later upgrade step that widens placement was found; the conversions to formats 5 and 6 were not read in full. A cluster that passed the step and recreated no policy still lacks the boundary, and no live cluster was inspected for that.",
+      "sources": [
+        [
+          "upgrade_log.md",
+          2010
+        ],
+        [
+          "backend/storage/primarydb/pq/format_version.go",
+          11
+        ]
+      ],
+      "commit": "b193377ff3f5bcd2400d0a085413ba0cdcab5d01"
+    },
+    {
+      "id": "RR-23",
+      "prior": "Low",
+      "title": "Unauthenticated enrollment creates permanent node rows, throttled only per source address",
+      "how": "Closed on 6 December. The fix is in f404d9e, a local commit of 7 December that is not released and that replaced 25ad872, the commit of 6 December on which the checks first ran. The enrollment listener and port 9444 are gone. A machine asks to join on the Web UI listener with the token of a node invite, which a user with node:create makes and can revoke. The handler checks the token before anything is written, so a caller with no token, or with a token no invite holds, is refused and creates no node and no block. The request is a write that the invite authors, and the engine refuses it when the invite is revoked, expired or at its limit. A machine has one request: the identifier of a node is the hash of its key, the request must carry a certificate request of that key, and a second request of an identifier is refused without a write, so repeating a request no longer appends to the log. A request waits for a user and no longer expires, so a waiting machine writes once. The route keeps the limiter of one request every five seconds for each source address after a burst of five. Three closure checks were run at 25ad872 and again at f404d9e on 7 December, and pass. What is left is no longer open to a party that only reaches a port, and is recorded as observations under the limits: an invite with no limit bounds its holder by the limiter and a revoke alone, a rejected node keeps its row for good, nothing collects such rows, and the limiter is keyed on the exact source address. A fourth check states these as they are at the commit. No run of the VM harness is recorded with this re-check. Read again on 9 December 2026 at v0.0.650: holds. The fix is released in v0.0.644 as 279a717, into which the local commit f404d9e was squashed, so the links of this row now point to v0.0.650. A request with no valid invite token writes no node and no block, and a second request of one identifier is refused without a write. An invite states a limit of 1 to 1,000 uses since v0.0.645, which bounds the invite with no limit that the observations of 6 December described.",
+      "commit": "b193377ff3f5bcd2400d0a085413ba0cdcab5d01",
+      "sources": [
+        [
+          "backend/app/primary/webuihandler/node_enrol.go",
+          96
+        ],
+        [
+          "backend/storage/primarydb/state/write_enrollment.go",
+          125
+        ],
+        [
+          "backend/storage/primarydb/state/write_enrollment.go",
+          161
+        ],
+        [
+          "backend/storage/primarydb/state/write.go",
+          118
+        ],
+        [
+          "backend/app/primary/run.go",
+          134
+        ]
+      ]
+    },
+    {
+      "id": "RR-11",
+      "prior": "High",
+      "title": "ACME certificates and private keys are shared by hostname across spaces",
+      "how": "Closed on 1 December by dbb3741 (v0.0.637), for two reasons that are recorded apart. The first is a fix. Certificate issuance moved to the nodes. The certificate of a hostname is now the internal secret internal.acme.cert.<hostname> of space 0, which the primary alone writes: no user reveals it, and a deployment that binds it is refused at write time. A node is given the certificate that the issued attempt of a hostname names, and only while it publishes a route of that hostname, so a secret a user writes under the old name acme.cert.<hostname> is not served. The primary reads a secret under the old name as a certificate in one case alone: the pass after the upgrade that carries its own certificates over, which runs while its old ACME account key exists and deletes that key when it is done. The second is a revised methodology. Version 2 of security-severity.md, of the same day, rates a boundary that an administrator's policy sets on what the policy enforces and not on the value the policy starts with, and accepted position AP-3 in auth.md records that the space domain policies decide which space may publish a hostname, and so which node holds its certificate. Under the built-in policy a second space can claim a hostname on another node or under another path prefix, and its node is then given the certificate. That is documented authority and no longer part of a finding: an administrator who wants a hostname kept to one space writes a policy, and a route from another space is then refused at write time. The entry of 29 November cited security-severity.md for the rule that a control that is off by default does not lower the rating. Version 1 did not state that rule; it was the reviewer's reading. One gap in the control was found while it was checked and is fixed in the same commit: a policy write read the current version of each deployment, so a policy that took a hostname away was accepted while an instance ran an older version that routed it. A policy write is now refused while any instance that is not final runs a version that holds the hostname. What an operator should know: each node holds an ACME account key of its own; an evicted node that does not follow the eviction keeps an account for which the CA holds authorisations for a time; and a certificate secret that a deployment or a cluster setting bound under the old name before the upgrade stays readable by that deployment, with the key in use, until it is unbound and deleted or the certificate is renewed. The upgrade log says so. Checked by rr11-checks.txt: three closure checks pass, the check that a policy keeps a hostname to one space passes, and the route under the built-in policy behaves as AP-3 says. The VM harness ordered a certificate by each ACME method from a test CA. No certificate was ordered from a real CA, and no live cluster was read. Read again on 9 December 2026 at v0.0.650: holds; the checks moved into the engine. One sentence above changed: the node that began the attempt states the certificate through the engine, and no user author can write the secret.",
+      "commit": "dbb37411a1559f3211b501c5c5d01eeaf6a6ef97",
+      "sources": [
+        [
+          "backend/app/primary/domain/secrets/secrets.go",
+          109
+        ],
+        [
+          "backend/app/primary/domain/secrets/node_access.go",
+          18
+        ],
+        [
+          "backend/app/primary/domain/acmeissue/manager.go",
+          154
+        ],
+        [
+          "backend/app/primary/domain/spacedomainpolicies/spacedomainpolicies.go",
+          212
+        ]
+      ]
+    },
+    {
+      "id": "RR-16",
+      "prior": "High",
+      "title": "Volume, asset and store roots are open to local users, and a root workload can leave a setuid file there",
+      "how": "Closed on 29 November by e9bc9af (v0.0.635), the day it was re-rated. The volume, asset cache and Nix store roots are created at 0700 and set to that mode at every agent start, so an existing node is converted when its agent restarts. A local account can no longer list the asset cache or enter a volume directory, and a setuid file or device node a workload leaves in its volume cannot be reached by path. Checked on the three nodes of the VM harness in a full run at the fix: the roots are 0700 and owned by root, an unprivileged user cannot list them, a host user whose uid equals a container's cannot reach that container's volume by path, and the container still writes its volume. A container is not affected, because it reaches a mount through its own mount namespace. The releases root stays 0755: it holds the public release binaries and no workload writes there. The same commit takes the owner of a volume from the container's resolved spec in place of a lookup among the node's accounts. One route is left and belongs to RR-02: a host account with the uid and gid of a container's process reaches that container's files through /proc/<pid>/root, where the kernel ignores a setuid bit and still opens a device node. Read again on 9 December 2026 at v0.0.650: holds. The roots are set to 0700 at every agent start, and the owner of a volume comes from the container's resolved spec.",
+      "commit": "e9bc9afc58fb2970c0a20c020d9c267f91f3f8dd",
+      "sources": [
+        [
+          "backend/ainit/ainit.go",
+          84
+        ],
+        [
+          "backend/app/installer/containerd.go",
+          51
+        ],
+        [
+          "backend/lib/engine/runner/container.go",
+          1229
+        ],
+        [
+          "testing-vms/test-orchestrator/volumecheck.go",
+          10
+        ]
+      ]
+    },
+    {
+      "id": "RR-28",
+      "prior": "High",
+      "title": "The release toolchain and HTTP modules carry denial-of-service advisories reachable on the public listeners",
+      "how": "Closed on 29 November. The fix of 23 November (12f2d8c) is in every release from v0.0.619. v0.0.618 was tagged and never published: the new scan step stopped its build on GO-2026-6974 in OpenTelemetry, which 0a3c3c3 fixed with a bump, so the release workflow's scan has run in CI and has stopped a release once. Both closure criteria are met at v0.0.633. govulncheck v1.8.0 with Go 1.27.4 and the vulnerability database of 24 November reports no advisory at symbol or module level for host, Linux/amd64 and Linux/arm64. The published v0.0.633 linux/amd64 binary matches its published checksum and reports go1.27.4, the current patch release, with golang.org/x/net v0.63.0 and containerd v2.3.7. The runtime pins are containerd 2.3.7 and runc 1.5.3, the newest patch of each line; runc 1.6.0 of 27 November and the containerd 2.4 line were not evaluated. Releases before v0.0.619 keep the advisories. Read again on 9 December 2026 at v0.0.650: holds. No pin went backwards, the release workflow still scans before the build, and the scan of 9 December is clean.",
+      "commit": "5738fcdc7b3ef48274da8a76b3fd348343aafe83",
+      "sources": [
+        [
+          "backend/go.mod",
+          3
+        ],
+        [
+          ".github/workflows/build.yml",
+          40
+        ],
+        [
+          ".github/workflows/build.yml",
+          57
+        ],
+        [
+          "backend/lib/runtimebin/runtimebin.go",
+          44
+        ]
+      ]
+    },
+    {
+      "id": "RR-05 (part)",
+      "prior": "High",
+      "title": "Port forwards can claim reserved host ports and those of other deployments",
+      "how": "Fixed in commit fa23e93 on 23 November; not released. A save is now refused when another deployment on the node forwards the same protocol and port, with UDP checked for the first time, and when the port belongs to the platform: the Web UI, cluster and enrollment listeners on the primary and the WireGuard port on every node. A forward on a port below 1024, or a TLS passthrough route on one other than 443, needs the new use_privileged_ports permission, which cluster admins hold and space admins and agent sessions do not; it is checked on every update like the other host permissions. A forward's DNAT rules now exclude loopback. A closure check shows a second TCP or UDP forward and a forward on the WireGuard port rejected at write time and a space admin denied port 22 (TestRecheckPortForwardClaimsRejectedAtWriteTime); unit tests cover the evaluator, the handler on every update kind and the settings change. One statement of the finding was wrong: a kernel test on Linux 6.12 shows a forward did not capture loopback traffic, it made the host's own service on that port time out on 127.0.0.1 and ::1; with the exclusion the service answers (TestForwardLeavesHostLoopbackAlone, run in a container). The VM harness passed with the new rules on the forwards it creates. Two forwards that already share a port keep running and neither can be saved until one moves. Still open as RR-05 at Medium: a port of 1024 or above that a host service uses. Released in v0.0.619; the closure check passes at v0.0.633. Read again on 9 December 2026 at v0.0.650: holds; the two laws are in lib/ingressplan and run on create, on every update and on a move. The fix was released in v0.0.619. The enrollment port is no longer a reservation, because the listener is gone.",
+      "commit": "73f163c6671d498cb7038375bcd8a49db93ffe8b",
+      "sources": [
+        [
+          "backend/lib/ingressplan/ingressplan.go",
+          239
+        ],
+        [
+          "backend/app/primary/domain/deployments/ingress_plan.go",
+          15
+        ],
+        [
+          "backend/app/primary/webuihandler/deployments.go",
+          122
+        ],
+        [
+          "backend/lib/network/nft_linux.go",
+          578
+        ],
+        [
+          "backend/app/primary/webuihandler/port_forward_claims_test.go",
+          22
+        ],
+        [
+          "backend/lib/netaudit/kernel_linux_test.go",
+          137
+        ]
+      ]
+    },
+    {
+      "id": "RR-27",
+      "prior": "High",
+      "title": "user:update alone issues a sign-in link for any account, including a cluster admin",
+      "how": "Fixed in commit ca3ff94 on 23 November. The route exists only on the unreleased branch, so no release carried the defect. PostV1UsersLink now requires create on user and on access, the gate user creation already had and the one auth.md documents. The 22 November reproduction no longer passes: the user holding only user:update is refused. A closure check gives a user every verb on the user type and no access management and finds it refused a link for a cluster admin, while an admin can still issue a link that redeems (TestRecheckSignInLinkRefusedWithoutAccessCreate). The project's own TestLinkIssueNeedsAccessCreate covers an admin target and a plain one. The rule explainer now lists create for the user type and says it also needs create on access, and the plan document's endpoint table matches. Two things were left as they are: the check is not target-aware, so issuing links cannot be delegated without access management, and user:update is now checked by no handler. The route first shipped in v0.0.619, with the fix; the closure check passes at v0.0.633. Read again on 9 December 2026 at v0.0.650: the sign-in link no longer exists. Its replacements, the user invite and the recovery link, are made by a cluster admin in a human session alone, and a user made or recovered by one is locked until a cluster admin approves it.",
+      "commit": "73f163c6671d498cb7038375bcd8a49db93ffe8b",
+      "sources": [
+        [
+          "backend/app/primary/webuihandler/enrol.go",
+          121
+        ],
+        [
+          "backend/app/primary/webuihandler/enrol_test.go",
+          132
+        ],
+        [
+          "frontend/src/lib/authzExplain.js",
+          186
+        ],
+        [
+          "docs/future-work/user-enrolment-and-passwords.md",
+          157
+        ]
+      ]
+    },
+    {
+      "id": "RR-13",
+      "prior": "Medium",
+      "title": "Space ids are reused after delete and nothing is cleaned up",
+      "how": "Closed in v0.0.617 by f22f158 and 87ae82c, confirmed on 22 November. Ids for every entity type now come from a per-type counter that only moves forward and is rebuilt from the never-compacted write log, so deleting the highest space no longer frees its id. DeleteSpace refuses, under the write lock, while the space still has a deployment, secret, config, asset, folder or network policy, or is named by an access grant, a grant template or a global rule, and the refusal says what stands in the way. A closure check deletes the highest space and gets a new id for the next one, and is refused the delete of a space holding a secret or named by a grant (TestRecheckSpaceIDNotReusedAndDeleteRefusedWhileReferenced); the project's own TestSpaceDeleteIsRefusedWhileInUse covers each kind. Not verified: an install that deleted a space before the v0.0.616 conversion, whose conversion code is no longer in the tree. Read again on 9 December 2026 at v0.0.650: holds. The id counter only moves forward, also on a rebuild from the log, and a delete of a space is refused while an entity refers to it. Whether the list of references covers the entity types added since, service accounts and node profiles, was not checked.",
+      "commit": "ef1f3508acdb7478f13fa695e7f02a3de8e4046f",
+      "sources": [
+        [
+          "backend/storage/primarydb/pq/materialise.go",
+          62
+        ],
+        [
+          "backend/app/primary/domain/nodes/spaces.go",
+          162
+        ],
+        [
+          "backend/app/primary/domain/nodes/spaces.go",
+          102
+        ],
+        [
+          "backend/app/primary/domain/authz/space_refs.go",
+          21
+        ]
+      ]
+    },
+    {
+      "id": "OD-12 (part)",
+      "prior": "Medium",
+      "title": "Passkey login updates append duplicate credentials and retain stale state",
+      "how": "Closed in v0.0.614 by 80b8fbd, confirmed on 22 November. The shared save callback replaces the credential with the same id in place and stamps it as used, so the record no longer grows and the verifier compares against the latest counter. A closure check saves one credential twice through the service callback and finds one row with the second counter (TestRecheckPasskeySaveReplacesByCredentialID). The clone warning is still never acted on; that half stays open as OD-12 at Low. Read again on 9 December 2026 at v0.0.650: holds. A save replaces by credential id.",
+      "commit": "ef1f3508acdb7478f13fa695e7f02a3de8e4046f",
+      "sources": [
+        [
+          "backend/app/primary/domain/users/users.go",
+          174
+        ],
+        [
+          "backend/app/primary/webuihandler/passkey.go",
+          60
+        ]
+      ]
+    },
+    {
+      "id": "OD-07",
+      "prior": "High",
+      "title": "A stolen worker key can renew its access without an effective revocation boundary",
+      "how": "Closed after the review by 60d73bc (v0.0.609) on 15 September. Nodes can now be evicted: the node moves to EVICTED in one commit, its placements are finalized, its system deployments are deleted and the scheduler never places on it again. Every cluster endpoint, including certificate renewal, resolves the client certificate's CN against member statuses only, so an evicted node's still-valid certificate is refused with 403, a reconnect is refused with node_evicted (410) and a live session receives a final evicted frame. The identifier is refused at enrollment forever; a reinstall is the only way back. Renewal still re-signs the presented key and there is no PKI-level serial denylist: on 15 September the project recorded the member-status check at the handler layer as the accepted revocation boundary for cluster certificates. The certificate-lifetime half of the problem remains open as RR-24. Unit tests cover the refusal without force, forced finalization, permanent re-enrollment refusal, the 403 on cluster endpoints and the session frame. Read again on 9 December 2026 at v0.0.650: holds. An evicted node is refused on every cluster route, the three chunk routes included, and an eviction is a write that cannot be undone. Two statements above changed: the system deployments were replaced by the software of a node, and there is no force, so an eviction is refused while a user deployment is placed on the node.",
+      "commit": "60d73bcb152cf52a4650b394d9ff505dc71f63cc",
+      "sources": [
+        [
+          "backend/app/primary/domain/nodes/evict.go",
+          81
+        ],
+        [
+          "backend/app/primary/clusterhandler/handler.go",
+          413
+        ],
+        [
+          "backend/app/primary/clusterhandler/handler.go",
+          439
+        ],
+        [
+          "backend/app/primary/domain/nodes/enrollment.go",
+          33
+        ],
+        [
+          "backend/app/secondary/eviction.go",
+          32
+        ]
+      ]
+    },
+    {
+      "id": "OD-04",
+      "prior": "High",
+      "title": "Workload certificates can carry another space's names",
+      "how": "Closed after the review by 23ae086 on 13 September. Extra names are now checked against the deployment's space at create, update and space move, and again in the issuer: a .internal name must lie in the deployment's own space-<id>.internal zone and a cluster-prefix address must be the deployment's own; external names are untouched. The audit's issuer reproduction no longer passes. Its deployments reproduction still passes because it calls the syntax-only mount validator, which has no space context; the corrected check through the create handler passes (od-04-closure-results.txt). Unit tests cover the helper, the validator, the issuer and the handler. Read again on 9 December 2026 at v0.0.650: holds, as a value law and an entity law, on create, on every update and on the clone of a move; the issuer checks again.",
+      "commit": "23ae0864b0e350f8ae91a50c25dd149464c6444e",
+      "sources": [
+        [
+          "backend/lib/network/names.go",
+          42
+        ],
+        [
+          "backend/app/primary/domain/deployments/validate.go",
+          757
+        ],
+        [
+          "backend/app/primary/domain/deployments/validate_layers.go",
+          128
+        ],
+        [
+          "backend/app/primary/domain/pki/issuer.go",
+          49
+        ]
+      ]
+    },
+    {
+      "id": "OD-01",
+      "prior": "Critical",
+      "title": "Nix image exporters execute with control-plane privileges",
+      "how": "b6ce56b moved Nix builds into a containerd container: default seccomp and capabilities, egress-only network, per-repository store, memory/CPU/pids limits, no agent environment. The host exec of the flake output is gone; layers are digest-verified on ingest. Read again on 9 December 2026 at v0.0.650: holds. A build runs in its container with the default seccomp profile, limits and no host execution of flake output. What a build reaches on the network is RR-22.",
+      "commit": "2ea3af1e8f141b0fff85012d1ed766af6c35b16f",
+      "sources": [
+        [
+          "backend/lib/engine/prepare/nixstore/build.go",
+          69
+        ],
+        [
+          "backend/lib/engine/prepare/nix2container/ingest.go",
+          153
+        ]
+      ]
+    },
+    {
+      "id": "OD-02 (part)",
+      "prior": "Critical",
+      "title": "Host-mount denylist bypassed with parent paths; space_admin could mount host paths",
+      "how": "The denylist now rejects parents of protected roots and /. Custom host mounts require use_host_mounts, held by cluster_admin only and excluded from agents. The audit's two mount reproductions no longer pass. The lexical symlink case remains open as OD-02 at Low. Read again on 9 December 2026 at v0.0.650: holds, as a value law on every write, and use_host_mounts is required on create, on update and on a move.",
+      "commit": "2ea3af1e8f141b0fff85012d1ed766af6c35b16f",
+      "sources": [
+        [
+          "backend/app/primary/domain/deployments/validate.go",
+          910
+        ],
+        [
+          "backend/app/primary/domain/authz/builtin.go",
+          108
+        ],
+        [
+          "backend/app/primary/webuihandler/deployments.go",
+          44
+        ]
+      ]
+    },
+    {
+      "id": "OD-03",
+      "prior": "High",
+      "title": "The bundled container runtime has published escape and DoS vulnerabilities",
+      "how": "Pinned containerd 2.3.5 and runc 1.5.1, the newest stable releases on the review date; the agent reconciles installed binaries against the pin at every start and never downgrades. The September containerd advisories are fixed in 2.3.5 or confined to the CRI plugin, which is not used. Read again on 9 December 2026 at v0.0.650: holds; the pins moved forward to containerd 2.3.7 and runc 1.5.3.",
+      "commit": "2ea3af1e8f141b0fff85012d1ed766af6c35b16f",
+      "sources": [
+        [
+          "backend/lib/runtimebin/runtimebin.go",
+          46
+        ],
+        [
+          "backend/lib/runtimebin/runtimebin.go",
+          60
+        ]
+      ]
+    },
+    {
+      "id": "OD-08",
+      "prior": "High",
+      "title": "Netproxy uses an HTTP/2 transport with a known infinite-loop vulnerability",
+      "how": "golang.org/x/net moved from v0.52.0 to v0.55.0; GO-2026-4918 was fixed in v0.53.0 and no longer appears in govulncheck for either target. Read again on 9 December 2026 at v0.0.650: holds; golang.org/x/net is v0.63.0.",
+      "commit": "2ea3af1e8f141b0fff85012d1ed766af6c35b16f",
+      "sources": [
+        [
+          "backend/go.mod",
+          28
+        ]
+      ]
+    },
+    {
+      "id": "12 Sep",
+      "prior": "High",
+      "title": "Unauthenticated enrollment hello rewrites a member node's identity",
+      "how": "Hellos for member identifiers are rejected inside the commit transaction, and the identifier is now the SHA-256 of the CSR's public key, verified on every hello, so only the key holder can act on an identifier. X-Forwarded-For is no longer trusted. Read again on 9 December 2026 at v0.0.650: there is no hello. A request for an identifier that exists is refused, the identifier is the hash of the key in the certificate request, and the report of a node changes its own reported fields alone.",
+      "commit": "2ea3af1e8f141b0fff85012d1ed766af6c35b16f",
+      "sources": [
+        [
+          "backend/app/primary/domain/nodes/enrollment.go",
+          30
+        ],
+        [
+          "backend/util/certu/sign.go",
+          395
+        ]
+      ]
+    },
+    {
+      "id": "12 Sep",
+      "prior": "High",
+      "title": "Host networking has no admin gate",
+      "how": "use_host_network is enforced on create, v2 update (including the saved spec) and space moves; only cluster_admin holds it. The policy-bypass half stays open as RR-04 at Medium. Read again on 9 December 2026 at v0.0.650: holds, in the engine, on create, on every update and on a move.",
+      "commit": "2ea3af1e8f141b0fff85012d1ed766af6c35b16f",
+      "sources": [
+        [
+          "backend/app/primary/webuihandler/deployments.go",
+          100
+        ],
+        [
+          "backend/app/primary/domain/authz/builtin.go",
+          30
+        ]
+      ]
+    },
+    {
+      "id": "12 Sep",
+      "prior": "Low",
+      "title": "The Nix build and exporter inherit the full service environment",
+      "how": "The build container's environment is constructed explicitly (TMPDIR, HOME and the CA bundle variables); no host environment, token or credential is forwarded, and the checkout is read-only with .git masked. Read again on 9 December 2026 at v0.0.650: holds. A build is given an explicit environment and nothing of the agent's.",
+      "commit": "2ea3af1e8f141b0fff85012d1ed766af6c35b16f",
+      "sources": [
+        [
+          "backend/lib/engine/prepare/nixstore/build.go",
+          88
+        ]
+      ]
+    }
+  ],
+  "accepted": [
+    {
+      "id": "OD-05",
+      "prior": "High",
+      "title": "Agent secret restrictions can be bypassed through controlled workloads",
+      "position": "AP-1 / AP-2",
+      "why": "The behaviour is present at v0.0.650 by reading: a delegated session denied reveal can still bind a secret into a workload it controls. The project records this as documented authority: secret : reveal bounds the direct path only, and deployment create or update in a space is a second, intended path to the secrets that can be bound from that space. Since v0.0.639 adding a reference also needs view on the secret, which the built-in agent rules give, so the outcome is the same. The built-in agent defaults withhold reveal and view_logs as a guard rail against accidental disclosure, not as an isolation boundary. Operators who need a value kept from an agent must scope its deployment permissions away from the secret's space, or withhold view on the secret. Under security-severity.md this is Informational. Two sentences of AP-1 in auth.md are out of date and should be corrected there: a deployment write does check view on an added secret reference, and the route AP-1 names for creating a secret no longer exists (the rule is in the engine: stating a value needs reveal). The reproduction of 22 November no longer compiles against the engine and was not rerun.",
+      "sources": [
+        [
+          "backend/storage/primarydb/state/deployment_refs.go",
+          54
+        ],
+        [
+          "backend/storage/primarydb/state/write_deployments.go",
+          305
+        ],
+        [
+          "backend/lib/authz/builtin.go",
+          120
+        ]
+      ],
+      "commit": "b193377ff3f5bcd2400d0a085413ba0cdcab5d01"
+    }
+  ]
+}

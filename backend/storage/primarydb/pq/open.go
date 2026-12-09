@@ -137,24 +137,70 @@ func (q *Queries) OnStorageFailure(fn func(context.Context, error)) {
 }
 
 // addedColumns is the columns a release after v0.0.646 added to a table of
-// format 7. An open adds each to a database that was created without it.
-var addedColumns = []struct{ table, column, definition string }{
-	{"scheduled_instances", "pending_resource", "INTEGER NOT NULL DEFAULT 0"},
-	{"scheduled_instance_status", "runner_devices", "TEXT NOT NULL DEFAULT ''"},
-	{"scheduled_instance_status_history", "runner_devices", "TEXT NOT NULL DEFAULT ''"},
+// format 7. An open adds each to a database that was created without it, and
+// then runs fill, which states the column on the rows the database holds.
+var addedColumns = []struct{ table, column, definition, fill string }{
+	{"scheduled_instances", "pending_resource", "INTEGER NOT NULL DEFAULT 0", ""},
+	{"scheduled_instance_status", "runner_devices", "TEXT NOT NULL DEFAULT ''", ""},
+	{"scheduled_instance_status_history", "runner_devices", "TEXT NOT NULL DEFAULT ''", ""},
+	{"scheduled_instances", "ending", "INTEGER NOT NULL DEFAULT 0", `UPDATE scheduled_instances SET ending = 1 WHERE state = 2`},
+}
+
+// instanceViewMarks is what removes the in_view mark of an instance from a
+// database of a release up to v0.0.650, where a final instance could be in
+// the view state. A version that only such an instance held in the view
+// state leaves it first.
+var instanceViewMarks = []string{
+	`UPDATE deployment_versions SET in_view = 0 WHERE in_view = 1 AND deleted = 0
+  AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.id = deployment_versions.deployment_id AND d.version = deployment_versions.version)
+  AND NOT EXISTS (SELECT 1 FROM scheduled_instances i WHERE i.deployment_id = deployment_versions.deployment_id
+    AND i.deployment_version = deployment_versions.version AND i.state != 2)`,
+	`UPDATE deployment_versions SET in_view = 0 WHERE in_view = 1 AND deleted = 1
+  AND NOT EXISTS (SELECT 1 FROM deployment_versions o WHERE o.deployment_id = deployment_versions.deployment_id AND o.deleted = 0 AND o.in_view = 1)`,
+	`DROP INDEX IF EXISTS idx_scheduled_instances_view`,
+	`ALTER TABLE scheduled_instances DROP COLUMN in_view`,
+}
+
+func hasColumn(db *sql.DB, table, column string) bool {
+	var present int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&present); err != nil {
+		panic(fmt.Errorf("reading the columns of %s: %w", table, err))
+	}
+	return present != 0
+}
+
+func dropInstanceViewMarks(db *sql.DB) {
+	if !hasColumn(db, "scheduled_instances", "in_view") {
+		return
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		panic(fmt.Errorf("removing scheduled_instances.in_view: %w", err))
+	}
+	defer tx.Rollback()
+	for _, statement := range instanceViewMarks {
+		if _, err := tx.Exec(statement); err != nil {
+			panic(fmt.Errorf("removing scheduled_instances.in_view: %w", err))
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		panic(fmt.Errorf("removing scheduled_instances.in_view: %w", err))
+	}
 }
 
 func addColumns(db *sql.DB) {
 	for _, c := range addedColumns {
-		var present int64
-		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&present); err != nil {
-			panic(fmt.Errorf("reading the columns of %s: %w", c.table, err))
-		}
-		if present != 0 {
+		if hasColumn(db, c.table, c.column) {
 			continue
 		}
 		if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.column + ` ` + c.definition); err != nil {
 			panic(fmt.Errorf("adding %s.%s: %w", c.table, c.column, err))
+		}
+		if c.fill == "" {
+			continue
+		}
+		if _, err := db.Exec(c.fill); err != nil {
+			panic(fmt.Errorf("filling %s.%s: %w", c.table, c.column, err))
 		}
 	}
 }
@@ -163,6 +209,7 @@ func Open(dbPath string) *Queries {
 	db := sqlitedb.MustOpenWriter(dbPath)
 	requireDataModelFormat(db)
 	addColumns(db)
+	dropInstanceViewMarks(db)
 	sqlitedb.ApplySchema(db, schemaFiles, "sql/schema*.sql")
 	markFormatVersion(db)
 	return &Queries{db: &conn{raw: db, root: db, failure: &failure{}}}

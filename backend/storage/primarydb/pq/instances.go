@@ -8,20 +8,21 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-const instanceColumns = `e.id, e.deployment_id, e.deployment_version, e.node_id, e.instance_ordinal, e.state, e.pending_resource, e.metadata`
+const instanceColumns = `e.id, e.deployment_id, e.deployment_version, e.node_id, e.instance_ordinal, e.state, e.pending_resource, e.ending, e.metadata`
 
 const latestInstanceStatusJoin = ` LEFT JOIN scheduled_instance_status s ON s.scheduled_instance_id = e.id`
 
 func scanInstanceEventInto(event *InstanceEvent, extra []any, row scanner) error {
-	var state, pending int64
+	var state, pending, ending int64
 	dest := []any{&event.InstanceID, &event.Value.Deployment.DeploymentID, &event.Value.Deployment.Version,
-		&event.Value.NodeID, &event.Value.InstanceOrdinal, &state, &pending, metadataInto(&event.Meta)}
+		&event.Value.NodeID, &event.Value.InstanceOrdinal, &state, &pending, &ending, metadataInto(&event.Meta)}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return err
 	}
 	event.Value.ID = event.InstanceID
 	event.Value.State = apigen.InstanceTarget(state)
 	event.Value.PendingResource = apigen.PendingResource(pending)
+	event.Value.Ending = apigen.InstanceEnding(ending)
 	return nil
 }
 
@@ -65,18 +66,6 @@ func (q *Queries) ListAllInstances(ctx context.Context) ([]*InstanceEvent, error
 	return q.queryInstanceEvents(ctx, ``)
 }
 
-// ListViewInstances returns the instances of the view state: the non-final
-// ones plus the newest final per ordinal of a live deployment.
-func (q *Queries) ListViewInstances(ctx context.Context) ([]*InstanceEvent, error) {
-	return q.queryInstanceEvents(ctx, `WHERE e.in_view = 1`)
-}
-
-// ListViewInstancesOf returns the instances of one deployment that are in
-// the view state.
-func (q *Queries) ListViewInstancesOf(ctx context.Context, deploymentID uint64) ([]*InstanceEvent, error) {
-	return q.queryInstanceEvents(ctx, `WHERE e.deployment_id = ? AND e.in_view = 1`, deploymentID)
-}
-
 // ListInstancesOfDeployment returns every instance a deployment ever had.
 func (q *Queries) ListInstancesOfDeployment(ctx context.Context, deploymentID uint64) ([]apigen.Instance, error) {
 	events, err := q.queryInstanceEvents(ctx, `WHERE e.deployment_id = ?`, deploymentID)
@@ -103,10 +92,10 @@ func (q *Queries) ListInstancesForNode(ctx context.Context, nodeID uint64) ([]*I
 	return q.queryInstanceEvents(ctx, `WHERE e.node_id = ?`, nodeID)
 }
 
-// ListViewInstancesForNode returns the instances of a node that are in the
-// view state.
-func (q *Queries) ListViewInstancesForNode(ctx context.Context, nodeID uint64) ([]*InstanceEvent, error) {
-	return q.queryInstanceEvents(ctx, `WHERE e.node_id = ? AND e.in_view = 1`, nodeID)
+// ListNonFinalInstancesForNode returns the instances of a node that are not
+// final.
+func (q *Queries) ListNonFinalInstancesForNode(ctx context.Context, nodeID uint64) ([]*InstanceEvent, error) {
+	return q.queryInstanceEvents(ctx, `WHERE e.node_id = ? AND e.state != ?`, nodeID, int64(apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED))
 }
 
 // ListPlacedInstancesForNode returns the instances of a node that hold what
@@ -211,13 +200,18 @@ func (q *Queries) reduceInstance(ctx context.Context, md *apigen.WriteMetadata, 
 	if inst == nil {
 		return fmt.Errorf("payload has no instance")
 	}
-	return q.exec(ctx, `INSERT INTO scheduled_instances (id, deployment_id, deployment_version, node_id, instance_ordinal, state, pending_resource, metadata)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	ending := inst.Ending
+	// A write of a release up to v0.0.650 finalises an instance and states no ending.
+	if inst.State.IsFinal() && ending == apigen.InstanceEnding_INSTANCE_ENDING_UNSPECIFIED {
+		ending = apigen.InstanceEnding_INSTANCE_ENDING_CONFIRMED
+	}
+	return q.exec(ctx, `INSERT INTO scheduled_instances (id, deployment_id, deployment_version, node_id, instance_ordinal, state, pending_resource, ending, metadata)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET deployment_id = excluded.deployment_id, deployment_version = excluded.deployment_version,
   node_id = excluded.node_id, instance_ordinal = excluded.instance_ordinal, state = excluded.state,
-  pending_resource = excluded.pending_resource, metadata = excluded.metadata`,
+  pending_resource = excluded.pending_resource, ending = excluded.ending, metadata = excluded.metadata`,
 		id, inst.Deployment.DeploymentID, inst.Deployment.Version, inst.NodeID, int64(inst.InstanceOrdinal), int64(inst.State),
-		int64(inst.PendingResource), metadataBlob(md))
+		int64(inst.PendingResource), int64(ending), metadataBlob(md))
 }
 
 func (q *Queries) deleteInstanceRow(ctx context.Context, id uint64) error {

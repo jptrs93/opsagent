@@ -134,6 +134,43 @@ export function historyRecords(history) {
     })};
 }
 
+const instanceIdOf = (state) => Number(state.instance?.id || 0);
+
+// A deployment as its history gives it: the newest instance of each ordinal
+// with its last status, as a row of the stream holds the instances that are
+// not final. History entries arrive newest first, so the first status seen
+// for an instance is its last one.
+export function historyItem(record, history) {
+    const configs = new Map();
+    const statuses = new Map();
+    for (const entry of history?.entries || []) {
+        const config = entry?.value?.deployment;
+        if (config && !deploymentDeleted(config)) configs.set(Number(config.meta?.version || 0), config);
+        const status = entry?.value?.status;
+        const instanceId = Number(status?.instanceId || 0);
+        if (instanceId && !statuses.has(instanceId)) statuses.set(instanceId, status);
+    }
+    const allInstances = (history?.instances || [])
+        .filter(instance => Number(instance?.id || 0) > 0)
+        .map(instance => {
+            const config = configs.get(Number(instance.deployment?.version || 0)) || null;
+            return {instance, config, status: statusWithRunningVersion(config, instance, statuses.get(Number(instance.id)))};
+        })
+        .sort((a, b) => instanceIdOf(a) - instanceIdOf(b));
+    const newest = new Map();
+    for (const state of allInstances) newest.set(Number(state.instance.instanceOrdinal || 0), state);
+    const instances = [...newest.values()].sort((a, b) => instanceIdOf(a) - instanceIdOf(b));
+    const runtime = instances.at(-1);
+    return {
+        config: record,
+        instances,
+        allInstances,
+        instance: runtime?.instance,
+        status: runtime?.status,
+        pinnedConfig: runtime?.config,
+    };
+}
+
 // A deleted deployment of the recently deleted list as a DeploymentRecord:
 // the version that deleted it, read as its last document. The state tree
 // holds a deleted deployment the same way.

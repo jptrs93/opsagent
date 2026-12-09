@@ -1,0 +1,146 @@
+import "entities/core"
+
+// One tree for a cluster. A node receives the content under the paths it
+// takes, and nothing of the rest.
+//
+// - The tree is a mechanism for distributing state to a node that sees a
+//   part. The node that distributes builds it from core state: the primary,
+//   or a distributor. It is a local concern of that node, which can rebuild
+//   it and keep a copy on disk.
+// - The tree has no hashes and no root, and it is not under the seal of a
+//   block. A node checks nothing in what it receives.
+// - The paths a node takes are held by the node that distributes. They are
+//   not in the tree.
+// - The definition states the nesting and where a leaf is. A field marked
+//   leaf is sent and replaced whole. Every other level is a branch.
+// - The elements of a list are held in the order of their id, which is the
+//   first field of the element. The code holds the id beside the element, and
+//   the bytes of a leaf do not repeat it. A list of plain values is content
+//   of one leaf.
+// - The tree holds no sequence number.
+// - A path is a list of integers: the tag of each field and the id of each
+//   element on the way. The tag of a list that is the only content of its
+//   element is left out. The tags are those of the built paths.
+//       [3, 12, 4, 88]       node_exclusive, node 12, assigned, instance 88
+//       [4, 4, 3, 12]        peers, by_space, space 3, node 12
+//       [5, 3, 32, 4, 90]    routes, space 3, deployment 32, placements, instance 90
+//       [7, 2, 3]            rules, by_dest, space 3
+
+type PeerNode {
+    underlay_address@1: ?(core.IPv4Address@1 | core.IPv6Address@2)
+    wg_public_key@2: string
+    wg_listen_port@3: core.Port
+}
+
+type Peer@C6 {
+    node_id@1: core.Node.id
+    peer_node@2: PeerNode
+}
+
+type Rule {
+    source@1: type RulePeer@C7 {
+        space_id@1: core.Space.id
+        deployment_id@2: ?core.Deployment.id
+    }
+    destination@2: RulePeer
+    ports@3: []core.NetworkPolicy.NetPortMatch
+}
+
+type NodeProjectionTree@M {
+    cluster@2: leaf type ClusterULA {
+        ula_prefix@1: [6]u8
+    }
+    node_exclusive@3: []type NodeExclusive@C8 {
+        node_id@1: leaf core.Node.id
+        assigned@4: []leaf type Assignment@C9 {
+            instance_id@1: core.Instance.id
+            instance@2: core.Instance
+            config@3: core.Deployment
+        }
+        live@5: leaf []type LiveDeployment@C10 {
+            deployment_id@1: core.Deployment.id
+            volume_id@2: u64
+        }
+        reserve @6
+        // the node's own entry, with what only the node reads
+        self@7: leaf type SelfNode {
+            peer_node@1: PeerNode
+            ingress_publish@2: []type IngressPublish {
+                address@1: ?(core.IPv4Address@1 | core.IPv6Address@2)
+                port@2: core.Port
+            }
+        }
+        // Built on 2026-12-07. The node's own entity and the version the
+        // state holds it at: the report of the node is a write of the node
+        // at the next version.
+        entity@8: leaf type NodeEntityLeaf {
+            node@1: core.Node
+            version@2: u32
+        }
+    }
+    peers@4: type Peers {
+        by_space@4: []type SpacePeers@C11 {
+            space_id@1: leaf core.Space.id
+            nodes@2: []leaf Peer
+        }
+        // the hosts and the publishers of a deployment whose ingress another node publishes
+        by_ingress@5: []type IngressPeers@C12 {
+            deployment_id@1: leaf core.Deployment.id
+            nodes@2: []leaf Peer
+        }
+    }
+    routes@5: []type SpaceRoutes@C13 {
+        space_id@1: leaf core.Space.id
+        deployments@2: []type DeploymentRoutes@C14 {
+            deployment_id@1: leaf core.Deployment.id
+            placements@4: []leaf type Placement@C15 {
+                instance_id@1: core.Instance.id
+                hosting_node_id@2: core.Node.id
+                ordinal@3: u32
+            }
+            serving@5: []type ServingOrdinal {
+                ordinal@1: leaf u32
+                nodes@2: []leaf type ServingNode@C16 {
+                    node_id@1: core.Node.id
+                }
+            }
+        }
+    }
+    dns@6: []type SpaceDns@C17 {
+        space_id@1: leaf core.Space.id
+        services@2: []leaf type DnsService@C18 {
+            deployment_id@1: core.Deployment.id
+            name@2: string
+            ordinals@3: []u32
+        }
+    }
+    rules@7: type Rules {
+        by_source@1: []type SpaceRules@C19 {
+            space_id@1: leaf core.Space.id
+            targets@2: []type TargetRules {
+                // 0 = the whole space
+                deployment_id@1: leaf u64
+                rules@2: []leaf type PolicyRule@C20 {
+                    policy_id@1: core.NetworkPolicy.id
+                    rule@2: Rule
+                }
+            }
+        }
+        by_dest@2: []SpaceRules
+    }
+    // Built on 2026-12-01. A node takes the group of every hostname it
+    // publishes. The path element of a group is the first 8 bytes of the
+    // SHA-256 of its hostname, chosen while building. The hostname leaf is
+    // not written: an attempt carries its hostname.
+    //
+    // Since 2026-12-06 an attempt is held with the version the state holds
+    // it at: a report of the node is a write of the attempt at the next
+    // version. Element 2 held the attempt alone, up to v0.0.643.
+    acme@8: []type AcmeHostname {
+        hostname@1: leaf string
+        attempts@3: []leaf type NodeAcmeAttempt {
+            attempt@1: core.AcmeIssuanceAttempt
+            version@2: u32
+        }
+    }
+}

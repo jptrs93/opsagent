@@ -242,7 +242,7 @@ func (q *Queries) ChunkTotals(ctx context.Context, kind apigen.CoreEntityType) (
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.db.QueryContext(ctx, `SELECT node_id, is_local, archive, COUNT(*), SUM(size_bytes), MAX(archived_time) FROM `+t.name+` GROUP BY node_id, is_local, archive ORDER BY node_id`)
+	rows, err := q.db.QueryContext(ctx, `SELECT node_id, is_local, archive, COUNT(*), CAST(TOTAL(size_bytes) AS INTEGER), MAX(archived_time) FROM `+t.name+` GROUP BY node_id, is_local, archive ORDER BY node_id`)
 	if err != nil {
 		return nil, err
 	}

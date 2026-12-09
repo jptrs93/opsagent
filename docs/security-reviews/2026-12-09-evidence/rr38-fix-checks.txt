@@ -1,0 +1,31 @@
+# The two reproductions of RR-38 of 9 December, run unchanged against v0.0.651 (FAIL = the behaviour no longer reproduces)
+=== RUN   TestRecheckChunkListingIsUnboundedAndAnOversizedRecordStopsThePrimary
+    security_recheck_20261209_test.go:48: invalid_chunk_sync
+--- FAIL: TestRecheckChunkListingIsUnboundedAndAnOversizedRecordStopsThePrimary (0.02s)
+=== RUN   TestRecheckAChunkSizeOfTwoToThe63StopsThePrimaryOnTheListing
+    security_recheck_20261209_test.go:85: a listing of one record with a size of 2^63 did not reach the stop of the process (err=invalid_chunk_sync)
+--- FAIL: TestRecheckAChunkSizeOfTwoToThe63StopsThePrimaryOnTheListing (0.01s)
+FAIL
+FAIL	github.com/jptrs93/opsagent/backend/app/primary/domain/chunks	0.326s
+FAIL
+
+# What the fix leaves, against v0.0.651 (PASS = still present)
+=== RUN   TestFixCheckANodeStillListsAnyNumberOfRecordsOverSeveralRequests
+    security_fix_check_rr38_test.go:26: REMAINS: 3 requests of 10000 chunks each, for 3 days, left 30000 records of one node, with the archive off. Nothing bounds the records of a node, the days it lists or the rate of its requests (RR-38).
+--- PASS: TestFixCheckANodeStillListsAnyNumberOfRecordsOverSeveralRequests (1.73s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/chunks	2.034s
+
+# The tests the fix added, at v0.0.651 (PASS = the closure holds)
+=== RUN   TestValueLawsOfTheChunks
+--- PASS: TestValueLawsOfTheChunks (0.00s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/apigen	0.248s
+=== RUN   TestSyncRefusesAChunkThatBreaksAValueLaw
+--- PASS: TestSyncRefusesAChunkThatBreaksAValueLaw (0.02s)
+=== RUN   TestSyncRefusesAListingAboveTheLimitOfOneRequest
+--- PASS: TestSyncRefusesAListingAboveTheLimitOfOneRequest (0.56s)
+=== RUN   TestStatusSumsSizesPastTheRangeOfAnInteger
+--- PASS: TestStatusSumsSizesPastTheRangeOfAnInteger (0.01s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/chunks	1.035s

@@ -16,33 +16,33 @@ import (
 	"github.com/jptrs93/opsagent/backend/apigen"
 )
 
-// Watcher watches one NetState protobuf file. Snapshots are immutable after
+// Watcher watches one WorkerLocalNetState protobuf file. Snapshots are immutable after
 // publication and may be shared by subscribers.
 type Watcher struct {
 	path string
 	ctx  context.Context
 
 	mu          sync.Mutex
-	snapshot    *apigen.NetState
-	subscribers map[chan *apigen.NetState]struct{}
+	snapshot    *apigen.WorkerLocalNetState
+	subscribers map[chan *apigen.WorkerLocalNetState]struct{}
 }
 
 func New(path string) *Watcher {
 	return &Watcher{
 		path:        filepath.Clean(path),
 		ctx:         logu.AddTag(context.Background(), "NetstateWatch"),
-		subscribers: make(map[chan *apigen.NetState]struct{}),
+		subscribers: make(map[chan *apigen.WorkerLocalNetState]struct{}),
 	}
 }
 
 // SnapshotAndSubscribe atomically returns the latest snapshot and a channel
 // for later snapshots. The channel is coalesced: a slow subscriber always
 // receives the most recent state rather than blocking the file watcher.
-func (w *Watcher) SnapshotAndSubscribe() (*apigen.NetState, <-chan *apigen.NetState, func()) {
+func (w *Watcher) SnapshotAndSubscribe() (*apigen.WorkerLocalNetState, <-chan *apigen.WorkerLocalNetState, func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	updates := make(chan *apigen.NetState, 1)
+	updates := make(chan *apigen.WorkerLocalNetState, 1)
 	w.subscribers[updates] = struct{}{}
 	var once sync.Once
 	return w.snapshot, updates, func() {
@@ -99,7 +99,7 @@ func (w *Watcher) reload() error {
 	if err != nil {
 		return err
 	}
-	next, err := apigen.DecodeNetState(b)
+	next, err := apigen.DecodeWorkerLocalNetState(b)
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func (w *Watcher) reload() error {
 	return nil
 }
 
-func (w *Watcher) publish(next *apigen.NetState) {
+func (w *Watcher) publish(next *apigen.WorkerLocalNetState) {
 	if next == nil {
 		return
 	}

@@ -1441,6 +1441,11 @@ func (m *Instance) validate(seen map[any]bool) error {
 	default:
 		return newValidationError([]string{"pending_resource"}, "must be a defined enum value")
 	}
+	switch int32(m.Ending) {
+	case 0, 1, 2, 3:
+	default:
+		return newValidationError([]string{"ending"}, "must be a defined enum value")
+	}
 	return nil
 }
 
@@ -7595,8 +7600,8 @@ func (m *NetMapStatus) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *NetState) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *NetState) validate(seen map[any]bool) error {
+func (m *WorkerLocalNetState) Validate() error { return m.validate(make(map[any]bool)) }
+func (m *WorkerLocalNetState) validate(seen map[any]bool) error {
 	if m == nil {
 		return newValidationError(nil, "message is nil")
 	}

@@ -224,12 +224,17 @@ func (p *schedulerPass) set(instance *schedulingInstance, target apigen.Instance
 	if instance.Event.Value.State == target {
 		return
 	}
-	if target == apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED && instance.Event.Value.State.OnNode() {
-		p.freed[instance.Event.Value.NodeID] = true
-	}
 	instance.Event.Value.State = target
 	instance.Event.Value.PendingResource = 0
 	instance.Event.Meta = p.write(pq.Update, &instance.Event.Value)
+}
+
+func (p *schedulerPass) finalize(instance *schedulingInstance, ending apigen.InstanceEnding) {
+	if instance.Event.Value.State.OnNode() {
+		p.freed[instance.Event.Value.NodeID] = true
+	}
+	instance.Event.Value.Ending = ending
+	p.set(instance, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
 }
 
 // short is the resource the node of a deployment is short of for one more
@@ -259,7 +264,7 @@ func (p *schedulerPass) step(cfg *apigen.DeploymentRecord, instances []schedulin
 		obsolete := cfg != nil && inst.Deployment.Version != cfg.Version() && inst.InstanceOrdinal == defaultInstanceOrdinal
 		if inst.State == apigen.InstanceTarget_INSTANCE_TARGET_PENDING {
 			if !running || obsolete {
-				p.set(entry, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+				p.finalize(entry, apigen.InstanceEnding_INSTANCE_ENDING_NEVER_PLACED)
 			}
 			continue
 		}
@@ -367,6 +372,6 @@ func terminalRunnerStatus(runner apigen.Maybe[apigen.RunnerStatus]) bool {
 
 func (p *schedulerPass) finalizeStopped(instance *schedulingInstance) {
 	if instance.Event.Value.State == apigen.InstanceTarget_INSTANCE_TARGET_TERMINATE && terminalRunnerStatus(instance.Status.Runner) {
-		p.set(instance, apigen.InstanceTarget_INSTANCE_TARGET_FINALIZED)
+		p.finalize(instance, apigen.InstanceEnding_INSTANCE_ENDING_CONFIRMED)
 	}
 }

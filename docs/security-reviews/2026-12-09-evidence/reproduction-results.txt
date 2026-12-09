@@ -1,0 +1,26 @@
+# 11 September registry reproductions rerun unchanged against 955bed54 (PASS = behaviour still present)
+=== RUN   TestAuditRegistryRealmCallsLoopback
+    security_audit_20260911_test.go:17: REPRODUCED: registry bearer realm triggers a GET to a loopback HTTP URL.
+--- PASS: TestAuditRegistryRealmCallsLoopback (0.00s)
+=== RUN   TestAuditRegistryPaginationForwardsBearerToAnotherOrigin
+    security_audit_20260911_test.go:31: REPRODUCED: non-GHCR registry pagination sends bearer token to another origin over HTTP. All traffic stayed on loopback.
+--- PASS: TestAuditRegistryPaginationForwardsBearerToAnotherOrigin (0.00s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/versionprovider	0.277s
+
+# Reproduction of RR-39 written on 29 November, rerun unchanged against 955bed54
+=== RUN   TestRecheckReadinessResumeChmodFollowsASwappedSymlink
+    security_recheck_20261129_test.go:88: REPRODUCED: in 3 of 972 resumes a symlink renamed over readiness.sock after the bind made the agent's chmod set mode 0666 on the file it points at, which started at 0600 outside the run directory (0 resumes failed instead). The loop stops at the third hit. Run as one user on the test machine with a polling goroutine as the container; no container, no root (RR-39).
+--- PASS: TestRecheckReadinessResumeChmodFollowsASwappedSymlink (0.23s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/lib/engine/runner	0.475s
+
+# Reproduction of RR-38 written on 9 December against 955bed54
+=== RUN   TestRecheckChunkListingIsUnboundedAndAnOversizedRecordStopsThePrimary
+    security_recheck_20261209_test.go:69: REPRODUCED: with the archive off, one listing of 1465290 bytes from one node created 20000 chunk records in a single block, with no limit on count or day range; two further records with a size of 2^63-1 were accepted, and the next read of the archive status called the engine's stop of the process (os.Exit(1) outside a test) with: SQL logic error: integer overflow (1) (RR-38).
+--- PASS: TestRecheckChunkListingIsUnboundedAndAnOversizedRecordStopsThePrimary (1.20s)
+=== RUN   TestRecheckAChunkSizeOfTwoToThe63StopsThePrimaryOnTheListing
+    security_recheck_20261209_test.go:87: REPRODUCED: a listing from one node that holds one record with a size of 2^63 bytes called the engine's stop of the process (os.Exit(1) outside a test) inside the write, with: reduce 24 2 in block 3: sql: converting argument $10 type: uint64 values with high bit set are not supported. The listing returned: <nil> (RR-38).
+--- PASS: TestRecheckAChunkSizeOfTwoToThe63StopsThePrimaryOnTheListing (0.01s)
+PASS
+ok  	github.com/jptrs93/opsagent/backend/app/primary/domain/chunks	1.451s

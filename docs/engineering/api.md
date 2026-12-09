@@ -2,7 +2,7 @@
 
 ## Overview
 
-The API is HTTP + binary protobuf v3. Each service has its own file — `api-contract/api_service.proto` and `cluster_service.proto` — holding its RPC definitions and per-route access policies; model messages are split per entity into `api-contract/model/<entity>.proto` (data model shapes) and `api-contract/model_<entity>_operations.proto` (endpoint request/response shapes). The generator concatenates every file into one schema before running, so a message defined in any of them is visible to all. The contract was written from the DSL under `datamodel/`: an entity shape is the DSL's and field numbers equal the DSL tags. The DSL states the target design, so it differs from the contract where the target is not built (a root key held as an entity, a signature on each mutation and a state root in each seal, a `WriteMetadata` with no `created_time`, no `NodeProjection` around a `ProjectionFrame`, a `ProjectionFrame` with no hashes and no status watermarks, which the primary sends at the start of a node's write connection). The files are one for each entity: `datamodel/core/` for the core entities, the sessions among them, `datamodel/reported/` for the statuses and chunk records, `datamodel/state_trees/` for the two state trees, the write metadata and the node projection tree, `datamodel/block_log_proposed/block.dm` for the block, `datamodel/wire/node_projection.dm` for what the primary sends a node, and `datamodel/materialised_node_local/netstate.dm` for the rendered `NetState`. Go and JS code is generated from the proto schema using [cleanproto](https://github.com/jptrs93/cleanproto/blob/main/README.md), the branch `feat/go-presence-and-oneofs` pinned by commit in `api-contract/proto_generate.sh` (a sibling `../cleanproto` checkout is used when present), whose Go output carries presence and unions: an `optional` field is a `Maybe[T]` (`Present`, `Value`), a `oneof` is a `<Msg>ValueOneof` struct of pointers of which exactly one is set, every message has `Validate()` from its `buf.validate` rules, `Encode()` panics on a message that fails validation, and `EncodeChecked()` returns the error instead. Ids are `uint64` on the wire and in Go. In JS a 64-bit integer field is a `bigint` unless it carries `(cp.js_type) = "number"`, which decodes to a number and throws beyond the safe integer range; every id, block number, write number, counter and epoch-millisecond field carries the option except the sample times `MetricsSample.time` and `NodeMetricsSample.time` (epoch milliseconds). Those two, the nanosecond fields `RawLogLine.time`, `LogRecord.time`, `LogChunk.min_time` and `LogChunk.max_time`, and the random file number `LogChunk.seq` stay `bigint`. `lib/network` keeps `int32` addressing ids internally and callers narrow at that boundary.
+The API is HTTP + binary protobuf v3. Each service has its own file — `api-contract/api_service.proto` and `cluster_service.proto` — holding its RPC definitions and per-route access policies; model messages are split per entity into `api-contract/model/<entity>.proto` (data model shapes) and `api-contract/model_<entity>_operations.proto` (endpoint request/response shapes). The generator concatenates every file into one schema before running, so a message defined in any of them is visible to all. The contract was written from the DSL under `datamodel/`: an entity shape is the DSL's and field numbers equal the DSL tags. The DSL states the target design, so it differs from the contract where the target is not built (a root key held as an entity, a signature on each mutation and a state root in each seal, a `WriteMetadata` with no `created_time`, no `NodeProjection` around a `ProjectionFrame`, a `ProjectionFrame` with no hashes and no status watermarks, which the primary sends at the start of a node's write connection). The files are one for each entity: `datamodel/entities/core/` for the core entities, the sessions among them, `datamodel/entities/reported/` for the statuses and chunk records, `datamodel/materialised/` for the two state trees, the write metadata and the node projection tree, `datamodel/block/block.dm` for the block, `datamodel/wire/node_projection.dm` for what the primary sends a node, and `datamodel/materialised/worker_local_net_state.dm` for the rendered `WorkerLocalNetState`. Go and JS code is generated from the proto schema using [cleanproto](https://github.com/jptrs93/cleanproto/blob/main/README.md), the branch `feat/go-presence-and-oneofs` pinned by commit in `api-contract/proto_generate.sh` (a sibling `../cleanproto` checkout is used when present), whose Go output carries presence and unions: an `optional` field is a `Maybe[T]` (`Present`, `Value`), a `oneof` is a `<Msg>ValueOneof` struct of pointers of which exactly one is set, every message has `Validate()` from its `buf.validate` rules, `Encode()` panics on a message that fails validation, and `EncodeChecked()` returns the error instead. Ids are `uint64` on the wire and in Go. In JS a 64-bit integer field is a `bigint` unless it carries `(cp.js_type) = "number"`, which decodes to a number and throws beyond the safe integer range; every id, block number, write number, counter and epoch-millisecond field carries the option except the sample times `MetricsSample.time` and `NodeMetricsSample.time` (epoch milliseconds). Those two, the nanosecond fields `RawLogLine.time`, `LogRecord.time`, `LogChunk.min_time` and `LogChunk.max_time`, and the random file number `LogChunk.seq` stay `bigint`. `lib/network` keeps `int32` addressing ids internally and callers narrow at that boundary.
 
 The split follows the security boundary, not just size: each service is served on a different listener with a different notion of caller identity, so which file an RPC lives in decides what can reach it.
 
@@ -42,7 +42,7 @@ secondary on the wrong release reads a protocol mismatch rather than a
 decode failure, and `NodeEnrollmentRequest.cluster_protocol_version` is checked
 against `apigen.ClusterProtocolVersion` with `enrollment_protocol_mismatch`
 (400) on a mismatch. The four node-local formats that outlive an agent
-upgrade (`NetState`, `CertBundle`, `MetricsSample`, `RawLogLine`) keep every
+upgrade (`WorkerLocalNetState`, `CertBundle`, `MetricsSample`, `RawLogLine`) keep every
 tag.
 
 ## Mux and handler flow (Go)
@@ -184,7 +184,7 @@ frame together.
 #### State trees
 
 The state of a cluster is two trees, one for each stream of the log: `core`
-and `reported`. Their shapes are in `datamodel/state_trees`, and the frame a viewer is
+and `reported`. Their shapes are in `datamodel/materialised`, and the frame a viewer is
 sent is typed in `datamodel/wire/block_frame.dm`. The sessions
 are entities of core and are a branch of the core tree. These terms have
 one meaning each:
@@ -253,11 +253,12 @@ of each level are the enums of `api-contract/model/state_trees.proto`.
   `metadata` and no `deployment`. See
   [Reading a deleted deployment](#reading-a-deleted-deployment).
 - The view state of a deployment is its current version, every instance
-  that is not final, the newest final instance of each ordinal that has no
-  instance that is not final, and each version one of those instances pins.
-  A deleted deployment keeps no final instance in the view state. It is in
-  the view state while an instance of it is, with the version that deleted
-  it. A status is in the view state when it is the
+  that is not final, and each version one of those instances pins. A final
+  instance is not in the view state. The history of a deployment gives
+  every instance it had (`PostV1DeploymentsHistory`), and the inspector of
+  a stopped deployment reads its last instances from there. A deleted
+  deployment is in the view state while an instance of it is, with the
+  version that deleted it. A status is in the view state when it is the
   latest status of an instance of the view state, or of a node. Every
   entity of another kind that is not pruned is in the view state whole.
   The marks that hold this are described under
@@ -455,7 +456,7 @@ elements of a list checks the same rule as the path of the list.
 #### Mutation
 
 A `Mutation` is one write to one entity. It has the shape of `Mutation` in
-the data model (`datamodel/block_log_proposed/block.dm`): a header that names
+the data model (`datamodel/block/block.dm`): a header that names
 the entity and the change, and a body that holds the entity. The one union is
 the entity in the body (`CoreEntity`).
 
@@ -894,7 +895,7 @@ of a law says what the law reads, and so what must be at hand to check it:
   type. The numbers are the identity and the names are labels.
   `datamodel/model.root` numbers the modules, and `core` is 2.
 - **A scalar** names a primitive with the value laws of every use of it
-  (`datamodel/core/scalars.dm`: `Port`, `PositiveU32`, `PositiveU64`,
+  (`datamodel/entities/core/scalars.dm`: `Port`, `PositiveU32`, `PositiveU64`,
   `SpaceNumber`, `SingletonId`, `Name`, `FileName`, `Hostname`,
   `NonEmptyString`, `NonEmptyBytes`, `Label`, `Identifier`, `EnvKey`,
   `ContainerPath`, `HostPath`, `IssuedName`, `DomainPattern`).
@@ -1559,6 +1560,7 @@ spec holds no empty `resources`.
 | `ContainerResources@C60.4` | The devices are in ascending order of kind, no kind twice |
 | `ContainerSpec@C16.5` | A spec that states a device states the `RECREATE` strategy |
 | `Instance@R2.3` | An instance states `pending_resource` when its target is `PENDING`, and only then |
+| `Instance@R2.4` | An instance states `ending` when its target is `FINALIZED`, and only then |
 
 A `memory_bytes`, a `cpu_millis` or a `cpu_limit_millis` of 0 breaks the
 built-in law that a quantity is above 0, and the schema refuses a device
@@ -1603,7 +1605,7 @@ node has in total.
   freed.
 - **Nothing orders pending instances.** The order is that of the query.
 - **A pending instance is finalised** when its deployment stops, is deleted
-  or has a newer version.
+  or has a newer version. Its `ending` is `NEVER_PLACED`.
 - An instance that states no resources always fits.
 - The standby of a rollover counts beside the instance it replaces.
 
@@ -2471,7 +2473,7 @@ BlockMeta    {block_seq, epoch, time, seal BlockSeal}
   whose time is before that of the block before them.
 - A `BlockMeta` is a block without its events (`Block.Meta()`): the block a
   state is at. It is the `BlockMeta` of the minimum materialised state in
-  `datamodel/state_trees/min_materialised_state.dm`.
+  `datamodel/materialised/min_materialised_state.dm`.
 - An event is the mutations of one author to one stream in a block. An
   author that writes both streams leaves an event in each. A stream the
   block does not write is absent, and its head in the seal repeats the block
@@ -2753,7 +2755,7 @@ and the two maps of the barrier. There is no start of the scheduler and no
     ([The certificate of an ACME attempt](#the-certificate-of-an-acme-attempt)).
   - `nodeEvicted` takes away what a node held when a write moved it to
     `MEMBER_EVICTED` ([Nodes](#nodes)): it finalises every instance on it
-    with a closing status, closes the status of the node, deletes its secret
+    with the ending `NODE_EVICTED` and a closing status, closes the status of the node, deletes its secret
     keyslots, releases its chunk records, and settles the ACME attempts that
     wait for it (`state.NodeDisconnected`). It marks each deployment it
     touched for `reconcile`. The receipt of the eviction holds the node
@@ -2878,12 +2880,9 @@ its parent no status
 format holds a write of a status that is in no history table. The reported
 tree holds a status only for an instance the core tree holds.
 
-A status of an instance that has left the view state and is not finalised
-is taken like any other (`nodeAccess.Runs` reads the instance with
-`GetInstance`): it
-becomes the latest status of the instance and a row of its history. No
-frame carries it, because the frames carry the statuses of the view state.
-Format 5 held no row for such an instance and refused the report.
+A status is taken for an instance that is not finalised (`nodeAccess.Runs`
+reads the instance with `GetInstance`). Every such instance is in the view
+state, so a frame carries the status.
 
 #### Sidecars, grants, and visibility
 
@@ -2922,7 +2921,7 @@ is what one cut wrote: the events of each stream it writes, and the head of
 every stream after it. Today a block holds the events of one operation. The
 types are `Block`, `StreamBlock`, `WriteEvent`, `EventHeader`, `Mutation`,
 `StreamHead`, `BlockSeal` and `BlockMeta` of `api-contract/model/events.proto`
-([A block](#a-block)), which follow `datamodel/block_log_proposed/block.dm`.
+([A block](#a-block)), which follow `datamodel/block/block.dm`.
 The storage that is to replace SQLite is discussed in
 [event-log-storage.md](../future-work/event-log-storage.md).
 
@@ -3112,9 +3111,9 @@ Every type also has the class `pruned`: what a prune rule removed.
   `reconciling` names it, or the cluster settings do. A pin of an older
   deployment version that no instance runs does not count.
 - No rule may prune a value because nothing references it.
-- The classes are not the view state. The view state also holds the newest
-  final instance of each ordinal and the version it pins, which are
-  `finalised` and history here.
+- The instances of the view state are the class `reconciling`, and the
+  statuses of the view state of an instance are the class `latest`. A
+  `finalised` instance is in the tables alone.
 - The count of what a rule removed is kept in `pruned_counts`
   ([State trees](#state-trees)).
 
@@ -3314,7 +3313,7 @@ states it. No rule prunes a version. A deleted deployment has no current
 row and keeps every version, and the last is the version that deleted it:
 a row with an empty document and `deleted = 1`. The column `in_view` marks
 the versions of the view state: the current version, each version an
-instance of the view state pins, and the version that deleted a deployment
+instance that is not final pins, and the version that deleted a deployment
 while another version of it is in the view state. Every read goes through
 `deployment_versions` and returns a
 `DeploymentRecord` whose metadata is the row's
@@ -3343,24 +3342,39 @@ spec, the running flag or the restart generation.
 `scheduled_instances` is one row for every instance a deployment had
 (`deployment_id`,
 `deployment_version`, the payload's `deployment{deployment_id, version}`,
-`node_id`, `instance_ordinal`, `state`, `pending_resource`, `in_view`,
+`node_id`, `instance_ordinal`, `state`, `pending_resource`, `ending`,
 `metadata`) with the `(deployment_id, instance_ordinal, id)` and `node_id`
 indexes and the partial index of the instances of a node that are not
 finalised. No rule
 prunes an instance, and its latest status and the statuses it had stay with
-it. The reducer marks the view state at the close of an event, once per
-deployment the event touched (`markDeploymentView`): a finalized instance
-leaves the view state when its deployment has no current row, when a
-non-final instance exists at its ordinal, or when a newer final instance of
-the view state exists at its ordinal; then a version that is neither current
-nor pinned by an instance of the view state leaves it. Nothing returns to
+it. The instances of the view state are those that are not final, so an
+instance has no mark. `ending` is how a final instance ended
+(`InstanceEnding`), stated by the write that finalises it:
+
+| `ending` | The write |
+|---|---|
+| `CONFIRMED` | The scheduler finalises an instance at `TERMINATE` whose node reported that the runner stopped (`finalizeStopped`) |
+| `NEVER_PLACED` | The scheduler finalises a pending instance, or an eviction finalises one |
+| `NODE_EVICTED` | An eviction finalises an instance its node was given (`evict`). Nothing confirmed that it stopped |
+
+The reducer writes `CONFIRMED` for a write that finalises an instance and
+states no ending, which is every such write of a release up to v0.0.650
+(`reduceInstance`). Nothing ends an instance at `TERMINATE` whose node does
+not report: it stays at `TERMINATE`, with its share of the capacity of the
+node, until the node reports or is evicted.
+
+The reducer marks the versions of the view state at the close of an event,
+once per deployment the event touched (`markDeploymentView`): a version
+that is neither current nor pinned by an instance that is not final leaves
+it. No version returns to
 the view state, and no row is removed. The marks at the close of an event
 are a function of the marks before it and the rows after it, so a replay
 that closes after each event, as a live write does, gives the same marks.
 The scheduler builds an instance in memory (`newInstance`; the id comes
 from `NextInstanceID`) and writes a create or a change of state as
 `pq.InstanceMutation(kind, instance)`. `ListAllInstances` is every row,
-`ListViewInstances` and `ListViewInstancesOf` are the view state,
+`ListNonFinalInstances` and `ListNonFinalInstancesForDeployment` are the
+view state,
 `ListInstancesOfDeployment` is every instance of one deployment, and
 `ListInstancesForNode` is every instance a node was given. `GetInstance`
 returns any instance, so the subscriber of a block that finalizes an
@@ -3399,7 +3413,18 @@ release of the same format adds is created by the open, with no step of the
 format. A column that a later release of the same format adds, with a
 default that every existing row takes, is added by the open as well
 (`pq.addedColumns`: `pending_resource` of an instance and `runner_devices`
-of a status, since v0.0.647).
+of a status, since v0.0.647, and `ending` of an instance, since the release
+after v0.0.650). An added column can state a fill, which the open runs once
+when it adds the column: the fill of `ending` states `CONFIRMED` on every
+final instance the database holds.
+
+The open of the release after v0.0.650 also removes
+`scheduled_instances.in_view` with its index
+(`pq.dropInstanceViewMarks`), in one transaction: a version that only a
+final instance held in the view state leaves it, and then the column goes.
+It is the one change of the form of a table that is made with no step of
+the format. A release up to v0.0.650 does not start on a database that
+this open changed: its schema makes an index on the column that is gone.
 
 | What the database holds | What the open does |
 |---|---|
@@ -3864,7 +3889,7 @@ A node access policy is written through [the one write](#the-one-write) (`NodeAc
 
 The name, the draining and the software of a node are updates of the `Node` through [the one write](#the-one-write) (`node:update`), and so are the accept and the reject of a request for enrolment ([Accept and reject](#accept-and-reject), `node:create`). The profile of a node (`Node.profile`) changes in the same updates, and a change of it also needs `update` on the cluster ([Node profiles](#node-profiles)). No other field of a node is written there. A change of the software is an upgrade of the node ([The software of a node](#the-software-of-a-node)). An update of the status moves a secondary between `NORMAL` and `DRAINING`. Draining is a placement cordon only: the node stays a member, its workloads keep running, and creating a deployment on it or moving a running workload onto it is rejected with `node_draining` (`409 Conflict`). Updates to a deployment already on the node that leave its workload stopped still go through.
 
-The eviction of a secondary is an update of the `Node` through [the one write](#the-one-write) that moves it from a member status to `MEMBER_EVICTED`, and needs `node:delete`. The block of the eviction holds two events: the update of the node by its author, and what the node held taken away by the primary's node ([The scheduler in a block](#the-scheduler-in-a-block), `nodeEvicted`): every non-final instance on it is finalized with a closing status, its observed status is closed, its secret keyslots are deleted and its chunk records released. A deployment placed on the node refuses the eviction by rule 10 of the group (`NODE_HAS_DEPLOYMENTS`), whose rejection names those deployments. There is no force: a user deletes them or places them on another node first, and a deployment whose node has no connection is deleted without being stopped (rule 8). A write that changed the node since the browser read it is refused as `Stale`. The primary cannot be drained or evicted (the value law `Node.primary_not_drained`, and rule 7). The scheduler never places on an evicted node, the netmap omits it, and every cluster endpoint authorizes only member statuses, so an evicted node's still-valid client certificate buys it nothing. A cluster that a release up to v0.0.643 evicted with force can still hold a deployment of a user placed on an evicted node, which stays stopped until a user places it elsewhere. Eviction is irreversible: the node keeps its identifier, so a request for enrolment with that identifier is refused from then on, and the certificate read answers it `REJECTED`. The only way back is a reinstall, which generates a new key and therefore a new identifier.
+The eviction of a secondary is an update of the `Node` through [the one write](#the-one-write) that moves it from a member status to `MEMBER_EVICTED`, and needs `node:delete`. The block of the eviction holds two events: the update of the node by its author, and what the node held taken away by the primary's node ([The scheduler in a block](#the-scheduler-in-a-block), `nodeEvicted`): every non-final instance on it is finalized with the ending `NODE_EVICTED` (`NEVER_PLACED` for a pending one) and a closing status, its observed status is closed, its secret keyslots are deleted and its chunk records released. A deployment placed on the node refuses the eviction by rule 10 of the group (`NODE_HAS_DEPLOYMENTS`), whose rejection names those deployments. There is no force: a user deletes them or places them on another node first, and a deployment whose node has no connection is deleted without being stopped (rule 8). A write that changed the node since the browser read it is refused as `Stale`. The primary cannot be drained or evicted (the value law `Node.primary_not_drained`, and rule 7). The scheduler never places on an evicted node, the netmap omits it, and every cluster endpoint authorizes only member statuses, so an evicted node's still-valid client certificate buys it nothing. A cluster that a release up to v0.0.643 evicted with force can still hold a deployment of a user placed on an evicted node, which stays stopped until a user places it elsewhere. Eviction is irreversible: the node keeps its identifier, so a request for enrolment with that identifier is refused from then on, and the certificate read answers it `REJECTED`. The only way back is a reinstall, which generates a new key and therefore a new identifier.
 
 `/v1/nodes/exposure` (`node:delete`) reports what an evicted or member node has ever been given, computed from every instance the node was given (`pq.ListInstancesForNode`; no rule prunes an instance, so the list is whole): the deployments that ran on it, the secret and plain value versions their env referenced, the deployments whose issued TLS material it held, the hostnames it published that have an issued ACME certificate (read from the issued attempts), and whether it was handed the GitHub token. It is the rotation checklist for a machine that is no longer trusted.
 
@@ -3891,7 +3916,7 @@ node whose facts are those of its request writes no report.
 #### Node profiles
 
 A node profile (`NodeProfile`, entity type 31, `model/node_profiles.proto`,
-`datamodel/core/node_profile.dm`) is the configuration of the machine that a
+`datamodel/entities/core/node_profile.dm`) is the configuration of the machine that a
 node applies when it references the profile. [engine.md](engine.md#node-profiles)
 says what a node does with it.
 
@@ -4520,7 +4545,7 @@ of the split.
 ##### The node contract
 
 The core and the reconciler meet through the messages of
-`api-contract/model_node_contract.proto`, which `datamodel/node_contract/`
+`api-contract/model_node_contract.proto`, which `datamodel/reconciliator_contract/`
 defines. They are values the core derives from the projection tree, not the
 tree: the reconciler imports neither `lib/projection` nor the store of the
 core, and the core imports nothing that programs or reads the machine
@@ -4627,7 +4652,7 @@ deployment id and the id of the volume it holds (see
 of a node are in the `acme` branch of the pruned tree, and `tree` is the only
 field beside `block_seq`. A projection with no tree ends the session. Version 18
 also added the four `/v1/cluster/acme/` calls and the method of an
-`AcmeHttpChallenge` in `NetState`. Version 19 changed `DeploymentRecord`, which
+`AcmeHttpChallenge` in `WorkerLocalNetState`. Version 19 changed `DeploymentRecord`, which
 a node receives as the `config` of each assignment: it carries the
 `WriteMetadata` of its write in field 3, and field 2, the former meta, is
 reserved. A node on 18 reads every assignment as version 0. The same version

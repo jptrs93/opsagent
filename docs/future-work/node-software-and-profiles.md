@@ -404,7 +404,7 @@ Built: Parts 1 to 8. Where the code differs from the plan:
   the removal of `opendeploy_version` and of the expired status.
 - `api-contract/model_node_contract.proto`: `software` in `DesiredState`,
   the running software in `NodeFacts`.
-- `datamodel/core/node.dm`, `deployment.dm`, `node_contract/contract.dm`,
+- `datamodel/entities/core/node.dm`, `deployment.dm`, `reconciliator_contract/contract.dm`,
   `wire/write.dm`.
 - `apigen`: the value laws of `NodeSoftware`, the law that no deployment is
   in space 0, the removal of the laws of the identity

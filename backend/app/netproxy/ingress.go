@@ -31,11 +31,11 @@ const (
 // It prevents a consumer from missing an update between retrieving a snapshot
 // and beginning to wait for changes.
 type netStateSubscriber interface {
-	SnapshotAndSubscribe() (*apigen.NetState, <-chan *apigen.NetState, func())
+	SnapshotAndSubscribe() (*apigen.WorkerLocalNetState, <-chan *apigen.WorkerLocalNetState, func())
 }
 
 // RunTLSIngress serves TLS passthrough and terminated HTTPS routes from full
-// NetState snapshots. It reads the ClientHello to select a route by SNI, then
+// WorkerLocalNetState snapshots. It reads the ClientHello to select a route by SNI, then
 // either forwards the TLS stream unchanged or terminates it locally.
 func RunTLSIngress(ctx context.Context, states netStateSubscriber, certs *certStore) error {
 	ctx = logu.AddTag(ctx, "Ingress")
@@ -115,7 +115,7 @@ type ingressBackend struct {
 	port    uint16
 }
 
-func (s *ingressServer) setState(snapshot *apigen.NetState) error {
+func (s *ingressServer) setState(snapshot *apigen.WorkerLocalNetState) error {
 	if snapshot == nil {
 		return nil
 	}
@@ -128,7 +128,7 @@ func (s *ingressServer) setState(snapshot *apigen.NetState) error {
 	return s.install(next)
 }
 
-func ingressStateFromSnapshot(netState *apigen.NetState) *ingressState {
+func ingressStateFromSnapshot(netState *apigen.WorkerLocalNetState) *ingressState {
 	state := &ingressState{
 		seq:    netState.Seq,
 		routes: make(map[uint16]map[string]*ingressRoute),

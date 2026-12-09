@@ -1178,8 +1178,8 @@ Changed with this note on 2026-12-03, to align the docs and shapes with signatur
 | [entity-state-trees.md](entity-state-trees.md) | The author's signature leaves the write facts, the pair table and the `author` fact. No holder of a tree checks it. [Write metadata in the assignment](entity-state-trees.md#write-metadata-in-the-assignment) loses its reason. A salt is considered for every leaf |
 | [node-projection-tree.md](node-projection-tree.md) | The open question on the metadata of an assignment loses its reason |
 | [write-log-state-hash-and-protocol-version.md](write-log-state-hash-and-protocol-version.md) | Limits of entity signatures, and the encoding of a leaf hash |
-| `datamodel/block_log_proposed/block.dm` | `signature@4` moves from `Mutation` to `WriteEvent`, and the hash formula changes with it. Since 2026-12-04 the header of an event holds `operation_group_id@7` |
-| `datamodel/state_trees/write_metadata.dm` | `Authorship` loses `signature@4` |
+| `datamodel/block/block.dm` | `signature@4` moves from `Mutation` to `WriteEvent`, and the hash formula changes with it. Since 2026-12-04 the header of an event holds `operation_group_id@7` |
+| `datamodel/materialised/write_metadata.dm` | `Authorship` loses `signature@4` |
 | [api.md](../engineering/api.md#the-write-log) | States the hash rule of format 6, which is the one of the data model |
 
 The protos need no change: `Mutation` and `WriteAuthorship` already reserve `signature`, and `WriteEvent` gains its field when signatures are built.

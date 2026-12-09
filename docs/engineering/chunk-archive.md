@@ -20,6 +20,19 @@ The shapes are in `api-contract/model/chunks.proto`. Every record carries the no
 
 `deployment_id` is a plain number, not a reference. A chunk outlives its deployment.
 
+The value laws of a chunk are in `datamodel/entities/reported/`:
+
+| Law | Rule |
+| --- | --- |
+| `ChunkBytes` | The size is at most 2^40 bytes (one tebibyte). |
+| `ChunkRows` | The row count is at most 2^40. |
+| `deployment_id_fits_31_bits` | The deployment id is at most 2^31-1. A node holds a deployment id in 31 bits. |
+| the time range of each type | `min_time` is not after `max_time`. |
+| `level_range` | The level of a log chunk is 1 or 2. |
+| `held_somewhere` | The location is local, archived or both. |
+
+`CoreEntity.CheckValue` checks them (`backend/apigen/value_laws_chunk_ext.go`). The bounds keep every number of a record inside what the store holds as a signed 64-bit integer. A storage error stops the primary, so a record must be refused before it is written.
+
 ### Identity
 
 A record is identified by its type, node, deployment, day and file number. The file number is the random `seq` of a log file, or the compaction number of a metrics file. A node never writes two files with the same identity and different content after the file is sealed.
@@ -114,6 +127,14 @@ One write operation makes the node's records within the request's days match the
 
 A listing with nothing to change writes nothing.
 
+The primary refuses a request with `invalid_chunk_sync` and writes nothing when:
+
+- `from_day` is after `to_day`, a chunk's day is outside the two, or a file is listed twice;
+- a chunk breaks a value law or its hash is not 32 bytes;
+- the request lists more than 10,000 chunks over its three types.
+
+The node aims at 2,000 chunks a request and never splits a day, so the limit refuses a node that seals more than 10,000 files in one day. Its pass then fails with a warning every hour.
+
 ### UploadWork
 
 `UploadWork` answers with the node's oldest records that are local and not archived, across the three types, oldest day first. The default is 16 and the maximum is 64.
@@ -167,7 +188,7 @@ Turning the archive off stops uploads. Records and objects stay.
 
 ## Status
 
-`POST /v1/archive/status` returns, per node and chunk type, the count and bytes of records that are local, archived, and pending (local and not archived), with the time of the newest archive confirmation. It needs view permission on nodes in every space.
+`POST /v1/archive/status` returns, per node and chunk type, the count and bytes of records that are local, archived, and pending (local and not archived), with the time of the newest archive confirmation. It needs view permission on nodes in every space. A sum of bytes above the range of a signed 64-bit integer reads as the largest one.
 
 The State page shows it on the Replication tab: one row per node, files in the bucket out of files recorded, and what is still to send (`frontend/src/lib/archiveStatus.js`).
 
@@ -198,4 +219,6 @@ The State page shows it on the Replication tab: one row per node, files in the b
 - Deleting a local file once the bucket holds it, or a shorter local retention for archived files.
 - Deleting bucket objects. An object stays after its record is gone.
 - Multipart upload. A file is sent in one `PUT`.
+- A limit on the records of one node, on the days a node may list, or on the rate of its requests. A node can still list any number of records over many requests.
+- Splitting the listing of one day over requests.
 - Chunks for the system log and for run metrics files written before the per-deployment split.

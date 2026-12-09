@@ -17,14 +17,13 @@ import {formatDeploymentLabel, restartDeploymentOverlay, restartDeploymentPayloa
 import {capi} from "../capi/index.js";
 import {deleteDeployment, updateDeployment} from "../state/deploymentWrites.js";
 import {nodeDisplayName} from "../lib/machines.js";
-import {containerWorkload, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyRecords, placementNodeId, desiredRunning} from "../lib/deployment.js";
+import {containerWorkload, deploymentDeleted, deploymentId as deploymentIdOf, deploymentMeta, deploymentBlockSeq, deploymentWorkload, historyItem, historyRecords, placementNodeId, desiredRunning} from "../lib/deployment.js";
 import {deploymentUsages} from "../lib/referenceUsage.js";
 import {authorDisplayName} from "../lib/users.js";
 import {preparerPhase} from "../lib/preparerStatus.js";
 import {crashReasonText} from "../lib/crashReason.js";
 import {PENDING_LABELS, TARGET_FINALIZED, TARGET_PENDING, pendingLabel, pendingText} from "../lib/containerResources.js";
 import {formatDateTime} from "../lib/date.js";
-import {deletedDeploymentItem} from "../lib/deletedDeployment.js";
 import {spaceDot, spacesFilter} from "../components/spacesFilter.js";
 
 const { div, h2, p, button, input, label: labelTag, a, table, thead, tbody, tr, th, td, span, colgroup, col } = van.tags;
@@ -401,14 +400,16 @@ const deploymentRowView = (d, spaceNames, machines, machinesByNodeId) => {
     };
 };
 
+const historyRowView = (item, spaces, machines) => deploymentRowView(
+    item,
+    new Map((spaces || []).map(space => [space.id, space.name])),
+    machines,
+    new Map((machines || []).filter(machine => Number(machine.id || 0)).map(machine => [Number(machine.id), machine])));
+
 // The meta of a deleted record is the delete's, so deployedAt and deployedBy
 // read as the time and the author of the delete.
 const deletedRowView = (item, spaces, machines) => ({
-    ...deploymentRowView(
-        item,
-        new Map((spaces || []).map(space => [space.id, space.name])),
-        machines,
-        new Map((machines || []).filter(machine => Number(machine.id || 0)).map(machine => [Number(machine.id), machine]))),
+    ...historyRowView(item, spaces, machines),
     deleted: true,
     canDelete: false,
 });
@@ -638,7 +639,9 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             preselect: instance.instanceId ? {instanceId: instance.instanceId, run} : null,
             ...(open ? {
                 name: member.name,
-                instanceStates: deletedDeploymentItem(open.record, open.historyS.rawVal).allInstances,
+                instanceStates: historyItem(open.record, open.historyS.rawVal).allInstances,
+            } : member.lastRun ? {
+                instanceStates: historyItem(findRawConfig(member.id), lastRun.rawVal?.historyS.rawVal).allInstances,
             } : {}),
         }, closeOverlay);
     };
@@ -812,6 +815,31 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
             || (a.id - b.id));
         return {message: '', rows};
     });
+
+    // lastRun is the history of the selected deployment while the stream
+    // holds no instance of it. The stream holds no final instance, so the
+    // last instances of a stopped deployment are read from its history.
+    const lastRun = van.state(null);
+    van.derive(() => {
+        const row = deploymentViewS.val.rows.find((r) => r.id === selectedRowId.val);
+        const wanted = row && row.instances.length === 0 ? row.id : 0;
+        if (Number(lastRun.rawVal?.id || 0) === wanted) return;
+        if (!wanted) {
+            lastRun.val = null;
+            return;
+        }
+        const historyS = van.state(null);
+        capi.postV1DeploymentsHistory({deploymentId: wanted}).then(historyRecords)
+            .then((history) => { historyS.val = history; }).catch(() => {});
+        lastRun.val = {id: wanted, historyS};
+    });
+
+    const lastRunRow = (row) => {
+        const history = row && lastRun.val?.id === row.id ? lastRun.val.historyS.val : null;
+        const item = history ? historyItem(findRawConfig(row.id), history) : null;
+        if (!item || item.instances.length === 0) return row;
+        return {...historyRowView(item, spacesS.val, machinesS.val), canDelete: row.canDelete, lastRun: true};
+    };
 
     const orderedSpaces = () => (spacesS.val || []).filter((s) => Number(s.id) !== 0).sort((a, b) => a.id - b.id);
 
@@ -1371,7 +1399,7 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         div({class: "app-scroll flex-1 min-h-0 overflow-y-auto"},
             sectionLabel("Overview", true),
             factsTable(row),
-            sectionLabel(`Instances · ${subInstances(row).length}`),
+            sectionLabel(`${row.lastRun ? "Last instances" : "Instances"} · ${subInstances(row).length}`),
             div({class: "px-2 pb-2"}, instancesTable(row), crashNotes(row), deviceNotes(row)),
             sectionLabel("Network policies"),
             div({class: "px-2 pb-2"}, deploymentNetworkPolicies(row.id, row.spaceId))),
@@ -1443,8 +1471,8 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
     const inspector = () => {
         const open = deletedOpen.val;
         const row = open
-            ? deletedRowView(deletedDeploymentItem(open.record, open.historyS.val), spacesS.val, machinesS.val)
-            : deploymentViewS.val.rows.find((r) => r.id === selectedRowId.val);
+            ? deletedRowView(historyItem(open.record, open.historyS.val), spacesS.val, machinesS.val)
+            : lastRunRow(deploymentViewS.val.rows.find((r) => r.id === selectedRowId.val));
         if (!row) return '';
         const tabContent = open
             ? (inspectorTab.val === "history" ? deletedHistoryTab(row, open) : deletedDetailsTab(row, open))

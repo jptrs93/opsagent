@@ -315,6 +315,7 @@
  * @property {number} state
  * @property {DeploymentRef} deployment
  * @property {number} pendingResource
+ * @property {number} ending
  */
 /**
  * @typedef {Object} DeploymentRef
@@ -1825,7 +1826,7 @@
  * @property {string} reconciliationError
  */
 /**
- * @typedef {Object} NetState
+ * @typedef {Object} WorkerLocalNetState
  * @property {number} seq
  * @property {Uint8Array} ulaPrefix
  * @property {string} nodeIdentifier
@@ -6697,6 +6698,9 @@ export function writeInstance(message, writer) {
     if (message.pendingResource !== undefined && message.pendingResource !== null && message.pendingResource !== 0) {
         writer.uint32(tag(7, WIRE.VARINT)).int32(message.pendingResource);
     }
+    if (message.ending !== undefined && message.ending !== null && message.ending !== 0) {
+        writer.uint32(tag(8, WIRE.VARINT)).int32(message.ending);
+    }
 }
 
 
@@ -6718,7 +6722,7 @@ export function encodeInstance(message) {
  */
 function decodeInstanceMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = {id: 0, nodeId: 0, instanceOrdinal: 0, state: 0, deployment: undefined, pendingResource: 0 };
+    const message = {id: 0, nodeId: 0, instanceOrdinal: 0, state: 0, deployment: undefined, pendingResource: 0, ending: 0 };
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -6744,6 +6748,10 @@ function decodeInstanceMessage(reader, length) {
             }
             case 7: {
                 message.pendingResource = reader.int32();
+                break;
+            }
+            case 8: {
+                message.ending = reader.int32();
                 break;
             }
             default:
@@ -23686,10 +23694,10 @@ export function decodeNetMapStatus(buffer) {
 
 
 /**
- * @param {NetState} message
+ * @param {WorkerLocalNetState} message
  * @param {Writer} writer
  */
-export function writeNetState(message, writer) {
+export function writeWorkerLocalNetState(message, writer) {
     if (message.seq !== undefined && message.seq !== null && message.seq !== 0) {
         writer.uint32(tag(1, WIRE.VARINT)).int64(Math.trunc(message.seq));
     }
@@ -23729,12 +23737,12 @@ export function writeNetState(message, writer) {
 
 
 /**
- * @param {NetState} message
+ * @param {WorkerLocalNetState} message
  * @returns {Uint8Array}
  */
-export function encodeNetState(message) {
+export function encodeWorkerLocalNetState(message) {
     const writer = Writer.create();
-    writeNetState(message, writer);
+    writeWorkerLocalNetState(message, writer);
     return writer.finish();
 }
 
@@ -23742,9 +23750,9 @@ export function encodeNetState(message) {
 /**
  * @param {Reader} reader
  * @param {number} [length]
- * @returns {NetState}
+ * @returns {WorkerLocalNetState}
  */
-function decodeNetStateMessage(reader, length) {
+function decodeWorkerLocalNetStateMessage(reader, length) {
     const end = length === undefined ? reader.len : reader.pos + length;
     const message = {seq: 0, ulaPrefix: new Uint8Array(0), nodeIdentifier: "", dnsServices: [], upstreamResolvers: [], ingress: [], acmeChallenges: [] };
     while (reader.pos < end) {
@@ -23788,11 +23796,11 @@ function decodeNetStateMessage(reader, length) {
 
 /**
  * @param {ArrayBuffer} buffer
- * @returns {NetState}
+ * @returns {WorkerLocalNetState}
  */
-export function decodeNetState(buffer) {
+export function decodeWorkerLocalNetState(buffer) {
     const reader = Reader.create(new Uint8Array(buffer));
-    return decodeNetStateMessage(reader);
+    return decodeWorkerLocalNetStateMessage(reader);
 }
 
 
