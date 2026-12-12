@@ -19,3 +19,4 @@ socks_proxy.sh
 test-logs/
 **/livedb/
 .DS_Store
+rust/bench/

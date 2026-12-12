@@ -1,0 +1,21 @@
+[package]
+name = "replay"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+clustersim = { path = "../../sim/clustersim" }
+datamodel = { path = "../../crates/datamodel" }
+libsqlite3-sys = { version = "0.40", features = ["bundled"] }
+matstate = { path = "../matstate" }
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+sha2 = "0.10"
+
+[build-dependencies]
+cc = "1"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"

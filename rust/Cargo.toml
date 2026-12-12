@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/datamodel"]
+members = ["crates/datamodel", "db/matstate", "db/replay", "sim/clustersim"]
 resolver = "3"
 
 [workspace.package]

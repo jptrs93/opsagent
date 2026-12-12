@@ -1,0 +1,676 @@
+use datamodel::block::{AuthorKind, EventHeaderSession};
+
+use crate::bodies::{
+    self, AgentSession, AgentSessionInvite, Asset, AuthzGrant, Passkey, PlainValue, Put, Secret,
+    User, UserInvite, UserSession,
+};
+use crate::names;
+use crate::sim::{DAY, Event, HOUR, MINUTE, Seed, Sim};
+use crate::types::{EntityType, Write};
+use crate::world::{AgentRun, Person, Reference};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    EditConfig,
+    Deploy,
+    Restart,
+    StopStart,
+    CreateDeployment,
+    DeleteDeployment,
+    CreateSecret,
+    EditSecret,
+    DeleteSecret,
+    EditPlainValue,
+    UploadAsset,
+    DeleteAsset,
+    SavePreferences,
+    EditNode,
+    EditProfile,
+    EditGrant,
+}
+
+const ACTIONS: [Action; 16] = [
+    Action::EditConfig,
+    Action::Deploy,
+    Action::Restart,
+    Action::StopStart,
+    Action::CreateDeployment,
+    Action::DeleteDeployment,
+    Action::CreateSecret,
+    Action::EditSecret,
+    Action::DeleteSecret,
+    Action::EditPlainValue,
+    Action::UploadAsset,
+    Action::DeleteAsset,
+    Action::SavePreferences,
+    Action::EditNode,
+    Action::EditProfile,
+    Action::EditGrant,
+];
+
+impl Sim<'_> {
+    fn weights(&self, admin: bool, agent: bool) -> [f64; 16] {
+        let actions = &self.config.actions;
+        ACTIONS.map(|action| {
+            let (weight, by_admin, by_agent) = match action {
+                Action::EditConfig => (actions.edit_config, false, true),
+                Action::Deploy => (actions.deploy, false, true),
+                Action::Restart => (actions.restart, false, true),
+                Action::StopStart => (actions.stop_start, false, true),
+                Action::CreateDeployment => (actions.create_deployment, false, true),
+                Action::DeleteDeployment => (actions.delete_deployment, false, false),
+                Action::CreateSecret => (actions.create_secret, false, true),
+                Action::EditSecret => (actions.edit_secret, false, false),
+                Action::DeleteSecret => (actions.delete_secret, false, false),
+                Action::EditPlainValue => (actions.edit_plain_value, false, false),
+                Action::UploadAsset => (actions.upload_asset, false, true),
+                Action::DeleteAsset => (actions.delete_asset, false, false),
+                Action::SavePreferences => (actions.save_preferences, false, false),
+                Action::EditNode => (actions.edit_node, true, false),
+                Action::EditProfile => (actions.edit_profile, true, false),
+                Action::EditGrant => (actions.edit_grant, true, false),
+            };
+            if (by_admin && !admin) || (agent && !by_agent) {
+                0.0
+            } else {
+                weight
+            }
+        })
+    }
+
+    pub(crate) fn new_person_state(&mut self, admin: bool, invite: u64) -> usize {
+        let config = self.config;
+        let id = self.world.id(EntityType::User);
+        let rng = &mut self.rngs.bodies;
+        let (username, display_name) = names::person(rng);
+        let size = rng.size(3000.0, 1.0, 200, 60_000);
+        let preferences = names::preferences(rng, size);
+        let passkeys = if rng.chance(0.5) {
+            vec![Passkey {
+                credential_id: rng.bytes(32),
+                public_key: rng.bytes(77),
+                sign_count: 0,
+                name: "laptop".into(),
+                created_at: self.now,
+            }]
+        } else {
+            Vec::new()
+        };
+        let user = User {
+            id,
+            username: format!("{username}{id}"),
+            display_name,
+            status: if invite == 0 {
+                bodies::USER_APPROVED
+            } else {
+                bodies::USER_UNAPPROVED
+            },
+            password_hash: format!(
+                "$argon2id$v=19$m=65536,t=3,p=4${}${}",
+                names::base64url(rng, 22),
+                names::base64url(rng, 43)
+            ),
+            passkeys,
+            preferences,
+            created_at: self.now,
+            approved_at: (invite == 0).then_some(self.now),
+        };
+        let rng = &mut self.rngs.people;
+        let mut spaces: Vec<u64> = self.world.spaces.keys().copied().collect();
+        if !admin {
+            let keep = (config.people.spaces_per_developer as usize).min(spaces.len());
+            for at in 0..keep {
+                let pick = at + rng.index(spaces.len() - at);
+                spaces.swap(at, pick);
+            }
+            spaces.truncate(keep);
+            spaces.sort_unstable();
+        }
+        let spread = config.people.time_zone_spread_hours;
+        let offset_ms = ((rng.unit() - 0.5) * spread).round() as i64 * HOUR;
+        self.world.people.push(Person {
+            user,
+            admin,
+            approved: invite == 0,
+            spaces,
+            session: None,
+            offset_ms,
+            agent_invite: None,
+            agent: None,
+        });
+        self.world.people.len() - 1
+    }
+
+    pub(crate) fn ensure_session(&mut self, person: usize) -> u64 {
+        if let Some((id, expires)) = self.world.people[person].session
+            && expires > self.now
+        {
+            return id;
+        }
+        let id = self.world.id(EntityType::UserSession);
+        let user_id = self.world.people[person].user.id;
+        let expires_at = self.now + (self.config.people.session_days * DAY as f64) as i64;
+        let rng = &mut self.rngs.bodies;
+        let session = UserSession {
+            id,
+            session_id: names::base64url(rng, 22),
+            user_id,
+            expires_at,
+            revoked_at: None,
+            requesting_address: names::public_address(rng),
+            user_agent: names::user_agent(rng),
+            token_hash: rng.bytes(32),
+        };
+        let mut write = Write::by(AuthorKind::User, user_id);
+        write.create(&session);
+        self.submit(write);
+        self.world.people[person].session = Some((id, expires_at));
+        id
+    }
+
+    pub(crate) fn invite_person(&mut self, admin: bool) {
+        let mut write = self.as_user(0);
+        let id = self.world.id(EntityType::UserInvite);
+        let invite = UserInvite {
+            id,
+            link_key: names::base64url(&mut self.rngs.bodies, 32),
+            created_by: self.world.people[0].user.id,
+            created_at: self.now,
+            expires_at: self.now + 7 * DAY,
+            status: bodies::INVITE_OPEN,
+            user_id: None,
+        };
+        write.create(&invite);
+        self.submit(write);
+        self.world.user_invites.insert(id, invite);
+        let delay = Self::seconds(&mut self.rngs.people, 2.0 * 3600.0);
+        self.at(delay, Event::Join { invite: id, admin });
+    }
+
+    pub(crate) fn join(&mut self, invite: u64, admin: bool) {
+        let person = self.new_person_state(admin, invite);
+        let user = &self.world.people[person].user;
+        let mut write = Write::by(AuthorKind::UserInvite, invite);
+        write.create(user);
+        let user_id = user.id;
+        let invite = self.world.user_invites.get_mut(&invite).expect("an invite");
+        invite.status = bodies::INVITE_USED;
+        invite.user_id = Some(user_id);
+        write.update(invite);
+        self.submit(write);
+        let delay = Self::seconds(&mut self.rngs.people, 3600.0);
+        self.at(delay, Event::Approve(person));
+    }
+
+    pub(crate) fn approve(&mut self, person: usize) {
+        let mut write = self.as_user(0).group(14);
+        let now = self.now;
+        let candidate = &mut self.world.people[person];
+        candidate.user.status = bodies::USER_APPROVED;
+        candidate.user.approved_at = Some(now);
+        candidate.approved = true;
+        write.update(&candidate.user);
+        let grant = AuthzGrant {
+            id: 0,
+            name: format!("{} in their spaces", candidate.user.username),
+            users: vec![candidate.user.id],
+            spaces: candidate.spaces.clone(),
+            permissions: if candidate.admin {
+                vec![1]
+            } else {
+                vec![2, 3, 4]
+            },
+        };
+        let grant = AuthzGrant {
+            id: self.world.id(EntityType::AuthzGrant),
+            ..grant
+        };
+        write.create(&grant);
+        self.world.grants.push(grant);
+        self.submit(write);
+        self.at(0, Event::PersonDay(person));
+    }
+
+    pub(crate) fn person_day(&mut self, person: usize) {
+        let config = &self.config.people;
+        let offset = self.world.people[person].offset_ms;
+        let local = self.now + offset;
+        let day = local.div_euclid(DAY);
+        let weekday = (day + 3).rem_euclid(7);
+        let factor = if weekday >= 5 {
+            config.weekend_activity
+        } else {
+            1.0
+        };
+        let window_start = day * DAY + (config.workday_start_hour * HOUR as f64) as i64 - offset;
+        let window = config.workday_hours * HOUR as f64;
+        let rng = &mut self.rngs.people;
+        let acts = rng.poisson(config.actions_per_day * factor);
+        let runs = rng.poisson(config.agent_runs_per_day * factor);
+        let mut times = Vec::new();
+        for at in 0..acts + runs {
+            let time = window_start + (rng.unit() * window) as i64;
+            times.push((time, at < acts));
+        }
+        for (time, act) in times {
+            if time > self.now {
+                let event = if act {
+                    Event::Act(person)
+                } else {
+                    Event::AgentRun(person)
+                };
+                self.at(time - self.now, event);
+            }
+        }
+        self.at(
+            (day + 1) * DAY - offset - self.now,
+            Event::PersonDay(person),
+        );
+    }
+
+    pub(crate) fn act(&mut self, person: usize) {
+        let weights = self.weights(self.world.people[person].admin, false);
+        let action = ACTIONS[self.rngs.people.weighted(&weights)];
+        let write = self.as_user(person);
+        self.perform(person, action, write);
+    }
+
+    fn perform(&mut self, person: usize, action: Action, write: Write) {
+        match action {
+            Action::EditConfig => self.edit_config(person, write),
+            Action::Deploy => self.deploy(person, write),
+            Action::Restart => self.restart(person, write),
+            Action::StopStart => self.stop_start(person, write),
+            Action::CreateDeployment => {
+                let space = *self.rngs.people.pick(&self.world.people[person].spaces);
+                self.create_deployment(space, write);
+            }
+            Action::DeleteDeployment => self.delete_deployment(person, write),
+            Action::CreateSecret => {
+                let space = *self.rngs.people.pick(&self.world.people[person].spaces);
+                self.create_secret(space, write);
+            }
+            Action::EditSecret => self.edit_secret(person, write),
+            Action::DeleteSecret => self.delete_secret(person, write),
+            Action::EditPlainValue => self.edit_plain_value(person, write),
+            Action::UploadAsset => self.upload_asset(person, write),
+            Action::DeleteAsset => self.delete_asset(person, write),
+            Action::SavePreferences => self.save_preferences(person, write),
+            Action::EditNode => self.edit_node(write),
+            Action::EditProfile => self.edit_profile(write),
+            Action::EditGrant => self.edit_grant(write),
+        }
+    }
+
+    pub(crate) fn seed(&mut self, seed: Seed, space: u64) {
+        let members: Vec<usize> = self
+            .world
+            .people
+            .iter()
+            .enumerate()
+            .filter(|(_, person)| person.approved && person.spaces.contains(&space))
+            .map(|(at, _)| at)
+            .collect();
+        let person = *self.rngs.people.pick(&members);
+        let write = self.as_user(person);
+        match seed {
+            Seed::Secret => self.create_secret(space, write),
+            Seed::PlainValue => self.create_plain_value(space, write),
+            Seed::Asset => self.create_asset(space, write),
+            Seed::Deployment => self.create_deployment(space, write),
+        }
+    }
+
+    pub(crate) fn agent_run(&mut self, person: usize) {
+        if self.world.people[person].agent.is_some() {
+            return;
+        }
+        let user_id = self.world.people[person].user.id;
+        let invite_id = match self.world.people[person].agent_invite {
+            Some(id) => id,
+            None => {
+                let mut write = self.as_user(person);
+                let id = self.world.id(EntityType::AgentSessionInvite);
+                let invite = AgentSessionInvite {
+                    id,
+                    user_id,
+                    link_key: names::base64url(&mut self.rngs.bodies, 32),
+                    name: "coding agent".into(),
+                    created_at: self.now,
+                    expires_at: self.now + 365 * DAY,
+                    status: bodies::INVITE_OPEN,
+                };
+                write.create(&invite);
+                self.submit(write);
+                self.world.people[person].agent_invite = Some(id);
+                id
+            }
+        };
+        let id = self.world.id(EntityType::AgentSession);
+        let rng = &mut self.rngs.bodies;
+        let body = AgentSession {
+            id,
+            user_id,
+            invite_id,
+            name: format!("{}-agent", names::word(rng)),
+            status: bodies::AGENT_REQUESTED,
+            created_at: self.now,
+            last_used_at: self.now,
+            expires_at: self.now + DAY,
+            requesting_address: names::public_address(rng),
+            client: "claude-code/2.1".into(),
+        };
+        let mut write = Write::by(AuthorKind::AgentSessionInvite, invite_id).group(18);
+        write.create(&body);
+        self.submit(write);
+        let rng = &mut self.rngs.people;
+        let steps = 1 + rng.poisson((self.config.people.agent_steps_mean - 1.0).max(0.0));
+        let delay = Self::seconds(rng, 60.0);
+        self.world.people[person].agent = Some(AgentRun {
+            body,
+            steps_left: steps,
+        });
+        self.at(delay, Event::AgentApprove(person));
+    }
+
+    pub(crate) fn agent_approve(&mut self, person: usize) {
+        let mut write = self.as_user(person);
+        let run = self.world.people[person].agent.as_mut().expect("a run");
+        run.body.status = bodies::AGENT_ACTIVE;
+        write.update(&run.body);
+        self.submit(write);
+        self.next_agent_step(person);
+    }
+
+    fn next_agent_step(&mut self, person: usize) {
+        let mean = self.config.people.agent_step_minutes_mean * MINUTE as f64;
+        let delay = self.rngs.people.exponential(mean) as i64 + 1;
+        self.at(delay, Event::AgentStep(person));
+    }
+
+    pub(crate) fn agent_step(&mut self, person: usize) {
+        let run = self.world.people[person].agent.as_mut().expect("a run");
+        if run.steps_left == 0 {
+            let delay = self.rngs.people.exponential(20.0 * MINUTE as f64) as i64 + 1;
+            self.at(delay, Event::AgentEnd(person));
+            return;
+        }
+        run.steps_left -= 1;
+        let session = run.body.id;
+        let weights = self.weights(self.world.people[person].admin, true);
+        let action = ACTIONS[self.rngs.people.weighted(&weights)];
+        let write = Write::by(AuthorKind::User, self.world.people[person].user.id)
+            .session(EventHeaderSession::AgentSessionId(session))
+            .group(1);
+        self.perform(person, action, write);
+        self.next_agent_step(person);
+    }
+
+    pub(crate) fn agent_end(&mut self, person: usize) {
+        let mut run = self.world.people[person].agent.take().expect("a run");
+        run.body.status = bodies::AGENT_ENDED;
+        run.body.last_used_at = self.now;
+        let mut write = Self::internal();
+        write.update(&run.body);
+        self.submit(write);
+    }
+
+    pub(crate) fn new_person(&mut self) {
+        self.at(0, Event::InvitePerson { admin: false });
+        let rate = self.config.cluster.new_people_per_30_days / 30.0;
+        if let Some(gap) = Self::every(&mut self.rngs.people, rate) {
+            self.at(gap, Event::NewPerson);
+        }
+    }
+
+    fn in_spaces(
+        &self,
+        person: usize,
+        items: impl Fn(&crate::world::SpaceState) -> &Vec<u64>,
+    ) -> Vec<u64> {
+        self.world.people[person]
+            .spaces
+            .iter()
+            .flat_map(|space| items(&self.world.spaces[space]).iter().copied())
+            .collect()
+    }
+
+    fn save_preferences(&mut self, person: usize, mut write: Write) {
+        let rng = &mut self.rngs.bodies;
+        let size = rng.size(3000.0, 1.0, 200, 60_000);
+        let user = &mut self.world.people[person].user;
+        user.preferences = names::preferences(rng, size);
+        write.update(user);
+        self.submit(write);
+    }
+
+    fn edit_node(&mut self, mut write: Write) {
+        let nodes = self.world.accepted_nodes();
+        let rng = &mut self.rngs.bodies;
+        let node = &mut self
+            .world
+            .nodes
+            .get_mut(rng.pick(&nodes))
+            .expect("a node")
+            .body;
+        if node.labels.len() > 1 && rng.chance(0.5) {
+            node.labels.pop();
+        } else {
+            node.labels.push(format!("role={}", names::word(rng)));
+        }
+        write.update(node);
+        self.submit(write);
+    }
+
+    fn edit_profile(&mut self, mut write: Write) {
+        let rng = &mut self.rngs.bodies;
+        let profile = self.world.profile.as_mut().expect("a profile");
+        profile.version += 1;
+        if rng.chance(0.5) {
+            profile.packages.push(names::package(rng));
+        } else {
+            let user = &mut profile.users[0];
+            if user.keys.len() > 1 && rng.chance(0.4) {
+                user.keys.remove(0);
+            }
+            user.keys.push(names::ssh_key(rng, "ops"));
+        }
+        write.update(profile);
+        self.submit(write);
+    }
+
+    fn edit_grant(&mut self, mut write: Write) {
+        let spaces: Vec<u64> = self.world.spaces.keys().copied().collect();
+        let rng = &mut self.rngs.bodies;
+        let at = rng.index(self.world.grants.len());
+        let grant = &mut self.world.grants[at];
+        let space = *rng.pick(&spaces);
+        match grant.spaces.iter().position(|held| *held == space) {
+            Some(position) if grant.spaces.len() > 1 => {
+                grant.spaces.remove(position);
+            }
+            Some(_) => grant.permissions.push(5),
+            None => grant.spaces.push(space),
+        }
+        write.update(grant);
+        self.submit(write);
+    }
+
+    pub(crate) fn create_secret(&mut self, space: u64, mut write: Write) {
+        let id = self.world.id(EntityType::Secret);
+        let author = write.author;
+        let rng = &mut self.rngs.bodies;
+        let size = rng.size(300.0, 1.0, 24, 5000);
+        let secret = Secret {
+            id,
+            name: format!("{}_{id}", names::env_key(rng).to_lowercase()),
+            space_id: space,
+            value_version: 1,
+            ciphertext: rng.bytes(size),
+            nonce: rng.bytes(12),
+            keyslot_id: 1,
+            updated_at: self.now,
+            updated_by: author,
+        };
+        write.create(&secret);
+        self.submit(write);
+        self.world.secrets.insert(id, secret);
+        self.world
+            .spaces
+            .get_mut(&space)
+            .expect("a space")
+            .secrets
+            .push(id);
+    }
+
+    fn edit_secret(&mut self, person: usize, mut write: Write) {
+        let secrets = self.in_spaces(person, |space| &space.secrets);
+        if secrets.is_empty() {
+            return;
+        }
+        let author = write.author;
+        let rng = &mut self.rngs.bodies;
+        let secret = self
+            .world
+            .secrets
+            .get_mut(rng.pick(&secrets))
+            .expect("a secret");
+        let size = rng.size(300.0, 1.0, 24, 5000);
+        secret.value_version += 1;
+        secret.ciphertext = rng.bytes(size);
+        secret.nonce = rng.bytes(12);
+        secret.updated_at = self.now;
+        secret.updated_by = author;
+        write.update(secret);
+        self.submit(write);
+    }
+
+    fn delete_secret(&mut self, person: usize, mut write: Write) {
+        let secrets = self.in_spaces(person, |space| &space.secrets);
+        if secrets.is_empty() {
+            return;
+        }
+        let id = *self.rngs.bodies.pick(&secrets);
+        let space = self.world.secrets[&id].space_id;
+        if self
+            .world
+            .references(space)
+            .contains(&Reference::Secret(id))
+        {
+            return;
+        }
+        write.remove(EntityType::Secret, id);
+        self.submit(write);
+        self.world.secrets.remove(&id);
+        let list = &mut self.world.spaces.get_mut(&space).expect("a space").secrets;
+        list.retain(|held| *held != id);
+    }
+
+    pub(crate) fn create_plain_value(&mut self, space: u64, mut write: Write) {
+        let id = self.world.id(EntityType::PlainValue);
+        let rng = &mut self.rngs.bodies;
+        let value = PlainValue {
+            id,
+            name: format!("{}_{id}", names::env_key(rng).to_lowercase()),
+            space_id: space,
+            value: names::env_literal(rng),
+            updated_at: self.now,
+        };
+        write.create(&value);
+        self.submit(write);
+        self.world.values.insert(id, value);
+        self.world
+            .spaces
+            .get_mut(&space)
+            .expect("a space")
+            .values
+            .push(id);
+    }
+
+    fn edit_plain_value(&mut self, person: usize, mut write: Write) {
+        let values = self.in_spaces(person, |space| &space.values);
+        if values.is_empty() {
+            return;
+        }
+        let rng = &mut self.rngs.bodies;
+        let value = self
+            .world
+            .values
+            .get_mut(rng.pick(&values))
+            .expect("a value");
+        value.value = names::env_literal(rng);
+        value.updated_at = self.now;
+        write.update(value);
+        self.submit(write);
+    }
+
+    pub(crate) fn create_asset(&mut self, space: u64, mut write: Write) {
+        let id = self.world.id(EntityType::Asset);
+        let rng = &mut self.rngs.bodies;
+        let asset = Asset {
+            id,
+            name: format!(
+                "{}.{}",
+                names::word(rng),
+                rng.pick(&["json", "yaml", "csv", "bin", "pem"])
+            ),
+            space_id: space,
+            storage_key: format!("assets/{}", names::hex(rng, 64)),
+            sha256: rng.bytes(32),
+            size_bytes: rng.lognormal(40_000.0, 2.0) as u64 + 1,
+            content_type: "application/octet-stream".into(),
+            updated_at: self.now,
+        };
+        write.create(&asset);
+        self.submit(write);
+        self.world.assets.insert(id, asset);
+        self.world
+            .spaces
+            .get_mut(&space)
+            .expect("a space")
+            .assets
+            .push(id);
+    }
+
+    pub(crate) fn upload_asset(&mut self, person: usize, write: Write) {
+        let assets = self.in_spaces(person, |space| &space.assets);
+        let space = *self.rngs.people.pick(&self.world.people[person].spaces);
+        self.upload_asset_in(&assets, space, write);
+    }
+
+    pub(crate) fn upload_asset_in(&mut self, assets: &[u64], space: u64, mut write: Write) {
+        let rng = &mut self.rngs.bodies;
+        if assets.is_empty() || rng.chance(0.2) {
+            self.create_asset(space, write);
+            return;
+        }
+        let asset = self
+            .world
+            .assets
+            .get_mut(rng.pick(assets))
+            .expect("an asset");
+        asset.storage_key = format!("assets/{}", names::hex(rng, 64));
+        asset.sha256 = rng.bytes(32);
+        asset.size_bytes = rng.lognormal(40_000.0, 2.0) as u64 + 1;
+        asset.updated_at = self.now;
+        write.update(asset);
+        self.submit(write);
+    }
+
+    fn delete_asset(&mut self, person: usize, mut write: Write) {
+        let assets = self.in_spaces(person, |space| &space.assets);
+        if assets.is_empty() {
+            return;
+        }
+        let id = *self.rngs.bodies.pick(&assets);
+        let space = self.world.assets[&id].space_id;
+        if self.world.references(space).contains(&Reference::Asset(id)) {
+            return;
+        }
+        write.remove(EntityType::Asset, id);
+        self.submit(write);
+        self.world.assets.remove(&id);
+        let list = &mut self.world.spaces.get_mut(&space).expect("a space").assets;
+        list.retain(|held| *held != id);
+    }
+}

@@ -1,5 +1,6 @@
 // @generated from datamodel/block/block.dm. Do not edit.
 
+use crate::codec::{self, Malformed, Reader};
 use crate::generated::entities::core;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,6 +80,47 @@ pub struct StreamHead {
     pub state_root: [u8; 32],
 }
 
+impl StreamHead {
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        if self.write_seq != 0 {
+            codec::put_varint_field(out, 1, self.write_seq);
+        }
+        if self.hash != [0; 32] {
+            codec::put_len_field(out, 2, &self.hash);
+        }
+        if self.state_root != [0; 32] {
+            codec::put_len_field(out, 3, &self.state_root);
+        }
+    }
+
+    pub fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.write_seq != 0 {
+            len += codec::varint_field_len(1, self.write_seq);
+        }
+        if self.hash != [0; 32] {
+            len += codec::len_field_len(2, 32);
+        }
+        if self.state_root != [0; 32] {
+            len += codec::len_field_len(3, 32);
+        }
+        len
+    }
+
+    pub fn decode(encoded: &[u8]) -> Result<Self, Malformed> {
+        let mut fields = Reader::new(encoded);
+        let write_seq = codec::nonzero(fields.varint_field(1)?)?;
+        let hash = codec::nonzero_array::<32>(fields.len_field(2)?)?;
+        let state_root = codec::nonzero_array::<32>(fields.len_field(3)?)?;
+        fields.finish()?;
+        Ok(Self {
+            write_seq,
+            hash,
+            state_root,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Block {
     pub block_seq: core::PositiveU64,
@@ -94,4 +136,51 @@ pub struct BlockSeal {
     pub core: StreamHead,
     pub reported: StreamHead,
     pub signature: core::NonEmptyBytes,
+}
+
+impl BlockSeal {
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        let body = self.core.encoded_len();
+        if body != 0 {
+            codec::put_len_tag(out, 1, body);
+            self.core.encode(out);
+        }
+        let body = self.reported.encoded_len();
+        if body != 0 {
+            codec::put_len_tag(out, 2, body);
+            self.reported.encode(out);
+        }
+        if !self.signature.0.is_empty() {
+            codec::put_len_field(out, 4, &self.signature.0);
+        }
+    }
+
+    pub fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        let body = self.core.encoded_len();
+        if body != 0 {
+            len += codec::len_field_len(1, body);
+        }
+        let body = self.reported.encoded_len();
+        if body != 0 {
+            len += codec::len_field_len(2, body);
+        }
+        if !self.signature.0.is_empty() {
+            len += codec::len_field_len(4, self.signature.0.len());
+        }
+        len
+    }
+
+    pub fn decode(encoded: &[u8]) -> Result<Self, Malformed> {
+        let mut fields = Reader::new(encoded);
+        let core = StreamHead::decode(codec::nonempty(fields.len_field(1)?)?)?;
+        let reported = StreamHead::decode(codec::nonempty(fields.len_field(2)?)?)?;
+        let signature = core::NonEmptyBytes(codec::nonempty(fields.len_field(4)?)?.to_vec());
+        fields.finish()?;
+        Ok(Self {
+            core,
+            reported,
+            signature,
+        })
+    }
 }
