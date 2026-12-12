@@ -101,6 +101,11 @@ type Manager struct {
 	// wgDesired is the WireGuard state of the last successfully reconciled
 	// topology, kept for netaudit. Guarded by mu.
 	wgDesired *WGAuditState
+
+	// wgEndpoints is the underlay endpoint the last successfully reconciled
+	// topology wanted for each peer, by public key. Nil until the first
+	// reconcile after a start of the agent. Guarded by mu.
+	wgEndpoints map[wgtypes.Key]netip.AddrPort
 }
 
 const reconcileRetryDelay = 5 * time.Second
