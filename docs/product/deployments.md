@@ -363,7 +363,7 @@ old deployment, and deletes the old deployment.
   clone: it must be in the destination space, or the destination must be the
   global space.
 - The clone is validated as a create in the destination. The node must be
-  allowed to run the space, the (node, space, name) identity must be free,
+  allowed to run the space, the name must be free in the destination space,
   and its own references must be in the destination or the global space.
 - History, logs, metrics and grants stay with the old id. The old deployment
   is a deleted deployment, and the Web UI opens the clone.
@@ -508,9 +508,23 @@ has none.
 
 ## Deployment identification
 
-Each deployment has an integer `id` (primary key) assigned when it is created. Human-readable metadata lives directly on `Deployment` (`name`, `spaceId`), and application identity is `{scheduling.placement.dedicatedNodes.nodes[0], spaceId, name}`. Active-identity uniqueness is a Go-level check under the store mutex on create and on the clone of a space move (the identity lives inside the event snapshots, so it cannot be a SQL constraint). All API requests, storage keys, and log file paths use the integer `id`.
+A deployment name is unique within its space across all nodes. A stopped
+deployment still owns its name. The [model law](../../datamodel/entities/core/deployment.dm#L378),
+the [Go index](../../backend/lib/laws/laws.go) and the
+[Rust index](../../rust/crates/engine/src/deployments.rs) use `(spaceId, name)`.
+A create or a move into a space where the name is taken fails with
+`duplicate_deployment`.
 
-Deleting a deployment releases its human-readable identity tuple and removes its volumes from its node. It retains the ID, configuration history, status history, logs, and other ID-owned records. Creating a deployment later with the same space, node, and name creates a completely new and independent deployment with a fresh ID and version history. It does not restore, continue, or otherwise inherit the deleted deployment.
+**Upgrading from node-scoped names.** Before upgrading, check each
+space for names used by more than one live deployment, including
+stopped deployments. Resolve any duplicates first. The upgrade leaves
+existing names and IDs unchanged.
+
+The API, storage keys and logs use the integer deployment ID. Deleting
+a deployment releases its name and removes its volumes from its node.
+The ID, configuration history, status history and logs remain associated
+with the deleted deployment. Reusing its name creates a deployment with
+a fresh ID and version history.
 
 ### Node access policies
 
@@ -598,16 +612,14 @@ There is deliberately no restore. A deployment's ID owns its logs, run history,
 and network address; deletion is defined above as releasing the identity while
 keeping those attached to the ID, and it removes the volumes. Reviving the ID
 would silently re-attach logs an operator has already discarded to a deployment
-whose data is gone, and could fail outright once another deployment has claimed
-the released identity tuple. A fork
-is an ordinary create, so it passes the same validation as any new deployment —
+whose data is gone. Another deployment may already own the name in that
+space. A fork is an ordinary create, so it passes the same validation as any new deployment —
 identity uniqueness, node registration, host-port and ingress conflicts, address
 references, and source verification.
 
-Because the identity tuple was released, a fork of a deleted deployment keeps its
-name, space, and node prefilled; forking a live deployment clears them, since
-reusing that tuple would collide. If another deployment claimed the tuple in the
-meantime, create rejects it with the usual duplicate-identity error.
+A fork of a deleted deployment keeps its name, space and node prefilled.
+If another deployment has since claimed the name in that space, the form
+reports the conflict. A fork of a live deployment clears those fields.
 
 ## Deployment status display
 

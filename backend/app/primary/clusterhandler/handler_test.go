@@ -61,7 +61,7 @@ func TestSessionSubmitsAWriteAsItsNodeAndAnswersIt(t *testing.T) {
 	spec := statetest.SpecWithVersion("1")
 	spec.Container().Source = apigen.ContainerSource{Value: apigen.ContainerSourceValueOneof{RemoteImage: &apigen.RemoteImage{Image: "docker.io/library/nginx"}}}
 	m1 := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "web", m1Node.ID, spec)
-	m2 := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "web", m2Node.ID, spec)
+	m2 := statetest.MustCreateDeploymentForNode(store, apigen.Context{}, 1, "web-2", m2Node.ID, spec)
 	m1Inst := statetest.CreateInstance(store, m1.Deployment.ID, m1.Version(), m1Node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 	m2Inst := statetest.CreateInstance(store, m2.Deployment.ID, m2.Version(), m2Node.ID, 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)
 

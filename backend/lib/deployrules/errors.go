@@ -7,7 +7,7 @@ import (
 )
 
 var NotFoundErr = apigen.NewApiErr("Deployment not found", "deployment_not_found", http.StatusNotFound)
-var DuplicateErr = apigen.NewApiErr("A deployment with this name, space, and node already exists", "duplicate_deployment", http.StatusConflict)
+var DuplicateErr = apigen.NewApiErr("A deployment with this name already exists in this space", "duplicate_deployment", http.StatusConflict)
 var VolumeIDNotAllowedErr = apigen.NewApiErr("A new deployment cannot name a volume. Its volume is named by its own id", "deployment_volume_id_not_allowed", http.StatusBadRequest)
 var VolumeIDFixedErr = apigen.NewApiErr("The volume of a deployment cannot be changed", "deployment_volume_id_fixed", http.StatusBadRequest)
 var VolumeHeldErr = apigen.NewApiErr("The volume is held by another deployment", "deployment_volume_held", http.StatusConflict)

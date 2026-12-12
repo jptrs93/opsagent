@@ -896,6 +896,22 @@ export function installServer(capi, {log = console} = {}) {
         return item;
     };
 
+    const duplicateDeployment = "A deployment with this name already exists in this space";
+    const deploymentKey = (spaceId, name) => `${Number(spaceId)}:${name}`;
+
+    const checkDeploymentNames = (ops) => {
+        const changes = ops.filter(op => op.type === T.DEPLOYMENT);
+        const changed = new Set(changes.map(op => op.id));
+        const names = new Set(store.all(T.DEPLOYMENT).filter(d => !changed.has(d.id))
+            .map(d => deploymentKey(d.entity.spaceId, d.entity.name)));
+        for (const {op, entity} of changes) {
+            if (op === "delete") continue;
+            const key = deploymentKey(entity.spaceId, entity.name);
+            if (names.has(key)) throw refuse(409, duplicateDeployment);
+            names.add(key);
+        }
+    };
+
     const refuseWrite = (type, kind, id, entity) => {
         const current = kind === 2 ? store.get(type, id) : undefined;
         if (kind === 2 && !current) throw refuse(404, "Not found");
@@ -1029,9 +1045,9 @@ export function installServer(capi, {log = console} = {}) {
             if (!allowed.map(Number).includes(dest)) {
                 refuseWith("node_space_not_allowed", `Node ${store.get(T.NODE, nodeId)?.operator?.name || nodeId} may not run deployments of space ${store.get(T.SPACE, dest).name}`);
             }
-            if (store.all(T.DEPLOYMENT).some((d) => d.id !== item.id && d.entity.name === item.entity.name && Number(d.entity.spaceId) === dest
-                && Number(d.entity.scheduling?.placement?.value?.dedicatedNodes?.nodes?.[0] || 0) === nodeId)) {
-                refuseWith("duplicate_deployment", "A deployment with this name, space, and node already exists");
+            const key = deploymentKey(dest, item.entity.name);
+            if (store.all(T.DEPLOYMENT).some(d => deploymentKey(d.entity.spaceId, d.entity.name) === key)) {
+                refuseWith("duplicate_deployment", duplicateDeployment);
             }
             for (const valueType of [T.SECRET, T.PLAIN_VALUE, T.ASSET]) {
                 const beyond = store.all(valueType).some((value) => ![dest, SPACE.global].includes(Number(value.entity.spaceId))
@@ -1225,9 +1241,7 @@ export function installServer(capi, {log = console} = {}) {
                     const id = Number(m.header.entityId);
                     refuseDelete(type, id);
                     if (type === T.DEPLOYMENT) {
-                        const item = deploymentOf(id);
                         ops.push(...instancesOf(id).map((inst) => ({op: "update", type: T.INSTANCE, id: inst.id, entity: {...inst.entity, state: 2}})));
-                        recordDeleted(item);
                     }
                     ops.push({op: "delete", type, id});
                     continue;
@@ -1257,6 +1271,10 @@ export function installServer(capi, {log = console} = {}) {
                 }
                 ops.push(op);
                 if (type === T.DEPLOYMENT) started.push(id);
+            }
+            if (started.length) checkDeploymentNames(ops);
+            for (const op of ops) {
+                if (op.type === T.DEPLOYMENT && op.op === "delete") recordDeleted(deploymentOf(op.id));
             }
             const receipt = store.commit(SIGNED_IN_USER, ops);
             for (const id of evicted) store.commit(0, [{op: "update", type: T.NODE_STATUS, id, entity: {...store.get(T.NODE_STATUS, id), updatedAt: new Date(), isConnected: false}}]);

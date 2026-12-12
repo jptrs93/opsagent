@@ -44,7 +44,7 @@ test("a choice carries its space and the names of its nodes", () => {
     });
 });
 
-test("deployments with one name in one space are marked and ordered by node", () => {
+test("system components with the same name are marked and ordered by node", () => {
     const choices = deploymentChoices([
         deployment(21, "opendeploy", 0, [6]),
         deployment(20, "opendeploy", 0, [5]),
@@ -60,7 +60,7 @@ test("deployments with one name in one space are marked and ordered by node", ()
     ]);
 });
 
-test("twins show their node as the detail", () => {
+test("system components with the same name show their node as the detail", () => {
     const choices = deploymentChoices([
         deployment(20, "opendeploy", 0, [5]),
         deployment(21, "opendeploy", 0, [6]),

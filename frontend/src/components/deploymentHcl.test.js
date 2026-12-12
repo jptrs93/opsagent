@@ -458,6 +458,21 @@ test("deployment record ids survive address and volume reference round trips", (
     assert.ok(parseDeploymentHcl(text, {...catalogs, deployments: [deleted]}).diagnostics.some(item => /No deployment named "database"/.test(item.message)));
 });
 
+test("a remote deployment resolves by space and name for addresses and cannot supply a volume", () => {
+    const database = {
+        deployment: {id: 42, name: "database", spaceId: 1, scheduling: {placement: {value: {dedicatedNodes: {nodes: [1]}}}}, spec: {networking: {mode: 1}}},
+        meta: {version: 1},
+    };
+    const refs = {...catalogs, deployments: [database]};
+    const source = document({mode: 1});
+    const runtime = containerOf(source).runtime;
+    runtime.envVars = {DATABASE: {value: {address: {deploymentId: 42, spaceId: 1}}}};
+    const parse = () => parseDeploymentHcl(deploymentDocumentToHcl(source, refs), refs);
+    assert.deepEqual(containerOf(parse().document).runtime.envVars, runtime.envVars);
+    runtime.crossDeploymentMounts = [{deploymentId: 42, containerPath: "/data", permission: 2}];
+    assert.match(parse().diagnostics[0].message, /volume must be on the same node/);
+});
+
 test("the default volume path is set only through the mount list", () => {
     const volumeDocument = runtime => {
         const doc = document({mode: 1});

@@ -166,7 +166,8 @@ func TestADeploymentWriteIsJudgedByTheStateItLeaves(t *testing.T) {
 		t.Fatalf("two creates of one write took the id %d", db)
 	}
 
-	refused(t, w, deployrules.DuplicateErr, 0, createDeployment(stopped("api", node.ID)), createDeployment(stopped("api", node.ID)))
+	other := nodestest.EnsureNode(store, "other", "other", netip.MustParseAddr("10.0.0.2"), "")
+	refused(t, w, deployrules.DuplicateErr, 0, createDeployment(stopped("api", node.ID)), createDeployment(stopped("api", other.ID)))
 	// The name of a deleted deployment is free in the write that deletes it.
 	replaced := created(mustRun(t, w, createDeployment(stopped("web", node.ID)), deleteDeployment(w, web)), 0)
 

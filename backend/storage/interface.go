@@ -6,10 +6,8 @@ type DeploymentPredicate func(apigen.DeploymentRecord) bool
 
 type InstancePredicate func(apigen.InstanceState) bool
 
-func DeploymentKeyMatches(def apigen.Deployment, nodeID, spaceID uint64, name string) bool {
-	return def.PlacementNodeID() == nodeID &&
-		def.SpaceID == spaceID &&
-		def.Name == name
+func DeploymentKeyMatches(def apigen.Deployment, spaceID uint64, name string) bool {
+	return def.SpaceID == spaceID && def.Name == name
 }
 
 // OperatorStore is the instances of a node as its reconciler holds them, read

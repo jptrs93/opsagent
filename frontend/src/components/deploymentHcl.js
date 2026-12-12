@@ -766,23 +766,13 @@ function integerValue(text, diagnostics, attr, description, minimum = 0, maximum
     return attr.value.value;
 }
 
-function resolveNamed(text, diagnostics, expression, type, name, catalogs, spaceId, options = {}) {
+function resolveNamed(text, diagnostics, expression, type, name, catalogs, spaceId) {
     const collection = type === "space" ? catalogs.spaces
         : type === "node" ? catalogs.nodes
             : type === "service_account" ? catalogs.serviceAccounts
                 : catalogs.deployments;
-    let matches = scopedItems(collection, type, type === "deployment" ? spaceId : undefined)
-        .filter(item => itemName(item, type) === name);
-    if (type === "deployment" && options.nodeId !== undefined && options.nodeId !== null) {
-        matches = matches.filter(item => placementNodeId(recordOf(item)) === Number(options.nodeId));
-    }
-    if (type === "deployment" && options.preferNodeId !== undefined && options.preferNodeId !== null) {
-        // Same name may exist on several nodes; the local node shadows the
-        // others, but a name unique to another node still resolves.
-        const ownNode = matches.filter(item => placementNodeId(recordOf(item)) === Number(options.preferNodeId));
-        if (ownNode.length > 0) matches = ownNode;
-    }
-    matches = uniqueByID(matches, type);
+    const matches = uniqueByID(scopedItems(collection, type, type === "deployment" ? spaceId : undefined)
+        .filter(item => itemName(item, type) === name), type);
     if (matches.length === 0) {
         const scope = type === "node" ? " in the cluster"
             : type === "deployment" ? " in the selected space"
@@ -797,7 +787,7 @@ function resolveNamed(text, diagnostics, expression, type, name, catalogs, space
     return matches[0];
 }
 
-function deploymentReference(text, diagnostics, expression, catalogs, nodeId, {anyNode = false} = {}) {
+function deploymentReference(text, diagnostics, expression, catalogs) {
     if (expression.kind !== "call" || !["address", "deployment"].includes(expression.name)
         || expression.args.length !== 2
         || expression.args.some(argument => argument.kind !== "string" || !argument.value)) {
@@ -806,8 +796,7 @@ function deploymentReference(text, diagnostics, expression, catalogs, nodeId, {a
     }
     const space = resolveNamed(text, diagnostics, expression.args[0], "space", expression.args[0].value, catalogs);
     if (!space) return null;
-    return resolveNamed(text, diagnostics, expression, "deployment", expression.args[1].value, catalogs, Number(space.id),
-        anyNode ? {preferNodeId: nodeId} : {nodeId});
+    return resolveNamed(text, diagnostics, expression, "deployment", expression.args[1].value, catalogs, Number(space.id));
 }
 
 function typedReference(text, diagnostics, attr, functionName, type, catalogs, spaceId) {
@@ -950,8 +939,12 @@ function parseMounts(text, diagnostics, attr, catalogs, spaceId, nodeId, runtime
         }
         if (source.name === "deployment") {
             const options = optionsExpression ? validateObject(text, diagnostics, optionsExpression, new Set(["read_only"])) : new Map();
-            const deployment = deploymentReference(text, diagnostics, source, catalogs, nodeId);
+            const deployment = deploymentReference(text, diagnostics, source, catalogs);
             if (!deployment) continue;
+            if (nodeId !== null && placementNodeId(recordOf(deployment)) !== nodeId) {
+                diagnostics.push(diagnostic(text, source, "A deployment volume must be on the same node as the deployment mounting it."));
+                continue;
+            }
             mounts.push({
                 deploymentId: deploymentId(recordOf(deployment)),
                 containerPath: pathExpression.value,
@@ -1012,7 +1005,7 @@ function parseMounts(text, diagnostics, attr, catalogs, spaceId, nodeId, runtime
     if (assetMounts.length) runtime.assetMounts = assetMounts;
 }
 
-function parseEnvVars(text, diagnostics, block, attr, catalogs, spaceId, nodeId, container) {
+function parseEnvVars(text, diagnostics, block, attr, catalogs, spaceId, container) {
     if (!block && !attr) return;
     if (block && attr) diagnostics.push(diagnostic(text, attr, "env_vars must be declared only once."));
     if (block) validateMembers(text, diagnostics, block, new Set(), new Set(), true);
@@ -1047,14 +1040,9 @@ function parseEnvVars(text, diagnostics, block, attr, catalogs, spaceId, nodeId,
             continue;
         }
         const type = value.name === "address" ? "deployment" : value.name === "plain_value" ? "plainValue" : value.name;
-        let item;
-        if (value.name === "address") {
-            // Address references may target deployments on any node, unlike
-            // cross-deployment mounts which are node-local.
-            item = deploymentReference(text, diagnostics, value, catalogs, nodeId, {anyNode: true});
-        } else {
-            item = versionedReference(text, diagnostics, value, type, catalogs, spaceId);
-        }
+        const item = value.name === "address"
+            ? deploymentReference(text, diagnostics, value, catalogs)
+            : versionedReference(text, diagnostics, value, type, catalogs, spaceId);
         if (!item) continue;
         if (value.name === "secret") setEnv(entry.name, {value: {secret: {secret: typedRef("secret", item)}}});
         if (value.name === "plain_value") setEnv(entry.name, {value: {plainValue: {plainValue: typedRef("plainValue", item)}}});
@@ -1405,7 +1393,7 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
             if (workingDirAttr && workingDir !== null) runtime.overrideWorkingDir = workingDir;
         }
 
-        parseEnvVars(text, diagnostics, firstBlock(containerBlock, "env_vars"), firstAttribute(containerBlock, "env_vars"), catalogs, spaceId, nodeId, runtime);
+        parseEnvVars(text, diagnostics, firstBlock(containerBlock, "env_vars"), firstAttribute(containerBlock, "env_vars"), catalogs, spaceId, runtime);
         parseMounts(text, diagnostics, firstAttribute(containerBlock, "mounts"), catalogs, spaceId, nodeId, runtime);
 
         const resources = firstBlock(containerBlock, "resources");

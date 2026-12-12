@@ -58,7 +58,7 @@ export function defaultPlacement(spaces, nodes, preferredSpaceID = 1) {
 }
 
 // Placeholder name for a new deployment: deployment-<6 random [a-z0-9]>.
-// Names must be unique per node and space, so a random suffix keeps two
+// Names must be unique within a space, so a random suffix keeps two
 // unedited creates from colliding.
 export function placeholderDeploymentName(random = Math.random) {
     const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";

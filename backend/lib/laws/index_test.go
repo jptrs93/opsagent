@@ -34,7 +34,7 @@ func TestADeltaLaysTheEntriesOfAWriteOverTheIndexAndLeavesItUntouched(t *testing
 func TestAnEntryThatAWriteKeepsIsNotDirty(t *testing.T) {
 	x := NewIndex()
 	h := Holder{deployment, 7}
-	identity := Key{Kind: DeploymentIdentity, A: 1, B: 2, S: "api"}
+	identity := Key{Kind: DeploymentIdentity, A: 2, S: "api"}
 	x.Set(h, []Key{identity, {Kind: Volume, A: 7}})
 	d := x.Delta()
 	d.Set(h, []Key{identity, {Kind: Volume, A: 7}})

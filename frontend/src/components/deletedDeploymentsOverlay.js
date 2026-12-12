@@ -28,8 +28,8 @@ const sourceLabel = (config) => {
  * one space, in pages with the newest delete first. A row opens the deleted
  * deployment read-only or forks it.
  *
- * Fork rather than restore: deleting releases the identity tuple but keeps the
- * id, and the id owns the history, logs, and metrics. A recovered deployment
+ * Deleting frees the name in its space. The old ID keeps the history,
+ * logs and metrics. A recovered deployment
  * is a new deployment seeded from the old config, which is what the create
  * path already does.
  *

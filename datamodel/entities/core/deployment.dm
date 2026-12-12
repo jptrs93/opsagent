@@ -376,8 +376,8 @@ type Deployment@R1 {
 }
 
 laws global deployment_and_scheduling@G2 {
-    deployment_identity@1 (a: Deployment, b: Deployment, space: Space) where a.space_id == space.id && b.space_id == space.id && a.id != b.id && a.name == b.name {
-        forbid a.scheduling.placement is DedicatedNodesScheduling pa && b.scheduling.placement is DedicatedNodesScheduling pb && pa.nodes.first() == pb.nodes.first()
+    deployment_identity@1 (a: Deployment, b: Deployment, space: Space) where a.space_id == space.id && b.space_id == space.id && a.id != b.id {
+        forbid a.name == b.name
     }
     placements_allowed@2 {
         prose "the node access policies allow the node of each deployment to run the space of the deployment"

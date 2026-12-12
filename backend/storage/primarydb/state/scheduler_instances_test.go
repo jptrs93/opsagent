@@ -39,7 +39,7 @@ func TestInvalidateNodeRuntimeStatePreservesConfigAndHistory(t *testing.T) {
 	}
 	containerSpec := statetest.SpecWithVersion("v1")
 	primary := create(primaryNode.ID, "app", containerSpec)
-	secondary := create(secondaryNode.ID, "app", containerSpec)
+	secondary := create(secondaryNode.ID, "secondary-app", containerSpec)
 
 	seedStatus := func(cfg *apigen.DeploymentRecord, artifact string) *apigen.Instance {
 		inst := statetest.CreateInstance(store, cfg.Deployment.ID, cfg.Version(), cfg.Deployment.PlacementNodeID(), 0, apigen.InstanceTarget_INSTANCE_TARGET_RUN_SERVING)

@@ -415,7 +415,7 @@ export function isFormValid(form, opts = {}) {
 
 export function formInvalidReason(form, opts = {}) {
     if (!nameValid(form)) return 'Deployment name is required.';
-    if (deploymentNameTaken(form, opts.deployments || [])) return 'Deployment name is unavailable on this node and in this space.';
+    if (deploymentNameTaken(form, opts.deployments || [])) return 'A deployment with this name already exists in this space.';
     const nodeId = Number(form.nodeId.val || 0);
     if (!nodeId) return 'Node is required.';
     const nodeOptions = opts.nodeOptions || [];
@@ -2832,9 +2832,7 @@ function nameValid(form) {
 function deploymentNameTaken(form, deployments) {
     const name = form.name.val.trim();
     const spaceId = Number(form.spaceId.val);
-    const nodeId = Number(form.nodeId.val);
     const ownId = Number(form.deploymentId.val || 0);
-    if (!name) return false;
     return deployments.some(item => {
         const config = item?.config || item?.currentConfig || item;
         const candidateId = deploymentId(config) || Number(item?.id || 0);
@@ -2842,7 +2840,6 @@ function deploymentNameTaken(form, deployments) {
         const deployment = deploymentOf(config);
         return !deploymentDeleted(config)
             && deployment?.name === name
-            && Number(deployment?.spaceId) === spaceId
-            && placementNodeId(config) === nodeId;
+            && Number(deployment?.spaceId) === spaceId;
     });
 }

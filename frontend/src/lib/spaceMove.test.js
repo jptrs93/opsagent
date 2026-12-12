@@ -214,7 +214,7 @@ test("deployment refusals name the deployment and the destination", () => {
     assert.equal(refusalView({code: "deployment_move_not_stopped"}, context).text,
         "The deployment is not stopped. Stop it and wait until every instance has stopped.");
     assert.equal(refusalView({code: "duplicate_deployment"}, context).text,
-        "A deployment named postgres already exists in staging on the same node.");
+        "A deployment named postgres already exists in staging.");
     assert.equal(refusalView({code: "move_create_denied"}, context).text,
         "You need the create permission for deployments in staging. A move creates a new one there.");
     assert.equal(refusalView({code: "move_host_access_denied", message: "Missing permission use_host_network"}, context).text,

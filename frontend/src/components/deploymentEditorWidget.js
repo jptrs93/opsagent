@@ -88,10 +88,8 @@ export function deploymentEditorWidget(opts) {
         // A fork is always a new deployment: it never inherits the source's id,
         // history, volumes, or logs.
         form.deploymentId.val = 0;
-        // Forking a live deployment would collide on (node, space, name), so the
-        // identity is cleared for the user to choose. A deleted one has already
-        // released that tuple, so its identity is kept: recovering a deployment
-        // under its old name is the whole point of forking one.
+        // A live deployment still owns its name in its space. A deleted
+        // deployment has released the name, so keep it for recovery.
         if (!opts.retainIdentity) {
             form.name.val = '';
             form.spaceId.val = 1;

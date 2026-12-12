@@ -58,12 +58,12 @@ ipv6() -> ListenAddress
 <section id="identity" class="page">
 <h2>Identity</h2>
 
-<p>The two attributes directly inside the deployment block name it and place it in a space. Together with the node it is scheduled on they form the identity that addresses, DNS names, and references are derived from.</p>
+<p>The space and name identify a deployment in references. Two deployments can have the same name in different spaces. Within one space, a deployment keeps its name even when stopped. Deleting it frees the name.</p>
 
 <table>
   <thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
-    <tr><td class="mono">name</td><td>string</td><td>required</td><td>Unique among deployments on the same node in the same space. Underscores become dashes in DNS names. Immutable after creation.</td></tr>
+    <tr><td class="mono">name</td><td>string</td><td>required</td><td>Unique across all nodes in the space. Underscores become dashes in DNS names. Immutable after creation.</td></tr>
     <tr><td class="mono">space</td><td><code class="inl">space("name")</code></td><td>required</td><td>The space the deployment belongs to. Immutable after creation: an update that names another space is refused. See <a href="#space-move">move to another space</a>.</td></tr>
   </tbody>
 </table>
@@ -336,7 +336,7 @@ ipv6() -> ListenAddress
 <ul>
   <li>The deployment is stopped, and each of its instances has reported that it stopped.</li>
   <li>The deployment is not a system deployment, and neither space is the system space.</li>
-  <li>The new deployment would be accepted as a create in the destination. Its name is free on its node in that space. The node may run the space. Its own references name values, assets, and deployments in the destination or the global space. The space may publish its ingress hostnames.</li>
+  <li>The new deployment would be accepted as a create in the destination. Its name is free in the destination space. The node may run the space. Its own references name values, assets, and deployments in the destination or the global space. The space may publish its ingress hostnames.</li>
   <li>Every deployment that references it is in the destination space, or the destination is the global space.</li>
   <li>Every rewritten deployment and network policy is still valid. A policy whose two sides would end up in the same space refuses the move.</li>
   <li>The user may delete the deployment, create a deployment in the destination with the host permissions its spec needs, and update every deployment and network policy that is rewritten.</li>

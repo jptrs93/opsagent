@@ -650,9 +650,8 @@ export function statusPage(onOpenLogs = () => {}, hooks = {}) {
         hooks.onUpdate(deploymentRow, findRawConfig(deploymentRow.id));
     };
 
-    // The deleted deployment released its identity tuple, so its fork keeps
-    // the name, space, and node prefilled. If a new deployment has since
-    // claimed the tuple, create rejects it and the form reports the conflict.
+    // Prefill the original name, space and placement. The form reports
+    // a conflict if another deployment has taken the name in that space.
     const forkDeleted = (record) => openCreate({sourceDeployment: record, retainIdentity: true});
 
     const onFork = (deploymentRow) => {

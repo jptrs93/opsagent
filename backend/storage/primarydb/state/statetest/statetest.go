@@ -91,8 +91,8 @@ func mustCreateDeploymentForNode(s *state.Engine, ctx apigen.Context, spaceID ui
 			return err
 		}
 		for _, cfg := range records {
-			if storage.DeploymentKeyMatches(cfg.Deployment, nodeID, spaceID, name) {
-				return fmt.Errorf("deployment node=%d space=%d name=%q already exists", nodeID, spaceID, name)
+			if storage.DeploymentKeyMatches(cfg.Deployment, spaceID, name) {
+				return fmt.Errorf("deployment space=%d name=%q already exists", spaceID, name)
 			}
 		}
 		return nil

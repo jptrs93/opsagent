@@ -408,6 +408,23 @@ test("the volume id of a deployment is not in the document and is not sent", () 
     assert.deepEqual(Object.keys(model.toCreatePayload()).sort(), ["name", "scheduling", "spaceId", "spec"]);
 });
 
+test("a deployment name is taken across nodes in one space until deletion", () => {
+    const {form} = new DeploymentCreationUpdate({mode: "create", validateSource: fakeValidate().validateSource});
+    form.name.val = "web";
+    form.spaceId.val = 1;
+    form.nodeId.val = 12;
+    form.sourceType.val = SOURCE_CONTAINER_IMAGE;
+    form.containerImage.val = "nginx";
+    const existing = nixDeployment();
+    const reason = () => formInvalidReason(form, {deployments: [existing]});
+    assert.equal(reason(), "A deployment with this name already exists in this space.");
+    form.spaceId.val = 2;
+    assert.equal(reason(), "");
+    form.spaceId.val = 1;
+    existing.meta.deleted = true;
+    assert.equal(reason(), "");
+});
+
 test("form: allowed IPs must parse as addresses or prefixes", () => {
     const model = new DeploymentCreationUpdate({mode: "update", deploymentRow: nixRow(), deployment: nixDeployment(), validateSource: fakeValidate().validateSource});
     model.form.portForwarding.val = [{id: 1, protocol: 1, hostPort: "8080", containerPort: "80", allow: "192.0.2.1, nope", deny: []}];

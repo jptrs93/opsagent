@@ -18,8 +18,7 @@ type Kind uint8
 const (
 	// Name: Type is an entity type whose names are unique and S a name.
 	Name Kind = iota + 1
-	// DeploymentIdentity: A is the node, B the space and S the name of a
-	// deployment.
+	// DeploymentIdentity: A is the space and S the deployment name.
 	DeploymentIdentity
 	// Volume: A is a volume id. Its holders are the deployments that resolve
 	// to the volume.
@@ -134,7 +133,7 @@ func Entries(t apigen.CoreEntityType, e *apigen.CoreEntity) []Key {
 		d := v.Deployment
 		node := d.PlacementNodeID()
 		add(
-			Key{Kind: DeploymentIdentity, A: node, B: d.SpaceID, S: d.Name},
+			Key{Kind: DeploymentIdentity, A: d.SpaceID, S: d.Name},
 			Key{Kind: Volume, A: d.ResolvedVolumeID()},
 			Key{Kind: Placement, A: node, B: d.SpaceID},
 		)

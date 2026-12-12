@@ -354,7 +354,7 @@ func validateNoDuplicateIdentity(live LiveState, updated *apigen.DeploymentRecor
 		if other.Deployment.ID == updated.Deployment.ID {
 			continue
 		}
-		if storage.DeploymentKeyMatches(other.Deployment, updated.Deployment.PlacementNodeID(), updated.Deployment.SpaceID, updated.Deployment.Name) {
+		if storage.DeploymentKeyMatches(other.Deployment, updated.Deployment.SpaceID, updated.Deployment.Name) {
 			return apigen.Breaks(apigen.LawDeploymentAndSchedulingDeploymentIdentity, deployrules.DuplicateErr, atDeploymentName)
 		}
 	}

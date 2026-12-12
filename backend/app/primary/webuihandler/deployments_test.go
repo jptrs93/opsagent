@@ -456,7 +456,7 @@ func TestDeploymentCreateRefusesSpaceZero(t *testing.T) {
 	}
 }
 
-func TestDeploymentIdentityIsScopedByNodeID(t *testing.T) {
+func TestDeploymentNamesAreUniqueAcrossNodesInASpace(t *testing.T) {
 	store := statetest.Open(filepath.Join(t.TempDir(), "primary.db"))
 	nodeA := ensureTestNode(store, "node-a", "node-a-id")
 	nodeB := ensureTestNode(store, "node-b", "node-b-id")
@@ -477,14 +477,14 @@ func TestDeploymentIdentityIsScopedByNodeID(t *testing.T) {
 	if _, err := create(nodeA.ID, 1); !errors.Is(err, deployrules.DuplicateErr) {
 		t.Fatalf("same-node duplicate err = %v, want %v", err, deployrules.DuplicateErr)
 	}
-	if _, err := create(nodeB.ID, 1); err != nil {
-		t.Fatalf("same identity on another node: %v", err)
+	if _, err := create(nodeB.ID, 1); !errors.Is(err, deployrules.DuplicateErr) {
+		t.Fatalf("cross-node duplicate err = %v, want %v", err, deployrules.DuplicateErr)
 	}
 	extraSpace, err := seedSpace(store, "other")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	otherSpace, err := create(nodeA.ID, extraSpace.ID)
+	otherSpace, err := create(nodeB.ID, extraSpace.ID)
 	if err != nil {
 		t.Fatalf("create deployment in another space: %v", err)
 	}
